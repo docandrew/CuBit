@@ -658,7 +658,6 @@ package Process is
     type Receive_Lane is (Queued_Messages, Waiting_Senders, IRQ_Doorbell, Kernel_Notices);
 
     type Mailbox is record
-        -- Also pid's capability-table lock (tableLock), until S2.
         lock        : aliased Spinlocks.spinlock;
         closed      : Boolean := True;
 
@@ -1220,6 +1219,8 @@ package Process is
     type Process_State is record
         rootTable   : aliased Virtmem.P4;
         inbox       : aliased Mailbox;
+        -- The capability table's lock (tableLock).
+        tables      : aliased Spinlocks.spinlock;
         completions : aliased CompletionQueue;
         grants      : aliased Grant_State;
     end record;
@@ -1244,12 +1245,14 @@ package Process is
     function addrtab (pid : ProcessID) return P4_Ref with Inline;
     function mailtab (pid : ProcessID) return Mailbox_Ref with Inline;
     -- The lock that serializes every edit of pid's capability table
-    -- (Capability_Tables' callers serialize each table). IPC revision 2, S0:
-    -- it is still the mailbox lock itself (mailtab (pid).lock), so nothing
-    -- changes; S2 gives it its own lock. Some holders also rely on it to
-    -- see pid's admission, stop and mailbox-closed state stable (publish,
-    -- killProcess and teardown change those under the mailbox lock); the
-    -- split must keep them under one order.
+    -- (Capability_Tables' callers serialize each table): its own lock (IPC
+    -- revision 2, S2; S0 had it be the mailbox lock). Order: mailbox
+    -- locks (ascending PID), then table locks (ascending PID), then
+    -- Process.lock, then queue locks. Nothing holding a table lock takes a
+    -- mailbox lock. A holder that also needs pid's admission, stop or
+    -- mailbox-closed state stable (publish, killProcess and teardown change
+    -- those under the mailbox lock) takes pid's mailbox lock first. The
+    -- reaper's Release_All holds it too, after the mailbox closed.
     type Lock_Ref (L : not null access Spinlocks.spinlock) is null record
       with Implicit_Dereference => L;
     function tableLock (pid : ProcessID) return Lock_Ref with Inline;

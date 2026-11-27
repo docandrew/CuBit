@@ -10,7 +10,8 @@
 -- @description
 -- Each process's table is charged to its memory account (Charged_Metadata_
 -- Pages, the Metadata budget). Every operation on a table holds its owner's
--- table lock (Process.tableLock (pid), today the mailbox lock itself), as
+-- table lock (Process.tableLock (pid), its own lock since IPC revision 2
+-- S2), as
 -- every edit of the old fixed table did.
 --
 -- Find is the one way a system call turns a handle word into authority: the

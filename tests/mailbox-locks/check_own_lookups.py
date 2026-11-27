@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""No own-table lookup while another process's mailbox lock is held.
+"""No own-table lookup while another process's table lock is held.
 
 The system call handlers look up the caller's capabilities with helpers
 (findOwn, ownCap, schedulingAuthority, and whatever calls them) that take
-the caller's mailbox lock. Called while the handler holds a target
-process's mailbox lock, that is a second mailbox lock out of order
+the caller's table lock (Process.tableLock, its own lock since IPC
+revision 2 S2; before, the mailbox lock). Called while the handler holds a
+target process's table lock, that is a second table lock out of order
 (IDIOT-001): with the caller as target the spinlock refuses the re-entry
 and the kernel halts; two processes naming each other deadlock, two CPUs
 spinning with interrupts off. Look the caller's authority up first, then
-lock the target and re-check what can change (its generation).
+lock the target and re-check what can change (its generation). (Under a
+mailbox lock the lookup is in order: mailbox locks come before table
+locks.)
 
 Checks the system call units (syscall*.adb, process-ipc.adb,
 kernel_object_calls.adb): within each subprogram, between
-enterCriticalSection (mailtab(X).lock) for a process X other than the
+enterCriticalSection (tableLock (X)) for a process X other than the
 caller and its exit, no call to a lock-taking lookup, directly or through
 a subprogram of the same file.
 
@@ -26,16 +29,15 @@ from pathlib import Path
 src = Path(sys.argv[1] if len(sys.argv) > 1 else
            Path(__file__).resolve().parents[2] / "kernel/src")
 header = re.compile(r"^\s*(?:overriding\s+)?(?:procedure|function)\s+(\w+)\b", re.I)
-# The mailbox lock, by name or as the table lock (Process.tableLock returns
-# the same lock until IPC revision 2's S2 splits them).
-LOCK = r"(?:Process\.)?(?:mailtab\s*\(\s*(\w+)\s*\)\s*\.lock|tableLock\s*\(\s*(\w+)\s*\))"
+# The table lock (Process.tableLock).
+LOCK = r"(?:Process\.)?(?:tableLock\s*\(\s*(\w+)\s*\)())"
 enter = re.compile(r"enterCriticalSection\s*\(\s*" + LOCK, re.I)
 leave = re.compile(r"exitCriticalSection\s*\(\s*" + LOCK, re.I)
-pair_lock = re.compile(r"(?<![\w.])lockMailboxes\s*\(", re.I)
-pair_unlock = re.compile(r"(?<![\w.])unlockMailboxes\s*\(", re.I)
+pair_lock = re.compile(r"(?<![\w.])lockTables\s*\(", re.I)
+pair_unlock = re.compile(r"(?<![\w.])unlockTables\s*\(", re.I)
 # The caller's own mailbox, as the handlers name it.
 CALLER = ("callerpid", "caller", "mypid")
-# Lookups that take a mailbox lock of the process they are given.
+# Lookups that take a table lock of the process they are given.
 BASE = {"findown", "owncap", "schedulingauthority", "resolveendpointhandle"}
 # Where system calls are handled.
 UNITS = ("syscall*.adb", "process-ipc.adb", "kernel_object_calls.adb")
@@ -144,12 +146,12 @@ for unit in sorted({u for pattern in UNITS for u in src.glob(pattern)}):
                 if m and held:
                     held.pop()
                     continue
-                # Two mailboxes in order (lockMailboxes): a lookup in between
+                # Two tables in order (lockTables): a lookup in between
                 # takes one of them again.
-                if pair_lock.search(line) and n != "lockMailboxes":
-                    held.append("<two mailboxes>")
+                if pair_lock.search(line) and n != "lockTables":
+                    held.append("<two tables>")
                     continue
-                if pair_unlock.search(line) and n != "unlockMailboxes" and held:
+                if pair_unlock.search(line) and n != "unlockTables" and held:
                     held.pop()
                     continue
                 others = [h for h in held if h.lower() not in CALLER]
@@ -159,8 +161,8 @@ for unit in sorted({u for pattern in UNITS for u in src.glob(pattern)}):
                                               "resolveEndpointHandle"}):
                     if t != n and calls(line, t) and call_takes(t, k):
                         print(f"MAILBOX-LOCKS: FAIL {unit.name}:{k + 1} ({n}): {t} while "
-                              f"holding mailtab({others[-1]}).lock: {line.strip()}")
+                              f"holding tableLock ({others[-1]}): {line.strip()}")
                         failed = True
 if failed:
     sys.exit(1)
-print("MAILBOX-LOCKS: PASS no own-table lookup while another process's mailbox lock is held")
+print("MAILBOX-LOCKS: PASS no own-table lookup while another process's table lock is held")

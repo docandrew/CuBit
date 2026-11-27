@@ -203,11 +203,11 @@ package body Syscall.Admin is
                 -- bound to the caller in the lookup's critical section
                 -- (IPC-013 H1, review MC-1), so it never moves on to a
                 -- second registrant. Bound even when the role is refused.
-                Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+                Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
                 Process_Capabilities.Bind
                   (Process.proctab(callerPID).caps, arg1, Capabilities.CAP_NOTIFICATION,
                    onlyRight (Capabilities.RIGHT_WRITE), found);
-                Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+                Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
                 hasCap := found.OK and then coversRole (found.Cap, arg0);
             end;
         end if;
@@ -900,8 +900,13 @@ package body Syscall.Admin is
         end;
         firstPID := Process.ProcessID'Min (callerPID, targetPID);
         secondPID := Process.ProcessID'Max (callerPID, targetPID);
-        -- The IPC two-mailbox ascending-PID order. The CSPACE, the source and
-        -- the target's table are read and changed as one operation.
+        -- The CSPACE, the source and the target's table are read and
+        -- changed as one operation, with the target's admission stable: both
+        -- mailbox locks, then both table locks, each pair ascending.
+        Spinlocks.enterCriticalSection (Process.mailtab(firstPID).lock);
+        if secondPID /= firstPID then
+            Spinlocks.enterCriticalSection (Process.mailtab(secondPID).lock);
+        end if;
         Spinlocks.enterCriticalSection (Process.tableLock (firstPID));
         if secondPID /= firstPID then
             Spinlocks.enterCriticalSection (Process.tableLock (secondPID));
@@ -935,6 +940,10 @@ package body Syscall.Admin is
             Spinlocks.exitCriticalSection (Process.tableLock (secondPID));
         end if;
         Spinlocks.exitCriticalSection (Process.tableLock (firstPID));
+        if secondPID /= firstPID then
+            Spinlocks.exitCriticalSection (Process.mailtab(secondPID).lock);
+        end if;
+        Spinlocks.exitCriticalSection (Process.mailtab(firstPID).lock);
     end handleInstallCap;
 
     ---------------------------------------------------------------------------
@@ -1406,6 +1415,8 @@ package body Syscall.Admin is
               processAuthority (callerPID, arg3, Capabilities.RIGHT_GRANT);
             lineHeld : constant Boolean := legacyLineHeld (arg4, arg0);
         begin
+            -- The owner's admission stable (its mailbox lock), then its table.
+            Spinlocks.enterCriticalSection (Process.mailtab(targetPID).lock);
             Spinlocks.enterCriticalSection (Process.tableLock (targetPID));
             if not Process.proctab(targetPID).admitted or else
                Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime)
@@ -1433,6 +1444,7 @@ package body Syscall.Admin is
                 end if;
             end if;
             Spinlocks.exitCriticalSection (Process.tableLock (targetPID));
+            Spinlocks.exitCriticalSection (Process.mailtab(targetPID).lock);
         end;
         if outcome /= LA.Routed then
             print ("ENABLE_IRQ: refused, vector");
@@ -1745,6 +1757,9 @@ package body Syscall.Admin is
         use type Capabilities.CapabilityType;
         me : constant Process.ThreadID := PerCPUData.getCurrentThread;
     begin
+        -- The thread's reply slot is its process's mailbox lock's; the
+        -- table its table lock's.
+        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
         Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
         if Process.threadtab (me).replyCap.capType /= Capabilities.CAP_REPLY then
             retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
@@ -1756,6 +1771,7 @@ package body Syscall.Admin is
             end if;
         end if;
         Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
+        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
     end handleSaveReplyCap;
 
 end Syscall.Admin;

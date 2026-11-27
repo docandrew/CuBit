@@ -609,7 +609,9 @@ package body Process is
         threadOf (pid).context := System.Null_Address;
         threadOf (pid).fpu := System.Null_Address;
         -- Before the account closes: the refund goes to it.
+        Spinlocks.enterCriticalSection (tableLock (pid));
         Process_Capabilities.Tables.Release_All (proctab(pid).caps);
+        Spinlocks.exitCriticalSection (tableLock (pid));
         forgetImageCharge (pid);
         threadOf (pid).state := INVALID;
         -- No access to this slot after returning its PID to the allocator.
@@ -1626,7 +1628,7 @@ package body Process is
     function mailtab (pid : ProcessID) return Mailbox_Ref is
       (M => stateOf (pid).inbox'Access);
     function tableLock (pid : ProcessID) return Lock_Ref is
-      (L => stateOf (pid).inbox.lock'Access);
+      (L => stateOf (pid).tables'Access);
     function completionTab (pid : ProcessID) return Completion_Ref is
       (C => stateOf (pid).completions'Access);
     function grantsOf (pid : ProcessID) return Grant_State_Ref is
@@ -2324,7 +2326,9 @@ package body Process is
         Notifications.Release_Held (pid);
         -- Release the capability table (every page), before the memory
         -- account closes: the refund goes to it.
+        Spinlocks.enterCriticalSection (tableLock (pid));
         Process_Capabilities.Tables.Release_All (proctab(pid).caps);
+        Spinlocks.exitCriticalSection (tableLock (pid));
         forgetImageCharge (pid);
         if proctab(pid).memoryAccount /= 0 then
             declare

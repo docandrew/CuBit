@@ -71,10 +71,10 @@ package body Syscall.Handle_Lists with SPARK_Mode => Off is
             return True;
         end if;
         for K in 1 .. Item.Count loop
-            Spinlocks.enterCriticalSection (Process.mailtab(Caller).lock);
+            Spinlocks.enterCriticalSection (Process.tableLock (Caller));
             Found := Process_Capabilities.Find_Any
               (Process.proctab(Caller).caps, Item.Entries (K).Source);
-            Spinlocks.exitCriticalSection (Process.mailtab(Caller).lock);
+            Spinlocks.exitCriticalSection (Process.tableLock (Caller));
             if Found.OK and then CT.Allowed (Found.Cap, Item.Entries (K)) then
                 Sent := CT.Sent_As (Found.Cap, Item.Entries (K));
                 if Platform_Pool.Delegating (Target, Sent) = Platform_Pool.Refused_Capacity then

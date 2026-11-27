@@ -39,7 +39,7 @@
 -- Assumed (not proved): Allocate_Page/Release_Page honour their contract
 -- (a fresh, page-aligned 4 KiB page, or OK = False); the caller serializes
 -- every operation on one table (the kernel holds the owner's table lock,
--- Process.tableLock, today its mailbox lock).
+-- Process.tableLock, its own lock since IPC revision 2 S2).
 -- Regression-tested: LRF reuse order and free-list completeness.
 --
 -- Instantiate from a unit with `pragma Ada_2022` (the kernel defaults to
@@ -567,7 +567,7 @@ is
 
     -- Bind (IPC-013 H1, review HC-2): occupied slot S is bound to the
     -- holder from now on; nothing else changes. The kernel binds under the
-    -- holder's mailbox lock in the same critical section as the lookup
+    -- holder's table lock in the same critical section as the lookup
     -- that authorises the use (a map, a route, a reservation, a
     -- registration), and Capability_Transfer checks it under the same lock
     -- when it stages a move: a handle is bound or in flight, never both

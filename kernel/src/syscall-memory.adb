@@ -671,6 +671,10 @@ package body Syscall.Memory is
             -- Same ordered mailbox locks used by cross-process publication.
             -- Pin both the authority table and destination incarnation until
             -- physical allocation, mapping and tracking publication complete.
+            Spinlocks.enterCriticalSection (Process.mailtab(First).lock);
+            if Last /= First then
+                Spinlocks.enterCriticalSection (Process.mailtab(Last).lock);
+            end if;
             Spinlocks.enterCriticalSection (Process.tableLock (First));
             if Last /= First then
                 Spinlocks.enterCriticalSection (Process.tableLock (Last));
@@ -691,6 +695,10 @@ package body Syscall.Memory is
                 Spinlocks.exitCriticalSection (Process.tableLock (Last));
             end if;
             Spinlocks.exitCriticalSection (Process.tableLock (First));
+            if Last /= First then
+                Spinlocks.exitCriticalSection (Process.mailtab(Last).lock);
+            end if;
+            Spinlocks.exitCriticalSection (Process.mailtab(First).lock);
         end;
     end handleAllocDma;
 

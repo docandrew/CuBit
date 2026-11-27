@@ -63,6 +63,8 @@ package body Process.IPC is
     -- releases its caller lock before the target-locked scheduling handoff.
     procedure lockMailboxes (A, B : ProcessID);
     procedure unlockMailboxes (A, B : ProcessID);
+    procedure lockTables (A, B : ProcessID);
+    procedure unlockTables (A, B : ProcessID);
 
     -- How an unanswered reply authority left its holder without an answer.
     type Reply_End is (Reply_Displaced, Reply_Closed, Reply_Holder_Exited);
@@ -1898,8 +1900,8 @@ package body Process.IPC is
     end replyCapacityOf;
 
     -- A reply's handles moved or copied into replyTo's table, the moves
-    -- out of the replier's (both mailbox locks held, the reply's delivery
-    -- already decided), working in scratch (a Transfer_Bundles.Reply_Page):
+    -- out of the replier's (both mailbox locks and both table locks held,
+    -- the reply's delivery already decided), working in scratch (a Transfer_Bundles.Reply_Page):
     -- its Handles are the handles in replyTo's table, also recorded in the
     -- caller's call page.
     procedure transferReply
@@ -2022,7 +2024,9 @@ package body Process.IPC is
             unlockMailboxes (mypid, replyTo);
             return Capability_ABI.Refusal_Word (Capability_ABI.Not_Permitted);
         end if;
+        lockTables (mypid, replyTo);
         transferReply (mypid, replyTo, page, scratch, entries, count, moved);
+        unlockTables (mypid, replyTo);
         if moved.Status = Process_Capabilities.Transfers.Entry_Refused then
             -- An entry may not be sent (or is bound to this process): the
             -- server keeps its reply authority and every handle.
@@ -2083,7 +2087,7 @@ package body Process.IPC is
         end if;
         -- The saved reply must accept handles; otherwise nothing is
         -- consumed (answer it normally).
-        Spinlocks.enterCriticalSection (mailtab(mypid).lock);
+        Spinlocks.enterCriticalSection (tableLock (mypid));
         found := Process_Capabilities.Find_Any (proctab(mypid).caps, handle);
         if not found.OK or else found.Cap.capType /= Capabilities.CAP_REPLY then
             Spinlocks.exitCriticalSection (tableLock (mypid));
@@ -2092,7 +2096,7 @@ package body Process.IPC is
         end if;
         reply := found.Cap;
         admitted := Capability_Install.Reply_Admits (reply);
-        Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+        Spinlocks.exitCriticalSection (tableLock (mypid));
         if not admitted.Admitted then
             return Capability_ABI.Refusal_Word (admitted.Why);
         end if;
@@ -2101,37 +2105,46 @@ package body Process.IPC is
             return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
         end if;
         lockMailboxes (mypid, lockedPID);
+        -- The saved reply (in this table) and both tables stay locked from
+        -- the check to the move and the reply's consumption.
+        lockTables (mypid, lockedPID);
         -- Both tables are stable now: the saved reply must still be there
         -- (a sibling may have answered or closed it) and answer lockedPID.
         found := Process_Capabilities.Find_Any (proctab(mypid).caps, handle);
         replyTargetOf (reply, replyTo, replyThread);
         if not found.OK or else found.Cap /= reply then
+            unlockTables (mypid, lockedPID);
             unlockMailboxes (mypid, lockedPID);
             return Capability_ABI.Refusal_Word
               (if found.OK then Capability_ABI.Wrong_Kind else found.Why);
         end if;
         if replyTo /= lockedPID or else mailtab(lockedPID).closed then
+            unlockTables (mypid, lockedPID);
             unlockMailboxes (mypid, lockedPID);
             return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
         end if;
         -- Delivery decided before anything moves (review HC-1), as above.
         callPageOf (reply, replyTo, replyThread, page, current);
         if not current then
+            unlockTables (mypid, lockedPID);
             unlockMailboxes (mypid, lockedPID);
             return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
         end if;
         if count > replyCapacityOf (page) then
+            unlockTables (mypid, lockedPID);
             unlockMailboxes (mypid, lockedPID);
             return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
         end if;
         transferReply (mypid, replyTo, page, scratch, entries, count, moved);
         if moved.Status = Process_Capabilities.Transfers.Entry_Refused then
             refusedAt := moved.At_Entry;
+            unlockTables (mypid, lockedPID);
             unlockMailboxes (mypid, lockedPID);
             return Capability_ABI.Refusal_Word (moved.Why);
         end if;
         -- The saved reply is consumed with this answer.
         Process_Capabilities.Close (proctab(mypid).caps, handle, removed, closed);
+        unlockTables (mypid, lockedPID);
         Spinlocks.exitCriticalSection (mailtab(mypid).lock);
         stampReply (moved, Process_Capabilities.Tables.To_Word (S.Handles (1)), stamped, flags);
         delivered := completeReplyLocked
@@ -2218,6 +2231,24 @@ package body Process.IPC is
         end if;
         Spinlocks.exitCriticalSection (mailtab(ProcessID'Min (A, B)).lock);
     end unlockMailboxes;
+
+    -- Two capability tables, ascending (after any mailbox lock, before
+    -- Process.lock: process.ads, tableLock).
+    procedure lockTables (A, B : ProcessID) is
+    begin
+        Spinlocks.enterCriticalSection (tableLock (ProcessID'Min (A, B)));
+        if A /= B then
+            Spinlocks.enterCriticalSection (tableLock (ProcessID'Max (A, B)));
+        end if;
+    end lockTables;
+
+    procedure unlockTables (A, B : ProcessID) is
+    begin
+        if A /= B then
+            Spinlocks.exitCriticalSection (tableLock (ProcessID'Max (A, B)));
+        end if;
+        Spinlocks.exitCriticalSection (tableLock (ProcessID'Min (A, B)));
+    end unlockTables;
 
     --  Body-local: only capSubmit may enqueue a resolved endpoint request.
     function submitResolvedEndpoint (dest  : ProcessID;
@@ -4314,8 +4345,10 @@ package body Process.IPC is
             -- handle bound to this process is refused here, in the same
             -- critical section as the bind it would race (review HC-2).
             Spinlocks.enterCriticalSection (mailtab(mypid).lock);
+            Spinlocks.enterCriticalSection (tableLock (mypid));
             Process_Capabilities.Transfers.Stage
               (proctab(mypid).caps, entries, count, P.Items, check);
+            Spinlocks.exitCriticalSection (tableLock (mypid));
             if not check.OK then
                 Spinlocks.exitCriticalSection (mailtab(mypid).lock);
                 Transfer_Bundles.Release (page);
@@ -4340,8 +4373,10 @@ package body Process.IPC is
                 -- deadline, an answer without a take, the server's death):
                 -- the moves are Live again here under the same words. It
                 -- allocates nothing, so it cannot fail.
+                Spinlocks.enterCriticalSection (tableLock (mypid));
                 Process_Capabilities.Transfers.Restore_Moves
                   (proctab(mypid).caps, entries, count);
+                Spinlocks.exitCriticalSection (tableLock (mypid));
             end if;
             -- Answered: a server's reply (whatever its label) or the
             -- kernel's (a deadline, the server gone); otherwise refused
@@ -4426,9 +4461,11 @@ package body Process.IPC is
                 entries : Capability_Transfer.Entry_Array
                   with Import, Address => P.Entries_At;
             begin
+                lockTables (mypid, requester);
                 Process_Capabilities.Transfers.Take
                   (proctab(requester).caps, proctab(mypid).caps,
                    entries, P.Entry_Count, P.Items, P.Handles, installed);
+                unlockTables (mypid, requester);
             end;
             if installed.Status /= Process_Capabilities.Transfers.Installed then
                 -- Still in flight: the server may make room and take again.
@@ -4650,8 +4687,10 @@ package body Process.IPC is
                 if item.msg.tag.ipc.Capability_Transferred
                   and then Capability_ABI.Is_Handle_Word (item.msg.authorityTag)
                 then
+                    Spinlocks.enterCriticalSection (tableLock (pid));
                     Process_Capabilities.Close
                       (proctab(pid).caps, item.msg.authorityTag, removed, closed);
+                    Spinlocks.exitCriticalSection (tableLock (pid));
                 end if;
             end loop;
         end;
@@ -4669,6 +4708,10 @@ package body Process.IPC is
     begin
         for p in ProctabRange loop
             Spinlocks.enterCriticalSection (mailtab(p).lock);
+            -- The dying table is walked below (its reply capabilities).
+            if p = pid then
+                Spinlocks.enterCriticalSection (tableLock (pid));
+            end if;
             Spinlocks.enterCriticalSection (lock);
             if p = pid or else proctab(p).admitted then
                 t := mainThreadOf (pid);
@@ -4848,6 +4891,9 @@ package body Process.IPC is
                 end if;
             end if;
             Spinlocks.exitCriticalSection (lock);
+            if p = pid then
+                Spinlocks.exitCriticalSection (tableLock (pid));
+            end if;
             Spinlocks.exitCriticalSection (mailtab(p).lock);
         end loop;
         -- Calls its threads were making with handles (IPC-013 H1): the
