@@ -58,7 +58,10 @@ package body Devmgr_Launches is
          when H.ABI.Target_Gone         => "target gone",
          when H.ABI.Not_Accepted        => "not accepted",
          when H.ABI.Invalid_Argument    => "invalid argument",
-         when H.ABI.Not_Permitted       => "not permitted");
+         when H.ABI.Not_Permitted       => "not permitted",
+         when H.ABI.Named_Twice         => "named twice",
+         when H.ABI.In_Flight           => "in flight",
+         when H.ABI.Bound_To_Holder     => "bound to its holder");
    function Text (Outcome : SB.Mint_Outcome) return String is
      (case Outcome is
          when SB.Granted           => "granted",
@@ -401,7 +404,7 @@ package body Devmgr_Launches is
          if Late (S).Way = LIL.Saved_Reply then
             declare
                Sent : constant IPC.Reply_Result := IPC.Reply_Saved_With
-                 (Late_Replies (S), Answer (LI.Introduced), Late_Copy (Late (S), Service));
+                 (Late_Replies (S), Answer (LI.Introduced), [IPC.Copied (Late_Copy (Late (S), Service))]);
             begin
                CuBit.Messages.debugPrint
                  ("devmgr: pid" & CuBit.Process_IDs.Text.Image (CuBit.Process_IDs.From_Word (Late (S).Holder)) &
@@ -439,7 +442,8 @@ package body Devmgr_Launches is
       then
          declare
             Sent : constant IPC.Reply_Result := IPC.Reply_With
-              (From, Answer (LI.Introduced), Late_Copy (Late (S), Service_Of (Unsigned_32 (Late (S).Role))));
+              (From, Answer (LI.Introduced),
+               [IPC.Copied (Late_Copy (Late (S), Service_Of (Unsigned_32 (Late (S).Role))))]);
          begin
             if Sent.Outcome = IPC.Refused then
                Ignore := CuBit.Messages.reply (From, Answer (LI.Withdrawn));

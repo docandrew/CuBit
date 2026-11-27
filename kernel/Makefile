@@ -488,6 +488,20 @@ test-capability-install:
 prove-capability-install:
 	bash ../tests/capability-install/run.sh --prove
 
+# IPC-013 H1: handles in messages (moved or copied, all or nothing): hosted
+# tests, and the level-2 proof (--prove; run it under systemd-run
+# MemoryMax=24G). The removed-ABI guard: no removed system call, form or
+# binding comes back, and the system call count only goes down.
+.PHONY : test-capability-transfer prove-capability-transfer test-removed-abi test-ipc-model
+test-capability-transfer:
+	bash ../tests/capability-transfer/run.sh
+prove-capability-transfer:
+	bash ../tests/capability-transfer/run.sh --prove
+test-removed-abi:
+	bash ../tests/removed-abi/check.sh
+	bash ../tests/removed-abi/library-only.sh --check
+test-ipc-model: test-removed-abi test-capability-install test-capability-transfer
+
 prove-capability-tables:
 	$(ALR) gnatprove -P../tests/capability-tables/tables.gpr -u test_tables.ads \
 		--level=2 --report=all --checks-as-errors=on -j2

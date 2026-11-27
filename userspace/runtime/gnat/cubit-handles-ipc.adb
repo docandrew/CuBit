@@ -225,73 +225,167 @@ package body CuBit.Handles.IPC is
       return (OK => True, Value => K.To_Notification (Item.Word));
    end Accept_Notification;
 
+   ---------------------------------------------------------------------------
+   --  Handles in messages
+   ---------------------------------------------------------------------------
+   function Moved_Word (Word : Unsigned_64) return Sent_Handle;
+   function Moved_Word (Word : Unsigned_64) return Sent_Handle is
+     ((Words => [ABI.Source => Word, others => 0]));
+
+   function Moved (Item : Endpoint) return Sent_Handle is (Moved_Word (K.Word (Item)));
+   function Moved (Item : Process) return Sent_Handle is (Moved_Word (K.Word (Item)));
+   function Moved (Item : Device_Memory) return Sent_Handle is (Moved_Word (K.Word (Item)));
+   function Moved (Item : IO_Ports) return Sent_Handle is (Moved_Word (K.Word (Item)));
+   function Moved (Item : Interrupt) return Sent_Handle is (Moved_Word (K.Word (Item)));
+   function Moved (Item : Notification) return Sent_Handle is (Moved_Word (K.Word (Item)));
+   function Moved (Item : Scheduling) return Sent_Handle is (Moved_Word (K.Word (Item)));
+
+   function Moved (Item : Carried) return Sent_Handle is (Moved_Word (Item.Word));
+
+   function Copied (Copy : Derivation) return Sent_Handle is
+      Words : ABI.Derivation := K.Derivation_Words (Copy);
+   begin
+      Words (ABI.Flags) := Words (ABI.Flags) or ABI.Copy_Handle;
+      return (Words => Words);
+   end Copied;
+
+   --  A Capability_ABI.Transfer_List, as the kernel reads and writes it.
+   type Entry_List is array (Handle_Index) of ABI.Derivation;
+   type Transfer_List is record
+      Header  : ABI.Transfer_Header := [others => 0];
+      Entries : Entry_List := [others => [others => 0]];
+      Words   : Handle_Words := [others => 0];
+   end record
+     with Size => ABI.Transfer_List_Bytes * 8;
+   for Transfer_List use record
+      Header  at 0 range 0 .. ABI.Transfer_Header_Bytes * 8 - 1;
+      Entries at ABI.Transfer_Entries_Offset
+        range 0 .. Max_Message_Handles * ABI.Derivation_Bytes * 8 - 1;
+      Words   at ABI.Transfer_Words_Offset
+        range 0 .. Max_Message_Handles * ABI.Word_Bytes * 8 - 1;
+   end record;
+
+   function List_Of (Handles : Sent_Handles; Capacity : Handle_Count) return Transfer_List;
+   function Received_Of (List : Transfer_List) return Received_Handles;
+   function Reply_Result_Of (Result : Unsigned_64; List : Transfer_List) return Reply_Result;
+
+   function List_Of (Handles : Sent_Handles; Capacity : Handle_Count) return Transfer_List is
+      List : Transfer_List;
+   begin
+      List.Header (ABI.Sent_Count) := Unsigned_64 (Handles'Length);
+      List.Header (ABI.Take_Capacity) := Unsigned_64 (Capacity);
+      for K in Handles'Range loop
+         List.Entries (K - Handles'First + 1) := Handles (K).Words;
+      end loop;
+      return List;
+   end List_Of;
+
+   function Received_Of (List : Transfer_List) return Received_Handles is
+      Count : constant Unsigned_64 := List.Header (ABI.Received_Count);
+      Code  : constant Unsigned_64 := List.Header (ABI.Refusal_Code);
+   begin
+      if Count in 1 .. Max_Message_Handles then
+         return (Count => Handle_Count (Count), Words => List.Words, Why => ABI.Not_Accepted);
+      end if;
+      return (Count => 0, Words => [others => 0],
+              Why => (if ABI.Is_Refusal_Word (Code) then ABI.To_Refusal (Code)
+                      else ABI.Not_Accepted));
+   end Received_Of;
+
+   function Carried_At (Item : Received_Handles; K : Handle_Index) return Carried is
+     (if Item.Count = 0 then (Kind => Refused, Why => Item.Why)
+      elsif K > Item.Count then (Kind => Absent)
+      else (Kind => Present, Word => Item.Words (K)));
+
+   function Reply_Result_Of (Result : Unsigned_64; List : Transfer_List) return Reply_Result is
+      Why : Refusal;
+      At_Entry : constant Unsigned_64 := List.Header (ABI.Refused_Entry);
+   begin
+      if ABI.Is_Handle_Word (Result) then
+         return (Outcome => Transferred);
+      end if;
+      Why := K.Refusal_Of (Result);
+      if Why in ABI.Limit_Reached | ABI.Table_Full | ABI.Out_Of_Memory then
+         return (Outcome => Delivered_Refused, Why => Why, Refused_Entry => 0);
+      end if;
+      return (Outcome => Refused, Why => Why,
+              Refused_Entry => (if At_Entry <= Max_Message_Handles
+                                then Handle_Count (At_Entry) else 0));
+   end Reply_Result_Of;
+
    function Reply_With
      (Requester : CuBit.Messages.Process_ID;
       Msg       : Message;
-      Copy      : Derivation) return Reply_Result
+      Handles   : Sent_Handles) return Reply_Result
    is
-      Words  : aliased ABI.Derivation := K.Derivation_Words (Copy);
+      List   : aliased Transfer_List := List_Of (Handles, 0);
       Answer : aliased Message := Msg;
       Result : constant Unsigned_64 :=
-        K.Call (K.Reply_With_Capability, CuBit.Messages.To_Word (Requester),
-                Address_Word (Answer'Address), Address_Word (Words'Address));
-      Why    : Refusal;
+        K.Call (K.Reply_With_Handles, CuBit.Messages.To_Word (Requester),
+                Address_Word (Answer'Address), Address_Word (List'Address),
+                ABI.Reply_Target'Enum_Rep (ABI.Current_Reply));
    begin
-      if ABI.Is_Handle_Word (Result) then
-         return (Outcome => Transferred);
-      end if;
-      Why := K.Refusal_Of (Result);
-      if Why in ABI.Limit_Reached | ABI.Table_Full | ABI.Out_Of_Memory then
-         return (Outcome => Delivered_Refused, Why => Why);
-      end if;
-      return (Outcome => Refused, Why => Why);
+      return Reply_Result_Of (Result, List);
    end Reply_With;
 
    function Reply_Saved_With
-     (Item : Reply; Msg : Message; Copy : Derivation) return Reply_Result
+     (Item : Reply; Msg : Message; Handles : Sent_Handles) return Reply_Result
    is
-      Words  : aliased ABI.Derivation := K.Derivation_Words (Copy);
+      List   : aliased Transfer_List := List_Of (Handles, 0);
       Answer : aliased Message := Msg;
       Result : constant Unsigned_64 :=
-        K.Call (K.Reply_Saved_With_Capability, K.Word (Item),
-                Address_Word (Answer'Address), Address_Word (Words'Address));
-      Why    : Refusal;
+        K.Call (K.Reply_With_Handles, K.Word (Item),
+                Address_Word (Answer'Address), Address_Word (List'Address),
+                ABI.Reply_Target'Enum_Rep (ABI.Saved_Reply));
    begin
-      if ABI.Is_Handle_Word (Result) then
-         return (Outcome => Transferred);
-      end if;
-      Why := K.Refusal_Of (Result);
-      if Why in ABI.Limit_Reached | ABI.Table_Full | ABI.Out_Of_Memory then
-         return (Outcome => Delivered_Refused, Why => Why);
-      end if;
-      return (Outcome => Refused, Why => Why);
+      return Reply_Result_Of (Result, List);
    end Reply_Saved_With;
 
-   function Call_Offering
+   function Call_With
      (Target   : Endpoint;
       Msg      : in out Message;
       Deadline : Unsigned_64;
-      Offer    : Derivation) return MessageTag
+      Handles  : Sent_Handles;
+      Capacity : Handle_Count) return Call_Result
    is
-      Words : aliased ABI.Derivation := K.Derivation_Words (Offer);
+      List : aliased Transfer_List := List_Of (Handles, Capacity);
+      Tag  : constant MessageTag :=
+        Word_Tag (K.Call (K.Call_With_Handles, K.Word (Target),
+                          Address_Word (Msg'Address), Address_Word (List'Address),
+                          Deadline));
+      At_Entry : constant Unsigned_64 := List.Header (ABI.Refused_Entry);
+      Answered : constant Boolean :=
+        List.Header (ABI.Outcome) = ABI.Call_Outcome'Enum_Rep (ABI.Answered);
    begin
-      return Word_Tag (K.Call (K.Call_Offering_Capability, K.Word (Target),
-                               Address_Word (Msg'Address), Address_Word (Words'Address),
-                               Deadline));
-   end Call_Offering;
+      --  Answered (the kernel says so, never the tag): Refusal_Code is 0
+      --  when the server took the handles and Not_Accepted when they are
+      --  still this process's.
+      return (Tag           => Tag,
+              Received      => Received_Of (List),
+              Refused_Entry => (if At_Entry <= Max_Message_Handles
+                                then Handle_Count (At_Entry) else 0),
+              Answered      => Answered,
+              Sent_Taken    => Answered
+                               and then Handles'Length > 0
+                               and then List.Header (ABI.Refusal_Code) = 0);
+   end Call_With;
 
    function Offers (Request : Message) return Boolean is
      (Request.tag.ipc.Capability_Offered);
 
-   function Accept_Offered (Requester : CuBit.Messages.Process_ID) return Carried is
+   function Take_Offered
+     (Requester : CuBit.Messages.Process_ID;
+      Capacity  : Handle_Count := Max_Message_Handles) return Received_Handles
+   is
+      List   : aliased Transfer_List := List_Of ([], Capacity);
       Result : constant Unsigned_64 :=
         K.Call (K.Wait, Wait_ABI.Offered_Sources, Wait_ABI.Now,
-                CuBit.Messages.To_Word (Requester));
+                CuBit.Messages.To_Word (Requester), Address_Word (List'Address));
    begin
-      if ABI.Is_Handle_Word (Result) then
-         return (Kind => Present, Word => Result);
+      if not ABI.Is_Handle_Word (Result) then
+         return (Count => 0, Words => [others => 0], Why => K.Refusal_Of (Result));
       end if;
-      return (Kind => Refused, Why => K.Refusal_Of (Result));
-   end Accept_Offered;
+      return Received_Of (List);
+   end Take_Offered;
 
 end CuBit.Handles.IPC;

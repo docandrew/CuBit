@@ -2315,9 +2315,9 @@ procedure main is
       Request.tag := (label => SX.Available, length => SX.Request_Words,
                       protocol => 0, ipc => <>, reserved => 0);
       Request.words (SX.Role_Word) := Role;
-      Tag := HIPC.Call_Offering
+      Tag := HIPC.Call_With
         (PH.Device_Manager, Request, CuBit.Messages.Wait_Forever,
-         Copy (Service, Read_Write_Grant));
+         (1 => HIPC.Copied (Copy (Service, Read_Write_Grant))), 0).Tag;
       if Tag.label /= SX.Reply_OK then
          debugPrint ("procmgr: devmgr did not take a service endpoint" & LF);
       end if;
@@ -2393,7 +2393,7 @@ procedure main is
             else
                declare
                   Sent : constant HIPC.Reply_Result := HIPC.Reply_Saved_With
-                    (Late_Replies (S), lateAnswer (LI.Introduced), lateCopy (D, Service));
+                    (Late_Replies (S), lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (D, Service))]);
                begin
                   if Sent.Outcome = HIPC.Transferred then
                      Warnings.Inform ("procmgr: pid" & Image (Holder) & " introduced late to role" &
@@ -2466,7 +2466,8 @@ procedure main is
       if Valid (Service) and then not Introduce_When_Registered (Late (S).Role) then
          declare
             Sent : constant HIPC.Reply_Result :=
-              HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), lateCopy (Late (S), Service));
+              HIPC.Reply_With
+                (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (Late (S), Service))]);
          begin
             if Sent.Outcome = HIPC.Refused then
                Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
@@ -5561,9 +5562,9 @@ procedure main is
             Attachment.words (0) := To_Word (newPID);
             --  Badged: the worker accepts only requests carrying this tag
             --  from the registered Config (Config_Worker_Startup).
-            Attachment.tag := HIPC.Call_Offering
+            Attachment.tag := HIPC.Call_With
               (PH.Config, Attachment, CuBit.Messages.Wait_Forever,
-               Badged (Child.Mailbox, H.Read_Write, Config_Worker_Startup.Worker_Request_Tag));
+               (1 => HIPC.Copied (Badged (Child.Mailbox, H.Read_Write, Config_Worker_Startup.Worker_Request_Tag))), 0).Tag;
             if Attachment.tag.label /= REPLY_OK or Attachment.tag.length /= 1
               or Attachment.tag.protocol /= 0 or Attachment.tag.reserved /= 0
               or Attachment.words /= [0, 0, 0, 0]
@@ -6535,7 +6536,7 @@ procedure main is
          Result := HIPC.Reply_With
            (sender, handleAnswer (LH.Done, To_Word (Target), Debug_ABI.Kind_Word (Facts.Kind),
                                   Length => 3),
-            HD.Copy (Minted.Handle, Facts.Kind, (Read => True, others => False)));
+            [HIPC.Copied (HD.Copy (Minted.Handle, Facts.Kind, (Read => True, others => False)))]);
          if Result.Outcome = HIPC.Transferred then
             Warnings.Inform ("procmgr: debug: " & debugKindName (Facts.Kind) & " on " &
                              processName (Target) & " pid" & Image (Target) & " minted for " &
@@ -6685,7 +6686,7 @@ procedure main is
                   Result := HIPC.Reply_With
                     (sender, handleAnswer (LH.Done, LH.Word_Of (Rights), To_Word (Item.Child),
                                            Length => 3),
-                     Badged (PH.Self_Grantable, Read_Write_Grant, LH.Tag_Of (New_Serial)));
+                     [HIPC.Copied (Badged (PH.Self_Grantable, Read_Write_Grant, LH.Tag_Of (New_Serial)))]);
                   if Result.Outcome /= HIPC.Transferred then
                      forgetIssuance (New_Serial);
                   end if;
@@ -6969,10 +6970,11 @@ procedure main is
       end if;
       if servingDeferred then
          Result := HIPC.Reply_Saved_With
-           (Deferred_Answer, Answer, Badged (PH.Self_Grantable, Read_Write_Grant, LH.Tag_Of (Serial)));
+           (Deferred_Answer, Answer,
+            [HIPC.Copied (Badged (PH.Self_Grantable, Read_Write_Grant, LH.Tag_Of (Serial)))]);
       else
          Result := HIPC.Reply_With
-           (dest, Answer, Badged (PH.Self_Grantable, Read_Write_Grant, LH.Tag_Of (Serial)));
+           (dest, Answer, [HIPC.Copied (Badged (PH.Self_Grantable, Read_Write_Grant, LH.Tag_Of (Serial)))]);
       end if;
       if Result.Outcome = HIPC.Transferred then
          Deferred_Answer := H.No_Reply;
@@ -8800,8 +8802,10 @@ procedure main is
             if Known /= 0 and then Valid (Records.Values (Known).Mailbox) then
                Given := HIPC.Reply_With
                  (sender, Reply_Message,
-                  Badged (Records.Values (Known).Mailbox, H.Rights'(Write | Grant => True, others => False),
-                          Spec.Sink_Badge));
+                  (1 => HIPC.Copied
+                          (Badged (Records.Values (Known).Mailbox,
+                                   H.Rights'(Write | Grant => True, others => False),
+                                   Spec.Sink_Badge))));
             end if;
             if Known = 0 or else not Valid (Records.Values (Known).Mailbox)
               or else Given.Outcome = HIPC.Refused

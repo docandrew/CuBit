@@ -69,9 +69,8 @@ is
         SYSCALL_PUBLISH,
         SYSCALL_CLOSE_HANDLE,
         SYSCALL_INSTALL_CAPABILITY,
-        SYSCALL_REPLY_WITH_CAPABILITY,
-        SYSCALL_CALL_OFFERING_CAPABILITY,
-        SYSCALL_REPLY_SAVED_WITH_CAPABILITY,
+        SYSCALL_REPLY_WITH_HANDLES,
+        SYSCALL_CALL_WITH_HANDLES,
         SYSCALL_DERIVE_CAPABILITY,
         SYSCALL_RESERVE_OWNED_REGION,
         SYSCALL_CHANGE_OWNED_RANGE,
@@ -118,17 +117,19 @@ is
         -- (SET_WELL_KNOWN).
         SYSCALL_PUBLISH         => 135,
         -- CAP-002 (docs/capability-handles.md): give up a handle; place a
-        -- narrowed copy in a child through its CSPACE; answer a request
-        -- that accepts one with a capability; offer one with a call (the
-        -- server takes it explicitly or not at all). Retired: 72 and 120 (policy
-        -- mint), 121 (delegate endpoint), 136 (restore reply).
+        -- narrowed copy in a child through its CSPACE. Retired: 72 and 120
+        -- (policy mint), 121 (delegate endpoint), 136 (restore reply).
         SYSCALL_CLOSE_HANDLE          => 137,
         SYSCALL_INSTALL_CAPABILITY    => 138,
-        SYSCALL_REPLY_WITH_CAPABILITY => 139,
-        -- A call that offers one capability, and the server taking it.
-        SYSCALL_CALL_OFFERING_CAPABILITY  => 140,
-        -- REPLY_WITH_CAPABILITY for a saved reply.
-        SYSCALL_REPLY_SAVED_WITH_CAPABILITY => 142,
+        -- Handles in messages (IPC-013 H1, Capability_ABI.Transfer_List): a
+        -- reply carrying up to Max_Message_Handles handles, moved or copied,
+        -- to the current or a saved request; a call carrying them (the
+        -- server takes them with WAIT's Offered form). They replace the
+        -- one-capability REPLY_WITH_CAPABILITY and CALL_OFFERING_CAPABILITY
+        -- in place; 142 (REPLY_SAVED_WITH_CAPABILITY) is removed, folded
+        -- into 139 by its Reply_Target.
+        SYSCALL_REPLY_WITH_HANDLES    => 139,
+        SYSCALL_CALL_WITH_HANDLES     => 140,
         -- A derivation of one of the caller's capabilities in its own table.
         SYSCALL_DERIVE_CAPABILITY => 143,
         -- The one wait (ABI-002 slice 2, Wait_ABI): RECEIVE (17),

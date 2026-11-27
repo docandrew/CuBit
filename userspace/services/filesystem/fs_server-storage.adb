@@ -211,7 +211,7 @@ package body Fs_Server.Storage is
       System_Disk := msg.words (2) = Fs_Attachments.System_Disk;
       declare
          Offered : constant CuBit.Handles.IPC.Accepted_Endpoint :=
-           CuBit.Handles.IPC.Accept_Endpoint (CuBit.Handles.IPC.Accept_Offered (sender));
+           CuBit.Handles.IPC.Accept_Endpoint (CuBit.Handles.IPC.Carried_At (CuBit.Handles.IPC.Take_Offered (sender, 1), 1));
       begin
          if Offered.OK then
             if Device = Fs_Attachments.Device_Code (Fs_Attachments.Optical_Device) then

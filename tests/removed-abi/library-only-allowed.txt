@@ -94,7 +94,6 @@ tests/intel-gpu/buffer-memory-fixture/cubit-monotonic.adb
 tests/intel-gpu/ggtt-fixture/cubit-monotonic.adb
 tests/intel-gpu/ggtt-fixture/fixture_messages.adb
 tests/intel-gpu/ggtt-fixture/fixture_messages.ads
-tests/intel-gpu/native/accounting_check.adb
 tests/intel-gpu/native/allocation_ipc_check.adb
 tests/intel-gpu/native/client_quota_check.adb
 tests/intel-gpu/native/dma_retention_check.adb
@@ -120,7 +119,6 @@ tests/ui-repair-hit-map/native-menu/main.adb
 tests/userspace-allocator/cubit/cualloc-bench.c
 userspace/allocator/process/cualloc_native.adb
 userspace/apps/avx-check/main.adb
-userspace/apps/bench-ipc-client/main.adb
 userspace/apps/bench-ipc-server/main.adb
 userspace/apps/capability-test/main.adb
 userspace/apps/clock-check/main.adb

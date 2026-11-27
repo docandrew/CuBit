@@ -2296,7 +2296,7 @@ procedure main is
                    (if System_Disk then Fs_Attachments.System_Disk else Fs_Attachments.Data_Disk), 0]);
       Reply : MessageTag;
    begin
-      Reply := IPC.Call_Offering (Filesystem_Endpoint, Request, Deadline, Copy);
+      Reply := IPC.Call_With (Filesystem_Endpoint, Request, Deadline, [IPC.Copied (Copy)], 0).Tag;
       return (case Ending_Of (Reply) is
                 when Call_Answered =>
                   (if Reply.label = REPLY_OK then Devmgr_USB_Disks.Answered_OK
@@ -2319,8 +2319,8 @@ procedure main is
       if not H.Valid (Filesystem_Endpoint) then
          return False;
       end if;
-      Reply := IPC.Call_Offering
-        (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever, Copy);
+      Reply := IPC.Call_With
+        (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever, [IPC.Copied (Copy)], 0).Tag;
       if Reply.label /= REPLY_OK then
          debugPrint ("devmgr: filesystem refused a block device" & LF);
          return False;
@@ -2396,7 +2396,8 @@ procedure main is
    is
       Result : constant IPC.Reply_Result := IPC.Reply_With
         (From, (tag => (label => REPLY_OK, length => Length,
-                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => Words), Copy);
+                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => Words),
+         [IPC.Copied (Copy)]);
    begin
       case Result.Outcome is
          when IPC.Transferred => return True;
@@ -3143,7 +3144,7 @@ procedure main is
            (From, (tag => (label => CMOS_Wire.Reply_Label,
                      length => CMOS_Wire.Reply_Words, protocol => 0, ipc => <>, reserved => 0),
                    authorityTag => 0, words => [Frame (0), Frame (1), Frame (2), Frame (3)]),
-            H.Narrowed (Root.IO_Ports_Root, Read_Write_Grant, CMOS_Wire.First_Port, 2));
+            [IPC.Copied (H.Narrowed (Root.IO_Ports_Root, Read_Write_Grant, CMOS_Wire.First_Port, 2))]);
       begin
          case Delivery.Outcome is
             when IPC.Transferred => debugPrint ("devmgr: cmos bootstrap grant sent ports70/71" & LF);
@@ -5401,7 +5402,7 @@ procedure main is
       if FDX.Granted (A.Answer) and then H.Valid (A.Grant) then
          declare
             Result : constant IPC.Reply_Result :=
-              IPC.Reply_With (From, Msg, H.Copy (A.Grant, H.Read_Write));
+              IPC.Reply_With (From, Msg, [IPC.Copied (H.Copy (A.Grant, H.Read_Write))]);
          begin
             case Result.Outcome is
                when IPC.Transferred => null;
@@ -5954,7 +5955,7 @@ procedure main is
          declare
             Result : constant IPC.Reply_Result :=
               IPC.Reply_With (From, Reply_Message (PX.Granted),
-                              H.Copy (Devmgr_Authority.Platform_Pool_Root, H.Read_Write));
+                              [IPC.Copied (H.Copy (Devmgr_Authority.Platform_Pool_Root, H.Read_Write))]);
          begin
             case Result.Outcome is
                when IPC.Transferred =>
@@ -7462,7 +7463,9 @@ procedure main is
       end if;
       Request.tag := (label => GA.OP_GPIO_ADMIT_SINK, length => 0,
                       protocol => Protocol_Flags (GA.Protocol_Version), ipc => <>, reserved => 0);
-      Tag := IPC.Call_Offering (Target, Request, Now + HID_Sink_Admission_Ms, H.Copy (Sink, H.Write_Only));
+      Tag := IPC.Call_With
+        (Target, Request, Now + HID_Sink_Admission_Ms,
+         [IPC.Copied (H.Copy (Sink, H.Write_Only))], 0).Tag;
       declare
          Words : GPIO_Control_Wire.Message_Words (0 .. Natural (Tag.length) - 1);
       begin
@@ -9228,7 +9231,7 @@ begin
             Offered : IPC.Accepted_Endpoint;
          begin
             if Role in DRIVER_LOGSTORE | DRIVER_DESKTOP and then IPC.Offers (msg) then
-               Taken := IPC.Accept_Offered (from);
+               Taken := IPC.Carried_At (IPC.Take_Offered (from, 1), 1);
                Offered := IPC.Accept_Endpoint (Taken);
                if Offered.OK then
                   if Role = DRIVER_LOGSTORE then
@@ -9326,7 +9329,8 @@ begin
                   declare
                      Result : constant IPC.Reply_Result := IPC.Reply_With
                        (from, CuBit.Channels.Introduction_Reply,
-                        H.Badged (Desktop_Endpoint, Read_Write_Grant, CuBit.Input.Source_Ring_Tag));
+                        [IPC.Copied (H.Badged (Desktop_Endpoint, Read_Write_Grant,
+                                               CuBit.Input.Source_Ring_Tag))]);
                   begin
                      Replied := Result.Outcome /= IPC.Refused;
                   end;
@@ -9356,7 +9360,7 @@ begin
                        (from, (tag => (label => GP.Desktop_Binding_Label, length => 4,
                                        protocol => 0, ipc => <>, reserved => 0),
                                authorityTag => 0, words => [0, 1, 0, 0]),
-                        H.Copy (Desktop_Endpoint, H.Read_Write));
+                        [IPC.Copied (H.Copy (Desktop_Endpoint, H.Read_Write))]);
                   begin
                      Replied := Result.Outcome /= IPC.Refused;
                      GPU_Viewer_Desktop_Bound := Result.Outcome = IPC.Transferred;

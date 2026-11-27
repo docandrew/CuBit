@@ -31,6 +31,8 @@ with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Control;
 with CuBit.Handles.Debug;
+with CuBit.Handles.IPC;
+with CuBit.Messages;
 with CuBit.Handles.Test_Consoles;
 with CuBit.Process_Calls;
 with CuBit.Process_IDs;
@@ -41,6 +43,9 @@ procedure Main is
    package HC renames CuBit.Handles.Control;
    package HD renames CuBit.Handles.Debug;
    package D renames Debug_ABI;
+   package IPC renames CuBit.Handles.IPC;
+   --  The deadline of the move that must be refused before it is sent.
+   Move_Ms : constant Unsigned_64 := 1_000;
    package ST renames CuBit.Startup_Tables;
    use type D.Debug_Kind;
 
@@ -306,6 +311,21 @@ begin
                Check (Mapped_Word = Marker, "the view shows the target's bytes");
                R := HD.Map_View (S, Load_Address, Slice, 1);
                Check (HD.Outcome_Is (R, D.Occupied), "a second view on one page is Occupied");
+               --  IPC-013 H1 (review HC-2): a session that maps views is
+               --  bound to this process: a message moving it is refused
+               --  at its entry, before any target is looked at.
+               declare
+                  use type CuBit.Handles.ABI.Refusal;
+                  Msg    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+                  Moving : constant IPC.Call_Result := IPC.Call_With
+                    (CuBit.Handles.No_Endpoint, Msg, CuBit.Messages.Deadline_After (Move_Ms),
+                     [IPC.Moved ((Kind => IPC.Present, Word => HD.Word (S)))], 0);
+               begin
+                  Check (not Moving.Answered and then Moving.Refused_Entry = 1
+                         and then Moving.Received.Why = CuBit.Handles.ABI.Bound_To_Holder
+                         and then HD.Outcome_Is (HD.Call (S, D.Describe), D.Done),
+                         "a session with a view is bound to this process: its move is refused");
+               end;
                --  The kernel never reaches the aperture: as a source (a
                --  console write of the view's bytes) or a destination.
                Written := CuBit.Process_Calls.Write_Console

@@ -160,7 +160,7 @@ procedure Main is
       else
          declare
             Taken : constant CuBit.Handles.IPC.Accepted_Endpoint :=
-              CuBit.Handles.IPC.Accept_Endpoint (CuBit.Handles.IPC.Accept_Offered (From));
+              CuBit.Handles.IPC.Accept_Endpoint (CuBit.Handles.IPC.Carried_At (CuBit.Handles.IPC.Take_Offered (From, 1), 1));
          begin
             if Taken.OK then
                Sink := Taken.Value;

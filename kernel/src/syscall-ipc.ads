@@ -41,18 +41,15 @@ is
                               arg4, arg5 : Unsigned_64;
                               retval     : out Unsigned_64);
 
-    -- REPLY_WITH_CAPABILITY: arg0 = requester identity, arg1 = reply
-    -- message address, arg2 = Capability_ABI.Derivation address. Returns the
-    -- handle word in the requester's table, or a refusal code.
-    procedure handleReplyWithCap (callerPID : Process.ProcessID;
-                                  arg0, arg1, arg2 : Unsigned_64;
-                                  retval : out Unsigned_64);
-
-    -- REPLY_SAVED_WITH_CAPABILITY: arg0 = saved reply handle, arg1 = reply
-    -- message address, arg2 = Capability_ABI.Derivation address.
-    procedure handleReplySavedWithCap (callerPID : Process.ProcessID;
-                                       arg0, arg1, arg2 : Unsigned_64;
-                                       retval : out Unsigned_64);
+    -- REPLY_WITH_HANDLES (IPC-013 H1): arg0 = the requester's identity
+    -- (Capability_ABI.Current_Reply) or a saved reply's handle (Saved_Reply),
+    -- arg1 = reply message address, arg2 = Capability_ABI.Transfer_List
+    -- address, arg3 = the Capability_ABI.Reply_Target. Returns the first
+    -- handle's word in the requester's table, or a refusal code (the list's
+    -- Refused_Entry names an entry it is about).
+    procedure handleReplyWithHandles (callerPID : Process.ProcessID;
+                                      arg0, arg1, arg2, arg3 : Unsigned_64;
+                                      retval : out Unsigned_64);
 
     -- SEND_EVENT: arg6 = the authority handle (a notification with
     -- RIGHT_READ covering a role the destination is registered for, or an

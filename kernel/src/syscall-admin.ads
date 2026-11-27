@@ -35,11 +35,12 @@ is
                              arg0, arg1, arg2 : Unsigned_64;
                              retval     : out Unsigned_64);
 
-    -- CALL_OFFERING_CAPABILITY: arg0 = endpoint handle, arg1 = message
-    -- address (the reply comes back there), arg2 = address of a
-    -- Capability_ABI.Derivation (the offer), arg3 = deadline. The reply tag,
-    -- or NULL_TAG when the endpoint or the derivation is refused.
-    procedure handleCapCallOffering (callerPID : Process.ProcessID;
+    -- CALL_WITH_HANDLES (IPC-013 H1): arg0 = endpoint handle, arg1 =
+    -- message address (the reply comes back there), arg2 = address of a
+    -- Capability_ABI.Transfer_List (the handles sent; the reply's handle
+    -- words come back in it), arg3 = deadline. The reply tag, or NULL_TAG
+    -- when the endpoint or the list is refused (the list says why).
+    procedure handleCallWithHandles (callerPID : Process.ProcessID;
                                      arg0, arg1, arg2, arg3 : Unsigned_64;
                                      retval : out Unsigned_64);
 

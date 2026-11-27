@@ -179,47 +179,119 @@ package CuBit.Handles.IPC is
    function Accept_Interrupt (Item : Carried) return Accepted_Interrupt;
    function Accept_Notification (Item : Carried) return Accepted_Notification;
 
-   --  Answer the request just received from Requester with a copy of one of
-   --  this process's capabilities. Refused when the request did not accept
-   --  one (Not_Accepted: the reply authority is kept, answer normally), or
-   --  the copy would amplify. Transferred when the copy was placed in the
-   --  requester's table and the reply delivered; Delivered_Refused when the
-   --  requester's table refused it (the reply still went, saying why).
+   ---------------------------------------------------------------------------
+   --  Handles in messages (IPC-013 H1). A call or a reply carries up to
+   --  Max_Message_Handles handles. Each is MOVED (it leaves this process's
+   --  table when the message is accepted) or COPIED (Copy: the source needs
+   --  Grant, and the copy can only keep or narrow it). All or nothing: a
+   --  message goes with every handle it names or with none, and the result
+   --  says which entry was refused and why. Nothing enters a table unasked:
+   --  a reply carries handles only to a call that takes them (Capacity), a
+   --  server takes a call's handles explicitly (Take_Offered), or, however
+   --  the call ends without a take, they are the caller's again under the
+   --  same words (Call_Result.Sent_Taken).
+   ---------------------------------------------------------------------------
+   Max_Message_Handles : constant := ABI.Max_Message_Handles;
+   subtype Handle_Count is Natural range 0 .. Max_Message_Handles;
+   subtype Handle_Index is Handle_Count range 1 .. Max_Message_Handles;
+
+   --  One handle a message sends.
+   type Sent_Handle is private;
+   function Moved (Item : Endpoint) return Sent_Handle;
+   function Moved (Item : Process) return Sent_Handle;
+   function Moved (Item : Device_Memory) return Sent_Handle;
+   function Moved (Item : IO_Ports) return Sent_Handle;
+   function Moved (Item : Interrupt) return Sent_Handle;
+   function Moved (Item : Notification) return Sent_Handle;
+   function Moved (Item : Scheduling) return Sent_Handle;
+   --  Whatever a message brought, passed on as it is (a broker forwarding a
+   --  handle it never uses).
+   function Moved (Item : Carried) return Sent_Handle
+   with Pre => Item.Kind = Present;
+   function Copied (Copy : Derivation) return Sent_Handle;
+   type Sent_Handles is array (Positive range <>) of Sent_Handle;
+
+   --  The handles a message brought (in this process's table), or why none.
+   type Handle_Words is array (Handle_Index) of Unsigned_64;
+   type Received_Handles is record
+      Count : Handle_Count := 0;
+      Words : Handle_Words := [others => 0];
+      --  Count = 0: why (Not_Accepted: nothing came).
+      Why   : Refusal := ABI.Not_Accepted;
+   end record;
+   --  Handle K of what came, as a Carried (Absent past Count; Refused with
+   --  Why when nothing came).
+   function Carried_At (Item : Received_Handles; K : Handle_Index) return Carried;
+
+   --  Answer the request just received from Requester, carrying Handles.
+   --  Refused when the request did not take that many (Not_Accepted: the
+   --  reply authority is kept, answer normally) or an entry may not be sent
+   --  (Refused_Entry names it): nothing moved. Transferred when every handle
+   --  was placed in the requester's table and the reply delivered;
+   --  Delivered_Refused when the requester's table refused them (the reply
+   --  still went, saying why, and every handle stayed here).
    type Reply_Outcome is (Transferred, Delivered_Refused, Refused);
    type Reply_Result (Outcome : Reply_Outcome := Refused) is record
       case Outcome is
          when Transferred => null;
-         when Delivered_Refused | Refused => Why : Refusal := ABI.Not_Accepted;
+         when Delivered_Refused | Refused =>
+            Why           : Refusal := ABI.Not_Accepted;
+            Refused_Entry : Handle_Count := 0;
       end case;
    end record;
    function Reply_With
      (Requester : CuBit.Messages.Process_ID;
       Msg       : Message;
-      Copy      : Derivation) return Reply_Result;
+      Handles   : Sent_Handles) return Reply_Result
+   with Pre => Handles'Length in 1 .. Max_Message_Handles;
 
    --  The same for a request set aside with Save_Reply. Refused (the saved
-   --  reply kept) when it did not accept one or the copy would amplify.
+   --  reply kept) when it did not take them or an entry may not be sent.
    function Reply_Saved_With
-     (Item : Reply; Msg : Message; Copy : Derivation) return Reply_Result;
+     (Item : Reply; Msg : Message; Handles : Sent_Handles) return Reply_Result
+   with Pre => Handles'Length in 1 .. Max_Message_Handles;
 
-   ---------------------------------------------------------------------------
-   --  Capabilities offered with requests. A call may offer one copy of a
-   --  capability this process holds (Grant needed); the server takes it
-   --  explicitly while answering that call, or the offer is dropped when
-   --  the call ends. Nothing enters a table unasked.
-   ---------------------------------------------------------------------------
-   function Call_Offering
+   --  A call carrying Handles (none is fine) that takes up to Capacity
+   --  handles back in its reply (Received). Answered: a reply arrived (the
+   --  server's, whatever its label: a label-0 reply has Tag NULL_TAG, or
+   --  the kernel's: the deadline, the server gone). Not Answered: the call
+   --  was not made, Received.Why says why (Refused_Entry the entry) and
+   --  nothing moved. Sent_Taken: the server
+   --  took Handles (the moved ones are no longer this process's). When it
+   --  did not, for whatever reason the call ended (a refusal, its deadline,
+   --  an answer without a take, the server's death), every handle sent is
+   --  still this process's under the same handle word: none is ever lost.
+   --  A handle moved in a call is unusable here (In_Flight) while it lasts.
+   type Call_Result is record
+      Tag           : MessageTag := CuBit.Messages.NULL_TAG;
+      Received      : Received_Handles;
+      Refused_Entry : Handle_Count := 0;
+      Answered      : Boolean := False;
+      Sent_Taken    : Boolean := False;
+   end record;
+   function Call_With
      (Target   : Endpoint;
       Msg      : in out Message;
       Deadline : Unsigned_64;
-      Offer    : Derivation) return MessageTag;
+      Handles  : Sent_Handles;
+      Capacity : Handle_Count) return Call_Result
+   with Pre => Handles'Length <= Max_Message_Handles;
 
-   --  Whether a received request carries an offer.
+   --  Whether a received request carries handles.
    function Offers (Request : Message) return Boolean;
 
-   --  Take what Requester's call (the one this thread is answering)
-   --  offers: Present with its handle, or Refused with why (Not_Accepted:
-   --  nothing was offered).
-   function Accept_Offered (Requester : CuBit.Messages.Process_ID) return Carried;
+   --  Take every handle Requester's call (the one this thread is answering)
+   --  carries, at most Capacity, all or none. Count = 0: Why says why
+   --  (Not_Accepted: nothing carried or more than Capacity; Limit_Reached,
+   --  Table_Full, Out_Of_Memory: this table is full and they are still in
+   --  flight, so making room and taking again works).
+   function Take_Offered
+     (Requester : CuBit.Messages.Process_ID;
+      Capacity  : Handle_Count := Max_Message_Handles) return Received_Handles;
+
+private
+   type Sent_Handle is record
+      Words : ABI.Derivation := [others => 0];
+   end record;
 
 end CuBit.Handles.IPC;

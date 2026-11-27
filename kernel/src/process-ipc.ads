@@ -24,6 +24,7 @@
 -------------------------------------------------------------------------------
 with Capabilities;
 with Capability_ABI;
+with Capability_Transfer;
 with IPC_Labels;
 with Kernel_Controls;
 with Memory_Grants;
@@ -204,24 +205,37 @@ package Process.IPC is
          msg    : Message) return Unsigned_64;
 
     ---------------------------------------------------------------------------
-    -- replyWithCapability (REPLY_WITH_CAPABILITY, CAP-002)
+    -- replyWithHandles (REPLY_WITH_HANDLES, IPC-013 H1)
     -- Reply to replyTo with the calling thread's current reply authority,
-    -- carrying a copy of the caller's capability `derivation` names
-    -- (Capability_ABI.Derivation, already copied in). Only when replyTo's
-    -- request set Capability_ABI.Accepts_Capability (the reply authority then
-    -- holds RIGHT_GRANT). The copy is placed in replyTo's table; the delivered
-    -- reply's authorityTag is its handle word and its flags say
-    -- Capability_Transferred. When the copy cannot be placed in replyTo's
-    -- table (its limit, its memory), the reply is still delivered, with
-    -- Capability_Refused and the refusal code. A copy whose reply is not
-    -- delivered (the caller went away) is closed again.
-    -- @return the handle word in replyTo's table, or a refusal code; the
-    --  reply authority is kept on Not_Accepted and on a refused derivation.
+    -- carrying entries 1 .. count (1 .. Max_Message_Handles, decoded from a
+    -- Capability_ABI.Transfer_List): each moved or copied out of the
+    -- caller's table (Capability_Transfer). Only when replyTo's request
+    -- accepted handles (Accepts_Capability: the reply authority holds
+    -- RIGHT_GRANT) and at most as many as it takes: the Reply_Capacity of
+    -- its CALL_WITH_HANDLES, else one. All or nothing
+    -- (Capability_Transfer.Moves.Transfer_Direct): every handle is placed in
+    -- replyTo's table and only then do the moved ones leave the caller's.
+    -- The delivered reply's authorityTag is the first handle's word, its
+    -- flags say Capability_Transferred, and a CALL_WITH_HANDLES caller gets
+    -- every word. When replyTo's table cannot take them all (its limit, its
+    -- memory), the reply is still delivered, with Capability_Refused and the
+    -- refusal code, and the caller keeps every handle. Delivery is decided
+    -- before any handle moves, under the lock hold that moves them (review
+    -- HC-1): a reply that would not be delivered (the caller timed out or
+    -- went, an asynchronous request whose thread ended) is refused with
+    -- Target_Gone and nothing moves; one that moves handles is delivered,
+    -- and the moves leave the replier in the same step. A handle bound to
+    -- the replier (Bound_To_Holder) is refused by the same check.
+    -- @param refusedAt - the entry a refused handle list is about, or 0.
+    -- @return the first handle's word in replyTo's table, or a refusal
+    --  code; the reply authority is kept unless the reply was delivered.
     ---------------------------------------------------------------------------
-    function replyWithCapability
-        (replyTo    : ProcessID;
-         msg        : Message;
-         derivation : Capability_ABI.Derivation) return Unsigned_64;
+    function replyWithHandles
+        (replyTo   : ProcessID;
+         msg       : Message;
+         entries   : Capability_Transfer.Entry_Array;
+         count     : Capability_Transfer.Handle_Count;
+         refusedAt : out Capability_Transfer.Handle_Count) return Unsigned_64;
 
     ---------------------------------------------------------------------------
     -- failReply
@@ -234,15 +248,18 @@ package Process.IPC is
     procedure failReply (cap : Capabilities.Capability);
 
     ---------------------------------------------------------------------------
-    -- replySavedWithCapability (REPLY_SAVED_WITH_CAPABILITY, CAP-002)
-    -- replyWithCapability for a request set aside with MOVE_REPLY_CAPABILITY,
-    -- named by its saved reply's handle. Nothing is consumed unless the
-    -- request accepted a capability and the copy is allowed.
+    -- replySavedWithHandles (REPLY_WITH_HANDLES, Saved_Reply; IPC-013 H1)
+    -- replyWithHandles for a request set aside with MOVE_REPLY_CAPABILITY,
+    -- named by its saved reply's handle. Nothing is consumed (neither the
+    -- saved reply nor any handle) unless the request accepted that many
+    -- handles and every entry may be sent.
     ---------------------------------------------------------------------------
-    function replySavedWithCapability
-        (handle     : Unsigned_64;
-         msg        : Message;
-         derivation : Capability_ABI.Derivation) return Unsigned_64;
+    function replySavedWithHandles
+        (handle    : Unsigned_64;
+         msg       : Message;
+         entries   : Capability_Transfer.Entry_Array;
+         count     : Capability_Transfer.Handle_Count;
+         refusedAt : out Capability_Transfer.Handle_Count) return Unsigned_64;
 
     ---------------------------------------------------------------------------
     -- replyWait
@@ -496,26 +513,61 @@ package Process.IPC is
                       deadlineMs : Unsigned_64) return MessageTag;
 
     ---------------------------------------------------------------------------
-    -- capCallOffering (CALL_OFFERING_CAPABILITY, CAP-002)
-    -- capCall offering one capability, already derived from the caller's
-    -- table (Capability_Derivation.Derive): the delivered request carries
-    -- Capability_ABI.Capability_Offered, the server may take the offer with
-    -- acceptOffered while it answers, and whatever it leaves is dropped when
-    -- the call ends.
+    -- capCallWithHandles (CALL_WITH_HANDLES, IPC-013 H1)
+    -- capCall carrying the handles entries 1 .. count name and taking up to
+    -- capacity handles back in the reply. The handles are staged first
+    -- (Capability_Transfer.Moves.Stage, all or nothing): moved ones go
+    -- In_Flight in the caller's table (same words, unusable) before the
+    -- call is made. The delivered request carries Capability_Offered when
+    -- count > 0 and Accepts_Capability when capacity > 0; the server takes
+    -- the handles whole with takeOffered while it answers (then the moves
+    -- leave the caller's table). However the call ends without a take (a
+    -- refusal, its deadline, an answer without a take, the server's death)
+    -- the moves are Live again in the caller's table under the same words.
+    -- @param words  - out: the reply's handle words (replyCount of them);
+    --  none when the call was not answered (the entries' own words are as
+    --  they were: nothing moved).
+    -- @param answered - out: a reply arrived (the server's, whatever its
+    --  label, or the kernel's: deadline, the server gone); False when the
+    --  call was refused before delivery (review MC-3: never inferred from
+    --  the tag, which a label-0 reply makes NULL_TAG).
+    -- @param taken  - out: the server took the call's handles.
+    -- @param staged - out: why the list was refused (refusedAt names the
+    --  entry), or 0 when it was staged and the call made.
+    -- @return the reply tag (NULL_TAG when the call was not made).
     ---------------------------------------------------------------------------
-    function capCallOffering (handle  : Unsigned_64;
-                              msg     : Message;
-                              deadlineMs : Unsigned_64;
-                              offer   : Capabilities.Capability) return MessageTag;
+    function capCallWithHandles
+        (handle     : Unsigned_64;
+         msg        : Message;
+         deadlineMs : Unsigned_64;
+         entries    : Capability_Transfer.Entry_Array;
+         count      : Capability_Transfer.Handle_Count;
+         capacity   : Capability_Transfer.Handle_Count;
+         words      : out Capability_Transfer.Word_Array;
+         replyCount : out Capability_Transfer.Handle_Count;
+         answered   : out Boolean;
+         taken      : out Boolean;
+         staged     : out Unsigned_64;
+         refusedAt  : out Capability_Transfer.Handle_Count) return MessageTag;
 
     ---------------------------------------------------------------------------
-    -- acceptOffered (ACCEPT_OFFERED_CAPABILITY, CAP-002)
-    -- Take what requester's current synchronous call offers into the
-    -- caller's table: only while the calling thread answers that call.
-    -- @return the handle word, or a refusal code (Not_Accepted: nothing was
-    --  offered; Not_Permitted: not answering requester's call).
+    -- takeOffered (WAIT's Offered form, IPC-013 H1)
+    -- Take every handle requester's current synchronous call carries into
+    -- the caller's table, all or none (Capability_Transfer.Moves.Install_All):
+    -- only while the calling thread answers that call, and only when they
+    -- number at most capacity. Taken once: a second take finds nothing. A
+    -- table that cannot hold them all (Limit_Reached, Table_Full,
+    -- Out_Of_Memory) leaves them in flight for another take.
+    -- @param words - out: the handle words in the caller's table (count).
+    -- @return the first handle word, or a refusal code (Not_Accepted:
+    --  nothing carried, or more than capacity; Not_Permitted: not answering
+    --  requester's call).
     ---------------------------------------------------------------------------
-    function acceptOffered (requester : ProcessID) return Unsigned_64;
+    function takeOffered
+        (requester : ProcessID;
+         capacity  : Capability_Transfer.Handle_Count;
+         words     : out Capability_Transfer.Word_Array;
+         count     : out Capability_Transfer.Handle_Count) return Unsigned_64;
 
     ---------------------------------------------------------------------------
     -- capSubmit

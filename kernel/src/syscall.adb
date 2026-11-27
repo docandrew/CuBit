@@ -162,9 +162,8 @@ package body Syscall is
             when 135  => number := SYSCALL_PUBLISH;
             when 137  => number := SYSCALL_CLOSE_HANDLE;
             when 138  => number := SYSCALL_INSTALL_CAPABILITY;
-            when 139  => number := SYSCALL_REPLY_WITH_CAPABILITY;
-            when 140  => number := SYSCALL_CALL_OFFERING_CAPABILITY;
-            when 142  => number := SYSCALL_REPLY_SAVED_WITH_CAPABILITY;
+            when 139  => number := SYSCALL_REPLY_WITH_HANDLES;
+            when 140  => number := SYSCALL_CALL_WITH_HANDLES;
             when 143  => number := SYSCALL_DERIVE_CAPABILITY;
             when Wait_ABI.System_Call_Number => number := SYSCALL_WAIT;
             when Notification_ABI.Wait_System_Call => number := SYSCALL_WAIT_ONE;
@@ -212,7 +211,10 @@ package body Syscall is
 
 
     -- The CAP_SCHEDULING a handle names in pid's table (a snapshot taken
-    -- under its mailbox lock), or the null capability.
+    -- under its mailbox lock), or the null capability. A reservation is
+    -- admitted against it, so it is bound to pid in the same critical
+    -- section (IPC-013 H1, review MC-1): moved on, it would admit a second
+    -- reservation for one grant. Bound even when admission then refuses.
     function schedulingAuthority (pid : Process.ProcessID; handle : Unsigned_64)
                                   return Capabilities.Capability
       with SPARK_Mode => Off
@@ -220,9 +222,9 @@ package body Syscall is
         found : Process_Capabilities.Found;
     begin
         Spinlocks.enterCriticalSection (Process.tableLock (pid));
-        found := Process_Capabilities.Find
+        Process_Capabilities.Bind
           (Process.proctab(pid).caps, handle, Capabilities.CAP_SCHEDULING,
-           Capabilities.NO_RIGHTS);
+           Capabilities.NO_RIGHTS, found);
         Spinlocks.exitCriticalSection (Process.tableLock (pid));
         return (if found.OK then found.Cap else Capabilities.NULL_CAPABILITY);
     end schedulingAuthority;
@@ -556,17 +558,13 @@ package body Syscall is
             when SYSCALL_WAKE =>
                 Waits.handleWake (arg0, arg1, arg2, retval);
 
-            when SYSCALL_REPLY_WITH_CAPABILITY =>
-                IPC.handleReplyWithCap (
-                    Process.processOf (caller), arg0, arg1, arg2, retval);
-
-            when SYSCALL_CALL_OFFERING_CAPABILITY =>
-                Admin.handleCapCallOffering (
+            when SYSCALL_REPLY_WITH_HANDLES =>
+                IPC.handleReplyWithHandles (
                     Process.processOf (caller), arg0, arg1, arg2, arg3, retval);
 
-            when SYSCALL_REPLY_SAVED_WITH_CAPABILITY =>
-                IPC.handleReplySavedWithCap (
-                    Process.processOf (caller), arg0, arg1, arg2, retval);
+            when SYSCALL_CALL_WITH_HANDLES =>
+                Admin.handleCallWithHandles (
+                    Process.processOf (caller), arg0, arg1, arg2, arg3, retval);
 
             when SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY =>
                 Admin.handleCapSend (

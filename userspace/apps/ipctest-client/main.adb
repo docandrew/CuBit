@@ -4,6 +4,7 @@ with CuBit.Readiness;
 with CuBit.Handles;
 with Startup;
 with Channel_Tests;
+with Handle_Transfer_Tests;
 ------------------------------------------------------------------------------
 --  CuBit headless IPC regression client
 --
@@ -859,6 +860,10 @@ begin
          end;
          --  Channels (CAP-002 step 3), before the server is told to die.
          Channel_Tests (IPC_Test, ok);
+         --  Handles in messages (IPC-013 H1); gives up the self endpoint.
+         Handle_Transfer_Tests.Run (IPC_Test, ok);
+         --  A call holding a moved handle, ended by the server's death.
+         Handle_Transfer_Tests.Start_Death_Call (IPC_Test, ok);
          msg.tag := (label  => OP_DIE,
                      length => 0,
                      protocol  => 0, ipc => <>,
@@ -897,6 +902,7 @@ begin
          if ok then
             debugPrint ("ipctest-client: activity target death wake PASS" & LF);
          end if;
+         Handle_Transfer_Tests.Finish_Death_Call (ok);
       end;
    end if;
 

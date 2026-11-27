@@ -1307,7 +1307,7 @@ procedure main is
       Accepted := False;
       if not CuBit.Handles.Valid (State.ownerEndpoint) then
          declare
-            Taken : constant HIPC.Accepted_Endpoint := HIPC.Accept_Endpoint (HIPC.Accept_Offered (Owner));
+            Taken : constant HIPC.Accepted_Endpoint := HIPC.Accept_Endpoint (HIPC.Carried_At (HIPC.Take_Offered (Owner, 1), 1));
             Closed : CuBit.Handles.IPC.Close_Result;
             pragma Unreferenced (Closed);
          begin

@@ -92,15 +92,22 @@ package body Syscall.Memory is
     end processAuthorityHeld;
 
     -- The CAP_DEVICE_MEM a handle names (no particular right: Authorize
-    -- checks the mode), or a null capability.
-    function deviceMemoryOf (callerPID : Process.ProcessID; handle : Unsigned_64)
-                             return Capabilities.Capability
+    -- checks the mode), or a null capability. A map relies on it, so it is
+    -- bound to the caller in the same critical section (IPC-013 H1, review
+    -- HC-2): it never moves afterwards. It is bound even when the map is
+    -- then refused: conservative.
+    function deviceMemoryBound (callerPID : Process.ProcessID; handle : Unsigned_64)
+                                return Capabilities.Capability
     is
-        found : constant Process_Capabilities.Found :=
-          findOwn (callerPID, handle, Capabilities.CAP_DEVICE_MEM, Capabilities.NO_RIGHTS);
+        found : Process_Capabilities.Found;
     begin
+        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
+        Process_Capabilities.Bind
+          (Process.proctab(callerPID).caps, handle, Capabilities.CAP_DEVICE_MEM,
+           Capabilities.NO_RIGHTS, found);
+        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
         return (if found.OK then found.Cap else Capabilities.NULL_CAPABILITY);
-    end deviceMemoryOf;
+    end deviceMemoryBound;
 
     ---------------------------------------------------------------------------
     -- handleMapDevice
@@ -132,7 +139,7 @@ package body Syscall.Memory is
         writeBack : Boolean;
         ok : Boolean := True;
         -- arg4 names the CAP_DEVICE_MEM this mapping relies on.
-        authority : constant Capabilities.Capability := deviceMemoryOf (callerPID, arg4);
+        authority : constant Capabilities.Capability := deviceMemoryBound (callerPID, arg4);
     begin
         retval := reterr;
 
@@ -770,17 +777,23 @@ package body Syscall.Memory is
                 end;
                 pgFlags := Virtmem.PG_USERDATARO;
             when MAP_INTO_DEVICE =>
-                if not Device_Memory_Authority.Authorize
-                  (deviceMemoryOf (callerPID, arg6), Physical_Range_Map.Kernel_Map,
-                   arg1, arg3 * Unsigned_64 (Virtmem.PAGE_SIZE),
-                   Device_Memory_Admission.Read_Write)
-                then
-                    Refuse_Into (Device_Memory_Authority.Explain
-                      (deviceMemoryOf (callerPID, arg6), Physical_Range_Map.Kernel_Map,
+                declare
+                    -- Bound to the caller (it maps with it): never moves.
+                    authority : constant Capabilities.Capability :=
+                      deviceMemoryBound (callerPID, arg6);
+                begin
+                    if not Device_Memory_Authority.Authorize
+                      (authority, Physical_Range_Map.Kernel_Map,
                        arg1, arg3 * Unsigned_64 (Virtmem.PAGE_SIZE),
-                       Device_Memory_Admission.Read_Write));
-                    return;
-                end if;
+                       Device_Memory_Admission.Read_Write)
+                    then
+                        Refuse_Into (Device_Memory_Authority.Explain
+                          (authority, Physical_Range_Map.Kernel_Map,
+                           arg1, arg3 * Unsigned_64 (Virtmem.PAGE_SIZE),
+                           Device_Memory_Admission.Read_Write));
+                        return;
+                    end if;
+                end;
                 pgFlags := Virtmem.PG_USERIO;
                 -- Device pages mapped into another process are a claim on
                 -- the platform pool, recorded before they are mapped.
@@ -1018,7 +1031,7 @@ package body Syscall.Memory is
         ok : Boolean := True;
         capAllowed : Boolean;
         -- arg0 names the CAP_DEVICE_MEM covering the framebuffer.
-        authority : constant Capabilities.Capability := deviceMemoryOf (callerPID, arg0);
+        authority : constant Capabilities.Capability := deviceMemoryBound (callerPID, arg0);
     begin
         retval := reterr;
         if not Multiboot.Has_Graphics then

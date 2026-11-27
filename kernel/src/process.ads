@@ -894,13 +894,19 @@ package Process is
         replyCap            : Capabilities.Capability :=
                                 Capabilities.NULL_CAPABILITY;
 
-        -- A capability this thread offers with the call it is making
-        -- (CALL_OFFERING_CAPABILITY, CAP-002): already derived from its
-        -- process's table, taken by the server only through
-        -- ACCEPT_OFFERED_CAPABILITY while it answers this call, dropped when
-        -- the call ends. Protected by the process's mailbox lock.
-        offeredCap          : Capabilities.Capability :=
-                                Capabilities.NULL_CAPABILITY;
+        -- The handles of the call this thread is making (CALL_WITH_HANDLES,
+        -- IPC-013 H1): a Transfer_Bundles.Call_Page, staged out of its
+        -- process's table, taken whole by the server only through WAIT's
+        -- Offered form while it answers this call, dropped when the call
+        -- ends; the reply's handle words come back in it. Null: none.
+        -- Protected by the process's mailbox lock.
+        callTransfer        : System.Address := System.Null_Address;
+        -- The page holding that call's decoded handle list (a
+        -- Syscall.Handle_Lists.List) while the system call runs: released
+        -- by the call when it returns, or by retireMailboxes when the
+        -- process ends with this thread still in the call (review MC-2).
+        -- Protected by the process's mailbox lock.
+        callList            : System.Address := System.Null_Address;
     end record;
 
     type Process is

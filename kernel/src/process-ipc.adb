@@ -22,6 +22,7 @@ with Capabilities.Operations;
 with Capability_Derivation;
 with Capability_Install;
 with Process_Capabilities;
+with Transfer_Bundles;
 with Config;
 with Grant_Page_Installation;
 with Grant_Sweeps;
@@ -57,7 +58,6 @@ use type Process_Identities.Identity;
 -- Only separately annotated SPARK policy/state routines carry proof obligations.
 package body Process.IPC is
     use type Process_Capabilities.Tables.Slot_Base;
-    use type Process_Capabilities.Placement.Place_Status;
 
     -- Multi-owner IPC operations use ascending PID order. A completing reply
     -- releases its caller lock before the target-locked scheduling handoff.
@@ -1730,6 +1730,9 @@ package body Process.IPC is
                 Spinlocks.exitCriticalSection (mailtab(replyTo).lock);
                 return 0;
             end if;
+            -- A call with handles learns that it was answered, whatever
+            -- the reply's label (review MC-3).
+            Transfer_Bundles.Mark_Answered (threadtab (replyThread).callTransfer);
             Spinlocks.enterCriticalSection (lock);
             threadtab (replyThread).replyMsg := msg;
             lendUrgency (replyThread);
@@ -1840,34 +1843,143 @@ package body Process.IPC is
           (replyTo, replyThread, cap.object.param, cap.authorityTag, msg);
     end replyCap;
 
-    function replyWithCapability
-        (replyTo    : ProcessID;
-         msg        : Message;
-         derivation : Capability_ABI.Derivation) return Unsigned_64
+    -- requester still has the asynchronous request requestId outstanding
+    -- (its pending entry, which completeReplyLocked takes). Caller holds
+    -- the requester's mailbox lock, which every edit of the entries holds.
+    function hasPending (requester : ProcessID; requestId : Unsigned_64) return Boolean is
+    begin
+        for i in 0 .. proctab(requester).numPending - 1 loop
+            if proctab(requester).pendingRequests(i).requestId = requestId then
+                return True;
+            end if;
+        end loop;
+        return False;
+    end hasPending;
+
+    -- Whether a reply to requester with this authority would be delivered,
+    -- and the call page of the synchronous call it answers (Null for an
+    -- asynchronous request). current: the caller still waits for exactly
+    -- that call, or the asynchronous request is still pending (review
+    -- HC-1: decided here, before any handle moves). Caller holds the
+    -- requester's mailbox lock and keeps it until completeReplyLocked, so
+    -- the decision stands: completeReplyLocked checks the same thing.
+    procedure callPageOf
+      (reply     : Capabilities.Capability;
+       requester : ProcessID;
+       target    : ThreadID;
+       page      : out System.Address;
+       current   : out Boolean) is
+    begin
+        page := System.Null_Address;
+        if reply.object.param = NO_REQUEST_ID then
+            current := target /= NO_THREAD and then Call_Sequences.Accepts
+              (threadtab (target).state = WAITINGFORREPLY,
+               threadtab (target).callSequence, reply.authorityTag);
+            if current then
+                page := threadtab (target).callTransfer;
+            end if;
+        else
+            current := hasPending (requester, reply.object.param);
+        end if;
+    end callPageOf;
+
+    -- How many handles a reply may carry to a call with this page: its
+    -- Reply_Capacity, else one (the authorityTag word).
+    function replyCapacityOf (page : System.Address) return Capability_Transfer.Handle_Count is
+    begin
+        if page = System.Null_Address then
+            return 1;
+        end if;
+        declare
+            P : Transfer_Bundles.Call_Page with Import, Address => page;
+        begin
+            return P.Reply_Capacity;
+        end;
+    end replyCapacityOf;
+
+    -- A reply's handles moved or copied into replyTo's table, the moves
+    -- out of the replier's (both mailbox locks held, the reply's delivery
+    -- already decided), working in scratch (a Transfer_Bundles.Reply_Page):
+    -- its Handles are the handles in replyTo's table, also recorded in the
+    -- caller's call page.
+    procedure transferReply
+      (mypid, replyTo : ProcessID;
+       page           : System.Address;
+       scratch        : System.Address;
+       entries        : Capability_Transfer.Entry_Array;
+       count          : Capability_Transfer.Handle_Count;
+       moved          : out Process_Capabilities.Transfers.Direct_Result)
     is
-        use type Capability_ABI.Refusal;
+        use type Process_Capabilities.Transfers.Direct_Status;
+        S : Transfer_Bundles.Reply_Page with Import, Address => scratch;
+    begin
+        Process_Capabilities.Transfers.Transfer_Direct
+          (proctab(mypid).caps, proctab(replyTo).caps, entries, count, S.Handles,
+           S.Items, moved);
+        if moved.Status = Process_Capabilities.Transfers.Transferred
+          and then page /= System.Null_Address
+        then
+            declare
+                P : Transfer_Bundles.Call_Page with Import, Address => page;
+            begin
+                P.Handles := S.Handles;
+                P.Reply_Count := count;
+            end;
+        end if;
+    end transferReply;
+
+    -- The flags and tag a reply carrying handles is delivered with.
+    procedure stampReply
+      (moved   : Process_Capabilities.Transfers.Direct_Result;
+       first   : Unsigned_64;
+       stamped : in out Message;
+       flags   : out Capability_ABI.IPC_Flags)
+    is
+        use type Process_Capabilities.Transfers.Direct_Status;
+    begin
+        if moved.Status = Process_Capabilities.Transfers.Transferred then
+            flags := (Capability_Transferred => True, others => False);
+            stamped.authorityTag := first;
+        else
+            flags := (Capability_Refused => True, others => False);
+            stamped.authorityTag := Capability_ABI.Refusal_Word
+              (if moved.Status = Process_Capabilities.Transfers.Target_Refused
+               then moved.Target_Why else Capability_ABI.Not_Permitted);
+        end if;
+    end stampReply;
+
+    function replyWithHandlesIn
+        (replyTo   : ProcessID;
+         msg       : Message;
+         entries   : Capability_Transfer.Entry_Array;
+         count     : Capability_Transfer.Handle_Count;
+         scratch   : System.Address;
+         refusedAt : out Capability_Transfer.Handle_Count) return Unsigned_64
+    is
+        S : Transfer_Bundles.Reply_Page with Import, Address => scratch;
+        use type Process_Capabilities.Transfers.Direct_Status;
         mypid : constant ProcessID := PerCPUData.getCurrentPID;
         me    : constant ThreadID := PerCPUData.getCurrentThread;
         targetPID   : ProcessID;
         targetTID   : ThreadID;
-        source      : Process_Capabilities.Found;
-        placed      : Process_Capabilities.Placement.Place_Result;
+        admitted    : Capability_Install.Admission;
+        page        : System.Address;
+        current     : Boolean;
+        moved       : Process_Capabilities.Transfers.Direct_Result;
         requestId   : Unsigned_64;
         callSeq     : Unsigned_64;
         replyThread : ThreadID;
         ok          : Boolean;
-        word        : Unsigned_64;
         delivered   : Unsigned_64;
         flags       : Capability_ABI.IPC_Flags;
         stamped     : Message := msg;
-        ignoreCap   : Capabilities.Capability;
-        ignoreWord  : Unsigned_64;
-        replyToGeneration : Capabilities.Generation;
+        authority   : Capabilities.Capability;
     begin
+        refusedAt := 0;
         if replyTo = NO_PROCESS or else mypid = NO_PROCESS or else replyTo = mypid
           or else IPC_Labels.Is_Kernel_Reply (msg.tag.label)
           or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc)
-          or else not Capability_Derivation.Well_Formed (derivation)
+          or else count = 0
         then
             return Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
         end if;
@@ -1876,162 +1988,209 @@ package body Process.IPC is
             unlockMailboxes (mypid, replyTo);
             return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
         end if;
-        -- The current reply authority must answer replyTo and must have been
-        -- asked for a capability; otherwise nothing is consumed and the
-        -- server can still reply without one.
+        -- The current reply authority must answer replyTo, must have been
+        -- asked for handles, and its caller must take this many; otherwise
+        -- nothing is consumed and the server can still reply without them.
         replyTargetOf (threadtab (me).replyCap, targetPID, targetTID);
         if targetPID /= replyTo then
             unlockMailboxes (mypid, replyTo);
             return Capability_ABI.Refusal_Word (Capability_ABI.Not_Permitted);
         end if;
-        source := Process_Capabilities.Find_Any
-          (proctab(mypid).caps, derivation (Capability_ABI.Source));
-        if not source.OK then
+        admitted := Capability_Install.Reply_Admits (threadtab (me).replyCap);
+        if not admitted.Admitted then
             unlockMailboxes (mypid, replyTo);
-            return Capability_ABI.Refusal_Word (source.Why);
+            return Capability_ABI.Refusal_Word (admitted.Why);
         end if;
-        Process_Capabilities.Placement.Place
-          (Target   => proctab(replyTo).caps,
-           Admitted => Capability_Install.Reply_Admits (threadtab (me).replyCap),
-           Source   => source.Cap,
-           Item     => Capability_Derivation.Decode (derivation),
-           Result   => placed);
-        if placed.Status = Process_Capabilities.Placement.Refused
-          and then placed.Why not in Capability_ABI.Limit_Reached |
-                                     Capability_ABI.Table_Full |
-                                     Capability_ABI.Out_Of_Memory
-        then
-            -- Not accepted, or the source may not be copied so: the server
-            -- keeps its reply authority and its capability.
+        -- Delivery decided before anything moves (review HC-1): the caller
+        -- waits for this call, or the request is pending. Both locks stay
+        -- held until the handles have moved, and replyTo's until the reply
+        -- is published, so it stands.
+        callPageOf (threadtab (me).replyCap, replyTo, targetTID, page, current);
+        if not current then
             unlockMailboxes (mypid, replyTo);
-            return Capability_ABI.Refusal_Word (placed.Why);
+            return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
         end if;
-        word := Process_Capabilities.Result_Word (placed);
-        replyToGeneration := generationOf (replyTo);
+        if count > replyCapacityOf (page) then
+            unlockMailboxes (mypid, replyTo);
+            return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+        end if;
+        -- The authority is consumed first and put back if an entry is
+        -- refused, so nothing after the move can fail.
+        authority := threadtab (me).replyCap;
         consumeReplyAuthority (mypid, me, replyTo, replyThread, requestId, callSeq, ok);
         if not ok then
-            -- Unreachable: the authority was checked under these locks.
-            if placed.Status = Process_Capabilities.Placement.Placed then
-                Process_Capabilities.Close (proctab(replyTo).caps, word, ignoreCap, ignoreWord);
-            end if;
             unlockMailboxes (mypid, replyTo);
             return Capability_ABI.Refusal_Word (Capability_ABI.Not_Permitted);
         end if;
-        -- Placed: the requester learns the handle; its table refused: the
-        -- reply still arrives, saying why.
-        flags := (if placed.Status = Process_Capabilities.Placement.Placed
-                  then (Capability_Transferred => True, others => False)
-                  else (Capability_Refused => True, others => False));
-        stamped.authorityTag := word;
+        transferReply (mypid, replyTo, page, scratch, entries, count, moved);
+        if moved.Status = Process_Capabilities.Transfers.Entry_Refused then
+            -- An entry may not be sent (or is bound to this process): the
+            -- server keeps its reply authority and every handle.
+            threadtab (me).replyCap := authority;
+            refusedAt := moved.At_Entry;
+            unlockMailboxes (mypid, replyTo);
+            return Capability_ABI.Refusal_Word (moved.Why);
+        end if;
+        -- Transferred: the requester learns the handles; its table refused:
+        -- the reply still arrives, saying why.
+        stampReply (moved, Process_Capabilities.Tables.To_Word (S.Handles (1)), stamped, flags);
         if mypid /= replyTo then
             Spinlocks.exitCriticalSection (mailtab(mypid).lock);
         end if;
         delivered := completeReplyLocked
           (replyTo, replyThread, requestId, callSeq, stamped, flags);
-        if delivered = 0 and then placed.Status = Process_Capabilities.Placement.Placed then
-            -- Not delivered (the caller timed out or went away): withdraw the
-            -- copy nobody will learn about.
-            -- Only in the same incarnation: a closed mailbox is being torn
-            -- down (its table goes with it), and a new process in the slot
-            -- has its own table.
-            Spinlocks.enterCriticalSection (tableLock (replyTo));
-            if not mailtab(replyTo).closed
-              and then generationOf (replyTo) = replyToGeneration
-            then
-                Process_Capabilities.Close
-                  (proctab(replyTo).caps, word, ignoreCap, ignoreWord);
-            end if;
-            Spinlocks.exitCriticalSection (tableLock (replyTo));
-            return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+        if delivered = 0 then
+            -- Unreachable: completeReplyLocked checks what callPageOf
+            -- decided, under the lock held since.
+            raise ProcessException with "reply with handles not delivered after it was decided";
         end if;
-        return word;
-    end replyWithCapability;
+        return stamped.authorityTag;
+    end replyWithHandlesIn;
 
-    function replySavedWithCapability
-        (handle     : Unsigned_64;
-         msg        : Message;
-         derivation : Capability_ABI.Derivation) return Unsigned_64
+    function replySavedWithHandlesIn
+        (handle    : Unsigned_64;
+         msg       : Message;
+         entries   : Capability_Transfer.Entry_Array;
+         count     : Capability_Transfer.Handle_Count;
+         scratch   : System.Address;
+         refusedAt : out Capability_Transfer.Handle_Count) return Unsigned_64
     is
-        use type Capabilities.CapabilityType;
+        S : Transfer_Bundles.Reply_Page with Import, Address => scratch;
+        use type Capabilities.Capability;
+        use type Process_Capabilities.Transfers.Direct_Status;
         mypid : constant ProcessID := PerCPUData.getCurrentPID;
         found       : Process_Capabilities.Found;
-        source      : Process_Capabilities.Found;
-        offer       : Capability_Derivation.Outcome;
         admitted    : Capability_Install.Admission;
         reply       : Capabilities.Capability;
-        closed      : Unsigned_64;
         replyTo     : ProcessID;
         lockedPID   : ProcessID;
         replyThread : ThreadID;
-        word        : Unsigned_64;
+        page        : System.Address;
+        current     : Boolean;
+        moved       : Process_Capabilities.Transfers.Direct_Result;
+        closed      : Unsigned_64;
         delivered   : Unsigned_64;
         flags       : Capability_ABI.IPC_Flags;
         stamped     : Message := msg;
-        ignoreCap   : Capabilities.Capability;
-        ignoreWord  : Unsigned_64;
-        replyToGeneration : Capabilities.Generation;
+        removed     : Capabilities.Capability;
     begin
+        refusedAt := 0;
         if mypid = NO_PROCESS or else IPC_Labels.Is_Kernel_Reply (msg.tag.label)
           or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc)
-          or else not Capability_Derivation.Well_Formed (derivation)
+          or else count = 0
         then
             return Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
         end if;
-        -- The saved reply must accept a capability and the copy must be
-        -- allowed; otherwise nothing is consumed (answer it normally).
-        Spinlocks.enterCriticalSection (tableLock (mypid));
+        -- The saved reply must accept handles; otherwise nothing is
+        -- consumed (answer it normally).
+        Spinlocks.enterCriticalSection (mailtab(mypid).lock);
         found := Process_Capabilities.Find_Any (proctab(mypid).caps, handle);
         if not found.OK or else found.Cap.capType /= Capabilities.CAP_REPLY then
             Spinlocks.exitCriticalSection (tableLock (mypid));
             return Capability_ABI.Refusal_Word
               (if found.OK then Capability_ABI.Wrong_Kind else found.Why);
         end if;
-        admitted := Capability_Install.Reply_Admits (found.Cap);
-        source := Process_Capabilities.Find_Any
-          (proctab(mypid).caps, derivation (Capability_ABI.Source));
-        if not admitted.Admitted or else not source.OK then
-            Spinlocks.exitCriticalSection (tableLock (mypid));
-            return Capability_ABI.Refusal_Word
-              (if not admitted.Admitted then admitted.Why else source.Why);
+        reply := found.Cap;
+        admitted := Capability_Install.Reply_Admits (reply);
+        Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+        if not admitted.Admitted then
+            return Capability_ABI.Refusal_Word (admitted.Why);
         end if;
-        offer := Capability_Derivation.Derive (source.Cap, Capability_Derivation.Decode (derivation));
-        if not offer.Accepted then
-            Spinlocks.exitCriticalSection (tableLock (mypid));
-            return Capability_ABI.Refusal_Word (offer.Why);
-        end if;
-        Process_Capabilities.Close (proctab(mypid).caps, handle, reply, closed);
-        Spinlocks.exitCriticalSection (tableLock (mypid));
         replyTargetOf (reply, lockedPID, replyThread);
-        if lockedPID = NO_PROCESS then
+        if lockedPID = NO_PROCESS or else lockedPID = mypid then
             return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
         end if;
-        Spinlocks.enterCriticalSection (mailtab(lockedPID).lock);
+        lockMailboxes (mypid, lockedPID);
+        -- Both tables are stable now: the saved reply must still be there
+        -- (a sibling may have answered or closed it) and answer lockedPID.
+        found := Process_Capabilities.Find_Any (proctab(mypid).caps, handle);
         replyTargetOf (reply, replyTo, replyThread);
+        if not found.OK or else found.Cap /= reply then
+            unlockMailboxes (mypid, lockedPID);
+            return Capability_ABI.Refusal_Word
+              (if found.OK then Capability_ABI.Wrong_Kind else found.Why);
+        end if;
         if replyTo /= lockedPID or else mailtab(lockedPID).closed then
-            Spinlocks.exitCriticalSection (mailtab(lockedPID).lock);
+            unlockMailboxes (mypid, lockedPID);
             return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
         end if;
-        replyToGeneration := generationOf (replyTo);
-        Process_Capabilities.Insert (proctab(replyTo).caps, offer.Copy, word);
-        flags := (if Capability_ABI.Is_Handle_Word (word)
-                  then (Capability_Transferred => True, others => False)
-                  else (Capability_Refused => True, others => False));
-        stamped.authorityTag := word;
+        -- Delivery decided before anything moves (review HC-1), as above.
+        callPageOf (reply, replyTo, replyThread, page, current);
+        if not current then
+            unlockMailboxes (mypid, lockedPID);
+            return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+        end if;
+        if count > replyCapacityOf (page) then
+            unlockMailboxes (mypid, lockedPID);
+            return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+        end if;
+        transferReply (mypid, replyTo, page, scratch, entries, count, moved);
+        if moved.Status = Process_Capabilities.Transfers.Entry_Refused then
+            refusedAt := moved.At_Entry;
+            unlockMailboxes (mypid, lockedPID);
+            return Capability_ABI.Refusal_Word (moved.Why);
+        end if;
+        -- The saved reply is consumed with this answer.
+        Process_Capabilities.Close (proctab(mypid).caps, handle, removed, closed);
+        Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+        stampReply (moved, Process_Capabilities.Tables.To_Word (S.Handles (1)), stamped, flags);
         delivered := completeReplyLocked
           (replyTo, replyThread, reply.object.param, reply.authorityTag, stamped, flags);
-        if delivered = 0 and then Capability_ABI.Is_Handle_Word (word) then
-            Spinlocks.enterCriticalSection (tableLock (replyTo));
-            if not mailtab(replyTo).closed
-              and then generationOf (replyTo) = replyToGeneration
-            then
-                Process_Capabilities.Close
-                  (proctab(replyTo).caps, word, ignoreCap, ignoreWord);
-            end if;
-            Spinlocks.exitCriticalSection (tableLock (replyTo));
-            return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+        if delivered = 0 then
+            -- Unreachable: decided by callPageOf under the lock held since.
+            raise ProcessException with "saved reply with handles not delivered after it was decided";
         end if;
-        return word;
-    end replySavedWithCapability;
+        return stamped.authorityTag;
+    end replySavedWithHandlesIn;
+
+    -- The public forms: the same, in a reply page charged to the caller.
+    function replyWithHandles
+        (replyTo   : ProcessID;
+         msg       : Message;
+         entries   : Capability_Transfer.Entry_Array;
+         count     : Capability_Transfer.Handle_Count;
+         refusedAt : out Capability_Transfer.Handle_Count) return Unsigned_64
+    is
+        mypid   : constant ProcessID := PerCPUData.getCurrentPID;
+        scratch : System.Address;
+        result  : Unsigned_64;
+    begin
+        refusedAt := 0;
+        if mypid = NO_PROCESS then
+            return Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+        end if;
+        Transfer_Bundles.Allocate (proctab(mypid).memoryAccount, scratch);
+        if scratch = System.Null_Address then
+            return Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
+        end if;
+        result := replyWithHandlesIn (replyTo, msg, entries, count, scratch, refusedAt);
+        Transfer_Bundles.Release (scratch);
+        return result;
+    end replyWithHandles;
+
+    function replySavedWithHandles
+        (handle    : Unsigned_64;
+         msg       : Message;
+         entries   : Capability_Transfer.Entry_Array;
+         count     : Capability_Transfer.Handle_Count;
+         refusedAt : out Capability_Transfer.Handle_Count) return Unsigned_64
+    is
+        mypid   : constant ProcessID := PerCPUData.getCurrentPID;
+        scratch : System.Address;
+        result  : Unsigned_64;
+    begin
+        refusedAt := 0;
+        if mypid = NO_PROCESS then
+            return Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+        end if;
+        Transfer_Bundles.Allocate (proctab(mypid).memoryAccount, scratch);
+        if scratch = System.Null_Address then
+            return Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
+        end if;
+        result := replySavedWithHandlesIn (handle, msg, entries, count, scratch, refusedAt);
+        Transfer_Bundles.Release (scratch);
+        return result;
+    end replySavedWithHandles;
 
     ---------------------------------------------------------------------------
     -- submit
@@ -4108,41 +4267,119 @@ package body Process.IPC is
     end capCall;
 
     ---------------------------------------------------------------------------
-    -- capCallOffering (CALL_OFFERING_CAPABILITY)
+    -- capCallWithHandles (CALL_WITH_HANDLES)
     ---------------------------------------------------------------------------
-    function capCallOffering (handle  : Unsigned_64;
-                              msg     : Message;
-                              deadlineMs : Unsigned_64;
-                              offer   : Capabilities.Capability) return MessageTag
+
+    function capCallWithHandles
+        (handle     : Unsigned_64;
+         msg        : Message;
+         deadlineMs : Unsigned_64;
+         entries    : Capability_Transfer.Entry_Array;
+         count      : Capability_Transfer.Handle_Count;
+         capacity   : Capability_Transfer.Handle_Count;
+         words      : out Capability_Transfer.Word_Array;
+         replyCount : out Capability_Transfer.Handle_Count;
+         answered   : out Boolean;
+         taken      : out Boolean;
+         staged     : out Unsigned_64;
+         refusedAt  : out Capability_Transfer.Handle_Count) return MessageTag
     is
         mypid : constant ProcessID := PerCPUData.getCurrentPID;
         me    : constant ThreadID := PerCPUData.getCurrentThread;
-        tag   : MessageTag;
+        page    : System.Address;
+        check   : Process_Capabilities.Transfers.Check_Result;
+        tag     : MessageTag;
+        asked : Message := msg;
     begin
-        Spinlocks.enterCriticalSection (mailtab(mypid).lock);
-        threadtab (me).offeredCap := offer;
-        Spinlocks.exitCriticalSection (mailtab(mypid).lock);
-        tag := capSend (handle, msg, deadlineMs, (Capability_Offered => True, others => False));
-        -- Whatever the server did not take is dropped with the call.
-        Spinlocks.enterCriticalSection (mailtab(mypid).lock);
-        threadtab (me).offeredCap := Capabilities.NULL_CAPABILITY;
-        Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+        words := (others => 0);
+        replyCount := 0;
+        answered := False;
+        taken := False;
+        staged := 0;
+        refusedAt := 0;
+        if mypid = NO_PROCESS or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc) then
+            staged := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+            return NULL_TAG;
+        end if;
+        Transfer_Bundles.Allocate_Call (proctab(mypid).memoryAccount, capacity, page);
+        if page = System.Null_Address then
+            staged := Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
+            return NULL_TAG;
+        end if;
+        declare
+            P : Transfer_Bundles.Call_Page with Import, Address => page;
+        begin
+            -- Staged under the caller's mailbox lock, which serialises every
+            -- edit of its table: all the handles leave it, or none. A
+            -- handle bound to this process is refused here, in the same
+            -- critical section as the bind it would race (review HC-2).
+            Spinlocks.enterCriticalSection (mailtab(mypid).lock);
+            Process_Capabilities.Transfers.Stage
+              (proctab(mypid).caps, entries, count, P.Items, check);
+            if not check.OK then
+                Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+                Transfer_Bundles.Release (page);
+                staged := Capability_ABI.Refusal_Word (check.Why);
+                refusedAt := check.At_Entry;
+                return NULL_TAG;
+            end if;
+            -- The moves are In_Flight in this table now (same words): the
+            -- page says which, for the server's take and for the restore.
+            Transfer_Bundles.Record_Entries (page, entries'Address, count);
+            threadtab (me).callTransfer := page;
+            Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+
+            asked.tag.ipc.Accepts_Capability := capacity > 0;
+            tag := capSend (handle, asked, deadlineMs,
+                            (Capability_Offered => count > 0, others => False));
+
+            Spinlocks.enterCriticalSection (mailtab(mypid).lock);
+            threadtab (me).callTransfer := System.Null_Address;
+            if not P.Taken then
+                -- Not taken, whatever ended the call (a refusal, its
+                -- deadline, an answer without a take, the server's death):
+                -- the moves are Live again here under the same words. It
+                -- allocates nothing, so it cannot fail.
+                Process_Capabilities.Transfers.Restore_Moves
+                  (proctab(mypid).caps, entries, count);
+            end if;
+            -- Answered: a server's reply (whatever its label) or the
+            -- kernel's (a deadline, the server gone); otherwise refused
+            -- before delivery, and every entry's word is as it was.
+            answered := P.Answered or else tag /= NULL_TAG;
+            if answered then
+                replyCount := P.Reply_Count;
+                for K in 1 .. replyCount loop
+                    words (K) := Process_Capabilities.Tables.To_Word (P.Handles (K));
+                end loop;
+            end if;
+            taken := P.Taken;
+            Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+        end;
+        Transfer_Bundles.Release (page);
         return tag;
-    end capCallOffering;
+    end capCallWithHandles;
 
     ---------------------------------------------------------------------------
-    -- acceptOffered (ACCEPT_OFFERED_CAPABILITY)
+    -- takeOffered (WAIT's Offered form)
     ---------------------------------------------------------------------------
-    function acceptOffered (requester : ProcessID) return Unsigned_64 is
-        use type Capabilities.CapabilityType;
+    function takeOffered
+        (requester : ProcessID;
+         capacity  : Capability_Transfer.Handle_Count;
+         words     : out Capability_Transfer.Word_Array;
+         count     : out Capability_Transfer.Handle_Count) return Unsigned_64
+    is
+        use type Process_Capabilities.Transfers.Install_Status;
         mypid : constant ProcessID := PerCPUData.getCurrentPID;
         me    : constant ThreadID := PerCPUData.getCurrentThread;
         reply : Capabilities.Capability;
         targetPID : ProcessID;
         targetTID : ThreadID;
-        offer : Capabilities.Capability;
-        word  : Unsigned_64;
+        page      : System.Address;
+        installed : Process_Capabilities.Transfers.Install_Result;
     begin
+        words := (others => 0);
+        count := 0;
         if requester = NO_PROCESS or else mypid = NO_PROCESS or else requester = mypid then
             return Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
         end if;
@@ -4161,19 +4398,54 @@ package body Process.IPC is
             unlockMailboxes (mypid, requester);
             return Capability_ABI.Refusal_Word (Capability_ABI.Not_Permitted);
         end if;
-        offer := threadtab (targetTID).offeredCap;
-        if offer.capType = Capabilities.CAP_NULL then
+        page := threadtab (targetTID).callTransfer;
+        if mailtab(requester).closed then
+            unlockMailboxes (mypid, requester);
+            return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+        end if;
+        if page = System.Null_Address then
             unlockMailboxes (mypid, requester);
             return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
         end if;
-        Process_Capabilities.Insert (proctab(mypid).caps, offer, word);
-        if Capability_ABI.Is_Handle_Word (word) then
-            -- Taken once: a second accept finds nothing.
-            threadtab (targetTID).offeredCap := Capabilities.NULL_CAPABILITY;
-        end if;
+        declare
+            P : Transfer_Bundles.Call_Page with Import, Address => page;
+        begin
+            if P.Items.Count = 0 or else P.Items.Count > capacity then
+                unlockMailboxes (mypid, requester);
+                return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+            end if;
+            if P.Taken then
+                unlockMailboxes (mypid, requester);
+                return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+            end if;
+            -- Installed here first, and only then out of the caller's table
+            -- (both locks held): the moves are in exactly one table.
+            declare
+                -- The caller's entries: it is blocked in this call (its
+                -- page is current), so they are still there.
+                entries : Capability_Transfer.Entry_Array
+                  with Import, Address => P.Entries_At;
+            begin
+                Process_Capabilities.Transfers.Take
+                  (proctab(requester).caps, proctab(mypid).caps,
+                   entries, P.Entry_Count, P.Items, P.Handles, installed);
+            end;
+            if installed.Status /= Process_Capabilities.Transfers.Installed then
+                -- Still in flight: the server may make room and take again.
+                unlockMailboxes (mypid, requester);
+                return Capability_ABI.Refusal_Word (installed.Why);
+            end if;
+            count := P.Items.Count;
+            for K in 1 .. count loop
+                words (K) := Process_Capabilities.Tables.To_Word (P.Handles (K));
+            end loop;
+            -- Taken once: a second take finds nothing, and the caller does
+            -- not restore.
+            P.Taken := True;
+        end;
         unlockMailboxes (mypid, requester);
-        return word;
-    end acceptOffered;
+        return words (1);
+    end takeOffered;
 
     ---------------------------------------------------------------------------
     -- capSubmit
@@ -4355,6 +4627,8 @@ package body Process.IPC is
             kept : Natural := 0;
             item : CompletionEntry;
             found : Boolean;
+            removed : Capabilities.Capability;
+            closed : Unsigned_64;
         begin
             for r in 0 .. proctab(pid).numPending - 1 loop
                 if proctab(pid).pendingRequests(r).thread /= tid then
@@ -4369,6 +4643,16 @@ package body Process.IPC is
             loop
                 dequeueCompletion (pid, tid, item, found, strict => True);
                 exit when not found;
+                -- A dropped reply that moved a handle here (review LC-3):
+                -- no word of it reaches the program, so it is closed, not
+                -- left counted and unreachable. Only the kernel sets the
+                -- flag (sanitizedReply).
+                if item.msg.tag.ipc.Capability_Transferred
+                  and then Capability_ABI.Is_Handle_Word (item.msg.authorityTag)
+                then
+                    Process_Capabilities.Close
+                      (proctab(pid).caps, item.msg.authorityTag, removed, closed);
+                end if;
             end loop;
         end;
         Spinlocks.exitCriticalSection (mailtab(pid).lock);
@@ -4566,6 +4850,21 @@ package body Process.IPC is
             Spinlocks.exitCriticalSection (lock);
             Spinlocks.exitCriticalSection (mailtab(p).lock);
         end loop;
+        -- Calls its threads were making with handles (IPC-013 H1): the
+        -- handles still in flight go with the table, and the call and list
+        -- pages are returned (review MC-2: the list page too, or a thread
+        -- that never returns from its call would keep it charged). The
+        -- threads are off CPU and never resume, so no call ends them.
+        Spinlocks.enterCriticalSection (mailtab(pid).lock);
+        t := mainThreadOf (pid);
+        while t /= NO_THREAD loop
+            Transfer_Bundles.Release (threadtab (t).callTransfer);
+            threadtab (t).callTransfer := System.Null_Address;
+            Transfer_Bundles.Release (threadtab (t).callList);
+            threadtab (t).callList := System.Null_Address;
+            t := threadtab (t).nextSibling;
+        end loop;
+        Spinlocks.exitCriticalSection (mailtab(pid).lock);
     end retireMailboxes;
 
 

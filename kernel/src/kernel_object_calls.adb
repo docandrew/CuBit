@@ -8,6 +8,7 @@ with Boot_Timeline_Marks;
 with Process_List_Object;
 with Test_Console_Object;
 with Debug_Sessions;
+with Debug_ABI;
 with VM_Objects;
 with Spinlocks;
 with Notification_ABI;
@@ -30,6 +31,18 @@ package body Kernel_Object_Calls is
         -- handle lookup): kind, generation, rights.
         Spinlocks.enterCriticalSection (Process.tableLock (Caller));
         Found := Process_Capabilities.Find_Any (Process.proctab (Caller).caps, Handle);
+        -- A debug view maps the target's frames into the caller: the
+        -- session's handle is bound to it from then on (IPC-013 H1, review
+        -- HC-2), in the lookup's critical section, so it never moves on to a
+        -- second viewer while the first keeps its views.
+        if Found.OK and then Debug_Sessions.Is_Debug_Kind (Found.Cap.capType)
+          and then Unsigned_64 (Request.tag.label) =
+                   Debug_ABI.Label_Of (Debug_ABI.Map_View)
+        then
+            Process_Capabilities.Bind
+              (Process.proctab (Caller).caps, Handle, Found.Cap.capType,
+               Capabilities.NO_RIGHTS, Found);
+        end if;
         Spinlocks.exitCriticalSection (Process.tableLock (Caller));
         if not Found.OK then
             return;

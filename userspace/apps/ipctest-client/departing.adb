@@ -1,11 +1,15 @@
 --  Native caller-death fixture. Both requests use the same FIFO async lane:
 --  receipt of the second completion establishes that the first reply is saved.
+--  Review MC-2: it also ends with threads still in calls that carry handle
+--  lists (the server holds them unanswered); the kernel must give back
+--  every page those calls held, or it says "account still charged".
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
 with CuBit.Process_Calls;
+with Departing_Calls;
 
 procedure Departing is
    --  The departing fixture's manifest is the client's: its ipc-test entry.
@@ -18,6 +22,12 @@ procedure Departing is
    Entries : CompletionRing := [others => NULL_COMPLETION];
    Count, Ignored : Unsigned_64;
 begin
+   if not Departing_Calls.Start (Service) then
+      debugPrint ("TEST: FAIL async-ipc departing calls" & ASCII.LF);
+      return;
+   end if;
+   debugPrint ("ipctest-departing:" & Departing_Calls.Callers'Image &
+               " calls with handle lists in flight" & ASCII.LF);
    Msg.tag := (label => Hold, length => 0, protocol => 0, ipc => <>, reserved => 0);
    if not capSubmit (Service, Msg, Hold_Token) then
       debugPrint ("TEST: FAIL async-ipc departing hold submit" & ASCII.LF);

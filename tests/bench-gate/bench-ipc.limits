@@ -1,0 +1,4 @@
+# bench-ipc limits per host (tests/bench-gate/check.sh): HOST METRIC LIMIT
+chungus sync_total_ms 42
+chungus async_total_ms 12
+chungus sync_min_ticks 8209

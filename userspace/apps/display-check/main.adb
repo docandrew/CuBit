@@ -1,4 +1,5 @@
 pragma Ada_2022;
+with CuBit.Process_Calls;
 with CuBit.Console_Route;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
@@ -174,7 +175,7 @@ procedure Main is
    procedure Exercise is
    begin
       Discover;
-      Raw := syscall (SYSCALL_SBRK, 8192);
+      Raw := CuBit.Process_Calls.Grow_Heap (8192);
       Check (Raw /= Unsigned_64'Last, "allocate pixels");
       if Raw = Unsigned_64'Last then return; end if;
       declare
@@ -450,7 +451,7 @@ procedure Main is
          return;
       end if;
       for Output in Head loop
-         Raw := syscall (SYSCALL_SBRK, 8192);
+         Raw := CuBit.Process_Calls.Grow_Heap (8192);
          Check (Raw /= Unsigned_64'Last, "per-output pixels");
          if Raw = Unsigned_64'Last then return; end if;
          Addresses (Output) :=
@@ -569,7 +570,7 @@ procedure Main is
       Expect (Encode_Lease_Request (Acquire_Display), DP.Success, "pool lease");
       for B in P.Buffer_Slot loop
          --  One page of rows, one of the frame's damage record (LAT-002).
-         Raw := syscall (SYSCALL_SBRK, 12288);
+         Raw := CuBit.Process_Calls.Grow_Heap (12288);
          Check (Raw /= Unsigned_64'Last, "pool storage");
          if not Passed then return; end if;
          Addresses (B) := Integer_Address ((Raw + 4095) and not Unsigned_64'(4095));
@@ -647,9 +648,9 @@ procedure Main is
       function Lend_Offering (Slot : P.Buffer_Slot; Kept : CuBit.Handles.Rights) return Wire_Message is
          Msg : Message := From_Wire (P.Encode_Lend_Request (P.Attachment'(Slot, (Records (Slot), Layout))));
       begin
-         Msg.tag := CuBit.Handles.IPC.Call_Offering
+         Msg.tag := CuBit.Handles.IPC.Call_With
            (Display_Service, Msg, CuBit.Messages.Wait_Forever,
-            CuBit.Handles.Copy (CuBit.Handles.Startup.Endpoint_Named ("self-offer"), Kept));
+            [CuBit.Handles.IPC.Copied (CuBit.Handles.Copy (CuBit.Handles.Startup.Endpoint_Named ("self-offer"), Kept))], 0).Tag;
          return To_Wire (Msg);
       end Lend_Offering;
    begin
@@ -657,7 +658,7 @@ procedure Main is
       --  Each slot's own buffer (its rows and damage record page), as for
       --  Attach_Buffer: a refused loan falls back to copying from it.
       for B in P.Buffer_Slot loop
-         Raw := syscall (SYSCALL_SBRK, DP.Byte_Length (Layout) + 8192);
+         Raw := CuBit.Process_Calls.Grow_Heap (DP.Byte_Length (Layout) + 8192);
          Check (Raw /= Unsigned_64'Last, "lend record storage");
          if not Passed then return; end if;
          MG.Create_Via_Capability (Display_Service,
@@ -849,7 +850,7 @@ procedure Main is
       Plane (PP.Encode (PP.Create_Request, PP.Identity'(3, DPL.Overlay, DPL.Agent_Pointer, False)),
              PP.Create_Request, DP.Unsupported, "overlay requests not built yet");
       for R in Images'Range loop
-         Raw := syscall (SYSCALL_SBRK, 2 * 4096);
+         Raw := CuBit.Process_Calls.Grow_Heap (2 * 4096);
          Check (Raw /= Unsigned_64'Last, "cursor image storage");
          if not Passed then return; end if;
          declare
@@ -932,7 +933,7 @@ procedure Main is
          begin
             for B in P.Buffer_Slot loop
                --  One page of rows, one of the frame's damage record (LAT-002).
-               Raw := syscall (SYSCALL_SBRK, 12288);
+               Raw := CuBit.Process_Calls.Grow_Heap (12288);
                Check (Raw /= Unsigned_64'Last, "plan frame storage");
                if not Passed then return; end if;
                MG.Create_Via_Capability
@@ -1028,5 +1029,6 @@ begin
    if Passed then
       debugPrint ("DISPLAY-GRANTS-CHECK: PASS" & ASCII.LF);
    end if;
-   Ignored := syscall (SYSCALL_EXIT, (if Passed then 0 else 1));
+   CuBit.Process_Calls.Exit_Process
+     (if Passed then CuBit.Process_Calls.Success else CuBit.Process_Calls.Failure);
 end Main;

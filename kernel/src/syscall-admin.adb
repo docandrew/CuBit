@@ -34,7 +34,10 @@ with Capabilities.Operations;
 with Capability_ABI;
 with Capability_Derivation;
 with Capability_Install;
+with Capability_Transfer;
 with Process_Capabilities;
+with Syscall.Handle_Lists;
+with Transfer_Bundles;
 with IPC_Labels;
 with Kernel_Controls;
 with Interrupt_Lines;
@@ -193,10 +196,18 @@ package body Syscall.Admin is
             hasCap := True;
         else
             declare
-                found : constant Process_Capabilities.Found :=
-                  findOwn (callerPID, arg1, Capabilities.CAP_NOTIFICATION,
-                           onlyRight (Capabilities.RIGHT_WRITE));
+                found : Process_Capabilities.Found;
             begin
+                -- The registration (and, for the log store, the kernel log
+                -- ring and diagnostics page it maps) rests on this handle:
+                -- bound to the caller in the lookup's critical section
+                -- (IPC-013 H1, review MC-1), so it never moves on to a
+                -- second registrant. Bound even when the role is refused.
+                Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+                Process_Capabilities.Bind
+                  (Process.proctab(callerPID).caps, arg1, Capabilities.CAP_NOTIFICATION,
+                   onlyRight (Capabilities.RIGHT_WRITE), found);
+                Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
                 hasCap := found.OK and then coversRole (found.Cap, arg0);
             end;
         end if;
@@ -497,48 +508,45 @@ package body Syscall.Admin is
     end handleCapCall;
 
     ---------------------------------------------------------------------------
-    -- handleCapCallOffering
+    -- handleCallWithHandles
     ---------------------------------------------------------------------------
-    procedure handleCapCallOffering (callerPID : Process.ProcessID;
+    procedure handleCallWithHandles_In (callerPID : Process.ProcessID;
                                      arg0, arg1, arg2, arg3 : Unsigned_64;
+                                     list   : in out Syscall.Handle_Lists.List;
                                      retval : out Unsigned_64) with
         SPARK_Mode => Off
     is
         localMsg   : Process.Message;
         replyTag   : Process.MessageTag;
-        derivation : aliased Capability_ABI.Derivation := [others => 0];
-        source     : Process_Capabilities.Found;
-        offer      : Capability_Derivation.Outcome;
+        refusal    : Unsigned_64;
+        refused    : Capability_Transfer.Handle_Count;
+        words      : Capability_Transfer.Word_Array;
+        replyCount : Capability_Transfer.Handle_Count;
+        answered   : Boolean;
+        taken      : Boolean;
         ok         : Boolean;
+        written    : Boolean;
     begin
         retval := tagToU64 (Process.NULL_TAG);
-        if not Process.User_Memory.Message_Writable (callerPID, arg1) then
+        if not Process.User_Memory.Message_Writable (callerPID, arg1)
+          or else not Process.User_Memory.Writable_Range
+                        (callerPID, arg2, Capability_ABI.Transfer_List_Bytes)
+        then
             return;
         end if;
         Process.User_Memory.Read_Message (callerPID, arg1, localMsg, ok);
         if not ok then
             return;
         end if;
-        Process.User_Memory.Copy
-          (callerPID, arg2, derivation'Address, Capability_ABI.Derivation_Bytes, ok);
-        if not ok or else not Capability_Derivation.Well_Formed (derivation) then
+        Syscall.Handle_Lists.Read (callerPID, arg2, list, refusal, refused);
+        if refusal /= 0 then
+            Syscall.Handle_Lists.Write_Results
+              (callerPID, arg2, 0, [others => 0], refused, refusal,
+               Capability_ABI.Not_Answered, written);
             return;
         end if;
-        -- The offer is a narrowed copy of the caller's own capability (it
-        -- must hold RIGHT_GRANT): nothing is created.
-        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
-        source := Process_Capabilities.Find_Any
-          (Process.proctab(callerPID).caps, derivation (Capability_ABI.Source));
-        if source.OK then
-            offer := Capability_Derivation.Derive
-              (source.Cap, Capability_Derivation.Decode (derivation));
-        end if;
-        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
-        if not source.OK or else not offer.Accepted then
-            return;
-        end if;
-        -- Device memory offered to the server is a claim on the platform
-        -- pool for it, recorded before it can take the offer (Platform_Pool).
+        -- Device memory sent to the server is a claim on the platform pool
+        -- for it, recorded before it can take the handles (Platform_Pool).
         declare
             callee : constant Process_Capabilities.Found :=
               findOwn (callerPID, arg0, Capabilities.CAP_ENDPOINT, Capabilities.NO_RIGHTS);
@@ -546,20 +554,90 @@ package body Syscall.Admin is
             -- No room for the claim: the call is not made (CAPACITY).
             if callee.OK
               and then callee.Cap.object.ref in 1 .. Unsigned_64 (Process.ProctabRange'Last)
-              and then Platform_Pool.Delegating
-                         (Process.ProcessID (callee.Cap.object.ref), offer.Copy)
-                       = Platform_Pool.Refused_Capacity
+              and then not Syscall.Handle_Lists.Claim
+                             (callerPID, Process.ProcessID (callee.Cap.object.ref), list)
             then
+                Syscall.Handle_Lists.Write_Results
+                  (callerPID, arg2, 0, [others => 0], 0,
+                   Capability_ABI.Refusal_Word (Capability_ABI.Table_Full),
+                   Capability_ABI.Not_Answered, written);
                 return;
             end if;
         end;
-        replyTag := Process.IPC.capCallOffering
-          (handle => arg0, msg => localMsg, deadlineMs => arg3, offer => offer.Copy);
+        replyTag := Process.IPC.capCallWithHandles
+          (handle     => arg0,
+           msg        => localMsg,
+           deadlineMs => arg3,
+           entries    => list.Entries,
+           count      => list.Count,
+           capacity   => list.Capacity,
+           words      => words,
+           replyCount => replyCount,
+           answered   => answered,
+           taken      => taken,
+           staged     => refusal,
+           refusedAt  => refused);
+        if refusal /= 0 then
+            -- Refused before staging: every handle is where it was.
+            Syscall.Handle_Lists.Write_Results
+              (callerPID, arg2, 0, words, refused, refusal,
+               Capability_ABI.Not_Answered, written);
+            return;
+        end if;
+        if not answered then
+            -- Refused before delivery: nothing moved, nothing arrived (the
+            -- entries' words are the caller's own, unchanged; review MC-3).
+            Syscall.Handle_Lists.Write_Results
+              (callerPID, arg2, 0, words, 0,
+               Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone),
+               Capability_ABI.Not_Answered, written);
+            return;
+        end if;
+        -- Delivered: Refusal_Code says Not_Accepted when the server did
+        -- not take the call's handles (they are the caller's again, under
+        -- their words), 0 when it took them or there were none.
+        Syscall.Handle_Lists.Write_Results
+          (callerPID, arg2, replyCount, words, 0,
+           (if taken or else list.Count = 0 then 0
+            else Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted)),
+           Capability_ABI.Answered, written);
         Process.User_Memory.Write_Message
           (callerPID, arg1, Process.threadtab (PerCPUData.getCurrentThread).replyMsg, ok);
         Process.threadtab (PerCPUData.getCurrentThread).replyMsg := Process.NULL_MESSAGE;
-        retval := (if ok then tagToU64 (replyTag) else reterr);
-    end handleCapCallOffering;
+        retval := (if ok and then written then tagToU64 (replyTag) else reterr);
+    end handleCallWithHandles_In;
+
+    -- handleCallWithHandles with its decoded list in a page charged to the caller (a
+    -- list is kilobytes; a kernel stack is 4 KiB).
+    procedure handleCallWithHandles (callerPID : Process.ProcessID;
+                                     arg0, arg1, arg2, arg3 : Unsigned_64;
+                                     retval : out Unsigned_64) with
+        SPARK_Mode => Off
+    is
+        use type System.Address;
+        me   : constant Process.ThreadID := PerCPUData.getCurrentThread;
+        page : System.Address;
+    begin
+        Transfer_Bundles.Allocate (Process.proctab(callerPID).memoryAccount, page);
+        if page = System.Null_Address then
+            retval := tagToU64 (Process.NULL_TAG);
+            return;
+        end if;
+        -- The thread holds the page while it is in the call: if its process
+        -- ends meanwhile, retireMailboxes returns it (review MC-2).
+        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+        Process.threadtab (me).callList := page;
+        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+        declare
+            list : Syscall.Handle_Lists.List with Import, Address => page;
+        begin
+            handleCallWithHandles_In (callerPID, arg0, arg1, arg2, arg3, list, retval);
+        end;
+        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+        Process.threadtab (me).callList := System.Null_Address;
+        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+        Transfer_Bundles.Release (page);
+    end handleCallWithHandles;
 
     ---------------------------------------------------------------------------
     -- handleCapSubmit
@@ -1347,6 +1425,12 @@ package body Syscall.Admin is
                    Trigger  => LA.Trigger_Of (arg2),
                    Polarity => LA.Polarity_Of (arg2),
                    Outcome  => outcome);
+                -- Only the owner may acknowledge the line: its one-line
+                -- handles are bound to it from now on (IPC-013 H1, review
+                -- HC-2), under the lock its moves are staged under.
+                if outcome = LA.Routed then
+                    Process_Capabilities.Bind_Line (Process.proctab(targetPID).caps, arg0);
+                end if;
             end if;
             Spinlocks.exitCriticalSection (Process.tableLock (targetPID));
         end;

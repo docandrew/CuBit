@@ -1325,4 +1325,26 @@ cp kernel/isodir/boot/desktop.svc /home/doc/cubit-build-tmp/desktop-fault.svc
 make -C kernel desktop CUBIT_COMPOSITOR_TIMING=on
 CUBIT_DESKTOP_IMAGE=/home/doc/cubit-build-tmp/desktop-fault.svc \
   bash tests/headless/run.sh --test graphics-report-desktop-down --accel kvm --timeout 120
+## Handles in messages and the IPC guards (IPC-013 H1)
+
+A call or reply carries up to 64 handles, moved (the default) or copied
+(Grant, narrowing only), all or none. A moved handle stays in its slot,
+In_Flight (same word, unusable), until the receiver takes it; however the
+call ends without a take (refused, timed out, answered without a take, the
+server gone) it is the sender's again under the same word. Holder-bound
+capabilities (mapped device memory, a routed interrupt line) never move.
+Failed before the review fix: a call answered without a take dropped its
+handles (`handles dropped` asserted the loss) and a refused call gave them
+back under new words. The removed-ABI guard fails when a removed system call,
+form or binding returns or the count grows; the bench gate fails when
+bench-ipc's sync or async time passes its per-host ratcheted limit (limits
+only tighten: `tests/bench-gate/check.sh --tighten LOGS...` after a speed-up).
+
+```sh
+make -C kernel test-capability-transfer prove-capability-transfer \
+     test-capability-tables prove-capability-tables test-removed-abi
+nix develop -c python3 -I tests/capability-transfer/mutations.py OUTDIR
+bash tests/headless/run.sh --test async-ipc --accel kvm
+bash tests/headless/run.sh --test bench-ipc --accel kvm   # runs tests/bench-gate
+bash tests/removed-abi/library-only.sh                    # offenders, until --check
 ```

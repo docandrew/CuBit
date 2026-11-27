@@ -23,6 +23,7 @@
 -- unit only instantiates them and converts results to ABI words.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
+pragma Unevaluated_Use_Of_Old (Allow);
 
 with Interfaces; use Interfaces;
 with System;
@@ -31,6 +32,7 @@ with Capabilities; use Capabilities;
 with Capability_ABI;
 with Capability_Tables;
 with Capability_Install.Placement;
+with Capability_Transfer.Moves;
 
 package Process_Capabilities with SPARK_Mode => Off is
 
@@ -52,6 +54,8 @@ package Process_Capabilities with SPARK_Mode => Off is
        Release_Page         => Release_Page);
 
     package Placement is new Capability_Install.Placement (Tables);
+    -- Handles in messages (IPC-013 H1): staged, installed, transferred.
+    package Transfers is new Capability_Transfer.Moves (Tables);
 
     use type Tables.Handle_Check;
 
@@ -72,7 +76,8 @@ package Process_Capabilities with SPARK_Mode => Off is
             when Tables.Current => ABI.Not_Permitted,
             when Tables.Invalid => ABI.Invalid_Handle,
             when Tables.Stale   => ABI.Stale_Handle,
-            when Tables.Revoked => ABI.Revoked_Handle);
+            when Tables.Revoked => ABI.Revoked_Handle,
+            when Tables.Travelling => ABI.In_Flight);
 
     type Found (OK : Boolean := False) is record
         case OK is
@@ -111,6 +116,24 @@ package Process_Capabilities with SPARK_Mode => Off is
 
     -- Remove the entry at a live slot from outside (revocation).
     procedure Revoke_At (T : in out Tables.Table; Slot : Tables.Slot_Index);
+
+    -- Find, and when found, bind the entry to the table's holder from now
+    -- on (IPC-013 H1, review HC-2: Tables.Bind; it never moves again). In
+    -- the critical section of the lookup that authorises the use it binds
+    -- (a map, a reservation, a registration), so the use and a move of the
+    -- handle never both happen: a handle in flight is not found, a bound
+    -- one is not staged.
+    procedure Bind
+      (T      : in out Tables.Table;
+       Word   : Unsigned_64;
+       Kind   : CapabilityType;
+       Rights : CapabilityRights;
+       Result : out Found);
+
+    -- Bind every entry, live or in flight, that names exactly the one
+    -- interrupt line Vector (a line routed to the holder: only it may
+    -- acknowledge the line, so the handle stays with it).
+    procedure Bind_Line (T : in out Tables.Table; Vector : Unsigned_64);
 
     -- The handle word of a placement, or its refusal code.
     function Result_Word (R : Placement.Place_Result) return Unsigned_64 is

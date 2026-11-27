@@ -10769,9 +10769,32 @@ ipctest-client: displaced reply ended PASS
 ipctest-client: four receive fairness paths PASS
 ipctest-client: activity request wake PASS
 ipctest-client: activity wait PASS
+ipctest-client: handles copy-needs-grant PASS
+ipctest-client: handles all-or-nothing PASS
+ipctest-client: handles named-twice PASS
+ipctest-client: handles move PASS
+ipctest-client: handles reply-move PASS
+ipctest-client: handles not-taken-kept PASS
+ipctest-client: handles deadline-kept PASS
+ipctest-client: handles deadline-late-refused PASS
+ipctest-client: handles saved-reply-kept PASS
+ipctest-client: handles refused-kept PASS
+ipctest-client: handles zero-label-answered PASS
+ipctest-client: handles zero-label-back PASS
+ipctest-client: handles refused-take-kept PASS
+ipctest-client: handles bound-refused PASS
+ipctest-client: handles async-exit-not-delivered PASS
+ipctest-departing: 4 calls with handle lists in flight
 ipctest-client: activity target death wake PASS
+ipctest-client: handles server-death-kept PASS
 TEST: PASS async-ipc
 "
+        # Review MC-2: a process that ends with threads in calls gives back
+        # every page those calls held (the kernel says when it does not).
+        if grep -aqF 'account still charged' "$SERIAL_LOG"; then
+            echo "headless: async-ipc: a process ended with pages still charged" >&2
+            exit 1
+        fi
         ;;
     bench-ipc)
         required_markers="
@@ -10779,6 +10802,7 @@ bench-ipc-server: registered
 bench-ipc-client: starting
 BENCH: ipc sync
 BENCH: ipc async
+BENCH: ipc handle-move
 BENCH: PASS ipc
 BENCH: PASS kernel-object call
 TIMING: kernel-object-call
@@ -12976,6 +13000,16 @@ if [ "$TEST_NAME" = "turso-native" ]; then
       --revision "$TURSO_REVISION" --export-dir "$TURSO_EXPORT"; then
         HEADLESS_TEST_FAILED=1
         echo "headless: native Turso disk postcheck failed" >&2
+        exit 1
+    fi
+fi
+# IPC-013: bench-ipc's sync and async times may not regress past the
+# ratcheted per-host limits (KVM only: TCG numbers are not comparable;
+# --load adds a peer, so its numbers are not the gated ones).
+if [ "$TEST_NAME" = "bench-ipc" ] && [[ "$QEMU_ACCEL" == kvm* ]] && [ "$BENCH_LOAD" != 1 ]; then
+    if ! bash "$ROOT_DIR/tests/bench-gate/check.sh" "$SERIAL_LOG"; then
+        HEADLESS_TEST_FAILED=1
+        echo "headless: bench-ipc is slower than its ratcheted limit (tests/bench-gate)" >&2
         exit 1
     fi
 fi

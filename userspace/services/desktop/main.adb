@@ -15348,10 +15348,10 @@ procedure main is
             --  The first loan request offers Display a read-only endpoint to
             --  this process: what the kernel needs to derive the loans for
             --  it, and no more (no send right: Display cannot call Desktop).
-            Response.tag := CuBit.Handles.IPC.Call_Offering
+            Response.tag := CuBit.Handles.IPC.Call_With
               (Desktop_Endpoints.Display_Service, Response,
                CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms),
-               CuBit.Handles.Copy (Self_Offer, CuBit.Handles.Read_Only));
+               (1 => CuBit.Handles.IPC.Copied (CuBit.Handles.Copy (Self_Offer, CuBit.Handles.Read_Only))), 0).Tag;
          else
             Response.tag := capCall (Desktop_Endpoints.Display_Service, Response, CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
          end if;

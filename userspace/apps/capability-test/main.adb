@@ -520,8 +520,8 @@ begin
    --  A capability is taken only where one was offered, while answering
    --  that call: with no call from procmgr in hand, nothing is taken.
    declare
-      Taken : constant IPC.Carried := IPC.Accept_Offered (Process_Manager);
-      Self_Taken : constant IPC.Carried := IPC.Accept_Offered (Own_Process);
+      Taken : constant IPC.Carried := IPC.Carried_At (IPC.Take_Offered (Process_Manager, 1), 1);
+      Self_Taken : constant IPC.Carried := IPC.Carried_At (IPC.Take_Offered (Own_Process, 1), 1);
    begin
       Check (Taken.Kind = IPC.Refused and then Taken.Why = ABI.Not_Permitted,
              "no offer taken without a call to answer");
@@ -531,7 +531,7 @@ begin
    --  no request from procmgr in hand, Reply_With is refused.
    declare
       Given : constant IPC.Reply_Result :=
-        IPC.Reply_With (Process_Manager, NULL_MESSAGE, Copy (Self, Read_Only));
+        IPC.Reply_With (Process_Manager, NULL_MESSAGE, [IPC.Copied (Copy (Self, Read_Only))]);
    begin
       Check (Given.Outcome = IPC.Refused, "no capability given without a request");
    end;

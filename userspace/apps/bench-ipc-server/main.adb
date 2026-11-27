@@ -7,6 +7,7 @@
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
 with CuBit.Waits;
+with CuBit.Handles.IPC;
 with Interfaces; use Interfaces;
 
 with CuBit.Messages; use CuBit.Messages;
@@ -18,6 +19,8 @@ procedure main is
    OP_BENCH_ECHO : constant Unsigned_32 := 16#0910#;
    OP_BENCH_DIE  : constant Unsigned_32 := 16#0911#;
    OP_BENCH_HOLD : constant Unsigned_32 := 16#0912#;
+   --  IPC-013 H1: take the handle the call carries and move it back.
+   OP_BENCH_HANDLE_ECHO : constant Unsigned_32 := 16#0913#;
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
 
@@ -59,6 +62,25 @@ begin
             replyMsg : Message := makeReply (msg.words (0));
          begin
             replyWait (from, replyMsg, from, msg);
+         end;
+      elsif msg.tag.label = OP_BENCH_HANDLE_ECHO then
+         declare
+            package IPC renames CuBit.Handles.IPC;
+            use type IPC.Reply_Outcome;
+            Taken : constant IPC.Received_Handles := IPC.Take_Offered (from, 1);
+            Given : IPC.Reply_Result;
+         begin
+            if Taken.Count /= 1 then
+               debugPrint ("BENCH: FAIL ipc handle-take" & LF);
+               replyWait (from, makeReply (msg.words (0)), from, msg);
+            else
+               Given := IPC.Reply_With
+                 (from, makeReply (msg.words (0)), (1 => IPC.Moved (IPC.Carried_At (Taken, 1))));
+               if Given.Outcome /= IPC.Transferred then
+                  debugPrint ("BENCH: FAIL ipc handle-give" & LF);
+               end if;
+               receive (from, msg);
+            end if;
          end;
       elsif msg.tag.label = OP_BENCH_DIE then
          ret := syscall (SYSCALL_EXIT);

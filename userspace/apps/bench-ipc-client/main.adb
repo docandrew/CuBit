@@ -4,6 +4,7 @@
 --  Prints compact final summaries only. Serial output is intentionally kept
 --  out of measured loops so it does not dominate the numbers.
 ------------------------------------------------------------------------------
+with CuBit.Process_Calls;
 with CuBit.Console_Route;
 with CuBit.Waits;
 with CuBit.Readiness;
@@ -14,6 +15,7 @@ with CuBit.Benchmark_Clock;
 with CuBit.Timing_Histograms;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Startup;
 with CuBit.Handles.Power;
 with CuBit.Handles.Tracing;
 with Platform_Power_ABI;
@@ -30,6 +32,10 @@ procedure main is
    OP_BENCH_ECHO  : constant Unsigned_32 := 16#0910#;
    OP_BENCH_DIE   : constant Unsigned_32 := 16#0911#;
    OP_BENCH_HOLD  : constant Unsigned_32 := 16#0912#;
+   --  IPC-013 H1: a call that moves one handle to the server, which moves it
+   --  back in the reply (CALL_WITH_HANDLES, WAIT Offered, REPLY_WITH_HANDLES).
+   OP_BENCH_HANDLE_ECHO : constant Unsigned_32 := 16#0913#;
+   HANDLE_MOVE_COUNT : constant Natural := 5_000;
    REPLY_OK       : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC      : constant Unsigned_64 := 16#C0B1_7000_BE11#;
 
@@ -141,6 +147,50 @@ procedure main is
       debugPrint (LF & "");
       Clock.Report ("ipc-sync-round-trip", Samples);
    end runSync;
+
+   --  A handle moved to the server and back per round trip: this
+   --  process's self endpoint, under a new handle word each time (the old
+   --  one is Stale once it has left).
+   procedure runHandleMove is
+      package IPC renames CuBit.Handles.IPC;
+      Current : IPC.Sent_Handle :=
+        IPC.Moved (CuBit.Handles.Startup.Endpoint_Named ("self"));
+      msg     : Message;
+      Result  : IPC.Call_Result;
+      t0, t1  : Unsigned_64;
+      Started, Finished : Unsigned_64;
+      Samples : Timing.Histogram;
+   begin
+      t0 := nowMs;
+      for i in 1 .. HANDLE_MOVE_COUNT loop
+         msg := echoMsg (Unsigned_64 (i));
+         msg.tag.label := OP_BENCH_HANDLE_ECHO;
+         Started := Clock.Read_Counter;
+         Result := IPC.Call_With
+           (Bench, msg, CuBit.Messages.Wait_Forever, (1 => Current), 1);
+         Finished := Clock.Read_Counter;
+         if Result.Received.Count /= 1 then
+            fail ("handle-move");
+            exit;
+         end if;
+         Current := IPC.Moved (IPC.Carried_At (Result.Received, 1));
+         if Finished >= Started then
+            Timing.Add (Samples, Finished - Started);
+         end if;
+         verifyReply (msg, Unsigned_64 (i));
+         exit when not ok;
+      end loop;
+      t1 := nowMs;
+      if not ok then
+         return;
+      end if;
+      debugPrint ("BENCH: ipc handle-move count=");
+      printDec (Unsigned_64 (HANDLE_MOVE_COUNT));
+      debugPrint (" total_ms=");
+      printDec (t1 - t0);
+      debugPrint (LF & "");
+      Clock.Report ("ipc-handle-move-round-trip", Samples);
+   end runHandleMove;
 
    --  ABI-002 / KERN-004: a Call on a kernel-object handle against a
    --  dedicated system call on the same handle and the null-call floor.
@@ -419,6 +469,7 @@ begin
    runSync;
    if ok then runAsync; end if;
    if ok then runKernelObject; end if;
+   if ok then runHandleMove; end if;
    debugPrint ("BENCH: phase=traced async_depth=16" & LF);
    --  The kernel trace object (Trace_ABI): reset before the traced phase.
    if not CuBit.Handles.Tracing.Done
@@ -446,12 +497,5 @@ begin
 
    if ok then runRetirement; end if;
 
-   declare
-      ret : Unsigned_64;
-   begin
-      ret := syscall (SYSCALL_EXIT);
-      loop
-         ret := CuBit.Waits.Sleep_For (1000);
-      end loop;
-   end;
+   CuBit.Process_Calls.Exit_Process;
 end main;

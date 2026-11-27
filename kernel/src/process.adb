@@ -2244,6 +2244,9 @@ package body Process is
         exitMsg : Message := NULL_MESSAGE;
         manager : ProcessID := NO_PROCESS;
         ringParent, ringManager : Boolean;
+        -- Kept for the residue check below (the record's field is cleared
+        -- when the account closes).
+        account : constant Memory_Accounting.Identity := proctab(pid).memoryAccount;
 
         -- EVENT_CHILD_EXIT: the identity of the life that ended (its
         -- generation captured above), termination kind, exit code.
@@ -2391,6 +2394,23 @@ package body Process is
                 t := threadtab (t).nextSibling;
             end loop;
         end;
+
+        -- Every page charged to the account has come back by now, unless
+        -- grant teardown was deferred (IPC-013 H1, review MC-2: a page a
+        -- thread held in a call it never returned from stayed charged, and
+        -- the closed account was never reclaimed). Say so if one has not.
+        if account /= 0 and then not grantDeferred then
+            declare
+                live, inspected : Boolean;
+                pages, limitPages : Memory_Accounting.Identity;
+            begin
+                Memory_Accounting.Inspect (account, live, pages, limitPages, inspected);
+                if inspected and then pages /= 0 then
+                    println ("Process.reclaimProcess: PID" & Integer'Image (Integer (pid)) &
+                             " account still charged" & pages'Image & " pages");
+                end if;
+            end;
+        end if;
 
         -- Keep the exit report for the parent and the process manager before
         -- the PID can be published: the PID is not reused until both have

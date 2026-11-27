@@ -60,7 +60,12 @@ package Capability_ABI with Pure, SPARK_Mode is
       Target_Gone,          --  the named process has exited or was replaced
       Not_Accepted,         --  the request did not accept a capability
       Invalid_Argument,     --  a malformed argument or record
-      Not_Permitted);       --  the capability does not cover the request
+      Not_Permitted,        --  the capability does not cover the request
+      Named_Twice,          --  a message moves a handle it also names again
+      In_Flight,            --  the handle travels in a message not yet taken
+      Bound_To_Holder);     --  its use is bound to this process (a mapped
+                            --  device range, a routed interrupt line): it
+                            --  cannot move while bound
    for Refusal use
      (Invalid_Handle      => 1,
       Stale_Handle        => 2,
@@ -76,7 +81,10 @@ package Capability_ABI with Pure, SPARK_Mode is
       Target_Gone         => 12,
       Not_Accepted        => 13,
       Invalid_Argument    => 14,
-      Not_Permitted       => 15);
+      Not_Permitted       => 15,
+      Named_Twice         => 16,
+      In_Flight           => 17,
+      Bound_To_Holder     => 18);
 
    function Refusal_Word (Why : Refusal) return Unsigned_64 is
      (Unsigned_64 (Refusal'Enum_Rep (Why)));
@@ -223,6 +231,81 @@ package Capability_ABI with Pure, SPARK_Mode is
    type Derivation_Field is (Source, Rights, Flags, Tag, Base, Length);
    type Derivation is array (Derivation_Field) of Unsigned_64;
    Derivation_Bytes : constant := 6 * 8;
+
+   ---------------------------------------------------------------------------
+   --  Handles in messages (IPC-013 H1): a Transfer_List, passed by address
+   --  to CALL_WITH_HANDLES, REPLY_WITH_HANDLES and
+   --  WAIT's Offered form. Words, in order:
+   --
+   --  * the header (Transfer_Header_Field): Sent_Count, the handles this
+   --    message carries (at most Max_Message_Handles); Take_Capacity, the
+   --    most handles the caller takes back (a call's reply, or a take);
+   --    Received_Count (written by the kernel), how many arrived;
+   --    Refused_Entry (written by the kernel), the 1-based entry a refusal is
+   --    about, or 0 when it is about none; Refusal_Code (written by the
+   --    kernel), why the list was refused (a Refusal_Word), or 0; Outcome
+   --    (written by the kernel, a Call_Outcome), whether a call was
+   --    answered;
+   --  * Max_Message_Handles entries, each a Derivation whose Flags may also
+   --    hold Copy_Handle. Without it the entry MOVES Source: the handle
+   --    leaves the sender's table when the message is accepted, unchanged,
+   --    and Rights, Flags, Tag, Base and Length are zero. With it the entry
+   --    copies Source as INSTALL_CAPABILITY's Derivation does: Source needs
+   --    Grant, and the copy has at most its rights, range and share, and a
+   --    badge only on an untagged endpoint or notification;
+   --  * Max_Message_Handles received handle words (written by the kernel).
+   --
+   --  All or nothing: a message is accepted with every handle it names or
+   --  with none (Refused_Entry says which entry and Refusal_Code why). A
+   --  message may not move a handle it names in another entry (Named_Twice).
+   --  Reply, CSPACE and device-vector capabilities never travel, and a
+   --  capability whose use is bound to its holder (device memory it has
+   --  mapped, an interrupt line routed to it) never moves (Bound_To_Holder).
+   --
+   --  A moved handle keeps its word while its message travels but cannot
+   --  be used (In_Flight). If the receiver takes the message's handles, they
+   --  leave the sender; if the call ends any other way (refused, timed out,
+   --  answered without a take, the server gone) they are the sender's again
+   --  under the same words: a handle is never lost. A delivered call's
+   --  Refusal_Code is Not_Accepted when its handles were not taken, 0 when
+   --  they were (or there were none). A call is Answered when a reply
+   --  arrived (the server's, whatever its label, or the kernel's: its
+   --  deadline, the server gone), Not_Answered when it was refused before
+   --  delivery; its Received words are then none (the entries' own words
+   --  are unchanged). Replies and takes write Not_Answered.
+   ---------------------------------------------------------------------------
+   Max_Message_Handles : constant := 64;
+   Copy_Handle    : constant Unsigned_64 := 2 ** 2;
+   Transfer_Flags : constant Unsigned_64 := Derivation_Flags or Copy_Handle;
+
+   --  REPLY_WITH_HANDLES (139): arg0 names the reply answered: with
+   --  Current_Reply the requester's identity word (the calling thread's
+   --  current reply authority), with Saved_Reply a saved reply's handle
+   --  (MOVE_REPLY_CAPABILITY); arg1 the reply message's address, arg2 the
+   --  Transfer_List's, arg3 the Reply_Target.
+   type Reply_Target is (Current_Reply, Saved_Reply);
+   for Reply_Target use (Current_Reply => 0, Saved_Reply => 1);
+
+   type Call_Outcome is (Not_Answered, Answered);
+   for Call_Outcome use (Not_Answered => 0, Answered => 1);
+
+   type Transfer_Header_Field is
+     (Sent_Count, Take_Capacity, Received_Count, Refused_Entry, Refusal_Code, Outcome);
+   type Transfer_Header is array (Transfer_Header_Field) of Unsigned_64;
+   Word_Bytes              : constant := 8;
+   Transfer_Header_Bytes   : constant :=
+     (Transfer_Header_Field'Pos (Transfer_Header_Field'Last) + 1) * Word_Bytes;
+   --  Where the kernel writes Received_Count, Refused_Entry, Refusal_Code
+   --  and Outcome: the header from Received_Count on.
+   Transfer_Results_Offset : constant :=
+     Transfer_Header_Field'Pos (Received_Count) * Word_Bytes;
+   Transfer_Results_Bytes  : constant :=
+     Transfer_Header_Bytes - Transfer_Results_Offset;
+   Transfer_Entries_Offset : constant := Transfer_Header_Bytes;
+   Transfer_Words_Offset   : constant :=
+     Transfer_Entries_Offset + Max_Message_Handles * Derivation_Bytes;
+   Transfer_List_Bytes     : constant :=
+     Transfer_Words_Offset + Max_Message_Handles * Word_Bytes;
 
    ---------------------------------------------------------------------------
    --  SPAWN (60): arg0 = spawn authority (CAP_PROCESS with Execute),

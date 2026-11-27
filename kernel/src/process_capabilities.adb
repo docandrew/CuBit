@@ -83,6 +83,35 @@ package body Process_Capabilities with SPARK_Mode => Off is
         end if;
     end Insert;
 
+    procedure Bind
+      (T      : in out Tables.Table;
+       Word   : Unsigned_64;
+       Kind   : CapabilityType;
+       Rights : CapabilityRights;
+       Result : out Found) is
+    begin
+        Result := Find (T, Word, Kind, Rights);
+        if Result.OK then
+            Tables.Bind (T, Tables.Slot_Of (Result.Handle));
+        end if;
+    end Bind;
+
+    procedure Bind_Line (T : in out Tables.Table; Vector : Unsigned_64) is
+        use type Tables.Slot_Base;
+        One_Line : constant Unsigned_64 := 1;
+        E : Tables.Slot_Entry;
+    begin
+        for S in Tables.Slot_Index'First .. Tables.High_Water (T) - 1 loop
+            E := Tables.Entry_Of (T, S);
+            if Tables.Occupied (E) and then E.Item.capType = CAP_IRQ
+              and then E.Item.object.param = One_Line
+              and then E.Item.object.ref = Vector
+            then
+                Tables.Bind (T, S);
+            end if;
+        end loop;
+    end Bind_Line;
+
     procedure Close
       (T : in out Tables.Table; Word : Unsigned_64;
        Removed : out Capability; Result : out Unsigned_64)

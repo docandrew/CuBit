@@ -70,9 +70,12 @@
 --              Result: Futex_Woken, Futex_Retry, Futex_Timed_Out,
 --              Futex_Revoked (shared: the grant's life ended) or
 --              Futex_Fault (also: not a party of a live grant).
---    Offered   {Offered_Capability}, deadline Now: take the capability the
---              current caller (identity word A) offered with its call.
---              Result: a handle word or a Capability_ABI refusal code.
+--    Offered   {Offered_Capability}, deadline Now: take every handle the
+--              current caller (identity word A) sent with its call
+--              (CALL_WITH_HANDLES), all or none. B: a Capability_ABI
+--              Transfer_List (its Take_Capacity; the words come back in
+--              it). Result: the first handle word or a Capability_ABI
+--              refusal code.
 --    Timer     {Timer}, deadline Forever: sleep until the absolute
 --              monotonic microsecond A on the clock user space reads
 --              (CuBit.Monotonic: the clock publication's conversion, else

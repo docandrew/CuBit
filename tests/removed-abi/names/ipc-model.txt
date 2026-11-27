@@ -1,0 +1,21 @@
+# IPC-013 (ipc-model agent): names each step removed. One per line, then the step.
+SYSCALL_REPLY_SAVED_WITH_CAPABILITY   # H1: number 142 folded into 139 (Reply_Target)
+SYSCALL_REPLY_WITH_CAPABILITY         # H1: 139 is REPLY_WITH_HANDLES
+SYSCALL_CALL_OFFERING_CAPABILITY      # H1: 140 is CALL_WITH_HANDLES
+replyWithCapability                   # H1: Process.IPC.replyWithHandles
+replySavedWithCapability              # H1: Process.IPC.replySavedWithHandles
+capCallOffering                       # H1: Process.IPC.capCallWithHandles
+acceptOffered                         # H1: Process.IPC.takeOffered
+offeredCap                            # H1: ThreadEntry.callTransfer
+handleReplyWithCap                    # H1: Syscall.IPC.handleReplyWithHandles
+handleReplySavedWithCap               # H1: folded into handleReplyWithHandles
+handleCapCallOffering                 # H1: Syscall.Admin.handleCallWithHandles
+claimDelegation                       # H1: Syscall.Handle_Lists.Claim
+Call_Offering                         # H1: CuBit.Handles.IPC.Call_With (n handles)
+Accept_Offered                        # H1: CuBit.Handles.IPC.Take_Offered
+Reply_With_Capability                 # H1: runtime binding is Reply_With_Handles (139)
+Call_Offering_Capability              # H1: runtime binding is Call_With_Handles (140)
+Reply_Saved_With_Capability           # H1: number 142 removed
+finishReplyMoves                      # H1 (review HC-1): delivery decided before Transfer_Direct; nothing to undo
+boundMove                             # H1 (review HC-2): Capability_Tables Bound bit, checked in Check_Batch
+deviceMapped                          # H1 (review HC-2): per-handle Bound bit (Process_Capabilities.Bind)

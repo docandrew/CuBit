@@ -47,11 +47,11 @@ private package CuBit.Handles.Kernel is
    Read_Device_Vector          : constant Unsigned_64 := 132;
    Close_Handle                : constant Unsigned_64 := 137;
    Install_Capability          : constant Unsigned_64 := 138;
-   Reply_With_Capability       : constant Unsigned_64 := 139;
-   Call_Offering_Capability    : constant Unsigned_64 := 140;
-   --  The one wait (Wait_ABI): ACCEPT_OFFERED_CAPABILITY is its Offered form.
+   --  Handles in messages (IPC-013 H1, Capability_ABI.Transfer_List).
+   Reply_With_Handles          : constant Unsigned_64 := 139;
+   Call_With_Handles           : constant Unsigned_64 := 140;
+   --  The one wait (Wait_ABI): taking a call's handles is its Offered form.
    Wait                        : constant Unsigned_64 := Wait_ABI.System_Call_Number;
-   Reply_Saved_With_Capability : constant Unsigned_64 := 142;
    Derive_Capability           : constant Unsigned_64 := 143;
    --  IPC revision 2 (Notification_ABI): Wait on one object, Wake it.
    Wait_One                    : constant Unsigned_64 := Notification_ABI.Wait_System_Call;

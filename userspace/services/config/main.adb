@@ -506,7 +506,7 @@ begin
                         declare
                            Offered : constant CuBit.Handles.IPC.Accepted_Endpoint :=
                              CuBit.Handles.IPC.Accept_Endpoint
-                               (CuBit.Handles.IPC.Accept_Offered (sender));
+                               (CuBit.Handles.IPC.Carried_At (CuBit.Handles.IPC.Take_Offered (sender, 1), 1));
                         begin
                            if Offered.OK then
                               Config_Typed_Service.Attach (Typed_Objects,

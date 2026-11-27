@@ -154,16 +154,20 @@ package Capability_Derivation with SPARK_Mode is
                            Unsigned_64 (Device_Vector_ABI.First_Vector)))
     with Pre => Item.param = 0 or else Item.param - 1 <= Unsigned_64'Last - Item.ref;
 
-    -- Source may be copied at all: a transferable kind, not a device-vector
-    -- capability, and carrying RIGHT_GRANT (the right to pass it on).
-    function Copyable (Source : Capability) return Boolean is
+    -- Source may leave its table at all, moved or copied (Capability_
+    -- Transfer): a transferable kind, and not a device-vector capability.
+    function Travels (Source : Capability) return Boolean is
         (Transferable (Source.capType)
          and then (if Source.capType = CAP_IRQ then
                       Source.object.param > 0
                       and then Source.object.param - 1 <=
                                Unsigned_64'Last - Source.object.ref
-                      and then not Names_Device_Vectors (Source.object))
-         and then Source.rights (RIGHT_GRANT));
+                      and then not Names_Device_Vectors (Source.object)));
+
+    -- Source may be copied: it travels and carries RIGHT_GRANT (the right
+    -- to pass it on).
+    function Copyable (Source : Capability) return Boolean is
+        (Travels (Source) and then Source.rights (RIGHT_GRANT));
 
     -- The narrower object Item asks for is inside Source's.
     function Narrowing_Within (Source : Capability; Item : Request) return Boolean is
