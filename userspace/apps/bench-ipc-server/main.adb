@@ -111,33 +111,37 @@ begin
          end;
       elsif msg.tag.label = OP_BENCH_LAST_ECHO then
          declare
-            replyMsg : Message := makeReply (Last_Echo);
+            Asker : constant Process_ID := from;
+            replyMsg : constant Message := makeReply (Last_Echo);
          begin
-            replyWait (from, replyMsg, from, msg);
+            replyWait (Asker, replyMsg, from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_ECHOES_TAKEN then
          declare
-            replyMsg : Message := makeReply (Echoes_Taken);
+            Asker : constant Process_ID := from;
+            replyMsg : constant Message := makeReply (Echoes_Taken);
          begin
-            replyWait (from, replyMsg, from, msg);
+            replyWait (Asker, replyMsg, from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_ACTIVITY_THREAD then
          declare
             Started : constant Boolean := Bench_Activity.Start;
-            replyMsg : Message := makeReply (if Started then 1 else 0);
+            Asker : constant Process_ID := from;
+            replyMsg : constant Message := makeReply (if Started then 1 else 0);
          begin
             CuBit.Waits.Sleep_For (Activity_Settle_Ms);
-            replyWait (from, replyMsg, from, msg);
+            replyWait (Asker, replyMsg, from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_SLOW_ECHO then
          declare
             Until_Us : constant Unsigned_64 := CuBit.Monotonic.Microseconds + Slow_Echo_Us;
-            replyMsg : Message := makeReply (msg.words (0));
+            Asker : constant Process_ID := from;
+            replyMsg : constant Message := makeReply (msg.words (0));
          begin
             while CuBit.Monotonic.Microseconds < Until_Us loop
                null;
             end loop;
-            replyWait (from, replyMsg, from, msg);
+            replyWait (Asker, replyMsg, from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_UNMAPPED_RECEIVE then
          declare
@@ -182,20 +186,22 @@ begin
       elsif msg.tag.label = OP_BENCH_ACCEPT or else msg.tag.label = OP_BENCH_DECLINE then
          CuBit.Handles.IPC.Accept_Handles (if msg.tag.label = OP_BENCH_ACCEPT then 1 else 0);
          declare
-            replyMsg : Message := makeReply (msg.words (0));
+            Asker : constant Process_ID := from;
+            replyMsg : constant Message := makeReply (msg.words (0));
          begin
-            replyWait (from, replyMsg, from, msg);
+            replyWait (Asker, replyMsg, from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_HANDLE_ECHO then
          declare
             package IPC renames CuBit.Handles.IPC;
             use type IPC.Reply_Outcome;
             Taken : constant IPC.Received_Handles := IPC.Take_Offered (from, 1);
+            Asker : constant Process_ID := from;
             Given : IPC.Reply_Result;
          begin
             if Taken.Count /= 1 then
                debugPrint ("BENCH: FAIL ipc handle-take" & LF);
-               replyWait (from, makeReply (msg.words (0)), from, msg);
+               replyWait (Asker, makeReply (msg.words (0)), from, msg);
             else
                Given := IPC.Reply_With
                  (from, makeReply (msg.words (0)), (1 => IPC.Moved (IPC.Carried_At (Taken, 1))));
