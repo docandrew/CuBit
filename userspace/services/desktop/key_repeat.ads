@@ -100,8 +100,9 @@ package Key_Repeat with SPARK_Mode, Pure is
    --  or the focused surface. Desktop commands and undelivered keys never
    --  repeat.
    type Destination is
-     (Nowhere, Super_Key, Super_Chord, Focus_Cycle, Exit_Key, Volume_Control,
-      Deskbar, Clipboard_Manager, Apps_Menu, Notice_Toast, Focused_Surface);
+     (Nowhere, Secure_Attention, Super_Key, Super_Chord, Focus_Cycle, Exit_Key,
+      Volume_Control, Deskbar, Clipboard_Manager, Apps_Menu, Notice_Toast,
+      Focused_Surface);
    function Repeatable (Where : Destination) return Boolean is
      (Where in Volume_Control | Deskbar | Clipboard_Manager | Apps_Menu | Focused_Surface);
 
