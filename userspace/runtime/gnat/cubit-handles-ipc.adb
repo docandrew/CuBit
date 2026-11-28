@@ -461,7 +461,13 @@ package body CuBit.Handles.IPC is
       Count := List.Header (ABI.Received_Count);
       if EP.Received (Result) and then Count in 1 .. Max_Message_Handles then
          Arrivals.Count := Handle_Count (Count);
-         Arrivals.Words := List.Words;
+         --  Only the words that came, one by one in general registers: a
+         --  receive leaves the caller's vector registers as they were (no
+         --  SSE block copy; async-ipc's fpu-server-restore probe).
+         for K in 1 .. Handle_Count (Count) loop
+            pragma Loop_Optimize (No_Vector);
+            Arrivals.Words (K) := List.Words (K);
+         end loop;
          Arrivals.From := Result;
          Arrivals.Pending := True;
       end if;

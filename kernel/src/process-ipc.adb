@@ -903,24 +903,49 @@ package body Process.IPC is
         handed : Boolean := False;
     begin
         Spinlocks.enterCriticalSection (lock);
-        if not Queues.isEmpty (mailtab(owner).recvQueue) then
-            -- Prefer a receiving thread on this CPU (no IPI, no idle exit).
-            Queues.dequeuePreferring
-              (mailtab(owner).recvQueue, PerCPUData.getCPUNumber, receiver);
+        -- One thread that receives (not an activity waiter: those are all
+        -- woken below, and take nothing themselves), preferring one on this
+        -- CPU (no IPI, no idle exit), else the longest waiting (S2 review:
+        -- waking an activity waiter or a stale entry instead left the
+        -- receiver asleep). At most the owner's threads are walked.
+        declare
+            here     : constant Natural := PerCPUData.getCPUNumber;
+            t        : ThreadID := mailtab(owner).recvQueue.head;
+            following : ThreadID;
+            longest  : ThreadID := NO_THREAD;
+        begin
+            receiver := NO_THREAD;
+            while t /= NO_THREAD loop
+                following := threadtab (t).next;
+                if not threadtab (t).waitsForIPCActivity
+                  and then threadtab (t).state = RECEIVING
+                  and then not Process_Lifetime.Closing (threadtab (t).lifetime)
+                then
+                    if threadtab (t).cpu = here then
+                        receiver := t;
+                        exit;
+                    elsif longest = NO_THREAD then
+                        longest := t;
+                    end if;
+                end if;
+                t := following;
+            end loop;
+            if receiver = NO_THREAD then
+                receiver := longest;
+            end if;
+        end;
+        if receiver /= NO_THREAD then
+            Queues.detach (mailtab(owner).recvQueue, receiver);
             threadtab (receiver).receiveDeadlineActive := False;
-            if threadtab (receiver).state = RECEIVING and then
-               not Process_Lifetime.Closing (threadtab (receiver).lifetime)
-            then
-                noteWake (owner);
-                if lend then
-                    lendUrgency (receiver, input);
-                end if;
-                if sync then
-                    readySync (receiver);
-                    handed := True;
-                else
-                    ready (receiver);
-                end if;
+            noteWake (owner);
+            if lend then
+                lendUrgency (receiver, input);
+            end if;
+            if sync then
+                readySync (receiver);
+                handed := True;
+            else
+                ready (receiver);
             end if;
         end if;
         wakeNotifyWaitersLocked (owner, lend, input);
@@ -1729,6 +1754,19 @@ package body Process.IPC is
             -- An activity waiter takes nothing itself: it is woken below
             -- and receives after this caller waits at the endpoint.
             Queues.enqueue (mailtab(dest).recvQueue, receiver, ignore);
+        end if;
+
+        -- A deadline already here (Now, or past): the call looked once and
+        -- no receiver took it, so it ends now, not at the next tick (S2
+        -- review). Nothing was queued and nothing moved.
+        if deadlineMs /= Unsigned_64'Last and then Time.msTicks >= deadlineMs then
+            threadtab (me).callDeadlineActive := False;
+            threadtab (me).replyMsg :=
+              (tag => (label => IPC_Labels.REPLY_TIMEOUT, length => 0, protocol => 0,
+                       ipc => <>, reserved => 0),
+               authorityTag => 0, words => (others => 0));
+            Spinlocks.exitCriticalSection (mailtab(dest).lock);
+            return threadtab (me).replyMsg.tag;
         end if;
 
         -- Wait at the endpoint, behind this process's other waiting
