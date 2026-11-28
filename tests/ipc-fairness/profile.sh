@@ -72,6 +72,14 @@ case $base in
         #  threads frees; label 1's call, taken there, is answered Ended at
         #  once, not when the server next receives.
         clients=("1 1 9 0") ;;
+    undelivered-handle)
+        #  S2 third review: the call taken into the freed page moved a
+        #  handle; the kernel closes it in the server, never strands it.
+        clients=("1 1 10 0") ;;
+    undelivered-send)
+        #  S2 third review: a one-way send taken into the freed page has
+        #  nobody to answer; the kernel counts and logs the loss.
+        clients=("1 1 11 0") ;;
     *)
         echo "profile.sh: unknown case $case_name" >&2; exit 2 ;;
 esac

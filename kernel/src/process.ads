@@ -679,6 +679,9 @@ package Process is
         -- Threads waiting for activity here (waitForActivityUntil): they
         -- take nothing themselves, and every one is woken.
         activityQueue : ProcQueue;
+        -- Messages taken here that had nobody to answer and could not be
+        -- written to the receiver (endUndelivered): counted, and logged.
+        undelivered : Unsigned_64 := 0;
         -- Threads of this mailbox's process blocked in WAITINGFOREVENT or
         -- WAITINGFORCOMPLETION. Publishers wake all of them; each rechecks.
         notifyQueue : ProcQueue;

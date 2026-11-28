@@ -8,9 +8,7 @@
 with Bench_Activity;
 with CuBit.Console_Route;
 with CuBit.Monotonic;
-with Endpoint_ABI;
-with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
+with System.Storage_Elements;
 with CuBit.Owned_Reservations;
 with CuBit.Waits;
 with CuBit.Handles.IPC;
@@ -153,9 +151,17 @@ begin
             ret := reply (from, makeReply (if Started then 1 else 0));
             if Started then
                --  The page is writable now (the receive checks that first)
-               --  and freed while this thread waits in the receive.
-               Ignore := CuBit.Kernel_Calls.Call
-                 (CuBit.Kernel_ABI.Reply_Recv, 0, 0, 0, Page, 0, Endpoint_ABI.Forever, 0);
+               --  and freed while this thread waits in the receive, which
+               --  takes one handle (so a call moving one is taken too).
+               declare
+                  In_Page : Message
+                    with Import, Address => System.Storage_Elements.To_Address
+                                              (System.Storage_Elements.Integer_Address (Page));
+               begin
+                  CuBit.Handles.IPC.Accept_Handles (1);
+                  Ignore := CuBit.Handles.IPC.Receive_Request (In_Page, Wait_Forever);
+                  CuBit.Handles.IPC.Accept_Handles (0);
+               end;
                CuBit.Waits.Sleep_For (Linger_Ms);
             end if;
             receive (from, msg);

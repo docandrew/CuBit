@@ -23,9 +23,10 @@
 # the server for an activity-waiting thread, then submits one echo; the
 # call-under-stream case's 8 streams submits from one thread and calls
 # from another; the undelivered-call case's 9 has the server receive into
-# a page it frees meanwhile, then calls
+# a page it frees meanwhile, then calls; 10 and 11 the same with a call
+# moving a handle and with a one-way send
 # (tests/ipc-fairness/profile.sh).
-(type Fair_Role (range 0 9))
+(type Fair_Role (range 0 11))
 (type Fair_Parameters (record
   (label Fair_Label)
   (threads Fair_Threads)

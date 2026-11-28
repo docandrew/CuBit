@@ -270,9 +270,11 @@ package Process.IPC is
     -- S2 review): its caller is answered now, as if the server had closed
     -- the reply, instead of waiting for a reply to a request the server
     -- never saw. A synchronous caller wakes with REPLY_ENDED, an
-    -- asynchronous request completes COMPLETION_CANCELLED. Caller holds no
-    -- lock.
-    procedure endUndelivered;
+    -- asynchronous request completes COMPLETION_CANCELLED. A message with
+    -- nobody to answer (one-way, an event, from) is counted in the
+    -- mailbox and logged, never lost silently. closed: how many handles it
+    -- brought, which the caller has closed (logged). Caller holds no lock.
+    procedure endUndelivered (from : ProcessID; closed : Natural);
 
     procedure failReply (cap : Capabilities.Capability);
 

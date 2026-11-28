@@ -8318,6 +8318,29 @@ usb-eject: end
             exit 1
         fi
         ;;
+    bench-fairness-undelivered-handle)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: undelivered handle call ended
+UNDELIVERED: bench-ipc-server
+closed 1 handle(s) the untaken message brought
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-undelivered-send)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: undelivered one-way send returned
+lost a one-way message from fairness-client
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
     bench-fairness-undelivered-call)
         required_markers="
 bench-ipc-server: registered

@@ -229,6 +229,37 @@ begin
                   end;
                end if;
             end if;
+         elsif P.role = 10 or else P.role = 11 then
+            --  S2 third review: the server receives into a page it frees
+            --  meanwhile; a call moving a handle (10) or a one-way send
+            --  (11) is taken there. The kernel closes the handle in the
+            --  server, or records the lost message, and says so (checked by
+            --  run.sh in the kernel log).
+            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            M.tag := (label => OP_BENCH_UNMAPPED_RECEIVE, length => 1, protocol => 0, ipc => <>,
+                      reserved => 0);
+            Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
+            if Tag.label /= REPLY_OK or else M.words (0) /= 1 then
+               Line ("FAIL no receive into a freed page");
+            else
+               CuBit.Waits.Sleep_Until ((Window_Start + Freed_After_Ms) * 1_000);
+               M := CuBit.Messages.NULL_MESSAGE;
+               M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>,
+                         reserved => 0);
+               M.words (0) := Submit_Value;
+               if P.role = 10 then
+                  R := IPC.Call_With
+                    (Startup.Ipc_Test, M, CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms,
+                     [IPC.Moved (CuBit.Handles.Startup.Endpoint_Named ("self"))], 0);
+                  Line ((if R.Sent_Taken and then not R.Answered
+                         then "undelivered handle call ended"
+                         else "FAIL the undelivered handle call"));
+               else
+                  Tag := CuBit.Messages.capSend
+                    (Startup.Ipc_Test, M, CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms);
+                  Line ("undelivered one-way send returned");
+               end if;
+            end if;
          elsif P.role = 9 then
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);
             M.tag := (label => OP_BENCH_UNMAPPED_RECEIVE, length => 1, protocol => 0, ipc => <>,

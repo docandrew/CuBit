@@ -23,6 +23,7 @@ with Process.User_Memory;
 with Process_Capabilities;
 with Process_Identities;
 with Spinlocks;
+with Syscall.Admin;
 with Syscall.Handle_Lists;
 with Syscall.Lookups;
 with Transfer_Bundles;
@@ -498,11 +499,12 @@ package body Syscall.Calls is
     -- written when none came: the caller zeroes Received_Count, and the
     -- common receive costs no copy).
     procedure writeReceived (callerPID : Process.ProcessID; listAt : Unsigned_64;
-                             count : Capability_Transfer.Handle_Count) is
+                             count : Capability_Transfer.Handle_Count;
+                             written : out Boolean) is
         me : constant Process.ThreadID := PerCPUData.getCurrentThread;
         words : Capability_Transfer.Word_Array := [others => 0];
-        written : Boolean;
     begin
+        written := True;
         if listAt = 0 or else count = 0 then
             return;
         end if;
@@ -520,11 +522,36 @@ package body Syscall.Calls is
           (callerPID, listAt, count, words, 0, 0, ABI.Not_Answered, written);
     end writeReceived;
 
+    -- A request was taken but could not be written to the receiver (its
+    -- message or its list; another thread unmapped the buffer after the
+    -- receive's check): the handles it brought are closed in the receiver's
+    -- table, so none is stranded there, and the sender is answered or the
+    -- loss recorded (Process.IPC.endUndelivered). S2 reviews.
+    procedure undelivered (callerPID : Process.ProcessID; from : Process.ProcessID;
+                           count : Capability_Transfer.Handle_Count) is
+        me : constant Process.ThreadID := PerCPUData.getCurrentThread;
+        closedResult : Unsigned_64;
+    begin
+        if count > 0 then
+            declare
+                R : Transfer_Bundles.Reply_Page
+                  with Import, Address => Process.threadtab (me).recvPage;
+            begin
+                for K in 1 .. count loop
+                    Syscall.Admin.handleCloseHandle
+                      (callerPID, Process_Capabilities.Tables.To_Word (R.Handles (K)), closedResult);
+                end loop;
+            end;
+        end if;
+        Process.IPC.endUndelivered (from, Natural (count));
+    end undelivered;
+
     procedure handleReplyRecv (callerPID : Process.ProcessID;
                                arg0, arg1, arg2, arg3, arg4, arg5, arg6 : Unsigned_64;
                                retval : out Unsigned_64)
     is
         me          : constant Process.ThreadID := PerCPUData.getCurrentThread;
+        listed      : Boolean;
         saved       : constant Boolean := (arg6 and EP.Saved_Reply) /= 0;
         serviceOnly : constant Boolean := (arg6 and EP.Requests_Only) /= 0;
         deadlineMs  : constant Unsigned_64 := msDeadline (arg5);
@@ -590,9 +617,12 @@ package body Syscall.Calls is
                        page     => Process.threadtab (me).recvPage,
                        from => from, msg => msg, count => count, received => received);
                     Process.User_Memory.Write_Message (callerPID, arg3, msg, ok);
-                    writeReceived (callerPID, arg4, count);
-                    if received and then not ok then
-                        Process.IPC.endUndelivered;
+                    if received then
+                        writeReceived (callerPID, arg4, count, listed);
+                        ok := ok and then listed;
+                        if not ok then
+                            undelivered (callerPID, from, count);
+                        end if;
                     end if;
                     retval := (if not received then Endpoint_ABI.Nothing
                                elsif ok then identityWord (from) else EP.Refused);
@@ -615,18 +645,19 @@ package body Syscall.Calls is
            from => from, msg => msg, received => received, count => count);
         if received then
             Process.User_Memory.Write_Message (callerPID, arg3, msg, ok);
-            writeReceived (callerPID, arg4, count);
+            writeReceived (callerPID, arg4, count, listed);
+            ok := ok and then listed;
             if not ok then
-                -- Taken, but the buffer went after the check above: the
-                -- caller is answered now, never left waiting (S2 review).
-                Process.IPC.endUndelivered;
+                -- Taken, but the buffer (message or list) went after the
+                -- check above: nothing stranded, nothing silent (S2 reviews).
+                undelivered (callerPID, from, count);
             end if;
             retval := (if ok then identityWord (from) else EP.Refused);
         else
             -- Nothing came: the request is the null message (the runtime
             -- does not clear it first, so a receive stays a bare call).
             Process.User_Memory.Write_Message (callerPID, arg3, Process.NULL_MESSAGE, ok);
-            writeReceived (callerPID, arg4, 0);
+            writeReceived (callerPID, arg4, 0, listed);
             retval := Endpoint_ABI.Nothing;
         end if;
     end handleReplyRecv;

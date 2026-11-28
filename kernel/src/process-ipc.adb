@@ -4825,18 +4825,36 @@ package body Process.IPC is
         endReply (cap, PerCPUData.getCurrentPID, Reply_Closed);
     end failReply;
 
-    procedure endUndelivered is
+    procedure endUndelivered (from : ProcessID; closed : Natural) is
         me  : constant ThreadID := PerCPUData.getCurrentThread;
         pid : constant ProcessID := PerCPUData.getCurrentPID;
         owed : Capabilities.Capability;
+        lost : Unsigned_64 := 0;
     begin
         -- The reply slot is the receive's, under the mailbox lock.
         Spinlocks.enterCriticalSection (mailtab(pid).lock);
         Capabilities.Operations.replaceReplyCap
           (slot => threadtab (me).replyCap, incoming => Capabilities.NULL_CAPABILITY,
            displaced => owed);
+        if owed.capType /= Capabilities.CAP_REPLY then
+            mailtab(pid).undelivered := mailtab(pid).undelivered + 1;
+            lost := mailtab(pid).undelivered;
+        end if;
         Spinlocks.exitCriticalSection (mailtab(pid).lock);
-        endReply (owed, pid, Reply_Undelivered);
+        if owed.capType = Capabilities.CAP_REPLY then
+            endReply (owed, pid, Reply_Undelivered);
+        else
+            -- Nobody to answer (a one-way message, an event): never silent.
+            TextIO.println
+              ("UNDELIVERED: " & describe (pid) & " lost a one-way message from " &
+               (if from = NO_PROCESS then "the kernel" else describe (from)) &
+               " (receive buffer unwritable;" & lost'Image & " so far)");
+        end if;
+        if closed > 0 then
+            TextIO.println
+              ("UNDELIVERED: " & describe (pid) & " closed" & closed'Image &
+               " handle(s) the untaken message brought");
+        end if;
     end endUndelivered;
 
     procedure retireThread (tid : ThreadID) is
