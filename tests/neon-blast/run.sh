@@ -75,11 +75,12 @@ for slip in 200 -200; do
 done
 echo "NEON-SYNC: PASS a one-tick slip either way is caught"
 
-# One continuous piece: 150 s through a stage's whole form (the boss
-# falls after 8 peak bars) into the next stage, no gaps, no fades between
-# sections, one style a stage; the mutations silence a second of it, or
-# turn the style at the breakdown, and must fail.
-"$here/build/release/neon_audio_host" "$work/flow.wav" 150 7 1024 9
+# One continuous piece: 300 s through stages (each boss falls after 8 peak
+# bars) and tracks, no gaps, no fades between sections, each stage's form a
+# preset, each track one style for about two minutes, then a new one. The
+# mutations must fail: a second's silence, a track that switches at every
+# section (the trunk's churn), a track that never switches.
+"$here/build/release/neon_audio_host" "$work/flow.wav" 300 7 1024 9
 python3 -I "$here/check_wav.py" "$work/flow.wav"
 python3 -I "$here/check_flow.py" "$work/flow.wav" "$work/flow.wav.sections.txt"
 python3 -I "$here/mute_wav.py" "$work/flow.wav" "$work/flow-gap.wav" 60 1
@@ -87,14 +88,17 @@ if python3 -I "$here/check_flow.py" "$work/flow-gap.wav" "$work/flow.wav.section
   echo "NEON-FLOW: FAIL the check did not catch a one-second gap"; exit 1
 fi
 echo "NEON-FLOW: PASS a one-second gap is caught"
-# A stage keeps its soundscape: a render whose style turns at a breakdown
-# (round 1's rule) fails.
-awk '$3 == "BREAKDOWN" || $3 == "PEAK" { print $1, $2, $3, $4, "TURNED / STILL"; next } { print }' \
-  "$work/flow.wav.sections.txt" > "$work/flow-turned.txt"
-if python3 -I "$here/check_flow.py" "$work/flow.wav" "$work/flow-turned.txt" > /dev/null; then
-  echo "NEON-FLOW: FAIL the check did not catch a style that turns inside a stage"; exit 1
+awk '$2 > 0 { n++; print $1, $2, $3, $4, n, $6, "TRACK" n " / X"; next } { print }' \
+  "$work/flow.wav.sections.txt" > "$work/flow-churn.txt"
+if python3 -I "$here/check_flow.py" "$work/flow.wav" "$work/flow-churn.txt" > /dev/null; then
+  echo "NEON-FLOW: FAIL the check did not catch a track switching every section"; exit 1
 fi
-echo "NEON-FLOW: PASS a style that turns inside a stage is caught"
+echo "NEON-FLOW: PASS a track switching every section is caught"
+awk '{ print $1, $2, $3, $4, 1, $6, "ONLY / X" }' "$work/flow.wav.sections.txt" > "$work/flow-constant.txt"
+if python3 -I "$here/check_flow.py" "$work/flow.wav" "$work/flow-constant.txt" > /dev/null; then
+  echo "NEON-FLOW: FAIL the check did not catch a track that never switches"; exit 1
+fi
+echo "NEON-FLOW: PASS a track that never switches is caught"
 
 if [ -n "$shots" ]; then
   mkdir -p "$shots"

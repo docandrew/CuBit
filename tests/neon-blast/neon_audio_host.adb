@@ -15,8 +15,8 @@
 --  through outros into the next stages, as a game that wins would hear it.
 --  Writes OUTPUT.wav, its kick times (OUTPUT.wav.kicks.txt: the
 --  beat-to-sample check) and its sections (OUTPUT.wav.sections.txt: song
---  sample, stage, section, BPM, style; a line at each section and each
---  change of style; the flow check). Prints the
+--  sample, stage, section, BPM, track, bar, style; a line at each section
+--  and each change of style; the flow check). Prints the
 --  synthesis cost per block (the release build's numbers are the ones
 --  that matter).
 --
@@ -111,7 +111,8 @@ begin
            or else C.Style_Name (Info) /= Last_Name (1 .. Last_Length)
          then
             Put_Line (Sections, Samples'Image (Info.Start) & Natural'Image (Info.Stage) & " "
-                      & C.Section_Kind'Image (Info.Section) & Natural'Image (BPM (Info.Length)) & " "
+                      & C.Section_Kind'Image (Info.Section) & Natural'Image (BPM (Info.Length))
+                      & Natural'Image (Info.Track) & Natural'Image (Info.Bar) & " "
                       & C.Style_Name (Info) & " / " & Neon_Style.Region_Name (Info.Region));
             Last_Section := Info.Section;
             Last_Stage := Info.Stage;

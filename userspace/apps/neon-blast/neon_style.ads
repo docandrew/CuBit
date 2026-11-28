@@ -243,19 +243,6 @@ package Neon_Style with SPARK_Mode is
      (Generate (Stage_Seed (Playlist, Stage), Stage_Bias (Stage)))
      with Post => Is_Unit (Stage_Style'Result.Colors);
 
-   --  A long boss fight changes its music every 64 bars: a variation of
-   --  the stage's style, beat- and key-matched (the same
-   --  tempo, key and look, so the change lands on a bar like a DJ's mix),
-   --  in the same region, with a new groove, kit, progressions and voices.
-   --  Turn numbers the stage's variations (Neon_Composer).
-   function Variation (Base : Style; Turn : Positive; Bias : Energy_Bias) return Style
-     with Pre => Is_Unit (Base.Colors),
-          Post => Is_Unit (Variation'Result.Colors)
-                  and then Variation'Result.Step = Base.Step
-                  and then Variation'Result.Drop_Step = Base.Drop_Step
-                  and then Variation'Result.Root = Base.Root
-                  and then Variation'Result.Region = Base.Region;
-
    function Region_Name (Region : Region_Kind) return String is
      (case Region is
         when Lo_Fi => "LO-FI CHILL", when Slow_Jam => "SLOW JAM", when Mall_Funk => "MALL FUNK",

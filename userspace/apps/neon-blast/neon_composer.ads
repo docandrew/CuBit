@@ -8,29 +8,33 @@
 --  sixteenth-note grid, and that grid as the game's clock.
 --
 --  @description
---  The piece never stops or fades between waves. A run is a playlist of
---  stages; each stage plays one style (Neon_Style, drawn from a seed)
---  through a fixed form: intro, groove, build, drop, a half-time
---  breakdown, a second build, the peak (the boss; it keeps going, in
---  four-bar phrases that alternate with a double-time chase, until the
---  boss is down) and a two-bar outro that pivots into the next stage's key,
---  tempo and look. A stage keeps its style, so a groove can settle; only a
---  long boss fight turns it, every Variation_Phrases phrases (64 bars), to
---  a variation of the stage's (Neon_Style.Variation: the same tempo, key
---  and look, a new groove, kit, harmony and voices), on the bar. Sections hand over on bars, by fills, risers, impacts,
---  filter sweeps and a lift of the key at the drop. The title plays the
---  selected seed's style as a lo-fi half-time theme, so the title runs
---  into the first stage without a seam.
---
+--  The piece never stops or fades between waves. It plays tracks: a
+--  track is one style (Neon_Style, drawn from the playlist's seed), its
+--  bass riffs and its melody, held for about two minutes (Track_Seconds),
+--  then a two-bar outro pivots into the next track's key, tempo and look at
+--  the next phrase. The game's stages run through the same sections, a
+--  form drawn per stage from two presets: intro, groove, build, drop, a
+--  half-time breakdown, a second build; or intro, groove, breakdown, a
+--  second groove (its lift instead of the drop), a short breakdown and the
+--  build. Both end in the peak (the boss; it keeps going, in four-bar
+--  phrases that alternate with a double-time chase, until the boss is
+--  down). A boss's fall begins the next stage in the same track, unless the
+--  track is nearly over: then the stage's outro is the track's pivot. A
+--  pivot mid-stage resumes the stage's form where it left it. Sections
+--  hand over on bars, by fills, risers, impacts, filter sweeps and a lift
+--  of the key at the drop. The title plays the selected seed's style as a
+--  lo-fi half-time theme, so the title runs into the first track without a
+--  seam.
+
 --  Each sixteenth note is composed once, just before the synthesizer
 --  reaches it: drums from the style's grammar (kick patterns and their
 --  variations, ghost snares, hats, claps, fills, swing and humanize; kicks
 --  are never moved off the grid, they are the clock), the bass's line and
 --  slides, the electric piano's comping, the pad, the arpeggiator, and a
 --  melody in call-and-response: a two-bar call on the lead, answered by
---  the style's answer voice. The call is the style's hook: it holds from
---  the style's first bar until the style changes, its phrases coming back as
---  A A A' A. The bass plays riffs (a few families per bass kind, the
+--  the style's answer voice. The call is the track's melody: drawn when
+--  the track begins and held to its end, its phrases coming back as A A A'
+--  A. The bass plays riffs (a few families per bass kind, the
 --  verse's and the chorus's drawn from the style's seed): octave pops,
 --  ghost notes, sixteenth pickups, walking tones and approach notes into
 --  chord changes, slides, locked to the kick and stopping for it.
@@ -107,6 +111,9 @@ package Neon_Composer with SPARK_Mode is
       Feel : Feel_Kind := Straight;
       Energy : Energy_Range := 0;
       Stage : Natural := 0;                --  0 on the title
+      Track : Natural := 0;                --  the track playing (its style, riffs and melody)
+      Lift : Boolean := False;             --  the downbeat of the stage's lift (its drop, or its
+                                           --  second groove): the warden's
       Run : Natural := 0;
       Chord : Chord_Value;
       Chord_Change : Boolean := False;
@@ -190,6 +197,7 @@ private
    type History_Array is array (History_Index) of Step_Record;
 
    --  A stage's form: the plan's sections in order (the peak repeats).
+   type Form_Kind is (With_Drop, Drifting);
    Plan_Length : constant := 8;
    subtype Plan_Index is Natural range 0 .. Plan_Length - 1;
 
@@ -215,8 +223,14 @@ private
    type Composer is record
       Random : Neon_Random.Generator;
       Style, Next_Style : Neon_Style.Style;
-      Stage_Style : Neon_Style.Style;    --  the stage's own; Style may be a variation of it
-      Turn : Natural := 0;               --  the stage's variations so far
+      Track : Positive := 1;
+      Track_Bars : Natural := 0;         --  bars the track has played
+      Track_Target : Positive := 1;      --  bars it plays before pivoting (about two minutes)
+      Form : Form_Kind := With_Drop;     --  the stage's form
+      Pivoting : Boolean := False;       --  an outro into the next track, mid-stage
+      Resume_Plan : Plan_Index := 0;     --  where the stage's form resumes after it
+      Resume_Bar : Natural := 0;
+      Resume_Phrases : Natural := 0;
       Playlist : Unsigned_64 := 1;
       Start_Stage : Natural := 1;
       Run : Natural := 0;

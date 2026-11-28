@@ -12,7 +12,7 @@ package body Neon_Composer with SPARK_Mode => Off is
    use Neon_Style;
 
    ---------------------------------------------------------------------------
-   --  The stage's form
+   --  The stage's form, and the tracks
    ---------------------------------------------------------------------------
 
    type Plan_Entry is record
@@ -20,16 +20,28 @@ package body Neon_Composer with SPARK_Mode => Off is
       Bars : Positive;
    end record;
    type Plan_Table is array (Plan_Index) of Plan_Entry;
-   Stage_Plan : constant Plan_Table :=
-     [(Intro, 2), (Groove, 8), (Build, 4), (Drop, 8), (Breakdown, 4), (Build, 4), (Peak, 4),
-      (Outro, 2)];
+   --  A stage's form is one of these presets (drawn when the stage begins):
+   --  with a drop, or drifting through a second groove instead. Both build
+   --  into the boss's peak, and both mark their lift (the drop, or the
+   --  second groove): the warden arrives there.
+   type Plan_Set is array (Form_Kind) of Plan_Table;
+   Stage_Plans : constant Plan_Set :=
+     [With_Drop =>
+        [(Intro, 2), (Groove, 8), (Build, 4), (Drop, 8), (Breakdown, 4), (Build, 4), (Peak, 4),
+         (Outro, 2)],
+      Drifting =>
+        [(Intro, 2), (Groove, 8), (Breakdown, 4), (Groove, 8), (Breakdown, 2), (Build, 4), (Peak, 4),
+         (Outro, 2)]];
+   Lift_Entry : constant Plan_Index := 3;
    Boss_Build : constant Plan_Index := 5;    --  boss practice starts here
    Peak_Entry : constant Plan_Index := 6;
    Outro_Entry : constant Plan_Index := 7;
-   --  A long boss fight's music turns every this many peak phrases (64
-   --  bars: two minutes at 128 BPM); otherwise a stage keeps one style.
-   Variation_Phrases : constant := 16;
+   --  A track (a style, its riffs and its melody) plays about this long,
+   --  then pivots through an outro into the next at a phrase's start; a
+   --  stage that ends this near its track's end takes the next track with it.
+   Track_Seconds : constant := 120;
    Phrase_Bars : constant := 4;              --  call (two bars) and answer (two)
+   Align_Bars : constant := Phrase_Bars;
    Motif_Bars : constant := 8;               --  open-ended sections call in half of these
    Hook_Lift : constant := 2;                --  scale steps the varied phrase's second bar rises
    type Hook_Cycle is array (0 .. 3) of Hook_Form;
@@ -305,10 +317,16 @@ package body Neon_Composer with SPARK_Mode => Off is
    procedure Enter_Plan (C : in out Composer; Index : Plan_Index) is
    begin
       C.Plan := Index;
-      Enter (C, Stage_Plan (Index).Kind, Stage_Plan (Index).Bars);
+      Enter (C, Stage_Plans (C.Form) (Index).Kind, Stage_Plans (C.Form) (Index).Bars);
    end Enter_Plan;
 
-   --  A stage's style takes over: its own, then its variations.
+   --  A stage begins: its form, then its first section.
+   procedure Begin_Stage (C : in out Composer; Index : Plan_Index) is
+   begin
+      C.Form := Form_Kind'Val (Choose (C, Form_Kind'Pos (Form_Kind'Last) + 1));
+      Enter_Plan (C, Index);
+   end Begin_Stage;
+
    --  A style's bass riffs and hook.
    procedure Take_Style (C : in out Composer) is
       Family : constant Positive := Riff_Families (C.Style.Bass)'Length;
@@ -322,21 +340,20 @@ package body Neon_Composer with SPARK_Mode => Off is
       New_Call (C);
    end Take_Style;
 
-   procedure Begin_Stage_Style (C : in out Composer; S : Neon_Style.Style) is
+   --  A track begins: its style, riffs and hook, held to its end.
+   procedure Begin_Track (C : in out Composer; Track : Positive) is
    begin
-      C.Style := S;
-      C.Stage_Style := S;
-      C.Turn := 0;
+      C.Track := Track;
+      C.Style := Stage_Style (C.Playlist, Track);
+      C.Track_Bars := 0;
+      C.Track_Target := Natural'Max
+        (Phrase_Bars, Track_Seconds * Sample_Rate / (Steps_Per_Bar * C.Style.Step));
       Take_Style (C);
-   end Begin_Stage_Style;
+   end Begin_Track;
 
-   procedure Turn_Style (C : in out Composer) is
-   begin
-      C.Turn := C.Turn + 1;
-      C.Style := Variation (C.Stage_Style, C.Turn,
-                            Stage_Bias (Positive (Natural'Max (1, C.Stage))));
-      Take_Style (C);
-   end Turn_Style;
+   --  The current track's next: the outro pivots into it.
+   function Next_Track_Style (C : Composer) return Neon_Style.Style is
+     (Stage_Style (C.Playlist, C.Track + 1));
 
    procedure Fade_Look (C : in out Composer; From : Look) is
    begin
@@ -363,7 +380,8 @@ package body Neon_Composer with SPARK_Mode => Off is
                if C.Playlist /= M.Playlist or else C.Start_Stage /= M.Start_Stage
                  or else C.Stage /= 0
                then
-                  Begin_Stage_Style (C, Stage_Style (M.Playlist, M.Start_Stage));
+                  C.Playlist := M.Playlist;
+                  Begin_Track (C, M.Start_Stage);
                   Fade_Look (C, Old_Look);
                end if;
                C.Playlist := M.Playlist;
@@ -380,42 +398,65 @@ package body Neon_Composer with SPARK_Mode => Off is
                C.Section_Bar := C.Section_Bar + 1;
             end if;
          when Play =>
+            C.Track_Bars := C.Track_Bars + 1;
             if M.Run /= C.Run or else C.Stage = 0 or else Open_Ended (C.Section) then
-               --  A run begins: the title's style is its first stage's.
+               --  A run begins: the title's track is its first.
                C.Run := M.Run;
                C.Stage := M.Start_Stage;
                if C.Playlist /= M.Playlist or else C.Start_Stage /= M.Start_Stage then
-                  Begin_Stage_Style (C, Stage_Style (M.Playlist, M.Start_Stage));
+                  C.Playlist := M.Playlist;
+                  Begin_Track (C, M.Start_Stage);
                   Fade_Look (C, Old_Look);
                end if;
                C.Playlist := M.Playlist;
                C.Start_Stage := M.Start_Stage;
-               Enter_Plan (C, (if M.Boss_Practice then Boss_Build else 0));
+               C.Pivoting := False;
+               Begin_Stage (C, (if M.Boss_Practice then Boss_Build else 0));
             else
                C.Section_Bar := C.Section_Bar + 1;
-               if C.Section = Peak then
+               if C.Section = Peak and then not C.Pivoting then
                   if M.Defeated_Stage >= C.Stage then
-                     C.Next_Style := Stage_Style (C.Playlist, C.Stage + 1);
-                     Enter_Plan (C, Outro_Entry);
+                     --  The boss is down: the next stage begins, in the
+                     --  same track unless the track is nearly over (then
+                     --  the stage's outro pivots into the next track).
+                     if C.Track_Bars + Align_Bars >= C.Track_Target then
+                        C.Next_Style := Next_Track_Style (C);
+                        Enter_Plan (C, Outro_Entry);
+                     else
+                        C.Stage := C.Stage + 1;
+                        Begin_Stage (C, 0);
+                     end if;
                   elsif C.Section_Bar >= C.Section_Bars then
                      C.Peak_Phrases := C.Peak_Phrases + 1;
-                     if C.Peak_Phrases mod Variation_Phrases = 0 then
-                        Turn_Style (C);
-                     end if;
-                     Enter (C, Peak, Stage_Plan (Peak_Entry).Bars);
+                     Enter (C, Peak, Stage_Plans (C.Form) (Peak_Entry).Bars);
                   end if;
                elsif C.Section_Bar >= C.Section_Bars then
                   if C.Section = Outro then
-                     C.Stage := C.Stage + 1;
-                     declare
-                        Next : constant Neon_Style.Style := C.Next_Style;
-                     begin
-                        Begin_Stage_Style (C, Next);
-                     end;
-                     Enter_Plan (C, 0);
+                     Begin_Track (C, C.Track + 1);
+                     if C.Pivoting then
+                        --  Back where the pivot left the stage's form.
+                        C.Pivoting := False;
+                        C.Peak_Phrases := C.Resume_Phrases;
+                        Enter_Plan (C, C.Resume_Plan);
+                        C.Section_Bar := C.Resume_Bar;
+                     else
+                        C.Stage := C.Stage + 1;
+                        Begin_Stage (C, 0);
+                     end if;
                   elsif C.Plan < Peak_Entry then
                      Enter_Plan (C, C.Plan + 1);
                   end if;
+               end if;
+               --  The track is up: pivot into the next at this phrase.
+               if C.Section /= Outro and then C.Section_Bar mod Phrase_Bars = 0
+                 and then C.Track_Bars + Stage_Plans (C.Form) (Outro_Entry).Bars >= C.Track_Target
+               then
+                  C.Resume_Plan := C.Plan;
+                  C.Resume_Bar := C.Section_Bar;
+                  C.Resume_Phrases := C.Peak_Phrases;
+                  C.Pivoting := True;
+                  C.Next_Style := Next_Track_Style (C);
+                  Enter_Plan (C, Outro_Entry);
                end if;
             end if;
       end case;
@@ -436,7 +477,7 @@ package body Neon_Composer with SPARK_Mode => Off is
    procedure Start (C : out Composer; Seed : Unsigned_64) is
    begin
       C := (Random => Neon_Random.Seeded (Seed, 16#C0DE#), others => <>);
-      Begin_Stage_Style (C, Stage_Style (C.Playlist, 1));
+      Begin_Track (C, 1);
       C.Next_Style := C.Style;
       C.Look_From := C.Style.Colors;
       C.Current.Look := C.Style.Colors;
@@ -949,13 +990,19 @@ package body Neon_Composer with SPARK_Mode => Off is
                      end if;
                   end;
                end if;
-               --  On the beat, a chord tone.
-               if Step mod Steps_Per_Beat = 0
-                 and then (Position + Position_Offset - Ch.Degree) mod 2 = 1
-               then
-                  Position := Position + 1;
-               end if;
+               --  On the beat, a tone of the chord's triad (its root, third or
+               --  fifth, in any octave): the nearest one, inside the range.
                Position := Integer'Max (Lowest_Position, Integer'Min (Highest_Position, Position));
+               if Step mod Steps_Per_Beat = 0 then
+                  case (Position + Position_Offset - Ch.Degree) mod Scale_Length is
+                     when 1 | 3 | 5 =>
+                        Position := Position - 1;
+                     when 6 =>
+                        Position := (if Position < Highest_Position then Position + 1 else Position - 2);
+                     when others =>
+                        null;
+                  end case;
+               end if;
                for I in Index + 1 .. Phrase_Index'Last loop
                   exit when C.Call (I) /= Rest or else Next_Gap >= 4;
                   Next_Gap := Next_Gap + 1;
@@ -1012,6 +1059,9 @@ package body Neon_Composer with SPARK_Mode => Off is
                      Step => Step, Section => Section, Section_Bar => C.Section_Bar,
                      Section_Bars => C.Section_Bars, Feel => Feel, Energy => Energy,
                      Stage => (if Section in Title_Theme | Metronome then 0 else C.Stage),
+                     Track => C.Track,
+                     Lift => Step = 0 and then C.Section_Bar = 0 and then C.Plan = Lift_Entry
+                             and then not C.Pivoting and then Section not in Title_Theme | Finale | Metronome,
                      Run => C.Run, Chord => Ch, Chord_Change => Change, Kick => Kick_Hit,
                      Snare => Snare_Hit, Impact => Impact_Hit, Pad_Level => Pad_Levels (Section),
                      Cutoff => Mix.Cutoff, Style_Seed => S.Seed, Region => S.Region, Name => S.Name,

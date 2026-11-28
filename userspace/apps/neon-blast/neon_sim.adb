@@ -487,7 +487,7 @@ package body Neon_Sim is
          Spawn_Boss (W, Totem, Sounds);
          return;
       end if;
-      if Current.Section = Drop and then Bar = 0 and then Beat = 0 and then Arrived (Warden, Stage)
+      if Current.Lift and then Arrived (Warden, Stage)
         and then W.Warden_Stage < Stage
       then
          W.Warden_Stage := Stage;
@@ -564,7 +564,9 @@ package body Neon_Sim is
          W.Banner_Kind := Intro;
          W.Banner := Stage_Banner_Seconds;
          Request (Sounds, (Kind => Wave_Chime, Color => Cyan, others => <>));
-      elsif Current.Section /= W.Section and then Current.Section in Build | Drop | Breakdown | Peak then
+      elsif Current.Section /= W.Section and then Current.Section in Build | Drop | Breakdown | Peak
+        and then Current.Section_Bar = 0
+      then
          W.Banner_Kind := Current.Section;
          W.Banner := Banner_Seconds;
       end if;
