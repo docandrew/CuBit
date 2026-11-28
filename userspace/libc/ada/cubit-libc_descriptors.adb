@@ -4,7 +4,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Endpoint_ABI;
-with Wait_ABI;
 with Notification_ABI;
 with Ada.Unchecked_Conversion;
 with Interfaces; use Interfaces;
@@ -546,6 +545,12 @@ package body CuBit.Libc_Descriptors is
          M := (others => <>);
          From := CuBit.Kernel_Calls.Call
            (K.Reply_Recv, 0, 0, 0, Value_Of (M'Address), 0, Endpoint_ABI.Forever, 0);
+         --  Nothing (the receive ended without a request: the process is
+         --  ending) and Refused are not senders: nothing to handle or answer
+         --  (S2 review).
+         if not Endpoint_ABI.Received (From) then
+            goto Next;
+         end if;
          --  Receive takes events too: a child's exit goes to waitpid's
          --  bookkeeping (it would otherwise be lost to the stream handler),
          --  and a control message is taken there (CuBit.Libc_Process).
@@ -572,6 +577,7 @@ package body CuBit.Libc_Descriptors is
                end;
             end if;
          end if;
+         <<Next>>
          exit when False;                --  the thread serves until exit
       end loop;
       return System.Null_Address;

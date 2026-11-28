@@ -137,7 +137,7 @@ begin
    Check (CuBit.Waits.Wait (W.Ready_Sources, W.Now) = W.Ready_Work, "readiness wait sees the request");
    M := NULL_MESSAGE;
    Result := Look (M, Requests_Only => True);
-   Check (Result /= Endpoint_ABI.Nothing and then M.tag.label = Probe_Label, "Now on requests takes it");
+   Check (Endpoint_ABI.Received (Result) and then M.tag.label = Probe_Label, "Now on requests takes it");
    Check (R.Produced (R.Requests) = After, "taking does not move the counter");
 
    --  Answering it queues a completion to itself.

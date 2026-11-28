@@ -93,7 +93,16 @@ mod sys {
     pub const PRIVATE_WORD: u64 = 2; // Notification_ABI.Private_Word
     pub const FOREVER: u64 = u64::MAX;
     pub const GRANT_READ_ONLY: u64 = 0;
-    pub const REFUSED: u64 = u64::MAX;
+    /// What other calls answer when they fail (all ones).
+    pub const FAILED: u64 = u64::MAX;
+    /// Endpoint_ABI.Refused: the receive's arguments were refused (and
+    /// all ones, Endpoint_ABI.Nothing, says nothing was received).
+    pub const REFUSED: u64 = u64::MAX - 1;
+    /// Endpoint_ABI.Received: the result names what came (a sender, or 0
+    /// for the kernel); Nothing and Refused are never senders.
+    pub const fn received(result: u64) -> bool {
+        result < REFUSED
+    }
     pub const MAXIMUM_GLOBAL_SLOT: u64 = 256 * 4096 - 1;
     pub const MAXIMUM_GENERATION: u64 = u32::MAX as u64;
     pub const WIRE_FIELD_BASE: u64 = 1 << 32;
@@ -243,7 +252,7 @@ pub fn start(program: &str) -> bool {
     };
     // SAFETY: two words, no pointers.
     let registered = unsafe { sys::call(sys::REGISTER_DRIVER, p::SERVICE_ROLE, registration, 0, 0, 0) };
-    if registered == sys::REFUSED {
+    if registered == sys::FAILED {
         return false;
     }
     std::thread::Builder::new().name("debug-stub".into()).spawn(server).is_ok()
@@ -351,7 +360,7 @@ fn grant_to(made: &mut Vec<Made>, holder: u64, base: u64, pages: u64) -> Option<
     // READ-ONLY, to the caller being answered (the current-reply rule).
     // SAFETY: the kernel checks that the pages are this process's own.
     let slot = unsafe { sys::call(sys::CREATE_GRANT_FOR_PROCESS, holder, base, pages, sys::GRANT_READ_ONLY, 0) };
-    if slot == sys::REFUSED || slot > sys::MAXIMUM_GLOBAL_SLOT {
+    if slot == sys::FAILED || slot > sys::MAXIMUM_GLOBAL_SLOT {
         return None;
     }
     // SAFETY: one word.
@@ -456,12 +465,12 @@ fn server() {
             // SAFETY: ends the process.
             unsafe { sys::call(sys::EXIT, sys::STOPPED_EXIT_CODE, 0, 0, 0, 0) };
         }
-        message = if from == sys::REFUSED || from == 0 {
+        message = if !sys::received(from) || from == 0 {
             Message::default()
         } else {
             handle(&mut made, from, &message)
         };
-        let reply_to = if from == sys::REFUSED { 0 } else { from };
+        let reply_to = if sys::received(from) { from } else { 0 };
         // SAFETY: the kernel reads the answer from `message` and writes the
         // next request into it.
         let answer = if reply_to == 0 { 0 } else { &raw const message as u64 };
