@@ -37,9 +37,18 @@ package Capability_ABI with Pure, SPARK_Mode is
    function Generation_Field (Word : Unsigned_64) return Unsigned_32 is
      (Unsigned_32 (Shift_Right (Word, Slot_Field_Bits)));
 
-   --  The word could name a table entry (it is not a refusal or zero).
+   --  What the kernel answers a system call number it does not have (one
+   --  never assigned, or a removed one: tests/removed-abi/removed-calls.txt).
+   --  It is the error word of every call family: CALL's and SEND's error,
+   --  REPLY_RECV's and WAIT's Nothing, not 1 (a delivered reply), no reply
+   --  tag (its reserved bits are set), and no handle word (Is_Handle_Word:
+   --  its slot field names no slot). Nothing is done.
+   No_Such_Call : constant Unsigned_64 := Unsigned_64'Last;
+
+   --  The word could name a table entry (it is not a refusal, zero or
+   --  No_Such_Call).
    function Is_Handle_Word (Word : Unsigned_64) return Boolean is
-     (Generation_Field (Word) /= 0);
+     (Generation_Field (Word) /= 0 and then Word /= No_Such_Call);
 
    ---------------------------------------------------------------------------
    --  Refusals: why the kernel did not do what a handle call asked. Codes

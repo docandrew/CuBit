@@ -5,7 +5,7 @@
 # SYSCALL_ names, the Rust bindings'). removed-calls.sh --check fails when
 # any of them appears in kernel/, userspace/ or tests/. An alias written
 # Package.Name matches only so qualified (a bare Reply is a common word).
-# The kernel answers each NUMBER as an unknown call: 0, nothing done.
+# The kernel answers each NUMBER as an unknown call: Capability_ABI.No_Such_Call, nothing done.
 SYSCALL_REPLY                              18  S2  Kernel_ABI.Reply K.Reply
 SYSCALL_REPLY_WAIT                         48  S2  REPLY_WAIT Kernel_ABI.Reply_Wait
 SYSCALL_MOVE_REPLY_CAPABILITY              51  S2  Move_Reply

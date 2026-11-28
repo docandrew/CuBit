@@ -20,6 +20,7 @@ with Process.Map_Probe;
 with Debug_Register_Probe;
 with Clock_Stall_Probe;
 with Capabilities;
+with Capability_ABI;
 with Process_Capabilities;
 with Spinlocks;
 with Process_Launch;
@@ -289,7 +290,7 @@ package body Syscall is
             end if;
             Process.serviceReschedule;
             Process.checkTermination;
-            return 0;
+            return Capability_ABI.No_Such_Call;
         end if;
 
         if Boot_Timeline.Recording then

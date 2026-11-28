@@ -340,23 +340,23 @@ begin
           "an endpoint to itself does not authorize events to another process");
 
    --  Deliberately invoke the retired ABI number, not a runtime alias.
-   --  Unknown syscalls return zero; the old unchecked submit returned one.
+   --  Unknown syscalls answer No_Such_Call; the old unchecked submit
+   --  returned one.
    Result := syscall (23, To_Word (Process_Manager), 0, 0, 0, 0,  -- capability-check: forged on purpose
                       NO_COMPLETION_TOKEN);
-   Check (Result = 0, "retired PID submit rejected");
+   Check (Result = ABI.No_Such_Call, "retired PID submit rejected");
    --  The retired INFO (15), RECEIVE_EVENT (20), VIRT_TO_PHYS (50),
    --  SET_SYSINFO (77) and SET_WELL_KNOWN (107) are unknown now
    --  (docs/syscall-retirement.md); each used to answer something nonzero
    --  here (the secondary stack, a physical address, a registration).
-   Check (syscall (15, 1001) = 0, "retired INFO rejected");  -- capability-check: forged on purpose
-   Check (syscall (50, Address_Number (Main'Address)) = 0, "retired VIRT_TO_PHYS rejected");  -- capability-check: forged on purpose
-   Check (syscall (77, 1403, 1) = 0, "retired SET_SYSINFO rejected");  -- capability-check: forged on purpose
-   Check (syscall (107, 1, PID) = 0, "retired SET_WELL_KNOWN rejected");  -- capability-check: forged on purpose
+   Check (syscall (15, 1001) = ABI.No_Such_Call, "retired INFO rejected");  -- capability-check: forged on purpose
+   Check (syscall (50, Address_Number (Main'Address)) = ABI.No_Such_Call, "retired VIRT_TO_PHYS rejected");  -- capability-check: forged on purpose
+   Check (syscall (77, 1403, 1) = ABI.No_Such_Call, "retired SET_SYSINFO rejected");  -- capability-check: forged on purpose
+   Check (syscall (107, 1, PID) = ABI.No_Such_Call, "retired SET_WELL_KNOWN rejected");  -- capability-check: forged on purpose
    --  TRACE_RESET (82) and TRACE_SUMMARY (83) are retired: the kernel trace
    --  object (Trace_ABI) replaces them, held only by approved benchmarks.
-   --  TRACE_SUMMARY answered an unknown operation with Last; an unknown
-   --  call answers 0.
-   Check (syscall (83, 99) = 0 and then syscall (82) = 0,  -- capability-check: forged on purpose
+   --  An unknown call answers No_Such_Call (TRACE_RESET answered 0).
+   Check (syscall (83, 99) = ABI.No_Such_Call and then syscall (82) = ABI.No_Such_Call,  -- capability-check: forged on purpose
           "retired TRACE_RESET and TRACE_SUMMARY rejected");
    --  BOOT_TIMELINE (133) is retired: its Read copied the kernel's boot
    --  timeline to any holder of a process handle with Read, which every
@@ -511,23 +511,28 @@ begin
    --  The retired minting calls are unknown: no authority from nothing,
    --  and nothing placed at a number of the caller's choosing.
    Check (syscall (Retired_Policy_Mint, PID, ABI.Kind'Enum_Rep (ABI.Endpoint), PID, 0,
-                   ABI.Right_Read or ABI.Right_Write, 32) = 0
+                   ABI.Right_Read or ABI.Right_Write, 32) = ABI.No_Such_Call
           and then syscall (Retired_Mint_Incarnation, PID, ABI.Kind'Enum_Rep (ABI.Endpoint),
-                            PID, 0, ABI.Right_Read or ABI.Right_Write, 32) = 0
-          and then syscall (Retired_Delegate_Endpoint, PID, 0, 32, 0, 0) = 0
-          and then syscall (Retired_Restore_Reply, 32) = 0,
+                            PID, 0, ABI.Right_Read or ABI.Right_Write, 32) = ABI.No_Such_Call
+          and then syscall (Retired_Delegate_Endpoint, PID, 0, 32, 0, 0) = ABI.No_Such_Call
+          and then syscall (Retired_Restore_Reply, 32) = ABI.No_Such_Call,
           "retired mint, delegate and restore calls rejected");
-   --  Each removed synchronous call is answered as an unknown call: 0,
-   --  nothing done, even with a live endpoint handle and a message address.
+   --  Each removed synchronous call is answered as an unknown call
+   --  (No_Such_Call, never a success word of its old ABI: not 1, not a
+   --  tag, not an identity, not a handle word), nothing done, even with a
+   --  live endpoint handle and a message address.
    declare
       Probe : aliased Message := NULL_MESSAGE;
       All_Unknown : Boolean := True;
    begin
       for N of Removed_Sync_Calls loop
          All_Unknown := All_Unknown
-           and then syscall (N, Self_Word, Address_Number (Probe'Address), 0, 0, 0, 0) = 0;
+           and then syscall (N, Self_Word, Address_Number (Probe'Address), 0, 0, 0, 0)
+                      = ABI.No_Such_Call;
       end loop;
-      Check (All_Unknown and then Probe = NULL_MESSAGE,
+      Check (All_Unknown and then Probe = NULL_MESSAGE
+             and then not ABI.Is_Handle_Word (ABI.No_Such_Call)
+             and then not ABI.Is_Refusal_Word (ABI.No_Such_Call),
              "the removed synchronous calls are unknown numbers");
    end;
    Check (Refused_As (32, ABI.Invalid_Handle),
