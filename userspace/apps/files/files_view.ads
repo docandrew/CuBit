@@ -2,7 +2,7 @@ with Interfaces;
 with CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Splits;
 with CuBit.UI.State;
 with Files_Limits;
@@ -21,13 +21,13 @@ package Files_View is
    use Interfaces;
    package Controls renames CuBit.UI.Controls;
 
-   --  Keys are the toolkit's (CuBit.UI.Keys); they run commands through
+   --  Keys are the toolkit's (CuBit.Keys); they run commands through
    --  the keymaps (Files_Commands has the defaults). Key_Release: a key
    --  went up (the modifier reveal follows held modifiers).
    type Event_Kind is (Key_Event, Key_Release, Text_Event, Pointer_Event, Wheel, Resize);
    type Event is record
       Kind : Event_Kind := Key_Event;
-      Key : CuBit.UI.Keys.Key := CuBit.UI.Keys.Unknown;
+      Key : CuBit.Keys.Key := CuBit.Keys.Unknown;
       Shift, Control, Alt : Boolean := False;
       Character_Value : Character := ' ';
       Action : Controls.Pointer_Action := Controls.Pointer_Move;
@@ -210,22 +210,22 @@ package Files_View is
    function Keys_Shown (State : View_State) return Boolean;
    --  The key bar's cell for a function key (empty when hidden), the
    --  caption it shows and the width that caption and its keycap need.
-   function Key_Cell (State : View_State; Key : CuBit.UI.Keys.Key) return CuBit.UI.Rect;
-   function Key_Cell_Caption (State : View_State; Key : CuBit.UI.Keys.Key) return String;
-   function Key_Cell_Needs (State : View_State; Key : CuBit.UI.Keys.Key) return Natural;
+   function Key_Cell (State : View_State; Key : CuBit.Keys.Key) return CuBit.UI.Rect;
+   function Key_Cell_Caption (State : View_State; Key : CuBit.Keys.Key) return String;
+   function Key_Cell_Needs (State : View_State; Key : CuBit.Keys.Key) return Natural;
    function Key_Bar_Rows (State : View_State) return Natural;
    --  The panes' keymap: a command's hint, and the user's remap of one of
    --  its chords (UI-052: dispatch and every hint follow).
-   function Hint (State : View_State; Item : Files_Keymaps.Command) return CuBit.UI.Keys.Chord;
+   function Hint (State : View_State; Item : Files_Keymaps.Command) return CuBit.Keys.Chord;
    procedure Remap
-     (State : in out View_State; Item : Files_Keymaps.Command; From, To : CuBit.UI.Keys.Chord;
+     (State : in out View_State; Item : Files_Keymaps.Command; From, To : CuBit.Keys.Chord;
       Result : out Files_Keymaps.Map.Bind_Result);
    --  The open context menu's row hint (No_Chord for none), for tests.
-   function Menu_Row_Hint (State : View_State; Row : Positive) return CuBit.UI.Keys.Chord;
+   function Menu_Row_Hint (State : View_State; Row : Positive) return CuBit.Keys.Chord;
    --  The tooltip's shortcut, No_Chord for none.
-   function Tooltip_Hint (State : View_State) return CuBit.UI.Keys.Chord;
+   function Tooltip_Hint (State : View_State) return CuBit.Keys.Chord;
    --  The modifiers whose hints are revealed now (held past the delay).
-   function Revealed (State : View_State) return CuBit.UI.Keys.Modifier_Set;
+   function Revealed (State : View_State) return CuBit.Keys.Modifier_Set;
    --  Toolbar button Item's reveal label is showing.
    function Tool_Revealed (State : View_State; Item : Tool) return Boolean;
    --  The active pane's volume space as the status line shows it ("" until known).

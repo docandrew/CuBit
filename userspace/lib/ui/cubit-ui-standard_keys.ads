@@ -18,11 +18,11 @@
 --  Accept and Cancel are what a focused dialog's default and cancel
 --  buttons answer to ("OK [Enter]", "Cancel [Esc]").
 ------------------------------------------------------------------------------
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Keymaps;
 
 package CuBit.UI.Standard_Keys is
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    use type Keys.Modifier, Keys.Modifier_Set;
 
    Copy : constant Keys.Chord := Keys.Ctrl + Keys.C;

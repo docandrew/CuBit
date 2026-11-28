@@ -2,7 +2,7 @@
 --  Each item's shortcut is a typed chord (the keymap's Hint for its
 --  command), drawn as keycaps right-aligned (CuBit.UI.Keycaps).
 with CuBit.UI.Controls;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Keycaps;
 package CuBit.UI.Menus is
    Max_Menus : constant := 8;
@@ -15,7 +15,7 @@ package CuBit.UI.Menus is
    type Item is record
       Parent : Positive range 1 .. Max_Menus := 1;
       Caption : Text := null;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
       Mnemonic : Character := ' ';
       Command : Natural := 0;
@@ -80,9 +80,9 @@ package CuBit.UI.Menus is
    --  The physical key a mnemonic letter names ('f' and 'F': Keys.F;
    --  Unknown for a character that is no letter key), for the keymap's
    --  conflict check (Keymaps.Reserve_Mnemonic) and Handle_Chord.
-   function Mnemonic_Key (Letter : Character) return CuBit.UI.Keys.Key;
+   function Mnemonic_Key (Letter : Character) return CuBit.Keys.Key;
    --  The letter a physical letter key types in a mnemonic (' ': none).
-   function Mnemonic_Letter (Item : CuBit.UI.Keys.Key) return Character;
+   function Mnemonic_Letter (Item : CuBit.Keys.Key) return Character;
 
    --  Toolkit key dispatch for a menu bar (UI-053): F10 activates the bar
    --  (and closes it); Alt+letter opens the menu whose title has that
@@ -92,7 +92,7 @@ package CuBit.UI.Menus is
    --  tap activates the bar too: call Alt_Tapped on Alt's release when no
    --  chord used it (CuBit.UI.Modifier_Reveal.Chord_Used).
    procedure Handle_Chord
-     (State : in out Menu_State; Definition : Model; Pressed : CuBit.UI.Keys.Chord;
+     (State : in out Menu_State; Definition : Model; Pressed : CuBit.Keys.Chord;
       Command : out Natural; Handled : out Boolean);
    procedure Alt_Tapped (State : in out Menu_State; Definition : Model);
 

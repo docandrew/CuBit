@@ -5,7 +5,6 @@
 --  @summary
 --  Stateful widgets that draw themselves and register hit/damage metadata
 ------------------------------------------------------------------------------
-with CuBit.UI_Metrics;
 with Interfaces;
 with CuBit.UI.Widgets.Bluecurve;
 with Icon_Edge_Choice;
@@ -544,9 +543,9 @@ package body CuBit.UI.Widgets is
       end if;
    end Scroll_Area;
 
-   function Button_Width (label : String; hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord) return Natural is
+   function Button_Width (label : String; hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord) return Natural is
      (2 * CuBit.UI.BUTTON_TEXT_INSET + CuBit.UI.UI_Text_Width (label)
-      + (if CuBit.UI.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (hint)) then HINT_GAP + CuBit.UI.Keycaps.Width (hint)
+      + (if CuBit.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (hint)) then HINT_GAP + CuBit.UI.Keycaps.Width (hint)
          else 0));
 
    procedure Button
@@ -561,7 +560,7 @@ package body CuBit.UI.Widgets is
        result : out CuBit.UI.Widget_Result;
        retainedInput : Boolean := False;
        quiet : Boolean := False;
-       hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+       hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
        shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral)
    is
       style : CuBit.UI.Button_Style;
@@ -598,7 +597,7 @@ package body CuBit.UI.Widgets is
             bounds.y + (bounds.h - Natural'Min
               (bounds.h, CuBit.UI.UI_Text_Height)) / 2,
             label, colors.muted, colors.face);
-      elsif CuBit.UI.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (hint)) then
+      elsif CuBit.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (hint)) then
          --  The label and its keycaps, centred together.
          declare
             capW : constant Natural := CuBit.UI.Keycaps.Width (hint);

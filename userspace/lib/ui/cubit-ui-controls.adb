@@ -118,7 +118,7 @@ package body CuBit.UI.Controls is
          activated    => False,
          pendingValue => False,
          enabled      => True,
-         shortcut     => CuBit.UI.Keys.No_Chord,
+         shortcut     => CuBit.Keys.No_Chord,
          wheelArea    => (others => 0),
          wheelStep    => 0,
          wheelPending => 0);
@@ -702,7 +702,7 @@ package body CuBit.UI.Controls is
    end Take_Wheel;
 
    procedure Set_Shortcut
-      (m : in out Control_Map; id : Control_ID; shortcut : CuBit.UI.Keys.Chord)
+      (m : in out Control_Map; id : Control_ID; shortcut : CuBit.Keys.Chord)
    is
       index : constant Integer := Find (m.entries, m.entryCount, id);
    begin
@@ -712,14 +712,14 @@ package body CuBit.UI.Controls is
    end Set_Shortcut;
 
    function Shortcut
-      (m : Control_Map; id : Control_ID) return CuBit.UI.Keys.Chord
+      (m : Control_Map; id : Control_ID) return CuBit.Keys.Chord
    is
       index : constant Integer := Find (m.entries, m.entryCount, id);
    begin
       if m.valid and then index >= 0 then
          return m.entries (Control_Index (index)).shortcut;
       end if;
-      return CuBit.UI.Keys.No_Chord;
+      return CuBit.Keys.No_Chord;
    end Shortcut;
 
    function Has_Continuous_Action

@@ -15,12 +15,12 @@
 --  (CuBit.UI.Modifier_Reveal) shows each command's keycaps over the control
 --  it works; a quick tap still opens the Apps menu.
 ------------------------------------------------------------------------------
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Keymaps;
 
 package Desktop_Super_Keys is
    type Command is (Clipboard_History, Deskbar_Panel, Taskbar_Focus);
-   package Map is new CuBit.UI.Keymaps (Command, CuBit.UI.Keys.Environment_Layer);
+   package Map is new CuBit.UI.Keymaps (Command, CuBit.Keys.Environment_Layer);
 
    --  The defaults: Super+V, Super+N, Super+T.
    function Defaults return Map.Binding_List;

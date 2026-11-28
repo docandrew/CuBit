@@ -320,7 +320,7 @@ package body Files_View is
    --  Commands and keys (UI-052): every key, menu item, toolbar button and
    --  key bar cell runs a command (Files_Commands) through one of three
    --  keymaps, the context's: the panes, the viewer or a prompt.
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    package Maps renames Files_Keymaps.Map;
    subtype Command is Files_Keymaps.Command;
    use all type Files_Keymaps.Command;
@@ -1491,7 +1491,7 @@ package body Files_View is
          Say ("Files: " & Natural'Image (Total) & " default keys conflict.");
       end if;
       Bars.Clear (Key_Bar, FUNCTION_KEY_FIRST, Bars.Key_Bar_Style);
-      for K in Keys.Function_Key loop
+      for K in Keys.F1 .. Keys.F10 loop
          Bars.Add_Key (Key_Bar, K, Starts_Cluster => K in Keys.F5 | Keys.F9);
       end loop;
       Bars.Clear (Tool_Bar, TOOL_FIRST, Bars.Toolbar_Style);
@@ -4085,7 +4085,7 @@ package body Files_View is
    function Keys_Shown (State : View_State) return Boolean is
      (Key_Bar_Shown);
    function Key_Index (Key : Keys.Key) return Natural is
-     (if Key in Keys.Function_Key then Keys.Key'Pos (Key) - Keys.Key'Pos (Keys.F1) + 1 else 0);
+     (if Key in Keys.F1 .. Keys.F10 then Keys.Key'Pos (Key) - Keys.Key'Pos (Keys.F1) + 1 else 0);
    function Key_Cell (State : View_State; Key : Keys.Key) return Rect is
      (if Key_Index (Key) = 0 or else not Key_Bar_Shown then (others => 0)
       else Bars.Button_Area (Key_Bar, Key_Index (Key)));

@@ -4,7 +4,7 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 package body Desktop_Super_Keys is
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    use type Keys.Modifier, Keys.Key;
 
    function Defaults return Map.Binding_List is

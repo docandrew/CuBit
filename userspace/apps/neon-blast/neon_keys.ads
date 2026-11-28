@@ -5,7 +5,7 @@
 --
 --  @summary
 --  Neon Blast's typed keys: physical key positions, the held-key board and
---  per-frame snapshots. A local prototype of UI-049 (CuBit.UI.Keys),
+--  per-frame snapshots. A local prototype of UI-049 (CuBit.Keys),
 --  written to move into the toolkit unchanged.
 --
 --  @description

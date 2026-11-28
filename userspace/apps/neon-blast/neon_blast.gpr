@@ -6,7 +6,7 @@ with "../../lib/ui/toolkit_flags.gpr";
 project Neon_Blast is
    for Languages use ("Ada");
    for Object_Dir use "build";
-   for Source_Dirs use (".", "build/generated", "../../lib/ui", "../../lib/ui/gpu-native",
+   for Source_Dirs use (".", "build/generated", "../../lib/ui", "../../lib/input", "../../lib/ui/gpu-native",
                         "../../lib/theme", "../../lib/compositor", "../../lib/display",
                         "../../mesa", "../../allocator/src");
    for Main use ("main.adb");

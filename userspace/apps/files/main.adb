@@ -23,7 +23,7 @@ with Clipboard_Chords;
 with Clipboard_Text;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.State;
 with Files_Filter;
 with Files_Limits;
@@ -206,12 +206,12 @@ procedure Main is
 
    --  The held modifiers whose keys the frame reveals (UI-052), logged when
    --  they change: tests and traces read it.
-   use type CuBit.UI.Keys.Modifier_Set;
-   Logged_Reveal : CuBit.UI.Keys.Modifier_Set := CuBit.UI.Keys.No_Modifiers;
-   function Reveal_Image (Set : CuBit.UI.Keys.Modifier_Set) return String is
-     ((if Set (CuBit.UI.Keys.Ctrl) then " ctrl" else "") & (if Set (CuBit.UI.Keys.Shift) then " shift" else "")
-      & (if Set (CuBit.UI.Keys.Alt) then " alt" else "")
-      & (if Set = CuBit.UI.Keys.No_Modifiers then " none" else ""));
+   use type CuBit.Keys.Modifier_Set;
+   Logged_Reveal : CuBit.Keys.Modifier_Set := CuBit.Keys.No_Modifiers;
+   function Reveal_Image (Set : CuBit.Keys.Modifier_Set) return String is
+     ((if Set (CuBit.Keys.Ctrl) then " ctrl" else "") & (if Set (CuBit.Keys.Shift) then " shift" else "")
+      & (if Set (CuBit.Keys.Alt) then " alt" else "")
+      & (if Set = CuBit.Keys.No_Modifiers then " none" else ""));
 
    procedure Render (Win : in out CuBit.UI.App.Window; Damage : Rect) is
       Start : constant Unsigned_64 := Now_Us;
@@ -240,11 +240,11 @@ procedure Main is
          elsif Event.kind = CuBit.UI.Input.INPUT_RESYNC
          then Shift_Right (Event.payload1, RESYNC_MODIFIERS_SHIFT)
          else Modifiers);
-      --  Keys are decoded once, by the toolkit (CuBit.UI.Keys).
-      Held : constant CuBit.UI.Keys.Modifier_Set := CuBit.UI.Keys.Modifiers_Of (Current_Modifiers);
-      Shift : constant Boolean := Held (CuBit.UI.Keys.Shift);
-      Control : constant Boolean := Held (CuBit.UI.Keys.Ctrl);
-      Alt : constant Boolean := Held (CuBit.UI.Keys.Alt);
+      --  Keys are decoded once, by the toolkit (CuBit.Keys).
+      Held : constant CuBit.Keys.Modifier_Set := CuBit.Keys.Modifiers_Of (Current_Modifiers);
+      Shift : constant Boolean := Held (CuBit.Keys.Shift);
+      Control : constant Boolean := Held (CuBit.Keys.Ctrl);
+      Alt : constant Boolean := Held (CuBit.Keys.Alt);
       Time_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       procedure Send (Item : Files_View.Event) is
       begin
@@ -347,12 +347,12 @@ procedure Main is
          Clipboard_Key;
       elsif Event.kind in CuBit.UI.Input.INPUT_KEY_DOWN | CuBit.UI.Input.INPUT_KEY_UP then
          --  Releases too: held modifiers reveal their hints (UI-052).
-         if CuBit.UI.Keys.Is_Modifier_Key (CuBit.UI.Keys.Key_Of (Event.payload0)) then
-            debugPrint ("files: modifier " & CuBit.UI.Keys.Label (CuBit.UI.Keys.Key_Of (Event.payload0))
+         if CuBit.Keys.Is_Modifier_Key (CuBit.Keys.Key_Of (Event.payload0)) then
+            debugPrint ("files: modifier " & CuBit.Keys.Label (CuBit.Keys.Key_Of (Event.payload0))
                         & (if Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then " down" else " up") & ASCII.LF);
          end if;
          Send ((Kind => (if Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then Key_Event else Key_Release),
-                Key => CuBit.UI.Keys.Key_Of (Event.payload0), Shift => Shift, Control => Control,
+                Key => CuBit.Keys.Key_Of (Event.payload0), Shift => Shift, Control => Control,
                 Alt => Alt, others => <>));
       elsif Event.kind = CuBit.UI.Input.INPUT_TEXT then
          if (Event.payload0 and CODE_POINT_MASK) in Character'Pos (' ') .. Character'Pos ('~') then

@@ -19,7 +19,7 @@ with CuBit.UI.Controls;
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Keymaps;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Menus;
 with CuBit.UI.Modifier_Reveal;
 with CuBit.UI.Popup_Menus;
@@ -28,7 +28,7 @@ with CuBit.UI.Tooltips;
 with Desktop_Super_Keys;
 
 procedure Keys_Tests is
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    package Controls renames CuBit.UI.Controls;
    use type Keys.Chord, Keys.Modifier, Keys.Modifier_Set, Keys.Key;
 
@@ -81,17 +81,72 @@ procedure Keys_Tests is
    Target : Command;
 
    procedure Decoding is
+      use type Keys.Set1_Key;
    begin
-      for K in Keys.Key loop
-         if K /= Keys.Unknown then
-            Check (Keys.Key_Of (Keys.Scancode_Of (K)) = K, "decode round trip " & K'Image);
+      --  Bijective Set-1 / Wire_Code round trip for every Known_Key.
+      Check (Keys.Wire_Code_Of (Keys.Unknown) = 0, "Unknown wire code is 0");
+      Check (Keys.From_Wire_Code (0) = Keys.Unknown, "wire code 0 is Unknown");
+      Check (Keys.Set1_Of (Keys.Unknown) = (Code => 0, Extended => False), "Unknown Set-1 is (0, False)");
+      for K in Keys.Known_Key loop
+         declare
+            W : constant Keys.Wire_Code := Keys.Wire_Code_Of (K);
+            S : constant Keys.Set1_Key := Keys.Set1_Of (K);
+         begin
+            Check (W /= 0 and then Keys.From_Wire_Code (W) = K, "wire round trip " & K'Image);
+            Check (S.Code /= 0 and then Keys.From_Set1 (S.Code, S.Extended) = K, "Set-1 round trip " & K'Image);
+            Check (Keys.Label (K)'Length in 1 .. Keys.MAXIMUM_LABEL and then Keys.Label (K)'First = 1,
+                   "label bounds " & K'Image);
+         end;
+      end loop;
+      --  E0 extended keys are distinct from their keypad and left-modifier twins.
+      Check (Keys.From_Set1 (16#48#, False) = Keys.Keypad_8
+             and then Keys.From_Set1 (16#48#, True) = Keys.Up,
+             "Up (E0 48) is distinct from Keypad_8 (48)");
+      Check (Keys.From_Set1 (16#1C#, False) = Keys.Enter
+             and then Keys.From_Set1 (16#1C#, True) = Keys.Keypad_Enter,
+             "Keypad_Enter (E0 1C) is distinct from Enter (1C)");
+      Check (Keys.From_Set1 (16#1D#, False) = Keys.Left_Control
+             and then Keys.From_Set1 (16#1D#, True) = Keys.Right_Control,
+             "Right_Control (E0 1D) is distinct from Left_Control (1D)");
+      Check (Keys.From_Set1 (16#38#, False) = Keys.Left_Alt
+             and then Keys.From_Set1 (16#38#, True) = Keys.Right_Alt,
+             "Right_Alt (E0 38) is distinct from Left_Alt (38)");
+      Check (Keys.From_Set1 (16#5B#, True) = Keys.Left_Super
+             and then Keys.From_Set1 (16#5C#, True) = Keys.Right_Super,
+             "Left_Super and Right_Super decode from E0 5B/5C");
+      Check (Keys.From_Set1 (16#20#, True) = Keys.Mute
+             and then Keys.From_Set1 (16#2E#, True) = Keys.Volume_Down
+             and then Keys.From_Set1 (16#30#, True) = Keys.Volume_Up,
+             "media volume keys decode from E0 20/2E/30");
+      --  Letter_Of / Key_Of_Letter round-trip across all 256 Character values.
+      for K in Keys.Letter_Key loop
+         Check (Keys.Key_Of_Letter (Keys.Letter_Of (K)) = K, "letter round trip " & K'Image);
+      end loop;
+      for C in Character loop
+         if C in 'a' .. 'z' then
+            Check (Keys.Key_Of_Letter (C) in Keys.Letter_Key
+                   and then Keys.Letter_Of (Keys.Key_Of_Letter (C)) = C,
+                   "lowercase letter " & C);
+         elsif C in 'A' .. 'Z' then
+            Check (Keys.Key_Of_Letter (C) in Keys.Letter_Key
+                   and then Character'Pos (Keys.Letter_Of (Keys.Key_Of_Letter (C)))
+                            = Character'Pos (C) + 32,
+                   "uppercase letter " & C);
+         else
+            Check (Keys.Key_Of_Letter (C) = Keys.Unknown, "non-letter is Unknown");
          end if;
       end loop;
+      --  Desktop wire payload0 decoding (0..127 compatibility and 128..255 E0).
       Check (Keys.Key_Of (16#13#) = Keys.R, "0x13 is R");
       Check (Keys.Key_Of (16#3F#) = Keys.F5, "0x3F is F5");
       Check (Keys.Key_Of (16#58#) = Keys.F12, "0x58 is F12");
+      Check (Keys.Key_Of (16#48#) = Keys.Up and then Keys.Key_Of (16#C8#) = Keys.Up,
+             "Up decodes from 0x48 and E0 0xC8");
       Check (Keys.Key_Of (16#7F#) = Keys.Unknown and then Keys.Key_Of (16#1_0000#) = Keys.Unknown,
              "unassigned codes are Unknown");
+      Check (Keys.Locks_Of (Keys.WIRE_CAPS) (Keys.Caps_Lock_On)
+             and then not Keys.Locks_Of (0) (Keys.Caps_Lock_On),
+             "Caps Lock decodes separately from chord modifiers");
       Check (Keys.Chord_Of (16#13#, 2) = Keys.Ctrl + Keys.R, "a wire key event decodes to Ctrl+R");
       Check (Keys.Chord_Of (16#2E#, 3) = Keys.Ctrl + Keys.Shift + Keys.C, "Ctrl+Shift+C from the wire");
       Check (Keys.Ctrl + Keys.Shift + Keys.Z = Keys.Shift + Keys.Ctrl + Keys.Z, "modifier order does not matter");
@@ -100,7 +155,13 @@ procedure Keys_Tests is
       Check ((Keys.Ctrl + Keys.Z) + Keys.Shift = Keys.Ctrl + Keys.Shift + Keys.Z, "Chord + Modifier");
       Check (Keys.Image (Keys.Ctrl + Keys.Shift + Keys.C) = "Ctrl+Shift+C", "accessibility text of a chord");
       Check (Keys.Image (Keys.Super + Keys.N) = "Super+N", "an environment chord's text");
-      Check (not Keys.Is_Chord (+Keys.Control_Key), "a modifier key alone is no chord");
+      Check (not Keys.Is_Chord (+Keys.Left_Control) and then not Keys.Is_Chord (+Keys.Right_Control),
+             "a modifier key alone is no chord");
+      Check (Keys.Modifier_Of (Keys.Right_Control) = Keys.Ctrl
+             and then Keys.Modifier_Of (Keys.Right_Alt) = Keys.Alt
+             and then Keys.Modifier_Of (Keys.Right_Super) = Keys.Super
+             and then Keys.Modifier_Of (Keys.Right_Shift) = Keys.Shift,
+             "right modifiers map to their Modifier");
    end Decoding;
 
    procedure Keymap is
@@ -123,7 +184,7 @@ procedure Keys_Tests is
       Check (Result = Map_Of.Other_Layer, "an app can't bind a Super chord");
       Map_Of.Bind (Map, Keys.Secure_Attention, Quit, Result);
       Check (Result = Map_Of.Reserved_Chord, "nobody binds the secure attention chord");
-      Map_Of.Bind (Map, +Keys.Alt_Key, Quit, Result);
+      Map_Of.Bind (Map, +Keys.Left_Alt, Quit, Result);
       Check (Result = Map_Of.Not_A_Chord, "a modifier key alone can't be bound");
 
       --  Remap one chord: dispatch and the hint move at once.
@@ -208,30 +269,30 @@ procedure Keys_Tests is
       Ctrl_Set : constant Keys.Modifier_Set := [Keys.Ctrl => True, others => False];
       T0 : constant Unsigned_64 := 10_000;
    begin
-      MR.Key_Event (S, Keys.Control_Key, True, Ctrl_Set, T0);
+      MR.Key_Event (S, Keys.Left_Control, True, Ctrl_Set, T0);
       Check (not MR.Is_Revealed (S, T0 + MR.HOLD_DELAY_MS - 1), "no reveal before the hold delay");
       Check (MR.Next_Deadline (S, T0) = T0 + MR.HOLD_DELAY_MS, "the delay is the deadline");
       Check (MR.Revealed (S, T0 + MR.HOLD_DELAY_MS) = Ctrl_Set, "holding Ctrl reveals the Ctrl layer");
       --  Regression (found on CuBit itself): once revealed, no deadline is
       --  pending; a passed one made Desktop and Files spin while held.
       Check (MR.Next_Deadline (S, T0 + MR.HOLD_DELAY_MS) = MR.NEVER, "revealed: nothing pending");
-      MR.Key_Event (S, Keys.Left_Shift_Key, True, Ctrl_Set + Keys.Shift, T0 + 2 * MR.HOLD_DELAY_MS);
+      MR.Key_Event (S, Keys.Left_Shift, True, Ctrl_Set + Keys.Shift, T0 + 2 * MR.HOLD_DELAY_MS);
       Check (MR.Revealed (S, T0 + 2 * MR.HOLD_DELAY_MS) = Ctrl_Set + Keys.Shift,
              "Shift added to a revealed Ctrl switches to Ctrl+Shift at once");
-      MR.Key_Event (S, Keys.Left_Shift_Key, False, Ctrl_Set, T0 + 3 * MR.HOLD_DELAY_MS);
-      MR.Key_Event (S, Keys.Control_Key, False, Keys.No_Modifiers, T0 + 3 * MR.HOLD_DELAY_MS);
+      MR.Key_Event (S, Keys.Left_Shift, False, Ctrl_Set, T0 + 3 * MR.HOLD_DELAY_MS);
+      MR.Key_Event (S, Keys.Left_Control, False, Keys.No_Modifiers, T0 + 3 * MR.HOLD_DELAY_MS);
       Check (not MR.Is_Revealed (S, T0 + 4 * MR.HOLD_DELAY_MS), "release hides it");
 
       --  A quick Ctrl+S: nothing shows, even if Ctrl stays down a while.
-      MR.Key_Event (S, Keys.Control_Key, True, Ctrl_Set, T0 + 5_000);
+      MR.Key_Event (S, Keys.Left_Control, True, Ctrl_Set, T0 + 5_000);
       MR.Key_Event (S, Keys.S, True, Ctrl_Set, T0 + 5_050);
       Check (not MR.Is_Revealed (S, T0 + 5_000 + 2 * MR.HOLD_DELAY_MS), "a quick chord reveals nothing");
       Check (MR.Next_Deadline (S, T0 + 5_100) = MR.NEVER, "and nothing is pending");
-      MR.Key_Event (S, Keys.Control_Key, False, Keys.No_Modifiers, T0 + 6_000);
+      MR.Key_Event (S, Keys.Left_Control, False, Keys.No_Modifiers, T0 + 6_000);
       Check (not MR.Chord_Used (S), "release forgets the chord");
 
       --  A chord after the reveal hides it until release.
-      MR.Key_Event (S, Keys.Alt_Key, True, [Keys.Alt => True, others => False], T0 + 7_000);
+      MR.Key_Event (S, Keys.Left_Alt, True, [Keys.Alt => True, others => False], T0 + 7_000);
       Check (MR.Is_Revealed (S, T0 + 7_000 + MR.HOLD_DELAY_MS), "Alt held reveals");
       MR.Key_Event (S, Keys.Left, True, [Keys.Alt => True, others => False], T0 + 8_000);
       Check (not MR.Is_Revealed (S, T0 + 8_001), "Alt+Left completes the chord: hidden");

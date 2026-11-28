@@ -23,12 +23,12 @@
 --  what is held.
 ------------------------------------------------------------------------------
 with Interfaces;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 
 package CuBit.UI.Modifier_Reveal with SPARK_Mode is
    use type Interfaces.Unsigned_64;
-   package Keys renames CuBit.UI.Keys;
-   use type Keys.Modifier_Set, Keys.Key;
+   package Keys renames CuBit.Keys;
+   use type Keys.Modifier_Set;
 
    --  How long modifiers are held before their hints show. The same for
    --  every modifier, so a quick tap of Super still opens the Apps menu.

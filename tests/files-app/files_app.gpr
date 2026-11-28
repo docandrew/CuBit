@@ -9,7 +9,7 @@ project Files_App is
    Mode : Build_Mode := external ("FILES_MODE", "fast");
    for Languages use ("Ada");
    for Source_Dirs use (".", "host", "build/source", "../../userspace/apps/files",
-                        "../../userspace/lib/ui", "../../userspace/lib/theme",
+                        "../../userspace/lib/ui", "../../userspace/lib/input", "../../userspace/lib/theme",
                         "../../userspace/lib/compositor", "../../userspace/lib/display",
                         --  CCL.Declarations, for the themes (CuBit.UI.Theme_CCL).
                         "../../userspace/ccl/src");

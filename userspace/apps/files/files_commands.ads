@@ -17,11 +17,11 @@
 ------------------------------------------------------------------------------
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with Files_Keymaps;
 
 package Files_Commands is
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    subtype Command is Files_Keymaps.Command;
    use all type Files_Keymaps.Command;
 

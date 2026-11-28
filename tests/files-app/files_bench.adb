@@ -3,7 +3,7 @@ with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.UI;
 with CuBit.UI.Controls;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.State;
 with Files_Limits;
 with Files_View; use Files_View;
@@ -15,7 +15,7 @@ with Files_Host_Support; use Files_Host_Support;
 --  and type-ahead filtering in a million-entry folder. Run on a quiet host:
 --  tests/files-app/run.sh --bench [largest folder]
 procedure Files_Bench is
-   package K renames CuBit.UI.Keys;
+   package K renames CuBit.Keys;
    LARGEST_DEFAULT : constant := 1_000_000;
    Largest : constant Positive :=
      (if Ada.Command_Line.Argument_Count > 0 then Positive'Value (Ada.Command_Line.Argument (1))
@@ -121,7 +121,7 @@ begin
                Render (View.all, Canvas (Screen, Damage), Bounds (Screen), UI.all, Map.all);
             end if;
          end Frame;
-         procedure Press (Key : CuBit.UI.Keys.Key; Label : String) is
+         procedure Press (Key : CuBit.Keys.Key; Label : String) is
          begin
             Total := 0;
             Worst := 0;
@@ -197,7 +197,7 @@ begin
          Press (K.Down, "key Down at the bottom edge (scrolls one row)");
          --  The context menu: open (Shift+F10), move, close.
          declare
-            procedure Timed (Key : CuBit.UI.Keys.Key; Label : String; Control : Boolean := False) is
+            procedure Timed (Key : CuBit.Keys.Key; Label : String; Control : Boolean := False) is
                Begin_Us : constant Unsigned_64 := Now_Us;
             begin
                Handle (View.all, (Kind => Key_Event, Key => Key, Control => Control, others => <>), Map.all, Redraw);

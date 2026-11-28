@@ -17,11 +17,11 @@
 --  neutral one. An unbound key is a dimmed cap with a dashed border.
 --  Callers pass typed chords (from a keymap's Hint), never text.
 ------------------------------------------------------------------------------
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI_Metrics;
 
 package CuBit.UI.Keycaps is
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
 
    --  What the action is, for colour.
    type Tone is (Neutral, Accent, Danger);
