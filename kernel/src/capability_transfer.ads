@@ -107,7 +107,7 @@ package Capability_Transfer with SPARK_Mode is
     -- What arrives for Item (meaningful when Allowed).
     function Sent_As (Source : Capability; Item : Entry_Request) return Capability is
         (case Item.Mode is
-            when Move => Source,
+            when Move => CI.Moved (Source),
             when Copy => CI.Copy_Of (Source, Item.As));
 
     type Outcome (Accepted : Boolean := False) is record

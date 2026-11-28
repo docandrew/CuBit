@@ -188,10 +188,25 @@ package Capability_Derivation with SPARK_Mode is
                       and then Item.Tag /= NO_AUTHORITY_TAG)
          and then (if Item.Narrow then Narrowing_Within (Source, Item)));
 
+    -- Revoke stays with the owner (IPC revision 2, S2b): an endpoint send
+    -- capability that leaves its table, copied or moved, never carries
+    -- RIGHT_REVOKE. Only the handle Create returns (or a process's own self
+    -- endpoint) has it, so a grantee's Revoke is refused.
+    function Sent_Rights (Kind : CapabilityType; Rights : CapabilityRights)
+      return CapabilityRights is
+        (if Kind = CAP_ENDPOINT then (Rights with delta RIGHT_REVOKE => False) else Rights)
+    with Post => isSubsetOf (Sent_Rights'Result, Rights)
+                 and then (if Kind = CAP_ENDPOINT then not Sent_Rights'Result (RIGHT_REVOKE));
+
+    -- Source as it arrives when moved: itself, but for an endpoint's
+    -- RIGHT_REVOKE.
+    function Moved (Source : Capability) return Capability is
+        ((Source with delta rights => Sent_Rights (Source.capType, Source.rights)));
+
     -- The copy Item asks for (meaningful when Derivable).
     function Copy_Of (Source : Capability; Item : Request) return Capability is
         ((capType      => Source.capType,
-          rights       => Item.Rights,
+          rights       => Sent_Rights (Source.capType, Item.Rights),
           authorityTag => (if Item.Set_Tag then Item.Tag else Source.authorityTag),
           object       => (if Item.Narrow
                            then (ref => Item.Base, param => Item.Length)
@@ -211,6 +226,8 @@ package Capability_Derivation with SPARK_Mode is
         Derive'Result.Accepted = Derivable (Source, Item)
         and then (if Derive'Result.Accepted then
                      Derive'Result.Copy = Copy_Of (Source, Item)
-                     and then Is_Derivation (Derive'Result.Copy, Source));
+                     and then Is_Derivation (Derive'Result.Copy, Source)
+                     and then (if Source.capType = CAP_ENDPOINT then
+                                 not Derive'Result.Copy.rights (RIGHT_REVOKE)));
 
 end Capability_Derivation;
