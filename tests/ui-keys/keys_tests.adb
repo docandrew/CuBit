@@ -15,6 +15,7 @@ with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Button_Bars;
+with CuBit.UI.Commands;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
@@ -645,6 +646,66 @@ procedure Keys_Tests is
       Check (KS.Was_Released (Snap, Keys.W) and then Snap.Up_At (Keys.W) = 9_000,
              "Release_All records release timestamp");
    end Key_State_Tests;
+
+   procedure Commands_Tests is
+      function Cmd_Name (Item : Command) return String is
+        (case Item is
+            when Help => "test.help",
+            when Refresh => "test.refresh",
+            when Copy => "test.copy",
+            when Delete => "test.delete",
+            when Sort_Name => "test.sort-name",
+            when Back => "test.back",
+            when Save => "test.save",
+            when Quit => "test.quit");
+      function Cmd_Caption (Item : Command) return String is
+        (case Item is
+            when Help => "Help",
+            when Refresh => "Refresh",
+            when Copy => "Copy",
+            when Delete => "Delete",
+            when Sort_Name => "Sort by name",
+            when Back => "Back",
+            when Save => "Save",
+            when Quit => "Quit");
+      function Cmd_Description (Item : Command) return String is
+        (case Item is
+            when Save => "Save document",
+            when others => Cmd_Caption (Item));
+      package Cmds is new CuBit.UI.Commands
+        (Command     => Command,
+         Name        => Cmd_Name,
+         Caption     => Cmd_Caption,
+         Description => Cmd_Description);
+      Defaults : constant Cmds.Default_Table :=
+        [Help      => (Primary => +Keys.F1, Alternate => Keys.No_Chord),
+         Refresh   => (Primary => +Keys.F2, Alternate => Keys.Ctrl + Keys.R),
+         Copy      => (Primary => +Keys.F5, Alternate => Keys.No_Chord),
+         Delete    => (Primary => +Keys.F8, Alternate => +Keys.Delete),
+         Sort_Name => (Primary => Keys.Ctrl + Keys.F3, Alternate => Keys.No_Chord),
+         Back      => (Primary => Keys.Alt + Keys.Left, Alternate => Keys.No_Chord),
+         Save      => (Primary => Keys.Ctrl + Keys.S, Alternate => Keys.No_Chord),
+         Quit      => (Primary => +Keys.F10, Alternate => Keys.No_Chord)];
+      M : Cmds.Map.Keymap;
+      Found : Boolean;
+      Item : Command;
+   begin
+      Check (Cmds.Names_Unique, "declarative command names are unique and non-empty");
+      Cmds.Load (M, Defaults, Refused);
+      Check (Refused = 0, "declarative defaults load without conflict");
+      Check (Cmds.Map.Hint (M, Refresh) = +Keys.F2, "Primary chord becomes Hint");
+      Cmds.Map.Find (M, Keys.Ctrl + Keys.R, Found, Item);
+      Check (Found and then Item = Refresh, "Alternate chord also dispatches");
+      Cmds.Find_By_Name ("test.save", Found, Item);
+      Check (Found and then Item = Save, "Find_By_Name resolves test.save");
+      Cmds.Find_By_Name ("test.nonexistent", Found, Item);
+      Check (not Found, "Find_By_Name rejects unknown name");
+      Check (Cmds.Describe (M, Keys.Ctrl + Keys.S) = "Ctrl+S: test.save - Save document",
+             "Describe formats bound chord: " & Cmds.Describe (M, Keys.Ctrl + Keys.S));
+      Check (Cmds.Describe (M, Keys.Ctrl + Keys.Z) = "Ctrl+Z: unbound",
+             "Describe formats unbound chord");
+      Check (M'Size / 8 < 5_000, "compact Keymap fits easily in L1 cache (<5 KB)");
+   end Commands_Tests;
 begin
    Decoding;
    Keymap;
@@ -657,6 +718,7 @@ begin
    Menu_Keys;
    Draws;
    Key_State_Tests;
+   Commands_Tests;
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("PASS: " & Natural'Image (Checks) & " checks");
    else
