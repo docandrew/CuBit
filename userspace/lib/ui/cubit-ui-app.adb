@@ -649,11 +649,12 @@ package body CuBit.UI.App is
          return;
       end if;
 
-      event :=
-        (kind     => DP.Input_Event_Kind'Enum_Rep (decoded.Value.Kind),
-         serial   => decoded.Value.Serial,
-         payload0 => decoded.Value.Payload0,
-         payload1 => decoded.Value.Payload1);
+      event := CuBit.UI.Input.Decode
+        ((kind     => DP.Input_Event_Kind'Enum_Rep (decoded.Value.Kind),
+          serial   => decoded.Value.Serial,
+          payload0 => decoded.Value.Payload0,
+          payload1 => decoded.Value.Payload1,
+          others   => <>));
       if event.kind = INPUT_CONFIGURE then
          Refresh_Theme;
          win.configStale := True;

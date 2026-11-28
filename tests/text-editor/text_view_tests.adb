@@ -294,12 +294,12 @@ begin
       CTRL_SCAN_CODE : constant Unsigned_64 := 16#1D#;
       PRIMARY_BUTTON : constant Unsigned_64 := 1;
       Ctrl_Down : constant Input_Event := (kind => INPUT_KEY_DOWN, serial => 0, payload0 => CTRL_SCAN_CODE,
-                                           payload1 => CTRL_BIT);
+                                           payload1 => CTRL_BIT, others => <>);
       Plain_Click : constant Input_Event :=
-        (kind => INPUT_POINTER_DOWN, serial => 0, payload0 => 0, payload1 => PRIMARY_BUTTON);
+        (kind => INPUT_POINTER_DOWN, serial => 0, payload0 => 0, payload1 => PRIMARY_BUTTON, others => <>);
       Ctrl_Click : constant Input_Event :=
         (kind => INPUT_POINTER_DOWN, serial => 0, payload0 => 0,
-         payload1 => PRIMARY_BUTTON or Shift_Left (CTRL_BIT, POINTER_MODIFIERS_SHIFT));
+         payload1 => PRIMARY_BUTTON or Shift_Left (CTRL_BIT, POINTER_MODIFIERS_SHIFT), others => <>);
       X, Y0 : Natural := 0;
       Shown : Boolean;
 

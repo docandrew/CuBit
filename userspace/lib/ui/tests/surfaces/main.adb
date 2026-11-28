@@ -1,6 +1,7 @@
 pragma Ada_2022;
 with Ada.Text_IO;
 with Interfaces; use Interfaces;
+with CuBit.Keys; use CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Input; use CuBit.UI.Input;
 with CuBit.UI.Surfaces; use CuBit.UI.Surfaces;
@@ -19,7 +20,7 @@ procedure Main is
      return Input_Event is
      (kind => Kind, serial => 0,
       payload0 => Unsigned_64 (X) or Shift_Left (Unsigned_64 (Y), 32),
-      payload1 => P1);
+      payload1 => P1, others => <>);
 
    procedure Test_Place is
       P : Placement;
@@ -104,10 +105,15 @@ procedure Main is
       pragma Assert (R.kind = Pointer_Move and R.x = 99 and R.y = 0 and R.primaryDown);
       Route (S, Ev (INPUT_POINTER_UP, 500, 1), R);
       pragma Assert (R.kind = Pointer_Up and not S.captured);
-      --  Keyboard and text now routed, payloads unchanged.
-      Route (S, (kind => INPUT_KEY_DOWN, serial => 0, payload0 => 16#1C#, payload1 => 2), R);
-      pragma Assert (R.kind = Key_Down and R.code = 16#1C# and R.modifiers = 2);
-      Route (S, (kind => INPUT_TEXT, serial => 0, payload0 => 65, payload1 => 0), R);
+      --  Keyboard and text now routed, with typed keys and payloads preserved.
+      Route (S, Decode ((kind => INPUT_KEY_DOWN, serial => 0, payload0 => 16#1C#, payload1 => 2, others => <>)), R);
+      pragma Assert (R.kind = Key_Down and R.code = 16#1C# and R.modifiers = 2
+                     and R.key = Enter and R.keyModifiers = Modifier_Set'[Ctrl => True, others => False]
+                     and not R.repeat and R.seat = Human_Seat);
+      Route (S, Key_Event (INPUT_KEY_DOWN, CuBit.Keys.S, Modifiers => [Ctrl => True, others => False],
+                           Repeat => True, Seat => 2), R);
+      pragma Assert (R.kind = Key_Down and R.key = CuBit.Keys.S and R.repeat and R.seat = 2);
+      Route (S, (kind => INPUT_TEXT, serial => 0, payload0 => 65, payload1 => 0, others => <>), R);
       pragma Assert (R.kind = Text and R.code = 65);
       --  Wheel inside, with a negative delta.
       Route (S, Ev (INPUT_POINTER_WHEEL, 20, 30, 16#FFFF_FFFD#), R);
@@ -120,7 +126,7 @@ procedure Main is
       --  Resync drops capture.
       Route (S, Ev (INPUT_POINTER_DOWN, 20, 30), R);
       pragma Assert (S.captured);
-      Route (S, (kind => INPUT_RESYNC, others => 0), R);
+      Route (S, (kind => INPUT_RESYNC, others => <>), R);
       pragma Assert (not S.captured and not S.pointerInside);
    end Test_Route;
 begin
