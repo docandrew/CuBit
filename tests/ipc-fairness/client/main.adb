@@ -101,6 +101,7 @@ begin
          M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
          Tag : CuBit.Messages.MessageTag;
          R : IPC.Call_Result;
+         use type CuBit.Handles.ABI.Refusal;
          procedure Line (Text : String) is
          begin
             CuBit.Messages.debugPrint ("REFUSAL-BURST: " & Text & ASCII.LF);
