@@ -98,6 +98,7 @@ package body CuBit.UI.Surfaces is
          else Natural'Min (y - item.area.y, item.area.h - 1));
    begin
       result := (others => <>);
+      result.seat := event.seat;
       if event.kind in INPUT_POINTER_MOVE | INPUT_POINTER_DOWN |
                        INPUT_POINTER_UP | INPUT_POINTER_WHEEL
       then
@@ -118,6 +119,8 @@ package body CuBit.UI.Surfaces is
          item.pointerInside := inside;
          result.x := Relative_X;
          result.y := Relative_Y;
+         result.keyModifiers := Modifiers_Of (event);
+         result.locks := Locks_Of (event);
          case event.kind is
             when INPUT_POINTER_MOVE =>
                result.kind := Pointer_Move;
@@ -140,6 +143,10 @@ package body CuBit.UI.Surfaces is
                when INPUT_KEY_DOWN => Key_Down,
                when INPUT_KEY_UP => Key_Up,
                when others => Text);
+         result.key := Key_Of (event);
+         result.keyModifiers := Modifiers_Of (event);
+         result.locks := Locks_Of (event);
+         result.repeat := Is_Repeat (event);
          result.code := event.payload0;
          result.modifiers := event.payload1;
       elsif event.kind = INPUT_RESYNC then

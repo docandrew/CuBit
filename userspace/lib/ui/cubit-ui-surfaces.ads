@@ -9,6 +9,7 @@
 --  the toolkit: the application keeps a Surface record, asks for a View to
 --  paint through, and routes window input through Route.
 ------------------------------------------------------------------------------
+with CuBit.Keys;
 with CuBit.UI.Input;
 
 package CuBit.UI.Surfaces is
@@ -64,12 +65,18 @@ package CuBit.UI.Surfaces is
 
    type Surface_Event is record
       kind : Event_Kind := No_Event;
+      seat : CuBit.UI.Input.Seat_ID := CuBit.UI.Input.Human_Seat;
       --  Surface-relative pointer position, clamped to the area.
       x, y : Natural := 0;
       primaryDown : Boolean := False;
       wheelDelta : Integer := 0;
-      --  Key: scancode and modifiers as delivered by the desktop. Text: the
-      --  character code. Passed through unchanged.
+      --  Typed key identity and modifiers decoded from Input_Event.
+      key : CuBit.Keys.Key := CuBit.Keys.Unknown;
+      keyModifiers : CuBit.Keys.Modifier_Set := CuBit.Keys.No_Modifiers;
+      locks : CuBit.Keys.Lock_Set := CuBit.Keys.No_Locks;
+      repeat : Boolean := False;
+      --  Key: wire code and modifier word as delivered by the desktop. Text:
+      --  the character code. Kept until embedded renderers finish migrating.
       code : Unsigned_64 := 0;
       modifiers : Unsigned_64 := 0;
    end record;

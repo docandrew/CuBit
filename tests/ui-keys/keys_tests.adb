@@ -18,6 +18,7 @@ with CuBit.UI.Button_Bars;
 with CuBit.UI.Commands;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
+with CuBit.UI.Input;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Keymap_Settings;
 with CuBit.UI.Keymaps;
@@ -801,6 +802,43 @@ procedure Keys_Tests is
       KS.Decode (KS.Encode (Entry_Val) & " extra", Parsed, OK);
       Check (not OK, "trailing text rejected");
    end Settings_Codec_Tests;
+
+   procedure Input_Event_Tests is
+      package UII renames CuBit.UI.Input;
+      use type UII.Seat_ID, Keys.Lock_Set;
+      Raw_Key : constant UII.Input_Event :=
+        UII.Decode ((kind => UII.INPUT_KEY_DOWN, serial => 7,
+                     payload0 => 16#1F#,
+                     payload1 => Keys.WIRE_CTRL or Keys.WIRE_CAPS or UII.KEY_REPEAT_FLAG,
+                     others => <>));
+      Typed_Key : constant UII.Input_Event :=
+        UII.Key_Event (UII.INPUT_KEY_DOWN, Keys.F5,
+                       Modifiers => [Keys.Shift => True, others => False],
+                       Repeat => False, Seat => 3);
+      Raw_Click : constant UII.Input_Event :=
+        UII.Decode ((kind => UII.INPUT_POINTER_DOWN, serial => 8, payload0 => 0,
+                     payload1 => 1 or Shift_Left (Keys.WIRE_CTRL or Keys.WIRE_ALT,
+                                                  UII.POINTER_MODIFIERS_SHIFT),
+                     others => <>));
+   begin
+      Check (Raw_Key.key = Keys.S and then UII.Key_Of (Raw_Key) = Keys.S,
+             "Decode populates typed Key");
+      Check (Raw_Key.modifiers = Keys.Modifier_Set'[Keys.Ctrl => True, others => False]
+             and then UII.Chord_Of (Raw_Key) = Keys.Ctrl + Keys.S,
+             "Decode populates typed Modifiers and Chord_Of");
+      Check (Raw_Key.locks = Keys.Lock_Set'[Keys.Caps_Lock_On => True, others => False]
+             and then UII.Locks_Of (Raw_Key) (Keys.Caps_Lock_On),
+             "Decode populates typed Locks");
+      Check (Raw_Key.repeat and then UII.Is_Repeat (Raw_Key),
+             "Decode populates Repeat");
+      Check (Raw_Key.seat = UII.Human_Seat, "default seat is Human_Seat");
+      Check (Typed_Key.key = Keys.F5 and then Typed_Key.seat = 3
+             and then UII.Chord_Of (Typed_Key) = Keys.Shift + Keys.F5
+             and then not Typed_Key.repeat,
+             "Key_Event constructs typed event with seat");
+      Check (UII.Modifiers_Of (Raw_Click) = (Keys.Ctrl + Keys.Alt),
+             "pointer Decode extracts modifiers from high word");
+   end Input_Event_Tests;
 begin
    Decoding;
    Keymap;
@@ -815,6 +853,7 @@ begin
    Key_State_Tests;
    Commands_Tests;
    Settings_Codec_Tests;
+   Input_Event_Tests;
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("PASS: " & Natural'Image (Checks) & " checks");
    else
