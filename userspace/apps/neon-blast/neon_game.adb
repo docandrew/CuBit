@@ -4,16 +4,22 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 with Neon_Notes; use Neon_Notes;
+with Neon_Math; use Neon_Math;
+with Neon_Hits;
 
 package body Neon_Game is
    package C renames Neon_Composer;
    use type Neon_Sim.Sound_Kind;
+   use type Neon_Hits.Hit_Weight;
 
    Octave : constant := 12.0;
-   Arpeggio_Notes : constant := 4;
    Flash_Seconds : constant := 0.3;
+   Flash_Height : constant := 0.8;
+   --  A heavy kill's hit has a boom's tail under it.
+   Heavy_Boom_Pitch : constant := 40.0;
+   Heavy_Boom_Level : constant := 0.3;
+   Heavy_Boom_Length : constant := 9_600;
    Flash_Particles : constant := 26;
-   Boss_Cascade : constant := 8;
    Zap_Fall : constant := 12.0;     --  semitones a bolt's zap falls from
    Zap_Lift : constant := 24.0;     --  a warp sits two octaves above the chord
 
@@ -45,6 +51,7 @@ package body Neon_Game is
       G.Next_Tick := 0;
       G.Current := (others => <>);
       G.Sounds.Count := 0;
+      G.Hits := 0;
       Compose_Until (G, 0);
    end Start;
 
@@ -72,27 +79,29 @@ package body Neon_Game is
                                               Velocity => Velocity, Length => Length, Pan => R.Pan,
                                               Glide => Glide, Tone => Tone, others => <>));
             end Play;
+            procedure Hit (Weight : Neon_Hits.Hit_Weight) is
+            begin
+               Neon_Synth.Schedule
+                 (G.Synth, Neon_Hits.Hit_Note (R.Hit, Weight, Clamp (Chord.Bass, 0.0, 127.0), G.Hits,
+                                               At_Time, Clamp (R.Pan, -1.0, 1.0)));
+               G.Hits := G.Hits + 1;
+            end Hit;
          begin
             case R.Kind is
                when Neon_Sim.Shot =>
                   Play (Blip, C.Chord_Pitch (Chord, R.Degree), 0.8, 2_400);
                when Neon_Sim.Explosion =>
-                  Play (Boom, 40.0, 0.5 + 0.35 * R.Size, 9_600);
-                  declare
-                     First : constant Samples := C.Next_Boundary (G.Composer, At_Time);
-                     Info : C.Step_Record;
-                     Found : Boolean;
-                     Gap : Samples;
-                  begin
-                     C.Find (G.Composer, First, Info, Found);
-                     Gap := Samples (Natural'Max (1, Info.Length / 2));
-                     for K in 0 .. Arpeggio_Notes - 1 loop
-                        Play (Sparkle, C.Chord_Pitch (Info.Chord, 2 * K) + Octave,
-                              0.55 - 0.08 * Float (K), 4_800, First + Samples (K) * Gap);
-                     end loop;
-                     Neon_Sim.Add_Flash (G.Sim, (R.X, 0.8, R.Z), R.Color, First, Flash_Seconds,
-                                         Flash_Particles);
-                  end;
+                  --  The hit sounds at once; the flash lands on the next
+                  --  sixteenth, with the beat.
+                  Hit (Neon_Hits.Kill_Weight (R.Size));
+                  if Neon_Hits.Kill_Weight (R.Size) = Neon_Hits.Heavy then
+                     Play (Boom, Heavy_Boom_Pitch, Heavy_Boom_Level * R.Size, Heavy_Boom_Length);
+                  end if;
+                  Neon_Sim.Add_Flash (G.Sim, (R.X, Flash_Height, R.Z), R.Color,
+                                      C.Next_Boundary (G.Composer, At_Time), Flash_Seconds,
+                                      Flash_Particles);
+               when Neon_Sim.Enemy_Hit =>
+                  Hit (Neon_Hits.Chip);
                when Neon_Sim.Dash_Sound =>
                   Play (Whoosh, 60.0, 0.9, 6_000);
                when Neon_Sim.Hurt_Sound =>
@@ -123,15 +132,12 @@ package body Neon_Game is
                   Play (Growl, Chord.Bass, 0.85, 72_000);
                   Play (Impact, 28.0, 0.9, 24_000);
                when Neon_Sim.Boss_Hit =>
-                  Play (Bell, C.Chord_Pitch (Chord, 1), 0.22, 2_400, Tone => 0.9);
+                  Hit (Neon_Hits.Boss_Chip);
                when Neon_Sim.Boss_Down =>
                   Play (Impact, 26.0, 1.0, 36_000);
                   Play (Crash, 70.0, 0.9, 48_000);
                   Play (Boom, 30.0, 1.6, 36_000);
-                  for K in 0 .. Boss_Cascade - 1 loop
-                     Play (Sparkle, C.Chord_Pitch (Chord, K) + Octave, 0.5 - 0.04 * Float (K), 9_600,
-                           At_Time + Samples (K) * 3_000);
-                  end loop;
+                  Hit (Neon_Hits.Heavy);
                when Neon_Sim.Title_Tick =>
                   Play (Blip, C.Chord_Pitch (Chord, 2), 0.35, 1_200);
             end case;

@@ -38,6 +38,10 @@ package body Neon_Synth with SPARK_Mode is
       Blip     => (0.001, 0.12, 0.0, 0.05, 0.2, 0.9, 0.0, 0.15, 0.22, 0.0, 0.0, 0.5),
       Sparkle  => (0.001, 0.6, 0.0, 0.1, 0.15, 0.8, 0.0, 0.4, 0.35, 0.0, 0.0, 2.0),
       Boom     => (0.001, 0.55, 0.0, 0.1, 0.5, 1.0, 0.0, 0.3, 0.0, 0.0, 0.0, 2.0),
+      Hit_Thump  => (0.0005, 0.12, 0.0, 0.04, 0.75, 1.0, 0.0, 0.08, 0.0, 0.0, 0.0, 2.0),
+      Hit_Crunch => (0.0005, 0.14, 0.0, 0.04, 0.6, 1.0, 0.0, 0.1, 0.0, 0.0, 0.0, 2.0),
+      Hit_Knock  => (0.0005, 0.09, 0.0, 0.03, 0.5, 1.0, 0.0, 0.12, 0.0, 0.0, 0.0, 2.0),
+      Hit_Smash  => (0.0005, 0.22, 0.0, 0.06, 0.7, 1.0, 0.0, 0.15, 0.0, 0.0, 0.0, 3.0),
       Whoosh   => (0.04, 0.2, 0.0, 0.08, 0.35, 1.0, 0.0, 0.25, 0.0, 0.0, 0.0, 1.0),
       Chime    => (0.001, 1.2, 0.0, 0.2, 0.16, 0.8, 0.0, 0.5, 0.3, 0.0, 0.0, 4.0),
       Hurt     => (0.002, 0.45, 0.0, 0.1, 0.35, 1.0, 0.0, 0.3, 0.0, 0.0, 0.0, 1.5),
@@ -65,6 +69,60 @@ package body Neon_Synth with SPARK_Mode is
    Crackle_Threshold : constant := 0.9985;
    Hiss_Level : constant := 0.03;
    Control_Period : constant := 32;       --  samples between filter retunes
+   --  The enemy hits. Each has a sine body swept down from (1 + Sweep)
+   --  times its pitch (Aux_2) and a noise part (Aux_1, its time scaled by
+   --  the note's Decay: the weight).
+   --  Thump: the noise band-passed (brighter and louder by Tone), the sum
+   --  into a soft clip.
+   Thump_Sweep : constant := 2.0;
+   Thump_Sweep_Seconds : constant := 0.03;
+   Thump_Drive : constant := 1.6;
+   Thump_Snap_Seconds : constant := 0.012;
+   Thump_Snap_Hertz : constant := 1_500.0;
+   Thump_Snap_Bright_Hertz : constant := 2_500.0;
+   Thump_Snap_Resonance : constant := 0.3;
+   Thump_Snap_Level : constant := 1.2;
+   Thump_Snap_Bright_Level : constant := 1.6;
+   --  Crunch: sample-and-hold noise (held for 1 / Hold_Rate samples, faster
+   --  by Tone), overdriven with the body, then low-passed.
+   Crunch_Sweep : constant := 2.0;
+   Crunch_Sweep_Seconds : constant := 0.03;
+   Crunch_Grit_Seconds : constant := 0.035;
+   Crunch_Hold_Rate : constant := 0.08;
+   Crunch_Hold_Bright : constant := 0.1;
+   Crunch_Drive : constant := 2.6;
+   Crunch_Body : constant := 0.8;
+   Crunch_Grit : constant := 0.9;
+   Crunch_Hertz : constant := 3_500.0;
+   Crunch_Resonance : constant := 0.2;
+   --  Knock: two body modes an octave up and at Knock_Mode times that (a
+   --  wood block's), the upper one short, and a click of high-passed noise
+   --  (Aux_1 cubed).
+   Knock_Sweep : constant := 0.5;
+   Knock_Sweep_Seconds : constant := 0.015;
+   Knock_Ring_Seconds : constant := 0.04;
+   Knock_Lift : constant := 2.0;
+   Knock_Mode : constant := 2.31;
+   Knock_Low_Level : constant := 0.9;
+   Knock_High_Level : constant := 0.45;
+   Knock_Click_Level : constant := 0.4;
+   Knock_Click_Bright_Level : constant := 0.6;
+   Knock_Hertz : constant := 4_000.0;
+   Knock_Bright_Hertz : constant := 3_000.0;
+   Knock_Resonance : constant := 0.2;
+   --  Smash: a sub body, and noise through a low-pass closing from bright
+   --  to dark with Aux_1, both driven.
+   Smash_Sweep : constant := 1.0;
+   Smash_Sweep_Seconds : constant := 0.05;
+   Smash_Close_Seconds : constant := 0.06;
+   Smash_Dark_Hertz : constant := 200.0;
+   Smash_Open_Hertz : constant := 1_500.0;
+   Smash_Bright_Hertz : constant := 2_500.0;
+   Smash_Start_Hertz : constant := 3_200.0;
+   Smash_Resonance : constant := 0.3;
+   Smash_Drive : constant := 2.2;
+   Smash_Body : constant := 0.8;
+   Smash_Noise : constant := 1.2;
 
    Wet_Scale : constant := 3.0;           --  Freeverb's wet gain
    Room_Return : constant := 2.2;         --  the gated snare room at full
@@ -352,6 +410,30 @@ package body Neon_Synth with SPARK_Mode is
                V.Aux_2 := 1.0;
                V.Aux_Decay_2 := Per_Sample (0.06);
                Tune (V.Filter, 3000.0, 0.3);
+            when Hit_Thump =>
+               V.Aux_1 := 1.0;
+               V.Aux_Decay_1 := Per_Sample (Thump_Snap_Seconds * Item.Decay);
+               V.Aux_2 := 1.0;
+               V.Aux_Decay_2 := Per_Sample (Thump_Sweep_Seconds);
+               Tune (V.Filter, Thump_Snap_Hertz + Thump_Snap_Bright_Hertz * Tone, Thump_Snap_Resonance);
+            when Hit_Crunch =>
+               V.Aux_1 := 1.0;
+               V.Aux_Decay_1 := Per_Sample (Crunch_Grit_Seconds * Item.Decay);
+               V.Aux_2 := 1.0;
+               V.Aux_Decay_2 := Per_Sample (Crunch_Sweep_Seconds);
+               Tune (V.Filter, Crunch_Hertz, Crunch_Resonance);
+            when Hit_Knock =>
+               V.Aux_1 := 1.0;
+               V.Aux_Decay_1 := Per_Sample (Knock_Ring_Seconds * Item.Decay);
+               V.Aux_2 := 1.0;
+               V.Aux_Decay_2 := Per_Sample (Knock_Sweep_Seconds);
+               Tune (V.Filter, Knock_Hertz + Knock_Bright_Hertz * Tone, Knock_Resonance);
+            when Hit_Smash =>
+               V.Aux_1 := 1.0;
+               V.Aux_Decay_1 := Per_Sample (Smash_Close_Seconds * Item.Decay);
+               V.Aux_2 := 1.0;
+               V.Aux_Decay_2 := Per_Sample (Smash_Sweep_Seconds);
+               Tune (V.Filter, Smash_Start_Hertz, Smash_Resonance);
             when Whoosh =>
                V.Aux_1 := 1.0;
                V.Aux_Decay_1 := Per_Sample (0.12);
@@ -539,6 +621,41 @@ package body Neon_Synth with SPARK_Mode is
             Process (V.Filter, N, Low, Band, High);
             Advance (V.Phase_1, 38.0 + 50.0 * V.Aux_2);
             Output := Low + 0.8 * Sin_Turns (V.Phase_1);
+         when Hit_Thump =>
+            Noise (V, N);
+            Process (V.Filter, N, Low, Band, High);
+            Advance (V.Phase_1, F * (1.0 + Thump_Sweep * V.Aux_2));
+            Output := Soft_Clip (Thump_Drive * Sin_Turns (V.Phase_1)
+                                 + (Thump_Snap_Level + Thump_Snap_Bright_Level * V.Tone) * Band * V.Aux_1);
+         when Hit_Crunch =>
+            Noise (V, N);
+            V.Phase_5 := V.Phase_5 + (Crunch_Hold_Rate + Crunch_Hold_Bright * V.Tone);
+            if V.Phase_5 >= 1.0 then
+               V.Phase_5 := V.Phase_5 - 1.0;
+               V.Last_Output := N;
+            end if;
+            Advance (V.Phase_1, F * (1.0 + Crunch_Sweep * V.Aux_2));
+            X := Soft_Clip (Crunch_Drive * (Crunch_Body * Sin_Turns (V.Phase_1)
+                                            + Crunch_Grit * V.Last_Output * V.Aux_1));
+            Process (V.Filter, X, Low, Band, High);
+            Output := Low;
+         when Hit_Knock =>
+            Noise (V, N);
+            Process (V.Filter, N, Low, Band, High);
+            Advance (V.Phase_1, Knock_Lift * F * (1.0 + Knock_Sweep * V.Aux_2));
+            Advance (V.Phase_2, Min (Knock_Mode * Knock_Lift * F * (1.0 + Knock_Sweep * V.Aux_2), 0.45 * Rate));
+            Output := Knock_Low_Level * Sin_Turns (V.Phase_1)
+              + Knock_High_Level * V.Aux_1 * Sin_Turns (V.Phase_2)
+              + (Knock_Click_Level + Knock_Click_Bright_Level * V.Tone) * High * V.Aux_1 * V.Aux_1 * V.Aux_1;
+         when Hit_Smash =>
+            Noise (V, N);
+            if Retune then
+               Tune (V.Filter, Smash_Dark_Hertz + (Smash_Open_Hertz + Smash_Bright_Hertz * V.Tone) * V.Aux_1,
+                     Smash_Resonance);
+            end if;
+            Process (V.Filter, N, Low, Band, High);
+            Advance (V.Phase_1, F * (1.0 + Smash_Sweep * V.Aux_2));
+            Output := Soft_Clip (Smash_Drive * (Smash_Body * Sin_Turns (V.Phase_1) + Smash_Noise * Low));
          when Whoosh =>
             Noise (V, N);
             if Retune then

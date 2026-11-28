@@ -94,7 +94,8 @@ package Neon_Sim is
       Warp,           --  a strobe's jump: a rising zap
       Burst_Sound,    --  a dropper strikes
       Boss_Arrive,    --  growl and impact
-      Boss_Hit,       --  a clank
+      Boss_Hit,       --  a shot into a boss
+      Enemy_Hit,      --  a shot that damages an enemy without killing it
       Boss_Down,      --  the boss falls
       Title_Tick);    --  a title picker moved
    type Sound_Request is record
@@ -104,6 +105,7 @@ package Neon_Sim is
       Size : Float := 1.0;        --  explosions: how big
       X, Z : Float := 0.0;        --  where (explosions flash there)
       Color : RGB;
+      Hit : Neon_Progression.Hit_Sound := Neon_Progression.Thump;   --  hits and explosions: the kind's
    end record;
    Sound_Ceiling : constant := 64;
    type Sound_Array is array (1 .. Sound_Ceiling) of Sound_Request;

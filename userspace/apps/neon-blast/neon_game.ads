@@ -37,6 +37,7 @@ package Neon_Game is
       Next_Tick : Samples := 0;       --  song time of the next simulation step
       Current : Neon_Composer.Step_Record;
       Sounds : Neon_Sim.Sound_List;
+      Hits : Unsigned_32 := 0;        --  enemy-hit sounds played (their variations' serial)
    end record;
 
    procedure Start (G : out Game; Seed : Unsigned_64);

@@ -77,6 +77,7 @@ package body Neon_Sim is
    Dying_Seconds : constant := 1.8;
    Restart_Delay : constant := 1.0;
    Shield_Blast_Radius : constant := 4.5;
+   Hit_Sound_Flash : constant := 0.5;      --  a hit sounds when the last one's flash is half gone
 
    function Base_Score (Kind : Enemy_Kind) return Natural is
      (case Kind is
@@ -534,7 +535,8 @@ package body Neon_Sim is
       W.Shake := Max (W.Shake, 0.18 * Size);
       Request (Sounds, (Kind => (if E.Kind in Boss_Kind then Boss_Down else Explosion),
                         Pan => Pan_Of (E.Position.X), Size => Size,
-                        X => E.Position.X, Z => E.Position.Y, Color => Color, others => <>));
+                        X => E.Position.X, Z => E.Position.Y, Color => Color,
+                        Hit => Hit_Sound_Of (E.Kind), others => <>));
       if Index = W.Boss then
          W.Boss := 0;
       end if;
@@ -1042,9 +1044,16 @@ package body Neon_Sim is
                           < Enemy_Radius (W.Enemies (I).Kind) + Shot_Radius
                then
                   S.Alive := False;
-                  if W.Enemies (I).Kind in Boss_Kind and then W.Enemies (I).Hit_Flash < 0.5 then
-                     Request (Sounds, (Kind => Boss_Hit, Pan => Pan_Of (S.Position.X),
-                                       Color => Enemy_Color (W.Enemies (I).Kind), others => <>));
+                  --  A damaging hit sounds (a kill sounds as its explosion),
+                  --  at most once per flash.
+                  if W.Enemies (I).Hit_Flash < Hit_Sound_Flash
+                    and then (W.Enemies (I).Kind in Boss_Kind or else W.Enemies (I).Health > 1)
+                  then
+                     Request (Sounds, (Kind => (if W.Enemies (I).Kind in Boss_Kind then Boss_Hit
+                                                else Enemy_Hit),
+                                       Pan => Pan_Of (S.Position.X),
+                                       Color => Enemy_Color (W.Enemies (I).Kind),
+                                       Hit => Hit_Sound_Of (W.Enemies (I).Kind), others => <>));
                   end if;
                   W.Enemies (I).Hit_Flash := 1.0;
                   Burst (W, (S.Position.X, 0.5, S.Position.Y), S.Hue, 6, 6.0, 0.35);

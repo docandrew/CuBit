@@ -24,6 +24,12 @@ package Neon_Notes with SPARK_Mode, Pure is
       Blip,       --  the player's shot, pitched to the chord
       Sparkle,    --  explosion arpeggio note
       Boom,       --  explosion body (noise and thump)
+      --  Enemy hits and kills, one per kind of enemy (Neon_Progression,
+      --  Neon_Hits): Tone is the snap's brightness, Decay the weight.
+      Hit_Thump,  --  a round thud: a swept sine body and a band-passed noise snap
+      Hit_Crunch, --  a gritty crunch: the body and decimated noise, overdriven
+      Hit_Knock,  --  a dry knock: two woody body modes and a click
+      Hit_Smash,  --  a meaty smash: a sub body and noise closing bright to dark
       Whoosh,     --  dash
       Chime,      --  combo and wave chimes
       Hurt,       --  the player is hit
@@ -36,6 +42,7 @@ package Neon_Notes with SPARK_Mode, Pure is
    subtype Melodic is Instrument range Pad .. Bell;
    subtype Drum is Instrument range Kick .. Crash;
    subtype Effect is Instrument range Blip .. Click;
+   subtype Hit_Voice is Instrument range Hit_Thump .. Hit_Smash;
 
    --  A note's timbre controls, 0 .. 1 (dark .. bright, the instrument
    --  decides what that means: a kick's click, a snare's noise colour, a

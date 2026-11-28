@@ -1,13 +1,14 @@
 --  SPARK proof of Neon Blast's proved units (tests/neon-blast/prove.sh):
 --  the typed keys (UI-049 prototype), the seeded generator, the style
 --  space (every seed's style inside its musically safe bounds) and the
---  difficulty curve's tables (the boss ladder's turns, the ramp).
+--  difficulty curve's tables (the boss ladder's turns, the ramp) and the
+--  enemy-hit notes (every hit's note inside the synthesizer's bounds).
 project Prove is
    for Source_Dirs use ("../../userspace/apps/neon-blast");
    for Source_Files use ("neon_keys.ads", "neon_keys.adb", "neon_random.ads", "neon_random.adb",
                          "neon_style.ads", "neon_style.adb", "neon_math.ads", "neon_math.adb",
                          "neon_time.ads", "neon_notes.ads", "neon_progression.ads",
-                         "neon_progression.adb");
+                         "neon_progression.adb", "neon_hits.ads", "neon_hits.adb");
    for Object_Dir use "build/prove";
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022");

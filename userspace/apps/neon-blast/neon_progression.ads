@@ -4,7 +4,8 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Neon Blast's difficulty curve as data: the enemies, the stage table
+--  Neon Blast's difficulty curve as data: the enemies (and how hitting
+--  each sounds), the stage table
 --  (speed, crowd and spawn rates), when each enemy kind first arrives, and
 --  the boss ladder (each encounter's bullets, escorts and health).
 --
@@ -43,6 +44,16 @@ package Neon_Progression with SPARK_Mode is
       Warden,     --  mini-boss: the drop's
       Totem);     --  boss: the stage's peak
    subtype Boss_Kind is Enemy_Kind range Warden .. Totem;
+   --  How a hit on each kind sounds (Neon_Hits plays it at the hit's
+   --  weight): the round thump for the plain cube, the dry knock for the
+   --  small, quick and hard-shelled, the crunch for those that shatter or
+   --  crackle, the smash for the heavy ones and the bosses.
+   type Hit_Sound is (Thump, Crunch, Knock, Smash);
+   type Hit_Sounds is array (Enemy_Kind) of Hit_Sound;
+   Hit_Sound_Of : constant Hit_Sounds :=
+     [Cube => Thump, Pyramid => Knock, Torus => Smash, Shard => Crunch, Splinter => Knock,
+      Strobe => Crunch, Dropper => Smash, Sentry => Knock, Warden => Smash, Totem => Smash];
+
    --  The kinds a stage introduces, in the order they arrive.
    type Arrival is (First, Second, Third, Fourth, Fifth, Sixth, Seventh, Eighth);
    type Arrival_Kinds is array (Arrival) of Enemy_Kind;

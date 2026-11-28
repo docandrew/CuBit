@@ -31,6 +31,11 @@ fi
 echo "NEON-AUDIO: PASS block-size independent (hash $one)"
 python3 -I "$here/check_wav.py" "$work/blocks-1024.wav"
 
+# Enemy hits are short thuds, not ringing chords: each weight's dry hit
+# falls 30 dB below its attack by 400 ms; and they sit in the music.
+"$here/build/neon_sfx_host" "$work/sfx"
+python3 -I "$here/check_wav.py" "$work/sfx.wav"
+
 # A seed and the autopilot replay exactly: twice, and with the native
 # build's flags (-O3, no checks) against the checked build.
 "$here/build/neon_replay_host" "$work/a" 15 7 640 400 0 > "$work/a.txt"
