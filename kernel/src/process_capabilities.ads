@@ -77,8 +77,7 @@ package Process_Capabilities with SPARK_Mode => Off is
             when Tables.Current => ABI.Not_Permitted,
             when Tables.Invalid => ABI.Invalid_Handle,
             when Tables.Stale   => ABI.Stale_Handle,
-            when Tables.Revoked => ABI.Revoked_Handle,
-            when Tables.Travelling => ABI.In_Flight);
+            when Tables.Revoked => ABI.Revoked_Handle);
 
     type Found (OK : Boolean := False) is record
         case OK is

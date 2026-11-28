@@ -32,27 +32,11 @@ package body Transfer_Bundles with SPARK_Mode => Off is
         declare
             Fresh : Call_Page with Import, Address => Page;
         begin
-            Fresh.Items.Count := 0;
             Fresh.Reply_Capacity := Capacity;
             Fresh.Reply_Count := 0;
-            Fresh.Entries_At := System.Null_Address;
-            Fresh.Entry_Count := 0;
-            Fresh.Taken := False;
             Fresh.Answered := False;
         end;
     end Allocate_Call;
-
-    procedure Record_Entries
-      (Page       : System.Address;
-       Entries_At : System.Address;
-       Count      : CT.Handle_Count)
-    is
-        P : Call_Page with Import, Address => Page;
-    begin
-        P.Entries_At := Entries_At;
-        P.Entry_Count := Count;
-        P.Taken := False;
-    end Record_Entries;
 
     procedure Mark_Answered (Page : System.Address) is
     begin

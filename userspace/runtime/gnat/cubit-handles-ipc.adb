@@ -5,7 +5,7 @@
 --  CuBit.Handles.IPC - implementation
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Wait_ABI;
+with Endpoint_ABI;
 with Ada.Unchecked_Conversion;
 with System;
 with System.Storage_Elements;
@@ -29,18 +29,43 @@ package body CuBit.Handles.IPC is
    function Address_Word (A : System.Address) return Unsigned_64 is
      (Unsigned_64 (System.Storage_Elements.To_Integer (A)));
 
-   function Send (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
-     return MessageTag is
-     (Word_Tag (K.Call (K.Send_Via_Endpoint, K.Word (Target), Tag_Word (Msg.tag),
-                        Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3),
-                        Deadline)));
+   package EP renames Endpoint_ABI;
+
+   --  A deadline of this package's (an absolute monotonic millisecond, or
+   --  Wait_Forever) in Endpoint_ABI's microseconds: CuBit.Monotonic's clock
+   --  is on the millisecond clock's epoch.
+   function Microseconds (Deadline : Unsigned_64) return Unsigned_64 is
+     (if Deadline = CuBit.Messages.Wait_Forever then EP.Forever
+      elsif Deadline >= (EP.Forever - 1) / 1_000 then EP.Forever - 1
+      else Deadline * 1_000);
 
    function Call (Target : Endpoint; Msg : in out Message; Deadline : Unsigned_64)
      return MessageTag is
    begin
-      return Word_Tag (K.Call (K.Call_Via_Endpoint, K.Word (Target),
-                               Address_Word (Msg'Address), Deadline));
+      return Word_Tag (K.Call (K.Call_Endpoint, K.Word (Target),
+                               Address_Word (Msg'Address), 0, Microseconds (Deadline)));
    end Call;
+
+   function Send (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
+     return MessageTag
+   is
+      Request : aliased Message := Msg;
+   begin
+      return Call (Target, Request, Deadline);
+   end Send;
+
+   function Send_One_Way (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
+     return Send_Outcome
+   is
+      Request : aliased Message := Msg;
+      Result  : constant Unsigned_64 :=
+        K.Call (K.Send_Endpoint, K.Word (Target), Address_Word (Request'Address), 0,
+                Microseconds (Deadline));
+   begin
+      return (if Result = EP.Taken then Taken
+              elsif Result = EP.Send_Timed_Out then Timed_Out
+              else Not_Delivered);
+   end Send_One_Way;
 
    function Submit (Target : Endpoint; Msg : Message; Token : Unsigned_64)
      return Boolean is
@@ -48,7 +73,8 @@ package body CuBit.Handles.IPC is
               Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3), Token) = 1);
 
    function Save_Reply return Saved_Reply is
-      Result : constant Unsigned_64 := K.Call (K.Move_Reply);
+      Result : constant Unsigned_64 :=
+        K.Call (K.Reply_Recv, 0, 0, 0, 0, 0, EP.Now, EP.Save_Current);
    begin
       if ABI.Is_Handle_Word (Result) then
          return (Saved => True, Handle => K.To_Reply (Result));
@@ -57,8 +83,11 @@ package body CuBit.Handles.IPC is
    end Save_Reply;
 
    function Answer (Item : Reply; Msg : Message) return Boolean is
-     (K.Call (K.Reply_And_Consume, K.Word (Item), Tag_Word (Msg.tag),
-              Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3)) /= 0);
+      Answering : aliased Message := Msg;
+   begin
+      return K.Call (K.Reply_Recv, K.Word (Item), Address_Word (Answering'Address),
+                     0, 0, 0, EP.Now, EP.Saved_Reply) = 1;
+   end Answer;
 
    function Closing (Word : Unsigned_64) return Close_Result is
       Result : constant Unsigned_64 := K.Call (K.Close_Handle, Word);
@@ -321,9 +350,9 @@ package body CuBit.Handles.IPC is
       List   : aliased Transfer_List := List_Of (Handles, 0);
       Answer : aliased Message := Msg;
       Result : constant Unsigned_64 :=
-        K.Call (K.Reply_With_Handles, CuBit.Messages.To_Word (Requester),
+        K.Call (K.Reply_Recv, CuBit.Messages.To_Word (Requester),
                 Address_Word (Answer'Address), Address_Word (List'Address),
-                ABI.Reply_Target'Enum_Rep (ABI.Current_Reply));
+                0, 0, EP.Now, 0);
    begin
       return Reply_Result_Of (Result, List);
    end Reply_With;
@@ -334,9 +363,9 @@ package body CuBit.Handles.IPC is
       List   : aliased Transfer_List := List_Of (Handles, 0);
       Answer : aliased Message := Msg;
       Result : constant Unsigned_64 :=
-        K.Call (K.Reply_With_Handles, K.Word (Item),
+        K.Call (K.Reply_Recv, K.Word (Item),
                 Address_Word (Answer'Address), Address_Word (List'Address),
-                ABI.Reply_Target'Enum_Rep (ABI.Saved_Reply));
+                0, 0, EP.Now, EP.Saved_Reply);
    begin
       return Reply_Result_Of (Result, List);
    end Reply_Saved_With;
@@ -350,16 +379,16 @@ package body CuBit.Handles.IPC is
    is
       List : aliased Transfer_List := List_Of (Handles, Capacity);
       Tag  : constant MessageTag :=
-        Word_Tag (K.Call (K.Call_With_Handles, K.Word (Target),
+        Word_Tag (K.Call (K.Call_Endpoint, K.Word (Target),
                           Address_Word (Msg'Address), Address_Word (List'Address),
-                          Deadline));
+                          Microseconds (Deadline)));
       At_Entry : constant Unsigned_64 := List.Header (ABI.Refused_Entry);
       Answered : constant Boolean :=
         List.Header (ABI.Outcome) = ABI.Call_Outcome'Enum_Rep (ABI.Answered);
    begin
       --  Answered (the kernel says so, never the tag): Refusal_Code is 0
-      --  when the server took the handles and Not_Accepted when they are
-      --  still this process's.
+      --  when the call met its server (its handles went) and Not_Accepted
+      --  when they are still this process's.
       return (Tag           => Tag,
               Received      => Received_Of (List),
               Refused_Entry => (if At_Entry <= Max_Message_Handles
@@ -373,19 +402,128 @@ package body CuBit.Handles.IPC is
    function Offers (Request : Message) return Boolean is
      (Request.tag.ipc.Capability_Offered);
 
+   ---------------------------------------------------------------------------
+   --  Receiving
+   ---------------------------------------------------------------------------
+   --  This process's receive capacity (every receiving thread's), and what
+   --  each thread's last request brought (made on its first).
+   Receive_Capacity : Handle_Count := 0 with Atomic;
+   type Arrival is record
+      Count   : Handle_Count := 0;
+      Words   : Handle_Words := [others => 0];
+      From    : Unsigned_64 := 0;
+      Pending : Boolean := False;
+   end record;
+   --  The thread's own (no allocation: the libc's Ada has no allocator).
+   Arrivals : Arrival :=
+     (Count => 0, Words => [others => 0], From => 0, Pending => False)
+   with Thread_Local_Storage;
+
+   procedure Accept_Handles (Capacity : Natural) is
+   begin
+      Receive_Capacity := Capacity;
+   end Accept_Handles;
+
+   --  Handles a request brought that nobody took: closed before the next
+   --  receive (they are this process's; nothing else will name them).
+   procedure Drop_Untaken;
+   procedure Drop_Untaken is
+      Ignore : Unsigned_64;
+   begin
+      if Arrivals.Pending then
+         for J in 1 .. Arrivals.Count loop
+            Ignore := K.Call (K.Close_Handle, Arrivals.Words (J));
+         end loop;
+         Arrivals.Pending := False;
+         Arrivals.Count := 0;
+      end if;
+   end Drop_Untaken;
+
+   --  REPLY_RECV with a receive list on the stack. Only its header is set
+   --  (a Transfer_List is kilobytes, and a server's every receive passes
+   --  one): the kernel reads Sent_Count and Take_Capacity, and writes the
+   --  results and the words only when handles came.
+   function Receive_Taking
+     (Target, Answer_At, Msg_At, Deadline_Us, Flags : Unsigned_64) return Unsigned_64;
+   function Receive_Taking
+     (Target, Answer_At, Msg_At, Deadline_Us, Flags : Unsigned_64) return Unsigned_64
+   is
+      Result : Unsigned_64;
+      Count  : Unsigned_64;
+      Raw    : aliased array (1 .. ABI.Transfer_List_Bytes / 8) of Unsigned_64;
+      List   : Transfer_List with Import, Address => Raw'Address;
+   begin
+      List.Header (ABI.Sent_Count) := 0;
+      List.Header (ABI.Take_Capacity) := Unsigned_64 (Receive_Capacity);
+      List.Header (ABI.Received_Count) := 0;
+      Result := K.Call (K.Reply_Recv, Target, Answer_At, 0, Msg_At,
+                        Address_Word (Raw'Address), Deadline_Us, Flags);
+      Count := List.Header (ABI.Received_Count);
+      if Result /= EP.Nothing and then Count in 1 .. Max_Message_Handles then
+         Arrivals.Count := Handle_Count (Count);
+         Arrivals.Words := List.Words;
+         Arrivals.From := Result;
+         Arrivals.Pending := True;
+      end if;
+      return Result;
+   end Receive_Taking;
+
+   function Receive_With
+     (Target, Answer_At, Msg_At, Deadline_Us, Flags : Unsigned_64) return Unsigned_64;
+   function Receive_With
+     (Target, Answer_At, Msg_At, Deadline_Us, Flags : Unsigned_64) return Unsigned_64 is
+   begin
+      Drop_Untaken;
+      if Receive_Capacity > 0 then
+         return Receive_Taking (Target, Answer_At, Msg_At, Deadline_Us, Flags);
+      end if;
+      return K.Call (K.Reply_Recv, Target, Answer_At, 0, Msg_At, 0, Deadline_Us, Flags);
+   end Receive_With;
+
+   function Receive_Request
+     (Msg : out Message; Deadline : Unsigned_64; Requests_Only : Boolean := False)
+      return Unsigned_64 is
+   begin
+      --  Msg is written only by the kernel: a receive is a bare system
+      --  call, and Ada code here (a 48-byte copy is SSE) would leave the
+      --  caller's XMM registers changed (async-ipc fpu-server-restore).
+      return Receive_With
+        (0, 0, Address_Word (Msg'Address), Microseconds (Deadline),
+         (if Requests_Only then EP.Requests_Only else 0));
+   end Receive_Request;
+
+   function Reply_And_Receive
+     (Requester : CuBit.Messages.Process_ID; Answer : Message; Msg : out Message)
+      return Unsigned_64
+   is
+      Answering : aliased Message := Answer;
+   begin
+      return Receive_With
+        (CuBit.Messages.To_Word (Requester), Address_Word (Answering'Address),
+         Address_Word (Msg'Address), EP.Forever, 0);
+   end Reply_And_Receive;
+
+   function Answer_Current
+     (Requester : CuBit.Messages.Process_ID; Answer : Message) return Boolean
+   is
+      Answering : aliased Message := Answer;
+   begin
+      return K.Call (K.Reply_Recv, CuBit.Messages.To_Word (Requester),
+                     Address_Word (Answering'Address), 0, 0, 0, EP.Now, 0) = 1;
+   end Answer_Current;
+
    function Take_Offered
      (Requester : CuBit.Messages.Process_ID;
-      Capacity  : Handle_Count := Max_Message_Handles) return Received_Handles
-   is
-      List   : aliased Transfer_List := List_Of ([], Capacity);
-      Result : constant Unsigned_64 :=
-        K.Call (K.Wait, Wait_ABI.Offered_Sources, Wait_ABI.Now,
-                CuBit.Messages.To_Word (Requester), Address_Word (List'Address));
+      Capacity  : Handle_Count := Max_Message_Handles) return Received_Handles is
    begin
-      if not ABI.Is_Handle_Word (Result) then
-         return (Count => 0, Words => [others => 0], Why => K.Refusal_Of (Result));
+      if not Arrivals.Pending
+        or else Arrivals.From /= CuBit.Messages.To_Word (Requester)
+        or else Arrivals.Count > Capacity
+      then
+         return (Count => 0, Words => [others => 0], Why => ABI.Not_Accepted);
       end if;
-      return Received_Of (List);
+      Arrivals.Pending := False;
+      return (Count => Arrivals.Count, Words => Arrivals.Words, Why => ABI.Not_Accepted);
    end Take_Offered;
 
 end CuBit.Handles.IPC;

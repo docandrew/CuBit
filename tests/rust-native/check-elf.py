@@ -55,9 +55,13 @@ assert d['.cubit.caps'] == (
 kernel = (ROOT / 'kernel/src/syscall.ads').read_text()
 runtime = (ROOT / 'userspace/rust/cubit/src/lib.rs').read_text()
 for rust, ada in [('Exit', 'SYSCALL_EXIT'),
-                  ('GrowHeap', 'SYSCALL_SBRK'),
-                  ('CallViaEndpointCapability', 'SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY')]:
+                  ('GrowHeap', 'SYSCALL_SBRK')]:
     expected = re.search(r'\b' + ada + r'\s*=>\s*(\d+)', kernel).group(1)
     actual = re.search(r'\b' + rust + r'\s*=\s*(\d+)', runtime).group(1)
     assert actual == expected, f'{rust} syscall ABI drift'
+# CALL's number is Endpoint_ABI's (IPC revision 2, S2).
+endpoint_abi = (ROOT / 'shared/capabilities/endpoint_abi.ads').read_text()
+expected = re.search(r'\bCall_Number\s*:\s*constant\s*:=\s*(\d+)', endpoint_abi).group(1)
+actual = re.search(r'\bCall\s*=\s*(\d+)', runtime).group(1)
+assert actual == expected, 'Call syscall ABI drift'
 print('PASS: static ELF, stack/BSS, identical loaded code/data, CCL ceilings, syscall ABI')

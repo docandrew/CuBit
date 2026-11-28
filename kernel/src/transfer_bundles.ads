@@ -11,19 +11,15 @@
 -- @description
 -- * A list page: the caller's Transfer_List as decoded
 --   (Syscall.Handle_Lists.List), for the length of the system call.
--- * Call_Page: CALL_WITH_HANDLES stages the caller's handles into Items
---   (Capability_Transfer.Moves.Stage) before the call is made, and the
---   calling thread holds the page (ThreadEntry.callTransfer) until the call
---   ends. The server takes Items whole with WAIT's Offered form while it
---   answers the call (Taken once taken). The call's moves are In_Flight in
---   the caller's table meanwhile; if the call ends without a take they are
---   restored there under the same words, never dropped (Entries_At names
---   the caller's entries for the take). Reply_Capacity is how many handles the caller
---   takes back; a reply with handles puts them in Handles (Reply_Count),
---   which is scratch for whoever holds the caller's mailbox lock before.
---   Answered says a server's reply arrived.
--- * Reply_Page: a reply's handles while they cross (Transfer_Direct),
---   scratch for the length of REPLY_WITH_HANDLES.
+-- * Call_Page: a call that takes handles back (its Take_Capacity) holds
+--   one (ThreadEntry.callTransfer) until it ends. Reply_Capacity is how
+--   many handles the caller takes back; a reply with handles puts them in
+--   Handles (Reply_Count). Answered says a server's reply arrived. (The
+--   call's own handles stay in the caller's table until its meeting:
+--   ThreadEntry.callEntries.)
+-- * Reply_Page: a meeting's handles while they cross (Transfer_Direct):
+--   scratch for the length of a reply with handles, and a receiving
+--   thread's page (ThreadEntry.recvPage) for what a request brings.
 --
 -- Pages are charged to the caller's memory account, like its handle
 -- table's pages. A Call_Page's fields are protected by the caller's mailbox
@@ -43,19 +39,10 @@ package Transfer_Bundles with SPARK_Mode => Off is
     Page_Bytes : constant := 4096;
 
     type Call_Page is record
-        Items          : CT.Bundle         := CT.Empty_Bundle;
         Reply_Capacity : CT.Handle_Count   := 0;
         Reply_Count    : CT.Handle_Count   := 0;
-        -- The reply's handles in the caller's table (Reply_Count of them);
-        -- before the reply, scratch for a take.
+        -- The reply's handles in the caller's table (Reply_Count of them).
         Handles        : PT.Handle_Array;
-        -- The call's entries (a CT.Entry_Array of Entry_Count, the caller's
-        -- decoded list, which lives until its call returns): its moves are
-        -- In_Flight in the caller's table until the server takes them
-        -- (Taken) or the call ends and they are restored.
-        Entries_At     : System.Address    := System.Null_Address;
-        Entry_Count    : CT.Handle_Count   := 0;
-        Taken          : Boolean           := False;
         -- A server answered the call (Process.IPC.completeReplyLocked, the
         -- caller's mailbox lock held): delivery is this, never the reply's
         -- tag, which a label-0 reply makes NULL_TAG (review MC-3).
@@ -89,11 +76,5 @@ package Transfer_Bundles with SPARK_Mode => Off is
     -- a call without handles, nothing to mark.
     procedure Mark_Answered (Page : System.Address);
 
-    --  Record where a staged call's entries are (Entries_At: the caller's
-    --  CT.Entry_Array, valid until its call returns) and how many.
-    procedure Record_Entries
-      (Page       : System.Address;
-       Entries_At : System.Address;
-       Count      : CT.Handle_Count);
 
 end Transfer_Bundles;

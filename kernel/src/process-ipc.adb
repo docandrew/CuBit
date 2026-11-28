@@ -19,10 +19,12 @@ with BuddyAllocator;
 with Call_Sequences;
 with Process_Identities;
 with Capabilities.Operations;
-with Capability_Derivation;
 with Capability_Install;
 with Process_Capabilities;
 with Transfer_Bundles;
+with Endpoint_ABI;
+with Endpoint_Lists;
+with Endpoints;
 with Config;
 with Grant_Page_Installation;
 with Grant_Sweeps;
@@ -503,7 +505,7 @@ package body Process.IPC is
        not proctab(owner).kernelNoticePending and then
        not proctab(owner).wakeWordPending and then
        not proctab(owner).irqNotificationPending and then
-       Queues.isEmpty (mailtab(owner).sendQueue));
+       Endpoints.Is_Empty (Endpoints.Endpoint (owner)));
 
     -- Free owner's queue storage (its mailbox is closed and drained).
     procedure freeQueues (owner : ProcessID) is
@@ -670,12 +672,42 @@ package body Process.IPC is
     -- a persistent lane cursor. A continuously available eligible lane waits
     -- behind at most two other takes (one for service-only receive). FIFO
     -- order within each lane is preserved; this is not a wall-clock guarantee.
+    -- t no longer waits at the endpoint it waits at (its deadline, its
+    -- death). Caller holds that endpoint's lock (its owner's mailbox
+    -- lock).
+    procedure cancelWait (t : ThreadID) is
+        L : constant Endpoint_Lists.List_Ref :=
+          Endpoint_Lists.Owner (Endpoint_Lists.Queue, Endpoints.Waiter (t));
+    begin
+        if L in Endpoint_Lists.Queue_List then
+            Endpoints.Cancel (Endpoint_Lists.Endpoint_Of (L), Endpoint_Lists.Process_Of (L),
+                              Endpoints.Waiter (t));
+        end if;
+    end cancelWait;
+
+    -- Fewer than this many refused callers are passed over by one take
+    -- (each is woken with its refusal): the lock's hold stays bounded
+    -- whatever a hostile process queues; the rest wait for the next take.
+    Refusals_Per_Take : constant := 16;
+
+    procedure meet (sender, receiver : ThreadID; ok : out Boolean;
+                    why : out Unsigned_64;
+                    at_entry : out Capability_Transfer.Handle_Count);
+    procedure refuseCall
+      (sender : ThreadID; why : Unsigned_64;
+       at_entry : Capability_Transfer.Handle_Count; wake : Boolean);
+    procedure sendTaken (sender : ThreadID);
+    function metItem (sender, receiver : ThreadID) return RingEntry;
+
     procedure takeMailboxWork
-      (receiver : ProcessID; serviceOnly : Boolean;
+      (receiver : ProcessID; me : ThreadID; serviceOnly : Boolean;
        item : out RingEntry; found : out Boolean)
     is
         lane : Receive_Lane := mailtab(receiver).nextReceiveLane;
-        sender : ThreadID;
+        sender : Endpoints.Waiter;
+        met : Boolean;
+        why : Unsigned_64;
+        refusedAt : Capability_Transfer.Handle_Count;
     begin
         item := NULL_RING_ENTRY;
         found := False;
@@ -688,17 +720,24 @@ package body Process.IPC is
                         dequeueRing (receiver, item, found);
                     end if;
                 when Waiting_Senders =>
-                    if not Queues.isEmpty (mailtab(receiver).sendQueue) then
-                        Queues.dequeue (mailtab(receiver).sendQueue, sender);
-                        item := (msg => threadtab (sender).sendMsg,
-                                 sender => processOf (sender),
-                                 kind => RING_SYNC,
-                                 requestId => NO_REQUEST_ID,
-                                 senderThread => sender, publisher => NO_PROCESS,
-                                 callSequence => threadtab (sender).callSequence);
-                        threadtab (sender).state := WAITINGFORREPLY;
-                        found := True;
-                    end if;
+                    -- The caller whose process's turn it is at the
+                    -- endpoint (Endpoints): the meeting.
+                    for refused in 0 .. Refusals_Per_Take - 1 loop
+                        exit when Endpoints.Is_Empty (Endpoints.Endpoint (receiver));
+                        Endpoints.Take (Endpoints.Endpoint (receiver), sender);
+                        meet (ThreadID (sender), me, met, why, refusedAt);
+                        if met then
+                            item := metItem (ThreadID (sender), me);
+                            if threadtab (ThreadID (sender)).oneWay then
+                                sendTaken (ThreadID (sender));
+                            else
+                                threadtab (ThreadID (sender)).state := WAITINGFORREPLY;
+                            end if;
+                            found := True;
+                            exit;
+                        end if;
+                        refuseCall (ThreadID (sender), why, refusedAt, wake => True);
+                    end loop;
                 when IRQ_Doorbell =>
                     if not serviceOnly then
                         takeIRQDoorbell (receiver, item, found);
@@ -722,8 +761,8 @@ package body Process.IPC is
     -- The authority goes to the receiving thread. A synchronous request's
     -- authority names the blocked sender thread (see replyTargetOf).
     -- A reply authority holds RIGHT_GRANT only when its request said it
-    -- accepts a capability in the reply (Capability_ABI.Accepts_Capability):
-    -- REPLY_WITH_CAPABILITY needs it, so nothing is placed in a table that
+    -- accepts handles in the reply (Capability_ABI.Accepts_Capability): a
+    -- reply with handles needs it, so nothing is placed in a table that
     -- did not ask.
     function replyRights (msg : Message) return Capabilities.CapabilityRights is
       ((Capabilities.RIGHT_READ  => True,
@@ -947,7 +986,7 @@ package body Process.IPC is
                 proctab(receiver).kernelNoticePending := False;
             end if;
             if queued (receiver) or else
-               not Queues.isEmpty (mailtab(receiver).sendQueue) or else
+               not Endpoints.Is_Empty (Endpoints.Endpoint (receiver)) or else
                proctab(receiver).irqNotificationPending or else
                proctab(receiver).kernelNoticePending or else
                proctab(receiver).wakeWordPending or else
@@ -995,24 +1034,47 @@ package body Process.IPC is
             threadtab (me).handoffItem := NULL_RING_ENTRY;
             found := True;
         else
-            takeMailboxWork (receiver, False, item, found);
+            takeMailboxWork (receiver, me, False, item, found);
         end if;
     end takeHandoffOrWork;
 
-    procedure receiveInternal
-        (hasDeadline : in  Boolean;
+    -- What this thread's receive takes with a request (its receive
+    -- capacity and the page the handles' words go to), declared before it
+    -- can meet anyone and withdrawn when it is over. Caller holds
+    -- mailtab(processOf (me)).lock (the endpoint's lock).
+    procedure declareReceive (me : ThreadID; capacity : Capability_Transfer.Handle_Count;
+                              page : System.Address) is
+    begin
+        threadtab (me).recvCapacity :=
+          (if page = System.Null_Address or else page /= threadtab (me).recvPage then 0
+           else capacity);
+        threadtab (me).recvCount := 0;
+    end declareReceive;
+
+    procedure endReceive (me : ThreadID) is
+    begin
+        threadtab (me).recvCapacity := 0;
+    end endReceive;
+
+    procedure receiveRequest
+        (serviceOnly : in  Boolean;
          deadlineMs  : in  Unsigned_64;
+         capacity    : in  Capability_Transfer.Handle_Count;
+         page        : in  System.Address;
          from        : out ProcessID;
          msg         : out Message;
-         received    : out Boolean)
+         received    : out Boolean;
+         count       : out Capability_Transfer.Handle_Count)
     is
         mypid    : constant ProcessID := PerCPUData.getCurrentPID;
         me       : constant ThreadID := PerCPUData.getCurrentThread;
         receiver : constant ProcessID := getReceiver (mypid);
+        hasDeadline : constant Boolean := deadlineMs /= Unsigned_64'Last;
         ignore   : ThreadID;
         re       : RingEntry;
         displaced : Capabilities.Capability;
     begin
+        count := 0;
         if mypid = NO_PROCESS then
             from := NO_PROCESS;
             msg := NULL_MESSAGE;
@@ -1021,16 +1083,14 @@ package body Process.IPC is
         end if;
 
         Spinlocks.enterCriticalSection (mailtab(receiver).lock);
-        takeMailboxWork (receiver, False, re, received);
-        if received then
-            installReceivedWork (me, re, True, from, msg, displaced);
-            Spinlocks.exitCriticalSection (mailtab(receiver).lock);
-            endReply (displaced, mypid, Reply_Displaced);
-            return;
-        end if;
-
-        if hasDeadline and then Time.msTicks >= deadlineMs then
-            installReceivedWork (me, re, False, from, msg, displaced);
+        declareReceive (me, capacity, page);
+        takeMailboxWork (receiver, me, serviceOnly, re, received);
+        if received or else serviceOnly
+          or else (hasDeadline and then Time.msTicks >= deadlineMs)
+        then
+            installReceivedWork (me, re, received, from, msg, displaced);
+            count := (if received then threadtab (me).recvCount else 0);
+            endReceive (me);
             Spinlocks.exitCriticalSection (mailtab(receiver).lock);
             endReply (displaced, mypid, Reply_Displaced);
             return;
@@ -1052,36 +1112,11 @@ package body Process.IPC is
         threadtab (me).receiveDeadlineReceiver := NO_PROCESS;
         takeHandoffOrWork (me, receiver, re, received);
         installReceivedWork (me, re, received, from, msg, displaced);
+        count := (if received then threadtab (me).recvCount else 0);
+        endReceive (me);
         Spinlocks.exitCriticalSection (mailtab(receiver).lock);
         endReply (displaced, mypid, Reply_Displaced);
-    end receiveInternal;
-
-    ---------------------------------------------------------------------------
-    -- receive
-    --
-    -- Fairly select available queued traffic, synchronous senders, and IRQ
-    -- doorbells. If none is available, atomically register a blocking receive.
-    ---------------------------------------------------------------------------
-    procedure receive (from : out ProcessID; msg : out Message)
-    is
-        received : Boolean;
-    begin
-        receiveInternal (False, 0, from, msg, received);
-    end receive;
-
-    ---------------------------------------------------------------------------
-    -- receiveUntil
-    ---------------------------------------------------------------------------
-    procedure receiveUntil
-        (deadlineMs : in  Unsigned_64;
-         from       : out ProcessID;
-         msg        : out Message;
-         received   : out Boolean)
-
-    is
-    begin
-        receiveInternal (True, deadlineMs, from, msg, received);
-    end receiveUntil;
+    end receiveRequest;
 
     ---------------------------------------------------------------------------
     -- expireReceiveDeadlines
@@ -1100,7 +1135,6 @@ package body Process.IPC is
     procedure expireCall (tid : ThreadID; nowMs : Unsigned_64) is
         caller  : constant ProcessID := processOf (tid);
         server  : ProcessID;
-        removed : ThreadID;
 
         function due return Boolean is
           (threadtab (tid).callDeadlineActive and then
@@ -1125,12 +1159,11 @@ package body Process.IPC is
             Spinlocks.enterCriticalSection (mailtab(server).lock);
             Spinlocks.enterCriticalSection (lock);
             if threadtab (tid).state = SENDING and then due and then
-               ProcessID (threadtab (tid).queueKey) = server
+               ProcessID (threadtab (tid).queueKey) = server and then
+               Endpoints.Waits_At (Endpoints.Waiter (tid), Endpoints.Endpoint (server))
             then
-                Queues.popItem (mailtab(server).sendQueue, tid, removed);
-                if removed = tid then
-                    timeOut;
-                end if;
+                cancelWait (tid);
+                timeOut;
             end if;
             Spinlocks.exitCriticalSection (lock);
             Spinlocks.exitCriticalSection (mailtab(server).lock);
@@ -1263,7 +1296,7 @@ package body Process.IPC is
     -- replyWait
     -- Fused reply+receive: reply to previous sender, then check for next
     -- message immediately without yielding. In the common server pattern
-    -- (next client already waiting in sendQueue), this handles the full
+    -- (next client already waiting at the endpoint), this handles the full
     -- round-trip with zero context switches.
     ---------------------------------------------------------------------------
     -- Defined with reply, below.
@@ -1287,7 +1320,10 @@ package body Process.IPC is
       return Unsigned_64;
 
     procedure replyWait (replyTo : in ProcessID; replyMsg : in Message;
-                         from : out ProcessID; msg : out Message) is
+                         capacity : in Capability_Transfer.Handle_Count;
+                         page : in System.Address;
+                         from : out ProcessID; msg : out Message;
+                         count : out Capability_Transfer.Handle_Count) is
         mypid    : constant ProcessID := PerCPUData.getCurrentPID;
         me       : constant ThreadID := PerCPUData.getCurrentThread;
         receiver : constant ProcessID := getReceiver (mypid);
@@ -1295,18 +1331,23 @@ package body Process.IPC is
         callSeq : Unsigned_64;
         replyThread : ThreadID;
         ok : Boolean;
+        received : Boolean;
         ignored : Unsigned_64;
         ignoreT : ThreadID;
         re : RingEntry;
-        received : Boolean;
         displaced : Capabilities.Capability;
+
+        procedure receiveNext is
+        begin
+            receiveRequest (False, Unsigned_64'Last, capacity, page, from, msg, received, count);
+        end receiveNext;
     begin
         -- Labels only the kernel gives are refused before anything is
         -- consumed: the server keeps its authority and can reply properly.
         if IPC_Labels.Is_Kernel_Reply (replyMsg.tag.label)
           or else Capability_ABI.Claims_Kernel_Flags (replyMsg.tag.ipc)
         then
-            receive (from, msg);
+            receiveNext;
             return;
         end if;
         if replyTo = NO_PROCESS or else mypid = NO_PROCESS or else
@@ -1315,7 +1356,7 @@ package body Process.IPC is
             if replyTo /= NO_PROCESS then
                 ignored := reply (replyTo, replyMsg);
             end if;
-            receive (from, msg);
+            receiveNext;
             return;
         end if;
 
@@ -1323,13 +1364,13 @@ package body Process.IPC is
         lockMailboxes (mypid, replyTo);
         if mailtab(replyTo).closed then
             unlockMailboxes (mypid, replyTo);
-            receive (from, msg);
+            receiveNext;
             return;
         end if;
         consumeReplyAuthority (mypid, me, replyTo, replyThread, requestId, callSeq, ok);
         if not ok then
             unlockMailboxes (mypid, replyTo);
-            receive (from, msg);
+            receiveNext;
             return;
         end if;
 
@@ -1346,7 +1387,8 @@ package body Process.IPC is
            threadtab (replyThread).cpu = PerCPUData.getCPUNumber and then
            not mailtab(mypid).closed and then mailboxIdle (mypid)
         then
-            -- Register the wait, as receiveInternal does before blocking.
+            -- Register the wait, as receiveRequest does before blocking.
+            declareReceive (me, capacity, page);
             threadtab (me).queueKey := receiver;
             threadtab (me).receiveDeadlineMs := 0;
             threadtab (me).receiveDeadlineReceiver := receiver;
@@ -1355,17 +1397,21 @@ package body Process.IPC is
             threadtab (me).state := RECEIVING;
 
             Spinlocks.enterCriticalSection (lock);
+            Transfer_Bundles.Mark_Answered (threadtab (replyThread).callTransfer);
+            threadtab (replyThread).callAnswered := True;
             threadtab (replyThread).replyMsg := sanitizedReply (replyMsg, Capability_ABI.No_IPC_Flags);
             unlockMailboxes (mypid, replyTo);
             lendUrgency (replyThread);
             directSwitch (me, replyThread);
             Spinlocks.exitCriticalSection (lock);
 
-            -- Woken with work, as receiveInternal after its yield.
+            -- Woken with work, as receiveRequest after its yield.
             Spinlocks.enterCriticalSection (mailtab(receiver).lock);
             threadtab (me).receiveDeadlineReceiver := NO_PROCESS;
             takeHandoffOrWork (me, receiver, re, received);
             installReceivedWork (me, re, received, from, msg, displaced);
+            count := (if received then threadtab (me).recvCount else 0);
+            endReceive (me);
             Spinlocks.exitCriticalSection (mailtab(receiver).lock);
             endReply (displaced, mypid, Reply_Displaced);
             return;
@@ -1374,99 +1420,164 @@ package body Process.IPC is
         -- General path: complete the reply, then receive.
         Spinlocks.exitCriticalSection (mailtab(mypid).lock);
         ignored := completeReplyLocked (replyTo, replyThread, requestId, callSeq, replyMsg);
-        receive (from, msg);
+        receiveNext;
     end replyWait;
 
-    procedure receiveServiceRequestNB (from : out ProcessID;
-                                       msg : out Message;
-                                       found : out Boolean)
-    is
-        mypid : constant ProcessID := PerCPUData.getCurrentPID;
-        me    : constant ThreadID := PerCPUData.getCurrentThread;
-        receiver : constant ProcessID := getReceiver (mypid);
-        re : RingEntry;
-        displaced : Capabilities.Capability;
+    ---------------------------------------------------------------------------
+    -- The meeting (IPC revision 2, S2)
+    ---------------------------------------------------------------------------
+    -- The meeting refused sender's call (its handles could not go, or the
+    -- receiver takes fewer): it learns why, nothing delivered. wake: the
+    -- sender is blocked (the receive side refused it), so it is woken;
+    -- not when it is the running caller. Caller holds the endpoint's lock
+    -- (its owner's mailbox lock), not Process.lock.
+    procedure refuseCall
+      (sender : ThreadID; why : Unsigned_64;
+       at_entry : Capability_Transfer.Handle_Count; wake : Boolean) is
     begin
-        Spinlocks.enterCriticalSection (mailtab(receiver).lock);
-        takeMailboxWork (receiver, True, re, found);
-        installReceivedWork (me, re, found, from, msg, displaced);
-        Spinlocks.exitCriticalSection (mailtab(receiver).lock);
-        endReply (displaced, mypid, Reply_Displaced);
-    end receiveServiceRequestNB;
+        threadtab (sender).callRefusal := why;
+        threadtab (sender).callRefusedAt := at_entry;
+        threadtab (sender).callDeadlineActive := False;
+        threadtab (sender).replyMsg := NULL_MESSAGE;
+        if wake then
+            Spinlocks.enterCriticalSection (lock);
+            ready (sender);
+            Spinlocks.exitCriticalSection (lock);
+        end if;
+    end refuseCall;
+
+    -- Phase 1 of a meeting: sender's handles move or are copied into
+    -- receiver's table, all or none, within what receiver's receive
+    -- declared it takes (recvCapacity), under both table locks (after the
+    -- endpoint's lock, which the caller holds). Nothing is queued: the
+    -- handles stay in sender's table, usable, until this moment, so a
+    -- capability always has a live holder. False: refused (why, at_entry:
+    -- a Capability_ABI refusal word and the entry); nothing moved. Phase 2
+    -- (waking, scheduling) is the caller's, after the table locks are
+    -- released.
+    procedure meet (sender, receiver : ThreadID; ok : out Boolean;
+                    why : out Unsigned_64;
+                    at_entry : out Capability_Transfer.Handle_Count) is
+        spid  : constant ProcessID := processOf (sender);
+        rpid  : constant ProcessID := processOf (receiver);
+        count : constant Natural := threadtab (sender).callCount;
+    begin
+        threadtab (receiver).recvCount := 0;
+        ok := True;
+        why := 0;
+        at_entry := 0;
+        if count = 0 then
+            threadtab (sender).callMet := True;
+            return;
+        end if;
+        ok := False;
+        if count > threadtab (receiver).recvCapacity
+          or else threadtab (receiver).recvPage = System.Null_Address
+          or else spid = rpid
+        then
+            why := Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+            return;
+        end if;
+        declare
+            entries : Capability_Transfer.Entry_Array
+              with Import, Address => threadtab (sender).callEntries;
+            R : Transfer_Bundles.Reply_Page
+              with Import, Address => threadtab (receiver).recvPage;
+            moved : Process_Capabilities.Transfers.Direct_Result;
+        begin
+            lockTables (spid, rpid);
+            Process_Capabilities.Transfers.Transfer_Direct
+              (proctab(spid).caps, proctab(rpid).caps, entries, count,
+               R.Handles, R.Items, moved);
+            unlockTables (spid, rpid);
+            case moved.Status is
+                when Process_Capabilities.Transfers.Transferred =>
+                    threadtab (receiver).recvCount := count;
+                    threadtab (sender).callMet := True;
+                    ok := True;
+                when Process_Capabilities.Transfers.Entry_Refused =>
+                    why := Capability_ABI.Refusal_Word (moved.Why);
+                    at_entry := moved.At_Entry;
+                when Process_Capabilities.Transfers.Target_Refused =>
+                    why := Capability_ABI.Refusal_Word (moved.Target_Why);
+            end case;
+        end;
+    end meet;
+
+    -- What a receiver takes from a caller it met: a call (reply authority
+    -- follows) or a Send's one-way message, flagged when handles came.
+    function metItem (sender, receiver : ThreadID) return RingEntry is
+        msg : Message := threadtab (sender).sendMsg;
+    begin
+        msg.tag.ipc.Capability_Offered := threadtab (receiver).recvCount > 0;
+        return (msg       => msg,
+                sender    => processOf (sender),
+                kind      => (if threadtab (sender).oneWay then RING_ONEWAY else RING_SYNC),
+                requestId => NO_REQUEST_ID,
+                senderThread => (if threadtab (sender).oneWay then NO_THREAD else sender),
+                publisher => NO_PROCESS,
+                callSequence => threadtab (sender).callSequence);
+    end metItem;
+
+    -- A Send was taken: its sender's call is over. Caller holds the
+    -- endpoint's lock, not Process.lock.
+    procedure sendTaken (sender : ThreadID) is
+    begin
+        threadtab (sender).callDeadlineActive := False;
+        threadtab (sender).replyMsg :=
+          (tag => (label => Unsigned_32 (Endpoint_ABI.Taken), length => 0,
+                   protocol => 0, ipc => <>, reserved => 0),
+           authorityTag => 0, words => (others => 0));
+        Spinlocks.enterCriticalSection (lock);
+        ready (sender);
+        Spinlocks.exitCriticalSection (lock);
+    end sendTaken;
 
     ---------------------------------------------------------------------------
-    -- receiveAnyIpcNB
-    -- Non-blocking mixed receive across all mailbox traffic classes:
-    -- it may consume service requests, one-way messages, and events. Use only
-    -- for intentionally mixed dispatch loops.
-    ---------------------------------------------------------------------------
-    procedure receiveAnyIpcNB (from : out ProcessID;
-                                       msg : out Message;
-                                       found : out Boolean)
-    is
-        mypid : constant ProcessID := PerCPUData.getCurrentPID;
-        me    : constant ThreadID := PerCPUData.getCurrentThread;
-        receiver : constant ProcessID := getReceiver (mypid);
-        re : RingEntry;
-        displaced : Capabilities.Capability;
-    begin
-        Spinlocks.enterCriticalSection (mailtab(receiver).lock);
-        takeMailboxWork (receiver, False, re, found);
-        installReceivedWork (me, re, found, from, msg, displaced);
-        Spinlocks.exitCriticalSection (mailtab(receiver).lock);
-        endReply (displaced, mypid, Reply_Displaced);
-    end receiveAnyIpcNB;
-
-    ---------------------------------------------------------------------------
-    -- send
+    -- call
     --
-    -- Send-first IPC with two paths, each yielding exactly once:
+    -- The caller meets a receiver at dest's default endpoint (IPC revision
+    -- 2, S2). Two paths, each blocking at most once:
     --
-    -- Path 1 (receiver already waiting in recvQueue):
-    --   Deliver message directly, wake receiver, set WAITINGFORREPLY,
-    --   yield once. Woken when receiver calls reply().
+    -- * a receiver already waits and nothing else is pending for dest: the
+    --   meeting happens now, in this system call (IPC-003's direct
+    --   hand-off: switch straight to it on this CPU);
+    -- * otherwise the caller waits at the endpoint (Endpoints.Wait, fair
+    --   between processes), and the receive that takes it holds the
+    --   meeting.
     --
-    -- Path 2 (no receiver waiting):
-    --   Deposit message, enqueue in sendQueue, set SENDING, yield once.
-    --   The receiver's receive()/receiveAnyIpcNB() will dequeue us and set
-    --   our state to WAITINGFORREPLY. Then reply() calls notify() which adds
-    --   us to the ready list. We resume with reply already delivered.
+    -- Then a call waits for its reply (WAITINGFORREPLY); a Send (oneWay)
+    -- is over once taken.
     ---------------------------------------------------------------------------
-    function send (dest : ProcessID; msg : Message;
+    function call (dest : ProcessID; msg : Message;
                    expectedGeneration : Capabilities.Generation;
-                   deadlineMs : Unsigned_64) return MessageTag
-
+                   deadlineMs : Unsigned_64;
+                   oneWay : Boolean := False) return MessageTag
     is
         pid      : constant ProcessID := PerCPUData.getCurrentPID;
         me       : constant ThreadID := PerCPUData.getCurrentThread;
         receiver : ThreadID;
-        replyTag : MessageTag;
         ignore   : ThreadID;
+        met      : Boolean;
+        why      : Unsigned_64;
+        refusedAt : Capability_Transfer.Handle_Count;
     begin
-        -- Validate destination
-        if dest = NO_PROCESS then
-            return NULL_TAG;
-        end if;
-
-        if threadOf (dest).state = INVALID then
+        if dest = NO_PROCESS or else threadOf (dest).state = INVALID then
             return NULL_TAG;
         end if;
 
         Spinlocks.enterCriticalSection (mailtab(dest).lock);
-        if mailtab(dest).closed or else
-           (expectedGeneration /= 0 and then
-            expectedGeneration /= generationOf (dest))
+        if mailtab(dest).closed or else Endpoints.Ended (Endpoints.Endpoint (dest))
+          or else (expectedGeneration /= 0 and then
+                   expectedGeneration /= generationOf (dest))
         then
             Spinlocks.exitCriticalSection (mailtab(dest).lock);
             return NULL_TAG;
         end if;
-
-        -- Authority was checked by capSend, the only caller: the slot's
+        -- Authority was checked by the caller of call: the slot's
         -- read-write rights and current generation, which is re-checked
-        -- above under this mailbox lock.
+        -- above under the endpoint's lock.
 
-        -- Store our message in per-sender storage so it cannot be
-        -- overwritten by another sender racing to the same destination.
         -- A new call: only an answer to this one is delivered
         -- (Call_Sequences). At the last sequence the thread makes no more
         -- calls: retired, never wrapped.
@@ -1475,6 +1586,10 @@ package body Process.IPC is
             return NULL_TAG;
         end if;
         threadtab (me).sendMsg := msg;
+        threadtab (me).oneWay := oneWay;
+        threadtab (me).callRefusal := 0;
+        threadtab (me).callRefusedAt := 0;
+        threadtab (me).callMet := False;
         threadtab (me).callSequence := Call_Sequences.Next (threadtab (me).callSequence);
         threadtab (me).callTarget := dest;
         threadtab (me).callStartMs := Time.msTicks;
@@ -1485,102 +1600,77 @@ package body Process.IPC is
             threadtab (me).callDeadlineActive := True;
         end if;
 
-        if not Queues.isEmpty (mailtab(dest).recvQueue) then
-            -- Path 1: receiver already waiting.
-            enqueueP1 : declare
-                item : constant RingEntry :=
-                  (msg       => msg,
-                   sender    => pid,
-                   kind      => RING_SYNC,
-                   requestId => NO_REQUEST_ID,
-                   senderThread => me, publisher => NO_PROCESS,
-                   callSequence => threadtab (me).callSequence);
-                -- Fast path (IPC-003): nothing else is pending for dest, so
-                -- its receive would take this message first anyway; hand it
-                -- to the receiver directly instead of queueing it.
-                idle : constant Boolean := mailboxIdle (dest);
-                ok : Boolean;
-            begin
-                if not idle then
-                    enqueueRing (dest, item, ok);
-                    if not ok then
-                        threadtab (me).callDeadlineActive := False;
-                        Spinlocks.exitCriticalSection (mailtab(dest).lock);
-                        return NULL_TAG;
-                    end if;
+        if mailboxIdle (dest) and then not Queues.isEmpty (mailtab(dest).recvQueue) then
+            -- A receiving thread on this CPU, if dest has one, so the call
+            -- can be a direct switch (else the longest waiter).
+            Queues.dequeuePreferring
+              (mailtab(dest).recvQueue, PerCPUData.getCPUNumber, receiver);
+            if not threadtab (receiver).waitsForIPCActivity then
+                -- The meeting, now.
+                meet (me, receiver, met, why, refusedAt);
+                if not met then
+                    refuseCall (me, why, refusedAt, wake => False);
+                    Queues.enqueue (mailtab(dest).recvQueue, receiver, ignore);
+                    Spinlocks.exitCriticalSection (mailtab(dest).lock);
+                    return NULL_TAG;
                 end if;
-
-                -- A receiving thread on this CPU, if the destination has
-                -- one, so the call can be a direct switch (else the longest
-                -- waiter).
-                Queues.dequeuePreferring
-                  (mailtab(dest).recvQueue, PerCPUData.getCPUNumber, receiver);
-
-                if idle then
-                    if threadtab (receiver).waitsForIPCActivity then
-                        -- An activity waiter takes nothing itself: queue the
-                        -- message for the receive that follows its wake.
-                        enqueueRing (dest, item, ok);
-                        if not ok then
-                            Queues.enqueue (mailtab(dest).recvQueue, receiver, ignore);
-                            threadtab (me).callDeadlineActive := False;
-                            Spinlocks.exitCriticalSection (mailtab(dest).lock);
-                            return NULL_TAG;
-                        end if;
-                    else
-                        threadtab (receiver).handoffItem := item;
-                        threadtab (receiver).handoffValid := True;
-                        --  Not counted on the readiness page: the receiver
-                        --  takes it in its own receive, never by a poll.
-                    end if;
+                threadtab (receiver).handoffItem := metItem (me, receiver);
+                threadtab (receiver).handoffValid := True;
+                --  Not counted on the readiness page: the receiver takes it
+                --  in its own receive, never by a poll.
+                if oneWay then
+                    threadtab (me).callDeadlineActive := False;
+                    Spinlocks.enterCriticalSection (lock);
+                    Spinlocks.exitCriticalSection (mailtab(dest).lock);
+                    lendUrgency (receiver);
+                    readySync (receiver);
+                    Spinlocks.exitCriticalSection (lock);
+                    return (label => Unsigned_32 (Endpoint_ABI.Taken), length => 0,
+                            protocol => 0, ipc => <>, reserved => 0);
                 end if;
-            end enqueueP1;
-
-            -- Sender goes to WAITINGFORREPLY
-            threadtab (me).state := WAITINGFORREPLY;
-
-            -- Acquire Process.lock BEFORE releasing mailtab.lock to
-            -- close the window where receiver could be killed/migrated.
-            -- Lock ordering: mailtab < Process.lock (documented).
-            if threadtab (receiver).cpu = PerCPUData.getCPUNumber then
+                threadtab (me).state := WAITINGFORREPLY;
+                -- Process.lock before the endpoint's lock is released, so
+                -- the receiver cannot be killed or migrate in between
+                -- (lock order: mailbox, then Process.lock).
                 Spinlocks.enterCriticalSection (lock);
                 Spinlocks.exitCriticalSection (mailtab(dest).lock);
                 lendUrgency (receiver);
-                directSwitch (me, receiver);
-                Spinlocks.exitCriticalSection (lock);
-
-                -- Resumed: a reply delivered by reply(), or the deadline.
-                threadtab (me).callDeadlineActive := False;
-                replyTag := threadtab (me).replyMsg.tag;
-                return replyTag;
-            else
-                -- Cross CPU: acquire Process.lock, release mailtab,
-                -- enqueue receiver, release Process.lock.
-                Spinlocks.enterCriticalSection (lock);
-                Spinlocks.exitCriticalSection (mailtab(dest).lock);
-                lendUrgency (receiver);
+                if threadtab (receiver).cpu = PerCPUData.getCPUNumber then
+                    directSwitch (me, receiver);
+                    Spinlocks.exitCriticalSection (lock);
+                    -- Resumed: a reply delivered, or the deadline.
+                    threadtab (me).callDeadlineActive := False;
+                    return threadtab (me).replyMsg.tag;
+                end if;
                 ready (receiver);
                 Spinlocks.exitCriticalSection (lock);
+                yield;
+                threadtab (me).callDeadlineActive := False;
+                return threadtab (me).replyMsg.tag;
             end if;
-        else
-            -- Path 2: no receiver yet. Enqueue ourselves as a sender.
-            threadtab (me).queueKey := dest;
-            Queues.enqueue (mailtab(dest).sendQueue, me, ignore);
-            noteQueued (dest, Readiness_Publication.Requests);
-            threadtab (me).state := SENDING;
-
-            Spinlocks.exitCriticalSection (mailtab(dest).lock);
+            -- An activity waiter takes nothing itself: it is woken below
+            -- and receives after this caller waits at the endpoint.
+            Queues.enqueue (mailtab(dest).recvQueue, receiver, ignore);
         end if;
 
-        -- Path 2: yield and wait for receiver to dequeue us
+        -- Wait at the endpoint, behind this process's other waiting
+        -- threads, served in turn with the other processes (Endpoints).
+        threadtab (me).queueKey := dest;
+        Endpoints.Wait (Endpoints.Endpoint (dest), Endpoints.Process (pid), Endpoints.Waiter (me));
+        noteQueued (dest, Readiness_Publication.Requests);
+        threadtab (me).state := SENDING;
+        -- One blocked receiver (which may take this call) and every
+        -- activity waiter learn of it.
+        wakeForUnsolicitedWork (dest, lend => True);
+        Spinlocks.exitCriticalSection (mailtab(dest).lock);
+
         yield;
 
-        -- A reply delivered by reply(), or the deadline (REPLY_TIMEOUT).
+        -- A reply (or a Send taken), a refusal, or the deadline
+        -- (REPLY_TIMEOUT).
         threadtab (me).callDeadlineActive := False;
-        replyTag := threadtab (me).replyMsg.tag;
-
-        return replyTag;
-    end send;
+        return threadtab (me).replyMsg.tag;
+    end call;
 
     ---------------------------------------------------------------------------
     -- trySendEvent
@@ -1735,6 +1825,7 @@ package body Process.IPC is
             -- A call with handles learns that it was answered, whatever
             -- the reply's label (review MC-3).
             Transfer_Bundles.Mark_Answered (threadtab (replyThread).callTransfer);
+            threadtab (replyThread).callAnswered := True;
             Spinlocks.enterCriticalSection (lock);
             threadtab (replyThread).replyMsg := msg;
             lendUrgency (replyThread);
@@ -1805,7 +1896,6 @@ package body Process.IPC is
       (handle : Unsigned_64; msg : Message)
       return Unsigned_64
     is
-        use type Capabilities.CapabilityType;
         mypid : constant ProcessID := PerCPUData.getCurrentPID;
         cap : Capabilities.Capability := Capabilities.NULL_CAPABILITY;
         replyTo : ProcessID;
@@ -4261,11 +4351,13 @@ package body Process.IPC is
         authorityTag => authorityTag,
         words => msg.words));
 
-    function capSend (handle  : Unsigned_64;
-                      msg     : Message;
+    -- A call through the endpoint capability handle names: resolved in
+    -- the caller's table, the message stamped with its authority tag (the
+    -- badge), then the meeting at that process's default endpoint.
+    function capCall (handle     : Unsigned_64;
+                      msg        : Message;
                       deadlineMs : Unsigned_64;
-                      kernelFlags : Capability_ABI.IPC_Flags := Capability_ABI.No_IPC_Flags)
-      return MessageTag
+                      oneWay     : Boolean := False) return MessageTag
     is
         candidatePID : ProcessID;
         authorityTag : Capabilities.Authority_Tag;
@@ -4273,6 +4365,7 @@ package body Process.IPC is
         ok           : Boolean;
     begin
         -- A request claiming the kernel's flags is refused, not corrected.
+        threadtab (PerCPUData.getCurrentThread).callRefusal := 0;
         if Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc) then
             return NULL_TAG;
         end if;
@@ -4281,208 +4374,118 @@ package body Process.IPC is
         if not ok then
             return NULL_TAG;
         end if;
-        return send (dest => candidatePID,
-                     msg => stampedRequest (msg, authorityTag, kernelFlags),
-                     expectedGeneration => generation, deadlineMs => deadlineMs);
-    end capSend;
-
-    ---------------------------------------------------------------------------
-    -- capCall
-    ---------------------------------------------------------------------------
-    function capCall (handle  : Unsigned_64;
-                      msg     : Message;
-                      deadlineMs : Unsigned_64) return MessageTag
-    is
-    begin
-        return capSend (handle, msg, deadlineMs);
+        return call (dest => candidatePID,
+                     msg => stampedRequest (msg, authorityTag),
+                     expectedGeneration => generation, deadlineMs => deadlineMs,
+                     oneWay => oneWay);
     end capCall;
 
     ---------------------------------------------------------------------------
-    -- capCallWithHandles (CALL_WITH_HANDLES)
+    -- capCallWithHandles (CALL or SEND with a Transfer_List)
     ---------------------------------------------------------------------------
-
     function capCallWithHandles
         (handle     : Unsigned_64;
          msg        : Message;
          deadlineMs : Unsigned_64;
-         entries    : Capability_Transfer.Entry_Array;
+         oneWay     : Boolean;
+         entries    : System.Address;
          count      : Capability_Transfer.Handle_Count;
          capacity   : Capability_Transfer.Handle_Count;
          words      : out Capability_Transfer.Word_Array;
          replyCount : out Capability_Transfer.Handle_Count;
          answered   : out Boolean;
-         taken      : out Boolean;
-         staged     : out Unsigned_64;
+         met        : out Boolean;
+         refusal    : out Unsigned_64;
          refusedAt  : out Capability_Transfer.Handle_Count) return MessageTag
     is
         mypid : constant ProcessID := PerCPUData.getCurrentPID;
         me    : constant ThreadID := PerCPUData.getCurrentThread;
-        page    : System.Address;
-        check   : Process_Capabilities.Transfers.Check_Result;
-        tag     : MessageTag;
+        page  : System.Address := System.Null_Address;
+        tag   : MessageTag;
         asked : Message := msg;
     begin
         words := (others => 0);
         replyCount := 0;
         answered := False;
-        taken := False;
-        staged := 0;
+        met := False;
+        refusal := 0;
         refusedAt := 0;
-        if mypid = NO_PROCESS or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc) then
-            staged := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+        if mypid = NO_PROCESS or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc)
+          or else (oneWay and then capacity > 0)
+        then
+            refusal := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
             return NULL_TAG;
         end if;
-        Transfer_Bundles.Allocate_Call (proctab(mypid).memoryAccount, capacity, page);
-        if page = System.Null_Address then
-            staged := Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
-            return NULL_TAG;
+        -- An entry that may not be sent (not current, not Grant for a copy,
+        -- bound to this process: review HC-2) refuses the call at that
+        -- entry before any target is looked at; the meeting checks again,
+        -- under both table locks, what is current then.
+        if count > 0 then
+            declare
+                listed  : Capability_Transfer.Entry_Array
+                  with Import, Address => entries;
+                checked : Process_Capabilities.Transfers.Check_Result;
+            begin
+                Spinlocks.enterCriticalSection (tableLock (mypid));
+                checked := Process_Capabilities.Transfers.Check_Batch
+                  (proctab(mypid).caps, listed, count);
+                Spinlocks.exitCriticalSection (tableLock (mypid));
+                if not checked.OK then
+                    refusal := Capability_ABI.Refusal_Word (checked.Why);
+                    refusedAt := checked.At_Entry;
+                    return NULL_TAG;
+                end if;
+            end;
         end if;
-        declare
-            P : Transfer_Bundles.Call_Page with Import, Address => page;
-        begin
-            -- Staged under the caller's mailbox lock, which serialises every
-            -- edit of its table: all the handles leave it, or none. A
-            -- handle bound to this process is refused here, in the same
-            -- critical section as the bind it would race (review HC-2).
-            Spinlocks.enterCriticalSection (mailtab(mypid).lock);
-            Spinlocks.enterCriticalSection (tableLock (mypid));
-            Process_Capabilities.Transfers.Stage
-              (proctab(mypid).caps, entries, count, P.Items, check);
-            Spinlocks.exitCriticalSection (tableLock (mypid));
-            if not check.OK then
-                Spinlocks.exitCriticalSection (mailtab(mypid).lock);
-                Transfer_Bundles.Release (page);
-                staged := Capability_ABI.Refusal_Word (check.Why);
-                refusedAt := check.At_Entry;
+        if capacity > 0 then
+            Transfer_Bundles.Allocate_Call (proctab(mypid).memoryAccount, capacity, page);
+            if page = System.Null_Address then
+                refusal := Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
                 return NULL_TAG;
             end if;
-            -- The moves are In_Flight in this table now (same words): the
-            -- page says which, for the server's take and for the restore.
-            Transfer_Bundles.Record_Entries (page, entries'Address, count);
-            threadtab (me).callTransfer := page;
-            Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+        end if;
+        -- The handles stay in this table, usable, until the meeting moves
+        -- them (all or none, both tables locked): nothing is staged.
+        Spinlocks.enterCriticalSection (mailtab(mypid).lock);
+        threadtab (me).callEntries := entries;
+        threadtab (me).callCount := count;
+        threadtab (me).callMet := False;
+        threadtab (me).callAnswered := False;
+        threadtab (me).callTransfer := page;
+        Spinlocks.exitCriticalSection (mailtab(mypid).lock);
 
-            asked.tag.ipc.Accepts_Capability := capacity > 0;
-            tag := capSend (handle, asked, deadlineMs,
-                            (Capability_Offered => count > 0, others => False));
+        asked.tag.ipc.Accepts_Capability := capacity > 0;
+        tag := capCall (handle, asked, deadlineMs, oneWay);
 
-            Spinlocks.enterCriticalSection (mailtab(mypid).lock);
-            threadtab (me).callTransfer := System.Null_Address;
-            if not P.Taken then
-                -- Not taken, whatever ended the call (a refusal, its
-                -- deadline, an answer without a take, the server's death):
-                -- the moves are Live again here under the same words. It
-                -- allocates nothing, so it cannot fail.
-                Spinlocks.enterCriticalSection (tableLock (mypid));
-                Process_Capabilities.Transfers.Restore_Moves
-                  (proctab(mypid).caps, entries, count);
-                Spinlocks.exitCriticalSection (tableLock (mypid));
-            end if;
-            -- Answered: a server's reply (whatever its label) or the
-            -- kernel's (a deadline, the server gone); otherwise refused
-            -- before delivery, and every entry's word is as it was.
-            answered := P.Answered or else tag /= NULL_TAG;
-            if answered then
-                replyCount := P.Reply_Count;
-                for K in 1 .. replyCount loop
-                    words (K) := Process_Capabilities.Tables.To_Word (P.Handles (K));
-                end loop;
-            end if;
-            taken := P.Taken;
-            Spinlocks.exitCriticalSection (mailtab(mypid).lock);
-        end;
+        Spinlocks.enterCriticalSection (mailtab(mypid).lock);
+        threadtab (me).callEntries := System.Null_Address;
+        threadtab (me).callCount := 0;
+        threadtab (me).callTransfer := System.Null_Address;
+        met := threadtab (me).callMet;
+        refusal := threadtab (me).callRefusal;
+        refusedAt := threadtab (me).callRefusedAt;
+        if page /= System.Null_Address then
+            declare
+                P : Transfer_Bundles.Call_Page with Import, Address => page;
+            begin
+                -- Answered: a server's reply (whatever its label) or the
+                -- kernel's (a deadline, the server gone); otherwise refused
+                -- before delivery.
+                answered := P.Answered or else tag /= NULL_TAG;
+                if answered then
+                    replyCount := P.Reply_Count;
+                    for K in 1 .. replyCount loop
+                        words (K) := Process_Capabilities.Tables.To_Word (P.Handles (K));
+                    end loop;
+                end if;
+            end;
+        else
+            answered := threadtab (me).callAnswered or else tag /= NULL_TAG;
+        end if;
+        Spinlocks.exitCriticalSection (mailtab(mypid).lock);
         Transfer_Bundles.Release (page);
         return tag;
     end capCallWithHandles;
-
-    ---------------------------------------------------------------------------
-    -- takeOffered (WAIT's Offered form)
-    ---------------------------------------------------------------------------
-    function takeOffered
-        (requester : ProcessID;
-         capacity  : Capability_Transfer.Handle_Count;
-         words     : out Capability_Transfer.Word_Array;
-         count     : out Capability_Transfer.Handle_Count) return Unsigned_64
-    is
-        use type Process_Capabilities.Transfers.Install_Status;
-        mypid : constant ProcessID := PerCPUData.getCurrentPID;
-        me    : constant ThreadID := PerCPUData.getCurrentThread;
-        reply : Capabilities.Capability;
-        targetPID : ProcessID;
-        targetTID : ThreadID;
-        page      : System.Address;
-        installed : Process_Capabilities.Transfers.Install_Result;
-    begin
-        words := (others => 0);
-        count := 0;
-        if requester = NO_PROCESS or else mypid = NO_PROCESS or else requester = mypid then
-            return Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
-        end if;
-        lockMailboxes (mypid, requester);
-        -- Only while answering that synchronous call: the current reply
-        -- authority names the calling thread, still waiting for this call.
-        reply := threadtab (me).replyCap;
-        replyTargetOf (reply, targetPID, targetTID);
-        if reply.capType /= Capabilities.CAP_REPLY
-          or else reply.object.param /= NO_REQUEST_ID
-          or else targetPID /= requester or else targetTID = NO_THREAD
-          or else not Call_Sequences.Accepts
-                        (threadtab (targetTID).state = WAITINGFORREPLY,
-                         threadtab (targetTID).callSequence, reply.authorityTag)
-        then
-            unlockMailboxes (mypid, requester);
-            return Capability_ABI.Refusal_Word (Capability_ABI.Not_Permitted);
-        end if;
-        page := threadtab (targetTID).callTransfer;
-        if mailtab(requester).closed then
-            unlockMailboxes (mypid, requester);
-            return Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
-        end if;
-        if page = System.Null_Address then
-            unlockMailboxes (mypid, requester);
-            return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
-        end if;
-        declare
-            P : Transfer_Bundles.Call_Page with Import, Address => page;
-        begin
-            if P.Items.Count = 0 or else P.Items.Count > capacity then
-                unlockMailboxes (mypid, requester);
-                return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
-            end if;
-            if P.Taken then
-                unlockMailboxes (mypid, requester);
-                return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
-            end if;
-            -- Installed here first, and only then out of the caller's table
-            -- (both locks held): the moves are in exactly one table.
-            declare
-                -- The caller's entries: it is blocked in this call (its
-                -- page is current), so they are still there.
-                entries : Capability_Transfer.Entry_Array
-                  with Import, Address => P.Entries_At;
-            begin
-                lockTables (mypid, requester);
-                Process_Capabilities.Transfers.Take
-                  (proctab(requester).caps, proctab(mypid).caps,
-                   entries, P.Entry_Count, P.Items, P.Handles, installed);
-                unlockTables (mypid, requester);
-            end;
-            if installed.Status /= Process_Capabilities.Transfers.Installed then
-                -- Still in flight: the server may make room and take again.
-                unlockMailboxes (mypid, requester);
-                return Capability_ABI.Refusal_Word (installed.Why);
-            end if;
-            count := P.Items.Count;
-            for K in 1 .. count loop
-                words (K) := Process_Capabilities.Tables.To_Word (P.Handles (K));
-            end loop;
-            -- Taken once: a second take finds nothing, and the caller does
-            -- not restore.
-            P.Taken := True;
-        end;
-        unlockMailboxes (mypid, requester);
-        return words (1);
-    end takeOffered;
 
     ---------------------------------------------------------------------------
     -- capSubmit
@@ -4655,6 +4658,10 @@ package body Process.IPC is
           (slot => threadtab (tid).replyCap,
            incoming => Capabilities.NULL_CAPABILITY,
            displaced => owed);
+        -- Its receive page (it takes no more handles).
+        Transfer_Bundles.Release (threadtab (tid).recvPage);
+        threadtab (tid).recvPage := System.Null_Address;
+        threadtab (tid).recvCapacity := 0;
         Spinlocks.enterCriticalSection (lock);
         failHandoff (tid);
         Spinlocks.exitCriticalSection (lock);
@@ -4704,6 +4711,8 @@ package body Process.IPC is
     end retireThread;
 
     procedure retireMailboxes (pid : ProcessID) is
+        -- Callers woken Ended per hold of the endpoint's lock.
+        End_Chunk : constant := 16;
         t : ThreadID;
     begin
         for p in ProctabRange loop
@@ -4716,7 +4725,10 @@ package body Process.IPC is
             if p = pid or else proctab(p).admitted then
                 t := mainThreadOf (pid);
                 while t /= NO_THREAD loop
-                    Queues.detach (mailtab(p).sendQueue, t);
+                    -- A call it was waiting to make at p's endpoint goes.
+                    if Endpoints.Waits_At (Endpoints.Waiter (t), Endpoints.Endpoint (p)) then
+                        cancelWait (t);
+                    end if;
                     Queues.detach (mailtab(p).recvQueue, t);
                     t := threadtab (t).nextSibling;
                 end loop;
@@ -4728,17 +4740,12 @@ package body Process.IPC is
                 end if;
             end if;
             if p = pid then
-                --  Wake processes blocked on our mailbox (sendQueue / recvQueue)
+                --  Wake processes blocked on our mailbox (recvQueue); our
+                --  endpoint ends (its waiters wake Ended below, in chunks).
                 drainMailQueues : declare
                     stuck : ThreadID;
                 begin
-                    --  Drain sendQueue: threads waiting to SEND to dying process
-                    loop
-                        exit when Queues.isEmpty (mailtab(pid).sendQueue);
-                        Queues.dequeue (mailtab(pid).sendQueue, stuck);
-                        threadtab (stuck).replyMsg := ENDED_REPLY;
-                        ready (stuck);
-                    end loop;
+                    Endpoints.Close (Endpoints.Endpoint (pid));
 
                     --  Drain recvQueue: threads waiting to RECEIVE from dying process
                     loop
@@ -4753,32 +4760,6 @@ package body Process.IPC is
                         exit when Queues.isEmpty (mailtab(pid).notifyQueue);
                         Queues.dequeue (mailtab(pid).notifyQueue, stuck);
                     end loop;
-
-                    --  Wake senders in the ring that are WAITINGFORREPLY
-                    --  (from send() Path 1, never dequeued by receive())
-                    drainRingSenders : declare
-                        state : constant Credit_State := stateOf (pid, Request_Class);
-                        s     : ThreadID;
-                        e     : RingEntry;
-                    begin
-                        if state /= null then
-                            for sender in Kernel_Credits.Sender loop
-                                for k in 0 .. state.Rings (sender).Count - 1 loop
-                                    e := entryAt (pid, Request_Class, sender, 0).all
-                                      (entryIndex (sender, (state.Rings (sender).Head + k) mod QUEUE_CREDIT));
-                                    s := e.senderThread;
-                                    if e.kind = RING_SYNC and then s /= NO_THREAD
-                                       and then Call_Sequences.Accepts
-                                                  (threadtab (s).state = WAITINGFORREPLY,
-                                                   threadtab (s).callSequence, e.callSequence)
-                                    then
-                                        threadtab (s).replyMsg := ENDED_REPLY;
-                                        ready (s);
-                                    end if;
-                                end loop;
-                            end loop;
-                        end if;
-                    end drainRingSenders;
 
                     --  Calls handed to its threads and never taken.
                     drainHandoffs : declare
@@ -4896,6 +4877,30 @@ package body Process.IPC is
             end if;
             Spinlocks.exitCriticalSection (mailtab(p).lock);
         end loop;
+        -- The endpoint ended (no caller can wait at it any more): every
+        -- caller still waiting wakes Ended, a chunk per hold of its lock.
+        loop
+            Spinlocks.enterCriticalSection (mailtab(pid).lock);
+            Spinlocks.enterCriticalSection (lock);
+            for k in 1 .. End_Chunk loop
+                exit when Endpoints.Is_Empty (Endpoints.Endpoint (pid));
+                declare
+                    stuck : Endpoints.Waiter;
+                begin
+                    Endpoints.Take (Endpoints.Endpoint (pid), stuck);
+                    threadtab (ThreadID (stuck)).replyMsg := ENDED_REPLY;
+                    threadtab (ThreadID (stuck)).callDeadlineActive := False;
+                    ready (ThreadID (stuck));
+                end;
+            end loop;
+            declare
+                done : constant Boolean := Endpoints.Is_Empty (Endpoints.Endpoint (pid));
+            begin
+                Spinlocks.exitCriticalSection (lock);
+                Spinlocks.exitCriticalSection (mailtab(pid).lock);
+                exit when done;
+            end;
+        end loop;
         -- Calls its threads were making with handles (IPC-013 H1): the
         -- handles still in flight go with the table, and the call and list
         -- pages are returned (review MC-2: the list page too, or a thread
@@ -4908,6 +4913,11 @@ package body Process.IPC is
             threadtab (t).callTransfer := System.Null_Address;
             Transfer_Bundles.Release (threadtab (t).callList);
             threadtab (t).callList := System.Null_Address;
+            threadtab (t).callEntries := System.Null_Address;
+            threadtab (t).callCount := 0;
+            Transfer_Bundles.Release (threadtab (t).recvPage);
+            threadtab (t).recvPage := System.Null_Address;
+            threadtab (t).recvCapacity := 0;
             t := threadtab (t).nextSibling;
         end loop;
         Spinlocks.exitCriticalSection (mailtab(pid).lock);

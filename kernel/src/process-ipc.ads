@@ -9,21 +9,32 @@
 -- (opcode, length, flags, authority tag), a kernel-stamped capability authority tag, and up to
 -- 4 64-bit data words, for a total of 48 bytes.
 --
+-- Synchronous calls meet at endpoints (IPC revision 2, S2): a caller waits
+-- at its server's default endpoint (Endpoints) until a receiver takes it,
+-- and the call's handles move in that meeting. The mailbox is what is left
+-- for S3: queued asynchronous requests and events, notices, doorbells.
+--
 -- IPC lock ordering (acquire in this order, never reverse):
 --   1. mailtab(pid).lock    (ring, completions, pending requests, request IDs,
---                          reply-slot changes and authorized cspace edits)
+--                          reply-slot changes, and pid's default endpoint:
+--                          its waiting callers and receivers)
 --      Two-mailbox publication acquires distinct PIDs in ascending order.
 --      Explicit reply retirement releases the caller lock before locking its
 --      target. PID-based reply selection holds both, then drops the caller
 --      lock before the target-locked completion/handoff. Self-reply locks once.
---   2. Process.lock         (global process table)
---   3. individual process queue locks (ready, sleep, send, receive)
+--   2. tableLock (pid)      (capability tables, ascending PID). A meeting's
+--                          phase 1 (its handles move) holds the endpoint's
+--                          lock and both tables; phase 2 (waking) holds the
+--                          endpoint's lock and Process.lock, the tables
+--                          released.
+--   3. Process.lock         (global process table)
+--   4. individual process queue locks (ready, sleep, receive)
 -- Queue locks are leaves: release the sleep lock before acquiring a ready
 -- lock. See docs/kernel-locking.md for allocator/grant dependencies and the
 -- process-lifetime / mailbox teardown protocol in kernel-process-retirement.md.
 -------------------------------------------------------------------------------
+with System;
 with Capabilities;
-with Capability_ABI;
 with Capability_Transfer;
 with IPC_Labels;
 with Kernel_Controls;
@@ -76,18 +87,6 @@ package Process.IPC is
        sender : ProcessID; kind : IPC_Labels.Control_Kind;
        result : out Kernel_Controls.Send_Result);
 
-    ---------------------------------------------------------------------------
-    -- send
-    -- Synchronous send: deliver a message to a process' mailbox. If a
-    -- receiver is already waiting, hand the message off immediately.
-    -- Otherwise enqueue as a sender and block.
-    --
-    -- The caller blocks in WAITINGFORREPLY until the receiver calls reply().
-    -- @return the reply message tag.
-    ---------------------------------------------------------------------------
-    function send (dest : ProcessID; msg : Message;
-                   expectedGeneration : Capabilities.Generation;
-                   deadlineMs : Unsigned_64) return MessageTag;
 
 
     --  Non-blocking event publication with explicit backpressure. accepted is
@@ -110,18 +109,32 @@ package Process.IPC is
                                   vector : Device_Vector_ABI.Device_Vector);
 
     ---------------------------------------------------------------------------
-    -- receive
-    -- Receive a message from one's mailbox. Block if no message available.
-    -- On return, from contains the sender PID and msg contains the message.
+    -- receiveRequest (REPLY_RECV's receive, IPC revision 2 S2)
+    -- Take one item, fairly between the default endpoint's waiting callers
+    -- (each process in turn, Endpoints), queued messages, the IRQ doorbell
+    -- and kernel notices; block until deadlineMs (absolute monotonic ms,
+    -- Unsigned_64'Last for ever, 0 to look once) if there is none. A caller
+    -- met here passes its handles into this process's table, all or none,
+    -- at most capacity of them, their handles recorded in page (a
+    -- Transfer_Bundles.Reply_Page; Null with capacity 0) and counted in
+    -- count. serviceOnly (a look, deadline 0): requests only, never events.
     --
-    -- Every receive and poll variant replaces the thread's reply authority
-    -- (even when it finds nothing). A request still unanswered then ends
-    -- (IPC-000 rule 3, BUG-004): its synchronous caller wakes with
-    -- REPLY_ENDED, an asynchronous one completes COMPLETION_CANCELLED, and
-    -- the kernel prints a REPLY-ENDED line naming the server. A server that
-    -- answers later sets the request aside first (MOVE_REPLY_CAPABILITY).
+    -- Every receive replaces the thread's reply authority (even when it
+    -- finds nothing). A request still unanswered then ends (IPC-000 rule
+    -- 3, BUG-004): its synchronous caller wakes with REPLY_ENDED, an
+    -- asynchronous one completes COMPLETION_CANCELLED, and the kernel
+    -- prints a REPLY-ENDED line naming the server. A server that answers
+    -- later sets the request aside first (REPLY_RECV's Save_Current).
     ---------------------------------------------------------------------------
-    procedure receive (from : out ProcessID; msg : out Message);
+    procedure receiveRequest
+        (serviceOnly : in  Boolean;
+         deadlineMs  : in  Unsigned_64;
+         capacity    : in  Capability_Transfer.Handle_Count;
+         page        : in  System.Address;
+         from        : out ProcessID;
+         msg         : out Message;
+         received    : out Boolean;
+         count       : out Capability_Transfer.Handle_Count);
 
     -- What waitForActivityUntil returns.
     Activity_Deadline : constant Unsigned_64 := 0;
@@ -148,14 +161,6 @@ package Process.IPC is
        event : out Message; result : out Unsigned_64;
        wakeWord : Unsigned_64 := 0; expected : Unsigned_64 := 0);
 
-    --  Block until any IPC arrives or the absolute monotonic millisecond
-    --  deadline is reached. Unlike a userspace sleep/poll loop, publication
-    --  wakes the receiver immediately. received is False only on timeout.
-    procedure receiveUntil
-        (deadlineMs : in  Unsigned_64;
-         from       : out ProcessID;
-         msg        : out Message;
-         received   : out Boolean);
 
     --  Called once per monotonic millisecond by the keeper of the system's
     --  time (Time.clockTick, Timekeeping_Turns). Timed receivers
@@ -183,8 +188,8 @@ package Process.IPC is
 
     ---------------------------------------------------------------------------
     -- reply
-    -- Reply to a process who called send() or submit() and unblock it.
-    -- Dual-path: if sender is in WAITINGFORREPLY (sync send), stores reply
+    -- Reply to a process who made a call or submit() and unblock it.
+    -- Dual-path: if the caller is in WAITINGFORREPLY (a call), stores reply
     -- and wakes them directly. If sender used submit() (async), enqueues a
     -- CompletionEntry matched by the reply cap's request ID and wakes them if
     -- in WAITINGFORCOMPLETION.
@@ -194,8 +199,8 @@ package Process.IPC is
 
     ---------------------------------------------------------------------------
     -- replyCap
-    -- Reply using a saved CAP_REPLY, named by its handle (MOVE_REPLY_
-    -- CAPABILITY placed it). The saved reply is consumed (its handle closed)
+    -- Reply using a saved CAP_REPLY, named by its handle (REPLY_RECV's
+    -- Save_Current placed it). The saved reply is consumed (its handle closed)
     -- even if the peer is dead/stale or delivery otherwise fails. A handle
     -- naming anything else is never changed by this operation.
     -- @return 1 on success.
@@ -205,19 +210,19 @@ package Process.IPC is
          msg    : Message) return Unsigned_64;
 
     ---------------------------------------------------------------------------
-    -- replyWithHandles (REPLY_WITH_HANDLES, IPC-013 H1)
+    -- replyWithHandles (REPLY_RECV with a reply Transfer_List, IPC-013 H1)
     -- Reply to replyTo with the calling thread's current reply authority,
     -- carrying entries 1 .. count (1 .. Max_Message_Handles, decoded from a
     -- Capability_ABI.Transfer_List): each moved or copied out of the
     -- caller's table (Capability_Transfer). Only when replyTo's request
     -- accepted handles (Accepts_Capability: the reply authority holds
-    -- RIGHT_GRANT) and at most as many as it takes: the Reply_Capacity of
-    -- its CALL_WITH_HANDLES, else one. All or nothing
+    -- RIGHT_GRANT) and at most as many as it takes: the Take_Capacity of
+    -- its call's Transfer_List, else one. All or nothing
     -- (Capability_Transfer.Moves.Transfer_Direct): every handle is placed in
     -- replyTo's table and only then do the moved ones leave the caller's.
     -- The delivered reply's authorityTag is the first handle's word, its
-    -- flags say Capability_Transferred, and a CALL_WITH_HANDLES caller gets
-    -- every word. When replyTo's table cannot take them all (its limit, its
+    -- flags say Capability_Transferred, and a caller with a Transfer_List
+    -- gets every word. When replyTo's table cannot take them all (its limit, its
     -- memory), the reply is still delivered, with Capability_Refused and the
     -- refusal code, and the caller keeps every handle. Delivery is decided
     -- before any handle moves, under the lock hold that moves them (review
@@ -248,8 +253,8 @@ package Process.IPC is
     procedure failReply (cap : Capabilities.Capability);
 
     ---------------------------------------------------------------------------
-    -- replySavedWithHandles (REPLY_WITH_HANDLES, Saved_Reply; IPC-013 H1)
-    -- replyWithHandles for a request set aside with MOVE_REPLY_CAPABILITY,
+    -- replySavedWithHandles (REPLY_RECV, Saved_Reply, with a Transfer_List)
+    -- replyWithHandles for a request set aside with REPLY_RECV's Save_Current,
     -- named by its saved reply's handle. Nothing is consumed (neither the
     -- saved reply nor any handle) unless the request accepted that many
     -- handles and every entry may be sent.
@@ -262,11 +267,13 @@ package Process.IPC is
          refusedAt : out Capability_Transfer.Handle_Count) return Unsigned_64;
 
     ---------------------------------------------------------------------------
-    -- replyWait
+    -- replyWait (REPLY_RECV: a reply, then a receive for ever)
     -- Reply then receive in one syscall; each operation has its own
     -- mailbox-locked publication boundary (not one atomic transaction).
-    -- Replies to replyTo, then blocks receiving the next message.
-    -- Avoids a second userspace syscall entry for server loops.
+    -- Replies to replyTo, then blocks receiving the next message, as
+    -- receiveRequest (capacity, page, count) does. With a caller waiting
+    -- on this CPU and nothing else pending, the reply switches to it
+    -- directly (IPC-003).
     -- @param replyTo  - PID to reply to
     -- @param replyMsg - message to send as reply
     -- @param from     - out: sender PID of next received message
@@ -274,42 +281,12 @@ package Process.IPC is
     ---------------------------------------------------------------------------
     procedure replyWait (replyTo  : in  ProcessID;
                          replyMsg : in  Message;
+                         capacity : in  Capability_Transfer.Handle_Count;
+                         page     : in  System.Address;
                          from     : out ProcessID;
-                         msg      : out Message);
+                         msg      : out Message;
+                         count    : out Capability_Transfer.Handle_Count);
 
-    ---------------------------------------------------------------------------
-    -- receiveServiceRequestNB
-    -- Non-blocking receive for the service-request lane only.
-    --
-    -- This procedure deliberately ignores events even though they share the
-    -- same underlying ring. It may return:
-    --   * synchronous send/call requests, which mint a reply capability;
-    --   * async requests submitted with a completion token, which mint a
-    --     reply capability carrying the async request ID;
-    --   * one-way service messages, which have a sender but do not mint reply
-    --     authority.
-    --
-    -- Use this for ordinary server dispatch loops. Input, IRQ, lifecycle, and
-    -- other unsolicited traffic must be received through the event lane.
-    ---------------------------------------------------------------------------
-    procedure receiveServiceRequestNB (from  : out ProcessID;
-                                       msg   : out Message;
-                                       found : out Boolean);
-
-    ---------------------------------------------------------------------------
-    -- receiveAnyIpcNB
-    -- Non-blocking mixed receive.
-    --
-    -- This is the explicit footgun. It may consume service requests, events,
-    -- and one-way messages from the unified ring. Callers must
-    -- inspect the returned message and sender and perform their own dispatch.
-    --
-    -- Prefer receiveServiceRequestNB, receiveEventNB, or completion polling
-    -- unless the caller is intentionally implementing a mixed IPC event loop.
-    ---------------------------------------------------------------------------
-    procedure receiveAnyIpcNB (from  : out ProcessID;
-                               msg   : out Message;
-                               found : out Boolean);
 
     ---------------------------------------------------------------------------
     -- Async I/O Primitives
@@ -489,85 +466,53 @@ package Process.IPC is
     ---------------------------------------------------------------------------
 
     ---------------------------------------------------------------------------
-    -- capSend
-    -- Resolve the endpoint capability the handle names in the caller's table,
-    -- stamp the message authority tag from the capability, and perform a synchronous
-    -- send to the resolved destination.
-    -- @return the reply message tag (NULL_TAG on capability error).
+    -- capCall (CALL, SEND: IPC revision 2 S2)
+    -- Resolve the endpoint capability the handle names in the caller's
+    -- table (it names a process: the call meets at its default endpoint),
+    -- stamp the message's authority tag from it (the badge), and meet a
+    -- receiver there. A call then waits for its reply (whose tag this
+    -- returns; the full reply is in threadOf (pid).replyMsg); a Send
+    -- (oneWay) returns once its message is taken (label Endpoint_ABI.Taken).
+    -- deadlineMs covers the meeting and the reply.
+    -- @return NULL_TAG when the call was not delivered (no or stale
+    --  capability, the endpoint ended, refused at the meeting).
     ---------------------------------------------------------------------------
-    function capSend (handle  : Unsigned_64;
-                      msg     : Message;
+    function capCall (handle     : Unsigned_64;
+                      msg        : Message;
                       deadlineMs : Unsigned_64;
-                      kernelFlags : Capability_ABI.IPC_Flags := Capability_ABI.No_IPC_Flags)
-      return MessageTag;
+                      oneWay     : Boolean := False) return MessageTag;
 
     ---------------------------------------------------------------------------
-    -- capCall
-    -- Like capSend but writes the full reply message back via pointer.
-    -- Resolves endpoint cap, stamps authority tag, sends, returns reply tag.
-    -- The caller should read the full reply from threadOf (pid).replyMsg.
-    -- @return the reply message tag (NULL_TAG on capability error).
-    ---------------------------------------------------------------------------
-    function capCall (handle  : Unsigned_64;
-                      msg     : Message;
-                      deadlineMs : Unsigned_64) return MessageTag;
-
-    ---------------------------------------------------------------------------
-    -- capCallWithHandles (CALL_WITH_HANDLES, IPC-013 H1)
-    -- capCall carrying the handles entries 1 .. count name and taking up to
-    -- capacity handles back in the reply. The handles are staged first
-    -- (Capability_Transfer.Moves.Stage, all or nothing): moved ones go
-    -- In_Flight in the caller's table (same words, unusable) before the
-    -- call is made. The delivered request carries Capability_Offered when
-    -- count > 0 and Accepts_Capability when capacity > 0; the server takes
-    -- the handles whole with takeOffered while it answers (then the moves
-    -- leave the caller's table). However the call ends without a take (a
-    -- refusal, its deadline, an answer without a take, the server's death)
-    -- the moves are Live again in the caller's table under the same words.
-    -- @param words  - out: the reply's handle words (replyCount of them);
-    --  none when the call was not answered (the entries' own words are as
-    --  they were: nothing moved).
+    -- capCallWithHandles (CALL or SEND with a Transfer_List)
+    -- capCall carrying the count handles of the Capability_Transfer.
+    -- Entry_Array at entries (the caller's decoded list, alive until this
+    -- returns) and taking up to capacity handles back in the reply. The
+    -- handles stay in the caller's table, usable, until the meeting: there
+    -- they move or are copied into the receiver's table, all or none,
+    -- within what its receive declared (both tables locked), so a
+    -- capability always has a live holder. A refused meeting moves nothing.
+    -- @param words, replyCount - out: the reply's handle words.
     -- @param answered - out: a reply arrived (the server's, whatever its
     --  label, or the kernel's: deadline, the server gone); False when the
-    --  call was refused before delivery (review MC-3: never inferred from
-    --  the tag, which a label-0 reply makes NULL_TAG).
-    -- @param taken  - out: the server took the call's handles.
-    -- @param staged - out: why the list was refused (refusedAt names the
-    --  entry), or 0 when it was staged and the call made.
-    -- @return the reply tag (NULL_TAG when the call was not made).
+    --  call was not delivered (review MC-3: never inferred from the tag).
+    -- @param met - out: the call met its receiver (its handles moved).
+    -- @param refusal, refusedAt - out: why the meeting refused the call (a
+    --  Capability_ABI refusal word) and the entry, or 0.
     ---------------------------------------------------------------------------
     function capCallWithHandles
         (handle     : Unsigned_64;
          msg        : Message;
          deadlineMs : Unsigned_64;
-         entries    : Capability_Transfer.Entry_Array;
+         oneWay     : Boolean;
+         entries    : System.Address;
          count      : Capability_Transfer.Handle_Count;
          capacity   : Capability_Transfer.Handle_Count;
          words      : out Capability_Transfer.Word_Array;
          replyCount : out Capability_Transfer.Handle_Count;
          answered   : out Boolean;
-         taken      : out Boolean;
-         staged     : out Unsigned_64;
+         met        : out Boolean;
+         refusal    : out Unsigned_64;
          refusedAt  : out Capability_Transfer.Handle_Count) return MessageTag;
-
-    ---------------------------------------------------------------------------
-    -- takeOffered (WAIT's Offered form, IPC-013 H1)
-    -- Take every handle requester's current synchronous call carries into
-    -- the caller's table, all or none (Capability_Transfer.Moves.Install_All):
-    -- only while the calling thread answers that call, and only when they
-    -- number at most capacity. Taken once: a second take finds nothing. A
-    -- table that cannot hold them all (Limit_Reached, Table_Full,
-    -- Out_Of_Memory) leaves them in flight for another take.
-    -- @param words - out: the handle words in the caller's table (count).
-    -- @return the first handle word, or a refusal code (Not_Accepted:
-    --  nothing carried, or more than capacity; Not_Permitted: not answering
-    --  requester's call).
-    ---------------------------------------------------------------------------
-    function takeOffered
-        (requester : ProcessID;
-         capacity  : Capability_Transfer.Handle_Count;
-         words     : out Capability_Transfer.Word_Array;
-         count     : out Capability_Transfer.Handle_Count) return Unsigned_64;
 
     ---------------------------------------------------------------------------
     -- capSubmit

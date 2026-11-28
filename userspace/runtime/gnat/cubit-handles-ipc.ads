@@ -3,15 +3,17 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  IPC by handle (CAP-002): calls through endpoints, saved replies, giving
---  a handle up, and capabilities carried by replies.
+--  IPC by handle (CAP-002): calls through endpoints, receives, saved
+--  replies, giving a handle up, and capabilities carried by calls and
+--  replies.
 --
 --  @description
---  A capability enters a running process's table only in a reply to its own
---  request that said it accepts one (Call_Accepting): the server answers
---  with Reply_With, which copies (and may narrow) one of its capabilities
---  into the requester's table. Accept_* then checks the kind of what
---  arrived. A request that did not accept one is never given one.
+--  Calls meet their receiver at an endpoint (IPC revision 2, S2;
+--  Endpoint_ABI): CALL, SEND and REPLY_RECV. A capability enters a running
+--  process's table only by its own act: in a reply to its own request that
+--  said it takes some (Call_Accepting, Call_With's Capacity), or with a
+--  request its receive said it takes some with (Accept_Handles). Accept_*
+--  then checks the kind of what arrived.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Messages;
@@ -23,14 +25,57 @@ package CuBit.Handles.IPC is
 
    ---------------------------------------------------------------------------
    --  Endpoints. The deadline is an absolute monotonic millisecond or
-   --  CuBit.Messages.Wait_Forever, spelled out.
+   --  CuBit.Messages.Wait_Forever, spelled out; it covers the meeting and
+   --  the reply.
    ---------------------------------------------------------------------------
+   --  A call whose reply's tag is all that is wanted.
    function Send (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
      return MessageTag;
    function Call (Target : Endpoint; Msg : in out Message; Deadline : Unsigned_64)
      return MessageTag;
+
+   --  A one-way meeting (SEND): it returns once the receiver has taken the
+   --  message, which it receives as a one-way message (no reply). Nothing
+   --  is queued: Timed_Out when no receiver took it by the deadline.
+   type Send_Outcome is (Taken, Not_Delivered, Timed_Out);
+   function Send_One_Way (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
+     return Send_Outcome;
    function Submit (Target : Endpoint; Msg : Message; Token : Unsigned_64)
      return Boolean;
+
+   ---------------------------------------------------------------------------
+   --  Receiving (REPLY_RECV). Each receive takes the next request (a call,
+   --  an asynchronous request, a one-way message) or, unless Requests_Only,
+   --  an event or kernel notice; callers waiting at this process's endpoint
+   --  are taken one process at a time. Deadline: an absolute monotonic
+   --  millisecond, CuBit.Messages.Wait_Forever, or 0 (look once).
+   --  The result is the request's sender identity word (0: the kernel's
+   --  notice or event), or Endpoint_ABI.Nothing when none came. These are
+   --  what CuBit.Messages' receive family is made of.
+   ---------------------------------------------------------------------------
+   function Receive_Request
+     (Msg : out Message; Deadline : Unsigned_64; Requests_Only : Boolean := False)
+      return Unsigned_64;
+
+   --  Answer Requester's request (the thread's current reply authority),
+   --  then receive the next one (for ever) in the same call.
+   function Reply_And_Receive
+     (Requester : CuBit.Messages.Process_ID; Answer : Message; Msg : out Message)
+      return Unsigned_64;
+
+   --  Answer Requester's request (the thread's current reply authority).
+   --  True when it was delivered.
+   function Answer_Current
+     (Requester : CuBit.Messages.Process_ID; Answer : Message) return Boolean;
+
+   --  How many handles this process's receives take with a request (none
+   --  until it says; every receiving thread's): they arrive in the meeting,
+   --  in this process's table, and Take_Offered names them. A request
+   --  carrying more is refused to its caller, and nothing moves. Handles
+   --  that came and were not taken with Take_Offered are closed when the
+   --  thread receives again.
+   procedure Accept_Handles (Capacity : Natural)
+   with Pre => Capacity <= ABI.Max_Message_Handles;
 
    ---------------------------------------------------------------------------
    --  Saved replies (answer a request later).
@@ -180,16 +225,17 @@ package CuBit.Handles.IPC is
    function Accept_Notification (Item : Carried) return Accepted_Notification;
 
    ---------------------------------------------------------------------------
-   --  Handles in messages (IPC-013 H1). A call or a reply carries up to
-   --  Max_Message_Handles handles. Each is MOVED (it leaves this process's
-   --  table when the message is accepted) or COPIED (Copy: the source needs
-   --  Grant, and the copy can only keep or narrow it). All or nothing: a
-   --  message goes with every handle it names or with none, and the result
-   --  says which entry was refused and why. Nothing enters a table unasked:
-   --  a reply carries handles only to a call that takes them (Capacity), a
-   --  server takes a call's handles explicitly (Take_Offered), or, however
-   --  the call ends without a take, they are the caller's again under the
-   --  same words (Call_Result.Sent_Taken).
+   --  Handles in messages (IPC-013 H1, IPC revision 2 S2). A call or a
+   --  reply carries up to Max_Message_Handles handles. Each is MOVED (it
+   --  leaves this process's table in the meeting) or COPIED (Copy: the
+   --  source needs Grant, and the copy can only keep or narrow it). All or
+   --  nothing: a message goes with every handle it names or with none, and
+   --  the result says which entry was refused and why. Nothing enters a
+   --  table unasked: a reply carries handles only to a call that takes them
+   --  (Capacity), a request only to a receive that takes them
+   --  (Accept_Handles). A call's handles stay usable here until it meets its
+   --  receiver; if it never does (refused, its deadline while it waited, the
+   --  server gone) they are still this process's under the same words.
    ---------------------------------------------------------------------------
    Max_Message_Handles : constant := ABI.Max_Message_Handles;
    subtype Handle_Count is Natural range 0 .. Max_Message_Handles;
@@ -255,13 +301,11 @@ package CuBit.Handles.IPC is
    --  handles back in its reply (Received). Answered: a reply arrived (the
    --  server's, whatever its label: a label-0 reply has Tag NULL_TAG, or
    --  the kernel's: the deadline, the server gone). Not Answered: the call
-   --  was not made, Received.Why says why (Refused_Entry the entry) and
-   --  nothing moved. Sent_Taken: the server
-   --  took Handles (the moved ones are no longer this process's). When it
-   --  did not, for whatever reason the call ended (a refusal, its deadline,
-   --  an answer without a take, the server's death), every handle sent is
-   --  still this process's under the same handle word: none is ever lost.
-   --  A handle moved in a call is unusable here (In_Flight) while it lasts.
+   --  was not delivered, Received.Why says why (Refused_Entry the entry) and
+   --  nothing moved. Sent_Taken: the call met its server, so Handles went
+   --  there (the moved ones are no longer this process's). When it did not
+   --  (refused, its deadline while it waited, the server gone) every handle
+   --  sent is still this process's under the same handle word.
    type Call_Result is record
       Tag           : MessageTag := CuBit.Messages.NULL_TAG;
       Received      : Received_Handles;
@@ -280,11 +324,11 @@ package CuBit.Handles.IPC is
    --  Whether a received request carries handles.
    function Offers (Request : Message) return Boolean;
 
-   --  Take every handle Requester's call (the one this thread is answering)
-   --  carries, at most Capacity, all or none. Count = 0: Why says why
-   --  (Not_Accepted: nothing carried or more than Capacity; Limit_Reached,
-   --  Table_Full, Out_Of_Memory: this table is full and they are still in
-   --  flight, so making room and taking again works).
+   --  The handles Requester's request (the one this thread received last)
+   --  brought, at most Capacity: they are this process's now. Count = 0:
+   --  Why says why (Not_Accepted: nothing came with it, it was another
+   --  sender's, or more than Capacity came: then they stay, and close when
+   --  the thread receives again). Taken once.
    function Take_Offered
      (Requester : CuBit.Messages.Process_ID;
       Capacity  : Handle_Count := Max_Message_Handles) return Received_Handles;

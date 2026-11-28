@@ -36,18 +36,15 @@ procedure Wait_Tests is
       E  : constant Unsigned_64 := 2;   -- events
       CO : constant Unsigned_64 := 4;   -- completions
       F  : constant Unsigned_64 := 8;   -- futex word
-      O  : constant Unsigned_64 := 16;  -- offered capability
+      --  16 was the offered capability's; the message forms (R + E, R)
+      --  and Offered retired in IPC revision 2's S2: all Unsupported.
       T  : constant Unsigned_64 := 32;  -- timer
       RO : constant Unsigned_64 := 256; -- readiness only
       WF : constant Unsigned_64 := 512;  -- wake first (IPC-010)
       SF : constant Unsigned_64 := 1024; -- the waited word is shared
       WS : constant Unsigned_64 := 2048; -- the woken word is shared
    begin
-      if Sources = R + E then
-         return (if Deadline = W.Forever then P.Messages_Forever
-                 elsif Deadline = W.Now then P.Messages_Now else P.Messages_Until);
-      elsif Sources = R and then Deadline = W.Now then return P.Requests_Now;
-      elsif Sources = E and then Deadline = W.Now then return P.Events_Now;
+      if Sources = E and then Deadline = W.Now then return P.Events_Now;
       elsif Sources = CO and then B > 0 and then Deadline = W.Forever and then C <= B then
          return P.Completions_Wait;
       elsif Sources = CO and then B > 0 and then Deadline = W.Now and then C = 0 then
@@ -57,7 +54,6 @@ procedure Wait_Tests is
          return (if C <= W.Word_Value_Last then P.Ready_Word else P.Unsupported);
       elsif Sources in F | F + SF | F + WF | F + WF + WS | F + SF + WF | F + SF + WF + WS then
          return P.Futex;
-      elsif Sources = O and then Deadline = W.Now then return P.Offered;
       elsif Sources = T and then Deadline = W.Forever then return P.Timer;
       else return P.Unsupported;
       end if;
@@ -89,11 +85,8 @@ begin
       Check (Form_Seen (F), "form reachable: " & F'Image);
    end loop;
    --  Bits and named words.
-   for S in W.Source loop
-      Check (W.Bit (S) = 2 ** W.Source'Pos (S), "bit of " & S'Image);
-   end loop;
-   Check (W.Messages_Sources = W.Bit (W.Requests) + W.Bit (W.Events), "messages word");
-   Check (W.Nothing /= W.Unsupported_Form and then W.Nothing /= 0, "Nothing is distinct");
+   Check (W.Bit (W.Requests) = 1 and then W.Bit (W.Events) = 2 and then W.Bit (W.Completions) = 4
+          and then W.Bit (W.Futex_Word) = 8 and then W.Bit (W.Timer) = 32, "the sources' bits");
    --  Ready_Word: its value must fit a 32-bit word.
    Check (P.Decide (W.Ready_Word_Sources, W.Forever, 4096, W.Word_Value_Last) = P.Ready_Word and then
           P.Decide (W.Ready_Word_Sources, W.Now, 4096, W.Word_Value_Last + 1) = P.Unsupported,

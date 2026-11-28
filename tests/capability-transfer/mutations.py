@@ -34,52 +34,48 @@ MUTANTS = [
     ('copy-unnarrowed', T, 'return (Accepted => True, Sent => Copied.Copy);',
      'return (Accepted => True, Sent => Source);'),
     ('move-keeps-source', M,
-     '                Tables.Reserve (T, Handle_Of (Entries (K)), OK);\n                pragma Assert (OK);',
-     '                OK := True;'),
+     '            if Entries (K).Mode = Move then\n                pragma Assert\n                  (for all J in 1 .. N =>',
+     '            if Entries (K).Mode = Copy then\n                pragma Assert\n                  (for all J in 1 .. N =>'),
     ('no-named-twice', M, 'if Entries (K).Mode = Move and then not Is_Alone (Entries, N, K) then',
      'if False then'),
     ('no-rollback', M, '                    Roll_Back (T, Handles, K - 1);\n', ''),
-    ('settle-before-install', M,
-     '        Install_All (To, Items, Handles, Result);\n        if Result.Status = Installed then\n            Settle_Moves (From, Entries, N);\n        end if;',
-     '        Settle_Moves (From, Entries, N);\n        Install_All (To, Items, Handles, Result);'),
-    ('restore-skipped', M,
-     '                    Tables.Restore (T, Handle_Of (Entries (K)), OK);\n                    pragma Assert (OK);',
-     '                OK := True;'),
-    ('settle-skipped', M,
-     '                    Tables.Settle (T, Handle_Of (Entries (K)), OK);\n                    pragma Assert (OK);',
-     '                    OK := True;'),
-    ('in-flight-usable', 'capability_tables.ads',
-     'elsif Entry_Of (T, Slot_Of (H)).State = In_Flight then Travelling',
-     'elsif Entry_Of (T, Slot_Of (H)).State = In_Flight then Current'),
-    ('in-flight-uncounted', 'capability_tables.ads',
-     'else Count_Live (M, N - 1) + (if Occupied (M (N - 1)) then 1 else 0));',
-     'else Count_Live (M, N - 1) + (if M (N - 1).State = Live then 1 else 0));'),
-    # Review HC-1: a reply's moves wait In_Flight in the replier (the
-    # undo-able state the withdraw raced on) instead of leaving it at once.
-    ('reply-reserve-only', M,
-     '        Reserve_Moves (From, Entries, N);\n        Settle_Moves (From, Entries, N);\n        Result := (Status => Transferred);',
-     '        Reserve_Moves (From, Entries, N);\n        Result := (Status => Transferred);'),
-    # Review HC-2: Stage no longer refuses a handle bound to its holder.
+    # A meeting's moves stay in the sender too (a capability in two tables).
+    ('close-skipped', M,
+     '                    Tables.Close (T, Handle_Of (Entries (K)), Removed);\n                    pragma Assert (Removed.Check = Tables.Current);',
+     '                    Removed := (Check => Tables.Current, Removed => Tables.Item_At (T, Slot_Of (Entries (K))));'),
+    # Review HC-1, S2: the moves are taken out before the receiver's table
+    # accepts the bundle (a refused install would lose them).
+    ('moves-before-install', M,
+     '        Collect (From, Entries, N, Items);\n        Install_All (To, Items, Handles, Installed);\n        if Installed.Status = Refused then\n            Result := (Status => Target_Refused, Target_Why => Installed.Why);\n            return;\n        end if;\n        Close_Moves (From, Entries, N);',
+     '        Collect (From, Entries, N, Items);\n        Close_Moves (From, Entries, N);\n        Install_All (To, Items, Handles, Installed);\n        if Installed.Status = Refused then\n            Result := (Status => Target_Refused, Target_Why => Installed.Why);\n            return;\n        end if;'),
+    # Review HC-2: the meeting no longer refuses a handle bound to its holder.
     ('bound-unchecked', M,
      'if Entries (K).Mode = Move and then Bound_Source (T, Entries (K)) then',
      'if False then'),
-    # Review HC-2: the binding lookup also binds a handle in flight.
-    ('bind-in-flight', P,
+    # Review HC-2: the binding lookup binds whatever the word names, live or
+    # not (a moved handle's old slot reused by another entry).
+    ('bind-stale', P,
      '      Bound := T.Check (Tab, H) = T.Current;',
-     '      Bound := T.Check (Tab, H) in T.Current | T.Travelling;'),
+     '      Bound := T.Check (Tab, H) /= T.Invalid;'),
     # Review HC-2: a vacated slot keeps its binding for the next occupant.
     ('bound-not-cleared', TB,
      'Next  => No_Link, Bound => False, Item => Empty_Element));\n        Mid_Model',
      'Next  => No_Link, Bound => E.Bound, Item => Empty_Element));\n        Mid_Model'),
-    # Review MC-4: a sibling's step between stage and end that the kernel
-    # never allows (restoring the in-flight entry) breaks the path.
-    ('sibling-restores', P,
-     '                  T.Close (From, T.From_Word (Entries (1).Source), Removed);',
-     '                  declare\n                     Restored : Boolean;\n                  begin\n                     T.Restore (From, T.From_Word (Entries (1).Source), Restored);\n                  end;\n                  T.Close (From, T.From_Word (Entries (1).Source), Removed);'),
     # Review MC-4: the reply path forwards without taking the handle out.
     ('forward-keeps-source', P,
-     '                  M.Take (Requester, Third, Onward_Entries, 1, Onward_Items, Forwarded, Took);',
-     '                  M.Install_All (Third, Onward_Items, Forwarded, Took);'),
+     '''               M.Transfer_Direct (Requester, Third, Onward_Entries, 1, Forwarded,
+                                  Onward_Items, Moved);''',
+     '''               declare
+                  Took : M.Install_Result;
+               begin
+                  M.Install_All (Third, Onward_Items, Forwarded, Took);
+                  Moved := (if Took.Status = M.Installed then (Status => M.Transferred)
+                            else (Status => M.Target_Refused, Target_Why => ABI.Table_Full));
+               end;'''),
+    # S2: the meeting copies the sender's handles instead of moving them.
+    ('meet-copies', M,
+     '        Close_Moves (From, Entries, N);\n        Result := (Status => Transferred);',
+     '        Result := (Status => Transferred);'),
     ('collect-source', M,
      'Items.Items (K) := Sent_As (Source_Of (T, Entries (K)), Entries (K));',
      'Items.Items (K) := Source_Of (T, Entries (K));'),

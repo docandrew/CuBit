@@ -3,7 +3,7 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Wait_ABI;
+with Endpoint_ABI;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Channel_Rings;
 with CuBit.Child_Exits;
@@ -117,14 +117,17 @@ package body CuBit.Libc_Streams is
                          Subscribers => [others => <>]);
    end Create;
 
-   --  SYSCALL_REPLY: the tag (label, as the message's first word) and words.
+   --  REPLY_RECV, answering only (Endpoint_ABI): the label and words.
    procedure Reply (To : Interfaces.C.long; Label : Unsigned_32;
                     W0, W1, W2, W3 : Unsigned_64 := 0);
    procedure Reply (To : Interfaces.C.long; Label : Unsigned_32;
                     W0, W1, W2, W3 : Unsigned_64 := 0)
    is
+      Answer : aliased K.Message :=
+        (Label => Label, Words => [W0, W1, W2, W3], others => <>);
       Ignore : constant Unsigned_64 := CuBit.Kernel_Calls.Call
-        (K.Reply, Unsigned_64'Mod (To), Unsigned_64 (Label), W0, W1, W2, W3);
+        (K.Reply_Recv, Unsigned_64'Mod (To), Unsigned_64 (To_Integer (Answer'Address)),
+         0, 0, 0, Endpoint_ABI.Now, 0);
    begin
       null;
    end Reply;
@@ -249,16 +252,15 @@ package body CuBit.Libc_Streams is
    procedure Note_Event (Item : System.Address)
    with Import, Convention => C, External_Name => "__cubit_note_event";
 
-   --  POLL_ANY_IPC answers the sender, and an event's sender is 0, the
-   --  same as "nothing waiting": the message (zeroed first) tells them
-   --  apart, since every message has a label.
+   --  A look (REPLY_RECV, deadline Now) answers the sender, an event's
+   --  sender is 0, and Nothing when nothing waits.
    procedure Poll_Subscription is
       M : aliased K.Message := (others => <>);
       From : constant Unsigned_64 := CuBit.Kernel_Calls.Call
-        (K.Wait, Wait_ABI.Messages_Sources, Wait_ABI.Now, Unsigned_64 (To_Integer (M'Address)));
+        (K.Reply_Recv, 0, 0, 0, Unsigned_64 (To_Integer (M'Address)), 0, Endpoint_ABI.Now, 0);
       Ignore : Interfaces.C.int;
    begin
-      if From = K.Failed or else (From = 0 and then M.Label = 0) then
+      if From = Endpoint_ABI.Nothing or else (From = 0 and then M.Label = 0) then
          return;
       elsif From = 0 and then (M.Label = CuBit.Child_Exits.Event_Label
                                or else M.Label = CuBit.Child_Exits.Notice_Label

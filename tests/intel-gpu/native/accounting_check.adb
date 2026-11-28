@@ -79,6 +79,9 @@ procedure Accounting_Check is
    View : R.Extent_View;
    Deadline : Unsigned_64;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (1);
    if Is_Child then
       declare
          Limit, Charged : aliased Unsigned_64 := 999;

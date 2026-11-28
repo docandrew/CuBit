@@ -313,6 +313,9 @@ procedure GPIO_Main_Entry is
       Hold_Resources := Keep_Resources; Request_Stop;
    end Decline;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (1);
    declare Launcher : constant CuBit.Handles.IPC.Description := CuBit.Handles.IPC.Describe (Startup.Ready); begin
       if not Launcher.Current or else Launcher.Kind /= CuBit.Handles.ABI.Endpoint or else
          not Launcher.Held.Read or else not PID.Is_Process (PID.From_Word (Launcher.Object)) then

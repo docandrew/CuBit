@@ -3763,6 +3763,9 @@ procedure main is
       end if;
    end takeEvent;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (1);
    --  ABI-002: with logstore (the manifest declares it optional), Display's
    --  debug text goes into its logstore ring, not the kernel console.
    if Startup.Logstore.Present then

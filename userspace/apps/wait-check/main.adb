@@ -21,10 +21,20 @@ with CuBit.Readiness;
 with CuBit.Monotonic;
 with CuBit.Waits;
 with Wait_ABI;
+with Endpoint_ABI;
+with CuBit.Handles.IPC;
 with Channel_Wake_ABI;
 
 procedure Main is
    package W renames Wait_ABI;
+   --  WAIT's message forms retired in IPC revision 2's S2 (requests are
+   --  received with REPLY_RECV): their Sources words are refused now.
+   Retired_Requests : constant := 2 ** 0;
+   Retired_Messages : constant := 2 ** 0 + 2 ** 1;
+   Retired_Offered  : constant := 2 ** 4;
+   --  A look (REPLY_RECV with deadline Now): the sender word, or Nothing.
+   function Look (M : out Message; Requests_Only : Boolean := False) return Unsigned_64 is
+     (CuBit.Handles.IPC.Receive_Request (M, 0, Requests_Only));
    package R renames CuBit.Readiness;
    package ST renames CuBit.Startup_Tables;
    use type R.Count;
@@ -62,12 +72,11 @@ begin
    Self := CuBit.Handles.Startup.Endpoint_Named (ST.Self_Text);
 
    --  Every class empty: Now looks once and finds nothing.
-   Check (CuBit.Waits.Wait (W.Requests_Sources, W.Now, Address_Of (M)) = W.Nothing,
+   Check (Look (M, Requests_Only => True) = Endpoint_ABI.Nothing,
           "Now on requests, empty");
    Check (CuBit.Waits.Wait (W.Events_Sources, W.Now, Address_Of (M)) = W.No_Event,
           "Now on events, empty");
-   Check (CuBit.Waits.Wait (W.Messages_Sources, W.Now, Address_Of (M)) = W.Nothing,
-          "Now on messages, empty");
+   Check (Look (M) = Endpoint_ABI.Nothing, "Now on messages, empty");
    Check (CuBit.Waits.Wait (W.Completions_Sources, W.Now,
                             Unsigned_64 (System.Storage_Elements.To_Integer (C'Address)), 1, 0) = 0,
           "Now on completions, empty");
@@ -77,27 +86,31 @@ begin
           "Now on a futex word holding another value");
    Check (CuBit.Waits.Futex_Wait (Word'Address, 7, W.Now) = W.Futex_Timed_Out,
           "Now on a futex word holding the value");
-   Check (ABI.Is_Refusal_Word (CuBit.Waits.Wait (W.Offered_Sources, W.Now, To_Word (Own_Process))),
-          "Now on an offered capability, no call");
+   Check (CuBit.Waits.Wait (Retired_Offered, W.Now, To_Word (Own_Process)) = W.Unsupported_Form,
+          "the retired offered form refused");
+   Check (CuBit.Waits.Wait (Retired_Messages, W.Now, Address_Of (M)) = W.Unsupported_Form,
+          "the retired messages form refused");
+   Check (CuBit.Waits.Wait (Retired_Requests, W.Now, Address_Of (M)) = W.Unsupported_Form,
+          "the retired requests form refused");
 
    --  Forms the kernel does not offer.
    Check (CuBit.Waits.Wait (W.Timer_Sources, W.Now, 0) = W.Unsupported_Form,
           "timer with a deadline refused");
-   Check (CuBit.Waits.Wait (W.Requests_Sources, W.Forever, Address_Of (M)) = W.Unsupported_Form,
+   Check (CuBit.Waits.Wait (Retired_Requests, W.Forever, Address_Of (M)) = W.Unsupported_Form,
           "requests alone with Forever refused");
-   Check (CuBit.Waits.Wait (W.Messages_Sources + W.Timer_Sources, W.Now) = W.Unsupported_Form,
+   Check (CuBit.Waits.Wait (W.Events_Sources + W.Timer_Sources, W.Now) = W.Unsupported_Form,
           "mixed sources refused");
    Check (CuBit.Waits.Wait (16#4000#, W.Now) = W.Unsupported_Form, "unknown source refused");
-   Check (CuBit.Waits.Wait (W.Messages_Sources + W.Wake_First, W.Now) = W.Unsupported_Form,
+   Check (CuBit.Waits.Wait (W.Events_Sources + W.Wake_First, W.Now) = W.Unsupported_Form,
           "wake-first outside the futex form refused");
    Check (CuBit.Waits.Wait (W.Futex_Sources + W.Wake_Shared, W.Now) = W.Unsupported_Form,
           "a shared wake without wake-first refused");
 
    --  Deadlines expire.
    Started := CuBit.Monotonic.Milliseconds;
-   Result := CuBit.Waits.Wait (W.Messages_Sources, Started + Expiry_Ms, Address_Of (M));
-   Check (Result = W.Nothing and then CuBit.Monotonic.Milliseconds >= Started + Expiry_Ms,
-          "a messages deadline expires");
+   Result := CuBit.Handles.IPC.Receive_Request (M, Started + Expiry_Ms);
+   Check (Result = Endpoint_ABI.Nothing and then CuBit.Monotonic.Milliseconds >= Started + Expiry_Ms,
+          "a receive deadline expires");
    Started := CuBit.Monotonic.Milliseconds;
    Check (CuBit.Waits.Wait (W.Ready_Sources, Started + Expiry_Ms) = W.Ready_Deadline
           and then CuBit.Monotonic.Milliseconds >= Started + Expiry_Ms,
@@ -117,8 +130,8 @@ begin
    Check (After = Before + 1, "requests counter moved by one");
    Check (CuBit.Waits.Wait (W.Ready_Sources, W.Now) = W.Ready_Work, "readiness wait sees the request");
    M := NULL_MESSAGE;
-   Result := CuBit.Waits.Wait (W.Requests_Sources, W.Now, Address_Of (M));
-   Check (Result /= W.Nothing and then M.tag.label = Probe_Label, "Now on requests takes it");
+   Result := Look (M, Requests_Only => True);
+   Check (Result /= Endpoint_ABI.Nothing and then M.tag.label = Probe_Label, "Now on requests takes it");
    Check (R.Produced (R.Requests) = After, "taking does not move the counter");
 
    --  Answering it queues a completion to itself.
@@ -151,7 +164,7 @@ begin
       Check (not R.Pending (T, R.Requests), "caught up: requests not pending");
       Check (capSubmit (Self, Probe, Probe_Token), "second request submitted");
       Check (R.Pending (T, R.Requests), "a new request is pending");
-      Result := CuBit.Waits.Wait (W.Requests_Sources, W.Now, Address_Of (M));
+      Result := Look (M, Requests_Only => True);
       R.Took (T, R.Requests);
       Check (not R.Pending (T, R.Requests), "taking every counted request needs no empty poll");
       Check (CuBit.Messages.reply (From_Word (Result), M) /= Unsigned_64'Last, "second request answered");

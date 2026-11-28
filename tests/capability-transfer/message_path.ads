@@ -1,23 +1,26 @@
 --  The whole path of a message's moved handles, at kernel geometry
---  (IPC-013 H1, reviews C1, HC-1, HC-2, MC-4). Proved at level 2:
+--  (IPC-013 H1, IPC revision 2 S2; reviews C1, HC-1, HC-2). Proved at
+--  level 2:
 --
---  * a request: a moved handle is in exactly one place at each step of
---    send -> in flight -> taken, or send -> in flight -> returned, whatever
---    ends the call (a refused take included), and whatever another thread
---    of the sender does in between (sends the same handles again, closes
---    or binds one, receives a new handle): each of those is refused or
---    leaves the moved entries as they were;
+--  * a meeting (a call or a Send and its receiver, IPC revision 2): the
+--    handles stay in the sender's table, usable, until the meeting; there
+--    Transfer_Direct moves them, all or none, so each moved handle is in
+--    exactly one of the two tables before and after, and both are live
+--    holders: no capability is ever without one. Whatever another thread
+--    of the sender did before the meeting (closed or bound a handle,
+--    received a new one) the meeting either refuses (nothing moves) or
+--    moves exactly what is current;
 --  * a reply: once Transfer_Direct moves a handle the replier never holds
 --    it again, and the requester's next step (keep it, close it, forward
 --    it to a third table) leaves it in at most one table, exactly one
 --    unless closed. There is no undo step: the kernel decides delivery
 --    before the reply moves anything (review HC-1);
 --  * a bound handle (Tables.Bind, the kernel's map/route/reservation
---    lookup) is never moved, in either order: bound first, the move is
---    refused; staged first, the bind finds nothing current to bind.
+--    lookup) is never moved, in either order: bound first, the meeting is
+--    refused; moved first, the bind finds nothing current to bind.
 --
---  Each step is the operation the kernel runs under the mailbox locks
---  (Process.IPC capCallWithHandles, takeOffered, replyWithHandlesIn;
+--  Each step is the operation the kernel runs under the endpoint's and both
+--  table locks (Process.IPC meet, replyWithHandlesIn;
 --  Process_Capabilities.Bind). Assumed, not proved: that the glue calls
 --  them in this order under those locks (regression-tested by async-ipc's
 --  handle cases).
@@ -33,19 +36,16 @@ package Message_Path with SPARK_Mode is
    package M renames Test_Transfer.Kernel;
    use type T.Handle_Check;
    use type T.Slot_Base;
-   use type T.Handle;
-   use type T.Insert_Status;
-   use type T.Slot_Entry;
+
    use type T.Model_Array;
-   use type M.Install_Status;
    use type M.Direct_Status;
 
-   --  Tab holds the entry H names: Live, or In_Flight with its message.
+   --  Tab holds the entry H names.
    function Held (Tab : T.Table; H : T.Handle) return Boolean is
-     (T.Check (Tab, H) in T.Current | T.Travelling)
+     (T.Check (Tab, H) = T.Current)
    with Ghost;
 
-   --  The sender still has it: Live, or In_Flight with its message.
+   --  The sender still has it.
    function In_Sender (From : T.Table; Word : Unsigned_64) return Boolean is
      (Held (From, T.From_Word (Word)))
    with Ghost;
@@ -72,53 +72,34 @@ package Message_Path with SPARK_Mode is
    with Ghost;
 
    ---------------------------------------------------------------------------
-   --  Another thread of the sender, between two steps of a call (review
-   --  MC-4): it sends the same handles again, closes or binds the first
-   --  entry's handle, or receives a handle (Other) into the table.
+   --  A meeting (IPC revision 2, S2). Before it, another thread of the
+   --  sender may act on the first entry's handle (close it, bind it) or
+   --  receive a handle (Other) into the table; then the meeting moves the
+   --  handles, or is refused and moves nothing.
    ---------------------------------------------------------------------------
-   type Interference is (None, Sibling_Stage, Sibling_Close, Sibling_Bind, Sibling_Insert);
+   type Interference is (None, Sibling_Close, Sibling_Bind, Sibling_Insert);
 
-   --  Whatever it does, every move is still in flight in From, its entry
-   --  unchanged but for its free-list link.
-   procedure Interfere
-     (From    : in out T.Table;
-      Entries : Entry_Array;
-      N       : Handle_Count;
-      How     : Interference;
-      Other   : Capabilities.Capability)
-   with
-     Pre  => T.Valid (From) and then M.In_Flight_Moves (From, Entries, N),
-     Post => T.Valid (From)
-             and then M.In_Flight_Moves (From, Entries, N)
-             and then (for all K in 1 .. N =>
-                         (if Entries (K).Mode = Move
-                          then T.Same_But_Link
-                                 (T.Model (From) (M.Slot_Of (Entries (K))),
-                                  T.Model (From)'Old (M.Slot_Of (Entries (K))))));
-
-   --  How the call ends: the server tries to take the handles (its table
-   --  may refuse: then the call ends without them), or the call ends
-   --  without a take (a refusal, its deadline, an answer without a take,
-   --  the server's death).
-   type Ending is (Take_Attempted, Not_Taken);
-
-   procedure Send_Then_End
+   procedure Meet
      (From, To : in out T.Table;
       Entries  : Entry_Array;
       N        : Handle_Count;
-      How      : Ending;
-      Between  : Interference;
+      Before   : Interference;
       Other    : Capabilities.Capability;
       Handles  : out M.Handle_Array;
-      Staged   : out Boolean;
-      Arrived  : out Boolean)
+      Met      : out Boolean)
    with
-     Pre  => T.Valid (From) and then T.Valid (To),
+     Pre  => T.Valid (From) and then T.Valid (To) and then N >= 1,
      Post => T.Valid (From) and then T.Valid (To)
-             --  A refused message moved nothing (Stage's contract); a staged
-             --  one has each move in exactly one place.
-             and then (if Staged then All_Once (From, To, Entries, N, Handles, Arrived)
-                       else not Arrived);
+             --  Met: each move in exactly one place, the receiver's; not
+             --  met: nothing arrived (and Transfer_Direct changed neither
+             --  table).
+             and then (if Met then
+                          All_Once (From, To, Entries, N, Handles, True)
+                          and then (for all K in 1 .. N =>
+                             (if Entries (K).Mode = Move
+                              then not In_Sender (From, Entries (K).Source)
+                                   and then In_Receiver (To, Handles (K), True)))
+                       else T.Live_Count (To) = T.Live_Count (To)'Old);
 
    ---------------------------------------------------------------------------
    --  A reply (review HC-1): delivery was decided, so Transfer_Direct is
@@ -175,10 +156,10 @@ package Message_Path with SPARK_Mode is
 
    ---------------------------------------------------------------------------
    --  A bound handle never moves (review HC-2), whichever comes first: the
-   --  kernel's binding lookup (Bind_First) or the move's Stage.
+   --  kernel's binding lookup (Bind_First) or the meeting.
    ---------------------------------------------------------------------------
    --  The kernel's binding lookup: bind the entry Word names if it is
-   --  current (Process_Capabilities.Bind; an In_Flight one is not found).
+   --  current (Process_Capabilities.Bind; a moved one is not found).
    procedure Bind_If_Current (Tab : in out T.Table; Word : Unsigned_64; Bound : out Boolean)
    with
      Pre  => T.Valid (Tab),
@@ -199,13 +180,11 @@ package Message_Path with SPARK_Mode is
       Bind_First : Boolean;
       Handles    : out M.Handle_Array;
       Bound      : out Boolean;
-      Staged     : out Boolean;
       Arrived    : out Boolean)
    with
      Pre  => T.Valid (From) and then T.Valid (To),
      Post => T.Valid (From) and then T.Valid (To)
-             --  Never both: a handle bound to its holder never travels.
-             and then not (Bound and then Staged)
-             and then (if Arrived then Staged)
+             --  Never both: a handle bound to its holder never moves.
+             and then not (Bound and then Arrived)
              and then (if Bound then T.Check (From, T.From_Word (Word)) = T.Current);
 end Message_Path;

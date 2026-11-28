@@ -8,7 +8,6 @@ pragma Ada_2022;
 
 with System.Storage_Elements; use System.Storage_Elements;
 with Capabilities;
-with Capability_ABI;
 with Platform_Pool;
 with Process_Capabilities;
 with Process.User_Memory;

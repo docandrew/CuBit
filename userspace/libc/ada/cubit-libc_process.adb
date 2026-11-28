@@ -189,8 +189,8 @@ package body CuBit.Libc_Process is
             Words => [Shift_Left (Generation, Generation_Shift) or Slot, 0, 0, 0],
             others => <>);
          Label : constant Unsigned_32 := Unsigned_32 (CuBit.Kernel_Calls.Call
-           (Call_Via_Endpoint_Capability, Process_Manager_Handle,
-            Unsigned_64 (To_Integer (M'Address)), CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
+           (Call_Endpoint, Process_Manager_Handle,
+            Unsigned_64 (To_Integer (M'Address)), 0, CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
          Answer : constant LG.Bytes (1 .. LG.Maximum_Bytes)
          with Import, Address => Area;
       begin
@@ -370,8 +370,8 @@ package body CuBit.Libc_Process is
          --  Registered under the lock waiting drains exit events under, so
          --  an early exit event cannot be missed.
          Label := Unsigned_32 (CuBit.Kernel_Calls.Call
-           (Call_Via_Endpoint_Capability, Launch_Handle,
-            Unsigned_64 (To_Integer (M'Address)), CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
+           (Call_Endpoint, Launch_Handle,
+            Unsigned_64 (To_Integer (M'Address)), 0, CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
          --  The reply names the child by identity (KERN-003); POSIX sees
          --  it folded to a pid_t.
          if Label = Reply_OK

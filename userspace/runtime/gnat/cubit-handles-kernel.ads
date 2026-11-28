@@ -7,6 +7,7 @@
 --  CuBit.Handles hierarchy sees handle words or these call numbers.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Endpoint_ABI;
 with Wait_ABI;
 with Notification_ABI;
 
@@ -25,8 +26,6 @@ private package CuBit.Handles.Kernel is
    In_32                       : constant Unsigned_64 := 36;
    Out_32                      : constant Unsigned_64 := 37;
    Submit_Via_Endpoint         : constant Unsigned_64 := 42;
-   Move_Reply                  : constant Unsigned_64 := 51;
-   Reply_And_Consume           : constant Unsigned_64 := 52;
    Spawn                       : constant Unsigned_64 := 60;
    Map_Device                  : constant Unsigned_64 := 70;
    Resume                      : constant Unsigned_64 := 73;
@@ -40,22 +39,22 @@ private package CuBit.Handles.Kernel is
    Derive_Grant_Via_Capability : constant Unsigned_64 := 122;
    Install_Launch_Arguments    : constant Unsigned_64 := 126;
    Send_Control                : constant Unsigned_64 := 127;
-   Call_Via_Endpoint           : constant Unsigned_64 := 128;
-   Send_Via_Endpoint           : constant Unsigned_64 := 129;
    Allocate_Device_Vectors     : constant Unsigned_64 := 130;
    Release_Device_Vectors      : constant Unsigned_64 := 131;
    Read_Device_Vector          : constant Unsigned_64 := 132;
    Close_Handle                : constant Unsigned_64 := 137;
    Install_Capability          : constant Unsigned_64 := 138;
    --  Handles in messages (IPC-013 H1, Capability_ABI.Transfer_List).
-   Reply_With_Handles          : constant Unsigned_64 := 139;
-   Call_With_Handles           : constant Unsigned_64 := 140;
    --  The one wait (Wait_ABI): taking a call's handles is its Offered form.
    Wait                        : constant Unsigned_64 := Wait_ABI.System_Call_Number;
    Derive_Capability           : constant Unsigned_64 := 143;
    --  IPC revision 2 (Notification_ABI): Wait on one object, Wake it.
    Wait_One                    : constant Unsigned_64 := Notification_ABI.Wait_System_Call;
    Wake                        : constant Unsigned_64 := Notification_ABI.Wake_System_Call;
+   --  The meetings at an endpoint (IPC revision 2, S2; Endpoint_ABI).
+   Call_Endpoint               : constant Unsigned_64 := Endpoint_ABI.Call_Number;
+   Send_Endpoint               : constant Unsigned_64 := Endpoint_ABI.Send_Number;
+   Reply_Recv                  : constant Unsigned_64 := Endpoint_ABI.Reply_Recv_Number;
    Register_Driver             : constant Unsigned_64 := 2000;
 
    --  One system call with up to seven arguments (the seventh in R12, as

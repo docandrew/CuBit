@@ -216,6 +216,9 @@ procedure Main is
       end if;
    end Admit;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (1);
    CuBit.Launch_Configurations.Get (Config, Valid);
    if not Stage ("identify",
                  Valid and then Config.HID = EXPECTED_HID

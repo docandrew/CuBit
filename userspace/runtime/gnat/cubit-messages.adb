@@ -18,6 +18,7 @@ with CuBit.Waits;
 with CuBit.Wake_Words;
 with CuBit.Readiness;
 with CuBit.Channel_Bells;
+with Endpoint_ABI;
 with Wait_ABI;
 with Readiness_Publication;
 with CuBit.System_Facts;
@@ -167,19 +168,17 @@ package body CuBit.Messages is
 
    --  Conversion helpers
 
-   function tagToU64 is new Ada.Unchecked_Conversion
-      (MessageTag, Unsigned_64);
    function toNum is new Ada.Unchecked_Conversion
       (System.Address, Unsigned_64);
 
-   --  receive
-   --  RECEIVE: RDI=pointer to Message struct
-   --  Returns: RAX=sender PID
+   --  The receive family is REPLY_RECV (Endpoint_ABI), through
+   --  CuBit.Handles.IPC: callers waiting at this process's endpoint are
+   --  taken one process at a time, with queued messages, events and
+   --  kernel notices in the mailbox's fair order.
 
    procedure receive (from : out Process_ID; msg : out Message) is
    begin
-      from := From_Word (CuBit.Waits.Wait
-        (Wait_ABI.Messages_Sources, Wait_ABI.Forever, toNum (msg'Address)));
+      from := From_Word (CuBit.Handles.IPC.Receive_Request (msg, Wait_Forever));
       Answer_Stop (msg, from);
    end receive;
 
@@ -190,9 +189,9 @@ package body CuBit.Messages is
       received   : out Boolean)
    is
       result : constant Unsigned_64 :=
-        CuBit.Waits.Wait (Wait_ABI.Messages_Sources, deadlineMs, toNum (msg'Address));
+        CuBit.Handles.IPC.Receive_Request (msg, deadlineMs);
    begin
-      if result = Wait_ABI.Nothing then
+      if result = Endpoint_ABI.Nothing then
          from := No_Process;
          received := False;
       else
@@ -202,32 +201,13 @@ package body CuBit.Messages is
       end if;
    end receiveUntil;
 
-   --  reply
-   --  REPLY: RDI=dest, RSI=tag, RDX=w0, R10=w1, R8=w2, R9=w3
-
    function reply
-     (replyTo : Process_ID; msg : Message) return Unsigned_64
-   is
-   begin
-      return syscall (SYSCALL_REPLY,
-                       To_Word (replyTo),
-                       tagToU64 (msg.tag),
-                       msg.words (0),
-                       msg.words (1),
-                       msg.words (2),
-                       msg.words (3));
-   end reply;
-
-   --  replyCap
-   --  REPLY_CAP: RDI=reply cap slot, RSI=tag, RDX=w0, R10=w1, R8=w2, R9=w3
+     (replyTo : Process_ID; msg : Message) return Unsigned_64 is
+     (if CuBit.Handles.IPC.Answer_Current (replyTo, msg) then 1 else 0);
 
    function replyCap
      (saved : CuBit.Handles.Reply; msg : Message) return Unsigned_64 is
      (if CuBit.Handles.IPC.Answer (saved, msg) then 1 else 0);
-
-   --  replyWait
-   --  REPLY_WAIT: RDI=replyTo, RSI=pointer to Message
-   --  Returns: RAX=sender PID of next received message
 
    procedure replyWait
      (replyTo  : Process_ID;
@@ -236,50 +216,36 @@ package body CuBit.Messages is
       msg      : in out Message)
    is
    begin
-      msg := replyMsg;
-      from := From_Word (syscall (SYSCALL_REPLY_WAIT, To_Word (replyTo), toNum (msg'Address)));
+      from := From_Word (CuBit.Handles.IPC.Reply_And_Receive (replyTo, replyMsg, msg));
       Answer_Stop (msg, from);
    end replyWait;
 
-   --  Poll_Service_Request
-   --  POLL_SERVICE_REQUEST: RDI=pointer to Message struct
-   --  Returns: RAX=sender PID (0 if no service request)
-   --
-   --  This wrapper is intentionally semantic rather than queue-shaped. The
-   --  kernel still stores several IPC classes in one mailbox ring, but this
-   --  syscall asks for only request-like work destined for a service.
+   --  Requests only: never an event.
    procedure Poll_Service_Request
      (from  : out Process_ID;
       msg   : out Message;
       found : out Boolean)
    is
-      ret : Unsigned_64;
+      ret : constant Unsigned_64 :=
+        CuBit.Handles.IPC.Receive_Request (msg, 0, Requests_Only => True);
    begin
-      msg := NULL_MESSAGE;
-      ret := CuBit.Waits.Wait (Wait_ABI.Requests_Sources, Wait_ABI.Now, toNum (msg'Address));
       --  A request always has a sender (identity word nonzero).
-      found := ret /= Wait_ABI.Nothing and then ret /= 0;
+      found := ret /= Endpoint_ABI.Nothing and then ret /= 0;
       from := (if found then From_Word (ret) else No_Process);
    end Poll_Service_Request;
 
-   --  Poll_Any_Ipc
-   --  POLL_ANY_IPC: RDI=pointer to Message struct
-   --  Returns: RAX=sender PID, or 0 if no mixed IPC was available.
-   --
-   --  This preserves the old mixed-receive behavior. It can consume events,
-   --  so call sites should look unusual on purpose.
+   --  The mixed look: it can consume events, so call sites should look
+   --  unusual on purpose.
    procedure Poll_Any_Ipc
      (from  : out Process_ID;
       msg   : out Message;
       found : out Boolean)
    is
-      ret : Unsigned_64;
+      ret : constant Unsigned_64 := CuBit.Handles.IPC.Receive_Request (msg, 0);
    begin
-      msg := NULL_MESSAGE;
-      ret := CuBit.Waits.Wait (Wait_ABI.Messages_Sources, Wait_ABI.Now, toNum (msg'Address));
       --  found: a message with a sender. A kernel notice (sender word 0)
       --  is reported as before: not found, the message filled in.
-      found := ret /= Wait_ABI.Nothing and then ret /= 0;
+      found := ret /= Endpoint_ABI.Nothing and then ret /= 0;
       from := (if found then From_Word (ret) else No_Process);
       if found then
          Answer_Stop (msg, from);

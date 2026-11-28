@@ -62,7 +62,6 @@ package Capability_ABI with Pure, SPARK_Mode is
       Invalid_Argument,     --  a malformed argument or record
       Not_Permitted,        --  the capability does not cover the request
       Named_Twice,          --  a message moves a handle it also names again
-      In_Flight,            --  the handle travels in a message not yet taken
       Bound_To_Holder);     --  its use is bound to this process (a mapped
                             --  device range, a routed interrupt line): it
                             --  cannot move while bound
@@ -83,14 +82,16 @@ package Capability_ABI with Pure, SPARK_Mode is
       Invalid_Argument    => 14,
       Not_Permitted       => 15,
       Named_Twice         => 16,
-      In_Flight           => 17,
+      --  17 was In_Flight's (a handle in a queued message): messages meet
+      --  now (IPC revision 2, S2), so none travels. Never reused.
       Bound_To_Holder     => 18);
 
    function Refusal_Word (Why : Refusal) return Unsigned_64 is
      (Unsigned_64 (Refusal'Enum_Rep (Why)));
 
+   --  Some refusal's code (the codes have a gap: 17 is retired).
    function Is_Refusal_Word (Word : Unsigned_64) return Boolean is
-     (Word in Refusal_Word (Refusal'First) .. Refusal_Word (Refusal'Last));
+     (for some Why in Refusal => Refusal_Word (Why) = Word);
 
    function To_Refusal (Word : Unsigned_64) return Refusal
    with Pre  => Is_Refusal_Word (Word),
@@ -234,8 +235,8 @@ package Capability_ABI with Pure, SPARK_Mode is
 
    ---------------------------------------------------------------------------
    --  Handles in messages (IPC-013 H1): a Transfer_List, passed by address
-   --  to CALL_WITH_HANDLES, REPLY_WITH_HANDLES and
-   --  WAIT's Offered form. Words, in order:
+   --  to CALL, SEND and REPLY_RECV (Endpoint_ABI: a call's or a reply's
+   --  handles, and what a receive takes). Words, in order:
    --
    --  * the header (Transfer_Header_Field): Sent_Count, the handles this
    --    message carries (at most Max_Message_Handles); Take_Capacity, the
@@ -262,29 +263,22 @@ package Capability_ABI with Pure, SPARK_Mode is
    --  capability whose use is bound to its holder (device memory it has
    --  mapped, an interrupt line routed to it) never moves (Bound_To_Holder).
    --
-   --  A moved handle keeps its word while its message travels but cannot
-   --  be used (In_Flight). If the receiver takes the message's handles, they
-   --  leave the sender; if the call ends any other way (refused, timed out,
-   --  answered without a take, the server gone) they are the sender's again
-   --  under the same words: a handle is never lost. A delivered call's
-   --  Refusal_Code is Not_Accepted when its handles were not taken, 0 when
-   --  they were (or there were none). A call is Answered when a reply
-   --  arrived (the server's, whatever its label, or the kernel's: its
-   --  deadline, the server gone), Not_Answered when it was refused before
-   --  delivery; its Received words are then none (the entries' own words
-   --  are unchanged). Replies and takes write Not_Answered.
+   --  Messages meet (IPC revision 2, S2; Endpoint_ABI): a call's handles
+   --  stay usable in the sender's table until its meeting, where they move
+   --  to the receiver all or none, within what the receiver's receive takes
+   --  (its Take_Capacity); if the call never meets its receiver (refused,
+   --  its deadline while it waited, the server gone) they are the sender's
+   --  under the same words. A delivered call's Refusal_Code is Not_Accepted
+   --  when it never met its receiver, 0 when it did (or carried none). A
+   --  call is Answered when a reply arrived (the server's, whatever its
+   --  label, or the kernel's: its deadline, the server gone), Not_Answered
+   --  when it was refused before delivery; its Received words are then none
+   --  (the entries' own words are unchanged). Replies and receives write
+   --  Not_Answered.
    ---------------------------------------------------------------------------
    Max_Message_Handles : constant := 64;
    Copy_Handle    : constant Unsigned_64 := 2 ** 2;
    Transfer_Flags : constant Unsigned_64 := Derivation_Flags or Copy_Handle;
-
-   --  REPLY_WITH_HANDLES (139): arg0 names the reply answered: with
-   --  Current_Reply the requester's identity word (the calling thread's
-   --  current reply authority), with Saved_Reply a saved reply's handle
-   --  (MOVE_REPLY_CAPABILITY); arg1 the reply message's address, arg2 the
-   --  Transfer_List's, arg3 the Reply_Target.
-   type Reply_Target is (Current_Reply, Saved_Reply);
-   for Reply_Target use (Current_Reply => 0, Saved_Reply => 1);
 
    type Call_Outcome is (Not_Answered, Answered);
    for Call_Outcome use (Not_Answered => 0, Answered => 1);

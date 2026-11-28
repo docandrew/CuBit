@@ -19,9 +19,9 @@ package body CuBit.Handles.Test_Consoles is
       Msg.words (ABI.Count_Word) := Unsigned_64 (Text'Length);
       --  The one Call: the kernel resolves the handle and, for a kernel
       --  object, answers in Msg.
-      Result := K.Call (K.Call_Via_Endpoint, K.Word (Object),
+      Result := K.Call (K.Call_Endpoint, K.Word (Object),
                         Unsigned_64 (System.Storage_Elements.To_Integer (Msg'Address)),
-                        CuBit.Messages.Wait_Forever);
+                        0, CuBit.Messages.Wait_Forever);
       Word := Msg.words (ABI.Outcome_Word);
       if Result = 0 or else Result = Unsigned_64'Last
         or else Unsigned_64 (Msg.tag.label) /= Label

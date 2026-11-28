@@ -103,13 +103,33 @@ package body Capability_Transfer.Moves with SPARK_Mode is
         end loop;
     end Collect;
 
-    procedure Reserve_Moves
+    -- The moves of an admissible list leave T (Stale), as a Close each:
+    -- they arrived in the receiver's table, in the same critical section.
+    procedure Close_Moves
+      (T : in out Tables.Table; Entries : Entry_Array; N : Handle_Count)
+    with
+        Pre  => Tables.Valid (T) and then Batch_Admissible (T, Entries, N),
+        Post => Tables.Valid (T)
+                and then (for all K in 1 .. N =>
+                            (if Entries (K).Mode = Move
+                             then Tables.Check (T, Handle_Of (Entries (K))) = Tables.Stale
+                                  and then not Tables.Occupied
+                                                 (Tables.Model (T) (Slot_Of (Entries (K))))))
+                and then (for all S in Tables.Slot_Index =>
+                            (if not Moved_Slot (Entries, N, S)
+                             then Tables.Same_But_Link
+                                    (Tables.Model (T) (S), Tables.Model (T)'Old (S))))
+                and then Natural (Tables.Live_Count (T)) =
+                         Natural (Tables.Live_Count (T)'Old) - Moves_In (Entries, N)
+                and then Tables.High_Water (T) = Tables.High_Water (T)'Old;
+
+    procedure Close_Moves
       (T : in out Tables.Table; Entries : Entry_Array; N : Handle_Count)
     is
         Old_Model : constant Tables.Model_Array := Tables.Model (T) with Ghost;
         Old_Live  : constant Tables.Slot_Count := Tables.Live_Count (T) with Ghost;
         Old_High  : constant Tables.Slot_Count := Tables.High_Water (T) with Ghost;
-        OK        : Boolean;
+        Removed   : Tables.Remove_Result;
     begin
         -- What admissibility says about the entries alone, whatever the table.
         pragma Assert
@@ -119,55 +139,13 @@ package body Capability_Transfer.Moves with SPARK_Mode is
         for K in 1 .. N loop
             pragma Loop_Invariant (Tables.Valid (T));
             pragma Loop_Invariant (Tables.High_Water (T) = Old_High);
-            pragma Loop_Invariant (Tables.Live_Count (T) = Old_Live);
-            pragma Loop_Invariant
-              (for all J in K .. N =>
-                 Names_Current (T, Entries (J))
-                 and then Tables.Model (T) (Slot_Of (Entries (J))) =
-                          Old_Model (Slot_Of (Entries (J))));
-            pragma Loop_Invariant
-              (for all J in 1 .. K - 1 =>
-                 (if Entries (J).Mode = Move
-                  then Tables.Check (T, Handle_Of (Entries (J))) = Tables.Travelling
-                       and then Tables.Model (T) (Slot_Of (Entries (J))) =
-                                (Old_Model (Slot_Of (Entries (J)))
-                                   with delta State => Tables.In_Flight)
-                  else Names_Current (T, Entries (J))));
-            pragma Loop_Invariant
-              (for all S in Tables.Slot_Index =>
-                 (if not Moved_Slot (Entries, K - 1, S)
-                  then Tables.Model (T) (S) = Old_Model (S)));
-            if Entries (K).Mode = Move then
-                Tables.Reserve (T, Handle_Of (Entries (K)), OK);
-                pragma Assert (OK);
-            end if;
-        end loop;
-    end Reserve_Moves;
-
-    procedure Settle_Moves
-      (T : in out Tables.Table; Entries : Entry_Array; N : Handle_Count)
-    is
-        Old_Model : constant Tables.Model_Array := Tables.Model (T) with Ghost;
-        Old_Live  : constant Tables.Slot_Count := Tables.Live_Count (T) with Ghost;
-        Old_High  : constant Tables.Slot_Count := Tables.High_Water (T) with Ghost;
-        OK        : Boolean;
-    begin
-        -- What In_Flight_Moves says about the entries alone, whatever the table.
-        pragma Assert
-          (for all K in 1 .. N =>
-             (if Entries (K).Mode = Move
-              then Tables.Names_Slot (Handle_Of (Entries (K)))
-                   and then Alone (Entries, N, K)));
-        for K in 1 .. N loop
-            pragma Loop_Invariant (Tables.Valid (T));
-            pragma Loop_Invariant (Tables.High_Water (T) = Old_High);
             pragma Loop_Invariant
               (Natural (Tables.Live_Count (T)) =
                Natural (Old_Live) - Moves_In (Entries, K - 1));
             pragma Loop_Invariant
               (for all J in K .. N =>
                  (if Entries (J).Mode = Move
-                  then Tables.Check (T, Handle_Of (Entries (J))) = Tables.Travelling));
+                  then Tables.Check (T, Handle_Of (Entries (J))) = Tables.Current));
             pragma Loop_Invariant
               (for all J in 1 .. K - 1 =>
                  (if Entries (J).Mode = Move
@@ -185,8 +163,8 @@ package body Capability_Transfer.Moves with SPARK_Mode is
                 declare
                     Before : constant Tables.Model_Array := Tables.Model (T) with Ghost;
                 begin
-                    Tables.Settle (T, Handle_Of (Entries (K)), OK);
-                    pragma Assert (OK);
+                    Tables.Close (T, Handle_Of (Entries (K)), Removed);
+                    pragma Assert (Removed.Check = Tables.Current);
                     -- Only K's slot was vacated: every other slot is as
                     -- before but for its link, so as it was at the start.
                     pragma Assert
@@ -200,80 +178,7 @@ package body Capability_Transfer.Moves with SPARK_Mode is
                 end;
             end if;
         end loop;
-    end Settle_Moves;
-
-    procedure Restore_Moves
-      (T : in out Tables.Table; Entries : Entry_Array; N : Handle_Count)
-    is
-        Old_Model : constant Tables.Model_Array := Tables.Model (T) with Ghost;
-        Old_Live  : constant Tables.Slot_Count := Tables.Live_Count (T) with Ghost;
-        Old_High  : constant Tables.Slot_Count := Tables.High_Water (T) with Ghost;
-        OK        : Boolean;
-    begin
-        -- What In_Flight_Moves says about the entries alone, whatever the table.
-        pragma Assert
-          (for all K in 1 .. N =>
-             (if Entries (K).Mode = Move
-              then Tables.Names_Slot (Handle_Of (Entries (K)))
-                   and then Alone (Entries, N, K)));
-        for K in 1 .. N loop
-            pragma Loop_Invariant (Tables.Valid (T));
-            pragma Loop_Invariant (Tables.High_Water (T) = Old_High);
-            pragma Loop_Invariant (Tables.Live_Count (T) = Old_Live);
-            pragma Loop_Invariant
-              (for all J in K .. N =>
-                 (if Entries (J).Mode = Move
-                  then Tables.Check (T, Handle_Of (Entries (J))) = Tables.Travelling
-                       and then Tables.Model (T) (Slot_Of (Entries (J))) =
-                                Old_Model (Slot_Of (Entries (J)))));
-            pragma Loop_Invariant
-              (for all J in 1 .. K - 1 =>
-                 (if Entries (J).Mode = Move
-                  then Tables.Check (T, Handle_Of (Entries (J))) = Tables.Current
-                       and then Tables.Model (T) (Slot_Of (Entries (J))) =
-                                (Old_Model (Slot_Of (Entries (J)))
-                                   with delta State => Tables.Live)));
-            pragma Loop_Invariant
-              (for all S in Tables.Slot_Index =>
-                 (if not Moved_Slot (Entries, K - 1, S)
-                  then Tables.Model (T) (S) = Old_Model (S)));
-            if Entries (K).Mode = Move then
-                pragma Assert
-                  (for all J in 1 .. N =>
-                     (if J /= K and then Entries (J).Mode = Move
-                      then Slot_Of (Entries (J)) /= Slot_Of (Entries (K))));
-                declare
-                    Before : constant Tables.Model_Array := Tables.Model (T) with Ghost;
-                begin
-                    pragma Assert
-                      (for all J in 1 .. K - 1 =>
-                         (if Entries (J).Mode = Move
-                          then Before (Slot_Of (Entries (J))) =
-                               (Old_Model (Slot_Of (Entries (J)))
-                                  with delta State => Tables.Live)));
-                    pragma Assert (Before (Slot_Of (Entries (K))) = Old_Model (Slot_Of (Entries (K))));
-                    Tables.Restore (T, Handle_Of (Entries (K)), OK);
-                    pragma Assert (OK);
-                    pragma Assert
-                      (for all S in Tables.Slot_Index =>
-                         (if S /= Slot_Of (Entries (K))
-                          then Tables.Model (T) (S) = Before (S)));
-                    pragma Assert
-                      (for all J in 1 .. K - 1 =>
-                         (if Entries (J).Mode = Move
-                          then Tables.Model (T) (Slot_Of (Entries (J))) =
-                               Before (Slot_Of (Entries (J)))));
-                    pragma Assert
-                      (Tables.Model (T) (Slot_Of (Entries (K))) =
-                       (Old_Model (Slot_Of (Entries (K))) with delta State => Tables.Live));
-                end;
-            end if;
-            pragma Assert
-              (for all S in Tables.Slot_Index =>
-                 (if not Moved_Slot (Entries, K, S)
-                  then Tables.Model (T) (S) = Old_Model (S)));
-        end loop;
-    end Restore_Moves;
+    end Close_Moves;
 
     -- Closes handles 1 .. N (current, distinct): an install undone.
     procedure Roll_Back
@@ -396,28 +301,6 @@ package body Capability_Transfer.Moves with SPARK_Mode is
         end loop;
     end Install_All;
 
-    procedure Stage
-      (From    : in out Tables.Table;
-       Entries : Entry_Array;
-       N       : Handle_Count;
-       Items   : out Bundle;
-       Result  : out Check_Result)
-    is
-        Checked   : constant Check_Result := Check_Batch (From, Entries, N);
-        Old_Model : constant Tables.Model_Array := Tables.Model (From) with Ghost;
-    begin
-        if not Checked.OK then
-            Items := Empty_Bundle;
-            Result := Checked;
-            return;
-        end if;
-        Collect (From, Entries, N, Items);
-        pragma Assert
-          (for all K in 1 .. N =>
-             Old_Model (Slot_Of (Entries (K))).State = Tables.Live);
-        Reserve_Moves (From, Entries, N);
-        Result := (OK => True);
-    end Stage;
 
     procedure Transfer_Direct
       (From, To : in out Tables.Table;
@@ -443,24 +326,9 @@ package body Capability_Transfer.Moves with SPARK_Mode is
             Result := (Status => Target_Refused, Target_Why => Installed.Why);
             return;
         end if;
-        Reserve_Moves (From, Entries, N);
-        Settle_Moves (From, Entries, N);
+        Close_Moves (From, Entries, N);
         Result := (Status => Transferred);
     end Transfer_Direct;
 
-    procedure Take
-      (From, To : in out Tables.Table;
-       Entries  : Entry_Array;
-       N        : Handle_Count;
-       Items    : Bundle;
-       Handles  : out Handle_Array;
-       Result   : out Install_Result)
-    is
-    begin
-        Install_All (To, Items, Handles, Result);
-        if Result.Status = Installed then
-            Settle_Moves (From, Entries, N);
-        end if;
-    end Take;
 
 end Capability_Transfer.Moves;

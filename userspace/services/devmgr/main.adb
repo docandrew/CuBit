@@ -7719,6 +7719,9 @@ procedure main is
    from         : Process_ID;
 
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (1);
    --  ABI-002: this process's debug text goes into its logstore ring, never
    --  the kernel console. It starts before logstore: the lines wait in the
    --  route's queue until logstore is known (Warnings binds it), and the

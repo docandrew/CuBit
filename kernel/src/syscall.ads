@@ -10,6 +10,7 @@ with System;
 
 with Boot_Timeline_Layout;
 with Descriptors;
+with Endpoint_ABI;
 with Wait_ABI;
 with Notification_ABI;
 
@@ -25,7 +26,6 @@ is
         SYSCALL_KILL,
         SYSCALL_SBRK,
         SYSCALL_WRITE,
-        SYSCALL_REPLY,
         SYSCALL_SEND_EVENT,
         SYSCALL_MAPFB,
         SYSCALL_INP8,
@@ -35,9 +35,6 @@ is
         SYSCALL_INP32,
         SYSCALL_OUTP32,
         SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY,
-        SYSCALL_REPLY_WAIT,
-        SYSCALL_MOVE_REPLY_CAPABILITY,
-        SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY,
         SYSCALL_SPAWN,
         SYSCALL_MAP_DEVICE,
         SYSCALL_RESUME,
@@ -61,16 +58,12 @@ is
         SYSCALL_DERIVE_SHARED_MEMORY_GRANT_VIA_CAPABILITY,
         SYSCALL_INSTALL_LAUNCH_ARGUMENTS,
         SYSCALL_SEND_CONTROL,
-        SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY,
-        SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY,
         SYSCALL_ALLOCATE_DEVICE_VECTORS,
         SYSCALL_RELEASE_DEVICE_VECTORS,
         SYSCALL_READ_DEVICE_VECTOR,
         SYSCALL_PUBLISH,
         SYSCALL_CLOSE_HANDLE,
         SYSCALL_INSTALL_CAPABILITY,
-        SYSCALL_REPLY_WITH_HANDLES,
-        SYSCALL_CALL_WITH_HANDLES,
         SYSCALL_DERIVE_CAPABILITY,
         SYSCALL_RESERVE_OWNED_REGION,
         SYSCALL_CHANGE_OWNED_RANGE,
@@ -78,6 +71,9 @@ is
         SYSCALL_WAIT,
         SYSCALL_WAIT_ONE,
         SYSCALL_WAKE,
+        SYSCALL_CALL,
+        SYSCALL_SEND,
+        SYSCALL_REPLY_RECV,
         SYSCALL_REGISTER_DRIVER)
     with Size => Unsigned_64'Size;
 
@@ -92,7 +88,6 @@ is
         SYSCALL_YIELD                => 118,
         SYSCALL_DERIVE_SHARED_MEMORY_GRANT_VIA_CAPABILITY => 122,
         SYSCALL_WRITE                => 12,
-        SYSCALL_REPLY                => 18,
         SYSCALL_SEND_EVENT           => 19,
         SYSCALL_MAPFB                => 29,
         SYSCALL_INP8                 => 30,
@@ -101,11 +96,6 @@ is
         SYSCALL_OUTP16               => 33,
         SYSCALL_INP32                => 36,
         SYSCALL_OUTP32               => 37,
-        -- Synchronous calls take a deadline (docs/ipc-fastpath.md, "Call
-        -- deadlines"); renumbered from 40 and 41 when it was added, so an
-        -- old binary gets an unknown call, not a garbage deadline.
-        SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY   => 129,
-        SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY   => 128,
         -- Device vectors (docs/msi-interrupts.md)
         SYSCALL_ALLOCATE_DEVICE_VECTORS => 130,
         SYSCALL_RELEASE_DEVICE_VECTORS  => 131,
@@ -121,15 +111,6 @@ is
         -- (policy mint), 121 (delegate endpoint), 136 (restore reply).
         SYSCALL_CLOSE_HANDLE          => 137,
         SYSCALL_INSTALL_CAPABILITY    => 138,
-        -- Handles in messages (IPC-013 H1, Capability_ABI.Transfer_List): a
-        -- reply carrying up to Max_Message_Handles handles, moved or copied,
-        -- to the current or a saved request; a call carrying them (the
-        -- server takes them with WAIT's Offered form). They replace the
-        -- one-capability REPLY_WITH_CAPABILITY and CALL_OFFERING_CAPABILITY
-        -- in place; 142 (REPLY_SAVED_WITH_CAPABILITY) is removed, folded
-        -- into 139 by its Reply_Target.
-        SYSCALL_REPLY_WITH_HANDLES    => 139,
-        SYSCALL_CALL_WITH_HANDLES     => 140,
         -- A derivation of one of the caller's capabilities in its own table.
         SYSCALL_DERIVE_CAPABILITY => 143,
         -- The one wait (ABI-002 slice 2, Wait_ABI): RECEIVE (17),
@@ -144,6 +125,17 @@ is
         -- notification or a private futex word) and Wake it.
         SYSCALL_WAIT_ONE => Notification_ABI.Wait_System_Call,
         SYSCALL_WAKE     => Notification_ABI.Wake_System_Call,
+        -- The meetings at an endpoint (IPC revision 2, S2; Endpoint_ABI).
+        -- They retire, never to be reused: 18 (REPLY), 48 (REPLY_WAIT), 51
+        -- (MOVE_REPLY_CAPABILITY), 52 (REPLY_AND_CONSUME_REPLY_CAPABILITY),
+        -- 128 (CALL_VIA_ENDPOINT_CAPABILITY), 129 (SEND_VIA_ENDPOINT_
+        -- CAPABILITY), 139 (REPLY_WITH_CAPABILITY, then H1's
+        -- REPLY_WITH_HANDLES), 140 (CALL_OFFERING_CAPABILITY, then H1's
+        -- CALL_WITH_HANDLES), 142 (REPLY_SAVED_WITH_CAPABILITY). 150 and
+        -- 151 are S1's.
+        SYSCALL_CALL       => Endpoint_ABI.Call_Number,
+        SYSCALL_SEND       => Endpoint_ABI.Send_Number,
+        SYSCALL_REPLY_RECV => Endpoint_ABI.Reply_Recv_Number,
         -- Owned memory, one region API (ABI-002, Process.Owned_Memory):
         -- reserve a region, one operation on a range of it, release it.
         -- Retired, never reused: 115 (ALLOCATE), 116 (RELEASE), 117
@@ -153,9 +145,6 @@ is
         SYSCALL_CHANGE_OWNED_RANGE   => 147,
         SYSCALL_RELEASE_OWNED_REGION => 148,
         SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY => 42,
-        SYSCALL_REPLY_WAIT           => 48,
-        SYSCALL_MOVE_REPLY_CAPABILITY              => 51,
-        SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY => 52,
         SYSCALL_SPAWN                => 60,
         SYSCALL_MAP_DEVICE           => 70,
         SYSCALL_RESUME               => 73,

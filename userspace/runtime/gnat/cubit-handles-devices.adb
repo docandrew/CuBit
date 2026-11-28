@@ -86,9 +86,9 @@ package body CuBit.Handles.Devices is
       Msg.words (BT.Milestone_Word) := Milestone;
       --  The one Call: the kernel resolves the notification handle and
       --  answers in Msg.
-      Result := K.Call (K.Call_Via_Endpoint, K.Word (Authority),
+      Result := K.Call (K.Call_Endpoint, K.Word (Authority),
                         Unsigned_64 (System.Storage_Elements.To_Integer (Msg'Address)),
-                        CuBit.Messages.Wait_Forever);
+                        0, CuBit.Messages.Wait_Forever);
       return Result /= 0 and then Result /= Unsigned_64'Last
         and then Msg.tag.label = BT.Mark_Label
         and then Msg.tag.length = BT.Mark_Reply_Words

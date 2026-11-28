@@ -168,8 +168,8 @@ package body CuBit.Libc_Log is
       M := (Label => CP.OP_OPEN_PRODUCING, Length => CP.Open_Words, Reserved => 0,
             Words => [Words (0), Words (1), Words (2), Own_Grant], others => <>);
       Tag := CuBit.Kernel_Calls.Call
-        (K.Call_Via_Endpoint_Capability, Endpoint,
-         Unsigned_64 (To_Integer (M'Address)), K.Forever);
+        (K.Call_Endpoint, Endpoint,
+         Unsigned_64 (To_Integer (M'Address)), 0, K.Forever);
       --  logstore accepts the ring as offered (a producer's pages are its
       --  own) and grants back its index page.
       if Unsigned_32 (Tag and 16#FFFF_FFFF#) /= K.Reply_OK

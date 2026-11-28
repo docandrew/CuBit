@@ -488,6 +488,15 @@ test-capability-install:
 prove-capability-install:
 	bash ../tests/capability-install/run.sh --prove
 
+# IPC revision 2, S2: endpoints (fair waiting, Ended to every waiter):
+# hosted tests, and the level-2 proof (--prove; under systemd-run
+# MemoryMax=24G). The mutation check: tests/endpoints/mutations.py.
+.PHONY : test-endpoints prove-endpoints
+test-endpoints:
+	bash ../tests/endpoints/run.sh
+prove-endpoints:
+	bash ../tests/endpoints/run.sh --prove
+
 # IPC-013 H1: handles in messages (moved or copied, all or nothing): hosted
 # tests, and the level-2 proof (--prove; run it under systemd-run
 # MemoryMax=24G). The removed-ABI guard: no removed system call, form or
@@ -500,7 +509,7 @@ prove-capability-transfer:
 test-removed-abi:
 	bash ../tests/removed-abi/check.sh
 	bash ../tests/removed-abi/library-only.sh --check
-test-ipc-model: test-removed-abi test-capability-install test-capability-transfer
+test-ipc-model: test-removed-abi test-capability-install test-capability-transfer test-endpoints
 
 prove-capability-tables:
 	$(ALR) gnatprove -P../tests/capability-tables/tables.gpr -u test_tables.ads \

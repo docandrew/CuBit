@@ -17,12 +17,10 @@ known = {n: int(v) for n, v in re.findall(r"(SYSCALL_\w+)\s*=>\s*(\d+)\s*,", ker
 pairs = {
     "Exit_Process": "SYSCALL_EXIT",
     "Grow_Heap": "SYSCALL_SBRK", "Write": "SYSCALL_WRITE",
-    "Reply": "SYSCALL_REPLY",
     
     "Create_Shared_Memory_Grant_For_Process_Id": "SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID",
     
     
-    "Call_Via_Endpoint_Capability": "SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY",
     "Submit_Via_Endpoint_Capability": "SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY",
     "Revoke_Shared_Memory_Grant": "SYSCALL_REVOKE_SHARED_MEMORY_GRANT",
     "Revoke_Shared_Memory_Grant_Reference": "SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE",
@@ -50,6 +48,12 @@ bad += [f"{n}: not checked" for n in ours if n not in pairs]
 if not re.search(r"\bWait\s*:\s*constant\s+System_Call\s*:=\s*Wait_ABI\.System_Call_Number\s*;", abi) \
    or not re.search(r"SYSCALL_WAIT\s*=>\s*Wait_ABI\.System_Call_Number", kernel):
     bad.append("Kernel_ABI.Wait and the kernel's SYSCALL_WAIT must both be Wait_ABI.System_Call_Number")
+# CALL and REPLY_RECV (IPC revision 2, S2): both sides name Endpoint_ABI's numbers.
+for ours_name, theirs, number in (("Call_Endpoint", "SYSCALL_CALL", "Call_Number"),
+                                  ("Reply_Recv", "SYSCALL_REPLY_RECV", "Reply_Recv_Number")):
+    if not re.search(r"\b" + ours_name + r"\s*:\s*constant\s+System_Call\s*:=\s*Endpoint_ABI\." + number + r"\s*;", abi) \
+       or not re.search(theirs + r"\s*=>\s*Endpoint_ABI\." + number, kernel):
+        bad.append(f"Kernel_ABI.{ours_name} and the kernel's {theirs} must both be Endpoint_ABI.{number}")
 # The grant and control events (CuBit.Control_Events) and control kinds,
 # against kernel/src/ipc_labels.ads.
 events = (repo / "userspace/runtime/gnat/cubit-control_events.ads").read_text()

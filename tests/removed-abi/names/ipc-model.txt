@@ -19,3 +19,47 @@ Reply_Saved_With_Capability           # H1: number 142 removed
 finishReplyMoves                      # H1 (review HC-1): delivery decided before Transfer_Direct; nothing to undo
 boundMove                             # H1 (review HC-2): Capability_Tables Bound bit, checked in Check_Batch
 deviceMapped                          # H1 (review HC-2): per-handle Bound bit (Process_Capabilities.Bind)
+# IPC revision 2, S2: synchronous calls meet at endpoints (Endpoint_ABI:
+# CALL 152, SEND 153, REPLY_RECV 154); the mailbox's synchronous path and
+# H1's queued handle path are gone.
+SYSCALL_REPLY                         # S2: REPLY_RECV (18 retired)
+SYSCALL_REPLY_WAIT                    # S2: REPLY_RECV (48 retired)
+SYSCALL_MOVE_REPLY_CAPABILITY         # S2: REPLY_RECV's Save_Current (51 retired)
+SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY # S2: REPLY_RECV's Saved_Reply (52 retired)
+SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY  # S2: CALL (128 retired)
+SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY  # S2: CALL, or SEND for one way (129 retired)
+SYSCALL_REPLY_WITH_HANDLES            # S2: REPLY_RECV with a reply list (139 retired)
+SYSCALL_CALL_WITH_HANDLES             # S2: CALL with a list (140 retired)
+Call_Via_Endpoint_Capability          # S2: Kernel_ABI.Call_Endpoint
+Call_Via_Endpoint                     # S2: Handles.Kernel.Call_Endpoint
+Send_Via_Endpoint                     # S2: Handles.Kernel.Send_Endpoint
+Move_Reply                            # S2: REPLY_RECV's Save_Current
+Reply_And_Consume                     # S2: REPLY_RECV's Saved_Reply
+Reply_With_Handles                    # S2: REPLY_RECV with a reply list
+Call_With_Handles                     # S2: CALL with a list
+Messages_Sources                      # S2: WAIT's message forms retired (REPLY_RECV)
+Requests_Sources                      # S2: WAIT's requests form retired (REPLY_RECV, Requests_Only)
+Offered_Sources                       # S2: WAIT's Offered form retired (handles arrive at the meeting)
+Offered_Capability_Bit                # S2: WAIT's Offered source retired
+Messages_Forever                      # S2: Wait_Policy form retired
+Requests_Now                          # S2: Wait_Policy form retired
+sendQueue                             # S2: callers wait at the endpoint (Endpoints)
+receiveAnyIpcNB                       # S2: Process.IPC.receiveRequest
+receiveServiceRequestNB               # S2: Process.IPC.receiveRequest
+takeOffered                           # S2: handles arrive at the meeting
+handleTakeOffered                     # S2: handles arrive at the meeting
+handleReplyWait                       # S2: Syscall.Calls.handleReplyRecv
+handleSaveReplyCap                    # S2: Syscall.Calls (Save_Current)
+handleCapCall                         # S2: Syscall.Calls.handleCall
+handleCapSend                         # S2: Syscall.Calls.handleCall
+handleCallWithHandles                 # S2: Syscall.Calls.handleCall
+handleReplyWithHandles                # S2: Syscall.Calls.handleReplyRecv
+Reserve_Moves                         # S2: no handle waits in flight (Transfer_Direct at the meeting)
+Settle_Moves                          # S2: Close_Moves inside Transfer_Direct
+Restore_Moves                         # S2: nothing to restore
+In_Flight_Moves                       # S2: no in-flight state
+Moves_Reserved                        # S2: no in-flight state
+Travelling                            # S2: Capability_Tables has no in-flight state
+Record_Entries                        # S2: ThreadEntry.callEntries
+Send_Then_End                         # S2: Message_Path.Meet
+drainRingSenders                      # S2: no call is queued in the mailbox

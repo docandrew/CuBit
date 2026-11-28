@@ -167,11 +167,10 @@ is
     -- Entries (visible for contracts; only this package builds a table)
     ---------------------------------------------------------------------------
     -- Free: vacant and on the free list. Retired: vacant at Last_Generation,
-    -- never reused. In_Flight (IPC-013): the entry travels in a message. It
-    -- keeps its slot, generation and item and is counted, but no operation
-    -- uses it (Check is Travelling) until Settle takes it out (the receiver
-    -- holds it now) or Restore makes it Live again under the same handle.
-    type Slot_State is (Free, Live, In_Flight, Retired);
+    -- never reused. (A handle in a message never leaves its slot while the
+    -- message travels: messages do not travel, they meet, and the move is
+    -- one critical section: Capability_Transfer.Moves.Transfer_Direct.)
+    type Slot_State is (Free, Live, Retired);
     -- Why the last occupant left; tells Stale from Revoked.
     type Vacancy_Cause is (Closed, Revoked);
 
@@ -190,9 +189,9 @@ is
         Item  : Element       := Empty_Element;
     end record;
 
-    -- The slot holds an entry: Live, or In_Flight (counted in Live_Count).
+    -- The slot holds an entry (counted in Live_Count).
     function Occupied (E : Slot_Entry) return Boolean is
-      (E.State in Live | In_Flight);
+      (E.State = Live);
 
     -- A slot never used since its page was obtained.
     Unused_Entry : constant Slot_Entry :=
@@ -207,7 +206,7 @@ is
     --   Invalid: never issued by this table (slot or generation unknown).
     --   Stale:   its entry was closed, or the slot has since been reused.
     --   Revoked: its entry was revoked and the slot not reused since.
-    type Handle_Check is (Current, Invalid, Stale, Revoked, Travelling);
+    type Handle_Check is (Current, Invalid, Stale, Revoked);
 
     type Insert_Status is
       (Opened,         -- placed; the handle names it
@@ -261,7 +260,7 @@ is
         Ghost,
         Post => (for all S in Slot_Index => Model'Result (S) = Entry_Of (T, S));
 
-    -- Number of occupied entries (Live or In_Flight) among M (0 .. N - 1).
+    -- Number of occupied (Live) entries among M (0 .. N - 1).
     function Count_Live (M : Model_Array; N : Slot_Count) return Slot_Count
     with
         Ghost,
@@ -279,7 +278,6 @@ is
        then Invalid
        elsif Generation_Of (H) < Entry_Of (T, Slot_Of (H)).Gen then Stale
        elsif Entry_Of (T, Slot_Of (H)).State = Live then Current
-       elsif Entry_Of (T, Slot_Of (H)).State = In_Flight then Travelling
        elsif Entry_Of (T, Slot_Of (H)).Cause = Revoked then Revoked
        else Stale);
 
@@ -459,119 +457,12 @@ is
     is (Owner (T) = Old_Owner and then Limit (T) = Old_Limit)
     with Ghost;
 
-    ---------------------------------------------------------------------------
-    -- Entries in flight (IPC-013 H1): a moved handle keeps its slot and word
-    -- while its message travels, and leaves exactly once.
-    ---------------------------------------------------------------------------
-
-    -- Slot S is as it was but for its state, which is now State.
-    function Moved_To_State
-      (Before, After : Model_Array; S : Slot_Index; State : Slot_State)
-       return Boolean
-    is
-      (After (S) = (Before (S) with delta State => State)
-       and then (for all J in Slot_Index =>
-                   (if J /= S then After (J) = Before (J))))
-    with Ghost;
-
-    -- Reserve's and Restore's effect: when the handle was From, its slot
-    -- is in state To now and nothing else changed; otherwise nothing did.
-    function State_Changed
-      (T         : Table;
-       H         : Handle;
-       OK        : Boolean;
-       From      : Handle_Check;
-       To        : Slot_State;
-       Now       : Handle_Check;
-       Old_Model : Model_Array;
-       Old_Check : Handle_Check;
-       Old_Live  : Slot_Count;
-       Old_High  : Slot_Count;
-       Old_Pages : Page_Count;
-       Old_Owner : Unsigned_64;
-       Old_Limit : Handle_Limit) return Boolean
-    is
-      (OK = (Old_Check = From)
-       and then Live_Count (T) = Old_Live
-       and then High_Water (T) = Old_High
-       and then Pages_Held (T) = Old_Pages
-       and then Owner (T) = Old_Owner and then Limit (T) = Old_Limit
-       and then
-       (if OK then
-           Names_Slot (H)
-           and then Moved_To_State (Old_Model, Model (T), Slot_Of (H), To)
-           and then Check (T, H) = Now
-        else Unchanged (Old_Model, Model (T))))
-    with Ghost;
-
-    -- A live entry goes in flight: same slot, word and item, still counted.
-    procedure Reserve (T : in out Table; H : Handle; OK : out Boolean)
-    with
-        Pre  => Valid (T),
-        Post => State_Changed
-                  (T, H, OK, Current, In_Flight, Travelling,
-                   Model (T)'Old, Check (T, H)'Old, Live_Count (T)'Old,
-                   High_Water (T)'Old, Pages_Held (T)'Old, Owner (T)'Old,
-                   Limit (T)'Old)
-                and then Valid (T);
-
-    -- An entry in flight comes back: Live again under the same handle.
-    procedure Restore (T : in out Table; H : Handle; OK : out Boolean)
-    with
-        Pre  => Valid (T),
-        Post => State_Changed
-                  (T, H, OK, Travelling, Live, Current,
-                   Model (T)'Old, Check (T, H)'Old, Live_Count (T)'Old,
-                   High_Water (T)'Old, Pages_Held (T)'Old, Owner (T)'Old,
-                   Limit (T)'Old)
-                and then Valid (T);
-
-    function Settled
-      (T         : Table;
-       H         : Handle;
-       OK        : Boolean;
-       Old_Model : Model_Array;
-       Old_Check : Handle_Check;
-       Old_Live  : Slot_Count;
-       Old_High  : Slot_Count;
-       Old_Pages : Page_Count;
-       Old_Owner : Unsigned_64;
-       Old_Limit : Handle_Limit) return Boolean
-    is
-      (OK = (Old_Check = Travelling)
-       and then High_Water (T) = Old_High
-       and then Pages_Held (T) = Old_Pages
-       and then Owner (T) = Old_Owner and then Limit (T) = Old_Limit
-       and then
-       (if OK then
-           Names_Slot (H)
-           and then Vacated (Old_Model, Model (T), Slot_Of (H), Closed)
-           and then Old_Live > 0
-           and then Live_Count (T) = Old_Live - 1
-           and then Check (T, H) = Stale
-        else Unchanged (Old_Model, Model (T))
-             and then Live_Count (T) = Old_Live))
-    with Ghost;
-
-    -- An entry in flight arrived elsewhere: it leaves this table, as Close
-    -- (the handle is Stale; the slot is reused or retired).
-    procedure Settle (T : in out Table; H : Handle; OK : out Boolean)
-    with
-        Pre  => Valid (T),
-        Post => Settled
-                  (T, H, OK, Model (T)'Old, Check (T, H)'Old,
-                   Live_Count (T)'Old, High_Water (T)'Old, Pages_Held (T)'Old,
-                   Owner (T)'Old, Limit (T)'Old)
-                and then Valid (T);
-
-
     -- Bind (IPC-013 H1, review HC-2): occupied slot S is bound to the
     -- holder from now on; nothing else changes. The kernel binds under the
     -- holder's table lock in the same critical section as the lookup
     -- that authorises the use (a map, a route, a reservation, a
     -- registration), and Capability_Transfer checks it under the same lock
-    -- when it stages a move: a handle is bound or in flight, never both
-    -- in a way that lets the use and the move both happen.
+    -- when a meeting moves it: the use and the move never both happen.
     function Bound_Set (Before, After : Model_Array; S : Slot_Index) return Boolean is
       (After (S) = (Before (S) with delta Bound => True)
        and then (for all J in Slot_Index =>

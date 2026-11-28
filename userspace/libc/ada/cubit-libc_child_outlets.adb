@@ -132,8 +132,8 @@ package body CuBit.Libc_Child_Outlets is
       begin
          Area (1 .. Program'Length) := Program;
          Label := Unsigned_32 (CuBit.Kernel_Calls.Call
-           (Call_Via_Endpoint_Capability, Process_Manager_Handle,
-            Unsigned_64 (To_Integer (M'Address)), CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
+           (Call_Endpoint, Process_Manager_Handle,
+            Unsigned_64 (To_Integer (M'Address)), 0, CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
          if Label /= Reply_OK or else M.Words (0) not in 1 .. PD.Maximum_Descriptor_Bytes then
             return;
          end if;

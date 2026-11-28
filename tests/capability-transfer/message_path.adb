@@ -14,209 +14,48 @@ package body Message_Path with SPARK_Mode is
       end if;
    end Bind_If_Current;
 
-   procedure Interfere
-     (From    : in out T.Table;
-      Entries : Entry_Array;
-      N       : Handle_Count;
-      How     : Interference;
-      Other   : Capabilities.Capability)
-   is
-      Old_Model : constant T.Model_Array := T.Model (From) with Ghost;
-      Old_High  : constant T.Slot_Count := T.High_Water (From) with Ghost;
-   begin
-      case How is
-         when None =>
-            pragma Assert
-              (for all K in 1 .. N =>
-                 (if Entries (K).Mode = Move
-                  then T.Same_But_Link
-                         (T.Model (From) (M.Slot_Of (Entries (K))),
-                          Old_Model (M.Slot_Of (Entries (K))))));
-         when Sibling_Stage =>
-            --  The same handles sent again: every move is in flight, so
-            --  the batch is refused (or, with no move in it, stages copies
-            --  only, which change no entry).
-            declare
-               Items  : Bundle;
-               Result : M.Check_Result;
-            begin
-               M.Stage (From, Entries, N, Items, Result);
-               pragma Assert (Items.Count = (if Result.OK then N else 0));
-               if Result.OK then
-                  pragma Assert (for all K in 1 .. N => Entries (K).Mode /= Move);
-                  pragma Assert
-                    (for all K in 1 .. N =>
-                       (if Entries (K).Mode = Move
-                        then T.Same_But_Link
-                               (T.Model (From) (M.Slot_Of (Entries (K))),
-                                Old_Model (M.Slot_Of (Entries (K))))));
-               else
-                  pragma Assert (T.Unchanged (Old_Model, T.Model (From)));
-                  pragma Assert
-                    (for all K in 1 .. N =>
-                       (if Entries (K).Mode = Move
-                        then T.Model (From) (M.Slot_Of (Entries (K))) =
-                             Old_Model (M.Slot_Of (Entries (K)))));
-                  pragma Assert
-                    (for all K in 1 .. N =>
-                       (if Entries (K).Mode = Move
-                        then T.Same_But_Link
-                               (T.Model (From) (M.Slot_Of (Entries (K))),
-                                Old_Model (M.Slot_Of (Entries (K))))));
-               end if;
-            end;
-         when Sibling_Close =>
-            if N >= 1 then
-               declare
-                  Removed : T.Remove_Result;
-               begin
-                  --  Refused for a move (Travelling); a copy's source may go.
-                  T.Close (From, T.From_Word (Entries (1).Source), Removed);
-                  if Removed.Check = T.Current then
-                     --  Closed: so not a move, and in no move's slot.
-                     pragma Assert (Entries (1).Mode /= Move);
-                     pragma Assert
-                       (for all K in 1 .. N =>
-                          (if Entries (K).Mode = Move
-                           then M.Slot_Of (Entries (K)) /= M.Slot_Of (Entries (1))));
-                     pragma Assert
-                       (for all K in 1 .. N =>
-                          (if Entries (K).Mode = Move
-                           then T.Same_But_Link
-                                  (T.Model (From) (M.Slot_Of (Entries (K))),
-                                   Old_Model (M.Slot_Of (Entries (K))))));
-                  else
-                     pragma Assert (T.Unchanged (Old_Model, T.Model (From)));
-                     pragma Assert
-                       (for all K in 1 .. N =>
-                          (if Entries (K).Mode = Move
-                           then T.Model (From) (M.Slot_Of (Entries (K))) =
-                                Old_Model (M.Slot_Of (Entries (K)))));
-                     pragma Assert
-                       (for all K in 1 .. N =>
-                          (if Entries (K).Mode = Move
-                           then T.Same_But_Link
-                                  (T.Model (From) (M.Slot_Of (Entries (K))),
-                                   Old_Model (M.Slot_Of (Entries (K))))));
-                  end if;
-               end;
-            end if;
-         when Sibling_Bind =>
-            if N >= 1 then
-               declare
-                  Bound : Boolean;
-               begin
-                  Bind_If_Current (From, Entries (1).Source, Bound);
-                  if Bound then
-                     pragma Assert (Entries (1).Mode /= Move);
-                     pragma Assert
-                       (for all K in 1 .. N =>
-                          (if Entries (K).Mode = Move
-                           then M.Slot_Of (Entries (K)) /= M.Slot_Of (Entries (1))));
-                     pragma Assert
-                       (for all K in 1 .. N =>
-                          (if Entries (K).Mode = Move
-                           then T.Model (From) (M.Slot_Of (Entries (K))) =
-                                Old_Model (M.Slot_Of (Entries (K)))));
-                     pragma Assert
-                       (for all K in 1 .. N =>
-                          (if Entries (K).Mode = Move
-                           then T.Same_But_Link
-                                  (T.Model (From) (M.Slot_Of (Entries (K))),
-                                   Old_Model (M.Slot_Of (Entries (K))))));
-                  end if;
-               end;
-            end if;
-         when Sibling_Insert =>
-            declare
-               Inserted : T.Insert_Result;
-            begin
-               T.Insert (From, Other, Inserted);
-               if Inserted.Status = T.Opened then
-                  pragma Assert
-                    (for all K in 1 .. N =>
-                       (if Entries (K).Mode = Move
-                        then T.Occupied (Old_Model (M.Slot_Of (Entries (K))))
-                             and then M.Slot_Of (Entries (K)) /=
-                                      T.Slot_Of (Inserted.Opened_Handle)));
-                  pragma Assert
-                    (for all K in 1 .. N =>
-                       (if Entries (K).Mode = Move
-                        then T.Model (From) (M.Slot_Of (Entries (K))) =
-                             Old_Model (M.Slot_Of (Entries (K)))));
-                  pragma Assert
-                    (for all K in 1 .. N =>
-                       (if Entries (K).Mode = Move
-                        then T.Same_But_Link
-                               (T.Model (From) (M.Slot_Of (Entries (K))),
-                                Old_Model (M.Slot_Of (Entries (K))))));
-               else
-                  pragma Assert (T.Unchanged (Old_Model, T.Model (From)));
-                  pragma Assert
-                    (for all K in 1 .. N =>
-                       (if Entries (K).Mode = Move
-                        then T.Model (From) (M.Slot_Of (Entries (K))) =
-                             Old_Model (M.Slot_Of (Entries (K)))));
-                  pragma Assert
-                    (for all K in 1 .. N =>
-                       (if Entries (K).Mode = Move
-                        then T.Same_But_Link
-                               (T.Model (From) (M.Slot_Of (Entries (K))),
-                                Old_Model (M.Slot_Of (Entries (K))))));
-               end if;
-            end;
-      end case;
-      pragma Assert (T.High_Water (From) >= Old_High);
-      pragma Assert
-        (for all K in 1 .. N =>
-           (if Entries (K).Mode = Move
-            then T.Same_But_Link
-                   (T.Model (From) (M.Slot_Of (Entries (K))), Old_Model (M.Slot_Of (Entries (K))))));
-   end Interfere;
-
-   procedure Send_Then_End
+   procedure Meet
      (From, To : in out T.Table;
       Entries  : Entry_Array;
       N        : Handle_Count;
-      How      : Ending;
-      Between  : Interference;
+      Before   : Interference;
       Other    : Capabilities.Capability;
       Handles  : out M.Handle_Array;
-      Staged   : out Boolean;
-      Arrived  : out Boolean)
+      Met      : out Boolean)
    is
       Items  : Bundle;
-      Result : M.Check_Result;
-      Took   : M.Install_Result;
+      Result : M.Direct_Result;
    begin
-      Handles := [others => No_Handle];
-      Arrived := False;
-      M.Stage (From, Entries, N, Items, Result);
-      Staged := Result.OK;
-      if not Staged then
-         --  Refused: nothing moved; every handle is where it was.
-         return;
-      end if;
-      --  In flight: in the sender only.
-      pragma Assert (All_Once (From, To, Entries, N, Handles, False));
-      --  Another thread of the sender acts meanwhile.
-      Interfere (From, Entries, N, Between, Other);
-      pragma Assert (All_Once (From, To, Entries, N, Handles, False));
-      case How is
-         when Take_Attempted =>
-            M.Take (From, To, Entries, N, Items, Handles, Took);
-            if Took.Status = M.Installed then
-               Arrived := True;
-               --  Arrived: in the receiver only.
-               pragma Assert (All_Once (From, To, Entries, N, Handles, True));
-            else
-               pragma Assert (All_Once (From, To, Entries, N, Handles, False));
-               M.Restore_Moves (From, Entries, N);
-            end if;
-         when Not_Taken =>
-            M.Restore_Moves (From, Entries, N);
+      --  Another thread of the sender, before the meeting.
+      case Before is
+         when None =>
+            null;
+         when Sibling_Close =>
+            declare
+               Removed : T.Remove_Result;
+            begin
+               T.Close (From, T.From_Word (Entries (1).Source), Removed);
+            end;
+         when Sibling_Bind =>
+            declare
+               Bound : Boolean;
+            begin
+               Bind_If_Current (From, Entries (1).Source, Bound);
+            end;
+         when Sibling_Insert =>
+            declare
+               Opened : T.Insert_Result;
+            begin
+               T.Insert (From, Other, Opened);
+            end;
       end case;
-   end Send_Then_End;
+      --  The meeting: both tables locked, one step.
+      M.Transfer_Direct (From, To, Entries, N, Handles, Items, Result);
+      Met := Result.Status = M.Transferred;
+      if not Met then
+         Handles := [others => No_Handle];
+      end if;
+   end Meet;
 
    procedure Reply_Then_Use
      (Replier, Requester, Third : in out T.Table;
@@ -260,22 +99,17 @@ package body Message_Path with SPARK_Mode is
             declare
                Onward_Entries : Entry_Array := No_Entries;
                Onward_Items   : Bundle;
-               Staged         : M.Check_Result;
-               Took           : M.Install_Result;
+               Moved          : M.Direct_Result;
             begin
                Onward_Entries (1) := (Source => T.To_Word (Handles (1)), others => <>);
                pragma Assert (Onward_Entries (1).Mode = Move);
-               M.Stage (Requester, Onward_Entries, 1, Onward_Items, Staged);
-               if Staged.OK then
-                  M.Take (Requester, Third, Onward_Entries, 1, Onward_Items, Forwarded, Took);
-                  if Took.Status = M.Installed then
-                     Onward := True;
-                     pragma Assert
-                       (T.Check (Requester, Acted_On (Step, Handles (1))) = T.Stale);
-                     pragma Assert (T.Check (Third, Forwarded (1)) = T.Current);
-                  else
-                     M.Restore_Moves (Requester, Onward_Entries, 1);
-                  end if;
+               M.Transfer_Direct (Requester, Third, Onward_Entries, 1, Forwarded,
+                                  Onward_Items, Moved);
+               if Moved.Status = M.Transferred then
+                  Onward := True;
+                  pragma Assert
+                    (T.Check (Requester, Acted_On (Step, Handles (1))) = T.Stale);
+                  pragma Assert (T.Check (Third, Forwarded (1)) = T.Current);
                end if;
             end;
       end case;
@@ -287,39 +121,29 @@ package body Message_Path with SPARK_Mode is
       Bind_First : Boolean;
       Handles    : out M.Handle_Array;
       Bound      : out Boolean;
-      Staged     : out Boolean;
       Arrived    : out Boolean)
    is
       Entries : Entry_Array := No_Entries;
       Items   : Bundle;
-      Result  : M.Check_Result;
-      Took    : M.Install_Result;
+      Result  : M.Direct_Result;
    begin
-      Handles := [others => No_Handle];
       Bound := False;
-      Arrived := False;
       Entries (1) := (Source => Word, others => <>);
       pragma Assert (Entries (1).Mode = Move);
       if Bind_First then
          Bind_If_Current (From, Word, Bound);
       end if;
-      M.Stage (From, Entries, 1, Items, Result);
-      Staged := Result.OK;
-      if not Staged then
+      M.Transfer_Direct (From, To, Entries, 1, Handles, Items, Result);
+      Arrived := Result.Status = M.Transferred;
+      if not Arrived then
          return;
       end if;
-      --  Staged, so it was not bound first; the bind now finds it in
-      --  flight and binds nothing.
+      --  Moved, so it was not bound first; the bind now finds it gone from
+      --  this table and binds nothing.
       pragma Assert (not Bound);
       if not Bind_First then
          Bind_If_Current (From, Word, Bound);
          pragma Assert (not Bound);
-      end if;
-      M.Take (From, To, Entries, 1, Items, Handles, Took);
-      if Took.Status = M.Installed then
-         Arrived := True;
-      else
-         M.Restore_Moves (From, Entries, 1);
       end if;
    end Bind_And_Send;
 

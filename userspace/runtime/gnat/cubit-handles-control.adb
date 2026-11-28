@@ -164,8 +164,8 @@ package body CuBit.Handles.Control is
       Msg.words (PL.Capacity_Word) := Bytes;
       --  The one Call: the kernel resolves the handle, writes the entries
       --  into Buffer and answers in Msg.
-      Result := K.Call (K.Call_Via_Endpoint, K.Word (Authority), Address_Word (Msg'Address),
-                        CuBit.Messages.Wait_Forever);
+      Result := K.Call (K.Call_Endpoint, K.Word (Authority), Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
       if Result = 0 or else Result = Unsigned_64'Last
         or else Msg.tag.label /= PL.Operation'Enum_Rep (PL.List)
         or else Msg.tag.length /= PL.Reply_Words

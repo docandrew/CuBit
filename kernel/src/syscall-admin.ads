@@ -26,30 +26,11 @@ is
                             arg0, arg1, arg2 : Unsigned_64;
                             retval     : out Unsigned_64);
 
-    procedure handleCapSend (callerPID : Process.ProcessID;
-                             arg0, arg1, arg2, arg3,
-                             arg4, arg5, arg6 : Unsigned_64;
-                             retval     : out Unsigned_64);
-
-    procedure handleCapCall (callerPID  : Process.ProcessID;
-                             arg0, arg1, arg2 : Unsigned_64;
-                             retval     : out Unsigned_64);
-
-    -- CALL_WITH_HANDLES (IPC-013 H1): arg0 = endpoint handle, arg1 =
-    -- message address (the reply comes back there), arg2 = address of a
-    -- Capability_ABI.Transfer_List (the handles sent; the reply's handle
-    -- words come back in it), arg3 = deadline. The reply tag, or NULL_TAG
-    -- when the endpoint or the list is refused (the list says why).
-    procedure handleCallWithHandles (callerPID : Process.ProcessID;
-                                     arg0, arg1, arg2, arg3 : Unsigned_64;
-                                     retval : out Unsigned_64);
 
     procedure handleCapSubmit (arg0, arg1, arg2, arg3,
                                arg4, arg5, arg6 : Unsigned_64;
                                retval     : out Unsigned_64);
 
-    procedure handleReplyWait (arg0, arg1 : Unsigned_64;
-                               retval     : out Unsigned_64);
 
     -- INSPECT_CAPABILITY: arg0 = a handle in the caller's table, arg1 =
     -- address of a Capability_ABI.Inspection. 0, or a refusal code.
@@ -155,11 +136,6 @@ is
     procedure handlePublish (callerPID  : Process.ProcessID;
                              arg0, arg1 : Unsigned_64;
                              retval     : out Unsigned_64);
-
-    -- MOVE_REPLY_CAPABILITY: the calling thread's current reply authority
-    -- becomes a kernel-placed CAP_REPLY handle (returned), or a refusal.
-    procedure handleSaveReplyCap (callerPID : Process.ProcessID;
-                                   retval    : out Unsigned_64);
 
     -- KILL: arg0 = target identity, arg1 = a process handle with
     -- RIGHT_WRITE for it.

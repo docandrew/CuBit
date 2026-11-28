@@ -10263,8 +10263,10 @@ wait-check: Now on completions, empty PASS
 wait-check: Now on readiness, nothing ready PASS
 wait-check: Now on a futex word holding another value PASS
 wait-check: Now on a futex word holding the value PASS
-wait-check: Now on an offered capability, no call PASS
-wait-check: a messages deadline expires PASS
+wait-check: the retired offered form refused PASS
+wait-check: the retired messages form refused PASS
+wait-check: the retired requests form refused PASS
+wait-check: a receive deadline expires PASS
 wait-check: a readiness deadline expires PASS
 wait-check: the timer sleeps until its instant PASS
 wait-check: requests counter moved by one PASS
@@ -10774,19 +10776,28 @@ ipctest-client: handles all-or-nothing PASS
 ipctest-client: handles named-twice PASS
 ipctest-client: handles move PASS
 ipctest-client: handles reply-move PASS
-ipctest-client: handles not-taken-kept PASS
-ipctest-client: handles deadline-kept PASS
+ipctest-client: handles not-taken-moved PASS
+ipctest-client: handles not-taken-back PASS
+ipctest-client: handles deadline-moved PASS
 ipctest-client: handles deadline-late-refused PASS
-ipctest-client: handles saved-reply-kept PASS
+ipctest-client: handles deadline-back PASS
+ipctest-client: handles saved-reply-moved PASS
+ipctest-client: handles saved-reply-back PASS
+ipctest-client: handles capacity-none PASS
+ipctest-client: handles receive-refuses-kept PASS
+ipctest-client: handles capacity-all PASS
+ipctest-client: handles pause PASS
+ipctest-client: handles waiting-deadline-kept PASS
 ipctest-client: handles refused-kept PASS
 ipctest-client: handles zero-label-answered PASS
 ipctest-client: handles zero-label-back PASS
-ipctest-client: handles refused-take-kept PASS
+ipctest-client: handles refused-take-moved PASS
+ipctest-client: handles refused-take-back PASS
 ipctest-client: handles bound-refused PASS
 ipctest-client: handles async-exit-not-delivered PASS
 ipctest-departing: 4 calls with handle lists in flight
 ipctest-client: activity target death wake PASS
-ipctest-client: handles server-death-kept PASS
+ipctest-client: handles server-death-moved PASS
 TEST: PASS async-ipc
 "
         # Review MC-2: a process that ends with threads in calls gives back

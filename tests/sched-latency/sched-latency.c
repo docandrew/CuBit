@@ -750,7 +750,9 @@ static void run_wake(struct result *r)
  * (userspace/apps/bench-ipc-*). */
 #include "startup.h"
 /* With a deadline (docs/ipc-fastpath.md, "Call deadlines"): none here. */
-#define SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY 128
+/* CALL (IPC revision 2, S2; shared/capabilities/endpoint_abi.ads): the
+ * handle, the message, a Transfer_List (0), the deadline. */
+#define SYSCALL_CALL 152
 #define WAIT_FOREVER (~0ul)
 #define OP_BENCH_ECHO 0x0910
 #define REPLY_OK 0xF000
@@ -766,10 +768,11 @@ struct message {
 };
 
 static unsigned long cubit_call(unsigned long n, unsigned long a, unsigned long b,
-	unsigned long c)
+	unsigned long c, unsigned long d)
 {
 	unsigned long ret;
-	__asm__ __volatile__ ("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c)
+	register unsigned long r10 __asm__("r10") = d;
+	__asm__ __volatile__ ("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10)
 		: "rcx", "r11", "memory");
 	return ret;
 }
@@ -783,8 +786,8 @@ static int echo(uint64_t value)
 		ipc_test = cubit_startup_ipc_test();
 	if (!cubit_endpoint_present(ipc_test))
 		return 0;
-	unsigned long tag = cubit_call(SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY,
-		ipc_test.opaque, (unsigned long)&m, WAIT_FOREVER);
+	unsigned long tag = cubit_call(SYSCALL_CALL,
+		ipc_test.opaque, (unsigned long)&m, 0, WAIT_FOREVER);
 	return tag != (unsigned long)-1 && (uint32_t)tag == REPLY_OK &&
 		m.words[0] == value && m.words[1] == (value ^ XOR_MAGIC);
 }

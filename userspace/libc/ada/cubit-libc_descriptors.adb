@@ -3,6 +3,7 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Endpoint_ABI;
 with Wait_ABI;
 with Notification_ABI;
 with Ada.Unchecked_Conversion;
@@ -544,7 +545,7 @@ package body CuBit.Libc_Descriptors is
       loop
          M := (others => <>);
          From := CuBit.Kernel_Calls.Call
-           (K.Wait, Wait_ABI.Messages_Sources, Wait_ABI.Forever, Value_Of (M'Address));
+           (K.Reply_Recv, 0, 0, 0, Value_Of (M'Address), 0, Endpoint_ABI.Forever, 0);
          --  Receive takes events too: a child's exit goes to waitpid's
          --  bookkeeping (it would otherwise be lost to the stream handler),
          --  and a control message is taken there (CuBit.Libc_Process).
@@ -562,7 +563,13 @@ package body CuBit.Libc_Descriptors is
             --  A request this libc does not serve is refused, never left
             --  waiting for a reply that would not come.
             if Ignore = 0 and then From /= 0 then
-               Ignore_Refused := CuBit.Kernel_Calls.Call (K.Reply, From, Unsigned_64 (K.Reply_Error));
+               declare
+                  Refused : aliased K.Message := (Label => K.Reply_Error, others => <>);
+               begin
+                  Ignore_Refused := CuBit.Kernel_Calls.Call
+                    (K.Reply_Recv, From, Value_Of (Refused'Address), 0, 0, 0,
+                     Endpoint_ABI.Now, 0);
+               end;
             end if;
          end if;
          exit when False;                --  the thread serves until exit

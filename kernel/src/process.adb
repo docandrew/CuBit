@@ -60,6 +60,7 @@ with Process.Wait_Timers;
 with VM_Objects;
 with Process.DMA;
 with Process.IPC;
+with Endpoints;
 with Process.Reports;
 with Process.Teardown;
 with Process.Owned_Memory;
@@ -545,6 +546,9 @@ package body Process is
         Spinlocks.enterCriticalSection (lock);
         proctab(pid).admitted := True;
         mailtab(pid).closed := False;
+        -- Its default endpoint opens with it (the previous life's was
+        -- drained when that life retired its mailbox).
+        Endpoints.Reopen (Endpoints.Endpoint (pid));
         IPC.openNotices (pid);
         Spinlocks.exitCriticalSection (lock);
         Spinlocks.exitCriticalSection (mailtab(pid).lock);
@@ -1164,12 +1168,6 @@ package body Process is
         proctab(pid).pgTable := pid;
 
         mailtab(pid).recvQueue := (
-            lock => <>,
-            head => NO_THREAD,
-            tail => NO_THREAD
-        );
-
-        mailtab(pid).sendQueue := (
             lock => <>,
             head => NO_THREAD,
             tail => NO_THREAD
@@ -2074,6 +2072,9 @@ package body Process is
             expectedGeneration = generationOf (pid))
         then
             mailtab(pid).closed := True;
+            -- No caller waits at its endpoint from now on; retireMailboxes
+            -- wakes the ones waiting, Ended.
+            Endpoints.Close (Endpoints.Endpoint (pid));
             -- A fault in any thread ends the process: stop every thread.
             declare
                 t : ThreadID := mainThreadOf (pid);

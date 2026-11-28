@@ -26,8 +26,8 @@ package body CuBit.Handles.VMs is
       Msg.tag.label := Unsigned_32 (Label);
       Msg.tag.length := 4;
       Msg.words := [W0, W1, W2, W3];
-      Result := K.Call (K.Call_Via_Endpoint, Word, Address_Word (Msg'Address),
-                        CuBit.Messages.Wait_Forever);
+      Result := K.Call (K.Call_Endpoint, Word, Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
       Readable := Result /= 0 and then Result /= Unsigned_64'Last and then Msg.tag.length = 4;
    end Raw;
 

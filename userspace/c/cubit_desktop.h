@@ -61,8 +61,8 @@ static inline int cubit_desktop_attach_buffer(cubit_endpoint desktop,
     message.words[2] = (uint64_t)generation;
     message.words[3] = (uint64_t)width | ((uint64_t)height << 16) |
                        ((uint64_t)pitch << 32);
-    if (syscall3(SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY, desktop.opaque,
-                 &message, CUBIT_WAIT_FOREVER) == -1 || message.tag.label != 0x0814 ||
+    if (syscall4(SYSCALL_CALL, desktop.opaque, &message, 0,
+                 CUBIT_WAIT_FOREVER) == -1 || message.tag.label != 0x0814 ||
         message.tag.length != 1 || message.words[0] != 0)
         return -1;
     return 0;

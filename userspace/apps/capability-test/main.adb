@@ -31,6 +31,8 @@ with CuBit.Handles.Control;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Startup;
 with CuBit.Kernel_ABI;
+with CuBit.Kernel_Calls;
+with Endpoint_ABI;
 with CuBit.Metric_Outlet;
 with CuBit.Startup_State;
 with CuBit.Startup_Tables;
@@ -275,9 +277,9 @@ begin
       --  null label (as an authorityless one does below), or the error word.
       Label_Mask : constant Unsigned_64 := 16#FFFF_FFFF#;
       Answer : constant Unsigned_64 :=
-        syscall (CuBit.Kernel_ABI.Call_Via_Endpoint_Capability,
+        syscall (CuBit.Kernel_ABI.Call_Endpoint,
                  Self_Word + Generation_Step,
-                 Address_Number (Forged_Call'Address), Wait_Forever);
+                 Address_Number (Forged_Call'Address), 0, Wait_Forever);
    begin
       Check (Answer = ERROR_RESULT
              or else (Answer and Label_Mask) = Unsigned_64 (NULL_TAG.label),
@@ -432,10 +434,8 @@ begin
             Sent.tag.protocol := Value;
             Delivered := Delivered
               and then capSubmit (Self, Sent, NO_COMPLETION_TOKEN)
-              and then CuBit.Waits.Wait
-                         (Wait_ABI.Messages_Sources, Wait_ABI.Now,
-                          Unsigned_64 (System.Storage_Elements.To_Integer (Kept'Address)))
-                       not in 0 | Wait_ABI.Nothing
+              and then CuBit.Handles.IPC.Receive_Request (Kept, 0)
+                       not in 0 | Endpoint_ABI.Nothing
               and then Kept.tag.label = Probe_Label
               and then Kept.tag.protocol = Value
               and then Kept.tag.ipc = No_IPC_Flags;
@@ -480,22 +480,21 @@ begin
             Queued := capSubmit (Self, Pending, NO_COMPLETION_TOKEN);
             Check (Queued, "probe queued to itself (" & Name (P) & ")");
          end;
-         Check (CuBit.Waits.Wait (Wait_ABI.Messages_Sources, Wait_ABI.Now, Pointers (P))
-                  = Wait_ABI.Unsupported_Form,
+         Check (CuBit.Kernel_Calls.Call
+                  (CuBit.Kernel_ABI.Reply_Recv, 0, 0, 0, Pointers (P), 0, Endpoint_ABI.Now, 0)
+                  = Unsigned_64'Last,
                 "receive into a " & Name (P) & " address refused");
          declare
             Kept : aliased Message := NULL_MESSAGE;
          begin
-            Check (CuBit.Waits.Wait
-                     (Wait_ABI.Messages_Sources, Wait_ABI.Now,
-                      Unsigned_64 (System.Storage_Elements.To_Integer (Kept'Address)))
-                     not in 0 | Wait_ABI.Nothing
+            Check (CuBit.Handles.IPC.Receive_Request (Kept, 0)
+                     not in 0 | Endpoint_ABI.Nothing
                    and then Kept.tag.label = Probe_Label,
                    "the refused message was kept (" & Name (P) & ")");
          end;
          --  Through the real self endpoint, so only the pointer is wrong.
-         Check (syscall (CuBit.Kernel_ABI.Call_Via_Endpoint_Capability,
-                         Self_Word, Pointers (P), Wait_Forever) = Error,
+         Check (syscall (CuBit.Kernel_ABI.Call_Endpoint,
+                         Self_Word, Pointers (P), 0, Wait_Forever) = Error,
                 "call from a " & Name (P) & " address refused");
          Check (CuBit.Waits.Wait (Wait_ABI.Completions_Sources, Wait_ABI.Forever, Pointers (P), 1, 0)
                   = Wait_ABI.Unsupported_Form,
@@ -517,13 +516,15 @@ begin
    Check (Refused_As (32, ABI.Invalid_Handle),
           "mint denial leaves the old slot number empty");
 
-   --  A capability is taken only where one was offered, while answering
-   --  that call: with no call from procmgr in hand, nothing is taken.
+   --  A capability is taken only from what a request brought, in the
+   --  receive that took it (IPC revision 2, S2: the meeting placed it):
+   --  with no request from procmgr received, nothing came, so nothing is
+   --  taken (Not_Accepted).
    declare
       Taken : constant IPC.Carried := IPC.Carried_At (IPC.Take_Offered (Process_Manager, 1), 1);
       Self_Taken : constant IPC.Carried := IPC.Carried_At (IPC.Take_Offered (Own_Process, 1), 1);
    begin
-      Check (Taken.Kind = IPC.Refused and then Taken.Why = ABI.Not_Permitted,
+      Check (Taken.Kind = IPC.Refused and then Taken.Why = ABI.Not_Accepted,
              "no offer taken without a call to answer");
       Check (Self_Taken.Kind = IPC.Refused, "no offer taken from itself");
    end;

@@ -28,6 +28,7 @@ with Syscall.Memory;
 with Syscall.Processes;
 with Syscall.Admin;
 with Syscall.Waits;
+with Syscall.Calls;
 with TextIO; use TextIO;
 with Time;
 with Trace;
@@ -36,6 +37,7 @@ with x86;
 with Build;
 with Boot_Timeline;
 with Boot_Timeline_Layout;
+with Endpoint_ABI;
 with Wait_ABI;
 with Wait_Policy;
 with Futex_ABI;
@@ -145,7 +147,6 @@ package body Syscall is
             when 127  => number := SYSCALL_SEND_CONTROL;
             when 118  => number := SYSCALL_YIELD;
             when 12   => number := SYSCALL_WRITE;
-            when 18   => number := SYSCALL_REPLY;
             when 19   => number := SYSCALL_SEND_EVENT;
             when 29   => number := SYSCALL_MAPFB;
             when 30   => number := SYSCALL_INP8;
@@ -154,25 +155,20 @@ package body Syscall is
             when 33   => number := SYSCALL_OUTP16;
             when 36   => number := SYSCALL_INP32;
             when 37   => number := SYSCALL_OUTP32;
-            when 129  => number := SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY;
-            when 128  => number := SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY;
             when 130  => number := SYSCALL_ALLOCATE_DEVICE_VECTORS;
             when 131  => number := SYSCALL_RELEASE_DEVICE_VECTORS;
             when 132  => number := SYSCALL_READ_DEVICE_VECTOR;
             when 135  => number := SYSCALL_PUBLISH;
             when 137  => number := SYSCALL_CLOSE_HANDLE;
             when 138  => number := SYSCALL_INSTALL_CAPABILITY;
-            when 139  => number := SYSCALL_REPLY_WITH_HANDLES;
-            when 140  => number := SYSCALL_CALL_WITH_HANDLES;
             when 143  => number := SYSCALL_DERIVE_CAPABILITY;
             when Wait_ABI.System_Call_Number => number := SYSCALL_WAIT;
             when Notification_ABI.Wait_System_Call => number := SYSCALL_WAIT_ONE;
             when Notification_ABI.Wake_System_Call => number := SYSCALL_WAKE;
+            when Endpoint_ABI.Call_Number => number := SYSCALL_CALL;
+            when Endpoint_ABI.Send_Number => number := SYSCALL_SEND;
+            when Endpoint_ABI.Reply_Recv_Number => number := SYSCALL_REPLY_RECV;
             when 42   => number := SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY;
-            when 48   => number := SYSCALL_REPLY_WAIT;
-            when 51   => number := SYSCALL_MOVE_REPLY_CAPABILITY;
-            when 52   =>
-                number := SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY;
             when 60   => number := SYSCALL_SPAWN;
             when 70   => number := SYSCALL_MAP_DEVICE;
             when 73   => number := SYSCALL_RESUME;
@@ -300,17 +296,18 @@ package body Syscall is
             case syscallNum is
                 -- Entering a receive: the first one after registration is
                 -- the process's Ready (its request loop).
-                when SYSCALL_REPLY_WAIT =>
-                    Boot_Timeline.Note_Event
-                      (Natural (Process.processOf (caller)),
-                       Boot_Timeline.Received);
-                    waitKind := Boot_Timeline_Layout.Receive;
+                when SYSCALL_REPLY_RECV =>
+                    if arg3 /= 0 then
+                        Boot_Timeline.Note_Event
+                          (Natural (Process.processOf (caller)),
+                           Boot_Timeline.Received);
+                        waitKind := Boot_Timeline_Layout.Receive;
+                    end if;
                 -- Entering a receive: the first one after registration is
                 -- the process's Ready (its request loop).
                 when SYSCALL_WAIT =>
                     case Wait_Policy.Decide (arg0, arg1, arg3, arg4) is
-                        when Wait_Policy.Messages_Forever | Wait_Policy.Messages_Until
-                           | Wait_Policy.Ready | Wait_Policy.Ready_Word =>
+                        when Wait_Policy.Ready | Wait_Policy.Ready_Word =>
                             Boot_Timeline.Note_Event
                               (Natural (Process.processOf (caller)),
                                Boot_Timeline.Received);
@@ -467,14 +464,6 @@ package body Syscall is
                 Memory.handleMapFB (
                     Process.processOf (caller), arg0, retval);
 
-            when SYSCALL_REPLY =>
-                IPC.handleReply (
-                    arg0, arg1, arg2, arg3, arg4, arg5, retval);
-
-            when SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY =>
-                IPC.handleReplyCap (
-                    arg0, arg1, arg2, arg3, arg4, arg5, retval);
-
             when SYSCALL_SEND_EVENT =>
                 IPC.handleSendEvent (
                     Process.processOf (caller),
@@ -527,10 +516,6 @@ package body Syscall is
                     Process.processOf (caller), syscallNum,
                     arg0, arg1, arg2, retval);
 
-            when SYSCALL_MOVE_REPLY_CAPABILITY =>
-                Admin.handleSaveReplyCap (
-                    Process.processOf (caller), retval);
-
             when SYSCALL_CLOSE_HANDLE =>
                 Admin.handleCloseHandle (
                     Process.processOf (caller), arg0, retval);
@@ -558,29 +543,23 @@ package body Syscall is
             when SYSCALL_WAKE =>
                 Waits.handleWake (arg0, arg1, arg2, retval);
 
-            when SYSCALL_REPLY_WITH_HANDLES =>
-                IPC.handleReplyWithHandles (
+            -- The meetings (Endpoint_ABI): Call, Send, ReplyRecv.
+            when SYSCALL_CALL =>
+                Calls.handleCall (
                     Process.processOf (caller), arg0, arg1, arg2, arg3, retval);
 
-            when SYSCALL_CALL_WITH_HANDLES =>
-                Admin.handleCallWithHandles (
+            when SYSCALL_SEND =>
+                Calls.handleSend (
                     Process.processOf (caller), arg0, arg1, arg2, arg3, retval);
 
-            when SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY =>
-                Admin.handleCapSend (
+            when SYSCALL_REPLY_RECV =>
+                Calls.handleReplyRecv (
                     Process.processOf (caller),
                     arg0, arg1, arg2, arg3, arg4, arg5, arg6, retval);
-
-            when SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY =>
-                Admin.handleCapCall (
-                    Process.processOf (caller), arg0, arg1, arg2, retval);
 
             when SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY =>
                 Admin.handleCapSubmit (
                     arg0, arg1, arg2, arg3, arg4, arg5, arg6, retval);
-
-            when SYSCALL_REPLY_WAIT =>
-                Admin.handleReplyWait (arg0, arg1, retval);
 
             when SYSCALL_SPAWN =>
                 Processes.handleSpawn (

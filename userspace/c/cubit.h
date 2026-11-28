@@ -55,19 +55,18 @@ typedef long                ssize_t;
 #define SYSCALL_SBRK            8
 #define SYSCALL_WRITE           12
 
-/* IPC - Synchronous */
-#define SYSCALL_REPLY           18
+/* Events (until IPC revision 2's S3) */
 #define SYSCALL_SEND_EVENT      19
 
 /* Waiting: the one WAIT call (ABI-002 slice 2, shared/capabilities/
- * wait_abi.ads): receive, the polls, completions, sleep, futex wait and the
- * readiness wait. Its Sources bits, forms and results are Wait_ABI's. */
+ * wait_abi.ads): the event poll, completions, sleep, futex wait and the
+ * readiness wait. Its Sources bits, forms and results are Wait_ABI's.
+ * Requests are received with REPLY_RECV (below). */
 #define SYSCALL_WAIT            149
 #define CUBIT_WAIT_REQUESTS     (1u << 0)
 #define CUBIT_WAIT_EVENTS       (1u << 1)
 #define CUBIT_WAIT_COMPLETIONS  (1u << 2)
 #define CUBIT_WAIT_FUTEX_WORD   (1u << 3)
-#define CUBIT_WAIT_OFFERED      (1u << 4)
 #define CUBIT_WAIT_TIMER        (1u << 5)
 #define CUBIT_WAIT_READINESS_ONLY (1u << 8)
 #define CUBIT_WAIT_NOW          0u
@@ -87,22 +86,26 @@ typedef long                ssize_t;
 #define SYSCALL_INP32           36
 #define SYSCALL_OUTP32          37
 
-/* Save the current request's reply as a handle; answer a saved reply. */
-#define SYSCALL_MOVE_REPLY_CAPABILITY  51
-#define SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY 52
-
-/* Capability-aware IPC */
-#define SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY   129
-#define SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY   128
-/* Synchronous calls take an absolute monotonic-ms deadline, or this, spelled
- * out: there is no default (docs/ipc-fastpath.md, "Call deadlines"). */
+/* The meetings at an endpoint (IPC revision 2, S2; shared/capabilities/
+ * endpoint_abi.ads). CALL: a0 the handle, a1 the message, a2 a
+ * Transfer_List or 0, a3 the deadline. SEND: the same, one way.
+ * REPLY_RECV: a0 whom the reply answers, a1 the reply, a2 its list, a3
+ * where the next request goes, a4 the receive's list, a5 the deadline, a6
+ * the flags (CUBIT_REPLY_RECV_*). */
+#define SYSCALL_CALL            152
+#define SYSCALL_SEND            153
+#define SYSCALL_REPLY_RECV      154
+#define CUBIT_REPLY_RECV_SAVED_REPLY   (1u << 0)
+#define CUBIT_REPLY_RECV_REQUESTS_ONLY (1u << 1)
+#define CUBIT_REPLY_RECV_SAVE_CURRENT  (1u << 2)
+/* Deadlines are absolute microseconds on the monotonic clock (whose epoch is
+ * the millisecond clock's), 0 to look once, or this, spelled out: there is
+ * no default (docs/ipc-fastpath.md, "Call deadlines"). */
 #define CUBIT_WAIT_FOREVER UINT64_MAX
 /* Call outcomes only the kernel gives; a server's reply may not use them. */
 #define CUBIT_KERNEL_REPLY_FIRST 0xFFFF0000u
 #define CUBIT_REPLY_TIMEOUT      0xFFFF0001u
 #define SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY 42
-
-#define SYSCALL_REPLY_WAIT      48
 
 
 /* Shared-memory grants */

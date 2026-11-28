@@ -119,7 +119,7 @@ package body CuBit.Libc_Files is
      (Unsigned_64 (To_Integer (Where)));
    function Error (Value : int) return long is (-long (Value));
 
-   function Kernel (Number : K.System_Call; A0, A1, A2, A3, A4, A5 : Unsigned_64 := 0)
+   function Kernel (Number : K.System_Call; A0, A1, A2, A3, A4, A5, A6 : Unsigned_64 := 0)
      return Unsigned_64 renames CuBit.Kernel_Calls.Call;
 
    function Mmap
@@ -234,7 +234,7 @@ package body CuBit.Libc_Files is
       M : aliased K.Message :=
         (Label => Label, Length => Length, Words => [W0, W1, W2, W3], others => <>);
       Tag : constant Unsigned_64 := Kernel
-        (K.Call_Via_Endpoint_Capability, Filesystem_Handle, Value_Of (M'Address), CuBit.Kernel_ABI.Forever);
+        (K.Call_Endpoint, Filesystem_Handle, Value_Of (M'Address), 0, CuBit.Kernel_ABI.Forever);
    begin
       Reply := M.Words (0);
       return Unsigned_32 (Tag and 16#FFFF_FFFF#);
@@ -387,7 +387,7 @@ package body CuBit.Libc_Files is
       M := (Label => CuBit.Channel_Protocol.OP_OPEN_PRODUCING,
             Length => CuBit.Channel_Protocol.Open_Words, Reserved => Connector,
             Words => [Words (0), Words (1), Words (2), Own_Grant], others => <>);
-      Tag := Kernel (K.Call_Via_Endpoint_Capability, Filesystem_Handle, Value_Of (M'Address), CuBit.Kernel_ABI.Forever);
+      Tag := Kernel (K.Call_Endpoint, Filesystem_Handle, Value_Of (M'Address), 0, CuBit.Kernel_ABI.Forever);
       if Unsigned_32 (Tag and 16#FFFF_FFFF#) /= K.Reply_OK then
          Revoke (Own_Grant);
          Own_Grant := 0;

@@ -79,16 +79,17 @@ use protocol as p;
 mod sys {
     use core::arch::asm;
     pub const EXIT: u64 = 0;
-    pub const REPLY_WAIT: u64 = 48;
     /// IPC revision 2 (Notification_ABI): Wait on one object and Wake it.
     pub const WAIT_ONE: u64 = 150;
     pub const WAKE: u64 = 151;
+    /// Endpoint_ABI.Reply_Recv_Number: answer, then receive the next
+    /// request (IPC revision 2, S2).
+    pub const REPLY_RECV: u64 = 154;
     pub const CREATE_GRANT_FOR_PROCESS: u64 = 102;
     pub const OWNED_GRANT_GENERATION: u64 = 108;
     pub const REVOKE_GRANT_REFERENCE: u64 = 110;
     pub const WAIT: u64 = 149;
     pub const REGISTER_DRIVER: u64 = 2000;
-    pub const MESSAGES_SOURCES: u64 = 0b11; // Requests + Events
     pub const PRIVATE_WORD: u64 = 2; // Notification_ABI.Private_Word
     pub const FOREVER: u64 = u64::MAX;
     pub const GRANT_READ_ONLY: u64 = 0;
@@ -107,13 +108,24 @@ mod sys {
     /// One system call (RAX number; RDI, RSI, RDX, R10, R8, R9 arguments).
     /// Safety: pointers passed must satisfy the call's contract.
     pub unsafe fn call(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
+        // SAFETY: the caller's contract, with the last two arguments 0.
+        unsafe { call7(number, a0, a1, a2, a3, a4, 0, 0) }
+    }
+
+    /// The same with all seven arguments (RDI, RSI, RDX, R10, R8, R9, R12;
+    /// CuBit.Kernel_Calls.Call).
+    /// Safety: pointers passed must satisfy the call's contract.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn call7(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+                        a5: u64, a6: u64) -> u64 {
         let result: u64;
         unsafe {
             asm!("syscall",
                  inlateout("rax") number => result,
                  in("rdi") a0, in("rsi") a1, in("rdx") a2,
                  inlateout("r10") a3 => _, inlateout("r8") a4 => _,
-                 lateout("r9") _, lateout("r12") _, lateout("rcx") _, lateout("r11") _,
+                 inlateout("r9") a5 => _, inlateout("r12") a6 => _,
+                 lateout("rcx") _, lateout("r11") _,
                  options(nostack));
         }
         result
@@ -437,7 +449,7 @@ fn server() {
     let mut message = Message::default();
     // SAFETY: the kernel writes one 48-byte message into `message`.
     let mut from = unsafe {
-        sys::call(sys::WAIT, sys::MESSAGES_SOURCES, sys::FOREVER, &raw mut message as u64, 0, 0)
+        sys::call7(sys::REPLY_RECV, 0, 0, 0, &raw mut message as u64, 0, sys::FOREVER, 0)
     };
     loop {
         if is_kernel_stop(from, &message) {
@@ -452,6 +464,10 @@ fn server() {
         let reply_to = if from == sys::REFUSED { 0 } else { from };
         // SAFETY: the kernel reads the answer from `message` and writes the
         // next request into it.
-        from = unsafe { sys::call(sys::REPLY_WAIT, reply_to, &raw mut message as u64, 0, 0, 0) };
+        let answer = if reply_to == 0 { 0 } else { &raw const message as u64 };
+        from = unsafe {
+            sys::call7(sys::REPLY_RECV, reply_to, answer, 0, &raw mut message as u64, 0,
+                       sys::FOREVER, 0)
+        };
     }
 }

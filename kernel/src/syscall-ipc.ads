@@ -33,23 +33,6 @@ is
       (arg0, arg1 : Unsigned_64;
        retval : out Unsigned_64);
 
-    procedure handleReply (arg0, arg1, arg2, arg3,
-                           arg4, arg5 : Unsigned_64;
-                           retval     : out Unsigned_64);
-
-    procedure handleReplyCap (arg0, arg1, arg2, arg3,
-                              arg4, arg5 : Unsigned_64;
-                              retval     : out Unsigned_64);
-
-    -- REPLY_WITH_HANDLES (IPC-013 H1): arg0 = the requester's identity
-    -- (Capability_ABI.Current_Reply) or a saved reply's handle (Saved_Reply),
-    -- arg1 = reply message address, arg2 = Capability_ABI.Transfer_List
-    -- address, arg3 = the Capability_ABI.Reply_Target. Returns the first
-    -- handle's word in the requester's table, or a refusal code (the list's
-    -- Refused_Entry names an entry it is about).
-    procedure handleReplyWithHandles (callerPID : Process.ProcessID;
-                                      arg0, arg1, arg2, arg3 : Unsigned_64;
-                                      retval : out Unsigned_64);
 
     -- SEND_EVENT: arg6 = the authority handle (a notification with
     -- RIGHT_READ covering a role the destination is registered for, or an

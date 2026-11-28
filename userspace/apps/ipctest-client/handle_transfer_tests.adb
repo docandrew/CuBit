@@ -26,6 +26,11 @@ package body Handle_Transfer_Tests is
    OP_HANDLES_ASYNC_ANSWER : constant Unsigned_32 := 16#092E#;
    OP_HANDLES_BOUND        : constant Unsigned_32 := 16#092F#;
    OP_HANDLES_HOLD_TO_DEATH : constant Unsigned_32 := 16#0930#;
+   OP_HANDLES_CAPACITY     : constant Unsigned_32 := 16#0932#;
+   OP_HANDLES_PAUSE        : constant Unsigned_32 := 16#0933#;
+   --  The server's pause, and a call deadline well inside it.
+   PAUSE_MS       : constant := 400;
+   PAUSED_CALL_MS : constant := 100;
    ASYNC_ANSWERED : constant Unsigned_64 := 1;
    --  Rounds of the asynchronous-exit race, and how long to wait for the
    --  server to have received the held request.
@@ -235,9 +240,11 @@ package body Handle_Transfer_Tests is
    procedure Finish_Death_Call (OK : in out Boolean) is
    begin
       Test_Threads.Join (Death_Done'Access);
-      Report ("server-death-kept",
-              Death_Result.Answered and then not Death_Result.Sent_Taken
-              and then Current (Self), OK);
+      --  IPC revision 2, S2: the call met the server, so its handle went
+      --  there and ended with it (it was never without a live holder).
+      Report ("server-death-moved",
+              Death_Result.Answered and then Death_Result.Sent_Taken
+              and then not Current (Self), OK);
    end Finish_Death_Call;
 
    procedure Run (Server : Endpoint; OK : in out Boolean) is
@@ -293,35 +300,60 @@ package body Handle_Transfer_Tests is
               Take_Self_Back (Server) and then Current (Self)
               and then IPC.Describe (Self).Held = Read_Write, OK);
 
-      --  Review C1: however a call ends without a take, its moved handles
-      --  are this process's again under the same word.
-      --  Answered without a take (a generic error reply, a thread that took
-      --  the request without the handles).
+      --  IPC revision 2, S2: a call's handles move at its meeting, whatever
+      --  the server then does; the server keeps what it did not take, and
+      --  it comes back here (Take_Self_Back). Answered without a take.
       Msg := Request (OP_HANDLES_IGNORE);
       Result := IPC.Call_With (Server, Msg, Deadline_After (CALL_MS), [IPC.Moved (Self)], 0);
-      Report ("not-taken-kept",
+      Report ("not-taken-moved",
               Result.Tag.label = REPLY_OK and then Msg.words (0) = 1
-              and then not Result.Sent_Taken and then Current (Self), OK);
+              and then Result.Sent_Taken and then not Current (Self), OK);
+      Report ("not-taken-back", Take_Self_Back (Server), OK);
       --  Its deadline passed while the server held the call (saved, never
       --  answered); the late answer is refused.
       Msg := Request (OP_HANDLES_SILENT);
       Result := IPC.Call_With
         (Server, Msg, Deadline_After (SILENT_MS), [IPC.Moved (Self)], 0);
-      Report ("deadline-kept",
-              Result.Tag.label = REPLY_TIMEOUT and then not Result.Sent_Taken
-              and then Current (Self), OK);
+      Report ("deadline-moved",
+              Result.Tag.label = REPLY_TIMEOUT and then Result.Sent_Taken
+              and then not Current (Self), OK);
       Msg := Request (OP_HANDLES_SILENT_END);
       Result := IPC.Call_With (Server, Msg, Deadline_After (CALL_MS), [], 0);
       Report ("deadline-late-refused",
               Result.Tag.label = REPLY_OK and then Msg.words (0) = 0, OK);
+      Report ("deadline-back", Take_Self_Back (Server), OK);
       --  Answered through a saved reply, without a take.
       Msg := Request (OP_HANDLES_SAVED);
       Result := IPC.Call_With (Server, Msg, Deadline_After (CALL_MS), [IPC.Moved (Self)], 0);
-      Report ("saved-reply-kept",
+      Report ("saved-reply-moved",
               Result.Tag.label = REPLY_OK and then Msg.words (0) = 1
+              and then Result.Sent_Taken and then not Current (Self), OK);
+      Report ("saved-reply-back", Take_Self_Back (Server), OK);
+      --  A call that never meets its receiver keeps its handles: refused by
+      --  a receive that takes none, or its deadline while it waited.
+      Msg := Request (OP_HANDLES_CAPACITY, 0);
+      Result := IPC.Call_With (Server, Msg, Deadline_After (CALL_MS), [], 0);
+      Report ("capacity-none", Result.Tag.label = REPLY_OK, OK);
+      Msg := Request (OP_HANDLES_KEEP, 1);
+      Result := IPC.Call_With (Server, Msg, Deadline_After (CALL_MS), [IPC.Moved (Self)], 0);
+      Report ("receive-refuses-kept",
+              Result.Tag = NULL_TAG and then not Result.Answered
+              and then Result.Received.Why = ABI.Not_Accepted
               and then not Result.Sent_Taken and then Current (Self), OK);
-      --  Refused after staging (no such endpoint): back, usable (Self is
-      --  the same handle word throughout).
+      Msg := Request (OP_HANDLES_CAPACITY, IPC.Max_Message_Handles);
+      Result := IPC.Call_With (Server, Msg, Deadline_After (CALL_MS), [], 0);
+      Report ("capacity-all", Result.Tag.label = REPLY_OK, OK);
+      Msg := Request (OP_HANDLES_PAUSE, PAUSE_MS);
+      Result := IPC.Call_With (Server, Msg, Deadline_After (CALL_MS), [], 0);
+      Report ("pause", Result.Tag.label = REPLY_OK, OK);
+      Msg := Request (OP_HANDLES_KEEP, 1);
+      Result := IPC.Call_With
+        (Server, Msg, Deadline_After (PAUSED_CALL_MS), [IPC.Moved (Self)], 0);
+      Report ("waiting-deadline-kept",
+              Result.Tag.label = REPLY_TIMEOUT and then not Result.Sent_Taken
+              and then Current (Self), OK);
+      --  Refused before the meeting (no such endpoint): still here, usable
+      --  (Self is the same handle word throughout).
       Msg := Request (OP_HANDLES_KEEP, 1);
       Result := IPC.Call_With
         (CuBit.Handles.No_Endpoint, Msg, Deadline_After (CALL_MS), [IPC.Moved (Self)], 0);
@@ -339,14 +371,16 @@ package body Handle_Transfer_Tests is
       Report ("zero-label-back", Take_Self_Back (Server), OK);
 
       --  Review MC-4: the take is refused (room for none), the call
-      --  answered without one: the handle is here again.
+      --  answered without one: S2, the handle went at the meeting and the
+      --  server kept it; it comes back.
       Msg := Request (OP_HANDLES_REFUSE_TAKE);
       Result := IPC.Call_With (Server, Msg, Deadline_After (CALL_MS), [IPC.Moved (Self)], 0);
-      Report ("refused-take-kept",
+      Report ("refused-take-moved",
               Result.Tag.label = REPLY_OK and then Result.Answered
               and then Msg.words (0) = 0
               and then Msg.words (1) = ABI.Refusal_Word (ABI.Not_Accepted)
-              and then not Result.Sent_Taken and then Current (Self), OK);
+              and then Result.Sent_Taken and then not Current (Self), OK);
+      Report ("refused-take-back", Take_Self_Back (Server), OK);
 
       --  Review HC-2: the server's registration notification is bound to
       --  it (REGISTER_DRIVER): its reply moving it is refused, and it stays.

@@ -102,10 +102,10 @@ package body Intel_Render_Broker is
                   declare
                      Result : constant IPC.Reply_Result := IPC.Reply_Saved_With
                        (Object.Replies (I), Reply,
-                        (1 => IPC.Copied
+                        [IPC.Copied
                                 (H.Badged (Render_Source,
                                            (Read | Write | Grant => True, others => False),
-                                           D.Session (Object.Admissions, Object.IDs (I))))));
+                                           D.Session (Object.Admissions, Object.IDs (I))))]);
                   begin
                      Sent := Result.Outcome = IPC.Transferred;
                      if Result.Outcome = IPC.Refused then

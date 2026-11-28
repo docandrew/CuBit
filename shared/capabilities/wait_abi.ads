@@ -13,7 +13,10 @@
 --  WAIT_COMPLETION, POLL_COMPLETION,
 --  WAIT_FOR_IPC_OR_COMPLETION_UNTIL_MONOTONIC_MILLISECOND,
 --  POLL_SERVICE_REQUEST, SLEEP, SLEEP_UNTIL_MONOTONIC_MICROSECOND,
---  FUTEX_WAIT and ACCEPT_OFFERED_CAPABILITY.
+--  FUTEX_WAIT and ACCEPT_OFFERED_CAPABILITY. Its message forms (Messages,
+--  Requests) and Offered retired in IPC revision 2's S2: requests are
+--  received with REPLY_RECV (Endpoint_ABI), and a call's handles arrive in
+--  the meeting.
 --
 --  Registers: arg0 the Sources word (Source bits, plus the modifiers
 --  Readiness_Only, Shared_Futex, Wake_First and Wake_Shared), arg1 the
@@ -34,13 +37,6 @@
 --
 --  The forms (any other combination is refused, Unsupported_Form):
 --
---    Messages  {Requests, Events}: take one message, request or event,
---              whichever the mailbox's fair order gives. A: the caller's
---              Message (48 bytes). Result: the sender's identity word,
---              or Nothing when the deadline passed with none.
---    Requests  {Requests}, deadline Now: take one service request (a
---              synchronous call, an asynchronous request, a one-way
---              message); never an event. A: Message. Result as Messages.
 --    Events    {Events}, deadline Now: take one event (a kernel notice, a
 --              device doorbell, a published event). A: Message; B: where
 --              to write the publisher's identity word (0: not wanted).
@@ -70,20 +66,12 @@
 --              Result: Futex_Woken, Futex_Retry, Futex_Timed_Out,
 --              Futex_Revoked (shared: the grant's life ended) or
 --              Futex_Fault (also: not a party of a live grant).
---    Offered   {Offered_Capability}, deadline Now: take every handle the
---              current caller (identity word A) sent with its call
---              (CALL_WITH_HANDLES), all or none. B: a Capability_ABI
---              Transfer_List (its Take_Capacity; the words come back in
---              it). Result: the first handle word or a Capability_ABI
---              refusal code.
 --    Timer     {Timer}, deadline Forever: sleep until the absolute
 --              monotonic microsecond A on the clock user space reads
 --              (CuBit.Monotonic: the clock publication's conversion, else
 --              the kernel's millisecond word in microseconds). A time
 --              already passed returns at once. Result 0.
 --
---  Every form that takes a message replaces the thread's reply authority
---  exactly as the receive it replaces did (Process.IPC.receive).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -93,14 +81,14 @@ package Wait_ABI with Pure, SPARK_Mode is
    System_Call_Number : constant := 149;
 
    type Source is
-     (Requests, Events, Completions, Futex_Word, Offered_Capability, Timer);
+     (Requests, Events, Completions, Futex_Word, Timer);
 
    --  Each source's bit in the Sources word (bit Source'Pos).
    Requests_Bit           : constant := 2 ** 0;
    Events_Bit             : constant := 2 ** 1;
    Completions_Bit        : constant := 2 ** 2;
    Futex_Word_Bit         : constant := 2 ** 3;
-   Offered_Capability_Bit : constant := 2 ** 4;
+   --  2 ** 4 was Offered_Capability's: never reused.
    Timer_Bit              : constant := 2 ** 5;
    Readiness_Only         : constant := 2 ** 8;
    --  Futex form (IPC-010): wake arg5's futex first.
@@ -116,17 +104,13 @@ package Wait_ABI with Pure, SPARK_Mode is
          when Events             => Events_Bit,
          when Completions        => Completions_Bit,
          when Futex_Word         => Futex_Word_Bit,
-         when Offered_Capability => Offered_Capability_Bit,
-         when Timer              => Timer_Bit)
-   with Post => Bit'Result = 2 ** Source'Pos (S);
+         when Timer              => Timer_Bit);
 
    --  Deadlines.
    Now     : constant Unsigned_64 := 0;
    Forever : constant Unsigned_64 := Unsigned_64'Last;
 
    --  The Sources words of the forms.
-   Messages_Sources    : constant := Requests_Bit + Events_Bit;
-   Requests_Sources    : constant := Requests_Bit;
    Events_Sources      : constant := Events_Bit;
    Completions_Sources : constant := Completions_Bit;
    Ready_Sources       : constant :=
@@ -135,7 +119,6 @@ package Wait_ABI with Pure, SPARK_Mode is
    --  Ready_Word's C: a 32-bit word's value.
    Word_Value_Last     : constant := 2 ** 32 - 1;
    Futex_Sources       : constant := Futex_Word_Bit;
-   Offered_Sources     : constant := Offered_Capability_Bit;
    Timer_Sources       : constant := Timer_Bit;
 
    --  The futex form's words: Futex_Sources with any of its modifiers
@@ -154,8 +137,6 @@ package Wait_ABI with Pure, SPARK_Mode is
      ((Sources and Wake_Shared) /= 0);
 
    --  Results.
-   --  Messages / Requests: nothing arrived before the deadline.
-   Nothing : constant Unsigned_64 := Unsigned_64'Last;
    --  Events: an event was taken.
    Taken   : constant Unsigned_64 := 1;
    No_Event : constant Unsigned_64 := 0;

@@ -482,8 +482,6 @@ is
         elsif T.Dir.all (Leaf_Of (S)).all (Offset_Of (S)).State = Live then
             return (Check => Current,
                     Item  => T.Dir.all (Leaf_Of (S)).all (Offset_Of (S)).Item);
-        elsif T.Dir.all (Leaf_Of (S)).all (Offset_Of (S)).State = In_Flight then
-            return (Check => Travelling);
         elsif T.Dir.all (Leaf_Of (S)).all (Offset_Of (S)).Cause = Revoked then
             return (Check => Revoked);
         else
@@ -748,8 +746,6 @@ is
                 Result := (Check => Stale);
             when Revoked =>
                 Result := (Check => Revoked);
-            when Travelling =>
-                Result := (Check => Travelling);
             when Current =>
                 S := Slot_Of (H);
                 E := Entry_Of (T, S);
@@ -776,44 +772,6 @@ is
         Vacate (T, H, Revoked, Result);
     end Revoke;
 
-    -- Change the state of an occupied slot to another occupied state: the
-    -- count, the free list and every other slot stay as they were.
-    procedure Set_State
-      (T : in out Table; S : Slot_Index; State : Slot_State)
-    with
-        Global => null,
-        Pre    => Valid (T) and then S < T.High_Water
-                  and then Occupied (Entry_Of (T, S))
-                  and then State in Live | In_Flight,
-        Post   => Moved_To_State (Model (T)'Old, Model (T), S, State)
-                  and then Valid (T)
-                  and then T.Live = T.Live'Old
-                  and then T.High_Water = T.High_Water'Old
-                  and then T.Charged = T.Charged'Old
-                  and then T.Owner = T.Owner'Old
-                  and then T.Limit = T.Limit'Old;
-
-    procedure Set_State
-      (T : in out Table; S : Slot_Index; State : Slot_State)
-    is
-        Old_Model : constant Model_Array := Model (T) with Ghost;
-    begin
-        Lemma_Entry_In_Model (T, S);
-        Set_Entry (T, S, (Entry_Of (T, S) with delta State => State));
-        Lemma_Count_Frame (Old_Model, Model (T), T.High_Water);
-        pragma Assert (not Listed (Old_Model, T.High_Water, S)
-                       and then not Listed (Model (T), T.High_Water, S));
-        pragma Assert
-          (for all X in Slot_Link =>
-             Listed (Model (T), T.High_Water, X) = Listed (Old_Model, T.High_Water, X));
-        pragma Assert
-          (for all X in Slot_Index =>
-             (if Listed (Old_Model, T.High_Water, X) then Model (T) (X) = Old_Model (X)));
-        pragma Assert
-          (Free_List_Valid (Old_Model, T.High_Water, T.Free_Head, T.Free_Tail));
-        pragma Assert (Entries_Valid (Model (T), T.High_Water));
-    end Set_State;
-
     procedure Bind (T : in out Table; S : Slot_Index) is
         Old_Model : constant Model_Array := Model (T) with Ghost;
     begin
@@ -832,37 +790,6 @@ is
           (Free_List_Valid (Old_Model, T.High_Water, T.Free_Head, T.Free_Tail));
         pragma Assert (Entries_Valid (Model (T), T.High_Water));
     end Bind;
-
-    procedure Reserve (T : in out Table; H : Handle; OK : out Boolean) is
-    begin
-        OK := Check (T, H) = Current;
-        if OK then
-            Set_State (T, Slot_Of (H), In_Flight);
-        end if;
-    end Reserve;
-
-    procedure Restore (T : in out Table; H : Handle; OK : out Boolean) is
-    begin
-        OK := Check (T, H) = Travelling;
-        if OK then
-            Set_State (T, Slot_Of (H), Live);
-        end if;
-    end Restore;
-
-    procedure Settle (T : in out Table; H : Handle; OK : out Boolean) is
-        S : Slot_Index;
-    begin
-        OK := Check (T, H) = Travelling;
-        if OK then
-            S := Slot_Of (H);
-            Lemma_Entry_In_Model (T, S);
-            if Entry_Of (T, S).Gen < Last_Generation then
-                Vacate_To_Free (T, S, Closed);
-            else
-                Vacate_To_Retired (T, S, Closed);
-            end if;
-        end if;
-    end Settle;
 
     procedure Release_All (T : in out Table) is
     begin

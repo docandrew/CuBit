@@ -60,7 +60,6 @@ package body Devmgr_Launches is
          when H.ABI.Invalid_Argument    => "invalid argument",
          when H.ABI.Not_Permitted       => "not permitted",
          when H.ABI.Named_Twice         => "named twice",
-         when H.ABI.In_Flight           => "in flight",
          when H.ABI.Bound_To_Holder     => "bound to its holder");
    function Text (Outcome : SB.Mint_Outcome) return String is
      (case Outcome is

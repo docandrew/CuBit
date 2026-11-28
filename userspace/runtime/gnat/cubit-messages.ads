@@ -20,7 +20,6 @@ package CuBit.Messages is
    SYSCALL_EXIT            : constant Unsigned_64 := 0;
    SYSCALL_SBRK            : constant Unsigned_64 := 8;
    SYSCALL_WRITE           : constant Unsigned_64 := 12;
-   SYSCALL_REPLY           : constant Unsigned_64 := 18;
    --  Owned memory, one region API (kernel Process.Owned_Memory, ABI-002);
    --  CuBit.Owned_Reservations wraps these. Reserve: arg0 page-aligned
    --  bytes (up to 2 GiB), arg1 alignment (0: a page); the base, or zero.
@@ -45,9 +44,6 @@ package CuBit.Messages is
    --  numbers are not here, so no program can pass a number for a handle.
 
    SYSCALL_SET_LATENCY_CONTRACT : constant Unsigned_64 := 81;
-
-   --  Atomic reply+receive
-   SYSCALL_REPLY_WAIT      : constant Unsigned_64 := 48;
 
    --  Returns zero for an owned inactive slot; Last for invalid/foreign slots.
    --  Nonzero generation includes pending revocation, not just available use.

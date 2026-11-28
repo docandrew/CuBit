@@ -145,90 +145,79 @@ procedure Main is
    end Test_Decisions;
 
    ---------------------------------------------------------------------------
-   procedure Test_Stage is
-      A       : T.Table;
+   procedure Test_Meet is
+      A, B    : T.Table;
       E1, E2, E3 : Unsigned_64;
       Entries : Entry_Array := No_Entries;
       Items   : Bundle;
-      R       : M.Check_Result;
-      Live    : T.Slot_Count;
+      Handles : M.Handle_Array;
+      R       : M.Direct_Result;
+      Live, Live_B : T.Slot_Count;
    begin
       E1 := Insert (A, Cap (CAP_ENDPOINT, READ_WRITE, 11));
       E2 := Insert (A, Cap (CAP_ENDPOINT, GRANT_RW, 12));
       E3 := Insert (A, Cap (CAP_PROCESS, GRANT_RW, 13));
       Live := T.Live_Count (A);
+      Live_B := T.Live_Count (B);
 
       -- Refused: entry 2 is stale. Nothing moves.
       Entries (1) := Move (E1);
       Entries (2) := Move (E3 + 2 ** 33);   -- a generation never issued
-      M.Stage (A, Entries, 2, Items, R);
-      Check (not R.OK and then R.At_Entry = 2 and then R.Why = ABI.Invalid_Handle,
-             "stage: the refused entry is named");
+      M.Transfer_Direct (A, B, Entries, 2, Handles, Items, R);
+      Check (R.Status = M.Entry_Refused and then R.At_Entry = 2 and then R.Why = ABI.Invalid_Handle,
+             "meet: the refused entry is named");
       Check (State (A, E1) = T.Current and then T.Live_Count (A) = Live
-             and then Items.Count = 0,
-             "stage: a refusal moves nothing (all or nothing)");
+             and then T.Live_Count (B) = Live_B,
+             "meet: a refusal moves nothing (all or nothing)");
 
       -- Refused: one handle moved and copied.
       Entries (1) := Copy (E2, ABI.Right_Read);
       Entries (2) := Move (E2);
-      M.Stage (A, Entries, 2, Items, R);
-      Check (not R.OK and then R.At_Entry = 2 and then R.Why = ABI.Named_Twice,
-             "stage: a moved handle named again is refused");
+      M.Transfer_Direct (A, B, Entries, 2, Handles, Items, R);
+      Check (R.Status = M.Entry_Refused and then R.At_Entry = 2 and then R.Why = ABI.Named_Twice,
+             "meet: a moved handle named again is refused");
       Entries (1) := Move (E1);
       Entries (2) := Move (E1);
-      M.Stage (A, Entries, 2, Items, R);
-      Check (not R.OK and then R.At_Entry = 1 and then R.Why = ABI.Named_Twice,
-             "stage: a handle moved twice is refused");
+      M.Transfer_Direct (A, B, Entries, 2, Handles, Items, R);
+      Check (R.Status = M.Entry_Refused and then R.At_Entry = 1 and then R.Why = ABI.Named_Twice,
+             "meet: a handle moved twice is refused");
       Check (State (A, E1) = T.Current and then State (A, E2) = T.Current
              and then T.Live_Count (A) = Live,
-             "stage: Named_Twice moves nothing");
+             "meet: Named_Twice moves nothing");
 
       -- Refused: copy without Grant, after an admissible move.
       Entries (1) := Move (E3);
       Entries (2) := Copy (E1, ABI.Right_Read);
-      M.Stage (A, Entries, 2, Items, R);
-      Check (not R.OK and then R.At_Entry = 2 and then R.Why = ABI.Insufficient_Rights
-             and then State (A, E3) = T.Current,
-             "stage: a copy without Grant refuses the whole message");
+      M.Transfer_Direct (A, B, Entries, 2, Handles, Items, R);
+      Check (R.Status = M.Entry_Refused and then R.At_Entry = 2
+             and then R.Why = ABI.Insufficient_Rights and then State (A, E3) = T.Current,
+             "meet: a copy without Grant refuses the whole message");
 
       -- Accepted: move E1, copy E2 narrowed, copy E2 again badged.
       Entries (1) := Move (E1);
       Entries (2) := Copy (E2, ABI.Right_Read);
       Entries (3) := Copy (E2, ABI.Right_Write, Badge => 77);
-      M.Stage (A, Entries, 3, Items, R);
-      Check (R.OK and then Items.Count = 3, "stage: accepted");
-      Check (State (A, E1) = T.Travelling,
-             "stage: a moved handle is in flight in the sender, same word");
+      M.Transfer_Direct (A, B, Entries, 3, Handles, Items, R);
+      Check (R.Status = M.Transferred and then Items.Count = 3, "meet: accepted");
+      Check (State (A, E1) = T.Stale,
+             "meet: a moved handle left the sender in the meeting");
       Check (State (A, E2) = T.Current and then State (A, E3) = T.Current,
-             "stage: copied and unnamed handles stay");
-      Check (T.Live_Count (A) = Live, "stage: a handle in flight is still counted");
-      declare
-         Removed : T.Remove_Result;
-         Ignore  : Boolean;
-      begin
-         T.Close (A, T.From_Word (E1), Removed);
-         Check (Removed.Check = T.Travelling and then State (A, E1) = T.Travelling,
-                "stage: a handle in flight cannot be closed meanwhile");
-         M.Stage (A, Entries, 1, Items, R);
-         Check (not R.OK and then R.Why = ABI.In_Flight,
-                "stage: a handle in flight cannot be sent again");
-         --  Not taken (a deadline, an answer without a take, the server's
-         --  death): back under the same word.
-         M.Restore_Moves (A, Entries, 3);
-         Check (State (A, E1) = T.Current and then T.Live_Count (A) = Live
-                and then Item (A, E1) = Cap (CAP_ENDPOINT, READ_WRITE, 11),
-                "restore: the move is Live again under the same word");
-         T.Restore (A, T.From_Word (E1), Ignore);
-         Check (not Ignore, "restore: only a handle in flight comes back");
-         M.Stage (A, Entries, 3, Items, R);
-         Check (R.OK, "stage: again after a restore");
-      end;
-      Check (Items.Items (1) = Cap (CAP_ENDPOINT, READ_WRITE, 11),
-             "stage: the moved capability travels unchanged");
-      Check (Items.Items (2).rights = READ_ONLY and then Items.Items (3).authorityTag = 77,
-             "stage: copies are narrowed and badged");
+             "meet: copied and unnamed handles stay");
+      Check (T.Live_Count (A) = Live - 1 and then T.Live_Count (B) = Live_B + 3,
+             "meet: the counts move by the moves and the arrivals");
+      Check (Item (B, T.To_Word (Handles (1))) = Cap (CAP_ENDPOINT, READ_WRITE, 11),
+             "meet: the moved capability arrives unchanged");
+      Check (Item (B, T.To_Word (Handles (2))).rights = READ_ONLY
+             and then Item (B, T.To_Word (Handles (3))).authorityTag = 77,
+             "meet: copies are narrowed and badged");
+      -- The old word names nothing now: sending it again is refused.
+      Entries (1) := Move (E1);
+      M.Transfer_Direct (A, B, Entries, 1, Handles, Items, R);
+      Check (R.Status = M.Entry_Refused and then R.Why = ABI.Stale_Handle,
+             "meet: a moved handle's old word is stale");
       T.Release_All (A);
-   end Test_Stage;
+      T.Release_All (B);
+   end Test_Meet;
 
    ---------------------------------------------------------------------------
    procedure Test_Install is
@@ -352,28 +341,24 @@ procedure Main is
       Entries : Entry_Array := No_Entries;
       Items   : Bundle;
       Handles : M.Handle_Array;
-      C       : M.Check_Result;
-      R       : M.Install_Result;
+      R       : M.Direct_Result;
    begin
       for K in Handle_Index loop
          Words (K) := Insert (A, Cap (CAP_ENDPOINT, READ_WRITE, Unsigned_64 (100 + K)));
          Entries (K) := Move (Words (K));
       end loop;
-      M.Stage (A, Entries, Max_Message_Handles, Items, C);
-      Check (C.OK and then Items.Count = Max_Message_Handles
-             and then (for all K in Handle_Index => State (A, Words (K)) = T.Travelling),
-             "full message: every handle in flight");
-      --  The receiver's table is at its limit: nothing taken, all still in
-      --  flight in the sender; then room is made and the take succeeds.
+      --  The receiver's table is at its limit: the meeting is refused and
+      --  every handle is still the sender's, usable; then room is made and
+      --  the meeting moves them all.
       T.Configure (B, 2, (Kind => T.Bounded, Most => 10));
-      M.Take (A, B, Entries, Max_Message_Handles, Items, Handles, R);
-      Check (R.Status = M.Refused and then T.Live_Count (B) = 0
-             and then (for all K in Handle_Index => State (A, Words (K)) = T.Travelling),
-             "full message: a refused take leaves every handle in flight");
+      M.Transfer_Direct (A, B, Entries, Max_Message_Handles, Handles, Items, R);
+      Check (R.Status = M.Target_Refused and then T.Live_Count (B) = 0
+             and then (for all K in Handle_Index => State (A, Words (K)) = T.Current),
+             "full message: a refused meeting leaves every handle in the sender");
       T.Release_All (B);
       T.Configure (B, 2, T.Default_Limit);
-      M.Take (A, B, Entries, Max_Message_Handles, Items, Handles, R);
-      Check (R.Status = M.Installed and then T.Live_Count (A) = 0
+      M.Transfer_Direct (A, B, Entries, Max_Message_Handles, Handles, Items, R);
+      Check (R.Status = M.Transferred and then T.Live_Count (A) = 0
              and then T.Live_Count (B) = T.Slot_Count (Max_Message_Handles),
              "full message: every handle arrived and left the sender");
       Check (Item (B, T.To_Word (Handles (Max_Message_Handles))) =
@@ -389,40 +374,48 @@ procedure Main is
    procedure Test_Path is
       package KT renames Kernel_Tables;
       use type KT.Handle_Check;
+      use type KT.Slot_Base;
       A, B    : KT.Table;
       W       : Unsigned_64;
       Entries : Entry_Array := No_Entries;
       Handles : Kernel.Handle_Array;
-      Arrived : Boolean;
-      Staged  : Boolean;
+      Met     : Boolean;
       R       : KT.Insert_Result;
    begin
       KT.Insert (A, Cap (CAP_ENDPOINT, READ_WRITE, 51), R);
       W := KT.To_Word (R.Opened_Handle);
       Entries (1) := Move (W);
-      --  Every interference by a sibling between the stage and the end.
-      for Between in Message_Path.Interference loop
-         Message_Path.Send_Then_End
-           (A, B, Entries, 1, Message_Path.Not_Taken, Between,
-            Cap (CAP_PROCESS, READ_WRITE, 53), Handles, Staged, Arrived);
-         Check (Staged and then not Arrived and then KT.Check (A, KT.From_Word (W)) = KT.Current,
-                "path: not taken (sibling " & Between'Image & "): back in the sender, same word");
-      end loop;
+      --  A full receiver refuses the meeting: the sender keeps it, usable.
       KT.Configure (B, 2, (Kind => KT.Bounded, Most => 1));
       KT.Insert (B, Cap (CAP_PROCESS, READ_WRITE, 52), R);
-      Message_Path.Send_Then_End
-        (A, B, Entries, 1, Message_Path.Take_Attempted, Message_Path.Sibling_Stage,
-         Cap (CAP_PROCESS, READ_WRITE, 53), Handles, Staged, Arrived);
-      Check (not Arrived and then KT.Check (A, KT.From_Word (W)) = KT.Current,
-             "path: a take the receiver refused: back in the sender");
+      Message_Path.Meet (A, B, Entries, 1, Message_Path.Sibling_Insert,
+                         Cap (CAP_PROCESS, READ_WRITE, 53), Handles, Met);
+      Check (not Met and then KT.Check (A, KT.From_Word (W)) = KT.Current,
+             "path: a meeting the receiver refused: still in the sender");
       KT.Release_All (B);
       KT.Configure (B, 2, KT.Default_Limit);
-      Message_Path.Send_Then_End
-        (A, B, Entries, 1, Message_Path.Take_Attempted, Message_Path.Sibling_Close,
-         Cap (CAP_PROCESS, READ_WRITE, 53), Handles, Staged, Arrived);
-      Check (Arrived and then KT.Check (A, KT.From_Word (W)) = KT.Stale
+      --  Bound by a sibling before the meeting: refused, still the sender's.
+      Message_Path.Meet (A, B, Entries, 1, Message_Path.Sibling_Bind,
+                         Cap (CAP_PROCESS, READ_WRITE, 53), Handles, Met);
+      Check (not Met and then KT.Check (A, KT.From_Word (W)) = KT.Current,
+             "path: a handle bound before the meeting stays with its holder");
+      KT.Release_All (A);
+      KT.Insert (A, Cap (CAP_ENDPOINT, READ_WRITE, 51), R);
+      W := KT.To_Word (R.Opened_Handle);
+      Entries (1) := Move (W);
+      Message_Path.Meet (A, B, Entries, 1, Message_Path.None,
+                         Cap (CAP_PROCESS, READ_WRITE, 53), Handles, Met);
+      Check (Met and then KT.Check (A, KT.From_Word (W)) = KT.Stale
              and then KT.Check (B, Handles (1)) = KT.Current,
-             "path: taken: in the receiver only");
+             "path: met: in the receiver only");
+      --  Closed by a sibling before the meeting: refused, nothing arrives.
+      KT.Insert (A, Cap (CAP_ENDPOINT, READ_WRITE, 54), R);
+      W := KT.To_Word (R.Opened_Handle);
+      Entries (1) := Move (W);
+      Message_Path.Meet (A, B, Entries, 1, Message_Path.Sibling_Close,
+                         Cap (CAP_PROCESS, READ_WRITE, 53), Handles, Met);
+      Check (not Met and then KT.Live_Count (B) = 1,
+             "path: a handle closed before the meeting is not sent");
       KT.Release_All (A);
       KT.Release_All (B);
    end Test_Path;
@@ -431,7 +424,7 @@ procedure Main is
    -- Review HC-1, the reviewer's sequence (review-h1c1/demo/withdraw_dup):
    -- a reply moves a handle into the requester, a sibling of the requester
    -- moves it on to a third table. The replier must not hold it again. On
-   -- bb940df97 the reply waited In_Flight in the replier and an undelivered
+   -- bb940df97 the reply waited in flight in the replier and an undelivered
    -- one was withdrawn after the sibling's stage: the replier and the
    -- third table both held it. Then each requester step, through
    -- Message_Path (contracts checked) at kernel geometry.
@@ -486,11 +479,9 @@ procedure Main is
       A, B    : KT.Table;
       W, G    : Unsigned_64;
       Entries : Entry_Array := No_Entries;
-      Items   : Bundle;
       C       : Kernel.Check_Result;
       Handles : Kernel.Handle_Array;
       Bound   : Boolean;
-      Staged  : Boolean;
       Arrived : Boolean;
       R       : KT.Insert_Result;
       Removed : KT.Remove_Result;
@@ -498,19 +489,19 @@ procedure Main is
       KT.Insert (A, Cap (CAP_DEVICE_MEM, GRANT_RW, 71), R);
       W := KT.To_Word (R.Opened_Handle);
       --  Bound first (the map's lookup won): the move is refused, named.
-      Message_Path.Bind_And_Send (A, B, W, True, Handles, Bound, Staged, Arrived);
-      Check (Bound and then not Staged and then not Arrived
+      Message_Path.Bind_And_Send (A, B, W, True, Handles, Bound, Arrived);
+      Check (Bound and then not Arrived
              and then KT.Check (A, KT.From_Word (W)) = KT.Current
              and then KT.Is_Bound (A, KT.Slot_Of (KT.From_Word (W))),
              "bound: bound first, the move is refused and it stays");
       Entries (1) := Move (W);
-      Kernel.Stage (A, Entries, 1, Items, C);
+      C := Kernel.Check_Batch (A, Entries, 1);
       Check (not C.OK and then C.Why = ABI.Bound_To_Holder and then C.At_Entry = 1,
              "bound: the refusal is Bound_To_Holder at its entry");
       --  A copy of a bound handle (it has Grant) is allowed and unbound.
       Entries (1) := Copy (W, ABI.Right_Read);
-      Kernel.Stage (A, Entries, 1, Items, C);
-      Check (C.OK and then Items.Count = 1, "bound: a copy with Grant still goes");
+      C := Kernel.Check_Batch (A, Entries, 1);
+      Check (C.OK, "bound: a copy with Grant still goes");
       --  Closing a bound handle frees its slot unbound.
       KT.Close (A, KT.From_Word (W), Removed);
       KT.Insert (A, Cap (CAP_DEVICE_MEM, GRANT_RW, 72), R);
@@ -518,13 +509,13 @@ procedure Main is
       Check (KT.Slot_Of (KT.From_Word (G)) = KT.Slot_Of (KT.From_Word (W))
              and then not KT.Is_Bound (A, KT.Slot_Of (KT.From_Word (G))),
              "bound: the slot's next occupant is not bound");
-      --  Staged first (the move won): the map's lookup finds it in flight
-      --  and binds nothing; it arrives unbound.
-      Message_Path.Bind_And_Send (A, B, G, False, Handles, Bound, Staged, Arrived);
-      Check (Staged and then not Bound and then Arrived
+      --  Moved first (the meeting won): the map's lookup finds it gone and
+      --  binds nothing; it arrives unbound.
+      Message_Path.Bind_And_Send (A, B, G, False, Handles, Bound, Arrived);
+      Check (not Bound and then Arrived
              and then KT.Check (A, KT.From_Word (G)) = KT.Stale
              and then not KT.Is_Bound (B, KT.Slot_Of (Handles (1))),
-             "bound: staged first, nothing is bound and the move goes");
+             "bound: moved first, nothing is bound and the move goes");
       KT.Release_All (A);
       KT.Release_All (B);
    end Test_Bound;
@@ -532,7 +523,7 @@ procedure Main is
 begin
    Test_Decoding;
    Test_Decisions;
-   Test_Stage;
+   Test_Meet;
    Test_Install;
    Test_Install_Out_Of_Memory;
    Test_Direct;

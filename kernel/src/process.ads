@@ -649,8 +649,6 @@ package Process is
 
     ---------------------------------------------------------------------------
     -- Process mailboxes for low-level IPC
-    -- @field sendQueue       - List of blocked senders waiting to send
-    --                          this mailbox a message.
     -- @field recvQueue       - List of the blocked receivers waiting
     --                          to receive a message destined for this mailbox
     -- @field queues          - Requests and published events, a ring per sender
@@ -670,7 +668,9 @@ package Process is
         -- starving queued async requests, one-way presents, or device work.
         nextReceiveLane : Receive_Lane := Queued_Messages;
 
-        sendQueue   : ProcQueue;
+        -- Blocked callers wait at the process's default endpoint
+        -- (Endpoints, IPC revision 2 S2), whose lock this mailbox lock is
+        -- until the mailbox goes (S3).
         recvQueue   : ProcQueue;
         -- Threads of this mailbox's process blocked in WAITINGFOREVENT or
         -- WAITINGFORCOMPLETION. Publishers wake all of them; each rechecks.
@@ -687,8 +687,9 @@ package Process is
     -- @field queueKey        - For keeping elements in a queue in sorted order.
     --                          This will be the process' priority for
     --                          the ready list, or the delay for the sleep list.
-    --                          If this is a thread on another process' sendQueue
-    --                          or recvQueue, the queueKey will be that process' PID.
+    --                          If this is a thread waiting at another process'
+    --                          endpoint or recvQueue, the queueKey will be that
+    --                          process' PID.
     -- @field isThread        - True if this process is a child thread of some
     --                          other parent process, sharing the parent's
     --                          address space, descriptors and
@@ -893,11 +894,9 @@ package Process is
         replyCap            : Capabilities.Capability :=
                                 Capabilities.NULL_CAPABILITY;
 
-        -- The handles of the call this thread is making (CALL_WITH_HANDLES,
-        -- IPC-013 H1): a Transfer_Bundles.Call_Page, staged out of its
-        -- process's table, taken whole by the server only through WAIT's
-        -- Offered form while it answers this call, dropped when the call
-        -- ends; the reply's handle words come back in it. Null: none.
+        -- The call this thread is making takes handles back in its reply
+        -- (IPC-013 H1): a Transfer_Bundles.Call_Page, charged to its
+        -- process, where the reply's handle words arrive. Null: none.
         -- Protected by the process's mailbox lock.
         callTransfer        : System.Address := System.Null_Address;
         -- The page holding that call's decoded handle list (a
@@ -906,6 +905,34 @@ package Process is
         -- process ends with this thread still in the call (review MC-2).
         -- Protected by the process's mailbox lock.
         callList            : System.Address := System.Null_Address;
+        -- The handles the call carries (IPC revision 2, S2): callCount
+        -- entries of a Capability_Transfer.Entry_Array in that page. They
+        -- stay in this process's table, usable, until the call meets its
+        -- receiver: then they move, all or none, in the meeting's critical
+        -- section (both tables locked), so they always have a live holder.
+        callEntries         : System.Address := System.Null_Address;
+        callCount           : Natural range 0 .. 64 := 0;
+        -- A Send: the meeting ends the call (no reply).
+        oneWay              : Boolean := False;
+        -- The call met its receiver (its handles moved there).
+        callMet             : Boolean := False;
+        -- A reply answered the call, whatever its label (review MC-3: a
+        -- label-0 reply has the null tag). Set under the caller's mailbox
+        -- lock by the reply that answers it.
+        callAnswered        : Boolean := False;
+        -- Why the meeting refused this call (a Capability_ABI refusal word,
+        -- and the entry it is about), or 0. Set by the receiving side,
+        -- under the endpoint's lock, before the caller is woken.
+        callRefusal         : Unsigned_64 := 0;
+        callRefusedAt       : Natural range 0 .. 64 := 0;
+        -- The receive this thread is in (ReplyRecv): how many handles it
+        -- takes with a request (its receive capacity), the page they are
+        -- recorded in (a Transfer_Bundles.Reply_Page charged to its
+        -- process; Null with capacity 0), and how many came. Protected by
+        -- its process's mailbox lock (the default endpoint's lock).
+        recvCapacity        : Natural range 0 .. 64 := 0;
+        recvPage            : System.Address := System.Null_Address;
+        recvCount           : Natural range 0 .. 64 := 0;
     end record;
 
     type Process is

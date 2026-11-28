@@ -13,11 +13,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 with Capabilities;
 with Capabilities.Operations;
 with Capability_ABI;
-with Capability_Derivation;
-with Capability_Transfer;
 with Process_Capabilities;
-with Syscall.Handle_Lists;
-with Transfer_Bundles;
 with IPC_Labels;
 with Memory_Grants;
 with PerCpuData;
@@ -32,7 +28,6 @@ with Wait_ABI;
 with Wait_Policy;
 with Process.User_Memory;
 with Spinlocks;
-with Platform_Pool;
 with Service_Registry;
 with TextIO; use TextIO;
 with Util;
@@ -42,7 +37,6 @@ use type Process.ProcessMode;
 use type Capabilities.Operations.OperationStatus;
 
 package body Syscall.IPC is
-    use type Platform_Pool.Claim_Outcome;
     use type Process_Capabilities.Tables.Slot_Base;
     -- WAIT's Ready_Word answer is the activity wait's (IPC-010 option B).
     pragma Compile_Time_Error
@@ -58,8 +52,6 @@ package body Syscall.IPC is
         new Ada.Unchecked_Conversion (Long_Integer, Unsigned_64);
     reterr : constant Unsigned_64 := toErr (-1);
 
-    function tagToU64 is new Ada.Unchecked_Conversion
-        (Process.MessageTag, Unsigned_64);
     function u64ToTag is new Ada.Unchecked_Conversion
         (Unsigned_64, Process.MessageTag);
     function u64ToRights is new Ada.Unchecked_Conversion
@@ -83,179 +75,7 @@ package body Syscall.IPC is
         return (if found.OK then found.Cap else Capabilities.NULL_CAPABILITY);
     end ownCap;
 
-    ---------------------------------------------------------------------------
-    -- handleReply
-    ---------------------------------------------------------------------------
-    procedure handleReply (arg0, arg1, arg2, arg3,
-                           arg4, arg5 : Unsigned_64;
-                           retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
 
-
-
-        replyMsg : constant Process.Message := (
-            tag      => u64ToTag (arg1),
-            authorityTag => 0,
-            words    => (arg2, arg3, arg4, arg5));
-    begin
-        -- A stale identity names no one: NO_PROCESS, which reply refuses.
-        retval := Process.IPC.reply (
-            replyTo => Process.processOfIdentity (Process_Identities.From_Word (arg0)),
-            msg     => replyMsg);
-    end handleReply;
-
-    ---------------------------------------------------------------------------
-    -- handleReplyCap
-    ---------------------------------------------------------------------------
-    procedure handleReplyCap (arg0, arg1, arg2, arg3,
-                              arg4, arg5 : Unsigned_64;
-                              retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        replyMsg : constant Process.Message := (
-            tag      => u64ToTag (arg1),
-            authorityTag => 0,
-            words    => (arg2, arg3, arg4, arg5));
-    begin
-        -- arg0: a saved reply's handle (MOVE_REPLY_CAPABILITY). The current
-        -- reply is answered with REPLY or REPLY_WAIT, by the caller's identity.
-        retval := Process.IPC.replyCap (handle => arg0, msg => replyMsg);
-    end handleReplyCap;
-
-    ---------------------------------------------------------------------------
-    -- handleReplyWithHandles (REPLY_WITH_HANDLES, IPC-013 H1): arg0 = the
-    -- requester's identity (Current_Reply) or a saved reply's handle
-    -- (Saved_Reply), arg1 = address of the reply message, arg2 = address of
-    -- a Capability_ABI.Transfer_List, arg3 = the Capability_ABI.Reply_Target.
-    -- See Process.IPC.replyWithHandles.
-    ---------------------------------------------------------------------------
-    procedure handleReplyWithHandles_In (callerPID : Process.ProcessID;
-                                      arg0, arg1, arg2, arg3 : Unsigned_64;
-                                      list   : in out Syscall.Handle_Lists.List;
-                                     retval : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        replyMsg  : Process.Message;
-        refusal   : Unsigned_64;
-        refused   : Capability_Transfer.Handle_Count;
-        targetPID : Process.ProcessID;
-        targetTID : Process.ThreadID;
-        saved     : constant Boolean :=
-          arg3 = Capability_ABI.Reply_Target'Enum_Rep (Capability_ABI.Saved_Reply);
-        ok        : Boolean;
-        written   : Boolean;
-    begin
-        retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
-        if (arg3 /= Capability_ABI.Reply_Target'Enum_Rep (Capability_ABI.Current_Reply)
-            and then not saved)
-          or else not Process.User_Memory.Writable_Range
-                        (callerPID, arg2, Capability_ABI.Transfer_List_Bytes)
-        then
-            return;
-        end if;
-        Process.User_Memory.Read_Message (callerPID, arg1, replyMsg, ok);
-        if not ok then
-            return;
-        end if;
-        Syscall.Handle_Lists.Read (callerPID, arg2, list, refusal, refused);
-        if refusal /= 0 then
-            Syscall.Handle_Lists.Write_Results
-              (callerPID, arg2, 0, [others => 0], refused, refusal,
-               Capability_ABI.Not_Answered, written);
-            retval := refusal;
-            return;
-        end if;
-        -- Device memory given in the reply is a claim on the platform pool,
-        -- recorded before the handles move (Platform_Pool).
-        if saved then
-            Process.IPC.replyTargetOf (ownCap (callerPID, arg0), targetPID, targetTID);
-        else
-            targetPID := Process.processOfIdentity (Process_Identities.From_Word (arg0));
-        end if;
-        if not Syscall.Handle_Lists.Claim (callerPID, targetPID, list) then
-            retval := Capability_ABI.Refusal_Word (Capability_ABI.Table_Full);
-            Syscall.Handle_Lists.Write_Results
-              (callerPID, arg2, 0, [others => 0], 0, retval,
-               Capability_ABI.Not_Answered, written);
-            return;
-        end if;
-        -- The kernel stamps the reply's authority tag (the first handle).
-        replyMsg.authorityTag := 0;
-        if saved then
-            retval := Process.IPC.replySavedWithHandles
-              (arg0, replyMsg, list.Entries, list.Count, refused);
-        else
-            retval := Process.IPC.replyWithHandles
-              (targetPID, replyMsg, list.Entries, list.Count, refused);
-        end if;
-        Syscall.Handle_Lists.Write_Results
-          (callerPID, arg2, 0, [others => 0], refused,
-           (if Capability_ABI.Is_Handle_Word (retval) then 0 else retval),
-               Capability_ABI.Not_Answered, written);
-    end handleReplyWithHandles_In;
-
-    -- handleReplyWithHandles with its decoded list in a page charged to the caller (a
-    -- list is kilobytes; a kernel stack is 4 KiB).
-    procedure handleReplyWithHandles (callerPID : Process.ProcessID;
-                                      arg0, arg1, arg2, arg3 : Unsigned_64;
-                                      retval : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        use type System.Address;
-        page : System.Address;
-    begin
-        Transfer_Bundles.Allocate (Process.proctab(callerPID).memoryAccount, page);
-        if page = System.Null_Address then
-            retval := Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
-            return;
-        end if;
-        declare
-            list : Syscall.Handle_Lists.List with Import, Address => page;
-        begin
-            handleReplyWithHandles_In (callerPID, arg0, arg1, arg2, arg3, list, retval);
-        end;
-        Transfer_Bundles.Release (page);
-    end handleReplyWithHandles;
-
-    ---------------------------------------------------------------------------
-    -- handleTakeOffered (WAIT's Offered form, IPC-013 H1): a = the
-    -- requester's identity, b = a Capability_ABI.Transfer_List (its
-    -- Take_Capacity; the handle words come back in it).
-    ---------------------------------------------------------------------------
-    procedure handleTakeOffered (callerPID : Process.ProcessID;
-                                 a, b      : Unsigned_64;
-                                 retval    : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        header   : aliased Capability_ABI.Transfer_Header := [others => 0];
-        words    : Capability_Transfer.Word_Array;
-        count    : Capability_Transfer.Handle_Count;
-        ok       : Boolean;
-        written  : Boolean;
-    begin
-        retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
-        if not Process.User_Memory.Writable_Range
-                 (callerPID, b, Capability_ABI.Transfer_List_Bytes)
-        then
-            return;
-        end if;
-        Process.User_Memory.Copy
-          (callerPID, b, header'Address, Capability_ABI.Transfer_Header_Bytes, ok);
-        if not ok or else header (Capability_ABI.Take_Capacity)
-                            > Capability_ABI.Max_Message_Handles
-        then
-            return;
-        end if;
-        retval := Process.IPC.takeOffered
-          (Process.processOfIdentity (Process_Identities.From_Word (a)),
-           Capability_Transfer.Handle_Count (header (Capability_ABI.Take_Capacity)),
-           words, count);
-        -- The range was checked writable before the take.
-        Syscall.Handle_Lists.Write_Results
-          (callerPID, b, count, words, 0, (if count > 0 then 0 else retval),
-               Capability_ABI.Not_Answered, written);
-    end handleTakeOffered;
 
     ---------------------------------------------------------------------------
     -- handleWaitForActivity
@@ -855,42 +675,11 @@ package body Syscall.IPC is
         function identityWord (pid : Process.ProcessID) return Unsigned_64 is
           (if pid = Process.NO_PROCESS then 0
            else Process_Identities.To_Word (Process.identityOf (pid)));
-
-        -- A taken message to a: its sender's identity word (0: the kernel).
-        procedure deliver is
-        begin
-            Process.User_Memory.Write_Message (caller, a, msg, ok);
-            retval := (if ok then identityWord (from) else WA.Nothing);
-        end deliver;
     begin
         retval := WA.Unsupported_Form;
         case form is
             when Wait_Policy.Unsupported =>
                 return;
-
-            when Wait_Policy.Messages_Forever | Wait_Policy.Messages_Until
-               | Wait_Policy.Messages_Now | Wait_Policy.Requests_Now =>
-                -- a is checked, never dereferenced: a message is taken only
-                -- when it can be delivered.
-                if not Process.User_Memory.Message_Writable (caller, a) then
-                    return;
-                end if;
-                case form is
-                    when Wait_Policy.Messages_Forever =>
-                        Process.IPC.receive (from, msg);
-                        found := True;
-                    when Wait_Policy.Messages_Until =>
-                        Process.IPC.receiveUntil (deadline, from, msg, found);
-                    when Wait_Policy.Messages_Now =>
-                        Process.IPC.receiveAnyIpcNB (from, msg, found);
-                    when others =>
-                        Process.IPC.receiveServiceRequestNB (from, msg, found);
-                end case;
-                if found then
-                    deliver;
-                else
-                    retval := WA.Nothing;
-                end if;
 
             when Wait_Policy.Events_Now =>
                 if not Process.User_Memory.Message_Writable (caller, a) or else
@@ -986,8 +775,6 @@ package body Syscall.IPC is
                    wakeShared => WA.Wakes_Shared (sources),
                    wakeWord   => wakeWord);
 
-            when Wait_Policy.Offered =>
-                handleTakeOffered (Process.processOf (PerCPUData.getCurrentThread), a, b, retval);
 
             when Wait_Policy.Timer =>
                 -- a: an absolute time on user space's monotonic clock

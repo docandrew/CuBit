@@ -13,6 +13,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with Endpoint_ABI;
 with Wait_ABI;
 with Notification_ABI;
 
@@ -23,11 +24,14 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
    Exit_Process                 : constant System_Call := 0;
    Grow_Heap                    : constant System_Call := 8;
    Write                        : constant System_Call := 12;
-   Reply                        : constant System_Call := 18;
    --  SEND_EVENT: also the channel wake (Channel_Wake_ABI).
    Send_Event                   : constant System_Call := 19;
-   --  With a deadline (arg 2; Forever, spelled out, for none).
-   Call_Via_Endpoint_Capability : constant System_Call := 128;
+   --  The meetings at an endpoint (IPC revision 2, S2; Endpoint_ABI). CALL:
+   --  arg0 the handle, arg1 the Message, arg2 a Transfer_List or 0, arg3
+   --  the deadline (microseconds on CuBit.Monotonic's clock; Forever,
+   --  spelled out, for none). REPLY_RECV: answer and receive.
+   Call_Endpoint                : constant System_Call := Endpoint_ABI.Call_Number;
+   Reply_Recv                   : constant System_Call := Endpoint_ABI.Reply_Recv_Number;
    Submit_Via_Endpoint_Capability : constant System_Call := 42;
    Create_Shared_Memory_Grant_For_Process_Id : constant System_Call := 102;
    Revoke_Shared_Memory_Grant   : constant System_Call := 103;

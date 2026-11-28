@@ -141,8 +141,8 @@ package body CuBit.Libc_Startup is
       --  The one Call: the kernel resolves the handle and, for its trace
       --  object, answers in M.
       Result := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Call_Via_Endpoint_Capability, Object.Opaque,
-         Unsigned_64 (System.Storage_Elements.To_Integer (M'Address)), CuBit.Kernel_ABI.Forever);
+        (CuBit.Kernel_ABI.Call_Endpoint, Object.Opaque,
+         Unsigned_64 (System.Storage_Elements.To_Integer (M'Address)), 0, CuBit.Kernel_ABI.Forever);
       if Result = 0 or else Result = Unsigned_64'Last
         or else M.Label /= Unsigned_32 (Operation)
         or else M.Length /= Trace_ABI.Reply_Words

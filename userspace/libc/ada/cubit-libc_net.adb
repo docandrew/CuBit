@@ -63,7 +63,7 @@ package body CuBit.Libc_Net is
      (Unsigned_64 (To_Integer (Where)));
    function Error (Value : int) return long is (-long (Value));
 
-   function Kernel (Number : K.System_Call; A0, A1, A2, A3, A4, A5 : Unsigned_64 := 0)
+   function Kernel (Number : K.System_Call; A0, A1, A2, A3, A4, A5, A6 : Unsigned_64 := 0)
      return Unsigned_64 renames CuBit.Kernel_Calls.Call;
 
    procedure Compiler_Barrier;
@@ -134,7 +134,7 @@ package body CuBit.Libc_Net is
       M : aliased K.Message :=
         (Label => Label, Length => Length, Words => [W0, W1, W2, W3], others => <>);
       Tag : constant Unsigned_64 :=
-        Kernel (K.Call_Via_Endpoint_Capability, Slot, Value_Of (M'Address), CuBit.Kernel_ABI.Forever);
+        Kernel (K.Call_Endpoint, Slot, Value_Of (M'Address), 0, CuBit.Kernel_ABI.Forever);
    begin
       Reply := Words (M.Words);
       return (if Tag = K.Failed then 0 else Unsigned_32 (Tag and 16#FFFF_FFFF#));

@@ -23,7 +23,9 @@ pub mod thread;
 enum Syscall {
     Exit = 0,
     GrowHeap = 8,
-    CallViaEndpointCapability = 128,
+    /// Endpoint_ABI.Call_Number (IPC revision 2, S2): meet the endpoint's
+    /// receiver, wait for the reply.
+    Call = 152,
     ThreadCreate = 90,
     ThreadExit = 91,
     /// IPC revision 2 (shared/capabilities/notification_abi.ads): Wait on
@@ -44,9 +46,9 @@ pub fn debug_write(text: &str) {
     unsafe { cubit_console_put(text.as_ptr(), text.len() as u64) };
 }
 
-/// A synchronous call's deadline: none (docs/ipc-fastpath.md, "Call
-/// deadlines"; the kernel takes an absolute monotonic millisecond).
-const WAIT_FOREVER: u64 = u64::MAX;
+/// A call's deadline: none (Endpoint_ABI.Forever; deadlines are absolute
+/// microseconds on the user monotonic clock).
+const CALL_FOREVER: u64 = u64::MAX;
 
 /// Two-argument raw machine boundary for native operations.
 ///
@@ -188,12 +190,16 @@ impl Endpoint {
         // SAFETY: a uniquely borrowed, initialized, correctly aligned 48-byte
         // message lives until the synchronous syscall returns. The kernel
         // copies the request before blocking; it retains no pointer afterward.
+        // CALL: the handle, the message, no Transfer_List, the deadline
+        // (Endpoint_ABI.Forever).
         let returned_tag = unsafe {
-            syscall3(
-                Syscall::CallViaEndpointCapability,
+            syscall5(
+                Syscall::Call,
                 self.0,
                 &mut message as *mut Message as u64,
-                WAIT_FOREVER,
+                0,
+                CALL_FOREVER,
+                0,
             )
         };
         if returned_tag == u64::MAX {
