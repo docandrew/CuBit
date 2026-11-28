@@ -14,6 +14,7 @@
 with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.UI; use CuBit.UI;
+with Clipboard_Chords;
 with CuBit.UI.Button_Bars;
 with CuBit.UI.Commands;
 with CuBit.UI.Controls;
@@ -28,6 +29,7 @@ with CuBit.UI.Menus;
 with CuBit.UI.Modifier_Reveal;
 with CuBit.UI.Popup_Menus;
 with CuBit.UI.Shortcut_Hint_Settings;
+with CuBit.UI.Standard_Keys;
 with CuBit.UI.Status_Lines;
 with CuBit.UI.Tooltips;
 with Desktop_Super_Keys;
@@ -838,6 +840,19 @@ procedure Keys_Tests is
              "Key_Event constructs typed event with seat");
       Check (UII.Modifiers_Of (Raw_Click) = (Keys.Ctrl + Keys.Alt),
              "pointer Decode extracts modifiers from high word");
+
+      --  Standard_Keys and Clipboard_Chords share one typed Chord table.
+      declare
+         use type Clipboard_Chords.Command, Clipboard_Chords.Ticket;
+      begin
+         for C of CuBit.UI.Standard_Keys.CLIPBOARD loop
+            Check (Clipboard_Chords.Command_Of (C) in
+                     Clipboard_Chords.Copy_Command | Clipboard_Chords.Cut_Command | Clipboard_Chords.Paste_Command,
+                   "Standard_Keys clipboard chord recognized by Clipboard_Chords");
+            Check (Clipboard_Chords.Ticket_Of (C) /= Clipboard_Chords.No_Ticket,
+                   "Standard_Keys clipboard chord issues a ticket");
+         end loop;
+      end;
    end Input_Event_Tests;
 begin
    Decoding;

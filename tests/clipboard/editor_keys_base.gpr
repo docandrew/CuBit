@@ -5,8 +5,8 @@ with "../../userspace/lib/ui/fonts_host.gpr";
 project Editor_Keys_Base is
    for Languages use ("Ada");
    for Source_Dirs use
-     ("../../userspace/lib/ui", "../../userspace/lib/theme", "../../userspace/lib/compositor",
-      "../../userspace/lib/display", "build/source");
+     ("../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme",
+      "../../userspace/lib/compositor", "../../userspace/lib/display", "build/source");
    for Object_Dir use "build/keys-base";
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnato", "-O1");
