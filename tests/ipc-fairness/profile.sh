@@ -62,6 +62,11 @@ case $base in
         #  queued ahead of its receiving thread; label 1's submit must
         #  still be answered (run with one CPU: see run.sh).
         clients=("1 1 7 0") ;;
+    call-under-stream)
+        #  S2 review N1: one thread of label 1 streams echo submits while
+        #  another calls: the call is answered within a bound, the stream
+        #  still going (submits made after a call never hold it back).
+        clients=("1 1 8 0") ;;
     *)
         echo "profile.sh: unknown case $case_name" >&2; exit 2 ;;
 esac

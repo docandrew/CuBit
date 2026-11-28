@@ -124,6 +124,11 @@ package Endpoints with SPARK_Mode is
          (if N /= T then Owner (Queue, N) = Owner_Old (Queue, N)))
     with Ghost;
 
+    -- The thread Take serves next at E (not empty): the representative at
+    -- the head of the ring, its process's oldest waiting call.
+    function Next_Waiter (E : Endpoint) return Waiter is (Head (Ring_Of (E)))
+    with Pre => not Is_Empty (E);
+
     -- The process whose turn it is at E (not empty): the one Take serves
     -- next (S2 review: its earlier queued messages go first).
     function Next_Process (E : Endpoint) return Process

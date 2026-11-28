@@ -610,10 +610,24 @@ package body Process.IPC is
         end if;
     end takeClass;
 
-    -- The next request sender queued at owner, if any (Kernel_Credits'
-    -- Take_From): its messages before its synchronous call go first.
+    -- Where a call by sender now stands among sender's queued requests at
+    -- owner (Kernel_Credits.Mark_Now; 0 with no queue yet, which counts
+    -- nothing before it).
+    function markFor (owner, sender : ProcessID) return Unsigned_64 is
+        state : constant Credit_State := stateOf (owner, Request_Class);
+    begin
+        if state = null or else sender not in 1 .. Kernel_Credits.Maximum_Senders then
+            return 0;
+        end if;
+        return Kernel_Credits.Mark_Now (state.all, Kernel_Credits.Sender (sender));
+    end markFor;
+
+    -- sender's next request queued at owner before mark, if any
+    -- (Kernel_Credits.Take_Before): a call's earlier requests go first,
+    -- and none sent after it (S2 review 5 and N1).
     procedure takeFromSender (owner   : in  ProcessID;
                               sender  : in  ProcessID;
+                              mark    : in  Unsigned_64;
                               item    : out RingEntry;
                               success : out Boolean)
     is
@@ -625,7 +639,7 @@ package body Process.IPC is
         if state = null or else sender not in 1 .. Kernel_Credits.Maximum_Senders then
             return;
         end if;
-        Kernel_Credits.Take_From (state.all, Kernel_Credits.Sender (sender), position, success);
+        Kernel_Credits.Take_Before (state.all, Kernel_Credits.Sender (sender), mark, position, success);
         if success then
             declare
                 chunk : constant Entry_Chunks.Object_Pointer :=
@@ -753,14 +767,18 @@ package body Process.IPC is
                     for refused in 0 .. Refusals_Per_Take - 1 loop
                         exit when Endpoints.Is_Empty (Endpoints.Endpoint (receiver));
                         -- Per-sender order (S0's, S2 review 5): requests
-                        -- the caller's process queued before its call are
-                        -- taken first, one per turn: the process goes to
+                        -- the caller's process queued before its call (its
+                        -- mark), and only those (N1: a stream sent after
+                        -- the call never holds it back), are taken first,
+                        -- one per turn: the process goes to
                         -- the back of the ring with its call still waiting
                         -- (Rotate), so a backlog delays another process by
                         -- one item per turn, as in S0.
                         takeFromSender
                           (receiver,
                            ProcessID (Endpoints.Next_Process (Endpoints.Endpoint (receiver))),
+                           threadtab (ThreadID (Endpoints.Next_Waiter
+                                                  (Endpoints.Endpoint (receiver)))).callMark,
                            item, found);
                         if found then
                             Endpoints.Rotate (Endpoints.Endpoint (receiver));
@@ -1788,6 +1806,7 @@ package body Process.IPC is
         -- Wait at the endpoint, behind this process's other waiting
         -- threads, served in turn with the other processes (Endpoints).
         threadtab (me).queueKey := dest;
+        threadtab (me).callMark := markFor (dest, pid);
         Endpoints.Wait (Endpoints.Endpoint (dest), Endpoints.Process (pid), Endpoints.Waiter (me));
         noteQueued (dest, Readiness_Publication.Requests);
         threadtab (me).state := SENDING;

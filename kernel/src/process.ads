@@ -765,6 +765,10 @@ package Process is
         callSequence        : Unsigned_64 := 0;
         callDeadlineMs      : Unsigned_64 := 0;
         callDeadlineActive  : Boolean := False with Atomic;
+        -- Where this thread's call stands among its process's queued
+        -- requests at the server (Kernel_Credits.Mark_Now when it started
+        -- waiting): only those before it are taken before it (S2 review N1).
+        callMark            : Unsigned_64 := 0;
         -- The server of the current or last call and when it began
         -- (Time.msTicks), for the on-screen stuck-call report only.
         callTarget          : ProcessID := NO_PROCESS;

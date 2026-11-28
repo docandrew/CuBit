@@ -4,6 +4,7 @@
 --  ring goes; a later life is not mixed with an earlier one's messages.
 pragma Ada_2022;
 with Ada.Text_IO;
+with Interfaces;
 with Kernel_Credits; use Kernel_Credits;
 
 procedure Main is
@@ -73,27 +74,32 @@ begin
    Admit (R, Client, 2, At_Position, Result);
    Check (Result = Admitted, "the later life starts afresh");
 
-   --  Take_From (S2 review): one sender's messages, in its order, the
-   --  others untouched; nothing from a sender with none.
+   --  Take_Before (S2 review 5 and N1): a call's mark counts exactly the
+   --  sender's messages queued before it; later ones are never taken
+   --  before the call, whatever the receiver takes in between.
    Forget (R, Client);
    Forget (R, Flooder);
-   Admit (R, Client, 3, At_Position, Result);
    declare
-      First_Client : constant Position := At_Position;
       Taken : Position;
       Found : Boolean;
+      Mark : Interfaces.Unsigned_64;
    begin
-      Admit (R, Flooder, 2, At_Position, Result);
       Admit (R, Client, 3, At_Position, Result);
-      Take_From (R, Client, Taken, Found);
-      Check (Found and then Taken = First_Client, "Take_From takes that sender's oldest");
-      Take_From (R, Client, Taken, Found);
-      Check (Found and then Taken = At_Position, "then its next, in order");
-      Take_From (R, Client, Taken, Found);
-      Check (not Found, "a sender with nothing queued: not found");
+      Admit (R, Client, 3, At_Position, Result);
+      Mark := Mark_Now (R, Client);
+      Check (Earlier (R, Client, Mark) = 2, "the mark counts the two before the call");
+      Admit (R, Client, 3, At_Position, Result);
+      Check (Earlier (R, Client, Mark) = 2, "a later message is not before the mark");
+      Take_Before (R, Client, Mark, Taken, Found);
+      Check (Found and then Earlier (R, Client, Mark) = 1, "the oldest is taken first");
+      --  The queued-messages lane takes the client's next one meanwhile.
       Take (R, From, Taken, Found);
-      Check (Found and then From = Flooder, "the other sender's message is still there");
-      Check (Empty (R), "empty after all three");
+      Check (Found and then Earlier (R, Client, Mark) = 0, "the other lane's take counts too");
+      Take_Before (R, Client, Mark, Taken, Found);
+      Check (not Found, "then nothing before the mark: the call is next");
+      Check (R.Rings (Client).Count = 1, "the later message is still queued");
+      Forget (R, Client);
+      Check (Earlier (R, Client, Mark) = 0, "a forgotten sender has nothing before any mark");
    end;
 
    if Failures = 0 then

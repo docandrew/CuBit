@@ -103,6 +103,10 @@ begin
          --  pause ends.
          Other_After_Ms   : constant := 600;
          Backlog_Limit_Ms : constant := 500;
+         --  call-under-stream: the stream lasts this long; the call must be
+         --  answered within the bound.
+         Stream_Ms            : constant := 600;
+         Stream_Call_Bound_Ms : constant := 50;
          Plain_Wait_Ms  : constant := 2_000;
          M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
          Tag : CuBit.Messages.MessageTag;
@@ -218,6 +222,43 @@ begin
                             else "FAIL activity-first submit not answered"));
                   end;
                end if;
+            end if;
+         elsif P.role = 8 then
+            --  S2 review N1: a stream of submits from one thread must not
+            --  hold back another thread's call, made after the stream
+            --  began, past a bound while the stream goes on.
+            Fair_Threads.Stream_Until := Window_Start + Stream_Ms;
+            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            if not Fair_Threads.Start_Streamer (1) then
+               Line ("FAIL no stream thread");
+            else
+               CuBit.Waits.Sleep_Until ((Window_Start + Plain_After_Ms) * 1_000);
+               declare
+                  Asked : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                  Answered_At : Unsigned_64;
+                  Streamed_Before : constant Unsigned_64 := Fair_Threads.Streamed;
+               begin
+                  M := CuBit.Messages.NULL_MESSAGE;
+                  M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>,
+                            reserved => 0);
+                  M.words (0) := Submit_Value;
+                  Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
+                  Answered_At := CuBit.Monotonic.Milliseconds;
+                  if Tag.label /= REPLY_OK then
+                     Line ("FAIL the call under the stream was not answered");
+                  elsif Answered_At - Asked > Stream_Call_Bound_Ms then
+                     Line ("FAIL the call under the stream took" & Unsigned_64'Image (Answered_At - Asked)
+                           & " ms");
+                  elsif Fair_Threads.Streamed = Streamed_Before
+                    or else Answered_At >= Window_Start + Stream_Ms
+                  then
+                     Line ("FAIL the stream was not running during the call");
+                  else
+                     Line ("call under the stream answered in" & Unsigned_64'Image (Answered_At - Asked)
+                           & " ms");
+                  end if;
+               end;
+               Fair_Threads.Join (1);
             end if;
          elsif P.role = 1 then
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);

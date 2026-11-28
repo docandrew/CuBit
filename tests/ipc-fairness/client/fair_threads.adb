@@ -74,7 +74,32 @@ package body Fair_Threads is
       CuBit.Process_Calls.Exit_Thread;
    end Caller;
 
-   function Start (I : Thread_Index) return Boolean is
+   procedure Streamer (Argument : Unsigned_64) is
+      pragma Unreferenced (Argument);
+      Msg : Message;
+      Value : Unsigned_64 := 0;
+   begin
+      while CuBit.Monotonic.Milliseconds < Stream_Until loop
+         Value := Value + 1;
+         Msg := NULL_MESSAGE;
+         Msg.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>,
+                     reserved => 0);
+         Msg.words (0) := Value;
+         if capSubmit (Startup.Ipc_Test, Msg, NO_COMPLETION_TOKEN) then
+            Streamed := Streamed + 1;
+         end if;
+      end loop;
+      CuBit.Process_Calls.Exit_Thread;
+   end Streamer;
+
+   function Start_Thread (I : Thread_Index; Code : System.Address) return Boolean;
+
+   function Start (I : Thread_Index) return Boolean is (Start_Thread (I, Caller'Address));
+
+   function Start_Streamer (I : Thread_Index) return Boolean is
+     (Start_Thread (I, Streamer'Address));
+
+   function Start_Thread (I : Thread_Index; Code : System.Address) return Boolean is
       Base : constant Unsigned_64 := CuBit.Process_Calls.Grow_Heap (Stack_Bytes);
       Result : Unsigned_64;
    begin
@@ -83,7 +108,7 @@ package body Fair_Threads is
       end if;
       Running (I) := 1;
       Result := CuBit.Process_Calls.Create_Thread
-        (Start          => Unsigned_64 (To_Integer (Caller'Address)),
+        (Start          => Unsigned_64 (To_Integer (Code)),
          Stack          => ((Base + Stack_Bytes) and not (Stack_Align - 1)) - 8,
          Argument       => Unsigned_64 (I),
          Thread_Pointer => 0,
@@ -93,7 +118,7 @@ package body Fair_Threads is
          return False;
       end if;
       return True;
-   end Start;
+   end Start_Thread;
 
    procedure Join (I : Thread_Index) is
       Seen : Unsigned_32;

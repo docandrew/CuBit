@@ -83,7 +83,7 @@ is
         R.Cursor := Sender'First;
         R.Nonempty := (others => 0);
         for S in Sender loop
-            R.Rings (S) := (Generation => 0, Head => 0, Count => 0);
+            R.Rings (S) := (Generation => 0, Head => 0, Count => 0, Taken => 0);
             pragma Loop_Invariant (R.Each = Each and then R.Nonempty = (Word_Index => 0));
             pragma Loop_Invariant
               (for all T in Sender'First .. S =>
@@ -96,6 +96,7 @@ is
        At_Position : out Position; Result : out Admit_Result)
     is
         Ring : Sender_Ring renames R.Rings (From);
+        Old_Ring : constant Sender_Ring := R.Rings (From) with Ghost;
     begin
         At_Position := 0;
         if Ring.Count = R.Each or else
@@ -107,6 +108,7 @@ is
         At_Position := (Ring.Head + Ring.Count) mod R.Each;
         Ring.Count := Ring.Count + 1;
         Ring.Generation := Generation;
+        Lemma_All_Admitted (Old_Ring, Ring);
         Set_Bit (R.Nonempty, From);
         Result := Admitted;
     end Admit;
@@ -121,6 +123,7 @@ is
                        R'Old.Rings (S).Count > 0 and then
                        At_Position = R'Old.Rings (S).Head and then From = S and then
                        R.Rings (S).Count = R'Old.Rings (S).Count - 1 and then
+                       R.Rings (S).Taken = R'Old.Rings (S).Taken + 1 and then
                        (for all T in Sender => (if T /= S then R.Rings (T) = R'Old.Rings (T)))
         is
         begin
@@ -128,6 +131,7 @@ is
             At_Position := R.Rings (S).Head;
             R.Rings (S).Head := (R.Rings (S).Head + 1) mod R.Each;
             R.Rings (S).Count := R.Rings (S).Count - 1;
+            R.Rings (S).Taken := R.Rings (S).Taken + 1;
             if R.Rings (S).Count = 0 then
                 Clear_Bit (R.Nonempty, S);
             end if;
@@ -199,25 +203,65 @@ is
         pragma Assert (Empty (R));
     end Take;
 
-    procedure Take_From
-      (R : in out Receiver_State; From : Sender; At_Position : out Position;
-       Found : out Boolean) is
+    procedure Lemma_One_Taken (Old_Ring, New_Ring : Sender_Ring; Mark : Unsigned_64) is
+    begin
+        if Earlier_In (Old_Ring, Mark) > 0 then
+            pragma Assert (Mark - Old_Ring.Taken >= 1
+                           and then Mark - Old_Ring.Taken <= Unsigned_64 (Old_Ring.Count));
+            pragma Assert (Mark - New_Ring.Taken = (Mark - Old_Ring.Taken) - 1);
+            pragma Assert (Mark - New_Ring.Taken <= Unsigned_64 (New_Ring.Count));
+        end if;
+    end Lemma_One_Taken;
+
+    procedure Lemma_All_Admitted (Old_Ring, New_Ring : Sender_Ring) is
+    begin
+        for D in Mark_Offset loop
+            pragma Assert ((Old_Ring.Taken + D) - Old_Ring.Taken = D);
+            pragma Assert ((Old_Ring.Taken + D) - New_Ring.Taken = D);
+            pragma Loop_Invariant
+              (for all E in Mark_Offset'First .. D =>
+                 (if E <= Unsigned_64 (Old_Ring.Count) then
+                    Earlier_In (New_Ring, Old_Ring.Taken + E) =
+                      Earlier_In (Old_Ring, Old_Ring.Taken + E)));
+        end loop;
+    end Lemma_All_Admitted;
+
+    procedure Take_Before
+      (R : in out Receiver_State; From : Sender; Mark : Unsigned_64;
+       At_Position : out Position; Found : out Boolean)
+    is
+        Old_Ring : constant Sender_Ring := R.Rings (From) with Ghost;
     begin
         At_Position := 0;
-        Found := R.Rings (From).Count > 0;
+        Found := Earlier (R, From, Mark) > 0;
         if Found then
-            At_Position := R.Rings (From).Head;
-            R.Rings (From).Head := (R.Rings (From).Head + 1) mod R.Each;
-            R.Rings (From).Count := R.Rings (From).Count - 1;
+            pragma Assert (Mark - R.Rings (From).Taken >= 1
+                           and then Mark - R.Rings (From).Taken <= Unsigned_64 (R.Rings (From).Count));
+            pragma Assert (Mark - (R.Rings (From).Taken + 1) = (Mark - R.Rings (From).Taken) - 1);
+            declare
+                E_Old : constant Queued_Count := Earlier (R, From, Mark) with Ghost;
+            begin
+                pragma Assert (Unsigned_64 (E_Old) = Mark - R.Rings (From).Taken);
+                At_Position := R.Rings (From).Head;
+                R.Rings (From).Head := (R.Rings (From).Head + 1) mod R.Each;
+                R.Rings (From).Count := R.Rings (From).Count - 1;
+                R.Rings (From).Taken := R.Rings (From).Taken + 1;
+                pragma Assert (Mark - R.Rings (From).Taken = Unsigned_64 (E_Old) - 1);
+                pragma Assert (Mark - R.Rings (From).Taken <= Unsigned_64 (R.Rings (From).Count));
+                Lemma_One_Taken (Old_Ring, R.Rings (From), Mark);
+                pragma Assert (Earlier (R, From, Mark) = E_Old - 1);
+            end;
             if R.Rings (From).Count = 0 then
                 Clear_Bit (R.Nonempty, From);
             end if;
         end if;
-    end Take_From;
+    end Take_Before;
 
     procedure Forget (R : in out Receiver_State; From : Sender) is
     begin
-        R.Rings (From) := (Generation => 0, Head => 0, Count => 0);
+        R.Rings (From) :=
+          (Generation => 0, Head => 0, Count => 0,
+           Taken => R.Rings (From).Taken + Unsigned_64 (R.Rings (From).Count));
         Clear_Bit (R.Nonempty, From);
     end Forget;
 

@@ -33,6 +33,16 @@ package Fair_Threads is
    --  The thread body: Argument is its Thread_Index.
    procedure Caller (Argument : Unsigned_64) with Convention => C;
 
+   --  call-under-stream (S2 review N1): a thread that submits echoes to the
+   --  server, as fast as the credit admits them, until Stream_Until
+   --  (monotonic milliseconds); Streamed counts the admitted ones.
+   Stream_Until : Unsigned_64 := 0 with Volatile;
+   Streamed     : Unsigned_64 := 0 with Volatile;
+   procedure Streamer (Argument : Unsigned_64) with Convention => C;
+
+   --  Start the streamer as thread I: False when refused.
+   function Start_Streamer (I : Thread_Index) return Boolean;
+
    --  Start thread I on a fresh stack: False when refused.
    function Start (I : Thread_Index) return Boolean;
 
