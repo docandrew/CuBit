@@ -1,6 +1,9 @@
 pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Benchmark_Clock;
+with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Startup;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
@@ -22,7 +25,11 @@ package body Fair_Threads is
    Stack_Align : constant := 16;
 
    procedure Caller (Argument : Unsigned_64) is
+      package IPC renames CuBit.Handles.IPC;
       I : constant Thread_Index := Thread_Index (Argument);
+      Self : constant CuBit.Handles.Endpoint :=
+        CuBit.Handles.Startup.Endpoint_Named ("self");
+      Carried : IPC.Call_Result;
       Value : Unsigned_64 := Shift_Left (Argument, 40);
       Msg : Message;
       Tag : MessageTag;
@@ -38,7 +45,17 @@ package body Fair_Threads is
                      reserved => 0);
          Msg.words (0) := Value;
          Started := Clock.Read_Counter;
-         Tag := capCall (Startup.Ipc_Test, Msg, Wait_Forever);
+         if Carry_Handle then
+            Carried := IPC.Call_With
+              (Startup.Ipc_Test, Msg, Wait_Forever,
+               (1 => IPC.Copied (CuBit.Handles.Copy (Self, CuBit.Handles.Read_Write))), 0);
+            if not Carried.Sent_Taken then
+               Failed (I) := True;
+               exit;
+            end if;
+         else
+            Tag := capCall (Startup.Ipc_Test, Msg, Wait_Forever);
+         end if;
          Finished := Clock.Read_Counter;
          if Msg.tag.label /= REPLY_OK or else Msg.words (0) /= Value
            or else Msg.words (1) /= (Value xor XOR_MAGIC)

@@ -16,6 +16,10 @@ package Fair_Threads is
    --  starts.
    Window_Start, Window_End : Unsigned_64 := 0 with Volatile;
 
+   --  Each call carries a copy of this process's self endpoint (the
+   --  server closes it); set before any thread starts.
+   Carry_Handle : Boolean := False with Volatile;
+
    --  Per thread: round-trip times (TSC ticks) of the calls started in the
    --  window, how many, whether a reply was wrong, and its exit word (the
    --  kernel clears it and wakes it when the thread ends).

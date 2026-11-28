@@ -14,14 +14,18 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Benchmark_Clock;
 with CuBit.Console_Route;
+with CuBit.Handles.Tracing;
 with CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Timing_Histograms;
+with CuBit.Waits;
 with Fair_Threads; use Fair_Threads;
 with Parameters;
+with Startup;
 
 procedure Main is
    package Timing renames CuBit.Timing_Histograms;
+   use type Parameters.Fair_Handles_Value, Parameters.Fair_Switch_Value;
    P : constant Parameters.Fair_Parameters_Value := Parameters.Value;
    Label : constant Unsigned_64 := Unsigned_64 (P.label);
    Count : constant Thread_Index := Thread_Index (P.threads);
@@ -70,10 +74,27 @@ begin
       Say ("FAIL label=" & Image (Label) & " started after its window opened");
       return;
    end if;
+   Carry_Handle := P.handles = 1;
    for I in 1 .. Count loop
       exit when not Start (I);
       Started := Started + 1;
    end loop;
+   --  The kernel trace over the window: every lock's wait and hold, and
+   --  the endpoint and table locks' apart (Trace's lock classes).
+   if P.traced = 1 then
+      CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+      if not CuBit.Handles.Tracing.Done
+               (CuBit.Handles.Tracing.Perform (Startup.Trace, CuBit.Handles.Tracing.ABI.Reset))
+      then
+         Say ("FAIL label=" & Image (Label) & " trace reset");
+      end if;
+      CuBit.Waits.Sleep_Until (Window_End * 1_000);
+      if not CuBit.Handles.Tracing.Done
+               (CuBit.Handles.Tracing.Perform (Startup.Trace, CuBit.Handles.Tracing.ABI.Summary))
+      then
+         Say ("FAIL label=" & Image (Label) & " trace summary");
+      end if;
+   end if;
    for I in 1 .. Started loop
       Join (I);
    end loop;
@@ -98,6 +119,7 @@ begin
       return;
    end if;
    Say ("client label=" & Image (Label) & " threads=" & Image (Unsigned_64 (Count)) &
+        " handles=" & Image (Unsigned_64 (P.handles)) &
         " calls=" & Image (Total) &
         " p50_us=" & Micros (Median (P50s)) & " p99_us=" & Micros (Median (P99s)) &
         " max_us=" & Micros (Max) & " worst_p99_us=" & Micros (Worst) &

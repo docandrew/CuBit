@@ -6,18 +6,35 @@
 #  profile.sh CASE          print the profile
 #  profile.sh CASE --count  print how many clients it starts
 #
-#  Cases: n1, n8, n64 (that many one-thread clients) and big-small (a
-#  64-thread client, label 1, against a one-thread client, label 2).
+#  Cases: n1, n8, n30 (that many one-thread clients) and big-small (a
+#  64-thread client, label 1, against a one-thread client, label 2). A
+#  startup profile lists at most 32 programs (CCL.Configurations.
+#  MAX_LAUNCHES): logstore, the server and 30 clients, so 64 one-thread
+#  clients do not fit in one profile.
 set -euo pipefail
 case_name=${1:?usage: profile.sh CASE [--count]}
+#  Variants, as suffixes: -h1 (each call carries one handle, a copy of the
+#  client's self endpoint, which the server closes) and -trace (the first
+#  client resets the kernel trace when the window opens and prints its
+#  summary, lock wait and hold histograms included, when it closes).
+handles=0
+traced=0
+base=$case_name
+while :; do
+    case $base in
+        *-h1) handles=1; base=${base%-h1} ;;
+        *-trace) traced=1; base=${base%-trace} ;;
+        *) break ;;
+    esac
+done
 #  Monotonic milliseconds since boot: every client has started and
 #  calibrated its clock (600 ms) by then; the window is five seconds.
 start=15000
 window=5000
 clients=()
-case $case_name in
-    n1|n8|n64)
-        for ((i = 1; i <= ${case_name#n}; i++)); do clients+=("$i 1"); done ;;
+case $base in
+    n1|n8|n30)
+        for ((i = 1; i <= ${base#n}; i++)); do clients+=("$i 1"); done ;;
     big-small)
         clients=("1 64" "2 1") ;;
     *)
@@ -33,7 +50,8 @@ echo "  (start \"logstore.svc\" (test-console approve-declared))"
 echo "  (start \"bench-ipc-server.app\")"
 for c in "${clients[@]}"; do
     read -r label threads <<<"$c"
-    echo "  (start \"fairness-client.app\""
-    echo "    (arguments (Fair_Parameters label => $label threads => $threads start => $start window => $window)))"
+    t=0; [[ $traced == 1 && $label == 1 ]] && t=1
+    echo "  (start \"fairness-client.app\" (trace approve-declared)"
+    echo "    (arguments (Fair_Parameters label => $label threads => $threads start => $start window => $window handles => $handles traced => $t)))"
 done
 echo ")"
