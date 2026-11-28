@@ -37,6 +37,8 @@ procedure main is
    OP_BENCH_HANDLE_ECHO : constant Unsigned_32 := 16#0913#;
    --  The server's receives take a handle from now on.
    OP_BENCH_ACCEPT      : constant Unsigned_32 := 16#0914#;
+   --  The server's receives take no handle again.
+   OP_BENCH_DECLINE     : constant Unsigned_32 := 16#0916#;
    HANDLE_MOVE_COUNT : constant Natural := 5_000;
    REPLY_OK       : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC      : constant Unsigned_64 := 16#C0B1_7000_BE11#;
@@ -104,7 +106,20 @@ procedure main is
       end if;
    end verifyReply;
 
-   procedure runSync is
+   --  Ask the server to take (OP_BENCH_ACCEPT) or not take (DECLINE) a
+   --  handle with each request from now on.
+   procedure setServerTakes (Label : Unsigned_32) is
+      msg : Message := echoMsg (0);
+   begin
+      msg.tag.label := Label;
+      msg.tag := capCall (Bench, msg, CuBit.Messages.Wait_Forever);
+      verifyReply (msg, 0);
+   end setServerTakes;
+
+   --  Name: the TIMING row (the server's receive declares no capacity, or,
+   --  for ipc-sync-round-trip-server-takes-1, capacity 1 as real services
+   --  that accept a handle do).
+   procedure runSync (Name : String := "ipc-sync-round-trip") is
       msg : Message;
       t0  : Unsigned_64;
       t1  : Unsigned_64;
@@ -147,7 +162,7 @@ procedure main is
       debugPrint (" total_ms=");
       printDec (t1 - t0);
       debugPrint (LF & "");
-      Clock.Report ("ipc-sync-round-trip", Samples);
+      Clock.Report (Name, Samples);
    end runSync;
 
    --  A handle moved to the server and back per round trip: this
@@ -480,7 +495,11 @@ begin
    runSync;
    if ok then runAsync; end if;
    if ok then runKernelObject; end if;
+   --  Zero-handle calls into a receive that takes one (capacity 1).
+   if ok then setServerTakes (OP_BENCH_ACCEPT); end if;
+   if ok then runSync ("ipc-sync-round-trip-server-takes-1"); end if;
    if ok then runHandleMove; end if;
+   if ok then setServerTakes (OP_BENCH_DECLINE); end if;
    debugPrint ("BENCH: phase=traced async_depth=16" & LF);
    --  The kernel trace object (Trace_ABI): reset before the traced phase.
    if not CuBit.Handles.Tracing.Done

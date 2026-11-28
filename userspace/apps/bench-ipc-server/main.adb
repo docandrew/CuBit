@@ -28,6 +28,9 @@ procedure main is
    --  Answer, then take no request for words (0) milliseconds (callers
    --  pile up at the endpoint: tests/ipc-fairness refusal-burst).
    OP_BENCH_PAUSE       : constant Unsigned_32 := 16#0915#;
+   --  The receives take no handle again.
+   OP_BENCH_DECLINE     : constant Unsigned_32 := 16#0916#;
+
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
 
@@ -82,8 +85,8 @@ begin
          ret := reply (from, makeReply (msg.words (0)));
          CuBit.Waits.Sleep_For (msg.words (0));
          receive (from, msg);
-      elsif msg.tag.label = OP_BENCH_ACCEPT then
-         CuBit.Handles.IPC.Accept_Handles (1);
+      elsif msg.tag.label = OP_BENCH_ACCEPT or else msg.tag.label = OP_BENCH_DECLINE then
+         CuBit.Handles.IPC.Accept_Handles (if msg.tag.label = OP_BENCH_ACCEPT then 1 else 0);
          declare
             replyMsg : Message := makeReply (msg.words (0));
          begin
