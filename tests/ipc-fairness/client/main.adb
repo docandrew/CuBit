@@ -107,6 +107,7 @@ begin
          M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
          Tag : CuBit.Messages.MessageTag;
          R : IPC.Call_Result;
+         Ok_First : Boolean;
          use type CuBit.Handles.ABI.Refusal;
          procedure Line (Text : String) is
          begin
@@ -122,11 +123,18 @@ begin
             Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
             Line ((if Tag.label = REPLY_OK then "paused" else "FAIL pause"));
          elsif P.role = 4 then
-            --  The server is paused: the submit and the call both wait,
-            --  and the submit, made first, must be taken first.
+            --  The server is paused: two submits and the call all wait, and
+            --  the submits, made first, must be taken first. (Two: a
+            --  receive alternates between the queued messages and the
+            --  endpoint, so without the order rule a call overtakes at
+            --  least the second submit, whichever lane comes first.)
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            M.words (0) := Submit_Value - 1;
+            Ok_First := CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN);
             M.words (0) := Submit_Value;
-            if not CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN) then
+            if not Ok_First
+              or else not CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN)
+            then
                Line ("FAIL submit refused");
             else
                M := CuBit.Messages.NULL_MESSAGE;
