@@ -38,7 +38,8 @@
 -- entry; a handle resolves only with the live entry's own generation; every
 -- slot's generation only grows, strictly before reuse; the live count equals
 -- the number of live entries, and with the reserved count never exceeds the
--- limit; the reserved slots are never-used slots of pages already held, so
+-- limit, and the reserved ones never pass a quarter of it (Reserve_Budget);
+-- the reserved slots are never-used slots of pages already held, so
 -- Insert_Reserved succeeds without allocating, and Insert, Close, Revoke and
 -- Bind leave the reservation as it was; growth, close and revoke preserve
 -- every other entry; pages charged equal pages held, and Release_All returns
@@ -153,6 +154,13 @@ is
       (case L.Kind is
          when Bounded   => Slot_Count (Slot_Base'Min (L.Most, Max_Slots)),
          when Kernel_Limit => Max_Slots);
+
+    -- The most slots a table with this limit holds reserved, all threads'
+    -- receives together: a quarter of its bound (S2 review), so ordinary
+    -- inserts always have three quarters of the limit.
+    Reserve_Divisor : constant := 4;
+    function Reserve_Budget (L : Handle_Limit) return Slot_Count is
+      (Bound (L) / Reserve_Divisor);
 
     ---------------------------------------------------------------------------
     -- Handles: slot plus generation. No constructor from a slot number;
@@ -358,7 +366,8 @@ is
                 and Valid (T);
 
     -- Reserve's outcome: Held, or nothing reserved because the limit
-    -- (live plus reserved) would pass, the structural capacity would, or
+    -- (live plus reserved) or the reservation budget (Reserve_Budget)
+    -- would pass (Past_Limit), the structural capacity would, or
     -- Allocate_Page refused a page (pages it gave stay held, unused).
     type Reserve_Status is (Held, Past_Limit, No_Room, No_Memory);
 
@@ -753,5 +762,6 @@ private
        and then Free_List_Valid
                   (Model (T), T.High_Water, T.Free_Head, T.Free_Tail)
        and then T.Live = Count_Live (Model (T), T.High_Water)
-       and then Natural (T.Live) + Natural (T.Reserved) <= Natural (Bound (T.Limit)));
+       and then Natural (T.Live) + Natural (T.Reserved) <= Natural (Bound (T.Limit))
+       and then T.Reserved <= Reserve_Budget (T.Limit));
 end Capability_Tables;

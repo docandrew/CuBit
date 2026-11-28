@@ -661,7 +661,9 @@ is
     procedure Reserve (T : in out Table; N : Slot_Count; Status : out Reserve_Status) is
         Grown : Boolean;
     begin
-        if Natural (T.Live) + Natural (T.Reserved) + Natural (N) > Natural (Bound (T.Limit)) then
+        if Natural (T.Live) + Natural (T.Reserved) + Natural (N) > Natural (Bound (T.Limit))
+          or else Natural (T.Reserved) + Natural (N) > Natural (Reserve_Budget (T.Limit))
+        then
             Status := Past_Limit;
             return;
         elsif Natural (T.High_Water) + Natural (T.Reserved) + Natural (N) > Natural (Max_Slots) then
@@ -692,7 +694,14 @@ is
                 return;
             end if;
         end loop;
-        T.Reserved := T.Reserved + N;
+        declare
+            Before : constant Model_Array := Model (T) with Ghost;
+        begin
+            pragma Assert (Entries_Valid (Before, T.High_Water));
+            T.Reserved := T.Reserved + N;
+            pragma Assert (Model (T) = Before);
+            pragma Assert (Entries_Valid (Model (T), T.High_Water));
+        end;
         Status := Held;
     end Reserve;
 

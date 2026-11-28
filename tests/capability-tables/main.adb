@@ -417,11 +417,19 @@ procedure Main is
       Reserve (T, 1, St);
       Fake_Pages.Clear_Budget;
       Check (St = No_Memory and then Reserved (T) = 0, "no leaf page: No_Memory, nothing reserved");
-      Reserve (T, Max_Slots, St);
-      Check (St = Held and then Natural (Pages_Held (T)) = 1 + Small_Leaves,
-             "the whole capacity reserved");
-      Insert (T, Item (1), R);
-      Check (R.Status = Table_Full, "an insert beside a full reservation: Table_Full");
+      --  The budget: a quarter of the bound, for every reservation together,
+      --  so ordinary inserts always keep three quarters (S2 review).
+      Reserve (T, Reserve_Budget (Kernel_Limit_Handles), St);
+      Check (St = Held and then Reserved (T) = Max_Slots / 4, "the whole budget reserved");
+      Reserve (T, 1, St);
+      Check (St = Past_Limit and then Reserved (T) = Max_Slots / 4,
+             "one past the budget: Past_Limit, nothing reserved");
+      for I in 1 .. Natural (Max_Slots - Max_Slots / 4) loop
+         Open (T, Unsigned_64 (I), H, "ordinary inserts beside a full budget");
+      end loop;
+      Insert (T, Item (0), R);
+      Check (R.Status = Table_Full and then Live_Count (T) = Max_Slots - Max_Slots / 4,
+             "three quarters of the capacity stay for ordinary inserts");
       Release_All (T);
       Check (Fake_Pages.Held (Owner_A) = 0, "every page returned");
    end Test_Reservations;

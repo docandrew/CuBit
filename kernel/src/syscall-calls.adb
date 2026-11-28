@@ -416,6 +416,20 @@ package body Syscall.Calls is
         Transfer_Bundles.Release (page);
     end replyListed;
 
+    -- A receive that declares no capacity gives back what the thread holds
+    -- reserved (S2 review): a reservation is the thread's only while its
+    -- receives declare one. No lock when it holds none. (A call that takes
+    -- nothing back leaves it: a server that also calls down keeps the
+    -- reservation its receives use.)
+    procedure releaseHeld is
+        held : Boolean;
+        why  : Unsigned_64;
+    begin
+        if Process.threadtab (PerCPUData.getCurrentThread).heldSlots > 0 then
+            Process.IPC.holdSlots (0, held, why);
+        end if;
+    end releaseHeld;
+
     -- The receive's capacity: its list's Take_Capacity (0 without a list),
     -- and the thread's receive page, allocated on its first receive that
     -- takes handles and kept (charged to its process) until it exits.
@@ -430,6 +444,7 @@ package body Syscall.Calls is
         capacity := 0;
         ok := True;
         if listAt = 0 then
+            releaseHeld;
             return;
         end if;
         -- Only the header is read now; the results and words are written
@@ -443,7 +458,11 @@ package body Syscall.Calls is
             return;
         end if;
         capacity := Capability_Transfer.Handle_Count (header (ABI.Take_Capacity));
-        if capacity > 0 and then Process.threadtab (me).recvPage = System.Null_Address then
+        if capacity = 0 then
+            releaseHeld;
+            return;
+        end if;
+        if Process.threadtab (me).recvPage = System.Null_Address then
             Transfer_Bundles.Allocate (Process.proctab(callerPID).memoryAccount, page);
             if page = System.Null_Address then
                 ok := False;

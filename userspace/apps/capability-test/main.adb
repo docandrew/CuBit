@@ -634,7 +634,19 @@ begin
       Old : CuBit.Handles.Reply;
       Fresh : CuBit.Handles.Reply;
       Why : ABI.Refusal;
+      Look : Message;
+      Looked : Unsigned_64;
    begin
+      --  S2 review: a receive's reserved slots are the thread's only while
+      --  its receives declare them. Declare 2 (a quarter of the limit, the
+      --  reservation budget), then look with no list: the 2 go back, so the
+      --  limit below counts every slot.
+      CuBit.Handles.IPC.Accept_Handles (2);
+      Looked := CuBit.Handles.IPC.Receive_Request (Look, 0, Requests_Only => True);
+      Check (not Endpoint_ABI.Received (Looked), "a look that takes 2 finds nothing waiting");
+      CuBit.Handles.IPC.Accept_Handles (0);
+      Looked := CuBit.Handles.IPC.Receive_Request (Look, 0, Requests_Only => True);
+      Check (not Endpoint_ABI.Received (Looked), "a look that takes none finds nothing waiting");
       --  The handle limit: placements stop at the declared limit with
       --  Limit_Reached, never by overwriting.
       for Attempt in Saved_Index loop
