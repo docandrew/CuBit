@@ -18,7 +18,6 @@ with CuBit.Benchmark_Clock;
 with CuBit.Timing_Histograms;
 with CuBit.Waits;
 with CuBit.Monotonic;
-with Wait_ABI;
 with Channel_Wake_ABI;
 with Futex_ABI;
 with Notify_Check_Support; use Notify_Check_Support;
@@ -129,12 +128,17 @@ begin
    Delay_Us := 3_000;
    Ok := Spawn (Wake_Later'Access, 0, Exit_1'Access);
    Msg := NULL_MESSAGE;
-   Bits := CuBit.Waits.Wait
-     (Wait_ABI.Messages_Sources, CuBit.Monotonic.Milliseconds + 1_000,
-      Unsigned_64 (System.Storage_Elements.To_Integer (Msg'Address)));
-   Join (Exit_1'Access);
-   Check (Bits /= Wait_ABI.Nothing and then Msg.tag.label = Channel_Wake_ABI.Wake_Label,
-          "the bound thread's receive returns a doorbell");
+   --  The receive (REPLY_RECV, IPC revision 2 S2: the Wait has no message
+   --  sources any more).
+   declare
+      From : Process_ID;
+      Received : Boolean;
+   begin
+      receiveUntil (CuBit.Monotonic.Milliseconds + 1_000, From, Msg, Received);
+      Join (Exit_1'Access);
+      Check (Received and then Msg.tag.label = Channel_Wake_ABI.Wake_Label,
+             "the bound thread's receive returns a doorbell");
+   end;
    Check (N.Wait (Root, N.Now) = 16#100#, "the bits wait in the root");
    Check (N.Unbind_Thread (Root) = NA.Ok, "unbind the thread");
 
