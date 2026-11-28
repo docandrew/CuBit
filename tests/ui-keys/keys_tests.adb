@@ -19,12 +19,14 @@ with CuBit.UI.Commands;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
+with CuBit.UI.Keymap_Settings;
 with CuBit.UI.Keymaps;
 with CuBit.Keys;
 with CuBit.Key_State;
 with CuBit.UI.Menus;
 with CuBit.UI.Modifier_Reveal;
 with CuBit.UI.Popup_Menus;
+with CuBit.UI.Shortcut_Hint_Settings;
 with CuBit.UI.Status_Lines;
 with CuBit.UI.Tooltips;
 with Desktop_Super_Keys;
@@ -706,6 +708,99 @@ procedure Keys_Tests is
              "Describe formats unbound chord");
       Check (M'Size / 8 < 5_000, "compact Keymap fits easily in L1 cache (<5 KB)");
    end Commands_Tests;
+
+   procedure Settings_Codec_Tests is
+      package SH renames CuBit.UI.Shortcut_Hint_Settings;
+      package KS renames CuBit.UI.Keymap_Settings;
+      use type KS.Value;
+      Show : Boolean;
+      OK : Boolean;
+      Decoded : Keys.Chord;
+      Entry_Val, Parsed : KS.Value;
+   begin
+      --  Shortcut hints setting + Keycaps live toggle.
+      SH.Decode (SH.Encode (True), Show, OK);
+      Check (OK and then Show, "Shortcut_Hint_Settings true round-trip");
+      SH.Decode (SH.Encode (False), Show, OK);
+      Check (OK and then not Show, "Shortcut_Hint_Settings false round-trip");
+      SH.Decode ("(Shortcut_Hints show => yes)", Show, OK);
+      Check (not OK and then Show = SH.DEFAULT, "invalid Shortcut_Hints refused with default");
+
+      Check (CuBit.UI.Keycaps.Persistent_Shown, "persistent keycaps shown by default");
+      CuBit.UI.Keycaps.Set_Persistent_Shown (False);
+      Check (not CuBit.UI.Keycaps.Persistent_Shown
+             and then CuBit.UI.Keycaps.Persistent (Keys.Ctrl + Keys.S) = Keys.No_Chord,
+             "hiding persistent keycaps suppresses Persistent(Chord)");
+      CuBit.UI.Keycaps.Set_Persistent_Shown (True);
+      Check (CuBit.UI.Keycaps.Persistent (Keys.Ctrl + Keys.S) = Keys.Ctrl + Keys.S,
+             "restoring persistent keycaps shows Persistent(Chord)");
+
+      --  Exhaustive chord round-trip: every modifier combination x every non-modifier Known_Key.
+      for Shift_On in Boolean loop
+         for Ctrl_On in Boolean loop
+            for Alt_On in Boolean loop
+               for Super_On in Boolean loop
+                  declare
+                     Mods : constant Keys.Modifier_Set :=
+                       [Keys.Shift => Shift_On, Keys.Ctrl => Ctrl_On,
+                        Keys.Alt => Alt_On, Keys.Super => Super_On];
+                  begin
+                     for K in Keys.Known_Key loop
+                        if K not in Keys.Modifier_Key then
+                           declare
+                              C : constant Keys.Chord := (Modifiers => Mods, Pressed => K);
+                              Encoded : constant String := KS.Encode_Chord (C);
+                           begin
+                              KS.Decode_Chord (Encoded, Decoded, OK);
+                              Check (OK and then Decoded = C,
+                                     "chord round-trip " & Encoded);
+                           end;
+                        end if;
+                     end loop;
+                  end;
+               end loop;
+            end loop;
+         end loop;
+      end loop;
+
+      --  Rejection of malformed, wrong-order, duplicate, or modifier-only chords.
+      KS.Decode_Chord ("", Decoded, OK, Allow_Empty => False);
+      Check (not OK and then Decoded = Keys.No_Chord, "empty chord refused when disallowed");
+      KS.Decode_Chord ("", Decoded, OK, Allow_Empty => True);
+      Check (OK and then Decoded = Keys.No_Chord, "empty chord accepted when allowed");
+      KS.Decode_Chord ("Shift+Ctrl+C", Decoded, OK);
+      Check (not OK, "wrong modifier order rejected");
+      KS.Decode_Chord ("Ctrl+Ctrl+C", Decoded, OK);
+      Check (not OK, "duplicate modifier rejected");
+      KS.Decode_Chord ("Ctrl+", Decoded, OK);
+      Check (not OK, "trailing plus rejected");
+      KS.Decode_Chord ("Ctrl", Decoded, OK);
+      Check (not OK, "modifier key alone rejected");
+      KS.Decode_Chord ("Ctrl+Bogus", Decoded, OK);
+      Check (not OK, "unknown key rejected");
+
+      --  Keymap_Override canonical CCL round-trip (including backslash and KP+ and unbind).
+      Entry_Val := KS.Make ("files.refresh", +Keys.F2, +Keys.F11);
+      KS.Decode (KS.Encode (Entry_Val), Parsed, OK);
+      Check (OK and then Parsed = Entry_Val and then KS.Command_Of (Parsed) = "files.refresh",
+             "Keymap_Override F2->F11 round-trip");
+
+      Entry_Val := KS.Make ("editor.split", Keys.Ctrl + Keys.Backslash, Keys.Ctrl + Keys.Keypad_Plus);
+      KS.Decode (KS.Encode (Entry_Val), Parsed, OK);
+      Check (OK and then Parsed = Entry_Val, "Keymap_Override backslash and Num + round-trip");
+
+      Entry_Val := KS.Make ("files.quit", +Keys.F10, Keys.No_Chord);
+      KS.Decode (KS.Encode (Entry_Val), Parsed, OK);
+      Check (OK and then Parsed = Entry_Val and then Parsed.To_Chord = Keys.No_Chord,
+             "Keymap_Override unbind round-trip");
+
+      KS.Decode ("(Keymap_Override command => """" from_chord => ""F2"" to_chord => ""F11"")", Parsed, OK);
+      Check (not OK and then Parsed = KS.EMPTY_VALUE, "empty command rejected");
+      KS.Decode ("(Keymap_Override command => ""x"" from_chord => """" to_chord => ""F11"")", Parsed, OK);
+      Check (not OK, "empty from_chord rejected");
+      KS.Decode (KS.Encode (Entry_Val) & " extra", Parsed, OK);
+      Check (not OK, "trailing text rejected");
+   end Settings_Codec_Tests;
 begin
    Decoding;
    Keymap;
@@ -719,6 +814,7 @@ begin
    Draws;
    Key_State_Tests;
    Commands_Tests;
+   Settings_Codec_Tests;
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("PASS: " & Natural'Image (Checks) & " checks");
    else

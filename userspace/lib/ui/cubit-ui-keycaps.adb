@@ -70,6 +70,15 @@ package body CuBit.UI.Keycaps is
       R.Draw_Modifiers (C, X, Y, Set, Colors);
    end Draw_Modifiers;
 
+   Persistent_Visible : Boolean := True;
+
+   function Persistent_Shown return Boolean is (Persistent_Visible);
+
+   procedure Set_Persistent_Shown (Shown : Boolean) is
+   begin
+      Persistent_Visible := Shown;
+   end Set_Persistent_Shown;
+
    function Ink (Colors : Theme; Shade : Tone; Style : Look) return Color is
      (case Style is
          when On_Selection => Colors.selectionText,

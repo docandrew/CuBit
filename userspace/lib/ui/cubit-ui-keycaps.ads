@@ -84,11 +84,11 @@ package CuBit.UI.Keycaps is
 
    --  Always-visible keycaps (buttons, button bar cells, dialog buttons,
    --  menu items, the status line) show only while this is True: the one
-   --  decision point a later appearance setting ("Hide key shortcuts",
-   --  default shown) switches. Tooltips, held-modifier reveals and the
-   --  controls' accessibility data (Controls.Shortcut) always carry the
-   --  shortcut, whatever it says.
-   function Persistent_Shown return Boolean is (True);
+   --  decision point controlled by `desktop.input.show-shortcut-hints`
+   --  (default shown). Tooltips, held-modifier reveals and the controls'
+   --  accessibility data (Controls.Shortcut) always carry the shortcut.
+   function Persistent_Shown return Boolean;
+   procedure Set_Persistent_Shown (Shown : Boolean);
    --  A chord as an always-visible hint: Item, or No_Chord while hidden.
    function Persistent (Item : Keys.Chord) return Keys.Chord is
      (if Persistent_Shown then Item else Keys.No_Chord);
