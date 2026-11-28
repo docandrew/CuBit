@@ -518,6 +518,25 @@ begin
           and then syscall (Retired_Delegate_Endpoint, PID, 0, 32, 0, 0) = ABI.No_Such_Call
           and then syscall (Retired_Restore_Reply, 32) = ABI.No_Such_Call,
           "retired mint, delegate and restore calls rejected");
+   --  A call with deadline Now that finds no receiver ends at once with
+   --  the kernel's timeout, not at the next millisecond tick (S2 review 7):
+   --  twenty of them to this process's own endpoint, where no thread
+   --  receives, take well under one tick each.
+   declare
+      Now_Calls : constant := 20;
+      Started : constant Unsigned_64 := CuBit.Monotonic.Microseconds;
+      Probe : Message;
+      Timed_Out : Boolean := True;
+   begin
+      for I in 1 .. Now_Calls loop
+         Probe := NULL_MESSAGE;
+         Probe.tag.label := Probe_Label;
+         Timed_Out := Timed_Out
+           and then capCall (Self, Probe, 0).label = REPLY_TIMEOUT;
+      end loop;
+      Check (Timed_Out and then CuBit.Monotonic.Microseconds - Started < 5_000,
+             "a Now call with no receiver ends at once");
+   end;
    --  Each removed synchronous call is answered as an unknown call
    --  (No_Such_Call, never a success word of its old ABI: not 1, not a
    --  tag, not an identity, not a handle word), nothing done, even with a
