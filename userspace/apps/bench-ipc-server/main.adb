@@ -34,6 +34,10 @@ procedure main is
    --  submit-order: a submit made before a call is taken before it).
    OP_BENCH_LAST_ECHO   : constant Unsigned_32 := 16#0917#;
    Last_Echo : Unsigned_64 := 0;
+   --  Answer with how many echoes were taken so far (submit-backlog: a
+   --  backlog of one process delays another's call by one item a turn).
+   OP_BENCH_ECHOES_TAKEN : constant Unsigned_32 := 16#0918#;
+   Echoes_Taken : Unsigned_64 := 0;
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
 
@@ -80,6 +84,7 @@ begin
       end if;
       if msg.tag.label = OP_BENCH_ECHO then
          Last_Echo := msg.words (0);
+         Echoes_Taken := Echoes_Taken + 1;
          declare
             replyMsg : Message := makeReply (msg.words (0));
          begin
@@ -88,6 +93,12 @@ begin
       elsif msg.tag.label = OP_BENCH_LAST_ECHO then
          declare
             replyMsg : Message := makeReply (Last_Echo);
+         begin
+            replyWait (from, replyMsg, from, msg);
+         end;
+      elsif msg.tag.label = OP_BENCH_ECHOES_TAKEN then
+         declare
+            replyMsg : Message := makeReply (Echoes_Taken);
          begin
             replyWait (from, replyMsg, from, msg);
          end;

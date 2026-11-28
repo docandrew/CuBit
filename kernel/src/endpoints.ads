@@ -169,6 +169,24 @@ package Endpoints with SPARK_Mode is
                                   Rep (E, Q) = Head'Old (Queue_Of (E, Q))
                                   and then Turn (E, Q) = Pos'Old (Ring, Head'Old (Queue_Of (E, Q))) - 1));
 
+    -- The process whose turn it was was served something else (one of its
+    -- queued requests, S2 review 5): it goes to the back of the ring with
+    -- its call still waiting, so it gets one item per turn. No thread
+    -- moves; every other waiting process comes one place closer.
+    procedure Rotate (E : Endpoint)
+    with
+        Global => (In_Out => (Next, Prev, Owner, Head, Pos, Len)),
+        Pre    => Invariant and then not Is_Empty (E),
+        Post   => Invariant
+                  and then (for all N in Real_Node => Owner (Queue, N) = Owner'Old (Queue, N))
+                  and then (for all M in Queue_List => Head (M) = Head'Old (M))
+                  and then Owner (Ring, Head'Old (Ring_Of (E))) = Ring_Of (E)
+                  and then Pos (Ring, Head'Old (Ring_Of (E))) = Len (Ring_Of (E)) - 1
+                  and then (for all Q in Process =>
+                              (if Head'Old (Queue_Of (E, Q)) /= None
+                                  and then Head'Old (Queue_Of (E, Q)) /= Head'Old (Ring_Of (E))
+                               then Turn (E, Q) = Pos'Old (Ring, Head'Old (Queue_Of (E, Q))) - 1));
+
     -- T, waiting at E for process P, gives up (its deadline, its death).
     -- No process's turn grows; P keeps its turn if it still waits.
     procedure Cancel (E : Endpoint; P : Process; T : Waiter)

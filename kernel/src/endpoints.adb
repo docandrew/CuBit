@@ -53,6 +53,26 @@ package body Endpoints with SPARK_Mode is
     -- The ring-and-queue agreement after an operation that moved only T,
     -- and F (none, or the thread that heads T's queue Q after it), and
     -- changed no queue's head but Q's.
+    -- The agreement holds for any state with the same owners and the same
+    -- queue heads (a ring's head may differ: Rotate).
+    procedure Lemma_Reps_Same (O0, O1 : Owner_Array; H0, H1 : Head_Array)
+    with
+        Ghost,
+        Global => null,
+        Pre  => Reps_In (O0, H0)
+                and then (for all K in Kind => (for all N in Real_Node => O1 (K, N) = O0 (K, N)))
+                and then (for all M in Queue_List => H1 (M) = H0 (M)),
+        Post => Reps_In (O1, H1);
+
+    procedure Lemma_Reps_Same (O0, O1 : Owner_Array; H0, H1 : Head_Array) is
+    begin
+        for N in Real_Node loop
+            pragma Assert (Rep_Ok (O0, H0, N));
+            pragma Assert (Rep_Ok (O1, H1, N));
+            pragma Loop_Invariant (for all M in Real_Node range Real_Node'First .. N => Rep_Ok (O1, H1, M));
+        end loop;
+    end Lemma_Reps_Same;
+
     procedure Prove_Reps
       (O0, O1 : Owner_Array; H0, H1 : Head_Array; T : Waiter; F : Node; Q : Queue_List)
     with
@@ -281,6 +301,39 @@ package body Endpoints with SPARK_Mode is
                                    and then H0 (Queue_Of (E, P2)) /= F));
         end;
     end Take;
+
+    procedure Rotate (E : Endpoint) is
+        pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Valid);
+        R : constant Ring_List := Ring_Of (E);
+        H : constant Node := Head (R);
+        O0 : constant Owner_Array := Owner with Ghost;
+        H0 : constant Head_Array := Head with Ghost;
+        P0 : constant Pos_Array := Pos with Ghost;
+    begin
+        pragma Assert (Reps_In (O0, H0));
+        Lemma_Queues_Of (E);
+        Lemma_Heads;
+        Lemma_Headed (R);
+        Lemma_Reps_In_Ring (O0, H0, E);
+        pragma Assert (H /= None and then Owner (Ring, H) = R and then Pos (Ring, H) = 0);
+        Remove (Ring, R, H);
+        pragma Assert (for all N in Real_Node =>
+                         (if N /= H and then O0 (Ring, N) = R then
+                             Owner (Ring, N) = R and then Pos (Ring, N) = P0 (Ring, N) - 1));
+        declare
+            O1 : constant Owner_Array := Owner with Ghost;
+            P1 : constant Pos_Array := Pos with Ghost;
+        begin
+            Insert_Tail (Ring, R, H);
+            pragma Assert (for all N in Real_Node =>
+                             (if N /= H then Owner (Ring, N) = O1 (Ring, N)
+                                             and then Pos (Ring, N) = P1 (Ring, N)));
+        end;
+        pragma Assert (for all N in Real_Node => Owner (Queue, N) = O0 (Queue, N));
+        pragma Assert (for all N in Real_Node => Owner (Ring, N) = O0 (Ring, N));
+        pragma Assert (for all M in Queue_List => Head (M) = H0 (M));
+        Lemma_Reps_Same (O0, Owner, H0, Head);
+    end Rotate;
 
     ---------------------------------------------------------------------------
     -- Cancel

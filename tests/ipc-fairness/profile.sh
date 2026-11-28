@@ -52,6 +52,11 @@ case $base in
         #  S2 review 5: with the server paused (label 1), label 2 submits an
         #  echo, then calls: the server takes the submit first.
         clients=("1 1 3 0" "2 1 4 0") ;;
+    submit-backlog)
+        #  S2 review 5: with the server paused (label 1), label 2 queues 64
+        #  echo submits and calls; label 3 calls later. Label 3's call
+        #  waits for at most a few of label 2's echoes, not all of them.
+        clients=("1 1 3 0" "2 1 5 0" "3 1 6 0") ;;
     *)
         echo "profile.sh: unknown case $case_name" >&2; exit 2 ;;
 esac

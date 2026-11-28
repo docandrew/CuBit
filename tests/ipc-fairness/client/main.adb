@@ -85,6 +85,13 @@ begin
          OP_BENCH_PAUSE : constant := 16#0915#;
          OP_BENCH_LAST_ECHO : constant := 16#0917#;
          Submit_Value   : constant := 16#5EED#;
+         OP_BENCH_ECHOES_TAKEN : constant := 16#0918#;
+         Backlog        : constant := 64;
+         --  S2 review 5: the other process's call waits for at most one
+         --  item of the backlog per turn of each receive lane that serves
+         --  it (the queued messages and the endpoint), plus the one the
+         --  server may be taking when the call arrives.
+         Backlog_Bound  : constant := 3;
          REPLY_OK       : constant := 16#F000#;
          Pause_Ms       : constant := 400;
          Plain_After_Ms : constant := 100;
@@ -120,6 +127,40 @@ begin
                Line ((if Tag.label = REPLY_OK and then M.words (0) = Submit_Value
                       then "submit taken before the later call"
                       else "FAIL the call overtook the earlier submit"));
+            end if;
+         elsif P.role = 5 then
+            --  A backlog of echo submits (the credit admits QUEUE_CREDIT,
+            --  the rest are refused Busy), then a call that must come
+            --  after all of them.
+            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            declare
+               Admitted : Unsigned_64 := 0;
+            begin
+               for V in 1 .. Backlog loop
+                  M.words (0) := Unsigned_64 (V);
+                  if CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN) then
+                     Admitted := Unsigned_64 (V);
+                  end if;
+               end loop;
+               M := CuBit.Messages.NULL_MESSAGE;
+               M.tag := (label => OP_BENCH_LAST_ECHO, length => 1, protocol => 0, ipc => <>,
+                         reserved => 0);
+               Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
+               Line ((if Tag.label = REPLY_OK and then Admitted > 0 and then M.words (0) = Admitted
+                      then "backlog of" & Admitted'Image & " taken before its call"
+                      else "FAIL the backlog's call overtook its submits"));
+            end;
+         elsif P.role = 6 then
+            CuBit.Waits.Sleep_Until ((Window_Start + Plain_After_Ms) * 1_000);
+            M := CuBit.Messages.NULL_MESSAGE;
+            M.tag := (label => OP_BENCH_ECHOES_TAKEN, length => 1, protocol => 0, ipc => <>,
+                      reserved => 0);
+            Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
+            if Tag.label /= REPLY_OK then
+               Line ("FAIL the other call was not answered");
+            else
+               Line ((if M.words (0) <= Backlog_Bound then "other call within the bound"
+                      else "FAIL other call") & " after" & M.words (0)'Image & " echoes");
             end if;
          elsif P.role = 1 then
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);

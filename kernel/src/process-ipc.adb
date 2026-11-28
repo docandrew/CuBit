@@ -754,12 +754,18 @@ package body Process.IPC is
                         exit when Endpoints.Is_Empty (Endpoints.Endpoint (receiver));
                         -- Per-sender order (S0's, S2 review 5): requests
                         -- the caller's process queued before its call are
-                        -- taken first, and the call keeps its turn.
+                        -- taken first, one per turn: the process goes to
+                        -- the back of the ring with its call still waiting
+                        -- (Rotate), so a backlog delays another process by
+                        -- one item per turn, as in S0.
                         takeFromSender
                           (receiver,
                            ProcessID (Endpoints.Next_Process (Endpoints.Endpoint (receiver))),
                            item, found);
-                        exit when found;
+                        if found then
+                            Endpoints.Rotate (Endpoints.Endpoint (receiver));
+                            exit;
+                        end if;
                         Endpoints.Take (Endpoints.Endpoint (receiver), sender);
                         meet (ThreadID (sender), me, met, why, refusedAt);
                         if met then

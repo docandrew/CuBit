@@ -16,9 +16,12 @@
 # What the client does: 0 calls in a loop; the refusal-burst case's
 # 1 makes one call moving a handle the server refuses, 2 one plain call,
 # 3 pauses the server, and the submit-order case's 4 submits an echo then
-# asks, by a call, which echo the server took last
+# asks, by a call, which echo the server took last; the submit-backlog
+# case's 5 queues 64 echo submits then calls, and 6 then calls once
+# (tests/ipc-fairness/profile.sh); the server's answer to 6 says how
+# many echoes it took before that call
 # (tests/ipc-fairness/profile.sh).
-(type Fair_Role (range 0 4))
+(type Fair_Role (range 0 6))
 (type Fair_Parameters (record
   (label Fair_Label)
   (threads Fair_Threads)

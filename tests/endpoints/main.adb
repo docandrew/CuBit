@@ -86,6 +86,19 @@ begin
    end loop;
    Check (Is_Empty (E1), "big-small drained");
 
+   --  Rotate (S2 review 5): the process whose turn it was goes to the
+   --  back with its waiter still waiting; the others come forward.
+   Wait (E1, 10, 1);
+   Wait (E1, 11, 20);
+   Wait (E1, 12, 30);
+   Rotate (E1);
+   Check (Next_Process (E1) = 11, "after Rotate the next process is served");
+   Rotate (E1);
+   Expect (E1, 30, "two Rotates: the third process");
+   Expect (E1, 1, "the rotated process kept its waiter");
+   Expect (E1, 20, "and the second is last");
+   Check (Is_Empty (E1), "rotate drained");
+
    --  Close and drain.
    Wait (E2, 11, 51);
    Close (E2);
