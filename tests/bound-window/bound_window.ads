@@ -40,6 +40,13 @@
 --
 -- One Wake and one Call is enough: more Wakes coalesce into the same bits,
 -- and further callers only queue.
+--
+-- Revoke (stored authority): the binding records the generation of the
+-- Wait right that made it, and both the receive's look and the Wake's
+-- ring check it. A Revoke of the notification, at any point, cuts the
+-- binding: from then on nothing is delivered through it and it rings
+-- nobody (Late stays 0). The bits stay in the object for a holder of a
+-- current right. Before a Revoke, everything above holds.
 -------------------------------------------------------------------------------
 package Bound_Window with SPARK_Mode is
 
@@ -65,29 +72,36 @@ package Bound_Window with SPARK_Mode is
         -- What the receive returned with.
         Notifications : Count := 0;
         Calls         : Count := 0;
+        -- The notification was revoked: the binding's generation is stale.
+        Revoked : Boolean := False;
+        -- Deliveries or rings through the binding after the Revoke.
+        Late    : Count := 0;
     end record;
 
     Initial : constant State := (others => <>);
 
     function Invariant (S : State) return Boolean is
-      (-- The one Wake is delivered, or its bits are still there: never both,
+      (-- Nothing reaches the thread through a revoked binding.
+       S.Late = 0
+       -- The one Wake is delivered, or its bits are still there: never both,
        -- never lost.
-       S.Notifications + (if S.Bits then 1 else 0) = (if S.W = Not_Yet then 0 else 1)
+       and then S.Notifications + (if S.Bits then 1 else 0) = (if S.W = Not_Yet then 0 else 1)
        and then (S.Notifications = 1) = (S.R = Got_Notification)
        and then (S.Calls = 1) = (S.C = Met)
        and then (S.C = Met) = (S.R = Got_Call)
        -- Only a ring sets the flag.
        and then (if S.Flag then S.W = Rung)
-       -- A blocked receiver has nothing to take: the bits, if any, have a
-       -- ring still coming, no caller is queued, and the flag is clear.
-       and then (if S.R = Blocked then
-                   (not S.Bits or else S.W = Bits_Set)
-                   and then S.C /= Queued and then not S.Flag)
+       -- A blocked receiver has no call to take.
+       and then (if S.R = Blocked then S.C /= Queued)
+       -- Before a Revoke: a blocked receiver has nothing to take (the bits,
+       -- if any, have a ring still coming, and the flag is clear).
+       and then (if S.R = Blocked and then not S.Revoked then
+                   (not S.Bits or else S.W = Bits_Set) and then not S.Flag)
        -- Rung bits not yet delivered: the receiver will look again, or has
        -- the flag that makes it look again, or returned with the call
        -- holding the flag (the bits wait for its next receive, which looks
        -- first).
-       and then (if S.W = Rung and then S.Bits then
+       and then (if S.W = Rung and then S.Bits and then not S.Revoked then
                    S.R in Looking | Woken
                    or else (S.R in Looked_Empty | Got_Call and then S.Flag)));
 
@@ -122,17 +136,30 @@ package Bound_Window with SPARK_Mode is
       with Pre  => Invariant (S) and then Can_Call (S),
            Post => Invariant (S);
 
+    -- The notification's Revoke (its own lock): may come at any point.
+    function Can_Revoke (S : State) return Boolean is (not S.Revoked);
+    procedure Revoke (S : in out State)
+      with Pre  => Invariant (S) and then Can_Revoke (S),
+           Post => Invariant (S) and then S.Revoked;
+
+    -- Settled: every party but a Revoke that may never come is done.
     function Settled (S : State) return Boolean is
       (not Can_Look (S) and then not Can_Block (S) and then not Can_Signal (S)
        and then not Can_Ring (S) and then not Can_Call (S));
 
-    -- Once every party has done all it does.
+    -- Once every party has done all it does. The receiver is never left
+    -- blocked, and nothing came through a revoked binding (Late = 0);
+    -- with a Revoke the receiver may have had only the call. Without a
+    -- Revoke, exactly one item, as above.
     procedure Lemma_Settled (S : State)
       with Ghost,
            Pre  => Invariant (S) and then Settled (S),
-           Post => S.R in Got_Notification | Got_Call
+           Post => S.Late = 0
+                   and then S.R /= Blocked
+                   and then (if not S.Revoked then
+                   S.R in Got_Notification | Got_Call
                    and then S.Notifications + S.Calls = 1
                    and then (if S.R = Got_Notification then S.C = Queued)
-                   and then (if S.R = Got_Call then S.Bits and then S.Flag);
+                   and then (if S.R = Got_Call then S.Bits and then S.Flag));
 
 end Bound_Window;

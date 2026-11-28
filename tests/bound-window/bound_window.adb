@@ -8,7 +8,9 @@ package body Bound_Window with SPARK_Mode is
 
     procedure Look (S : in out State) is
     begin
-        if S.Bits then
+        -- The binding's generation is checked: a revoked one delivers
+        -- nothing (the bits stay for a current holder).
+        if S.Bits and then not S.Revoked then
             S.Bits := False;
             S.Notifications := 1;
             S.R := Got_Notification;
@@ -39,13 +41,22 @@ package body Bound_Window with SPARK_Mode is
 
     procedure Ring (S : in out State) is
     begin
-        if S.R = Blocked then
+        -- The ring checks the binding's generation too: a revoked binding
+        -- rings nobody.
+        if S.Revoked then
+            null;
+        elsif S.R = Blocked then
             S.R := Woken;
         else
             S.Flag := True;
         end if;
         S.W := Rung;
     end Ring;
+
+    procedure Revoke (S : in out State) is
+    begin
+        S.Revoked := True;
+    end Revoke;
 
     procedure Call (S : in out State) is
     begin

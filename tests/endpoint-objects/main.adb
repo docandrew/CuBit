@@ -23,6 +23,29 @@ procedure Main is
    G : Generation;
 begin
    Check_That (Check (E, 0) = Authorised, "a fresh capability works");
+   declare
+      Q : Endpoint;
+      Admitted : Boolean;
+      Grant : Generation;
+   begin
+      --  A caller queued, and a registry grant stamped, before a Revoke:
+      --  neither is met or authorised afterwards (stored authority).
+      Grant := Stamp (Q);
+      Join (Q, 0, Admitted);
+      Check_That (Admitted and then Q.Waiters = 1, "a current caller queues");
+      Revoke (Q, 0, R, G);
+      Check_That (not May_Meet (Q, 0), "a caller queued before Revoke is never met");
+      Check_That (Check (Q, Grant) = Revoked, "a grant stamped before Revoke is refused");
+      Join (Q, 0, Admitted);
+      Check_That (not Admitted and then Q.Waiters = 1, "a stale caller cannot queue");
+      Join (Q, G, Admitted);
+      Check_That (Admitted and then May_Meet (Q, G), "a re-stamped caller queues and is met");
+      Close_Receive (Q);
+      Check_That (not Releasable (Q), "not releasable while callers wait");
+      Leave (Q);
+      Leave (Q);
+      Check_That (Releasable (Q), "releasable once ended and drained");
+   end;
    Revoke (E, 0, R, G);
    Check_That (R = Done and then G = 1, "Revoke re-stamps the revoker");
    Check_That (Check (E, 0) = Revoked, "the old capability is stale");
