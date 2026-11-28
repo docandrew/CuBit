@@ -17,7 +17,7 @@ cd "$root/kernel"
 case "${1:-}" in
   --prove)
     alr exec -- gnatprove -P "$here/prove.gpr" -j2 \
-      -u cubit-keys.adb cubit-ui-modifier_reveal.adb cubit-ui-button_bar_layout.adb keymap_instance.ads ;;
+      -u cubit-keys.adb cubit-key_state.adb cubit-ui-modifier_reveal.adb cubit-ui-button_bar_layout.adb keymap_instance.ads ;;
   *)
     alr exec -- gprbuild -p -q -P "$here/tests.gpr"
     "$here/build/keys_tests" ;;

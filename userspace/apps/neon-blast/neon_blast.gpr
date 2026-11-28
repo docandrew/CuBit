@@ -29,7 +29,6 @@ project Neon_Blast is
                "-fno-pic", "-fno-tree-vrp", "-ffp-contract=off");
       for Switches ("neon_math.adb") use Game;
       for Switches ("neon_random.adb") use Game;
-      for Switches ("neon_keys.adb") use Game;
       for Switches ("neon_composer.adb") use Game;
       for Switches ("neon_dsp.adb") use Game;
       for Switches ("neon_synth.adb") use Game;
