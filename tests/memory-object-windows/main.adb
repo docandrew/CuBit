@@ -1,0 +1,203 @@
+------------------------------------------------------------------------------
+--  The S3a concurrency windows (S3A-DESIGN.md section 8): every interleaving
+--  of each model enumerated. The correct model must be safe at every state
+--  and settled-ok at every end (its invariant is proved with --prove); its
+--  broken variant must reach an unsafe state somewhere.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Ada.Text_IO; use Ada.Text_IO;
+with Explorer;
+with W1_Install;
+with W1_Install.Broken;
+with W2_Retire;
+with W2_Retire.Broken;
+with W3_Adopted_Move;
+with W3_Adopted_Move.Broken;
+with W4_Copy_Count;
+with W4_Copy_Count.Broken;
+with W5_Handle_Update;
+with W5_Handle_Update.Broken;
+with W6_Bindings;
+with W6_Bindings.Broken;
+with W7_Seal;
+with W7_Seal.Broken;
+with W8_Lifetime_Pin;
+with W8_Lifetime_Pin.Broken;
+
+procedure Main is
+   Failures : Natural := 0;
+
+   procedure Report (Name : String; Visits, Ends, Unsafe, Livelocks : Natural;
+                     Broken : Boolean) is
+      OK : constant Boolean :=
+        (if Broken then Unsafe > 0 else Unsafe = 0 and then Ends > 0);
+   begin
+      Put_Line ((if OK then "  ok   " else "  FAIL ") & Name & ":" & Visits'Image
+                & " states," & Ends'Image & " ends," & Unsafe'Image & " unsafe"
+                & (if Livelocks > 0 then " (" & Livelocks'Image & " livelocks)" else "")
+                & (if Broken then " (must be > 0)" else ""));
+      if not OK then
+         Failures := Failures + 1;
+      end if;
+   end Report;
+
+   generic
+      Name : String;
+      Broken : Boolean;
+      with package E is new Explorer (<>);
+   procedure Check;
+
+   procedure Check is
+      R : constant E.Result := E.Run;
+   begin
+      Report (Name, R.Visits, R.Ends, R.Unsafe, R.Livelocks, Broken);
+   end Check;
+
+   --  The correct model: its invariant at every state (it implies Safe).
+   function W1_Safe (S : W1_Install.State) return Boolean is
+     (W1_Install.Invariant (S));
+   package W1 is new Explorer
+     (W1_Install.State, W1_Install.Step, W1_Install.Initial, W1_Install.Enabled,
+      W1_Install.Apply, W1_Safe, W1_Install.Settled_Ok);
+   package W1B is new Explorer
+     (W1_Install.State, W1_Install.Step, W1_Install.Initial, W1_Install.Broken.Enabled,
+      W1_Install.Broken.Apply, W1_Install.Safe, W1_Install.Settled_Ok);
+   procedure Check_W1 is new Check ("W1 install vs revoke vs close", False, W1);
+   procedure Check_W1B is new Check ("W1 broken: check and install in two holds", True, W1B);
+   package W2 renames W2_Retire;
+   function W2_Safe (S : W2.State) return Boolean is (W2.Invariant (S));
+   function W2_On (S : W2.State; T : W2.Step) return Boolean renames W2.Enabled;
+   procedure W2_No_Epoch is new W2.Broken.Apply (W2.Broken.No_Epoch);
+   procedure W2_No_Rehome is new W2.Broken.Apply (W2.Broken.No_Rehome);
+   procedure W2_Own_Flush is new W2.Broken.Apply (W2.Broken.Own_Flush);
+   package W2C is new Explorer
+     (W2.State, W2.Step, W2.Initial, W2.Enabled, W2.Apply, W2_Safe, W2.Settled_Ok);
+   package W2Ba is new Explorer
+     (W2.State, W2.Step, W2.Initial, W2_On, W2_No_Epoch, W2.Safe, W2.Settled_Ok);
+   package W2Bb is new Explorer
+     (W2.State, W2.Step, W2.Initial, W2_On, W2_No_Rehome, W2.Safe, W2.Settled_Ok);
+   package W2Bc is new Explorer
+     (W2.State, W2.Step, W2.Initial, W2_On, W2_Own_Flush, W2.Safe, W2.Settled_Ok);
+   procedure Check_W2 is new Check ("W2 retire by epoch vs release, unmap, frozen holder", False, W2C);
+   procedure Check_W2a is new Check ("W2 broken (a): finalize without a later round", True, W2Ba);
+   procedure Check_W2b is new Check ("W2 broken (b): swapped mapping not re-homed", True, W2Bb);
+   procedure Check_W2c is new Check ("W2 broken (c): finalize waits for the holder's flush", True, W2Bc);
+   package W3 renames W3_Adopted_Move;
+   function W3_Safe (S : W3.State) return Boolean is (W3.Invariant (S));
+   procedure W3_Late is new W3.Broken.Apply (W3.Broken.Late_Refund);
+   procedure W3_Split is new W3.Broken.Apply (W3.Broken.Split_Count);
+   package W3C is new Explorer
+     (W3.State, W3.Step, W3.Initial, W3.Enabled, W3.Apply, W3_Safe, W3.Settled_Ok);
+   package W3Ba is new Explorer
+     (W3.State, W3.Step, W3.Initial, W3.Broken.Enabled, W3_Late, W3.Safe, W3.Settled_Ok);
+   package W3Bb is new Explorer
+     (W3.State, W3.Step, W3.Initial, W3.Broken.Enabled, W3_Split, W3.Safe, W3.Settled_Ok);
+   procedure Check_W3 is new Check ("W3 adopted move vs creator/sender exit, receiver close", False, W3C);
+   procedure Check_W3a is new Check ("W3 broken (a): sender refund in phase 2", True, W3Ba);
+   procedure Check_W3b is new Check ("W3 broken (b): adopter count handed over in two steps", True, W3Bb);
+
+   package W4 renames W4_Copy_Count;
+   function W4_Safe (S : W4.State) return Boolean is (W4.Invariant (S));
+   function W4_On_Blind is new W4.Broken.Enabled (W4.Broken.Blind_Count);
+   procedure W4_Blind is new W4.Broken.Apply (W4.Broken.Blind_Count);
+   function W4_On_Sat is new W4.Broken.Enabled (W4.Broken.Saturating);
+   procedure W4_Sat is new W4.Broken.Apply (W4.Broken.Saturating);
+   package W4C is new Explorer
+     (W4.State, W4.Step, W4.Initial, W4.Enabled, W4.Apply, W4_Safe, W4.Settled_Ok);
+   package W4Ba is new Explorer
+     (W4.State, W4.Step, W4.Initial, W4_On_Blind, W4_Blind, W4.Safe, W4.Settled_Ok);
+   package W4Bb is new Explorer
+     (W4.State, W4.Step, W4.Broken.Saturating_Initial, W4_On_Sat, W4_Sat, W4.Safe,
+      W4.Settled_Ok);
+   procedure Check_W4 is new Check ("W4 meeting copy count vs revoke, end at the limit", False, W4C);
+   procedure Check_W4a is new Check ("W4 broken (a): count without the generation", True, W4Ba);
+   procedure Check_W4b is new Check ("W4 broken (b): revoke to the limit, End saturates", True, W4Bb);
+   package W5 renames W5_Handle_Update;
+   function W5_Safe (S : W5.State) return Boolean is (W5.Invariant (S));
+   function W5_On_Adopt is new W5.Broken.Enabled (W5.Broken.Split_Adopt);
+   procedure W5_Adopt is new W5.Broken.Apply (W5.Broken.Split_Adopt);
+   function W5_On_Map is new W5.Broken.Enabled (W5.Broken.Split_Map);
+   procedure W5_Map is new W5.Broken.Apply (W5.Broken.Split_Map);
+   package W5C is new Explorer
+     (W5.State, W5.Step, W5.Initial, W5.Enabled, W5.Apply, W5_Safe, W5.Settled_Ok);
+   package W5Ba is new Explorer
+     (W5.State, W5.Step, W5.Initial, W5_On_Adopt, W5_Adopt, W5.Safe, W5.Settled_Ok);
+   package W5Bb is new Explorer
+     (W5.State, W5.Step, W5.Initial, W5_On_Map, W5_Map, W5.Safe, W5.Settled_Ok);
+   procedure Check_W5 is new Check ("W5 adopt and map vs sibling close and move", False, W5C);
+   procedure Check_W5a is new Check ("W5 broken (a): adopt in two holds", True, W5Ba);
+   procedure Check_W5b is new Check ("W5 broken (b): map binds the slot in a later hold", True, W5Bb);
+
+   package W6 renames W6_Bindings;
+   function W6_Safe (S : W6.State) return Boolean is (W6.Invariant (S));
+   package W6K is new Explorer
+     (W6.State, W6.Step, W6.Kept_Initial, W6.Enabled, W6.Apply, W6_Safe, W6.Settled_Ok);
+   package W6C is new Explorer
+     (W6.State, W6.Step, W6.Cut_Initial, W6.Enabled, W6.Apply, W6_Safe, W6.Settled_Ok);
+   package W6B is new Explorer
+     (W6.State, W6.Step, W6.Cut_Initial, W6.Enabled, W6.Broken.Apply, W6.Safe, W6.Settled_Ok);
+   procedure Check_W6K is new Check ("W6 bindings vs revoke (binder is the revoker)", False, W6K);
+   procedure Check_W6C is new Check ("W6 bindings vs revoke (binder is another handle)", False, W6C);
+   procedure Check_W6B is new Check ("W6 broken: event ignores the binder's generation", True, W6B);
+
+   package W7 renames W7_Seal;
+   function W7_Safe (S : W7.State) return Boolean is (W7.Invariant (S));
+   procedure W7_Early is new W7.Broken.Apply (W7.Broken.Early_Count);
+   procedure W7_RW is new W7.Broken.Apply (W7.Broken.RW_After_Seal);
+   procedure W7_RX is new W7.Broken.Apply (W7.Broken.RX_Unsealed);
+   package W7W is new Explorer
+     (W7.State, W7.Step, W7.RW_Initial, W7.Enabled, W7.Apply, W7_Safe, W7.Settled_Ok);
+   package W7X is new Explorer
+     (W7.State, W7.Step, W7.RX_Initial, W7.Enabled, W7.Apply, W7_Safe, W7.Settled_Ok);
+   package W7Ba is new Explorer
+     (W7.State, W7.Step, W7.RW_Initial, W7.Enabled, W7_Early, W7.Safe, W7.Settled_Ok);
+   package W7Bb is new Explorer
+     (W7.State, W7.Step, W7.RW_Initial, W7.Enabled, W7_RW, W7.Safe, W7.Settled_Ok);
+   package W7Bc is new Explorer
+     (W7.State, W7.Step, W7.RX_Initial, W7.Enabled, W7_RX, W7.Safe, W7.Settled_Ok);
+   procedure Check_W7W is new Check ("W7 seal vs another process mapping RW", False, W7W);
+   procedure Check_W7X is new Check ("W7 seal vs another process mapping RX", False, W7X);
+   procedure Check_W7a is new Check ("W7 broken (a): writable count falls before the flush", True, W7Ba);
+   procedure Check_W7b is new Check ("W7 broken (b): map RW ignores Sealed", True, W7Bb);
+   procedure Check_W7c is new Check ("W7 broken (c): map RX without Sealed", True, W7Bc);
+
+   package W8 renames W8_Lifetime_Pin;
+   function W8_Safe (S : W8.State) return Boolean is (W8.Invariant (S));
+   package W8C is new Explorer
+     (W8.State, W8.Step, W8.Initial, W8.Enabled, W8.Apply, W8_Safe, W8.Settled_Ok);
+   package W8B is new Explorer
+     (W8.State, W8.Step, W8.Initial, W8.Broken.Enabled, W8.Broken.Apply, W8.Safe, W8.Settled_Ok);
+   procedure Check_W8 is new Check ("W8 foreign chunk vs holder exit and pid reuse", False, W8C);
+   procedure Check_W8B is new Check ("W8 broken: no lifetime pin", True, W8B);
+begin
+   Check_W1;
+   Check_W1B;
+   Check_W2;
+   Check_W2a;
+   Check_W2b;
+   Check_W2c;
+   Check_W3;
+   Check_W3a;
+   Check_W3b;
+   Check_W4;
+   Check_W4a;
+   Check_W4b;
+   Check_W5;
+   Check_W5a;
+   Check_W5b;
+   Check_W6K;
+   Check_W6C;
+   Check_W6B;
+   Check_W7W;
+   Check_W7X;
+   Check_W7a;
+   Check_W7b;
+   Check_W7c;
+   Check_W8;
+   Check_W8B;
+   if Failures = 0 then
+      Put_Line ("memory-object-windows: PASS");
+   else
+      Put_Line ("memory-object-windows: FAIL" & Failures'Image);
+   end if;
+end Main;

@@ -1,0 +1,73 @@
+-------------------------------------------------------------------------------
+-- CuBit OS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary
+-- Window W8 (S3A-DESIGN.md sections 6 and 8): a revoker retiring chunks of
+-- holder H's mapping, racing H's exit, the reaper's retirement and
+-- page-table teardown, and the reuse of H's PID.
+--
+-- @description
+-- The revoker pins (pid, life) under H's mapping lock before each chunk:
+-- only while H lives and is not exiting. It edits one chunk under H's
+-- address-space lock and then unpins. The reaper marks H exiting (no new
+-- pins), retires whatever chunks are left (the cursor is shared, under the
+-- address-space lock), and tears down H's page tables only with no pin
+-- held; the PID may then be reused (a new life, new page tables).
+-- Proved (level 2): every step keeps Invariant, so no chunk is ever edited
+-- in freed page tables or in a reused PID's. Main also checks that every
+-- settled end has H torn down with every chunk retired. The broken variant
+-- (W8_Lifetime_Pin.Broken) checks the life under the object lock and edits
+-- later with no pin.
+-------------------------------------------------------------------------------
+package W8_Lifetime_Pin with SPARK_Mode is
+
+   subtype Chunk_Count is Natural range 0 .. 2;
+   type Revoker_Stage is (Want_Pin, Pinned, Edited, Done, Checked);
+
+   type State is record
+      Life       : Positive range 1 .. 2 := 1;
+      Exiting    : Boolean := False;
+      Tables_Freed : Boolean := False;
+      Pins       : Natural range 0 .. 1 := 0;
+      -- H's mapping (life 1): chunks retired so far (its address-space
+      -- record's cursor).
+      Cursor     : Chunk_Count := 0;
+      R          : Revoker_Stage := Want_Pin;
+      -- A chunk was edited in freed page tables or another life's.
+      Bad_Edit   : Boolean := False;
+   end record;
+
+   Initial : constant State := (others => <>);
+
+   type Step is (Revoker_Pin, Revoker_Edit, Revoker_Unpin, Exit_Begin, Reaper_Edit, Teardown, Reuse);
+
+   function Safe (S : State) return Boolean is (not S.Bad_Edit);
+
+   function Invariant (S : State) return Boolean is
+     (Safe (S)
+      and then S.R /= Checked
+      and then S.Pins = (if S.R in Pinned | Edited then 1 else 0)
+      and then (if S.Pins > 0 then not S.Tables_Freed and then S.Life = 1)
+      and then (if S.Tables_Freed or else S.Life = 2 then S.Exiting and then S.Cursor = 2)
+      and then (if S.Life = 2 then S.Tables_Freed));
+
+   function Enabled (S : State; T : Step) return Boolean is
+     (case T is
+        when Revoker_Pin   => S.R = Want_Pin,
+        when Revoker_Edit  => S.R = Pinned,
+        when Revoker_Unpin => S.R = Edited,
+        when Exit_Begin    => not S.Exiting,
+        when Reaper_Edit   => S.Exiting and then S.Cursor < 2,
+        when Teardown      => S.Exiting and then S.Cursor = 2 and then S.Pins = 0
+                              and then not S.Tables_Freed,
+        when Reuse         => S.Tables_Freed and then S.Life = 1);
+
+   procedure Apply (S : in out State; T : Step)
+   with Pre  => Invariant (S) and then Enabled (S, T),
+        Post => Invariant (S);
+
+   function Settled_Ok (S : State) return Boolean is
+     (Safe (S) and then S.Tables_Freed and then S.Cursor = 2 and then S.R = Done);
+
+end W8_Lifetime_Pin;

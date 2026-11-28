@@ -1,0 +1,24 @@
+# Memory-object concurrency windows (IPC revision 2, S3a)
+
+Models of the windows S3A-DESIGN.md §8 names, written before the glue. Each model is a SPARK state machine whose
+steps are its critical sections, so any interleaving of the parties is a sequence of steps.
+
+- `run.sh` enumerates every interleaving over distinct states (`explorer.ad[sb]`). Every state of a correct model
+  must satisfy its invariant and every end its settled outcome; a cycle (livelock) counts as a failure. Each broken
+  variant (a `.Broken` child, not SPARK) must reach an unsafe state or a livelock.
+- `run.sh --prove` proves at level 2 that every correct step keeps its model's invariant, so the property holds in
+  every interleaving, not only the enumerated ones.
+
+| Model | Window | Broken variants that must fail |
+|---|---|---|
+| W1 `w1_install` | Map installing chunks vs Revoke's mark vs Close; all PTE decisions in one hold of the holder's address-space lock | the mark checked under the object lock, the install in a later hold |
+| W2 `w2_retire` | retirement finalized by TLB round epoch vs the holder's Unmap, a frozen holder, the last Close; swapped mappings re-homed | finalize with no covering round; no re-home; finalize waiting for the holder's own flush (livelock) |
+| W3 `w3_adopted_move` | an adopted capability moved at a meeting vs creator exit, sender exit, receiver close | the sender's refund after the table locks; the adopter count handed over in two steps |
+| W4 `w4_copy_count` | a meeting copy's count vs Revoke by a third process; End at the generation limit | the count ignoring the generation; Revoke to the limit with "current" lacking the Live test |
+| W5 `w5_handle_update` | Adopt and Map vs a sibling's Close and a meeting move of the same handle | Adopt in two holds; Map binding the slot in a later hold |
+| W6 `w6_bindings` | the object and holder bindings vs Revoke vs signal vs S1's notification Revoke | the event ignoring the binder's generation |
+| W7 `w7_seal` | procmgr's RW → Seal → RX flow vs another process mapping RW or RX and writing | the writable count falling before the flush; Map RW ignoring Sealed; Map RX without Sealed |
+| W8 `w8_lifetime_pin` | a revoker's chunk on holder H vs H's exit, page-table teardown and PID reuse | no lifetime pin |
+
+These are models. They don't prove the kernel glue. The glue implements the steps as the design names them, and
+its reviews check that correspondence.
