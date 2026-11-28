@@ -165,10 +165,22 @@ procedure Main is
    function W8_Safe (S : W8.State) return Boolean is (W8.Invariant (S));
    package W8C is new Explorer
      (W8.State, W8.Step, W8.Initial, W8.Enabled, W8.Apply, W8_Safe, W8.Settled_Ok);
-   package W8B is new Explorer
-     (W8.State, W8.Step, W8.Initial, W8.Broken.Enabled, W8.Broken.Apply, W8.Safe, W8.Settled_Ok);
-   procedure Check_W8 is new Check ("W8 foreign chunk vs holder exit and pid reuse", False, W8C);
-   procedure Check_W8B is new Check ("W8 broken: no lifetime pin", True, W8B);
+   function W8_On_No_Pin is new W8.Broken.Enabled (W8.Broken.No_Pin);
+   procedure W8_No_Pin is new W8.Broken.Apply (W8.Broken.No_Pin);
+   function W8_On_No_Wake is new W8.Broken.Enabled (W8.Broken.No_Wake);
+   procedure W8_No_Wake is new W8.Broken.Apply (W8.Broken.No_Wake);
+   function W8_On_Freeze is new W8.Broken.Enabled (W8.Broken.Freeze_Pinned);
+   procedure W8_Freeze is new W8.Broken.Apply (W8.Broken.Freeze_Pinned);
+   package W8Ba is new Explorer
+     (W8.State, W8.Step, W8.Initial, W8_On_No_Pin, W8_No_Pin, W8.Safe, W8.Settled_Ok);
+   package W8Bb is new Explorer
+     (W8.State, W8.Step, W8.Initial, W8_On_No_Wake, W8_No_Wake, W8.Safe, W8.Settled_Ok);
+   package W8Bc is new Explorer
+     (W8.State, W8.Step, W8.Initial, W8_On_Freeze, W8_Freeze, W8.Safe, W8.Settled_Ok);
+   procedure Check_W8 is new Check ("W8 foreign chunk vs holder exit, reaper wake, pid reuse", False, W8C);
+   procedure Check_W8a is new Check ("W8 broken (a): no lifetime pin", True, W8Ba);
+   procedure Check_W8b is new Check ("W8 broken (b): no wake at the last unpin", True, W8Bb);
+   procedure Check_W8c is new Check ("W8 broken (c): pinner descheduled while pinned", True, W8Bc);
 begin
    Check_W1;
    Check_W1B;
@@ -194,7 +206,9 @@ begin
    Check_W7b;
    Check_W7c;
    Check_W8;
-   Check_W8B;
+   Check_W8a;
+   Check_W8b;
+   Check_W8c;
    if Failures = 0 then
       Put_Line ("memory-object-windows: PASS");
    else
