@@ -8,7 +8,9 @@ its sections file (song sample, stage, section, BPM, style), and fails if:
 - the level right after a section boundary falls more than DIP_DB below the
   level just before it (a fade between sections);
 - the stage's form is not all there, in order, and the next stage does not
-  follow its outro.
+  follow its outro;
+- a stage's music does not turn at its breakdown: the style must change
+  there, at the same tempo (a beat-matched variation, Neon_Style.Variation).
 
 Usage: check_flow.py FILE.wav FILE.wav.sections.txt
 """
@@ -57,6 +59,11 @@ for line in open(sections_file):
     parts = line.split()
     if len(parts) >= 4:
         rows.append((int(parts[0]), int(parts[1]), parts[2], int(parts[3])))
+styles = []
+for line in open(sections_file):
+    parts = line.split(None, 4)
+    if len(parts) >= 5:
+        styles.append(parts[4].split(' / ')[0].strip())
 dips = []
 for sample, stage, section, bpm in rows[1:]:
     if sample + rate > frames:
@@ -71,13 +78,23 @@ stages = sorted({stage for _, stage, _, _ in rows if stage > 0})
 form_ok = played[:len(FORM)] == FORM
 next_stage_ok = len(stages) >= 2 and len(played) > len(FORM) and played[len(FORM)] == 'INTRO'
 tempos = sorted({bpm for _, _, _, bpm in rows})
+turns = 0
+turns_ok = True
+for i in range(1, len(rows)):
+    if rows[i][2] == 'BREAKDOWN' and rows[i - 1][2] == 'DROP' and rows[i][1] == rows[i - 1][1]:
+        if styles[i] != styles[i - 1] and rows[i][3] == rows[i - 1][3]:
+            turns += 1
+        else:
+            turns_ok = False
+            print('NEON-FLOW: stage %d breakdown keeps %s at %d BPM (was %s at %d)' %
+                  (rows[i][1], styles[i], rows[i][3], styles[i - 1], rows[i - 1][3]))
 
-print('NEON-FLOW: seconds=%.0f quietest_window=%.1fdB gaps=%d sections=%d stages=%s tempos=%s' %
-      (frames / rate, quietest, gaps, len(rows), stages, tempos))
+print('NEON-FLOW: seconds=%.0f quietest_window=%.1fdB gaps=%d sections=%d stages=%s tempos=%s turns=%d' %
+      (frames / rate, quietest, gaps, len(rows), stages, tempos, turns))
 for dip in dips:
     print('NEON-FLOW: dip ' + dip)
 if not form_ok:
     print('NEON-FLOW: form %s, wanted %s' % (played[:len(FORM)], FORM))
-ok = gaps == 0 and not dips and form_ok and next_stage_ok
+ok = gaps == 0 and not dips and form_ok and next_stage_ok and turns_ok and turns > 0
 print('NEON-FLOW: ' + ('PASS' if ok else 'FAIL'))
 sys.exit(0 if ok else 1)

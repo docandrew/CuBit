@@ -839,15 +839,37 @@ package body Neon_Style with SPARK_Mode is
       S.Region := Region;
    end Fill_Style;
 
-   function Generate (Seed : Unsigned_64; Bias : Energy_Bias) return Style is
+   --  A style drawn from Seed, in Region when Pinned, else in a region
+   --  drawn for Bias.
+   function Drawn (Seed : Unsigned_64; Bias : Energy_Bias; Pinned : Boolean; Region : Region_Kind)
+     return Style
+     with Post => Is_Unit (Drawn'Result.Colors) and then (if Pinned then Drawn'Result.Region = Region)
+   is
       G : Generator := Seeded (Seed, Style_Stream);
-      Region : Region_Kind;
+      Chosen : Region_Kind := Region;
       Result : Style;
    begin
-      Region_For (G, Bias, Region);
-      Fill_Style (G, Seed, Region, Bias, Result);
+      if not Pinned then
+         Region_For (G, Bias, Chosen);
+      end if;
+      Fill_Style (G, Seed, Chosen, Bias, Result);
       return Result;
-   end Generate;
+   end Drawn;
+
+   function Generate (Seed : Unsigned_64; Bias : Energy_Bias) return Style is
+     (Drawn (Seed, Bias, Pinned => False, Region => Drift));
+
+   function Variation (Base : Style; Turn : Positive; Bias : Energy_Bias) return Style is
+      X : constant Unsigned_64 := Base.Seed * Stage_Mix_B + Unsigned_64 (Turn) * Stage_Mix_A;
+      Seed : constant Unsigned_64 := X xor Shift_Right (X, Stage_Mix_Shift);
+      Result : Style := Drawn (Seed, Bias, Pinned => True, Region => Base.Region);
+   begin
+      Result.Step := Base.Step;
+      Result.Drop_Step := Base.Drop_Step;
+      Result.Root := Base.Root;
+      Result.Colors := Base.Colors;
+      return Result;
+   end Variation;
 
    function Stage_Seed (Playlist : Unsigned_64; Stage : Positive) return Unsigned_64 is
       X : Unsigned_64;

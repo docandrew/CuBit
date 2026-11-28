@@ -26,6 +26,8 @@ package body Neon_Composer with SPARK_Mode => Off is
    Boss_Build : constant Plan_Index := 5;    --  boss practice starts here
    Peak_Entry : constant Plan_Index := 6;
    Outro_Entry : constant Plan_Index := 7;
+   Breakdown_Entry : constant Plan_Index := 4;   --  the stage's music turns here
+   Variation_Phrases : constant := 4;        --  and every this many boss phrases
    Phrase_Bars : constant := 4;              --  call (two bars) and answer (two)
    Motif_Bars : constant := 8;               --  a new call this often
    Title_Chord_Bars : constant := 2;
@@ -250,6 +252,21 @@ package body Neon_Composer with SPARK_Mode => Off is
       Enter (C, Stage_Plan (Index).Kind, Stage_Plan (Index).Bars);
    end Enter_Plan;
 
+   --  A stage's style takes over: its own, then its variations.
+   procedure Begin_Stage_Style (C : in out Composer; S : Neon_Style.Style) is
+   begin
+      C.Style := S;
+      C.Stage_Style := S;
+      C.Turn := 0;
+   end Begin_Stage_Style;
+
+   procedure Turn_Style (C : in out Composer) is
+   begin
+      C.Turn := C.Turn + 1;
+      C.Style := Variation (C.Stage_Style, C.Turn,
+                            Stage_Bias (Positive (Natural'Max (1, C.Stage))));
+   end Turn_Style;
+
    procedure Fade_Look (C : in out Composer; From : Look) is
    begin
       C.Look_From := From;
@@ -275,7 +292,7 @@ package body Neon_Composer with SPARK_Mode => Off is
                if C.Playlist /= M.Playlist or else C.Start_Stage /= M.Start_Stage
                  or else C.Stage /= 0
                then
-                  C.Style := Stage_Style (M.Playlist, M.Start_Stage);
+                  Begin_Stage_Style (C, Stage_Style (M.Playlist, M.Start_Stage));
                   Fade_Look (C, Old_Look);
                end if;
                C.Playlist := M.Playlist;
@@ -297,7 +314,7 @@ package body Neon_Composer with SPARK_Mode => Off is
                C.Run := M.Run;
                C.Stage := M.Start_Stage;
                if C.Playlist /= M.Playlist or else C.Start_Stage /= M.Start_Stage then
-                  C.Style := Stage_Style (M.Playlist, M.Start_Stage);
+                  Begin_Stage_Style (C, Stage_Style (M.Playlist, M.Start_Stage));
                   Fade_Look (C, Old_Look);
                end if;
                C.Playlist := M.Playlist;
@@ -311,14 +328,24 @@ package body Neon_Composer with SPARK_Mode => Off is
                      Enter_Plan (C, Outro_Entry);
                   elsif C.Section_Bar >= C.Section_Bars then
                      C.Peak_Phrases := C.Peak_Phrases + 1;
+                     if C.Peak_Phrases mod Variation_Phrases = 0 then
+                        Turn_Style (C);
+                     end if;
                      Enter (C, Peak, Stage_Plan (Peak_Entry).Bars);
                   end if;
                elsif C.Section_Bar >= C.Section_Bars then
                   if C.Section = Outro then
                      C.Stage := C.Stage + 1;
-                     C.Style := C.Next_Style;
+                     declare
+                        Next : constant Neon_Style.Style := C.Next_Style;
+                     begin
+                        Begin_Stage_Style (C, Next);
+                     end;
                      Enter_Plan (C, 0);
                   elsif C.Plan < Peak_Entry then
+                     if C.Plan + 1 = Breakdown_Entry then
+                        Turn_Style (C);
+                     end if;
                      Enter_Plan (C, C.Plan + 1);
                   end if;
                end if;
@@ -339,7 +366,7 @@ package body Neon_Composer with SPARK_Mode => Off is
    procedure Start (C : out Composer; Seed : Unsigned_64) is
    begin
       C := (Random => Neon_Random.Seeded (Seed, 16#C0DE#), others => <>);
-      C.Style := Stage_Style (C.Playlist, 1);
+      Begin_Stage_Style (C, Stage_Style (C.Playlist, 1));
       C.Next_Style := C.Style;
       C.Look_From := C.Style.Colors;
       C.Current.Look := C.Style.Colors;

@@ -14,7 +14,11 @@
 --  breakdown, a second build, the peak (the boss; it keeps going, in
 --  four-bar phrases that alternate with a double-time chase, until the
 --  boss is down) and a two-bar outro that pivots into the next stage's key,
---  tempo and look. Sections hand over on bars, by fills, risers, impacts,
+--  tempo and look. Within a stage the music changes too: at the breakdown,
+--  and every Variation_Phrases phrases of a long boss fight, the style
+--  turns to a variation of the stage's (Neon_Style.Variation: the same
+--  tempo, key and look, a new groove, kit, harmony and voices), on the
+--  bar. Sections hand over on bars, by fills, risers, impacts,
 --  filter sweeps and a lift of the key at the drop. The title plays the
 --  selected seed's style as a lo-fi half-time theme, so the title runs
 --  into the first stage without a seam.
@@ -199,6 +203,8 @@ private
    type Composer is record
       Random : Neon_Random.Generator;
       Style, Next_Style : Neon_Style.Style;
+      Stage_Style : Neon_Style.Style;    --  the stage's own; Style may be a variation of it
+      Turn : Natural := 0;               --  the stage's variations so far
       Playlist : Unsigned_64 := 1;
       Start_Stage : Natural := 1;
       Run : Natural := 0;

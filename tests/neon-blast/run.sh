@@ -67,7 +67,8 @@ echo "NEON-SYNC: PASS a one-tick slip either way is caught"
 
 # One continuous piece: 150 s through a stage's whole form (the boss
 # falls after 8 peak bars) into the next stage, no gaps, no fades between
-# sections; the mutation silences a second of it and must fail.
+# sections, a beat-matched turn of style at each breakdown; the mutations
+# silence a second of it, or keep the style, and must fail.
 "$here/build/release/neon_audio_host" "$work/flow.wav" 150 7 1024 9
 python3 -I "$here/check_wav.py" "$work/flow.wav"
 python3 -I "$here/check_flow.py" "$work/flow.wav" "$work/flow.wav.sections.txt"
@@ -76,6 +77,13 @@ if python3 -I "$here/check_flow.py" "$work/flow-gap.wav" "$work/flow.wav.section
   echo "NEON-FLOW: FAIL the check did not catch a one-second gap"; exit 1
 fi
 echo "NEON-FLOW: PASS a one-second gap is caught"
+# The music turns at each breakdown: a render whose styles stay put fails.
+awk '$3 == "BREAKDOWN" || $3 == "DROP" { print $1, $2, $3, $4, "STILL / STILL"; next } { print }' \
+  "$work/flow.wav.sections.txt" > "$work/flow-still.txt"
+if python3 -I "$here/check_flow.py" "$work/flow.wav" "$work/flow-still.txt" > /dev/null; then
+  echo "NEON-FLOW: FAIL the check did not catch a breakdown that keeps its style"; exit 1
+fi
+echo "NEON-FLOW: PASS a breakdown that keeps its style is caught"
 
 if [ -n "$shots" ]; then
   mkdir -p "$shots"
