@@ -31,9 +31,11 @@ package body Capability_Transfer with SPARK_Mode is
     procedure Lemma_Sent_Derives (Source : Capability; Item : Entry_Request) is
     begin
         case Item.Mode is
-            when Move => null;
+            when Move =>
+                pragma Assert (isSubsetOf (CI.Moved (Source).rights, Source.rights));
+                pragma Assert (CI.Is_Derivation (CI.Moved (Source), Source));
             when Copy =>
-                pragma Assert (CI.Derive (Source, Item.As).Accepted);
+                CI.Lemma_Copy_Derives (Source, Item.As);
         end case;
     end Lemma_Sent_Derives;
 

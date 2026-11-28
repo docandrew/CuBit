@@ -8,9 +8,21 @@ pragma Ada_2022;
 
 package body Capability_Derivation with SPARK_Mode is
 
+    procedure Lemma_Copy_Derives (Source : Capability; Item : Request) is
+        Sent : constant CapabilityRights := Sent_Rights (Source.capType, Item.Rights);
+    begin
+        pragma Assert (isSubsetOf (Sent, Item.Rights));
+        pragma Assert (isSubsetOf (Item.Rights, Source.rights));
+        pragma Assert (for all R in CapabilityRight => (if Sent (R) then Item.Rights (R)));
+        pragma Assert (for all R in CapabilityRight => (if Item.Rights (R) then Source.rights (R)));
+        pragma Assert (for all R in CapabilityRight => (if Sent (R) then Source.rights (R)));
+        pragma Assert (isSubsetOf (Sent, Source.rights));
+    end Lemma_Copy_Derives;
+
     function Derive (Source : Capability; Item : Request) return Outcome is
     begin
         if Derivable (Source, Item) then
+            Lemma_Copy_Derives (Source, Item);
             return (Accepted => True, Copy => Copy_Of (Source, Item));
         elsif not Transferable (Source.capType) then
             return (Accepted => False, Why => ABI.Not_Transferable);

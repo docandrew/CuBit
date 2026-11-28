@@ -213,6 +213,14 @@ package Capability_Derivation with SPARK_Mode is
                            else Source.object),
           gen          => Source.gen));
 
+    -- What Item asks of Source derives from it: Sent_Rights only narrows
+    -- the rights Item asked for, which Source has (transitivity, element by
+    -- element).
+    procedure Lemma_Copy_Derives (Source : Capability; Item : Request)
+    with Ghost,
+         Pre  => Derivable (Source, Item),
+         Post => Is_Derivation (Copy_Of (Source, Item), Source);
+
     type Outcome (Accepted : Boolean := False) is record
         case Accepted is
             when True  => Copy : Capability;
