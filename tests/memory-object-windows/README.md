@@ -18,7 +18,7 @@ steps are its critical sections, so any interleaving of the parties is a sequenc
 | W5 `w5_handle_update` | Adopt and Map vs a sibling's Close and a meeting move of the same handle | Adopt in two holds; Map binding the slot in a later hold |
 | W6 `w6_bindings` | the object and holder bindings vs Revoke vs signal vs S1's notification Revoke | the event ignoring the binder's generation |
 | W7 `w7_seal` | procmgr's RW → Seal → RX flow vs another process mapping RW or RX and writing | the writable count falling before the flush; Map RW ignoring Sealed; Map RX without Sealed |
-| W8 `w8_lifetime_pin` | a revoker's chunk on holder H vs H's exit, page-table teardown and PID reuse | no lifetime pin |
+| W8 `w8_lifetime_pin` | a revoker's chunk on holder H vs H's exit, page-table teardown and PID reuse; pin to unpin with preemption off; the reaper sleeps on H and the last unpin wakes it | no lifetime pin; no wake at the last unpin (deadlock); a pinner descheduled while pinned |
 
 These are models. They don't prove the kernel glue. The glue implements the steps as the design names them, and
 its reviews check that correspondence.
