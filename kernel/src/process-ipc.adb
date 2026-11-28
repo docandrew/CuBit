@@ -86,6 +86,9 @@ package body Process.IPC is
     -- mailbox lock and not Process.lock.
     procedure endReply (cap : Capabilities.Capability; replier : ProcessID;
                         reason : Reply_End);
+    -- The same, saying whether anyone was waiting to be told (ended).
+    procedure endReplyNoted (cap : Capabilities.Capability; replier : ProcessID;
+                             reason : Reply_End; ended : out Boolean);
 
     ---------------------------------------------------------------------------
     -- getReceiver
@@ -4759,13 +4762,21 @@ package body Process.IPC is
     procedure endReply (cap : Capabilities.Capability; replier : ProcessID;
                         reason : Reply_End)
     is
+        ignore : Boolean;
+    begin
+        endReplyNoted (cap, replier, reason, ignore);
+    end endReply;
+
+    procedure endReplyNoted (cap : Capabilities.Capability; replier : ProcessID;
+                             reason : Reply_End; ended : out Boolean)
+    is
         waiterPID : ProcessID;
         waiter    : ThreadID;
         lockedPID : ProcessID;
         token     : Unsigned_64;
         submitter : ThreadID;
-        ended     : Boolean := False;
     begin
+        ended := False;
         if cap.capType /= Capabilities.CAP_REPLY then
             return;
         end if;
@@ -4818,7 +4829,7 @@ package body Process.IPC is
                 else " holder thread exited") &
                (if cap.object.param = NO_REQUEST_ID then " (call)" else " (async)"));
         end if;
-    end endReply;
+    end endReplyNoted;
 
     procedure failReply (cap : Capabilities.Capability) is
     begin
@@ -4830,21 +4841,24 @@ package body Process.IPC is
         pid : constant ProcessID := PerCPUData.getCurrentPID;
         owed : Capabilities.Capability;
         lost : Unsigned_64 := 0;
+        answered : Boolean;
     begin
         -- The reply slot is the receive's, under the mailbox lock.
         Spinlocks.enterCriticalSection (mailtab(pid).lock);
         Capabilities.Operations.replaceReplyCap
           (slot => threadtab (me).replyCap, incoming => Capabilities.NULL_CAPABILITY,
            displaced => owed);
-        if owed.capType /= Capabilities.CAP_REPLY then
+        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        -- A caller waiting for the answer is answered Ended now.
+        endReplyNoted (owed, pid, Reply_Undelivered, answered);
+        if not answered then
+            -- Nobody was waiting to be told (a one-way send, already told
+            -- Taken; a one-way message; an event): the loss is counted and
+            -- logged, never silent.
+            Spinlocks.enterCriticalSection (mailtab(pid).lock);
             mailtab(pid).undelivered := mailtab(pid).undelivered + 1;
             lost := mailtab(pid).undelivered;
-        end if;
-        Spinlocks.exitCriticalSection (mailtab(pid).lock);
-        if owed.capType = Capabilities.CAP_REPLY then
-            endReply (owed, pid, Reply_Undelivered);
-        else
-            -- Nobody to answer (a one-way message, an event): never silent.
+            Spinlocks.exitCriticalSection (mailtab(pid).lock);
             TextIO.println
               ("UNDELIVERED: " & describe (pid) & " lost a one-way message from " &
                (if from = NO_PROCESS then "the kernel" else describe (from)) &

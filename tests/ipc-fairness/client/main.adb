@@ -251,13 +251,18 @@ begin
                   R := IPC.Call_With
                     (Startup.Ipc_Test, M, CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms,
                      [IPC.Moved (CuBit.Handles.Startup.Endpoint_Named ("self"))], 0);
-                  Line ((if R.Sent_Taken and then not R.Answered
+                  Line ((if R.Tag.label = REPLY_ENDED
                          then "undelivered handle call ended"
-                         else "FAIL the undelivered handle call"));
+                         else "FAIL the undelivered handle call (label"
+                              & Unsigned_32'Image (R.Tag.label) & ")"));
                else
-                  Tag := CuBit.Messages.capSend
-                    (Startup.Ipc_Test, M, CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms);
-                  Line ("undelivered one-way send returned");
+                  --  SEND (one-way): told Taken when the server takes it.
+                  Line ((if IPC."=" (IPC.Send_One_Way
+                                      (Startup.Ipc_Test, M,
+                                       CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms),
+                                    IPC.Taken)
+                         then "undelivered one-way send returned"
+                         else "FAIL the one-way send was not taken"));
                end if;
             end if;
          elsif P.role = 9 then
