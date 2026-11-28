@@ -40,6 +40,7 @@ with Compositor_Workspace;
 --  Desktop compositor/session service prototype
 ------------------------------------------------------------------------------
 with Desktop_Timing_Policy;
+with Desktop_Key_Policy;
 with Desktop_Metrics;
 with Compositor_Stream_Copy;
 with Desktop_Logs;
@@ -1180,6 +1181,9 @@ procedure main is
    use type KR.Destination, KR.Press_Outcome;
    keyRepeat : KR.State;
    keyRepeatSettings : KR.Settings := KR.DEFAULT_SETTINGS;
+   package DKP renames Desktop_Key_Policy;
+   use type DKP.Attention_Action;
+   keyPolicy : DKP.State := DKP.Empty_State;
    --  desktop.display.scale (Load_Display_Scale): Auto until the user picks
    --  a scale in Settings > Displays.
    displayScale : Desktop_Display_Scale_Settings.Preference := Desktop_Display_Scale_Settings.Default;
@@ -7559,9 +7563,13 @@ procedure main is
       end if;
    end closeGroupList;
 
+   procedure releaseHeldSurfaceKeys;
+   procedure setFocusSurface (newFocus : Unsigned_64; emitToOld : Boolean := True);
+
    procedure openDeskbarPanel (damage : in out Rect) is
       oldStatus : constant Rect := statusRect;
    begin
+      releaseHeldSurfaceKeys;
       closeGroupList (damage);
       if launchMenuOpen then
          damage := unionRect (damage, inflateRect (unionRect (launchButtonRect, launchMenuArea), 4));
@@ -7601,6 +7609,7 @@ procedure main is
       end if;
       closeGroupList (damage);
       closeDeskbarPanel (damage);
+      releaseHeldSurfaceKeys;
       groupListOpen := True;
       groupListKey := Key;
       groupListRow := 1;
@@ -8621,11 +8630,11 @@ procedure main is
       end loop;
       Chosen := Focus_Policy.Topmost (Eligible);
       if Chosen.Found then
-         focusSurface := store.Surfaces (Chosen.Slot).id;
+         setFocusSurface (store.Surfaces (Chosen.Slot).id);
          damage := unionRect (damage, inflateRect (surfaceRect (store.Surfaces (Chosen.Slot)), 4));
          damage := unionRect (damage, inflateRect (taskButtonRect (Chosen.Slot), 4));
       else
-         focusSurface := 0;
+         setFocusSurface (0);
       end if;
    end focusTopmostVisibleWindow;
 
@@ -8690,7 +8699,7 @@ procedure main is
       -- Do not put a whole-window repaint between physical click edges.
       if focusSurface = id and then Already_Top then return; end if;
       damagePreviousFocus (id, damage);
-      focusSurface := id;
+      setFocusSurface (id);
       raiseSurface (idx);
       raisedIdx := findSurface (id);
 
@@ -8744,7 +8753,7 @@ procedure main is
       store.Surfaces (idx).dirty := True;
 
       if focusSurface = store.Surfaces (idx).id then
-         focusSurface := 0;
+         setFocusSurface (0);
       end if;
 
       damage := unionRect (damage, inflateRect (oldBounds, 4));
@@ -8762,7 +8771,7 @@ procedure main is
       store.Surfaces (idx).minimized := False;
       store.Surfaces (idx).dirty := True;
       damagePreviousFocus (store.Surfaces (idx).id, damage);
-      focusSurface := store.Surfaces (idx).id;
+      setFocusSurface (store.Surfaces (idx).id);
       bounds := surfaceRect (store.Surfaces (idx));
 
       damage := unionRect (damage, inflateRect (bounds, 4));
@@ -8810,7 +8819,7 @@ procedure main is
       store.Surfaces (idx).dirty := True;
       store.Surfaces (idx).serial := store.Surfaces (idx).serial + 1;
       damagePreviousFocus (store.Surfaces (idx).id, damage);
-      focusSurface := store.Surfaces (idx).id;
+      setFocusSurface (store.Surfaces (idx).id);
       newBounds := surfaceRect (store.Surfaces (idx));
 
       if store.Surfaces (idx).owner /= No_Process then
@@ -9075,7 +9084,7 @@ procedure main is
       store.Surfaces (idx) := (others => <>);
 
       if focusSurface = oldId then
-         focusSurface := 0;
+         setFocusSurface (0, emitToOld => False);
       end if;
 
       damage := unionRect (damage, inflateRect (oldBounds, 4));
@@ -9129,7 +9138,7 @@ procedure main is
             end if;
             clearInputForTarget (store.Surfaces (i).id);
             if focusSurface = store.Surfaces (i).id then
-               focusSurface := 0;
+               setFocusSurface (0, emitToOld => False);
             end if;
             noteSurfaceEnded (store.Surfaces (i), Client_Ended);
             if store.Surfaces (i).bufferAttached or else store.Surfaces (i).publicationMode then
@@ -9241,7 +9250,7 @@ procedure main is
             if idx >= 0 then
                focusAndRaiseSurface (SurfaceIndex (idx), damage);
             else
-               focusSurface := id;
+               setFocusSurface (id);
             end if;
          end;
          damage := unionRect
@@ -9963,17 +9972,74 @@ procedure main is
       return mods;
    end modifierState;
 
+   procedure syncDesktopModifiers is
+   begin
+      desktopShiftDown := DKP.Shift_Down (keyPolicy);
+      desktopCtrlDown  := DKP.Ctrl_Down (keyPolicy);
+      desktopAltDown   := DKP.Alt_Down (keyPolicy);
+      desktopSuperDown := DKP.Super_Down (keyPolicy);
+   end syncDesktopModifiers;
+
+   procedure emitSyntheticKeyReleases
+     (target : Unsigned_64;
+      list   : DKP.Release_List;
+      count  : DKP.Release_Count)
+   is
+      mods : constant Unsigned_64 := modifierState;
+   begin
+      if target = 0 or else count = 0 then
+         return;
+      end if;
+      for I in 1 .. count loop
+         enqueueInput (INPUT_KEY_UP, target,
+                       Unsigned_64 (UIK.Set1_Of (list (I)).Code), mods);
+      end loop;
+   end emitSyntheticKeyReleases;
+
+   procedure releaseHeldSurfaceKeys is
+      owner : DKP.Surface_ID;
+      rels  : DKP.Release_List;
+      count : DKP.Release_Count;
+   begin
+      DKP.Release_Surface_Keys (keyPolicy, owner, rels, count);
+      emitSyntheticKeyReleases (owner, rels, count);
+      if count > 0 then
+         KR.Cancel (keyRepeat);
+      end if;
+   end releaseHeldSurfaceKeys;
+
+   procedure setFocusSurface
+     (newFocus : Unsigned_64; emitToOld : Boolean := True)
+   is
+      oldFocus : DKP.Surface_ID;
+      rels     : DKP.Release_List;
+      count    : DKP.Release_Count;
+   begin
+      DKP.Switch_Focus (keyPolicy, newFocus, emitToOld, oldFocus, rels, count);
+      focusSurface := newFocus;
+      emitSyntheticKeyReleases (oldFocus, rels, count);
+      if oldFocus /= 0 and then oldFocus /= newFocus then
+         KR.Cancel (keyRepeat);
+      end if;
+   end setFocusSurface;
+
    --  repeat: a press the desktop synthesized for a held key; the key and
    --  text events carry the protocol's repeat flag.
-   procedure queueKey (raw : Unsigned_8; repeat : Boolean) is
+   procedure queueKey (raw : Unsigned_8; extended : Boolean; repeat : Boolean) is
       release : constant Boolean := (raw and 16#80#) /= 0;
       code    : constant Unsigned_64 := Unsigned_64 (raw and 16#7F#);
+      key     : constant UIK.Key :=
+        UIK.From_Set1 (UIK.Set1_Code (raw and 16#7F#), extended);
       ch      : Character;
       mods    : constant Unsigned_64 := modifierState;
       flags   : constant Unsigned_64 := (if repeat then DP.Key_Repeat_Flag else 0);
    begin
       if focusSurface = 0 then
          return;
+      end if;
+
+      if not repeat then
+         DKP.Record_Surface_Key (keyPolicy, focusSurface, key, release);
       end if;
 
       if not release then
@@ -11092,7 +11158,7 @@ procedure main is
                   --  A reused slot can be below other windows: the new
                   --  window opens on top, focused.
                   raiseSurface (SurfaceIndex (slot));
-                  focusSurface := nextSurfaceId;
+                  setFocusSurface (nextSurfaceId);
                   if windowRefusedOwner = from then
                      windowRefusedOwner := No_Process;
                   end if;
@@ -11571,6 +11637,7 @@ procedure main is
       ignore := Desktop_Clipboard.Expire (nowMs);
       clipboardMenu := (others => <>);
       reloadClipboardMenu;
+      releaseHeldSurfaceKeys;
       clipboardMenuOpen := True;
       damage := unionRect (damage, inflateRect (clipboardMenuRect, 4));
       debugPrint ("desktop: clipboard manager open entries=" &
@@ -11660,32 +11727,6 @@ procedure main is
       --  Modifiers are now tracked. Plain Tab belongs to widget navigation.
       return (not release) and then desktopAltDown and then code = 16#0F#;
    end shouldCycleFocusKey;
-
-   function updateDesktopModifierKey (raw : Unsigned_8) return Boolean is
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      code    : constant Unsigned_8 := raw and 16#7F#;
-   begin
-      --  Keep compositor-side modifier state for internal desktop surfaces.
-      --  Client surfaces still receive the raw key events; this state is only
-      --  used by desktop shortcuts and compositor-owned Settings controls.
-      if code = 16#2A# or else code = 16#36# then
-         desktopShiftDown := not release;
-         return True;
-      elsif code = 16#1D# then
-         desktopCtrlDown := not release;
-         return True;
-      elsif code = 16#38# then
-         desktopAltDown := not release;
-         return True;
-      elsif code = 16#3A# then
-         if not release then
-            desktopCapsLockOn := not desktopCapsLockOn;
-         end if;
-         return True;
-      end if;
-
-      return False;
-   end updateDesktopModifierKey;
 
    function keyChar (code : Unsigned_8) return Character is
       pos : Unsigned_8 := 0;
@@ -12866,6 +12907,7 @@ procedure main is
    begin
       closeDeskbarPanel (damage);
       closeGroupList (damage);
+      releaseHeldSurfaceKeys;
       deskbarFocus := Apps_Focus;
       damage := unionRect (damage, taskbarRect);
    end enterTaskbarFocus;
@@ -12919,6 +12961,7 @@ procedure main is
          case deskbarFocus is
             when Apps_Focus =>
                leaveTaskbarFocus (damage);
+               releaseHeldSurfaceKeys;
                launchMenuOpen := True;
                Desktop_Launch_Refresh.Request;
                LM.Reset (launchMenuState);
@@ -14011,6 +14054,7 @@ procedure main is
             damage := unionRect (damage, inflateRect (launchMenuArea, 4));
             launchMenuOpen := not launchMenuOpen;
             if launchMenuOpen then
+               releaseHeldSurfaceKeys;
                Desktop_Launch_Refresh.Request;
                LM.Reset (launchMenuState);
             end if;
@@ -14044,6 +14088,7 @@ procedure main is
                LM.Click_Row (launchMenuState, launchMenu, hitLaunchItem (cursorX, cursorY), result);
                if result = LM.Shut_Down then
                   launchMenuOpen := False;
+                  releaseHeldSurfaceKeys;
                   Desktop_Shutdown.Ask;
                   damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
                end if;
@@ -14379,10 +14424,19 @@ procedure main is
    --  Keyboard auto-repeat (Key_Repeat). A key goes to one destination,
    --  chosen from the state below before delivering it changes anything;
    --  its repeats go the same way or stop.
-   function keyDestination (raw : Unsigned_8; extended : Boolean) return KR.Destination is
-      code : constant Unsigned_8 := raw and 16#7F#;
+   function keyDestination
+     (raw : Unsigned_8; extended : Boolean; hardwareOrigin : Boolean := True)
+     return KR.Destination
+   is
+      code    : constant Unsigned_8 := raw and 16#7F#;
+      release : constant Boolean := (raw and 16#80#) /= 0;
    begin
-      if extended and then code in KEY_MUTE | KEY_VOLUME_DOWN | KEY_VOLUME_UP then
+      if DKP.Classify_Secure_Attention
+           (keyPolicy, UIK.From_Set1 (UIK.Set1_Code (code), extended),
+            release, hardwareOrigin) /= DKP.Not_Attention
+      then
+         return KR.Secure_Attention;
+      elsif extended and then code in KEY_MUTE | KEY_VOLUME_DOWN | KEY_VOLUME_UP then
          return KR.Volume_Control;
       elsif extended and then (code = KEY_LEFT_SUPER or else code = KEY_RIGHT_SUPER) then
          return KR.Super_Key;
@@ -14419,7 +14473,8 @@ procedure main is
    --  repeat: an auto-repeat of a held key (presses only).
    procedure deliverKey
      (raw : Unsigned_8; extended : Boolean; where : KR.Destination;
-      repeat : Boolean; running : in out Boolean)
+      repeat : Boolean; running : in out Boolean;
+      hardwareOrigin : Boolean := True; superWasDown : Boolean := False)
    is
       release  : constant Boolean := (raw and 16#80#) /= 0;
       code     : constant Unsigned_8 := raw and 16#7F#;
@@ -14430,6 +14485,38 @@ procedure main is
          dismissTip;
       end if;
       case where is
+         when KR.Secure_Attention =>
+            --  UI-045: Ctrl+Alt+Del never reaches an app regardless of origin.
+            --  Only admitted hardware input triggers the trusted response.
+            case DKP.Classify_Secure_Attention
+                   (keyPolicy, UIK.From_Set1 (UIK.Set1_Code (code), extended),
+                    release, hardwareOrigin)
+            is
+               when DKP.Trigger_Trusted =>
+                  releaseHeldSurfaceKeys;
+                  Desktop_Clipboard.Revoke_Gestures;
+                  KR.Cancel (keyRepeat);
+                  closeClipboardMenu (damage);
+                  closeDeskbarPanel (damage);
+                  closeGroupList (damage);
+                  leaveTaskbarFocus (damage);
+                  if launchMenuOpen then
+                     launchMenuOpen := False;
+                     damage := unionRect
+                       (damage, inflateRect (unionRect (launchButtonRect, launchMenuArea), 4));
+                  end if;
+                  if Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused then
+                     Desktop_Shutdown.Cancel;
+                     Desktop_Shutdown.Dismiss;
+                     damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
+                  end if;
+                  debugPrint ("desktop: secure attention (hardware)" & LF);
+                  scheduleRedrawRect (inflateRect (damage, 2));
+               when DKP.Swallow_Refused =>
+                  debugPrint ("desktop: secure attention refused (non-hardware)" & LF);
+               when DKP.Swallow_Release | DKP.Not_Attention =>
+                  null;
+            end case;
          when KR.Volume_Control =>
             if not release then
                if code = KEY_MUTE then
@@ -14445,27 +14532,28 @@ procedure main is
                scheduleRedrawRect (inflateRect (damage, 2));
             end if;
          when KR.Super_Key =>
-            --  Super is a modifier. Its press arms the Apps menu; the
-            --  release opens it unless Super was part of a chord. A held
-            --  Super's device repeats never get here (Key_Repeat).
+            --  Super is a modifier. Its press arms the Apps menu; releasing
+            --  the last held Super opens it unless Super was part of a chord.
+            --  A held Super's device repeats never get here (Key_Repeat).
             MR.Key_Event (superReveal,
                           (if code = KEY_RIGHT_SUPER then UIK.Right_Super else UIK.Left_Super),
                           not release,
-                          (if release then UIK.No_Modifiers else SUPER_ONLY), nowMs);
+                          (if desktopSuperDown then SUPER_ONLY else UIK.No_Modifiers), nowMs);
             debugPrint ("desktop: super " & (if release then "up" else "down") & " at "
                         & Decimal (nowMs) & " ms" & LF);
             noteSuperReveal (nowMs);
             if not release then
-               desktopSuperChord := False;
-               desktopSuperDown := True;
-            elsif desktopSuperDown and then not desktopSuperChord and then
+               if not superWasDown then
+                  desktopSuperChord := False;
+               end if;
+            elsif superWasDown and then not desktopSuperDown and then not desktopSuperChord and then
               shellSurfaceVisible
             then
-               desktopSuperDown := False;
                closeClipboardMenu (damage);
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
                launchMenuOpen := not launchMenuOpen;
                if launchMenuOpen then
+                  releaseHeldSurfaceKeys;
                   Desktop_Launch_Refresh.Request;
                end if;
                LM.Reset (launchMenuState);
@@ -14475,7 +14563,6 @@ procedure main is
                     (unionRect (launchButtonRect, launchMenuArea), 4));
                scheduleRedrawRect (inflateRect (damage, 2));
             else
-               desktopSuperDown := False;
                scheduleRedrawRect (inflateRect (damage, 2));
             end if;
          when KR.Super_Chord =>
@@ -14568,6 +14655,7 @@ procedure main is
                      performLaunchAction (entryIndex, damage);
                   elsif result = LM.Shut_Down then
                      launchMenuOpen := False;
+                     releaseHeldSurfaceKeys;
                      Desktop_Shutdown.Ask;
                      damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
                   elsif result in LM.Close | LM.Restart then
@@ -14596,7 +14684,7 @@ procedure main is
             if handleInternalKey (raw, damage) then
                scheduleRedrawRect (inflateRect (damage, 2));
             else
-               queueKey (raw, repeat);
+               queueKey (raw, extended, repeat);
             end if;
          when KR.Exit_Key =>
             debugPrint ("desktop: exit key" & LF);
@@ -14775,13 +14863,11 @@ procedure main is
              else eventMsg.words (0)) and 16#FF#);
 
          if sourceAccepted and then sourceDiscontinuity then
-            --  Held modifiers are transient state. Never carry them across a
-            --  report gap; the future input service will install a complete
-            --  keyboard snapshot here instead.
-            desktopShiftDown := False;
-            desktopCtrlDown := False;
-            desktopAltDown := False;
-            desktopSuperDown := False;
+            --  Held modifiers and keys are transient state. Never carry them
+            --  across a report gap; the future input service will install a
+            --  complete keyboard snapshot here instead.
+            DKP.Reset_All (keyPolicy);
+            syncDesktopModifiers;
             desktopExtendedPrefix := False;
             --  Which keys are down is unknown: no repeat, nothing held.
             KR.Reset (keyRepeat);
@@ -14801,35 +14887,51 @@ procedure main is
             desktopExtendedPrefix := True;
          else
             declare
-               extended : constant Boolean := desktopExtendedPrefix;
-               key      : constant KR.Key := (KR.Scan_Code (raw and 16#7F#), extended);
-               where    : constant KR.Destination := keyDestination (raw, extended);
-               outcome  : KR.Press_Outcome := KR.New_Press;
+               extended     : constant Boolean := desktopExtendedPrefix;
+               code7        : constant UIK.Set1_Code := UIK.Set1_Code (raw and 16#7F#);
+               release      : constant Boolean := (raw and 16#80#) /= 0;
+               key          : constant KR.Key := (KR.Scan_Code (code7), extended);
+               where        : KR.Destination := keyDestination (raw, extended, sourceAccepted);
+               outcome      : KR.Press_Outcome := KR.New_Press;
+               superWasDown : Boolean := False;
+               decoded      : UIK.Key;
+               ignored      : Boolean;
+               pragma Unreferenced (decoded, ignored);
             begin
                desktopExtendedPrefix := False;
-               if (raw and 16#80#) /= 0 then
-                  KR.Release (keyRepeat, key);
+               --  Filter PS/2 E0 2A / E0 36 fake shifts before modifier or
+               --  repeat tracking so they never corrupt held Shift state.
+               if DKP.Is_Fake_Shift (code7, extended) then
+                  null;
                else
-                  KR.Press (keyRepeat, key, KR.Clamp (CuBit.Monotonic.Milliseconds),
-                            keyRepeatSettings, keyRoute (where), outcome);
-               end if;
-               if outcome = KR.Held_Repeat then
-                  --  A held key's device repeat (PS/2 typematic, a VM host's
-                  --  auto-repeat): Desktop repeats keys itself, at its rate.
-                  statsDeviceRepeats := statsDeviceRepeats + 1;
-               else
-                  if updateDesktopModifierKey (raw) then
-                     null;
+                  if release then
+                     KR.Release (keyRepeat, key);
+                  else
+                     KR.Press (keyRepeat, key, KR.Clamp (CuBit.Monotonic.Milliseconds),
+                               keyRepeatSettings, keyRoute (where), outcome);
                   end if;
-                  --  LAT-002: follow a driver's key press to its photon.
-                  if sourceAccepted and then (raw and 16#80#) = 0 then
-                     Compositor_Latency.Intake
-                       (latencyLedger, CuBit.Input.Source_Time_Us (eventMsg),
-                        CuBit.Monotonic.Microseconds, sourceReport.sequence, latencyInput);
+                  if outcome = KR.Held_Repeat then
+                     --  A held key's device repeat (PS/2 typematic, a VM host's
+                     --  auto-repeat): Desktop repeats keys itself, at its rate.
+                     statsDeviceRepeats := statsDeviceRepeats + 1;
+                  else
+                     superWasDown := DKP.Super_Down (keyPolicy);
+                     DKP.Record_Physical (keyPolicy, code7, extended, release, decoded, ignored);
+                     syncDesktopModifiers;
+                     if not extended and then code7 = 16#3A# and then not release then
+                        desktopCapsLockOn := not desktopCapsLockOn;
+                     end if;
+                     where := keyDestination (raw, extended, sourceAccepted);
+                     --  LAT-002: follow a driver's key press to its photon.
+                     if sourceAccepted and then not release then
+                        Compositor_Latency.Intake
+                          (latencyLedger, CuBit.Input.Source_Time_Us (eventMsg),
+                           CuBit.Monotonic.Microseconds, sourceReport.sequence, latencyInput);
+                     end if;
+                     deliverKey (raw, extended, where, False, running, sourceAccepted, superWasDown);
+                     Compositor_Latency.Forget_Unrouted (latencyLedger, latencyInput);
+                     latencyInput := Compositor_Latency.No_Slot;
                   end if;
-                  deliverKey (raw, extended, where, False, running);
-                  Compositor_Latency.Forget_Unrouted (latencyLedger, latencyInput);
-                  latencyInput := Compositor_Latency.No_Slot;
                end if;
             end;
          end if;

@@ -32,6 +32,7 @@ with CuBit.UI.Shortcut_Hint_Settings;
 with CuBit.UI.Standard_Keys;
 with CuBit.UI.Status_Lines;
 with CuBit.UI.Tooltips;
+with Desktop_Key_Policy;
 with Desktop_Super_Keys;
 
 procedure Keys_Tests is
@@ -123,8 +124,57 @@ procedure Keys_Tests is
              "Left_Super and Right_Super decode from E0 5B/5C");
       Check (Keys.From_Set1 (16#20#, True) = Keys.Mute
              and then Keys.From_Set1 (16#2E#, True) = Keys.Volume_Down
-             and then Keys.From_Set1 (16#30#, True) = Keys.Volume_Up,
-             "media volume keys decode from E0 20/2E/30");
+             and then Keys.From_Set1 (16#30#, True) = Keys.Volume_Up
+             and then Keys.From_Set1 (16#22#, True) = Keys.Media_Play_Pause
+             and then Keys.From_Set1 (16#24#, True) = Keys.Media_Stop
+             and then Keys.From_Set1 (16#10#, True) = Keys.Media_Prev
+             and then Keys.From_Set1 (16#19#, True) = Keys.Media_Next
+             and then Keys.From_Set1 (16#71#, True) = Keys.Mic_Mute
+             and then Keys.From_Set1 (16#72#, True) = Keys.Camera_Mute,
+             "media and privacy keys decode from E0 codes");
+      Check (Keys.From_Set1 (16#4C#, True) = Keys.Brightness_Down
+             and then Keys.From_Set1 (16#54#, True) = Keys.Brightness_Up
+             and then Keys.From_Set1 (16#74#, True) = Keys.Kbd_Brightness_Down
+             and then Keys.From_Set1 (16#75#, True) = Keys.Kbd_Brightness_Up
+             and then Keys.From_Set1 (16#76#, True) = Keys.Kbd_Brightness_Toggle
+             and then Keys.From_Set1 (16#73#, True) = Keys.Airplane_Mode
+             and then Keys.From_Set1 (16#77#, True) = Keys.Display_Toggle
+             and then Keys.From_Set1 (16#78#, True) = Keys.Touchpad_Toggle
+             and then Keys.From_Set1 (16#5E#, True) = Keys.Power
+             and then Keys.From_Set1 (16#5F#, True) = Keys.Sleep
+             and then Keys.From_Set1 (16#63#, True) = Keys.Wake,
+             "hardware and laptop control keys decode from E0 codes");
+      Check (Keys.From_Set1 (16#79#, True) = Keys.Screen_Snip
+             and then Keys.From_Set1 (16#7A#, True) = Keys.Lock_Screen
+             and then Keys.From_Set1 (16#7B#, True) = Keys.Settings
+             and then Keys.From_Set1 (16#21#, True) = Keys.Calculator
+             and then Keys.From_Set1 (16#65#, True) = Keys.Search
+             and then Keys.From_Set1 (16#6B#, True) = Keys.Files
+             and then Keys.From_Set1 (16#32#, True) = Keys.Browser_Home
+             and then Keys.From_Set1 (16#6A#, True) = Keys.Browser_Back
+             and then Keys.From_Set1 (16#69#, True) = Keys.Browser_Forward
+             and then Keys.From_Set1 (16#67#, True) = Keys.Browser_Refresh
+             and then Keys.From_Set1 (16#6C#, True) = Keys.Mail,
+             "quick-action and launch keys decode from E0 codes");
+      Check (Keys.From_Set1 (16#2A#, True) = Keys.Unknown
+             and then Keys.From_Set1 (16#36#, True) = Keys.Unknown,
+             "E0 2A / E0 36 fake shifts remain Unknown");
+      Check (Keys.From_Set1 (16#64#, False) = Keys.F13
+             and then Keys.From_Set1 (16#6F#, False) = Keys.F24
+             and then Keys.From_Set1 (16#56#, False) = Keys.Intl_Backslash
+             and then Keys.From_Set1 (16#59#, False) = Keys.Keypad_Equals
+             and then Keys.From_Set1 (16#7D#, False) = Keys.Intl_Yen
+             and then Keys.From_Set1 (16#18#, True) = Keys.Media_Rewind
+             and then Keys.From_Set1 (16#1A#, True) = Keys.Media_Fast_Forward
+             and then Keys.From_Set1 (16#1B#, True) = Keys.Media_Record
+             and then Keys.From_Set1 (16#2C#, True) = Keys.Media_Eject
+             and then Keys.From_Set1 (16#7C#, True) = Keys.Do_Not_Disturb
+             and then Keys.From_Set1 (16#7D#, True) = Keys.Fn_Lock
+             and then Keys.From_Set1 (16#7E#, True) = Keys.Privacy_Screen
+             and then Keys.From_Set1 (16#6E#, True) = Keys.Assistant
+             and then Keys.From_Set1 (16#6F#, True) = Keys.Emoji
+             and then Keys.From_Set1 (16#70#, True) = Keys.Dictation,
+             "F13..F24, ISO/JIS, extra media, and modern hardware keys decode cleanly");
       --  Letter_Of / Key_Of_Letter round-trip across all 256 Character values.
       for K in Keys.Letter_Key loop
          Check (Keys.Key_Of_Letter (Keys.Letter_Of (K)) = K, "letter round trip " & K'Image);
@@ -709,7 +759,7 @@ procedure Keys_Tests is
              "Describe formats bound chord: " & Cmds.Describe (M, Keys.Ctrl + Keys.S));
       Check (Cmds.Describe (M, Keys.Ctrl + Keys.Z) = "Ctrl+Z: unbound",
              "Describe formats unbound chord");
-      Check (M'Size / 8 < 5_000, "compact Keymap fits easily in L1 cache (<5 KB)");
+      Check (M'Size / 8 < 8_192, "compact Keymap fits easily in L1 cache (<8 KB)");
    end Commands_Tests;
 
    procedure Settings_Codec_Tests is
@@ -854,6 +904,127 @@ procedure Keys_Tests is
          end loop;
       end;
    end Input_Event_Tests;
+   procedure Desktop_Key_Policy_Tests is
+      package DKP renames Desktop_Key_Policy;
+      use type DKP.Attention_Action;
+      S : DKP.State := DKP.Empty_State;
+      Decoded : Keys.Key;
+      Ignored : Boolean;
+      Old_S, Owner : DKP.Surface_ID;
+      Rels : DKP.Release_List;
+      Count : DKP.Release_Count;
+
+      function Contains (List : DKP.Release_List; N : DKP.Release_Count; K : Keys.Key) return Boolean is
+      begin
+         for I in 1 .. N loop
+            if List (I) = K then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end Contains;
+   begin
+      --  1. Fake-shift filtering (E0 2A / E0 36) never touches Shift_Down.
+      DKP.Record_Physical (S, 16#2A#, Extended => True, Released => False, Decoded => Decoded, Ignored => Ignored);
+      Check (Ignored and then Decoded = Keys.Unknown and then not DKP.Shift_Down (S),
+             "E0 2A fake left shift press is ignored");
+      DKP.Record_Physical (S, 16#36#, Extended => True, Released => False, Decoded => Decoded, Ignored => Ignored);
+      Check (Ignored and then Decoded = Keys.Unknown and then not DKP.Shift_Down (S),
+             "E0 36 fake right shift press is ignored");
+
+      --  Real Left_Shift held, then E0 2A release arrives (PS/2 nav-key wrapper): Shift stays down!
+      DKP.Record_Physical (S, 16#2A#, Extended => False, Released => False, Decoded => Decoded, Ignored => Ignored);
+      Check (not Ignored and then Decoded = Keys.Left_Shift and then DKP.Shift_Down (S),
+             "real Left_Shift press sets Shift_Down");
+      DKP.Record_Physical (S, 16#2A#, Extended => True, Released => True, Decoded => Decoded, Ignored => Ignored);
+      Check (Ignored and then DKP.Shift_Down (S),
+             "E0 2A fake shift release does not drop held real Shift");
+
+      --  2. Distinct Left/Right modifiers: Shift, Ctrl, Alt, Super.
+      DKP.Record_Physical (S, 16#36#, Extended => False, Released => False, Decoded => Decoded, Ignored => Ignored);
+      Check (Decoded = Keys.Right_Shift and then DKP.Shift_Down (S), "Right_Shift held alongside Left_Shift");
+      DKP.Record_Physical (S, 16#2A#, Extended => False, Released => True, Decoded => Decoded, Ignored => Ignored);
+      Check (DKP.Shift_Down (S), "releasing Left_Shift keeps Shift_Down while Right_Shift is held");
+      DKP.Record_Physical (S, 16#36#, Extended => False, Released => True, Decoded => Decoded, Ignored => Ignored);
+      Check (not DKP.Shift_Down (S), "releasing both Shifts clears Shift_Down");
+
+      DKP.Record_Physical (S, 16#1D#, Extended => False, Released => False, Decoded => Decoded, Ignored => Ignored);
+      DKP.Record_Physical (S, 16#1D#, Extended => True, Released => False, Decoded => Decoded, Ignored => Ignored);
+      Check (Decoded = Keys.Right_Control and then DKP.Ctrl_Down (S), "Left and Right Control both held");
+      DKP.Record_Physical (S, 16#1D#, Extended => False, Released => True, Decoded => Decoded, Ignored => Ignored);
+      Check (DKP.Ctrl_Down (S), "releasing Left_Control keeps Ctrl_Down while Right_Control is held");
+
+      DKP.Record_Physical (S, 16#38#, Extended => False, Released => False, Decoded => Decoded, Ignored => Ignored);
+      DKP.Record_Physical (S, 16#38#, Extended => True, Released => False, Decoded => Decoded, Ignored => Ignored);
+      Check (Decoded = Keys.Right_Alt and then DKP.Alt_Down (S), "Left and Right Alt both held");
+      DKP.Record_Physical (S, 16#38#, Extended => False, Released => True, Decoded => Decoded, Ignored => Ignored);
+      Check (DKP.Alt_Down (S), "releasing Left_Alt keeps Alt_Down while Right_Alt is held");
+
+      DKP.Record_Physical (S, 16#5B#, Extended => True, Released => False, Decoded => Decoded, Ignored => Ignored);
+      DKP.Record_Physical (S, 16#5C#, Extended => True, Released => False, Decoded => Decoded, Ignored => Ignored);
+      Check (Decoded = Keys.Right_Super and then DKP.Super_Down (S), "Left and Right Super both held");
+      DKP.Record_Physical (S, 16#5B#, Extended => True, Released => True, Decoded => Decoded, Ignored => Ignored);
+      Check (DKP.Super_Down (S), "releasing Left_Super keeps Super_Down while Right_Super is held");
+      DKP.Record_Physical (S, 16#5C#, Extended => True, Released => True, Decoded => Decoded, Ignored => Ignored);
+      Check (not DKP.Super_Down (S), "releasing both Supers clears Super_Down");
+
+      --  3. Secure_Attention (Ctrl+Alt+Del with Right_Control + Right_Alt still held!):
+      --     hardware press -> Trigger_Trusted; non-hardware press -> Swallow_Refused;
+      --     release -> Swallow_Release; neither reaches focused app!
+      Check (DKP.Classify_Secure_Attention (S, Keys.Delete, Released => False, Hardware_Origin => True)
+             = DKP.Trigger_Trusted,
+             "hardware Ctrl+Alt+Del triggers trusted attention");
+      Check (DKP.Classify_Secure_Attention (S, Keys.Keypad_Decimal, Released => False, Hardware_Origin => True)
+             = DKP.Trigger_Trusted,
+             "hardware Ctrl+Alt+NumDel triggers trusted attention");
+      Check (DKP.Classify_Secure_Attention (S, Keys.Delete, Released => False, Hardware_Origin => False)
+             = DKP.Swallow_Refused,
+             "non-hardware Ctrl+Alt+Del is swallowed and refused");
+      Check (DKP.Classify_Secure_Attention (S, Keys.Delete, Released => True, Hardware_Origin => True)
+             = DKP.Swallow_Release
+             and then DKP.Classify_Secure_Attention (S, Keys.Delete, Released => True, Hardware_Origin => False)
+             = DKP.Swallow_Release,
+             "Ctrl+Alt+Del release is swallowed for every origin");
+      Check (DKP.Classify_Secure_Attention (S, Keys.A, Released => False, Hardware_Origin => True)
+             = DKP.Not_Attention,
+             "Ctrl+Alt+A is not Secure_Attention");
+
+      --  4. Focus-loss releases across all 4 Class D paths:
+      --  Path 1: Focus switch (Surface 10 -> Surface 20) emits releases to 10, clears board.
+      DKP.Switch_Focus (S, New_Surface => 10, Emit_To_Old => True, Old_Surface => Old_S, Releases => Rels, Count => Count);
+      Check (Old_S = 0 and then Count = 0 and then S.Surface_Owner = 10, "initial focus to surface 10");
+      DKP.Record_Surface_Key (S, 10, Keys.W, Released => False);
+      DKP.Record_Surface_Key (S, 10, Keys.Left_Shift, Released => False);
+      Check (DKP.Surface_Held_Count (S) = 2, "surface 10 holds 2 keys");
+      DKP.Switch_Focus (S, New_Surface => 20, Emit_To_Old => True, Old_Surface => Old_S, Releases => Rels, Count => Count);
+      Check (Old_S = 10 and then Count = 2
+             and then Contains (Rels, Count, Keys.W)
+             and then Contains (Rels, Count, Keys.Left_Shift)
+             and then DKP.Surface_Held_Count (S) = 0
+             and then S.Surface_Owner = 20
+             and then DKP.Ctrl_Down (S) and then DKP.Alt_Down (S),
+             "Class D path 1: focus switch emits all held keys to old surface, keeps physical mods");
+
+      --  Path 2: Menu / overlay / Secure_Attention open drains surface 20 without changing focus.
+      DKP.Record_Surface_Key (S, 20, Keys.D, Released => False);
+      DKP.Release_Surface_Keys (S, Owner => Owner, Releases => Rels, Count => Count);
+      Check (Owner = 20 and then Count = 1 and then Rels (1) = Keys.D
+             and then DKP.Surface_Held_Count (S) = 0 and then S.Surface_Owner = 20,
+             "Class D path 2: menu/overlay open drains held keys to focused surface");
+
+      --  Path 3: App closing / surface destroyed (Emit_To_Old => False) emits 0 releases to dead surface.
+      DKP.Record_Surface_Key (S, 20, Keys.Space, Released => False);
+      DKP.Switch_Focus (S, New_Surface => 30, Emit_To_Old => False, Old_Surface => Old_S, Releases => Rels, Count => Count);
+      Check (Old_S = 0 and then Count = 0 and then DKP.Surface_Held_Count (S) = 0 and then S.Surface_Owner = 30,
+             "Class D path 3: closed surface clears held keys with zero releases emitted");
+
+      --  Path 4: Input discontinuity / Desktop restart clears both Physical and Surface_Held.
+      DKP.Record_Surface_Key (S, 30, Keys.A, Released => False);
+      DKP.Reset_All (S);
+      Check (DKP.Physical_Held_Count (S) = 0 and then DKP.Surface_Held_Count (S) = 0
+             and then not DKP.Ctrl_Down (S) and then not DKP.Alt_Down (S),
+             "Class D path 4: Reset_All clears physical and surface boards");
+   end Desktop_Key_Policy_Tests;
 begin
    Decoding;
    Keymap;
@@ -869,6 +1040,7 @@ begin
    Commands_Tests;
    Settings_Codec_Tests;
    Input_Event_Tests;
+   Desktop_Key_Policy_Tests;
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("PASS: " & Natural'Image (Checks) & " checks");
    else

@@ -46,20 +46,23 @@ package CuBit.Keys with SPARK_Mode, Pure is
       --  Top-row digits (contiguous Digit_0 .. Digit_9).
       Digit_0, Digit_1, Digit_2, Digit_3, Digit_4,
       Digit_5, Digit_6, Digit_7, Digit_8, Digit_9,
-      --  Function keys (contiguous F1 .. F12).
+      --  Function keys (contiguous F1 .. F24).
       F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+      F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24,
       --  Core control and navigation keys.
       Escape, Tab, Backspace, Enter, Space,
       Insert, Delete, Home, End_Key, Page_Up, Page_Down,
       Up, Down, Left, Right,
-      --  Punctuation and symbols.
+      --  Punctuation, symbols, and ISO/JIS international keys.
       Minus, Equals, Left_Bracket, Right_Bracket, Backslash,
       Semicolon, Apostrophe, Grave, Comma, Period, Slash,
+      Intl_Backslash, Intl_Ro, Intl_Yen,
+      Katakana_Hiragana, Henkan, Muhenkan,
       --  Keypad keys (distinct from arrows/navigation once E0 is preserved).
       Keypad_0, Keypad_1, Keypad_2, Keypad_3, Keypad_4,
       Keypad_5, Keypad_6, Keypad_7, Keypad_8, Keypad_9,
       Keypad_Decimal, Keypad_Enter, Keypad_Divide,
-      Keypad_Multiply, Keypad_Minus, Keypad_Plus,
+      Keypad_Multiply, Keypad_Minus, Keypad_Plus, Keypad_Equals,
       --  Modifier keys (left and right distinct).
       Left_Shift, Right_Shift,
       Left_Control, Right_Control,
@@ -68,19 +71,35 @@ package CuBit.Keys with SPARK_Mode, Pure is
       --  Lock and system keys.
       Caps_Lock, Num_Lock, Scroll_Lock,
       Print_Screen, Pause, Menu,
-      --  Media keys.
-      Mute, Volume_Down, Volume_Up);
+      --  Media and privacy keys (contiguous Media_Key).
+      Mute, Volume_Down, Volume_Up,
+      Media_Play_Pause, Media_Stop, Media_Prev, Media_Next,
+      Media_Rewind, Media_Fast_Forward, Media_Record, Media_Eject,
+      Mic_Mute, Camera_Mute,
+      --  Hardware and laptop control keys (contiguous Hardware_Key).
+      Brightness_Down, Brightness_Up,
+      Kbd_Brightness_Down, Kbd_Brightness_Up, Kbd_Brightness_Toggle,
+      Airplane_Mode, Display_Toggle, Touchpad_Toggle,
+      Do_Not_Disturb, Fn_Lock, Privacy_Screen,
+      Power, Sleep, Wake,
+      --  Quick-action and application launch keys (contiguous Action_Key).
+      Screen_Snip, Lock_Screen, Settings, Calculator,
+      Search, Files, Browser_Home, Browser_Back, Browser_Forward,
+      Browser_Refresh, Browser_Stop, Browser_Favorites,
+      Mail, Media_Select, Dictation, Emoji, Assistant);
 
    subtype Known_Key      is Key range A .. Key'Last;
    subtype Letter_Key     is Key range A .. Z;
    subtype Digit_Key      is Key range Digit_0 .. Digit_9;
-   subtype Function_Key   is Key range F1 .. F12;
+   subtype Function_Key   is Key range F1 .. F24;
    subtype Arrow_Key      is Key range Up .. Right;
    subtype Navigation_Key is Key range Insert .. Right;
-   subtype Keypad_Key     is Key range Keypad_0 .. Keypad_Plus;
+   subtype Keypad_Key     is Key range Keypad_0 .. Keypad_Equals;
    subtype Modifier_Key   is Key range Left_Shift .. Right_Super;
    subtype Lock_Key       is Key range Caps_Lock .. Scroll_Lock;
-   subtype Media_Key      is Key range Mute .. Volume_Up;
+   subtype Media_Key      is Key range Mute .. Camera_Mute;
+   subtype Hardware_Key   is Key range Brightness_Down .. Wake;
+   subtype Action_Key     is Key range Screen_Snip .. Assistant;
 
    function Is_Function_Key (Item : Key) return Boolean is (Item in Function_Key);
 

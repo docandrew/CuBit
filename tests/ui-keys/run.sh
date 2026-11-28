@@ -9,7 +9,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 # Desktop's environment keymap (its Super chords), tested beside the toolkit's.
 mkdir -p "$here/build/source"
-for unit in desktop_super_keys.ads desktop_super_keys.adb; do
+for unit in desktop_super_keys.ads desktop_super_keys.adb desktop_key_policy.ads desktop_key_policy.adb; do
   cmp -s "$root/userspace/services/desktop/$unit" "$here/build/source/$unit" ||
     cp "$root/userspace/services/desktop/$unit" "$here/build/source/"
 done
@@ -17,8 +17,9 @@ cd "$root/kernel"
 case "${1:-}" in
   --prove)
     alr exec -- gnatprove -P "$here/prove.gpr" -j2 \
-      -u cubit-keys.adb cubit-key_state.adb cubit-ui-shortcut_hint_settings.adb \
-         cubit-ui-keymap_settings.adb cubit-ui-modifier_reveal.adb cubit-ui-button_bar_layout.adb \
+      -u cubit-keys.adb cubit-key_state.adb desktop_key_policy.adb \
+         cubit-ui-shortcut_hint_settings.adb cubit-ui-keymap_settings.adb \
+         cubit-ui-modifier_reveal.adb cubit-ui-button_bar_layout.adb \
          keymap_instance.ads ;;
   *)
     python3 -I "$here/check_key_constants.py"
