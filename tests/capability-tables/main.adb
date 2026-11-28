@@ -439,6 +439,34 @@ procedure Main is
 
    Seeds : constant array (1 .. 4) of Unsigned_64 :=
      [16#C0FF_EE00_CAB1_E5ED#, 1, 16#0002_0026_1012#, 16#DEAD_BEEF#];
+   -- Replace (IPC revision 2, S3a): a live entry rewritten in place keeps its
+   -- slot, generation and word; only the item and the Bound bit change.
+   procedure Test_Replace is
+      T : Table;
+      A, B, C : Handle;
+   begin
+      Section ("replace in place");
+      Configure (T, Owner_A, (Kind => Bounded, Most => 70));
+      Open (T, 1, A, "first");
+      Open (T, 2, B, "second");
+      Replace (T, A, Item (11), Bound => True);
+      Expect_Lookup (T, A, Current, "replaced: same handle still current", 11);
+      Check (Is_Bound (T, Slot_Of (A)), "replaced: bound as asked");
+      Expect_Lookup (T, B, Current, "the other entry unchanged", 2);
+      Check (not Is_Bound (T, Slot_Of (B)), "the other entry not bound");
+      Check (Live_Count (T) = 2, "live count unchanged");
+      Replace (T, A, Item (12), Bound => False);
+      Expect_Lookup (T, A, Current, "replaced again: same word", 12);
+      Check (not Is_Bound (T, Slot_Of (A)), "unbound by a replace");
+      Expect_Close (T, A, Current, "close after replace");
+      Expect_Lookup (T, A, Stale, "closed: stale");
+      Open (T, 3, C, "reuse");
+      Check (Slot (C) = Slot (A) and then Gen (C) > Gen (A),
+             "the slot is reused with a newer generation");
+      Expect_Lookup (T, A, Stale, "the replaced handle never resolves again");
+      Release_All (T);
+   end Test_Replace;
+
 begin
    Test_Empty;
    Test_Open_Close_Stale;
@@ -451,6 +479,7 @@ begin
    Test_Release_And_Restart;
    Test_Iteration_And_Words;
    Test_Reservations;
+   Test_Replace;
    for I in Seeds'Range loop
       Small_Differential (Seeds (I), 50_000, Owner_B + Unsigned_64 (I),
                           "small seed" & I'Image);

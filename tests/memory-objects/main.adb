@@ -1,0 +1,283 @@
+------------------------------------------------------------------------------
+--  Hosted tests for Memory_Objects (IPC revision 2, S3a): every transition's
+--  outcomes, with contracts checked at run time (-gnata). The proof
+--  (run.sh --prove) covers every input; these pin the scenarios the design
+--  names and give the mutation gate (mutations.sh) a second net.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Ada.Text_IO; use Ada.Text_IO;
+with Ada.Command_Line;
+with Interfaces; use Interfaces;
+with Capabilities; use Capabilities;
+with Capability_Derivation;
+with Memory_Objects; use Memory_Objects;
+
+procedure Main is
+   Checks, Failures : Natural := 0;
+
+   procedure Check (Condition : Boolean; What : String) is
+   begin
+      Checks := Checks + 1;
+      if not Condition then
+         Failures := Failures + 1;
+         Put_Line ("FAIL: " & What);
+      end if;
+   end Check;
+
+   RW   : constant CapabilityRights := (RIGHT_READ | RIGHT_WRITE => True, others => False);
+   RWXG : constant CapabilityRights :=
+     (RIGHT_READ | RIGHT_WRITE | RIGHT_EXECUTE | RIGHT_GRANT | RIGHT_REVOKE => True);
+   RO   : constant CapabilityRights := (RIGHT_READ => True, others => False);
+   RX   : constant CapabilityRights := (RIGHT_READ | RIGHT_EXECUTE => True, others => False);
+
+   A : constant Holder_Id := 1;
+   B : constant Holder_Id := 2;
+
+   function Fresh (Rights : CapabilityRights := RW) return Object is
+      O : Object;
+   begin
+      Create (O, 1, 8, Rights);
+      return O;
+   end Fresh;
+
+   ---------------------------------------------------------------------------
+   procedure Test_Life is
+      O : Object := Fresh;
+      R : Close_Result;
+   begin
+      Check (O.Handles = 1 and then O.Writers = 1 and then not Releasable (O), "create");
+      Copy_Counted (O, 1, Writable => False);
+      Check (O.Handles = 2 and then O.Writers = 1, "a current copy is counted");
+      Copy_Counted (O, 9, Writable => True);
+      Check (O.Handles = 2, "a stale copy is never counted");
+      Close (O, 9, Writable => True, Adopted => False, Result => R);
+      Check (not R.Counted and then O.Handles = 2, "a stale close changes nothing");
+      Close (O, 1, Writable => False, Adopted => False, Result => R);
+      Check (R.Counted and then not R.Release and then O.Handles = 1, "a close counts down");
+      Close (O, 1, Writable => True, Adopted => False, Result => R);
+      Check (R.Release and then O.Released, "the last reference releases the frames");
+   end Test_Life;
+
+   ---------------------------------------------------------------------------
+   procedure Test_Adoption is
+      O : Object := Fresh;
+      R : Close_Result;
+      Ad : Adopt_Result;
+      Ended_Now : Boolean;
+   begin
+      Copy_Counted (O, 1, Writable => False);
+      Adopt (O, 1, Already => False, Reserved => False, Result => Ad);
+      Check (Ad = Not_Reserved and then O.Adopters = 0, "no reservation, no adoption");
+      Adopt (O, 1, Already => False, Reserved => True, Result => Ad);
+      Check (Ad = Adopted and then O.Adopters = 1, "adopted");
+      Adopt (O, 1, Already => True, Reserved => True, Result => Ad);
+      Check (Ad = Already_Adopted and then O.Adopters = 1, "an adopted capability adopts once");
+      Adopt (O, 7, Already => False, Reserved => True, Result => Ad);
+      Check (Ad = Stale, "a stale capability adopts nothing");
+      Creator_Exit (O, Ended_Now);
+      Check (not Ended_Now and then O.State = Live and then not O.Creator_Live,
+             "the creator's exit keeps an adopted object");
+      Close (O, 1, Writable => True, Adopted => False, Result => R);
+      Check (R.Counted and then not R.Began_Ending and then O.State = Live,
+             "the creator's own capability closing changes nothing for the adopter");
+      Close (O, 1, Writable => False, Adopted => True, Result => R);
+      Check (R.Began_Ending and then O.State = Ending and then O.Gen = 2 and then R.Release,
+             "the last adopter leaving a dead creator ends the object");
+
+      O := Fresh;
+      Creator_Exit (O, Ended_Now);
+      Check (Ended_Now and then O.State = Ending and then O.Handles = 0,
+             "the creator's exit with no adopter ends the object");
+
+      O := Fresh;
+      Copy_Counted (O, 1, Writable => False);
+      Adopt (O, 1, Already => False, Reserved => True, Result => Ad);
+      Creator_Exit (O, Ended_Now);
+      Unadopt (O, 1, R);
+      Check (R.Began_Ending and then O.State = Ending, "an unadopt can end it too (MO-6)");
+   end Test_Adoption;
+
+   ---------------------------------------------------------------------------
+   procedure Test_Revoke is
+      O : Object := Fresh (RWXG);
+      M_Own, M_Other : Mapping;
+      Map : Map_Result;
+      Rv : Revoke_Result;
+      Ended_Now, Now : Boolean;
+   begin
+      Copy_Counted (O, 1, Writable => True);
+      Copy_Counted (O, 1, Writable => False);
+      Map_Begin (O, 1, RW, Map_Read_Write, A, M_Own, Map);
+      Check (Map = Mapped, "the revoker maps");
+      Map_Begin (O, 1, RO, Map_Read, B, M_Other, Map);
+      Check (Map = Mapped and then O.Attached = 2, "another holder maps");
+      Map_Done (M_Own);
+      Map_Done (M_Other);
+      Revoke (O, 1, Writer => True, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Check (Rv = Revoked and then O.Gen = 2 and then O.Handles = 1 and then O.Writers = 1
+             and then not Ended_Now, "revoke keeps only the revoker counted");
+      Mark (O, M_Own, Own => True, Marked_Now => Now);
+      Check (not Now, "the revoker's own mapping is not marked");
+      Restamp_Own (O, M_Own);
+      Mark (O, M_Other, Own => False, Marked_Now => Now);
+      Check (Now and then M_Other.Phase = Retiring and then O.Retiring_Marked = 1,
+             "the other holder's mapping is marked");
+      Mark (O, M_Other, Own => False, Marked_Now => Now);
+      Check (not Now and then O.Retiring_Marked = 1, "marked once");
+      Revoke (O, 1, Writer => True, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Check (Rv = Stale and then O.Gen = 2, "a stale capability revokes nothing");
+
+      -- The generation budget (MO-8): Revoke stops one short of the limit.
+      O := Fresh;
+      O.Gen := Generation_Limit - 1;
+      Revoke (O, O.Gen, Writer => True, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Check (Rv = Epoch_Exhausted and then O.Gen = Generation_Limit - 1,
+             "Revoke is refused at the limit minus one");
+      End_Object (O);
+      Check (O.State = Ending and then O.Gen = Generation_Limit,
+             "End still has its advance");
+   end Test_Revoke;
+
+   ---------------------------------------------------------------------------
+   procedure Test_Seal is
+      O : Object := Fresh (RWXG);
+      M_W, M_X, M_X2 : Mapping;
+      Map : Map_Result;
+      S : Seal_Result;
+      P : Progress := (Pages => 8, others => <>);
+      Fin : Finalize_Result;
+      Release : Boolean;
+      First, Count : Page_Total;
+      Stopped : Boolean;
+   begin
+      Map_Begin (O, 1, RX, Map_Read_Execute, A, M_X, Map);
+      Check (Map = Not_Sealed and then O.Attached = 0, "RX needs Sealed");
+      Map_Begin (O, 1, RW, Map_Read_Write, A, M_W, Map);
+      Check (Map = Mapped, "RW before the seal");
+      Seal (O, 1, S);
+      Check (S = Writable_Mapped and then not O.Sealed, "Seal is refused with a writable mapping");
+      -- Retire the RW mapping: it counts until the covering round.
+      Install_Chunk (P, 8, First, Count, Stopped);
+      Detach (M_W, Closed => False);
+      Deliver_Unmap (P);
+      Retire_Chunk (P, 8, Begun => 5, First => First, Count => Count);
+      Check (Count = 8 and then Pass_Done (P), "the clear pass edits every page");
+      Finalize (O, M_W, P, Completed => 5, Result => Fin, Release => Release);
+      Check (Fin = Not_Yet and then O.Writable_Attached = 1,
+             "no finalize before a round that began after the edit completed (MO-9)");
+      Seal (O, 1, S);
+      Check (S = Writable_Mapped, "Seal still refused while the RW translation may be cached");
+      Finalize (O, M_W, P, Completed => 6, Result => Fin, Release => Release);
+      Check (Fin = Gone_Now and then O.Writable_Attached = 0 and then not O.Mapped_By (A),
+             "finalized after the covering round");
+      Finalize (O, M_W, P, Completed => 7, Result => Fin, Release => Release);
+      Check (Fin = Already_Final and then O.Attached = 0, "finalize is idempotent");
+      Seal (O, 1, S);
+      Check (S = Sealed_Now and then O.Sealed, "sealed");
+      Map_Begin (O, 1, RW, Map_Read_Write, B, M_W, Map);
+      Check (Map = Sealed_Refused, "RW refused for ever after the seal (MO-3)");
+      Map_Begin (O, 1, RX, Map_Read_Execute, A, M_X, Map);
+      Check (Map = Mapped and then O.Exec_Attached = 1, "RX after the seal");
+      Map_Begin (O, 1, RX, Map_Read_Execute, A, M_X2, Map);
+      Check (Map = Already_Mapped, "one mapping per process");
+      Map_Begin (O, 1, RO, Map_Read_Execute, B, M_X2, Map);
+      Check (Map = Rights_Refused, "RX needs RIGHT_EXECUTE (MO-2)");
+      Seal (O, 1, S);
+      Check (S = Already_Sealed, "Seal is one-way and once");
+   end Test_Seal;
+
+   ---------------------------------------------------------------------------
+   procedure Test_Progress is
+      P : Progress := (Pages => 1000, others => <>);
+      First, Count : Page_Total;
+      Stopped : Boolean;
+      O : Object := Fresh;
+      M : Mapping;
+      Map : Map_Result;
+      Fin : Finalize_Result;
+      Release : Boolean;
+      Rv : Revoke_Result;
+      Ended_Now, Now : Boolean;
+   begin
+      Install_Chunk (P, 512, First, Count, Stopped);
+      Check (not Stopped and then First = 0 and then Count = 512, "the first chunk");
+      Deliver_Mark (P);
+      Check (P.Pass = Swap, "a mark sets a swap pass");
+      Install_Chunk (P, 512, First, Count, Stopped);
+      Check (Stopped and then P.Installed = 512, "no install after the mark (MO-7)");
+      Deliver_Unmap (P);
+      Check (P.Pass = Swap and then P.Unmap_After, "an unmap during a swap waits for it");
+      Retire_Chunk (P, 512, 3, First, Count);
+      Check (Count = 512 and then P.Cursor = 512, "the swap pass");
+      Retire_Chunk (P, 512, 3, First, Count);
+      Check (Count = 0 and then P.Pass = Clear and then P.Cursor = 0,
+             "the finished swap starts the owed clear pass");
+      Deliver_Mark (P);
+      Check (P.Pass = Clear, "a mark never downgrades a clear pass");
+
+      -- A swap re-homes the mapping and clears its holder's bit (L3).
+      P := (Pages => 4, others => <>);
+      Map_Begin (O, 1, RW, Map_Read_Write, A, M, Map);
+      Install_Chunk (P, 4, First, Count, Stopped);
+      Map_Done (M);
+      Copy_Counted (O, 1, Writable => False);
+      Revoke (O, 1, Writer => False, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Mark (O, M, Own => False, Marked_Now => Now);
+      Deliver_Mark (P);
+      Retire_Chunk (P, 4, 10, First, Count);
+      Finalize (O, M, P, Completed => 11, Result => Fin, Release => Release);
+      Check (Fin = Rehomed and then M.Phase = Swapped and then not O.Mapped_By (A)
+             and then O.Attached = 0 and then O.Retiring_Marked = 0,
+             "a finished swap re-homes; the holder may map again");
+   end Test_Progress;
+
+   ---------------------------------------------------------------------------
+   procedure Test_Quarantine is
+      O : Object := Fresh;
+      M : Mapping;
+      Map : Map_Result;
+      R : Close_Result;
+   begin
+      Quarantine (O);
+      Check (O.State = Quarantined and then not Releasable (O), "quarantined: never releasable");
+      Map_Begin (O, 1, RW, Map_Read_Write, A, M, Map);
+      Check (Map = Stale, "nothing new on a quarantined object");
+      Close (O, 1, Writable => True, Adopted => False, Result => R);
+      Check (not R.Release, "a close never releases a quarantined object");
+   end Test_Quarantine;
+
+   ---------------------------------------------------------------------------
+   procedure Test_Capabilities is
+      C : constant Capability :=
+        (capType => CAP_MEMORY, rights => RW, authorityTag => 0,
+         object => (ref => 77, param => 0), gen => 3);
+      Ad, Mp, Un, St : Capability;
+   begin
+      Ad := Adopted_Capability (C, 8);
+      Check (Adopted_Pages (Ad) = 8 and then Mapping_Of (Ad) = 0
+             and then Capability_Derivation.Replaceable (Ad, C), "adopted");
+      Mp := Mapped_Capability (Ad, 42);
+      Check (Adopted_Pages (Mp) = 8 and then Mapping_Of (Mp) = 42
+             and then Mp.rights = C.rights, "mapped keeps the adoption");
+      Un := Mapped_Capability (Mp, No_Mapping_Slot);
+      Check (Mapping_Of (Un) = 0 and then Adopted_Pages (Un) = 8, "unmapped");
+      St := Restamped_Capability (Un, 4);
+      Check (St.gen = 4 and then St.object = Un.object and then St.rights = C.rights,
+             "re-stamped: the generation only");
+      Check (Adopted_Pages (Unadopted_Capability (St)) = 0, "unadopted");
+   end Test_Capabilities;
+begin
+   Test_Life;
+   Test_Adoption;
+   Test_Revoke;
+   Test_Seal;
+   Test_Progress;
+   Test_Quarantine;
+   Test_Capabilities;
+   if Failures = 0 then
+      Put_Line ("memory-objects: PASS (" & Checks'Image & " checks)");
+   else
+      Put_Line ("memory-objects: FAIL" & Failures'Image & " of" & Checks'Image);
+      Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+   end if;
+end Main;

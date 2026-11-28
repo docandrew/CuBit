@@ -557,6 +557,35 @@ is
        and then Owner (T) = Old_Owner and then Limit (T) = Old_Limit)
     with Ghost;
 
+    -- Replace (IPC revision 2, S3a): the live entry H names is rewritten in
+    -- place, its slot and generation kept, so H (and its word) stays
+    -- current; only its item and its Bound bit change, nothing else in the
+    -- table. Close then Insert would give a new word and leave a moment with
+    -- the slot free. What Item may be is the caller's rule
+    -- (Capability_Derivation.Replaceable, Memory_Objects' constructors).
+    function Replaced
+      (Before, After : Model_Array; S : Slot_Index; Item : Element; Bound : Boolean)
+       return Boolean
+    is
+      (After (S) = (Before (S) with delta Item => Item, Bound => Bound)
+       and then (for all J in Slot_Index =>
+                   (if J /= S then After (J) = Before (J))))
+    with Ghost;
+
+    procedure Replace (T : in out Table; H : Handle; Item : Element; Bound : Boolean)
+    with
+        Pre  => Valid (T) and then Check (T, H) = Current,
+        Post => Valid (T)
+                and Replaced (Model (T)'Old, Model (T), Slot_Of (H), Item, Bound)
+                and Check (T, H) = Current
+                and Item_At (T, Slot_Of (H)) = Item
+                and Is_Bound (T, Slot_Of (H)) = Bound
+                and Live_Count (T) = Live_Count (T)'Old
+                and High_Water (T) = High_Water (T)'Old
+                and Pages_Held (T) = Pages_Held (T)'Old
+                and Reserved (T) = Reserved (T)'Old
+                and Configuration_Kept (T, Owner (T)'Old, Limit (T)'Old);
+
     procedure Bind (T : in out Table; S : Slot_Index)
     with
         Pre  => Valid (T) and then S < High_Water (T)

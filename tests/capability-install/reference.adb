@@ -19,7 +19,7 @@ package body Reference is
               CAP_PLATFORM_POWER | CAP_TRACE | CAP_PROCESS_LIST |
               CAP_TEST_CONSOLE | CAP_DEBUG_OBSERVE | CAP_DEBUG_PAUSE |
               CAP_DEBUG_MODIFY | CAP_DEBUG_INSTRUMENT | CAP_VM_CREATE |
-              CAP_NOTIFICATION_OBJECT => null;
+              CAP_NOTIFICATION_OBJECT | CAP_MEMORY => null;
          when others => return False;
       end case;
       if not Source.rights (RIGHT_GRANT) then
@@ -30,6 +30,12 @@ package body Reference is
             return False;
          end if;
       end loop;
+      -- A memory copy that keeps execute never keeps write (S3a, CD-X 2).
+      if Source.capType = CAP_MEMORY
+        and then Item.Rights (RIGHT_WRITE) and then Item.Rights (RIGHT_EXECUTE)
+      then
+         return False;
+      end if;
       if Source.capType = CAP_IRQ then
          -- A nonempty, nonwrapping range clear of the device vectors.
          if S_Count = 0 or else S_First + S_Count - 1 > Limit then

@@ -101,7 +101,8 @@ procedure Main is
                      CAP_FIRMWARE_SNAPSHOT | CAP_PLATFORM_POWER | CAP_TRACE |
                      CAP_PROCESS_LIST | CAP_TEST_CONSOLE |
                      CAP_DEBUG_OBSERVE | CAP_DEBUG_PAUSE | CAP_DEBUG_MODIFY |
-                     CAP_DEBUG_INSTRUMENT | CAP_VM_CREATE | CAP_NOTIFICATION_OBJECT
+                     CAP_DEBUG_INSTRUMENT | CAP_VM_CREATE | CAP_NOTIFICATION_OBJECT |
+                     CAP_MEMORY
          then
             Expect_Refusal (Cap (K, ALL_RIGHTS, 5, 1), Req (READ_ONLY),
                             ABI.Not_Transferable, "kind " & K'Image);

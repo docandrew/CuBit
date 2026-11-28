@@ -690,6 +690,7 @@ is
                 Lemma_Count_Frame (Before, Model (T), T.High_Water);
             end;
             if not Grown then
+                pragma Assert (Free_List_Valid (Model (T), T.High_Water, T.Free_Head, T.Free_Tail));
                 Status := No_Memory;
                 return;
             end if;
@@ -698,9 +699,11 @@ is
             Before : constant Model_Array := Model (T) with Ghost;
         begin
             pragma Assert (Entries_Valid (Before, T.High_Water));
+            pragma Assert (Free_List_Valid (Before, T.High_Water, T.Free_Head, T.Free_Tail));
             T.Reserved := T.Reserved + N;
             pragma Assert (Model (T) = Before);
             pragma Assert (Entries_Valid (Model (T), T.High_Water));
+            pragma Assert (Free_List_Valid (Model (T), T.High_Water, T.Free_Head, T.Free_Tail));
         end;
         Status := Held;
     end Reserve;
@@ -877,6 +880,26 @@ is
           (Free_List_Valid (Old_Model, T.High_Water, T.Free_Head, T.Free_Tail));
         pragma Assert (Entries_Valid (Model (T), T.High_Water));
     end Bind;
+
+    procedure Replace (T : in out Table; H : Handle; Item : Element; Bound : Boolean) is
+        S : constant Slot_Index := Slot_Of (H);
+        Old_Model : constant Model_Array := Model (T) with Ghost;
+    begin
+        Lemma_Entry_In_Model (T, S);
+        Set_Entry (T, S, (Entry_Of (T, S) with delta Item => Item, Bound => Bound));
+        Lemma_Count_Frame (Old_Model, Model (T), T.High_Water);
+        pragma Assert (not Listed (Old_Model, T.High_Water, S)
+                       and then not Listed (Model (T), T.High_Water, S));
+        pragma Assert
+          (for all X in Slot_Link =>
+             Listed (Model (T), T.High_Water, X) = Listed (Old_Model, T.High_Water, X));
+        pragma Assert
+          (for all X in Slot_Index =>
+             (if Listed (Old_Model, T.High_Water, X) then Model (T) (X) = Old_Model (X)));
+        pragma Assert
+          (Free_List_Valid (Old_Model, T.High_Water, T.Free_Head, T.Free_Tail));
+        pragma Assert (Entries_Valid (Model (T), T.High_Water));
+    end Replace;
 
     procedure Release_All (T : in out Table) is
     begin

@@ -151,6 +151,61 @@ procedure Main is
          Check (O.Accepted and then not O.Sent.rights (RIGHT_REVOKE) and then O.Sent.rights (RIGHT_READ),
                 "a copied endpoint never carries Revoke");
       end;
+      --  Memory objects (S3a, CD-X): a copy names the same object with its
+      --  kernel-written parameter cleared; neither a copy nor a move
+      --  carries Revoke; a copy that keeps execute has no write; a
+      --  write-and-execute root never moves, but may give copies that are
+      --  not both.
+      declare
+         RWX_Root : constant Capability :=
+           Cap (CAP_MEMORY, (RIGHT_READ | RIGHT_WRITE | RIGHT_EXECUTE | RIGHT_GRANT
+                             | RIGHT_REVOKE => True, others => False), 21,
+                Param => 16#0000_0007_0000_0040#);
+         RW_Root : constant Capability :=
+           Cap (CAP_MEMORY, (RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT | RIGHT_REVOKE => True,
+                             others => False), 22, Param => 16#40#);
+         RX_End : constant Capability :=
+           Cap (CAP_MEMORY, (RIGHT_READ | RIGHT_EXECUTE => True, others => False), 21);
+      begin
+         O := Decide (RWX_Root, Move (1));
+         Check (not O.Accepted and then O.Why = ABI.Not_Transferable,
+                "a write-and-execute memory capability never moves");
+         O := Decide (RWX_Root, Copy (1, ABI.Right_Read or ABI.Right_Write or ABI.Right_Execute));
+         Check (not O.Accepted and then O.Why = ABI.Would_Amplify,
+                "a copy never has write and execute together");
+         O := Decide (RWX_Root, Copy (1, ABI.Right_Read or ABI.Right_Execute or ABI.Right_Revoke));
+         Check (O.Accepted and then O.Sent.rights (RIGHT_EXECUTE)
+                and then not O.Sent.rights (RIGHT_WRITE) and then not O.Sent.rights (RIGHT_REVOKE)
+                and then O.Sent.object.ref = 21 and then O.Sent.object.param = 0,
+                "an execute-only copy of the root: no Revoke, never adopted or mapped");
+         O := Decide (RWX_Root, Copy (1, ABI.Right_Read or ABI.Right_Write));
+         Check (O.Accepted and then O.Sent.rights (RIGHT_WRITE)
+                and then not O.Sent.rights (RIGHT_EXECUTE) and then O.Sent.object.param = 0,
+                "a write-only copy of the root (Seal decides what may be mapped)");
+         O := Decide (RW_Root, Move (1));
+         Check (O.Accepted and then O.Sent.object = RW_Root.object
+                and then not O.Sent.rights (RIGHT_REVOKE) and then O.Sent.rights (RIGHT_WRITE),
+                "a moved memory capability keeps its object (its adoption) and loses Revoke");
+         O := Decide (RW_Root, Copy (1, ABI.Right_Read or ABI.Right_Execute));
+         Check (not O.Accepted and then O.Why = ABI.Would_Amplify,
+                "a copy never adds execute");
+         O := Decide (RX_End, Move (1));
+         Check (O.Accepted and then O.Sent.rights (RIGHT_EXECUTE) and then not O.Sent.rights (RIGHT_WRITE),
+                "an execute-only end moves");
+         O := Decide (RX_End, Copy (1, ABI.Right_Read));
+         Check (not O.Accepted and then O.Why = ABI.Insufficient_Rights,
+                "an end without Grant is never copied");
+         Check (Capability_Derivation.Replaceable
+                  ((RW_Root with delta object => (ref => 22, param => 16#99#), gen => 4), RW_Root),
+                "Replaceable: a new parameter and generation");
+         Check (not Capability_Derivation.Replaceable
+                  ((RW_Root with delta rights => (RW_Root.rights with delta RIGHT_EXECUTE => True)),
+                   RW_Root),
+                "Replaceable: never a right the old entry lacked");
+         Check (not Capability_Derivation.Replaceable
+                  ((RW_Root with delta object => (ref => 23, param => 0)), RW_Root),
+                "Replaceable: never another object");
+      end;
       O := Decide (Reply, Move (1));
       Check (not O.Accepted and then O.Why = ABI.Not_Transferable, "a reply never moves");
       O := Decide (Reply, Copy (1, ABI.Right_Read));
