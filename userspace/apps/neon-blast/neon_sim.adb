@@ -5,6 +5,7 @@
 ------------------------------------------------------------------------------
 package body Neon_Sim is
    use Neon_Composer;
+   use Neon_Progression;
 
    Dt : constant Float := Tick_Seconds;
 
@@ -24,9 +25,11 @@ package body Neon_Sim is
    Shot_Degrees : constant := 8;           --  shots walk the chord up and down
    Trail_Interval : constant := 1.0 / 60.0;
 
-   --  Enemies.
+   --  Enemies. The speeds are the reference (a stage's Speed percent of
+   --  them, Neon_Progression).
+   Percent : constant := 100.0;
    Hop_Seconds : constant := 0.22;
-   Hop_Distance : constant := 1.9;
+   Cube_Reach : constant := 2.26;          --  a cube's hop
    Hop_Height : constant := 0.9;
    Charge_Speed : constant := 13.0;
    Charge_Seconds : constant := 0.45;
@@ -49,19 +52,18 @@ package body Neon_Sim is
    Sentry_Range : constant := 7.0;
    Warden_Charge_Speed : constant := 9.0;
    Warden_Charge_Seconds : constant := 0.5;
-   Warden_Orbs : constant := 4;
    Warden_Turn : constant := 1.0 / 16.0;   --  its cross turns this much a beat
-   Totem_Spiral_Orbs : constant := 3;
    Totem_Spiral_Turn : constant := 0.07;
-   Totem_Ring_Orbs : constant := 16;
-   Totem_Spread : constant := 0.04;        --  turns between the snare triple's bolts
+   Totem_Spread : constant := 0.04;        --  turns between an aimed volley's bolts
    Totem_Home : constant Vec2 := (0.0, 3.5);
-   Warden_Health_Base : constant := 50;
-   Warden_Health_Stage : constant := 20;
-   Totem_Health_Base : constant := 100;
-   Totem_Health_Stage : constant := 50;
-   Crowd_Base : constant := 12;
-   Crowd_Per_Stage : constant := 4;
+   Boss_Room : constant := 8;              --  enemy slots the crowd leaves for bosses and splinters
+   --  The beats features spawn on: the groove's and breakdown's, and the
+   --  drop's second.
+   Feature_Beat : constant := 1;
+   Drop_Feature_Beat : constant := 3;
+   Breakdown_Feature_Beat : constant := 2;
+   Breakdown_Feature_Bar : constant := 1;
+   Breakdown_Swarm : constant := 1;
 
    --  Scoring.
    Combo_Window : constant := 1.6;         --  seconds between kills to keep a combo
@@ -85,8 +87,11 @@ package body Neon_Sim is
      (case Kind is
         when Cube => 2, when Pyramid => 1, when Torus => 6, when Shard => 2, when Splinter => 1,
         when Strobe => 3, when Dropper => 6, when Sentry => 4,
-        when Warden => Warden_Health_Base + Warden_Health_Stage * Stage,
-        when Totem => Totem_Health_Base + Totem_Health_Stage * Stage);
+        when Warden => Warden_Rung (Stage).Health / Warden_Health_Share,
+        when Totem => Totem_Rung (Stage).Health);
+
+   --  The stage's enemy speed, as a factor on the reference speeds.
+   function Pace (W : World) return Float is (Float (Row (W.Stage).Speed) / Percent);
 
    function Pan_Of (X : Float) return Float is (Clamp (X / Half_Width, -1.0, 1.0));
 
@@ -266,6 +271,9 @@ package body Neon_Sim is
    --  Spawning
    ---------------------------------------------------------------------------
 
+   procedure Kill (W : in out World; Index : Positive; Current : Step_Record; Scored : Boolean;
+                   Sounds : in out Sound_List);
+
    procedure Spawn (W : in out World; Kind : Enemy_Kind; At_Point : Vec2; Sounds : in out Sound_List;
                     Slot : out Natural) is
       Spin : constant Float := Uniform (W);
@@ -280,7 +288,7 @@ package body Neon_Sim is
                Spawn_Left => (if Kind in Boss_Kind then Boss_Warning_Seconds else Warning_Seconds),
                Hop_From => At_Point, Hop_To => At_Point, Hop_Time => 1.0, Charge_Left => 0.0,
                Hit_Flash => 0.0, Age => 0.0, Orbit => Orbit, Power => 0.0, Armed => False,
-               Volley => 0);
+               Volley => 0, Snares => 0);
             Request (Sounds, (Kind => (if Kind in Boss_Kind then Boss_Arrive else Spawn_Warning),
                               Pan => Pan_Of (At_Point.X), X => At_Point.X, Z => At_Point.Y,
                               Color => Enemy_Color (Kind), others => <>));
@@ -338,26 +346,80 @@ package body Neon_Sim is
       end if;
    end Spawn_Boss;
 
+   --  The totem arrives to an empty arena: the stage's enemies burst
+   --  (unscored) and their orbs go out.
+   procedure Clear_Arena (W : in out World; Current : Step_Record; Sounds : in out Sound_List) is
+   begin
+      for O of W.Orbs loop
+         O.Alive := False;
+      end loop;
+      for I in W.Enemies'Range loop
+         if W.Enemies (I).Alive and then W.Enemies (I).Kind not in Boss_Kind then
+            Kill (W, I, Current, Scored => False, Sounds => Sounds);
+         end if;
+      end loop;
+   end Clear_Arena;
+
+   --  The kinds that come as features (droppers have the builds), in turn;
+   --  on a kind's introduction stage every other feature is that kind.
+   type Feature_Kinds is array (Positive range <>) of Enemy_Kind;
+   Featured : constant Feature_Kinds := [Pyramid, Strobe, Sentry, Torus, Shard];
+
+   procedure Spawn_Feature (W : in out World; Stage : Natural; Group : Positive;
+                            Sounds : in out Sound_List) is
+      Count : Natural := 0;
+      Pick : Natural;
+   begin
+      for K of Featured loop
+         if Arrived (K, Stage) then
+            Count := Count + 1;
+         end if;
+      end loop;
+      if Count = 0 then
+         return;
+      end if;
+      W.Features := W.Features + 1;
+      if W.Features mod 2 = 1 then
+         for K of Featured loop
+            if Introduces (Stage, K) then
+               Spawn_Group (W, K, Group, Sounds);
+               return;
+            end if;
+         end loop;
+      end if;
+      Pick := W.Features mod Count;
+      for K of Featured loop
+         if Arrived (K, Stage) then
+            if Pick = 0 then
+               Spawn_Group (W, K, Group, Sounds);
+               return;
+            end if;
+            Pick := Pick - 1;
+         end if;
+      end loop;
+   end Spawn_Feature;
+
    function Boss_Alive (W : World) return Boolean is
      (W.Boss /= 0 and then W.Enemies (W.Boss).Alive);
 
-   --  Each section spawns its own mix, on its beats.
+   --  Each section spawns its own mix, on its beats, at the stage's rates.
    procedure On_Beat_Spawns (W : in out World; Current : Step_Record; Sounds : in out Sound_List) is
       Stage : constant Natural := Current.Stage;
       Bar : constant Natural := Current.Section_Bar;
       Beat : constant Natural := Beat_In_Bar (Current);
-      Crowd_Limit : constant Natural :=
-        Natural'Min (Enemy_Ceiling - 8, Crowd_Base + Crowd_Per_Stage * Stage + 2 * Current.Energy);
+      R : constant Stage_Row := Row (Stage);
+      Crowd_Limit : constant Natural := Natural'Min (Enemy_Ceiling - Boss_Room, R.Crowd + Current.Energy);
    begin
       if Stage = 0 or else Current.Run /= W.Run then
          return;
       end if;
       if Current.Section = Peak and then Bar = 0 and then Beat = 0 and then W.Totem_Stage < Stage then
          W.Totem_Stage := Stage;
+         Clear_Arena (W, Current, Sounds);
          Spawn_Boss (W, Totem, Sounds);
          return;
       end if;
-      if Current.Section = Drop and then Bar = 0 and then Beat = 0 and then Stage >= 2
+      if Current.Section = Drop and then Bar = 0 and then Beat = 0 and then Arrived (Warden, Stage)
         and then W.Warden_Stage < Stage
       then
          W.Warden_Stage := Stage;
@@ -368,76 +430,55 @@ package body Neon_Sim is
       end if;
       case Current.Section is
          when Intro =>
-            if Beat in 0 | 2 then
-               Spawn_Group (W, Cube, 1 + Beat / 2, Sounds);
+            if Beat = 0 then
+               Spawn_Group (W, Cube, R.Swarm, Sounds);
             end if;
          when Groove =>
-            case Beat is
-               when 0 =>
-                  Spawn_Group (W, Cube, 2 + Stage / 2, Sounds);
-                  if Stage >= 2 and then Bar = 4 then
-                     Spawn_Group (W, Torus, 1, Sounds);
-                  end if;
-               when 1 =>
-                  if Bar mod 2 = 1 then
-                     Spawn_Group (W, Pyramid, 1 + Stage / 3, Sounds);
-                  end if;
-                  if Bar in 3 | 6 then
-                     Spawn_Group (W, Strobe, 1 + Stage / 3, Sounds);
-                  end if;
-               when 2 =>
-                  Spawn_Group (W, Cube, 1 + Stage / 2, Sounds);
-               when others =>
-                  if Stage >= 2 and then Bar in 2 | 5 then
-                     Spawn_Group (W, Sentry, 1, Sounds);
-                  end if;
-                  if Stage >= 3 and then Bar in 1 | 5 then
-                     Spawn_Group (W, Shard, 1, Sounds);
-                  end if;
-            end case;
+            if Beat mod R.Swarm_Every = 0 then
+               Spawn_Group (W, Cube, R.Swarm, Sounds);
+            end if;
+            if Beat = Feature_Beat and then Bar mod R.Feature_Every = R.Feature_Every - 1 then
+               Spawn_Feature (W, Stage, R.Feature_Group, Sounds);
+            end if;
          when Build =>
-            if Beat = 0 and then Bar in 0 | 2 then
-               Spawn_Group (W, Dropper, 1 + Stage / 2, Sounds);
-            elsif Beat = 2 then
-               Spawn_Group (W, Cube, 1 + Stage / 3, Sounds);
+            if Beat = 0 then
+               if Bar = 0 and then Arrived (Dropper, Stage) then
+                  Spawn_Group (W, Dropper, R.Feature_Group, Sounds);
+               else
+                  Spawn_Group (W, Cube, R.Swarm, Sounds);
+               end if;
             end if;
          when Drop =>
-            case Beat is
-               when 0 =>
-                  Spawn_Group (W, Cube, 2 + Stage / 2, Sounds);
-               when 1 =>
-                  Spawn_Group (W, Pyramid, 1 + Stage / 3, Sounds);
-                  if Bar in 2 | 5 then
-                     Spawn_Group (W, Strobe, 1 + Stage / 3, Sounds);
-                  end if;
-               when 2 =>
-                  Spawn_Group (W, Cube, 2, Sounds);
-               when others =>
-                  if Stage >= 2 and then Bar in 1 | 4 then
-                     Spawn_Group (W, Sentry, 1, Sounds);
-                  end if;
-                  if Bar = 3 then
-                     Spawn_Group (W, (if Stage >= 2 then Torus else Strobe), 1, Sounds);
-                  end if;
-                  if Bar = 6 then
-                     Spawn_Group (W, (if Stage >= 3 then Shard else Strobe), 1 + Stage / 3, Sounds);
-                  end if;
-            end case;
+            --  The chorus: the groove's swarms, features twice as often.
+            if Beat mod R.Swarm_Every = 0 then
+               Spawn_Group (W, Cube, R.Swarm, Sounds);
+            end if;
+            if (Beat = Feature_Beat and then Bar mod R.Feature_Every = 0)
+              or else (Beat = Drop_Feature_Beat and then Bar mod R.Feature_Every = R.Feature_Every / 2)
+            then
+               Spawn_Feature (W, Stage, R.Feature_Group, Sounds);
+            end if;
          when Breakdown =>
             if Beat = 0 then
-               Spawn_Group (W, Cube, 1, Sounds);
-            elsif Beat = 2 and then Stage >= 2 and then Bar in 1 | 3 then
-               Spawn_Group (W, (if Bar = 1 then Torus else Sentry), 1, Sounds);
+               Spawn_Group (W, Cube, Breakdown_Swarm, Sounds);
+            elsif Beat = Breakdown_Feature_Beat and then Bar = Breakdown_Feature_Bar then
+               Spawn_Feature (W, Stage, 1, Sounds);
             end if;
          when Peak =>
+            --  The boss's escorts: its rung of the ladder.
             if Boss_Alive (W) then
-               if Beat = 2 then
-                  Spawn_Group (W, Cube, 1 + Stage / 2, Sounds);
-               elsif Beat = 0 and then Bar mod 2 = 1 then
-                  Spawn_Group (W, Pyramid, 1, Sounds);
-               elsif Beat = 1 and then Current.Feel = Double_Time then
-                  Spawn_Group (W, Strobe, 1, Sounds);
-               end if;
+               declare
+                  E : constant Escort_Pattern := Escorts (Totem_Rung (Stage).Escort);
+               begin
+                  if E.Group > 0 and then Beat mod E.Every = 0 then
+                     Spawn_Group (W, Cube, E.Group, Sounds);
+                  end if;
+                  if E.Feature_Every > 0 and then Beat = Feature_Beat
+                    and then Bar mod E.Feature_Every = 0
+                  then
+                     Spawn_Feature (W, Stage, 1, Sounds);
+                  end if;
+               end;
             end if;
          when Title_Theme | Outro | Finale | Metronome =>
             null;
@@ -466,8 +507,6 @@ package body Neon_Sim is
    --  Combat
    ---------------------------------------------------------------------------
 
-   procedure Kill (W : in out World; Index : Positive; Current : Step_Record; Scored : Boolean;
-                   Sounds : in out Sound_List);
    procedure Kill (W : in out World; Index : Positive; Current : Step_Record; Scored : Boolean;
                    Sounds : in out Sound_List) is
       E : constant Enemy := W.Enemies (Index);
@@ -527,7 +566,7 @@ package body Neon_Sim is
             for S of W.Enemies loop
                if not S.Alive then
                   S := (Alive => True, Kind => Splinter, Position => E.Position,
-                        Velocity => Splinter_Speed * Rotate (Normalize (E.Velocity, (1.0, 0.0)),
+                        Velocity => (Splinter_Speed * Pace (W)) * Rotate (Normalize (E.Velocity, (1.0, 0.0)),
                                                              (if Side = 0 then 0.25 else -0.25)),
                         Health => 1, Spin => Spin, others => <>);
                   exit;
@@ -728,10 +767,51 @@ package body Neon_Sim is
       end loop;
    end Fire_Orb;
 
+   --  A boss fires its pattern (Neon_Progression's fire levels): a
+   --  turning spiral every Spiral_Every beats, an aimed volley every
+   --  Aimed_Every snares, a ring on each downbeat of a double-time chase.
+   procedure Boss_Fire (W : in out World; E : in out Enemy; P : Fire_Pattern; Current : Step_Record;
+                        On_Beat, Snare, Downbeat : Boolean; To_Player : Vec2; Turn : Float;
+                        Spiral_Hue, Aimed_Hue : RGB; Sounds : in out Sound_List) is
+      Orb_Pace : constant Float := Orb_Speed * Pace (W);
+      Bolt_Pace : constant Float := Bolt_Speed * Pace (W);
+      Middle : constant Float := 0.5 * Float (Natural'Max (P.Aimed, 1) - 1);
+   begin
+      if On_Beat and then P.Spiral > 0 and then Beat_In_Bar (Current) mod P.Spiral_Every = 0 then
+         for K in 0 .. P.Spiral - 1 loop
+            Fire_Orb (W, E.Position,
+                      Orb_Pace * Rotate ((1.0, 0.0), Turn * Float (E.Volley) + Float (K) / Float (P.Spiral)),
+                      Spiral_Hue);
+         end loop;
+         E.Volley := E.Volley + 1;
+      end if;
+      if Snare and then P.Aimed > 0 then
+         if E.Snares mod P.Aimed_Every = 0 then
+            for K in 0 .. P.Aimed - 1 loop
+               Fire_Orb (W, E.Position, Bolt_Pace * Rotate (To_Player, Totem_Spread * (Float (K) - Middle)),
+                         Aimed_Hue);
+            end loop;
+            Request (Sounds, (Kind => Enemy_Fire, Pan => Pan_Of (E.Position.X), Color => Aimed_Hue,
+                              others => <>));
+         end if;
+         E.Snares := E.Snares + 1;
+      end if;
+      if Downbeat and then P.Ring > 0 and then Current.Feel = Double_Time then
+         for K in 0 .. P.Ring - 1 loop
+            Fire_Orb (W, E.Position, Orb_Pace * Rotate ((1.0, 0.0), Float (K) / Float (P.Ring)), Hot_Pink);
+         end loop;
+         Add_Ripple (W, E.Position, 0.8, Hot_Pink);
+      end if;
+   end Boss_Fire;
+
    procedure Update_Enemies (W : in out World; Current : Step_Record; New_Step : Boolean;
                              Sounds : in out Sound_List) is
       Player : constant Vec2 := W.Player.Position;
+      Speed : constant Float := Pace (W);
+      Orb_Pace : constant Float := Orb_Speed * Speed;
+      Bolt_Pace : constant Float := Bolt_Speed * Speed;
       On_Beat : constant Boolean := New_Step and then Is_Beat (Current);
+      Snare : constant Boolean := New_Step and then Current.Snare;
       Downbeat : constant Boolean := New_Step and then Current.Step = 0;
       Beat_Seconds : constant Float :=
         Float (Steps_Per_Beat * Current.Length) / Float (Sample_Rate);
@@ -761,8 +841,7 @@ package body Neon_Sim is
                         if On_Beat then
                            declare
                               Wobble : constant Float := Between (W, -0.06, 0.06);
-                              Reach : constant Float :=
-                                Hop_Distance + 0.12 * Float (Natural'Min (3 * W.Stage, 10));
+                              Reach : constant Float := Cube_Reach * Speed;
                            begin
                               E.Hop_From := E.Position;
                               E.Hop_To := E.Position + Reach * Rotate (To_Player, Wobble);
@@ -780,7 +859,7 @@ package body Neon_Sim is
                         end if;
                      when Pyramid =>
                         if On_Beat and then Current.Step mod (2 * Steps_Per_Beat) = 0 then
-                           E.Velocity := Charge_Speed * To_Player;
+                           E.Velocity := (Charge_Speed * Speed) * To_Player;
                            E.Charge_Left := Charge_Seconds;
                         end if;
                         if E.Charge_Left > 0.0 then
@@ -805,7 +884,7 @@ package body Neon_Sim is
                               for O of W.Orbs loop
                                  if not O.Alive then
                                     O := (Alive => True, Position => E.Position,
-                                          Velocity => Orb_Speed * Rotate ((1.0, 0.0),
+                                          Velocity => Orb_Pace * Rotate ((1.0, 0.0),
                                             E.Spin + Float (K) / Float (Orbs_Per_Ring)),
                                           Age => 0.0, Hue => Hot_Pink);
                                     exit;
@@ -816,10 +895,11 @@ package body Neon_Sim is
                         end if;
                      when Shard | Splinter =>
                         declare
-                           Speed : constant Float := (if E.Kind = Shard then Shard_Speed else Splinter_Speed);
+                           Run : constant Float :=
+                             Speed * (if E.Kind = Shard then Shard_Speed else Splinter_Speed);
                            Side : constant Vec2 := (-To_Player.Y, To_Player.X);
                            Wanted : constant Vec2 :=
-                             Speed * To_Player
+                             Run * To_Player
                              + (if E.Kind = Shard then 3.0 * Sin_Turns (E.Age * 0.7) else 0.0) * Side;
                         begin
                            E.Velocity := E.Velocity + (Dt * 3.0) * (Wanted - E.Velocity);
@@ -863,11 +943,11 @@ package body Neon_Sim is
                            --  The drop: it strikes.
                            E.Armed := True;
                            E.Power := 1.0;
-                           E.Velocity := Dropper_Strike_Speed * To_Player;
+                           E.Velocity := (Dropper_Strike_Speed * Speed) * To_Player;
                            E.Charge_Left := Dropper_Strike_Seconds;
                            for K in 0 .. Dropper_Orbs - 1 loop
                               Fire_Orb (W, E.Position,
-                                        Orb_Speed * Rotate ((1.0, 0.0), E.Spin + Float (K) / Float (Dropper_Orbs)),
+                                        Orb_Pace * Rotate ((1.0, 0.0), E.Spin + Float (K) / Float (Dropper_Orbs)),
                                         Orchid);
                            end loop;
                            Add_Ripple (W, E.Position, 1.0, Orchid);
@@ -887,7 +967,7 @@ package body Neon_Sim is
                         elsif E.Charge_Left > 0.0 then
                            E.Charge_Left := Max (0.0, E.Charge_Left - Dt);
                         else
-                           E.Velocity := E.Velocity + (Dt * 2.5) * (Dropper_Chase_Speed * To_Player - E.Velocity);
+                           E.Velocity := E.Velocity + (Dt * 2.5) * ((Dropper_Chase_Speed * Speed) * To_Player - E.Velocity);
                         end if;
                         E.Position := E.Position + Dt * E.Velocity;
                         E.Spin := E.Spin + Dt * (0.2 + 1.5 * E.Power);
@@ -903,14 +983,15 @@ package body Neon_Sim is
                         E.Position := E.Position + Dt * E.Velocity;
                         E.Spin := E.Spin + Dt * 0.6;
                         if New_Step and then Current.Snare then
-                           Fire_Orb (W, E.Position, Bolt_Speed * To_Player, Coral);
+                           Fire_Orb (W, E.Position, Bolt_Pace * To_Player, Coral);
                            Request (Sounds, (Kind => Enemy_Fire, Pan => Pan_Of (E.Position.X), Color => Coral,
                                              others => <>));
                         end if;
                      when Warden =>
-                        --  Charges on the bar; a turning cross of bolts on every beat.
+                        --  Charges on the bar; fires its rung's pattern: a
+                        --  turning cross, aimed bolts on the snares.
                         if Downbeat then
-                           E.Velocity := Warden_Charge_Speed * To_Player;
+                           E.Velocity := (Warden_Charge_Speed * Speed) * To_Player;
                            E.Charge_Left := Warden_Charge_Seconds;
                            Request (Sounds, (Kind => Enemy_Fire, Pan => Pan_Of (E.Position.X), Color => Magenta,
                                              others => <>));
@@ -922,23 +1003,12 @@ package body Neon_Sim is
                         end if;
                         E.Position := E.Position + Dt * E.Velocity;
                         E.Spin := E.Spin + Dt * 0.35;
-                        if On_Beat then
-                           declare
-                              Count : constant Positive :=
-                                (if 2 * E.Health < W.Boss_Health then 2 * Warden_Orbs else Warden_Orbs);
-                           begin
-                              for K in 0 .. Count - 1 loop
-                                 Fire_Orb (W, E.Position,
-                                           Orb_Speed * Rotate ((1.0, 0.0), Warden_Turn * Float (E.Volley)
-                                                               + Float (K) / Float (Count)),
-                                           Magenta);
-                              end loop;
-                              E.Volley := E.Volley + 1;
-                           end;
-                        end if;
+                        Boss_Fire (W, E, Fire (Warden_Rung (W.Stage).Fires), Current, On_Beat, Snare,
+                                   Downbeat, To_Player, Warden_Turn, Magenta, Magenta, Sounds);
                      when Totem =>
-                        --  Drifts across the far half; a spiral on every beat,
-                        --  an aimed triple on the snare, a ring on the chase's bars.
+                        --  Drifts across the far half; fires its rung's
+                        --  pattern: a spiral on the beats, aimed bolts on the
+                        --  snares, a ring on the chase's bars.
                         E.Orbit := Fraction (E.Orbit + Dt * 0.03);
                         declare
                            Target : constant Vec2 :=
@@ -949,31 +1019,9 @@ package body Neon_Sim is
                         end;
                         E.Position := E.Position + Dt * E.Velocity;
                         E.Spin := E.Spin + Dt * 0.2;
-                        if On_Beat then
-                           for K in 0 .. Totem_Spiral_Orbs - 1 loop
-                              Fire_Orb (W, E.Position,
-                                        Orb_Speed * Rotate ((1.0, 0.0), Totem_Spiral_Turn * Float (E.Volley)
-                                                            + Float (K) / Float (Totem_Spiral_Orbs)),
-                                        (if E.Volley mod 2 = 0 then Gold else Hot_Pink));
-                           end loop;
-                           E.Volley := E.Volley + 1;
-                        end if;
-                        if New_Step and then Current.Snare then
-                           for K in -1 .. 1 loop
-                              Fire_Orb (W, E.Position, Bolt_Speed * Rotate (To_Player, Totem_Spread * Float (K)),
-                                        Cyan);
-                           end loop;
-                           Request (Sounds, (Kind => Enemy_Fire, Pan => Pan_Of (E.Position.X), Color => Cyan,
-                                             others => <>));
-                        end if;
-                        if Downbeat and then Current.Feel = Double_Time then
-                           for K in 0 .. Totem_Ring_Orbs - 1 loop
-                              Fire_Orb (W, E.Position,
-                                        Orb_Speed * Rotate ((1.0, 0.0), Float (K) / Float (Totem_Ring_Orbs)),
-                                        Hot_Pink);
-                           end loop;
-                           Add_Ripple (W, E.Position, 0.8, Hot_Pink);
-                        end if;
+                        Boss_Fire (W, E, Fire (Totem_Rung (W.Stage).Fires), Current, On_Beat, Snare,
+                                   Downbeat, To_Player, Totem_Spiral_Turn,
+                                   (if E.Volley mod 2 = 0 then Gold else Hot_Pink), Cyan, Sounds);
                   end case;
                   Bounce (E);
                end if;

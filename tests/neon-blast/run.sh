@@ -2,7 +2,7 @@
 # Linux-hosted Neon Blast checks (APP-008). The game's portable units built
 # for the host; nothing here runs on CuBit. Run inside nix develop with
 # TMPDIR outside /tmp:
-#   tests/neon-blast/run.sh             keys, audio and replay determinism
+#   tests/neon-blast/run.sh             keys, the curve, audio and replay determinism
 #   tests/neon-blast/run.sh --shots DIR also write replay screenshots (PNG)
 # The Vulkan path's hosted run (lavapipe) is tests/neon-blast/run-vulkan.sh.
 set -euo pipefail
@@ -18,6 +18,9 @@ mkdir -p "$work/a" "$work/b" "$work/c"
 
 "$here/build/neon_keys_tests"
 "$here/build/neon_title_tests"
+# The difficulty curve (Neon_Progression): the boss ladder's first rungs and
+# the kinds' arrivals, as the game plays them.
+"$here/build/neon_progress_tests"
 
 # The synthesizer renders the same samples however the caller cuts blocks.
 one=$("$here/build/neon_audio_host" "$work/blocks-1024.wav" 12 7 1024 | sed -n 's/.*hash *//p')

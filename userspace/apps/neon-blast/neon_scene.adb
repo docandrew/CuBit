@@ -8,8 +8,10 @@ with Neon_Time; use Neon_Time;
 with Interfaces; use Interfaces;
 with Neon_Composer;
 with Neon_Font;
+with Neon_Progression;
 
 package body Neon_Scene is
+   use all type Neon_Progression.Enemy_Kind;
    package C renames Neon_Composer;
    use type C.Section_Kind;
 

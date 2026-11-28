@@ -4,8 +4,10 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 with Neon_Math; use Neon_Math;
+with Neon_Progression;
 
 package body Neon_Autopilot is
+   use all type Neon_Progression.Enemy_Kind;
    use Neon_Sim;
 
    Start_Delay : constant Samples := 2 * Sample_Rate;    --  admire the title first

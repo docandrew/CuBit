@@ -17,12 +17,17 @@
 --  The arena is the floor plane: X right (-Half_Width .. Half_Width) and Z
 --  away from the camera (-Half_Depth .. Half_Depth); Y is height.
 --
+--  How fast enemies move, how many come, when each kind first arrives and
+--  how hard each boss encounter is are Neon_Progression's tables.
+--
 --  Enemies move on the music: cubes hop a step toward the player on every
 --  beat, pyramids charge on every other beat, tori fire rings of orbs on
 --  downbeats, shards weave and split, strobes jump on the bar to where
 --  they marked a beat before, sentries fire on the snare, droppers charge
 --  through a build and only strike on the drop. A warden (the mini-boss)
---  arrives on a stage's first drop, and the totem (the boss) at its peak.
+--  arrives on a stage's first drop, and the totem (the boss) at its peak:
+--  its arrival clears the arena, and its escorts and bullets are its
+--  encounter's rung of the boss ladder.
 --
 --  The game follows the song's form, not the other way round: a stage is
 --  the composer's stage (Neon_Composer), its sections are the waves, and
@@ -41,6 +46,7 @@ with Neon_Time; use Neon_Time;
 with Neon_Random;
 with Neon_Style;
 with Neon_Composer;
+with Neon_Progression;
 
 package Neon_Sim is
 
@@ -73,14 +79,10 @@ package Neon_Sim is
       Press_Error_Ms : Float := 0.0;
    end record;
 
-   type Enemy_Kind is
-     (Cube, Pyramid, Torus, Shard, Splinter,
-      Strobe,     --  jumps on the bar to the mark it set a beat before
-      Dropper,    --  charges through a build, bursts and strikes on the drop
-      Sentry,     --  fires an aimed bolt on every snare
-      Warden,     --  mini-boss: the first drop's
-      Totem);     --  boss: the stage's peak
-   subtype Boss_Kind is Enemy_Kind range Warden .. Totem;
+   --  The enemies and the difficulty curve are Neon_Progression's tables.
+   subtype Enemy_Kind is Neon_Progression.Enemy_Kind;
+   subtype Boss_Kind is Neon_Progression.Boss_Kind;
+   use all type Neon_Progression.Enemy_Kind;
 
    ---------------------------------------------------------------------------
    --  What the audio side is asked to play (resolved against the beat grid
@@ -126,6 +128,7 @@ package Neon_Sim is
       Power : Float := 0.0;           --  a dropper's charge, 0 .. 1
       Armed : Boolean := False;       --  a strobe has its mark; a dropper has struck
       Volley : Natural := 0;          --  a boss's pattern counter
+      Snares : Natural := 0;          --  a boss's snares heard (its aimed volleys' count)
       Position, Velocity : Vec2;
       Height : Float := 0.0;          --  hops lift cubes off the floor
       Health : Natural := 1;
@@ -270,6 +273,7 @@ package Neon_Sim is
       Banner_Kind : Neon_Composer.Section_Kind := Neon_Composer.Intro;
       Stage_Clear : Float := 0.0;         --  seconds the stage-clear banner shows
       Stages_Cleared : Natural := 0;
+      Features : Natural := 0;            --  feature spawns this game (their rotation)
       --  The title's pickers.
       Playlist : Neon_Style.Playlist_Seed := 1;
       Choice : Start_Choice := 0;
