@@ -8,16 +8,18 @@
 -- notes).
 --
 -- @description
--- Two system calls place a capability in another process's table, and both
--- copy one the caller already holds:
+-- A capability enters another process's table in two ways, and both copy
+-- or move one the caller already holds:
 --
 -- * INSTALL_CAPABILITY, through a CSPACE capability. SPAWN gives the
 --   spawner one CSPACE per child, generation-bound to that child; it admits
 --   installs only until the child first runs (Sealed after) and only while
 --   the child lives (Target_Gone after).
--- * REPLY_WITH_CAPABILITY, into the process whose request the caller is
---   answering, and only when that request said it accepts a capability (its
---   reply authority carries RIGHT_GRANT).
+-- * a reply carrying handles (REPLY_RECV with a Transfer_List, IPC revision
+--   2 S2), into the process whose request the caller is answering, and
+--   only when that request said it accepts handles (its reply authority
+--   carries RIGHT_GRANT). (A meeting's handles, CALL and SEND into a
+--   receive that takes them, are Capability_Transfer.Moves'.)
 --
 -- The copy is a Derivation of the caller's capability, by the rules of
 -- Capability_Derivation.

@@ -8,9 +8,10 @@
 # The kernel answers each NUMBER as an unknown call: Capability_ABI.No_Such_Call, nothing done.
 SYSCALL_REPLY                              18  S2  Kernel_ABI.Reply K.Reply
 SYSCALL_REPLY_WAIT                         48  S2  REPLY_WAIT Kernel_ABI.Reply_Wait
-SYSCALL_MOVE_REPLY_CAPABILITY              51  S2  Move_Reply
+SYSCALL_MOVE_REPLY_CAPABILITY              51  S2  Move_Reply Move_Reply_Capability
 SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY 52  S2  Reply_And_Consume
 SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY       128 S2  Call_Via_Endpoint_Capability Call_Via_Endpoint CallViaEndpointCapability
 SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY       129 S2  Send_Via_Endpoint_Capability Send_Via_Endpoint SendViaEndpointCapability
 SYSCALL_REPLY_WITH_HANDLES                 139 S2  SYSCALL_REPLY_WITH_CAPABILITY Reply_With_Capability
 SYSCALL_CALL_WITH_HANDLES                  140 S2  SYSCALL_CALL_OFFERING_CAPABILITY Call_Offering_Capability
+SYSCALL_REPLY_SAVED_WITH_CAPABILITY        142 H1  Reply_Saved_With_Capability
