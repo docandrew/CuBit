@@ -48,6 +48,10 @@ case $base in
         clients=("1 1 3 0")
         for ((i = 2; i <= 17; i++)); do clients+=("$i 1 1 1"); done
         clients+=("18 1 2 0") ;;
+    submit-order)
+        #  S2 review 5: with the server paused (label 1), label 2 submits an
+        #  echo, then calls: the server takes the submit first.
+        clients=("1 1 3 0" "2 1 4 0") ;;
     *)
         echo "profile.sh: unknown case $case_name" >&2; exit 2 ;;
 esac

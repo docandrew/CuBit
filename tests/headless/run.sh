@@ -8318,6 +8318,16 @@ usb-eject: end
             exit 1
         fi
         ;;
+    bench-fairness-submit-order)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: submit taken before the later call
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
     bench-fairness-refusal-burst)
         # S2 review: a receive that refuses a whole take of callers (more
         # handles than it takes) must not sleep while one more waits.

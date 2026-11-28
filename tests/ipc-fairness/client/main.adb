@@ -83,6 +83,8 @@ begin
          package IPC renames CuBit.Handles.IPC;
          OP_BENCH_ECHO  : constant := 16#0910#;
          OP_BENCH_PAUSE : constant := 16#0915#;
+         OP_BENCH_LAST_ECHO : constant := 16#0917#;
+         Submit_Value   : constant := 16#5EED#;
          REPLY_OK       : constant := 16#F000#;
          Pause_Ms       : constant := 400;
          Plain_After_Ms : constant := 100;
@@ -103,6 +105,22 @@ begin
             M.words (0) := Pause_Ms;
             Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
             Line ((if Tag.label = REPLY_OK then "paused" else "FAIL pause"));
+         elsif P.role = 4 then
+            --  The server is paused: the submit and the call both wait,
+            --  and the submit, made first, must be taken first.
+            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            M.words (0) := Submit_Value;
+            if not CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN) then
+               Line ("FAIL submit refused");
+            else
+               M := CuBit.Messages.NULL_MESSAGE;
+               M.tag := (label => OP_BENCH_LAST_ECHO, length => 1, protocol => 0, ipc => <>,
+                         reserved => 0);
+               Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
+               Line ((if Tag.label = REPLY_OK and then M.words (0) = Submit_Value
+                      then "submit taken before the later call"
+                      else "FAIL the call overtook the earlier submit"));
+            end if;
          elsif P.role = 1 then
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);
             R := IPC.Call_With

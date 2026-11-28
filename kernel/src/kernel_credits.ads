@@ -142,6 +142,24 @@ is
                          (if S /= From then R.Rings (S) = R'Old.Rings (S)))
                     else R.Rings = R'Old.Rings);
 
+    -- The receiver takes From's next message, if it has one: a sender's
+    -- messages before its synchronous call are taken before the call (IPC
+    -- revision 2, S2 review: the per-sender order of S0). The round-robin
+    -- cursor stays where it was; no other ring changes.
+    procedure Take_From
+      (R : in out Receiver_State; From : Sender; At_Position : out Position;
+       Found : out Boolean)
+      with Pre  => Valid (R),
+           Post => Valid (R) and then R.Each = R'Old.Each and then
+                   Found = (R'Old.Rings (From).Count > 0) and then
+                   (if Found then
+                      At_Position = R'Old.Rings (From).Head and then
+                      R.Rings (From).Count = R'Old.Rings (From).Count - 1 and then
+                      R.Rings (From).Generation = R'Old.Rings (From).Generation and then
+                      (for all S in Sender =>
+                         (if S /= From then R.Rings (S) = R'Old.Rings (S)))
+                    else R = R'Old);
+
     -- From ended: its ring and what it held go (no one can be answered).
     procedure Forget (R : in out Receiver_State; From : Sender)
       with Pre  => Valid (R),

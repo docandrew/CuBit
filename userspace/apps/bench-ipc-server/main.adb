@@ -30,7 +30,10 @@ procedure main is
    OP_BENCH_PAUSE       : constant Unsigned_32 := 16#0915#;
    --  The receives take no handle again.
    OP_BENCH_DECLINE     : constant Unsigned_32 := 16#0916#;
-
+   --  Answer with the value of the last echo taken (tests/ipc-fairness
+   --  submit-order: a submit made before a call is taken before it).
+   OP_BENCH_LAST_ECHO   : constant Unsigned_32 := 16#0917#;
+   Last_Echo : Unsigned_64 := 0;
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
 
@@ -76,8 +79,15 @@ begin
          debugPrint ("BENCH: FAIL ipc receive woke with nothing" & LF);
       end if;
       if msg.tag.label = OP_BENCH_ECHO then
+         Last_Echo := msg.words (0);
          declare
             replyMsg : Message := makeReply (msg.words (0));
+         begin
+            replyWait (from, replyMsg, from, msg);
+         end;
+      elsif msg.tag.label = OP_BENCH_LAST_ECHO then
+         declare
+            replyMsg : Message := makeReply (Last_Echo);
          begin
             replyWait (from, replyMsg, from, msg);
          end;

@@ -199,6 +199,22 @@ is
         pragma Assert (Empty (R));
     end Take;
 
+    procedure Take_From
+      (R : in out Receiver_State; From : Sender; At_Position : out Position;
+       Found : out Boolean) is
+    begin
+        At_Position := 0;
+        Found := R.Rings (From).Count > 0;
+        if Found then
+            At_Position := R.Rings (From).Head;
+            R.Rings (From).Head := (R.Rings (From).Head + 1) mod R.Each;
+            R.Rings (From).Count := R.Rings (From).Count - 1;
+            if R.Rings (From).Count = 0 then
+                Clear_Bit (R.Nonempty, From);
+            end if;
+        end if;
+    end Take_From;
+
     procedure Forget (R : in out Receiver_State; From : Sender) is
     begin
         R.Rings (From) := (Generation => 0, Head => 0, Count => 0);

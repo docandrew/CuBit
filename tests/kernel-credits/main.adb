@@ -73,6 +73,29 @@ begin
    Admit (R, Client, 2, At_Position, Result);
    Check (Result = Admitted, "the later life starts afresh");
 
+   --  Take_From (S2 review): one sender's messages, in its order, the
+   --  others untouched; nothing from a sender with none.
+   Forget (R, Client);
+   Forget (R, Flooder);
+   Admit (R, Client, 3, At_Position, Result);
+   declare
+      First_Client : constant Position := At_Position;
+      Taken : Position;
+      Found : Boolean;
+   begin
+      Admit (R, Flooder, 2, At_Position, Result);
+      Admit (R, Client, 3, At_Position, Result);
+      Take_From (R, Client, Taken, Found);
+      Check (Found and then Taken = First_Client, "Take_From takes that sender's oldest");
+      Take_From (R, Client, Taken, Found);
+      Check (Found and then Taken = At_Position, "then its next, in order");
+      Take_From (R, Client, Taken, Found);
+      Check (not Found, "a sender with nothing queued: not found");
+      Take (R, From, Taken, Found);
+      Check (Found and then From = Flooder, "the other sender's message is still there");
+      Check (Empty (R), "empty after all three");
+   end;
+
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("kernel-credits: PASS");
    else

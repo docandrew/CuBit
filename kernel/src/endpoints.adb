@@ -134,6 +134,23 @@ package body Endpoints with SPARK_Mode is
     ---------------------------------------------------------------------------
     -- Wait
     ---------------------------------------------------------------------------
+    function Next_Process (E : Endpoint) return Process is
+        pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Valid);
+        R : constant Ring_List := Ring_Of (E);
+    begin
+        pragma Assert (Reps_In (Owner, Head));
+        Lemma_Queues_Of (E);
+        Lemma_Heads;
+        Lemma_Headed (R);
+        pragma Assert (Head (R) /= None and then Owner (Ring, Head (R)) = R);
+        pragma Assert (Rep_Ok (Owner, Head, Head (R)));
+        pragma Assert (Owner (Queue, Head (R)) in Queue_List
+                       and then Endpoint_Of (Owner (Queue, Head (R))) = E
+                       and then Head (Owner (Queue, Head (R))) = Head (R));
+        pragma Assert (Queue_Of (E, Process_Of (Owner (Queue, Head (R)))) = Owner (Queue, Head (R)));
+        return Process_Of (Owner (Queue, Head (R)));
+    end Next_Process;
+
     procedure Wait (E : Endpoint; P : Process; T : Waiter) is
         pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Valid);
         Q : constant Queue_List := Queue_Of (E, P);

@@ -610,6 +610,34 @@ package body Process.IPC is
         end if;
     end takeClass;
 
+    -- The next request sender queued at owner, if any (Kernel_Credits'
+    -- Take_From): its messages before its synchronous call go first.
+    procedure takeFromSender (owner   : in  ProcessID;
+                              sender  : in  ProcessID;
+                              item    : out RingEntry;
+                              success : out Boolean)
+    is
+        state : constant Credit_State := stateOf (owner, Request_Class);
+        position : Kernel_Credits.Position;
+    begin
+        item := NULL_RING_ENTRY;
+        success := False;
+        if state = null or else sender not in 1 .. Kernel_Credits.Maximum_Senders then
+            return;
+        end if;
+        Kernel_Credits.Take_From (state.all, Kernel_Credits.Sender (sender), position, success);
+        if success then
+            declare
+                chunk : constant Entry_Chunks.Object_Pointer :=
+                  entryAt (owner, Request_Class, Kernel_Credits.Sender (sender), position);
+                index : constant Natural := entryIndex (Kernel_Credits.Sender (sender), position);
+            begin
+                item := chunk (index);
+                chunk (index) := NULL_RING_ENTRY;
+            end;
+        end if;
+    end takeFromSender;
+
     ---------------------------------------------------------------------------
     -- dequeueRing
     -- The next entry of either class; mixed receive alternates classes.
@@ -724,6 +752,14 @@ package body Process.IPC is
                     -- endpoint (Endpoints): the meeting.
                     for refused in 0 .. Refusals_Per_Take - 1 loop
                         exit when Endpoints.Is_Empty (Endpoints.Endpoint (receiver));
+                        -- Per-sender order (S0's, S2 review 5): requests
+                        -- the caller's process queued before its call are
+                        -- taken first, and the call keeps its turn.
+                        takeFromSender
+                          (receiver,
+                           ProcessID (Endpoints.Next_Process (Endpoints.Endpoint (receiver))),
+                           item, found);
+                        exit when found;
                         Endpoints.Take (Endpoints.Endpoint (receiver), sender);
                         meet (ThreadID (sender), me, met, why, refusedAt);
                         if met then

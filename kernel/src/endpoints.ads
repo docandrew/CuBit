@@ -124,6 +124,13 @@ package Endpoints with SPARK_Mode is
          (if N /= T then Owner (Queue, N) = Owner_Old (Queue, N)))
     with Ghost;
 
+    -- The process whose turn it is at E (not empty): the one Take serves
+    -- next (S2 review: its earlier queued messages go first).
+    function Next_Process (E : Endpoint) return Process
+    with
+        Pre  => Invariant and then not Is_Empty (E),
+        Post => Rep (E, Next_Process'Result) = Head (Ring_Of (E));
+
     ---------------------------------------------------------------------------
     -- Operations (O(1) each)
     ---------------------------------------------------------------------------
