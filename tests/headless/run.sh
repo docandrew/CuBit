@@ -5049,8 +5049,8 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             exit 0
         fi
         if [ "$TEST_NAME" = "launch-failure" ]; then
-            # Launch Files from Apps: Tools is the fifth category row
-            # (System, Development, Web, Games, Tools), Files its first
+            # Launch Files from Apps: Tools is the sixth category row
+            # (System, Development, Web, Games, Media, Tools), Files its first
             # entry. Photograph the notice (the Deskbar's toast), dismiss it
             # with Escape, then photograph it in the Deskbar panel's history
             # (Super+N) and close the panel.
@@ -5062,7 +5062,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             {
                 printf 'sendkey meta_l\n'
                 sleep 0.5
-                for key in down down down down right ret; do
+                for key in down down down down down right ret; do
                     printf 'sendkey %s\n' "$key"
                     sleep 0.3
                 done
