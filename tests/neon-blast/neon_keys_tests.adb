@@ -4,15 +4,16 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Linux-hosted tests of Neon_Keys (the UI-049 prototype): every set 1 code
---  decodes and round-trips; a 1 kHz interleaved WASD, Shift and Space
---  stream (with auto-repeat) gives exact per-frame snapshots; a tap shorter
---  than a frame still counts; Release_All leaves no stuck key.
+--  Linux-hosted tests of CuBit.Keys and CuBit.Key_State (UI-049): every key
+--  decodes and round-trips; a 1 kHz interleaved WASD, Shift and Space stream
+--  (with auto-repeat) gives exact per-frame snapshots; a tap shorter than a
+--  frame still counts; Release_All leaves no stuck key; distinct Left/Right
+--  modifiers collapse cleanly in Modifiers.
 ------------------------------------------------------------------------------
 with Ada.Command_Line;
 with Ada.Text_IO; use Ada.Text_IO;
-with Interfaces; use Interfaces;
-with Neon_Keys; use Neon_Keys;
+with CuBit.Keys; use CuBit.Keys;
+with CuBit.Key_State; use CuBit.Key_State;
 
 procedure Neon_Keys_Tests is
    Failures : Natural := 0;
@@ -30,13 +31,13 @@ procedure Neon_Keys_Tests is
 begin
    --  Decoding.
    for K in Known_Key loop
-      Check (Decode (Code_Of (K)) = K, "round trip " & Key'Image (K));
-      Check (Label (K)'Length in 1 .. 8, "label " & Key'Image (K));
+      Check (From_Wire_Code (Wire_Code_Of (K)) = K, "wire round trip " & Key'Image (K));
+      Check (Label (K)'Length in 1 .. MAXIMUM_LABEL, "label " & Key'Image (K));
    end loop;
-   Check (Decode (0) = Unknown and then Decode (16#59#) = Unknown and then Decode (16#FF#) = Unknown,
+   Check (Key_Of (0) = Unknown and then Key_Of (16#59#) = Unknown and then Key_Of (16#FF#) = Unknown,
           "codes outside the table are Unknown");
-   Check (Decode (16#11#) = W and then Decode (16#1E#) = A and then Decode (16#1F#) = S
-          and then Decode (16#20#) = D and then Decode (16#39#) = Space and then Decode (16#2A#) = Left_Shift,
+   Check (Key_Of (16#11#) = W and then Key_Of (16#1E#) = A and then Key_Of (16#1F#) = S
+          and then Key_Of (16#20#) = D and then Key_Of (16#39#) = Space and then Key_Of (16#2A#) = Left_Shift,
           "WASD, Space and Shift at their set 1 positions");
 
    --  A 1 kHz stream: W down at 1 ms, A at 2 ms, Shift at 3 ms; W repeats
@@ -54,15 +55,24 @@ begin
    Check (Snap.Down_At (W) = 1_000, "repeat did not move W's press time");
    Check (not Is_Down (Snap, Space) and then Was_Pressed (Snap, Space) and then Active (Snap, Space),
           "a tap inside one frame counts once");
-   Check (Snap.Released (Space) and then Snap.Up_At (Space) = 6_000, "the tap's release is kept");
+   Check (Was_Released (Snap, Space) and then Snap.Up_At (Space) = 6_000, "the tap's release is kept");
    Check (Held_Count (B) = 3, "rollover: three held");
+   Check (Modifiers (B) (Shift) and then Modifiers (Snap) (Shift), "Shift active from Left_Shift");
+
+   --  Distinct Left/Right modifiers: releasing Left_Shift while Right_Shift is
+   --  held keeps Shift active.
+   Press (B, Right_Shift, False, 9_000);
+   Release (B, Left_Shift, 9_500);
+   Check (Modifiers (B) (Shift), "Shift stays active while Right_Shift is held");
+   Release (B, Right_Shift, 9_800);
+   Check (not Modifiers (B) (Shift), "Shift clears when both Shifts are released");
 
    --  Next frame: the tap is gone, the holds remain, nothing re-pressed.
    Release (B, A, Timestamp (Frame_Us + 500));
    Take_Snapshot (B, Snap);
    Check (not Was_Pressed (Snap, Space) and then not Active (Snap, Space), "the tap is not seen twice");
    Check (not Was_Pressed (Snap, W) and then Is_Down (Snap, W), "W held, not pressed again");
-   Check (not Is_Down (Snap, A) and then Snap.Released (A), "A released in this frame");
+   Check (not Is_Down (Snap, A) and then Was_Released (Snap, A), "A released in this frame");
 
    --  A repeat for a key whose press was lost still holds it.
    Press (B, D, True, 20_000);
@@ -72,7 +82,7 @@ begin
    Release_All (B, 30_000);
    Take_Snapshot (B, Snap);
    Check (Held_Count (B) = 0 and then (for all K in Key => not Is_Down (Snap, K)), "no stuck keys");
-   Check (Snap.Released (W) and then Snap.Released (Left_Shift) and then Snap.Released (D),
+   Check (Was_Released (Snap, W) and then Was_Released (Snap, D),
           "every held key got its release");
    Check (Snap.Up_At (W) = 30_000, "release time recorded");
 

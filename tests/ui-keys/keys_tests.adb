@@ -20,6 +20,7 @@ with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Keymaps;
 with CuBit.Keys;
+with CuBit.Key_State;
 with CuBit.UI.Menus;
 with CuBit.UI.Modifier_Reveal;
 with CuBit.UI.Popup_Menus;
@@ -599,6 +600,51 @@ procedure Keys_Tests is
       Check (Pixels (11 * WIDTH + 12) /= Unsigned_32 (Colors.face) or else Before /= Pixels (0),
              "the cap drew");
    end Draws;
+
+   procedure Key_State_Tests is
+      package KS renames CuBit.Key_State;
+      use type KS.Timestamp;
+      B : KS.Board := KS.Empty_Board;
+      Snap : KS.Snapshot;
+   begin
+      Check (KS.Held_Count (B) = 0, "empty board has zero held keys");
+      Check (KS.Modifiers (B) = Keys.No_Modifiers, "empty board has no modifiers");
+
+      --  Unknown is ignored.
+      KS.Press (B, Keys.Unknown, False, 100);
+      Check (KS.Held_Count (B) = 0, "Unknown press is ignored");
+
+      --  Rollover + tap inside one frame + repeat preservation.
+      KS.Press (B, Keys.W, False, 1_000);
+      KS.Press (B, Keys.W, True, 2_000);
+      KS.Press (B, Keys.Space, False, 3_000);
+      KS.Release (B, Keys.Space, 4_000);
+      KS.Take_Snapshot (B, Snap);
+      Check (KS.Is_Down (Snap, Keys.W) and then Snap.Down_At (Keys.W) = 1_000,
+             "repeat does not overwrite Down_At");
+      Check (not KS.Is_Down (Snap, Keys.Space) and then KS.Was_Pressed (Snap, Keys.Space)
+             and then KS.Was_Released (Snap, Keys.Space) and then KS.Active (Snap, Keys.Space),
+             "tap within one frame is Active, Was_Pressed, Was_Released");
+
+      --  Distinct Left/Right modifiers collapse cleanly.
+      KS.Press (B, Keys.Left_Control, False, 5_000);
+      KS.Press (B, Keys.Right_Control, False, 5_500);
+      KS.Release (B, Keys.Left_Control, 6_000);
+      Check (KS.Modifiers (B) (Keys.Ctrl), "Ctrl stays active while Right_Control held");
+      KS.Press (B, Keys.Right_Alt, False, 6_200);
+      KS.Press (B, Keys.Right_Super, False, 6_400);
+      KS.Take_Snapshot (B, Snap);
+      Check (KS.Modifiers (Snap) = (Keys.Ctrl + Keys.Alt + Keys.Super),
+             "Snapshot Modifiers reflects all held Right_* keys");
+
+      --  Release_All clears everything and records release times.
+      KS.Release_All (B, 9_000);
+      KS.Take_Snapshot (B, Snap);
+      Check (KS.Held_Count (B) = 0 and then KS.Modifiers (B) = Keys.No_Modifiers,
+             "Release_All leaves zero held keys and no modifiers");
+      Check (KS.Was_Released (Snap, Keys.W) and then Snap.Up_At (Keys.W) = 9_000,
+             "Release_All records release timestamp");
+   end Key_State_Tests;
 begin
    Decoding;
    Keymap;
@@ -610,6 +656,7 @@ begin
    Wheel_Routing;
    Menu_Keys;
    Draws;
+   Key_State_Tests;
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("PASS: " & Natural'Image (Checks) & " checks");
    else

@@ -42,6 +42,8 @@ with CuBit.UI; use CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.GPU_Canvas;
+with CuBit.Keys; use CuBit.Keys;
+with CuBit.Key_State; use CuBit.Key_State;
 with CuBit.UI.Input;
 with CuBit.UI.State;
 with Startup;
@@ -50,7 +52,6 @@ with Neon_Autopilot;
 with Neon_Game;
 with Neon_Replay;
 with Neon_GPU;
-with Neon_Keys; use Neon_Keys;
 with Neon_Math; use Neon_Math;
 with Neon_Present;
 with Neon_Resolution;
@@ -117,7 +118,7 @@ procedure Main is
    Canvas : GC.Canvas_Widget;
    Opened, GPU_Started : Boolean := False;
 
-   Board : Neon_Keys.Board := Empty_Board;
+   Board : CuBit.Key_State.Board := Empty_Board;
    Pointer_X, Pointer_Y : Natural := 0;    --  logical window coordinates
    Buttons : Unsigned_64 := 0;
    Click_Pressed, Right_Pressed : Boolean := False;
@@ -305,7 +306,7 @@ procedure Main is
       C.Fire := (Buttons and BUTTON_LEFT) /= 0 or else Is_Down (Snap, J);
       C.Dash := Was_Pressed (Snap, Space) or else Right_Pressed;
       C.Confirm := Was_Pressed (Snap, Enter) or else (Click_Pressed and then not Playing);
-      C.Calibrate := Was_Pressed (Snap, Neon_Keys.C);
+      C.Calibrate := Was_Pressed (Snap, CuBit.Keys.C);
       C.Tap := Was_Pressed (Snap, Space) or else Click_Pressed;
       if G.Sim.Phase = Neon_Sim.Title then
          --  The title's pickers: arrows step the seed and the start.
@@ -313,7 +314,7 @@ procedure Main is
          C.Choice_Step := (if Was_Pressed (Snap, Down) then 1 elsif Was_Pressed (Snap, Up) then -1 else 0);
          C.Seed_Random := Was_Pressed (Snap, R);
          C.Keep := Was_Pressed (Snap, K);
-         C.Bestiary := Was_Pressed (Snap, Neon_Keys.G);
+         C.Bestiary := Was_Pressed (Snap, CuBit.Keys.G);
       end if;
       if Last_Press_Us /= 0 then
          declare
@@ -605,7 +606,7 @@ procedure Main is
          Buttons := 0;
       elsif Event.kind = Input.INPUT_KEY_DOWN then
          declare
-            K : constant Key := Decode (Event.payload0);
+            K : constant Key := Key_Of (Event.payload0);
          begin
             Press (Board, K, Input.Is_Repeat (Event), Stamp);
             if not Input.Is_Repeat (Event) then
@@ -626,7 +627,7 @@ procedure Main is
             end if;
          end;
       elsif Event.kind = Input.INPUT_KEY_UP then
-         Release (Board, Decode (Event.payload0), Stamp);
+         Release (Board, Key_Of (Event.payload0), Stamp);
       elsif Event.kind in Input.INPUT_POINTER_MOVE | Input.INPUT_POINTER_DOWN | Input.INPUT_POINTER_UP then
          declare
             Pressed : constant Unsigned_64 := Input.Pointer_Buttons (Event) and not Buttons;

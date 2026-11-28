@@ -39,7 +39,7 @@ done
 for unit in capabilities/capability_abi.ads capabilities/capability_abi.adb capabilities/wait_abi.ads boot/boot_timeline_layout.ads \
             launch/process_layout.ads publications/system_publications.ads publications/readiness_publication.ads \
             capabilities/futex_abi.ads capabilities/channel_wake_abi.ads launch/dma_allocation_abi.ads \
-            capabilities/process_list_abi.ads; do
+            capabilities/process_list_abi.ads capabilities/notification_abi.ads; do
   cmp -s "$root/shared/$unit" "$here/build/source/$(basename "$unit")" || cp "$root/shared/$unit" "$here/build/source/"
 done
 # The published clock's pure parts (CuBit.Messages reads the fast clock).
