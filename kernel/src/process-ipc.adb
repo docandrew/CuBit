@@ -69,7 +69,7 @@ package body Process.IPC is
     procedure unlockTables (A, B : ProcessID);
 
     -- How an unanswered reply authority left its holder without an answer.
-    type Reply_End is (Reply_Displaced, Reply_Closed, Reply_Holder_Exited);
+    type Reply_End is (Reply_Displaced, Reply_Closed, Reply_Holder_Exited, Reply_Undelivered);
 
     -- What a caller whose request will never be answered wakes with.
     ENDED_REPLY : constant Message :=
@@ -4814,6 +4814,7 @@ package body Process.IPC is
               ("REPLY-ENDED: " & describe (replier) & " -> " &
                (if waiterPID = NO_PROCESS then "?" else describe (waiterPID)) &
                (if reason = Reply_Displaced then " displaced by a receive"
+                elsif reason = Reply_Undelivered then " not delivered (receive buffer unwritable)"
                 else " holder thread exited") &
                (if cap.object.param = NO_REQUEST_ID then " (call)" else " (async)"));
         end if;
@@ -4823,6 +4824,20 @@ package body Process.IPC is
     begin
         endReply (cap, PerCPUData.getCurrentPID, Reply_Closed);
     end failReply;
+
+    procedure endUndelivered is
+        me  : constant ThreadID := PerCPUData.getCurrentThread;
+        pid : constant ProcessID := PerCPUData.getCurrentPID;
+        owed : Capabilities.Capability;
+    begin
+        -- The reply slot is the receive's, under the mailbox lock.
+        Spinlocks.enterCriticalSection (mailtab(pid).lock);
+        Capabilities.Operations.replaceReplyCap
+          (slot => threadtab (me).replyCap, incoming => Capabilities.NULL_CAPABILITY,
+           displaced => owed);
+        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        endReply (owed, pid, Reply_Undelivered);
+    end endUndelivered;
 
     procedure retireThread (tid : ThreadID) is
         pid : constant ProcessID := processOf (tid);

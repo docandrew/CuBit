@@ -8,6 +8,10 @@
 with Bench_Activity;
 with CuBit.Console_Route;
 with CuBit.Monotonic;
+with Endpoint_ABI;
+with CuBit.Kernel_ABI;
+with CuBit.Kernel_Calls;
+with CuBit.Owned_Reservations;
 with CuBit.Waits;
 with CuBit.Handles.IPC;
 with Interfaces; use Interfaces;
@@ -44,6 +48,12 @@ procedure main is
    OP_BENCH_ACTIVITY_THREAD : constant Unsigned_32 := 16#0919#;
    --  Long enough for the new thread to queue before the receive.
    Activity_Settle_Ms : constant := 50;
+   --  undelivered-call (S2 review): receive once into a page another
+   --  thread frees meanwhile; the call taken there must be answered by the
+   --  kernel at once, not when this server next receives (it sleeps first).
+   OP_BENCH_UNMAPPED_RECEIVE : constant Unsigned_32 := 16#091A#;
+   Release_After_Ms : constant := 50;
+   Linger_Ms        : constant := 500;
    Echoes_Taken : Unsigned_64 := 0;
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
@@ -116,6 +126,25 @@ begin
          begin
             CuBit.Waits.Sleep_For (Activity_Settle_Ms);
             replyWait (from, replyMsg, from, msg);
+         end;
+      elsif msg.tag.label = OP_BENCH_UNMAPPED_RECEIVE then
+         declare
+            Page : constant Unsigned_64 :=
+              CuBit.Owned_Reservations.Allocate (CuBit.Owned_Reservations.Page_Bytes);
+            Started : constant Boolean := Page /= 0
+              and then Bench_Activity.Start_Release
+                         (Page, CuBit.Owned_Reservations.Page_Bytes, Release_After_Ms);
+            Ignore : Unsigned_64;
+         begin
+            ret := reply (from, makeReply (if Started then 1 else 0));
+            if Started then
+               --  The page is writable now (the receive checks that first)
+               --  and freed while this thread waits in the receive.
+               Ignore := CuBit.Kernel_Calls.Call
+                 (CuBit.Kernel_ABI.Reply_Recv, 0, 0, 0, Page, 0, Endpoint_ABI.Forever, 0);
+               CuBit.Waits.Sleep_For (Linger_Ms);
+            end if;
+            receive (from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_PAUSE then
          ret := reply (from, makeReply (msg.words (0)));

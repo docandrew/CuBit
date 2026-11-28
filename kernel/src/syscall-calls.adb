@@ -591,6 +591,9 @@ package body Syscall.Calls is
                        from => from, msg => msg, count => count, received => received);
                     Process.User_Memory.Write_Message (callerPID, arg3, msg, ok);
                     writeReceived (callerPID, arg4, count);
+                    if received and then not ok then
+                        Process.IPC.endUndelivered;
+                    end if;
                     retval := (if not received then Endpoint_ABI.Nothing
                                elsif ok then identityWord (from) else EP.Refused);
                     return;
@@ -613,6 +616,11 @@ package body Syscall.Calls is
         if received then
             Process.User_Memory.Write_Message (callerPID, arg3, msg, ok);
             writeReceived (callerPID, arg4, count);
+            if not ok then
+                -- Taken, but the buffer went after the check above: the
+                -- caller is answered now, never left waiting (S2 review).
+                Process.IPC.endUndelivered;
+            end if;
             retval := (if ok then identityWord (from) else EP.Refused);
         else
             -- Nothing came: the request is the null message (the runtime

@@ -8318,6 +8318,16 @@ usb-eject: end
             exit 1
         fi
         ;;
+    bench-fairness-undelivered-call)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: undelivered call answered Ended at once
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
     bench-fairness-call-under-stream)
         required_markers="
 bench-ipc-server: registered

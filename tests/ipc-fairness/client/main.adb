@@ -107,6 +107,12 @@ begin
          --  answered within the bound.
          Stream_Ms            : constant := 600;
          Stream_Call_Bound_Ms : constant := 50;
+         --  undelivered-call: the server receives into a page it frees
+         --  meanwhile; this call, taken there, must be answered at once.
+         OP_BENCH_UNMAPPED_RECEIVE : constant := 16#091A#;
+         REPLY_ENDED     : constant := 16#FFFF_0002#;
+         Freed_After_Ms  : constant := 100;
+         Undelivered_Wait_Ms : constant := 300;
          Plain_Wait_Ms  : constant := 2_000;
          M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
          Tag : CuBit.Messages.MessageTag;
@@ -222,6 +228,25 @@ begin
                             else "FAIL activity-first submit not answered"));
                   end;
                end if;
+            end if;
+         elsif P.role = 9 then
+            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            M.tag := (label => OP_BENCH_UNMAPPED_RECEIVE, length => 1, protocol => 0, ipc => <>,
+                      reserved => 0);
+            Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
+            if Tag.label /= REPLY_OK or else M.words (0) /= 1 then
+               Line ("FAIL no receive into a freed page");
+            else
+               CuBit.Waits.Sleep_Until ((Window_Start + Freed_After_Ms) * 1_000);
+               M := CuBit.Messages.NULL_MESSAGE;
+               M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>,
+                         reserved => 0);
+               M.words (0) := Submit_Value;
+               Tag := CuBit.Messages.capCall
+                 (Startup.Ipc_Test, M, CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms);
+               Line ((if Tag.label = REPLY_ENDED then "undelivered call answered Ended at once"
+                      else "FAIL the undelivered call was not answered (label"
+                           & Unsigned_32'Image (Tag.label) & ")"));
             end if;
          elsif P.role = 8 then
             --  S2 review N1: a stream of submits from one thread must not

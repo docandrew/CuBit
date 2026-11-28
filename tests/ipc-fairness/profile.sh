@@ -67,6 +67,11 @@ case $base in
         #  another calls: the call is answered within a bound, the stream
         #  still going (submits made after a call never hold it back).
         clients=("1 1 8 0") ;;
+    undelivered-call)
+        #  S2 review: the server receives into a page another of its
+        #  threads frees; label 1's call, taken there, is answered Ended at
+        #  once, not when the server next receives.
+        clients=("1 1 9 0") ;;
     *)
         echo "profile.sh: unknown case $case_name" >&2; exit 2 ;;
 esac

@@ -265,6 +265,15 @@ package Process.IPC is
     -- calling process is the one that held it. Caller holds no mailbox lock
     -- and not Process.lock.
     ---------------------------------------------------------------------------
+    -- The request this thread just received could not be written to its
+    -- receive buffer (another thread unmapped it after the receive's check;
+    -- S2 review): its caller is answered now, as if the server had closed
+    -- the reply, instead of waiting for a reply to a request the server
+    -- never saw. A synchronous caller wakes with REPLY_ENDED, an
+    -- asynchronous request completes COMPLETION_CANCELLED. Caller holds no
+    -- lock.
+    procedure endUndelivered;
+
     procedure failReply (cap : Capabilities.Capability);
 
     ---------------------------------------------------------------------------
