@@ -18,21 +18,21 @@
 --  Accept and Cancel are what a focused dialog's default and cancel
 --  buttons answer to ("OK [Enter]", "Cancel [Esc]").
 ------------------------------------------------------------------------------
+with Clipboard_Chords;
 with CuBit.Keys;
 with CuBit.UI.Keymaps;
 
 package CuBit.UI.Standard_Keys is
    package Keys renames CuBit.Keys;
-   use type Keys.Modifier, Keys.Modifier_Set;
 
-   Copy : constant Keys.Chord := Keys.Ctrl + Keys.C;
-   Copy_Insert : constant Keys.Chord := Keys.Ctrl + Keys.Insert;
-   Cut : constant Keys.Chord := Keys.Ctrl + Keys.X;
-   Cut_Delete : constant Keys.Chord := Keys.Shift + Keys.Delete;
-   Paste : constant Keys.Chord := Keys.Ctrl + Keys.V;
-   Paste_Insert : constant Keys.Chord := Keys.Shift + Keys.Insert;
+   Copy         : Keys.Chord renames Clipboard_Chords.Copy_Chord;
+   Copy_Insert  : Keys.Chord renames Clipboard_Chords.Copy_Insert_Chord;
+   Cut          : Keys.Chord renames Clipboard_Chords.Cut_Chord;
+   Cut_Delete   : Keys.Chord renames Clipboard_Chords.Cut_Delete_Chord;
+   Paste        : Keys.Chord renames Clipboard_Chords.Paste_Chord;
+   Paste_Insert : Keys.Chord renames Clipboard_Chords.Paste_Insert_Chord;
    --  Files copies full paths with Shift added (Copy + Shift).
-   Copy_Shifted : constant Keys.Chord := Keys.Ctrl + Keys.Shift + Keys.C;
+   Copy_Shifted : Keys.Chord renames Clipboard_Chords.Copy_Shifted_Chord;
    Accept_Default : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Enter);
    Cancel : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Escape);
 

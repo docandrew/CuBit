@@ -7,6 +7,7 @@ with Clipboard_Gestures;
 with Compositor_Clipboard_Protocol;
 with CuBit.Desktop_Protocol;
 with Clipboard_Chords;
+with CuBit.Keys;
 with Clipboard_Text;
 
 procedure Clipboard_Tests is
@@ -224,14 +225,19 @@ procedure Clipboard_Tests is
    --  chords the gesture tickets were issued for before it existed.
    procedure Chord_Tests is
       package K renames Clipboard_Chords;
-      use type K.Command, K.Ticket, K.Key_Code, K.Modifier_Bits;
+      package Keys renames CuBit.Keys;
+      use type K.Command, K.Ticket, K.Key_Code, K.Modifier_Bits, Keys.Key, Keys.Modifier, Keys.Modifier_Set;
+      function Has (Mods, Bit : K.Modifier_Bits) return Boolean is ((Mods and Bit) /= 0);
+      Shift_Bit : constant K.Modifier_Bits := K.Modifier_Bits (Keys.WIRE_SHIFT);
+      Ctrl_Bit  : constant K.Modifier_Bits := K.Modifier_Bits (Keys.WIRE_CTRL);
+      Alt_Bit   : constant K.Modifier_Bits := K.Modifier_Bits (Keys.WIRE_ALT);
       function Old_Ticket (Code : K.Key_Code; Mods : K.Modifier_Bits) return K.Ticket is
-        (if K.Has (Mods, K.Alt_Bit) then K.No_Ticket
-         elsif (K.Has (Mods, K.Ctrl_Bit) and then Code in K.Key_C | K.Key_X | K.Key_Insert)
-           or else (K.Has (Mods, K.Shift_Bit) and then not K.Has (Mods, K.Ctrl_Bit) and then Code = K.Key_Delete)
+        (if Has (Mods, Alt_Bit) then K.No_Ticket
+         elsif (Has (Mods, Ctrl_Bit) and then Code in 16#2E# | 16#2D# | 16#52#)
+           or else (Has (Mods, Shift_Bit) and then not Has (Mods, Ctrl_Bit) and then Code = 16#53#)
          then K.Copy_Ticket
-         elsif (K.Has (Mods, K.Ctrl_Bit) and then Code = K.Key_V)
-           or else (K.Has (Mods, K.Shift_Bit) and then not K.Has (Mods, K.Ctrl_Bit) and then Code = K.Key_Insert)
+         elsif (Has (Mods, Ctrl_Bit) and then Code = 16#2F#)
+           or else (Has (Mods, Shift_Bit) and then not Has (Mods, Ctrl_Bit) and then Code = 16#52#)
          then K.Paste_Ticket
          else K.No_Ticket);
       Mismatches : Natural := 0;
@@ -251,12 +257,15 @@ procedure Clipboard_Tests is
       Check (Mismatches = 0, "tickets match the chords, Enter aside");
       --  Enter with Shift and/or Caps: four combinations, never with Ctrl or Alt.
       Check (Activations = 4, "Enter is the only activation key");
-      Check (K.Command_Of (K.Key_A, K.Ctrl_Bit) = K.Select_All_Command, "Ctrl+A selects all");
-      Check (K.Ticket_Of (K.Key_A, K.Ctrl_Bit) = K.No_Ticket, "Select All issues no ticket");
-      Check (K.Command_Of (K.Key_C, K.Ctrl_Bit or K.Shift_Bit) = K.Copy_Command, "Ctrl+Shift+C copies");
-      Check (K.Command_Of (K.Key_Delete, K.Ctrl_Bit or K.Shift_Bit) = K.No_Command,
+      Check (K.Command_Of (Keys.Ctrl + Keys.A) = K.Select_All_Command, "Ctrl+A selects all");
+      Check (K.Ticket_Of (Keys.Ctrl + Keys.A) = K.No_Ticket, "Select All issues no ticket");
+      Check (K.Command_Of (Keys.Ctrl + Keys.Shift + Keys.C) = K.Copy_Command, "Ctrl+Shift+C copies");
+      Check (K.Command_Of (Keys.Ctrl + Keys.Shift + Keys.Delete) = K.No_Command,
              "Ctrl+Shift+Delete is not a cut");
-      Check (K.Ticket_Of (K.Key_Enter, K.Ctrl_Bit) = K.No_Ticket, "Ctrl+Enter is not an activation");
+      Check (K.Command_Of (Keys.Super + Keys.C) = K.No_Command,
+             "Super+C is not yet a clipboard chord");
+      Check (K.Ticket_Of (Keys.Ctrl + Keys.Enter) = K.No_Ticket, "Ctrl+Enter is not an activation");
+      Check (K.Ticket_Of (Keys.Super + Keys.Enter) = K.No_Ticket, "Super+Enter is not an activation");
       Check (K.Activation_Ticket = K.Copy_Ticket, "a pointer press never pastes");
    end Chord_Tests;
 

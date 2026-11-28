@@ -84,6 +84,10 @@ package CuBit.UI.Clipboard is
    --  The full editing command of a key press, Select All included
    --  (Clipboard_Chords: the same table Desktop issues tickets from).
    function Command_Of
+     (Event : CuBit.UI.Input.Input_Event) return Clipboard_Chords.Command is
+     (Clipboard_Chords.Command_Of (CuBit.UI.Input.Chord_Of (Event)));
+
+   function Command_Of
      (Code : Unsigned_64; Modifiers : Unsigned_64)
       return Clipboard_Chords.Command is
      (Clipboard_Chords.Command_Of
