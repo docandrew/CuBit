@@ -185,37 +185,43 @@ private
    function Modifier_Index (Set : Keys.Modifier_Set) return Modifier_Number is
      (Boolean'Pos (Set (Keys.Shift)) + 2 * Boolean'Pos (Set (Keys.Ctrl))
       + 4 * Boolean'Pos (Set (Keys.Alt)) + 8 * Boolean'Pos (Set (Keys.Super)));
+   function Modifiers_At (N : Modifier_Number) return Keys.Modifier_Set is
+     ([Keys.Shift => N mod 2 = 1,
+       Keys.Ctrl  => (N / 2) mod 2 = 1,
+       Keys.Alt   => (N / 4) mod 2 = 1,
+       Keys.Super => (N / 8) mod 2 = 1]);
    function Index (Item : Keys.Chord) return Slot_Index is
      (Modifier_Index (Item.Modifiers) * KEY_COUNT + Keys.Key'Pos (Item.Pressed));
+   function Chord_At (J : Slot_Index) return Keys.Chord is
+     ((Modifiers => Modifiers_At (J / KEY_COUNT),
+       Pressed   => Keys.Key'Val (J mod KEY_COUNT)));
 
    type Slot_Kind is (Free, Command_Slot, Reserved_Slot);
    type Slot is record
-      Kind : Slot_Kind := Free;
+      Kind   : Slot_Kind := Free;
       Target : Command := Command'First;
-      Item : Keys.Chord := Keys.No_Chord;
    end record;
    type Slot_Table is array (Slot_Index) of Slot;
    type Hint_Table is array (Command) of Keys.Chord;
    type Keymap is record
-      Slots : Slot_Table := [others => (Kind => Free, Target => Command'First, Item => Keys.No_Chord)];
+      Slots : Slot_Table := [others => (Kind => Free, Target => Command'First)];
       Hints : Hint_Table := [others => Keys.No_Chord];
    end record;
 
    function Is_Bound (Map : Keymap; Item : Keys.Chord) return Boolean is
-     (Map.Slots (Index (Item)).Kind = Command_Slot and then Map.Slots (Index (Item)).Item = Item);
+     (Map.Slots (Index (Item)).Kind = Command_Slot);
    function Is_Toolkit_Chord (Map : Keymap; Item : Keys.Chord) return Boolean is
-     (Map.Slots (Index (Item)).Kind = Reserved_Slot and then Map.Slots (Index (Item)).Item = Item);
+     (Map.Slots (Index (Item)).Kind = Reserved_Slot);
    function Command_At (Map : Keymap; Item : Keys.Chord) return Command is
      (Map.Slots (Index (Item)).Target);
    function Has_Binding (Map : Keymap; Target : Command) return Boolean is
      (for some J in Slot_Index => Map.Slots (J).Kind = Command_Slot and then Map.Slots (J).Target = Target);
 
-   --  Every occupied slot holds the chord that indexes it (an allowed one),
-   --  and each command's hint is one of its chords, or none when it has none.
+   --  Every occupied slot belongs to an allowed chord, and each command's hint
+   --  is one of its chords, or none when it has none.
    function Slots_Valid (Map : Keymap) return Boolean is
      (for all J in Slot_Index =>
-        (if Map.Slots (J).Kind /= Free then
-           Index (Map.Slots (J).Item) = J and then Allowed (Map.Slots (J).Item)))
+        (if Map.Slots (J).Kind /= Free then Allowed (Chord_At (J))))
    with Ghost;
    function Hints_Valid (Map : Keymap) return Boolean is
      (for all C in Command =>

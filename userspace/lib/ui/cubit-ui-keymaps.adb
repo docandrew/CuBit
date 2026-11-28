@@ -5,7 +5,7 @@
 ------------------------------------------------------------------------------
 package body CuBit.UI.Keymaps with SPARK_Mode is
 
-   --  Index is one-to-one: a slot belongs to exactly one chord.
+   --  Index and Chord_At form a bijection between Keys.Chord and Slot_Index.
    procedure Lemma_Index_Injective (Left, Right : Keys.Chord)
    with Ghost, Global => null,
         Post => (if Index (Left) = Index (Right) then Left = Right);
@@ -20,9 +20,35 @@ package body CuBit.UI.Keymaps with SPARK_Mode is
       end if;
    end Lemma_Index_Injective;
 
+   procedure Lemma_Chord_At_Index (Item : Keys.Chord)
+   with Ghost, Global => null,
+        Post => Chord_At (Index (Item)) = Item;
+   procedure Lemma_Chord_At_Index (Item : Keys.Chord) is
+      J : constant Slot_Index := Index (Item);
+      M : constant Modifier_Number := J / KEY_COUNT;
+      K : constant Natural := J mod KEY_COUNT;
+   begin
+      pragma Assert (M = Modifier_Index (Item.Modifiers));
+      pragma Assert (K = Keys.Key'Pos (Item.Pressed));
+      pragma Assert (Modifiers_At (M) = Item.Modifiers);
+      pragma Assert (Keys.Key'Val (K) = Item.Pressed);
+   end Lemma_Chord_At_Index;
+
+   procedure Lemma_Index_Chord_At (J : Slot_Index)
+   with Ghost, Global => null,
+        Post => Index (Chord_At (J)) = J;
+   procedure Lemma_Index_Chord_At (J : Slot_Index) is
+      M : constant Modifier_Number := J / KEY_COUNT;
+      K : constant Natural := J mod KEY_COUNT;
+      C : constant Keys.Chord := Chord_At (J);
+   begin
+      pragma Assert (Modifier_Index (C.Modifiers) = M);
+      pragma Assert (Keys.Key'Pos (C.Pressed) = K);
+   end Lemma_Index_Chord_At;
+
    procedure Clear (Map : out Keymap) is
    begin
-      Map := (Slots => [others => (Kind => Free, Target => Command'First, Item => Keys.No_Chord)],
+      Map := (Slots => [others => (Kind => Free, Target => Command'First)],
               Hints => [others => Keys.No_Chord]);
    end Clear;
 
@@ -43,9 +69,10 @@ package body CuBit.UI.Keymaps with SPARK_Mode is
    begin
       for J in Slot_Index loop
          if Map.Slots (J).Kind = Command_Slot and then Map.Slots (J).Target = Target then
-            pragma Assert (Index (Map.Slots (J).Item) = J);
-            pragma Assert (Keys.Is_Chord (Map.Slots (J).Item));
-            return Map.Slots (J).Item;
+            Lemma_Index_Chord_At (J);
+            pragma Assert (Allowed (Chord_At (J)));
+            pragma Assert (Keys.Is_Chord (Chord_At (J)));
+            return Chord_At (J);
          end if;
          pragma Loop_Invariant
            (for all K in Slot_Index'First .. J =>
@@ -65,16 +92,12 @@ package body CuBit.UI.Keymaps with SPARK_Mode is
          --  Already Target's (Check refused another command's).
          return;
       end if;
-      --  The slot is free: an occupied slot holds the chord indexing it
-      --  (Slots_Valid), so it would be Item, bound or a mnemonic.
-      pragma Assert
-        (if Map.Slots (Where).Kind /= Free then Index (Map.Slots (Where).Item) = Where);
-      Lemma_Index_Injective (Map.Slots (Where).Item, Item);
       pragma Assert (Map.Slots (Where).Kind = Free);
+      Lemma_Chord_At_Index (Item);
       declare
          Old : constant Keymap := Map with Ghost;
       begin
-         Map.Slots (Where) := (Kind => Command_Slot, Target => Target, Item => Item);
+         Map.Slots (Where) := (Kind => Command_Slot, Target => Target);
          pragma Assert (for all C in Command => (if C /= Target then
                           (Has_Binding (Map, C) = Has_Binding (Old, C))));
          pragma Assert (for all C in Command => (if Old.Hints (C) /= Keys.No_Chord then
@@ -96,7 +119,7 @@ package body CuBit.UI.Keymaps with SPARK_Mode is
       declare
          Old : constant Keymap := Map with Ghost;
       begin
-         Map.Slots (Where) := (Kind => Free, Target => Command'First, Item => Keys.No_Chord);
+         Map.Slots (Where) := (Kind => Free, Target => Command'First);
          pragma Assert (Slots_Valid (Map));
          pragma Assert (for all C in Command => (if C /= Target then
                           (Has_Binding (Map, C) = Has_Binding (Old, C))));
@@ -151,13 +174,11 @@ package body CuBit.UI.Keymaps with SPARK_Mode is
          return;
       end if;
       Result := Bound;
-      if Map.Slots (Where).Kind /= Free then
-         Lemma_Index_Injective (Map.Slots (Where).Item, Item);
-      end if;
+      Lemma_Chord_At_Index (Item);
       declare
          Old : constant Keymap := Map with Ghost;
       begin
-         Map.Slots (Where) := (Kind => Reserved_Slot, Target => Command'First, Item => Item);
+         Map.Slots (Where) := (Kind => Reserved_Slot, Target => Command'First);
          pragma Assert (for all C in Command => Has_Binding (Map, C) = Has_Binding (Old, C));
          pragma Assert (for all C in Command => (if Old.Hints (C) /= Keys.No_Chord then
                           Index (Old.Hints (C)) /= Where));
