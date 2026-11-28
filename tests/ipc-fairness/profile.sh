@@ -13,8 +13,9 @@
 #  clients do not fit in one profile.
 set -euo pipefail
 case_name=${1:?usage: profile.sh CASE [--count]}
-#  Variants, as suffixes: -h1 (each call carries one handle, a copy of the
-#  client's self endpoint, which the server closes) and -trace (the first
+#  Variants, as suffixes: -h1 (each call moves one handle, the client's
+#  self endpoint, to the server and back in the reply; one-thread clients
+#  only, so not big-small) and -trace (the first
 #  client resets the kernel trace when the window opens and prints its
 #  summary, lock wait and hold histograms included, when it closes).
 handles=0

@@ -6,8 +6,9 @@
 (type Fair_Label (range 0 999))
 (type Fair_Threads (range 1 64))
 (type Fair_Milliseconds (range 1 600000))
-# Handles each call carries to the server (a copy of this process's self
-# endpoint, which the server closes unused), and whether this client resets
+# Handles each call carries to the server (this process's self endpoint,
+# moved there and back in the reply; one thread per process), and whether
+# this client resets
 # the kernel trace when the window opens and prints its summary (lock wait
 # and hold histograms) when it closes (1; one client per run).
 (type Fair_Handles (range 0 1))

@@ -35,6 +35,8 @@ procedure main is
    --  IPC-013 H1: a call that moves one handle to the server, which moves it
    --  back in the reply (CALL_WITH_HANDLES, WAIT Offered, REPLY_WITH_HANDLES).
    OP_BENCH_HANDLE_ECHO : constant Unsigned_32 := 16#0913#;
+   --  The server's receives take a handle from now on.
+   OP_BENCH_ACCEPT      : constant Unsigned_32 := 16#0914#;
    HANDLE_MOVE_COUNT : constant Natural := 5_000;
    REPLY_OK       : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC      : constant Unsigned_64 := 16#C0B1_7000_BE11#;
@@ -161,6 +163,15 @@ procedure main is
       Started, Finished : Unsigned_64;
       Samples : Timing.Histogram;
    begin
+      --  Until now the server's receives took no handle (the zero-handle
+      --  round trip pays for no receive list); from now on they take one.
+      msg := echoMsg (0);
+      msg.tag.label := OP_BENCH_ACCEPT;
+      msg.tag := capCall (Bench, msg, CuBit.Messages.Wait_Forever);
+      verifyReply (msg, 0);
+      if not ok then
+         return;
+      end if;
       t0 := nowMs;
       for i in 1 .. HANDLE_MOVE_COUNT loop
          msg := echoMsg (Unsigned_64 (i));

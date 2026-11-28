@@ -75,6 +75,22 @@ begin
       return;
    end if;
    Carry_Handle := P.handles = 1;
+   if Carry_Handle and then Count > 1 then
+      Say ("FAIL label=" & Image (Label) & " handles need one thread (one self endpoint)");
+      return;
+   end if;
+   --  The server's receives take a handle only once asked (bench-ipc-
+   --  server's OP_BENCH_ACCEPT, 16#0914#): every client of an -h1 case asks.
+   if Carry_Handle then
+      declare
+         M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+         Tag : CuBit.Messages.MessageTag;
+         pragma Unreferenced (Tag);
+      begin
+         M.tag := (label => 16#0914#, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
+      end;
+   end if;
    for I in 1 .. Count loop
       exit when not Start (I);
       Started := Started + 1;

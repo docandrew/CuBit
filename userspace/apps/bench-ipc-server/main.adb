@@ -21,6 +21,10 @@ procedure main is
    OP_BENCH_HOLD : constant Unsigned_32 := 16#0912#;
    --  IPC-013 H1: take the handle the call carries and move it back.
    OP_BENCH_HANDLE_ECHO : constant Unsigned_32 := 16#0913#;
+   --  From now on each receive takes a handle (the handle phases): until
+   --  then the receives declare no capacity, so the zero-handle round trip
+   --  pays for no receive list (IPC revision 2, S2).
+   OP_BENCH_ACCEPT      : constant Unsigned_32 := 16#0914#;
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
 
@@ -42,9 +46,9 @@ procedure main is
    end makeReply;
 
 begin
-   --  A request may bring handles (IPC revision 2, S2): they arrive at
-   --  the meeting, within what the receive takes (Take_Offered names them).
-   CuBit.Handles.IPC.Accept_Handles (1);
+   --  A request may bring handles (IPC revision 2, S2) once a client asks
+   --  (OP_BENCH_ACCEPT): they arrive at the meeting, within what the
+   --  receive takes (Take_Offered names them).
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    ret := registerDriver (DRIVER_IPCTEST, Startup.Registration);
@@ -61,6 +65,13 @@ begin
 
    loop
       if msg.tag.label = OP_BENCH_ECHO then
+         declare
+            replyMsg : Message := makeReply (msg.words (0));
+         begin
+            replyWait (from, replyMsg, from, msg);
+         end;
+      elsif msg.tag.label = OP_BENCH_ACCEPT then
+         CuBit.Handles.IPC.Accept_Handles (1);
          declare
             replyMsg : Message := makeReply (msg.words (0));
          begin
