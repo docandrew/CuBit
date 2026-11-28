@@ -92,6 +92,10 @@ is
             when EVENT_READY => return "ready";
             when EVENT_IPC_HANDOFF => return "ipc_handoff";
             when EVENT_SYSCALL_RETURN => return "syscall_return";
+            when EVENT_ENDPOINT_LOCK_WAIT => return "endpoint_lock_wait_tsc";
+            when EVENT_ENDPOINT_LOCK_HOLD => return "endpoint_lock_hold_tsc";
+            when EVENT_TABLE_LOCK_WAIT => return "table_lock_wait_tsc";
+            when EVENT_TABLE_LOCK_HOLD => return "table_lock_hold_tsc";
             when others =>
                 return "unknown";
         end case;

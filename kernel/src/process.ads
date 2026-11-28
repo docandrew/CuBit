@@ -656,7 +656,9 @@ package Process is
     type Receive_Lane is (Queued_Messages, Waiting_Senders, IRQ_Doorbell, Kernel_Notices);
 
     type Mailbox is record
-        lock        : aliased Spinlocks.spinlock;
+        -- The default endpoint's lock (traced as the endpoint lock class).
+        lock        : aliased Spinlocks.spinlock :=
+          Spinlocks.Unowned_Endpoint_Lock;
         closed      : Boolean := True;
 
         -- Requests and published events, a ring per sender (step 3)
@@ -1256,7 +1258,8 @@ package Process is
         rootTable   : aliased Virtmem.P4;
         inbox       : aliased Mailbox;
         -- The capability table's lock (tableLock).
-        tables      : aliased Spinlocks.spinlock;
+        tables      : aliased Spinlocks.spinlock :=
+          Spinlocks.Unowned_Table_Lock;
         completions : aliased CompletionQueue;
         grants      : aliased Grant_State;
     end record;
