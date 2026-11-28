@@ -52,6 +52,11 @@ MUTANTS = [
     ('take-leaves-queued', E,
      'O0 (Queue, F) = Q);\n            end if;\n            Remove (Queue, Q, T);\n',
      'O0 (Queue, F) = Q);\n            end if;\n            null;\n'),
+    # Rotate takes the served process out of the ring and never puts it
+    # back: its waiting call would never be taken (S2 review 5).
+    ('rotate-drops', E,
+     '            Insert_Tail (Ring, R, H);\n',
+     '            null;\n'),
 ]
 
 GPR = '''project Endpoints_Mutant is
