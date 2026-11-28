@@ -282,6 +282,9 @@ package body Syscall is
                                  SyscallNumber'Pos (syscallNum), syscallNumRaw);
         end if;
         if not validSyscall then
+            if Build.Syscall_Census then
+                Syscall_Census.Note_Unknown (Process.processOf (caller), syscallNumRaw);
+            end if;
             print ("Unknown syscall: "); printd (syscallNumRaw);
             print (" from PID: "); println (Process.processOf (caller));
             if traceActive then

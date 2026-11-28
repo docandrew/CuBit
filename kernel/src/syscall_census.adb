@@ -20,6 +20,20 @@ package body Syscall_Census is
     type Flags is array (Slot) of Boolean with Atomic_Components;
 
     Counts  : Count_Table := (others => (others => 0));
+
+    -- Unknown numbers, per process: Unknown_Kinds of them by number, the
+    -- rest in Other. Under Unknown_Lock (an unknown call is rare).
+    subtype Unknown_Index is Positive range 1 .. Unknown_Kinds;
+    type Unknown_Entry is record
+        Number : Unsigned_64 := 0;
+        Count  : Unsigned_32 := 0;
+    end record;
+    type Unknown_Entries is array (Unknown_Index) of Unknown_Entry;
+    type Unknown_Table is array (Slot) of Unknown_Entries;
+    type Other_Table is array (Slot) of Unsigned_32;
+    Unknowns : Unknown_Table := (others => (others => (Number => 0, Count => 0)));
+    Others_Count : Other_Table := (others => 0);
+    Unknown_Lock : Spinlocks.Spinlock;
     -- The raw number of each call index, learnt as calls arrive.
     Numbers : Number_Table := (others => 0);
     Dirty   : Flags := (others => False);
@@ -32,6 +46,24 @@ package body Syscall_Census is
         Numbers (C) := Number;
         Dirty (S) := True;
     end Note;
+
+    procedure Note_Unknown (S : Slot; Number : Unsigned_64) is
+        Placed : Boolean := False;
+    begin
+        Spinlocks.enterCriticalSection (Unknown_Lock);
+        for K in Unknown_Index loop
+            if Unknowns (S) (K).Count = 0 or else Unknowns (S) (K).Number = Number then
+                Unknowns (S) (K) := (Number => Number, Count => Unknowns (S) (K).Count + 1);
+                Placed := True;
+                exit;
+            end if;
+        end loop;
+        if not Placed then
+            Others_Count (S) := Others_Count (S) + 1;
+        end if;
+        Dirty (S) := True;
+        Spinlocks.exitCriticalSection (Unknown_Lock);
+    end Note_Unknown;
 
     -- One line, built in a buffer and printed with one println so other
     -- CPUs' output cannot split it. One buffer (kernel stacks are small),
@@ -91,6 +123,21 @@ package body Syscall_Census is
                 end if;
             end;
         end loop;
+        Spinlocks.enterCriticalSection (Unknown_Lock);
+        for K in Unknown_Index loop
+            exit when Unknowns (S) (K).Count = 0;
+            Any := True;
+            Put (" unknown:");
+            Put (Unknowns (S) (K).Number);
+            Put ("=");
+            Put (Unsigned_64 (Unknowns (S) (K).Count));
+        end loop;
+        if Others_Count (S) /= 0 then
+            Any := True;
+            Put (" unknown:other=");
+            Put (Unsigned_64 (Others_Count (S)));
+        end if;
+        Spinlocks.exitCriticalSection (Unknown_Lock);
         if Any then
             println (Line (1 .. Last));
         end if;
@@ -104,6 +151,10 @@ package body Syscall_Census is
         for C in Call loop
             Counts (S, C) := 0;
         end loop;
+        Spinlocks.enterCriticalSection (Unknown_Lock);
+        Unknowns (S) := (others => (Number => 0, Count => 0));
+        Others_Count (S) := 0;
+        Spinlocks.exitCriticalSection (Unknown_Lock);
     end Report_Exit;
 
     -- Each round starts with the uptime, so a tool can turn the cumulative
