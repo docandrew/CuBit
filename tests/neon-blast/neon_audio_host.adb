@@ -69,6 +69,7 @@ procedure Neon_Audio_Host is
    Last_Name : Neon_Style.Name_Text := [others => ' '];
    Last_Length : Neon_Style.Name_Length := 0;
    Spent, Worst : Duration := 0.0;
+   Deepest_Limiting : Float := 0.0;       --  the limiter's deepest gain reduction
    Blocks : Natural := 0;
    --  Every kick note sits exactly on its step's first sample, and every
    --  step the composer marks as a kick has one (the grid is the clock).
@@ -148,6 +149,7 @@ begin
       begin
          Neon_Synth.Render (Synth.all, Left, Right, Frames);
          Took := Clock - Began;
+         Deepest_Limiting := Float'Max (Deepest_Limiting, Neon_Synth.Limiting (Synth.all));
          Spent := Spent + Took;
          if Frames = Block_Size and then Took > Worst then
             Worst := Took;
@@ -168,7 +170,8 @@ begin
              & " frames, us_per_block_avg="
              & Natural'Image (Natural (Float (Spent) * 1.0e6 / Float (Natural'Max (1, Blocks))))
              & " us_per_block_max=" & Natural'Image (Natural (Float (Worst) * 1.0e6))
-             & " load_pct=" & Natural'Image (Natural (100.0 * Float (Spent) / Float (Seconds))));
+             & " load_pct=" & Natural'Image (Natural (100.0 * Float (Spent) / Float (Seconds)))
+             & " limiting_max_pct=" & Natural'Image (Natural (100.0 * Deepest_Limiting)));
    Put_Line ("NEON-KICKS: kick steps" & Natural'Image (Kick_Steps) & ", off the grid"
              & Natural'Image (Off_Grid) & (if Off_Grid = 0 then " PASS" else " FAIL"));
    if Off_Grid /= 0 then

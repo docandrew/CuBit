@@ -243,8 +243,8 @@ package Neon_Style with SPARK_Mode is
      (Generate (Stage_Seed (Playlist, Stage), Stage_Bias (Stage)))
      with Post => Is_Unit (Stage_Style'Result.Colors);
 
-   --  A stage changes its music at its breakdown and every few boss
-   --  phrases: a variation of its style, beat- and key-matched (the same
+   --  A long boss fight changes its music every 64 bars: a variation of
+   --  the stage's style, beat- and key-matched (the same
    --  tempo, key and look, so the change lands on a bar like a DJ's mix),
    --  in the same region, with a new groove, kit, progressions and voices.
    --  Turn numbers the stage's variations (Neon_Composer).

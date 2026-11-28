@@ -24,10 +24,10 @@ package body Neon_Synth with SPARK_Mode is
    Shapes : constant Shape_Table :=
      [Pad      => (0.9, 1.2, 0.8, 2.2, 0.17, 0.0, 1.0, 0.55, 0.0, 0.0, 0.7, 12.0),
       Piano    => (0.002, 1.5, 0.0, 0.3, 0.3, 1.0, 0.0, 0.35, 0.18, 0.0, 0.55, 5.0),
-      Bass     => (0.004, 0.5, 0.7, 0.09, 0.5, 1.0, 0.0, 0.04, 0.0, 0.0, 0.6, 6.0),
-      Lead     => (0.012, 0.35, 0.75, 0.25, 0.15, 0.8, 0.0, 0.4, 0.42, 0.0, 0.25, 4.0),
+      Bass     => (0.004, 0.5, 0.7, 0.09, 0.46, 1.0, 0.0, 0.04, 0.0, 0.0, 0.6, 6.0),
+      Lead     => (0.012, 0.35, 0.75, 0.25, 0.2, 1.0, 0.0, 0.34, 0.34, 0.0, 0.0, 4.0),
       Arp      => (0.001, 0.22, 0.0, 0.1, 0.17, 0.8, 0.0, 0.3, 0.45, 0.0, 0.3, 1.0),
-      Bell     => (0.001, 1.4, 0.0, 0.4, 0.13, 0.8, 0.0, 0.5, 0.35, 0.0, 0.3, 4.0),
+      Bell     => (0.001, 1.4, 0.0, 0.4, 0.17, 1.0, 0.0, 0.42, 0.3, 0.0, 0.0, 4.0),
       Kick     => (0.0005, 0.36, 0.0, 0.05, 0.95, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5),
       Snare    => (0.0005, 0.16, 0.0, 0.05, 0.55, 0.75, 0.0, 0.15, 0.0, 1.0, 0.0, 1.5),
       Hat      => (0.0005, 0.035, 0.0, 0.02, 0.2, 1.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.4),
@@ -69,8 +69,17 @@ package body Neon_Synth with SPARK_Mode is
    Crackle_Threshold : constant := 0.9985;
    Hiss_Level : constant := 0.03;
    Control_Period : constant := 32;       --  samples between filter retunes
-   Bass_Drive : constant := 1.6;          --  into the bass's soft clip
-   Bass_Makeup : constant := 0.75;        --  after it
+   Bass_Drive : constant := 1.3;          --  into the bass's soft clip (a touch of tape)
+   Bass_Makeup : constant := 0.8;         --  after it
+   --  The melody in front: the lead's low-pass opens from Lead_Hertz (to
+   --  Lead_Bright_Hertz more by Tone), and the pad's ceiling stays under
+   --  the lead's 1 .. 3 kHz presence band.
+   Lead_Hertz : constant := 1_800.0;
+   Lead_Bright_Hertz : constant := 3_500.0;
+   Pad_Hertz : constant := 500.0;
+   Pad_Bright_Hertz : constant := 1_400.0;     --  by Tone
+   Pad_Level_Hertz : constant := 1_100.0;      --  by the pad's level
+   Pad_Drift_Hertz : constant := 400.0;        --  the slow sweep
    --  The enemy hits. Each has a sine body swept down from (1 + Sweep)
    --  times its pitch (Aux_2) and a noise part (Aux_1, its time scaled by
    --  the note's Decay: the weight).
@@ -365,7 +374,7 @@ package body Neon_Synth with SPARK_Mode is
                V.Aux_1 := 1.0;
                V.Aux_Decay_1 := Per_Sample (0.05);
                S.Last_Lead := V.Frequency;
-               Tune (V.Filter, 1200.0 + 3000.0 * Tone, 0.2);
+               Tune (V.Filter, Lead_Hertz + Lead_Bright_Hertz * Tone, 0.2);
             when Arp =>
                V.Aux_1 := 1.0;
                V.Aux_Decay_1 := Per_Sample (0.09);
@@ -492,8 +501,8 @@ package body Neon_Synth with SPARK_Mode is
       case V.Kind is
          when Pad =>
             if Retune then
-               Tune (V.Filter, 500.0 + 1800.0 * V.Tone + 1500.0 * S.Pad_Level
-                       + 500.0 * Sin_Turns (T * 0.15 + V.Pan), 0.12);
+               Tune (V.Filter, Pad_Hertz + Pad_Bright_Hertz * V.Tone + Pad_Level_Hertz * S.Pad_Level
+                       + Pad_Drift_Hertz * Sin_Turns (T * 0.15 + V.Pan), 0.12);
             end if;
             X := Saw (V.Phase_1, Dt) + Saw (V.Phase_2, Dt * Detune_Down)
               + Saw (V.Phase_3, Dt * Detune_Up) + 0.5 * Saw (V.Phase_4, Dt * 0.5);

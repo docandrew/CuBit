@@ -26,8 +26,9 @@ package body Neon_Composer with SPARK_Mode => Off is
    Boss_Build : constant Plan_Index := 5;    --  boss practice starts here
    Peak_Entry : constant Plan_Index := 6;
    Outro_Entry : constant Plan_Index := 7;
-   Breakdown_Entry : constant Plan_Index := 4;   --  the stage's music turns here
-   Variation_Phrases : constant := 4;        --  and every this many boss phrases
+   --  A long boss fight's music turns every this many peak phrases (64
+   --  bars: two minutes at 128 BPM); otherwise a stage keeps one style.
+   Variation_Phrases : constant := 16;
    Phrase_Bars : constant := 4;              --  call (two bars) and answer (two)
    Motif_Bars : constant := 8;               --  open-ended sections call in half of these
    Hook_Lift : constant := 2;                --  scale steps the varied phrase's second bar rises
@@ -413,9 +414,6 @@ package body Neon_Composer with SPARK_Mode => Off is
                      end;
                      Enter_Plan (C, 0);
                   elsif C.Plan < Peak_Entry then
-                     if C.Plan + 1 = Breakdown_Entry then
-                        Turn_Style (C);
-                     end if;
                      Enter_Plan (C, C.Plan + 1);
                   end if;
                end if;

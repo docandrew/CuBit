@@ -14,11 +14,10 @@
 --  breakdown, a second build, the peak (the boss; it keeps going, in
 --  four-bar phrases that alternate with a double-time chase, until the
 --  boss is down) and a two-bar outro that pivots into the next stage's key,
---  tempo and look. Within a stage the music changes too: at the breakdown,
---  and every Variation_Phrases phrases of a long boss fight, the style
---  turns to a variation of the stage's (Neon_Style.Variation: the same
---  tempo, key and look, a new groove, kit, harmony and voices), on the
---  bar. Sections hand over on bars, by fills, risers, impacts,
+--  tempo and look. A stage keeps its style, so a groove can settle; only a
+--  long boss fight turns it, every Variation_Phrases phrases (64 bars), to
+--  a variation of the stage's (Neon_Style.Variation: the same tempo, key
+--  and look, a new groove, kit, harmony and voices), on the bar. Sections hand over on bars, by fills, risers, impacts,
 --  filter sweeps and a lift of the key at the drop. The title plays the
 --  selected seed's style as a lo-fi half-time theme, so the title runs
 --  into the first stage without a seam.
@@ -30,7 +29,7 @@
 --  slides, the electric piano's comping, the pad, the arpeggiator, and a
 --  melody in call-and-response: a two-bar call on the lead, answered by
 --  the style's answer voice. The call is the style's hook: it holds from
---  the style's first bar until the style turns, its phrases coming back as
+--  the style's first bar until the style changes, its phrases coming back as
 --  A A A' A. The bass plays riffs (a few families per bass kind, the
 --  verse's and the chorus's drawn from the style's seed): octave pops,
 --  ghost notes, sixteenth pickups, walking tones and approach notes into
