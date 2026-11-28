@@ -62,6 +62,10 @@ procedure Main is
    Retired_Mint_Incarnation  : constant Unsigned_64 := 120;
    Retired_Delegate_Endpoint : constant Unsigned_64 := 121;
    Retired_Restore_Reply     : constant Unsigned_64 := 136;
+   --  The synchronous calls IPC revision 2 S2 removed
+   --  (tests/removed-abi/removed-calls.txt): unknown numbers now.
+   type Removed_Call_List is array (Positive range <>) of Unsigned_64;
+   Removed_Sync_Calls : constant Removed_Call_List := [18, 48, 51, 52, 128, 129, 139, 140];
    --  Every number a slot was once written as (the old 64-entry table).
    Old_Slot_Count : constant := 64;
    --  The manifest's handle limit (Handle_Limit.At_Most 8).
@@ -513,6 +517,19 @@ begin
           and then syscall (Retired_Delegate_Endpoint, PID, 0, 32, 0, 0) = 0
           and then syscall (Retired_Restore_Reply, 32) = 0,
           "retired mint, delegate and restore calls rejected");
+   --  Each removed synchronous call is answered as an unknown call: 0,
+   --  nothing done, even with a live endpoint handle and a message address.
+   declare
+      Probe : aliased Message := NULL_MESSAGE;
+      All_Unknown : Boolean := True;
+   begin
+      for N of Removed_Sync_Calls loop
+         All_Unknown := All_Unknown
+           and then syscall (N, Self_Word, Address_Number (Probe'Address), 0, 0, 0, 0) = 0;
+      end loop;
+      Check (All_Unknown and then Probe = NULL_MESSAGE,
+             "the removed synchronous calls are unknown numbers");
+   end;
    Check (Refused_As (32, ABI.Invalid_Handle),
           "mint denial leaves the old slot number empty");
 

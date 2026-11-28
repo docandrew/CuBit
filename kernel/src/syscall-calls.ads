@@ -7,12 +7,10 @@
 -- meetings at an endpoint, decoded from their registers.
 --
 -- @description
--- They replace CALL_VIA_ENDPOINT_CAPABILITY (128), SEND_VIA_ENDPOINT_
--- CAPABILITY (129), CALL_WITH_HANDLES (140), REPLY (18), REPLY_WAIT (48),
--- MOVE_REPLY_CAPABILITY (51), REPLY_AND_CONSUME_REPLY_CAPABILITY (52),
--- REPLY_WITH_HANDLES (139) and WAIT's Messages, Requests and Offered forms.
--- A CALL on a handle that is not a live endpoint is resolved as a kernel
--- object (Kernel_Object_Calls), as CALL_VIA_ENDPOINT_CAPABILITY's was.
+-- They replace eight synchronous calls (tests/removed-abi/removed-calls.txt
+-- lists them) and WAIT's Messages, Requests and Offered forms. A CALL on a
+-- handle that is not a live endpoint is resolved as a kernel object
+-- (Kernel_Object_Calls), as the call it replaced did.
 -------------------------------------------------------------------------------
 with Process;
 
