@@ -1026,7 +1026,8 @@ package body Process.IPC is
     -- only thing pending when it arrived), then the general selection.
     -- Caller holds mailtab(receiver).lock.
     procedure takeHandoffOrWork
-      (me : ThreadID; receiver : ProcessID; item : out RingEntry; found : out Boolean) is
+      (me : ThreadID; receiver : ProcessID; item : out RingEntry; found : out Boolean;
+       serviceOnly : Boolean := False) is
     begin
         if threadtab (me).handoffValid then
             item := threadtab (me).handoffItem;
@@ -1034,7 +1035,7 @@ package body Process.IPC is
             threadtab (me).handoffItem := NULL_RING_ENTRY;
             found := True;
         else
-            takeMailboxWork (receiver, me, False, item, found);
+            takeMailboxWork (receiver, me, serviceOnly, item, found);
         end if;
     end takeHandoffOrWork;
 
@@ -1139,33 +1140,42 @@ package body Process.IPC is
 
         Spinlocks.enterCriticalSection (mailtab(receiver).lock);
         declareReceive (me, capacity, page);
-        takeMailboxWork (receiver, me, serviceOnly, re, received);
-        if received or else serviceOnly
-          or else (hasDeadline and then Time.msTicks >= deadlineMs)
-        then
-            installReceivedWork (me, re, received, from, msg, displaced);
-            count := (if received then threadtab (me).recvCount else 0);
-            endReceive (me);
-            Spinlocks.exitCriticalSection (mailtab(receiver).lock);
-            endReply (displaced, mypid, Reply_Displaced);
-            return;
-        end if;
-
-        -- Publication and registration of this wait share the mailbox lock.
-        threadtab (me).queueKey := receiver;
-        threadtab (me).receiveDeadlineMs := deadlineMs;
-        threadtab (me).receiveDeadlineReceiver := receiver;
-        threadtab (me).receiveDeadlineActive := hasDeadline;
-        Queues.enqueue (mailtab(receiver).recvQueue, me, ignore);
-        threadtab (me).state := RECEIVING;
-        Spinlocks.exitCriticalSection (mailtab(receiver).lock);
-        yieldToSyncWakee;
-
-        Spinlocks.enterCriticalSection (mailtab(receiver).lock);
-        threadtab (me).receiveDeadlineActive := False;
-        threadtab (me).receiveDeadlineMs := 0;
-        threadtab (me).receiveDeadlineReceiver := NO_PROCESS;
-        takeHandoffOrWork (me, receiver, re, received);
+        -- Until something is received, the deadline passes (Now: once), or
+        -- the mailbox closes. A receive never sleeps while callers wait at
+        -- the endpoint: a take refuses at most Refusals_Per_Take of them
+        -- (more handles than this receive takes), and when callers remain
+        -- the lock is dropped (a preemption point) and the take repeated.
+        -- A wake that brings nothing (an activity waiter's, a refused
+        -- caller's) blocks again: a Forever receive returns only with an
+        -- item.
+        loop
+            takeHandoffOrWork (me, receiver, re, received, serviceOnly);
+            exit when received or else serviceOnly
+              or else (hasDeadline and then Time.msTicks >= deadlineMs)
+              or else mailtab(receiver).closed;
+            if not Endpoints.Is_Empty (Endpoints.Endpoint (receiver)) then
+                Spinlocks.exitCriticalSection (mailtab(receiver).lock);
+                Spinlocks.enterCriticalSection (mailtab(receiver).lock);
+            else
+                -- Publication and registration of this wait share the
+                -- mailbox lock.
+                threadtab (me).queueKey := receiver;
+                threadtab (me).receiveDeadlineMs := deadlineMs;
+                threadtab (me).receiveDeadlineReceiver := receiver;
+                threadtab (me).receiveDeadlineActive := hasDeadline;
+                Queues.enqueue (mailtab(receiver).recvQueue, me, ignore);
+                threadtab (me).state := RECEIVING;
+                Spinlocks.exitCriticalSection (mailtab(receiver).lock);
+                yieldToSyncWakee;
+                Spinlocks.enterCriticalSection (mailtab(receiver).lock);
+                threadtab (me).receiveDeadlineActive := False;
+                threadtab (me).receiveDeadlineMs := 0;
+                threadtab (me).receiveDeadlineReceiver := NO_PROCESS;
+                -- Woken while its process ends (the reaper drained the
+                -- receive queue): no more waiting.
+                exit when Process_Lifetime.Closing (threadtab (me).lifetime);
+            end if;
+        end loop;
         installReceivedWork (me, re, received, from, msg, displaced);
         count := (if received then threadtab (me).recvCount else 0);
         endReceive (me);
@@ -1378,7 +1388,8 @@ package body Process.IPC is
                          capacity : in Capability_Transfer.Handle_Count;
                          page : in System.Address;
                          from : out ProcessID; msg : out Message;
-                         count : out Capability_Transfer.Handle_Count) is
+                         count : out Capability_Transfer.Handle_Count;
+                         received : out Boolean) is
         mypid    : constant ProcessID := PerCPUData.getCurrentPID;
         me       : constant ThreadID := PerCPUData.getCurrentThread;
         receiver : constant ProcessID := getReceiver (mypid);
@@ -1386,7 +1397,6 @@ package body Process.IPC is
         callSeq : Unsigned_64;
         replyThread : ThreadID;
         ok : Boolean;
-        received : Boolean;
         ignored : Unsigned_64;
         ignoreT : ThreadID;
         re : RingEntry;
@@ -1460,10 +1470,19 @@ package body Process.IPC is
             directSwitch (me, replyThread);
             Spinlocks.exitCriticalSection (lock);
 
-            -- Woken with work, as receiveRequest after its yield.
+            -- Woken with work, as receiveRequest after its yield. A wake
+            -- that brought nothing receives again (for ever).
             Spinlocks.enterCriticalSection (mailtab(receiver).lock);
             threadtab (me).receiveDeadlineReceiver := NO_PROCESS;
             takeHandoffOrWork (me, receiver, re, received);
+            if not received and then not mailtab(receiver).closed
+              and then not Process_Lifetime.Closing (threadtab (me).lifetime)
+            then
+                endReceive (me);
+                Spinlocks.exitCriticalSection (mailtab(receiver).lock);
+                receiveNext;
+                return;
+            end if;
             installReceivedWork (me, re, received, from, msg, displaced);
             count := (if received then threadtab (me).recvCount else 0);
             endReceive (me);

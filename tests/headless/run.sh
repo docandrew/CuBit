@@ -8318,6 +8318,23 @@ usb-eject: end
             exit 1
         fi
         ;;
+    bench-fairness-refusal-burst)
+        # S2 review: a receive that refuses a whole take of callers (more
+        # handles than it takes) must not sleep while one more waits.
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: plain answered
+"
+        if grep -qaE 'REFUSAL-BURST: (FAIL|plain timed out)|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: (FAIL|plain timed out)|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        refused=$(grep -ac 'REFUSAL-BURST: refused label=' "$SERIAL_LOG" || true)
+        if [[ $refused != 16 ]]; then
+            echo "headless: $TEST_NAME: $refused of 16 calls refused" >&2
+            exit 1
+        fi
+        ;;
     bench-fairness-*)
         required_markers="
 bench-ipc-server: registered
@@ -10267,6 +10284,7 @@ wait-check: the retired offered form refused PASS
 wait-check: the retired messages form refused PASS
 wait-check: the retired requests form refused PASS
 wait-check: a receive deadline expires PASS
+wait-check: a receive's refused arguments answer Refused PASS
 wait-check: a readiness deadline expires PASS
 wait-check: the timer sleeps until its instant PASS
 wait-check: requests counter moved by one PASS

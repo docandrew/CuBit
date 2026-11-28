@@ -14,6 +14,8 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Benchmark_Clock;
 with CuBit.Console_Route;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Startup;
 with CuBit.Handles.Tracing;
 with CuBit.Messages;
 with CuBit.Monotonic;
@@ -25,7 +27,8 @@ with Startup;
 
 procedure Main is
    package Timing renames CuBit.Timing_Histograms;
-   use type Parameters.Fair_Handles_Value, Parameters.Fair_Switch_Value;
+   use type Parameters.Fair_Handles_Value, Parameters.Fair_Switch_Value,
+            Parameters.Fair_Role_Value;
    P : constant Parameters.Fair_Parameters_Value := Parameters.Value;
    Label : constant Unsigned_64 := Unsigned_64 (P.label);
    Count : constant Thread_Index := Thread_Index (P.threads);
@@ -72,6 +75,52 @@ begin
    Window_End := Unsigned_64 (P.start) + Unsigned_64 (P.window);
    if CuBit.Monotonic.Milliseconds >= Window_Start then
       Say ("FAIL label=" & Image (Label) & " started after its window opened");
+      return;
+   end if;
+   --  refusal-burst (S2 review): one call each, then a report.
+   if P.role /= 0 then
+      declare
+         package IPC renames CuBit.Handles.IPC;
+         OP_BENCH_ECHO  : constant := 16#0910#;
+         OP_BENCH_PAUSE : constant := 16#0915#;
+         REPLY_OK       : constant := 16#F000#;
+         Pause_Ms       : constant := 400;
+         Plain_After_Ms : constant := 100;
+         Plain_Wait_Ms  : constant := 2_000;
+         M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+         Tag : CuBit.Messages.MessageTag;
+         R : IPC.Call_Result;
+         procedure Line (Text : String) is
+         begin
+            CuBit.Messages.debugPrint ("REFUSAL-BURST: " & Text & ASCII.LF);
+         end Line;
+      begin
+         M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         M.words (0) := Label;
+         if P.role = 3 then
+            CuBit.Waits.Sleep_Until ((Window_Start - 50) * 1_000);
+            M.tag.label := OP_BENCH_PAUSE;
+            M.words (0) := Pause_Ms;
+            Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
+            Line ((if Tag.label = REPLY_OK then "paused" else "FAIL pause"));
+         elsif P.role = 1 then
+            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            R := IPC.Call_With
+              (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms,
+               [IPC.Moved (CuBit.Handles.Startup.Endpoint_Named ("self"))], 0);
+            if not R.Answered and then not R.Sent_Taken
+              and then R.Received.Why = CuBit.Handles.ABI.Not_Accepted
+            then
+               Line ("refused label=" & Image (Label));
+            else
+               Line ("FAIL label=" & Image (Label) & " not refused");
+            end if;
+         else
+            CuBit.Waits.Sleep_Until ((Window_Start + Plain_After_Ms) * 1_000);
+            Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
+            Line ((if Tag.label = REPLY_OK then "plain answered" else "plain timed out"));
+         end if;
+      end;
       return;
    end if;
    Carry_Handle := P.handles = 1;

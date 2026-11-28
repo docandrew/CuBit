@@ -439,7 +439,7 @@ begin
             Delivered := Delivered
               and then capSubmit (Self, Sent, NO_COMPLETION_TOKEN)
               and then CuBit.Handles.IPC.Receive_Request (Kept, 0)
-                       not in 0 | Endpoint_ABI.Nothing
+                       not in 0 | Endpoint_ABI.Nothing | Endpoint_ABI.Refused
               and then Kept.tag.label = Probe_Label
               and then Kept.tag.protocol = Value
               and then Kept.tag.ipc = No_IPC_Flags;
@@ -484,15 +484,16 @@ begin
             Queued := capSubmit (Self, Pending, NO_COMPLETION_TOKEN);
             Check (Queued, "probe queued to itself (" & Name (P) & ")");
          end;
+         --  Refused, not Nothing: an argument error is not "nothing came".
          Check (CuBit.Kernel_Calls.Call
                   (CuBit.Kernel_ABI.Reply_Recv, 0, 0, 0, Pointers (P), 0, Endpoint_ABI.Now, 0)
-                  = Unsigned_64'Last,
+                  = Endpoint_ABI.Refused,
                 "receive into a " & Name (P) & " address refused");
          declare
             Kept : aliased Message := NULL_MESSAGE;
          begin
             Check (CuBit.Handles.IPC.Receive_Request (Kept, 0)
-                     not in 0 | Endpoint_ABI.Nothing
+                     not in 0 | Endpoint_ABI.Nothing | Endpoint_ABI.Refused
                    and then Kept.tag.label = Probe_Label,
                    "the refused message was kept (" & Name (P) & ")");
          end;

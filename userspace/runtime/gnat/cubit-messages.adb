@@ -176,10 +176,21 @@ package body CuBit.Messages is
    --  taken one process at a time, with queued messages, events and
    --  kernel notices in the mailbox's fair order.
 
+   --  The sender of what a receive took: a process, No_Process for the
+   --  kernel's notice or event, and No_Process too when nothing was received
+   --  (Nothing, Refused): no sender is ever built from those.
+   function Sender_Of (Result : Unsigned_64) return Process_ID is
+     (if Endpoint_ABI.Received (Result) then From_Word (Result) else No_Process);
+
    procedure receive (from : out Process_ID; msg : out Message) is
+      result : constant Unsigned_64 := CuBit.Handles.IPC.Receive_Request (msg, Wait_Forever);
    begin
-      from := From_Word (CuBit.Handles.IPC.Receive_Request (msg, Wait_Forever));
-      Answer_Stop (msg, from);
+      from := Sender_Of (result);
+      if Endpoint_ABI.Received (result) then
+         Answer_Stop (msg, from);
+      else
+         msg := NULL_MESSAGE;
+      end if;
    end receive;
 
    procedure receiveUntil
@@ -191,7 +202,7 @@ package body CuBit.Messages is
       result : constant Unsigned_64 :=
         CuBit.Handles.IPC.Receive_Request (msg, deadlineMs);
    begin
-      if result = Endpoint_ABI.Nothing then
+      if not Endpoint_ABI.Received (result) then
          from := No_Process;
          received := False;
       else
@@ -215,9 +226,15 @@ package body CuBit.Messages is
       from     : out Process_ID;
       msg      : in out Message)
    is
+      result : constant Unsigned_64 :=
+        CuBit.Handles.IPC.Reply_And_Receive (replyTo, replyMsg, msg);
    begin
-      from := From_Word (CuBit.Handles.IPC.Reply_And_Receive (replyTo, replyMsg, msg));
-      Answer_Stop (msg, from);
+      from := Sender_Of (result);
+      if Endpoint_ABI.Received (result) then
+         Answer_Stop (msg, from);
+      else
+         msg := NULL_MESSAGE;
+      end if;
    end replyWait;
 
    --  Requests only: never an event.
@@ -230,7 +247,7 @@ package body CuBit.Messages is
         CuBit.Handles.IPC.Receive_Request (msg, 0, Requests_Only => True);
    begin
       --  A request always has a sender (identity word nonzero).
-      found := ret /= Endpoint_ABI.Nothing and then ret /= 0;
+      found := Endpoint_ABI.Received (ret) and then ret /= 0;
       from := (if found then From_Word (ret) else No_Process);
    end Poll_Service_Request;
 
@@ -245,7 +262,7 @@ package body CuBit.Messages is
    begin
       --  found: a message with a sender. A kernel notice (sender word 0)
       --  is reported as before: not found, the message filled in.
-      found := ret /= Endpoint_ABI.Nothing and then ret /= 0;
+      found := Endpoint_ABI.Received (ret) and then ret /= 0;
       from := (if found then From_Word (ret) else No_Process);
       if found then
          Answer_Stop (msg, from);

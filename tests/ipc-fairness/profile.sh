@@ -32,12 +32,22 @@ done
 #  calibrated its clock (600 ms) by then; the window is five seconds.
 start=15000
 window=5000
+#  Each client: "label threads role handles" (role 0: call in a loop;
+#  refusal-burst's 1, 2, 3: see below).
 clients=()
 case $base in
     n1|n8|n30)
-        for ((i = 1; i <= ${base#n}; i++)); do clients+=("$i 1"); done ;;
+        for ((i = 1; i <= ${base#n}; i++)); do clients+=("$i 1 0 $handles"); done ;;
     big-small)
-        clients=("1 64" "2 1") ;;
+        clients=("1 64 0 $handles" "2 1 0 $handles") ;;
+    refusal-burst)
+        #  S2 review: the server (no receive capacity) is paused by label 1
+        #  (role 3) while 16 clients (role 1) each make one call moving a
+        #  handle, which it refuses, and then label 18 (role 2) one plain
+        #  call: the receive that refuses the 16 must still take it.
+        clients=("1 1 3 0")
+        for ((i = 2; i <= 17; i++)); do clients+=("$i 1 1 1"); done
+        clients+=("18 1 2 0") ;;
     *)
         echo "profile.sh: unknown case $case_name" >&2; exit 2 ;;
 esac
@@ -50,9 +60,9 @@ echo "(startup v1"
 echo "  (start \"logstore.svc\" (test-console approve-declared))"
 echo "  (start \"bench-ipc-server.app\")"
 for c in "${clients[@]}"; do
-    read -r label threads <<<"$c"
+    read -r label threads role h <<<"$c"
     t=0; [[ $traced == 1 && $label == 1 ]] && t=1
     echo "  (start \"fairness-client.app\" (trace approve-declared)"
-    echo "    (arguments (Fair_Parameters label => $label threads => $threads start => $start window => $window handles => $handles traced => $t)))"
+    echo "    (arguments (Fair_Parameters label => $label threads => $threads start => $start window => $window handles => $h traced => $t role => $role)))"
 done
 echo ")"

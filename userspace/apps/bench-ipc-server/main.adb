@@ -25,6 +25,9 @@ procedure main is
    --  then the receives declare no capacity, so the zero-handle round trip
    --  pays for no receive list (IPC revision 2, S2).
    OP_BENCH_ACCEPT      : constant Unsigned_32 := 16#0914#;
+   --  Answer, then take no request for words (0) milliseconds (callers
+   --  pile up at the endpoint: tests/ipc-fairness refusal-burst).
+   OP_BENCH_PAUSE       : constant Unsigned_32 := 16#0915#;
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
 
@@ -64,12 +67,21 @@ begin
    receive (from, msg);
 
    loop
+      --  A receive for ever returns with a request, an event or a kernel
+      --  notice, never with nothing (S2 review).
+      if msg.tag.label = 0 and then from = No_Process then
+         debugPrint ("BENCH: FAIL ipc receive woke with nothing" & LF);
+      end if;
       if msg.tag.label = OP_BENCH_ECHO then
          declare
             replyMsg : Message := makeReply (msg.words (0));
          begin
             replyWait (from, replyMsg, from, msg);
          end;
+      elsif msg.tag.label = OP_BENCH_PAUSE then
+         ret := reply (from, makeReply (msg.words (0)));
+         CuBit.Waits.Sleep_For (msg.words (0));
+         receive (from, msg);
       elsif msg.tag.label = OP_BENCH_ACCEPT then
          CuBit.Handles.IPC.Accept_Handles (1);
          declare

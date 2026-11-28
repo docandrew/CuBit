@@ -13,13 +13,18 @@
 # and hold histograms) when it closes (1; one client per run).
 (type Fair_Handles (range 0 1))
 (type Fair_Switch (range 0 1))
+# What the client does: 0 calls in a loop; the refusal-burst case's
+# 1 makes one call moving a handle the server refuses, 2 one plain call,
+# 3 pauses the server (tests/ipc-fairness/profile.sh).
+(type Fair_Role (range 0 3))
 (type Fair_Parameters (record
   (label Fair_Label)
   (threads Fair_Threads)
   (start Fair_Milliseconds)
   (window Fair_Milliseconds)
   (handles Fair_Handles)
-  (traced Fair_Switch)))
+  (traced Fair_Switch)
+  (role Fair_Role)))
 (Executable_Manifest
   identity => "com.cubit.bench.fairness.client"
   version => "1"

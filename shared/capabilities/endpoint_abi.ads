@@ -74,8 +74,20 @@ package Endpoint_ABI with Pure, SPARK_Mode is
    Save_Current  : constant := 2 ** 2;   --  set the current reply aside
    Known_Flags   : constant := Saved_Reply + Requests_Only + Save_Current;
 
-   --  REPLY_RECV with a receive: nothing came before the deadline.
+   --  REPLY_RECV with a receive: nothing came before the deadline (or
+   --  the receiving process is ending). A Forever receive returns only
+   --  with something received.
    Nothing : constant Unsigned_64 := Unsigned_64'Last;
+   --  REPLY_RECV refused its arguments (unknown flags, an address the
+   --  caller may not write, a malformed list, Save_Current with a reply
+   --  or a receive): nothing was answered or received.
+   Refused : constant Unsigned_64 := Unsigned_64'Last - 1;
+
+   --  A receive's result names something received: a sender's identity
+   --  word, or 0 (the kernel's notice or event). Nothing and Refused name
+   --  no sender, and no word at or above Refused is an identity.
+   function Received (Result : Unsigned_64) return Boolean is
+     (Result < Refused);
 
    --  SEND's results.
    Not_Delivered  : constant Unsigned_64 := 0;

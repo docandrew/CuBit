@@ -459,7 +459,7 @@ package body CuBit.Handles.IPC is
       Result := K.Call (K.Reply_Recv, Target, Answer_At, 0, Msg_At,
                         Address_Word (Raw'Address), Deadline_Us, Flags);
       Count := List.Header (ABI.Received_Count);
-      if Result /= EP.Nothing and then Count in 1 .. Max_Message_Handles then
+      if EP.Received (Result) and then Count in 1 .. Max_Message_Handles then
          Arrivals.Count := Handle_Count (Count);
          Arrivals.Words := List.Words;
          Arrivals.From := Result;

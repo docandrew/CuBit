@@ -111,6 +111,12 @@ begin
    Result := CuBit.Handles.IPC.Receive_Request (M, Started + Expiry_Ms);
    Check (Result = Endpoint_ABI.Nothing and then CuBit.Monotonic.Milliseconds >= Started + Expiry_Ms,
           "a receive deadline expires");
+   --  An argument error (a requests-only receive must be a look) is
+   --  Refused, never Nothing, and names no sender (S2 review).
+   Result := CuBit.Handles.IPC.Receive_Request
+     (M, CuBit.Monotonic.Milliseconds + Expiry_Ms, Requests_Only => True);
+   Check (Result = Endpoint_ABI.Refused and then not Endpoint_ABI.Received (Result),
+          "a receive's refused arguments answer Refused");
    Started := CuBit.Monotonic.Milliseconds;
    Check (CuBit.Waits.Wait (W.Ready_Sources, Started + Expiry_Ms) = W.Ready_Deadline
           and then CuBit.Monotonic.Milliseconds >= Started + Expiry_Ms,

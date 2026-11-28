@@ -286,7 +286,8 @@ package Process.IPC is
     -- Reply then receive in one syscall; each operation has its own
     -- mailbox-locked publication boundary (not one atomic transaction).
     -- Replies to replyTo, then blocks receiving the next message, as
-    -- receiveRequest (capacity, page, count) does. With a caller waiting
+    -- receiveRequest (capacity, page, count) does: received is False only
+    -- when the receiving process is ending. With a caller waiting
     -- on this CPU and nothing else pending, the reply switches to it
     -- directly (IPC-003).
     -- @param replyTo  - PID to reply to
@@ -300,7 +301,8 @@ package Process.IPC is
                          page     : in  System.Address;
                          from     : out ProcessID;
                          msg      : out Message;
-                         count    : out Capability_Transfer.Handle_Count);
+                         count    : out Capability_Transfer.Handle_Count;
+                         received : out Boolean);
 
 
     ---------------------------------------------------------------------------

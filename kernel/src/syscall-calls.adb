@@ -523,12 +523,12 @@ package body Syscall.Calls is
         if (arg6 and not Unsigned_64 (EP.Known_Flags)) /= 0
           or else (serviceOnly and then arg5 /= EP.Now)
         then
-            retval := reterr;
+            retval := EP.Refused;
             return;
         end if;
         if (arg6 and EP.Save_Current) /= 0 then
             if replying or else receiving then
-                retval := reterr;
+                retval := EP.Refused;
             else
                 saveCurrent (callerPID, retval);
             end if;
@@ -538,12 +538,12 @@ package body Syscall.Calls is
         -- consumed: a request is taken only when it can be delivered.
         if receiving then
             if not Process.User_Memory.Message_Writable (callerPID, arg3) then
-                retval := reterr;
+                retval := EP.Refused;
                 return;
             end if;
             receiveCapacity (callerPID, arg4, capacity, ok);
             if not ok then
-                retval := reterr;
+                retval := EP.Refused;
                 return;
             end if;
         else
@@ -557,7 +557,7 @@ package body Syscall.Calls is
             else
                 Process.User_Memory.Read_Message (callerPID, arg1, replyMsg, ok);
                 if not ok then
-                    retval := reterr;
+                    retval := EP.Refused;
                     return;
                 end if;
                 if saved then
@@ -569,10 +569,11 @@ package body Syscall.Calls is
                       (replyTo  => Process.processOfIdentity (Process_Identities.From_Word (arg0)),
                        replyMsg => replyMsg, capacity => capacity,
                        page     => Process.threadtab (me).recvPage,
-                       from => from, msg => msg, count => count);
+                       from => from, msg => msg, count => count, received => received);
                     Process.User_Memory.Write_Message (callerPID, arg3, msg, ok);
                     writeReceived (callerPID, arg4, count);
-                    retval := (if ok then identityWord (from) else reterr);
+                    retval := (if not received then Endpoint_ABI.Nothing
+                               elsif ok then identityWord (from) else EP.Refused);
                     return;
                 else
                     retval := Process.IPC.reply
@@ -593,7 +594,7 @@ package body Syscall.Calls is
         if received then
             Process.User_Memory.Write_Message (callerPID, arg3, msg, ok);
             writeReceived (callerPID, arg4, count);
-            retval := (if ok then identityWord (from) else reterr);
+            retval := (if ok then identityWord (from) else EP.Refused);
         else
             -- Nothing came: the request is the null message (the runtime
             -- does not clear it first, so a receive stays a bare call).

@@ -260,7 +260,7 @@ package body CuBit.Libc_Streams is
         (K.Reply_Recv, 0, 0, 0, Unsigned_64 (To_Integer (M'Address)), 0, Endpoint_ABI.Now, 0);
       Ignore : Interfaces.C.int;
    begin
-      if From = Endpoint_ABI.Nothing or else (From = 0 and then M.Label = 0) then
+      if not Endpoint_ABI.Received (From) or else (From = 0 and then M.Label = 0) then
          return;
       elsif From = 0 and then (M.Label = CuBit.Child_Exits.Event_Label
                                or else M.Label = CuBit.Child_Exits.Notice_Label
