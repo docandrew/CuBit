@@ -3,7 +3,6 @@ with Ada.Calendar.Formatting;
 with Ada.Command_Line;
 with Ada.Containers.Indefinite_Vectors;
 with Ada.Directories;
-with Ada.Environment_Variables;
 with Ada.Exceptions;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
@@ -361,21 +360,26 @@ procedure Main is
    --  The sign step (Build_Signing): the program's executable is replaced,
    --  in the products and the deliverables, by the same bytes signed. Not
    --  a cached step: the private key is never an input the store records,
-   --  and signing (one SHA-384 and one ECDSA signature) costs little.
+   --  and signing (one SHA-384 and one ECDSA signature) costs little, so
+   --  every build signs with its own key and no CA's output answers for
+   --  another's (BUILD-023). The signed file is made in a work directory
+   --  of this process's own: a name every build shares (TMPDIR and the
+   --  unsigned digest) let two builds signing one program with different
+   --  keys delete, or store, each other's signed file.
+   Signed_Name : constant String := "signed";
    procedure Sign (Store : Build_Store.Store; Directory : String; Products : in out Build_Ada_Programs.Report) is
-      Temporary_Root : constant String :=
-        (if Ada.Environment_Variables.Exists ("TMPDIR") then Ada.Environment_Variables.Value ("TMPDIR") else "/tmp");
    begin
       for D of Products.Deliverables loop
          if D.Kind = Storehouse.Executable_File then
             declare
                Unsigned : constant Storehouse.Digest := D.Identity;
-               Signed_File : constant String := Temporary_Root / ("ccl-build-signed-" & Storehouse.Hex.Image (Unsigned));
+               Work : constant String := Store.New_Work;
+               Signed_File : constant String := Work / Signed_Name;
                Signed : Storehouse.Digest;
             begin
                Build_Signing.Sign (Directory, Store.Path_Of (D.Kind, Unsigned), Signed_File);
                Store.Put_File (Signed_File, Storehouse.Executable_File, Signed);
-               Ada.Directories.Delete_File (Signed_File);
+               Build_Store.Remove (Work);
                D.Identity := Signed;
                for P of Products.Products loop
                   if P.Kind = Storehouse.Executable_File and then P.Identity = Unsigned then

@@ -1239,6 +1239,27 @@ make -C kernel world
 bash tests/noop-rebuild/run.sh
 ```
 
+## signing CA change: no output signed under one CA answers for another (BUILD-023)
+
+After a build signed with one CA, a build signed with another signs every
+program again under the new one. sign-programs: a program staged in
+isodir/boot and signed there under CA A (its copy is made again only when
+its source changes) is signed again under CA B when the sign step's record
+shows it is the step's own, unchanged output; a file signed under another
+CA that the step never signed, or replaced since, is still refused.
+signing-ca: ccl-build with key A, then B, then both at once, on one
+Storehouse and one TMPDIR: each output verifies under its own CA. Failed
+before: sign-programs refused its own A-signed copy with UNTRUSTED_BUILDER
+(NO_ANCHOR); concurrent ccl-build runs shared one signed-file name in
+TMPDIR, and about one build in eight failed or could store the other key's
+signature.
+
+```sh
+make -C kernel ccl-build ccl-sign user_runtime ccl-manifest
+bash tests/sign-programs/ca-change.sh
+bash tests/ccl-build/signing-ca.sh
+```
+
 ## screen-settle: a key's result is on the screen within 0.5 s (BUG-007)
 
 After a held Super, then one key at a time (Esc, Super, Shift+F10, Down,

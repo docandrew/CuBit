@@ -8,7 +8,13 @@ trusted base, is left out by --exclude):
 
 1. a file already signed must verify under the signing directory's CA
    (ccl-sign verify); one signed by anything else, or damaged, stops the
-   build. Signed and without debug information: nothing to do.
+   build. Signed and without debug information: nothing to do. The one
+   exception is this step's own output under the CA the directory was
+   signed for before (BUILD-023): a staged copy is made again only when
+   its source changes, so after CUBIT_SIGNING names another CA the files
+   this step signed or verified stay signed under the earlier one. A file
+   whose stat and SHA-256 still match the earlier CA's record (below) is
+   such a file: its envelope is dropped and it is signed again, as in 2.
 2. otherwise its debug information goes to the host debug directory by
    GNU build-id (tools/image_debug.py, as image staging always did), and
    the stripped program is signed in place with ccl-sign: signing is the
@@ -27,7 +33,9 @@ matches its record under the same CA and tool holds the bytes that were
 verified, so it is counted as already signed without reading it; anything
 else (a new or rewritten file, another CA, a rebuilt ccl-sign) goes through
 the full check above. The change time cannot be set back from user space,
-so a rewrite that restores the modification time is still seen.
+so a rewrite that restores the modification time is still seen. The record
+made under another CA or tool is kept only to recognise this step's own
+output (the exception in 1); it never counts a file as signed.
 """
 import argparse
 import hashlib
@@ -69,10 +77,16 @@ class Verified:
         self.key = {"anchor_sha256": file_digest(signing / CA_CERTIFICATE),
                     "tool_sha256": file_digest(tool)}
         self.before = {}
+        # The record made under another key: what this step signed or
+        # verified then, under the CA (or tool) it was given then.
+        self.earlier = {}
         try:
             document = json.loads(self.path.read_text())
-            if document.get("format") == VERIFIED_FORMAT and document.get("key") == self.key:
-                self.before = document.get("directories", {})
+            if document.get("format") == VERIFIED_FORMAT:
+                if document.get("key") == self.key:
+                    self.before = document.get("directories", {})
+                else:
+                    self.earlier = document.get("directories", {})
         except (OSError, ValueError):
             pass
         self.after = {}
@@ -84,6 +98,13 @@ class Verified:
             return None
         self.note(directory, path, entry["sha256"], entry["program"])
         return entry["program"]
+
+    def signed_here_before(self, directory, path, sha256):
+        """Whether the file, byte for byte and unchanged on disk since, is one
+        this step signed or verified under the earlier record's key."""
+        entry = self.earlier.get(str(directory), {}).get(path.name)
+        return (entry is not None and entry.get("program") is True
+                and entry.get("stat") == stat_key(path) and entry.get("sha256") == sha256)
 
     def note(self, directory, path, sha256=None, program=True):
         self.after.setdefault(str(directory), {})[path.name] = {
@@ -115,14 +136,18 @@ def sign_directory(directory, signing, tool, debug_dir, exclude, verified):
             verified.note(directory, path, hashlib.sha256(data).hexdigest(), program=False)
             continue
         if payload is not None:
+            sha256 = hashlib.sha256(data).hexdigest()
             verdict = run([tool, "verify", "--anchor", signing / CA_CERTIFICATE, path])
-            if verdict.returncode:
+            if verdict.returncode == 0:
+                if image_debug.debug_bytes(payload) == 0:
+                    verified.note(directory, path, sha256)
+                    kept += 1
+                    continue
+            elif verified.signed_here_before(directory, path, sha256):
+                print(f"sign_programs: {path} was signed here under another CA; signing it again")
+            else:
                 raise SystemExit(f"sign_programs: {path} carries a signature that does not verify under "
                                  f"{signing / CA_CERTIFICATE}: {verdict.stdout.strip() or verdict.stderr.strip()}")
-            if image_debug.debug_bytes(payload) == 0:
-                verified.note(directory, path, hashlib.sha256(data).hexdigest())
-                kept += 1
-                continue
             data = payload
         stripped = splitter.split(path.name, data)
         pending = path.with_name(f".{path.name}.unsigned.{os.getpid()}")
