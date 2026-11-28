@@ -933,6 +933,15 @@ package Process is
         recvCapacity        : Natural range 0 .. 64 := 0;
         recvPage            : System.Address := System.Null_Address;
         recvCount           : Natural range 0 .. 64 := 0;
+        -- Slots this thread holds reserved in its process's capability
+        -- table (Capability_Tables.Reserve, review N4) for the handles a
+        -- request or a reply brings it: set to the capacity its receive or
+        -- call declares (when that declares any), used up by the meetings
+        -- that bring handles, kept between receives so a server's steady
+        -- receive costs no table work, and given back when it exits.
+        -- Protected by its process's mailbox lock, changed with its table
+        -- lock held too.
+        heldSlots           : Natural range 0 .. 64 := 0;
     end record;
 
     type Process is

@@ -355,6 +355,78 @@ procedure Main is
    end Test_Iteration_And_Words;
 
    ---------------------------------------------------------------------------
+   -- Reservations (IPC revision 2 S2, review N4): a receive's declared
+   -- capacity is set aside before it blocks; nothing else takes it, and
+   -- the inserts into it need no page.
+   procedure Test_Reservations is
+      T  : Table;
+      H  : Handle;
+      R  : Insert_Result;
+      St : Reserve_Status;
+   begin
+      Section ("reservations");
+      Configure (T, Owner_A, (Kind => Bounded, Most => 70));
+      Reserve (T, 3, St);
+      Check (St = Held and then Reserved (T) = 3, "reserve 3: held");
+      Check (Live_Count (T) = 0 and then High_Water (T) = 0 and then Pages_Held (T) = 2,
+             "the table grew for them; nothing opened");
+      -- The other 61 never-used slots of the leaf are free room; the 62nd
+      -- ordinary insert would take a reserved slot, so it grows instead.
+      for I in 1 .. 61 loop
+         Open (T, Unsigned_64 (I), H, "ordinary insert past the reservation");
+      end loop;
+      Check (Pages_Held (T) = 2, "61 inserts fit beside the 3 reserved");
+      Fake_Pages.Set_Budget (0);
+      Insert (T, Item (62), R);
+      Fake_Pages.Clear_Budget;
+      Check (R.Status = Out_Of_Memory, "an ordinary insert never takes a reserved slot");
+      Fake_Pages.Set_Budget (0);
+      for I in 1 .. 3 loop
+         Insert_Reserved (T, Item (100 + Unsigned_64 (I)), R);
+         Check (R.Status = Opened, "reserved insert opens with no page available");
+      end loop;
+      Fake_Pages.Clear_Budget;
+      Check (Reserved (T) = 0 and then Live_Count (T) = 64 and then Pages_Held (T) = 2,
+             "the reservation is used up; no page was taken");
+      -- The limit counts reserved slots.
+      Reserve (T, 6, St);
+      Check (St = Held and then Pages_Held (T) = 3, "reserve 6: one more leaf");
+      Reserve (T, 1, St);
+      Check (St = Past_Limit and then Reserved (T) = 6, "past the limit: nothing reserved");
+      Insert (T, Item (200), R);
+      Check (R.Status = Limit_Reached, "an insert counts the reserved slots against the limit");
+      Unreserve (T, 6);
+      Check (Reserved (T) = 0, "unreserved");
+      Open (T, 201, H, "room again once given back");
+      -- No memory for the growth: nothing reserved, the table is as it was.
+      Fake_Pages.Set_Budget (0);
+      Reserve (T, 5, St);
+      Fake_Pages.Clear_Budget;
+      Check (St = Held, "5 fit in the held leaf");
+      Unreserve (T, 5);
+      Fake_Pages.Set_Budget (0);
+      Reserve (T, 64, St);
+      Fake_Pages.Clear_Budget;
+      Check (St = Past_Limit, "64 more pass the limit of 70");
+      Release_All (T);
+      Check (Is_Empty (T) and then Reserved (T) = 0 and then Fake_Pages.Held (Owner_A) = 0,
+             "release ends every reservation and returns every page");
+
+      Configure (T, Owner_A, Kernel_Limit_Handles);
+      Fake_Pages.Set_Budget (1);
+      Reserve (T, 1, St);
+      Fake_Pages.Clear_Budget;
+      Check (St = No_Memory and then Reserved (T) = 0, "no leaf page: No_Memory, nothing reserved");
+      Reserve (T, Max_Slots, St);
+      Check (St = Held and then Natural (Pages_Held (T)) = 1 + Small_Leaves,
+             "the whole capacity reserved");
+      Insert (T, Item (1), R);
+      Check (R.Status = Table_Full, "an insert beside a full reservation: Table_Full");
+      Release_All (T);
+      Check (Fake_Pages.Held (Owner_A) = 0, "every page returned");
+   end Test_Reservations;
+
+   ---------------------------------------------------------------------------
    procedure Small_Differential is new Differential (Small, Item, Id_Of);
 
    Seeds : constant array (1 .. 4) of Unsigned_64 :=
@@ -370,6 +442,7 @@ begin
    Test_Allocator_Failure;
    Test_Release_And_Restart;
    Test_Iteration_And_Words;
+   Test_Reservations;
    for I in Seeds'Range loop
       Small_Differential (Seeds (I), 50_000, Owner_B + Unsigned_64 (I),
                           "small seed" & I'Image);

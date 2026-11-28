@@ -188,7 +188,8 @@ package body Capability_Transfer.Moves with SPARK_Mode is
                 and then Distinct (Handles, N)
                 and then (for all K in 1 .. N =>
                             Tables.Check (T, Handles (K)) = Tables.Current),
-        Post => Tables.Valid (T)
+        Post => Tables.Reserved (T) = Tables.Reserved (T)'Old
+                and then Tables.Valid (T)
                 and then Natural (Tables.Live_Count (T)) =
                          Natural (Tables.Live_Count (T)'Old) - N
                 and then (for all S in Tables.Slot_Index =>
@@ -202,6 +203,7 @@ package body Capability_Transfer.Moves with SPARK_Mode is
     begin
         for K in 1 .. N loop
             pragma Loop_Invariant (Tables.Valid (T));
+            pragma Loop_Invariant (Tables.Reserved (T) = Tables.Reserved (T)'Loop_Entry);
             pragma Loop_Invariant
               (Natural (Tables.Live_Count (T)) = Natural (Old_Live) - (K - 1));
             pragma Loop_Invariant
@@ -216,13 +218,15 @@ package body Capability_Transfer.Moves with SPARK_Mode is
     end Roll_Back;
 
     procedure Install_All
-      (T       : in out Tables.Table;
-       Items   : Bundle;
-       Handles : out Handle_Array;
-       Result  : out Install_Result)
+      (T        : in out Tables.Table;
+       Items    : Bundle;
+       Handles  : out Handle_Array;
+       Result   : out Install_Result;
+       Reserved : Boolean := False)
     is
         Old_Model : constant Tables.Model_Array := Tables.Model (T) with Ghost;
         Old_Live  : constant Tables.Slot_Count := Tables.Live_Count (T) with Ghost;
+        Old_Held  : constant Tables.Slot_Count := Tables.Reserved (T) with Ghost;
         Inserted  : Tables.Insert_Result;
     begin
         Handles := [others => No_Handle_Value];
@@ -230,6 +234,9 @@ package body Capability_Transfer.Moves with SPARK_Mode is
         for K in 1 .. Items.Count loop
             pragma Loop_Invariant (Tables.Valid (T));
             pragma Loop_Invariant (Result.Status = Installed);
+            pragma Loop_Invariant
+              (Natural (Tables.Reserved (T)) =
+               Natural (Old_Held) - (if Reserved then K - 1 else 0));
             pragma Loop_Invariant (Live_Kept (Old_Model, Tables.Model (T)));
             pragma Loop_Invariant
               (Natural (Tables.Live_Count (T)) = Natural (Old_Live) + (K - 1));
@@ -246,7 +253,11 @@ package body Capability_Transfer.Moves with SPARK_Mode is
                      Before (Tables.Slot_Of (Handles (J))) =
                      Tables.Entry_Of (T, Tables.Slot_Of (Handles (J)))
                      and then Before (Tables.Slot_Of (Handles (J))).Item = Items.Items (J));
-                Tables.Insert (T, Items.Items (K), Inserted);
+                if Reserved then
+                    Tables.Insert_Reserved (T, Items.Items (K), Inserted);
+                else
+                    Tables.Insert (T, Items.Items (K), Inserted);
+                end if;
                 if Inserted.Status = Tables.Opened then
                     pragma Assert
                       (for all J in 1 .. K - 1 =>
@@ -275,6 +286,7 @@ package body Capability_Transfer.Moves with SPARK_Mode is
                     Before_Roll : constant Tables.Model_Array := Tables.Model (T) with Ghost;
                 begin
                     pragma Assert (Live_Kept (Old_Model, Before_Roll));
+                    pragma Assert (not Reserved);
                     Roll_Back (T, Handles, K - 1);
                     pragma Assert
                       (for all S in Tables.Slot_Index =>
@@ -308,7 +320,8 @@ package body Capability_Transfer.Moves with SPARK_Mode is
        N        : Handle_Count;
        Handles  : out Handle_Array;
        Items    : out Bundle;
-       Result   : out Direct_Result)
+       Result   : out Direct_Result;
+       Reserved : Boolean := False)
     is
         Checked   : constant Check_Result := Check_Batch (From, Entries, N);
         Installed : Install_Result;
@@ -321,7 +334,7 @@ package body Capability_Transfer.Moves with SPARK_Mode is
             return;
         end if;
         Collect (From, Entries, N, Items);
-        Install_All (To, Items, Handles, Installed);
+        Install_All (To, Items, Handles, Installed, Reserved);
         if Installed.Status = Refused then
             Result := (Status => Target_Refused, Target_Why => Installed.Why);
             return;

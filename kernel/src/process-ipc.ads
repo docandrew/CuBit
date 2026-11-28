@@ -109,6 +109,21 @@ package Process.IPC is
                                   vector : Device_Vector_ABI.Device_Vector);
 
     ---------------------------------------------------------------------------
+    -- holdSlots (review N4: receive capacity is a reservation)
+    -- The calling thread's reserved slots (heldSlots) become capacity, so
+    -- every handle a meeting brings it within capacity has a slot that
+    -- nobody else can take and that needs no allocation: its table grows
+    -- now, by its own act, before it blocks. Nothing to do when they are
+    -- already that many (a server's steady receive takes no lock here).
+    -- held False: the table could not set them aside (why: Limit_Reached,
+    -- Table_Full or Out_Of_Memory) and the thread holds what it held.
+    -- Caller holds no IPC lock.
+    ---------------------------------------------------------------------------
+    procedure holdSlots (capacity : Capability_Transfer.Handle_Count;
+                         held     : out Boolean;
+                         why      : out Unsigned_64);
+
+    ---------------------------------------------------------------------------
     -- receiveRequest (REPLY_RECV's receive, IPC revision 2 S2)
     -- Take one item, fairly between the default endpoint's waiting callers
     -- (each process in turn, Endpoints), queued messages, the IRQ doorbell

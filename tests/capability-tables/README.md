@@ -21,7 +21,7 @@ double or foreign releases.
 
 ## Proved
 
-GNATprove level 2 (`-u test_tables.ads`, both instances): 511 checks, none
+GNATprove level 2 (`-u test_tables.ads`, both instances): 641 checks, none
 unproved, none justified, no `pragma Assume` (level 1 leaves 2 assertions). The table
 invariant `Valid` holds after every operation. Properties:
 
@@ -41,8 +41,16 @@ invariant `Valid` holds after every operation. Properties:
   change nothing, including the pages held.
 - Growth, close and revoke preserve every other entry (frame conditions
   over a ghost model of all slots).
-- Pages: `Pages_Held` = directory + leaves held, every held leaf is dense
-  (no leaf held before it is needed), and `Release_All` returns every page.
+- Pages: `Pages_Held` = directory + leaves held, and `Release_All` returns
+  every page.
+- Reservations (IPC revision 2 S2, review N4): `Reserve` sets slots aside,
+  growing the table first; the reserved slots are never-used slots of the
+  leaves held, and with the live entries they never pass the limit.
+  `Insert_Reserved` always opens and allocates nothing; `Insert` never uses
+  a reserved slot (it counts them against the limit and grows past them);
+  `Insert`, `Close`, `Revoke` and `Bind` leave the reservation as it was;
+  `Release_All` ends it. (A leaf may now be held before it is used: a
+  reservation given back leaves it held for later inserts.)
   SPARK ownership proves no page pointer is dropped or duplicated.
 - `From_Word (W)` decodes every word, and `To_Word (From_Word (W)) = W`.
 
@@ -63,7 +71,10 @@ stale after reuse, LRF order, generation retirement (also by revocation),
 limit and refusal, capacity under `Kernel_Limit`, allocator refusal at the
 directory, at a leaf and at the second leaf (table and pages unchanged), a
 free slot needing no memory, release on exit and a new incarnation,
-iteration, handle words; then four randomized differential runs (fixed
+iteration, handle words, reservations (an ordinary insert refused rather
+than taking a reserved slot, reserved inserts with no page available, the
+limit counting reserved slots, `No_Memory`, the whole capacity reserved);
+then four randomized differential runs (fixed
 seeds, 50,000 operations each) against an independent reference model,
 comparing every result and every slot after each operation, with injected
 allocation failures and random limit changes.

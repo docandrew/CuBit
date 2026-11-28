@@ -364,6 +364,7 @@ is
                   and then T.Free_Head = T.Free_Head'Old
                   and then T.Free_Tail = T.Free_Tail'Old
                   and then T.Charged = T.Charged'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -385,6 +386,7 @@ is
                   and then T.Live = T.Live'Old
                   and then T.Free_Head = T.Free_Head'Old
                   and then T.Free_Tail = T.Free_Tail'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -452,6 +454,7 @@ is
         T.Free_Head := No_Link;
         T.Free_Tail := No_Link;
         T.Charged := 0;
+        T.Reserved := 0;
     end Clear;
 
     procedure Configure
@@ -495,12 +498,14 @@ is
     with
         Global => null,
         Pre    => Valid (T) and then T.Free_Head /= No_Link
-                  and then T.Live < Bound (T.Limit),
+                  and then Natural (T.Live) + Natural (T.Reserved) < Natural (Bound (T.Limit)),
         Post   => Opened_Into (Model (T)'Old, Model (T), S, Item)
                   and then Valid (T)
                   and then T.Live = T.Live'Old + 1
                   and then T.High_Water = T.High_Water'Old
                   and then T.Charged = T.Charged'Old
+                  and then T.Leaves = T.Leaves'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -558,11 +563,16 @@ is
        Grown_Or_Fits : out Boolean)
     with
         Pre    => Valid (T) and then T.Free_Head = No_Link
-                  and then T.High_Water < Max_Slots
-                  and then T.Live < Bound (T.Limit),
+                  and then Natural (T.High_Water) + Natural (T.Reserved) < Natural (Max_Slots)
+                  and then Natural (T.Live) + Natural (T.Reserved) < Natural (Bound (T.Limit)),
         Post   => Fresh_Done (T, Item, S, Grown_Or_Fits, Model (T)'Old,
                     T.High_Water'Old, T.Live'Old, T.Charged'Old)
                   and then Valid (T)
+                  and then T.Reserved = T.Reserved'Old
+                  -- Room past the reserved slots: no page is needed.
+                  and then (if Natural (T.High_Water'Old) + Natural (T.Reserved)
+                               < Natural (T.Leaves'Old) * Entries_Per_Leaf
+                            then Grown_Or_Fits and then T.Charged = T.Charged'Old)
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -574,7 +584,9 @@ is
     begin
         S := T.High_Water;
         Grown_Or_Fits := True;
-        if S = T.Leaves * Entries_Per_Leaf then
+        -- The slots past the high-water mark up to the reserved count are
+        -- set aside; an insert needs room beyond them.
+        if Natural (S) + Natural (T.Reserved) = Natural (T.Leaves) * Entries_Per_Leaf then
             Grow (T, Grown_Or_Fits);
             if not Grown_Or_Fits then
                 Lemma_Count_Frame (Old_Model, Model (T), T.High_Water);
@@ -603,17 +615,17 @@ is
         S  : Slot_Index;
         OK : Boolean;
     begin
-        if At_Limit (T.Limit, T.Live) then
+        if At_Limit (T.Limit, T.Live, T.Reserved) then
             Result := (Status => Limit_Reached);
-        elsif T.Live >= Bound (T.Limit) then
-            -- Every slot of the capacity is live (Kernel_Limit, or a bound
-            -- above the capacity).
+        elsif Natural (T.Live) + Natural (T.Reserved) >= Natural (Bound (T.Limit)) then
+            -- Every slot of the capacity is live or reserved (Kernel_Limit,
+            -- or a bound above the capacity).
             Result := (Status => Table_Full);
         elsif T.Free_Head /= No_Link then
             Insert_Reused (T, Item, S);
             Result := (Status        => Opened,
                        Opened_Handle => Handle_For (S, Entry_Of (T, S).Gen));
-        elsif T.High_Water < Max_Slots then
+        elsif Natural (T.High_Water) + Natural (T.Reserved) < Natural (Max_Slots) then
             Insert_Fresh (T, Item, S, OK);
             if OK then
                 Result := (Status        => Opened,
@@ -625,6 +637,69 @@ is
             Result := (Status => Table_Full);
         end if;
     end Insert;
+
+    procedure Insert_Reserved
+      (T : in out Table; Item : Element; Result : out Insert_Result)
+    is
+        S  : Slot_Index;
+        OK : Boolean;
+    begin
+        -- The reserved slot is handed over first: the insert then finds
+        -- room past the reservations that remain (no page) and the limit
+        -- not reached.
+        T.Reserved := T.Reserved - 1;
+        if T.Free_Head /= No_Link then
+            Insert_Reused (T, Item, S);
+        else
+            Insert_Fresh (T, Item, S, OK);
+            pragma Assert (OK);
+        end if;
+        Result := (Status        => Opened,
+                   Opened_Handle => Handle_For (S, Entry_Of (T, S).Gen));
+    end Insert_Reserved;
+
+    procedure Reserve (T : in out Table; N : Slot_Count; Status : out Reserve_Status) is
+        Grown : Boolean;
+    begin
+        if Natural (T.Live) + Natural (T.Reserved) + Natural (N) > Natural (Bound (T.Limit)) then
+            Status := Past_Limit;
+            return;
+        elsif Natural (T.High_Water) + Natural (T.Reserved) + Natural (N) > Natural (Max_Slots) then
+            Status := No_Room;
+            return;
+        end if;
+        while Natural (T.High_Water) + Natural (T.Reserved) + Natural (N)
+              > Natural (T.Leaves) * Entries_Per_Leaf
+        loop
+            pragma Loop_Invariant (Valid (T));
+            pragma Loop_Invariant (Model (T) = Model (T)'Loop_Entry);
+            pragma Loop_Invariant (T.Live = T.Live'Loop_Entry);
+            pragma Loop_Invariant (T.High_Water = T.High_Water'Loop_Entry);
+            pragma Loop_Invariant (T.Reserved = T.Reserved'Loop_Entry);
+            pragma Loop_Invariant (T.Charged >= T.Charged'Loop_Entry);
+            pragma Loop_Invariant (T.Owner = T.Owner'Loop_Entry);
+            pragma Loop_Invariant (T.Limit = T.Limit'Loop_Entry);
+            pragma Loop_Invariant (T.Free_Head = T.Free_Head'Loop_Entry);
+            pragma Loop_Invariant (T.Free_Tail = T.Free_Tail'Loop_Entry);
+            declare
+                Before : constant Model_Array := Model (T) with Ghost;
+            begin
+                Grow (T, Grown);
+                Lemma_Count_Frame (Before, Model (T), T.High_Water);
+            end;
+            if not Grown then
+                Status := No_Memory;
+                return;
+            end if;
+        end loop;
+        T.Reserved := T.Reserved + N;
+        Status := Held;
+    end Reserve;
+
+    procedure Unreserve (T : in out Table; N : Slot_Count) is
+    begin
+        T.Reserved := T.Reserved - N;
+    end Unreserve;
 
     -- Vacate a live slot whose generation can advance: append it to the FIFO
     -- so it is reused after every slot freed before it.
@@ -640,6 +715,7 @@ is
                   and then T.Live = T.Live'Old - 1
                   and then T.High_Water = T.High_Water'Old
                   and then T.Charged = T.Charged'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -697,6 +773,7 @@ is
                   and then T.Live = T.Live'Old - 1
                   and then T.High_Water = T.High_Water'Old
                   and then T.Charged = T.Charged'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -728,6 +805,7 @@ is
                     Model (T)'Old, Check (T, H)'Old, Live_Count (T)'Old,
                     High_Water (T)'Old, Pages_Held (T)'Old,
                     Owner (T)'Old, Limit (T)'Old)
+                  and then T.Reserved = T.Reserved'Old
                   and then Valid (T);
 
     procedure Vacate
@@ -809,6 +887,7 @@ is
         T.Free_Head  := No_Link;
         T.Free_Tail  := No_Link;
         T.Charged    := 0;
+        T.Reserved   := 0;
     end Release_All;
 
 end Capability_Tables;

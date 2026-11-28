@@ -51,6 +51,11 @@ GNATprove level 2 (`-u test_transfer.ads -u capability_transfer.adb
   the sender's count fell by the moves; every capability arrived in its own
   slot, current, in entry order, and the receiver's count rose by the list's.
 - `Install_All` never disturbs a live entry.
+- Into a reservation (`Reserved => True`, review N4: the receive's declared
+  capacity, held with `Capability_Tables.Reserve` before it blocked): the
+  target never refuses (no allocation, no limit), and the reservation falls
+  by exactly the handles that came; a refused entry leaves it whole. Without
+  it, the reservation is untouched.
 - A meeting (`Message_Path.Meet`): met, each moved handle is in exactly one
   table, the receiver's; refused, nothing arrived. Before it another thread of
   the sender may close or bind the handle or receive a new one: the meeting

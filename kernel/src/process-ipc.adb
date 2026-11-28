@@ -1038,6 +1038,61 @@ package body Process.IPC is
         end if;
     end takeHandoffOrWork;
 
+    -- tid's reserved slots become capacity. Caller holds
+    -- mailtab(processOf (tid)).lock.
+    procedure setHeldLocked (tid : ThreadID; capacity : Capability_Transfer.Handle_Count;
+                             held : out Boolean; why : out Unsigned_64) is
+        pid : constant ProcessID := processOf (tid);
+        have : constant Natural := threadtab (tid).heldSlots;
+        status : Process_Capabilities.Tables.Reserve_Status;
+        use type Process_Capabilities.Tables.Reserve_Status;
+    begin
+        held := True;
+        why := 0;
+        if have = capacity then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (tableLock (pid));
+        if capacity > have then
+            Process_Capabilities.Tables.Reserve
+              (proctab(pid).caps, Process_Capabilities.Tables.Slot_Count (capacity - have), status);
+            held := status = Process_Capabilities.Tables.Held;
+            if held then
+                threadtab (tid).heldSlots := capacity;
+            else
+                why := Capability_ABI.Refusal_Word
+                  (case status is
+                     when Process_Capabilities.Tables.Past_Limit => Capability_ABI.Limit_Reached,
+                     when Process_Capabilities.Tables.No_Room => Capability_ABI.Table_Full,
+                     when others => Capability_ABI.Out_Of_Memory);
+            end if;
+        else
+            Process_Capabilities.Tables.Unreserve
+              (proctab(pid).caps, Process_Capabilities.Tables.Slot_Count (have - capacity));
+            threadtab (tid).heldSlots := capacity;
+        end if;
+        Spinlocks.exitCriticalSection (tableLock (pid));
+    end setHeldLocked;
+
+    procedure holdSlots (capacity : Capability_Transfer.Handle_Count;
+                         held     : out Boolean;
+                         why      : out Unsigned_64) is
+        me  : constant ThreadID := PerCPUData.getCurrentThread;
+        pid : constant ProcessID := PerCPUData.getCurrentPID;
+    begin
+        -- A steady receive declares what it holds: no lock. (Only this
+        -- thread and the meetings with its own receive change heldSlots,
+        -- and it is not receiving now.)
+        if threadtab (me).heldSlots = capacity then
+            held := True;
+            why := 0;
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (mailtab(pid).lock);
+        setHeldLocked (me, capacity, held, why);
+        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+    end holdSlots;
+
     -- What this thread's receive takes with a request (its receive
     -- capacity and the page the handles' words go to), declared before it
     -- can meet anyone and withdrawn when it is over. Caller holds
@@ -1472,6 +1527,7 @@ package body Process.IPC is
         end if;
         ok := False;
         if count > threadtab (receiver).recvCapacity
+          or else count > threadtab (receiver).heldSlots
           or else threadtab (receiver).recvPage = System.Null_Address
           or else spid = rpid
         then
@@ -1486,12 +1542,15 @@ package body Process.IPC is
             moved : Process_Capabilities.Transfers.Direct_Result;
         begin
             lockTables (spid, rpid);
+            -- Into the slots the receiver holds reserved: the meeting
+            -- allocates nothing and is never refused for room.
             Process_Capabilities.Transfers.Transfer_Direct
               (proctab(spid).caps, proctab(rpid).caps, entries, count,
-               R.Handles, R.Items, moved);
+               R.Handles, R.Items, moved, Reserved => True);
             unlockTables (spid, rpid);
             case moved.Status is
                 when Process_Capabilities.Transfers.Transferred =>
+                    threadtab (receiver).heldSlots := threadtab (receiver).heldSlots - count;
                     threadtab (receiver).recvCount := count;
                     threadtab (sender).callMet := True;
                     ok := True;
@@ -1996,6 +2055,7 @@ package body Process.IPC is
     -- caller's call page.
     procedure transferReply
       (mypid, replyTo : ProcessID;
+       target         : ThreadID;
        page           : System.Address;
        scratch        : System.Address;
        entries        : Capability_Transfer.Entry_Array;
@@ -2004,10 +2064,18 @@ package body Process.IPC is
     is
         use type Process_Capabilities.Transfers.Direct_Status;
         S : Transfer_Bundles.Reply_Page with Import, Address => scratch;
+        -- A call that declared a reply capacity (it has a call page) holds
+        -- that many slots reserved (holdSlots): the reply goes into them.
+        reserved : constant Boolean :=
+          page /= System.Null_Address and then target /= NO_THREAD
+          and then count <= threadtab (target).heldSlots;
     begin
         Process_Capabilities.Transfers.Transfer_Direct
           (proctab(mypid).caps, proctab(replyTo).caps, entries, count, S.Handles,
-           S.Items, moved);
+           S.Items, moved, Reserved => reserved);
+        if reserved and then moved.Status = Process_Capabilities.Transfers.Transferred then
+            threadtab (target).heldSlots := threadtab (target).heldSlots - count;
+        end if;
         if moved.Status = Process_Capabilities.Transfers.Transferred
           and then page /= System.Null_Address
         then
@@ -2115,7 +2183,7 @@ package body Process.IPC is
             return Capability_ABI.Refusal_Word (Capability_ABI.Not_Permitted);
         end if;
         lockTables (mypid, replyTo);
-        transferReply (mypid, replyTo, page, scratch, entries, count, moved);
+        transferReply (mypid, replyTo, targetTID, page, scratch, entries, count, moved);
         unlockTables (mypid, replyTo);
         if moved.Status = Process_Capabilities.Transfers.Entry_Refused then
             -- An entry may not be sent (or is bound to this process): the
@@ -2225,7 +2293,7 @@ package body Process.IPC is
             unlockMailboxes (mypid, lockedPID);
             return Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
         end if;
-        transferReply (mypid, replyTo, page, scratch, entries, count, moved);
+        transferReply (mypid, replyTo, replyThread, page, scratch, entries, count, moved);
         if moved.Status = Process_Capabilities.Transfers.Entry_Refused then
             refusedAt := moved.At_Entry;
             unlockTables (mypid, lockedPID);
@@ -4445,8 +4513,23 @@ package body Process.IPC is
             end if;
         end if;
         -- The handles stay in this table, usable, until the meeting moves
-        -- them (all or none, both tables locked): nothing is staged.
+        -- them (all or none, both tables locked): nothing is staged. The
+        -- reply's handles go into slots reserved now (holdSlots).
         Spinlocks.enterCriticalSection (mailtab(mypid).lock);
+        if capacity > 0 then
+            declare
+                held : Boolean;
+                why  : Unsigned_64;
+            begin
+                setHeldLocked (me, capacity, held, why);
+                if not held then
+                    Spinlocks.exitCriticalSection (mailtab(mypid).lock);
+                    Transfer_Bundles.Release (page);
+                    refusal := why;
+                    return NULL_TAG;
+                end if;
+            end;
+        end if;
         threadtab (me).callEntries := entries;
         threadtab (me).callCount := count;
         threadtab (me).callMet := False;
@@ -4658,10 +4741,18 @@ package body Process.IPC is
           (slot => threadtab (tid).replyCap,
            incoming => Capabilities.NULL_CAPABILITY,
            displaced => owed);
-        -- Its receive page (it takes no more handles).
+        -- Its receive page and reserved slots (it takes no more handles).
         Transfer_Bundles.Release (threadtab (tid).recvPage);
         threadtab (tid).recvPage := System.Null_Address;
         threadtab (tid).recvCapacity := 0;
+        if threadtab (tid).heldSlots > 0 then
+            declare
+                held : Boolean;
+                why  : Unsigned_64;
+            begin
+                setHeldLocked (tid, 0, held, why);
+            end;
+        end if;
         Spinlocks.enterCriticalSection (lock);
         failHandoff (tid);
         Spinlocks.exitCriticalSection (lock);
@@ -4918,6 +5009,8 @@ package body Process.IPC is
             Transfer_Bundles.Release (threadtab (t).recvPage);
             threadtab (t).recvPage := System.Null_Address;
             threadtab (t).recvCapacity := 0;
+            -- Its reservations went with the table (Release_All).
+            threadtab (t).heldSlots := 0;
             t := threadtab (t).nextSibling;
         end loop;
         Spinlocks.exitCriticalSection (mailtab(pid).lock);

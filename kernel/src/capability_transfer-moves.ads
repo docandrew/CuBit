@@ -224,16 +224,25 @@ package Capability_Transfer.Moves with SPARK_Mode is
     function Table_Refusal (Why : ABI.Refusal) return Boolean is
         (Why in ABI.Limit_Reached | ABI.Table_Full | ABI.Out_Of_Memory);
 
+    -- Reserved: into slots T set aside for them (Tables.Reserve, a
+    -- receive's declared capacity), which always succeeds; else into free
+    -- room, never a reserved slot.
     procedure Install_All
-      (T       : in out Tables.Table;
-       Items   : Bundle;
-       Handles : out Handle_Array;
-       Result  : out Install_Result)
+      (T        : in out Tables.Table;
+       Items    : Bundle;
+       Handles  : out Handle_Array;
+       Result   : out Install_Result;
+       Reserved : Boolean := False)
     with
-        Pre  => Tables.Valid (T) and then not Result'Constrained,
+        Pre  => Tables.Valid (T) and then not Result'Constrained
+                and then (if Reserved then Natural (Tables.Reserved (T)) >= Items.Count),
         Post => Tables.Valid (T)
-                and then Live_Kept (Tables.Model (T)'Old, Tables.Model (T))
-                and then
+                and Live_Kept (Tables.Model (T)'Old, Tables.Model (T))
+                and Natural (Tables.Reserved (T)) =
+                    Natural (Tables.Reserved (T)'Old)
+                    - (if Reserved and then Result.Status = Installed then Items.Count else 0)
+                and (if Reserved then Result.Status = Installed)
+                and
                 (case Result.Status is
                    when Installed =>
                      Holds (T, Items.Items, Handles, Items.Count)
@@ -264,20 +273,29 @@ package Capability_Transfer.Moves with SPARK_Mode is
     -- pages and free-list order). The moves leave the sender in the same
     -- step (Stale there), so no state between "in the receiver" and "out
     -- of the sender" is ever visible: the caller decides delivery before
-    -- (review HC-1). Items: what was sent, and now is in To.
+    -- (review HC-1). Items: what was sent, and now is in To. Reserved: the
+    -- handles go into slots To's receive reserved (at least N), so the
+    -- target never refuses and the reservation falls by N exactly when
+    -- they are transferred.
     procedure Transfer_Direct
       (From, To : in out Tables.Table;
        Entries  : Entry_Array;
        N        : Handle_Count;
        Handles  : out Handle_Array;
        Items    : out Bundle;
-       Result   : out Direct_Result)
+       Result   : out Direct_Result;
+       Reserved : Boolean := False)
     with
         Pre  => Tables.Valid (From) and then Tables.Valid (To)
-                and then not Result'Constrained,
-        Post => Tables.Valid (From) and then Tables.Valid (To)
-                and then Live_Kept (Tables.Model (To)'Old, Tables.Model (To))
-                and then
+                and then not Result'Constrained
+                and then (if Reserved then Natural (Tables.Reserved (To)) >= N),
+        Post => Tables.Valid (From) and Tables.Valid (To)
+                and Live_Kept (Tables.Model (To)'Old, Tables.Model (To))
+                and Natural (Tables.Reserved (To)) =
+                    Natural (Tables.Reserved (To)'Old)
+                    - (if Reserved and then Result.Status = Transferred then N else 0)
+                and (if Reserved then Result.Status /= Target_Refused)
+                and
                 (case Result.Status is
                    when Transferred =>
                      Batch_Admissible (From, Entries, N)'Old

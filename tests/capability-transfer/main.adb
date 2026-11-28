@@ -520,6 +520,50 @@ procedure Main is
       KT.Release_All (B);
    end Test_Bound;
 
+   ---------------------------------------------------------------------------
+   -- Review N4: a meeting into slots the receiver reserved before it
+   -- blocked needs no page and is never refused for room; the reservation
+   -- falls by the handles that came, and a refused entry leaves it whole.
+   procedure Test_Reserved is
+      A, B    : T.Table;
+      E1, E2  : Unsigned_64;
+      Entries : Entry_Array := No_Entries;
+      Handles : M.Handle_Array;
+      Items   : Bundle;
+      R       : M.Direct_Result;
+      St      : T.Reserve_Status;
+      Ignore  : Unsigned_64;
+      use type T.Reserve_Status;
+   begin
+      Fake_Pages.Reset;
+      E1 := Insert (A, Cap (CAP_ENDPOINT, READ_WRITE, 51));
+      E2 := Insert (A, Cap (CAP_ENDPOINT, GRANT_RW, 52));
+      T.Configure (B, 2, T.Default_Limit);
+      -- The receiver's first leaf is full of its own entries.
+      for K in 1 .. T.Entries_Per_Leaf loop
+         Ignore := Insert (B, Cap (CAP_PROCESS, READ_WRITE, Unsigned_64 (K)));
+      end loop;
+      T.Reserve (B, 2, St);
+      Check (St = T.Held and then T.Reserved (B) = 2, "reserved: two slots held");
+      Entries (1) := Move (E1);
+      Entries (2) := Copy (E2, ABI.Right_Read);
+      -- A bad entry: refused, the reservation stays whole.
+      Entries (3) := Move (16#7777_0000_0001#);
+      M.Transfer_Direct (A, B, Entries, 3, Handles, Items, R, Reserved => False);
+      Check (R.Status = M.Entry_Refused, "reserved: a bad entry is refused");
+      Check (T.Reserved (B) = 2, "reserved: a refusal keeps the reservation");
+      Fake_Pages.Set_Budget (0);   -- no page from here on
+      M.Transfer_Direct (A, B, Entries, 2, Handles, Items, R, Reserved => True);
+      Fake_Pages.Clear_Budget;
+      Check (R.Status = M.Transferred, "reserved: transferred with no page available");
+      Check (T.Reserved (B) = 0 and then T.Live_Count (B) = T.Entries_Per_Leaf + 2,
+             "reserved: the reservation is used by exactly the handles that came");
+      Check (State (A, E1) = T.Stale and then State (A, E2) = T.Current,
+             "reserved: the move left the sender, the copy's source stays");
+      T.Release_All (A);
+      T.Release_All (B);
+   end Test_Reserved;
+
 begin
    Test_Decoding;
    Test_Decisions;
@@ -531,6 +575,7 @@ begin
    Test_Path;
    Test_Reply_Path;
    Test_Bound;
+   Test_Reserved;
    Check (Capability_Derivation.Travels (Cap (CAP_ENDPOINT, NO_RIGHTS, 1)),
           "an endpoint travels");
    if Failures = 0 then

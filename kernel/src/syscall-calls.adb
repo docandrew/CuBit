@@ -453,6 +453,26 @@ package body Syscall.Calls is
             Process.threadtab (me).recvPage := page;
             Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
         end if;
+        -- The slots its handles go into, set aside before it blocks (review
+        -- N4); nothing to do on a steady receive that declares the same.
+        -- When its table cannot set that many aside (its limit, its memory)
+        -- the receive still happens, taking what the thread already holds:
+        -- a call bringing more is refused to its sender (Not_Accepted), as
+        -- one past the declared capacity is, so a server short of room
+        -- keeps serving calls without handles.
+        if capacity > 0 then
+            declare
+                held : Boolean;
+                why  : Unsigned_64;
+            begin
+                Process.IPC.holdSlots (capacity, held, why);
+                if not held then
+                    -- Stable: only meetings with this thread's receive
+                    -- change it, and it is not receiving yet.
+                    capacity := Process.threadtab (me).heldSlots;
+                end if;
+            end;
+        end if;
     end receiveCapacity;
 
     -- The handles a receive took: their words into its list (nothing is
