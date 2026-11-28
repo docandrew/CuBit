@@ -28,6 +28,7 @@ package body Capability_Install.Placement with SPARK_Mode is
             Result := (Status => Refused, Why => Outcome.Why);
             return;
         end if;
+        Capability_Derivation.Lemma_Copy_Derives (Source, Item);
         Tables.Insert (Target, Outcome.Copy, Inserted);
         if Inserted.Status = Tables.Opened then
             Result := (Status => Placed, Handle => Inserted.Opened_Handle);
