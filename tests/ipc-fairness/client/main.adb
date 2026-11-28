@@ -86,6 +86,8 @@ begin
          OP_BENCH_LAST_ECHO : constant := 16#0917#;
          Submit_Value   : constant := 16#5EED#;
          OP_BENCH_ECHOES_TAKEN : constant := 16#0918#;
+         OP_BENCH_ACTIVITY_THREAD : constant := 16#0919#;
+         Answer_Wait_Ms : constant := 1_000;
          Backlog        : constant := 64;
          --  S2 review 5: the other process's call waits for at most one
          --  item of the backlog per turn of each receive lane that serves
@@ -161,6 +163,39 @@ begin
             else
                Line ((if M.words (0) <= Backlog_Bound then "other call within the bound"
                       else "FAIL other call") & " after" & M.words (0)'Image & " echoes");
+            end if;
+         elsif P.role = 7 then
+            --  S2 review 6: the server's activity waiter queues ahead of its
+            --  receiving thread; one echo submit must still be answered.
+            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            M.tag := (label => OP_BENCH_ACTIVITY_THREAD, length => 1, protocol => 0, ipc => <>,
+                      reserved => 0);
+            Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
+            if Tag.label /= REPLY_OK or else M.words (0) /= 1 then
+               Line ("FAIL no activity thread");
+            else
+               M := CuBit.Messages.NULL_MESSAGE;
+               M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>, reserved => 0);
+               M.words (0) := Submit_Value;
+               if not CuBit.Messages.capSubmit (Startup.Ipc_Test, M, 1) then
+                  Line ("FAIL submit refused");
+               else
+                  declare
+                     Done : aliased CuBit.Messages.CompletionEntry;
+                     Until_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + Answer_Wait_Ms;
+                     Got : Boolean := False;
+                  begin
+                     while not Got and then CuBit.Monotonic.Milliseconds < Until_Ms loop
+                        Got := CuBit.Messages.Poll_Completion (Done'Address) = 1;
+                        if not Got then
+                           CuBit.Waits.Sleep_For (1);
+                        end if;
+                     end loop;
+                     Line ((if Got and then Done.status = CuBit.Messages.COMPLETION_OK
+                            then "activity-first submit answered"
+                            else "FAIL activity-first submit not answered"));
+                  end;
+               end if;
             end if;
          elsif P.role = 1 then
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);

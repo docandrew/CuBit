@@ -8318,6 +8318,16 @@ usb-eject: end
             exit 1
         fi
         ;;
+    bench-fairness-activity-first)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: activity-first submit answered
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
     bench-fairness-submit-backlog)
         required_markers="
 bench-ipc-server: registered

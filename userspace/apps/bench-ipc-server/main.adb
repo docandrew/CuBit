@@ -5,6 +5,7 @@
 --  Keep this intentionally boring: benchmark clients should measure kernel IPC
 --  and scheduler behavior, not app-side business logic.
 ------------------------------------------------------------------------------
+with Bench_Activity;
 with CuBit.Console_Route;
 with CuBit.Waits;
 with CuBit.Handles.IPC;
@@ -37,6 +38,11 @@ procedure main is
    --  Answer with how many echoes were taken so far (submit-backlog: a
    --  backlog of one process delays another's call by one item a turn).
    OP_BENCH_ECHOES_TAKEN : constant Unsigned_32 := 16#0918#;
+   --  Start a second thread that waits for activity here, ahead of the
+   --  receiving thread (tests/ipc-fairness activity-first, S2 review 6).
+   OP_BENCH_ACTIVITY_THREAD : constant Unsigned_32 := 16#0919#;
+   --  Long enough for the new thread to queue before the receive.
+   Activity_Settle_Ms : constant := 50;
    Echoes_Taken : Unsigned_64 := 0;
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
@@ -100,6 +106,14 @@ begin
          declare
             replyMsg : Message := makeReply (Echoes_Taken);
          begin
+            replyWait (from, replyMsg, from, msg);
+         end;
+      elsif msg.tag.label = OP_BENCH_ACTIVITY_THREAD then
+         declare
+            Started : constant Boolean := Bench_Activity.Start;
+            replyMsg : Message := makeReply (if Started then 1 else 0);
+         begin
+            CuBit.Waits.Sleep_For (Activity_Settle_Ms);
             replyWait (from, replyMsg, from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_PAUSE then

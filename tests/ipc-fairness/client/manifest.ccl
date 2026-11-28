@@ -19,9 +19,10 @@
 # asks, by a call, which echo the server took last; the submit-backlog
 # case's 5 queues 64 echo submits then calls, and 6 then calls once
 # (tests/ipc-fairness/profile.sh); the server's answer to 6 says how
-# many echoes it took before that call
+# many echoes it took before that call; the activity-first case's 7 asks
+# the server for an activity-waiting thread, then submits one echo
 # (tests/ipc-fairness/profile.sh).
-(type Fair_Role (range 0 6))
+(type Fair_Role (range 0 7))
 (type Fair_Parameters (record
   (label Fair_Label)
   (threads Fair_Threads)

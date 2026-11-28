@@ -57,6 +57,11 @@ case $base in
         #  echo submits and calls; label 3 calls later. Label 3's call
         #  waits for at most a few of label 2's echoes, not all of them.
         clients=("1 1 3 0" "2 1 5 0" "3 1 6 0") ;;
+    activity-first)
+        #  S2 review 6: the server gets an activity-waiting second thread,
+        #  queued ahead of its receiving thread; label 1's submit must
+        #  still be answered (run with one CPU: see run.sh).
+        clients=("1 1 7 0") ;;
     *)
         echo "profile.sh: unknown case $case_name" >&2; exit 2 ;;
 esac
