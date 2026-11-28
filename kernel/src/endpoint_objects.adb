@@ -25,6 +25,19 @@ package body Endpoint_Objects with SPARK_Mode is
         end if;
     end Revoke;
 
+    procedure Join (E : in out Endpoint; Caller_Gen : Generation; Admitted : out Boolean) is
+    begin
+        Admitted := May_Meet (E, Caller_Gen);
+        if Admitted then
+            E.Waiters := E.Waiters + 1;
+        end if;
+    end Join;
+
+    procedure Leave (E : in out Endpoint) is
+    begin
+        E.Waiters := E.Waiters - 1;
+    end Leave;
+
     procedure Close_Receive (E : in out Endpoint) is
     begin
         E.Receive_Live := False;

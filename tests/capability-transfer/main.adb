@@ -132,6 +132,8 @@ procedure Main is
       O := Decide (Granting, Copy (1, ABI.Right_Read, Badge => 16#B0B#));
       Check (O.Accepted and then O.Sent.authorityTag = 16#B0B#,
              "a copy badges an untagged endpoint");
+      Check (O.Sent.gen = Granting.gen,
+             "a badged copy (Mint_Send) keeps its source's generation: a Revoke stales it too");
       O := Decide (Cap (CAP_ENDPOINT, GRANT_RW, 9, Tag => 4),
                    Copy (1, ABI.Right_Read, Badge => 16#B0B#));
       Check (not O.Accepted and then O.Why = ABI.Would_Amplify,

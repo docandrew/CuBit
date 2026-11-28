@@ -36,9 +36,22 @@ procedure Main is
       Check (Invariant (S), "invariant");
       if Settled (S) then
          Ends := Ends + 1;
-         Check (S.R in Got_Notification | Got_Call, "settled receiver returned");
-         Check (S.Notifications + S.Calls = 1, "one item");
-         Check (S.R /= Got_Call or else (S.Bits and then S.Flag), "bits kept for the next receive");
+         Check (S.Late = 0, "nothing through a revoked binding");
+         Check (S.R /= Blocked, "never left blocked");
+         if not S.Revoked then
+            Check (S.R in Got_Notification | Got_Call, "settled receiver returned");
+            Check (S.Notifications + S.Calls = 1, "one item");
+            Check (S.R /= Got_Call or else (S.Bits and then S.Flag), "bits kept for the next receive");
+         end if;
+         --  A Revoke may still come; explore it too (it never unsettles).
+         if Can_Revoke (S) then
+            declare
+               Next : State := S;
+            begin
+               Revoke (Next);
+               Explore (Next);
+            end;
+         end if;
          return;
       end if;
       Try (Can_Look (S), Look'Access);
@@ -46,6 +59,7 @@ procedure Main is
       Try (Can_Signal (S), Signal'Access);
       Try (Can_Ring (S), Ring'Access);
       Try (Can_Call (S), Call'Access);
+      Try (Can_Revoke (S), Revoke'Access);
    end Explore;
 
    --  The split variant: Looked_Empty -> (flag checked) -> blocked, in two

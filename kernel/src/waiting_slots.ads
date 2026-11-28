@@ -22,6 +22,13 @@
 -- every entry naming E is stable, and no entry for another endpoint can
 -- start or stop naming E: Find_Rep needs no per-process lock.
 --
+-- Stored authority: an entry is not an authority (the caller's send
+-- capability generation is kept with the caller and checked at the
+-- meeting, Endpoint_Objects.May_Meet). It names an endpoint only while the
+-- thread waits there, and the endpoint's id is released only when no
+-- caller waits (Endpoint_Objects.Releasable), so an entry never names a
+-- later endpoint in the same slot.
+--
 -- Cost: Find_Rep scans the joining caller's own process's Slots words, a
 -- bounded loop with no pointers and no hashing. Another process waits for
 -- at most that scan, one join by a full process.
