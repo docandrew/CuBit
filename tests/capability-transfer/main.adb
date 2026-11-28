@@ -136,6 +136,21 @@ procedure Main is
                    Copy (1, ABI.Right_Read, Badge => 16#B0B#));
       Check (not O.Accepted and then O.Why = ABI.Would_Amplify,
              "a copy never rebadges a tagged endpoint");
+      --  Revoke stays with the owner (S2b): an endpoint leaves its table
+      --  without RIGHT_REVOKE, moved or copied; other rights are kept.
+      declare
+         Owner : constant Capability :=
+           Cap (CAP_ENDPOINT, (RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT | RIGHT_REVOKE => True,
+                               others => False), 9);
+      begin
+         O := Decide (Owner, Move (1));
+         Check (O.Accepted and then not O.Sent.rights (RIGHT_REVOKE)
+                and then O.Sent.rights (RIGHT_GRANT) and then O.Sent.object = Owner.object,
+                "a moved endpoint loses Revoke and keeps the rest");
+         O := Decide (Owner, Copy (1, ABI.Right_Read or ABI.Right_Revoke));
+         Check (O.Accepted and then not O.Sent.rights (RIGHT_REVOKE) and then O.Sent.rights (RIGHT_READ),
+                "a copied endpoint never carries Revoke");
+      end;
       O := Decide (Reply, Move (1));
       Check (not O.Accepted and then O.Why = ABI.Not_Transferable, "a reply never moves");
       O := Decide (Reply, Copy (1, ABI.Right_Read));

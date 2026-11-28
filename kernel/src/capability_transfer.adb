@@ -14,7 +14,7 @@ package body Capability_Transfer with SPARK_Mode is
         case Item.Mode is
             when Move =>
                 if CI.Travels (Source) then
-                    return (Accepted => True, Sent => Source);
+                    return (Accepted => True, Sent => CI.Moved (Source));
                 else
                     return (Accepted => False, Why => ABI.Not_Transferable);
                 end if;
