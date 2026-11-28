@@ -673,7 +673,12 @@ package Process is
         -- Blocked callers wait at the process's default endpoint
         -- (Endpoints, IPC revision 2 S2), whose lock this mailbox lock is
         -- until the mailbox goes (S3).
+        -- Only threads that receive: the head is always a valid target, so
+        -- a wake is O(1) (S2 review).
         recvQueue   : ProcQueue;
+        -- Threads waiting for activity here (waitForActivityUntil): they
+        -- take nothing themselves, and every one is woken.
+        activityQueue : ProcQueue;
         -- Threads of this mailbox's process blocked in WAITINGFOREVENT or
         -- WAITINGFORCOMPLETION. Publishers wake all of them; each rechecks.
         notifyQueue : ProcQueue;

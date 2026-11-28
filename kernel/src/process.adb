@@ -1173,6 +1173,12 @@ package body Process is
             tail => NO_THREAD
         );
 
+        mailtab(pid).activityQueue := (
+            lock => <>,
+            head => NO_THREAD,
+            tail => NO_THREAD
+        );
+
         mailtab(pid).notifyQueue := (
             lock => <>,
             head => NO_THREAD,

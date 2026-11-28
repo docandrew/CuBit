@@ -865,30 +865,25 @@ package body Process.IPC is
     procedure wakeActivityWaitersLocked
       (owner : ProcessID; sync : Boolean := False; lend : Boolean := False;
        input : Boolean := False) is
-        waiter : ThreadID := mailtab(owner).recvQueue.head;
-        following : ThreadID;
+        waiter : ThreadID;
         -- Only the first waiter woken takes the waker's CPU (readySync).
         handOver : Boolean := sync;
     begin
-        -- Walk waiting threads (not processes): every thread waiting for
-        -- activity on this mailbox is woken.
-        while waiter /= NO_THREAD loop
-            following := threadtab (waiter).next;
-            if threadtab (waiter).waitsForIPCActivity then
-                Queues.detach (mailtab(owner).recvQueue, waiter);
-                threadtab (waiter).receiveDeadlineActive := False;
-                noteWake (owner);
-                if lend then
-                    lendUrgency (waiter, input);
-                end if;
-                if handOver then
-                    readySync (waiter);
-                    handOver := False;
-                else
-                    ready (waiter);
-                end if;
+        -- Every thread waiting for activity on this mailbox is woken: they
+        -- have a queue of their own, so this takes only them.
+        while not Queues.isEmpty (mailtab(owner).activityQueue) loop
+            Queues.dequeue (mailtab(owner).activityQueue, waiter);
+            threadtab (waiter).receiveDeadlineActive := False;
+            noteWake (owner);
+            if lend then
+                lendUrgency (waiter, input);
             end if;
-            waiter := following;
+            if handOver then
+                readySync (waiter);
+                handOver := False;
+            else
+                ready (waiter);
+            end if;
         end loop;
     end wakeActivityWaitersLocked;
 
@@ -896,7 +891,7 @@ package body Process.IPC is
     -- acquire the scheduler lock just to discover an empty receive queue.
     procedure wakeActivityWaiters (owner : ProcessID; lend : Boolean := False) is
     begin
-        if not Queues.isEmpty (mailtab(owner).recvQueue) then
+        if not Queues.isEmpty (mailtab(owner).activityQueue) then
             Spinlocks.enterCriticalSection (lock);
             wakeActivityWaitersLocked (owner, lend => lend);
             Spinlocks.exitCriticalSection (lock);
@@ -945,39 +940,14 @@ package body Process.IPC is
         handed : Boolean := False;
     begin
         Spinlocks.enterCriticalSection (lock);
-        -- One thread that receives (not an activity waiter: those are all
-        -- woken below, and take nothing themselves), preferring one on this
-        -- CPU (no IPI, no idle exit), else the longest waiting (S2 review:
-        -- waking an activity waiter or a stale entry instead left the
-        -- receiver asleep). At most the owner's threads are walked.
-        declare
-            here     : constant Natural := PerCPUData.getCPUNumber;
-            t        : ThreadID := mailtab(owner).recvQueue.head;
-            following : ThreadID;
-            longest  : ThreadID := NO_THREAD;
-        begin
-            receiver := NO_THREAD;
-            while t /= NO_THREAD loop
-                following := threadtab (t).next;
-                if not threadtab (t).waitsForIPCActivity
-                  and then threadtab (t).state = RECEIVING
-                  and then not Process_Lifetime.Closing (threadtab (t).lifetime)
-                then
-                    if threadtab (t).cpu = here then
-                        receiver := t;
-                        exit;
-                    elsif longest = NO_THREAD then
-                        longest := t;
-                    end if;
-                end if;
-                t := following;
-            end loop;
-            if receiver = NO_THREAD then
-                receiver := longest;
-            end if;
-        end;
+        -- One thread that receives: the receive queue's head, the longest
+        -- waiting (activity waiters have their own queue and are all woken
+        -- below; S2 review: O(1) under Process.lock, no walk).
+        receiver := NO_THREAD;
+        if not Queues.isEmpty (mailtab(owner).recvQueue) then
+            Queues.dequeue (mailtab(owner).recvQueue, receiver);
+        end if;
         if receiver /= NO_THREAD then
-            Queues.detach (mailtab(owner).recvQueue, receiver);
             threadtab (receiver).receiveDeadlineActive := False;
             noteWake (owner);
             if lend then
@@ -1074,7 +1044,7 @@ package body Process.IPC is
             threadtab (me).receiveDeadlineReceiver := receiver;
             threadtab (me).receiveDeadlineActive :=
               deadlineMs /= Unsigned_64'Last;
-            Queues.enqueue (mailtab(receiver).recvQueue, me, ignored);
+            Queues.enqueue (mailtab(receiver).activityQueue, me, ignored);
             threadtab (me).state := RECEIVING;
             Spinlocks.exitCriticalSection (mailtab(receiver).lock);
             yieldToSyncWakee;
@@ -1328,8 +1298,13 @@ package body Process.IPC is
                        threadtab (tid).receiveDeadlineReceiver = receiver and then
                        threadtab (tid).receiveDeadlineMs <= nowMs
                     then
-                        Queues.popItem
-                          (mailtab(receiver).recvQueue, tid, removed);
+                        if threadtab (tid).waitsForIPCActivity then
+                            Queues.popItem
+                              (mailtab(receiver).activityQueue, tid, removed);
+                        else
+                            Queues.popItem
+                              (mailtab(receiver).recvQueue, tid, removed);
+                        end if;
                         if removed = tid then
                             threadtab (tid).receiveDeadlineActive := False;
                             ready (tid);
@@ -1750,7 +1725,9 @@ package body Process.IPC is
             -- can be a direct switch (else the longest waiter).
             Queues.dequeuePreferring
               (mailtab(dest).recvQueue, PerCPUData.getCPUNumber, receiver);
-            if not threadtab (receiver).waitsForIPCActivity then
+            -- Every thread on the receive queue receives (activity waiters
+            -- have their own).
+            begin
                 -- The meeting, now.
                 meet (me, receiver, met, why, refusedAt);
                 if not met then
@@ -1792,10 +1769,7 @@ package body Process.IPC is
                 yield;
                 threadtab (me).callDeadlineActive := False;
                 return threadtab (me).replyMsg.tag;
-            end if;
-            -- An activity waiter takes nothing itself: it is woken below
-            -- and receives after this caller waits at the endpoint.
-            Queues.enqueue (mailtab(dest).recvQueue, receiver, ignore);
+            end;
         end if;
 
         -- A deadline already here (Now, or past): the call looked once and
@@ -2599,7 +2573,9 @@ package body Process.IPC is
         -- Wake a receiver if one is waiting: a thread that receives, not
         -- an activity waiter queued ahead of it (S2 review 6; this submit
         -- path took the queue's head, so the receiver could sleep on).
-        if not Queues.isEmpty (mailtab(dest).recvQueue) then
+        if not Queues.isEmpty (mailtab(dest).recvQueue)
+          or else not Queues.isEmpty (mailtab(dest).activityQueue)
+        then
             wakeForUnsolicitedWork (dest);
         elsif threadOf (dest).state = SLEEPING then
             declare
@@ -4918,6 +4894,7 @@ package body Process.IPC is
                         cancelWait (t);
                     end if;
                     Queues.detach (mailtab(p).recvQueue, t);
+                    Queues.detach (mailtab(p).activityQueue, t);
                     t := threadtab (t).nextSibling;
                 end loop;
                 if p /= pid then
@@ -4940,6 +4917,11 @@ package body Process.IPC is
                         exit when Queues.isEmpty (mailtab(pid).recvQueue);
                         Queues.dequeue (mailtab(pid).recvQueue, stuck);
                         threadtab (stuck).replyMsg := NULL_MESSAGE;
+                        ready (stuck);
+                    end loop;
+                    loop
+                        exit when Queues.isEmpty (mailtab(pid).activityQueue);
+                        Queues.dequeue (mailtab(pid).activityQueue, stuck);
                         ready (stuck);
                     end loop;
 
