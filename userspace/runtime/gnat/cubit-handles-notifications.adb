@@ -36,8 +36,9 @@ package body CuBit.Handles.Notifications is
       Msg.tag.label := Unsigned_32 (Label);
       Msg.tag.length := 4;
       Msg.words := [W0, W1, 0, 0];
-      Status := K.Call (K.Call_Via_Endpoint, Word, Address_Word (Msg'Address),
-                        CuBit.Messages.Wait_Forever);
+      --  A kernel object answers at once; the deadline is the Call's own.
+      Status := K.Call (K.Call_Endpoint, Word, Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
       if Status = 0 or else Status = Unsigned_64'Last or else Msg.tag.length /= 4 then
          Outcome := ABI.Refused_Call;
          Result := 0;
