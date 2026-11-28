@@ -52,6 +52,10 @@ procedure main is
    --  thread frees meanwhile; the call taken there must be answered by the
    --  kernel at once, not when this server next receives (it sleeps first).
    OP_BENCH_UNMAPPED_RECEIVE : constant Unsigned_32 := 16#091A#;
+   --  An echo that takes Slow_Echo_Us to serve (call-under-stream: a
+   --  stream of these outpaces this server, so its ring stays full).
+   OP_BENCH_SLOW_ECHO : constant Unsigned_32 := 16#091B#;
+   Slow_Echo_Us       : constant := 20;
    Release_After_Ms : constant := 50;
    Linger_Ms        : constant := 500;
    Echoes_Taken : Unsigned_64 := 0;
@@ -125,6 +129,16 @@ begin
             replyMsg : Message := makeReply (if Started then 1 else 0);
          begin
             CuBit.Waits.Sleep_For (Activity_Settle_Ms);
+            replyWait (from, replyMsg, from, msg);
+         end;
+      elsif msg.tag.label = OP_BENCH_SLOW_ECHO then
+         declare
+            Until_Us : constant Unsigned_64 := CuBit.Monotonic.Microseconds + Slow_Echo_Us;
+            replyMsg : Message := makeReply (msg.words (0));
+         begin
+            while CuBit.Monotonic.Microseconds < Until_Us loop
+               null;
+            end loop;
             replyWait (from, replyMsg, from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_UNMAPPED_RECEIVE then

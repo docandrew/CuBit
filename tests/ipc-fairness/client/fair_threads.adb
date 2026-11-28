@@ -19,6 +19,9 @@ package body Fair_Threads is
    OP_BENCH_ECHO : constant Unsigned_32 := 16#0910#;
    --  The same echo, moving the handle the call carries back in the reply.
    OP_BENCH_HANDLE_ECHO : constant Unsigned_32 := 16#0913#;
+   --  An echo the server takes 20 us over: a stream of them keeps the
+   --  server's ring for this process full.
+   OP_BENCH_SLOW_ECHO : constant Unsigned_32 := 16#091B#;
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000_BE11#;
 
@@ -82,7 +85,7 @@ package body Fair_Threads is
       while CuBit.Monotonic.Milliseconds < Stream_Until loop
          Value := Value + 1;
          Msg := NULL_MESSAGE;
-         Msg.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>,
+         Msg.tag := (label => OP_BENCH_SLOW_ECHO, length => 1, protocol => 0, ipc => <>,
                      reserved => 0);
          Msg.words (0) := Value;
          if capSubmit (Startup.Ipc_Test, Msg, NO_COMPLETION_TOKEN) then
