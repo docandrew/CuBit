@@ -16,7 +16,7 @@
 ------------------------------------------------------------------------------
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Keycaps;
 with Client_Popup_Layout;
 with CuBit.UI_Metrics;
@@ -40,14 +40,14 @@ package CuBit.UI.Popup_Menus is
    --  index is returned) for further items.
    procedure Add
      (M : in out Model; Menu : Menu_Index; Caption : String; Choice : Command;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord; Enabled : Boolean := True; Checked : Boolean := False;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord; Enabled : Boolean := True; Checked : Boolean := False;
       Has_Icon : Boolean := False; Picture : CuBit.UI.Icons.Icon := CuBit.UI.Icons.File;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral);
    procedure Add_Separator (M : in out Model; Menu : Menu_Index);
    procedure Add_Submenu (M : in out Model; Menu : Menu_Index; Caption : String; Child : out Menu_Count);
    function Items (M : Model; Menu : Menu_Index) return Item_Count;
    --  An item's shortcut (accessibility data and tests); No_Chord for none.
-   function Hint (M : Model; Menu : Menu_Index; Row : Item_Index) return CuBit.UI.Keys.Chord;
+   function Hint (M : Model; Menu : Menu_Index; Row : Item_Index) return CuBit.Keys.Chord;
 
    type Popup_State is private;
    function Is_Open (S : Popup_State) return Boolean;
@@ -72,7 +72,7 @@ package CuBit.UI.Popup_Menus is
                          Handled : out Boolean);
    --  The toolkit's key dispatch for an open menu (UI-053): the arrows,
    --  Home, End, Enter and Space drive it; any other key closes it.
-   procedure Handle_Chord (S : in out Popup_State; M : Model; Pressed : CuBit.UI.Keys.Chord; Chosen : out Command;
+   procedure Handle_Chord (S : in out Popup_State; M : Model; Pressed : CuBit.Keys.Chord; Chosen : out Command;
                            Handled : out Boolean);
    --  While open, route every pointer event here before anything else;
    --  Handled means consumed.
@@ -83,7 +83,7 @@ private
    type Item is record
       Caption : String (1 .. MAXIMUM_CAPTION) := [others => ' '];
       Caption_Length : Natural range 0 .. MAXIMUM_CAPTION := 0;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
       Choice : Command := NO_COMMAND;
       Enabled : Boolean := True;

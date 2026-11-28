@@ -25,7 +25,7 @@ package body CuBit.UI.Popup_Menus is
 
    procedure Add
      (M : in out Model; Menu : Menu_Index; Caption : String; Choice : Command;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord; Enabled : Boolean := True; Checked : Boolean := False;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord; Enabled : Boolean := True; Checked : Boolean := False;
       Has_Icon : Boolean := False; Picture : CuBit.UI.Icons.Icon := CuBit.UI.Icons.File;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral)
    is
@@ -66,8 +66,8 @@ package body CuBit.UI.Popup_Menus is
 
    function Items (M : Model; Menu : Menu_Index) return Item_Count is
      (if Menu <= M.Count then M.Menus (Menu).Count else 0);
-   function Hint (M : Model; Menu : Menu_Index; Row : Item_Index) return CuBit.UI.Keys.Chord is
-     (if Row <= Items (M, Menu) then M.Menus (Menu).Rows (Row).Hint else CuBit.UI.Keys.No_Chord);
+   function Hint (M : Model; Menu : Menu_Index; Row : Item_Index) return CuBit.Keys.Chord is
+     (if Row <= Items (M, Menu) then M.Menus (Menu).Rows (Row).Hint else CuBit.Keys.No_Chord);
 
    function Height_Of (Row : Item) return Natural is (if Row.Separator then SEPARATOR_HEIGHT else ROW_HEIGHT);
 
@@ -82,7 +82,7 @@ package body CuBit.UI.Popup_Menus is
             Height := Height + Height_Of (Row);
             Width := Natural'Max
               (Width, ICON_COLUMN + UI_Text_Width (Row.Caption (1 .. Row.Caption_Length))
-                 + (if CuBit.UI.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (Row.Hint))
+                 + (if CuBit.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (Row.Hint))
                     then ACCELERATOR_GAP + CuBit.UI.Keycaps.Width (Row.Hint) else 0)
                  + ARROW_COLUMN + 2 * FRAME);
          end;
@@ -238,7 +238,7 @@ package body CuBit.UI.Popup_Menus is
                      end if;
                      Draw_UI_Text_Transparent
                        (Clipped, Line.x + ICON_COLUMN, Text_Y, Row.Caption (1 .. Row.Caption_Length), Ink);
-                     if CuBit.UI.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (Row.Hint)) then
+                     if CuBit.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (Row.Hint)) then
                         CuBit.UI.Keycaps.Draw
                           (Clipped, Line.x + Line.w - ARROW_COLUMN - CuBit.UI.Keycaps.Width (Row.Hint),
                            Line.y + (if Line.h > CuBit.UI.Keycaps.Height
@@ -259,9 +259,9 @@ package body CuBit.UI.Popup_Menus is
       end loop;
    end Draw;
 
-   procedure Handle_Chord (S : in out Popup_State; M : Model; Pressed : CuBit.UI.Keys.Chord; Chosen : out Command;
+   procedure Handle_Chord (S : in out Popup_State; M : Model; Pressed : CuBit.Keys.Chord; Chosen : out Command;
                            Handled : out Boolean) is
-      package K renames CuBit.UI.Keys;
+      package K renames CuBit.Keys;
    begin
       Handle_Key
         (S, M,

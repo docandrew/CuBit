@@ -27,7 +27,7 @@ package body CuBit.UI.Tooltips is
    end Add;
 
    function Make
-     (Kind : Tip_Kind; Text : String; Hint : CuBit.UI.Keys.Chord; Shade : CuBit.UI.Keycaps.Tone)
+     (Kind : Tip_Kind; Text : String; Hint : CuBit.Keys.Chord; Shade : CuBit.UI.Keycaps.Tone)
       return Tip_Entry
    is
       Item : Tip_Entry;
@@ -42,7 +42,7 @@ package body CuBit.UI.Tooltips is
 
    procedure Set
      (Table : in out Tip_Table; Id : Controls.Control_ID; Text : String;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral)
    is
       Item : Tip_Entry := Make (Control_Tip, Text, Hint, Shade);
@@ -53,7 +53,7 @@ package body CuBit.UI.Tooltips is
 
    procedure Set_Region
      (Table : in out Tip_Table; Area : Rect; Text : String;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral)
    is
       Item : Tip_Entry := Make (Region_Tip, Text, Hint, Shade);
@@ -122,7 +122,7 @@ package body CuBit.UI.Tooltips is
          Item : Tip_Entry renames Table.Entries (K);
          Width : constant Natural :=
            2 * PADDING + UI_Text_Width (Item.Text (1 .. Item.Text_Length))
-           + (if CuBit.UI.Keys.Is_Chord (Item.Hint) then HINT_GAP + CuBit.UI.Keycaps.Width (Item.Hint) else 0);
+           + (if CuBit.Keys.Is_Chord (Item.Hint) then HINT_GAP + CuBit.UI.Keycaps.Width (Item.Hint) else 0);
          Height : constant Natural := 2 * PADDING + Natural'Max (UI_Text_Height, CuBit.UI.Keycaps.Height);
          --  Below the pointer (or the focused control), else above it.
          Left_X : constant Natural := (if Is_Empty (Tip.Below) then Tip.Policy.X + POINTER_GAP else Tip.Below.x);
@@ -214,10 +214,10 @@ package body CuBit.UI.Tooltips is
       return (if Visible (Tip) and then K > 0 then Table.Entries (K).Text (1 .. Table.Entries (K).Text_Length) else "");
    end Text;
 
-   function Hint (Tip : Tooltip; Table : Tip_Table) return CuBit.UI.Keys.Chord is
+   function Hint (Tip : Tooltip; Table : Tip_Table) return CuBit.Keys.Chord is
       K : constant Natural := Entry_Of (Table, Tip.Policy.On);
    begin
-      return (if Visible (Tip) and then K > 0 then Table.Entries (K).Hint else CuBit.UI.Keys.No_Chord);
+      return (if Visible (Tip) and then K > 0 then Table.Entries (K).Hint else CuBit.Keys.No_Chord);
    end Hint;
 
    procedure Draw (C : Canvas; Tip : in out Tooltip; Table : Tip_Table; Area : Rect; Colors : Theme) is
@@ -238,7 +238,7 @@ package body CuBit.UI.Tooltips is
          Stroke_Rect (C, Box, Colors.edge, Colors.edge);
          Draw_UI_Text_Transparent (Inner, Box.x + PADDING, Box.y + PADDING, Item.Text (1 .. Item.Text_Length),
                                    Colors.text);
-         if CuBit.UI.Keys.Is_Chord (Item.Hint) then
+         if CuBit.Keys.Is_Chord (Item.Hint) then
             CuBit.UI.Keycaps.Draw
               (Inner, Box.x + Box.w - PADDING - CuBit.UI.Keycaps.Width (Item.Hint),
                Box.y + (Box.h - CuBit.UI.Keycaps.Height) / 2, Item.Hint, Colors, Item.Shade);

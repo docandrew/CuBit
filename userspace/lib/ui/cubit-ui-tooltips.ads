@@ -18,7 +18,7 @@
 ------------------------------------------------------------------------------
 with Interfaces;
 with CuBit.UI.Controls;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Keycaps;
 with Client_Tooltip_Policy;
 
@@ -32,11 +32,11 @@ package CuBit.UI.Tooltips is
    procedure Clear (Table : in out Tip_Table);
    procedure Set
      (Table : in out Tip_Table; Id : Controls.Control_ID; Text : String;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral);
    procedure Set_Region
      (Table : in out Tip_Table; Area : Rect; Text : String;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral);
 
    type Tooltip is private;
@@ -62,7 +62,7 @@ package CuBit.UI.Tooltips is
    --  The text of the tip showing (for tests), "" while hidden.
    function Text (Tip : Tooltip; Table : Tip_Table) return String;
    --  The shortcut of the tip showing (for tests), No_Chord while hidden.
-   function Hint (Tip : Tooltip; Table : Tip_Table) return CuBit.UI.Keys.Chord;
+   function Hint (Tip : Tooltip; Table : Tip_Table) return CuBit.Keys.Chord;
 private
    type Tip_Kind is (Control_Tip, Region_Tip);
    type Tip_Entry is record
@@ -71,7 +71,7 @@ private
       Area : Rect := (others => 0);
       Text : String (1 .. MAXIMUM_TEXT) := [others => ' '];
       Text_Length : Natural range 0 .. MAXIMUM_TEXT := 0;
-      Hint : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      Hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       Shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
    end record;
    type Tip_Entries is array (1 .. MAXIMUM_TIPS) of Tip_Entry;

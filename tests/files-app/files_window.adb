@@ -8,7 +8,7 @@ with CuBit.Appearance;
 with CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.State;
 with Files_Limits;
 with Files_Mock_Service;
@@ -23,7 +23,7 @@ with Files_Host_Support; use Files_Host_Support;
 --  Paths are places: @host:0/... (the host's /, read-only), @scratch:0/
 --  (read-write), @synthetic:N/ (N generated entries).
 procedure Files_Window is
-   package K renames CuBit.UI.Keys;
+   package K renames CuBit.Keys;
    use type K.Key;
    use type CuBit.Appearance.Color_Scheme;
    INITIAL_WIDTH : constant := 1400;

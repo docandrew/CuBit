@@ -2,7 +2,7 @@ with Ada.Streams; use Ada.Streams;
 with Ada.Streams.Stream_IO;
 with Interfaces; use Interfaces;
 with CuBit.UI;
-with CuBit.UI.Keys; use CuBit.UI;
+with CuBit.Keys; use CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.Menus; use CuBit.UI.Menus;
 procedure Menus_Preview is
@@ -25,7 +25,7 @@ procedure Menus_Preview is
    Settings_T : aliased constant String := "Settings...";
    Close_T : aliased constant String := "Close window";
    Tabs_T : aliased constant String := "Restore tabs";
-   package K renames CuBit.UI.Keys;
+   package K renames CuBit.Keys;
    use type K.Modifier, K.Modifier_Set;
    Ctrl_T : constant K.Chord := K.Ctrl + K.T;
    Ctrl_N : constant K.Chord := K.Ctrl + K.N;

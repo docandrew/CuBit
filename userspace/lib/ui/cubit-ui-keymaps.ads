@@ -29,13 +29,13 @@
 --  change nothing when they refuse, and Find agrees with Command_At.
 --  No allocation: a keymap is one table of every possible chord.
 ------------------------------------------------------------------------------
-with CuBit.UI.Keys;
+with CuBit.Keys;
 
 generic
    type Command is (<>);
-   Layer : CuBit.UI.Keys.Layer := CuBit.UI.Keys.Application_Layer;
+   Layer : CuBit.Keys.Layer := CuBit.Keys.Application_Layer;
 package CuBit.UI.Keymaps with SPARK_Mode is
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    use type Keys.Chord;
    use type Keys.Layer, Keys.Key, Keys.Modifier;
 

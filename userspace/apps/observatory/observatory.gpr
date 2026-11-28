@@ -3,7 +3,7 @@ with "../../lib/ui/toolkit_flags.gpr";
 project Observatory is
    for Languages use ("Ada");
    for Object_Dir use "build";
-   for Source_Dirs use (".", "build/generated", "../../lib/observatory", "../../lib/compositor", "../../ccl/src", "../../lib/ui", "../../lib/theme", "../../lib/config", "../../lib/display", "../../allocator/src");
+   for Source_Dirs use (".", "build/generated", "../../lib/observatory", "../../lib/compositor", "../../ccl/src", "../../lib/ui", "../../lib/input", "../../lib/theme", "../../lib/config", "../../lib/display", "../../allocator/src");
    for Main use ("main.adb");
    for Runtime ("Ada") use "../../runtime";
    package Builder is

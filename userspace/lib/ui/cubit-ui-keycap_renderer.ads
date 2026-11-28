@@ -8,7 +8,7 @@
 --  toolkit's canvas, or the Desktop's own output (its hold-Super hints),
 --  so both draw the one cap. The caller supplies the fill and the text.
 ------------------------------------------------------------------------------
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Keycaps;
 
 generic
@@ -22,7 +22,7 @@ generic
    with function Caption_Height return Natural;
    with procedure Draw_Caption (S : Surface; X, Y : Natural; Text : String; Ink : Color);
 package CuBit.UI.Keycap_Renderer is
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    package KC renames CuBit.UI.Keycaps;
 
    function Cap_Height return Natural;

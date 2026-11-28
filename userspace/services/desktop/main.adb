@@ -191,7 +191,7 @@ with Client_Popup_Layout;
 with Client_Tooltip_Policy;
 with Desktop_Tooltips;
 with Desktop_Super_Keys;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Keycap_Renderer;
 with CuBit.UI.Modifier_Reveal;
@@ -2868,7 +2868,7 @@ procedure main is
    function superHintsShown return Boolean;
 
    package SK renames Desktop_Super_Keys;
-   package UIK renames CuBit.UI.Keys;
+   package UIK renames CuBit.Keys;
    package MR renames CuBit.UI.Modifier_Reveal;
    superKeys : SK.Map.Keymap;
    superKeysLoaded : Boolean := False;
@@ -14448,7 +14448,9 @@ procedure main is
             --  Super is a modifier. Its press arms the Apps menu; the
             --  release opens it unless Super was part of a chord. A held
             --  Super's device repeats never get here (Key_Repeat).
-            MR.Key_Event (superReveal, UIK.Super_Key, not release,
+            MR.Key_Event (superReveal,
+                          (if code = KEY_RIGHT_SUPER then UIK.Right_Super else UIK.Left_Super),
+                          not release,
                           (if release then UIK.No_Modifiers else SUPER_ONLY), nowMs);
             debugPrint ("desktop: super " & (if release then "up" else "down") & " at "
                         & Decimal (nowMs) & " ms" & LF);

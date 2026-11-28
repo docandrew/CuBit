@@ -6,7 +6,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
 project Bible_App_Tests is
    for Source_Dirs use (".", "build/source", "../../userspace/apps/bible", "../../userspace/lib/bible",
-                        "../bible", "../../userspace/lib/ui", "../../userspace/lib/theme",
+                        "../bible", "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme",
                         "../../userspace/lib/compositor", "../../userspace/lib/display");
    --  The native entry points are not hosted; the core tests' mains neither.
    for Excluded_Source_Files use ("bible_main.adb", "bible_app.ads", "bible_app.adb", "bible_loading.ads",

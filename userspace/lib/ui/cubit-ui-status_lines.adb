@@ -17,7 +17,7 @@ package body CuBit.UI.Status_Lines is
       L := (others => <>);
    end Clear;
 
-   procedure Append (L : in out Line; Item : CuBit.UI.Keys.Chord; Text : String) is
+   procedure Append (L : in out Line; Item : CuBit.Keys.Chord; Text : String) is
    begin
       if L.Count < MAXIMUM_HINTS then
          L.Count := L.Count + 1;
@@ -28,23 +28,23 @@ package body CuBit.UI.Status_Lines is
       end if;
    end Append;
 
-   procedure Add_Hint (L : in out Line; Item : CuBit.UI.Keys.Chord; Text : String) is
+   procedure Add_Hint (L : in out Line; Item : CuBit.Keys.Chord; Text : String) is
    begin
       --  With always-visible keycaps hidden, key hints leave the line.
-      if CuBit.UI.Keys.Is_Chord (Caps.Persistent (Item)) then
+      if CuBit.Keys.Is_Chord (Caps.Persistent (Item)) then
          Append (L, Item, Text);
       end if;
    end Add_Hint;
 
    procedure Add_Text (L : in out Line; Text : String) is
    begin
-      Append (L, CuBit.UI.Keys.No_Chord, Text);
+      Append (L, CuBit.Keys.No_Chord, Text);
    end Add_Text;
 
    function Count (L : Line) return Hint_Count is (L.Count);
 
    function Hint_Width (H : Hint) return Natural is
-     ((if CuBit.UI.Keys.Is_Chord (H.Item) then Caps.Width (H.Item) + CAP_GAP else 0)
+     ((if CuBit.Keys.Is_Chord (H.Item) then Caps.Width (H.Item) + CAP_GAP else 0)
       + UI_Text_Width (H.Text (1 .. H.Length)));
 
    --  The right text as it shows, and the room left for the rest.
@@ -113,7 +113,7 @@ package body CuBit.UI.Status_Lines is
             --  "other pane [Tab]": the one order everywhere, text then cap.
             Draw_UI_Text_Transparent (Clipped, Pen, Text_Y, H.Text (1 .. H.Length), Colors.text);
             Pen := Pen + UI_Text_Width (H.Text (1 .. H.Length));
-            if CuBit.UI.Keys.Is_Chord (H.Item) then
+            if CuBit.Keys.Is_Chord (H.Item) then
                Pen := Pen + CAP_GAP;
                Caps.Draw (Clipped, Pen, Cap_Y, H.Item, Colors);
                Pen := Pen + Caps.Width (H.Item);

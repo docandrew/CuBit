@@ -5,7 +5,7 @@ with CuBit.UI.Controls;
 with CuBit.UI.Editor;
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Menus;
 with CuBit.UI.Tooltips;
 with CuBit.UI.Widgets;
@@ -27,7 +27,7 @@ package body Text_Shells is
    package Controls renames CuBit.UI.Controls;
    package Menus renames CuBit.UI.Menus;
    package Tooltips renames CuBit.UI.Tooltips;
-   package UI_Keys renames CuBit.UI.Keys;
+   package UI_Keys renames CuBit.Keys;
 
    --  The editor's chord as the toolkit's typed chord, for the menus' and
    --  tooltips' keycaps (CuBit.UI.Keycaps). The editor keeps its own key

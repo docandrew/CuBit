@@ -171,38 +171,17 @@ package body CuBit.UI.Menus is
       end case;
    end Handle_Key;
 
-   function Mnemonic_Key (Letter : Character) return CuBit.UI.Keys.Key is
-      use CuBit.UI.Keys;
-   begin
-      case Lower (Letter) is
-         when 'a' => return A; when 'b' => return B; when 'c' => return C; when 'd' => return D;
-         when 'e' => return E; when 'f' => return F; when 'g' => return G; when 'h' => return H;
-         when 'i' => return I; when 'j' => return J; when 'k' => return K; when 'l' => return L;
-         when 'm' => return M; when 'n' => return N; when 'o' => return O; when 'p' => return P;
-         when 'q' => return Q; when 'r' => return R; when 's' => return S; when 't' => return T;
-         when 'u' => return U; when 'v' => return V; when 'w' => return W; when 'x' => return X;
-         when 'y' => return Y; when 'z' => return Z;
-         when others => return Unknown;
-      end case;
-   end Mnemonic_Key;
+   function Mnemonic_Key (Letter : Character) return CuBit.Keys.Key is
+     (CuBit.Keys.Key_Of_Letter (Letter));
 
-   function Mnemonic_Letter (Item : CuBit.UI.Keys.Key) return Character is
-      use type CuBit.UI.Keys.Key;
-   begin
-      for L in Character range 'a' .. 'z' loop
-         if Mnemonic_Key (L) = Item then
-            return L;
-         end if;
-      end loop;
-      return ' ';
-   end Mnemonic_Letter;
+   function Mnemonic_Letter (Item : CuBit.Keys.Key) return Character is
+     (if Item in CuBit.Keys.Letter_Key then CuBit.Keys.Letter_Of (Item) else ' ');
 
    procedure Handle_Chord
-     (State : in out Menu_State; Definition : Model; Pressed : CuBit.UI.Keys.Chord;
+     (State : in out Menu_State; Definition : Model; Pressed : CuBit.Keys.Chord;
       Command : out Natural; Handled : out Boolean)
    is
-      use CuBit.UI.Keys;
-      use type CuBit.UI.Keys.Modifier_Set, CuBit.UI.Keys.Key;
+      use CuBit.Keys;
       Plain : constant Boolean := Pressed.Modifiers = No_Modifiers;
       Alt_Only : constant Boolean := Pressed.Modifiers = Modifier_Set'[Alt => True, others => False];
       Letter : constant Character := Mnemonic_Letter (Pressed.Pressed);

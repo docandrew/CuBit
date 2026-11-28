@@ -45,7 +45,7 @@ with CuBit.UI.Controls;
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Keymaps;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Tooltips;
 with CuBit.UI_Metrics;
 
@@ -62,7 +62,7 @@ generic
    with function Picture (Item : Commands.Command) return CuBit.UI.Icons.Icon;
 package CuBit.UI.Button_Bars is
    use Interfaces;
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    package Layout renames CuBit.UI.Button_Bar_Layout;
    subtype Command is Commands.Command;
    subtype Button_Count is Layout.Button_Count;

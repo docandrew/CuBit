@@ -5,7 +5,7 @@
 --  @summary
 --  Small control map for hit testing and damage lookup
 ------------------------------------------------------------------------------
-with CuBit.UI.Keys;
+with CuBit.Keys;
 package CuBit.UI.Controls is
    subtype Control_ID is Natural;
    NO_CONTROL : constant Control_ID := 0;
@@ -51,7 +51,7 @@ package CuBit.UI.Controls is
       enabled      : Boolean := False;
       --  The control's shortcut, as data (like aria-keyshortcuts) for
       --  screen readers and the modifier reveal: No_Chord for none.
-      shortcut     : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      shortcut     : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       --  A scroll container's wheel (UI-035): the area the wheel scrolls
       --  this scrollbar from, the value one notch moves (0: no wheel), and
       --  notches routed to an immediate-mode scrollbar not yet taken.
@@ -189,9 +189,9 @@ package CuBit.UI.Controls is
    --  A registered control's shortcut (accessibility data). Set after
    --  adding the control in the same frame; unknown IDs are ignored.
    procedure Set_Shortcut
-      (m : in out Control_Map; id : Control_ID; shortcut : CuBit.UI.Keys.Chord);
+      (m : in out Control_Map; id : Control_ID; shortcut : CuBit.Keys.Chord);
    function Shortcut
-      (m : Control_Map; id : Control_ID) return CuBit.UI.Keys.Chord;
+      (m : Control_Map; id : Control_ID) return CuBit.Keys.Chord;
 
    function Has_Continuous_Action
       (m : Control_Map; id : Control_ID) return Boolean;

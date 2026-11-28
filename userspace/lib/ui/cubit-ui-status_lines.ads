@@ -16,7 +16,7 @@
 --  cut mid-word (a lone text that cannot fit is elided). A hint whose
 --  command has no chord is left out.
 ------------------------------------------------------------------------------
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI_Metrics;
 
 package CuBit.UI.Status_Lines is
@@ -32,7 +32,7 @@ package CuBit.UI.Status_Lines is
    procedure Clear (L : out Line);
    --  A command's hint: its chord's caps and what it does. Not a chord
    --  (the command is unbound): left out.
-   procedure Add_Hint (L : in out Line; Item : CuBit.UI.Keys.Chord; Text : String);
+   procedure Add_Hint (L : in out Line; Item : CuBit.Keys.Chord; Text : String);
    --  A hint without a key ("type to filter").
    procedure Add_Text (L : in out Line; Text : String);
    function Count (L : Line) return Hint_Count;
@@ -43,7 +43,7 @@ package CuBit.UI.Status_Lines is
    function Shown (R : Rect; Lead : String; L : Line; Right : String) return Hint_Count;
 private
    type Hint is record
-      Item : CuBit.UI.Keys.Chord := CuBit.UI.Keys.No_Chord;
+      Item : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
       Text : String (1 .. MAXIMUM_HINT_TEXT) := [others => ' '];
       Length : Natural range 0 .. MAXIMUM_HINT_TEXT := 0;
    end record;

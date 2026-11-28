@@ -1,11 +1,11 @@
 pragma Ada_2022;
 with CuBit.UI.Keycaps;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI_Metrics;
 
 package body Dash_Commands is
    package Menus renames CuBit.UI.Menus;
-   package Keys renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
    use type Keys.Modifier, Keys.Modifier_Set, Keys.Key;
    use type Menus.Text;
 

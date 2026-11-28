@@ -32,7 +32,7 @@ with CuBit.File_Selection;
 with CuBit.UI.File_Dialogs;
 with CuBit.UI;
 with CuBit.UI.Controls;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Editor;
 with CuBit.UI.Editor.Cursors;
 with CuBit.UI.Editor.Documents;
@@ -311,8 +311,8 @@ package body CCL_Workbench is
    --  as the event its shortcut sends (Menu_Event), or as its toolbar
    --  button does.
    package Menus renames CuBit.UI.Menus;
-   package Keys renames CuBit.UI.Keys;
-   package K renames CuBit.UI.Keys;
+   package Keys renames CuBit.Keys;
+   package K renames CuBit.Keys;
    use type Keys.Modifier, Keys.Modifier_Set, Keys.Key, Keys.Chord;
    type Menu_Name is (File_Menu, Edit_Menu, View_Menu, Run_Menu, Help_Menu);
    type Menu_Command is

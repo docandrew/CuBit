@@ -5,7 +5,7 @@ with CuBit.Appearance;
 with CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
-with CuBit.UI.Keys;
+with CuBit.Keys;
 with CuBit.UI.Modifier_Reveal;
 with Files_Keymaps;
 with CuBit.UI_Metrics;
@@ -20,7 +20,7 @@ with Clipboard_Text;
 with Files_Host_Support; use Files_Host_Support;
 
 package body Files_View_Tests is
-   package K renames CuBit.UI.Keys;
+   package K renames CuBit.Keys;
    use type Files_Order.Sort_Key;
    Total_Checks, Total_Failures : Natural := 0;
    function Checks return Natural is (Total_Checks);
@@ -433,7 +433,7 @@ package body Files_View_Tests is
             end Hold_Until;
             procedure Bar_Fits (Label : String) is
             begin
-               for F in K.Function_Key loop
+               for F in K.F1 .. K.F10 loop
                   Check (Key_Cell_Needs (View.all, F) > 0
                          and then Key_Cell (View.all, F).w >= Key_Cell_Needs (View.all, F),
                          Label & ": " & F'Image & " shows its caption and keycap whole");
@@ -481,7 +481,7 @@ package body Files_View_Tests is
 
             --  Held Ctrl: after the hold delay the bar shows the Ctrl layer.
             Set_Clock (View.all, T0);
-            Key (K.Control_Key, Control => True);
+            Key (K.Left_Control, Control => True);
             Check (Revealed (View.all) = K.No_Modifiers, "nothing is revealed at once");
             Check (Next_Deadline_Us (View.all) <= T0 + HOLD_US, "the view asks to be woken for the reveal");
             Hold_Until (T0 + HOLD_US);
@@ -495,27 +495,27 @@ package body Files_View_Tests is
             Bar_Fits ("Ctrl layer");
             Save_PPM (Screen, "build/files-keys-ctrl.ppm");
             Set_Clock (View.all, T0 + 2 * HOLD_US);
-            Release (K.Control_Key);
+            Release (K.Left_Control);
             Check (Revealed (View.all) = K.No_Modifiers and then Key_Cell_Caption (View.all, K.F3) = "View",
                    "releasing Ctrl goes back to the plain keys");
             --  Held Shift: Shift+F6 renames.
             Set_Clock (View.all, T0 + 3 * HOLD_US);
-            Key (K.Left_Shift_Key, Shift => True);
+            Key (K.Left_Shift, Shift => True);
             Hold_Until (T0 + 4 * HOLD_US);
             Check (Key_Cell_Caption (View.all, K.F6) = "Rename", "holding Shift shows Shift+F6 Rename");
             Set_Clock (View.all, T0 + 5 * HOLD_US);
-            Release (K.Left_Shift_Key);
+            Release (K.Left_Shift);
             --  A quick chord reveals nothing.
             Set_Clock (View.all, T0 + 6 * HOLD_US);
-            Key (K.Control_Key, Control => True);
+            Key (K.Left_Control, Control => True);
             Key (K.B, Control => True);
             Hold_Until (T0 + 8 * HOLD_US);
             Check (Revealed (View.all) = K.No_Modifiers, "a quick Ctrl+B reveals nothing");
-            Release (K.Control_Key);
+            Release (K.Left_Control);
             Key (K.B, Control => True);
             --  Held Alt: the toolbar's icon-only buttons show their keycaps.
             Set_Clock (View.all, T0 + 9 * HOLD_US);
-            Key (K.Alt_Key, Alt => True);
+            Key (K.Left_Alt, Alt => True);
             Hold_Until (T0 + 10 * HOLD_US);
             Check (Revealed (View.all) = Alt_Only, "holding Alt reveals");
             Check (Tool_Revealed (View.all, Tool_Back) and then Tool_Revealed (View.all, Tool_Forward)
@@ -525,7 +525,7 @@ package body Files_View_Tests is
                    "Refresh (F2) and Columns (no chord) stay quiet under Alt");
             Save_PPM (Screen, "build/files-alt-toolbar.ppm");
             Set_Clock (View.all, T0 + 11 * HOLD_US);
-            Release (K.Alt_Key);
+            Release (K.Left_Alt);
             Check (not Tool_Revealed (View.all, Tool_Back), "releasing Alt hides them");
 
             --  A remap: dispatch, the key bar, the menu and the tooltip follow.
@@ -834,7 +834,7 @@ package body Files_View_Tests is
             Render (View.all, Canvas (Narrow), Bounds (Narrow), UI.all, Map.all);
             Check (Key_Bar_Rows (View.all) = 2, "a narrow window wraps the key bar onto two rows:"
                    & Natural'Image (Key_Bar_Rows (View.all)));
-            for F in K.Function_Key loop
+            for F in K.F1 .. K.F10 loop
                Check (Key_Cell_Needs (View.all, F) > 0
                       and then Key_Cell (View.all, F).w >= Key_Cell_Needs (View.all, F),
                       "narrow: " & F'Image & " shows its caption and keycap whole");
@@ -842,7 +842,7 @@ package body Files_View_Tests is
             Check (Key_Cell (View.all, K.F5).y > Key_Cell (View.all, K.F4).y
                    and then Key_Cell (View.all, K.F5).y = Key_Cell (View.all, K.F10).y,
                    "F1..F4 on the first row, F5..F10 on the second");
-            for F in K.Function_Key loop
+            for F in K.F1 .. K.F10 loop
                Check (Key_Cell (View.all, F).x + Key_Cell (View.all, F).w <= NARROW_WIDTH,
                       "narrow: " & F'Image & " inside the window");
             end loop;
@@ -1133,8 +1133,8 @@ package body Files_View_Tests is
             Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Release, X, Y, 5_010, Secondary => True);
             Frame;
             Check (Menu_Open (View.all), "a right-click on the stick's empty space opens a menu");
-            Key (End_Key);   --  the last item: Eject, closing open files
-            Key (Enter);
+            Key (K.End_Key);   --  the last item: Eject, closing open files
+            Key (K.Enter);
             Until_Us := Now_Us + 4_000_000;
             while Ada.Strings.Fixed.Index (Status_Message (View.all), "safe to remove") = 0
               and then Now_Us < Until_Us
