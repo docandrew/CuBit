@@ -12,6 +12,7 @@ package body Neon_Autopilot is
 
    Start_Delay : constant Samples := 2 * Sample_Rate;    --  admire the title first
    Danger_Radius : constant := 3.2;
+   Pickup_Pull : constant := 0.9;    --  how hard it steers toward a waiting powerup
 
    function Drive (W : World; Now : Samples) return Controls is
       C : Controls;
@@ -62,6 +63,21 @@ package body Neon_Autopilot is
       --  Circle the arena's middle, pushed away from threats.
       C.Move := (0.6 * Cos_Turns (Seconds * 0.11) - 0.35 * P.X / Half_Width,
                  0.6 * Sin_Turns (Seconds * 0.13) - 0.35 * P.Y / Half_Depth);
+      --  Drift toward the nearest powerup, if one waits.
+      declare
+         Closest : Float := Float'Last;
+         Goal : Vec2 := P;
+      begin
+         for K of W.Pickups loop
+            if K.Alive and then Length (K.Position - P) < Closest then
+               Closest := Length (K.Position - P);
+               Goal := K.Position;
+            end if;
+         end loop;
+         if Closest < Float'Last then
+            C.Move := C.Move + Pickup_Pull * Normalize (Goal - P, (0.0, 0.0));
+         end if;
+      end;
       C.Move := C.Move + 0.8 * Threat;
       C.Move := (Clamp (C.Move.X, -1.0, 1.0), Clamp (C.Move.Y, -1.0, 1.0));
       C.Aim := Target;

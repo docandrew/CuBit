@@ -11,5 +11,6 @@ package body Neon_Progression with SPARK_Mode is
    procedure Lemma_Levels is null;
    procedure Lemma_Ramp is null;
    procedure Lemma_Arrivals is null;
+   procedure Lemma_Powerups is null;
 
 end Neon_Progression;

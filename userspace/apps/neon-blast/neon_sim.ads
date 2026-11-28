@@ -83,6 +83,8 @@ package Neon_Sim is
    subtype Enemy_Kind is Neon_Progression.Enemy_Kind;
    subtype Boss_Kind is Neon_Progression.Boss_Kind;
    use all type Neon_Progression.Enemy_Kind;
+   subtype Blaster_Kind is Neon_Progression.Blaster_Kind;
+   subtype Powerup_Kind is Neon_Progression.Powerup_Kind;
 
    ---------------------------------------------------------------------------
    --  What the audio side is asked to play (resolved against the beat grid
@@ -97,6 +99,7 @@ package Neon_Sim is
       Boss_Hit,       --  a shot into a boss
       Enemy_Hit,      --  a shot that damages an enemy without killing it
       Boss_Down,      --  the boss falls
+      Pickup_Sound,   --  a powerup taken (Degree: its kind's position)
       Title_Tick);    --  a title picker moved
    type Sound_Request is record
       Kind : Sound_Kind := Shot;
@@ -121,6 +124,7 @@ package Neon_Sim is
    Particle_Ceiling : constant := 3072;
    Ripple_Ceiling : constant := 16;
    Flash_Ceiling : constant := 24;
+   Pickup_Ceiling : constant := 4;
    Trail_Length : constant := 24;
    Score_Table_Size : constant := 8;
 
@@ -150,6 +154,8 @@ package Neon_Sim is
       Position, Velocity : Vec2;
       Hue : RGB;
       Age : Float := 0.0;
+      Pierces : Neon_Progression.Pierce_Count := 0;   --  enemies it may still pass through
+      Last_Hit : Natural := 0;                         --  the enemy slot it passed last (0: none)
    end record;
    type Shot_Array is array (1 .. Shot_Ceiling) of Bolt;
 
@@ -171,6 +177,16 @@ package Neon_Sim is
    end record;
    subtype Particle_Index is Natural range 0 .. Particle_Ceiling - 1;
    type Particle_Array is array (Particle_Index) of Particle;
+
+   --  A powerup waiting on the floor.
+   type Pickup is record
+      Alive : Boolean := False;
+      Kind : Powerup_Kind := Neon_Progression.Spread_Pickup;
+      Position : Vec2;
+      Age : Float := 0.0;
+   end record;
+   type Pickup_Array is array (1 .. Pickup_Ceiling) of Pickup;
+   type Taught_Powerups is array (Powerup_Kind) of Boolean;
 
    type Ripple is record
       Center : Vec2;
@@ -215,6 +231,7 @@ package Neon_Sim is
       Trail_Head : Natural := 0;
       Trail_Clock : Float := 0.0;
       Fire_Was_Down : Boolean := False;
+      Blaster : Blaster_Kind := Neon_Progression.Single_Shot;   --  until hit
    end record;
 
    --  Timing judgement statistics (song samples), for the overlay.
@@ -276,6 +293,9 @@ package Neon_Sim is
       Stage_Clear : Float := 0.0;         --  seconds the stage-clear banner shows
       Stages_Cleared : Natural := 0;
       Features : Natural := 0;            --  feature spawns this game (their rotation)
+      Pickups : Pickup_Array;
+      Kills_Since_Drop : Natural := 0;
+      Taught : Taught_Powerups := [others => False];   --  dropped once this game
       --  The title's pickers.
       Playlist : Neon_Style.Playlist_Seed := 1;
       Choice : Start_Choice := 0;
@@ -296,6 +316,21 @@ package Neon_Sim is
       Spawn_Refusals : Natural := 0;
       Demo : Boolean := False;            --  the autopilot plays; scores are not kept
    end record;
+
+   --  Seconds a powerup waits on the floor (it blinks for the last
+   --  Pickup_Warning of them), and how near the ship takes it.
+   Pickup_Seconds : constant := 9.0;
+   Pickup_Warning : constant := 2.5;
+   Pickup_Radius : constant := 0.9;
+   function Powerup_Color (Kind : Powerup_Kind) return RGB;
+   function Powerup_Name (Kind : Powerup_Kind) return String is
+     (case Kind is
+        when Neon_Progression.Spread_Pickup => "SPREAD", when Neon_Progression.Life_Pickup => "+1 LIFE",
+        when Neon_Progression.Rapid_Pickup => "RAPID", when Neon_Progression.Pierce_Pickup => "PIERCE");
+   function Blaster_Name (Kind : Blaster_Kind) return String is
+     (case Kind is
+        when Neon_Progression.Single_Shot => "", when Neon_Progression.Spread_Shot => "SPREAD",
+        when Neon_Progression.Rapid_Fire => "RAPID", when Neon_Progression.Pierce_Shot => "PIERCE");
 
    procedure Reset (W : out World; Seed : Unsigned_64);
 
@@ -337,6 +372,11 @@ package Neon_Sim is
    Orchid : constant RGB := From_Hex (16#B05CFF#);    --  droppers
    Coral : constant RGB := From_Hex (16#FF3D5A#);     --  sentries
    Magenta : constant RGB := From_Hex (16#FF4FD8#);   --  the warden
+
+   function Powerup_Color (Kind : Powerup_Kind) return RGB is
+     (case Kind is
+        when Neon_Progression.Spread_Pickup => Cyan, when Neon_Progression.Life_Pickup => Hot_Pink,
+        when Neon_Progression.Rapid_Pickup => Gold, when Neon_Progression.Pierce_Pickup => Violet);
 
    function Enemy_Color (Kind : Enemy_Kind) return RGB is
      (case Kind is

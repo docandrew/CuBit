@@ -12,6 +12,7 @@ with Neon_Progression;
 
 package body Neon_Scene is
    use all type Neon_Progression.Enemy_Kind;
+   use type Neon_Progression.Blaster_Kind;
    package C renames Neon_Composer;
    use type C.Section_Kind;
 
@@ -413,6 +414,14 @@ package body Neon_Scene is
                 Color, Width);
    end Add_Right;
 
+   Blaster_Label_Y : constant := 0.17;
+   function Blaster_Color (Kind : Blaster_Kind) return RGB is
+     (case Kind is
+        when Neon_Progression.Single_Shot => Cyan,
+        when Neon_Progression.Spread_Shot => Powerup_Color (Neon_Progression.Spread_Pickup),
+        when Neon_Progression.Rapid_Fire => Powerup_Color (Neon_Progression.Rapid_Pickup),
+        when Neon_Progression.Pierce_Shot => Powerup_Color (Neon_Progression.Pierce_Pickup));
+
    procedure Build_HUD (F : in out Frame; G : Neon_Game.Game; Current : C.Step_Record;
                         Beat_Phase : Float) is
       W : World renames G.Sim;
@@ -447,6 +456,11 @@ package body Neon_Scene is
                            (Margin + 0.18 * W.Combo_Timer / 1.6, Margin + 0.145), Gold, 3.0);
             end if;
             Add_Right (F, "STAGE " & Image (Natural'Max (1, W.Stage)), Aspect - Margin, Margin, 0.03, Violet, 2.0);
+            --  The blaster held (until the next hit).
+            if W.Player.Blaster /= Neon_Progression.Single_Shot then
+               Add_Text (F, Blaster_Name (W.Player.Blaster), Margin, Margin + Blaster_Label_Y, 0.024,
+                         Mix (Blaster_Color (W.Player.Blaster), White, 0.3 * Pulse), 1.8);
+            end if;
             if Current.Stage > 0 then
                Add_Right (F, Section_Label (Current.Section), Aspect - Margin, Margin + 0.11, 0.018,
                           (if Current.Section in C.Drop | C.Peak then Mix (Hot_Pink, White, 0.4 * Pulse)
@@ -736,6 +750,44 @@ package body Neon_Scene is
       (Totem, (11.5, 3.5))];
 
    --  Each enemy's rule, two short lines.
+   --  A powerup on the floor: a spinning diamond over a beacon that pulses
+   --  on the kick, inside a turning ring, its name floating above; it
+   --  blinks out over its last seconds.
+   Pickup_Hover : constant := 1.1;
+   Pickup_Bob : constant := 0.2;
+   Pickup_Bob_Rate : constant := 0.8;      --  bobs a second
+   Pickup_Spin_Rate : constant := 0.6;     --  turns a second
+   Pickup_Size : constant := 0.5;
+   Pickup_Ring : constant := 0.95;
+   Pickup_Beam : constant := 3.2;
+   Pickup_Label_Height : constant := 3.4;
+   Pickup_Label_Size : constant := 0.02;
+   Pickup_Blink_Rate : constant := 5.0;
+   procedure Draw_Pickup (F : in out Frame; K : Pickup) is
+      Hue : constant RGB := Powerup_Color (K.Kind);
+      Lift : constant Float := Pickup_Hover + Pickup_Bob * Sin_Turns (K.Age * Pickup_Bob_Rate);
+      Spin : constant Float := K.Age * Pickup_Spin_Rate;
+      Center : constant Vec3 := (K.Position.X, Lift, K.Position.Y);
+      Fading : constant Boolean := K.Age > Pickup_Seconds - Pickup_Warning;
+      X, Y, Depth : Float;
+      Visible : Boolean;
+   begin
+      if Fading and then Fraction (K.Age * Pickup_Blink_Rate) >= 0.5 then
+         return;
+      end if;
+      Add_Circle (F, (K.Position.X, 0.05, K.Position.Y), Pickup_Ring * (1.0 + 0.25 * F.Kick), 0.9 * Hue, 20);
+      Add_Line (F, (K.Position.X, 0.0, K.Position.Y), (K.Position.X, Pickup_Beam, K.Position.Y), 0.35 * Hue, 1.6);
+      Add_Octahedron (F, Center, Pickup_Size, Spin, Mix (Hue, White, 0.35 + 0.3 * F.Kick));
+      Add_Ring (F, Center, Pickup_Ring, -Spin, 0.2, 16, Hue);
+      Add_Point (F, Center, 1.4 * Mix (Hue, White, 0.5), 0.2);
+      Add_Light (F, (K.Position.X, 0.8, K.Position.Y), (1.0 + 0.5 * F.Kick) * Hue, 4.0);
+      Project (F.Cam, (K.Position.X, Pickup_Label_Height, K.Position.Y), X, Y, Depth, Visible);
+      if Visible then
+         Add_Text (F, Powerup_Name (K.Kind), X / Float (F.Height), Y / Float (F.Height), Pickup_Label_Size,
+                   Mix (Hue, White, 0.3), 1.6, Centered => True);
+      end if;
+   end Draw_Pickup;
+
    function Rule (Kind : Enemy_Kind; Second : Boolean) return String is
      (case Kind is
         when Cube => (if Second then "EVERY BEAT" else "HOPS ON"),
@@ -868,6 +920,13 @@ package body Neon_Scene is
       for E of W.Enemies loop
          if E.Alive then
             Draw_Enemy (F, E);
+         end if;
+      end loop;
+
+      --  Powerups.
+      for K of W.Pickups loop
+         if K.Alive then
+            Draw_Pickup (F, K);
          end if;
       end loop;
 

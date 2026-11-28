@@ -77,6 +77,9 @@ package body Neon_Sim is
    Dying_Seconds : constant := 1.8;
    Restart_Delay : constant := 1.0;
    Shield_Blast_Radius : constant := 4.5;
+   Pickup_Inset : constant := 1.0;         --  powerups land at least this far inside the edge
+   Pickup_Burst : constant := 30;          --  particles when one is taken
+   Thirty_Seconds : constant := 2;         --  32nd notes in a sixteenth step
    Hit_Sound_Flash : constant := 0.5;      --  a hit sounds when the last one's flash is half gone
 
    function Base_Score (Kind : Enemy_Kind) return Natural is
@@ -271,6 +274,70 @@ package body Neon_Sim is
    ---------------------------------------------------------------------------
    --  Spawning
    ---------------------------------------------------------------------------
+
+   --  A scored kill may leave a powerup (Neon_Progression's drop rules).
+   procedure Maybe_Drop (W : in out World; E : Enemy) is
+      R : constant Stage_Row := Row (W.Stage);
+      Chance : constant Float := Uniform (W);
+      Slot : Natural := 0;
+      Kind : Powerup_Kind := Spread_Pickup;
+      Chosen : Boolean := False;
+      Total : Natural := 0;
+      Pick : Natural;
+      function Eligible (K : Powerup_Kind) return Boolean is
+        (Powerup_Arrived (K, W.Stage)
+         and then (K /= Life_Pickup or else W.Player.Lives < Lives_Ceiling));
+   begin
+      W.Kills_Since_Drop := W.Kills_Since_Drop + 1;
+      if E.Kind not in Boss_Kind and then Chance * Percent >= Float (R.Drop_Percent)
+        and then W.Kills_Since_Drop < R.Drop_Guarantee
+      then
+         return;
+      end if;
+      for I in W.Pickups'Range loop
+         if not W.Pickups (I).Alive then
+            Slot := I;
+            exit;
+         end if;
+      end loop;
+      if Slot = 0 then
+         return;
+      end if;
+      --  A powerup's first drop of the game teaches it; then by weight.
+      for K in Powerup_Kind loop
+         if Eligible (K) and then not W.Taught (K) then
+            Kind := K;
+            Chosen := True;
+            exit;
+         end if;
+      end loop;
+      if not Chosen then
+         for K in Powerup_Kind loop
+            if Eligible (K) then
+               Total := Total + Drop_Weights (K);
+            end if;
+         end loop;
+         if Total = 0 then
+            return;
+         end if;
+         Neon_Random.Pick (W.Random, Total, Pick);
+         for K in Powerup_Kind loop
+            if Eligible (K) then
+               if Pick < Drop_Weights (K) then
+                  Kind := K;
+                  exit;
+               end if;
+               Pick := Pick - Drop_Weights (K);
+            end if;
+         end loop;
+      end if;
+      W.Kills_Since_Drop := 0;
+      W.Taught (Kind) := True;
+      W.Pickups (Slot) :=
+        (Alive => True, Kind => Kind, Age => 0.0,
+         Position => (Clamp (E.Position.X, -Half_Width + Pickup_Inset, Half_Width - Pickup_Inset),
+                      Clamp (E.Position.Y, -Half_Depth + Pickup_Inset, Half_Depth - Pickup_Inset)));
+   end Maybe_Drop;
 
    procedure Kill (W : in out World; Index : Positive; Current : Step_Record; Scored : Boolean;
                    Sounds : in out Sound_List);
@@ -598,6 +665,9 @@ package body Neon_Sim is
       if W.Combo mod 5 = 0 then
          Request (Sounds, (Kind => Combo_Chime, Degree => W.Combo / 5, Color => Gold, others => <>));
       end if;
+      if E.Kind /= Splinter then
+         Maybe_Drop (W, E);
+      end if;
    end Kill;
 
    procedure Hit_Player (W : in out World; Current : Step_Record; Sounds : in out Sound_List) is
@@ -605,6 +675,7 @@ package body Neon_Sim is
    begin
       W.Player.Lives := (if W.Player.Lives > 0 then W.Player.Lives - 1 else 0);
       W.Player.Invulnerable := Hit_Shield_Seconds;
+      W.Player.Blaster := Single_Shot;      --  a blaster lasts until the player is hit
       W.Combo := 0;
       W.Combo_Timer := 0.0;
       W.Multiplier := 1;
@@ -634,13 +705,21 @@ package body Neon_Sim is
    procedure Fire_Shot (W : in out World; Sounds : in out Sound_List) is
       P : Player_State renames W.Player;
       Hue : constant RGB := (if P.Shot_Degree mod 2 = 0 then Cyan else Hot_Pink);
+      T : constant Blaster_Traits := Blasters (P.Blaster);
+      Middle : constant Float := 0.5 * Float (T.Shots - 1);
+      Aim : Vec2;
    begin
-      for S of W.Shots loop
-         if not S.Alive then
-            S := (Alive => True, Position => P.Position + 0.9 * P.Facing,
-                  Velocity => Shot_Speed * P.Facing + 0.3 * P.Velocity, Hue => Hue, Age => 0.0);
-            exit;
-         end if;
+      --  The blaster's volley: its bolts fanned about the aim.
+      for K in 0 .. T.Shots - 1 loop
+         Aim := Rotate (P.Facing, T.Fan * (Float (K) - Middle));
+         for S of W.Shots loop
+            if not S.Alive then
+               S := (Alive => True, Position => P.Position + 0.9 * Aim,
+                     Velocity => Shot_Speed * Aim + 0.3 * P.Velocity, Hue => Hue, Age => 0.0,
+                     Pierces => T.Pierces, Last_Hit => 0);
+               exit;
+            end if;
+         end loop;
       end loop;
       W.Shots_Fired := W.Shots_Fired + 1;
       Request (Sounds, (Kind => Shot, Pan => Pan_Of (P.Position.X), Degree => P.Shot_Degree,
@@ -664,13 +743,13 @@ package body Neon_Sim is
       end if;
    end Fire_Shot;
 
-   --  The next 32nd-note boundary strictly after Now.
-   function Next_Thirty_Second (Now : Samples; Current : Step_Record) return Samples is
-      Interval : constant Samples := Samples (Natural'Max (1, Current.Length / 2));
+   --  The next boundary of Rate volleys a 32nd note strictly after Now.
+   function Next_Volley (Now : Samples; Current : Step_Record; Rate : Fire_Rate) return Samples is
+      Interval : constant Samples := Samples (Natural'Max (1, Current.Length / (Thirty_Seconds * Rate)));
       Into : constant Samples := (if Now >= Current.Start then Now - Current.Start else 0);
    begin
       return Current.Start + (Into / Interval + 1) * Interval;
-   end Next_Thirty_Second;
+   end Next_Volley;
 
    procedure Update_Player (W : in out World; Input : Controls; Current : Step_Record;
                             Sounds : in out Sound_List) is
@@ -732,14 +811,15 @@ package body Neon_Sim is
          P.Trail (P.Trail_Head) := P.Position;
       end if;
 
-      --  Fire on the 32nd-note grid while held; the first shot at once.
+      --  Fire on the 32nd-note grid (or the blaster's faster one) while
+      --  held; the first shot at once.
       if Input.Fire then
          if not P.Fire_Was_Down then
             Fire_Shot (W, Sounds);
-            P.Next_Shot := Next_Thirty_Second (W.Clock, Current);
+            P.Next_Shot := Next_Volley (W.Clock, Current, Blasters (P.Blaster).Rate);
          elsif W.Clock >= P.Next_Shot then
             Fire_Shot (W, Sounds);
-            P.Next_Shot := Next_Thirty_Second (W.Clock, Current);
+            P.Next_Shot := Next_Volley (W.Clock, Current, Blasters (P.Blaster).Rate);
          end if;
       end if;
       P.Fire_Was_Down := Input.Fire;
@@ -1039,11 +1119,17 @@ package body Neon_Sim is
       for S of W.Shots loop
          if S.Alive then
             for I in W.Enemies'Range loop
-               if W.Enemies (I).Alive and then W.Enemies (I).Spawn_Left = 0.0
+               if W.Enemies (I).Alive and then W.Enemies (I).Spawn_Left = 0.0 and then I /= S.Last_Hit
                  and then Length (S.Position - W.Enemies (I).Position)
                           < Enemy_Radius (W.Enemies (I).Kind) + Shot_Radius
                then
-                  S.Alive := False;
+                  --  A piercing bolt passes through its count of enemies.
+                  if S.Pierces > 0 then
+                     S.Pierces := S.Pierces - 1;
+                     S.Last_Hit := I;
+                  else
+                     S.Alive := False;
+                  end if;
                   --  A damaging hit sounds (a kill sounds as its explosion),
                   --  at most once per flash.
                   if W.Enemies (I).Hit_Flash < Hit_Sound_Flash
@@ -1085,6 +1171,32 @@ package body Neon_Sim is
          end if;
       end loop;
    end Collide;
+
+   --  Powerups wait, blink out, or are taken.
+   procedure Update_Pickups (W : in out World; Sounds : in out Sound_List) is
+      P : constant Vec2 := W.Player.Position;
+   begin
+      for K of W.Pickups loop
+         if K.Alive then
+            K.Age := K.Age + Dt;
+            if K.Age >= Pickup_Seconds then
+               K.Alive := False;
+            elsif W.Phase = Playing and then Length (K.Position - P) < Pickup_Radius + Player_Radius then
+               K.Alive := False;
+               if K.Kind = Life_Pickup then
+                  W.Player.Lives := Natural'Min (Lives_Ceiling, W.Player.Lives + 1);
+               else
+                  W.Player.Blaster := Grants (K.Kind);
+               end if;
+               Burst (W, (K.Position.X, 0.8, K.Position.Y), Powerup_Color (K.Kind), Pickup_Burst, 8.0);
+               Add_Ripple (W, K.Position, 1.2, Powerup_Color (K.Kind));
+               Request (Sounds, (Kind => Pickup_Sound, Pan => Pan_Of (K.Position.X),
+                                 Degree => Powerup_Kind'Pos (K.Kind), Color => Powerup_Color (K.Kind),
+                                 others => <>));
+            end if;
+         end if;
+      end loop;
+   end Update_Pickups;
 
    procedure Update_Projectiles (W : in out World) is
    begin
@@ -1284,6 +1396,7 @@ package body Neon_Sim is
             Update_Enemies (W, Current, New_Step, Sounds);
             Update_Projectiles (W);
             Collide (W, Current, Sounds);
+            Update_Pickups (W, Sounds);
          when Dying =>
             Update_Enemies (W, Current, New_Step, Sounds);
             Update_Projectiles (W);

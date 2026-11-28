@@ -74,6 +74,8 @@ package Neon_Progression with SPARK_Mode is
    subtype Group_Size is Positive range 1 .. 4;            --  enemies a spawn brings
    subtype Beat_Interval is Positive range 1 .. 4;         --  beats between spawns
    subtype Bar_Interval is Positive range 1 .. 8;          --  bars between spawns
+   subtype Drop_Chance is Natural range 0 .. 100;          --  percent of scored kills
+   subtype Kill_Count is Positive range 1 .. 64;
 
    type Stage_Row is record
       Speed : Speed_Percent;
@@ -82,23 +84,39 @@ package Neon_Progression with SPARK_Mode is
       Swarm_Every : Beat_Interval;     --  beats between swarms in the grooves and drops
       Feature_Every : Bar_Interval;    --  bars between the other kinds' spawns
       Feature_Group : Group_Size;
+      Drop_Percent : Drop_Chance;      --  a scored kill drops a powerup this often
+      Drop_Guarantee : Kill_Count;     --  and surely after this many kills without one
    end record;
    type Stage_Table is array (Table_Stage) of Stage_Row;
    Stages : constant Stage_Table :=
-     [1  => (Speed => 82,  Crowd => 5,  Swarm => 1, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1),
-      2  => (Speed => 84,  Crowd => 6,  Swarm => 1, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1),
-      3  => (Speed => 86,  Crowd => 7,  Swarm => 1, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1),
-      4  => (Speed => 88,  Crowd => 8,  Swarm => 1, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1),
-      5  => (Speed => 90,  Crowd => 10, Swarm => 2, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1),
-      6  => (Speed => 92,  Crowd => 11, Swarm => 2, Swarm_Every => 2, Feature_Every => 3, Feature_Group => 1),
-      7  => (Speed => 94,  Crowd => 12, Swarm => 2, Swarm_Every => 2, Feature_Every => 3, Feature_Group => 1),
-      8  => (Speed => 96,  Crowd => 14, Swarm => 2, Swarm_Every => 2, Feature_Every => 3, Feature_Group => 1),
-      9  => (Speed => 98,  Crowd => 15, Swarm => 2, Swarm_Every => 2, Feature_Every => 3, Feature_Group => 1),
-      10 => (Speed => 100, Crowd => 16, Swarm => 3, Swarm_Every => 2, Feature_Every => 2, Feature_Group => 1),
-      11 => (Speed => 102, Crowd => 18, Swarm => 3, Swarm_Every => 2, Feature_Every => 2, Feature_Group => 1),
-      12 => (Speed => 104, Crowd => 19, Swarm => 3, Swarm_Every => 2, Feature_Every => 2, Feature_Group => 2),
-      13 => (Speed => 106, Crowd => 20, Swarm => 3, Swarm_Every => 1, Feature_Every => 2, Feature_Group => 2),
-      14 => (Speed => 108, Crowd => 22, Swarm => 3, Swarm_Every => 1, Feature_Every => 2, Feature_Group => 2)];
+     [1  => (Speed => 82,  Crowd => 5,  Swarm => 1, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1,
+            Drop_Percent => 10, Drop_Guarantee => 5),
+      2  => (Speed => 84,  Crowd => 6,  Swarm => 1, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1,
+            Drop_Percent => 8, Drop_Guarantee => 8),
+      3  => (Speed => 86,  Crowd => 7,  Swarm => 1, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1,
+            Drop_Percent => 7, Drop_Guarantee => 10),
+      4  => (Speed => 88,  Crowd => 8,  Swarm => 1, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1,
+            Drop_Percent => 6, Drop_Guarantee => 12),
+      5  => (Speed => 90,  Crowd => 10, Swarm => 2, Swarm_Every => 2, Feature_Every => 4, Feature_Group => 1,
+            Drop_Percent => 6, Drop_Guarantee => 12),
+      6  => (Speed => 92,  Crowd => 11, Swarm => 2, Swarm_Every => 2, Feature_Every => 3, Feature_Group => 1,
+            Drop_Percent => 5, Drop_Guarantee => 14),
+      7  => (Speed => 94,  Crowd => 12, Swarm => 2, Swarm_Every => 2, Feature_Every => 3, Feature_Group => 1,
+            Drop_Percent => 5, Drop_Guarantee => 14),
+      8  => (Speed => 96,  Crowd => 14, Swarm => 2, Swarm_Every => 2, Feature_Every => 3, Feature_Group => 1,
+            Drop_Percent => 5, Drop_Guarantee => 16),
+      9  => (Speed => 98,  Crowd => 15, Swarm => 2, Swarm_Every => 2, Feature_Every => 3, Feature_Group => 1,
+            Drop_Percent => 5, Drop_Guarantee => 16),
+      10 => (Speed => 100, Crowd => 16, Swarm => 3, Swarm_Every => 2, Feature_Every => 2, Feature_Group => 1,
+            Drop_Percent => 5, Drop_Guarantee => 16),
+      11 => (Speed => 102, Crowd => 18, Swarm => 3, Swarm_Every => 2, Feature_Every => 2, Feature_Group => 1,
+            Drop_Percent => 4, Drop_Guarantee => 18),
+      12 => (Speed => 104, Crowd => 19, Swarm => 3, Swarm_Every => 2, Feature_Every => 2, Feature_Group => 2,
+            Drop_Percent => 4, Drop_Guarantee => 18),
+      13 => (Speed => 106, Crowd => 20, Swarm => 3, Swarm_Every => 1, Feature_Every => 2, Feature_Group => 2,
+            Drop_Percent => 4, Drop_Guarantee => 20),
+      14 => (Speed => 108, Crowd => 22, Swarm => 3, Swarm_Every => 1, Feature_Every => 2, Feature_Group => 2,
+            Drop_Percent => 4, Drop_Guarantee => 20)];
    function Row (Stage : Natural) return Stage_Row is (Stages (Row_Of (Stage)));
 
    --  The stage each kind arrives on (Splinter comes with the Shard, and
@@ -215,6 +233,55 @@ package Neon_Progression with SPARK_Mode is
      (Totem_Rung (if Stage <= Arrives (Eighth) then 1 else Stage - Arrives (Eighth) + 1));
 
    ---------------------------------------------------------------------------
+   --  Powerups
+   ---------------------------------------------------------------------------
+   --  A scored kill may drop a powerup (the stage's Drop_Percent, drawn from
+   --  the game's seeded generator, and surely after Drop_Guarantee kills
+   --  without one); a boss always drops one. A blaster lasts until the
+   --  player is hit (or takes another); an extra life is kept, up to
+   --  Lives_Ceiling. They arrive one at a time like the enemies, the first
+   --  on stage 1 so the player learns it early; a powerup's first drop in a
+   --  game, from its stage on, is that powerup.
+   type Blaster_Kind is (Single_Shot, Spread_Shot, Rapid_Fire, Pierce_Shot);
+   type Powerup_Kind is (Spread_Pickup, Life_Pickup, Rapid_Pickup, Pierce_Pickup);
+   subtype Blaster_Pickup is Powerup_Kind
+     with Static_Predicate => Blaster_Pickup in Spread_Pickup | Rapid_Pickup | Pierce_Pickup;
+   type Powerup_Stages is array (Powerup_Kind) of Table_Stage;
+   Powerup_Arrives : constant Powerup_Stages :=
+     [Spread_Pickup => 1, Life_Pickup => 2, Rapid_Pickup => 4, Pierce_Pickup => 8];
+   function Powerup_Arrived (Kind : Powerup_Kind; Stage : Natural) return Boolean is
+     (Row_Of (Stage) >= Powerup_Arrives (Kind));
+   subtype Drop_Weight is Positive range 1 .. 8;
+   type Powerup_Weights is array (Powerup_Kind) of Drop_Weight;
+   Drop_Weights : constant Powerup_Weights :=
+     [Spread_Pickup => 3, Life_Pickup => 1, Rapid_Pickup => 3, Pierce_Pickup => 3];
+   type Powerup_Blasters is array (Powerup_Kind) of Blaster_Kind;
+   Grants : constant Powerup_Blasters :=
+     [Spread_Pickup => Spread_Shot, Life_Pickup => Single_Shot, Rapid_Pickup => Rapid_Fire,
+      Pierce_Pickup => Pierce_Shot];
+   Lives_Ceiling : constant := 5;
+
+   --  A blaster's volley: Shots bolts Fan turns apart, Rate volleys a
+   --  32nd note (each pitched to the chord, as every shot), each bolt
+   --  passing through Pierces enemies before it stops.
+   subtype Shot_Count is Positive range 1 .. 3;
+   subtype Fan_Turns is Float range 0.0 .. 0.1;
+   subtype Fire_Rate is Positive range 1 .. 2;
+   subtype Pierce_Count is Natural range 0 .. 3;
+   type Blaster_Traits is record
+      Shots : Shot_Count;
+      Fan : Fan_Turns;
+      Rate : Fire_Rate;
+      Pierces : Pierce_Count;
+   end record;
+   type Blaster_Table is array (Blaster_Kind) of Blaster_Traits;
+   Blasters : constant Blaster_Table :=
+     [Single_Shot => (Shots => 1, Fan => 0.0, Rate => 1, Pierces => 0),
+      Spread_Shot => (Shots => 3, Fan => 0.035, Rate => 1, Pierces => 0),
+      Rapid_Fire  => (Shots => 1, Fan => 0.0, Rate => 2, Pierces => 0),
+      Pierce_Shot => (Shots => 1, Fan => 0.0, Rate => 1, Pierces => 2)];
+
+   ---------------------------------------------------------------------------
    --  Proved properties of the tables
    ---------------------------------------------------------------------------
 
@@ -243,7 +310,8 @@ package Neon_Progression with SPARK_Mode is
                               > Escorts_Per_Judged_Bars (Escorts (L - 1)));
 
    --  The ramp never eases: each stage is as fast, as crowded and as busy
-   --  as the one before, or more, and a stage is at most two points faster.
+   --  as the one before, or more, as generous with powerups or less, and a
+   --  stage is at most two points faster.
    Speed_Step_Ceiling : constant := 2;
    procedure Lemma_Ramp
      with Ghost, Global => null,
@@ -254,7 +322,9 @@ package Neon_Progression with SPARK_Mode is
                      and then Stages (S + 1).Swarm >= Stages (S).Swarm
                      and then Stages (S + 1).Swarm_Every <= Stages (S).Swarm_Every
                      and then Stages (S + 1).Feature_Every <= Stages (S).Feature_Every
-                     and then Stages (S + 1).Feature_Group >= Stages (S).Feature_Group);
+                     and then Stages (S + 1).Feature_Group >= Stages (S).Feature_Group
+                     and then Stages (S + 1).Drop_Percent <= Stages (S).Drop_Percent
+                     and then Stages (S + 1).Drop_Guarantee >= Stages (S).Drop_Guarantee);
 
    --  One kind at a time: no two arrive on the same stage, the regular
    --  kinds arrive in order Arrival_Gap stages apart, the first on stage 1.
@@ -266,5 +336,17 @@ package Neon_Progression with SPARK_Mode is
                   and then (for all A in Regular_Arrival range First .. Sixth =>
                               Arrives (Arrival'Succ (A)) = Arrives (A) + Arrival_Gap)
                   and then (for all A in Arrival => Arrival_Of (Arrivals (A)) = A);
+
+   --  Powerups arrive one at a time, the first on stage 1; each blaster
+   --  pickup grants a blaster other than the plain one, the life none.
+   procedure Lemma_Powerups
+     with Ghost, Global => null,
+          Post => Powerup_Arrives (Spread_Pickup) = 1
+                  and then (for all A in Powerup_Kind =>
+                              (for all B in Powerup_Kind =>
+                                 (if A /= B then Powerup_Arrives (A) /= Powerup_Arrives (B))))
+                  and then (for all P in Powerup_Kind =>
+                              (if P in Blaster_Pickup then Grants (P) /= Single_Shot
+                               else Grants (P) = Single_Shot));
 
 end Neon_Progression;

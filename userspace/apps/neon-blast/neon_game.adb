@@ -6,6 +6,7 @@
 with Neon_Notes; use Neon_Notes;
 with Neon_Math; use Neon_Math;
 with Neon_Hits;
+with Neon_Progression;
 
 package body Neon_Game is
    package C renames Neon_Composer;
@@ -14,6 +15,13 @@ package body Neon_Game is
 
    Octave : constant := 12.0;
    Flash_Seconds : constant := 0.3;
+   --  A powerup's jangle: Arpeggio_Notes sparkles a 32nd apart.
+   Arpeggio_Notes : constant := 4;
+   Arpeggio_Level : constant := 0.55;
+   Arpeggio_Fall : constant := 0.08;
+   Arpeggio_Length : constant := 4_800;
+   Life_Chime_Level : constant := 0.5;
+   Life_Chime_Length : constant := 24_000;
    Flash_Height : constant := 0.8;
    --  A heavy kill's hit has a boom's tail under it.
    Heavy_Boom_Pitch : constant := 40.0;
@@ -138,6 +146,27 @@ package body Neon_Game is
                   Play (Crash, 70.0, 0.9, 48_000);
                   Play (Boom, 30.0, 1.6, 36_000);
                   Hit (Neon_Hits.Heavy);
+               when Neon_Sim.Pickup_Sound =>
+                  --  The jangle, kept for this: a sparkle arpeggio up the
+                  --  chord on the next sixteenths; a life adds a chime.
+                  declare
+                     First : constant Samples := C.Next_Boundary (G.Composer, At_Time);
+                     Info : C.Step_Record;
+                     Found : Boolean;
+                     Gap : Samples;
+                  begin
+                     C.Find (G.Composer, First, Info, Found);
+                     Gap := Samples (Natural'Max (1, Info.Length / 2));
+                     for K in 0 .. Arpeggio_Notes - 1 loop
+                        Play (Sparkle, C.Chord_Pitch (Info.Chord, 2 * K) + Octave,
+                              Arpeggio_Level - Arpeggio_Fall * Float (K), Arpeggio_Length,
+                              First + Samples (K) * Gap);
+                     end loop;
+                     if R.Degree = Neon_Progression.Powerup_Kind'Pos (Neon_Progression.Life_Pickup) then
+                        Play (Chime, C.Chord_Pitch (Chord, 4) + Octave, Life_Chime_Level, Life_Chime_Length,
+                              First + Samples (Arpeggio_Notes) * Gap);
+                     end if;
+                  end;
                when Neon_Sim.Title_Tick =>
                   Play (Blip, C.Chord_Pitch (Chord, 2), 0.35, 1_200);
             end case;
