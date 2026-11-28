@@ -1,0 +1,31 @@
+# Legacy raw key-constant / payload0 allowlist (UI-049 / UI-052).
+# Managed by tests/ui-keys/check_key_constants.py.
+# Every per-app migration packet must remove its migrated file(s) from this list;
+# the lint fails if any listed file no longer has matches or if any unlisted file matches.
+userspace/apps/bible/bible_app.adb
+userspace/apps/boot-logs/main.adb
+userspace/apps/calculator/main.adb
+userspace/apps/clipboard-check/main.adb
+userspace/apps/config-inspector/main.adb
+userspace/apps/debugger/debugger_view.ads
+userspace/apps/desktop-shell/main.adb
+userspace/apps/devices/main.adb
+userspace/apps/dictionary/dictionary_app.adb
+userspace/apps/logs/main.adb
+userspace/apps/metricsview/main.adb
+userspace/apps/observatory/main.adb
+userspace/apps/teapots/main.adb
+userspace/apps/text/main.adb
+userspace/apps/ui-latency-probe/main.adb
+userspace/ccl/native/ccl_desktop_platform.adb
+userspace/lib/ui/cubit-ui-app.ads
+userspace/lib/ui/cubit-ui-graphs-views.adb
+userspace/lib/ui/cubit-ui-state.adb
+userspace/lib/ui/cubit-ui-timelines.adb
+userspace/lib/ui/cubit-ui-tree_tables-rows.adb
+userspace/lib/ui/tests/instrument/timelines_tests.adb
+userspace/lib/ui/tests/instrument/tree_tables_tests.adb
+userspace/services/desktop/desktop_status_panel.adb
+userspace/services/desktop/main.adb
+userspace/servo/native/servo_bookmarks.adb
+userspace/servo/native/servo_session.adb

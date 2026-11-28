@@ -21,6 +21,7 @@ case "${1:-}" in
          cubit-ui-keymap_settings.adb cubit-ui-modifier_reveal.adb cubit-ui-button_bar_layout.adb \
          keymap_instance.ads ;;
   *)
+    python3 -I "$here/check_key_constants.py"
     alr exec -- gprbuild -p -q -P "$here/tests.gpr"
     "$here/build/keys_tests" ;;
 esac
