@@ -29,7 +29,10 @@ package body Neon_Composer with SPARK_Mode => Off is
    Breakdown_Entry : constant Plan_Index := 4;   --  the stage's music turns here
    Variation_Phrases : constant := 4;        --  and every this many boss phrases
    Phrase_Bars : constant := 4;              --  call (two bars) and answer (two)
-   Motif_Bars : constant := 8;               --  a new call this often
+   Motif_Bars : constant := 8;               --  open-ended sections call in half of these
+   Hook_Lift : constant := 2;                --  scale steps the varied phrase's second bar rises
+   type Hook_Cycle is array (0 .. 3) of Hook_Form;
+   Hook_Forms : constant Hook_Cycle := [Stated, Repeated, Varied, Returned];
    Title_Chord_Bars : constant := 2;
 
    type Section_Energy is array (Section_Kind) of Energy_Range;
@@ -66,6 +69,58 @@ package body Neon_Composer with SPARK_Mode => Off is
    Major_Third : constant := 4;
    Natural_Eleventh : constant := 17;
    Fifth_Steps : constant := 4;
+   Third_Steps : constant := 2;
+   Seventh_Steps : constant := 6;
+
+   ---------------------------------------------------------------------------
+   --  Bass riffs
+   ---------------------------------------------------------------------------
+   --  A riff is a bar of sixteenths, written one character a step:
+   --    R the chord's root      O the root an octave up (a pop)
+   --    F its fifth             T its third
+   --    S its seventh, below    G a ghost: a dead, short, quiet root
+   --    A an approach: a semitone under the next chord's root
+   --    . nothing new (the last note rings, until the next kick)
+   --  On a kick, a rest or ghost becomes the root (locked to the kick); a
+   --  note ends where the next kick or note begins (room for the kick).
+   --  Each phrase's last bar takes its family's fill on the last beat.
+   subtype Riff_Text is String (1 .. Steps_Per_Bar);
+   subtype Fill_Text is String (1 .. Steps_Per_Beat);
+   type Riff_List is array (Riff_Index range <>) of Riff_Text;
+   Pulse_Riffs : constant Riff_List :=        --  outrun: driving eighths
+     ["R.R.R.R.R.R.R.RO", "R.ROR.ROR.ROR.RA", "RRO.RRO.RRO.RFA."];
+   Funk_Riffs : constant Riff_List :=         --  mall funk: syncopated, ghosted, popped
+     ["R..GR.O.G.R..OA.", "R.GO..R.GR.F.OGA", "R..R.GO.R.GR.OF.", "R.O..GR.O..R.GOA"];
+   Walking_Riffs : constant Riff_List :=      --  slow jam: chord tones walking
+     ["R...T...F...A...", "R...T.F.O...A.G.", "R..GF...T..GS.A."];
+   Sustained_Riffs : constant Riff_List :=    --  lo-fi: long roots, pickups
+     ["R.........O...A.", "R.......F.....GA", "R...........G.A."];
+   function Riff_Families (Kind : Bass_Kind) return Riff_List is
+     (case Kind is
+        when Pulse => Pulse_Riffs, when Funk => Funk_Riffs,
+        when Walking => Walking_Riffs, when Sustained => Sustained_Riffs);
+   type Fill_Table is array (Bass_Kind) of Fill_Text;
+   Riff_Fills : constant Fill_Table :=
+     [Pulse => "ROFA", Funk => "OGFA", Walking => "F.TA", Sustained => "O.GA"];
+   --  The riffs a style plays, from its seed (no draws: the composer's
+   --  generator is left alone).
+   Riff_Mix : constant Unsigned_64 := 16#D1B5_4A32_D192_ED03#;
+   Riff_Multiplier : constant Unsigned_64 := 16#9E37_79B9_7F4A_7C15#;
+   Riff_Shift : constant := 29;
+
+   type Bass_Event is (Silence, Root, Octave_Up, Fifth, Third, Seventh_Below, Ghost, Approach);
+   function Event_Of (Mark : Character) return Bass_Event is
+     (case Mark is
+        when 'R' => Root, when 'O' => Octave_Up, when 'F' => Fifth, when 'T' => Third,
+        when 'S' => Seventh_Below, when 'G' => Ghost, when 'A' => Approach,
+        when others => Silence);
+   Bass_Accent : constant := 0.88;             --  on the kick and the bar's head
+   Bass_Level : constant := 0.8;
+   Ghost_Level : constant := 0.42;
+   Ghost_Decay : constant := 0.5;
+   Pop_Brighten : constant := 0.15;            --  an octave pop's tone, brighter
+   Longest_Bass_Steps : constant := 8;
+   Kick_Gap : constant := 3;                   --  a note before a kick releases this part of a step early
 
    function Chord_Pitch (C : Chord_Value; Degree : Natural) return Float is
       Count : constant Positive := (if C.Count = 0 then 1 else C.Count);
@@ -202,6 +257,9 @@ package body Neon_Composer with SPARK_Mode => Off is
       Eighth_Chance : constant := 0.4;
       Sixteenth_Chance : constant := 0.12;
    begin
+      C.Hook_Phrase := 0;
+      C.Hook_Started := False;
+      C.Answer := Answer_Shape'Val (Choose (C, Answer_Shape'Pos (Answer_Shape'Last) + 1));
       Position := Starts (Choose (C, Starts'Length));
       for I in Phrase_Index loop
          Chance := (if I mod 4 = 0 then Beat_Chance elsif I mod 2 = 0 then Eighth_Chance
@@ -239,9 +297,6 @@ package body Neon_Composer with SPARK_Mode => Off is
          C.Peak_Phrases := 0;
       end if;
       C.Feel := Feel_For (C, Kind);
-      if Kind in Groove | Drop | Breakdown | Peak | Title_Theme then
-         New_Call (C);
-      end if;
       C.Arp_Position := 0;
       C.Arp_Up := True;
    end Enter;
@@ -253,11 +308,25 @@ package body Neon_Composer with SPARK_Mode => Off is
    end Enter_Plan;
 
    --  A stage's style takes over: its own, then its variations.
+   --  A style's bass riffs and hook.
+   procedure Take_Style (C : in out Composer) is
+      Family : constant Positive := Riff_Families (C.Style.Bass)'Length;
+      X : constant Unsigned_64 := (C.Style.Seed xor Riff_Mix) * Riff_Multiplier;
+      Verse : constant Natural := Natural (Shift_Right (X, Riff_Shift) mod Unsigned_64 (Family));
+      Offset : constant Natural :=
+        1 + Natural (Shift_Right (X, 2 * Riff_Shift) mod Unsigned_64 (Natural'Max (1, Family - 1)));
+   begin
+      C.Verse_Riff := 1 + Verse;
+      C.Chorus_Riff := 1 + (Verse + Offset) mod Family;
+      New_Call (C);
+   end Take_Style;
+
    procedure Begin_Stage_Style (C : in out Composer; S : Neon_Style.Style) is
    begin
       C.Style := S;
       C.Stage_Style := S;
       C.Turn := 0;
+      Take_Style (C);
    end Begin_Stage_Style;
 
    procedure Turn_Style (C : in out Composer) is
@@ -265,6 +334,7 @@ package body Neon_Composer with SPARK_Mode => Off is
       C.Turn := C.Turn + 1;
       C.Style := Variation (C.Stage_Style, C.Turn,
                             Stage_Bias (Positive (Natural'Max (1, C.Stage))));
+      Take_Style (C);
    end Turn_Style;
 
    procedure Fade_Look (C : in out Composer; From : Look) is
@@ -351,11 +421,13 @@ package body Neon_Composer with SPARK_Mode => Off is
                end if;
             end if;
       end case;
-      if C.Section_Bar mod Motif_Bars = 0 and then C.Section_Bar > 0 then
-         New_Call (C);
-      end if;
+      --  The hook's phrases count on; it changes only with the style.
       if C.Section_Bar mod Phrase_Bars = 0 then
-         C.Answer := Answer_Shape'Val (Choose (C, 3));
+         if C.Hook_Started then
+            C.Hook_Phrase := C.Hook_Phrase + 1;
+         else
+            C.Hook_Started := True;
+         end if;
       end if;
       C.Alt_Bar := C.Section_Bar mod Phrase_Bars = Phrase_Bars - 1
         or else (Energies (C.Section) = Energy_Range'Last and then Draw (C) < 0.25);
@@ -371,7 +443,6 @@ package body Neon_Composer with SPARK_Mode => Off is
       C.Look_From := C.Style.Colors;
       C.Current.Look := C.Style.Colors;
       C.Fade_Done := Look_Fade_Steps;
-      New_Call (C);
    end Start;
 
    function Next_Start (C : Composer) return Samples is (C.Next);
@@ -427,7 +498,7 @@ package body Neon_Composer with SPARK_Mode => Off is
          procedure Play (Voice_Of : Instrument; Pitch, Velocity : Float; Steps : Positive;
                          Pan : Float := 0.0; Late : Natural := 0; Tone : Unit_Float := 0.5;
                          Decay : Decay_Scale := 1.0; Glide : Glide_Semitones := 0.0;
-                         Humanized : Boolean := False) is
+                         Humanized : Boolean := False; Shorten : Natural := 0) is
             Spread : Float := 1.0;
             Jitter : Natural := 0;
          begin
@@ -436,7 +507,8 @@ package body Neon_Composer with SPARK_Mode => Off is
                Jitter := Natural (Jitter_Span * Draw (C));
             end if;
             Add (C, Into, (At_Time => Start_Time + Samples (Late + Jitter), Voice => Voice_Of,
-                           Pitch => Pitch, Velocity => Velocity * Spread, Length => Steps * Length,
+                           Pitch => Pitch, Velocity => Velocity * Spread,
+                           Length => Natural'Max (1, Steps * Length - Shorten),
                            Pan => Pan, Tone => Tone, Decay => Decay, Glide => Glide));
          end Play;
       begin
@@ -645,64 +717,115 @@ package body Neon_Composer with SPARK_Mode => Off is
          ---------------------------------------------------------------------
          if Section not in Metronome and then not (Section = Intro and then C.Section_Bar = 0) then
             declare
+               Pattern : constant Steps_Mask := (if C.Alt_Bar then S.Kick_Alt else S.Kick_Main);
+               Riffing : constant Boolean := Feel = Straight and then Section /= Build and then Energy > 1;
+               Riff : Riff_Text := Riff_Families (S.Bass) (if Lifted then C.Chorus_Riff else C.Verse_Riff);
                Hit : Boolean;
+               Event : Bass_Event := Root;
                Pitch : Float := Ch.Bass;
                Steps : Positive := 2;
                Glide : Glide_Semitones := 0.0;
-               Draw_Value : Float;
-               Next_Root : Float;
+               Velocity : Float := Bass_Accent;
+               Tone : Unit_Float := (if Lifted then Saturate (S.Bass_Tone + 0.2) else S.Bass_Tone);
+               Decay : Decay_Scale := 1.0;
+               Target : Float := Ch.Bass;
+               Kick_Here : Boolean := False;
+               Before_Kick : Boolean := False;    --  it stops for a kick
             begin
+               if Phrase_Bar = Phrase_Bars - 1 then
+                  Riff (Steps_Per_Bar - Steps_Per_Beat + 1 .. Steps_Per_Bar) := Riff_Fills (S.Bass);
+               end if;
                case Feel is
                   when Half_Time =>
                      Hit := Step = 0 or else (Step = 10 and then S.Bass_Mask (10));
                   when Double_Time =>
                      Hit := Step mod 2 = 0;
                   when Straight =>
-                     Hit := (if Section = Build then Step mod 2 = 0 else S.Bass_Mask (Step));
+                     Hit := (if Section = Build then Step mod 2 = 0 else True);
                end case;
                if Energy <= 1 then
                   Hit := Step = 0;
                end if;
-               if Hit then
-                  Draw_Value := Draw (C);
-                  case S.Bass is
-                     when Pulse =>
-                        if Step mod 8 = 6 and then Draw_Value < 0.3 then
-                           Pitch := Pitch + Float (Octave);
-                        end if;
-                        Steps := 1;
-                     when Funk =>
-                        if Step /= 0 then
-                           Pitch := Pitch + (if Draw_Value < 0.35 then Float (Octave)
-                                             elsif Draw_Value < 0.55 then Float (Interval (S.Mode, Ch.Degree, Fifth_Steps))
-                                             elsif Draw_Value < 0.65 then Float (Interval (S.Mode, Ch.Degree, 6))
-                                             else 0.0);
-                        end if;
-                        Steps := (if Step mod 4 = 0 then 2 else 1);
-                     when Walking =>
-                        Next_Root := Ch.Bass;
-                        Pitch := Pitch + (case Step is
-                                            when 4 => Float (Interval (S.Mode, Ch.Degree, 2)),
-                                            when 8 => Float (Interval (S.Mode, Ch.Degree, Fifth_Steps)),
-                                            when 12 => Float (Interval (S.Mode, Ch.Degree, 6)) - Float (Octave),
-                                            when 14 => (if Draw_Value < 0.5 then -1.0 else 2.0),
-                                            when others => 0.0);
-                        Steps := (if Step = 14 then 2 else 4);
-                        Pitch := Clamp (Pitch, Next_Root - Float (Octave), Next_Root + Float (Octave));
-                     when Sustained =>
-                        Steps := (if Step = 0 and then not S.Bass_Mask (8) and then not S.Bass_Mask (10)
-                                  then Steps_Per_Bar else 8);
-                  end case;
-                  if Feel = Half_Time then
-                     Steps := (if Step = 0 then 10 else 6);
+               if Riffing then
+                  Kick_Here := Pattern (Step);
+                  Event := Event_Of (Riff (Step + 1));
+                  if Kick_Here and then Event in Silence | Ghost then
+                     Event := Root;
                   end if;
-                  if Draw (C) < S.Slide_Chance and then abs (C.Last_Bass - Pitch) in 1.0 .. 12.0 then
+                  Hit := Event /= Silence;
+                  --  It rings until the next note or kick.
+                  Steps := 1;
+                  for Later in Step + 1 .. Step_Index'Last loop
+                     Before_Kick := Pattern (Later);
+                     exit when Event_Of (Riff (Later + 1)) /= Silence or else Pattern (Later)
+                       or else Steps >= Longest_Bass_Steps;
+                     Steps := Steps + 1;
+                  end loop;
+                  Before_Kick := Before_Kick or else (Step + Steps > Step_Index'Last and then Pattern (0));
+                  Velocity := (if Kick_Here or else Step = 0 then Bass_Accent else Bass_Level);
+               end if;
+               if Hit then
+                  --  The next chord's root, when the chord changes at the bar.
+                  if Event = Approach and then not Last_Bar then
+                     declare
+                        Next_Slot : constant Chord_Slot :=
+                          ((C.Section_Bar + 1) / Chord_Bars) mod Progression_Length;
+                        Next : Chord_Value;
+                     begin
+                        Build_Chord (Tonic, S.Mode, Chords.Degrees (Next_Slot), Chords.Colors (Next_Slot), Next);
+                        Target := Next.Bass;
+                     end;
+                  end if;
+                  case Event is
+                     when Root | Silence =>
+                        null;
+                     when Octave_Up =>
+                        Pitch := Pitch + Float (Octave);
+                        Steps := Positive'Min (Steps, 2);
+                        Tone := Saturate (Tone + Pop_Brighten);
+                     when Fifth =>
+                        Pitch := Pitch + Float (Interval (S.Mode, Ch.Degree, Fifth_Steps));
+                     when Third =>
+                        Pitch := Pitch + Float (Interval (S.Mode, Ch.Degree, Third_Steps));
+                     when Seventh_Below =>
+                        Pitch := Pitch + Float (Interval (S.Mode, Ch.Degree, Seventh_Steps)) - Float (Octave);
+                     when Ghost =>
+                        Steps := 1;
+                        Velocity := Ghost_Level;
+                        Decay := Ghost_Decay;
+                        Tone := 0.5 * Tone;
+                     when Approach =>
+                        Pitch := Target - 1.0;
+                        Steps := 1;
+                  end case;
+                  if not Riffing then
+                     --  Half and double time: the old shapes, with octave
+                     --  pops on the double-time off-beats.
+                     if Feel = Double_Time and then Step mod Steps_Per_Beat = 2 then
+                        Pitch := Pitch + Float (Octave);
+                     end if;
+                     Steps := (if Feel = Half_Time then (if Step = 0 then 10 else 6) else 1);
+                     if Feel = Straight and then Section = Build then
+                        Steps := 2;
+                     end if;
+                  end if;
+                  --  Slides: always out of an approach, else by the style.
+                  if abs (C.Last_Bass - Pitch) in 1.0 .. 12.0
+                    and then (C.Last_Approach or else Draw (C) < S.Slide_Chance)
+                    and then Event /= Ghost
+                  then
                      Glide := Clamp (C.Last_Bass - Pitch, Glide_Semitones'First, Glide_Semitones'Last);
                   end if;
-                  Play (Bass, Pitch, 0.85, Steps, Late => (if Step mod 2 = 1 then Swing else 0),
-                        Tone => (if Lifted then Saturate (S.Bass_Tone + 0.2) else S.Bass_Tone),
-                        Glide => Glide, Humanized => True);
-                  C.Last_Bass := Pitch;
+                  --  A note locked to the kick lands with it, exactly; one
+                  --  before a kick lets go early (room for the kick).
+                  Play (Bass, Pitch, Velocity, Steps,
+                        Late => (if Kick_Here then 0 elsif Step mod 2 = 1 then Swing else 0),
+                        Tone => Tone, Decay => Decay, Glide => Glide, Humanized => not Kick_Here,
+                        Shorten => (if Before_Kick then Length / Kick_Gap else 0));
+                  if Event /= Ghost then
+                     C.Last_Bass := Pitch;
+                  end if;
+                  C.Last_Approach := Event = Approach;
                end if;
             end;
          end if;
@@ -790,6 +913,11 @@ package body Neon_Composer with SPARK_Mode => Off is
             Position : Integer := C.Call (Index);
             First : Integer := 0;
             Next_Gap : Positive := 1;
+            Form : constant Hook_Form := Hook_Forms (C.Hook_Phrase mod Hook_Forms'Length);
+            Shape : constant Answer_Shape :=
+              (if Form = Varied
+               then Answer_Shape'Val ((Answer_Shape'Pos (C.Answer) + 1) mod (Answer_Shape'Pos (Answer_Shape'Last) + 1))
+               else C.Answer);
          begin
             if Position /= Rest and then ((In_Answer and then Answering) or else (not In_Answer and then Calling)) then
                for I in Phrase_Index loop
@@ -798,9 +926,13 @@ package body Neon_Composer with SPARK_Mode => Off is
                      exit;
                   end if;
                end loop;
+               --  The varied phrase lifts its call's second bar.
+               if Form = Varied and then Phrase_Bar = 1 then
+                  Position := Position + Hook_Lift;
+               end if;
                if In_Answer then
                   Position :=
-                    (case C.Answer is
+                    (case Shape is
                        when Inverted => 2 * First - Position,
                        when Sequenced => Position - 2,
                        when Echoed => Position + Scale_Length);

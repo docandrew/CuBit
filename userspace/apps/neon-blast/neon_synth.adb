@@ -24,7 +24,7 @@ package body Neon_Synth with SPARK_Mode is
    Shapes : constant Shape_Table :=
      [Pad      => (0.9, 1.2, 0.8, 2.2, 0.17, 0.0, 1.0, 0.55, 0.0, 0.0, 0.7, 12.0),
       Piano    => (0.002, 1.5, 0.0, 0.3, 0.3, 1.0, 0.0, 0.35, 0.18, 0.0, 0.55, 5.0),
-      Bass     => (0.004, 0.5, 0.7, 0.09, 0.42, 1.0, 0.0, 0.04, 0.0, 0.0, 0.6, 6.0),
+      Bass     => (0.004, 0.5, 0.7, 0.09, 0.5, 1.0, 0.0, 0.04, 0.0, 0.0, 0.6, 6.0),
       Lead     => (0.012, 0.35, 0.75, 0.25, 0.15, 0.8, 0.0, 0.4, 0.42, 0.0, 0.25, 4.0),
       Arp      => (0.001, 0.22, 0.0, 0.1, 0.17, 0.8, 0.0, 0.3, 0.45, 0.0, 0.3, 1.0),
       Bell     => (0.001, 1.4, 0.0, 0.4, 0.13, 0.8, 0.0, 0.5, 0.35, 0.0, 0.3, 4.0),
@@ -69,6 +69,8 @@ package body Neon_Synth with SPARK_Mode is
    Crackle_Threshold : constant := 0.9985;
    Hiss_Level : constant := 0.03;
    Control_Period : constant := 32;       --  samples between filter retunes
+   Bass_Drive : constant := 1.6;          --  into the bass's soft clip
+   Bass_Makeup : constant := 0.75;        --  after it
    --  The enemy hits. Each has a sine body swept down from (1 + Sweep)
    --  times its pitch (Aux_2) and a noise part (Aux_1, its time scaled by
    --  the note's Decay: the weight).
@@ -521,7 +523,9 @@ package body Neon_Synth with SPARK_Mode is
                Advance (V.Phase_2, Hz);
             end;
             Process (V.Filter, X, Low, Band, High);
-            Output := Low;
+            --  Tape-style drive: harmonics that carry on small speakers,
+            --  level-matched for quiet notes, the peaks rounded.
+            Output := Bass_Makeup * Soft_Clip (Bass_Drive * Low);
          when Lead =>
             declare
                Vibrato : constant Float :=

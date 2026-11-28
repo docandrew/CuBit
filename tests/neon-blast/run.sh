@@ -21,6 +21,9 @@ mkdir -p "$work/a" "$work/b" "$work/c"
 # The difficulty curve (Neon_Progression): the boss ladder's first rungs and
 # the kinds' arrivals, as the game plays them.
 "$here/build/neon_progress_tests"
+# The composer's bass riffs (busy, ghosted, room for the kick) and its hook
+# (one call rhythm per style).
+"$here/build/neon_music_tests"
 
 # The synthesizer renders the same samples however the caller cuts blocks.
 one=$("$here/build/neon_audio_host" "$work/blocks-1024.wav" 12 7 1024 | sed -n 's/.*hash *//p')
@@ -56,15 +59,17 @@ echo "NEON-REPLAY: PASS deterministic (checked twice, release once)"
 # Beat-to-sample: kicks sound where the composer put them, measured on the
 # soundtrack alone (the game's explosions share the kick's band), a minute
 # of the replay seed's first stage (one kit: the detector's lag depends on
-# the kick's timbre). Baseline 13.5 ms = the 7 ms tape stage + the
-# detector's lag for that kit; a slip of a 4 ms simulation tick or an audio
+# the kick's timbre). Baseline 16 ms = the 7 ms tape stage + the
+# detector's lag for that kit and the bass locked to it (the riffs' roots
+# land exactly on the kicks and swell the low band the detector reads: 13.5
+# ms before them); a slip of a 4 ms simulation tick or an audio
 # block moves the median past 2 ms. The mutation shifts the kick times by
 # one tick, both ways: the check must then fail.
 "$here/build/release/neon_audio_host" "$work/sync.wav" 60 7 1024 7 > /dev/null
-python3 -I "$here/check_sync.py" "$work/sync.wav" "$work/sync.wav.kicks.txt" 13.5 2.0 3.0
+python3 -I "$here/check_sync.py" "$work/sync.wav" "$work/sync.wav.kicks.txt" 16.0 2.0 3.0
 for slip in 200 -200; do
   awk -v d=$slip '{print $1+d}' "$work/sync.wav.kicks.txt" > "$work/sync-slip.txt"
-  if python3 -I "$here/check_sync.py" "$work/sync.wav" "$work/sync-slip.txt" 13.5 2.0 3.0 > /dev/null; then
+  if python3 -I "$here/check_sync.py" "$work/sync.wav" "$work/sync-slip.txt" 16.0 2.0 3.0 > /dev/null; then
     echo "NEON-SYNC: FAIL the check did not catch a one-tick slip ($slip samples)"; exit 1
   fi
 done

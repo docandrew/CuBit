@@ -29,8 +29,14 @@
 --  are never moved off the grid, they are the clock), the bass's line and
 --  slides, the electric piano's comping, the pad, the arpeggiator, and a
 --  melody in call-and-response: a two-bar call on the lead, answered by
---  the style's answer voice. Harmony comes from the style's mode and its
---  two progressions, voiced from stacked thirds.
+--  the style's answer voice. The call is the style's hook: it holds from
+--  the style's first bar until the style turns, its phrases coming back as
+--  A A A' A. The bass plays riffs (a few families per bass kind, the
+--  verse's and the chorus's drawn from the style's seed): octave pops,
+--  ghost notes, sixteenth pickups, walking tones and approach notes into
+--  chord changes, slides, locked to the kick and stopping for it.
+--  Harmony comes from the style's mode and its two progressions, voiced
+--  from stacked thirds.
 --
 --  The game asks (Mood) at bar starts only, so every change lands on a
 --  bar. The composed steps stay in a short history the game reads by song
@@ -198,6 +204,13 @@ private
    subtype Melody_Position is Integer range Rest .. Highest_Position;
    type Phrase_Notes is array (Phrase_Index) of Melody_Position;
    type Answer_Shape is (Inverted, Sequenced, Echoed);
+   --  A hook's phrases come back in this cycle: stated, repeated, varied
+   --  (its second bar lifted, another answer), and returned (A A A' A).
+   type Hook_Form is (Stated, Repeated, Varied, Returned);
+   --  The bass riffs: Riff_Count families' members, one each for the
+   --  verse and the chorus (Neon_Composer's body holds them).
+   Riff_Ceiling : constant := 4;
+   subtype Riff_Index is Positive range 1 .. Riff_Ceiling;
    Look_Fade_Steps : constant := Steps_Per_Bar;
 
    type Composer is record
@@ -226,9 +239,13 @@ private
       Composed : Natural := 0;           --  steps in History, saturating
       Call : Phrase_Notes := [others => Rest];
       Answer : Answer_Shape := Inverted;
+      Hook_Phrase : Natural := 0;        --  phrases of the current hook played
+      Hook_Started : Boolean := False;
+      Verse_Riff, Chorus_Riff : Riff_Index := 1;
       Arp_Position : Natural := 0;
       Arp_Up : Boolean := True;
       Last_Bass : Float := 36.0;
+      Last_Approach : Boolean := False;  --  the last bass note led into the next
       Bar_Mood : Mood;
       Alt_Bar : Boolean := False;        --  this bar takes the variation kick
       Dropped_Notes : Natural := 0;
