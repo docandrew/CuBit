@@ -71,6 +71,9 @@
   (setting "desktop.launch.80-config-inspector"
     (Launch_Entry label => "Config Inspector" action => (Launch_Action.Program "config-inspector.app") icon => (Launch_Icon "Inspector") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 123 green => 63 blue => 214))))
+  (setting "desktop.launch.90-teapots"
+    (Launch_Entry label => "Teapots" action => (Launch_Action.Program "teapots.app") icon => (Launch_Icon "Teapots") category => App_Category.Media
+      color => (App_Color.RGB (RGB_Color red => 207 green => 76 blue => 156))))
   # Keyboard auto-repeat (Desktop, docs/development-backlog.md UI-022): the
   # delay before a held key's first repeat and the repeats per second. The
   # CCL type Key_Repeat (CCL.Interfaces.Desktop_Input) bounds both.
