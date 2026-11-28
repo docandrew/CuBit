@@ -2515,7 +2515,6 @@ package body Process.IPC is
 
     is
         pid      : constant ProcessID := PerCPUData.getCurrentPID;
-        receiver : ThreadID;
         ok       : Boolean;
         wantCompletion : constant Boolean :=
             (token /= NO_COMPLETION_TOKEN);
@@ -2597,12 +2596,11 @@ package body Process.IPC is
             proctab(pid).numPending := proctab(pid).numPending + 1;
         end if;
 
-        -- Wake receiver if one is waiting
+        -- Wake a receiver if one is waiting: a thread that receives, not
+        -- an activity waiter queued ahead of it (S2 review 6; this submit
+        -- path took the queue's head, so the receiver could sleep on).
         if not Queues.isEmpty (mailtab(dest).recvQueue) then
-            Spinlocks.enterCriticalSection (lock);
-            Queues.dequeue (mailtab(dest).recvQueue, receiver);
-            ready (receiver);
-            Spinlocks.exitCriticalSection (lock);
+            wakeForUnsolicitedWork (dest);
         elsif threadOf (dest).state = SLEEPING then
             declare
                 woken : Boolean;

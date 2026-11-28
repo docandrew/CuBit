@@ -7,6 +7,7 @@
 ------------------------------------------------------------------------------
 with Bench_Activity;
 with CuBit.Console_Route;
+with CuBit.Monotonic;
 with CuBit.Waits;
 with CuBit.Handles.IPC;
 with Interfaces; use Interfaces;
@@ -118,7 +119,16 @@ begin
          end;
       elsif msg.tag.label = OP_BENCH_PAUSE then
          ret := reply (from, makeReply (msg.words (0)));
-         CuBit.Waits.Sleep_For (msg.words (0));
+         --  The whole pause: a submit wakes a sleeping main thread early,
+         --  so sleep again until the pause's end.
+         declare
+            Until_Us : constant Unsigned_64 :=
+              CuBit.Monotonic.Microseconds + msg.words (0) * 1_000;
+         begin
+            while CuBit.Monotonic.Microseconds < Until_Us loop
+               CuBit.Waits.Sleep_Until (Until_Us);
+            end loop;
+         end;
          receive (from, msg);
       elsif msg.tag.label = OP_BENCH_ACCEPT or else msg.tag.label = OP_BENCH_DECLINE then
          CuBit.Handles.IPC.Accept_Handles (if msg.tag.label = OP_BENCH_ACCEPT then 1 else 0);
