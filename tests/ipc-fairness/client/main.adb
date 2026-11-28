@@ -95,8 +95,14 @@ begin
          --  server may be taking when the call arrives.
          Backlog_Bound  : constant := 3;
          REPLY_OK       : constant := 16#F000#;
-         Pause_Ms       : constant := 400;
+         Pause_Ms       : constant := 1_000;
          Plain_After_Ms : constant := 100;
+         --  submit-backlog: the other call comes well after the backlog
+         --  and its call are queued (a submit wakes the paused server's
+         --  sleep, which costs the submitter time), and well before the
+         --  pause ends.
+         Other_After_Ms   : constant := 600;
+         Backlog_Limit_Ms : constant := 500;
          Plain_Wait_Ms  : constant := 2_000;
          M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
          Tag : CuBit.Messages.MessageTag;
@@ -138,13 +144,20 @@ begin
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);
             declare
                Admitted : Unsigned_64 := 0;
+               Count : Natural := 0;
             begin
                for V in 1 .. Backlog loop
                   M.words (0) := Unsigned_64 (V);
                   if CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN) then
                      Admitted := Unsigned_64 (V);
+                     Count := Count + 1;
                   end if;
                end loop;
+               --  The other call must find this one queued already.
+               if CuBit.Monotonic.Milliseconds > Window_Start + Backlog_Limit_Ms then
+                  Line ("FAIL the backlog took past" & Backlog_Limit_Ms'Image & " ms");
+               end if;
+               Line ("admitted" & Count'Image & " of" & Backlog'Image);
                M := CuBit.Messages.NULL_MESSAGE;
                M.tag := (label => OP_BENCH_LAST_ECHO, length => 1, protocol => 0, ipc => <>,
                          reserved => 0);
@@ -154,7 +167,7 @@ begin
                       else "FAIL the backlog's call overtook its submits"));
             end;
          elsif P.role = 6 then
-            CuBit.Waits.Sleep_Until ((Window_Start + Plain_After_Ms) * 1_000);
+            CuBit.Waits.Sleep_Until ((Window_Start + Other_After_Ms) * 1_000);
             M := CuBit.Messages.NULL_MESSAGE;
             M.tag := (label => OP_BENCH_ECHOES_TAKEN, length => 1, protocol => 0, ipc => <>,
                       reserved => 0);
