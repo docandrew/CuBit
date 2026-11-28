@@ -77,6 +77,15 @@ MUTANTS = [
     ('meet-copies', M,
      '        Close_Moves (From, Entries, N);\n        Result := (Status => Transferred);',
      '        Result := (Status => Transferred);'),
+    # S3a: Replace rewrites the entry under a new generation (its handle
+    # word would go stale).
+    ('replace-new-generation', TB,
+     'Set_Entry (T, S, (Entry_Of (T, S) with delta Item => Item, Bound => Bound));',
+     'Set_Entry (T, S, (Entry_Of (T, S) with delta Item => Item, Bound => Bound,\n                                                  Gen => Last_Generation));'),
+    # S3a: Replace leaves the Bound bit as it was.
+    ('replace-keeps-bound', TB,
+     'Set_Entry (T, S, (Entry_Of (T, S) with delta Item => Item, Bound => Bound));',
+     'Set_Entry (T, S, (Entry_Of (T, S) with delta Item => Item));'),
     ('collect-source', M,
      'Items.Items (K) := Sent_As (Source_Of (T, Entries (K)), Entries (K));',
      'Items.Items (K) := Source_Of (T, Entries (K));'),
