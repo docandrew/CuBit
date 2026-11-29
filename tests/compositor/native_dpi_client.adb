@@ -1,8 +1,10 @@
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Controls;
+with CuBit.UI.Input;
 with CuBit.UI.State;
 
 -- Native fixture: no clock, animation or application deadline. Only configure
@@ -35,11 +37,12 @@ procedure Native_DPI_Client is
      (Window : in out App.Window; Event : App.Input_Event;
       Dirty : in out CuBit.UI.Rect; Running : in out Boolean)
    is
+      use type CuBit.Keys.Key;
    begin
       if Event.kind = App.INPUT_CONFIGURE or else Event.kind = App.INPUT_RESYNC then
          Dirty := App.Full_Rect (Window);
          debugPrint ("DPI-CLIENT: configure serial=" & Event.serial'Image & ASCII.LF);
-      elsif Event.kind = App.INPUT_KEY_DOWN and then Event.payload0 = App.KEY_ESC then
+      elsif Event.kind = App.INPUT_KEY_DOWN and then CuBit.UI.Input.Key_Of (Event) = CuBit.Keys.Escape then
          Running := False;
       end if;
    end Handle_Event;

@@ -1,8 +1,10 @@
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Input;
 with CuBit.UI.State;
 with CuBit.UI.Controls;
 with CuBit.UI.Menus;
@@ -59,21 +61,23 @@ procedure Main is
       Was_Open : constant Boolean := Menus.Is_Open (Menu_State);
    begin
       if Event.kind = App.INPUT_KEY_DOWN then
-         if Event.payload0 = 16#40# then -- F6: independent small content repair.
-            Check (Was_Open, "repair requested without menu");
-            Pending_Repair := True;
-            Dirty := Union_Rect (Dirty, (300,180,8,8));
-            return;
-         elsif Event.payload0 = 16#44# then
-            Menus.Handle_Key (Menu_State,Definition,Menus.Activate,Command,Handled);
-         elsif Event.payload0 = 16#50# then
-            Menus.Handle_Key (Menu_State,Definition,Menus.Down,Command,Handled);
-         elsif Event.payload0 = 16#1C# then
-            Menus.Handle_Key (Menu_State,Definition,Menus.Enter,Command,Handled);
-         elsif Event.payload0 = App.KEY_ESC then
-            Menus.Handle_Key (Menu_State,Definition,Menus.Escape,Command,Handled);
-         elsif Event.payload0 = App.KEY_Q then Running := False;
-         end if;
+         case CuBit.UI.Input.Key_Of (Event) is
+            when CuBit.Keys.F6 => -- F6: independent small content repair.
+               Check (Was_Open, "repair requested without menu");
+               Pending_Repair := True;
+               Dirty := Union_Rect (Dirty, (300,180,8,8));
+               return;
+            when CuBit.Keys.F10 =>
+               Menus.Handle_Key (Menu_State,Definition,Menus.Activate,Command,Handled);
+            when CuBit.Keys.Down =>
+               Menus.Handle_Key (Menu_State,Definition,Menus.Down,Command,Handled);
+            when CuBit.Keys.Enter | CuBit.Keys.Keypad_Enter =>
+               Menus.Handle_Key (Menu_State,Definition,Menus.Enter,Command,Handled);
+            when CuBit.Keys.Escape =>
+               Menus.Handle_Key (Menu_State,Definition,Menus.Escape,Command,Handled);
+            when CuBit.Keys.Q => Running := False;
+            when others => null;
+         end case;
       elsif Event.kind in App.INPUT_POINTER_MOVE | App.INPUT_POINTER_DOWN | App.INPUT_POINTER_UP then
          Target := Controls.Hit (Map,Natural(Event.payload0 and 16#FFFFFFFF#),
                                       Natural(Shift_Right(Event.payload0,32)));
