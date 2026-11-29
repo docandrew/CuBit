@@ -5,6 +5,7 @@ with Interfaces; use Interfaces;
 with System; use type System.Address;
 with System.Storage_Elements; use System.Storage_Elements;
 
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Protocols;
 with Client_Frame_Wakeup;
@@ -58,52 +59,9 @@ package body CCL_Desktop_Platform is
    MINIMUM_HEIGHT : constant Natural := 400;
    REPLY_OK : constant Unsigned_32 := 16#F000#;
 
-   KEY_BACKSPACE : constant Unsigned_64 := 16#0E#;
-   KEY_TAB       : constant Unsigned_64 := 16#0F#;
-   KEY_SPACE     : constant Unsigned_64 := 16#39#;
-   KEY_ENTER     : constant Unsigned_64 := 16#1C#;
-   KEY_A         : constant Unsigned_64 := 16#1E#;
-   KEY_D         : constant Unsigned_64 := 16#20#;
-   KEY_F         : constant Unsigned_64 := 16#21#;
-   KEY_O         : constant Unsigned_64 := 16#18#;
-   KEY_S         : constant Unsigned_64 := 16#1F#;
-   KEY_Y         : constant Unsigned_64 := 16#15#;
-   KEY_Z         : constant Unsigned_64 := 16#2C#;
-   KEY_RIGHT_BRACKET : constant Unsigned_64 := 16#1B#;
-   KEY_BACKSLASH : constant Unsigned_64 := 16#2B#;
-   KEY_F3        : constant Unsigned_64 := 16#3D#;
-   KEY_F5        : constant Unsigned_64 := 16#3F#;
-   KEY_F6        : constant Unsigned_64 := 16#40#;
-   KEY_F7        : constant Unsigned_64 := 16#41#;
-   KEY_F8        : constant Unsigned_64 := 16#42#;
-   KEY_F10       : constant Unsigned_64 := 16#44#;
-   --  Either Alt key (the right one arrives with the extended flag).
-   KEY_ALT       : constant Unsigned_64 := 16#38#;
-   --  The letter keys, row by row from these codes (set 1), for Alt+letter.
-   TOP_LETTERS    : constant String := "qwertyuiop";
-   TOP_FIRST      : constant Unsigned_64 := 16#10#;
-   MIDDLE_LETTERS : constant String := "asdfghjkl";
-   MIDDLE_FIRST   : constant Unsigned_64 := 16#1E#;
-   BOTTOM_LETTERS : constant String := "zxcvbnm";
-   BOTTOM_FIRST   : constant Unsigned_64 := 16#2C#;
    --  The letter a key types (lower case), ' ' for none.
-   function Letter_Of (Key : Unsigned_64) return Character is
-     (if Key in TOP_FIRST .. TOP_FIRST + TOP_LETTERS'Length - 1 then
-        TOP_LETTERS (TOP_LETTERS'First + Natural (Key - TOP_FIRST))
-      elsif Key in MIDDLE_FIRST .. MIDDLE_FIRST + MIDDLE_LETTERS'Length - 1 then
-        MIDDLE_LETTERS (MIDDLE_LETTERS'First + Natural (Key - MIDDLE_FIRST))
-      elsif Key in BOTTOM_FIRST .. BOTTOM_FIRST + BOTTOM_LETTERS'Length - 1 then
-        BOTTOM_LETTERS (BOTTOM_LETTERS'First + Natural (Key - BOTTOM_FIRST))
-      else ' ');
-   KEY_HOME      : constant Unsigned_64 := 16#47#;
-   KEY_UP        : constant Unsigned_64 := 16#48#;
-   KEY_PAGE_UP   : constant Unsigned_64 := 16#49#;
-   KEY_LEFT      : constant Unsigned_64 := 16#4B#;
-   KEY_RIGHT     : constant Unsigned_64 := 16#4D#;
-   KEY_END       : constant Unsigned_64 := 16#4F#;
-   KEY_DOWN      : constant Unsigned_64 := 16#50#;
-   KEY_PAGE_DOWN : constant Unsigned_64 := 16#51#;
-   KEY_DELETE    : constant Unsigned_64 := 16#53#;
+   function Letter_Of (Item : CuBit.Keys.Key) return Character is
+     (if Item in CuBit.Keys.Letter_Key then CuBit.Keys.Letter_Of (Item) else ' ');
 
    MULTI_CLICK_MS     : constant Unsigned_64 := 500;
    MULTI_CLICK_RADIUS : constant Integer_64 := 5;
@@ -120,7 +78,7 @@ package body CCL_Desktop_Platform is
       return
         (if Chord = CuBit.UI.Clipboard.Copy_Chord then Copy_Selection
          elsif Chord = CuBit.UI.Clipboard.Cut_Chord and then
-           (Mods and CuBit.UI.App.KEYMOD_CTRL) /= 0 then Cut_Selection
+           CuBit.Keys.Modifiers_Of (Mods) (CuBit.Keys.Ctrl) then Cut_Selection
          elsif Chord = CuBit.UI.Clipboard.Paste_Chord then Paste_Clipboard
          else No_Event);
    end Clipboard_Event;
@@ -290,8 +248,15 @@ package body CCL_Desktop_Platform is
      (Event : CuBit.UI.App.Input_Event; Kind_Code : out Integer_32;
       Code, Modifiers : out Unsigned_32; X, Y : out Integer_32) return Boolean
    is
+      package Keys renames CuBit.Keys;
+      use type Keys.Key;
       Kind : Integer_32 renames Kind_Code;
-      Key : Unsigned_64;
+      Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
+      Mod_Set : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Shift : constant Boolean := Mod_Set (Keys.Shift);
+      Ctrl : constant Boolean := Mod_Set (Keys.Ctrl);
+      Alt : constant Boolean := Mod_Set (Keys.Alt);
+      No_Mods : constant Boolean := not Shift and then not Ctrl and then not Alt;
       Mods : Unsigned_64;
       Clicks : Natural;
       Wheel : Unsigned_64;
@@ -328,7 +293,7 @@ package body CCL_Desktop_Platform is
             X := Integer_32 (Event.payload0 and 16#FFFF_FFFF#); Y := Integer_32 (Shift_Right (Event.payload0, 32));
             Wheel := Event.payload1 and 16#FFFF_FFFF#;
             Modifiers := Unsigned_32 (Current_Modifiers and 7);
-            if (Current_Modifiers and CuBit.UI.App.KEYMOD_SHIFT) /= 0 then
+            if Keys.Modifiers_Of (Current_Modifiers) (Keys.Shift) then
                Kind := Code_Of ((if (Wheel and 16#8000_0000#) = 0 then Wheel_Left else Wheel_Right));
             else
                Kind := Code_Of ((if (Wheel and 16#8000_0000#) = 0 then Wheel_Up else Wheel_Down));
@@ -345,72 +310,71 @@ package body CCL_Desktop_Platform is
                            H (H'First + 1 .. H'Last) & ASCII.LF);
             end;
          when CuBit.UI.App.INPUT_KEY_UP =>
-            Current_Modifiers := Event.payload1;
-            if Event.payload0 /= KEY_ALT then
+            Current_Modifiers := CuBit.UI.Input.Key_Modifiers (Event);
+            if Pressed not in Keys.Left_Alt | Keys.Right_Alt then
                return False;
             end if;
             Kind := Code_Of (Alt_Changed);
             Code := 0;
          when CuBit.UI.App.INPUT_KEY_DOWN =>
-            Key := Event.payload0;
             Mods := CuBit.UI.Input.Key_Modifiers (Event);
             Current_Modifiers := Mods;
             Modifiers := Unsigned_32 (Mods and 7);
-            if Key = KEY_ALT then
+            if Pressed in Keys.Left_Alt | Keys.Right_Alt then
                Kind := Code_Of (Alt_Changed);
                Code := 1;
-            elsif Clipboard_Event (Key, Mods) /= No_Event then
-               Kind := Code_Of (Clipboard_Event (Key, Mods));
-            elsif Key = KEY_O and then (Mods and 2) /= 0 then
+            elsif Clipboard_Event (Event.payload0, Mods) /= No_Event then
+               Kind := Code_Of (Clipboard_Event (Event.payload0, Mods));
+            elsif Pressed = Keys.O and then Ctrl then
                Kind := Code_Of (Open_Source);
-            elsif Key = KEY_S and then (Mods and 2) /= 0 then
+            elsif Pressed = Keys.S and then Ctrl then
                Kind := Code_Of (Save_Source);
-            elsif Key = KEY_Z and then (Mods and 2) /= 0 then
-               Kind := Code_Of ((if (Mods and 1) /= 0 then Redo else Undo));
-            elsif Key = KEY_Y and then (Mods and 2) /= 0 then
+            elsif Pressed = Keys.Z and then Ctrl then
+               Kind := Code_Of ((if Shift then Redo else Undo));
+            elsif Pressed = Keys.Y and then Ctrl then
                Kind := Code_Of (Redo);
-            elsif Key = KEY_D and then (Mods and 2) /= 0 then
+            elsif Pressed = Keys.D and then Ctrl then
                Kind := Code_Of (Add_Next_Occurrence);
-            elsif Key = KEY_F and then (Mods and 2) /= 0 then
+            elsif Pressed = Keys.F and then Ctrl then
                Kind := Code_Of (Open_Find);
-            elsif Key = KEY_F3 then
+            elsif Pressed = Keys.F3 then
                Kind := Code_Of (Find_Next);
-            elsif Key = KEY_F6 then
+            elsif Pressed = Keys.F6 then
                Kind := Code_Of (Toggle_REPL);
-            elsif Key = KEY_F7 then
+            elsif Pressed = Keys.F7 then
                Kind := Code_Of (Toggle_Watch);
-            elsif Key = KEY_F8 then
+            elsif Pressed = Keys.F8 then
                Kind := Code_Of (Toggle_Syntax);
-            elsif Key = KEY_F10 and then (Mods and 7) = 0 then
+            elsif Pressed = Keys.F10 and then No_Mods then
                Kind := Code_Of (Open_Menu);
                Code := 0;
-            elsif (Mods and 7) = Unsigned_64 (ALT_MODIFIER) and then Letter_Of (Key) /= ' ' then
+            elsif Alt and then not Shift and then not Ctrl and then Letter_Of (Pressed) /= ' ' then
                Kind := Code_Of (Open_Menu);
-               Code := Character'Pos (Letter_Of (Key));
-            elsif Key = KEY_SPACE and then (Mods and 2) /= 0 then
+               Code := Character'Pos (Letter_Of (Pressed));
+            elsif Pressed = Keys.Space and then Ctrl then
                Kind := Code_Of (Complete_Operation);
-            elsif Key = KEY_F5 or else
-              (Key = KEY_ENTER and then (Mods and 2) /= 0)
+            elsif Pressed = Keys.F5 or else
+              (Pressed in Keys.Enter | Keys.Keypad_Enter and then Ctrl)
             then
                Kind := Code_Of (Run_Source);
-            elsif Key = KEY_RIGHT_BRACKET and then (Mods and 2) /= 0 then
-               Kind := Code_Of ((if (Mods and 1) /= 0 then Select_To_Parenthesis else Match_Parenthesis));
-            elsif Key = KEY_BACKSLASH and then (Mods and 3) = 3 then
+            elsif Pressed = Keys.Right_Bracket and then Ctrl then
+               Kind := Code_Of ((if Shift then Select_To_Parenthesis else Match_Parenthesis));
+            elsif Pressed = Keys.Backslash and then Ctrl and then Shift then
                Kind := Code_Of (Match_Parenthesis);
-            elsif Key = CuBit.UI.App.KEY_ESC then Kind := Code_Of (Escape);
-            elsif Key = KEY_TAB then Kind := Code_Of (Tab);
-            elsif Key = KEY_BACKSPACE then Kind := Code_Of (Backspace);
-            elsif Key = KEY_ENTER then Kind := Code_Of (Enter);
-            elsif Key = KEY_LEFT then Kind := Code_Of (Left);
-            elsif Key = KEY_RIGHT then Kind := Code_Of (Right);
-            elsif Key = KEY_HOME then Kind := Code_Of (Home);
-            elsif Key = KEY_END then Kind := Code_Of (End_Key);
-            elsif Key = KEY_DELETE then Kind := Code_Of (Delete);
-            elsif Key = KEY_UP then Kind := Code_Of (Up);
-            elsif Key = KEY_DOWN then Kind := Code_Of (Down);
-            elsif Key = KEY_PAGE_UP then Kind := Code_Of (Page_Up);
-            elsif Key = KEY_PAGE_DOWN then Kind := Code_Of (Page_Down);
-            elsif Key = KEY_A and then (Mods and 2) /= 0 then
+            elsif Pressed = Keys.Escape then Kind := Code_Of (Escape);
+            elsif Pressed = Keys.Tab then Kind := Code_Of (Tab);
+            elsif Pressed = Keys.Backspace then Kind := Code_Of (Backspace);
+            elsif Pressed in Keys.Enter | Keys.Keypad_Enter then Kind := Code_Of (Enter);
+            elsif Pressed = Keys.Left then Kind := Code_Of (Left);
+            elsif Pressed = Keys.Right then Kind := Code_Of (Right);
+            elsif Pressed = Keys.Home then Kind := Code_Of (Home);
+            elsif Pressed = Keys.End_Key then Kind := Code_Of (End_Key);
+            elsif Pressed = Keys.Delete then Kind := Code_Of (Delete);
+            elsif Pressed = Keys.Up then Kind := Code_Of (Up);
+            elsif Pressed = Keys.Down then Kind := Code_Of (Down);
+            elsif Pressed = Keys.Page_Up then Kind := Code_Of (Page_Up);
+            elsif Pressed = Keys.Page_Down then Kind := Code_Of (Page_Down);
+            elsif Pressed = Keys.A and then Ctrl then
                Kind := Code_Of (Select_All);
             else
                return False;

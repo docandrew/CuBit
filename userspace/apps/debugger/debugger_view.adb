@@ -3,6 +3,7 @@
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
+with CuBit.Keys;
 with CuBit.UI_Metrics;
 with CuBit.UI.Instrument; use CuBit.UI.Instrument;
 with Debugger_Code;
@@ -533,41 +534,45 @@ package body Debugger_View is
      (V : in out View_State; S : in out Snapshot; Code, Modifiers : Unsigned_64; Dirty : in out Rect;
       Req : out Request)
    is
-      Shift : constant Boolean := (Modifiers and MOD_SHIFT) /= 0;
+      package Keys renames CuBit.Keys;
+      use type Keys.Key;
+      Pressed : constant Keys.Key := Keys.Key_Of (Code);
+      Mods : constant Keys.Modifier_Set := Keys.Modifiers_Of (Modifiers);
+      Shift : constant Boolean := Mods (Keys.Shift);
       Page_Source : constant Positive := Natural'Max (1, CuBit.UI.Code_Views.Rows_In (Body_Of (V.Panes (Source_Pane))) - 2);
       Mem_Rows : constant Natural := (S.Mem_Length + Bytes_Per_Row (V) - 1) / Bytes_Per_Row (V);
    begin
       Req := (others => <>);
       if V.Picking then
-         if Code = KEY_UP and then V.Pick_Row > 1 then
+         if Pressed = Keys.Up and then V.Pick_Row > 1 then
             V.Pick_Row := V.Pick_Row - 1;
-         elsif Code = KEY_DOWN and then V.Pick_Row < S.Process_Total then
+         elsif Pressed = Keys.Down and then V.Pick_Row < S.Process_Total then
             V.Pick_Row := V.Pick_Row + 1;
-         elsif Code = KEY_ENTER and then V.Pick_Row <= S.Process_Total then
+         elsif Pressed in Keys.Enter | Keys.Keypad_Enter and then V.Pick_Row <= S.Process_Total then
             Req := (Cmd => Attach_Process, Process => V.Pick_Row, others => <>);
             V.Picking := False;
             Add (Dirty, Everything (V));
-         elsif Code = KEY_ESC then
+         elsif Pressed = Keys.Escape then
             V.Picking := False;
             Add (Dirty, Everything (V));
          end if;
          Add (Dirty, V.Panes (Threads_Pane));
          return;
       end if;
-      if Code = KEY_A then
+      if Pressed = Keys.A then
          Req.Cmd := Pick_Process;
-      elsif Code = KEY_TAB then
+      elsif Pressed = Keys.Tab then
          Set_Focus (V, (if Shift then (if V.Focus = Pane'First then Pane'Last else Pane'Pred (V.Focus))
                         else (if V.Focus = Pane'Last then Pane'First else Pane'Succ (V.Focus))), Dirty);
          if V.Maximized then
             Arrange (V, V.Width, V.Height);
             Add (Dirty, Everything (V));
          end if;
-      elsif Code = KEY_F5 then
+      elsif Pressed = Keys.F5 then
          Req.Cmd := (if S.Can_Resume then Continue else Refresh);
-      elsif Code = KEY_ESC then
+      elsif Pressed = Keys.Escape then
          Req.Cmd := Quit;
-      elsif Code = KEY_F then
+      elsif Pressed = Keys.F then
          V.Maximized := not V.Maximized;
          Arrange (V, V.Width, V.Height);
          if V.Focus = Graph_Pane then
@@ -575,40 +580,40 @@ package body Debugger_View is
             GV.Fit (V.Graph, S, Body_Of (V.Panes (Graph_Pane)));
          end if;
          Add (Dirty, Everything (V));
-      elsif Code = KEY_L and then S.State /= Not_Attached then
+      elsif Pressed = Keys.L and then S.State /= Not_Attached then
          Req.Cmd := Toggle_Live;
-      elsif Code in KEY_F10 | KEY_F11 then
+      elsif Pressed in Keys.F10 | Keys.F11 then
          null;   --  Stepping is slice 2: the buttons are greyed, the keys do nothing.
       else
          case V.Focus is
             when Threads_Pane =>
-               if Code = KEY_UP and then V.Thread_Row > 1 then
+               if Pressed = Keys.Up and then V.Thread_Row > 1 then
                   V.Thread_Row := V.Thread_Row - 1;
                   Req := (Cmd => Select_Thread, Thread => V.Thread_Row, others => <>);
-               elsif Code = KEY_DOWN and then V.Thread_Row < S.Thread_Total then
+               elsif Pressed = Keys.Down and then V.Thread_Row < S.Thread_Total then
                   V.Thread_Row := V.Thread_Row + 1;
                   Req := (Cmd => Select_Thread, Thread => V.Thread_Row, others => <>);
                end if;
                Add (Dirty, V.Panes (Threads_Pane));
             when Stack_Pane =>
-               if Code = KEY_UP and then V.Frame_Row > 1 then
+               if Pressed = Keys.Up and then V.Frame_Row > 1 then
                   V.Frame_Row := V.Frame_Row - 1;
                   Req := (Cmd => Select_Frame, Frame => V.Frame_Row, others => <>);
-               elsif Code = KEY_DOWN and then V.Frame_Row < S.Frame_Total then
+               elsif Pressed = Keys.Down and then V.Frame_Row < S.Frame_Total then
                   V.Frame_Row := V.Frame_Row + 1;
                   Req := (Cmd => Select_Frame, Frame => V.Frame_Row, others => <>);
                end if;
                Add (Dirty, V.Panes (Stack_Pane));
             when Source_Pane =>
-               if Code = KEY_UP then
+               if Pressed = Keys.Up then
                   CuBit.UI.Code_Views.Scroll (V.Code, -1, S.Line_Total);
-               elsif Code = KEY_DOWN then
+               elsif Pressed = Keys.Down then
                   CuBit.UI.Code_Views.Scroll (V.Code, 1, S.Line_Total);
-               elsif Code = KEY_PGUP then
+               elsif Pressed = Keys.Page_Up then
                   CuBit.UI.Code_Views.Scroll (V.Code, -Page_Source, S.Line_Total);
-               elsif Code = KEY_PGDN then
+               elsif Pressed = Keys.Page_Down then
                   CuBit.UI.Code_Views.Scroll (V.Code, Page_Source, S.Line_Total);
-               elsif Code = KEY_HOME or else Code = KEY_ENTER then
+               elsif Pressed in Keys.Home | Keys.Enter | Keys.Keypad_Enter then
                   V.Code.Follow := True;
                   Absorb (V, S);
                end if;
@@ -620,9 +625,9 @@ package body Debugger_View is
                   Item : Local_Index;
                   use type CuBit.UI.Tree_Tables.Wish;
                begin
-                  if K > 0 and then Code = KEY_G then
+                  if K > 0 and then Pressed = Keys.G then
                      Req := (Cmd => Show_In_Graph, Local => V.Locals.Selected, others => <>);
-                  elsif K > 0 and then Code = KEY_M then
+                  elsif K > 0 and then Pressed = Keys.M then
                      Req := (Cmd => Show_Memory, Local => V.Locals.Selected,
                              Address => S.Locals (V.Locals.Selected).Address, others => <>);
                   else
@@ -658,11 +663,11 @@ package body Debugger_View is
                end;
                Add (Dirty, V.Panes (Graph_Pane));
             when Memory_Pane =>
-               if Code = KEY_UP and then V.Mem_Top > 0 then
+               if Pressed = Keys.Up and then V.Mem_Top > 0 then
                   V.Mem_Top := V.Mem_Top - 1;
-               elsif Code = KEY_DOWN and then V.Mem_Top + 1 < Mem_Rows then
+               elsif Pressed = Keys.Down and then V.Mem_Top + 1 < Mem_Rows then
                   V.Mem_Top := V.Mem_Top + 1;
-               elsif Code = KEY_HOME then
+               elsif Pressed = Keys.Home then
                   V.Mem_Top := 0;
                end if;
                Add (Dirty, V.Panes (Memory_Pane));

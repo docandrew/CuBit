@@ -1,8 +1,10 @@
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Input;
 with CuBit.UI.Clipboard;
 with Clipboard_Chords;
 with CuBit.Metric_Protocol;
@@ -169,27 +171,33 @@ procedure Main is
             debugPrint ("observatory: copy " & CuBit.UI.Clipboard.Image (Copied) & ASCII.LF);
          end if;
       elsif Event.kind = A.INPUT_KEY_DOWN then
-         case Event.payload0 is
-            when A.KEY_ESC | A.KEY_Q => Running := False;
-            when 16#39# =>
-               Paused := not Paused; H.Break_Continuity (History); Next_Refresh := Now; Dirty := True;
-               debugPrint ("observatory: paused=" & Paused'Image & ASCII.LF);
-            when A.KEY_R => Next_Refresh := Now;
-            when 16#14# => Graphs := not Graphs; Dirty := True;
-            when 16#48# | 16#50# =>
-               if Count > 0 and not Faulted then
-                  if Event.payload0 = 16#50# then
-                     Selected := (if Selected + 1 < Count then Selected + 1 else 0);
-                  else Selected := (if Selected = 0 then Count - 1 else Selected - 1); end if;
-                  H.Clear (History); Next_Refresh := Now; Dirty := True;
-               end if;
-            when 16#31# =>
-               if not Busy then
-                  Cursor := (if Next = 512 then 0 else Next);
-                  Count := 0; Selected := 0; H.Clear (History); V.Clear (View); Next_Refresh := Now; Dirty := True;
-               end if;
-            when others => null;
-         end case;
+         declare
+            package Keys renames CuBit.Keys;
+            use type Keys.Key;
+            Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
+         begin
+            case Pressed is
+               when Keys.Escape | Keys.Q => Running := False;
+               when Keys.Space =>
+                  Paused := not Paused; H.Break_Continuity (History); Next_Refresh := Now; Dirty := True;
+                  debugPrint ("observatory: paused=" & Paused'Image & ASCII.LF);
+               when Keys.R => Next_Refresh := Now;
+               when Keys.T => Graphs := not Graphs; Dirty := True;
+               when Keys.Up | Keys.Down =>
+                  if Count > 0 and not Faulted then
+                     if Pressed = Keys.Down then
+                        Selected := (if Selected + 1 < Count then Selected + 1 else 0);
+                     else Selected := (if Selected = 0 then Count - 1 else Selected - 1); end if;
+                     H.Clear (History); Next_Refresh := Now; Dirty := True;
+                  end if;
+               when Keys.N =>
+                  if not Busy then
+                     Cursor := (if Next = 512 then 0 else Next);
+                     Count := 0; Selected := 0; H.Clear (History); V.Clear (View); Next_Refresh := Now; Dirty := True;
+                  end if;
+               when others => null;
+            end case;
+         end;
       end if;
       A.Finish_Input_Event (Win, Event);
    end Handle;
