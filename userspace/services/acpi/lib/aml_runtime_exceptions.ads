@@ -4,11 +4,12 @@ package AML_Runtime_Exceptions with SPARK_Mode, Pure is
    use type AML_Decode.Byte;
    subtype Status_Code is AML_Decode.Integer_Value range 0 .. 16#FFFF_FFFF#;
    Max_Name_Length : constant Positive := 28;
-   type Fault is (Unload_Bad_Handle, Mutex_Not_Acquired, Division_By_Zero);
+   type Fault is (Unload_Bad_Handle, Mutex_Not_Acquired, Mutex_Order_Fault, Division_By_Zero);
    function Code_For (Item : Fault) return Status_Code is
      (case Item is
         when Unload_Bad_Handle => 16#3003#,
         when Mutex_Not_Acquired => 16#3016#,
+        when Mutex_Order_Fault => 16#3015#,
         when Division_By_Zero => 16#300C#);
    function Normalize (Value : AML_Decode.Integer_Value) return Status_Code
      with Global => null,

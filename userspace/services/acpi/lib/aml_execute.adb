@@ -4910,9 +4910,18 @@ package body AML_Execute with SPARK_Mode is
                elsif Code (Code'First + Offset) in AML_Mutexes.Acquire_Opcode |
                  Load_Table_Extension | Load_Source_Extension
                then
-                  Offset := Offset - 1;
-                  Operand (Value, State);
-                  if State /= Returned then Body_Result := Failure (State, Charged); return; end if;
+                  declare
+                     Is_Acquire : constant Boolean :=
+                       Code (Code'First + Offset) = AML_Mutexes.Acquire_Opcode;
+                  begin
+                     Offset := Offset - 1;
+                     Operand (Value, State);
+                     if Is_Acquire and then State = Mutex_Order then
+                        Handle_Runtime_Error (AML_Runtime_Exceptions.Code_For
+                          (AML_Runtime_Exceptions.Mutex_Order_Fault), True, State);
+                     end if;
+                     if State /= Returned then Body_Result := Failure (State, Charged); return; end if;
+                  end;
                elsif Code (Code'First + Offset) = AML_Unload_Framing.Unload_Extension then
                   declare Complete : Boolean; begin
                      Unload_Object (State, Complete);
@@ -4957,9 +4966,10 @@ package body AML_Execute with SPARK_Mode is
                      end if;
                      State := Unsupported_Value;
                      Operate_Mutex (Environment, Value, AML_Mutexes.Release_Mutex, 0, Timed_Out, State);
-                     if State = Mutex_Not_Acquired then
+                     if State in Mutex_Not_Acquired | Mutex_Order then
                         Handle_Runtime_Error (AML_Runtime_Exceptions.Code_For
-                          (AML_Runtime_Exceptions.Mutex_Not_Acquired), True, State);
+                          ((if State = Mutex_Order then AML_Runtime_Exceptions.Mutex_Order_Fault
+                            else AML_Runtime_Exceptions.Mutex_Not_Acquired)), True, State);
                      end if;
                      if State /= Returned then Body_Result := Failure (State, Charged); return; end if;
                   end;
@@ -5725,7 +5735,11 @@ package body AML_Execute with SPARK_Mode is
                Operand (Value, State, Allow_No_Return => True);
                if State /= Returned and State /= No_Return then
                   declare Continue_Execution : Boolean := False; begin
-                     if Module_Root and then State = Unknown_Name
+                     if not Module_Root and then State = Mutex_Order then
+                        Handle_Runtime_Error (AML_Runtime_Exceptions.Code_For
+                          (AML_Runtime_Exceptions.Mutex_Order_Fault), True, State);
+                        Continue_Execution := State = Returned;
+                     elsif Module_Root and then State = Unknown_Name
                        and then Failed_Statement = Consumed_Missing_Name_Term
                        and then not Pending_Fatal.Present
                      then
