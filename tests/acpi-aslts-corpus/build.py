@@ -1,24 +1,95 @@
 #!/usr/bin/env python3
-"""Build only hosted runner in a disjoint output directory; no proof reruns."""
-from pathlib import Path
-import argparse,hashlib,json,shutil,subprocess
-H=Path(__file__).resolve().parent
-sha=lambda p:hashlib.sha256(Path(p).read_bytes()).hexdigest()
-a=argparse.ArgumentParser();a.add_argument('--output',type=Path,required=True);a.add_argument('--root',type=Path,default=H.parents[1]);v=a.parse_args();v.output=v.output.resolve();v.output.mkdir(parents=True,exist_ok=True);catalog=json.loads((H/'sources.json').read_text())
-for p,h in catalog['inputs'].items():
- if sha(v.root/p)!=h:raise SystemExit('source drift: '+p)
-compiler=Path(shutil.which('gprbuild') or '/missing').resolve()
-if not str(compiler).startswith('/nix/store/'):raise SystemExit('Run in pinned Nix development shell')
-pins=dict(catalog['inputs']);pins[str(H/'build.py')]=sha(H/'build.py');pins[str(H/'aslts_corpus_runner.adb')]=sha(H/'aslts_corpus_runner.adb');pins[str(compiler)]=sha(compiler)
-key=hashlib.sha256(json.dumps(pins,sort_keys=True).encode()).hexdigest();receipt=v.output/'BUILD.json';binary=v.output/'bin/aslts_corpus_runner'
-if receipt.exists() and binary.exists():
- prior=json.loads(receipt.read_text())
- if prior.get('key')==key and prior.get('binary_sha256')==sha(binary):print(binary);raise SystemExit(0)
-dirs=[H]+[v.root/p for p in catalog['source_dirs']];project=v.output/'aslts_corpus.gpr';project.write_text('project ASLTS_Corpus is\nfor Source_Dirs use ('+','.join('"'+str(p)+'"' for p in dirs)+');\nfor Object_Dir use "obj"; for Exec_Dir use "bin"; for Main use ("aslts_corpus_runner.adb");\npackage Compiler is for Default_Switches ("Ada") use ("-O1","-gnat2022","-gnatwa","-gnatwe","-gnatp"); end Compiler;\nend ASLTS_Corpus;\n')
-argv=[str(compiler),'-p','-P',str(project),'-j2']
-with (v.output/'build.log').open('w') as log:r=subprocess.run(argv,stdout=log,stderr=subprocess.STDOUT,timeout=600)
-result=dict(key=key,argv=argv,returncode=r.returncode,inputs=pins,native=False,proofs_run=False)
-if r.returncode==0:result['binary_sha256']=sha(binary)
-receipt.write_text(json.dumps(result,indent=2)+'\n')
-if r.returncode:raise SystemExit('build failed; see '+str(v.output/'build.log'))
-print(binary)
+"""Build the hosted ASLTS corpus runner.
+
+Generates a GPR project in the output directory and builds it with the
+pinned Nix gprbuild. Release flags match the native service's intended
+profile (-O2, checks suppressed); the harness file itself is also held to
+the house style switches.
+
+Prints the path of the built runner on success.
+"""
+
+import argparse
+import pathlib
+import shutil
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+
+# Production directories the runner links against, relative to the repo root.
+SOURCE_DIRS = (
+    "userspace/services/acpi/lib",
+    "userspace/services/acpi",
+    "shared/firmware",
+    "shared/capabilities",
+    "userspace/services/acpi/resource-consumer",
+)
+
+RELEASE_SWITCHES = ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp")
+
+# House style: 4-space indentation, no statement after then/else, 120 columns.
+STYLE_SWITCHES = ("-gnaty4aAbCefhiklnprStuxM120",)
+
+HARNESS_FILES = ("aslts_corpus_runner.adb",)
+
+BUILD_TIMEOUT_SECONDS = 1800
+
+
+def gpr_list(items):
+    return ", ".join(f'"{item}"' for item in items)
+
+
+def write_project(output, root):
+    dirs = [HERE] + [root / d for d in SOURCE_DIRS]
+    per_file = "\n".join(
+        f'        for Switches ("{name}") use ({gpr_list(RELEASE_SWITCHES + STYLE_SWITCHES)});'
+        for name in HARNESS_FILES
+    )
+    project = output / "aslts_corpus.gpr"
+    project.write_text(
+        "project ASLTS_Corpus is\n"
+        f"    for Source_Dirs use ({gpr_list(dirs)});\n"
+        '    for Object_Dir use "obj";\n'
+        '    for Exec_Dir use "bin";\n'
+        '    for Main use ("aslts_corpus_runner.adb");\n'
+        "\n"
+        "    package Compiler is\n"
+        f"        for Default_Switches (\"Ada\") use ({gpr_list(RELEASE_SWITCHES)});\n"
+        f"{per_file}\n"
+        "    end Compiler;\n"
+        "end ASLTS_Corpus;\n"
+    )
+    return project
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--root", type=pathlib.Path, default=REPO)
+    parser.add_argument("--jobs", type=int, default=4)
+    args = parser.parse_args()
+
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+
+    gprbuild = shutil.which("gprbuild")
+    if gprbuild is None or not pathlib.Path(gprbuild).resolve().as_posix().startswith("/nix/store/"):
+        sys.exit("run inside the pinned Nix development shell")
+
+    project = write_project(output, args.root.resolve())
+    log_path = output / "build.log"
+    argv = [gprbuild, "-p", "-P", str(project), f"-j{args.jobs}"]
+
+    with log_path.open("w") as log:
+        result = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, timeout=BUILD_TIMEOUT_SECONDS)
+
+    if result.returncode != 0:
+        sys.exit(f"build failed; see {log_path}")
+
+    print(output / "bin" / "aslts_corpus_runner")
+
+
+if __name__ == "__main__":
+    main()

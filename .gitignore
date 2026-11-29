@@ -103,6 +103,7 @@ src/build.ads
 # Hand-written ASL test fixtures are sources, not disassembly output.
 !tests/**/fixtures/*.asl
 !tests/headless/acpi/*.asl
+!tests/aml-bench/cases/*.asl
 *.dsl
 tests/**/reference/**/*.log
 tests/**/reference/**/*.out
