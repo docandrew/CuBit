@@ -24,7 +24,6 @@ with Process_Capabilities;
 with Transfer_Bundles;
 with Endpoint_ABI;
 with Endpoint_Lists;
-with Endpoints;
 with Config;
 with Grant_Page_Installation;
 with Grant_Sweeps;
@@ -737,7 +736,7 @@ package body Process.IPC is
         E : constant Endpoints.Endpoint_Or_None := Endpoints.Endpoint_Of (Endpoints.Waiter (t));
     begin
         if E /= Endpoints.No_Endpoint then
-            Endpoints.Cancel (Endpoints.Endpoint (E), Endpoints.Waiter (t));
+            cancelWaiter (Endpoints.Endpoint (E), Endpoints.Waiter (t));
         end if;
     end cancelWait;
 
@@ -798,7 +797,7 @@ package body Process.IPC is
                             Endpoints.Rotate (Endpoints.Endpoint (receiver));
                             exit;
                         end if;
-                        Endpoints.Take (Endpoints.Endpoint (receiver), sender);
+                        takeWaiter (Endpoints.Endpoint (receiver), sender);
                         meet (ThreadID (sender), me, met, why, refusedAt);
                         if met then
                             item := metItem (ThreadID (sender), me);
@@ -4977,6 +4976,34 @@ package body Process.IPC is
         end;
     end endUndelivered;
 
+    -- The process whose caller leaves E next (E not empty).
+    function nextProcess (E : Endpoints.Endpoint) return ProcessID is
+      (ProcessID (Endpoints.Next_Process (E)));
+
+    procedure takeWaiter (E : Endpoints.Endpoint; T : out Endpoints.Waiter) is
+        P : constant ProcessID := nextProcess (E);
+    begin
+        Spinlocks.enterCriticalSection (proctab (P).listSlotLock);
+        Endpoints.Take (E, T);
+        Spinlocks.exitCriticalSection (proctab (P).listSlotLock);
+    end takeWaiter;
+
+    procedure refuseStaleWaiter (E : Endpoints.Endpoint; T : out Endpoints.Waiter) is
+        P : constant ProcessID := nextProcess (E);
+    begin
+        Spinlocks.enterCriticalSection (proctab (P).listSlotLock);
+        Endpoints.Refuse_Stale (E, T);
+        Spinlocks.exitCriticalSection (proctab (P).listSlotLock);
+    end refuseStaleWaiter;
+
+    procedure cancelWaiter (E : Endpoints.Endpoint; T : Endpoints.Waiter) is
+        P : constant ProcessID := processOf (ThreadID (T));
+    begin
+        Spinlocks.enterCriticalSection (proctab (P).listSlotLock);
+        Endpoints.Cancel (E, T);
+        Spinlocks.exitCriticalSection (proctab (P).listSlotLock);
+    end cancelWaiter;
+
     procedure endWaitingCaller (t : ThreadID) is
     begin
         threadtab (t).replyMsg := ENDED_REPLY;
@@ -5236,7 +5263,7 @@ package body Process.IPC is
                 declare
                     stuck : Endpoints.Waiter;
                 begin
-                    Endpoints.Take (Endpoints.Endpoint (pid), stuck);
+                    takeWaiter (Endpoints.Endpoint (pid), stuck);
                     threadtab (ThreadID (stuck)).replyMsg := ENDED_REPLY;
                     threadtab (ThreadID (stuck)).callDeadlineActive := False;
                     ready (ThreadID (stuck));

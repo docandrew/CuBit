@@ -24,5 +24,6 @@ queue; every stale representative lies before First_Live), the list-slot map
 (one slot per (process, endpoint), set exactly while its queue is not empty)
 and the counters (Callers and Ring_Processes equal the waiting callers and
 processes). Assumed: the kernel serializes the operations on one endpoint (its
-lock) and claims a process's free list slot under that process's list-slot
-lock.
+lock), and claims or frees a process's list slot under that process's
+list-slot lock (`main.adb`'s last section runs a free at one endpoint
+against a claim at another by the same process, from two tasks).

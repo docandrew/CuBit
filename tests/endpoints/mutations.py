@@ -62,8 +62,8 @@ MUTANTS = [
     # back: its waiting call would never be taken (S2 review 5).
     ('rotate-drops', E, '            Insert_Tail (Ring, R, H);\n', '            null;\n'),
     # Revoke leaves First_Live where it was: stale callers in the live part.
-    ('revoke-keeps-live', E, '        First_Live (E) := None;\n        Prove_Stamps',
-     '        Prove_Stamps'),
+    ('revoke-keeps-live', E, '        Gen (E) := New_Gen;\n        First_Live (E) := None;\n',
+     '        Gen (E) := New_Gen;\n'),
     # The walk visits the ring's head instead of the stale part's tail.
     ('walk-from-head', E, '            X := Prev (Ring, First_Live (E));',
      '            X := Head (R);'),

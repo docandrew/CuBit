@@ -64,9 +64,12 @@
 --   empty one (Is_Empty) has no thread waiting at it.
 --
 -- Assumed (not proved): the kernel serializes the operations on one
--- endpoint (its lock) and claims a free list slot of one process under
--- that process's list-slot lock (two of its threads may join different
--- endpoints at once); an entry of List_Endpoint is written in one store.
+-- endpoint (its lock), and runs every operation that may claim or free one
+-- process's list slot (Wait; Take, Refuse_Stale, Cancel and Walk_Visit
+-- for that process's caller) under that process's list-slot lock too: two
+-- of its threads may join or leave different endpoints at once, and the
+-- lock orders a free's stores (the queue's head, then the slot) before
+-- another endpoint's claim of the slot and its stores.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 pragma Unevaluated_Use_Of_Old (Allow);

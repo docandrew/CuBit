@@ -178,9 +178,9 @@ package body Process.Created_Endpoints is
                     for k in 1 .. Drain_Chunk loop
                         exit when Endpoints.Is_Empty (W);
                         if Endpoints.Is_Stale (Endpoints.Next_Waiter (W), W) then
-                            Endpoints.Refuse_Stale (W, stuck);
+                            IPC.refuseStaleWaiter (W, stuck);
                         else
-                            Endpoints.Take (W, stuck);
+                            IPC.takeWaiter (W, stuck);
                         end if;
                         IPC.endWaitingCaller (ThreadID (stuck));
                     end loop;
@@ -191,6 +191,9 @@ package body Process.Created_Endpoints is
                             payer : constant Charges.Payer := E.Payer;
                         begin
                             E.Payer := Charges.No_Payer;
+                            -- No later lookup of this life, however stale,
+                            -- can match it and release the id again.
+                            E.State.Life := EO.No_Generation;
                             -- The id and the charge go back in this hold
                             -- (E, then the table's lock, then the charge
                             -- lock: leaves).

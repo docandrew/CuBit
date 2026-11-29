@@ -42,6 +42,7 @@ with Memory_Grants;
 
 with Device_Vector_ABI;
 
+with Endpoints;
 package Process.IPC is
     -- Request/mixed receive variants share a mailbox-locked round-robin over
     -- queued messages, blocked synchronous senders, and persistent IRQ work.
@@ -65,6 +66,16 @@ package Process.IPC is
     -- REPLY_ENDED, as a default endpoint's callers do when its process
     -- retires. Caller holds that endpoint's lock, then Process.lock.
     procedure endWaitingCaller (t : ThreadID);
+
+    -- Endpoints' operations that may free a list slot (the leaving
+    -- caller's process's last one at the endpoint), under that process's
+    -- listSlotLock, a leaf inside the endpoint's lock: a free and another
+    -- thread's claim of the same slot at another endpoint are serialized,
+    -- so all of the leave's stores are seen before the claim (Endpoints'
+    -- stated assumption). Caller holds the endpoint's lock.
+    procedure takeWaiter (E : Endpoints.Endpoint; T : out Endpoints.Waiter);
+    procedure refuseStaleWaiter (E : Endpoints.Endpoint; T : out Endpoints.Waiter);
+    procedure cancelWaiter (E : Endpoints.Endpoint; T : Endpoints.Waiter);
 
     -- The process and (for a synchronous reply) the thread a reply
     -- capability answers; NO_PROCESS if it is stale.

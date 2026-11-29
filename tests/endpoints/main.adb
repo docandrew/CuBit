@@ -13,6 +13,25 @@ with Interfaces; use Interfaces;
 procedure Main is
    Failures : Natural := 0;
 
+   --  The kernel's locks, for the race below: one per endpoint, and the
+   --  process's list-slot lock (a leaf inside either).
+   protected type Lock is
+      entry Seize;
+      procedure Release;
+   private
+      Held : Boolean := False;
+   end Lock;
+   protected body Lock is
+      entry Seize when not Held is
+      begin
+         Held := True;
+      end Seize;
+      procedure Release is
+      begin
+         Held := False;
+      end Release;
+   end Lock;
+
    procedure Check (OK : Boolean; What : String) is
    begin
       if not OK then
@@ -170,6 +189,49 @@ begin
    Check (Stale_Part_Empty (E3), "nothing stale is left");
    Expect (E3, 401, "process 40 first, in its place");
    Expect (E3, 410, "then 41");
+
+   --  A free at one endpoint against a claim at another by the same
+   --  process (slice 2 review): two tasks of process 60, each joining and
+   --  leaving its own endpoint, each Wait and Cancel inside its endpoint's
+   --  lock and the process's list-slot lock. Every join must find the
+   --  caller at its endpoint, heading its own queue.
+   declare
+      Rounds : constant := 20_000;
+      Slot_Lock : Lock;
+      E_Locks : array (1 .. 2) of Lock;
+      Points : constant array (1 .. 2) of Endpoint := [E1, E2];
+      Callers_Of : constant array (1 .. 2) of Waiter := [600, 601];
+      Lost : array (1 .. 2) of Natural := [0, 0] with Volatile;
+      task type Churn (K : Positive);
+      task body Churn is
+         Joined : Boolean;
+      begin
+         for R in 1 .. Rounds loop
+            E_Locks (K).Seize;
+            Slot_Lock.Seize;
+            Endpoints.Wait (Points (K), 60, Callers_Of (K), Joined);
+            Slot_Lock.Release;
+            if not Joined or else not Waits_At (Callers_Of (K), Points (K))
+              or else Head (Owner (Queue, Callers_Of (K))) /= Callers_Of (K)
+            then
+               Lost (K) := Lost (K) + 1;
+            end if;
+            Slot_Lock.Seize;
+            Cancel (Points (K), Callers_Of (K));
+            Slot_Lock.Release;
+            E_Locks (K).Release;
+         end loop;
+      end Churn;
+   begin
+      declare
+         A : Churn (1);
+         B : Churn (2);
+      begin
+         null;
+      end;
+      Check (Lost = [0, 0], "a list slot freed at one endpoint and claimed at another stays consistent");
+      Check (Is_Empty (E1) and then Is_Empty (E2), "the race leaves both endpoints empty");
+   end;
 
    if Failures = 0 then
       Put_Line ("endpoints: all tests passed");
