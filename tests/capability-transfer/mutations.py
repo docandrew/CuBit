@@ -46,8 +46,8 @@ MUTANTS = [
     # Review HC-1, S2: the moves are taken out before the receiver's table
     # accepts the bundle (a refused install would lose them).
     ('moves-before-install', M,
-     '        Collect (From, Entries, N, Items);\n        Install_All (To, Items, Handles, Installed);\n        if Installed.Status = Refused then\n            Result := (Status => Target_Refused, Target_Why => Installed.Why);\n            return;\n        end if;\n        Close_Moves (From, Entries, N);',
-     '        Collect (From, Entries, N, Items);\n        Close_Moves (From, Entries, N);\n        Install_All (To, Items, Handles, Installed);\n        if Installed.Status = Refused then\n            Result := (Status => Target_Refused, Target_Why => Installed.Why);\n            return;\n        end if;'),
+     '        Collect (From, Entries, N, Items);\n        Install_All (To, Items, Handles, Installed, Reserved);\n        if Installed.Status = Refused then\n            Result := (Status => Target_Refused, Target_Why => Installed.Why);\n            return;\n        end if;\n        Close_Moves (From, Entries, N);',
+     '        Collect (From, Entries, N, Items);\n        Close_Moves (From, Entries, N);\n        Install_All (To, Items, Handles, Installed, Reserved);\n        if Installed.Status = Refused then\n            Result := (Status => Target_Refused, Target_Why => Installed.Why);\n            return;\n        end if;'),
     # Review HC-2: the meeting no longer refuses a handle bound to its holder.
     ('bound-unchecked', M,
      'if Entries (K).Mode = Move and then Bound_Source (T, Entries (K)) then',
@@ -66,6 +66,7 @@ MUTANTS = [
      '''               M.Transfer_Direct (Requester, Third, Onward_Entries, 1, Forwarded,
                                   Onward_Items, Moved);''',
      '''               declare
+                  use type M.Install_Status;
                   Took : M.Install_Result;
                begin
                   M.Install_All (Third, Onward_Items, Forwarded, Took);
@@ -133,6 +134,13 @@ def run(out, only):
         unproved = sorted(set(re.sub(r', in instantiation at test_transfer.ads:\d+', '', l)
                               for l in log.splitlines() if ': medium:' in l or ': high:' in l))
         proved = proc.returncode == 0 and not unproved
+        if proc.returncode != 0 and not unproved:
+            # It failed without an unproved check: it did not compile, or
+            # gnatprove failed otherwise. That kills nothing (a broken
+            # mutant), so it fails the gate rather than passing it.
+            errors = [l for l in log.splitlines() if ': error:' in l][:2]
+            results.append((name, 'BAD MUTANT (no proof result)', errors))
+            continue
         results.append((name, 'proved' if proved else 'unproved', unproved[:2]))
     ok = True
     for name, verdict, why in results:
