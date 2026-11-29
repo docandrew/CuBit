@@ -24,6 +24,7 @@ with Clipboard_Text;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
 with CuBit.Keys;
+with CuBit.Keys.Labels;
 with CuBit.UI.State;
 with Files_Filter;
 with Files_Limits;
@@ -348,7 +349,7 @@ procedure Main is
       elsif Event.kind in CuBit.UI.Input.INPUT_KEY_DOWN | CuBit.UI.Input.INPUT_KEY_UP then
          --  Releases too: held modifiers reveal their hints (UI-052).
          if CuBit.Keys.Is_Modifier_Key (CuBit.Keys.Key_Of (Event.payload0)) then
-            debugPrint ("files: modifier " & CuBit.Keys.Label (CuBit.Keys.Key_Of (Event.payload0))
+            debugPrint ("files: modifier " & CuBit.Keys.Labels.Label (CuBit.Keys.Key_Of (Event.payload0))
                         & (if Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then " down" else " up") & ASCII.LF);
          end if;
          Send ((Kind => (if Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then Key_Event else Key_Release),

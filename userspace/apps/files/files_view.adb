@@ -1,3 +1,4 @@
+with CuBit.Keys.Labels;
 with CuBit.UI_Metrics;
 with Ada.Unchecked_Deallocation;
 with CuBit.Directory_Paths;
@@ -352,7 +353,7 @@ package body Files_View is
    function Revealed_Now return Keys.Modifier_Set is (MR.Revealed (Reveal, Now_Ms));
    --  A hint as text, for status lines ("Esc"): generated from the keymap,
    --  never typed by hand; "" when the command has no chord.
-   function Key_Text (Map : Maps.Keymap; Item : Command) return String is (Keys.Image (Maps.Hint (Map, Item)));
+   function Key_Text (Map : Maps.Keymap; Item : Command) return String is (CuBit.Keys.Labels.Image (Maps.Hint (Map, Item)));
    function Key_Bar_Height (Width : Natural) return Natural is
      (if Key_Bar_Shown then Bars.Height (Key_Bar, Context_Map, Width, Revealed_Now) else 0);
 

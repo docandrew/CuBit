@@ -4,7 +4,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System.Storage_Elements;
-with CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.State;
 with CuBit.UI.Controls;
@@ -877,11 +876,10 @@ package body Desktop_Status_Panel is
    ---------------------------------------------------------------------------
    --  Keys
    ---------------------------------------------------------------------------
-   procedure Key (Code : Unsigned_8; Ch : Character; Shift : Boolean;
+   procedure Key (Pressed : CuBit.Keys.Key; Ch : Character; Shift : Boolean;
                   Acts : in out Action_List; Handled : out Boolean) is
       package UIK renames CuBit.Keys;
       use type UIK.Key;
-      Pressed : constant UIK.Key := UIK.Key_Of (Unsigned_64 (Code));
       Focused : constant Controls.Control_ID := Keys.Focused;
       Changed : Boolean := False;
 

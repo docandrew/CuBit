@@ -25,6 +25,7 @@
 ------------------------------------------------------------------------------
 with Interfaces;
 with System;
+with CuBit.Keys;
 with CuBit.UI.Editor;
 with CuBit.CPU_Load;
 with CuBit.Net_Manager_Report;
@@ -151,10 +152,10 @@ package Desktop_Status_Panel is
    --  Pointer at (X, Y) in panel coordinates; render after.
    procedure Pointer (X, Y : Natural; Down, Pressed, Released : Boolean);
 
-   --  A key (scan code, its character, Shift): Handled when the panel took
-   --  it; Desktop renders after a handled key. Escape outside a field is
-   --  not handled (Desktop closes the panel).
-   procedure Key (Code : Interfaces.Unsigned_8; Ch : Character; Shift : Boolean;
+   --  A key (decoded physical key, its character, Shift): Handled when the
+   --  panel took it; Desktop renders after a handled key. Escape outside a
+   --  field is not handled (Desktop closes the panel).
+   procedure Key (Pressed : CuBit.Keys.Key; Ch : Character; Shift : Boolean;
                   Acts : in out Action_List; Handled : out Boolean);
 
    --  The panel opened: focus starts on the first control.

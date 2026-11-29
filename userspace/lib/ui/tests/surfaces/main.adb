@@ -96,7 +96,7 @@ procedure Main is
       Route (S, Ev (INPUT_POINTER_MOVE, 201, 25), R);
       pragma Assert (R.kind = No_Event);
       --  Keys are ignored until the surface is focused by a press inside.
-      Route (S, Ev (INPUT_KEY_DOWN, 30, 0), R);
+      Route (S, Key_Event (INPUT_KEY_DOWN, CuBit.Keys.A), R);
       pragma Assert (R.kind = No_Event);
       Route (S, Ev (INPUT_POINTER_DOWN, 50, 40), R);
       pragma Assert (R.kind = Pointer_Down and R.x = 40 and R.y = 20 and S.focused);
@@ -106,8 +106,9 @@ procedure Main is
       Route (S, Ev (INPUT_POINTER_UP, 500, 1), R);
       pragma Assert (R.kind = Pointer_Up and not S.captured);
       --  Keyboard and text now routed, with typed keys and payloads preserved.
-      Route (S, Decode ((kind => INPUT_KEY_DOWN, serial => 0, payload0 => 16#1C#, payload1 => 2, others => <>)), R);
-      pragma Assert (R.kind = Key_Down and R.code = 16#1C# and R.modifiers = 2
+      Route (S, Decode ((kind => INPUT_KEY_DOWN, serial => 0,
+                         payload0 => Wire_Word_Of (Enter), payload1 => 2, others => <>)), R);
+      pragma Assert (R.kind = Key_Down and R.code = Wire_Word_Of (Enter) and R.modifiers = 2
                      and R.key = Enter and R.keyModifiers = Modifier_Set'[Ctrl => True, others => False]
                      and not R.repeat and R.seat = Human_Seat);
       Route (S, Key_Event (INPUT_KEY_DOWN, CuBit.Keys.S, Modifiers => [Ctrl => True, others => False],
@@ -121,7 +122,7 @@ procedure Main is
       --  A press outside unfocuses; keys stop.
       Route (S, Ev (INPUT_POINTER_DOWN, 1, 1), R);
       pragma Assert (not S.focused);
-      Route (S, Ev (INPUT_KEY_DOWN, 30, 0), R);
+      Route (S, Key_Event (INPUT_KEY_DOWN, CuBit.Keys.A), R);
       pragma Assert (R.kind = No_Event);
       --  Resync drops capture.
       Route (S, Ev (INPUT_POINTER_DOWN, 20, 30), R);

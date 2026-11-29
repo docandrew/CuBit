@@ -1,5 +1,3 @@
-with CuBit.Keys;
-
 package body CuBit.UI.Text_Views is
    package Keys renames CuBit.Keys;
    package M renames CuBit.UI_Metrics;
@@ -125,11 +123,11 @@ package body CuBit.UI.Text_Views is
    end Reveal;
 
    procedure Key
-     (V : in out View; Text : String; Box : Rect; Scan_Code : Natural; Shift, Ctrl : Boolean;
+     (V : in out View; Text : String; Box : Rect; Pressed : CuBit.Keys.Key; Shift, Ctrl : Boolean;
       Handled : out Boolean)
    is
       use type Keys.Key;
-      K : constant Keys.Key := Keys.Key_Of (Unsigned_64 (Scan_Code));
+      K : constant Keys.Key := Pressed;
       Page : constant Integer := Visible_Lines (Box);
       Lines : constant Positive := Line_Count (Text);
       procedure Move_Cursor (By_Lines : Integer) is

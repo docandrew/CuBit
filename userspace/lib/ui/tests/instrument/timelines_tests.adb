@@ -32,8 +32,8 @@ procedure Timelines_Tests is
    S : Strip;
    Position : Permille;
    Inside : Boolean;
-   J_Code : constant Unsigned_64 := Unsigned_64 (CuBit.Keys.Wire_Code_Of (CuBit.Keys.J));
-   Period_Code : constant Unsigned_64 := Unsigned_64 (CuBit.Keys.Wire_Code_Of (CuBit.Keys.Period));
+   J_Code : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.J);
+   Period_Code : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Period);
    function Has (Col : Color) return Boolean is (for some X of Buffer.all => X = Col);
 begin
    Set_Title (S, "REPLAY", "coming");

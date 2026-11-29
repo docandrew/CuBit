@@ -3,7 +3,10 @@
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
+with CuBit.Keys.Labels;
+
 package body CuBit.UI.Keycap_Renderer is
+   package Key_Labels renames CuBit.Keys.Labels;
    use KC;
    use type Keys.Key;
 
@@ -30,7 +33,7 @@ package body CuBit.UI.Keycap_Renderer is
    function Arrow_Width return Natural is (Natural'Max (Cap_Height - BOTTOM_BORDER, 2 * (BORDER + SIDE_PADDING) + ARROW_LENGTH));
 
    function Key_Width (Item : Keys.Key) return Natural is
-     (if Arrow_Of (Item) /= No_Arrow then Arrow_Width else Cap_Width (Keys.Label (Item)));
+     (if Arrow_Of (Item) /= No_Arrow then Arrow_Width else Cap_Width (Key_Labels.Label (Item)));
 
    procedure Draw_Arrow (S : Surface; Box : Rect; Direction : Arrow; Ink : Color) is
       CX : constant Natural := Box.x + Box.w / 2;
@@ -68,7 +71,7 @@ package body CuBit.UI.Keycap_Renderer is
       end if;
       for M of Keys.DISPLAY_ORDER loop
          if Item.Modifiers (M) then
-            Total := Total + Cap_Width (Keys.Label (M)) + CAP_GAP;
+            Total := Total + Cap_Width (Key_Labels.Label (M)) + CAP_GAP;
          end if;
       end loop;
       return Total + Key_Width (Item.Pressed);
@@ -129,7 +132,7 @@ package body CuBit.UI.Keycap_Renderer is
       Shade : KC.Tone := KC.Neutral; Style : KC.Look := KC.Normal) is
    begin
       if Item /= Keys.Unknown then
-         Draw_Cap (S, X, Y, Keys.Label (Item), Colors, Shade, Style, Arrow_Of (Item));
+         Draw_Cap (S, X, Y, Key_Labels.Label (Item), Colors, Shade, Style, Arrow_Of (Item));
       end if;
    end Draw_Key;
 
@@ -144,11 +147,11 @@ package body CuBit.UI.Keycap_Renderer is
       end if;
       for M of Keys.DISPLAY_ORDER loop
          if Item.Modifiers (M) then
-            Draw_Cap (S, Pen, Y, Keys.Label (M), Colors, Shade, Style);
-            Pen := Pen + Cap_Width (Keys.Label (M)) + CAP_GAP;
+            Draw_Cap (S, Pen, Y, Key_Labels.Label (M), Colors, Shade, Style);
+            Pen := Pen + Cap_Width (Key_Labels.Label (M)) + CAP_GAP;
          end if;
       end loop;
-      Draw_Cap (S, Pen, Y, Keys.Label (Item.Pressed), Colors, Shade, Style, Arrow_Of (Item.Pressed));
+      Draw_Cap (S, Pen, Y, Key_Labels.Label (Item.Pressed), Colors, Shade, Style, Arrow_Of (Item.Pressed));
    end Draw;
    function Label_Width (Caption : String; Item : Keys.Chord) return Natural is
      (2 * LABEL_PADDING + (if Caption'Length > 0 then Caption_Width (Caption) + LABEL_GAP else 0) + Width (Item));
@@ -194,7 +197,7 @@ package body CuBit.UI.Keycap_Renderer is
    begin
       for M of Keys.DISPLAY_ORDER loop
          if Set (M) then
-            Total := Total + (if Total > 0 then CAP_GAP else 0) + Cap_Width (Keys.Label (M));
+            Total := Total + (if Total > 0 then CAP_GAP else 0) + Cap_Width (Key_Labels.Label (M));
          end if;
       end loop;
       return Total;
@@ -205,8 +208,8 @@ package body CuBit.UI.Keycap_Renderer is
    begin
       for M of Keys.DISPLAY_ORDER loop
          if Set (M) then
-            Draw_Cap (S, Pen, Y, Keys.Label (M), Colors, Neutral, Normal);
-            Pen := Pen + Cap_Width (Keys.Label (M)) + CAP_GAP;
+            Draw_Cap (S, Pen, Y, Key_Labels.Label (M), Colors, Neutral, Normal);
+            Pen := Pen + Cap_Width (Key_Labels.Label (M)) + CAP_GAP;
          end if;
       end loop;
    end Draw_Modifiers;

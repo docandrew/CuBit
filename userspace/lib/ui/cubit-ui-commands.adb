@@ -3,6 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
+with CuBit.Keys.Labels;
+
 package body CuBit.UI.Commands with SPARK_Mode is
    use type Map.Bind_Result;
 
@@ -80,7 +82,7 @@ package body CuBit.UI.Commands with SPARK_Mode is
       Found  : Boolean;
       Target : Command;
    begin
-      Append (Keys.Image (Item));
+      Append (CuBit.Keys.Labels.Image (Item));
       Map.Find (M, Item, Found, Target);
       if not Found then
          Append (": unbound");

@@ -193,6 +193,7 @@ with Client_Tooltip_Policy;
 with Desktop_Tooltips;
 with Desktop_Super_Keys;
 with CuBit.Keys;
+with CuBit.Keys.Labels;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Keycap_Renderer;
 with CuBit.UI.Modifier_Reveal;
@@ -1154,11 +1155,15 @@ procedure main is
    desktopCtrlDown  : Boolean := False;
    desktopAltDown   : Boolean := False;
    desktopCapsLockOn : Boolean := False;
+   desktopNumLockOn : Boolean := False;
+   desktopScrollLockOn : Boolean := False;
    --  Keyboard auto-repeat (Key_Repeat): Desktop synthesizes repeats for
    --  every keyboard and application, and drops the devices' own.
    package KR renames Key_Repeat;
    use type KR.Destination, KR.Press_Outcome;
    keyRepeat : KR.State;
+   keyRepeatKey : CuBit.Keys.Key := CuBit.Keys.Unknown;
+   keyRepeatChar : Character := Character'Val (0);
    keyRepeatSettings : KR.Settings := KR.DEFAULT_SETTINGS;
    package DKP renames Desktop_Key_Policy;
    use type DKP.Attention_Action;
@@ -9364,6 +9369,12 @@ procedure main is
       if desktopCapsLockOn then
          mods := mods or UIK.WIRE_CAPS;
       end if;
+      if desktopNumLockOn then
+         mods := mods or UIK.WIRE_NUM_LOCK;
+      end if;
+      if desktopScrollLockOn then
+         mods := mods or UIK.WIRE_SCROLL_LOCK;
+      end if;
 
       for i in store.Channels'Range loop
          if store.Channels (i).target = 0 then
@@ -9841,6 +9852,12 @@ procedure main is
       if desktopCapsLockOn then
          mods := mods or UIK.WIRE_CAPS;
       end if;
+      if desktopNumLockOn then
+         mods := mods or UIK.WIRE_NUM_LOCK;
+      end if;
+      if desktopScrollLockOn then
+         mods := mods or UIK.WIRE_SCROLL_LOCK;
+      end if;
 
       for i in store.Channels'Range loop
          if store.Channels (i).target /= 0 then
@@ -9934,21 +9951,18 @@ procedure main is
    function keyChar (code : Unsigned_8) return Character;
 
    function modifierState return Unsigned_64 is
-      mods : Unsigned_64 := 0;
    begin
-      if desktopShiftDown then
-         mods := mods or UIK.WIRE_SHIFT;
-      end if;
-      if desktopCtrlDown then
-         mods := mods or UIK.WIRE_CTRL;
-      end if;
-      if desktopAltDown then
-         mods := mods or UIK.WIRE_ALT;
-      end if;
-      if desktopCapsLockOn then
-         mods := mods or UIK.WIRE_CAPS;
-      end if;
-      return mods;
+      return DP.Encode_Modifier_Payload
+        ((Shift         => desktopShiftDown,
+          Ctrl          => desktopCtrlDown,
+          Alt           => desktopAltDown,
+          Caps_Lock     => desktopCapsLockOn,
+          Num_Lock      => desktopNumLockOn,
+          Scroll_Lock   => desktopScrollLockOn,
+          Super         => False,
+          Reserved_Mods => 0,
+          Repeat        => False,
+          Reserved_High => 0));
    end modifierState;
 
    procedure syncDesktopModifiers is
@@ -9970,8 +9984,9 @@ procedure main is
          return;
       end if;
       for I in 1 .. count loop
-         enqueueInput (INPUT_KEY_UP, target,
-                       Unsigned_64 (UIK.Set1_Of (list (I)).Code), mods);
+         if list (I) /= UIK.Unknown then
+            enqueueInput (INPUT_KEY_UP, target, UIK.Wire_Word_Of (list (I)), mods);
+         end if;
       end loop;
    end emitSyntheticKeyReleases;
 
@@ -10004,16 +10019,13 @@ procedure main is
 
    --  repeat: a press the desktop synthesized for a held key; the key and
    --  text events carry the protocol's repeat flag.
-   procedure queueKey (raw : Unsigned_8; extended : Boolean; repeat : Boolean) is
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      code    : constant Unsigned_64 := Unsigned_64 (raw and 16#7F#);
-      key     : constant UIK.Key :=
-        UIK.From_Set1 (UIK.Set1_Code (raw and 16#7F#), extended);
-      ch      : Character;
-      mods    : constant Unsigned_64 := modifierState;
-      flags   : constant Unsigned_64 := (if repeat then DP.Key_Repeat_Flag else 0);
+   procedure queueKey
+     (key : UIK.Key; release : Boolean; ch : Character; repeat : Boolean)
+   is
+      mods  : constant Unsigned_64 := modifierState;
+      flags : constant Unsigned_64 := (if repeat then DP.Key_Repeat_Flag else 0);
    begin
-      if focusSurface = 0 then
+      if focusSurface = 0 or else key = UIK.Unknown then
          return;
       end if;
 
@@ -10025,8 +10037,7 @@ procedure main is
          --  A copy or paste chord routed to this surface is the only paste
          --  authority it gets (docs/clipboard.md); issue it before the app
          --  can see the key.
-         Desktop_Clipboard.Note_Key
-           (focusSurface, raw and 16#7F#, mods, nowMs);
+         Desktop_Clipboard.Note_Key (focusSurface, key, mods, nowMs);
          if focusSurface /= keysRoutedTo then
             --  Name the window keys now go to, once per change (tests and
             --  traces read it; the clipboard's gestures follow it).
@@ -10046,7 +10057,7 @@ procedure main is
       end if;
       enqueueInput ((if release then INPUT_KEY_UP else INPUT_KEY_DOWN),
                     focusSurface,
-                    code,
+                    UIK.Wire_Word_Of (key),
                     mods or flags);
       if not release and then
          (mods and (UIK.WIRE_CTRL or UIK.WIRE_ALT)) = 0
@@ -10055,7 +10066,6 @@ procedure main is
          --  games. Text input is a separate composed event so applications do
          --  not need to duplicate keyboard layout, Shift, and Caps Lock state.
          --  Ctrl/Alt combinations are shortcuts, not text-entry input.
-         ch := keyChar (raw and 16#7F#);
          if ch >= ' ' and then ch < Character'Val (127) then
             enqueueInput (INPUT_TEXT,
                           focusSurface,
@@ -11631,15 +11641,14 @@ procedure main is
    begin
       Desktop_Clipboard.Paste_From_Manager (slot, focusSurface, nowMs, done);
       if done and then focusSurface /= 0 then
-         enqueueInput (INPUT_KEY_DOWN, focusSurface, Unsigned_64 (UIK.Wire_Code_Of (UIK.V)), UIK.WIRE_CTRL);
-         enqueueInput (INPUT_KEY_UP, focusSurface, Unsigned_64 (UIK.Wire_Code_Of (UIK.V)), UIK.WIRE_CTRL);
+         enqueueInput (INPUT_KEY_DOWN, focusSurface, UIK.Wire_Word_Of (UIK.V), UIK.WIRE_CTRL);
+         enqueueInput (INPUT_KEY_UP, focusSurface, UIK.Wire_Word_Of (UIK.V), UIK.WIRE_CTRL);
          debugPrint ("desktop: clipboard manager paste" & LF);
       end if;
    end clipboardPasteChosen;
 
-   procedure handleClipboardMenuKey (code : Unsigned_8; damage : in out Rect) is
+   procedure handleClipboardMenuKey (pressed : UIK.Key; damage : in out Rect) is
       package CM renames Clipboard_Menu;
-      pressed : constant UIK.Key := UIK.Key_Of (Unsigned_64 (code));
       result : CM.Action := CM.Nothing;
       slot : Clipboard_Store.Slot_Count := 0;
       digit : CM.Digit_Value := 1;
@@ -11689,19 +11698,15 @@ procedure main is
       end case;
    end handleClipboardMenuKey;
 
-   function shouldExitKey (raw : Unsigned_8) return Boolean is
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      code    : constant Unsigned_8 := raw and 16#7F#;
+   function shouldExitKey (key : UIK.Key; release : Boolean) return Boolean is
    begin
-      return (not release) and then UIK.From_Set1 (UIK.Set1_Code (code), False) in UIK.Escape | UIK.Q;
+      return (not release) and then key in UIK.Escape | UIK.Q;
    end shouldExitKey;
 
-   function shouldCycleFocusKey (raw : Unsigned_8) return Boolean is
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      code    : constant Unsigned_8 := raw and 16#7F#;
+   function shouldCycleFocusKey (key : UIK.Key; release : Boolean) return Boolean is
    begin
       --  Modifiers are now tracked. Plain Tab belongs to widget navigation.
-      return (not release) and then desktopAltDown and then UIK.From_Set1 (UIK.Set1_Code (code), False) = UIK.Tab;
+      return (not release) and then desktopAltDown and then key = UIK.Tab;
    end shouldCycleFocusKey;
 
    function keyChar (code : Unsigned_8) return Character is
@@ -12117,7 +12122,8 @@ procedure main is
       end if;
    end Settings_Pointer;
 
-   function handleInternalKey (raw : Unsigned_8; damage : in out Rect)
+   function handleInternalKey
+     (key : UIK.Key; release : Boolean; damage : in out Rect)
       return Boolean
    is
       idx : constant Integer := findSurface (focusSurface);
@@ -12132,7 +12138,7 @@ procedure main is
 
       case store.Surfaces (SurfaceIndex (idx)).appKind is
          when APP_SETTINGS =>
-            if raw < 128 then
+            if not release then
                declare Apply : Boolean; begin
                   declare
                      Client : constant Rect := clientRect (store.Surfaces (SurfaceIndex (idx)));
@@ -12140,7 +12146,7 @@ procedure main is
                      --  Keys page by the rows the window's lists show now.
                      Desktop_Settings.Place (settingsView, (Client.x, Client.y, Client.w, Client.h));
                   end;
-                  Desktop_Settings.Key (settingsView, Natural (raw), desktopShiftDown, Apply);
+                  Desktop_Settings.Key (settingsView, key, desktopShiftDown, Apply);
                   if Apply then
                      Apply_Settings_Page (SurfaceIndex (idx), damage);
                   else damage := unionRect (damage, surfaceRect (store.Surfaces (SurfaceIndex (idx)))); end if;
@@ -12897,21 +12903,20 @@ procedure main is
    end leaveTaskbarFocus;
 
 
-   procedure panelKey (code : Unsigned_8; damage : in out Rect) is
+   procedure panelKey (pressed : UIK.Key; ch : Character; damage : in out Rect) is
       acts : SP.Action_List;
       handled : Boolean;
    begin
-      SP.Key (code, keyChar (code), desktopShiftDown, acts, handled);
+      SP.Key (pressed, ch, desktopShiftDown, acts, handled);
       if handled then
          renderPanel (acts);
          applyPanelActions (acts, damage);
-      elsif UIK.Key_Of (Unsigned_64 (code)) = UIK.Escape then
+      elsif pressed = UIK.Escape then
          closeDeskbarPanel (damage);
       end if;
    end panelKey;
 
-   procedure listKey (code : Unsigned_8; damage : in out Rect) is
-      pressed : constant UIK.Key := UIK.Key_Of (Unsigned_64 (code));
+   procedure listKey (pressed : UIK.Key; damage : in out Rect) is
       members : constant TG.Window_Count := groupListMembers;
    begin
       damage := unionRect (damage, groupListRect);
@@ -12926,8 +12931,7 @@ procedure main is
       end if;
    end listKey;
 
-   procedure taskbarKey (code : Unsigned_8; damage : in out Rect) is
-      pressed : constant UIK.Key := UIK.Key_Of (Unsigned_64 (code));
+   procedure taskbarKey (pressed : UIK.Key; damage : in out Rect) is
    begin
       if pressed = UIK.Escape then
          leaveTaskbarFocus (damage);
@@ -12968,14 +12972,14 @@ procedure main is
 
    --  The Deskbar owns the keyboard while its panel or a window list is
    --  open, or the taskbar has keyboard focus.
-   procedure deskbarKey (code : Unsigned_8; damage : in out Rect) is
+   procedure deskbarKey (pressed : UIK.Key; ch : Character; damage : in out Rect) is
    begin
       if deskbarPanelOpen then
-         panelKey (code, damage);
+         panelKey (pressed, ch, damage);
       elsif groupListOpen then
-         listKey (code, damage);
+         listKey (pressed, damage);
       else
-         taskbarKey (code, damage);
+         taskbarKey (pressed, damage);
       end if;
    end deskbarKey;
 
@@ -13070,7 +13074,7 @@ procedure main is
    --  The shortcut a tip shows: the status button's (Super+N), from the
    --  environment's keymap.
    function tipHint (T : DT.Target) return String is
-     (if T.Kind = DT.Status_Button then UIK.Image (SK.Map.Hint (superKeys, SK.Deskbar_Panel)) else "");
+     (if T.Kind = DT.Status_Button then CuBit.Keys.Labels.Image (SK.Map.Hint (superKeys, SK.Deskbar_Panel)) else "");
 
    --  Where the showing tip goes: below the pointer (or the focused
    --  control), else above it, on screen (Client_Popup_Layout.Place_Tip).
@@ -14403,12 +14407,9 @@ procedure main is
    --  chosen from the state below before delivering it changes anything;
    --  its repeats go the same way or stop.
    function keyDestination
-     (raw : Unsigned_8; extended : Boolean; hardwareOrigin : Boolean := True)
+     (key : UIK.Key; release : Boolean; hardwareOrigin : Boolean := True)
      return KR.Destination
    is
-      code    : constant Unsigned_8 := raw and 16#7F#;
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      key     : constant UIK.Key := UIK.From_Set1 (UIK.Set1_Code (code), extended);
    begin
       if DKP.Classify_Secure_Attention
            (keyPolicy, key, release, hardwareOrigin) /= DKP.Not_Attention
@@ -14433,11 +14434,11 @@ procedure main is
       --  Once a shell/client surface has focus, keyboard events belong to
       --  that surface. The service-level Q/Esc escape remains available
       --  only before a client has connected.
-      elsif shouldCycleFocusKey (raw) then
+      elsif shouldCycleFocusKey (key, release) then
          return KR.Focus_Cycle;
       elsif focusSurface /= 0 then
          return KR.Focused_Surface;
-      elsif shouldExitKey (raw) then
+      elsif shouldExitKey (key, release) then
          return KR.Exit_Key;
       end if;
       return KR.Nowhere;
@@ -14447,17 +14448,14 @@ procedure main is
      ((Where => where,
        Surface => (if where = KR.Focused_Surface then focusSurface else 0)));
 
-   --  Deliver one key transition (set-1 byte, E0 context) to where.
+   --  Deliver one decoded physical key transition to where.
    --  repeat: an auto-repeat of a held key (presses only).
    procedure deliverKey
-     (raw : Unsigned_8; extended : Boolean; where : KR.Destination;
+     (key : UIK.Key; release : Boolean; ch : Character; where : KR.Destination;
       repeat : Boolean; running : in out Boolean;
       hardwareOrigin : Boolean := True; superWasDown : Boolean := False)
    is
-      release  : constant Boolean := (raw and 16#80#) /= 0;
-      code     : constant Unsigned_8 := raw and 16#7F#;
-      key      : constant UIK.Key := UIK.From_Set1 (UIK.Set1_Code (code), extended);
-      damage   : Rect := cursorRect;
+      damage : Rect := cursorRect;
    begin
       loadSuperKeys;
       if not release then
@@ -14506,7 +14504,7 @@ procedure main is
          when KR.Deskbar =>
             --  Both edges, so the focused app never sees half of a key.
             if not release then
-               deskbarKey (code, damage);
+               deskbarKey (key, ch, damage);
                scheduleRedrawRect (inflateRect (damage, 2));
             end if;
          when KR.Super_Key =>
@@ -14580,7 +14578,7 @@ procedure main is
          when KR.Clipboard_Manager =>
             --  The manager owns the keyboard while open (both edges).
             if not release then
-               handleClipboardMenuKey (code, damage);
+               handleClipboardMenuKey (key, damage);
                scheduleRedrawRect (inflateRect (damage, 2));
             end if;
          when KR.Apps_Menu =>
@@ -14658,10 +14656,10 @@ procedure main is
             cycleFocus (damage);
             scheduleRedrawRect (inflateRect (damage, 2));
          when KR.Focused_Surface =>
-            if handleInternalKey (raw, damage) then
+            if handleInternalKey (key, release, damage) then
                scheduleRedrawRect (inflateRect (damage, 2));
             else
-               queueKey (raw, extended, repeat);
+               queueKey (key, release, ch, repeat);
             end if;
          when KR.Exit_Key =>
             debugPrint ("desktop: exit key" & LF);
@@ -14696,11 +14694,10 @@ procedure main is
          return;
       end if;
       declare
-         held  : constant KR.Key := KR.Armed_Key (keyRepeat);
-         raw   : constant Unsigned_8 := Unsigned_8 (held.Code);
-         where : constant KR.Destination := keyDestination (raw, held.Extended);
+         where : constant KR.Destination := keyDestination (keyRepeatKey, False);
          fire  : Boolean;
          key   : KR.Key;
+         pragma Unreferenced (key);
       begin
          KR.Tick (keyRepeat, now, keyRoute (where), fire, key);
          if not fire then
@@ -14709,7 +14706,7 @@ procedure main is
             statsKeyRepeatsSkipped := statsKeyRepeatsSkipped + 1;
          else
             statsKeyRepeats := statsKeyRepeats + 1;
-            deliverKey (raw, key.Extended, where, True, running);
+            deliverKey (keyRepeatKey, False, keyRepeatChar, where, True, running);
          end if;
       end;
    end pumpKeyRepeat;
@@ -14867,8 +14864,15 @@ procedure main is
                extended     : constant Boolean := desktopExtendedPrefix;
                code7        : constant UIK.Set1_Code := UIK.Set1_Code (raw and 16#7F#);
                release      : constant Boolean := (raw and 16#80#) /= 0;
+               --  Single Set-1 decode site at Desktop intake (UI-049, Packet 2b).
+               decodedKey   : constant UIK.Key := UIK.From_Set1 (code7, extended);
+               ch           : constant Character :=
+                 (if release then Character'Val (0)
+                  elsif extended then
+                    (if decodedKey = UIK.Keypad_Divide then '/' else Character'Val (0))
+                  else keyChar (Unsigned_8 (code7)));
                key          : constant KR.Key := (KR.Scan_Code (code7), extended);
-               where        : KR.Destination := keyDestination (raw, extended, sourceAccepted);
+               where        : KR.Destination := keyDestination (decodedKey, release, sourceAccepted);
                outcome      : KR.Press_Outcome := KR.New_Press;
                superWasDown : Boolean := False;
                decoded      : UIK.Key;
@@ -14895,17 +14899,30 @@ procedure main is
                      superWasDown := DKP.Super_Down (keyPolicy);
                      DKP.Record_Physical (keyPolicy, code7, extended, release, decoded, ignored);
                      syncDesktopModifiers;
-                     if not extended and then code7 = 16#3A# and then not release then
-                        desktopCapsLockOn := not desktopCapsLockOn;
+                     if not release then
+                        case decodedKey is
+                           when UIK.Caps_Lock =>
+                              desktopCapsLockOn := not desktopCapsLockOn;
+                           when UIK.Num_Lock =>
+                              desktopNumLockOn := not desktopNumLockOn;
+                           when UIK.Scroll_Lock =>
+                              desktopScrollLockOn := not desktopScrollLockOn;
+                           when others =>
+                              null;
+                        end case;
+                        if KR.Armed (keyRepeat) then
+                           keyRepeatKey := decodedKey;
+                           keyRepeatChar := ch;
+                        end if;
                      end if;
-                     where := keyDestination (raw, extended, sourceAccepted);
+                     where := keyDestination (decodedKey, release, sourceAccepted);
                      --  LAT-002: follow a driver's key press to its photon.
                      if sourceAccepted and then not release then
                         Compositor_Latency.Intake
                           (latencyLedger, CuBit.Input.Source_Time_Us (eventMsg),
                            CuBit.Monotonic.Microseconds, sourceReport.sequence, latencyInput);
                      end if;
-                     deliverKey (raw, extended, where, False, running, sourceAccepted, superWasDown);
+                     deliverKey (decodedKey, release, ch, where, False, running, sourceAccepted, superWasDown);
                      Compositor_Latency.Forget_Unrouted (latencyLedger, latencyInput);
                      latencyInput := Compositor_Latency.No_Slot;
                   end if;

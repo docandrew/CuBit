@@ -13,6 +13,7 @@
 --  and never a secret's length).
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages;
 with Clipboard_Store;
 
@@ -38,7 +39,7 @@ package Desktop_Clipboard with SPARK_Mode => Off is
    --  issues a single-use ticket for copy and paste chords, and a copy
    --  ticket for Enter (a menu row's activation), as Clipboard_Chords.
    procedure Note_Key
-     (Surface : Unsigned_64; Code : Unsigned_8; Modifiers : Unsigned_64;
+     (Surface : Unsigned_64; Key : CuBit.Keys.Key; Modifiers : Unsigned_64;
       Now : Unsigned_64);
 
    --  Called for every pointer press and release Desktop routes to a

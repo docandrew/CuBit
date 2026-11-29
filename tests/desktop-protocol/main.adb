@@ -1,4 +1,5 @@
 with Ada.Text_IO; use Ada.Text_IO;
+with Ada.Unchecked_Conversion;
 with Interfaces; use Interfaces;
 with Interfaces.C;
 with CuBit.Desktop_Protocol; use CuBit.Desktop_Protocol;
@@ -685,13 +686,17 @@ begin
          for Kind in Input_Event_Kind loop
             Item := (Kind, Unsigned_64'Last, 0, 0, Kind /= No_Input);
             case Kind is
-               when Key_Pressed | Key_Released => Item.Payload0 := 127; Item.Payload1 := 15;
+               when Key_Pressed | Key_Released =>
+                  Item.Payload0 := Encode_Key_Payload
+                    ((Usage => (16#0004#, HID_Page_Keyboard), Reserved => 0));
+                  Item.Payload1 := Maximum_App_Modifiers;
                when Text_Entered => Item.Payload0 := 255;
                when Surface_Configured => Item.Payload0 := 65_535; Item.Payload1 := 65_535;
                when Pointer_Moved | Pointer_Pressed | Pointer_Released | Wheel_Turned | Input_Resynchronized =>
                   Item.Payload0 := 65_535 + 65_535 * 2 ** 32;
                   Item.Payload1 := (if Kind = Wheel_Turned then Unsigned_64'Last
-                                    elsif Kind = Input_Resynchronized then 16 * 2 ** 32 - 1
+                                    elsif Kind = Input_Resynchronized then
+                                      (Maximum_App_Modifiers + 1) * 2 ** 32 - 1
                                     else 2 ** 32 - 1);
                when No_Input | Close_Requested => null;
             end case;
@@ -704,7 +709,9 @@ begin
             Wire := Canonical;
             case Kind is
                when No_Input => Wire.Words (2) := 1;
-               when Key_Pressed | Key_Released => Wire.Words (2) := 128;
+               when Key_Pressed | Key_Released =>
+                  Wire.Words (2) := Encode_Key_Payload
+                    ((Usage => (16#0004#, HID_Page_Keyboard), Reserved => 1));
                when Text_Entered => Wire.Words (2) := 256;
                when others => Wire.Words (2) := 65_536;
             end case;
@@ -713,11 +720,12 @@ begin
             Wire := Canonical;
             case Kind is
                when No_Input | Text_Entered | Close_Requested => Wire.Words (3) := 1;
-               when Key_Pressed | Key_Released => Wire.Words (3) := 16;
+               when Key_Pressed | Key_Released => Wire.Words (3) := Maximum_App_Modifiers + 1;
                when Surface_Configured => Wire.Words (3) := 65_536;
                when Pointer_Moved | Pointer_Pressed | Pointer_Released =>
                   Wire.Words (3) := 2 ** 32;
-               when Input_Resynchronized => Wire.Words (3) := 16 * 2 ** 32;
+               when Input_Resynchronized =>
+                  Wire.Words (3) := (Maximum_App_Modifiers + 1) * 2 ** 32;
                when Wheel_Turned => Wire.Words (2) := 65_536 * 2 ** 32;
             end case;
             pragma Assert (Decode_Input_Result (Wire, Op).Status = Invalid_Request);
@@ -778,6 +786,51 @@ begin
       Wire := Encode_Input_Request ((Poll_Input, 1, 0)); Wire.Words (2) := 1;
       pragma Assert (not Decode_Input_Request (Wire).Valid);
       pragma Assert (Decode_Input_Request (Encode_Input_Request ((Wait_Input, 1, 0, 0))).Valid);
+      --  Packet 2b: exhaustive USB HID key/modifier Ada vs C parity & exact
+      --  64-bit Ada record layout check via Unchecked_Conversion.
+      declare
+         function Key_To_Word is new Ada.Unchecked_Conversion (Key_Payload, Unsigned_64);
+         function Mod_To_Word is new Ada.Unchecked_Conversion (Modifier_Payload, Unsigned_64);
+         Pages : constant array (1 .. 5) of HID_Page :=
+           [HID_Page_Keyboard, HID_Page_Generic_Desktop, HID_Page_Consumer,
+            HID_Page_Vendor_CuBit, 16#0002#];
+         Valid_Count : Natural := 0;
+         KP : Key_Payload;
+         MP : Modifier_Payload;
+         W  : Unsigned_64;
+      begin
+         for P of Pages loop
+            for U in HID_Usage_ID loop
+               KP := (Usage => (Usage_ID => U, Usage_Page => P), Reserved => 0);
+               W := Encode_Key_Payload (KP);
+               pragma Assert (Key_To_Word (KP) = W);
+               Wire := (Code (Poll_Input), 4, 0, 0,
+                        [Input_Event_Kind'Enum_Rep (Key_Pressed), 1, W, 0]);
+               Compare_Input_Decoders (Wire, Poll_Input);
+               if Valid_Key_Word (W) then
+                  Valid_Count := Valid_Count + 1;
+               end if;
+            end loop;
+         end loop;
+         pragma Assert (Valid_Count = 167);
+         --  All 64 modifier bits + Super forbidden toward apps.
+         for Bit in 0 .. 63 loop
+            W := Shift_Left (Unsigned_64 (1), Bit);
+            MP := Decode_Modifier_Payload (W);
+            pragma Assert (Mod_To_Word (MP) = W);
+            for K in Key_Pressed .. Key_Released loop
+               Wire := (Code (Wait_Input), 4, 0, 0,
+                        [Input_Event_Kind'Enum_Rep (K), 2,
+                         Encode_Key_Payload ((Usage => (16#0004#, HID_Page_Keyboard), Reserved => 0)),
+                         W]);
+               Compare_Input_Decoders (Wire, Wait_Input);
+            end loop;
+         end loop;
+         --  Explicitly verify Super (bit 6) is rejected toward apps.
+         MP := (Super => True, others => <>);
+         pragma Assert (not Valid_App_Modifier_Word (Encode_Modifier_Payload (MP), True));
+         pragma Assert (not Valid_App_Modifier_Word (Encode_Modifier_Payload (MP), False));
+      end;
    end;
    Put_Line ("PASS: desktop codecs, hostile words, input C/Ada parity, geometry and surface ownership");
 end Main;

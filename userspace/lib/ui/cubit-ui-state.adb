@@ -493,13 +493,13 @@ package body CuBit.UI.State is
       (st : in out UI_State;
        text : in out String;
        textLen : in out Natural;
-       keyCode : Natural;
-       modifiers : Natural := 0) return Boolean
+       keyCode : Unsigned_64;
+       modifiers : Unsigned_64 := 0) return Boolean
    is
       package Keys renames CuBit.Keys;
       use type Keys.Key;
-      key : constant Keys.Key := Keys.Key_Of (Unsigned_64 (keyCode));
-      mods : constant Keys.Modifier_Set := Keys.Modifiers_Of (Unsigned_64 (modifiers));
+      key : constant Keys.Key := Keys.Key_Of (keyCode);
+      mods : constant Keys.Modifier_Set := Keys.Modifiers_Of (modifiers);
       shift : constant Boolean := mods (Keys.Shift);
       ctrl : constant Boolean := mods (Keys.Ctrl);
       selStart : Natural := st.textSelectionStart;

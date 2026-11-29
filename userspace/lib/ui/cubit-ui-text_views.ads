@@ -21,6 +21,7 @@
 --  the end); text that shrinks clamps them.
 ------------------------------------------------------------------------------
 with Box_Distribution;
+with CuBit.Keys;
 with CuBit.UI_Metrics;
 
 package CuBit.UI.Text_Views is
@@ -57,7 +58,7 @@ package CuBit.UI.Text_Views is
    procedure Scroll (V : in out View; Text : String; Box : Rect; By : Integer);
    procedure Wheel (V : in out View; Text : String; Box : Rect; Notches : Integer);
    procedure Key
-     (V : in out View; Text : String; Box : Rect; Scan_Code : Natural; Shift, Ctrl : Boolean;
+     (V : in out View; Text : String; Box : Rect; Pressed : CuBit.Keys.Key; Shift, Ctrl : Boolean;
       Handled : out Boolean);
    --  Down: the button is held; Pressed / Released: it went down / up now.
    procedure Pointer

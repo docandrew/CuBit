@@ -3,19 +3,17 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  DOOM's keyboard input: desktop scan codes to doomgeneric key codes, and
---  the bounded queue DG_GetKey drains (docs/c-removal.md).
+--  DOOM's keyboard input: typed CuBit.Keys physical keys to doomgeneric key
+--  codes, and the bounded queue DG_GetKey drains (docs/c-removal.md).
 --
 --  Key codes are doomgeneric's (doomkeys.h); tests/doom-port checks them
 --  against that header.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 
 package CuBit.Doom_Keys with SPARK_Mode, Pure is
-
-   --  A PS/2 set 1 make code, as desktop key events carry it.
-   type Scancode is range 0 .. 127;
 
    --  A doomgeneric key code; zero is no key.
    type Key is new Unsigned_8;
@@ -33,7 +31,7 @@ package CuBit.Doom_Keys with SPARK_Mode, Pure is
    Key_Backspace   : constant Key := 16#7F#;
    Key_Equals      : constant Key := 16#3D#;
    Key_Minus       : constant Key := 16#2D#;
-   --  doomkeys.h: keys without an ASCII code are 0x80 + their scan code.
+   --  doomkeys.h: keys without an ASCII code are 0x80 + their PC scan code.
    Scan_Key_Base   : constant Key := 16#80#;
    Key_F1          : constant Key := Scan_Key_Base + 16#3B#;
    Key_F2          : constant Key := Scan_Key_Base + 16#3C#;
@@ -59,8 +57,8 @@ package CuBit.Doom_Keys with SPARK_Mode, Pure is
    Key_Insert      : constant Key := Scan_Key_Base + 16#52#;
    Key_Delete      : constant Key := Scan_Key_Base + 16#53#;
 
-   --  The key DOOM sees for a scan code; No_Key for keys it ignores.
-   function Translate (Code : Scancode) return Key;
+   --  The key DOOM sees for a physical key; No_Key for keys it ignores.
+   function Translate (Code : CuBit.Keys.Key) return Key;
 
    type Event is record
       Code    : Key := No_Key;

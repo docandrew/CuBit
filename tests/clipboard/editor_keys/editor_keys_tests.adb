@@ -5,6 +5,7 @@
 --  Run by tests/clipboard/run.sh.
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.UI.Clipboard;
 with CuBit.UI.Editor;
 with CuBit.UI.Editor_Clipboard;
@@ -19,12 +20,12 @@ procedure Editor_Keys_Tests is
    use type C.Outcome;
    use type C.Sensitivity;
 
-   KEY_A      : constant Unsigned_64 := 16#1E#;
-   KEY_C      : constant Unsigned_64 := 16#2E#;
-   KEY_X      : constant Unsigned_64 := 16#2D#;
-   KEY_V      : constant Unsigned_64 := 16#2F#;
-   KEY_INSERT : constant Unsigned_64 := 16#52#;
-   KEY_DELETE : constant Unsigned_64 := 16#53#;
+   KEY_A      : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.A);
+   KEY_C      : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.C);
+   KEY_X      : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.X);
+   KEY_V      : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.V);
+   KEY_INSERT : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Insert);
+   KEY_DELETE : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Delete);
    SHIFT : constant Unsigned_64 := 1;
    CTRL  : constant Unsigned_64 := 2;
    ALT   : constant Unsigned_64 := 4;

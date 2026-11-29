@@ -25,6 +25,12 @@ package body CuBit.UI.Input is
       if Locks (CuBit.Keys.Caps_Lock_On) then
          Bits := Bits or CuBit.Keys.WIRE_CAPS;
       end if;
+      if Locks (CuBit.Keys.Num_Lock_On) then
+         Bits := Bits or CuBit.Keys.WIRE_NUM_LOCK;
+      end if;
+      if Locks (CuBit.Keys.Scroll_Lock_On) then
+         Bits := Bits or CuBit.Keys.WIRE_SCROLL_LOCK;
+      end if;
       return Bits;
    end Encode_Wire_Modifiers;
 
@@ -106,7 +112,7 @@ package body CuBit.UI.Input is
       return
         (kind      => Kind,
          serial    => 0,
-         payload0  => Unsigned_64 (CuBit.Keys.Wire_Code_Of (Key)),
+         payload0  => CuBit.Keys.Wire_Word_Of (Key),
          payload1  => Wire_Mods or Flags,
          seat      => Seat,
          key       => Key,

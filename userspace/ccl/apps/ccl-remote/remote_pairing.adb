@@ -287,8 +287,8 @@ package body Remote_Pairing is
                           (A.Surface_ID (Win), TV.Selection (Log_View, Log.all), CuBit.UI.Clipboard.Ordinary,
                            Copied);
                      end if;
-                  elsif Event.payload0 < Unsigned_64 (Natural'Last) then
-                     TV.Key (Log_View, Log_Text, Box, Natural (Event.payload0),
+                  else
+                     TV.Key (Log_View, Log_Text, Box, UI_Input.Key_Of (Event),
                              Shift => Mods (CuBit.Keys.Shift),
                              Ctrl => Mods (CuBit.Keys.Ctrl), Handled => Handled);
                   end if;

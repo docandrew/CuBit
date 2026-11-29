@@ -25,7 +25,7 @@ with Debugger_State; use Debugger_State;
 
 procedure Debugger_Gui_Tests is
    package Keys renames CuBit.Keys;
-   function Code_Of (K : Keys.Key) return Unsigned_64 is (Unsigned_64 (Keys.Wire_Code_Of (K)));
+   function Code_Of (K : Keys.Key) return Unsigned_64 is (Keys.Wire_Word_Of (K));
    package GL renames CuBit.UI.Graphs;
    use type Ada.Real_Time.Time;
    subtype Time is Ada.Real_Time.Time;

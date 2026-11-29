@@ -747,7 +747,15 @@ package body Servo_Session is
          App.Poll_Input (Win, Input, Found);
       end if;
       if not Found then return 0; end if;
-      Result.all := (Input.kind, Input.payload0, Input.payload1);
+      --  External penny-servo bridge: Servo's pinned Rust engine still expects
+      --  a 7-bit PC Set-1 make code in Result.Payload0 for key events; bridge
+      --  from the 64-bit USB HID desktop wire word here at the C boundary.
+      Result.all :=
+        (Input.kind,
+         (if Input.kind in App.INPUT_KEY_DOWN | App.INPUT_KEY_UP then
+            Unsigned_64 (Keys.Set1_Of (Keys.Key_Of (Input.payload0)).Code)
+          else Input.payload0),
+         Input.payload1);
       if Input.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Result.Kind := 21; return 1;
       end if;

@@ -3,11 +3,14 @@
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
+with CuBit.Keys.Labels;
+
 package body CuBit.UI.Keymap_Settings with SPARK_Mode is
+   package Key_Labels renames CuBit.Keys.Labels;
    use type Keys.Key;
 
    function Encode_Chord (Item : Keys.Chord) return String is
-      Text : constant String := Keys.Image (Item);
+      Text : constant String := Key_Labels.Image (Item);
       Out_Text : String (1 .. MAXIMUM_CHORD_TEXT) := [others => ' '];
       Last : Natural := 0;
    begin
@@ -54,7 +57,7 @@ package body CuBit.UI.Keymap_Settings with SPARK_Mode is
          pragma Loop_Invariant (Pos in Text'Range);
          declare
             M      : constant Keys.Modifier := Keys.DISPLAY_ORDER (Position);
-            Prefix : constant String := Keys.Label (M) & "+";
+            Prefix : constant String := Key_Labels.Label (M) & "+";
          begin
             if Pos <= Text'Last and then Starts_At (Text, Pos, Prefix) then
                Mods (M) := True;
@@ -71,7 +74,7 @@ package body CuBit.UI.Keymap_Settings with SPARK_Mode is
          Key_Text : constant String := Text (Pos .. Text'Last);
       begin
          for K in Keys.Known_Key loop
-            if K not in Keys.Modifier_Key and then Keys.Label (K) = Key_Text then
+            if K not in Keys.Modifier_Key and then Key_Labels.Label (K) = Key_Text then
                Item := (Modifiers => Mods, Pressed => K);
                Success := True;
                return;

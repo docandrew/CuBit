@@ -7,6 +7,7 @@ with System.Storage_Elements;
 with CuBit.Audio;
 with CuBit.Desktop_Messages;
 with CuBit.Desktop_Protocol;
+with CuBit.Keys;
 with CuBit.Memory_Grants;
 with CuBit.Handles;
 with CuBit.Libc_Startup;
@@ -604,9 +605,8 @@ package body CuBit.SameBoy_Frontend is
                when D.Key_Pressed | D.Key_Released =>
                   declare
                      Down : constant Boolean := Result.Value.Kind = D.Key_Pressed;
-                     --  A valid key event's scan code is at most 127.
-                     Code : constant K.Scancode :=
-                       K.Scancode (Result.Value.Payload0);
+                     Code : constant CuBit.Keys.Key :=
+                       CuBit.Keys.Key_Of (Result.Value.Payload0);
                      Bound : constant K.Binding := K.Bound (Code);
                   begin
                      K.Note (Held, Code, Down, Press);

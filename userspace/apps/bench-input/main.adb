@@ -95,7 +95,8 @@ procedure Main is
          Report.generation := 1;
          Report.device := Input.KEYBOARD;
          Report.delivery := Input.ORDERED_TRANSITION;
-         -- Up arrow: no additional text event or desktop modifier shortcut.
+         -- Non-extended Set-1 0x48 (Keypad 8 -> USB HID Keyboard/Keypad 0x0060):
+         -- no additional text event or desktop modifier shortcut.
          Report.payload := (if Expected = Key_Pressed then 16#48# else 16#C8#);
          Request := Input.Encode (Report);
          Deadline := CuBit.Monotonic.Milliseconds + 1_000;
@@ -111,7 +112,8 @@ procedure Main is
          if Event.Status /= Success then
             Fail ("input response"); return;
          elsif Event.Value.Kind /= Expected or else
-           Event.Value.Payload0 /= 16#48# or else
+           Event.Value.Payload0 /=
+             Encode_Key_Payload ((Usage => (16#0060#, HID_Page_Keyboard), Reserved => 0)) or else
            Event.Value.Serial /= Serial + 1 or else Event.Value.More_Pending
          then
             Fail ("timeout/loss/duplicate/unexpected event"); return;

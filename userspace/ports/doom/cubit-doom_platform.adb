@@ -3,6 +3,7 @@ with CuBit.Waits;
 with CuBit.Desktop_Messages;
 with CuBit.Desktop_Protocol;
 with CuBit.Doom_Keys;
+with CuBit.Keys;
 with CuBit.Memory_Grants;
 with CuBit.Handles;
 with CuBit.Libc_Startup;
@@ -208,9 +209,8 @@ package body CuBit.Doom_Platform is
             Saw_Event := True;
             Input_Serial := Result.Value.Serial;
             if Result.Value.Kind in D.Key_Pressed | D.Key_Released then
-               --  A valid key event's scan code is at most 127.
                K.Push (Keys,
-                 (Code    => K.Translate (K.Scancode (Result.Value.Payload0)),
+                 (Code    => K.Translate (CuBit.Keys.Key_Of (Result.Value.Payload0)),
                   Pressed => Result.Value.Kind = D.Key_Pressed));
             end if;
          end;

@@ -36,11 +36,12 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
      (Label = P.Offer_Label or else Label = P.Paste_Label);
 
    procedure Note_Key
-     (Surface : Unsigned_64; Code : Unsigned_8; Modifiers : Unsigned_64;
+     (Surface : Unsigned_64; Key : CuBit.Keys.Key; Modifiers : Unsigned_64;
       Now : Unsigned_64)
    is
       Kind : constant K.Ticket :=
-        K.Ticket_Of (K.Key_Code (Code), K.Modifier_Bits (Modifiers));
+        K.Ticket_Of ((Modifiers => CuBit.Keys.Modifiers_Of (Modifiers),
+                      Pressed   => Key));
    begin
       if Surface = 0 then
          return;

@@ -231,32 +231,36 @@ procedure Clipboard_Tests is
       Shift_Bit : constant K.Modifier_Bits := K.Modifier_Bits (Keys.WIRE_SHIFT);
       Ctrl_Bit  : constant K.Modifier_Bits := K.Modifier_Bits (Keys.WIRE_CTRL);
       Alt_Bit   : constant K.Modifier_Bits := K.Modifier_Bits (Keys.WIRE_ALT);
-      function Old_Ticket (Code : K.Key_Code; Mods : K.Modifier_Bits) return K.Ticket is
+      function Expected_Ticket (Key : Keys.Key; Mods : K.Modifier_Bits) return K.Ticket is
         (if Has (Mods, Alt_Bit) then K.No_Ticket
-         elsif (Has (Mods, Ctrl_Bit) and then Code in 16#2E# | 16#2D# | 16#52#)
-           or else (Has (Mods, Shift_Bit) and then not Has (Mods, Ctrl_Bit) and then Code = 16#53#)
+         elsif (Has (Mods, Ctrl_Bit) and then Key in Keys.C | Keys.X | Keys.Insert)
+           or else (Has (Mods, Shift_Bit) and then not Has (Mods, Ctrl_Bit) and then Key = Keys.Delete)
          then K.Copy_Ticket
-         elsif (Has (Mods, Ctrl_Bit) and then Code = 16#2F#)
-           or else (Has (Mods, Shift_Bit) and then not Has (Mods, Ctrl_Bit) and then Code = 16#52#)
+         elsif (Has (Mods, Ctrl_Bit) and then Key = Keys.V)
+           or else (Has (Mods, Shift_Bit) and then not Has (Mods, Ctrl_Bit) and then Key = Keys.Insert)
          then K.Paste_Ticket
          else K.No_Ticket);
       Mismatches : Natural := 0;
       Activations : Natural := 0;
    begin
-      for Code in K.Key_Code range 0 .. 16#7F# loop
-         for Mods in K.Modifier_Bits range 0 .. 15 loop
-            if K.Ticket_Of (Code, Mods) /= Old_Ticket (Code, Mods) then
-               if K.Is_Activation_Key (Code, Mods) and then K.Ticket_Of (Code, Mods) = K.Copy_Ticket then
-                  Activations := Activations + 1;
-               else
-                  Mismatches := Mismatches + 1;
+      for Key in Keys.Key loop
+         declare
+            Code : constant K.Key_Code := K.Key_Code (Keys.Wire_Word_Of (Key));
+         begin
+            for Mods in K.Modifier_Bits range 0 .. 63 loop
+               if K.Ticket_Of (Code, Mods) /= Expected_Ticket (Key, Mods) then
+                  if K.Is_Activation_Key (Code, Mods) and then K.Ticket_Of (Code, Mods) = K.Copy_Ticket then
+                     Activations := Activations + 1;
+                  else
+                     Mismatches := Mismatches + 1;
+                  end if;
                end if;
-            end if;
-         end loop;
+            end loop;
+         end;
       end loop;
       Check (Mismatches = 0, "tickets match the chords, Enter aside");
-      --  Enter with Shift and/or Caps: four combinations, never with Ctrl or Alt.
-      Check (Activations = 4, "Enter is the only activation key");
+      --  Enter with Shift and/or Caps/Num/Scroll Lock: 16 combinations, never with Ctrl or Alt.
+      Check (Activations = 16, "Enter is the only activation key");
       Check (K.Command_Of (Keys.Ctrl + Keys.A) = K.Select_All_Command, "Ctrl+A selects all");
       Check (K.Ticket_Of (Keys.Ctrl + Keys.A) = K.No_Ticket, "Select All issues no ticket");
       Check (K.Command_Of (Keys.Ctrl + Keys.Shift + Keys.C) = K.Copy_Command, "Ctrl+Shift+C copies");

@@ -13,6 +13,7 @@
 with Ada.Command_Line;
 with Ada.Text_IO; use Ada.Text_IO;
 with CuBit.Keys; use CuBit.Keys;
+with CuBit.Keys.Labels; use CuBit.Keys.Labels;
 with CuBit.Key_State; use CuBit.Key_State;
 
 procedure Neon_Keys_Tests is
@@ -31,15 +32,18 @@ procedure Neon_Keys_Tests is
 begin
    --  Decoding.
    for K in Known_Key loop
-      Check (From_Wire_Code (Wire_Code_Of (K)) = K, "wire round trip " & Key'Image (K));
+      Check (Key_Of (Wire_Word_Of (K)) = K, "HID wire round trip " & Key'Image (K));
       Check (Label (K)'Length in 1 .. MAXIMUM_LABEL, "label " & Key'Image (K));
    end loop;
-   Check (Key_Of (0) = Unknown and then Key_Of (16#54#) = Unknown and then Key_Of (16#AA#) = Unknown
-          and then Key_Of (16#FF#) = Unknown,
-          "codes outside the table are Unknown");
-   Check (Key_Of (16#11#) = W and then Key_Of (16#1E#) = A and then Key_Of (16#1F#) = S
-          and then Key_Of (16#20#) = D and then Key_Of (16#39#) = Space and then Key_Of (16#2A#) = Left_Shift,
-          "WASD, Space and Shift at their set 1 positions");
+   Check (Key_Of (0) = Unknown and then Key_Of (16#0007_0000#) = Unknown
+          and then Key_Of (16#0007_00FF#) = Unknown
+          and then Key_Of (16#0001_0007_0004#) = Unknown,
+          "unassigned and nonzero-reserved wire words are Unknown");
+   Check (Key_Of (Wire_Word_Of (W)) = W and then Key_Of (Wire_Word_Of (A)) = A
+          and then Key_Of (Wire_Word_Of (S)) = S and then Key_Of (Wire_Word_Of (D)) = D
+          and then Key_Of (Wire_Word_Of (Space)) = Space
+          and then Key_Of (Wire_Word_Of (Left_Shift)) = Left_Shift,
+          "WASD, Space and Shift round-trip via USB HID wire words");
 
    --  A 1 kHz stream: W down at 1 ms, A at 2 ms, Shift at 3 ms; W repeats
    --  every ms (auto-repeat), Space tapped 5 .. 6 ms (inside one frame).

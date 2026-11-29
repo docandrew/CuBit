@@ -228,10 +228,12 @@ procedure Main is
    Queued : array (Ring_Index) of Natural := [others => 0];
    Serial : Unsigned_64 := 0;
    procedure Push_Key (Target : Ring_Index) is
+      Key_A_Word : constant Unsigned_64 :=
+        DP.Encode_Key_Payload ((Usage => (16#0004#, DP.HID_Page_Keyboard), Reserved => 0));
    begin
       Serial := Serial + 1;
       Queued (Target) := Queued (Target) + 1;
-      Queues (Target) (Queued (Target)) := (DP.Key_Pressed, Serial, 16#1E#, 0, False);
+      Queues (Target) (Queued (Target)) := (DP.Key_Pressed, Serial, Key_A_Word, 0, False);
    end Push_Key;
 
    procedure Next_Input

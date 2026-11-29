@@ -1,8 +1,11 @@
 --  Hosted tests and proofs for DOOM's Ada platform layer
 --  (userspace/ports/doom, run.sh).
 project Doom_Port is
-   for Source_Dirs use (".", "../../userspace/runtime/gnat", "../../userspace/ports/doom");
+   for Source_Dirs use
+     (".", "../../userspace/runtime/gnat", "../../userspace/lib/input",
+      "../../userspace/ports/doom");
    for Source_Files use ("cubit.ads",
+                         "cubit-keys.ads", "cubit-keys.adb",
                          "cubit-doom_keys.ads", "cubit-doom_keys.adb",
                          "cubit-doom_lumps.ads", "cubit-doom_lumps.adb",
                          "cubit-doom_mixer.ads", "cubit-doom_mixer.adb",

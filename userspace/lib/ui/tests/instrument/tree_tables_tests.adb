@@ -54,9 +54,9 @@ procedure Tree_Tables_Tests is
    package Table is new CuBit.UI.Tree_Tables.Rows
      (Model, Item_Total, Depth, Expandable, Expanded, Is_Pager, Cell, Cell_Note, Cell_Tone, Square, Marked);
 
-   Down_Code  : constant Unsigned_64 := Unsigned_64 (CuBit.Keys.Wire_Code_Of (CuBit.Keys.Down));
-   Left_Code  : constant Unsigned_64 := Unsigned_64 (CuBit.Keys.Wire_Code_Of (CuBit.Keys.Left));
-   Enter_Code : constant Unsigned_64 := Unsigned_64 (CuBit.Keys.Wire_Code_Of (CuBit.Keys.Enter));
+   Down_Code  : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Down);
+   Left_Code  : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Left);
+   Enter_Code : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Enter);
    W : constant := 600;
    H : constant := 200;
    type Pixels is array (0 .. W * H - 1) of Color;

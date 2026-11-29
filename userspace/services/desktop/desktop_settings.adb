@@ -27,26 +27,8 @@ package body Desktop_Settings is
    package BD renames Box_Distribution;
    use type B.Text_Style;
 
-   --  Keyboard set-1 make codes the pages act on.
-   Scan_Escape : constant := 16#01#;
-   Scan_Tab : constant := 16#0F#;
-   Scan_Enter : constant := 16#1C#;
-   Scan_Space : constant := 16#39#;
-   Scan_Home : constant := 16#47#;
-   Scan_Up : constant := 16#48#;
-   Scan_Page_Up : constant := 16#49#;
-   Scan_End : constant := 16#4F#;
-   Scan_Down : constant := 16#50#;
-   Scan_Page_Down : constant := 16#51#;
-   --  Letter keys by make code (set 1), for type-to-jump in the zone list.
-   subtype Letter_Scan is Natural range 16#10# .. 16#32#;
-   Letter_Of : constant array (Letter_Scan) of Character :=
-     [16#10# => 'q', 16#11# => 'w', 16#12# => 'e', 16#13# => 'r', 16#14# => 't',
-      16#15# => 'y', 16#16# => 'u', 16#17# => 'i', 16#18# => 'o', 16#19# => 'p',
-      16#1E# => 'a', 16#1F# => 's', 16#20# => 'd', 16#21# => 'f', 16#22# => 'g',
-      16#23# => 'h', 16#24# => 'j', 16#25# => 'k', 16#26# => 'l',
-      16#2C# => 'z', 16#2D# => 'x', 16#2E# => 'c', 16#2F# => 'v', 16#30# => 'b',
-      16#31# => 'n', 16#32# => 'm', others => ' '];
+   package Keys renames CuBit.Keys;
+   use type Keys.Key;
 
    function Img (Value : Natural) return String is
       T : constant String := Value'Image;
@@ -1400,65 +1382,63 @@ package body Desktop_Settings is
    end Pointer;
 
    procedure Key
-     (View : in out State; Scan_Code : Natural; Backwards : Boolean;
+     (View : in out State; Pressed : CuBit.Keys.Key; Backwards : Boolean;
       Apply_Requested : out Boolean) is
    begin
       Apply_Requested := False;
-      if Scan_Code = Scan_Escape and then View.Dragging then
+      if Pressed = Keys.Escape and then View.Dragging then
          View.Pending_Layout := View.Drag_Original;
          View.Dragging := False;
-      elsif View.Focused in Tab_Control and then Scan_Code in Scan_Up | Scan_Down then
+      elsif View.Focused in Tab_Control and then Pressed in Keys.Up | Keys.Down then
          View.Focused :=
-           (if Scan_Code = Scan_Up
+           (if Pressed = Keys.Up
             then (if View.Focused = Tab_Control'First then View.Focused else Control'Pred (View.Focused))
             else (if View.Focused = Tab_Control'Last then View.Focused else Control'Succ (View.Focused)));
          Activate (View, View.Focused, Apply_Requested);
       elsif View.Focused = Zone_List and then
-        Scan_Code in Scan_Up | Scan_Down | Scan_Page_Up | Scan_Page_Down | Scan_Home | Scan_End
+        Pressed in Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key
       then
          Choose_Zone (View,
-           (case Scan_Code is
-              when Scan_Up => Moved (View.Pending_Zone, -1),
-              when Scan_Down => Moved (View.Pending_Zone, 1),
-              when Scan_Page_Up => Moved (View.Pending_Zone, -Zone_Page (View)),
-              when Scan_Page_Down => Moved (View.Pending_Zone, Zone_Page (View)),
-              when Scan_Home => TZ.Time_Zone'First,
+           (case Pressed is
+              when Keys.Up => Moved (View.Pending_Zone, -1),
+              when Keys.Down => Moved (View.Pending_Zone, 1),
+              when Keys.Page_Up => Moved (View.Pending_Zone, -Zone_Page (View)),
+              when Keys.Page_Down => Moved (View.Pending_Zone, Zone_Page (View)),
+              when Keys.Home => TZ.Time_Zone'First,
               when others => TZ.Time_Zone'Last));
       elsif View.Focused = Wallpaper_List and then Wallpaper_Rows > 0 and then
-        Scan_Code in Scan_Up | Scan_Down | Scan_Page_Up | Scan_Page_Down | Scan_Home | Scan_End
+        Pressed in Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key
       then
          Choose_Wallpaper (View,
-           (case Scan_Code is
-              when Scan_Up => Moved_Wallpaper (View, -1),
-              when Scan_Down => Moved_Wallpaper (View, 1),
-              when Scan_Page_Up => Moved_Wallpaper (View, -Wallpaper_Page (View)),
-              when Scan_Page_Down => Moved_Wallpaper (View, Wallpaper_Page (View)),
-              when Scan_Home => 1,
+           (case Pressed is
+              when Keys.Up => Moved_Wallpaper (View, -1),
+              when Keys.Down => Moved_Wallpaper (View, 1),
+              when Keys.Page_Up => Moved_Wallpaper (View, -Wallpaper_Page (View)),
+              when Keys.Page_Down => Moved_Wallpaper (View, Wallpaper_Page (View)),
+              when Keys.Home => 1,
               when others => Wallpaper_Rows));
       elsif View.Focused = Mode_List and then
-        Scan_Code in Scan_Up | Scan_Down | Scan_Page_Up | Scan_Page_Down | Scan_Home | Scan_End
+        Pressed in Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key
       then
          Choose_Mode (View,
-           (case Scan_Code is
-              when Scan_Up => Moved_Mode (View, -1),
-              when Scan_Down => Moved_Mode (View, 1),
-              when Scan_Page_Up => Moved_Mode (View, -Mode_Page (View)),
-              when Scan_Page_Down => Moved_Mode (View, Mode_Page (View)),
-              when Scan_Home => Auto_Row,
+           (case Pressed is
+              when Keys.Up => Moved_Mode (View, -1),
+              when Keys.Down => Moved_Mode (View, 1),
+              when Keys.Page_Up => Moved_Mode (View, -Mode_Page (View)),
+              when Keys.Page_Down => Moved_Mode (View, Mode_Page (View)),
+              when Keys.Home => Auto_Row,
               when others => Moved_Mode (View, Integer (Last_Row (View)))));
-      elsif View.Current_Page = Date_Time and then Scan_Code in Letter_Scan and then
-        Letter_Of (Scan_Code) /= ' '
-      then
-         Choose_Zone (View, Next_Starting (View.Pending_Zone, Letter_Of (Scan_Code)));
+      elsif View.Current_Page = Date_Time and then Pressed in Keys.Letter_Key then
+         Choose_Zone (View, Next_Starting (View.Pending_Zone, Keys.Letter_Of (Pressed)));
          View.Focused := Zone_List;
-      elsif Scan_Code = Scan_Tab then
+      elsif Pressed = Keys.Tab then
          for Attempt in Control range Appearance_Tab .. Control'Last loop
             View.Focused :=
               (if Backwards then (if View.Focused = Appearance_Tab then Control'Last else Control'Pred (View.Focused))
                else (if View.Focused = Control'Last then Appearance_Tab else Control'Succ (View.Focused)));
             exit when Visible (View, View.Focused);
          end loop;
-      elsif Scan_Code in Scan_Enter | Scan_Space then
+      elsif Pressed in Keys.Enter | Keys.Keypad_Enter | Keys.Space then
          Activate (View, View.Focused, Apply_Requested);
       end if;
    end Key;

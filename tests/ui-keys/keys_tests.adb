@@ -12,6 +12,7 @@
 --  bar's keys through Handle_Chord. Measured with the real font.
 ------------------------------------------------------------------------------
 with Ada.Text_IO;
+with Ada.Unchecked_Conversion;
 with Interfaces; use Interfaces;
 with CuBit.UI; use CuBit.UI;
 with Clipboard_Chords;
@@ -24,6 +25,7 @@ with CuBit.UI.Keycaps;
 with CuBit.UI.Keymap_Settings;
 with CuBit.UI.Keymaps;
 with CuBit.Keys;
+with CuBit.Keys.Labels;
 with CuBit.Key_State;
 with CuBit.UI.Menus;
 with CuBit.UI.Modifier_Reveal;
@@ -89,21 +91,43 @@ procedure Keys_Tests is
    Target : Command;
 
    procedure Decoding is
-      use type Keys.Set1_Key;
+      package Key_Labels renames CuBit.Keys.Labels;
+      use type Keys.Set1_Key, Keys.HID_Usage, Keys.HID_Page, Keys.HID_Usage_ID;
+      function Key_To_Word is new Ada.Unchecked_Conversion (Keys.Key_Payload, Unsigned_64);
+      function Mod_To_Word is new Ada.Unchecked_Conversion (Keys.Modifier_Payload, Unsigned_64);
    begin
-      --  Bijective Set-1 / Wire_Code round trip for every Known_Key.
-      Check (Keys.Wire_Code_Of (Keys.Unknown) = 0, "Unknown wire code is 0");
-      Check (Keys.From_Wire_Code (0) = Keys.Unknown, "wire code 0 is Unknown");
+      --  Bijective USB HID 64-bit wire & Set-1 intake round trip for every Known_Key.
+      Check (Keys.Wire_Word_Of (Keys.Unknown) = 0, "Unknown wire word is 0");
+      Check (Keys.Key_Of (0) = Keys.Unknown, "wire word 0 is Unknown");
+      Check (Keys.HID_Usage_Of (Keys.Unknown) = Keys.No_HID_Usage, "Unknown HID usage is (0, 0)");
       Check (Keys.Set1_Of (Keys.Unknown) = (Code => 0, Extended => False), "Unknown Set-1 is (0, False)");
       for K in Keys.Known_Key loop
          declare
-            W : constant Keys.Wire_Code := Keys.Wire_Code_Of (K);
+            H : constant Keys.HID_Usage := Keys.HID_Usage_Of (K);
+            W : constant Unsigned_64 := Keys.Wire_Word_Of (K);
+            P : constant Keys.Key_Payload := (Usage => H, Reserved => 0);
             S : constant Keys.Set1_Key := Keys.Set1_Of (K);
          begin
-            Check (W /= 0 and then Keys.From_Wire_Code (W) = K, "wire round trip " & K'Image);
+            Check (H /= Keys.No_HID_Usage and then Keys.From_HID (H) = K, "HID round trip " & K'Image);
+            Check (W /= 0 and then Keys.Valid_Key_Word (W) and then Keys.Key_Of (W) = K,
+                   "HID wire round trip " & K'Image);
+            Check (Key_To_Word (P) = W, "64-bit Key_Payload layout parity " & K'Image);
+            Check (Keys.Key_Of (W or Shift_Left (Unsigned_64 (1), 32)) = Keys.Unknown,
+                   "nonzero reserved bit rejected " & K'Image);
             Check (S.Code /= 0 and then Keys.From_Set1 (S.Code, S.Extended) = K, "Set-1 round trip " & K'Image);
-            Check (Keys.Label (K)'Length in 1 .. Keys.MAXIMUM_LABEL and then Keys.Label (K)'First = 1,
+            Check (Key_Labels.Label (K)'Length in 1 .. Keys.MAXIMUM_LABEL
+                   and then Key_Labels.Label (K)'First = 1,
                    "label bounds " & K'Image);
+         end;
+      end loop;
+      --  Verify 64-bit Modifier_Payload layout parity for all 64 bits.
+      for Bit in 0 .. 63 loop
+         declare
+            W : constant Unsigned_64 := Shift_Left (Unsigned_64 (1), Bit);
+            M : constant Keys.Modifier_Payload := Keys.Decode_Modifier_Payload (W);
+         begin
+            Check (Mod_To_Word (M) = W and then Keys.Encode_Modifier_Payload (M) = W,
+                   "Modifier_Payload bit parity" & Bit'Image);
          end;
       end loop;
       --  E0 extended keys are distinct from their keypad and left-modifier twins.
@@ -193,25 +217,35 @@ procedure Keys_Tests is
             Check (Keys.Key_Of_Letter (C) = Keys.Unknown, "non-letter is Unknown");
          end if;
       end loop;
-      --  Desktop wire payload0 decoding (0..127 compatibility and 128..255 E0).
-      Check (Keys.Key_Of (16#13#) = Keys.R, "0x13 is R");
-      Check (Keys.Key_Of (16#3F#) = Keys.F5, "0x3F is F5");
-      Check (Keys.Key_Of (16#58#) = Keys.F12, "0x58 is F12");
-      Check (Keys.Key_Of (16#48#) = Keys.Up and then Keys.Key_Of (16#C8#) = Keys.Up,
-             "Up decodes from 0x48 and E0 0xC8");
+      --  Desktop 64-bit USB HID wire payload0 decoding.
+      Check (Keys.Key_Of (Keys.Wire_Word_Of (Keys.R)) = Keys.R, "HID R decodes");
+      Check (Keys.Key_Of (Keys.Wire_Word_Of (Keys.F5)) = Keys.F5, "HID F5 decodes");
+      Check (Keys.Key_Of (Keys.Wire_Word_Of (Keys.F12)) = Keys.F12, "HID F12 decodes");
+      Check (Keys.Key_Of (Keys.Wire_Word_Of (Keys.Up)) = Keys.Up
+             and then Keys.Key_Of (Keys.Wire_Word_Of (Keys.Keypad_8)) = Keys.Keypad_8
+             and then Keys.Wire_Word_Of (Keys.Up) /= Keys.Wire_Word_Of (Keys.Keypad_8),
+             "Up and Keypad_8 have distinct HID wire words");
+      Check (Keys.Key_Of (Keys.Wire_Word_Of (Keys.Screen_Snip)) = Keys.Screen_Snip
+             and then Keys.HID_Usage_Of (Keys.Screen_Snip) =
+               (Keys.CuBit_Usage_Screen_Snip, Keys.HID_Page_Vendor_CuBit),
+             "Vendor Page 0xFF00 Screen_Snip decodes");
       Check (Keys.Key_Of (16#7F#) = Keys.Unknown and then Keys.Key_Of (16#1_0000#) = Keys.Unknown,
-             "unassigned codes are Unknown");
+             "raw Set-1 bytes and unassigned pages are Unknown");
       Check (Keys.Locks_Of (Keys.WIRE_CAPS) (Keys.Caps_Lock_On)
+             and then Keys.Locks_Of (Keys.WIRE_NUM_LOCK) (Keys.Num_Lock_On)
+             and then Keys.Locks_Of (Keys.WIRE_SCROLL_LOCK) (Keys.Scroll_Lock_On)
              and then not Keys.Locks_Of (0) (Keys.Caps_Lock_On),
-             "Caps Lock decodes separately from chord modifiers");
-      Check (Keys.Chord_Of (16#13#, 2) = Keys.Ctrl + Keys.R, "a wire key event decodes to Ctrl+R");
-      Check (Keys.Chord_Of (16#2E#, 3) = Keys.Ctrl + Keys.Shift + Keys.C, "Ctrl+Shift+C from the wire");
+             "Caps/Num/Scroll Lock decode separately from chord modifiers");
+      Check (Keys.Chord_Of (Keys.Wire_Word_Of (Keys.R), Keys.WIRE_CTRL) = Keys.Ctrl + Keys.R,
+             "a wire key event decodes to Ctrl+R");
+      Check (Keys.Chord_Of (Keys.Wire_Word_Of (Keys.C), Keys.WIRE_CTRL or Keys.WIRE_SHIFT)
+             = Keys.Ctrl + Keys.Shift + Keys.C, "Ctrl+Shift+C from the wire");
       Check (Keys.Ctrl + Keys.Shift + Keys.Z = Keys.Shift + Keys.Ctrl + Keys.Z, "modifier order does not matter");
       Check ((Keys.Ctrl + Keys.Ctrl) + Keys.Z = Keys.Ctrl + Keys.Z, "adding a modifier twice is once");
       Check (Keys.Z + Keys.Ctrl = Keys.Ctrl + Keys.Z, "Key + Modifier = Modifier + Key");
       Check ((Keys.Ctrl + Keys.Z) + Keys.Shift = Keys.Ctrl + Keys.Shift + Keys.Z, "Chord + Modifier");
-      Check (Keys.Image (Keys.Ctrl + Keys.Shift + Keys.C) = "Ctrl+Shift+C", "accessibility text of a chord");
-      Check (Keys.Image (Keys.Super + Keys.N) = "Super+N", "an environment chord's text");
+      Check (Key_Labels.Image (Keys.Ctrl + Keys.Shift + Keys.C) = "Ctrl+Shift+C", "accessibility text of a chord");
+      Check (Key_Labels.Image (Keys.Super + Keys.N) = "Super+N", "an environment chord's text");
       Check (not Keys.Is_Chord (+Keys.Left_Control) and then not Keys.Is_Chord (+Keys.Right_Control),
              "a modifier key alone is no chord");
       Check (Keys.Modifier_Of (Keys.Right_Control) = Keys.Ctrl
@@ -860,7 +894,7 @@ procedure Keys_Tests is
       use type UII.Seat_ID, Keys.Lock_Set;
       Raw_Key : constant UII.Input_Event :=
         UII.Decode ((kind => UII.INPUT_KEY_DOWN, serial => 7,
-                     payload0 => 16#1F#,
+                     payload0 => Keys.Wire_Word_Of (Keys.S),
                      payload1 => Keys.WIRE_CTRL or Keys.WIRE_CAPS or UII.KEY_REPEAT_FLAG,
                      others => <>));
       Typed_Key : constant UII.Input_Event :=

@@ -494,7 +494,7 @@ procedure Main is
          Filter := (if Filter = Bring_Up then All_Sources else Bring_Up);
          Refilter (Win, Dirty);
       elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then
-         TV.Key (View, View_Text.all, Box, Natural (Keys.Wire_Code_Of (Pressed)),
+         TV.Key (View, View_Text.all, Box, Pressed,
                  Shift => Mods (Keys.Shift),
                  Ctrl => Mods (Keys.Ctrl), Handled => Handled);
          if Handled then

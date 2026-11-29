@@ -43,6 +43,7 @@ with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.GPU_Canvas;
 with CuBit.Keys; use CuBit.Keys;
+with CuBit.Keys.Labels; use CuBit.Keys.Labels;
 with CuBit.Key_State; use CuBit.Key_State;
 with CuBit.UI.Input;
 with CuBit.UI.State;

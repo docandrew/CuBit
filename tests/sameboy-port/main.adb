@@ -4,6 +4,7 @@ pragma Ada_2022;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 
+with CuBit.Keys;
 with CuBit.SameBoy_Batches; use CuBit.SameBoy_Batches;
 with CuBit.SameBoy_Frames;  use CuBit.SameBoy_Frames;
 with CuBit.SameBoy_Keys;    use CuBit.SameBoy_Keys;
@@ -22,42 +23,45 @@ procedure Main is
    end Check;
 
    procedure Keys_Tests is
+      package CK renames CuBit.Keys;
+      use type CK.Key;
       type Expected is record
-         Code : Scancode;
+         Code : CK.Key;
          Item : Binding;
       end record;
-      --  The C frontend's switch (sameboy/main.c).
       Table : constant array (Positive range <>) of Expected :=
-        [(16#48#, (True, Up)), (16#50#, (True, Down)), (16#4B#, (True, Left)),
-         (16#4D#, (True, Right)), (16#2C#, (True, B)), (16#2D#, (True, A)),
-         (16#0F#, (True, Select_Button)), (16#1C#, (True, Start)),
-         (16#01#, (False, Quit)), (16#19#, (False, Toggle_Pause)),
-         (16#3C#, (False, Next_Rom)), (16#3F#, (False, Reset)),
-         (16#42#, (False, Toggle_Mute)), (16#43#, (False, Quieter)),
-         (16#44#, (False, Louder))];
+        [(CK.Up, (True, Up)), (CK.Down, (True, Down)), (CK.Left, (True, Left)),
+         (CK.Right, (True, Right)), (CK.Z, (True, B)), (CK.X, (True, A)),
+         (CK.Tab, (True, Select_Button)), (CK.Enter, (True, Start)),
+         (CK.Escape, (False, Quit)), (CK.P, (False, Toggle_Pause)),
+         (CK.F2, (False, Next_Rom)), (CK.F5, (False, Reset)),
+         (CK.F8, (False, Toggle_Mute)), (CK.F9, (False, Quieter)),
+         (CK.F10, (False, Louder))];
       Held : Held_Keys := No_Keys_Held;
       Press : Boolean;
       Listed : Boolean;
    begin
-      for Code in Scancode loop
+      for Code in CK.Key loop
          Listed := False;
          for E of Table loop
             if E.Code = Code then
                Listed := True;
-               Check (Bound (Code) = E.Item, "binding" & Code'Image);
+               Check (Bound (Code) = E.Item, "binding " & Code'Image);
+               Check (Bound (CK.Key_Of (CK.Wire_Word_Of (Code))) = E.Item,
+                      "wire round trip " & Code'Image);
             end if;
          end loop;
          if not Listed then
-            Check (Bound (Code) = (False, No_Command), "unbound" & Code'Image);
+            Check (Bound (Code) = (False, No_Command), "unbound " & Code'Image);
          end if;
       end loop;
-      Note (Held, 16#19#, True, Press);
+      Note (Held, CK.P, True, Press);
       Check (Press, "first press");
-      Note (Held, 16#19#, True, Press);
+      Note (Held, CK.P, True, Press);
       Check (not Press, "auto-repeat is not a press");
-      Note (Held, 16#19#, False, Press);
-      Check (not Press and not Held (16#19#), "release");
-      Note (Held, 16#19#, True, Press);
+      Note (Held, CK.P, False, Press);
+      Check (not Press and not Held (CK.P), "release");
+      Note (Held, CK.P, True, Press);
       Check (Press, "press after release");
       Check (Quieter (70) = 65 and Quieter (4) = 4 and Quieter (5) = 0,
              "quieter");

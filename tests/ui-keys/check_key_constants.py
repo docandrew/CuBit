@@ -24,6 +24,7 @@ SCAN_ROOTS = (
     "userspace/services/desktop",
     "userspace/apps",
     "userspace/ccl",
+    "userspace/ports",
     "userspace/servo",
 )
 
@@ -39,6 +40,17 @@ PATTERNS = (
     ("raw payload0 hex compare", re.compile(r"\bpayload0\s*(?:=|/=|\bin\b)\s*16#")),
     ("retired key package", re.compile(r"\b(?:CuBit\.UI\.Keys|Neon_Keys)\b")),
 )
+
+# Packet 2b (UI-049): PS/2 Set-1 decode is permitted ONLY at Desktop's intake
+# (single site in desktop/main.adb plus proved Desktop_Key_Policy) and the
+# documented external penny-servo C boundary bridge in servo_session.adb.
+SET1_DECODE_RX = re.compile(r"\b(?:From_Set1|Set1_Of)\b")
+SET1_ALLOWED_COUNTS = {
+    "userspace/services/desktop/main.adb": 1,
+    "userspace/services/desktop/desktop_key_policy.ads": 1,
+    "userspace/services/desktop/desktop_key_policy.adb": 1,
+    "userspace/servo/native/servo_session.adb": 1,
+}
 
 
 def strip_ada_comment(line: str) -> str:
@@ -83,6 +95,30 @@ def load_allowlist() -> set[str]:
     return allowed
 
 
+def scan_set1_decodes() -> dict[str, list[tuple[int, str]]]:
+    hits: dict[str, list[tuple[int, str]]] = {}
+    for rel_root in SCAN_ROOTS:
+        base = ROOT / rel_root
+        if not base.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in ("build", "obj", ".git")]
+            for name in sorted(filenames):
+                if not name.endswith((".ads", ".adb")):
+                    continue
+                path = Path(dirpath) / name
+                rel = path.relative_to(ROOT).as_posix()
+                try:
+                    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                for lineno, raw in enumerate(lines, start=1):
+                    code = strip_ada_comment(raw)
+                    if SET1_DECODE_RX.search(code):
+                        hits.setdefault(rel, []).append((lineno, raw.strip()))
+    return hits
+
+
 def main() -> int:
     findings = scan_files()
     if "--print-allowlist" in sys.argv:
@@ -96,6 +132,17 @@ def main() -> int:
     unexpected = sorted(found_set - allowlist)
     stale = sorted(allowlist - found_set)
 
+    set1_hits = scan_set1_decodes()
+    set1_errors: list[str] = []
+    for rel, lines in sorted(set1_hits.items()):
+        allowed = SET1_ALLOWED_COUNTS.get(rel, 0)
+        if len(lines) > allowed:
+            set1_errors.append(
+                f"  {rel}: found {len(lines)} Set-1 decode call(s), max allowed is {allowed}"
+            )
+            for lineno, text in lines:
+                set1_errors.append(f"    line {lineno}: {text}")
+
     if unexpected:
         print("FAIL: raw key/scancode constants or retired key packages in unlisted files:")
         for rel in unexpected:
@@ -105,12 +152,16 @@ def main() -> int:
         print("FAIL: allowlist contains clean files (remove them to tighten the ratchet):")
         for rel in stale:
             print(f"  {rel}")
+    if set1_errors:
+        print("FAIL: unauthorized Set-1 decode call outside Desktop intake:")
+        for msg in set1_errors:
+            print(msg)
 
-    if unexpected or stale:
+    if unexpected or stale or set1_errors:
         return 1
 
     print(
-        f"PASS: key-constant lint clean ({len(allowlist)} legacy file(s) remaining on allowlist)"
+        f"PASS: key-constant and Set-1 intake lint clean ({len(allowlist)} legacy file(s) remaining on allowlist)"
     )
     return 0
 

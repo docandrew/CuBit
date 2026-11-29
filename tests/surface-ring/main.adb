@@ -90,8 +90,11 @@ procedure Main is
       Check (not Wire.Decode (W).Valid, "input spare word rejected");
    end Request_Rejections;
 
+   Key_A_Word : constant Unsigned_64 :=
+     DP.Encode_Key_Payload ((Usage => (16#0004#, DP.HID_Page_Keyboard), Reserved => 0));
+
    function Key (Serial : Unsigned_64) return DP.Input_Envelope is
-     ((DP.Key_Pressed, Serial, 16#1E#, 0, False));
+     ((DP.Key_Pressed, Serial, Key_A_Word, 0, False));
 
    procedure Result_Codec is
       Batch : Wire.Result := (Kind => Wire.Receive_Input, Status => DP.Success, Count => 3, More => True,
@@ -99,7 +102,7 @@ procedure Main is
       W : Wire.Result_Words;
    begin
       Batch.Events (1) := Key (5);
-      Batch.Events (2) := (DP.Key_Released, 6, 16#1E#, 0, False);
+      Batch.Events (2) := (DP.Key_Released, 6, Key_A_Word, 0, False);
       Batch.Events (3) := (DP.Surface_Configured, 9, 320, 200, False);
       declare
          Back : constant Wire.Result_Decoding := Wire.Decode (Wire.Encode (Batch), Wire.Receive_Input);
