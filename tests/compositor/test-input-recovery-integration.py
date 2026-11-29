@@ -11,7 +11,7 @@ def procedure(name):
     a=s.index('   procedure '+name+' ',s.index('   procedure forceInputResynchronization is'))
     b=s.index('   end '+name+';',a)+len('   end '+name+';')
     return s[a:b]
-constants=s[s.index('   INPUT_NONE '):s.index('   KEYMOD_SHIFT ')]
+constants=s[s.index('   INPUT_NONE '):s.index('   SET1_EXTENDED_PREFIX ')]
 prefix='''with Ada.Text_IO; with Interfaces; use Interfaces;
 with Compositor_Input_Queue;
 procedure Recovery_Integration is
@@ -58,10 +58,12 @@ procedure Recovery_Integration is
    Last_Reply : Message;
    Replies,Notifications : Natural := 0;
    OP_INPUT_WAIT : constant Unsigned_64 := 42;
-   KEYMOD_SHIFT : constant Unsigned_64 := 1;
-   KEYMOD_CTRL : constant Unsigned_64 := 2;
-   KEYMOD_ALT : constant Unsigned_64 := 4;
-   KEYMOD_CAPS : constant Unsigned_64 := 8;
+   package UIK is
+      WIRE_SHIFT : constant Unsigned_64 := 1;
+      WIRE_CTRL  : constant Unsigned_64 := 2;
+      WIRE_ALT   : constant Unsigned_64 := 4;
+      WIRE_CAPS  : constant Unsigned_64 := 8;
+   end UIK;
    desktopShiftDown,desktopCtrlDown,desktopCapsLockOn : Boolean := True;
    desktopAltDown : Boolean := False;
    desktopExtendedPrefix,dragPreviewValid,dragPresentedValid : Boolean := True;

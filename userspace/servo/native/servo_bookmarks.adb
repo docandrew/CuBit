@@ -1,4 +1,5 @@
 with System; with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.UI.Trees; with CuBit.UI.Widgets; with CuBit.UI.Editor_Clipboard;
 package body Servo_Bookmarks is
    use CuBit.UI; use CuBit.UI.Input;
@@ -157,10 +158,15 @@ package body Servo_Bookmarks is
      (S : in out Dialog; Input : Input_Event; Result : out Outcome;
       Surface : Interfaces.Unsigned_64 := 0)
    is
+      package Keys renames CuBit.Keys;
+      use type Keys.Key;
       Target, X, Y : Natural; Changed, Handled : Boolean; M : CB.Model;
       P : CT.Pointer_Action; K : CB.Key;
-      Ctrl : constant Boolean := (Input.payload1 and 2) /= 0;
-      Shift : constant Boolean := (Input.payload1 and 1) /= 0;
+      Mods : constant Keys.Modifier_Set := Modifiers_Of (Input);
+      Ctrl : constant Boolean := Mods (Keys.Ctrl);
+      Shift : constant Boolean := Mods (Keys.Shift);
+      Alt : constant Boolean := Mods (Keys.Alt);
+      Pressed : constant Keys.Key := Key_Of (Input);
       procedure Edit (E : in out Ed.Edit_State) is
          Clip : CuBit.UI.Editor_Clipboard.Result;
       begin
@@ -174,14 +180,14 @@ package body Servo_Bookmarks is
          if Input.kind = INPUT_TEXT and then Input.payload0 in 32 .. 126 then
             Ed.Insert (E, String'(1 => Character'Val (Input.payload0)), Changed);
          elsif Input.kind = INPUT_KEY_DOWN then
-            case Input.payload0 is
-               when 16#0E# => Ed.Backspace (E, Changed);
-               when 16#53# => Ed.Delete_Forward (E, Changed);
-               when 16#4B# => Ed.Move (E, (if Ctrl then Ed.Move_Word_Left else Ed.Move_Left), Shift);
-               when 16#4D# => Ed.Move (E, (if Ctrl then Ed.Move_Word_Right else Ed.Move_Right), Shift);
-               when 16#47# => Ed.Move (E, Ed.Move_Start, Shift);
-               when 16#4F# => Ed.Move (E, Ed.Move_End, Shift);
-               when 16#1E# => if Ctrl then Ed.Select_All (E); end if;
+            case Pressed is
+               when Keys.Backspace => Ed.Backspace (E, Changed);
+               when Keys.Delete => Ed.Delete_Forward (E, Changed);
+               when Keys.Left => Ed.Move (E, (if Ctrl then Ed.Move_Word_Left else Ed.Move_Left), Shift);
+               when Keys.Right => Ed.Move (E, (if Ctrl then Ed.Move_Word_Right else Ed.Move_Right), Shift);
+               when Keys.Home => Ed.Move (E, Ed.Move_Start, Shift);
+               when Keys.End_Key => Ed.Move (E, Ed.Move_End, Shift);
+               when Keys.A => if Ctrl then Ed.Select_All (E); end if;
                when others => null;
             end case;
          end if;
@@ -191,28 +197,29 @@ package body Servo_Bookmarks is
       if Input.kind = INPUT_RESYNC then
          S.Captured := 0; CB.Dismiss (S.Parent); CT.Clear (S.Map); S.Confirm_Delete := False;
       elsif Input.kind = INPUT_KEY_DOWN then
-         if Input.payload0 = 16#01# then
+         if Pressed = Keys.Escape then
             if CB.Is_Open (S.Parent) then CB.Dismiss (S.Parent);
             else S.Opened := False; Result := Closed; end if;
-         elsif Input.payload0 = 16#0F# then
+         elsif Pressed = Keys.Tab then
             CB.Dismiss (S.Parent);
             S.Focus := (if Shift then (if S.Focus = 1 then 9 else S.Focus - 1)
                         else (if S.Focus = 9 then 1 else S.Focus + 1));
          elsif S.Focus = 3 then
-            case Input.payload0 is
-               when 16#48# => K := CB.Up;
-               when 16#50# => K := (if (Input.payload1 and 4) /= 0 then CB.Toggle else CB.Down);
-               when 16#3E# => K := CB.Toggle;
-               when 16#1C# | 16#39# => K := (if CB.Is_Open (S.Parent) then CB.Commit else CB.Toggle);
+            case Pressed is
+               when Keys.Up => K := CB.Up;
+               when Keys.Down => K := (if Alt then CB.Toggle else CB.Down);
+               when Keys.F4 => K := CB.Toggle;
+               when Keys.Enter | Keys.Keypad_Enter | Keys.Space =>
+                  K := (if CB.Is_Open (S.Parent) then CB.Commit else CB.Toggle);
                when others => return;
             end case;
             CB.Handle_Key (S.Parent, M, K, Changed, Handled);
-         elsif Input.payload0 = 16#1C# then
+         elsif Pressed in Keys.Enter | Keys.Keypad_Enter then
             Action (S, (if S.Focus <= 2 then 1 elsif S.Focus = 4 then 5 else S.Focus - 3), Result);
-         elsif S.Focus = 4 and then Input.payload0 in 16#48# | 16#50# then
+         elsif S.Focus = 4 and then Pressed in Keys.Up | Keys.Down then
             for I in 1 .. S.Row_Count loop
                if S.Row_IDs (I) = S.Editing then
-                  Target := (if Input.payload0 = 16#48# then Natural'Max (1, I - 1) else Natural'Min (S.Row_Count, I + 1));
+                  Target := (if Pressed = Keys.Up then Natural'Max (1, I - 1) else Natural'Min (S.Row_Count, I + 1));
                   Select_Item (S, S.Row_IDs (Target));
                   if Target <= S.Scroll then S.Scroll := Target - 1;
                   elsif Target > S.Scroll + S.Visible then S.Scroll := Target - S.Visible; end if;

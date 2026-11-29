@@ -3,7 +3,3 @@
 # Every per-app migration packet must remove its migrated file(s) from this list;
 # the lint fails if any listed file no longer has matches or if any unlisted file matches.
 userspace/lib/ui/cubit-ui-app.ads
-userspace/services/desktop/desktop_status_panel.adb
-userspace/services/desktop/main.adb
-userspace/servo/native/servo_bookmarks.adb
-userspace/servo/native/servo_session.adb

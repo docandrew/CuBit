@@ -323,29 +323,7 @@ procedure main is
    INPUT_CONFIGURE : constant Unsigned_64 := 8;
    INPUT_RESYNC    : constant Unsigned_64 := 9;
 
-   KEYMOD_SHIFT : constant Unsigned_64 := 1;
-   KEYMOD_CTRL  : constant Unsigned_64 := 2;
-   KEYMOD_ALT   : constant Unsigned_64 := 4;
-   KEYMOD_CAPS  : constant Unsigned_64 := 8;
-
-   KEY_ESCAPE         : constant Unsigned_8 := 16#01#;
-   KEY_ENTER          : constant Unsigned_8 := 16#1C#;
-   KEY_UP             : constant Unsigned_8 := 16#48#;
-   KEY_DOWN           : constant Unsigned_8 := 16#50#;
-   KEY_LEFT           : constant Unsigned_8 := 16#4B#;
-   KEY_RIGHT          : constant Unsigned_8 := 16#4D#;
-   KEY_TAB            : constant Unsigned_8 := 16#0F#;
-   KEY_SPACE          : constant Unsigned_8 := 16#39#;
-   --  Super+N opens the Deskbar panel; Super+T puts keyboard focus on the
-   --  taskbar.
-   KEY_LEFT_SUPER     : constant Unsigned_8 := 16#5B#;
-   KEY_RIGHT_SUPER    : constant Unsigned_8 := 16#5C#;
-   --  Super+V opens the clipboard manager.
-   KEY_EXTENDED_PREFIX : constant Unsigned_8 := 16#E0#;
-   --  Set-1 multimedia keys (after the extended prefix).
-   KEY_MUTE           : constant Unsigned_8 := 16#20#;
-   KEY_VOLUME_DOWN    : constant Unsigned_8 := 16#2E#;
-   KEY_VOLUME_UP      : constant Unsigned_8 := 16#30#;
+   SET1_EXTENDED_PREFIX : constant Unsigned_8 := 16#E0#;
 
    PIXEL_FORMAT_BGRA8888 : constant Unsigned_64 :=
      DP.Pixel_Format'Enum_Rep (DP.BGRA_8888);
@@ -9374,16 +9352,16 @@ procedure main is
          localY := cursorY - c.y;
       end if;
       if desktopShiftDown then
-         mods := mods or KEYMOD_SHIFT;
+         mods := mods or UIK.WIRE_SHIFT;
       end if;
       if desktopCtrlDown then
-         mods := mods or KEYMOD_CTRL;
+         mods := mods or UIK.WIRE_CTRL;
       end if;
       if desktopAltDown then
-         mods := mods or KEYMOD_ALT;
+         mods := mods or UIK.WIRE_ALT;
       end if;
       if desktopCapsLockOn then
-         mods := mods or KEYMOD_CAPS;
+         mods := mods or UIK.WIRE_CAPS;
       end if;
 
       for i in store.Channels'Range loop
@@ -9851,16 +9829,16 @@ procedure main is
       desktopExtendedPrefix := False;
 
       if desktopShiftDown then
-         mods := mods or KEYMOD_SHIFT;
+         mods := mods or UIK.WIRE_SHIFT;
       end if;
       if desktopCtrlDown then
-         mods := mods or KEYMOD_CTRL;
+         mods := mods or UIK.WIRE_CTRL;
       end if;
       if desktopAltDown then
-         mods := mods or KEYMOD_ALT;
+         mods := mods or UIK.WIRE_ALT;
       end if;
       if desktopCapsLockOn then
-         mods := mods or KEYMOD_CAPS;
+         mods := mods or UIK.WIRE_CAPS;
       end if;
 
       for i in store.Channels'Range loop
@@ -9958,16 +9936,16 @@ procedure main is
       mods : Unsigned_64 := 0;
    begin
       if desktopShiftDown then
-         mods := mods or KEYMOD_SHIFT;
+         mods := mods or UIK.WIRE_SHIFT;
       end if;
       if desktopCtrlDown then
-         mods := mods or KEYMOD_CTRL;
+         mods := mods or UIK.WIRE_CTRL;
       end if;
       if desktopAltDown then
-         mods := mods or KEYMOD_ALT;
+         mods := mods or UIK.WIRE_ALT;
       end if;
       if desktopCapsLockOn then
-         mods := mods or KEYMOD_CAPS;
+         mods := mods or UIK.WIRE_CAPS;
       end if;
       return mods;
    end modifierState;
@@ -10070,7 +10048,7 @@ procedure main is
                     code,
                     mods or flags);
       if not release and then
-         (mods and (KEYMOD_CTRL or KEYMOD_ALT)) = 0
+         (mods and (UIK.WIRE_CTRL or UIK.WIRE_ALT)) = 0
       then
          --  Key events preserve the physical key identity for shortcuts and
          --  games. Text input is a separate composed event so applications do
@@ -11648,52 +11626,49 @@ procedure main is
    --  would: the entry becomes current, the surface gets a paste ticket and
    --  the chord is delivered to it.
    procedure clipboardPasteChosen (slot : Clipboard_Store.Slot_Index) is
-      KEY_V : constant Unsigned_64 := 16#2F#;
       done : Boolean;
    begin
       Desktop_Clipboard.Paste_From_Manager (slot, focusSurface, nowMs, done);
       if done and then focusSurface /= 0 then
-         enqueueInput (INPUT_KEY_DOWN, focusSurface, KEY_V, KEYMOD_CTRL);
-         enqueueInput (INPUT_KEY_UP, focusSurface, KEY_V, KEYMOD_CTRL);
+         enqueueInput (INPUT_KEY_DOWN, focusSurface, Unsigned_64 (UIK.Wire_Code_Of (UIK.V)), UIK.WIRE_CTRL);
+         enqueueInput (INPUT_KEY_UP, focusSurface, Unsigned_64 (UIK.Wire_Code_Of (UIK.V)), UIK.WIRE_CTRL);
          debugPrint ("desktop: clipboard manager paste" & LF);
       end if;
    end clipboardPasteChosen;
 
    procedure handleClipboardMenuKey (code : Unsigned_8; damage : in out Rect) is
       package CM renames Clipboard_Menu;
-      KEY_P      : constant Unsigned_8 := 16#19#;
-      KEY_HOME   : constant Unsigned_8 := 16#47#;
-      KEY_END    : constant Unsigned_8 := 16#4F#;
-      KEY_DELETE : constant Unsigned_8 := 16#53#;
-      KEY_1      : constant Unsigned_8 := 16#02#;
-      KEY_9      : constant Unsigned_8 := 16#0A#;
+      pressed : constant UIK.Key := UIK.Key_Of (Unsigned_64 (code));
       result : CM.Action := CM.Nothing;
       slot : Clipboard_Store.Slot_Count := 0;
       digit : CM.Digit_Value := 1;
       use type CM.Action;
    begin
-      if code = KEY_UP then
-         CM.Press (clipboardMenu, CM.Up, digit, result, slot);
-      elsif code = KEY_DOWN then
-         CM.Press (clipboardMenu, CM.Down, digit, result, slot);
-      elsif code = KEY_HOME then
-         CM.Press (clipboardMenu, CM.Home, digit, result, slot);
-      elsif code = KEY_END then
-         CM.Press (clipboardMenu, CM.Last, digit, result, slot);
-      elsif code = KEY_ENTER then
-         CM.Press (clipboardMenu, CM.Enter, digit, result, slot);
-      elsif code = KEY_P then
-         CM.Press (clipboardMenu, CM.Pin, digit, result, slot);
-      elsif code = KEY_DELETE then
-         CM.Press (clipboardMenu,
-                   (if desktopShiftDown then CM.Clear else CM.Delete),
-                   digit, result, slot);
-      elsif code = KEY_ESCAPE then
-         CM.Press (clipboardMenu, CM.Escape, digit, result, slot);
-      elsif code in KEY_1 .. KEY_9 then
-         digit := CM.Digit_Value (code - KEY_1 + 1);
-         CM.Press (clipboardMenu, CM.Number, digit, result, slot);
-      end if;
+      case pressed is
+         when UIK.Up =>
+            CM.Press (clipboardMenu, CM.Up, digit, result, slot);
+         when UIK.Down =>
+            CM.Press (clipboardMenu, CM.Down, digit, result, slot);
+         when UIK.Home =>
+            CM.Press (clipboardMenu, CM.Home, digit, result, slot);
+         when UIK.End_Key =>
+            CM.Press (clipboardMenu, CM.Last, digit, result, slot);
+         when UIK.Enter | UIK.Keypad_Enter =>
+            CM.Press (clipboardMenu, CM.Enter, digit, result, slot);
+         when UIK.P =>
+            CM.Press (clipboardMenu, CM.Pin, digit, result, slot);
+         when UIK.Delete =>
+            CM.Press (clipboardMenu,
+                      (if desktopShiftDown then CM.Clear else CM.Delete),
+                      digit, result, slot);
+         when UIK.Escape =>
+            CM.Press (clipboardMenu, CM.Escape, digit, result, slot);
+         when UIK.Digit_1 .. UIK.Digit_9 =>
+            digit := CM.Digit_Value (UIK.Key'Pos (pressed) - UIK.Key'Pos (UIK.Digit_1) + 1);
+            CM.Press (clipboardMenu, CM.Number, digit, result, slot);
+         when others =>
+            null;
+      end case;
       damage := unionRect (damage, inflateRect (clipboardMenuRect, 4));
       case result is
          when CM.Nothing => null;
@@ -11717,7 +11692,7 @@ procedure main is
       release : constant Boolean := (raw and 16#80#) /= 0;
       code    : constant Unsigned_8 := raw and 16#7F#;
    begin
-      return (not release) and then (code = 16#01# or else code = 16#10#);
+      return (not release) and then UIK.From_Set1 (UIK.Set1_Code (code), False) in UIK.Escape | UIK.Q;
    end shouldExitKey;
 
    function shouldCycleFocusKey (raw : Unsigned_8) return Boolean is
@@ -11725,7 +11700,7 @@ procedure main is
       code    : constant Unsigned_8 := raw and 16#7F#;
    begin
       --  Modifiers are now tracked. Plain Tab belongs to widget navigation.
-      return (not release) and then desktopAltDown and then code = 16#0F#;
+      return (not release) and then desktopAltDown and then UIK.From_Set1 (UIK.Set1_Code (code), False) = UIK.Tab;
    end shouldCycleFocusKey;
 
    function keyChar (code : Unsigned_8) return Character is
@@ -12929,35 +12904,37 @@ procedure main is
       if handled then
          renderPanel (acts);
          applyPanelActions (acts, damage);
-      elsif code = KEY_ESCAPE then
+      elsif UIK.Key_Of (Unsigned_64 (code)) = UIK.Escape then
          closeDeskbarPanel (damage);
       end if;
    end panelKey;
 
    procedure listKey (code : Unsigned_8; damage : in out Rect) is
+      pressed : constant UIK.Key := UIK.Key_Of (Unsigned_64 (code));
       members : constant TG.Window_Count := groupListMembers;
    begin
       damage := unionRect (damage, groupListRect);
-      if code = KEY_ESCAPE or else members = 0 then
+      if pressed = UIK.Escape or else members = 0 then
          closeGroupList (damage);
-      elsif code = KEY_UP and then groupListRow > 1 then
+      elsif pressed = UIK.Up and then groupListRow > 1 then
          groupListRow := groupListRow - 1;
-      elsif code = KEY_DOWN and then groupListRow < members then
+      elsif pressed = UIK.Down and then groupListRow < members then
          groupListRow := groupListRow + 1;
-      elsif code in KEY_ENTER | KEY_SPACE and then groupListRow in 1 .. members then
+      elsif pressed in UIK.Enter | UIK.Keypad_Enter | UIK.Space and then groupListRow in 1 .. members then
          activateListRow (groupListRow, damage);
       end if;
    end listKey;
 
    procedure taskbarKey (code : Unsigned_8; damage : in out Rect) is
+      pressed : constant UIK.Key := UIK.Key_Of (Unsigned_64 (code));
    begin
-      if code = KEY_ESCAPE then
+      if pressed = UIK.Escape then
          leaveTaskbarFocus (damage);
-      elsif code = KEY_LEFT or else (code = KEY_TAB and then desktopShiftDown) then
+      elsif pressed = UIK.Left or else (pressed = UIK.Tab and then desktopShiftDown) then
          moveTaskbarFocus (False, damage);
-      elsif code in KEY_RIGHT | KEY_TAB then
+      elsif pressed in UIK.Right | UIK.Tab then
          moveTaskbarFocus (True, damage);
-      elsif code in KEY_ENTER | KEY_SPACE | KEY_UP then
+      elsif pressed in UIK.Enter | UIK.Keypad_Enter | UIK.Space | UIK.Up then
          case deskbarFocus is
             when Apps_Focus =>
                leaveTaskbarFocus (damage);
@@ -14430,15 +14407,15 @@ procedure main is
    is
       code    : constant Unsigned_8 := raw and 16#7F#;
       release : constant Boolean := (raw and 16#80#) /= 0;
+      key     : constant UIK.Key := UIK.From_Set1 (UIK.Set1_Code (code), extended);
    begin
       if DKP.Classify_Secure_Attention
-           (keyPolicy, UIK.From_Set1 (UIK.Set1_Code (code), extended),
-            release, hardwareOrigin) /= DKP.Not_Attention
+           (keyPolicy, key, release, hardwareOrigin) /= DKP.Not_Attention
       then
          return KR.Secure_Attention;
-      elsif extended and then code in KEY_MUTE | KEY_VOLUME_DOWN | KEY_VOLUME_UP then
+      elsif key in UIK.Mute | UIK.Volume_Down | UIK.Volume_Up then
          return KR.Volume_Control;
-      elsif extended and then (code = KEY_LEFT_SUPER or else code = KEY_RIGHT_SUPER) then
+      elsif key in UIK.Left_Super | UIK.Right_Super then
          return KR.Super_Key;
       elsif desktopSuperDown then
          return KR.Super_Chord;
@@ -14450,7 +14427,7 @@ procedure main is
       elsif launchMenuOpen or else Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused
       then
          return KR.Apps_Menu;
-      elsif toastShown and then not extended and then code = KEY_ESCAPE then
+      elsif toastShown and then key = UIK.Escape then
          return KR.Notice_Toast;
       --  Once a shell/client surface has focus, keyboard events belong to
       --  that surface. The service-level Q/Esc escape remains available
@@ -14478,6 +14455,7 @@ procedure main is
    is
       release  : constant Boolean := (raw and 16#80#) /= 0;
       code     : constant Unsigned_8 := raw and 16#7F#;
+      key      : constant UIK.Key := UIK.From_Set1 (UIK.Set1_Code (code), extended);
       damage   : Rect := cursorRect;
    begin
       loadSuperKeys;
@@ -14489,8 +14467,7 @@ procedure main is
             --  UI-045: Ctrl+Alt+Del never reaches an app regardless of origin.
             --  Only admitted hardware input triggers the trusted response.
             case DKP.Classify_Secure_Attention
-                   (keyPolicy, UIK.From_Set1 (UIK.Set1_Code (code), extended),
-                    release, hardwareOrigin)
+                   (keyPolicy, key, release, hardwareOrigin)
             is
                when DKP.Trigger_Trusted =>
                   releaseHeldSurfaceKeys;
@@ -14519,10 +14496,10 @@ procedure main is
             end case;
          when KR.Volume_Control =>
             if not release then
-               if code = KEY_MUTE then
+               if key = UIK.Mute then
                   setMasterAudio (masterAudio.Level, not masterAudio.Muted);
                else
-                  stepVolume (code = KEY_VOLUME_UP);
+                  stepVolume (key = UIK.Volume_Up);
                end if;
             end if;
          when KR.Deskbar =>
@@ -14535,8 +14512,7 @@ procedure main is
             --  Super is a modifier. Its press arms the Apps menu; releasing
             --  the last held Super opens it unless Super was part of a chord.
             --  A held Super's device repeats never get here (Key_Repeat).
-            MR.Key_Event (superReveal,
-                          (if code = KEY_RIGHT_SUPER then UIK.Right_Super else UIK.Left_Super),
+            MR.Key_Event (superReveal, key,
                           not release,
                           (if desktopSuperDown then SUPER_ONLY else UIK.No_Modifiers), nowMs);
             debugPrint ("desktop: super " & (if release then "up" else "down") & " at "
@@ -14571,15 +14547,15 @@ procedure main is
             if not release then
                desktopSuperChord := True;
                --  A chord hides the hints until Super is released.
-               MR.Key_Event (superReveal, UIK.Key_Of (Unsigned_64 (code)), True, SUPER_ONLY, nowMs);
+               MR.Key_Event (superReveal, key, True, SUPER_ONLY, nowMs);
                noteSuperReveal (nowMs);
                declare
                   chord : constant UIK.Chord :=
                     (Modifiers => [UIK.Super => True,
-                                   UIK.Shift => (modifierState and KEYMOD_SHIFT) /= 0,
-                                   UIK.Ctrl => (modifierState and KEYMOD_CTRL) /= 0,
-                                   UIK.Alt => (modifierState and KEYMOD_ALT) /= 0],
-                     Pressed => UIK.Key_Of (Unsigned_64 (code)));
+                                   UIK.Shift => desktopShiftDown,
+                                   UIK.Ctrl => desktopCtrlDown,
+                                   UIK.Alt => desktopAltDown],
+                     Pressed => key);
                   found : Boolean;
                   item : SK.Command;
                begin
@@ -14615,13 +14591,13 @@ procedure main is
             then
                --  The confirmation: Enter = Shut Down, Escape = Cancel.
                damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
-               if code = KEY_ENTER then
+               if key in UIK.Enter | UIK.Keypad_Enter then
                   if Desktop_Shutdown.Current = Desktop_Shutdown.Confirming then
                      Desktop_Shutdown.Confirm;
                   else
                      Desktop_Shutdown.Dismiss;
                   end if;
-               elsif code = KEY_ESCAPE then
+               elsif key = UIK.Escape then
                   Desktop_Shutdown.Cancel;
                   Desktop_Shutdown.Dismiss;
                end if;
@@ -14629,27 +14605,27 @@ procedure main is
                scheduleRedrawRect (inflateRect (damage, 2));
             elsif not release then
                declare
-                  --  Set-1 arrow scancodes (sent after the extended prefix).
-                  KEY_LEFT_ARROW : constant Unsigned_8 := 16#4B#;
-                  KEY_RIGHT_ARROW : constant Unsigned_8 := 16#4D#;
                   result : LM.Choice := LM.Nothing;
                   entryIndex : Natural := 0;
                   use type LM.Choice;
                begin
                   damage := unionRect (damage, inflateRect (launchMenuArea, 4));
-                  if code = KEY_UP then
-                     LM.Press (launchMenuState, launchMenu, LM.Up, result, entryIndex);
-                  elsif code = KEY_DOWN then
-                     LM.Press (launchMenuState, launchMenu, LM.Down, result, entryIndex);
-                  elsif code = KEY_LEFT_ARROW then
-                     LM.Press (launchMenuState, launchMenu, LM.Left, result, entryIndex);
-                  elsif code = KEY_RIGHT_ARROW then
-                     LM.Press (launchMenuState, launchMenu, LM.Right, result, entryIndex);
-                  elsif code = KEY_ENTER then
-                     LM.Press (launchMenuState, launchMenu, LM.Enter, result, entryIndex);
-                  elsif code = KEY_ESCAPE then
-                     LM.Press (launchMenuState, launchMenu, LM.Escape, result, entryIndex);
-                  end if;
+                  case key is
+                     when UIK.Up =>
+                        LM.Press (launchMenuState, launchMenu, LM.Up, result, entryIndex);
+                     when UIK.Down =>
+                        LM.Press (launchMenuState, launchMenu, LM.Down, result, entryIndex);
+                     when UIK.Left =>
+                        LM.Press (launchMenuState, launchMenu, LM.Left, result, entryIndex);
+                     when UIK.Right =>
+                        LM.Press (launchMenuState, launchMenu, LM.Right, result, entryIndex);
+                     when UIK.Enter | UIK.Keypad_Enter =>
+                        LM.Press (launchMenuState, launchMenu, LM.Enter, result, entryIndex);
+                     when UIK.Escape =>
+                        LM.Press (launchMenuState, launchMenu, LM.Escape, result, entryIndex);
+                     when others =>
+                        null;
+                  end case;
                   if result = LM.Launch then
                      launchMenuOpen := False;
                      performLaunchAction (entryIndex, damage);
@@ -14883,7 +14859,7 @@ procedure main is
          --  release byte. Preserve that context at the desktop boundary so
          --  Super can remain a compositor shortcut even while an app owns
          --  keyboard focus.
-         if raw = KEY_EXTENDED_PREFIX then
+         if raw = SET1_EXTENDED_PREFIX then
             desktopExtendedPrefix := True;
          else
             declare

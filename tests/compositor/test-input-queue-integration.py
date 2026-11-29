@@ -15,7 +15,7 @@ def routine(kind,name,after=0):
     end=source.index('   end '+name+';',start)+len('   end '+name+';')
     return source[start:end]
 
-constants=source[source.index('   INPUT_NONE '):source.index('   KEYMOD_SHIFT ')]
+constants=source[source.index('   INPUT_NONE '):source.index('   SET1_EXTENDED_PREFIX ')]
 append=routine('procedure','enqueueInput',source.index('   end queueConfigure;'))
 read=routine('procedure','dequeueInput',source.index('   end enqueueInput;',source.index('   end queueConfigure;')))
 pending=routine('function','hasInputAfter')
