@@ -1,8 +1,8 @@
 ------------------------------------------------------------------------------
 --  Every interleaving of the Revoke walk model (IPC revision 2, S2b),
 --  enumerated: the invariant at every reachable state; the service order
---  kept by Revoke and by every walk visit; the walk's visits within
---  callers + processes spliced. Each broken variant must break the
+--  kept by Revoke and by every walk visit; once every walk's budget is
+--  spent, the stale ring empty. Each broken variant must break the
 --  invariant somewhere.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
@@ -35,7 +35,7 @@ procedure Main is
       end loop;
       Put (S.Stale.Len); Put (Natural (S.Stale.A)); Put (Natural (S.Stale.B));
       Put (S.Live.Len); Put (Natural (S.Live.A)); Put (Natural (S.Live.B));
-      Put (S.Met_Stale); Put (Boolean'Pos (S.Stopped)); Put (S.Visits);
+      Put (S.Met_Stale); Put (Boolean'Pos (S.Stopped)); Put (S.Budget (1)); Put (S.Budget (2));
       return K;
    end Key;
 
@@ -79,8 +79,8 @@ procedure Main is
             Broken := Broken + 1;
             return;
          end if;
-         if S.Visits > 4 + 2 * S.Revokes then
-            Broken := Broken + 1;
+         if S.Budget (1) = 0 and then S.Budget (2) = 0 and then S.Stale.Len > 0 then
+            Broken := Broken + 1;   -- every walk spent, stale callers left
          end if;
          if S.Stale.Len = 0 and then not No_Stale_Queued (S) then
             Broken := Broken + 1;
@@ -97,16 +97,18 @@ procedure Main is
             end if;
             Explore (N);
          end if;
-         if Can_Walk (S) then
-            N := S; Walk (N, Mode);
-            if Mode = None
-              and then not Same (Order_Of (S), Order_Of (N))
-              and then not One_Dropped (Order_Of (S), Order_Of (N))
-            then
-               Order_Faults := Order_Faults + 1;
+         for K in Walk_Id loop
+            if Can_Walk (S, K) then
+               N := S; Walk (N, K, Mode);
+               if Mode = None
+                 and then not Same (Order_Of (S), Order_Of (N))
+                 and then not One_Dropped (Order_Of (S), Order_Of (N))
+               then
+                  Order_Faults := Order_Faults + 1;
+               end if;
+               Explore (N);
             end if;
-            Explore (N);
-         end if;
+         end loop;
       end Explore;
    begin
       Broken := 0;

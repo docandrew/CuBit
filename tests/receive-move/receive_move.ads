@@ -21,8 +21,11 @@
 --   * Look: the receive finds the handle (table lock);
 --   * Block: in one E hold, under the table lock, it re-checks the handle,
 --     adds itself to the entry's Receivers mark and blocks;
+--   * Stage: the call carrying R2 checks its handles when it is made
+--     (table lock) and is refused Busy at once if R2 is marked;
 --   * Meet: under the table lock, a move of an entry with Receivers > 0 is
---     refused Busy;
+--     refused Busy (a receive may have marked it since the Stage; Busy is
+--     transient: the caller may try again);
 --   * Wake: a timeout, or the end's drain, makes a blocked receiver return;
 --   * Unmark: the returned receiver takes its mark off, under the table
 --     lock, only if the entry is still the generation it marked;
@@ -43,6 +46,7 @@
 --   * Check_Before_Block: the handle is checked only by Look, not again in
 --     the hold that blocks;
 --   * Move_Ignores_Mark: the meeting moves a marked right;
+--   * Meet_Trusts_Stage: the meeting relies on the Stage's check;
 --   * Unmark_Any_Generation: Unmark does not check the generation.
 -------------------------------------------------------------------------------
 package Receive_Move with SPARK_Mode is
@@ -63,10 +67,11 @@ package Receive_Move with SPARK_Mode is
     end record;
     type Receiver_Array is array (Receiver_Id) of Receiver;
 
-    type Mover_Step is (Not_Yet, Moved, Refused_Busy, Refused_Gone);
+    type Mover_Step is (Not_Yet, Staged, Moved, Refused_Busy, Refused_Gone);
     type Closer_Step is (Not_Yet, Dropped, Ended);
 
-    type Breakage is (None, Check_Before_Block, Move_Ignores_Mark, Unmark_Any_Generation);
+    type Breakage is
+      (None, Check_Before_Block, Move_Ignores_Mark, Meet_Trusts_Stage, Unmark_Any_Generation);
 
     type State is record
         Kind      : Slot_Kind := Right_R2;
@@ -120,7 +125,14 @@ package Receive_Move with SPARK_Mode is
       with Pre  => Invariant (S) and then Can_Unmark (S, I),
            Post => (if Mode = None then Invariant (S));
 
-    function Can_Meet (S : State) return Boolean is (S.Mover = Not_Yet);
+    -- The call carrying R2 checks its handles when it is made (Stage,
+    -- table lock): a marked R2 is refused Busy at once.
+    function Can_Stage (S : State) return Boolean is (S.Mover = Not_Yet);
+    procedure Stage (S : in out State)
+      with Pre  => Invariant (S) and then Can_Stage (S),
+           Post => Invariant (S);
+
+    function Can_Meet (S : State) return Boolean is (S.Mover = Staged);
     procedure Meet (S : in out State; Mode : Breakage)
       with Pre  => Invariant (S) and then Can_Meet (S),
            Post => (if Mode = None then Invariant (S))
