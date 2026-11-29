@@ -1,5 +1,6 @@
 with Interfaces;
 with CuBit.Desktop_Protocol;
+with CuBit.Keys;
 with System;
 with CuBit.Reading_Faces;
 with CuBit.Logging;
@@ -15,25 +16,10 @@ with Embedded;
 with Startup;
 
 package body Bible_App is
+   package Keys renames CuBit.Keys;
    use Interfaces;
    use type Views.Key_Name;
 
-   --  Set-1 scan codes (CuBit.UI.App names the ones it uses itself).
-   KEY_BACKSPACE : constant Unsigned_64 := 16#0E#;
-   KEY_TAB       : constant Unsigned_64 := 16#0F#;
-   KEY_ENTER     : constant Unsigned_64 := 16#1C#;
-   KEY_HOME      : constant Unsigned_64 := 16#47#;
-   KEY_UP        : constant Unsigned_64 := 16#48#;
-   KEY_PAGE_UP   : constant Unsigned_64 := 16#49#;
-   KEY_LEFT      : constant Unsigned_64 := 16#4B#;
-   KEY_RIGHT     : constant Unsigned_64 := 16#4D#;
-   KEY_END       : constant Unsigned_64 := 16#4F#;
-   KEY_DOWN      : constant Unsigned_64 := 16#50#;
-   KEY_PAGE_DOWN : constant Unsigned_64 := 16#51#;
-   KEY_DELETE    : constant Unsigned_64 := 16#53#;
-   KEY_F4        : constant Unsigned_64 := 16#3E#;
-   KEY_F8        : constant Unsigned_64 := 16#42#;
-   KEY_F9        : constant Unsigned_64 := 16#43#;
    --  A reading window: the desktop cuts it to fit a smaller work area.
    WINDOW_WIDTH  : constant := 1_440;
    WINDOW_HEIGHT : constant := 920;
@@ -79,27 +65,29 @@ package body Bible_App is
       Running : in out Boolean)
    is
       Redraw : Boolean := False;
-      Shift : constant Boolean := (Event.payload1 and CuBit.UI.App.KEYMOD_SHIFT) /= 0;
-      Control : constant Boolean := (Event.payload1 and CuBit.UI.App.KEYMOD_CTRL) /= 0;
-      Alt : constant Boolean := (Event.payload1 and CuBit.UI.App.KEYMOD_ALT) /= 0;
-      function Key_Of (Code : Unsigned_64) return Views.Key_Name is
-        (if Code = CuBit.UI.App.KEY_ESC then Views.Escape
-         elsif Code = KEY_ENTER then Views.Enter
-         elsif Code = KEY_BACKSPACE then Views.Backspace
-         elsif Code = KEY_TAB then Views.Tab
-         elsif Code = KEY_LEFT then Views.Left
-         elsif Code = KEY_RIGHT then Views.Right
-         elsif Code = KEY_DELETE then Views.Delete
-         elsif Code = KEY_UP then Views.Up
-         elsif Code = KEY_DOWN then Views.Down
-         elsif Code = KEY_PAGE_UP then Views.Page_Up
-         elsif Code = KEY_PAGE_DOWN then Views.Page_Down
-         elsif Code = KEY_HOME then Views.Home
-         elsif Code = KEY_END then Views.End_Key
-         elsif Code = KEY_F4 then Views.Translations_Key
-         elsif Code = KEY_F8 then Views.Next_Face_Key
-         elsif Code = KEY_F9 then Views.Red_Letters_Key
-         else Views.No_Key);
+      Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Shift : constant Boolean := Mods (Keys.Shift);
+      Control : constant Boolean := Mods (Keys.Ctrl);
+      Alt : constant Boolean := Mods (Keys.Alt);
+      function Key_Of (Item : Keys.Key) return Views.Key_Name is
+        (case Item is
+            when Keys.Escape => Views.Escape,
+            when Keys.Enter | Keys.Keypad_Enter => Views.Enter,
+            when Keys.Backspace => Views.Backspace,
+            when Keys.Tab => Views.Tab,
+            when Keys.Left => Views.Left,
+            when Keys.Right => Views.Right,
+            when Keys.Delete => Views.Delete,
+            when Keys.Up => Views.Up,
+            when Keys.Down => Views.Down,
+            when Keys.Page_Up => Views.Page_Up,
+            when Keys.Page_Down => Views.Page_Down,
+            when Keys.Home => Views.Home,
+            when Keys.End_Key => Views.End_Key,
+            when Keys.F4 => Views.Translations_Key,
+            when Keys.F8 => Views.Next_Face_Key,
+            when Keys.F9 => Views.Red_Letters_Key,
+            when others => Views.No_Key);
       procedure Send (Item : Views.Event) is
       begin
          Views.Handle (View, Item, Map, Redraw);
@@ -110,10 +98,14 @@ package body Bible_App is
       elsif Event.kind = CuBit.UI.Input.INPUT_CONFIGURE then
          Send ((Kind => Views.Resize, X => CuBit.UI.App.Width (Win), Y => CuBit.UI.App.Height (Win), others => <>));
       elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then
-         if Key_Of (Event.payload0) /= Views.No_Key then
-            Send ((Kind => Views.Key_Event, Key => Key_Of (Event.payload0), Shift => Shift, Control => Control,
-                   Alt => Alt, others => <>));
-         end if;
+         declare
+            K : constant Views.Key_Name := Key_Of (CuBit.UI.Input.Key_Of (Event));
+         begin
+            if K /= Views.No_Key then
+               Send ((Kind => Views.Key_Event, Key => K, Shift => Shift, Control => Control,
+                      Alt => Alt, others => <>));
+            end if;
+         end;
       elsif Event.kind = CuBit.UI.Input.INPUT_TEXT then
          if (Event.payload0 and 16#FFFF_FFFF#) in 32 .. 126 then
             Send ((Kind => Views.Text_Event, Character_Value => Character'Val (Event.payload0 and 16#FF#),
