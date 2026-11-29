@@ -9,16 +9,22 @@ machine, and the operators. It replaces `lib/aml_execute*` and
 - ASLTS conformance equal to ACPICA's, counted per test (`tests/acpi-aslts-corpus`);
 - every unit SPARK-proved free of runtime errors (level 2, zero unproved), so the service runs with `-gnatp`.
 
-There are no generics: the core is ordinary packages over one `Machine` record.
+**Sizing:** capacities are chosen at run time, not at build time.
+
+- `AML.Core` is generic in its four capacities (objects, namespace nodes, byte granules, element granules).
+- A service instantiates it once, with `AML.Core.Objects` and the other children, typically inside its start-up procedure with sizes computed from its tables or manifest.
+- Inside an instance every index subtype is ranged to its pool, so indexing needs no precondition and no run-time check.
+- `tests/aml-machine/proof/` instantiates the core at imported capacities the prover cannot see, so one proof covers every size.
+- There is one instance per program and instances are never nested; capacities are the only formals.
 
 ## Units
 
 | Unit | Holds |
 |---|---|
-| `AML` | Index subtypes and capacity bounds shared by every unit. |
-| `AML.Values` | `Value`, the operand every operator consumes and produces. |
-| `AML.Heap` | Payload storage for String/Buffer bytes and Package elements. |
-| `AML.Objects` | Pool of reference-counted objects (String, Buffer, Package, Reference, and named-object payloads). |
+| `AML` | Size-independent types: `Value_Kind`, `Name_Segment`, capacity ranges. |
+| `AML.Core` | The instance: index subtypes and `Value`, the operand every operator consumes and produces. |
+| `AML.Core.Heap` | Payload storage for String/Buffer bytes and Package elements. |
+| `AML.Core.Objects` | Pool of reference-counted objects (String, Buffer, Package, Reference, and named-object payloads). |
 | `AML.Space` | Namespace nodes, (parent, name) hash, owner tags. |
 | `AML.Parse` | PkgLength, NameString and opcode reading over a borrowed table view. |
 | `AML.Operators` | Pure integer/string/buffer operators, built on the existing proved helpers in `lib/` (`AML_Integers`, `AML_Coercions`, `AML_Concatenation`, ...). |
@@ -54,11 +60,17 @@ One loop dispatches on the opcode byte. Native stack use is constant, every dept
 
 ## Proof
 
-Each unit is proved on its own, at level 2. The machine's invariants are stated over the record:
+Each unit is proved at level 2 with zero unproved checks.
+
+- **Safety by type:** wherever possible, safety comes from types: ranged indexes, and predicates on heap blocks and payloads.
+- **Contracts:** only genuine relations are contracts, and ghost code is avoided.
+- **Run-time checks:** these appear only where hostile input (the firmware's AML) enters.
+
+The machine's invariants are stated over the record:
 
 - stack depths stay within capacity;
 - every live object index is in range and has a nonzero count;
 - the free lists are well-formed;
 - the hash chains reach only live nodes.
 
-The proofs are ghost-free where possible: the runtime state is the invariant.
+**Not proved:** that a reference count equals its number of holders. The pool keeps one guard against dropping a count that is already zero.

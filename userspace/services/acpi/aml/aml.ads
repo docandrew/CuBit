@@ -3,9 +3,10 @@
 -- Copyright (C) 2026 Jon Andrew
 --
 -- @summary
--- Root of the AML core: index subtypes and the compile-time ceilings every
--- capacity is checked against. A service chooses its actual capacities at
--- start-up, within these ceilings; nothing here allocates.
+-- Root of the AML interpreter: the types that do not depend on how large an
+-- interpreter instance is. Capacities are chosen at run time, when a
+-- service instantiates AML.Core; the ranges here only keep size arithmetic
+-- from overflowing and are far beyond any real firmware.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -19,36 +20,57 @@ package AML with SPARK_Mode, Pure is
     --  AML integers are 64 bits; DefinitionBlock revision 1 tables use 32.
     type Integer_Width is (Bits_32, Bits_64);
 
-    ---------------------------------------------------------------------------
-    --  Ceilings. Real capacities are discriminants no larger than these.
-    ---------------------------------------------------------------------------
-
-    Max_Nodes         : constant := 2 ** 20;
-    Max_Objects       : constant := 2 ** 20;
-    Max_Heap_Bytes    : constant := 2 ** 26;
-    Max_Heap_Elements : constant := 2 ** 22;
-    Max_Tables        : constant := 256;
-
-    --  Index 0 is "none" for every pool, so a zeroed record is empty.
-    subtype Node_Count   is Natural range 0 .. Max_Nodes;
-    subtype Node_Index   is Node_Count;
-    subtype Object_Count is Natural range 0 .. Max_Objects;
-    subtype Object_Index is Object_Count;
-    subtype Table_Count  is Natural range 0 .. Max_Tables;
-    subtype Table_Index  is Table_Count;
-
-    No_Node   : constant Node_Index   := 0;
-    No_Object : constant Object_Index := 0;
-    No_Table  : constant Table_Index  := 0;
-
-    --  Byte and element storage offsets; 0 is "no storage".
-    subtype Byte_Count    is Natural range 0 .. Max_Heap_Bytes;
-    subtype Element_Count is Natural range 0 .. Max_Heap_Elements;
-
     --  A four-character AML name segment packed little-endian, as it appears
     --  in the table, so comparing and hashing names is one word operation.
     type Name_Segment is new Interfaces.Unsigned_32;
 
     Root_Segment : constant Name_Segment := 16#5F5F_5F5C#;  -- "\___"
+
+    --  Ordered as ACPI ObjectType numbers them (0 .. 16), then the kinds
+    --  ObjectType never reports directly.
+    type Value_Kind is
+        (Uninitialized,
+         Integer_Kind,
+         String_Kind,
+         Buffer_Kind,
+         Package_Kind,
+         Field_Unit_Kind,
+         Device_Kind,
+         Event_Kind,
+         Method_Kind,
+         Mutex_Kind,
+         Region_Kind,
+         Power_Resource_Kind,
+         Processor_Kind,
+         Thermal_Zone_Kind,
+         Buffer_Field_Kind,
+         Table_Handle_Kind,
+         Debug_Kind,
+         Reference_Kind,   --  RefOf, Index, CondRefOf results
+         Scope_Kind,       --  the root and Scope-only nodes
+         Alias_Kind);      --  Alias: Node is the target
+
+    subtype Object_Type_Kind is Value_Kind range Uninitialized .. Debug_Kind;
+
+    --  Kinds whose payload is a pool object.
+    subtype Pooled_Kind is Value_Kind range String_Kind .. Reference_Kind
+        with Static_Predicate => Pooled_Kind not in Device_Kind | Thermal_Zone_Kind | Debug_Kind;
+
+    --  The kinds AML calls "data": what Store and arithmetic operate on.
+    subtype Data_Kind is Value_Kind range Integer_Kind .. Package_Kind;
+
+    --  The number ACPI's ObjectType operator returns for a kind.
+    function Object_Type_Code (Kind : Object_Type_Kind) return Word is
+        (Word (Object_Type_Kind'Pos (Kind)));
+
+    ---------------------------------------------------------------------------
+    --  Capacity ranges for AML.Core's formals.
+    ---------------------------------------------------------------------------
+
+    Granule : constant := 16;   --  items per arena granule
+
+    subtype Object_Capacity  is Positive range 1 .. 2 ** 24;
+    subtype Node_Capacity    is Positive range 1 .. 2 ** 24;
+    subtype Granule_Capacity is Positive range 1 .. 2 ** 26;   --  * Granule fits Positive
 
 end AML;

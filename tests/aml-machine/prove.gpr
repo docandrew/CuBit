@@ -1,9 +1,10 @@
---  GNATprove project for the AML core (userspace/services/acpi/aml).
---  Run under the memory cap:
+--  GNATprove project for the AML core (userspace/services/acpi/aml). The
+--  core is generic in its capacities; proof/ instantiates it at imported,
+--  unknown capacities, so one proof covers every size. Run under the cap:
 --    systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
---      gnatprove -P tests/aml-machine/prove.gpr -j2 --level=2
+--      gnatprove -P tests/aml-machine/prove.gpr -j2
 project Prove is
-    for Source_Dirs use ("../../userspace/services/acpi/aml");
+    for Source_Dirs use ("../../userspace/services/acpi/aml", "proof");
     for Object_Dir use "obj-prove";
 
     package Compiler is
