@@ -33,3 +33,5 @@ scoped exception for its redundant/unused-use warnings. No new proof is claimed.
 
 Expected checks per profile: owner/scheduler 1606, snapshot 2362654, channel
 537161, boundary 523982, terminal completion 200, process wake 15.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

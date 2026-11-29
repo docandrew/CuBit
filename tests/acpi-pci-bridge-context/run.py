@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 from pathlib import Path
 import argparse, hashlib, json, os, shutil, subprocess, tempfile
 
@@ -9,7 +14,7 @@ parser.add_argument('--mode',choices=['checked','release'],default='release')
 parser.add_argument('--validate-only',action='store_true')
 args=parser.parse_args()
 sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-catalog=json.loads((suite/'sources.json').read_text())
+catalog=read_fixture_catalog(suite/'sources.json')
 pins={str(suite/'sources.json'):sha(suite/'sources.json'),str(Path(__file__).resolve()):sha(Path(__file__).resolve())}
 for row in catalog['inputs']:
     rel=Path(row['path'])
@@ -60,7 +65,7 @@ def run(name,argv,seconds,env=None,test=False,controls=None):
 run('build',['gprbuild','-P',project,'-j2'],240)
 for p in (out/'bin').iterdir():pins[str(p)]=sha(p)
 fixtures=out/'fixtures';fixtures.mkdir()
-cases=json.loads((suite/'cases.json').read_text())
+cases=read_fixture_catalog(suite/'cases.json')
 for c in cases:
     asl=fixtures/c['asl'];shutil.copy2(suite/'fixtures'/c['asl'],asl)
     pins[str(asl)]=sha(asl)

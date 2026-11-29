@@ -140,3 +140,5 @@ command-wide ownership/held Global Lock,launch/lifecycle and full verified
 interpreter/service remain unfinished. No native/kernel/image/QEMU build/run,
 Git mutation,hardware validation or default startup change. Portable proof:
 tests/acpi-ec-scan-proof/run.sh. Earlier validation counts above are historical.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

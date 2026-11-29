@@ -27,3 +27,5 @@ inherited AML/Namespace dependencies use -gnatp. Release suppresses checks throu
 This is hosted regression evidence, not a new SPARK proof, full Main execution or
 native/hardware validation. No AML language behavior is added by this suite, so it
 does not claim additional ACPICA differential coverage.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

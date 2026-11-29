@@ -16,3 +16,5 @@ invocation, and modeled indeterminate/module/charge/access/busy-provider and
 newly-retained-error refusals. These unsafe controls still close the owner once;
 retained storage is released only by its explicit test owner. This is regression
 evidence, not a new proof or hardware acceptance.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

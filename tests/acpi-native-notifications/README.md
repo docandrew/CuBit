@@ -17,3 +17,5 @@ notifications per width only. Its shutdown diagnostics remain in logs.
 Single worker, 180s builds,30s cases,24GiB address space and1MiB output. ACPICA
 has five CPU/wall seconds,128MiB and2MiB per-thread stack; Core uses64MiB stack.
 No proof or shared source mutation is performed by this entry point.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

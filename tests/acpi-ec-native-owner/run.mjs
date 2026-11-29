@@ -1,8 +1,9 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from'node:fs';import path from'node:path';import crypto from'node:crypto';import{spawnSync}from'node:child_process';
 const dir=path.dirname(import.meta.filename);let root=path.resolve(dir,'../..'),validate=false;
 for(let i=2;i<process.argv.length;i++){if(process.argv[i]==='--source-root'&&process.argv[i+1])root=path.resolve(process.argv[++i]);else if(process.argv[i]==='--validate-only')validate=true;else throw Error('Usage: run.sh [--source-root DIR] [--validate-only]');}
 const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-const catalog=JSON.parse(fs.readFileSync(dir+'/sources.json'));
+const catalog=readFixtureCatalog(dir+'/sources.json');
 if(catalog.version!==1)throw Error('catalog version');
 const pins={[dir+'/sources.json']:sha(dir+'/sources.json'),[dir+'/run.mjs']:sha(dir+'/run.mjs')},origins={};
 for(const row of catalog.inputs){const p=path.resolve(root,row.path);if(!p.startsWith(root+path.sep)||fs.realpathSync(p)!==p||sha(p)!==row.sha256)throw Error('source pin '+row.path);pins[p]=row.sha256;const name=path.basename(p);if(origins[name])throw Error('duplicate unit');origins[name]=p;}

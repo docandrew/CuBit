@@ -19,3 +19,5 @@ Sources, compiler, build profile, binary and logs are guarded in each receipt.
 `--validate-only` checks source/tool pins without building. These are hosted
 regressions; they do not claim hardware execution or a complete service proof.
 Previously accepted proofs are reused only while their source is unchanged.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

@@ -20,3 +20,5 @@ collector. `PROOF_STATUS.md` records the actual closure and open obligations.
 exclusion or denominator addition. Its unmodified compiled AML has
 MN00=0, ERRS=0, RMRC=3 in pinned ACPICA and CuBit checked/release observations.
 The packet receipts preserve its original source/AML hashes and exact runs.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Bounded hosted copy and invariant regressions; both profiles retain checks."""
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 from pathlib import Path
 import argparse
 import hashlib
@@ -16,7 +21,7 @@ args = ap.parse_args()
 root, output = args.root.resolve(), args.output.resolve()
 output.mkdir(parents=True, exist_ok=True)
 sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
-inputs = json.loads((here / 'sources.json').read_text())['inputs']
+inputs = read_fixture_catalog(here / 'sources.json')['inputs']
 
 def check_inputs():
     for rel, expected in inputs.items():

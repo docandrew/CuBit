@@ -1,7 +1,8 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import{spawnSync}from'node:child_process';
 const suite=import.meta.dirname,tree=path.resolve(suite,'../..'),sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');let mode='release',validate=false;
 for(let i=2;i<process.argv.length;i++){if(process.argv[i]==='--validate-only')validate=true;else if(process.argv[i]==='--mode'&&['checked','release'].includes(process.argv[++i]))mode=process.argv[i];else throw Error('Usage: run.sh [--mode checked|release] [--validate-only]');}
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json')),pins={[suite+'/sources.json']:sha(suite+'/sources.json')};
+const catalog=readFixtureCatalog(suite+'/sources.json'),pins={[suite+'/sources.json']:sha(suite+'/sources.json')};
 function regular(base,rel){if(path.isAbsolute(rel)||rel.split(/[\\/]/).some(p=>p==='..'||p===''))throw Error('Invalid input path');let p=base;for(const part of rel.split('/')){p+='/'+part;if(fs.lstatSync(p).isSymbolicLink())throw Error('Linked input');}if(!fs.lstatSync(p).isFile())throw Error('Nonregular input');return p;}
 for(const[base,rows]of [[tree,catalog.inputs],[suite,catalog.helpers]])for(const x of rows){const p=regular(base,x.path);if(!/^[0-9a-f]{64}$/.test(x.sha256)||sha(p)!==x.sha256)throw Error('Input mismatch '+p);pins[p]=x.sha256;}
 function verify(){for(const[p,h]of Object.entries(pins))if(sha(p)!==h)throw Error('Input drift '+p);}

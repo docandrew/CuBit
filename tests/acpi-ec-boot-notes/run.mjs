@@ -1,5 +1,6 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import {spawnSync} from 'node:child_process';
-const here=path.dirname(new URL(import.meta.url).pathname),root=path.resolve(here,'../..'),hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),catalog=JSON.parse(fs.readFileSync(here+'/sources.json'));
+const here=path.dirname(new URL(import.meta.url).pathname),root=path.resolve(here,'../..'),hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),catalog=readFixtureCatalog(here+'/sources.json');
 const pins={[here+'/sources.json']:hash(here+'/sources.json')},names=new Set();
 if(catalog.version!==1||catalog.inputs.length!==387||Object.keys(catalog.expected).length!==12)throw Error('catalog scope');
 for(const row of catalog.inputs){const p=path.resolve(root,row.path);if(!p.startsWith(root+'/')||fs.realpathSync(p)!==p||!fs.lstatSync(p).isFile()||hash(p)!==row.sha256||names.has(path.basename(p)))throw Error('source pin '+row.path);names.add(path.basename(p));pins[p]=row.sha256;}

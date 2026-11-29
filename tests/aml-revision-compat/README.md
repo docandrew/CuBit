@@ -17,3 +17,5 @@ correctness, full opcode execution, whole interpreter/service and native behavio
 are not established by this decoder contract. Existing pure decoder regressions
 pass789825checks/profile checked+release. The separate full original constantn64
 gate passes on this proposal; the original baseline failure is retained.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

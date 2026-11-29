@@ -75,3 +75,5 @@ Store may then report3012. Standalone extended statements use the same guarded
 report/completion protocol as ordinary expression statements. The actual
 changed recovery unit closes56checks including25RTE with0unproved;65unchanged
 helper checks are reused. Full interpreter AoRTE remains unfinished.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

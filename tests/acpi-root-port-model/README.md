@@ -21,3 +21,5 @@ Core and ACPICA must each match independent expected results, including the
 width-dependent all-ones boolean value. Core also checks zero retained results
 after every observation. Assertion-suppressed Core functional testing only;
 no new formal proof or native/hardware execution is claimed.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

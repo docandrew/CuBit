@@ -27,3 +27,5 @@ ACPICA uses 5s/128MiB/2MiB. These tests do not prove SPARK properties, execute
 the native service, validate real sleep sequencing or establish laptop
 shutdown. Actual native-instance semantic checks and coordinator native
 codegen/boot/hardware gates are separate.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

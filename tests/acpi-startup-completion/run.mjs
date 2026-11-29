@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -6,7 +7,7 @@ const suite=import.meta.dirname,root=path.resolve(suite,'../..');
 const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const args=process.argv.slice(2),validate=args.length===1&&args[0]==='--validate-only';
 if(args.length&&!validate)throw Error('Usage: run.sh [--validate-only]');
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json')),pins={[suite+'/sources.json']:hash(suite+'/sources.json')};
+const catalog=readFixtureCatalog(suite+'/sources.json'),pins={[suite+'/sources.json']:hash(suite+'/sources.json')};
 function input(rel){if(path.isAbsolute(rel)||rel.split('/').includes('..'))throw Error('Relative input required');const p=root+'/'+rel;for(let q=p;q!==root;q=path.dirname(q))if(fs.lstatSync(q).isSymbolicLink())throw Error('Linked input');if(!fs.statSync(p).isFile())throw Error('Regular input required');return p;}
 if(catalog.version!==1)throw Error('Catalog version');
 const listed=new Set();for(const row of catalog.inputs){if(listed.has(row.path))throw Error('Duplicate input');listed.add(row.path);const p=input(row.path);if(hash(p)!==row.sha256)throw Error('Input mismatch '+row.path);pins[p]=row.sha256;}

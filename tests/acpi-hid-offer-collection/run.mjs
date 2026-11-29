@@ -1,7 +1,8 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import{spawnSync}from'node:child_process';
 const suite=import.meta.dirname,root=path.resolve(suite,'../..'),hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const args=process.argv.slice(2),validate=args.length===1&&args[0]==='--validate-only';if(args.length&&!validate)throw Error('Usage: run.sh [--validate-only]');
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json')),pins={[suite+'/sources.json']:hash(suite+'/sources.json')},listed=new Set();if(catalog.version!==1)throw Error('Catalog version');
+const catalog=readFixtureCatalog(suite+'/sources.json'),pins={[suite+'/sources.json']:hash(suite+'/sources.json')},listed=new Set();if(catalog.version!==1)throw Error('Catalog version');
 function file(rel){if(path.isAbsolute(rel)||rel.split('/').includes('..'))throw Error('Relative input required');const p=root+'/'+rel;for(let q=p;q!==root;q=path.dirname(q))if(fs.lstatSync(q).isSymbolicLink())throw Error('Linked input');if(!fs.statSync(p).isFile())throw Error('Regular input required');return p;}
 for(const row of catalog.inputs){if(listed.has(row.path))throw Error('Duplicate input');listed.add(row.path);const p=file(row.path);if(hash(p)!==row.sha256)throw Error('Input mismatch '+row.path);pins[p]=row.sha256;}
 for(const dir of catalog.ada_directories)for(const n of fs.readdirSync(root+'/'+dir).filter(n=>/\.ad[bs]$/.test(n)))if(!listed.has(dir+'/'+n))throw Error('Unlisted Ada source '+dir+'/'+n);

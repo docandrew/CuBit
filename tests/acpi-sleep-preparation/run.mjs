@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -8,7 +9,7 @@ const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex
 const args=process.argv.slice(2),validate=args.length===1&&args[0]==='--validate-only';
 let reuse=null;
 if(args.length&&!validate){if(args.length!==2||args[0]!=='--reuse-build')throw Error('Usage: run.sh [--validate-only | --reuse-build ABS_RESULT]');reuse=args[1];if(!path.isAbsolute(reuse))throw Error('Absolute build result required');}
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json'));
+const catalog=readFixtureCatalog(suite+'/sources.json');
 const pins={[suite+'/sources.json']:hash(suite+'/sources.json')},listed=new Set(),selected=new Map();
 function file(rel){
   if(path.isAbsolute(rel)||rel.split('/').includes('..'))throw Error('Relative path required');
@@ -68,7 +69,7 @@ for(const[mode,body]of Object.entries(bodies))for(const width of[1,2]){
 }
 const project=out+'/test.gpr';fs.writeFileSync(project,'project Test is for Source_Dirs use("source");for Main use("preparation_tests.adb");for Object_Dir use"obj";for Exec_Dir use"bin";for Excluded_Source_Files use("acpi_service.ads");package Naming is for Spec("ACPI_Service") use"acpi_service_host.ads";end Naming;package Compiler is for Default_Switches("Ada") use("-O0","-gnatp","-gnat2022","-gnatwa","-gnatwe");end Compiler;end Test;\n');pins[project]=hash(project);
 if(reuse){
- const previous=JSON.parse(fs.readFileSync(reuse));
+ const previous=readFixtureCatalog(reuse);
  if(!previous.completed||!previous.runs.some(r=>r.label==='build'&&r.status===0&&!r.error&&!r.signal)||previous.runs.some(r=>r.status!==0||r.error||r.signal))throw Error('Build prerequisite');
  for(const[p,h]of Object.entries(previous.pins)){if(hash(p)!==h)throw Error('Build input drift');pins[p]=h;}
  for(const[n,rel]of selected)if(previous.pins[previous.out+'/source/'+n]!==hash(file(rel)))throw Error('Build source mismatch '+n);

@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import{batteryFixture}from'./battery-fixtures.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import{spawnSync}from'node:child_process';
 const d=import.meta.dirname;let tree=path.resolve(d,'../..'),validateOnly=false,realButtons=false;
@@ -13,7 +14,7 @@ if(realButtons){
  for(const n of ['acpi_backend_kernel_handles.ads','acpi_backend_kernel_handles.adb'])chosen.set(n,d+'/button-fixtures/'+n);
 }
 
-const catalog=JSON.parse(fs.readFileSync(d+'/sources.json'));pins[d+'/sources.json']=sha(d+'/sources.json');
+const catalog=readFixtureCatalog(d+'/sources.json');pins[d+'/sources.json']=sha(d+'/sources.json');
 for(const t of Object.values(catalog.tools)){if(sha(t.path)!==t.sha256)throw Error('Tool drift');pins[t.path]=t.sha256;}
 const listed=new Map();for(const[base,rows]of [[tree,catalog.inputs],[d,catalog.helpers]])for(const row of rows){if(path.isAbsolute(row.path)||row.path.split('/').includes('..'))throw Error('relative path');const p=base+'/'+row.path;if(fs.lstatSync(p).isSymbolicLink()||fs.realpathSync(p)!==p||sha(p)!==row.sha256)throw Error('source pin '+p);pins[p]=row.sha256;listed.set(p,row.sha256);}
 for(const p of chosen.values())if(!listed.has(p))throw Error('unlisted selected source '+p);

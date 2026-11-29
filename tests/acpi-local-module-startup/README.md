@@ -28,3 +28,5 @@ One low-priority worker, 180-second build, 30-second cases, 24-GiB address space
 thread stack. Logs and RESULT.json stay in a unique TMPDIR directory.
 
 The complete service/AML verification and native Lenovo bring-up remain open.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

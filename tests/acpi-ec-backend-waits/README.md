@@ -113,3 +113,5 @@ for this controller milestone. No new SPARK proof, native execution or hardware
 acceptance. Native backend launch, named-register provisioning, complete EC
 ownership/Global Lock, real clocks, receive/event draining and teardown remain
 independent integration obligations. The AML service remains snapshot-only.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

@@ -9,3 +9,5 @@ Integration tests cover ancestor-before-REG order, renamed bridge, earlier sibli
 Optional milestone: bash prove.sh proves the actual pure helper at capacities3 and16384 using SPARK levels1/2 and the included modular client. No assumed/skipped obligations allowed. Byte-stream parity is tested separately; observer/native startup/GPIO composition and whole-service correctness are not proved by this helper. Native SDK checked/release and native/hardware observations are separate evidence.
 
 Initializer observation now records same-Core scope/method identity and bounded copied path. Integration tests assert ancestor paths, renamed scopes and failure/overcharge prefix history. These adapter changes are hosted-tested and SDK-checked; the existing proof applies only to the unchanged pure count/digest history helper.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

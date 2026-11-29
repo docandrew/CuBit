@@ -27,3 +27,5 @@ Global frontend assertion has a separate minimal reproducer. This broader
 functional/AoRTE proof is incomplete, not one of the minor follow-up equalities.
 These tests establish no native execution, full AML or whole ASLTS conformance.
 Exact current receipts and limitations accompany the guarded packet.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

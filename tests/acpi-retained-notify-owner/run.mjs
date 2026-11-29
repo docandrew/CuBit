@@ -1,8 +1,9 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import{spawnSync}from'node:child_process';
 const suite=import.meta.dirname,tree=path.resolve(suite,'../..'),out=fs.mkdtempSync(process.env.TMPDIR+'/acpi-retained-notify-owner-'),hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),pins={},commands=[],counts={};
 const dirs=[suite,...['userspace/services/acpi','userspace/services/acpi/lib','userspace/services/acpi/backend','userspace/services/acpi/native-clock','userspace/services/acpi/power','userspace/services/acpi/lid','userspace/services/acpi/request-driver','userspace/services/acpi/resource-consumer','userspace/services/acpi/resource-data','shared/acpi','shared/firmware'].map(p=>tree+'/'+p)];
 if(process.env.TMPDIR!=='/home/doc/cubit-build-tmp')throw Error('Export TMPDIR before Nix');
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json'));pins[suite+'/sources.json']=hash(suite+'/sources.json');
+const catalog=readFixtureCatalog(suite+'/sources.json');pins[suite+'/sources.json']=hash(suite+'/sources.json');
 for(const[base,rows]of [[tree,catalog.inputs],[suite,catalog.helpers]])for(const row of rows){
  if(path.isAbsolute(row.path)||row.path.split('/').includes('..'))throw Error('relative source');
  const p=base+'/'+row.path;if(!fs.lstatSync(p).isFile()||fs.lstatSync(p).isSymbolicLink()||hash(p)!==row.sha256)throw Error('baseline '+p);pins[p]=row.sha256;

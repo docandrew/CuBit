@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Bounded hosted live-field Load checks; run inside the pinned Nix shell."""
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 import argparse, hashlib, json, os, re, subprocess, time
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--profile',choices=['checked','production','all'],default='all');p.add_argument('--output',type=Path,required=True);p.add_argument('--plan-only',action='store_true');a=p.parse_args()
-w=Path(__file__).resolve().parent;repo=w.parent.parent;plan=json.loads((w/'cases.json').read_text());profiles=['checked','production']if a.profile=='all'else[a.profile];selected=[{'profile':profile,**case}for profile in profiles for case in plan['cases']if profile not in case.get('skip_profiles',{})]
+w=Path(__file__).resolve().parent;repo=w.parent.parent;plan=read_fixture_catalog(w/'cases.json');profiles=['checked','production']if a.profile=='all'else[a.profile];selected=[{'profile':profile,**case}for profile in profiles for case in plan['cases']if profile not in case.get('skip_profiles',{})]
 if a.plan_only:
  print(json.dumps({'planned':len(selected),'cases':selected,'skips':[{'profile':profile,'case':case['name'],'reason':case['skip_profiles'][profile]}for profile in profiles for case in plan['cases']if profile in case.get('skip_profiles',{})]},indent=2));raise SystemExit(0)
 sha=lambda path:hashlib.sha256(Path(path).read_bytes()).hexdigest()
-pins=json.loads((w/'sources.json').read_text())
+pins=read_fixture_catalog(w/'sources.json')
 def verify():
  for x in pins['inputs']:assert sha(repo/x['path'])==x['sha256'],x['path']
  for x in pins['tools']:assert sha(x['path'])==x['sha256'],x['path']

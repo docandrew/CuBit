@@ -1,7 +1,8 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from'node:fs';import path from'node:path';import crypto from'node:crypto';import{spawnSync}from'node:child_process';
 const here=import.meta.dirname;let root=path.resolve(here,'../..'),validate=false;
 for(let i=2;i<process.argv.length;i++)if(process.argv[i]==='--validate-only')validate=true;else if(process.argv[i]==='--source-root'&&process.argv[i+1])root=path.resolve(process.argv[++i]);else throw Error('Usage: run.sh [--validate-only] [--source-root DIR]');
-const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),cp=here+'/sources.json',caseFile=here+'/cases.json',catalog=JSON.parse(fs.readFileSync(cp)),cases=JSON.parse(fs.readFileSync(caseFile));
+const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),cp=here+'/sources.json',caseFile=here+'/cases.json',catalog=readFixtureCatalog(cp),cases=readFixtureCatalog(caseFile);
 if(catalog.version!==1||cases.length!==48||cases.reduce((n,c)=>n+c.checks,0)!==640)throw Error('Catalog');
 const pins={[cp]:hash(cp),[caseFile]:hash(caseFile),[import.meta.filename]:hash(import.meta.filename)},selected=new Map();
 for(const row of catalog.inputs){

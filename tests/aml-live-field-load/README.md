@@ -31,3 +31,5 @@ No complete caller/GC absence-of-runtime-errors proof is claimed. Unchanged
 external byte-memory helper proof results are reused; namespace caller and whole
 GC ARO remain major open. Service and opt-in RC collector remain OFF. There is
 no explicit post-refusal re-invocation/held-root census check in these fixtures.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

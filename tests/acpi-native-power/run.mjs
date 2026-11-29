@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -7,7 +8,7 @@ const here=path.dirname(fileURLToPath(import.meta.url)), root=path.resolve(here,
 const validateOnly=process.argv.length===3&&process.argv[2]==='--validate-only';
 if(process.argv.length!==2&&!validateOnly)throw Error('Usage: run.sh [--validate-only]');
 const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-const catalogPath=here+'/sources.json', catalog=JSON.parse(fs.readFileSync(catalogPath));
+const catalogPath=here+'/sources.json', catalog=readFixtureCatalog(catalogPath);
 if(catalog.version!==1)throw Error('Source catalog version');
 const pins={[catalogPath]:sha(catalogPath)}, files=[], names=new Set();
 for(const e of catalog.inputs){

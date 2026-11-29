@@ -36,3 +36,5 @@ authorization or full caller ARO. New canonical coherence is a Ghost/type
 invariant; the existing operational Valid_Context guard is unchanged. Service
 and the opt-in collector remain OFF. See the guarded packet for exact source,
 commands, proof qualifications and matched CPU results.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

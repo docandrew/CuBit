@@ -1,7 +1,8 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import {spawnSync} from 'node:child_process';
 const d=import.meta.dirname,root=path.resolve(d,'../..'),hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 if(process.env.TMPDIR!=='/home/doc/cubit-build-tmp')throw Error('Export TMPDIR before Nix');
-const catalog=JSON.parse(fs.readFileSync(d+'/sources.json')),pins={[d+'/sources.json']:hash(d+'/sources.json')},runs=[];
+const catalog=readFixtureCatalog(d+'/sources.json'),pins={[d+'/sources.json']:hash(d+'/sources.json')},runs=[];
 const names=new Map();
 for(const [base,rows]of [[root,catalog.inputs],[d,catalog.helpers]])for(const r of rows){
  if(path.isAbsolute(r.path)||r.path.split('/').includes('..'))throw Error('relative path');

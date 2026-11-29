@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -12,7 +13,7 @@ for(let i=2;i<process.argv.length;i++){
  else if(process.argv[i]==='--profile'&&['all','checked','release'].includes(process.argv[i+1]))profileSelection=process.argv[++i];
  else throw Error('Usage: run.sh [--source-root DIR] [--validate-only] [--profile all|checked|release]');
 }
-const catalog=JSON.parse(fs.readFileSync(here+'/sources.json'));
+const catalog=readFixtureCatalog(here+'/sources.json');
 if(catalog.version!==1)throw Error('Catalog version');
 const pins={[here+'/sources.json']:sha(here+'/sources.json'),[here+'/run.mjs']:sha(here+'/run.mjs')};
 function checked(base,entry){

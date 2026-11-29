@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Actual CCL/ELF regression for the CMOS named ACPI hardware window."""
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 from pathlib import Path
 import argparse,json,hashlib,subprocess,tempfile,os,shutil,resource,time
 H=Path(__file__).resolve().parent;ROOT=H.parents[2]
 sha=lambda p:hashlib.sha256(Path(p).read_bytes()).hexdigest()
 a=argparse.ArgumentParser();a.add_argument('--root',type=Path,default=ROOT);a.add_argument('--output',type=Path);v=a.parse_args()
 if not os.environ.get('IN_NIX_SHELL'):raise SystemExit('Use pinned nix develop; export TMPDIR=/home/doc/cubit-build-tmp first')
-out=v.output.resolve() if v.output else Path(tempfile.mkdtemp(prefix='acpi-cmos-windows-',dir=os.environ['TMPDIR']));out.mkdir(parents=True,exist_ok=True);catalog=json.loads((H/'sources.json').read_text());pins={}
+out=v.output.resolve() if v.output else Path(tempfile.mkdtemp(prefix='acpi-cmos-windows-',dir=os.environ['TMPDIR']));out.mkdir(parents=True,exist_ok=True);catalog=read_fixture_catalog(H/'sources.json');pins={}
 for p,digest in catalog['inputs'].items():
  q=v.root/p
  if sha(q)!=digest:raise SystemExit('source drift: '+p)

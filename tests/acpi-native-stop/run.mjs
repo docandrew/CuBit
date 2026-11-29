@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -10,7 +11,7 @@ for(let i=2;i<process.argv.length;i++){
  else if(process.argv[i]==='--mode'&&['checked','release'].includes(process.argv[++i]))mode=process.argv[i];
  else throw Error('Usage: run.sh [--mode checked|release] [--validate-only]');
 }
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json')),pins={};
+const catalog=readFixtureCatalog(suite+'/sources.json'),pins={};
 for(const name of ['sources.json','run.mjs','run.sh'])pins[suite+'/'+name]=sha(suite+'/'+name);
 function regular(base,rel){
  if(path.isAbsolute(rel)||rel.split(/[\\/]/).some(p=>p==='..'||p===''))throw Error('Invalid source path');

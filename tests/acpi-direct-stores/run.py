@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Guarded hosted direct-store regressions; no native hardware execution."""
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, tempfile
 
@@ -10,7 +15,7 @@ ap.add_argument('--mode', choices=['checked', 'release'], default='release')
 ap.add_argument('--validate-only', action='store_true')
 args = ap.parse_args()
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
-catalog = json.loads((suite/'sources.json').read_text())
+catalog = read_fixture_catalog(suite/'sources.json')
 pins = {str(suite/'sources.json'): sha(suite/'sources.json')}
 files = {}
 for row in catalog['inputs']:

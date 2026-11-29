@@ -31,3 +31,5 @@ After the candidate native services/image are staged, export
 the real guarded handler read and a distinct AML field-dispatch trace logged
 after its field scope closes. The direct handler probe cannot emit that AML
 trace. A handler-only log fails the expanded gate. Laptop evidence is separate.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

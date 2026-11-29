@@ -24,3 +24,5 @@ This test does not claim exact ACPICA error-number parity.
 
 These are new diagnostic regressions, not additional ASLTS passes. They do not provide general `_ERR`
 continuation, authenticated table teardown, native execution, or proof of the full interpreter.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

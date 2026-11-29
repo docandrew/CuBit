@@ -70,3 +70,5 @@ firmware state. Native launcher handoff and revalidation, backend admission,
 event enrollment, hardware behavior and full SPARK proof remain unfinished.
 
 One-service update: the actual coordinator detection body calls ACPI_One_Service.Root.Evaluation. The hosted acpi_one_service.ads fixture models those callbacks with the real Core for synthetic no-Field AML. It does not model native hardware/cache/lease/owner lifecycle. Removed native facade files are no longer required. Whole-Core functionality uses release -O0 -gnatp only; native checked/release semantic binding is separate. No new proof or native/hardware execution is claimed.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

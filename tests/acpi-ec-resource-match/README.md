@@ -61,3 +61,5 @@ because it is absent from the current tree. No old runtime body is restored.
 Source-directory candidates exceed the actual compiled closure; hash coverage
 does not establish execution or proof. The historical proof section above
 describes its retained milestone; this refresh runs no proof.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

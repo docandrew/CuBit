@@ -117,3 +117,5 @@ One-service update: the actual coordinator detection body calls ACPI_One_Service
 Known ordinary battery observation failures are counted and do not suppress later batteries. Each failed bundle remains empty; presence changes discard it. Battery_Search_Failed distinguishes a failed identity search from completed enumeration with ordinary errors. Cleanup/provider uncertainty, Fatal, fuel and battery-count limits still stop the pass. Startup completion accepts Battery_Failed only with a positive failure count and exact sampled/absent/failed accounting; interrupted or inconsistent scans remain incomplete.
 
 Fresh current hosted cases cover bad-first/good-second, good-first/bad-second, both invalid, changed presence, failed search after a bad battery, and fatal/limit boundaries in both AML widths. Exact production report specs are used by the completion adapter tests. No native execution, hardware validation or new formal proof is implied.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

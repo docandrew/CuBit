@@ -35,3 +35,5 @@ Checked mode enables assertions and overflow checks for the test main, endpoint,
 Serving_State and both selected server units; inherited AML/Namespace units use
 -gnatp. Release suppresses checks throughout. This is hosted regression evidence,
 not full native Main startup/shutdown, hardware validation or a new SPARK proof.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

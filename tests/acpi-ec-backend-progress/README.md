@@ -90,3 +90,5 @@ Its246-source actual-runtime semantic gate covers the changed dispatcher and
 real clock callback. Earlier native-semantics records remain historical snapshots
 for that dispatcher; no old hash record is relabeled as current. No new proof,
 native launch,hardware execution or recovery reset is claimed.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Build the labelled copied owner profile from verified private source bytes."""
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 from pathlib import Path, PurePosixPath
 import argparse,hashlib,json,shutil,subprocess
 
@@ -25,7 +30,7 @@ for name in ['gprbuild','gcc','timeout']:
 key=sha(json.dumps(dict(catalog_sha256=sha(catalog_bytes),builder_sha256=sha(Path(__file__).read_bytes()),tools=tools,flags=catalog['flags']),sort_keys=True).encode())
 out=args.output.resolve()/key;receipt=out/'BUILD.json';binary=out/'bin/aslts_corpus_runner'
 if receipt.exists():
-    prior=json.loads(receipt.read_text())
+    prior=read_fixture_catalog(receipt)
     if prior['returncode']==0 and binary.exists() and sha(binary.read_bytes())==prior['binary_sha256']:
         print(binary);raise SystemExit(0)
     raise SystemExit('Prior failed or changed build retained at '+str(out)+'; no automatic retry')

@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -7,7 +8,7 @@ const suite=import.meta.dirname,root=path.resolve(suite,'../..');
 const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const args=process.argv.slice(2),validate=args.length===1&&args[0]==='--validate-only';
 if(args.length&&!validate)throw Error('Usage: run.sh [--validate-only]');
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json'));
+const catalog=readFixtureCatalog(suite+'/sources.json');
 const pins={[suite+'/sources.json']:hash(suite+'/sources.json')},listed=new Set(),selected=new Map();
 function file(rel){
   if(path.isAbsolute(rel)||rel.split('/').includes('..'))throw Error('Relative path required');

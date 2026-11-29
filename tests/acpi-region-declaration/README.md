@@ -16,3 +16,5 @@ address space24GiB, stack128MiB. No native output, image, device access or lock.
 Pair this gate with the full saved-firmware device-initialization replay in
 tests/aml-laptop-replay for every ACPI/driver packet. These predicate checks do
 not replace the real initialization walker and exact EC0._REG/SANV/LIDS replay.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

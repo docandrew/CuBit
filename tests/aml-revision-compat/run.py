@@ -1,6 +1,11 @@
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 from pathlib import Path
 import json,hashlib,subprocess,os,shutil,tempfile,sys
-suite=Path(__file__).resolve().parent;root=suite.parents[1];sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();catalog=json.loads((suite/'sources.json').read_text());pins={str(root/p):h for p,h in catalog['inputs'].items()};pins.update({str(p):sha(p)for p in [Path(__file__),suite/'sources.json',suite/'run.sh']})
+suite=Path(__file__).resolve().parent;root=suite.parents[1];sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();catalog=read_fixture_catalog(suite/'sources.json');pins={str(root/p):h for p,h in catalog['inputs'].items()};pins.update({str(p):sha(p)for p in [Path(__file__),suite/'sources.json',suite/'run.sh']})
 def verify():
  for p,h in pins.items():assert sha(Path(p))==h,p
 for name in ['gnatprove','gprbuild']:
@@ -19,7 +24,7 @@ def run(label,args,seconds,env=None):
 # is for edited proof inputs or an operator-requested new proof run.
 proof_project=out/'proof.gpr';proof_project.write_text('project Proof is\n for Source_Dirs use ("'+str(root/'userspace/services/acpi/lib')+'","'+str(root/'shared/firmware')+'"); for Object_Dir use external("ACPI_REVISION_PROOF_OBJECTS"); package Compiler is for Default_Switches("Ada")use("-gnat2022");end Compiler;\nend Proof;\n')
 for level in ([1,2] if sys.argv[1:]==['--prove'] else []):
- obj=out/('proof-'+str(level));env={**os.environ,'ACPI_REVISION_PROOF_OBJECTS':str(obj)};run('proof-'+str(level),['gnatprove','-P',proof_project,'-u','aml_decode.adb','--limit-subp=aml_decode.adb:6','--mode=all','--level='+str(level),'--timeout=5','--prover=cvc5','-j2','--report=all','--checks-as-errors=on'],180,env);p=obj/'gnatprove/aml_decode.spark';d=json.loads(p.read_text());assert d['stop_reason']=='STOP_REASON_NONE'and set(d['spark'].values())=={'all'};assert not d['pragma_assume']and not d['skip_proof']and not d['skip_flow_proof'];entity=next(int(k)for k,v in d['entities'].items()if v['name']=='AML_Decode.Read_Integer');assert len(d['flow'])==1 and len(d['proof'])==17 and all(x['severity']=='info'and x['entity']==entity for x in d['flow']+d['proof']);claims=[]
+ obj=out/('proof-'+str(level));env={**os.environ,'ACPI_REVISION_PROOF_OBJECTS':str(obj)};run('proof-'+str(level),['gnatprove','-P',proof_project,'-u','aml_decode.adb','--limit-subp=aml_decode.adb:6','--mode=all','--level='+str(level),'--timeout=5','--prover=cvc5','-j2','--report=all','--checks-as-errors=on'],180,env);p=obj/'gnatprove/aml_decode.spark';d=read_fixture_catalog(p);assert d['stop_reason']=='STOP_REASON_NONE'and set(d['spark'].values())=={'all'};assert not d['pragma_assume']and not d['skip_proof']and not d['skip_flow_proof'];entity=next(int(k)for k,v in d['entities'].items()if v['name']=='AML_Decode.Read_Integer');assert len(d['flow'])==1 and len(d['proof'])==17 and all(x['severity']=='info'and x['entity']==entity for x in d['flow']+d['proof']);claims=[]
  for claim in d['assumptions']:
   for q in claim['assumptions']:
    e=next(v for k,v in d['entities'].items()if int(k)==q['arg']);assert e['name']=='Interfaces.Shift_Left'and q['predicate']in ['CLAIM_EFFECTS','CLAIM_AORTE'];claims.append(q['predicate'])

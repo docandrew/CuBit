@@ -30,3 +30,5 @@ independent. Completion follows Event_Domain.Start/Configure; runtime GPIO/AML
 register arbitration remains a separate integration obligation.
 
 Unavailable optional EC support in a safely live event domain classifies as completed with errors; non-live or recovery-required startup remains incomplete or failed. The policy enumerates all eight live/absent/recovery combinations. Client cases 41 and 52 use the canonical `Ran_To_End` contract: `Completed_With_Errors` can receive a valid completion receipt, including a positive launch count, while positive counts still retain the owner. These checks do not establish physical quiescence or authorize retirement of other owners.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

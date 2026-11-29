@@ -168,3 +168,5 @@ No new SPARK proof,native/kernel/runtime/launcher/default startup change or
 hardware acceptance. Native admitted source roles,transport,lifetime and full
 verified interpreter/service remain unfinished. Historical proof/runtime
 records are not renewed by source-registration updates.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

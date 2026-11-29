@@ -1,7 +1,8 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import{spawnSync}from'node:child_process';
 const d=import.meta.dirname;let tree=path.resolve(d,'../..'),validateOnly=false;
 for(let i=2;i<process.argv.length;i++){if(process.argv[i]==='--validate-only')validateOnly=true;else if(process.argv[i]==='--source-root'&&process.argv[i+1])tree=path.resolve(process.argv[++i]);else throw Error('Usage: run.sh [--source-root DIR] [--validate-only]');}
-const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),pins={},runs=[],counts={},sources=new Map(),catalog=JSON.parse(fs.readFileSync(d+'/sources.json'));pins[d+'/sources.json']=sha(d+'/sources.json');
+const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),pins={},runs=[],counts={},sources=new Map(),catalog=readFixtureCatalog(d+'/sources.json');pins[d+'/sources.json']=sha(d+'/sources.json');
 for(const[base,rows]of [[tree,catalog.inputs],[d,catalog.helpers]])for(const row of rows){if(path.isAbsolute(row.path)||row.path.split('/').includes('..'))throw Error('relative input');const p=base+'/'+row.path;if(fs.realpathSync(p)!==p||fs.lstatSync(p).isSymbolicLink()||sha(p)!==row.sha256)throw Error('source pin '+p);pins[p]=row.sha256;if(/\.ad[bs]$/.test(p)){const name=path.basename(p);if(sources.has(name))throw Error('duplicate unit '+name);sources.set(name,p);}}
 if(validateOnly){console.log(JSON.stringify({validated:true,inputs:catalog.inputs.length,helpers:catalog.helpers.length,executed:false}));process.exit(0);}if(process.env.TMPDIR!=='/home/doc/cubit-build-tmp')throw Error('Export TMPDIR before Nix');
 const out=fs.mkdtempSync(process.env.TMPDIR+'/binding-runtime-capacity-');fs.mkdirSync(out+'/source');for(const[n,p]of sources){pins[p]=sha(p);fs.copyFileSync(p,out+'/source/'+n);pins[out+'/source/'+n]=sha(out+'/source/'+n);}

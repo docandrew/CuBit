@@ -12,3 +12,5 @@ Cases include normal/absent-family publication, early/foreign/stop refusal, bloc
 Native wiring must use the EXACT same Core/runtime child, actual source/loss/overflow/dependency health, and the same microsecond clock domain as the runtime/Field window owner. The SDK fixture deliberately refuses clock/source health and performs no activation. Stop does not cancel work, release backing or prove native retirement. No new SPARK proof, native event-loop execution, hardware test or battery/HID event-owner port is claimed.
 
 ACPICA with repair disabled matches16 typed integer results across four executions and the relative Notify-handler count (self-notifying fixture twice the baseline). This validates AML fixture behavior, not the event policy. Raw tool diagnostics remain in logs.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

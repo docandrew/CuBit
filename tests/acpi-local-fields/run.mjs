@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -24,7 +25,7 @@ function inside(base,rel){
   while(parent!==base){if(fs.lstatSync(parent).isSymbolicLink())throw Error('Linked input parent '+parent);parent=path.dirname(parent);}
   regular(p);return p;
 }
-const catalogPath=here+'/sources.json',catalog=JSON.parse(fs.readFileSync(catalogPath));
+const catalogPath=here+'/sources.json',catalog=readFixtureCatalog(catalogPath);
 if(catalog.version!==1||!Array.isArray(catalog.inputs)||!Array.isArray(catalog.helpers))throw Error('Source catalog');
 const pins={[catalogPath]:sha(catalogPath),[here+'/run.mjs']:sha(here+'/run.mjs'),[here+'/run.sh']:sha(here+'/run.sh')};
 const sources=new Map(),seenPaths=new Set();
@@ -125,7 +126,7 @@ if(withProof){
     run('proof-L'+level,[prover,'-P',p,'-u','local_scope_proof.adb','aml_field_layout.adb','aml_register_views.adb','aml_field_plans.adb','--mode=prove','--level='+level,'--timeout=10','--prover=cvc5,z3','--report=all','-j1'],180);
     const files=[];
     for(const name of ['local_scope_proof','aml_field_layout','aml_register_views','aml_field_plans']){
-      const f=out+'/proof-obj/gnatprove/'+name+'.spark',s=JSON.parse(fs.readFileSync(f));
+      const f=out+'/proof-obj/gnatprove/'+name+'.spark',s=readFixtureCatalog(f);
       const skipped=(s.skip_flow_proof?.length??0)+(s.skip_proof?.length??0),assume=s.pragma_assume?.length??0;
       if(s.progress!=='PROGRESS_PROOF'||s.stop_reason!=='STOP_REASON_NONE'||skipped||assume||[...s.flow,...s.proof].some(x=>x.severity!=='info'))throw Error('Unresolved selected proof '+name);
       const copy=out+'/L'+level+'-'+name+'.spark';fs.copyFileSync(f,copy);pins[copy]=sha(copy);

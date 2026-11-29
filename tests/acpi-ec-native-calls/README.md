@@ -66,3 +66,5 @@ The adapter belongs in a separate privileged EC backend. Native admission and
 protocol ownership,launch/endpoint publication,clock conversion,event scheduling,
 GlobalLock,whole-Field Lock and SCI/GPE/_REG integration remain unfinished.
 Neither hosted tests nor semantic checks are a SPARK proof or native execution.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

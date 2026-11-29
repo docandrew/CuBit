@@ -36,3 +36,5 @@ The bounded runtime _ERR owner adds three concrete source-body selections (excep
 The request metrics mapping also includes explicit runtime-exception class45; existing wire values0..44 and packet layout are unchanged.
 
 Startup diagnostic status names explicitly distinguish RUNTIME_EXCEPTION.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Pinned ASLTS runtime census. Original sources are copied, never edited."""
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 import argparse, collections, concurrent.futures, hashlib, json, os, pathlib, re, resource, shlex, shutil, subprocess, time
 P=pathlib.Path
 HERE=P(__file__).resolve().parent
@@ -24,18 +29,18 @@ def line(s): return 'ASLTS '+' '.join(k+'='+str(v) for k,v in s['counts'].items(
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--upstream',type=P,required=True);ap.add_argument('--output',type=P,required=True);ap.add_argument('--runner',type=P,required=True);ap.add_argument('--iasl',type=P,required=True);ap.add_argument('--jobs',type=int,choices=(1,2),default=2);ap.add_argument('--case-timeout',type=float,default=12);ap.add_argument('--wall-seconds',type=float,default=1200);ap.add_argument('--limit',type=int);ap.add_argument('--select',help='optional source regex for harness admission only');ap.add_argument('--rerun',action='store_true');ap.add_argument('--compat-6141',action='store_true');ap.add_argument('--source-cache',type=P);ap.add_argument('--reuse-runtime',type=P,action='append',default=[]);a=ap.parse_args()
  a.upstream=a.upstream.resolve();a.output=a.output.resolve();a.runner=a.runner.resolve();a.iasl=a.iasl.resolve();a.output.mkdir(parents=True,exist_ok=True)
- catalog=json.loads((HERE/'sources.json').read_text());assert sha(a.iasl)==catalog['tools']['iasl']['sha256'],'pinned iasl drift'
- aggregate_data=json.loads((HERE/'aggregate-flags.json').read_text());aggregate_map={r['source']:r for r in aggregate_data['rows']}
+ catalog=read_fixture_catalog(HERE/'sources.json');assert sha(a.iasl)==catalog['tools']['iasl']['sha256'],'pinned iasl drift'
+ aggregate_data=read_fixture_catalog(HERE/'aggregate-flags.json');aggregate_map={r['source']:r for r in aggregate_data['rows']}
  for entry in aggregate_data['aggregate_evidence']:
   if sha(a.upstream/entry['makefile'])!=entry['makefile_sha256']:raise SystemExit('aggregate Makefile drift')
- inventory=json.loads((HERE/'upstream.json').read_text());tools=dict(runner=dict(path=str(a.runner),sha256=sha(a.runner)),iasl=dict(path=str(a.iasl),sha256=sha(a.iasl)));key=hashlib.sha256(json.dumps(dict(inventory=sha(HERE/'upstream.json'),harness=sha(__file__),aggregate_map=sha(HERE/'aggregate-flags.json'),tools=tools,case_timeout=a.case_timeout,common_flags=['-of','-cr','-vs'],compat_6141=a.compat_6141,source_cache=str(a.source_cache.resolve()) if a.source_cache else None),sort_keys=True).encode()).hexdigest()
+ inventory=read_fixture_catalog(HERE/'upstream.json');tools=dict(runner=dict(path=str(a.runner),sha256=sha(a.runner)),iasl=dict(path=str(a.iasl),sha256=sha(a.iasl)));key=hashlib.sha256(json.dumps(dict(inventory=sha(HERE/'upstream.json'),harness=sha(__file__),aggregate_map=sha(HERE/'aggregate-flags.json'),tools=tools,case_timeout=a.case_timeout,common_flags=['-of','-cr','-vs'],compat_6141=a.compat_6141,source_cache=str(a.source_cache.resolve()) if a.source_cache else None),sort_keys=True).encode()).hexdigest()
  sources=inventory['source_files'];sources={r['path']:r['sha256'] for r in sources} if isinstance(sources,list) else sources
  for p,h in sources.items():
   if sha(a.upstream/p)!=h: raise SystemExit('upstream source drift: '+p)
  save(a.output/'INPUTS.json',dict(cache_key=key,upstream_commit=inventory['commit'],source_files=len(sources),source_manifest_sha256=sha(HERE/'upstream.json'),tools=tools,case_timeout=a.case_timeout,common_flags=['-of','-cr','-vs'],compat_6141=a.compat_6141,profile='release -O1 -gnatp; hosted only',proofs='unchanged packages reused; no proof run',runtime_limits=dict(address_space_bytes=25769803776,stack_bytes=134217728)))
  runtime_candidates={}
  for aggregate in a.reuse_runtime:
-  prior=json.loads(aggregate.read_text());inputs=json.loads((aggregate.parent/'INPUTS.json').read_text())
+  prior=read_fixture_catalog(aggregate);inputs=read_fixture_catalog(aggregate.parent/'INPUTS.json')
   if inputs['tools']['runner']['sha256']!=tools['runner']['sha256'] or inputs['case_timeout']!=a.case_timeout:raise SystemExit('runtime reuse input mismatch: '+str(aggregate))
   for candidate in prior['cases']:
    if candidate.get('runtime') and candidate.get('aml_sha256') and candidate['status'] in STATUSES[:-1]:
@@ -56,7 +61,7 @@ def main():
   for mode,flags in inventory['modes'].items():
    ident=hashlib.sha256((entry['path']+'@'+mode).encode()).hexdigest()[:16];folder=a.output/'cases'/ident;folder.mkdir(parents=True,exist_ok=True);receipt=folder/'RESULT.json';row=dict(id=ident,source=entry['path'],source_sha256=entry['sha256'],mode=mode,status='NOT_RUN',cache_key=key,receipt=str(receipt))
    if receipt.exists() and not a.rerun:
-    old=json.loads(receipt.read_text())
+    old=read_fixture_catalog(receipt)
     if old.get('cache_key')==key:row=old
    rows.append(row)
  def run_case(row):
@@ -105,7 +110,7 @@ def main():
    if prior['source_sha256']==row['source_sha256'] and prior['aml_sha256']==row['aml_sha256']:
     receipt=P(prior['receipt']);log=P(prior['runtime']['log'])
     if not receipt.is_file() or not log.is_file():raise RuntimeError('missing runtime reuse evidence')
-    if json.loads(receipt.read_text())!=prior:raise RuntimeError('runtime receipt drift')
+    if read_fixture_catalog(receipt)!=prior:raise RuntimeError('runtime receipt drift')
     row['runtime_reuse']=dict(receipt=str(receipt),receipt_sha256=sha(receipt),log_sha256=sha(log),reason='same source/AML/runner hashes and runtime timeout; explicitly reused, not freshly executed')
     extra_result=dict(runtime=prior['runtime'])
     if 'result' in prior:extra_result['result']=prior['result']

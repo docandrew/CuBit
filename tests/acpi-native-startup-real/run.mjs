@@ -1,9 +1,10 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import{spawnSync}from'node:child_process';
 const here=import.meta.dirname;let root=path.resolve(here,'../..'),validate=false;
 for(let i=2;i<process.argv.length;i++)if(process.argv[i]==='--validate-only')validate=true;else if(process.argv[i]==='--source-root'&&process.argv[i+1])root=path.resolve(process.argv[++i]);else throw Error('Usage: run.sh [--validate-only] [--source-root DIR]');
 const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 function file(rel){if(path.isAbsolute(rel)||rel.split('/').includes('..'))throw Error('Relative source required');const p=root+'/'+rel;for(let q=p;q!==root;q=path.dirname(q))if(fs.lstatSync(q).isSymbolicLink())throw Error('Linked source');if(!fs.statSync(p).isFile())throw Error('Regular source required');return p;}
-const catalogPath=here+'/sources.json',casesPath=here+'/cases.json',catalog=JSON.parse(fs.readFileSync(catalogPath)),cases=JSON.parse(fs.readFileSync(casesPath));
+const catalogPath=here+'/sources.json',casesPath=here+'/cases.json',catalog=readFixtureCatalog(catalogPath),cases=readFixtureCatalog(casesPath);
 if(catalog.version!==1||cases.filter(c=>!c.supplemental).length!==88||cases.filter(c=>c.supplemental).length!==2||cases.reduce((n,c)=>n+c.checks,0)!==1726)throw Error('Case inventory');
 const pins={[catalogPath]:hash(catalogPath),[casesPath]:hash(casesPath),[import.meta.filename]:hash(import.meta.filename)},selected=new Map();
 for(const row of catalog.inputs){const p=file(row.path);if(hash(p)!==row.sha256)throw Error('Source drift '+row.path);pins[p]=row.sha256;if(row.kind==='ada'){const n=path.basename(p);if(selected.has(n))throw Error('Duplicate source '+n);selected.set(n,p);}else if(row.kind!=='metadata')throw Error('Input kind');}

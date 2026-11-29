@@ -31,3 +31,5 @@ metadata. It is not the full Native_Instance startup suite and does not replace
 its legacy 88-case port. CCL native component/manifest/SDK checks and actual
 service link, IPC, QEMU and Lenovo acceptance are separate gates. No native or
 hardware result is claimed here.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

@@ -1,5 +1,6 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';
-const here=path.dirname(fileURLToPath(import.meta.url)),root=path.resolve(here,'../..'),sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),catalog=JSON.parse(fs.readFileSync(here+'/sources.json')),pins={},runs=[],counts={};
+const here=path.dirname(fileURLToPath(import.meta.url)),root=path.resolve(here,'../..'),sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),catalog=readFixtureCatalog(here+'/sources.json'),pins={},runs=[],counts={};
 pins[here+'/sources.json']=sha(here+'/sources.json');
 function input(rel){if(path.isAbsolute(rel)||rel.split(/[\\/]/).includes('..'))throw Error('invalid path');const p=root+'/'+rel;let q=p;while(q!==root){if(fs.lstatSync(q).isSymbolicLink())throw Error('linked input');q=path.dirname(q);}if(!fs.lstatSync(p).isFile())throw Error('nonregular input');return p;}
 if(catalog.version!==1||catalog.cases.length!==15||new Set(catalog.cases).size!==15)throw Error('catalog');

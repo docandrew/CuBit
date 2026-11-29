@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Build a pinned Linux-hosted Unload regression profile in private outputs."""
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 from pathlib import Path, PurePosixPath
 import argparse
 import hashlib
@@ -39,7 +44,7 @@ def build_profile(root, output, mode):
     binary = folder/'bin/unload_method_probe'
     if folder.exists():
         if receipt.exists():
-            old = json.loads(receipt.read_text())
+            old = read_fixture_catalog(receipt)
             if old['exit'] == 0 and binary.exists() and sha(binary.read_bytes()) == old['binary_sha256']:
                 return old
         raise ValueError('Prior incomplete/failed build retained: '+str(folder))

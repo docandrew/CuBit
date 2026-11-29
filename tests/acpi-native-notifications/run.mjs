@@ -1,7 +1,8 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';
 const here=path.dirname(fileURLToPath(import.meta.url)),root=path.resolve(here,'../..'),sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),validate=process.argv.length===3&&process.argv[2]==='--validate-only';
 if(process.argv.length!==2&&!validate)throw Error('Usage: run.sh [--validate-only]');
-const catalog=JSON.parse(fs.readFileSync(here+'/sources.json')),pins={},files=[],names=new Set(),runs=[],counts={};pins[here+'/sources.json']=sha(here+'/sources.json');
+const catalog=readFixtureCatalog(here+'/sources.json'),pins={},files=[],names=new Set(),runs=[],counts={};pins[here+'/sources.json']=sha(here+'/sources.json');
 if(catalog.version!==1||catalog.cases.length!==26||new Set(catalog.cases).size!==26)throw Error('case inventory');
 function input(rel){if(path.isAbsolute(rel)||rel.split(/[\\/]/).includes('..'))throw Error('invalid path');const p=root+'/'+rel;let q=p;while(q!==root){if(fs.lstatSync(q).isSymbolicLink())throw Error('linked input');q=path.dirname(q);}if(!fs.lstatSync(p).isFile())throw Error('nonregular input');return p;}
 for(const r of catalog.inputs){const p=input(r.path);if(sha(p)!==r.sha256)throw Error('input mismatch '+r.path);pins[p]=r.sha256;if(r.kind==='ada'){const name=path.basename(p);if(names.has(name)||!/\.ad[bs]$/.test(name))throw Error('ambiguous unit');names.add(name);files.push({path:p,name});}}

@@ -1,10 +1,11 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 const here=import.meta.dirname,sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),arg=process.argv[2];
 if(process.argv.length!==3||!path.isAbsolute(arg)||fs.realpathSync(arg)!==arg)throw Error('Usage: node general-oracle.mjs ABS_RESULT_JSON');
-const r=JSON.parse(fs.readFileSync(arg)),catalog=JSON.parse(fs.readFileSync(here+'/sources.json')),tool=catalog.tools.acpiexec,commands='execute _GPE._L09; evaluate DREG',expected=['1','2','34'],runs=[];
+const r=readFixtureCatalog(arg),catalog=readFixtureCatalog(here+'/sources.json'),tool=catalog.tools.acpiexec,commands='execute _GPE._L09; evaluate DREG',expected=['1','2','34'],runs=[];
 if(!r.accepted||r.nativeExecuted||arg!==r.out+'/RESULT.json'||Object.keys(r.counts).length!==36)throw Error('Current hosted prerequisite missing');
 const self=catalog.helpers.find(x=>x.path==='general-oracle.mjs');if(!self||sha(import.meta.filename)!==self.sha256||sha(tool.path)!==tool.sha256||r.pins[tool.path]!==tool.sha256)throw Error('Oracle/tool pin mismatch');
 const out=fs.mkdtempSync(r.out+'/general-oracle-');

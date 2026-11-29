@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -17,7 +18,7 @@ function inside(base,rel){
   let q=p;while(q!==base){if(fs.lstatSync(q).isSymbolicLink())throw Error('linked input '+q);q=path.dirname(q);}
   if(!fs.lstatSync(p).isFile())throw Error('not regular '+p);return p;
 }
-const catalog=JSON.parse(fs.readFileSync(here+'/sources.json'));
+const catalog=readFixtureCatalog(here+'/sources.json');
 if(catalog.version!==1)throw Error('catalog version');
 pins[here+'/sources.json']=sha(here+'/sources.json');
 for(const [base,rows] of [[root,catalog.inputs],[here,catalog.helpers]])for(const r of rows){

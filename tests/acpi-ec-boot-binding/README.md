@@ -55,3 +55,5 @@ https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html#embedded
 SPARK_Mode source is not a proof result. No new proof,native execution or physical
 hardware acceptance is claimed. The full verified interpreter/service remains
 unfinished. This helper is not attached to native startup or a hardware provider.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

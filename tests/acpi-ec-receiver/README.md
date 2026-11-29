@@ -85,3 +85,5 @@ Cases include upper sender bits,altered controller/epoch/token/number,repeated
 receipt,an unclaimed duplicate,and confirmation beside sticky Field uncertainty
 and hardware recovery. Fixture bytes unchanged from the prior ACPICA reference.
 No new proof,native execution,physical hardware or native event endpoint claim.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

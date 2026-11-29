@@ -39,3 +39,5 @@ No new proof, native execution or hardware acceptance is claimed. The separate
 native API/startup harnesses check the integration call site. Early provider
 installation before module AML/root _INI remains unfinished. This suite is not
 yet registered in global test groups; run it explicitly.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

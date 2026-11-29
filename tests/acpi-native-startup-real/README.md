@@ -7,3 +7,5 @@ The suite retains all88 original startup cases (both AML widths and both logger 
 Scripted discovery flags retain no real probe handles; these tests do not prove their lifetime or real pending cleanup. Hosted terminal exceptions are not native last-chance execution. Whole-Core functionality uses O0/gnatp with warnings retained. No native execution, hardware validation or whole-service proof is claimed.
 
 ACPICA comparisons use the exact exported DSDTs and copied Fatal records. Initializer aborts and low32 OSL argument projection are explicit; cache-tracking exit diagnostics remain recorded. Module-level delays are an open loading-effects limitation.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

@@ -17,3 +17,5 @@ contract-violating owner is not isolated. Suspended consumers retain receipt
 routing, hide partial data and never retry collection. Native integration emits
 copied method/access/execution/collection diagnostics so a laptop refusal can
 be attributed without another AML call or register read.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

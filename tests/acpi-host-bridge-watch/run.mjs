@@ -1,7 +1,8 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import {spawnSync} from 'node:child_process';
 const suite=import.meta.dirname;let tree=path.resolve(suite,'../..'),mode='release',validate=false;
 for(let i=2;i<process.argv.length;i++){const a=process.argv[i];if(a==='--source-root')tree=path.resolve(process.argv[++i]);else if(a==='--mode'&&['release','checked'].includes(process.argv[i+1]))mode=process.argv[++i];else if(a==='--validate-only')validate=true;else throw Error('Usage: run.sh [--source-root TREE] [--mode release|checked] [--validate-only]');}
-const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),catalog=JSON.parse(fs.readFileSync(suite+'/sources.json')),pins={[suite+'/sources.json']:hash(suite+'/sources.json')};
+const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),catalog=readFixtureCatalog(suite+'/sources.json'),pins={[suite+'/sources.json']:hash(suite+'/sources.json')};
 function input(base,rel){if(path.isAbsolute(rel)||rel.split(/[\\/]/).some(x=>x===''||x==='..'))throw Error('Invalid input '+rel);let p=base;for(const part of rel.split('/')){p+='/'+part;if(fs.lstatSync(p).isSymbolicLink())throw Error('Linked input '+p);}if(!fs.statSync(p).isFile())throw Error('Nonregular input');return p;}
 const inputs=[];for(const [base,rows]of [[tree,catalog.inputs],[suite,catalog.helpers],[suite,catalog.fixtures]])for(const row of rows){const p=input(base,row.path);if(!/^[a-f0-9]{64}$/.test(row.sha256)||hash(p)!==row.sha256)throw Error('Input drift '+p);pins[p]=row.sha256;inputs.push({path:p,name:path.basename(p)});}
 for(const name of ['run.mjs','run.sh','README.md'])pins[suite+'/'+name]=hash(suite+'/'+name);

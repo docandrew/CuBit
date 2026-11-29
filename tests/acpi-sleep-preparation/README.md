@@ -27,3 +27,5 @@ No native runtime window, power-manager wire, register IO or hardware execution.
 The generic's trusted callback must preserve Core/catalog/retained ownership and
 the budget, without reset/reentry or deadline renewal. Native activation requires
 an admitted finite owner runtime window. Method completion is not power-off readiness.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

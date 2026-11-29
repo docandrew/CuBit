@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -11,7 +12,7 @@ function save(accepted=false,error=null){fs.writeFileSync(out+'/REPORT.json',JSO
 function verify(){for(const[p,h]of Object.entries({...pins,...copies}))if(!fs.existsSync(p)||hash(p)!==h)throw Error('Input changed: '+p);}
 function run(name,args,seconds){verify();const r=spawnSync('timeout',['--kill-after=2s',String(seconds),...args],{cwd:out,encoding:'utf8',timeout:(seconds+3)*1000,maxBuffer:1048576});const log=(r.stdout??'')+(r.stderr??'');fs.writeFileSync(out+'/'+name+'.log',log);commands.push({name,status:r.status,log});save();verify();console.log(name,log.trim().slice(-1000));if(r.status!==0||r.error)throw Error(name+' failed');return log;}
 try{
- const catalog=suite+'/sources.json';pins[catalog]=hash(catalog);inventory=JSON.parse(fs.readFileSync(catalog));if(inventory.version!==2)throw Error('Unsupported source inventory');
+ const catalog=suite+'/sources.json';pins[catalog]=hash(catalog);inventory=readFixtureCatalog(catalog);if(inventory.version!==2)throw Error('Unsupported source inventory');
  fs.mkdirSync(out+'/source');const names=new Set();
  for(const[rel,h]of Object.entries(inventory.inputs)){if(path.isAbsolute(rel)||rel.split('/').some(p=>p==='..'||p==='.'||!p))throw Error('Invalid input path');const p=repo+'/'+rel;if(!fs.existsSync(p)||hash(p)!==h)throw Error('Source mismatch: '+rel);pins[p]=h;if(/\.ad[bs]$/.test(rel)){const n=path.basename(rel);if(names.has(n))throw Error('Duplicate source '+n);names.add(n);fs.copyFileSync(p,out+'/source/'+n);copies[out+'/source/'+n]=h;}}
  for(const p of[suite+'/run.mjs',suite+'/run.sh'])pins[p]=hash(p);

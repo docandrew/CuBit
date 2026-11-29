@@ -18,3 +18,5 @@ family only after a clean runtime-window close. Provider/cleanup, binding,
 source and retained-probe failures remain fail-closed. Suspended consumers keep
 routing receipts, expose no partial inventory, and never restart AML implicitly.
 The small/limit/budget cases check that the runtime remains idle and callable.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

@@ -120,3 +120,5 @@ indeterminate after its admitted IO deadline; it does not classify a slow,
 completed, hardware-idle metadata computation as unsafe. The original
 runtime-expiry cases continue to verify that quiet completed work may close
 after a deadline, while incomplete/held IO still stops the owner.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

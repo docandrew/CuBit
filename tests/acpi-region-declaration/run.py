@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Guarded hosted declaration-matching regression; no native build."""
+import importlib.util as _fixture_import
+_fixture_spec = _fixture_import.spec_from_file_location("_cubit_fixture_catalog", __import__("pathlib").Path(__file__).resolve().parent / '../acpi_fixture_catalog.py')
+_fixture_module = _fixture_import.module_from_spec(_fixture_spec)
+_fixture_spec.loader.exec_module(_fixture_module)
+read_fixture_catalog = _fixture_module.read_catalog
 from pathlib import Path
 import argparse, hashlib, json, os, subprocess, time
 
@@ -10,7 +15,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--output', type=Path)
 parser.add_argument('--validate-only', action='store_true')
 args = parser.parse_args()
-catalog = json.loads((here / 'sources.json').read_text())
+catalog = read_fixture_catalog(here / 'sources.json')
 pins = {str(repo / x['path']): x['sha256'] for x in catalog['inputs']}
 pins.update({str(here / x['path']): x['sha256'] for x in catalog['tests']})
 def verify():

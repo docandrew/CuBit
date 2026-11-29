@@ -33,3 +33,5 @@ and plan686. No new formal proof,native execution or hardware acceptance.
 Native admission/leases,GlobalLock,launch,clock/scheduling,_REG/provider/GPE
 wiring,delivery reconciliation and the full verified AML/service goal remain
 incomplete.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

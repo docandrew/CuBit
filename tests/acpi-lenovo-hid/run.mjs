@@ -1,7 +1,8 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import{spawnSync}from'node:child_process';
 const suite=import.meta.dirname,root=path.resolve(suite,'../..'),hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const args=process.argv.slice(2),validate=args.length===1&&args[0]==='--validate-only';if(args.length&&!validate)throw Error('Usage: run.sh [--validate-only]');
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json')),pins={[suite+'/sources.json']:hash(suite+'/sources.json')},listed=new Set();if(catalog.version!==1)throw Error('Catalog version');
+const catalog=readFixtureCatalog(suite+'/sources.json'),pins={[suite+'/sources.json']:hash(suite+'/sources.json')},listed=new Set();if(catalog.version!==1)throw Error('Catalog version');
 function file(rel){if(path.isAbsolute(rel)||rel.split('/').includes('..'))throw Error('Relative input required');const p=root+'/'+rel;for(let q=p;q!==root;q=path.dirname(q))if(fs.lstatSync(q).isSymbolicLink())throw Error('Linked input');if(!fs.statSync(p).isFile())throw Error('Regular input required');return p;}
 for(const row of catalog.inputs){if(listed.has(row.path))throw Error('Duplicate input');listed.add(row.path);const p=file(row.path);if(hash(p)!==row.sha256)throw Error('Input mismatch '+row.path);pins[p]=row.sha256;}
 for(const dir of catalog.ada_directories)for(const n of fs.readdirSync(root+'/'+dir).filter(n=>/\.ad[bs]$/.test(n)))if(!listed.has(dir+'/'+n))throw Error('Unlisted Ada source '+dir+'/'+n);
@@ -21,7 +22,7 @@ function run(label,argv,seconds,oracle=false){verify();const r=spawnSync('nice',
 const oracleDiagnostics={};
 const dir=out+'/release';fs.mkdirSync(dir);const flags=['-O0','-gnatp','-gnat2022','-gnatwa','-gnatwe'],project=dir+'/test.gpr';
 fs.writeFileSync(project,'project Test is for Source_Dirs use("'+source+'");for Main use("lenovo_tests.adb");for Object_Dir use"obj";for Exec_Dir use"bin";package Naming is for Spec("ACPI_Service") use"acpi_service_host.ads";end Naming;package Compiler is for Default_Switches("Ada") use('+flags.map(JSON.stringify).join(',')+');end Compiler;end Test;');pins[project]=hash(project);console.log(out);run('build',[catalog.tools.gprbuild.path,'-q','-p','-j1','-P',project],180);
-const scenarios=JSON.parse(fs.readFileSync(root+'/'+catalog.cases)),provenance=JSON.parse(fs.readFileSync(root+'/'+catalog.provenance));for(const r of provenance.rows)if(hash(suite+'/'+r.path)!==r.sha256)throw Error('Captured fragment drift');
+const scenarios=readFixtureCatalog(root+'/'+catalog.cases),provenance=readFixtureCatalog(root+'/'+catalog.provenance);for(const r of provenance.rows)if(hash(suite+'/'+r.path)!==r.sha256)throw Error('Captured fragment drift');
 for(const width of [1,2])for(const s of scenarios){const prefix=out+'/'+s.id+width,asl=root+'/'+catalog.suite+'/'+s.file;fs.copyFileSync(asl,prefix+'.asl');pins[prefix+'.asl']=hash(prefix+'.asl');run('iasl-'+s.id+width,[catalog.tools.iasl.path,'-oa','-r',String(width),'-p',prefix,prefix+'.asl'],5,true);pins[prefix+'.aml']=hash(prefix+'.aml');const expected=BigInt(s.flags)&(width===1?0xFFFFFFFFn:0xFFFFFFFFFFFFFFFFn);
 const text=run('core-'+s.id+width,[dir+'/bin/lenovo_tests',prefix+'.aml',String(s.address),String(s.descriptor),s.kind,prefix+'.bin',expected.toString(),String(s.inactive)],30),m=/Lenovo HID checks\s+(\d+)\n$/.exec(text);if(!m)throw Error('Core verdict');counts[s.id+width]=Number(m[1]);
 if(s.kind==='pruned')continue;

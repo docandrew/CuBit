@@ -39,3 +39,5 @@ epochs,upper-owner-bit mismatch,read-only/masked rights and invalid extents or
 cell association. Hosted checked/release1375joined checks/profile plus the
 existing1063geometry and datum/plan regressions pass. Function postconditions
 are exercised in checked builds; no new SPARK proof is claimed for this helper.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

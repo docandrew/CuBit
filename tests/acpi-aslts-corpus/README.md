@@ -86,3 +86,5 @@ This is release hosted coverage, not native/hardware integration, whole-service
 SPARK proof, leak freedom, or ACPICA performance parity. No proofs are run;
 accepted unchanged packages retain their receipts. Twenty-two separate synthetic
 classification/bundle controls are excluded from corpus percentages.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

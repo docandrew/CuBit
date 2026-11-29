@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import{spawnSync}from'node:child_process';
 const suite=import.meta.dirname,root=path.resolve(suite,'../..'),sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const args=process.argv.slice(2),validate=args.length===1&&args[0]==='--validate-only';let profile='release',selectionName=null;
@@ -6,7 +7,7 @@ if(!validate&&args.length){
  profile=args[1];
  if(args.length===4){if(args[2]!=='--selection'||profile==='native-object')throw Error('Named selections are semantic-only');selectionName=args[3];}
 }
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json')),pins={[suite+'/sources.json']:sha(suite+'/sources.json')};if(catalog.version!==1)throw Error('catalog');
+const catalog=readFixtureCatalog(suite+'/sources.json'),pins={[suite+'/sources.json']:sha(suite+'/sources.json')};if(catalog.version!==1)throw Error('catalog');
 function input(rel){if(path.isAbsolute(rel)||rel.split('/').includes('..'))throw Error('relative input');const p=root+'/'+rel;for(let q=p;q!==root;q=path.dirname(q))if(fs.lstatSync(q).isSymbolicLink())throw Error('linked source');if(!fs.statSync(p).isFile())throw Error('regular source required');return p;}
 for(const row of catalog.inputs){const p=input(row.path);if(sha(p)!==row.sha256)throw Error('source mismatch '+row.path);pins[p]=row.sha256;}
 const inventory=new Set(catalog.inputs.map(r=>r.path));for(const dir of catalog.ada_directories)for(const n of fs.readdirSync(root+'/'+dir).filter(n=>/\.ad[bs]$/.test(n)))if(!inventory.has(dir+'/'+n))throw Error('unlisted Ada source '+dir+'/'+n);

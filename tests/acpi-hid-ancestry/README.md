@@ -17,3 +17,5 @@ A modeled owner callback also prematurely releases a real retained CID result be
 Two additional AML32/64 fixtures invoke the actual ancestry policy for every Device, matching native discovery. An unrelated device with no local _CID has either a real Fatal _STA or an unadmitted Field read. Both must be skipped using metadata, while discovery still reaches the initialized Lenovo-shaped HID leaf. Possible candidates retain current ancestor/leaf status checks. These are four additional hosted executions; no new hardware authority is modeled.
 
 The zero-address-resource case presents a compatible seven-bit general-call address before the valid Lenovo-derived touchpad. Both AML widths exercise actual Core/owner/native discovery: the unsupported candidate is counted once, its copied diagnostic is retained, and discovery continues to the later valid device. This tests hosted detection, not native execution or touchpad input.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.

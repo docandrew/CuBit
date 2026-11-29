@@ -1,3 +1,4 @@
+import {readFixtureCatalog} from '../acpi-fixture-catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -5,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 const suite=import.meta.dirname,root=path.resolve(suite,'../..'),hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const args=process.argv.slice(2),validate=args.length===1&&args[0]==='--validate-only';
 if(args.length&&!validate)throw Error('Usage: run.sh [--validate-only]');
-const catalog=JSON.parse(fs.readFileSync(suite+'/sources.json')),pins={[suite+'/sources.json']:hash(suite+'/sources.json')},listed=new Set(),selected=new Map();
+const catalog=readFixtureCatalog(suite+'/sources.json'),pins={[suite+'/sources.json']:hash(suite+'/sources.json')},listed=new Set(),selected=new Map();
 function file(rel){if(path.isAbsolute(rel)||rel.split('/').includes('..'))throw Error('Relative input required');const p=root+'/'+rel;for(let q=p;q!==root;q=path.dirname(q))if(fs.lstatSync(q).isSymbolicLink())throw Error('Linked input');if(!fs.statSync(p).isFile())throw Error('Regular input required');return p;}
 for(const row of catalog.inputs){if(listed.has(row.path))throw Error('Duplicate input');listed.add(row.path);const p=file(row.path);if(hash(p)!==row.sha256)throw Error('Input mismatch '+row.path);pins[p]=row.sha256;}
 function select(rel){if(!listed.has(rel))throw Error('Unlisted source '+rel);const n=path.basename(rel);if(selected.has(n)&&selected.get(n)!==rel)throw Error('Ambiguous source '+n);selected.set(n,rel);}
@@ -13,7 +14,7 @@ for(const dir of catalog.ada_directories)for(const n of fs.readdirSync(root+'/'+
 for(const rel of [...catalog.production_files,...catalog.selected_helpers])select(rel);
 function helpers(dir){for(const e of fs.readdirSync(root+'/'+dir,{withFileTypes:true})){const rel=dir+'/'+e.name;if(e.isSymbolicLink())throw Error('Linked helper');if(e.isDirectory())helpers(rel);else if(rel!==catalog.suite+'/sources.json'&&!listed.has(rel))throw Error('Unlisted helper '+rel);}}
 helpers(catalog.suite);for(const t of Object.values(catalog.tools)){if(hash(t.path)!==t.sha256)throw Error('Tool drift');pins[t.path]=t.sha256;}
-const cases=JSON.parse(fs.readFileSync(suite+'/cases.json')),faults=catalog.faults;
+const cases=readFixtureCatalog(suite+'/cases.json'),faults=catalog.faults;
 function verify(){for(const[p,h]of Object.entries(pins))if(hash(p)!==h)throw Error('Input drift '+p);}
 if(validate){verify();console.log(JSON.stringify({validated:true,inputs:listed.size,selected:selected.size,executed:false}));process.exit(0);}
 if(process.env.TMPDIR!=='/home/doc/cubit-build-tmp')throw Error('Export TMPDIR before Nix');

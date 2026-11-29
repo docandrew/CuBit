@@ -46,3 +46,5 @@ diagnostics remain in the raw shutdown log; no clean-shutdown claim is made.
 
 No production code change,new proof,native execution or hardware validation.
 Full SPARK interpreter/service verification and native integration remain open.
+
+Historical fixture regression: fixture hashes and proof-input fingerprints remain pinned; production build hashes are captured per run. Live production acceptance requires the full 1166-case corpus and native headless gates.
