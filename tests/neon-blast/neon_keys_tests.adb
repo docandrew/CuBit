@@ -34,7 +34,8 @@ begin
       Check (From_Wire_Code (Wire_Code_Of (K)) = K, "wire round trip " & Key'Image (K));
       Check (Label (K)'Length in 1 .. MAXIMUM_LABEL, "label " & Key'Image (K));
    end loop;
-   Check (Key_Of (0) = Unknown and then Key_Of (16#59#) = Unknown and then Key_Of (16#FF#) = Unknown,
+   Check (Key_Of (0) = Unknown and then Key_Of (16#54#) = Unknown and then Key_Of (16#AA#) = Unknown
+          and then Key_Of (16#FF#) = Unknown,
           "codes outside the table are Unknown");
    Check (Key_Of (16#11#) = W and then Key_Of (16#1E#) = A and then Key_Of (16#1F#) = S
           and then Key_Of (16#20#) = D and then Key_Of (16#39#) = Space and then Key_Of (16#2A#) = Left_Shift,
