@@ -35,9 +35,11 @@
 -- Who pays. The frames and index pages are charged to the creator's memory
 -- account (one reservation at Create, each frame bound to it, refunded as it
 -- is freed). Create's zeroing is the creating thread's time, Close's freeing
--- the closing thread's, and the exit release the retirement worker's; all of
--- it runs with no lock held and an interrupt window at most every
--- Interrupt_Windows.Interval_Us.
+-- the closing thread's, and an exit's the retirement worker's reaper, a
+-- chunk of Reap_Chunk's budget per turn between the processes it reclaims;
+-- all of it runs with no lock held and an interrupt window at most every
+-- Interrupt_Windows.Interval_Us. ownersLock is one global leaf lock, held
+-- O(1) (review F4: watch it in the A/B benchmark gate).
 --
 -- Lock order (PLAN-V2 1.3, S3A-DESIGN.md 7): a table lock (4), then one
 -- object lock (5a), then the owner lists' lock or Object_Table's (5b); the
@@ -76,9 +78,25 @@ package Process.Memory_Objects is
 
     -- Process teardown (the retirement worker), every thread of pid
     -- stopped, before its table is released and its account closes: (1)
-    -- finish every record on pid's Running and Pending lists, from where it
-    -- stopped; (2) close every memory handle in pid's table; (3) the
-    -- creator's exit for every object on pid's Created list. No lock held.
-    procedure Release_Held (pid : ProcessID);
+    -- every record on pid's Running and Pending lists to the reaper, which
+    -- frees it from where it stopped; (2) close every memory handle in pid's
+    -- table; (3) the creator's exit for every object on pid's Created list.
+    -- Its releases go to the reaper: no frame is freed here, so no exit's
+    -- reclamation waits behind another's frames (review F1). Deferred: some
+    -- of them are charged to pid's account, which they refund when the
+    -- reaper frees them. No lock held.
+    -- Known false alarm (review LOW): when another process holds a moved
+    -- root and is mid-Close (its Running list) as the creator exits, the
+    -- creator's charge is still bound to those frames, and reclaimProcess's
+    -- "account still charged" line prints for it, though the closer (or its
+    -- own exit) refunds it.
+    procedure Release_Held (pid : ProcessID; deferred : out Boolean);
+
+    -- The retirement worker: work queued for the reaper, and one chunk of
+    -- it (at most Reap_Budget_Frames frames, no lock held, windows as
+    -- ever). Only the worker queues and reaps, so it reads Reap_Pending
+    -- under Process.lock before it sleeps with no lost wakeup.
+    function Reap_Pending return Boolean;
+    procedure Reap_Chunk;
 
 end Process.Memory_Objects;

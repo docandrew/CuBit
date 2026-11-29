@@ -353,17 +353,28 @@ package body Process.Memory_Objects is
     -- the index; then cancel the unbound charge. Each free and its field's
     -- step in one stretch, a window between; so it resumes where it stopped
     -- (W9). Each freed frame refunds its bound charge.
-    procedure freeFrames (E : in out Kernel_Object; freed : in out Natural) is
+    procedure freeFrames (E : in out Kernel_Object; freed : in out Natural;
+                          budget : Natural; done : out Boolean) is
         pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
         cancelled : Boolean;
+        left : Natural := budget;
     begin
+        done := False;
         while E.Built > 0 loop
+            if left = 0 then
+                return;
+            end if;
+            left := left - 1;
             BuddyAllocator.freeFrame (frameAt (E, E.Built - 1));
             E.Built := E.Built - 1;
             freed := freed + 1;
             Interrupt_Windows.Point (pace);
         end loop;
         while E.Leaves > 0 loop
+            if left = 0 then
+                return;
+            end if;
+            left := left - 1;
             BuddyAllocator.freeFrame (entryOf (E.Index, E.Leaves - 1));
             E.Leaves := E.Leaves - 1;
             freed := freed + 1;
@@ -381,16 +392,16 @@ package body Process.Memory_Objects is
                 raise ProcessException with "Memory object charge rollback failed";
             end if;
         end if;
+        done := True;
     end freeFrames;
 
-    -- Run a record on the caller's Running list (Freeing, or a Building
-    -- record that will not be published) to its end: its frames freed, then
-    -- the record off its list and released, in one stretch.
-    procedure finish (id : Object_Id; freed : in out Natural) is
-        R : constant Table.Element_Ref := recordOf (id);
-        E : Kernel_Object renames R.E.all;
+    -- No budget: every frame.
+    All_Frames : constant Natural := Natural'Last;
+
+    -- The record, its frames freed, off its list and released, in one
+    -- stretch.
+    procedure retire (id : Object_Id; E : in out Kernel_Object) is
     begin
-        freeFrames (E, freed);
         Spinlocks.enterCriticalSection (E.Lock);
         Spinlocks.enterCriticalSection (ownersLock);
         unlinkLocked (E);
@@ -401,6 +412,17 @@ package body Process.Memory_Objects is
         -- The ledger reaches the object's generation (an End mirrored it),
         -- so the slot's next object is newer than every handle of this one.
         Table.Release (Table.Id (id));
+    end retire;
+
+    -- Run a record on the caller's Running list (Freeing, or a Building
+    -- record that will not be published) to its end: its frames freed, then
+    -- the record off its list and released, in one stretch.
+    procedure finish (id : Object_Id; freed : in out Natural) is
+        R : constant Table.Element_Ref := recordOf (id);
+        done : Boolean;
+    begin
+        freeFrames (R.E.all, freed, All_Frames, done);
+        retire (id, R.E.all);
     end finish;
 
     -- E's lock held: a Building record on pid's Running list will not be
@@ -790,12 +812,82 @@ package body Process.Memory_Objects is
         return total;
     end framesHeld;
 
+    ---------------------------------------------------------------------------
+    -- The reaper (review F1, design #10): an exit's releases are queued on
+    -- the kernel's own lists (owner NO_PROCESS) and freed by the retirement
+    -- worker a chunk at a time, between the processes it reclaims, so no
+    -- exit's reclamation waits behind another's frames. Written only by the
+    -- worker (Release_Held and Reap_Chunk both run in it).
+    ---------------------------------------------------------------------------
+    -- Frames freed per turn: about half a millisecond (31 ms per 2^18).
+    Reap_Budget_Frames : constant := 4096;
+    reaperQueued : Natural := 0 with Volatile;
+    -- The current drain's start (for its line).
+    reaperFreeBefore : Natural := 0;
+    reaperFreed : Natural := 0;
+
+    -- pid's record id (on one of pid's lists) to the reaper's queue.
+    -- Deferred: it is charged to pid's account.
+    procedure toReaper (pid : ProcessID; id : Object_Id; deferred : in out Boolean) is
+        E : Kernel_Object renames recordOf (id).E.all;
+    begin
+        Spinlocks.enterCriticalSection (E.Lock);
+        deferred := deferred or else E.Creator = pid;
+        moveTo (id, E, NO_PROCESS, Pending);
+        Spinlocks.exitCriticalSection (E.Lock);
+        if reaperQueued = 0 then
+            reaperFreeBefore := BuddyAllocator.getFreeFrames;
+            reaperFreed := 0;
+        end if;
+        reaperQueued := reaperQueued + 1;
+    end toReaper;
+
+    -- Every record on pid's Pending list, to the reaper.
+    procedure pendingToReaper (pid : ProcessID; deferred : in out Boolean) is
+        id : Object_Id;
+    begin
+        loop
+            id := claim (pid, Pending);
+            exit when id = No_Object;
+            toReaper (pid, id, deferred);
+        end loop;
+    end pendingToReaper;
+
+    function Reap_Pending return Boolean is (reaperQueued > 0);
+
+    procedure Reap_Chunk is
+        id : Object_Id := headOf (NO_PROCESS, Running);
+        done : Boolean;
+    begin
+        if id = No_Object then
+            id := claim (NO_PROCESS, Pending);
+        end if;
+        if id = No_Object then
+            return;
+        end if;
+        declare
+            E : Kernel_Object renames recordOf (id).E.all;
+        begin
+            freeFrames (E, reaperFreed, Reap_Budget_Frames, done);
+            if done then
+                retire (id, E);
+                reaperQueued := reaperQueued - 1;
+            end if;
+        end;
+        if reaperQueued = 0 then
+            TextIO.println ("memory objects: reaper drained; frames held" & framesHeld'Image
+                            & "; gave back" & reaperFreed'Image & " frames; free frames"
+                            & reaperFreeBefore'Image & " ->" & BuddyAllocator.getFreeFrames'Image);
+        end if;
+    end Reap_Chunk;
+
+
     -- Release_Held's step (3) for one record of pid's Created list: if it
     -- is still there (re-checked under its lock: a closer may have moved
     -- it), the creator's exit; an ending with no mapping left is released
     -- and its frames freed now.
     procedure createdExit (pid : ProcessID; id : Object_Id; E : in out Kernel_Object;
-                           freed : in out Natural) is
+                           deferred : in out Boolean) is
         began, ended : Boolean;
         release : Boolean := False;
     begin
@@ -818,11 +910,11 @@ package body Process.Memory_Objects is
         end if;
         Spinlocks.exitCriticalSection (E.Lock);
         if release then
-            finish (id, freed);
+            toReaper (pid, id, deferred);
         end if;
     end createdExit;
 
-    procedure Release_Held (pid : ProcessID) is
+    procedure Release_Held (pid : ProcessID; deferred : out Boolean) is
         package Tables renames Process_Capabilities.Tables;
         use type Tables.Slot_Count;
         Chunk : constant := 16;
@@ -832,18 +924,16 @@ package body Process.Memory_Objects is
         closed : Natural;
         item, removed : Caps.Capability;
         word : Unsigned_64;
-        -- It had memory objects: say what is left (headless checks), and
-        -- how many frames this release gave back to the allocator.
-        touched : Boolean := False;
-        freed : Natural := 0;
-        freeBefore : constant Natural := BuddyAllocator.getFreeFrames;
     begin
+        deferred := False;
         if pid = NO_PROCESS then
             return;
         end if;
         -- (1) What it had in flight, from where it stopped: a Create's
         -- Building record (never published), a release's frames a thread
-        -- was freeing (Running), or one no thread had claimed (Pending).
+        -- was freeing (Running), or one no thread had claimed (Pending): to
+        -- the reaper, which frees from the record's cursor. Every exit's
+        -- frames are the reaper's, a chunk per turn (Reap_Chunk).
         loop
             id := headOf (pid, Running);
             if id = No_Object then
@@ -862,13 +952,12 @@ package body Process.Memory_Objects is
                 Spinlocks.exitCriticalSection (E.Lock);
                 TextIO.println (resumedLine & (if wasBuilding then "create" else "release"));
             end;
-            finish (id, freed);
-            touched := True;
+            toReaper (pid, id, deferred);
         end loop;
 
         -- (2) Its memory handles: each dropped and counted out in one hold
         -- of its table lock, a chunk at a time; releases go to its Pending
-        -- list and are freed with no lock held.
+        -- list, then to the reaper.
         loop
             closed := 0;
             Spinlocks.enterCriticalSection (tableLock (pid));
@@ -884,20 +973,19 @@ package body Process.Memory_Objects is
                         if word = 0 then
                             Closed_Locked (pid, removed);
                         end if;
-                        touched := True;
                         closed := closed + 1;
                     end if;
                 end if;
                 cursor := cursor + 1;
             end loop;
             Spinlocks.exitCriticalSection (tableLock (pid));
-            drainCounting (pid, freed);
+            pendingToReaper (pid, deferred);
             exit when cursor >= high;
         end loop;
 
         -- (3) The objects it created: the creator's exit (MO-6). With no
         -- adopter left the object ends; with no mapping it is released and
-        -- its frames freed here.
+        -- its frames go to the reaper.
         loop
             id := headOf (pid, Created);
             exit when id = No_Object;
@@ -907,9 +995,8 @@ package body Process.Memory_Objects is
                 R : constant Table.Element_Ref := recordOf (id);
             begin
                 if not Table.Is_Absent (R) then
-                    createdExit (pid, id, R.E.all, freed);
+                    createdExit (pid, id, R.E.all, deferred);
                 end if;
-                touched := True;
             end;
         end loop;
         Spinlocks.enterCriticalSection (ownersLock);
@@ -921,12 +1008,6 @@ package body Process.Memory_Objects is
             createdCount (pid) := 0;
         end if;
         Spinlocks.exitCriticalSection (ownersLock);
-        if touched then
-            TextIO.println ("memory objects: PID" & pid'Image & " released; frames held"
-                            & framesHeld'Image & "; gave back" & freed'Image
-                            & " frames; free frames" & freeBefore'Image & " ->"
-                            & BuddyAllocator.getFreeFrames'Image);
-        end if;
     end Release_Held;
 
 end Process.Memory_Objects;

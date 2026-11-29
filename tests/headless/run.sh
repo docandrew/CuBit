@@ -10477,16 +10477,17 @@ memory-objects-check: closing; the process ends mid-close
 memory objects: exit resumed an in-flight release
 "
         # The exit lands while the Close frees the frames: the retirement
-        # worker resumes that release (the kernel's line), and afterwards no
+        # worker queues that release and its reaper resumes it, a chunk per
+        # turn (the kernel's lines), and afterwards no
         # memory object holds a frame and nothing is charged to the
         # process's account. Kernel and program lines are ordered within
         # each source only (LOG-009).
         if grep -aF 'memory-objects-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
            grep -aqF 'memory-objects-check: the close finished first' "$SERIAL_LOG" ||
            grep -aqF 'account still charged' "$SERIAL_LOG" ||
-           ! grep -aqE 'memory objects: PID [0-9]+ released; frames held 0;' "$SERIAL_LOG" ||
+           ! grep -aqE 'memory objects: reaper drained; frames held 0;' "$SERIAL_LOG" ||
            ! awk '/memory objects: exit resumed an in-flight release/ { resumed = 1 }
-                  resumed && /memory objects: PID [0-9]+ released; frames held 0; gave back/ {
+                  resumed && /memory objects: reaper drained; frames held 0; gave back/ {
                       for (i = 1; i <= NF; i++) {
                           if ($i == "back") gave = $(i + 1)
                           if ($i == "->") { before = $(i - 1); after = $(i + 1) }

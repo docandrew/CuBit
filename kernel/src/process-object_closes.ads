@@ -12,7 +12,7 @@
 -- once it holds no lock. A move is not a close: the capability lives on in
 -- another table.
 --
--- The contract, for every arm (DESIGN-CHECKLIST class M: a thread may be
+-- The contract, for every arm of Close_Handle (DESIGN-CHECKLIST class M: a thread may be
 -- stopped and reaped wherever it leaves the CPU): the drop and the end
 -- happen in one hold; or the drop records the pending end, in that hold, in
 -- a record the closer's teardown sees, the closer completes it, and the
@@ -31,11 +31,17 @@
 --                            record: Freeing, on the closer's Pending owner
 --                            list. The closer frees the frames after the
 --                            locks (Memory_Objects.Drain); its teardown's
---                            Memory_Objects.Release_Held resumes them.
+--                            Memory_Objects.Release_Held hands them to the
+--                            reaper, which resumes them.
 --   any other kind           a plain close.
--- In Closed_Locked (a site already holding the table lock), only the memory
--- arm can act: the other arms' locks come before the table lock. Their
--- one-hold forms at those sites are S2b's slice 3.
+-- Closed_Locked (a site already holding the table lock) has only the memory
+-- arm: the other arms' locks come before the table lock. So the contract
+-- above does NOT hold yet for the other kinds at such a site: today the one
+-- site is Process.IPC.retireThread's dropped reply handle (process-ipc.adb,
+-- the moved handle of a reply nobody takes), where a moved CAP_ENDPOINT_RECV
+-- or notification Wait handle is closed with no end, as before S3a path 1.
+-- Their one-hold forms there are S2b's slice 3 (review F2, tracked by the
+-- coordinator).
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Capabilities;

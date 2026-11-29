@@ -2241,6 +2241,13 @@ package body Process is
                 Spinlocks.exitCriticalSection (lock);
                 reclaimThread (victimThread);
                 yield;
+            elsif victim = NO_PROCESS and then Memory_Objects.Reap_Pending then
+                -- Exits' memory-object frames, a chunk per turn between the
+                -- processes reclaimed (only this worker queues them, so the
+                -- check under this lock loses no wakeup).
+                Spinlocks.exitCriticalSection (lock);
+                Memory_Objects.Reap_Chunk;
+                yield;
             elsif victim = NO_PROCESS then
                 -- No polling and no lost wakeup: request/CPU-stop uses this
                 -- same process lock to ready the suspended worker.
@@ -2250,6 +2257,8 @@ package body Process is
             else
                 Spinlocks.exitCriticalSection (lock);
                 reclaimProcess (victim);
+                -- One chunk of earlier exits' frames between reclamations.
+                Memory_Objects.Reap_Chunk;
                 yield;
             end if;
         end loop;
@@ -2259,6 +2268,9 @@ package body Process is
         procedure deleteP4 is new Virtmem.deleteP4 (BuddyAllocator.freeFrame);
         pidReusable, finished : Boolean;
         grantDeferred : Boolean := False;
+        -- Memory objects of its creation that the reaper frees after this
+        -- (Memory_Objects.Reap_Chunk): their charge is still on its account.
+        memoryDeferred : Boolean := False;
         ownedRetired : Natural := 0;
         parent : constant ProcessID := proctab(pid).ppid;
         parentGen : constant Capabilities.Generation :=
@@ -2356,7 +2368,7 @@ package body Process is
         -- (1) what its threads had in flight, from where they stopped; (2)
         -- its handles, each counted out; (3) its creations' creator exit.
         -- Before the table and the account go: their refunds go to it.
-        Memory_Objects.Release_Held (pid);
+        Memory_Objects.Release_Held (pid, memoryDeferred);
         -- Release the capability table (every page), before the memory
         -- account closes: the refund goes to it.
         Spinlocks.enterCriticalSection (tableLock (pid));
@@ -2457,7 +2469,7 @@ package body Process is
         -- grant teardown was deferred (IPC-013 H1, review MC-2: a page a
         -- thread held in a call it never returned from stayed charged, and
         -- the closed account was never reclaimed). Say so if one has not.
-        if account /= 0 and then not grantDeferred then
+        if account /= 0 and then not grantDeferred and then not memoryDeferred then
             declare
                 live, inspected : Boolean;
                 pages, limitPages : Memory_Accounting.Identity;
