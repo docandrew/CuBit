@@ -5,7 +5,7 @@ package AML_Runtime_Recovery with SPARK_Mode, Pure is
    use type AML_Decode.Integer_Value;
    subtype Status_Code is AML_Runtime_Exceptions.Status_Code;
    type Fault_Origin is (No_Fault, Local_Cell, Argument_Cell, Divide_Fault,
-     Numeric_Fault, Operand_Type_Fault, Package_Fault, Buffer_Fault, String_Fault,
+     Numeric_Fault, Operand_Type_Fault, Package_Fault, Buffer_Fault, String_Fault, Region_Fault, Register_Fault,
      Resource_End_Fault, Resource_Length_Fault, Missing_Return);
    function Frame_Fault (Slot : Natural) return Fault_Origin is
      (if Slot in 1 .. 8 then Local_Cell elsif Slot in 9 .. 15 then Argument_Cell else No_Fault);
@@ -16,6 +16,8 @@ package AML_Runtime_Recovery with SPARK_Mode, Pure is
         when Operand_Type_Fault => 16#3003#,
         when Package_Fault => 16#300B#,
         when Buffer_Fault => 16#300A#, when String_Fault => 16#3011#,
+        when Region_Fault => 16#3009#,
+        when Register_Fault => 16#3019#,
         when Resource_End_Fault => 16#301C#, when Resource_Length_Fault => 16#3025#,
         when Missing_Return => 16#3012#);
    type Boundary is private;

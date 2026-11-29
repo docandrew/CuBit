@@ -403,7 +403,7 @@ package body AML_Execute with SPARK_Mode is
          Provenance : out Scalar_Provenance; Status : out Execution_Status)
         with Pre => not Value'Constrained and then Context_Valid (Environment),
           Post => Context_Valid (Environment)
-            and then Status in Returned | Uninitialized | Unsupported_Value | Value_Limit | Buffer_Field_Limit | Field_Indeterminate
+            and then Status in Returned | Uninitialized | Unsupported_Value | Value_Limit | Buffer_Field_Limit | Region_Limit | Register_Limit | Field_Indeterminate
       is
       begin
          Provenance := Detached_Provenance;
@@ -432,7 +432,7 @@ package body AML_Execute with SPARK_Mode is
               True, (Reference_Datum, Ref));
             Resolve_Reference (Environment, Ref, Width, Value, Provenance, Status);
 
-            if Status not in Returned | Uninitialized | Unsupported_Value | Value_Limit | Buffer_Field_Limit | Field_Indeterminate then Status := Unsupported_Value; end if;
+            if Status not in Returned | Uninitialized | Unsupported_Value | Value_Limit | Buffer_Field_Limit | Region_Limit | Register_Limit | Field_Indeterminate then Status := Unsupported_Value; end if;
          end if;
          if Status /= Returned then Provenance := Detached_Provenance; end if;
       end Read_Reference_Value;
@@ -442,7 +442,7 @@ package body AML_Execute with SPARK_Mode is
         (Ref : AML_References.Reference; Value : out Datum; Status : out Execution_Status)
         with Pre => not Value'Constrained and then Context_Valid (Environment),
           Post => Context_Valid (Environment)
-            and then Status in Returned | Uninitialized | Unsupported_Value | Value_Limit | Buffer_Field_Limit | Field_Indeterminate
+            and then Status in Returned | Uninitialized | Unsupported_Value | Value_Limit | Buffer_Field_Limit | Region_Limit | Register_Limit | Field_Indeterminate
       is
          Provenance : Scalar_Provenance;
       begin
@@ -675,7 +675,7 @@ package body AML_Execute with SPARK_Mode is
       Name_Reference_Hop_Limit : constant Positive := 64;
       procedure Resolve_Name_Value (Item : in out Datum; Provenance : out Scalar_Provenance; Status : out Execution_Status)
         with Pre => not Item'Constrained,
-          Post => Status in Returned | Uninitialized | Unsupported_Value | Value_Limit | Buffer_Field_Limit | Field_Indeterminate
+          Post => Status in Returned | Uninitialized | Unsupported_Value | Value_Limit | Buffer_Field_Limit | Region_Limit | Register_Limit | Field_Indeterminate
       is
          Seen : array (Positive range 1 .. Name_Reference_Hop_Limit) of AML_References.Reference;
          Used : Natural range 0 .. Name_Reference_Hop_Limit := 0;
@@ -694,7 +694,7 @@ package body AML_Execute with SPARK_Mode is
             end loop;
             Used := Used + 1; Seen (Used) := Ref;
             Read_Reference_Value (Ref, Item, Provenance, Status);
-            if Status not in Returned | Uninitialized | Value_Limit | Buffer_Field_Limit | Field_Indeterminate then Status := Unsupported_Value; return; end if;
+            if Status not in Returned | Uninitialized | Value_Limit | Buffer_Field_Limit | Region_Limit | Register_Limit | Field_Indeterminate then Status := Unsupported_Value; return; end if;
             if Status /= Returned then return; end if;
          end loop;
       end Resolve_Name_Value;
@@ -1097,6 +1097,10 @@ package body AML_Execute with SPARK_Mode is
                Value := (Integer_Datum, 0, Ordinary_Integer); return;
             end if;
             Read_Reference_At_Entry (Ref, Value, Status);
+            if Status in Region_Limit | Register_Limit and then Enable_Runtime_Error_Handler
+              and then not Module_Root
+            then Mark_Recovery
+              ((if Status = Region_Limit then Recovery.Region_Fault else Recovery.Register_Fault), True); end if;
          end Read_Reference_Value;
          procedure Resolve_Expression_Slot
            (Slot : Slot_Number; Item : in out Datum; Status : out Execution_Status;
@@ -2948,7 +2952,31 @@ package body AML_Execute with SPARK_Mode is
                      end;
                   end if;
                   case Bound.Status is
-                     when Failed_Binding => S := (if Bound.Failure in Execution_Failure then Bound.Failure else Unsupported_Value); return;
+                     when Failed_Binding =>
+                        S := (if Bound.Failure in Execution_Failure then Bound.Failure else Unsupported_Value);
+                        if S in Region_Limit | Register_Limit and then Enable_Runtime_Error_Handler
+                          and then not Module_Root
+                        then
+                           declare
+                              Fault : constant Recovery.Fault_Origin :=
+                                (if S = Region_Limit then Recovery.Region_Fault else Recovery.Register_Fault);
+                           begin
+                           if Depth > 0 and then Stack (Depth).Op = 16#70# then
+                              declare
+                                 Count : Target_Number := 0;
+                                 Targets : Target_List := [others => <>];
+                                 Waiting : Boolean;
+                                 Target_Status : Execution_Status;
+                              begin
+                                 Collect_Targets (Count, 1, Targets, Waiting, Target_Status);
+                                 if Target_Status = Returned and then not Waiting and then Count = 1 then
+                                    Mark_Recovery (Fault, True);
+                                 else S := Unsupported_Value; end if;
+                              end;
+                           else Mark_Recovery (Fault, True); end if;
+                           end;
+                        end if;
+                        return;
                      when Reference_Binding => V := (Value_Kind => Reference_Datum, Ref => Bound.Ref);
                      when Field_Binding =>
                         Read_Reference_Value (Bound.Ref, V, S);

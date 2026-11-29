@@ -106,6 +106,8 @@ package AML_Execute with SPARK_Mode, Pure is
    Delay_Failed : constant Execution_Status := AML_Execution_Types.Delay_Failed;
    Package_Limit : constant Execution_Status := AML_Execution_Types.Package_Limit;
    Buffer_Index_Limit : constant Execution_Status := AML_Execution_Types.Buffer_Index_Limit;
+   Region_Limit : constant Execution_Status := AML_Execution_Types.Region_Limit;
+   Register_Limit : constant Execution_Status := AML_Execution_Types.Register_Limit;
    String_Index_Limit : constant Execution_Status := AML_Execution_Types.String_Index_Limit;
    Invalid_Match_Operation : constant Execution_Status := AML_Execution_Types.Invalid_Match_Operation;
    No_Resource_End_Tag : constant Execution_Status := AML_Execution_Types.No_Resource_End_Tag;

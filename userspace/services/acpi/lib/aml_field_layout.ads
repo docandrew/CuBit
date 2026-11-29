@@ -36,6 +36,12 @@ package AML_Field_Layout with SPARK_Mode, Pure is
       Form : Field_Form := Ordinary_Field;
       Has_Connection : Boolean := False;
    end record;
+   -- Logical field extent only; this grants no register or provider access.
+   function Exceeds_Region (Field : Field_Geometry) return Boolean is
+     (Field.Bit_Length /= 0 and then
+       (Field.Region.Length = 0 or else
+        Field.Bit_Offset > AML_Decode.Integer_Value'Last - (Field.Bit_Length - 1) or else
+        (Field.Bit_Offset + (Field.Bit_Length - 1)) / Bits_Per_Byte >= Field.Region.Length));
    type Register_Geometry is record
       Region : Region_Geometry;
       Byte_Offset : AML_Decode.Integer_Value := 0;

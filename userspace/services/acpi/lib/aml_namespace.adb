@@ -7333,6 +7333,26 @@ package body Owned with SPARK_Mode is
         (AML_References.Kind (Ref) = AML_References.Named_Cell
          and then Named_Identity_Matches (E, Ref)
          and then E.Tree.Items (Node_ID (AML_References.Named_Node (Ref))).Object_Type = Region_Field_Object);
+      function Region_Overflow (E : Arena; Ref : Reference) return Boolean is
+         F : constant Node_ID := Node_ID (AML_References.Named_Node (Ref));
+         R : constant Node_ID := E.Tree.Items (F).Region_Field_Info.Region;
+      begin
+         if R = Root or else R > E.Tree.Used
+           or else not E.Tree.Items (R).Alive
+           or else E.Tree.Items (R).Object_Type /= Operation_Region_Object
+           or else E.Tree.Items (F).Region_Field_Info.Incarnation /= E.Tree.Items (R).Incarnation
+         then return False; end if;
+         declare
+            Field : constant Region_Field_Attributes := E.Tree.Items (F).Region_Field_Info;
+            Region : constant Operation_Region_Attributes := E.Tree.Items (R).Operation_Info;
+         begin
+            return AML_Field_Layout.Exceeds_Region
+              ((Region => (Space => AML_Decode.Byte (Region.Space),
+                Base => Region.Address, Length => Region.Length, PCI => Region.PCI),
+                Bit_Offset => AML_Decode.Integer_Value (Field.Offset),
+                Bit_Length => AML_Decode.Integer_Value (Field.Bits), others => <>));
+         end;
+      end Region_Overflow;
       procedure Read_Field_At_Entry
         (E : in out Arena; Ref : Reference; Width : AML_Decode.Integer_Width;
          Value : out AML_Execute.Datum; Status : out AML_Execute.Execution_Status) is
@@ -7340,6 +7360,7 @@ package body Owned with SPARK_Mode is
       begin
          if Hardware_Field (E, Ref) then
             Value := (AML_Execute.Integer_Datum, 0, AML_Decode.Ordinary_Integer);
+            if Region_Overflow (E, Ref) then Status := AML_Execute.Region_Limit; return; end if;
             if AML_Decode.Integer_Value
               (E.Tree.Items (Node_ID (AML_References.Named_Node (Ref))).Region_Field_Info.Bits)
               > AML_Decode.Integer_Value (Field_Integer_Bits (Width))
@@ -14016,9 +14037,10 @@ package body Owned with SPARK_Mode is
                   Source_Identity (F.Info.Bank_Register, F.Info.Bank_Incarnation, F.Bank_Source, Allowed);
                   if not Allowed then return; end if;
                   declare Bits : constant Encoded_Field_Bits := E.Tree.Items (F.Info.Bank_Register).Region_Field_Info.Bits; begin
-                     if Bits not in 1 .. Encoded_Field_Bits (Maximum_Field_Bits)
-                       or else (Bits < Scalar_Bits and then F.Info.Bank_Value >
-                         Interfaces.Shift_Right (AML_Decode.Integer_Value'Last, Scalar_Bits - Natural (Bits))) then return; end if;
+                     if Bits not in 1 .. Encoded_Field_Bits (Maximum_Field_Bits) then return; end if;
+                     if Bits < Scalar_Bits and then F.Info.Bank_Value >
+                       Interfaces.Shift_Right (AML_Decode.Integer_Value'Last, Scalar_Bits - Natural (Bits))
+                     then Status := AML_Execute.Register_Limit; return; end if;
                   end;
                end if;
                Region_Info := E.Tree.Items (F.Info.Region).Operation_Info;
