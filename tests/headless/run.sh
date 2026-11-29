@@ -2933,11 +2933,11 @@ if [ -n "$INIT_PROFILE" ]; then
         done
     fi
     if [ "$TEST_NAME" = "wait" ]; then
-        for WAIT_IMAGE in logstore.svc wait-check.app readiness-writer.app notify-check.app; do
+        for WAIT_IMAGE in logstore.svc wait-check.app readiness-writer.app notify-check.app endpoint-churn.app; do
             debugfs -w -R "rm $WAIT_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
             if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$WAIT_IMAGE $WAIT_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then
-                echo "headless: failed to install $WAIT_IMAGE (make -C kernel wait-check readiness-writer notify-check)" >&2
+                echo "headless: failed to install $WAIT_IMAGE (make -C kernel wait-check readiness-writer notify-check endpoint-churn)" >&2
                 exit 1
             fi
         done
@@ -10424,6 +10424,10 @@ notify-check: the sleeper was woken PASS
 TIMING: wake-flood-flooded-round-trip
 BENCH: wake-flood
 notify-check: ALL PASS
+endpoint-churn: every close gives its charge and id back PASS
+endpoint-churn: holding receive rights, its threads create and close PASS
+endpoint-churn: its threads closed endpoints PASS
+endpoint-churn: ending while its threads close
 "
         # The store to the read-only page (its only store) must end the
         # writer with a write-protection fault, and it never prints "wrote".
@@ -10431,8 +10435,10 @@ notify-check: ALL PASS
         if grep -aF 'wait-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
            grep -aF 'notify-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
            grep -aqF 'readiness-writer: wrote' "$SERIAL_LOG" ||
-           ! grep -aqE 'name=readiness-writer pid=0x[0-9A-F]+ kind=write-protection' "$SERIAL_LOG"; then
-            echo "headless: wait checks failed, or the readiness page was writable" >&2
+           ! grep -aqE 'name=readiness-writer pid=0x[0-9A-F]+ kind=write-protection' "$SERIAL_LOG" ||
+           grep -aF 'endpoint-churn: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
+           ! grep -aqE 'name=endpoint-churn pid=0x[0-9A-F]+ kind=' "$SERIAL_LOG"; then
+            echo "headless: wait checks failed, the readiness page was writable, or endpoint-churn did not end by its fault" >&2
             exit 1
         fi
         ;;

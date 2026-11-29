@@ -872,6 +872,13 @@ package Process is
         -- Next thread of the same process (list headed by mainThread),
         -- protected by Process.lock.
         nextSibling         : ThreadID := NO_THREAD;
+        -- The created endpoint (id, life) this thread is ending: set in
+        -- the endpoint-lock hold that ends it, cleared once it is drained
+        -- and released (Process.Created_Endpoints). A kill between the
+        -- drain's chunks leaves it set, and the process's teardown
+        -- finishes that drain (DESIGN-CHECKLIST M). 0: none.
+        endingEndpoint      : Unsigned_64 := 0;
+        endingLife          : Unsigned_32 := 0;
 
         -- THREAD_EXIT was called: the reaper frees this thread alone.
         exiting             : Boolean := False;
@@ -1067,6 +1074,10 @@ package Process is
         -- and the lock that serializes it.
         privateFutexes      : Private_Futexes.Table;
         privateFutexLock    : Spinlocks.Spinlock;
+        -- Serializes the claim of a free list slot by its threads joining
+        -- different endpoints at once (Endpoints.Wait; PLAN-V2 1.3 level 7,
+        -- a leaf taken inside the endpoint's lock).
+        listSlotLock        : Spinlocks.Spinlock;
         -- The kernel objects it pays for (Process.Charges): the
         -- notifications whose Wait right it holds (Process.Notifications)
         -- and the created endpoints whose receive right it holds or is

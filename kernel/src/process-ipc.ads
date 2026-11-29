@@ -60,6 +60,12 @@ package Process.IPC is
     -- teardown completes those TARGET_DIED instead).
     procedure retireThread (tid : ThreadID);
 
+    -- t, a caller just taken off an ended endpoint's queue (Endpoints; a
+    -- created endpoint's drain, Process.Created_Endpoints), wakes with
+    -- REPLY_ENDED, as a default endpoint's callers do when its process
+    -- retires. Caller holds that endpoint's lock, then Process.lock.
+    procedure endWaitingCaller (t : ThreadID);
+
     -- The process and (for a synchronous reply) the thread a reply
     -- capability answers; NO_PROCESS if it is stale.
     procedure replyTargetOf (cap : Capabilities.Capability;

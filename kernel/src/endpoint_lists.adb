@@ -970,4 +970,39 @@ package body Endpoint_Lists with SPARK_Mode is
         end if;
     end Lemma_Alone;
 
+    procedure Lemma_Distinct (K : Kind; M, N : Real_Node) is
+        pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Nodes_Ok);
+        pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Heads_Ok);
+    begin
+        if Pos (K, M) = Pos (K, N) then
+            Lemma_Unique (Now, K, N, M);
+        end if;
+    end Lemma_Distinct;
+
+    procedure Lemma_Positions (K : Kind; L : Real_List) is
+        pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Heads_Ok);
+        S : constant Snapshot := Now;
+    begin
+        for N in Real_Node loop
+            Lemma_Node (S, K, N);
+            pragma Loop_Invariant
+              (for all N2 in Real_Node'First .. N => (if Owner (K, N2) = L then Pos (K, N2) < Len (L)));
+        end loop;
+        for M in Real_Node loop
+            pragma Assert (Alone_At (S, K, M));
+            pragma Loop_Invariant
+              (for all M2 in Real_Node'First .. M =>
+                 (for all N in Real_Node =>
+                    (if Owner (K, M2) = L and then Owner (K, N) = L and then M2 /= N
+                     then Pos (K, M2) /= Pos (K, N))));
+        end loop;
+    end Lemma_Positions;
+
+    procedure Lemma_Len_Bound (L : Real_List) is
+        pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Shape_Ok);
+    begin
+        pragma Assert (Counted (Now));
+        pragma Assert (Len (L) = Count_In (Owner, Kind_Of (L), L, Real_Node'Last));
+    end Lemma_Len_Bound;
+
 end Endpoint_Lists;

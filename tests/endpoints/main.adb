@@ -1,11 +1,14 @@
 ------------------------------------------------------------------------------
---  Hosted tests of Endpoints (IPC revision 2, S2): per-process round robin,
---  FIFO within a process, cancel from anywhere, and drain after Close.
+--  Hosted tests of Endpoints (IPC revision 2, S2 and S2b): per-process round
+--  robin, FIFO within a process, cancel from anywhere, drain after Close;
+--  list slots shared across endpoints; the counters; Revoke's stale part,
+--  its walk, and Take's refusal of a stale head.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Text_IO; use Ada.Text_IO;
 with Endpoint_Lists; use Endpoint_Lists;
 with Endpoints; use Endpoints;
+with Interfaces; use Interfaces;
 
 procedure Main is
    Failures : Natural := 0;
@@ -28,11 +31,22 @@ procedure Main is
       end if;
    end Expect;
 
+   procedure Wait (E : Endpoint; P : Process; T : Waiter) is
+      Joined : Boolean;
+   begin
+      Endpoints.Wait (E, P, T, Joined);
+      Check (Joined, "joined");
+   end Wait;
+
    E1 : constant Endpoint := 5;
    E2 : constant Endpoint := 6;
+   --  A created endpoint: its id is above every PID.
+   E3 : constant Endpoint := 4000;
+   First_Life : constant Generation := 7;
+   Got : Thread_Ref;
 begin
-   Reopen (E1);
-   Reopen (E2);
+   Reopen (E1, 1);
+   Reopen (E2, 1);
 
    --  A 4-thread process (P=10: threads 1..4) and two 1-thread ones
    --  (P=11: thread 20; P=12: thread 30), arriving in that order.
@@ -59,16 +73,16 @@ begin
    Wait (E1, 10, 1);
    Wait (E1, 10, 2);
    Wait (E1, 11, 20);
-   Cancel (E1, 10, 1);
+   Cancel (E1, 1);
    Expect (E1, 2, "process 10 kept its turn after its representative left");
    Expect (E1, 20, "then process 11");
    --  Cancel a follower, and a lone waiter.
    Wait (E1, 10, 1);
    Wait (E1, 10, 2);
    Wait (E1, 10, 3);
-   Cancel (E1, 10, 2);
+   Cancel (E1, 2);
    Wait (E1, 12, 30);
-   Cancel (E1, 12, 30);
+   Cancel (E1, 30);
    Expect (E1, 1, "follower cancel kept order");
    Expect (E1, 3, "follower cancel kept order (2)");
    Check (Is_Empty (E1), "E1 empty after cancels");
@@ -106,8 +120,56 @@ begin
    Expect (E2, 50, "drain 1");
    Expect (E2, 51, "drain 2");
    Check (Is_Empty (E2), "drained");
-   Reopen (E2);
+   Reopen (E2, 1);
    Check (not Ended (E2), "reopened");
+
+   --  One process waits at two endpoints at once: two list slots, and the
+   --  counters count each.
+   Reopen (E3, First_Life);
+   Wait (E1, 30, 300);
+   Wait (E3, 30, 301);
+   Wait (E3, 30, 302);
+   Wait (E3, 31, 310);
+   Check (Callers (E3) = 3 and then Ring_Processes (E3) = 2, "E3's counters");
+   Check (Callers (E1) = 1 and then Ring_Processes (E1) = 1, "E1's counters");
+   Check (Endpoint_Of (301) = Endpoint_Or_None (E3) and then Endpoint_Of (300) = Endpoint_Or_None (E1),
+          "each thread's endpoint");
+   Check (Slot_At (E1, 30) /= Slot_At (E3, 30), "two list slots");
+   Expect (E1, 300, "E1 alone");
+   Check (Slot_At (E1, 30) = No_Slot, "a list slot is freed by its last waiter");
+
+   --  Revoke: every waiting caller is stale; nothing moves; a walk wakes
+   --  the stale ones from the stale part's tail, and the take refuses a
+   --  stale head.
+   Revoke (E3, First_Life + 1);
+   Check (First_Live (E3) = None and then not Stale_Part_Empty (E3), "all stale after Revoke");
+   Check (Next_Waiter (E3) = 301, "Revoke keeps the order");
+   Wait (E3, 32, 320);
+   Check (First_Live (E3) = 320, "a caller after Revoke starts the live part");
+   Walk_Visit (E3, Got);
+   Check (Got = 310, "the walk wakes the stale part's tail first");
+   Check (Callers (E3) = 3 and then Ring_Processes (E3) = 2, "E3's counters after the walk");
+   Refuse_Stale (E3, Got);
+   Check (Got = 301, "a stale head is refused");
+   Check (Next_Waiter (E3) = 302, "its successor keeps its place");
+   Walk_Visit (E3, Got);
+   Check (Got = 302, "the walk wakes the last stale caller");
+   Check (Stale_Part_Empty (E3), "the stale part is empty");
+   Expect (E3, 320, "the fresh caller is met");
+   Check (Is_Empty (E3) and then Callers (E3) = 0 and then Ring_Processes (E3) = 0, "E3 drained");
+
+   --  A fresh process in the stale part joins the live part when visited.
+   Wait (E3, 40, 400);
+   Revoke (E3, First_Life + 2);
+   Wait (E3, 40, 401);
+   Wait (E3, 41, 410);
+   Walk_Visit (E3, Got);
+   Check (Got = 400, "process 40's stale representative");
+   Walk_Visit (E3, Got);
+   Check (Got = None and then First_Live (E3) = 401, "its fresh successor joins the live part");
+   Check (Stale_Part_Empty (E3), "nothing stale is left");
+   Expect (E3, 401, "process 40 first, in its place");
+   Expect (E3, 410, "then 41");
 
    if Failures = 0 then
       Put_Line ("endpoints: all tests passed");

@@ -61,6 +61,18 @@ use type Process_Identities.Identity;
 package body Process.IPC is
     use type Process_Capabilities.Tables.Slot_Base;
 
+    -- Endpoints: a list slot per thread slot (a process never lacks one
+    -- for a joining thread), a waiter per thread, an endpoint per id.
+    pragma Compile_Time_Error
+      (Endpoint_Lists.List_Slots < Readiness_Publication.Maximum_Threads,
+       "a process needs a list slot for each of its threads");
+    pragma Compile_Time_Error
+      (Natural (Endpoint_Lists.Real_Node'Last) < Natural (ThreadID'Last),
+       "every thread must fit Endpoints' waiters");
+    pragma Compile_Time_Error
+      (Endpoint_Lists.Endpoint_Count /= Endpoint_ABI.Max_Endpoint_Id,
+       "Endpoints' ids must be the endpoint objects'");
+
     -- Multi-owner IPC operations use ascending PID order. A completing reply
     -- releases its caller lock before the target-locked scheduling handoff.
     procedure lockMailboxes (A, B : ProcessID);
@@ -721,12 +733,11 @@ package body Process.IPC is
     -- death). Caller holds that endpoint's lock (its owner's mailbox
     -- lock).
     procedure cancelWait (t : ThreadID) is
-        L : constant Endpoint_Lists.List_Ref :=
-          Endpoint_Lists.Owner (Endpoint_Lists.Queue, Endpoints.Waiter (t));
+        use type Endpoints.Endpoint_Or_None;
+        E : constant Endpoints.Endpoint_Or_None := Endpoints.Endpoint_Of (Endpoints.Waiter (t));
     begin
-        if L in Endpoint_Lists.Queue_List then
-            Endpoints.Cancel (Endpoint_Lists.Endpoint_Of (L), Endpoint_Lists.Process_Of (L),
-                              Endpoints.Waiter (t));
+        if E /= Endpoints.No_Endpoint then
+            Endpoints.Cancel (Endpoints.Endpoint (E), Endpoints.Waiter (t));
         end if;
     end cancelWait;
 
@@ -1810,7 +1821,22 @@ package body Process.IPC is
         -- threads, served in turn with the other processes (Endpoints).
         threadtab (me).queueKey := dest;
         threadtab (me).callMark := markFor (dest, pid);
-        Endpoints.Wait (Endpoints.Endpoint (dest), Endpoints.Process (pid), Endpoints.Waiter (me));
+        declare
+            joined : Boolean;
+        begin
+            -- The list-slot lock: another of this process's threads may be
+            -- claiming a free list slot at another endpoint right now.
+            Spinlocks.enterCriticalSection (proctab (pid).listSlotLock);
+            Endpoints.Wait (Endpoints.Endpoint (dest), Endpoints.Process (pid),
+                            Endpoints.Waiter (me), joined);
+            Spinlocks.exitCriticalSection (proctab (pid).listSlotLock);
+            -- A process has at most List_Slots threads, and each waits at
+            -- one endpoint, so a free list slot is always there for this
+            -- one (checked at compile time below). Unreachable.
+            if not joined then
+                raise ProcessException with "endpoint list slots exhausted";
+            end if;
+        end;
         noteQueued (dest, Readiness_Publication.Requests);
         threadtab (me).state := SENDING;
         -- One blocked receiver (which may take this call) and every
@@ -4950,6 +4976,13 @@ package body Process.IPC is
                (if carried > 0 then ";" & carried'Image & " earlier not printed" else ""));
         end;
     end endUndelivered;
+
+    procedure endWaitingCaller (t : ThreadID) is
+    begin
+        threadtab (t).replyMsg := ENDED_REPLY;
+        threadtab (t).callDeadlineActive := False;
+        ready (t);
+    end endWaitingCaller;
 
     procedure retireThread (tid : ThreadID) is
         pid : constant ProcessID := processOf (tid);

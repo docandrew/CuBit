@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation check of the Endpoints proofs (IPC revision 2, S2).
+"""Mutation check of the Endpoints proofs (IPC revision 2, S2 and S2b).
 
 Each mutant is one exact text change to a copy of the units in its own
 directory, proved with its own object directory. The control mutant changes
@@ -22,20 +22,29 @@ ES = 'endpoints.ads'
 MUTANTS = [
     ('control', E, '    procedure Close (E : Endpoint) is\n    begin',
      '    procedure Close (E : Endpoint) is\n        -- control: a comment only\n    begin'),
-    # A process served keeps its place instead of going to the back: its
-    # next thread is never in the ring (the ring and the queues disagree).
-    ('take-no-rotate', E,
-     '                pragma Assert (Owner (Ring, F) = No_List);\n                declare',
-     '                pragma Assert (Owner (Ring, F) = No_List);\n                return;\n                declare'),
+    # A process served keeps no place: its next thread is never put back in
+    # the ring (the ring and the queues disagree).
+    ('take-no-rotate', E, '                        Insert_Tail (Ring, R, F);\n',
+     '                        null;\n'),
     # A process new at the endpoint is queued but never joins the ring.
-    ('wait-no-ring', E, '            Insert_Tail (Ring, R, T);\n            ',
-     '            null;\n            '),
+    ('wait-no-ring', E, '                    Insert_Tail (Ring, R, T);\n',
+     '                    null;\n'),
     # Take serves the second process in the ring, not the head.
-    ('take-not-head', E, '        T := H;\n', '        T := Next (Ring, H);\n'),
-    # A representative that gives up hands its place to the back of the ring
-    # (its process's turn grows).
+    ('take-not-head', E,
+     '        T := Head (Ring_Of (E));\n        Lemma_Rep (Owner, Head, List_Endpoint, T);\n'
+     '        Leave (E, T, In_Place => False);',
+     '        T := Next (Ring, Head (Ring_Of (E)));\n        Lemma_Rep (Owner, Head, List_Endpoint, T);\n'
+     '        Leave (E, T, In_Place => False);'),
+    # A representative that leaves hands its place to the back of the ring
+    # (its process's turn grows; a stale successor would leave the stale
+    # part).
     ('cancel-loses-turn', E, '                    Replace (Ring, R, T, F);',
      '                    Remove (Ring, R, T);\n                    Insert_Tail (Ring, R, F);'),
+    # Take moves a stale head's successor to the tail (PLAN-V2 12.7): the
+    # stale-prefix invariant must break.
+    ('stale-successor-to-tail', E,
+     '                  and then (if not In_Place then Head (Ring_Of (E)) = T and then not Is_Stale (T, E)),',
+     '                  and then (if not In_Place then Head (Ring_Of (E)) = T),'),
     # Close leaves the endpoint open (waiters could still join it).
     ('close-noop', E, '        Ended (E) := True;', '        null;'),
     # Remove leaves the positions behind the gap where they were.
@@ -47,16 +56,24 @@ MUTANTS = [
     # Remove forgets to close the gap in the links.
     ('remove-no-relink', L, '            Next (K, P) := X;\n            Prev (K, X) := P;',
      '            null;'),
-    # Take hands out a thread but leaves it waiting in its queue (it could
-    # be met twice).
-    ('take-leaves-queued', E,
-     'O0 (Queue, F) = Q);\n            end if;\n            Remove (Queue, Q, T);\n',
-     'O0 (Queue, F) = Q);\n            end if;\n            null;\n'),
+    # A leaving thread stays in its queue (it could be met twice).
+    ('take-leaves-queued', E, '        Remove (Queue, Q, T);\n', '        null;\n'),
     # Rotate takes the served process out of the ring and never puts it
     # back: its waiting call would never be taken (S2 review 5).
-    ('rotate-drops', E,
-     '            Insert_Tail (Ring, R, H);\n',
-     '            null;\n'),
+    ('rotate-drops', E, '            Insert_Tail (Ring, R, H);\n', '            null;\n'),
+    # Revoke leaves First_Live where it was: stale callers in the live part.
+    ('revoke-keeps-live', E, '        First_Live (E) := None;\n        Prove_Stamps',
+     '        Prove_Stamps'),
+    # The walk visits the ring's head instead of the stale part's tail.
+    ('walk-from-head', E, '            X := Prev (Ring, First_Live (E));',
+     '            X := Head (R);'),
+    # A joiner is stamped 0 instead of Gen.
+    ('wait-stamp-zero', E, '            Stamp (T) := Gen (E);', '            Stamp (T) := 0;'),
+    # The last waiter of a process leaves its list slot taken.
+    ('slot-not-freed', E, '                    List_Endpoint (P, S) := No_Endpoint;\n',
+     '                    null;\n'),
+    # A leaving caller is not counted off.
+    ('callers-not-counted', E, '        Callers (E) := Callers (E) - 1;', '        null;'),
 ]
 
 GPR = '''project Endpoints_Mutant is

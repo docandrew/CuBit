@@ -87,6 +87,10 @@ with CPUID;
 -- Only separately annotated SPARK policy/state routines carry proof obligations.
 package body Process is
 
+    -- A default endpoint is never revoked: its send generation is one
+    -- constant for every life (its callers' stamps; Endpoints).
+    Default_Endpoint_Generation : constant Endpoints.Generation := 1;
+
     -- Each PID's page tables load under their own tag (PID + 1); tag 0 is
     -- the kernel's.
     pragma Compile_Time_Error
@@ -550,7 +554,7 @@ package body Process is
         mailtab(pid).closed := False;
         -- Its default endpoint opens with it (the previous life's was
         -- drained when that life retired its mailbox).
-        Endpoints.Reopen (Endpoints.Endpoint (pid));
+        Endpoints.Reopen (Endpoints.Endpoint (pid), Default_Endpoint_Generation);
         IPC.openNotices (pid);
         Spinlocks.exitCriticalSection (lock);
         Spinlocks.exitCriticalSection (mailtab(pid).lock);
@@ -1668,6 +1672,7 @@ package body Process is
     -- The creation-time zero state (see create), without any generation:
     -- generations live in the table's ledger.
     privateFutexLockName : aliased String := "private-futex";
+    listSlotLockName : aliased String := "list-slots";
 
     procedure resetProcessRecord (P : in out Process) is
         ignore : System.Address;
@@ -1683,6 +1688,7 @@ package body Process is
         -- A zeroed lock would read as held by CPU 0.
         Spinlocks.Initialize (P.addressSpaceLock, addressSpaceLockName'Access);
         Spinlocks.Initialize (P.privateFutexLock, privateFutexLockName'Access);
+        Spinlocks.Initialize (P.listSlotLock, listSlotLockName'Access);
     end resetProcessRecord;
 
     procedure lockAddressSpace (pid : ProcessID) is

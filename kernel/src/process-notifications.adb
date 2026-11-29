@@ -340,10 +340,15 @@ package body Process.Notifications is
                 threadtab (ThreadID (bound)).boundNotification := 0;
                 threadtab (ThreadID (bound)).boundGen := 0;
             end if;
+            -- The slot and the charge go back in this hold (the object's
+            -- lock, then the table's, then the charge lock: leaves), so no
+            -- departure from the CPU between the end and the release can
+            -- leave the slot taken and the charge on its payer (S2b slice
+            -- 2, DESIGN-CHECKLIST M).
+            Table.Release (Table.Id (id));
+            Charges.Refund (payer, Object_Charges.Notification_Object);
             Spinlocks.exitCriticalSection (E.Lock);
         end;
-        Table.Release (Table.Id (id));
-        Charges.Refund (payer, Object_Charges.Notification_Object);
     end endObject;
 
     ---------------------------------------------------------------------------

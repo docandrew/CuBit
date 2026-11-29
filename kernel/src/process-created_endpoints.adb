@@ -3,12 +3,14 @@ with System;
 with Capability_ABI;
 with Endpoint_ABI;
 with Endpoint_Objects;
+with Endpoints;
 with Object_Charges;
 with Object_Table;
 with PerCPUData;
 with Process_Capabilities;
 with Quiescent_Reclamation;
 with TextIO;
+with Process.IPC;
 
 package body Process.Created_Endpoints is
 
@@ -139,6 +141,69 @@ package body Process.Created_Endpoints is
       (item.capType = Caps.CAP_ENDPOINT_RECV and then item.object.ref = id
        and then item.gen = life);
 
+    -- Its waiting structures (Endpoints): one per created id, under E's
+    -- lock.
+    function waiting (id : Unsigned_64) return Endpoints.Endpoint is (Endpoints.Endpoint (id));
+
+    -- How many waiters one hold of E's lock wakes while draining: E's lock
+    -- is dropped, with interrupts on, between chunks (DESIGN-CHECKLIST F).
+    Drain_Chunk : constant := 16;
+
+    -- Drain the ended endpoint id of life life, in chunks: each caller
+    -- still waiting there wakes with REPLY_ENDED. The chunk that finds it
+    -- empty releases its id and refunds its payer, in the same E hold, so
+    -- nothing can fall between the last wake and the release. A drain of
+    -- an endpoint released or reused since does nothing. Paid by whoever
+    -- ended it (the closer, or the exiting holder), or by the teardown
+    -- that finishes a drain a kill cut short (Release_Held).
+    procedure drainEndpoint (id : Unsigned_64; life : EO.Generation) is
+        done : Boolean := False;
+    begin
+        while not done loop
+            declare
+                R : constant Table.Element_Ref := slot (id);
+            begin
+                exit when Table.Is_Absent (R);
+                declare
+                    E : Kernel_Endpoint renames R.E.all;
+                    W : constant Endpoints.Endpoint := waiting (id);
+                    stuck : Endpoints.Waiter;
+                begin
+                    Spinlocks.enterCriticalSection (E.Lock);
+                    if E.State.Life /= life or else not E.State.Ended then
+                        Spinlocks.exitCriticalSection (E.Lock);
+                        exit;
+                    end if;
+                    Spinlocks.enterCriticalSection (lock);
+                    for k in 1 .. Drain_Chunk loop
+                        exit when Endpoints.Is_Empty (W);
+                        if Endpoints.Is_Stale (Endpoints.Next_Waiter (W), W) then
+                            Endpoints.Refuse_Stale (W, stuck);
+                        else
+                            Endpoints.Take (W, stuck);
+                        end if;
+                        IPC.endWaitingCaller (ThreadID (stuck));
+                    end loop;
+                    done := Endpoints.Is_Empty (W);
+                    Spinlocks.exitCriticalSection (lock);
+                    if done and then EO.Releasable (E.State, Empty => True) then
+                        declare
+                            payer : constant Charges.Payer := E.Payer;
+                        begin
+                            E.Payer := Charges.No_Payer;
+                            -- The id and the charge go back in this hold
+                            -- (E, then the table's lock, then the charge
+                            -- lock: leaves).
+                            Table.Release (Table.Id (id));
+                            refund (payer);
+                        end;
+                    end if;
+                    Spinlocks.exitCriticalSection (E.Lock);
+                end;
+            end;
+        end loop;
+    end drainEndpoint;
+
     -- End endpoint id of life life, once: a later or repeated end, or one
     -- for an earlier life, finds it ended or another life and does
     -- nothing. When holder /= NO_PROCESS, the end happens only if the right
@@ -146,15 +211,17 @@ package body Process.Created_Endpoints is
     -- the same E hold (E, then the table): the drop and the end are one
     -- critical section, so no departure from the CPU (a preemption, a kill
     -- of the holder) can fall between them and orphan the endpoint
-    -- (slice 1 review: Close and the exit both take this path). dropped:
-    -- the right was dropped here.
+    -- (slice 1 review). In that hold ender (NO_THREAD: a teardown, which
+    -- drains at once) records that it is ending (id, life), so a kill
+    -- between the drain's chunks leaves the drain to its process's
+    -- teardown. Then the drain runs to the release. dropped: the right was
+    -- dropped here.
     procedure endEndpoint (id : Unsigned_64; life : EO.Generation;
-                           holder : ProcessID; word : Unsigned_64;
+                           holder : ProcessID; word : Unsigned_64; ender : ThreadID;
                            dropped : out Boolean)
     is
         R : constant Table.Element_Ref := slot (id);
-        payer : Charges.Payer := Charges.No_Payer;
-        released : Boolean := False;
+        ended : Boolean := False;
     begin
         dropped := False;
         if Table.Is_Absent (R) then
@@ -187,18 +254,23 @@ package body Process.Created_Endpoints is
             end if;
             if still then
                 EO.End_Endpoint (E.State);
-                -- Nobody can wait at a created endpoint yet (slice 1: no
-                -- send capability, no receive on it), so it is empty and
-                -- released now. Slice 2 drains its waiters first.
-                released := EO.Releasable (E.State, Empty => True);
-                payer := E.Payer;
-                E.Payer := Charges.No_Payer;
+                -- No caller joins from now on (Join checks Ended in its
+                -- hold of this lock).
+                Endpoints.Close (waiting (id));
+                if ender /= NO_THREAD then
+                    threadtab (ender).endingEndpoint := id;
+                    threadtab (ender).endingLife := Unsigned_32 (life);
+                end if;
+                ended := True;
             end if;
             Spinlocks.exitCriticalSection (E.Lock);
         end;
-        if released then
-            Table.Release (Table.Id (id));
-            refund (payer);
+        if ended then
+            drainEndpoint (id, life);
+            if ender /= NO_THREAD then
+                threadtab (ender).endingEndpoint := 0;
+                threadtab (ender).endingLife := 0;
+            end if;
         end if;
     end endEndpoint;
 
@@ -252,6 +324,9 @@ package body Process.Created_Endpoints is
         begin
             Spinlocks.enterCriticalSection (E.Lock);
             EO.Create (E.State, life);
+            -- Its waiting structures open with it (its last life drained
+            -- them empty before its id was released).
+            Endpoints.Reopen (waiting (Unsigned_64 (raw)), Endpoints.Generation (life));
             E.Payer := who;
             Spinlocks.exitCriticalSection (E.Lock);
         end;
@@ -271,7 +346,8 @@ package body Process.Created_Endpoints is
             declare
                 ignore : Boolean;
             begin
-                endEndpoint (Unsigned_64 (raw), life, NO_PROCESS, Capability_ABI.No_Handle, ignore);
+                endEndpoint (Unsigned_64 (raw), life, NO_PROCESS, Capability_ABI.No_Handle,
+                             NO_THREAD, ignore);
             end;
             PerCPUData.popCLI;
             answer (reply, EA.Handle_Refused, word);
@@ -295,7 +371,8 @@ package body Process.Created_Endpoints is
         end if;
         if found.Cap.capType = Caps.CAP_ENDPOINT_RECV and then found.Cap.object.ref in Created_Id then
             -- The drop and the end in one E hold.
-            endEndpoint (found.Cap.object.ref, found.Cap.gen, holder, word, dropped);
+            endEndpoint (found.Cap.object.ref, found.Cap.gen, holder, word,
+                         PerCPUData.getCurrentThread, dropped);
         end if;
         if dropped then
             result := 0;
@@ -324,6 +401,28 @@ package body Process.Created_Endpoints is
         if pid = NO_PROCESS then
             return;
         end if;
+        -- First, the endings its threads began and a kill cut short: they
+        -- are off CPU for good now, so each ending they recorded is
+        -- finished here: the end, if it had not happened yet (its right
+        -- is already dropped), then the drain (the endpoint's charge is
+        -- still on this process). Both do nothing for an endpoint
+        -- released or reused since.
+        declare
+            t : ThreadID := mainThreadOf (pid);
+            ignore : Boolean;
+        begin
+            while t /= NO_THREAD loop
+                if threadtab (t).endingEndpoint /= 0 then
+                    endEndpoint (threadtab (t).endingEndpoint, EO.Generation (threadtab (t).endingLife),
+                                 NO_PROCESS, Capability_ABI.No_Handle, NO_THREAD, ignore);
+                    drainEndpoint (threadtab (t).endingEndpoint,
+                                   EO.Generation (threadtab (t).endingLife));
+                    threadtab (t).endingEndpoint := 0;
+                    threadtab (t).endingLife := 0;
+                end if;
+                t := threadtab (t).nextSibling;
+            end loop;
+        end;
         loop
             -- Collect a chunk under the table lock; end each without it,
             -- re-checked under its endpoint lock then the table's (an
@@ -350,7 +449,7 @@ package body Process.Created_Endpoints is
                 declare
                     ignore : Boolean;
                 begin
-                    endEndpoint (found (i).Id, found (i).Life, pid, found (i).Word, ignore);
+                    endEndpoint (found (i).Id, found (i).Life, pid, found (i).Word, NO_THREAD, ignore);
                 end;
             end loop;
             exit when cursor >= high;
