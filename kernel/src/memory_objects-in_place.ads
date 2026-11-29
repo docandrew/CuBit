@@ -7,7 +7,7 @@
 -- capability the kernel makes, in SPARK.
 --
 -- @description
--- Adopt, Unadopt, Map, Unmap and a revoker's re-stamp rewrite the caller's
+-- Adopt, Unadopt, Map, Unmap and Revoke's re-stamp rewrite the caller's
 -- capability in place (Capability_Tables.Replace: the same slot,
 -- generation and handle word). Replace's precondition is the element's
 -- rule, Capability_Derivation.Replaceable (design review 1 #9). The glue
@@ -17,9 +17,10 @@
 --
 -- Proved (gnatprove level 2, tests/memory-objects): every call's Replace
 -- precondition; the item written is exactly the constructor's (kind,
--- object, tag and generation kept, rights unchanged; a re-stamp only from
--- the object's generation before the Revoke, one on); nothing else in the
--- table changes.
+-- object, tag and generation kept, rights unchanged); nothing else in the
+-- table changes. Revoke re-stamps only the capability its object's Revoke
+-- found current (with that capability's own generation, never one the
+-- caller passes) and the capability comes out current.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 -- Item (T, H)'Old in the postconditions: H is current on entry (the
@@ -39,6 +40,7 @@ package Memory_Objects.In_Place with SPARK_Mode is
 
     use type Tables.Handle_Check;
     use type Tables.Slot_Base;
+    use type Tables.Model_Array;
 
     -- The live capability H names.
     function Item (T : Tables.Table; H : Tables.Handle) return Capability is
@@ -87,17 +89,40 @@ package Memory_Objects.In_Place with SPARK_Mode is
                             Mapped_Capability (Item (T, H)'Old, No_Mapping_Slot), False)
                  and then Tables.Live_Count (T) = Tables.Live_Count (T)'Old;
 
-    -- A revoker's re-stamp: Current is the object's generation after Revoke
-    -- answered Revoked, read under the object lock (Restamped_Capability).
-    procedure Restamp (T : in out Tables.Table; H : Tables.Handle; Current : Generation)
-    with Pre  => Tables.Valid (T) and then Tables.Check (T, H) = Tables.Current
-                 and then Item (T, H).rights (RIGHT_REVOKE)
-                 and then Item (T, H).gen < Generation_Limit
-                 and then Current = Item (T, H).gen + 1,
-         Post => Rewritten (Tables.Model (T)'Old, Tables.Model (T), T, H,
-                            Restamped_Capability (Item (T, H)'Old, Current),
-                            Tables.Is_Bound (T, Tables.Slot_Of (H))'Old)
-                 and then Item (T, H).gen = Current
+    -- What the object's Revoke answers the capability C (Memory_Objects.
+    -- Revoke with C's own generation and rights).
+    function Revoke_Answer (O : Object; C : Capability) return Revoke_Result is
+      (if not (O.State = Live and then C.gen = O.Gen) then Stale
+       elsif not C.rights (RIGHT_REVOKE) then Rights_Refused
+       elsif O.Gen >= Generation_Limit - 1 then Epoch_Exhausted
+       else Revoked)
+    with Ghost;
+
+    -- Revoke by the capability H names, under the holder's table lock and
+    -- the object's lock (O is the object's record, read under it): the
+    -- object's Revoke with that capability's own generation, rights and
+    -- adoption; then, only when it answered Revoked and the object lives
+    -- on, the capability's re-stamp onto the object's new generation. The
+    -- caller supplies no generation, so a stale capability (an ended
+    -- object's, its slot since reused by another object, whatever that
+    -- object's generation) answers Stale and is never re-stamped; and the
+    -- re-stamped capability is current (slice 1 re-review B).
+    procedure Revoke (O : in out Object; T : in out Tables.Table; H : Tables.Handle;
+                      Result : out Revoke_Result; Began_Ending : out Boolean)
+    with Pre  => Valid (O) and then not O.Released
+                 and then Tables.Valid (T) and then Tables.Check (T, H) = Tables.Current,
+         Post => Valid (O) and then Kept (O'Old, O) and then not O.Released
+                 and then Result = Revoke_Answer (O'Old, Item (T, H)'Old)
+                 and then (if Result /= Revoked then O = O'Old and then not Began_Ending)
+                 and then (if Result = Revoked then O.Gen = O'Old.Gen + 1)
+                 and then (if Result = Revoked and then not Began_Ending then
+                             Rewritten (Tables.Model (T)'Old, Tables.Model (T), T, H,
+                                        Restamped_Capability (Item (T, H)'Old, O.Gen),
+                                        Tables.Is_Bound (T, Tables.Slot_Of (H))'Old)
+                             and then Current (O, Item (T, H).gen)
+                           else Tables.Valid (T)
+                                and then Tables.Model (T) = Tables.Model (T)'Old
+                                and then Tables.High_Water (T) = Tables.High_Water (T)'Old)
                  and then Tables.Live_Count (T) = Tables.Live_Count (T)'Old;
 
 end Memory_Objects.In_Place;

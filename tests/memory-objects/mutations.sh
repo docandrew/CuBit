@@ -166,12 +166,19 @@ RP="precondition might fail, cannot prove May_Replace"
 mutant in-place-widens-rights $IP "        Tables.Replace (T, H, Adopted_Capability (Item (T, H), Pages)," \
     "        Tables.Replace (T, H, (Adopted_Capability (Item (T, H), Pages) with delta rights =>
                                  (Item (T, H).rights with delta RIGHT_EXECUTE => True)),"  test_in_place.ads "$RP"
-mutant in-place-skips-a-generation $IP "        Tables.Replace (T, H, Restamped_Capability (Item (T, H), Current)," \
-    "        Tables.Replace (T, H, (Item (T, H) with delta gen => Current + 1)," test_in_place.ads "$RP"
+mutant in-place-skips-a-generation $IP "            Tables.Replace (T, H, Restamped_Capability (C, O.Gen)," \
+    "            Tables.Replace (T, H, (C with delta gen => O.Gen + 1)," test_in_place.ads "$RP"
 # Coordinator 2026-11-28: a re-stamp needs the revoke authority, and lands
 # on the object's current generation (generic: S2b's receive holder too).
-mutant in-place-restamps-without-revoke memory_objects-in_place.ads "                 and then Item (T, H).rights (RIGHT_REVOKE)
-" "" test_in_place.ads "RIGHT_REVOKE"
+mutant in-place-revokes-without-revoke $IP "        Memory_Objects.Revoke (O, C.gen, C.rights, Adopter" \
+    "        Memory_Objects.Revoke (O, C.gen, (C.rights with delta RIGHT_REVOKE => True), Adopter" test_in_place.ads
+# Slice 1 re-review B: the generation Revoke checks is the capability's own,
+# never one the caller (glue) passes: a stale root (an ended object's, its
+# slot reused by an object one generation on) must not be re-stamped.
+mutant in-place-restamps-reused-slot $IP "        Memory_Objects.Revoke (O, C.gen, C.rights, Adopter" \
+    "        Memory_Objects.Revoke (O, O.Gen, C.rights, Adopter" test_in_place.ads
+mutant in-place-restamps-unrevoked $IP "        if Result = Revoked and then not Began_Ending then" \
+    "        if not Began_Ending then" test_in_place.ads
 mutant restamped-without-revoke capability_derivation.ads "    with Pre  => Holds_Revoke (C) and then C.gen < Generation'Last" \
     "    with Pre  => C.gen < Generation'Last" capability_derivation.adb
 mutant in-place-moves-object $IP "        Tables.Replace (T, H, Mapped_Capability (Item (T, H), Slot), Bound => True);" \

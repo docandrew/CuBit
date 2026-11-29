@@ -327,6 +327,10 @@ procedure Main is
       C : constant Capability :=
         (capType => CAP_MEMORY, rights => RWXG, authorityTag => 0,
          object => (ref => 77, param => 0), gen => 5);
+      O, Reused : Object;
+      Made : Create_Result;
+      Rv : Revoke_Result;
+      Ended_Now : Boolean;
    begin
       Tables.Configure (T, Owner, (Kind => Tables.Bounded, Most => 8));
       Tables.Insert (T, C, R);
@@ -341,9 +345,18 @@ procedure Main is
       Rewrites.Map (T, H, 3);
       Check (Mapping_Of (Rewrites.Item (T, H)) = 3 and then Tables.Is_Bound (T, Tables.Slot_Of (H))
              and then Adopted_Pages (Rewrites.Item (T, H)) = 16, "in place: mapped and bound");
-      Rewrites.Restamp (T, H, 6);
-      Check (Rewrites.Item (T, H).gen = 6 and then Mapping_Of (Rewrites.Item (T, H)) = 3
-             and then Tables.Is_Bound (T, Tables.Slot_Of (H)), "in place: re-stamped, still mapped");
+      -- Revoke re-stamps the revoker's own capability onto the new generation.
+      Create (O, 5, 8, RWXG, Made);
+      Rewrites.Revoke (O, T, H, Rv, Ended_Now);
+      Check (Rv = Revoked and then not Ended_Now and then O.Gen = 6
+             and then Rewrites.Item (T, H).gen = 6 and then Mapping_Of (Rewrites.Item (T, H)) = 3
+             and then Tables.Is_Bound (T, Tables.Slot_Of (H)), "in place: revoked, re-stamped, still mapped");
+      -- An ended object's root, its slot reused by an object one generation
+      -- on: stale, never re-stamped onto the new object.
+      Create (Reused, 7, 8, RW, Made);
+      Rewrites.Revoke (Reused, T, H, Rv, Ended_Now);
+      Check (Rv = Stale and then Reused.Gen = 7 and then Reused.Handles = 1
+             and then Rewrites.Item (T, H).gen = 6, "in place: a stale root on a reused slot is not re-stamped");
       Rewrites.Unmap (T, H);
       Check (Mapping_Of (Rewrites.Item (T, H)) = No_Mapping_Slot
              and then not Tables.Is_Bound (T, Tables.Slot_Of (H)), "in place: unmapped and unbound");
