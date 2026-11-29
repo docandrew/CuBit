@@ -509,6 +509,7 @@ prove-capability-transfer:
 test-removed-abi:
 	bash ../tests/removed-abi/check.sh
 	bash ../tests/removed-abi/library-only.sh --check
+	bash ../tests/capability-tables/replace-callers.sh --check
 test-ipc-model: test-removed-abi test-capability-install test-capability-transfer test-endpoints
 
 prove-capability-tables:

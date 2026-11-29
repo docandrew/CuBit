@@ -105,3 +105,11 @@ violates a helper's precondition). A cleaner reordering would be caught by
 the tests alone. A further m2 mutated the specification's own `At_Limit` (`>`): the tests
 catch it; the proof cannot, since the contract is defined by it (the bound
 `Live <= Bound` still holds; only the refusal's label changes).
+
+## Who may call Replace
+
+`replace-callers.sh --check` (run by `make -C kernel test-removed-abi`, part of `test-ipc-model`) fails when
+kernel/src calls `Replace` on a capability table outside `replace-callers-allowed.txt`. Each allowed file is a SPARK
+wrapper whose instance proves Replace's `May_Replace` precondition (today `Memory_Objects.In_Place`). The kernel
+glue is not SPARK, so a direct call there would be proved by nobody. The list stays exact: a listed file that stops
+calling Replace fails too.

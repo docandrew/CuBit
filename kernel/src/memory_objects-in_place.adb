@@ -31,10 +31,22 @@ package body Memory_Objects.In_Place with SPARK_Mode is
         Tables.Replace (T, H, Mapped_Capability (Item (T, H), No_Mapping_Slot), Bound => False);
     end Unmap;
 
-    procedure Restamp (T : in out Tables.Table; H : Tables.Handle; Current : Generation) is
+    procedure Revoke (O : in out Object; T : in out Tables.Table; H : Tables.Handle;
+                      Result : out Revoke_Result; Began_Ending : out Boolean) is
+        C : constant Capability := Item (T, H);
     begin
-        Tables.Replace (T, H, Restamped_Capability (Item (T, H), Current),
-                        Tables.Is_Bound (T, Tables.Slot_Of (H)));
-    end Restamp;
+        if C.gen not in Generation then
+            -- Generation 0 names no object's life: stale.
+            Result := Stale;
+            Began_Ending := False;
+            return;
+        end if;
+        Memory_Objects.Revoke (O, C.gen, C.rights, Adopter => Adopted_Pages (C) > 0,
+                               Result => Result, Began_Ending => Began_Ending);
+        if Result = Revoked and then not Began_Ending then
+            Tables.Replace (T, H, Restamped_Capability (C, O.Gen),
+                            Tables.Is_Bound (T, Tables.Slot_Of (H)));
+        end if;
+    end Revoke;
 
 end Memory_Objects.In_Place;

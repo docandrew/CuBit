@@ -6,7 +6,7 @@ to them. The design is `ipc-model/S3A-DESIGN.md`, revision b, as approved after 
 
 - `run.sh`: hosted scenario tests, with contracts checked at run time (`-gnata`).
 - `run.sh --prove`: GNATprove level 2 on `memory_objects.adb` and on `test_in_place.ads` (an instance of
-  `Memory_Objects.In_Place` over a small capability table, `test_memory_tables.ads`). The result is 173 checks, none
+  `Memory_Objects.In_Place` over a small capability table, `test_memory_tables.ads`). The result is 177 checks, none
   unproved, none justified, no `pragma Assume`.
 - `mutations.sh`: the mutation gate.
   - Each mutant is one exact text change to a copy of the unit. Every mutant must fail its proof, and the control
@@ -29,7 +29,7 @@ to them. The design is `ipc-model/S3A-DESIGN.md`, revision b, as approved after 
 | MO-7 | Install adds a chunk only while no retire pass is set. A mark never downgrades a Clear pass. |
 | MO-8 | A Live object always keeps a generation for End. Revoke stops one short of the limit. Create is always callable: it refuses a generation with no End left (the slot's ledger is at `Table_Generation_Limit`, so its release retires it). |
 | MO-9 | A mapping is finalized only once its pass is done and a TLB round that began after its last edit has completed. It is finalized at most once. A swap re-homes the mapping and clears its holder's bit. A re-homed mapping is gone (`Finalize_Rehomed`) only after its clear pass is done and covered the same way. |
-| MO-10 | Adopt, Unadopt, Map and Unmap write back a capability with the same kind, object, tag, rights and generation (`Replaceable_Keeping`). A revoker's re-stamp is its current capability, which holds the revoke authority, one generation on: onto the object's generation after the Revoke (`Capability_Derivation.Restamped`, a form for any kind). `Memory_Objects.In_Place` makes every such write, and its instance proves `Capability_Tables.Replace`'s precondition (`May_Replace`, `Capability_Derivation.Replaceable`) for each. |
+| MO-10 | Adopt, Unadopt, Map and Unmap write back a capability with the same kind, object, tag, rights and generation (`Replaceable_Keeping`). A revoker's re-stamp is its current capability, which holds the revoke authority, one generation on: onto the object's generation after the Revoke (`Capability_Derivation.Restamped`, a form for any kind). `Memory_Objects.In_Place` makes every such write, and its instance proves `Capability_Tables.Replace`'s precondition (`May_Replace`, `Capability_Derivation.Replaceable`) for each. Its `Revoke` runs the object's Revoke with the capability's own generation and rights, and re-stamps only on Revoked, so a stale root (an ended object's, its slot reused) is never re-stamped; the re-stamped capability is current. `tests/capability-tables/replace-callers.sh --check` (in `make test-removed-abi`) fails on any other caller of `Replace` in kernel/src. |
 | MO-11 | The provenance gate: Seal only with write and execute and a current code-object authority. |
 
 ## Proved elsewhere in this slice
@@ -53,5 +53,5 @@ the counts stay equal to the capabilities and mappings that exist. It is reviewe
 
 The glue is not SPARK, so what it passes in is assumed, not proved: that the handle it rewrites with `In_Place` is
 current in that table, that `Authority_Current` is its lookup of a current `CAP_EXECUTABLE_MEMORY` handle with
-`RIGHT_WRITE`, that `Rights` are the capability's own, and that a re-stamp's `Before` is the generation it read under
-the object lock before `Revoke`. Each is reviewed per path.
+`RIGHT_WRITE`, that `Rights` are the capability's own, and and that the object record it passes to `In_Place.Revoke` is
+the one the capability names, read under that object's lock. Each is reviewed per path.

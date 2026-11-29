@@ -1,0 +1,3 @@
+# Files in kernel/src that may call Capability_Tables.Replace (replace-callers.sh --check):
+# each is a SPARK wrapper whose instance proves Replace's precondition. One path per line.
+kernel/src/memory_objects-in_place.adb
