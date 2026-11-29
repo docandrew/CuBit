@@ -3,8 +3,8 @@
 A model of a ReplyRecv by a thread with a bound notification, racing a Wake
 of that notification and a Call to the endpoint (PLAN-V2 1.3, the lock
 order: the receive takes the notification lock and then, after releasing
-it, the endpoint lock; the Wake rings the bound thread under the endpoint
-lock and Process.lock after releasing the notification lock).
+it, the endpoint lock; the Wake rings the bound thread under Process.lock
+only, after releasing the notification lock).
 
 `run.sh` enumerates every interleaving of the five critical sections and
 checks the invariant at every state and the outcome at every end. It also
