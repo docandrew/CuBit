@@ -34,17 +34,6 @@ package CuBit.UI.App is
    INPUT_CONFIGURE     : Unsigned_64 renames CuBit.UI.Input.INPUT_CONFIGURE;
    INPUT_RESYNC        : Unsigned_64 renames CuBit.UI.Input.INPUT_RESYNC;
 
-   KEY_ESC : constant Unsigned_64 := 16#01#;
-   KEY_Q   : constant Unsigned_64 := 16#10#;
-   KEY_F   : constant Unsigned_64 := 16#21#;
-   KEY_R   : constant Unsigned_64 := 16#13#;
-   KEY_M   : constant Unsigned_64 := 16#32#;
-
-   KEYMOD_SHIFT : constant Unsigned_64 := 1;
-   KEYMOD_CTRL  : constant Unsigned_64 := 2;
-   KEYMOD_ALT   : constant Unsigned_64 := 4;
-   KEYMOD_CAPS  : constant Unsigned_64 := 8;
-
    WINDOW_FLAG_DECORATED   : constant Unsigned_64 := 1;
    WINDOW_FLAG_RESIZABLE   : constant Unsigned_64 := 2;
    WINDOW_FLAG_MINIMIZABLE : constant Unsigned_64 := 4;
