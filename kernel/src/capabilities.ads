@@ -68,7 +68,11 @@ is
         -- RIGHT_WRITE is Wake (Wake handles only: its tag is the badge,
         -- fixed at minting). object.ref = the object's
         -- slot in Process.Notifications' table, gen = its generation.
-        CAP_NOTIFICATION_OBJECT
+        CAP_NOTIFICATION_OBJECT,
+        -- An endpoint's receive right (IPC revision 2, S2b): one per
+        -- endpoint, move-only; nothing issues it yet (Capability_ABI.
+        -- Endpoint_Recv, 27).
+        CAP_ENDPOINT_RECV
     );
 
     ---------------------------------------------------------------------------

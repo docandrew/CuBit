@@ -455,6 +455,8 @@ package body CuBit.Handles.IPC is
    begin
       List.Header (ABI.Sent_Count) := 0;
       List.Header (ABI.Take_Capacity) := Unsigned_64 (Receive_Capacity);
+      List.Header (ABI.Take_Adopted_Pages) := 0;
+      List.Header (ABI.Take_Receive_Rights) := 0;
       List.Header (ABI.Received_Count) := 0;
       Result := K.Call (K.Reply_Recv, Target, Answer_At, 0, Msg_At,
                         Address_Word (Raw'Address), Deadline_Us, Flags);

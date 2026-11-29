@@ -98,10 +98,16 @@ mod sys {
     /// Endpoint_ABI.Refused: the receive's arguments were refused (and
     /// all ones, Endpoint_ABI.Nothing, says nothing was received).
     pub const REFUSED: u64 = u64::MAX - 1;
+    /// Endpoint_ABI.Endpoint_Ended and Right_Moved (IPC revision 2, S2b):
+    /// a receive on an endpoint's receive right found it ended, or no
+    /// longer held.
+    pub const ENDPOINT_ENDED: u64 = u64::MAX - 2;
+    pub const RIGHT_MOVED: u64 = u64::MAX - 3;
     /// Endpoint_ABI.Received: the result names what came (a sender, or 0
-    /// for the kernel); Nothing and Refused are never senders.
+    /// for the kernel); Nothing, Refused, Endpoint_Ended and Right_Moved
+    /// are never senders.
     pub const fn received(result: u64) -> bool {
-        result < REFUSED
+        result < RIGHT_MOVED
     }
     pub const MAXIMUM_GLOBAL_SLOT: u64 = 256 * 4096 - 1;
     pub const MAXIMUM_GENERATION: u64 = u32::MAX as u64;

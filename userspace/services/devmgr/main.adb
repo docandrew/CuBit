@@ -2301,7 +2301,8 @@ procedure main is
                 when Call_Answered =>
                   (if Reply.label = REPLY_OK then Devmgr_USB_Disks.Answered_OK
                    else Devmgr_USB_Disks.Answered_Refused),
-                when Call_Timed_Out | Call_Not_Delivered | Call_Ended => Devmgr_USB_Disks.Not_Answered);
+                when Call_Timed_Out | Call_Revoked | Call_Not_Delivered | Call_Ended =>
+                  Devmgr_USB_Disks.Not_Answered);
    end Offer_Storage;
 
    function Attach_Storage_With

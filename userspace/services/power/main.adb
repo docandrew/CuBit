@@ -195,6 +195,7 @@ procedure Main is
                                when Call_Answered => "label " & Image (Unsigned_64 (Tag.label)),
                                when Call_Ended => "ended",
                                when Call_Timed_Out => "timed out",
+                               when Call_Revoked => "revoked",
                                when Call_Not_Delivered => "not delivered") & "); stopping anyway");
       end if;
    end Prepare;
@@ -233,6 +234,7 @@ procedure Main is
                   when Call_Answered => "label " & Image (Unsigned_64 (Tag.label)),
                   when Call_Ended => "ended",
                   when Call_Timed_Out => "timed out",
+                  when Call_Revoked => "revoked",
                   when Call_Not_Delivered => "not delivered") & ")");
       end if;
    end Final_Step;

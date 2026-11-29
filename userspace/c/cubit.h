@@ -105,6 +105,8 @@ typedef long                ssize_t;
 /* Call outcomes only the kernel gives; a server's reply may not use them. */
 #define CUBIT_KERNEL_REPLY_FIRST 0xFFFF0000u
 #define CUBIT_REPLY_TIMEOUT      0xFFFF0001u
+#define CUBIT_REPLY_ENDED        0xFFFF0002u
+#define CUBIT_REPLY_REVOKED      0xFFFF0003u
 #define SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY 42
 
 

@@ -381,19 +381,26 @@ package CuBit.Messages is
    --  answering, the thread holding it exited, or the server ended
    --  (IPC-000 rule 3). A server's own reply never carries it.
    REPLY_ENDED        : constant Unsigned_32 := 16#FFFF_0002#;
+   --  The call waited with a send capability that a Revoke made stale and
+   --  was never taken (IPC revision 2, S2b): mint a new one and call again.
+   REPLY_REVOKED      : constant Unsigned_32 := 16#FFFF_0003#;
 
    --  How a synchronous call came back, typed: test this, not labels.
-   --  Call_Answered: the server's reply (any label but 0). Call_Ended:
-   --  REPLY_ENDED, never a server's own label. Call_Timed_Out:
-   --  REPLY_TIMEOUT (the server may still act). Call_Not_Delivered: label
-   --  0, what a call refused before delivery returns (no or stale
-   --  capability, a server already gone). A protocol whose server itself
-   --  answers label 0 reads Call_Not_Delivered as that answer by its own
-   --  rule.
-   type Call_Ending is (Call_Answered, Call_Ended, Call_Timed_Out, Call_Not_Delivered);
+   --  Call_Answered: the server's reply (a label below Kernel_Reply_First,
+   --  but 0). Call_Ended: REPLY_ENDED, never a server's own label, and
+   --  also any kernel label this runtime does not know (fail-safe: a
+   --  later kernel's ending is never read as an answer). Call_Timed_Out:
+   --  REPLY_TIMEOUT (the server may still act). Call_Revoked:
+   --  REPLY_REVOKED. Call_Not_Delivered: label 0, what a call refused
+   --  before delivery returns (no or stale capability, a server already
+   --  gone). A protocol whose server itself answers label 0 reads
+   --  Call_Not_Delivered as that answer by its own rule.
+   type Call_Ending is
+     (Call_Answered, Call_Ended, Call_Timed_Out, Call_Revoked, Call_Not_Delivered);
    function Ending_Of (Tag : MessageTag) return Call_Ending is
-     (if Tag.label = REPLY_ENDED then Call_Ended
-      elsif Tag.label = REPLY_TIMEOUT then Call_Timed_Out
+     (if Tag.label = REPLY_TIMEOUT then Call_Timed_Out
+      elsif Tag.label = REPLY_REVOKED then Call_Revoked
+      elsif Tag.label >= Kernel_Reply_First then Call_Ended
       elsif Tag.label = 0 then Call_Not_Delivered
       else Call_Answered);
    function Deadline_After (Milliseconds : Unsigned_64) return Unsigned_64;

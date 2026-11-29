@@ -467,7 +467,41 @@ procedure Main is
       Check (Accepted > 1_000, "the random test reaches acceptances");
    end Test_Random;
 
+   --  The shared ABI words of IPC revision 2's S2b/S3a ABI step: the
+   --  receive right's kind code; the four new refusal codes, distinct; the
+   --  Transfer_List header with both take words before the kernel's
+   --  results; and a list that asks for either is refused until its step
+   --  lands.
+   procedure Test_Shared_ABI is
+      use type ABI.Transfer_Header_Field;
+      H : ABI.Transfer_Header := [others => 0];
+   begin
+      Check (CapabilityType'Pos (CAP_ENDPOINT_RECV) = 27
+             and then ABI.Kind'Enum_Rep (ABI.Endpoint_Recv) = 27,
+             "CAP_ENDPOINT_RECV is kind 27 in the kernel and the ABI");
+      Check (ABI.Refusal_Word (ABI.Write_With_Execute) = 19
+             and then ABI.Refusal_Word (ABI.Adoption_Not_Accepted) = 20
+             and then ABI.Refusal_Word (ABI.Busy) = 21
+             and then ABI.Refusal_Word (ABI.Receive_Rights_Not_Accepted) = 22
+             and then ABI.Is_Refusal_Word (22) and then not ABI.Is_Refusal_Word (17)
+             and then not ABI.Is_Refusal_Word (23),
+             "refusal codes 19 to 22, 17 still retired");
+      Check (ABI.Take_Adopted_Pages < ABI.Received_Count
+             and then ABI.Take_Receive_Rights < ABI.Received_Count
+             and then ABI.Transfer_Results_Offset
+                        = ABI.Transfer_Header_Field'Pos (ABI.Received_Count) * ABI.Word_Bytes
+             and then ABI.Transfer_Entries_Offset = ABI.Transfer_Header_Bytes,
+             "the take words come before the kernel's results");
+      Check (not ABI.Takes_Unsupported (H), "an all-zero header takes nothing new");
+      H (ABI.Take_Adopted_Pages) := 1;
+      Check (ABI.Takes_Unsupported (H), "adopted pages are refused until S3a");
+      H (ABI.Take_Adopted_Pages) := 0;
+      H (ABI.Take_Receive_Rights) := 1;
+      Check (ABI.Takes_Unsupported (H), "receive rights are refused until S2b");
+   end Test_Shared_ABI;
+
 begin
+   Test_Shared_ABI;
    Test_Derive;
    Test_Decode;
    Test_Admission;

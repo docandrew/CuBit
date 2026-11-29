@@ -71,9 +71,21 @@ package Capability_ABI with Pure, SPARK_Mode is
       Invalid_Argument,     --  a malformed argument or record
       Not_Permitted,        --  the capability does not cover the request
       Named_Twice,          --  a message moves a handle it also names again
-      Bound_To_Holder);     --  its use is bound to this process (a mapped
+      Bound_To_Holder,      --  its use is bound to this process (a mapped
                             --  device range, a routed interrupt line): it
                             --  cannot move while bound
+      Write_With_Execute,   --  a memory copy asked for write and execute
+                            --  together: only a code object's root has
+                            --  both, and it never leaves its holder (W^X;
+                            --  IPC revision 2, S3a)
+      Adoption_Not_Accepted,  --  a message adopts more pages than the
+                              --  receive declared (Take_Adopted_Pages; S3a)
+      Busy,                 --  transient: the receive right is in use (a
+                            --  thread of its holder is receiving on it), so
+                            --  it cannot move now; try again (S2b)
+      Receive_Rights_Not_Accepted);  --  a message moves more receive rights
+                                     --  than the receive declared
+                                     --  (Take_Receive_Rights; S2b)
    for Refusal use
      (Invalid_Handle      => 1,
       Stale_Handle        => 2,
@@ -93,7 +105,11 @@ package Capability_ABI with Pure, SPARK_Mode is
       Named_Twice         => 16,
       --  17 was In_Flight's (a handle in a queued message): messages meet
       --  now (IPC revision 2, S2), so none travels. Never reused.
-      Bound_To_Holder     => 18);
+      Bound_To_Holder     => 18,
+      Write_With_Execute  => 19,
+      Adoption_Not_Accepted => 20,
+      Busy                => 21,
+      Receive_Rights_Not_Accepted => 22);
 
    function Refusal_Word (Why : Refusal) return Unsigned_64 is
      (Unsigned_64 (Refusal'Enum_Rep (Why)));
@@ -115,7 +131,7 @@ package Capability_ABI with Pure, SPARK_Mode is
       Process, Device_Memory, Reply, Resource, Cspace, Scheduling,
       Hardware_Group, Hardware_Register, Firmware_Snapshot, Platform_Power, Trace,
       Process_List, Test_Console, Debug_Observe, Debug_Pause, Debug_Modify,
-      Debug_Instrument, VM_Create, VM, VCPU, Notification_Object);
+      Debug_Instrument, VM_Create, VM, VCPU, Notification_Object, Endpoint_Recv);
    for Kind use
      (No_Capability     => 0,
       Endpoint          => 1,
@@ -143,7 +159,10 @@ package Capability_ABI with Pure, SPARK_Mode is
       VM_Create         => 23,
       VM                => 24,
       VCPU              => 25,
-      Notification_Object => 26);
+      Notification_Object => 26,
+      --  An endpoint's receive right (IPC revision 2, S2b): one per
+      --  endpoint, move-only. Nothing issues it yet.
+      Endpoint_Recv     => 27);
 
    ---------------------------------------------------------------------------
    --  Rights, as a mask of these bits.
@@ -250,6 +269,11 @@ package Capability_ABI with Pure, SPARK_Mode is
    --  * the header (Transfer_Header_Field): Sent_Count, the handles this
    --    message carries (at most Max_Message_Handles); Take_Capacity, the
    --    most handles the caller takes back (a call's reply, or a take);
+   --    Take_Adopted_Pages, the most adopted memory-object pages it takes
+   --    with them (IPC revision 2, S3a), and Take_Receive_Rights, the most
+   --    endpoint receive rights (S2b): each must be 0 until its step
+   --    lands (Takes_Unsupported; a list with either set is refused
+   --    Invalid_Argument);
    --    Received_Count (written by the kernel), how many arrived;
    --    Refused_Entry (written by the kernel), the 1-based entry a refusal is
    --    about, or 0 when it is about none; Refusal_Code (written by the
@@ -293,8 +317,15 @@ package Capability_ABI with Pure, SPARK_Mode is
    for Call_Outcome use (Not_Answered => 0, Answered => 1);
 
    type Transfer_Header_Field is
-     (Sent_Count, Take_Capacity, Received_Count, Refused_Entry, Refusal_Code, Outcome);
+     (Sent_Count, Take_Capacity, Take_Adopted_Pages, Take_Receive_Rights,
+      Received_Count, Refused_Entry, Refusal_Code, Outcome);
    type Transfer_Header is array (Transfer_Header_Field) of Unsigned_64;
+
+   --  The header asks for something no kernel step takes yet: adopted
+   --  pages (S3a) or receive rights (S2b). Each step drops its own word
+   --  from here when it lands.
+   function Takes_Unsupported (Header : Transfer_Header) return Boolean is
+     (Header (Take_Adopted_Pages) /= 0 or else Header (Take_Receive_Rights) /= 0);
    Word_Bytes              : constant := 8;
    Transfer_Header_Bytes   : constant :=
      (Transfer_Header_Field'Pos (Transfer_Header_Field'Last) + 1) * Word_Bytes;

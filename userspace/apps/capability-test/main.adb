@@ -145,6 +145,11 @@ procedure Main is
    function Names_Entry (Word : Unsigned_64) return Boolean is
      (Raw_Inspect_Word (Word) = Inspected and then Inspection (ABI.Generation) /= 0);
 
+   --  A receive's result named a process that sent it (Endpoint_ABI.
+   --  Received, and not 0, the kernel's own notice).
+   function From_Sender (Result : Unsigned_64) return Boolean is
+     (Endpoint_ABI.Received (Result) and then Result /= 0);
+
    --  Whether the kernel refused Word for Why, writing nothing.
    function Refused_As (Word : Unsigned_64; Why : ABI.Refusal) return Boolean is
      (Raw_Inspect_Word (Word) = ABI.Refusal_Word (Why)
@@ -205,6 +210,28 @@ begin
    CuBit.Console_Route.Route_Awaiting;
    Check_Stack_Growth;
    Check_Heap_Admission;
+   --  The shared result words (IPC revision 2, S2b's ABI step): a kernel
+   --  label this runtime does not know ends the call, never answers it;
+   --  REPLY_REVOKED is its own ending; no word a receive on a receive
+   --  right may return names a sender.
+   declare
+      function Tag_Of (Label : Unsigned_32) return MessageTag is
+        ((label => Label, length => 0, protocol => 0, ipc => <>, reserved => 0));
+      Unknown_Kernel_Label : constant Unsigned_32 := Kernel_Reply_First + 16#FF#;
+   begin
+      Check (Ending_Of (Tag_Of (Unknown_Kernel_Label)) = Call_Ended
+             and then Ending_Of (Tag_Of (REPLY_REVOKED)) = Call_Revoked
+             and then Ending_Of (Tag_Of (REPLY_ENDED)) = Call_Ended
+             and then Ending_Of (Tag_Of (REPLY_TIMEOUT)) = Call_Timed_Out
+             and then Ending_Of (Tag_Of (Kernel_Reply_First - 1)) = Call_Answered,
+             "kernel reply labels end a call, known or not");
+      Check (not Endpoint_ABI.Received (Endpoint_ABI.Endpoint_Ended)
+             and then not Endpoint_ABI.Received (Endpoint_ABI.Right_Moved)
+             and then not Endpoint_ABI.Received (Endpoint_ABI.Refused)
+             and then not Endpoint_ABI.Received (Endpoint_ABI.Nothing)
+             and then Endpoint_ABI.Received (0),
+             "receive result words never name a sender");
+   end;
    Check (Syscall_Registers_Preserved (CuBit.Kernel_ABI.Yield, 0) = 1,
           "syscall registers normal return");
    Check (Syscall_Registers_Preserved (Unsigned_64'Last, 0) = 1,
@@ -438,8 +465,7 @@ begin
             Sent.tag.protocol := Value;
             Delivered := Delivered
               and then capSubmit (Self, Sent, NO_COMPLETION_TOKEN)
-              and then CuBit.Handles.IPC.Receive_Request (Kept, 0)
-                       not in 0 | Endpoint_ABI.Nothing | Endpoint_ABI.Refused
+              and then From_Sender (CuBit.Handles.IPC.Receive_Request (Kept, 0))
               and then Kept.tag.label = Probe_Label
               and then Kept.tag.protocol = Value
               and then Kept.tag.ipc = No_IPC_Flags;
@@ -492,8 +518,7 @@ begin
          declare
             Kept : aliased Message := NULL_MESSAGE;
          begin
-            Check (CuBit.Handles.IPC.Receive_Request (Kept, 0)
-                     not in 0 | Endpoint_ABI.Nothing | Endpoint_ABI.Refused
+            Check (From_Sender (CuBit.Handles.IPC.Receive_Request (Kept, 0))
                    and then Kept.tag.label = Probe_Label,
                    "the refused message was kept (" & Name (P) & ")");
          end;

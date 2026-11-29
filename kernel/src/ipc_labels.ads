@@ -155,6 +155,11 @@ is
     --  refused before delivery (no or stale capability) still gets the
     --  empty tag.
     REPLY_ENDED        : constant Unsigned_32 := 16#FFFF_0002#;
+    --  The call waited at an endpoint with a send capability that a Revoke
+    --  made stale, and was not taken (IPC revision 2, S2b; not answered
+    --  yet). Distinct from REPLY_ENDED: the endpoint lives, the caller's
+    --  authority does not.
+    REPLY_REVOKED      : constant Unsigned_32 := 16#FFFF_0003#;
     function Is_Kernel_Reply (Label : Unsigned_32) return Boolean is
       (Label >= KERNEL_REPLY_FIRST);
 

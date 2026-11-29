@@ -60,7 +60,11 @@ package body Devmgr_Launches is
          when H.ABI.Invalid_Argument    => "invalid argument",
          when H.ABI.Not_Permitted       => "not permitted",
          when H.ABI.Named_Twice         => "named twice",
-         when H.ABI.Bound_To_Holder     => "bound to its holder");
+         when H.ABI.Bound_To_Holder     => "bound to its holder",
+         when H.ABI.Write_With_Execute  => "write with execute",
+         when H.ABI.Adoption_Not_Accepted => "adoption not accepted",
+         when H.ABI.Busy                => "busy",
+         when H.ABI.Receive_Rights_Not_Accepted => "receive rights not accepted");
    function Text (Outcome : SB.Mint_Outcome) return String is
      (case Outcome is
          when SB.Granted           => "granted",

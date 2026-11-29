@@ -36,6 +36,7 @@ package body Syscall.Handle_Lists with SPARK_Mode => Off is
         if not OK
           or else Header (ABI.Sent_Count) > ABI.Max_Message_Handles
           or else Header (ABI.Take_Capacity) > ABI.Max_Message_Handles
+          or else ABI.Takes_Unsupported (Header)
         then
             return;
         end if;

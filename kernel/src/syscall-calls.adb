@@ -454,6 +454,7 @@ package body Syscall.Calls is
           (callerPID, listAt, header'Address, ABI.Transfer_Header_Bytes, ok);
         if not ok or else header (ABI.Take_Capacity) > ABI.Max_Message_Handles
           or else header (ABI.Sent_Count) /= 0
+          or else ABI.Takes_Unsupported (header)
         then
             ok := False;
             return;

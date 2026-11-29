@@ -83,15 +83,28 @@ package Endpoint_ABI with Pure, SPARK_Mode is
    --  or a receive): nothing was answered or received.
    Refused : constant Unsigned_64 := Unsigned_64'Last - 1;
 
+   --  REPLY_RECV on an endpoint's receive right (IPC revision 2, S2b; not
+   --  answered yet): the endpoint has ended (its right closed, its holder
+   --  gone), or the handle no longer names the receive right (moved or
+   --  closed). Nothing was received.
+   Endpoint_Ended : constant Unsigned_64 := Unsigned_64'Last - 2;
+   Right_Moved    : constant Unsigned_64 := Unsigned_64'Last - 3;
+
    --  A receive's result names something received: a sender's identity
-   --  word, or 0 (the kernel's notice or event). Nothing and Refused name
-   --  no sender, and no word at or above Refused is an identity.
+   --  word, or 0 (the kernel's notice or event). Nothing, Refused,
+   --  Endpoint_Ended and Right_Moved name no sender: an identity word has a
+   --  32-bit generation above a 24-bit slot (Process_Identities), so none
+   --  reaches Right_Moved. Every consumer tests this, never the words one
+   --  by one.
    function Received (Result : Unsigned_64) return Boolean is
-     (Result < Refused);
+     (Result < Right_Moved);
 
    --  SEND's results.
    Not_Delivered  : constant Unsigned_64 := 0;
    Taken          : constant Unsigned_64 := 1;
    Send_Timed_Out : constant Unsigned_64 := 2;
+   --  The send waited with a send capability that a Revoke made stale
+   --  (S2b; not answered yet).
+   Send_Revoked   : constant Unsigned_64 := 3;
 
 end Endpoint_ABI;
