@@ -4767,14 +4767,48 @@ package body Process.IPC is
         endReplyNoted (cap, replier, reason, ignore);
     end endReply;
 
+    -- Caller holds mailtab(lockedPID).lock, the submitter's of the
+    -- asynchronous request cap answers: its pending entry and reserved
+    -- completion slot (rechecked here, as replyCap does: teardown closes
+    -- it before the generation can advance). ended: it was cancelled now.
+    procedure cancelAsyncLocked (cap : Capabilities.Capability; replier : ProcessID;
+                                 lockedPID : ProcessID; ended : out Boolean)
+    is
+        waiterPID : ProcessID;
+        waiter    : ThreadID;
+        token     : Unsigned_64;
+        submitter : ThreadID;
+    begin
+        ended := False;
+        replyTargetOf (cap, waiterPID, waiter);
+        if waiterPID = lockedPID and then not mailtab(lockedPID).closed then
+            findAndRemovePending
+              (waiterPID, replier, cap.object.param, token, submitter, ended);
+            if ended then
+                enqueueCompletion
+                  (owner => waiterPID,
+                   item => (requestId => cap.object.param, token => token,
+                            msg => NULL_MESSAGE,
+                            from => Process_Identities.To_Word (identityOf (replier)),
+                            status => COMPLETION_CANCELLED, valid => True,
+                            reserved => (others => 0)),
+                   thread => submitter,
+                   success => ended);
+                if not ended then
+                    raise ProcessException with "Missing reserved completion slot";
+                end if;
+                wakeNotifyWaiters (waiterPID);
+                wakeActivityWaiters (waiterPID);
+            end if;
+        end if;
+    end cancelAsyncLocked;
+
     procedure endReplyNoted (cap : Capabilities.Capability; replier : ProcessID;
                              reason : Reply_End; ended : out Boolean)
     is
         waiterPID : ProcessID;
         waiter    : ThreadID;
         lockedPID : ProcessID;
-        token     : Unsigned_64;
-        submitter : ThreadID;
     begin
         ended := False;
         if cap.capType /= Capabilities.CAP_REPLY then
@@ -4785,36 +4819,12 @@ package body Process.IPC is
             failReplyWaiter (cap, ended);
             Spinlocks.exitCriticalSection (lock);
         else
-            -- An asynchronous request: its submitter's pending entry and
-            -- reserved completion slot, under the submitter's mailbox lock
-            -- (rechecked there, as replyCap does: teardown closes it before
-            -- the generation can advance).
             replyTargetOf (cap, lockedPID, waiter);
             if lockedPID = NO_PROCESS then
                 return;
             end if;
             Spinlocks.enterCriticalSection (mailtab(lockedPID).lock);
-            replyTargetOf (cap, waiterPID, waiter);
-            if waiterPID = lockedPID and then not mailtab(lockedPID).closed then
-                findAndRemovePending
-                  (waiterPID, replier, cap.object.param, token, submitter, ended);
-                if ended then
-                    enqueueCompletion
-                      (owner => waiterPID,
-                       item => (requestId => cap.object.param, token => token,
-                                msg => NULL_MESSAGE,
-                                from => Process_Identities.To_Word (identityOf (replier)),
-                                status => COMPLETION_CANCELLED, valid => True,
-                                reserved => (others => 0)),
-                       thread => submitter,
-                       success => ended);
-                    if not ended then
-                        raise ProcessException with "Missing reserved completion slot";
-                    end if;
-                    wakeNotifyWaiters (waiterPID);
-                    wakeActivityWaiters (waiterPID);
-                end if;
-            end if;
+            cancelAsyncLocked (cap, replier, lockedPID, ended);
             Spinlocks.exitCriticalSection (mailtab(lockedPID).lock);
         end if;
         -- Visible (IPC-000 rule 11): a server that receives again before
@@ -4832,10 +4842,61 @@ package body Process.IPC is
         end if;
     end endReplyNoted;
 
-    procedure failReply (cap : Capabilities.Capability) is
+    procedure closeReplyHandle (holder : ProcessID; word : Unsigned_64; result : out Unsigned_64) is
+        found     : Process_Capabilities.Found;
+        cap       : Capabilities.Capability;
+        removed   : Capabilities.Capability;
+        lockedPID : ProcessID;
+        waiter    : ThreadID;
+        ended     : Boolean;
+
+        -- Caller holds holder's table lock: drop the handle if it is still
+        -- the one looked up (the same word names the same entry).
+        procedure drop is
+        begin
+            Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+        end drop;
     begin
-        endReply (cap, PerCPUData.getCurrentPID, Reply_Closed);
-    end failReply;
+        Spinlocks.enterCriticalSection (tableLock (holder));
+        found := Process_Capabilities.Find_Any (proctab (holder).caps, word);
+        Spinlocks.exitCriticalSection (tableLock (holder));
+        if not found.OK then
+            result := Capability_ABI.Refusal_Word (found.Why);
+            return;
+        end if;
+        cap := found.Cap;
+        if cap.object.param = NO_REQUEST_ID then
+            -- The table (level 4), then Process.lock (6): the waiter is
+            -- answered in the hold that drops the handle.
+            Spinlocks.enterCriticalSection (tableLock (holder));
+            drop;
+            if result = 0 then
+                Spinlocks.enterCriticalSection (lock);
+                failReplyWaiter (cap, ended);
+                Spinlocks.exitCriticalSection (lock);
+            end if;
+            Spinlocks.exitCriticalSection (tableLock (holder));
+            return;
+        end if;
+        replyTargetOf (cap, lockedPID, waiter);
+        if lockedPID = NO_PROCESS then
+            -- Its submitter is gone: nobody to tell.
+            Spinlocks.enterCriticalSection (tableLock (holder));
+            drop;
+            Spinlocks.exitCriticalSection (tableLock (holder));
+            return;
+        end if;
+        -- The submitter's mailbox lock (level 3) is held from before the
+        -- drop (under the table lock, 4) until the request is cancelled.
+        Spinlocks.enterCriticalSection (mailtab(lockedPID).lock);
+        Spinlocks.enterCriticalSection (tableLock (holder));
+        drop;
+        Spinlocks.exitCriticalSection (tableLock (holder));
+        if result = 0 then
+            cancelAsyncLocked (cap, holder, lockedPID, ended);
+        end if;
+        Spinlocks.exitCriticalSection (mailtab(lockedPID).lock);
+    end closeReplyHandle;
 
     procedure endUndelivered (from : ProcessID; closed : Natural) is
         package Reports renames Undelivered_Reports;

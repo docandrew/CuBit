@@ -765,6 +765,30 @@ begin
       end;
    end if;
 
+   --  S1 follow-up (S2b slice 1 review): a server that closes a saved
+   --  reply unanswered ends the call at once (REPLY_ENDED, not the
+   --  deadline): the kernel drops the reply and answers its caller in one
+   --  hold.
+   if ok then
+      declare
+         OP_CLOSE_SAVED_REPLY : constant Unsigned_32 := 16#0934#;
+         msg : Message := NULL_MESSAGE;
+         tag : MessageTag;
+         started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      begin
+         msg.tag := (label => OP_CLOSE_SAVED_REPLY, length => 0,
+                     protocol => 0, ipc => <>, reserved => 0);
+         tag := capCall (IPC_Test, msg, Deadline_After (DISPLACE_DEADLINE_MS));
+         if Ending_Of (tag) /= Call_Ended
+           or else CuBit.Monotonic.Milliseconds - started >= DISPLACE_DEADLINE_MS
+         then
+            fail ("closed-saved-reply-not-ended");
+         else
+            debugPrint ("ipctest-client: closed saved reply ended PASS" & LF);
+         end if;
+      end;
+   end if;
+
    if ok then
       declare
          msg : Message := NULL_MESSAGE;

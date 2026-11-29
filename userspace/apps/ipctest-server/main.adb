@@ -104,6 +104,10 @@ procedure main is
    --  made meanwhile waits at the endpoint, unmet).
    OP_HANDLES_CAPACITY     : constant Unsigned_32 := 16#0932#;
    OP_HANDLES_PAUSE        : constant Unsigned_32 := 16#0933#;
+   --  S1 follow-up (S2b slice 1 review): save the call's reply and close
+   --  it unanswered; the kernel answers the caller REPLY_ENDED in the same
+   --  hold that drops the handle.
+   OP_CLOSE_SAVED_REPLY    : constant Unsigned_32 := 16#0934#;
    Held_Calls_Most : constant := 8;
    Held_Calls : array (1 .. Held_Calls_Most) of CuBit.Handles.Reply :=
      (others => CuBit.Handles.No_Reply);
@@ -736,6 +740,16 @@ begin
       elsif msg.tag.label = OP_HANDLES_PAUSE then
          sendReply (from, REPLY_OK);
          ret := CuBit.Waits.Sleep_For (msg.words (0));
+      elsif msg.tag.label = OP_CLOSE_SAVED_REPLY then
+         declare
+            Closing : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+         begin
+            if Save_Into (Closing) /= 1
+              or else not CuBit.Handles.IPC.Close (Closing).Closed
+            then
+               sendReply (from, REPLY_ERR);
+            end if;
+         end;
       elsif msg.tag.label = OP_HANDLES_HOLD_TO_DEATH then
          Keep_Arrived (from);
          if Save_Into (Death_Held) /= 1 then

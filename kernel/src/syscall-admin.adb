@@ -737,18 +737,19 @@ package body Syscall.Admin is
             Process.Created_Endpoints.Close_Handle (callerPID, arg0, retval);
             return;
         end if;
+        -- So are a notification's Wait handle and its object, and an
+        -- unanswered reply and its caller's answer (S1 follow-up).
+        if kind = Capabilities.CAP_NOTIFICATION_OBJECT then
+            Process.Notifications.Close_Handle (callerPID, arg0, retval);
+            return;
+        end if;
+        if kind = Capabilities.CAP_REPLY then
+            Process.IPC.closeReplyHandle (callerPID, arg0, retval);
+            return;
+        end if;
         Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
         Process_Capabilities.Close (Process.proctab(callerPID).caps, arg0, removed, retval);
         Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
-        -- A saved reply closed unanswered: its caller learns now, as when a
-        -- server exits holding it.
-        if retval = 0 and then removed.capType = Capabilities.CAP_REPLY then
-            Process.IPC.failReply (removed);
-        end if;
-        -- A notification's Wait handle ends it (IPC revision 2, S1).
-        if retval = 0 and then removed.capType = Capabilities.CAP_NOTIFICATION_OBJECT then
-            Process.Notifications.Closed (removed);
-        end if;
     end handleCloseHandle;
 
     procedure handleResume (callerPID : Process.ProcessID;

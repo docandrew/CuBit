@@ -258,13 +258,6 @@ package Process.IPC is
          refusedAt : out Capability_Transfer.Handle_Count) return Unsigned_64;
 
     ---------------------------------------------------------------------------
-    -- failReply
-    -- A saved reply was closed unanswered (CLOSE_HANDLE): its request ends.
-    -- A synchronous caller wakes with REPLY_ENDED, as when its server
-    -- exits; an asynchronous request completes COMPLETION_CANCELLED. The
-    -- calling process is the one that held it. Caller holds no mailbox lock
-    -- and not Process.lock.
-    ---------------------------------------------------------------------------
     -- The request this thread just received could not be written to its
     -- receive buffer (another thread unmapped it after the receive's check;
     -- S2 review): its caller is answered now, as if the server had closed
@@ -279,7 +272,14 @@ package Process.IPC is
     -- it brought, which the caller has closed. Caller holds no lock.
     procedure endUndelivered (from : ProcessID; closed : Natural);
 
-    procedure failReply (cap : Capabilities.Capability);
+    -- CLOSE_HANDLE of an unanswered reply authority (word, in holder's
+    -- table): the handle is dropped and its caller answered (REPLY_ENDED,
+    -- or COMPLETION_CANCELLED for an asynchronous request) with a spinlock
+    -- held from before the drop until the answer, so no departure from the
+    -- CPU (a preemption, a kill of the holder) falls between them and
+    -- strands the caller (IPC revision 2, S1 follow-up). result: 0, or the
+    -- refusal word. Caller holds no lock.
+    procedure closeReplyHandle (holder : ProcessID; word : Unsigned_64; result : out Unsigned_64);
 
     ---------------------------------------------------------------------------
     -- replySavedWithHandles (REPLY_RECV, Saved_Reply, with a Transfer_List)

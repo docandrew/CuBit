@@ -61,9 +61,13 @@ package Process.Notifications is
     procedure Create_Call (caller : ProcessID; cap : Capabilities.Capability;
                            request : Message; reply : out Message);
 
-    -- CLOSE_HANDLE removed cap from its holder's table: a Wait handle ends
-    -- its object.
-    procedure Closed (cap : Capabilities.Capability);
+    -- CLOSE_HANDLE of word in holder's table. A Wait handle is dropped and
+    -- its object ended in one hold of the object's lock, so no departure
+    -- from the CPU (a preemption, a kill of the holder) falls between them
+    -- and orphans the object (S1 follow-up, from S2b's slice 1 review); any
+    -- other handle is a plain close. result: 0, or the refusal word. No
+    -- lock held.
+    procedure Close_Handle (holder : ProcessID; word : Unsigned_64; result : out Unsigned_64);
 
     -- Process teardown, before its table is released: end every object it
     -- holds the Wait right of. No lock held.

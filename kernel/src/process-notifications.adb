@@ -271,12 +271,20 @@ package body Process.Notifications is
 
     -- End object id (generation gen): its waiter returns Ended, its bound
     -- thread is unbound, its slot and its owner's charge are given back.
-    procedure endObject (id : NO.Object_Id; gen : Unsigned_32) is
+    -- When holder /= NO_PROCESS (a CLOSE_HANDLE of the Wait handle at word
+    -- in holder's table), the object ends only if the handle is still
+    -- there, and the handle is dropped in the same object-lock hold (the
+    -- object lock, then the table: levels 2, 4), so no departure from the
+    -- CPU falls between the drop and the end (S1 follow-up, from S2b's
+    -- slice 1 review). dropped: the handle was dropped here.
+    procedure endObject (id : NO.Object_Id; gen : Unsigned_32;
+                         holder : ProcessID; word : Unsigned_64; dropped : out Boolean) is
         waiter, bound : NO.Thread_Ref;
         owner : ProcessID;
         life : Unsigned_32;
         R : constant Table.Element_Ref := slot (Unsigned_64 (id));
     begin
+        dropped := False;
         if Table.Is_Absent (R) then
             return;
         end if;
@@ -287,6 +295,28 @@ package body Process.Notifications is
             if not current (E, gen) then
                 Spinlocks.exitCriticalSection (E.Lock);
                 return;
+            end if;
+            if holder /= NO_PROCESS then
+                declare
+                    found : Process_Capabilities.Found;
+                    removed : Caps.Capability;
+                    result : Unsigned_64;
+                begin
+                    Spinlocks.enterCriticalSection (tableLock (holder));
+                    found := Process_Capabilities.Find_Any (proctab (holder).caps, word);
+                    if found.OK and then found.Cap.capType = Caps.CAP_NOTIFICATION_OBJECT
+                      and then found.Cap.object.ref = Unsigned_64 (id) and then found.Cap.gen = gen
+                      and then found.Cap.rights (Caps.RIGHT_READ)
+                    then
+                        Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+                        dropped := result = 0;
+                    end if;
+                    Spinlocks.exitCriticalSection (tableLock (holder));
+                end;
+                if not dropped then
+                    Spinlocks.exitCriticalSection (E.Lock);
+                    return;
+                end if;
             end if;
             owner := ProcessID (E.State.Owner);
             life := E.Life;
@@ -506,7 +536,11 @@ package body Process.Notifications is
         word := insertHandle (caller, id, gen,
                               [Caps.RIGHT_READ | Caps.RIGHT_REVOKE => True, others => False], 0);
         if not Capability_ABI.Is_Handle_Word (word) then
-            endObject (id, gen);
+            declare
+                ignore : Boolean;
+            begin
+                endObject (id, gen, NO_PROCESS, 0, ignore);
+            end;
             answer (reply, NA.Limit_Reached);
             return;
         end if;
@@ -637,7 +671,11 @@ package body Process.Notifications is
           (proctab (caller).caps, (cap with delta gen => gen), word);
         Spinlocks.exitCriticalSection (tableLock (caller));
         if not Capability_ABI.Is_Handle_Word (word) then
-            endObject (id, gen);
+            declare
+                ignore : Boolean;
+            begin
+                endObject (id, gen, NO_PROCESS, 0, ignore);
+            end;
             answer (reply, NA.Ended_Object);
             return;
         end if;
@@ -761,14 +799,33 @@ package body Process.Notifications is
         end if;
     end Call;
 
-    procedure Closed (cap : Capabilities.Capability) is
+    procedure Close_Handle (holder : ProcessID; word : Unsigned_64; result : out Unsigned_64) is
+        found : Process_Capabilities.Found;
+        removed : Caps.Capability;
+        dropped : Boolean := False;
     begin
-        if cap.capType = Caps.CAP_NOTIFICATION_OBJECT and then cap.rights (Caps.RIGHT_READ)
-          and then cap.object.ref in 1 .. NO.Max_Objects
-        then
-            endObject (NO.Object_Id (cap.object.ref), cap.gen);
+        Spinlocks.enterCriticalSection (tableLock (holder));
+        found := Process_Capabilities.Find_Any (proctab (holder).caps, word);
+        Spinlocks.exitCriticalSection (tableLock (holder));
+        if not found.OK then
+            result := Capability_ABI.Refusal_Word (found.Why);
+            return;
         end if;
-    end Closed;
+        if found.Cap.capType = Caps.CAP_NOTIFICATION_OBJECT and then found.Cap.rights (Caps.RIGHT_READ)
+          and then found.Cap.object.ref in 1 .. NO.Max_Objects
+        then
+            endObject (NO.Object_Id (found.Cap.object.ref), found.Cap.gen, holder, word, dropped);
+        end if;
+        if dropped then
+            result := 0;
+            return;
+        end if;
+        -- A Wake handle, or a Wait handle whose object already ended: a
+        -- plain close.
+        Spinlocks.enterCriticalSection (tableLock (holder));
+        Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+        Spinlocks.exitCriticalSection (tableLock (holder));
+    end Close_Handle;
 
     procedure Release_Held (pid : ProcessID) is
         package Tables renames Process_Capabilities.Tables;
@@ -808,7 +865,11 @@ package body Process.Notifications is
             end loop;
             Spinlocks.exitCriticalSection (tableLock (pid));
             for i in 1 .. count loop
-                endObject (found (i).Id, found (i).Gen);
+                declare
+                    ignore : Boolean;
+                begin
+                    endObject (found (i).Id, found (i).Gen, NO_PROCESS, 0, ignore);
+                end;
             end loop;
             exit when cursor >= high;
         end loop;

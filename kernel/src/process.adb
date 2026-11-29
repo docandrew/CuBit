@@ -2346,14 +2346,16 @@ package body Process is
         Spinlocks.enterCriticalSection (tableLock (pid));
         Process_Capabilities.Tables.Release_All (proctab(pid).caps);
         Spinlocks.exitCriticalSection (tableLock (pid));
-        -- Every endpoint charge came back with its endpoint's end (the
-        -- charge follows the receive right). One left over would be an
-        -- endpoint orphaned without its right: said, never silent, and not
-        -- carried into the slot's next life.
-        if proctab(pid).endpointsHeld /= 0 then
+        -- Every endpoint and notification charge came back with its
+        -- object's end (the charge follows the handle that ends it). One
+        -- left over would be an object orphaned without that handle: said,
+        -- never silent, and not carried into the slot's next life.
+        if proctab(pid).endpointsHeld /= 0 or else proctab(pid).notificationsHeld /= 0 then
             println ("TEARDOWN-CHARGE-LEAK: pid" & pid'Image & " endpoints" &
-                     proctab(pid).endpointsHeld'Image);
+                     proctab(pid).endpointsHeld'Image & " notifications" &
+                     proctab(pid).notificationsHeld'Image);
             proctab(pid).endpointsHeld := 0;
+            proctab(pid).notificationsHeld := 0;
         end if;
         forgetImageCharge (pid);
         if proctab(pid).memoryAccount /= 0 then
