@@ -6,6 +6,7 @@
 --  Unified, authority-scoped hardware inventory and diagnostics
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
+with CuBit.Keys;
 with CuBit.Logging;
 with Interfaces; use Interfaces;
 with CuBit.Handles;
@@ -114,14 +115,6 @@ procedure main is
    visibleKeys : Key_Array := (others => 0);
    visibleKeyCount : Natural range 0 .. Key_Array'Length := 0;
    lastTreeBounds : CuBit.UI.Rect := (others => 0);
-
-   KEY_UP    : constant Unsigned_64 := 16#48#;
-   KEY_DOWN  : constant Unsigned_64 := 16#50#;
-   KEY_LEFT  : constant Unsigned_64 := 16#4B#;
-   KEY_RIGHT : constant Unsigned_64 := 16#4D#;
-   KEY_HOME  : constant Unsigned_64 := 16#47#;
-   KEY_END   : constant Unsigned_64 := 16#4F#;
-   KEY_F5    : constant Unsigned_64 := 16#3F#;
 
    function Hex_Digit (value : Unsigned_64) return Character is
       symbols : constant String := "0123456789ABCDEF";
@@ -834,34 +827,54 @@ procedure main is
             end if;
          end;
       elsif event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
-         if event.payload0 = CuBit.UI.App.KEY_ESC then
-            running := False;
-         elsif event.payload0 = KEY_F5 then
-            Load_Inventory;
-            dirty := CuBit.UI.App.Full_Rect (win);
-         elsif treeFocused and then event.payload0 = KEY_UP then
-            Move_Selection (False);
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_DOWN then
-            Move_Selection (True);
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_RIGHT then
-            Expand_Selected;
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_LEFT then
-            Collapse_Or_Select_Parent;
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_HOME then
-            Rebuild_Visible_Keys;
-            if visibleKeyCount > 0 then selectedNode := visibleKeys (1); end if;
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_END then
-            Rebuild_Visible_Keys;
-            if visibleKeyCount > 0 then
-               selectedNode := visibleKeys (visibleKeyCount);
-            end if;
-            selectionMoved := True;
-         end if;
+         declare
+            package Keys renames CuBit.Keys;
+            pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (event);
+         begin
+            case pressed is
+               when Keys.Escape =>
+                  running := False;
+               when Keys.F5 =>
+                  Load_Inventory;
+                  dirty := CuBit.UI.App.Full_Rect (win);
+               when Keys.Up =>
+                  if treeFocused then
+                     Move_Selection (False);
+                     selectionMoved := True;
+                  end if;
+               when Keys.Down =>
+                  if treeFocused then
+                     Move_Selection (True);
+                     selectionMoved := True;
+                  end if;
+               when Keys.Right =>
+                  if treeFocused then
+                     Expand_Selected;
+                     selectionMoved := True;
+                  end if;
+               when Keys.Left =>
+                  if treeFocused then
+                     Collapse_Or_Select_Parent;
+                     selectionMoved := True;
+                  end if;
+               when Keys.Home =>
+                  if treeFocused then
+                     Rebuild_Visible_Keys;
+                     if visibleKeyCount > 0 then selectedNode := visibleKeys (1); end if;
+                     selectionMoved := True;
+                  end if;
+               when Keys.End_Key =>
+                  if treeFocused then
+                     Rebuild_Visible_Keys;
+                     if visibleKeyCount > 0 then
+                        selectedNode := visibleKeys (visibleKeyCount);
+                     end if;
+                     selectionMoved := True;
+                  end if;
+               when others =>
+                  null;
+            end case;
+         end;
          if selectionMoved then
             Rebuild_Visible_Keys;
             if lastTreeBounds.h > 8 then

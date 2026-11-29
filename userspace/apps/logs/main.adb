@@ -1,5 +1,6 @@
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Logging;
 with CuBit.Handles.Services;
@@ -36,20 +37,6 @@ procedure Main is
    use type Log_View.Key_Name;
    use type Clipboard_Chords.Command;
 
-   KEY_BACKSPACE : constant Unsigned_64 := 16#0E#;
-   KEY_TAB : constant Unsigned_64 := 16#0F#;
-   KEY_ENTER : constant Unsigned_64 := 16#1C#;
-   KEY_SPACE : constant Unsigned_64 := 16#39#;
-   KEY_HOME : constant Unsigned_64 := 16#47#;
-   KEY_UP : constant Unsigned_64 := 16#48#;
-   KEY_PAGE_UP : constant Unsigned_64 := 16#49#;
-   KEY_LEFT : constant Unsigned_64 := 16#4B#;
-   KEY_RIGHT : constant Unsigned_64 := 16#4D#;
-   KEY_END : constant Unsigned_64 := 16#4F#;
-   KEY_DOWN : constant Unsigned_64 := 16#50#;
-   KEY_PAGE_DOWN : constant Unsigned_64 := 16#51#;
-   KEY_DELETE : constant Unsigned_64 := 16#53#;
-   KEY_F3 : constant Unsigned_64 := 16#3D#;
    --  How often the stream ring is read, and the most records taken each
    --  time (local memory: no IPC per record).
    POLL_MS : constant := 100;
@@ -223,25 +210,28 @@ procedure Main is
       begin
          Log_View.Handle (View, Item, Controls, Redraw);
       end Send;
-      Shift : constant Boolean := (Event.payload1 and CuBit.UI.App.KEYMOD_SHIFT) /= 0;
-      Control : constant Boolean := (Event.payload1 and CuBit.UI.App.KEYMOD_CTRL) /= 0;
-      function Key_Of (Code : Unsigned_64) return Log_View.Key_Name is
-        (if Code = CuBit.UI.App.KEY_ESC then Log_View.Escape
-         elsif Code = KEY_ENTER then Log_View.Enter
-         elsif Code = KEY_BACKSPACE then Log_View.Backspace
-         elsif Code = KEY_TAB then Log_View.Tab
-         elsif Code = KEY_SPACE then Log_View.Space
-         elsif Code = KEY_LEFT then Log_View.Left
-         elsif Code = KEY_RIGHT then Log_View.Right
-         elsif Code = KEY_DELETE then Log_View.Delete
-         elsif Code = KEY_UP then Log_View.Up
-         elsif Code = KEY_DOWN then Log_View.Down
-         elsif Code = KEY_PAGE_UP then Log_View.Page_Up
-         elsif Code = KEY_PAGE_DOWN then Log_View.Page_Down
-         elsif Code = KEY_HOME then Log_View.Home
-         elsif Code = KEY_END then Log_View.End_Key
-         elsif Code = KEY_F3 then Log_View.F3
-         else Log_View.No_Key);
+      package Keys renames CuBit.Keys;
+      Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Shift : constant Boolean := Mods (Keys.Shift);
+      Control : constant Boolean := Mods (Keys.Ctrl);
+      function Key_Of (Item : Keys.Key) return Log_View.Key_Name is
+        (case Item is
+            when Keys.Escape => Log_View.Escape,
+            when Keys.Enter | Keys.Keypad_Enter => Log_View.Enter,
+            when Keys.Backspace => Log_View.Backspace,
+            when Keys.Tab => Log_View.Tab,
+            when Keys.Space => Log_View.Space,
+            when Keys.Left => Log_View.Left,
+            when Keys.Right => Log_View.Right,
+            when Keys.Delete => Log_View.Delete,
+            when Keys.Up => Log_View.Up,
+            when Keys.Down => Log_View.Down,
+            when Keys.Page_Up => Log_View.Page_Up,
+            when Keys.Page_Down => Log_View.Page_Down,
+            when Keys.Home => Log_View.Home,
+            when Keys.End_Key => Log_View.End_Key,
+            when Keys.F3 => Log_View.F3,
+            when others => Log_View.No_Key);
       Command : constant Clipboard_Chords.Command :=
         (if Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN
          then CuBit.UI.Clipboard.Command_Of (Event.payload0, Event.payload1)
@@ -286,10 +276,14 @@ procedure Main is
       elsif Event.kind = CuBit.UI.Input.INPUT_CONFIGURE then
          Send ((Kind => Log_View.Resize, X => CuBit.UI.App.Width (Win), Y => CuBit.UI.App.Height (Win), others => <>));
       elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then
-         if Key_Of (Event.payload0) /= Log_View.No_Key then
-            Send ((Kind => Log_View.Key_Event, Key => Key_Of (Event.payload0), Shift => Shift,
-                   Control => Control, others => <>));
-         end if;
+         declare
+            K : constant Log_View.Key_Name := Key_Of (CuBit.UI.Input.Key_Of (Event));
+         begin
+            if K /= Log_View.No_Key then
+               Send ((Kind => Log_View.Key_Event, Key => K, Shift => Shift,
+                      Control => Control, others => <>));
+            end if;
+         end;
       elsif Event.kind = CuBit.UI.Input.INPUT_TEXT then
          if (Event.payload0 and 16#FFFF_FFFF#) in 32 .. 126 then
             Send ((Kind => Log_View.Text_Event,

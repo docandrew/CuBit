@@ -6,6 +6,7 @@
 --  First desktop shell client
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
+with CuBit.Keys;
 with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -46,10 +47,6 @@ procedure main is
 
    --  Opening the window's surface ring: one call, at most this long.
    RING_OPEN_LIMIT_MS : constant := 2_000;
-
-   KEY_ESC : constant Unsigned_64 := 16#01#;
-   KEY_Q   : constant Unsigned_64 := 16#10#;
-   KEY_R : constant Unsigned_64 := 16#13#;
 
    surfaceId : Unsigned_64 := 0;
    windowId  : Unsigned_64 := 0;
@@ -215,15 +212,19 @@ procedure main is
 
    --  One input event from the ring.
    procedure handleInput (item : DP.Input_Envelope) is
+      package Keys renames CuBit.Keys;
+      use type Keys.Key;
+      pressed : Keys.Key;
    begin
       lastEvent := item.Serial;
       if item.Kind = DP.Surface_Configured then
          windowW := item.Payload0;
          windowH := item.Payload1;
       elsif item.Kind = DP.Key_Pressed then
-         if item.Payload0 = KEY_ESC or else item.Payload0 = KEY_Q then
+         pressed := Keys.Key_Of (item.Payload0);
+         if pressed in Keys.Escape | Keys.Q then
             running := False;
-         elsif item.Payload0 = KEY_R then
+         elsif pressed = Keys.R then
             requestResize;
          end if;
       elsif item.Kind = DP.Close_Requested then
