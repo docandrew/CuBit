@@ -4,6 +4,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System.Storage_Elements;
+with CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.State;
 with CuBit.UI.Controls;
@@ -876,19 +877,11 @@ package body Desktop_Status_Panel is
    ---------------------------------------------------------------------------
    --  Keys
    ---------------------------------------------------------------------------
-   KEY_ESCAPE    : constant Unsigned_8 := 16#01#;
-   KEY_BACKSPACE : constant Unsigned_8 := 16#0E#;
-   KEY_TAB       : constant Unsigned_8 := 16#0F#;
-   KEY_ENTER     : constant Unsigned_8 := 16#1C#;
-   KEY_SPACE     : constant Unsigned_8 := 16#39#;
-   KEY_UP        : constant Unsigned_8 := 16#48#;
-   KEY_LEFT      : constant Unsigned_8 := 16#4B#;
-   KEY_RIGHT     : constant Unsigned_8 := 16#4D#;
-   KEY_DOWN      : constant Unsigned_8 := 16#50#;
-   KEY_DELETE    : constant Unsigned_8 := 16#53#;
-
    procedure Key (Code : Unsigned_8; Ch : Character; Shift : Boolean;
                   Acts : in out Action_List; Handled : out Boolean) is
+      package UIK renames CuBit.Keys;
+      use type UIK.Key;
+      Pressed : constant UIK.Key := UIK.Key_Of (Unsigned_64 (Code));
       Focused : constant Controls.Control_ID := Keys.Focused;
       Changed : Boolean := False;
 
@@ -908,34 +901,34 @@ package body Desktop_Status_Panel is
       In_Field : constant Boolean := Field_Of (Focused, F);
    begin
       Handled := True;
-      if Code = KEY_TAB or else Code = KEY_DOWN or else Code = KEY_UP then
-         Focus.Move (Keys, Forward => (Code = KEY_DOWN or else (Code = KEY_TAB and then not Shift)));
+      if Pressed in UIK.Tab | UIK.Down | UIK.Up then
+         Focus.Move (Keys, Forward => (Pressed = UIK.Down or else (Pressed = UIK.Tab and then not Shift)));
       elsif Focused = ID_Passphrase then
-         if Code = KEY_ESCAPE then
+         if Pressed = UIK.Escape then
             Add (Acts, (Kind => Cancel_Passphrase, others => <>));
-         elsif Code = KEY_ENTER then
+         elsif Pressed in UIK.Enter | UIK.Keypad_Enter then
             Add (Acts, (Kind => Enter_Passphrase, others => <>));
-         elsif Code = KEY_BACKSPACE then
+         elsif Pressed = UIK.Backspace then
             Editor.Backspace (Secret, Changed);
-         elsif Code = KEY_LEFT then
+         elsif Pressed = UIK.Left then
             Editor.Move (Secret, Editor.Move_Left);
-         elsif Code = KEY_RIGHT then
+         elsif Pressed = UIK.Right then
             Editor.Move (Secret, Editor.Move_Right);
          elsif Ch in ' ' .. '~' then
             Editor.Insert (Secret, [Ch], Changed);
          end if;
       elsif In_Field then
-         if Code = KEY_ESCAPE then
+         if Pressed = UIK.Escape then
             Add (Acts, (Kind => Close_Editor, others => <>));
-         elsif Code = KEY_ENTER then
+         elsif Pressed in UIK.Enter | UIK.Keypad_Enter then
             Add (Acts, (Kind => Apply, others => <>));
-         elsif Code = KEY_LEFT then
+         elsif Pressed = UIK.Left then
             Editor.Move (Fields (F), Editor.Move_Left);
-         elsif Code = KEY_RIGHT then
+         elsif Pressed = UIK.Right then
             Editor.Move (Fields (F), Editor.Move_Right);
          elsif not Fields_Editable (F) then
             null;
-         elsif Code = KEY_BACKSPACE then
+         elsif Pressed = UIK.Backspace then
             Editor.Backspace (Fields (F), Changed);
          elsif DAE.Accepts (Ch) and then Editor.Length (Fields (F)) < DNA.Maximum_Field then
             Editor.Insert (Fields (F), [Ch], Changed);
@@ -943,17 +936,17 @@ package body Desktop_Status_Panel is
          if Changed then
             Add (Acts, (Kind => Field_Edited, Field => F, others => <>));
          end if;
-      elsif Code = KEY_ESCAPE then
+      elsif Pressed = UIK.Escape then
          if Focused in ID_Method | ID_Apply | ID_Revert then
             Add (Acts, (Kind => Close_Editor, others => <>));
          else
             Handled := False;
          end if;
-      elsif Code in KEY_ENTER | KEY_SPACE then
+      elsif Pressed in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
          Pending_Activate := Focused;
-      elsif Code = KEY_LEFT or else Code = KEY_RIGHT then
-         Pending_Step := (if Code = KEY_LEFT then -1 else 1);
-      elsif Code = KEY_DELETE and then Focused > ID_Row_Base and then Focused <= ID_Row_Base + DNR.Maximum_Rows then
+      elsif Pressed in UIK.Left | UIK.Right then
+         Pending_Step := (if Pressed = UIK.Left then -1 else 1);
+      elsif Pressed = UIK.Delete and then Focused > ID_Row_Base and then Focused <= ID_Row_Base + DNR.Maximum_Rows then
          --  Delete on a network row forgets it (its Forget button's ID).
          Pending_Activate := Focused - ID_Row_Base + ID_Forget_Base;
          Focus.Set (Keys, Pending_Activate);

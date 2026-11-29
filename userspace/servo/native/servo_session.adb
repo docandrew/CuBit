@@ -1,4 +1,5 @@
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Editor;
@@ -26,8 +27,10 @@ with Servo_Page_Fonts;
 
 package body Servo_Session is
    package App renames CuBit.UI.App;
+   package Keys renames CuBit.Keys;
    package Editor renames CuBit.UI.Editor;
    package Geometry renames Client_Canvas_Geometry;
+   use type Keys.Key;
    use type System.Address;
    use type Servo_Page_Fonts.Font_List_State;
    Win : App.Window;
@@ -521,40 +524,35 @@ package body Servo_Session is
          Result.Kind := 22; return True;
       end if;
       if Input.kind = App.INPUT_KEY_DOWN then
-         case Input.payload0 is
-            when 16#44# => K := Menus.Activate;
-            when 16#4B# => K := Menus.Left;
-            when 16#4D# => K := Menus.Right;
-            when 16#48# => K := Menus.Up;
-            when 16#50# => K := Menus.Down;
-            when 16#47# => K := Menus.Home;
-            when 16#4F# => K := Menus.End_Key;
-            when 16#1C# => K := Menus.Enter;
-            when 16#39# => K := Menus.Space;
-            when 16#01# => K := Menus.Escape;
-            when 16#0F# => K := Menus.Tab_Key;
-            when 16#23# => Letter := 'h';
-            when 16#21# => Letter := 'f';
-            when 16#12# => Letter := 'e';
-            when 16#2F# => Letter := 'v';
-            when 16#1F# => Letter := 's';
-            when 16#1E# => Letter := 'a';
-            when 16#31# => Letter := 'n';
-            when 16#11# => Letter := 'w';
-            when 16#14# => Letter := 't';
-            when 16#2E# => Letter := 'c';
-            when 16#30# => Letter := 'b';
-            when 16#13# => Letter := 'r';
-            when 16#19# => Letter := 'p';
-            when others => null;
-         end case;
-         if Was_Open or else Input.payload0 = 16#44# or else
-           ((Input.payload1 and App.KEYMOD_ALT) /= 0 and then Letter in 'f' | 'e' | 'v' | 'b' | 'h')
-         then
-            Menus.Handle_Key (Menu_State, M, K, Command, Handled, Letter);
-            Handled := Handled or Was_Open;
-            Menu_Key_Held := Handled;
-         end if;
+         declare
+            Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Input);
+            Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Input);
+         begin
+            case Pressed is
+               when Keys.F10 => K := Menus.Activate;
+               when Keys.Left => K := Menus.Left;
+               when Keys.Right => K := Menus.Right;
+               when Keys.Up => K := Menus.Up;
+               when Keys.Down => K := Menus.Down;
+               when Keys.Home => K := Menus.Home;
+               when Keys.End_Key => K := Menus.End_Key;
+               when Keys.Enter | Keys.Keypad_Enter => K := Menus.Enter;
+               when Keys.Space => K := Menus.Space;
+               when Keys.Escape => K := Menus.Escape;
+               when Keys.Tab => K := Menus.Tab_Key;
+               when Keys.H | Keys.F | Keys.E | Keys.V | Keys.S | Keys.A | Keys.N |
+                    Keys.W | Keys.T | Keys.C | Keys.B | Keys.R | Keys.P =>
+                  Letter := Keys.Letter_Of (Pressed);
+               when others => null;
+            end case;
+            if Was_Open or else Pressed = Keys.F10 or else
+              (Mods (Keys.Alt) and then Letter in 'f' | 'e' | 'v' | 'b' | 'h')
+            then
+               Menus.Handle_Key (Menu_State, M, K, Command, Handled, Letter);
+               Handled := Handled or Was_Open;
+               Menu_Key_Held := Handled;
+            end if;
+         end;
       elsif Input.kind in App.INPUT_POINTER_MOVE | App.INPUT_POINTER_DOWN | App.INPUT_POINTER_UP then
          Target := Controls.Hit (Menu_Controls,
            CuBit.UI.Input.Pointer_X (Input), CuBit.UI.Input.Pointer_Y (Input));
@@ -628,16 +626,16 @@ package body Servo_Session is
       -- A separate native registry blocks all underlying chrome/page input.
       Result.Kind := 22;
       if Input.kind = App.INPUT_KEY_DOWN then
-         case Input.payload0 is
-            when 16#48# => if Security_Open then Scroll_Security (-1); end if;
-            when 16#50# => if Security_Open then Scroll_Security (1); end if;
-            when 16#49# => if Security_Open then Scroll_Security (-16); end if;
-            when 16#51# => if Security_Open then Scroll_Security (16); end if;
-            when 16#01# => Settings_Action (402, Result);
-            when 16#0F# =>
+         case CuBit.UI.Input.Key_Of (Input) is
+            when Keys.Up => if Security_Open then Scroll_Security (-1); end if;
+            when Keys.Down => if Security_Open then Scroll_Security (1); end if;
+            when Keys.Page_Up => if Security_Open then Scroll_Security (-16); end if;
+            when Keys.Page_Down => if Security_Open then Scroll_Security (16); end if;
+            when Keys.Escape => Settings_Action (402, Result);
+            when Keys.Tab =>
                Settings_Focus := (if About_Open or else Security_Open or else Settings_Focus = 1 then 2 else 1);
                Chrome_Dirty := True;
-            when 16#39# | 16#1C# =>
+            when Keys.Space | Keys.Enter | Keys.Keypad_Enter =>
                Settings_Action (400 + Settings_Focus, Result);
             when others => null;
          end case;
@@ -768,7 +766,7 @@ package body Servo_Session is
         App.INPUT_POINTER_DOWN | App.INPUT_POINTER_UP | App.INPUT_POINTER_WHEEL
       then
          Result.Kind := 22;
-         if Input.kind = App.INPUT_KEY_DOWN and then Input.payload0 = 16#01# then
+         if Input.kind = App.INPUT_KEY_DOWN and then CuBit.UI.Input.Key_Of (Input) = Keys.Escape then
             Rail_Width := Rail_Start_Width; Rail_Dragging := False;
             Chrome_Press := True; Chrome_Dirty := True; Controls_Stale := True;
             Result.Kind := 20;
@@ -799,78 +797,83 @@ package body Servo_Session is
          Settings_Input (Input, Result); return 1;
       end if;
       if Menu_Input (Input, Result) then return 1; end if;
-      Ctrl := (Input.payload1 and App.KEYMOD_CTRL) /= 0;
-      Shift := (Input.payload1 and App.KEYMOD_SHIFT) /= 0;
-      Alt := (Input.payload1 and App.KEYMOD_ALT) /= 0;
-      if Input.kind = App.INPUT_KEY_DOWN then
-         if Ctrl and then Input.payload0 = 16#20# then
-            Open_Bookmarks (True, Result); Menu_Key_Held := True; return 1;
-         elsif Ctrl and then Shift and then Input.payload0 = 16#30# then
-            Open_Bookmarks (False, Result); Menu_Key_Held := True; return 1;
-         elsif Ctrl and then Input.payload0 = 16#26# then
-            Focus_Address; Result.Kind := 22; return 1;
-         elsif Ctrl and then Input.payload0 = 16#11# then
-            if Shift then Result.Kind := 21;
-            else Tab_Action (200 + Tabs.Active_Row (Tab_State), Result); end if;
-            return 1;
-         elsif Ctrl and then Input.payload0 = 16#31# then
-            Window_Limit := False; Chrome_Dirty := True;
-            Result.Kind := 27; return 1;
-         elsif Ctrl and then Input.payload0 = 16#14# then
-            Tab_Action (5, Result); return 1;
-         elsif Ctrl and then Input.payload0 = 16#0F# then
-            Tab_Action ((if Shift then 7 else 8), Result); return 1;
-         elsif (Ctrl and then Input.payload0 = 16#13#) or else Input.payload0 = 16#3F# then
-            Result.Kind := 19; return 1;
-         elsif Alt and then Input.payload0 = 16#4B# and then Can_Back then
-            Result.Kind := 17; return 1;
-         elsif Alt and then Input.payload0 = 16#4D# and then Can_Forward then
-            Result.Kind := 18; return 1;
-         end if;
-      end if;
-      if Focused and then Input.kind in App.INPUT_KEY_DOWN | App.INPUT_KEY_UP | App.INPUT_TEXT then
-         Result.Kind := 22;
-         -- Key release cannot change the editor. Printable presses are
-         -- handled by the following text event, so neither needs a repaint.
-         if Input.kind = App.INPUT_KEY_UP then return 1; end if;
-         if Input.kind = App.INPUT_TEXT then
-            if Input.payload0 in 32 .. 126 then
-               Editor.Insert (Address_Edit,
-                 String'(1 => Character'Val (Input.payload0)), Changed);
-               if not Changed then return 1; end if;
-            else return 1;
+      declare
+         Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Input);
+         Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Input);
+      begin
+         Ctrl := Mods (Keys.Ctrl);
+         Shift := Mods (Keys.Shift);
+         Alt := Mods (Keys.Alt);
+         if Input.kind = App.INPUT_KEY_DOWN then
+            if Ctrl and then Pressed = Keys.D then
+               Open_Bookmarks (True, Result); Menu_Key_Held := True; return 1;
+            elsif Ctrl and then Shift and then Pressed = Keys.B then
+               Open_Bookmarks (False, Result); Menu_Key_Held := True; return 1;
+            elsif Ctrl and then Pressed = Keys.L then
+               Focus_Address; Result.Kind := 22; return 1;
+            elsif Ctrl and then Pressed = Keys.W then
+               if Shift then Result.Kind := 21;
+               else Tab_Action (200 + Tabs.Active_Row (Tab_State), Result); end if;
+               return 1;
+            elsif Ctrl and then Pressed = Keys.N then
+               Window_Limit := False; Chrome_Dirty := True;
+               Result.Kind := 27; return 1;
+            elsif Ctrl and then Pressed = Keys.T then
+               Tab_Action (5, Result); return 1;
+            elsif Ctrl and then Pressed = Keys.Tab then
+               Tab_Action ((if Shift then 7 else 8), Result); return 1;
+            elsif (Ctrl and then Pressed = Keys.R) or else Pressed = Keys.F5 then
+               Result.Kind := 19; return 1;
+            elsif Alt and then Pressed = Keys.Left and then Can_Back then
+               Result.Kind := 17; return 1;
+            elsif Alt and then Pressed = Keys.Right and then Can_Forward then
+               Result.Kind := 18; return 1;
             end if;
-         elsif Input.kind = App.INPUT_KEY_DOWN and then
-           CuBit.UI.Editor_Clipboard.Handle_Key
-             (Address_Edit, App.Surface_ID (Win), Input.payload0, Input.payload1).Handled
-         then
-            --  Copy, cut, paste and Select All on the address
-            --  (docs/clipboard.md).
-            null;
-         elsif Input.kind = App.INPUT_KEY_DOWN then
-            case Input.payload0 is
-               when 16#1C# =>
-                  if not Address_Input_Lost then
-                     Result.Kind := 16; Focused := False;
-                  end if;
-               when 16#01# => Load_Address; Focused := False;
-               when 16#0E# => Editor.Backspace (Address_Edit, Changed);
-               when 16#53# => Editor.Delete_Forward (Address_Edit, Changed);
-               when 16#4B# => Editor.Move (Address_Edit,
-                 (if Ctrl then Editor.Move_Word_Left else Editor.Move_Left), Shift);
-               when 16#4D# => Editor.Move (Address_Edit,
-                 (if Ctrl then Editor.Move_Word_Right else Editor.Move_Right), Shift);
-               when 16#47# => Editor.Move (Address_Edit, Editor.Move_Start, Shift);
-               when 16#4F# => Editor.Move (Address_Edit, Editor.Move_End, Shift);
-               when 16#1E# =>
-                  if Ctrl then Editor.Select_All (Address_Edit);
-                  else return 1;
-                  end if;
-               when others => return 1;
-            end case;
          end if;
-         Reveal_Cursor; Chrome_Dirty := True; return 1;
-      end if;
+         if Focused and then Input.kind in App.INPUT_KEY_DOWN | App.INPUT_KEY_UP | App.INPUT_TEXT then
+            Result.Kind := 22;
+            -- Key release cannot change the editor. Printable presses are
+            -- handled by the following text event, so neither needs a repaint.
+            if Input.kind = App.INPUT_KEY_UP then return 1; end if;
+            if Input.kind = App.INPUT_TEXT then
+               if Input.payload0 in 32 .. 126 then
+                  Editor.Insert (Address_Edit,
+                    String'(1 => Character'Val (Input.payload0)), Changed);
+                  if not Changed then return 1; end if;
+               else return 1;
+               end if;
+            elsif Input.kind = App.INPUT_KEY_DOWN and then
+              CuBit.UI.Editor_Clipboard.Handle_Key
+                (Address_Edit, App.Surface_ID (Win), Input.payload0, Input.payload1).Handled
+            then
+               --  Copy, cut, paste and Select All on the address
+               --  (docs/clipboard.md).
+               null;
+            elsif Input.kind = App.INPUT_KEY_DOWN then
+               case Pressed is
+                  when Keys.Enter | Keys.Keypad_Enter =>
+                     if not Address_Input_Lost then
+                        Result.Kind := 16; Focused := False;
+                     end if;
+                  when Keys.Escape => Load_Address; Focused := False;
+                  when Keys.Backspace => Editor.Backspace (Address_Edit, Changed);
+                  when Keys.Delete => Editor.Delete_Forward (Address_Edit, Changed);
+                  when Keys.Left => Editor.Move (Address_Edit,
+                    (if Ctrl then Editor.Move_Word_Left else Editor.Move_Left), Shift);
+                  when Keys.Right => Editor.Move (Address_Edit,
+                    (if Ctrl then Editor.Move_Word_Right else Editor.Move_Right), Shift);
+                  when Keys.Home => Editor.Move (Address_Edit, Editor.Move_Start, Shift);
+                  when Keys.End_Key => Editor.Move (Address_Edit, Editor.Move_End, Shift);
+                  when Keys.A =>
+                     if Ctrl then Editor.Select_All (Address_Edit);
+                     else return 1;
+                     end if;
+                  when others => return 1;
+               end case;
+            end if;
+            Reveal_Cursor; Chrome_Dirty := True; return 1;
+         end if;
+      end;
       if Input.kind in App.INPUT_POINTER_MOVE | App.INPUT_POINTER_DOWN |
         App.INPUT_POINTER_UP | App.INPUT_POINTER_WHEEL
       then
