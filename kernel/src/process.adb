@@ -55,6 +55,7 @@ with User_Page_Walk;
 with PerCPUData;
 with Process.Futex;
 with Process.Notifications;
+with Process.Created_Endpoints;
 with Process.Private_Futex;
 with Process.Wait_Timers;
 with VM_Objects;
@@ -741,6 +742,7 @@ package body Process is
         Process_Table.Initialize;
         Thread_Table.Initialize;
         Notifications.Setup;
+        Created_Endpoints.Setup;
         chooseSaveInstruction;
         TextIO.println ("Process: user FP/SIMD state saved with " &
             (case saveWith is
@@ -1720,6 +1722,7 @@ package body Process is
         Process_Table.Reclaim (cpuOnline);
         Thread_Table.Reclaim (cpuOnline);
         Notifications.Reclaim;
+        Created_Endpoints.Reclaim;
     end reclaimTablePages;
 
     ---------------------------------------------------------------------------
@@ -2334,6 +2337,10 @@ package body Process is
         -- The notifications it holds the Wait right of end first (their
         -- waiters return Ended, their charge comes back).
         Notifications.Release_Held (pid);
+        -- The endpoints it holds the receive right of end too (its threads
+        -- are stopped: nothing can move a right out of its table now), and
+        -- their charge comes back (IPC revision 2, S2b).
+        Created_Endpoints.Release_Held (pid);
         -- Release the capability table (every page), before the memory
         -- account closes: the refund goes to it.
         Spinlocks.enterCriticalSection (tableLock (pid));

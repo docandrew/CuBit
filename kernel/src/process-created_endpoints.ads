@@ -1,0 +1,57 @@
+-------------------------------------------------------------------------------
+-- CuBit OS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary Created endpoints (IPC revision 2, S2b slice 1; PLAN-V2 12.3,
+-- 12.6): the kernel's table of endpoints made by Create, and their receive
+-- rights' life and end.
+--
+-- @description
+-- Each endpoint's rules are Endpoint_Objects (proved); this unit holds the
+-- records in an Object_Table whose ids start above the default endpoints'
+-- (1 .. Endpoint_ABI.Default_Endpoints, a process's own endpoint, id =
+-- PID), one spinlock each (the endpoint lock, PLAN-V2 1.3 level 3). A
+-- receive right (CAP_ENDPOINT_RECV) names (id, Life).
+--
+-- Charge. Create charges one unit of the caller's endpointsHeld, at most
+-- Endpoint_ABI.Per_Process_Endpoints. The charge follows the receive
+-- right: until slice 3 lets the right move, the holder is its creator, and
+-- the unit comes back when the endpoint is released, after its end.
+--
+-- The end. Closing the receive right, or its holder's exit, ends the
+-- endpoint (Endpoint_Objects.End_Endpoint) and releases its id once
+-- nobody waits there. In this slice nothing can wait at a created
+-- endpoint (no send capability is minted and no receive takes it yet), so
+-- the release follows the end at once; slice 2 adds the drain.
+--
+-- Lock order: the charge lock is a leaf (level 5) and is taken alone; an
+-- endpoint lock is taken alone, or before its holder's table lock for the
+-- exit's re-check (E, then the table: levels 3, 4).
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+with Capabilities;
+
+package Process.Created_Endpoints is
+
+    -- Once, at boot (Process.setup), before any other operation.
+    procedure Setup;
+
+    -- Quiescent point and page reclamation (Object_Table).
+    procedure Quiescent (cpu : Natural);
+    procedure Reclaim;
+
+    -- Kernel_Object_Calls: Create (Endpoint_ABI.Create_Label) on the
+    -- caller's own CAP_PROCESS handle.
+    procedure Create_Call (caller : ProcessID; cap : Capabilities.Capability;
+                           request : Message; reply : out Message);
+
+    -- CLOSE_HANDLE removed cap from its holder's table: a receive right
+    -- ends its endpoint. No lock held.
+    procedure Closed (cap : Capabilities.Capability);
+
+    -- Process teardown, before its table is released and after its
+    -- threads' queued calls and receives were cancelled: end every
+    -- endpoint whose receive right it holds. No lock held.
+    procedure Release_Held (pid : ProcessID);
+
+end Process.Created_Endpoints;

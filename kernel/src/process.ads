@@ -1068,6 +1068,9 @@ package Process is
         privateFutexes      : Private_Futexes.Table;
         privateFutexLock    : Spinlocks.Spinlock;
         notificationsHeld   : Natural := 0;
+        -- The created endpoints whose charge it holds (Process.
+        -- Created_Endpoints: one per receive right it holds or is ending).
+        endpointsHeld       : Natural := 0;
 
         -- Resource quota (populated from CAP_RESOURCE on resume)
         quota               : ResourceQuota;

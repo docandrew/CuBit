@@ -14,6 +14,7 @@ with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
 with CuBit.Handles.Notifications;
+with CuBit.Handles.Endpoint_Objects;
 with CuBit.Benchmark_Clock;
 with CuBit.Timing_Histograms;
 with CuBit.Waits;
@@ -274,6 +275,38 @@ begin
          Ok := N.Close (Held (I));
       end loop;
       Check (N.Create (Self, Extra) = NA.Ok and then N.Close (Extra), "closing gives the charge back");
+   end;
+
+   --  Created endpoints (IPC revision 2, S2b slice 1): the per-process
+   --  quota, then every charge given back; a closed receive right names
+   --  nothing, and the slot's next life is a new handle.
+   declare
+      package EP renames CuBit.Handles.Endpoint_Objects;
+      use type EP.ABI.Outcome;
+      Rights : array (1 .. EP.ABI.Per_Process_Endpoints) of EP.Receive_Right :=
+        [others => EP.No_Receive_Right];
+      Made : Natural := 0;
+      Extra : EP.Receive_Right;
+      Closed_Word : Unsigned_64;
+      All_Closed : Boolean := True;
+   begin
+      for K in Rights'Range loop
+         exit when EP.Create (Self, Rights (K)) /= EP.ABI.Ok;
+         Made := Made + 1;
+      end loop;
+      Check (Made = EP.ABI.Per_Process_Endpoints, "endpoint create up to the per-process limit");
+      Check (EP.Create (Self, Extra) = EP.ABI.Limit_Reached and then not EP.Valid (Extra),
+             "one more endpoint is refused Limit_Reached, nothing made");
+      Closed_Word := EP.Word_Of (Rights (1));
+      Check (EP.Close (Rights (1)) and then not EP.Close (Rights (1)),
+             "a closed receive right names nothing");
+      Check (EP.Create (Self, Rights (1)) = EP.ABI.Ok and then EP.Word_Of (Rights (1)) /= Closed_Word,
+             "closing an endpoint gives its charge back");
+      for K in Rights'Range loop
+         All_Closed := EP.Close (Rights (K)) and then All_Closed;
+      end loop;
+      Check (All_Closed and then EP.Create (Self, Extra) = EP.ABI.Ok and then EP.Close (Extra),
+             "every endpoint charge back after closing all");
    end;
 
    --  Private futex words.

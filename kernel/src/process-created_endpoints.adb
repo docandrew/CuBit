@@ -1,0 +1,319 @@
+pragma Ada_2022;
+with System;
+with Capability_ABI;
+with Endpoint_ABI;
+with Endpoint_Objects;
+with Object_Table;
+with Process_Capabilities;
+with Quiescent_Reclamation;
+
+package body Process.Created_Endpoints is
+
+    package EO renames Endpoint_Objects;
+    package EA renames Endpoint_ABI;
+    package Caps renames Capabilities;
+    package Tables renames Process_Capabilities.Tables;
+    use type Caps.CapabilityType;
+    use type Tables.Slot_Count;
+
+    -- Default endpoints are the processes' own: their ids are the PIDs.
+    pragma Compile_Time_Error
+      (EA.Default_Endpoints /= Natural (ProcessID'Last),
+       "the default endpoint ids must be exactly the PIDs");
+    pragma Compile_Time_Error
+      (EA.Per_Process_Endpoints * Natural (ProcessID'Last)
+         > EA.Max_Endpoint_Id - EA.Default_Endpoints,
+       "the table must hold every process's endpoint limit");
+
+    -- One endpoint: its lock, its state (Life, Gen, Ended) and the process
+    -- its charge is on. Written only under the lock; the lock is set up
+    -- once, when its page is mapped, and never reset (a stale user may
+    -- hold it while the slot is reused).
+    type Kernel_Endpoint is record
+        Lock  : Spinlocks.Spinlock;
+        State : EO.Endpoint := (others => <>);
+        Payer : ProcessID := NO_PROCESS;
+    end record;
+
+    Entries_Per_Page : constant := 64;
+    type Page_Records is array (0 .. Entries_Per_Page - 1) of aliased Kernel_Endpoint;
+
+    endpointLockName : aliased String := "endpoint";
+    endpointsLockName : aliased String := "endpoints";
+    chargeLockName : aliased String := "endpoint-charge";
+    endpointsLock : Spinlocks.Spinlock;
+    -- Serializes the per-process counts (endpointsHeld). A leaf lock.
+    chargeLock : Spinlocks.Spinlock;
+
+    procedure resetRecord (E : in out Kernel_Endpoint) is null;
+
+    procedure allocPage (Page_Bytes : Natural; Addr : out System.Address) is
+    begin
+        allocTablePage (Page_Bytes, Addr);
+        if System."/=" (Addr, System.Null_Address) then
+            declare
+                Page : Page_Records with Import, Address => Addr;
+            begin
+                for E of Page loop
+                    Spinlocks.Initialize (E.Lock, endpointLockName'Access);
+                    E.State := (others => <>);
+                    E.Payer := NO_PROCESS;
+                end loop;
+            end;
+        end if;
+    end allocPage;
+
+    procedure lockTable is
+    begin
+        Spinlocks.enterCriticalSection (endpointsLock);
+    end lockTable;
+
+    procedure unlockTable is
+    begin
+        Spinlocks.exitCriticalSection (endpointsLock);
+    end unlockTable;
+
+    package Table is new Object_Table
+      (Element          => Kernel_Endpoint,
+       Max_Id           => EA.Max_Endpoint_Id,
+       Entries_Per_Page => Entries_Per_Page,
+       Reserved_Last    => EA.Default_Endpoints,
+       -- A handle's generation is the ledger's plus one, never 0.
+       Generation_Limit => Unsigned_32'Last - 1,
+       Reset            => resetRecord,
+       Alloc_Page       => allocPage,
+       Free_Page        => freeTablePage,
+       Lock             => lockTable,
+       Unlock           => unlockTable);
+
+    subtype Created_Id is Unsigned_64 range EA.Default_Endpoints + 1 .. EA.Max_Endpoint_Id;
+
+    procedure Setup is
+    begin
+        Spinlocks.Initialize (endpointsLock, endpointsLockName'Access);
+        Spinlocks.Initialize (chargeLock, chargeLockName'Access);
+        Table.Initialize;
+    end Setup;
+
+    procedure Quiescent (cpu : Natural) is
+    begin
+        Table.Quiescent (Quiescent_Reclamation.CPU_Index (cpu));
+    end Quiescent;
+
+    procedure Reclaim is
+    begin
+        Table.Reclaim (cpuOnline);
+    end Reclaim;
+
+    ---------------------------------------------------------------------------
+    -- Helpers
+    ---------------------------------------------------------------------------
+    -- The record of id, looked up once: Table.Is_Absent when it is not
+    -- live (its lock is then never taken and it is never written). A live
+    -- record may still end and be reused after this; its lock and its Life
+    -- decide, never a second look.
+    function slot (id : Unsigned_64) return Table.Element_Ref is
+      (Table.Lookup (if id in Created_Id then Table.Id (id) else 0));
+
+    procedure refund (payer : ProcessID) is
+    begin
+        if payer = NO_PROCESS then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (chargeLock);
+        if proctab (payer).endpointsHeld > 0 then
+            proctab (payer).endpointsHeld := proctab (payer).endpointsHeld - 1;
+        end if;
+        Spinlocks.exitCriticalSection (chargeLock);
+    end refund;
+
+    procedure answer (reply : out Message; o : EA.Outcome; w1 : Unsigned_64 := 0) is
+    begin
+        reply := NULL_MESSAGE;
+        reply.tag.label := 0;
+        reply.tag.length := 4;
+        reply.words := [Unsigned_64 (EA.Outcome'Enum_Rep (o)), w1, 0, 0];
+    end answer;
+
+    -- The receive right for (id, life) names this record.
+    function isRight (item : Caps.Capability; id : Unsigned_64; life : EO.Generation)
+      return Boolean is
+      (item.capType = Caps.CAP_ENDPOINT_RECV and then item.object.ref = id
+       and then item.gen = life);
+
+    -- End endpoint id of life life, once: a later or repeated end, or one
+    -- for an earlier life, finds it ended or another life and does
+    -- nothing. Checked: when holder /= NO_PROCESS, the end happens only if
+    -- the right is still at word in holder's table (the exit's re-check,
+    -- E then the table), and the right is dropped there in that hold.
+    procedure endEndpoint (id : Unsigned_64; life : EO.Generation;
+                           holder : ProcessID := NO_PROCESS;
+                           word : Unsigned_64 := Capability_ABI.No_Handle)
+    is
+        R : constant Table.Element_Ref := slot (id);
+        payer : ProcessID := NO_PROCESS;
+        released : Boolean := False;
+    begin
+        if Table.Is_Absent (R) then
+            return;
+        end if;
+        declare
+            E : Kernel_Endpoint renames R.E.all;
+            still : Boolean := True;
+        begin
+            Spinlocks.enterCriticalSection (E.Lock);
+            if E.State.Ended or else E.State.Life /= life or else not EO.Valid (E.State) then
+                Spinlocks.exitCriticalSection (E.Lock);
+                return;
+            end if;
+            if holder /= NO_PROCESS then
+                declare
+                    found : Process_Capabilities.Found;
+                    removed : Caps.Capability;
+                    result : Unsigned_64;
+                begin
+                    Spinlocks.enterCriticalSection (tableLock (holder));
+                    found := Process_Capabilities.Find_Any (proctab (holder).caps, word);
+                    still := found.OK and then isRight (found.Cap, id, life);
+                    if still then
+                        Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+                    end if;
+                    Spinlocks.exitCriticalSection (tableLock (holder));
+                end;
+            end if;
+            if still then
+                EO.End_Endpoint (E.State);
+                -- Nobody can wait at a created endpoint yet (slice 1: no
+                -- send capability, no receive on it), so it is empty and
+                -- released now. Slice 2 drains its waiters first.
+                released := EO.Releasable (E.State, Empty => True);
+                payer := E.Payer;
+                E.Payer := NO_PROCESS;
+            end if;
+            Spinlocks.exitCriticalSection (E.Lock);
+        end;
+        if released then
+            Table.Release (Table.Id (id));
+            refund (payer);
+        end if;
+    end endEndpoint;
+
+    ---------------------------------------------------------------------------
+    -- Operations
+    ---------------------------------------------------------------------------
+    procedure Create_Call (caller : ProcessID; cap : Capabilities.Capability;
+                           request : Message; reply : out Message)
+    is
+        pragma Unreferenced (request);
+        allowed : Boolean := False;
+        raw : Table.Id;
+        life : EO.Generation;
+        word : Unsigned_64;
+    begin
+        if Unsigned_64 (caller) /= cap.object.ref or else cap.gen /= generationOf (caller)
+          or else not cap.rights (Caps.RIGHT_WRITE)
+        then
+            answer (reply, EA.Refused_Call);
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (chargeLock);
+        if proctab (caller).endpointsHeld < EA.Per_Process_Endpoints then
+            proctab (caller).endpointsHeld := proctab (caller).endpointsHeld + 1;
+            allowed := True;
+        end if;
+        Spinlocks.exitCriticalSection (chargeLock);
+        if not allowed then
+            answer (reply, EA.Limit_Reached);
+            return;
+        end if;
+        Table.Allocate (raw);
+        if raw = 0 then
+            refund (caller);
+            answer (reply, EA.No_Memory);
+            return;
+        end if;
+        -- Every life of a slot starts above every generation an earlier
+        -- life had (the release advanced the ledger), and never at 0.
+        life := EO.Generation (Table.Generation_Of (raw)) + 1;
+        declare
+            -- Just allocated by this thread: live, and nothing names it yet.
+            E : Kernel_Endpoint renames Table.Lookup (raw).E.all;
+        begin
+            Spinlocks.enterCriticalSection (E.Lock);
+            EO.Create (E.State, life);
+            E.Payer := caller;
+            Spinlocks.exitCriticalSection (E.Lock);
+        end;
+        -- The receive right: receive (Read) and, from slice 3, move (Grant).
+        -- It never carries Revoke: holding it is the authority to revoke.
+        Spinlocks.enterCriticalSection (tableLock (caller));
+        Process_Capabilities.Insert
+          (proctab (caller).caps,
+           (capType      => Caps.CAP_ENDPOINT_RECV,
+            rights       => [Caps.RIGHT_READ | Caps.RIGHT_GRANT => True, others => False],
+            authorityTag => 0,
+            object       => (ref => Unsigned_64 (raw), param => 0),
+            gen          => life), word);
+        Spinlocks.exitCriticalSection (tableLock (caller));
+        if not Capability_ABI.Is_Handle_Word (word) then
+            -- Nothing names it: end and release it, and the charge comes back.
+            endEndpoint (Unsigned_64 (raw), life);
+            answer (reply, EA.Handle_Refused, word);
+            return;
+        end if;
+        answer (reply, EA.Ok, word);
+    end Create_Call;
+
+    procedure Closed (cap : Capabilities.Capability) is
+    begin
+        if cap.capType = Caps.CAP_ENDPOINT_RECV and then cap.object.ref in Created_Id then
+            endEndpoint (cap.object.ref, cap.gen);
+        end if;
+    end Closed;
+
+    procedure Release_Held (pid : ProcessID) is
+        type Pending is record
+            Id   : Unsigned_64 := 0;
+            Life : EO.Generation := 0;
+            Word : Unsigned_64 := Capability_ABI.No_Handle;
+        end record;
+        Chunk : constant := 16;
+        found : array (1 .. Chunk) of Pending;
+        count : Natural;
+        cursor : Tables.Slot_Count := 0;
+        high : Tables.Slot_Count;
+        item : Caps.Capability;
+    begin
+        if pid = NO_PROCESS then
+            return;
+        end if;
+        loop
+            -- Collect a chunk under the table lock; end each without it,
+            -- re-checked under its endpoint lock then the table's (an
+            -- endpoint lock is never taken under a table lock).
+            count := 0;
+            Spinlocks.enterCriticalSection (tableLock (pid));
+            high := Tables.High_Water (proctab (pid).caps);
+            while cursor < high and then count < Chunk loop
+                if Tables.Is_Live_At (proctab (pid).caps, cursor) then
+                    item := Tables.Item_At (proctab (pid).caps, cursor);
+                    if item.capType = Caps.CAP_ENDPOINT_RECV
+                      and then item.object.ref in Created_Id
+                    then
+                        count := count + 1;
+                        found (count) :=
+                          (Id => item.object.ref, Life => item.gen,
+                           Word => Tables.To_Word (Tables.Handle_At (proctab (pid).caps, cursor)));
+                    end if;
+                end if;
+                cursor := cursor + 1;
+            end loop;
+            Spinlocks.exitCriticalSection (tableLock (pid));
+            for i in 1 .. count loop
+                endEndpoint (found (i).Id, found (i).Life, holder => pid, word => found (i).Word);
+            end loop;
+            exit when cursor >= high;
+        end loop;
+    end Release_Held;
+
+end Process.Created_Endpoints;

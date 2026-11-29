@@ -27,6 +27,7 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.System_Facts;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Endpoint_Objects;
 with CuBit.Handles.Control;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Startup;
@@ -155,6 +156,39 @@ procedure Main is
      (Raw_Inspect_Word (Word) = ABI.Refusal_Word (Why)
       and then Inspection = ABI.Inspection'(others => 0));
 
+   --  Created endpoints (IPC revision 2, S2b slice 1), against this
+   --  program's small handle limit (Handle_Limit): a Create whose receive
+   --  right does not fit is refused Handle_Refused with the table's
+   --  Limit_Reached word, and leaves no endpoint and no charge behind (the
+   --  quota itself is checked by notify-check, whose table is larger).
+   procedure Check_Endpoint_Creation is
+      package EP renames CuBit.Handles.Endpoint_Objects;
+      Self : constant Process := EP.Own_Process;
+      Rights : array (1 .. EP.ABI.Per_Process_Endpoints) of EP.Receive_Right :=
+        [others => EP.No_Receive_Right];
+      Last : EP.ABI.Outcome := EP.ABI.Ok;
+      Made : Natural := 0;
+      All_Closed : Boolean := True;
+      Extra : EP.Receive_Right;
+   begin
+      for K in Rights'Range loop
+         Last := EP.Create (Self, Rights (K));
+         exit when EP.ABI."/=" (Last, EP.ABI.Ok);
+         Made := Made + 1;
+      end loop;
+      Check (Made > 0 and then Made < Rights'Length
+             and then EP.ABI."=" (Last, EP.ABI.Handle_Refused)
+             and then Names_Entry (EP.Word_Of (Rights (1)))
+             and then Inspection (ABI.Capability_Kind) = ABI.Kind'Enum_Rep (ABI.Endpoint_Recv),
+             "endpoint create stops at the handle limit, Handle_Refused");
+      for K in 1 .. Made loop
+         All_Closed := EP.Close (Rights (K)) and then All_Closed;
+      end loop;
+      Check (All_Closed and then EP.ABI."=" (EP.Create (Self, Extra), EP.ABI.Ok)
+             and then EP.Close (Extra),
+             "a refused endpoint create leaves no charge behind");
+   end Check_Endpoint_Creation;
+
    procedure Check_Heap_Admission is
       Before : constant Unsigned_64 := syscall (SYSCALL_SBRK, 0);
       Allocation : Unsigned_64;
@@ -210,6 +244,7 @@ begin
    CuBit.Console_Route.Route_Awaiting;
    Check_Stack_Growth;
    Check_Heap_Admission;
+   Check_Endpoint_Creation;
    --  The shared result words (IPC revision 2, S2b's ABI step): a kernel
    --  label this runtime does not know ends the call, never answers it;
    --  REPLY_REVOKED is its own ending; no word a receive on a receive
