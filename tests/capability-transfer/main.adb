@@ -173,8 +173,8 @@ procedure Main is
          Check (not O.Accepted and then O.Why = ABI.Not_Transferable,
                 "a write-and-execute memory capability never moves");
          O := Decide (RWX_Root, Copy (1, ABI.Right_Read or ABI.Right_Write or ABI.Right_Execute));
-         Check (not O.Accepted and then O.Why = ABI.Would_Amplify,
-                "a copy never has write and execute together");
+         Check (not O.Accepted and then O.Why = ABI.Write_With_Execute,
+                "a copy never has write and execute together (its own refusal word)");
          O := Decide (RWX_Root, Copy (1, ABI.Right_Read or ABI.Right_Execute or ABI.Right_Revoke));
          Check (O.Accepted and then O.Sent.rights (RIGHT_EXECUTE)
                 and then not O.Sent.rights (RIGHT_WRITE) and then not O.Sent.rights (RIGHT_REVOKE)
@@ -198,8 +198,16 @@ procedure Main is
          Check (not O.Accepted and then O.Why = ABI.Insufficient_Rights,
                 "an end without Grant is never copied");
          Check (Capability_Derivation.Replaceable
+                  ((RW_Root with delta object => (ref => 22, param => 16#99#)), RW_Root),
+                "Replaceable: a new parameter, the same generation");
+         Check (not Capability_Derivation.Replaceable
                   ((RW_Root with delta object => (ref => 22, param => 16#99#), gen => 4), RW_Root),
-                "Replaceable: a new parameter and generation");
+                "Replaceable: never a new parameter and a new generation together");
+         Check (Capability_Derivation.Replaceable ((RW_Root with delta gen => 4), RW_Root),
+                "Replaceable: a re-stamp, one generation on");
+         Check (not Capability_Derivation.Replaceable ((RW_Root with delta gen => 5), RW_Root)
+                and then not Capability_Derivation.Replaceable ((RW_Root with delta gen => 2), RW_Root),
+                "Replaceable: a re-stamp moves exactly one generation forward");
          Check (not Capability_Derivation.Replaceable
                   ((RW_Root with delta rights => (RW_Root.rights with delta RIGHT_EXECUTE => True)),
                    RW_Root),

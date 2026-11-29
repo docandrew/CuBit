@@ -35,16 +35,23 @@
 --        writable mapping is ever attached again;
 --   MO-4 a stale capability changes nothing;
 --   MO-5 Revoke keeps exactly the revoker's own capability counted and
---        marks exactly the attached mappings of an older generation;
+--        marks exactly the attached mappings of an older generation; it
+--        needs RIGHT_REVOKE;
 --   MO-6 Ending exactly when the creator is dead and no current adopter is
 --        left, by any path;
 --   MO-7 Install adds a chunk only while no retire pass is set;
 --   MO-8 a Live object always has a generation left for End; Revoke stops
---        one short of the limit;
+--        one short of the limit; Create refuses a generation with no End
+--        left (so it is always callable);
 --   MO-9 a mapping is finalized only after a TLB round that began after its
---        last edit has completed, and at most once;
---   MO-10 the capabilities Adopt, Map, Unmap and a revoker's re-stamp write
---        back are Replaceable for the old one (rights unchanged).
+--        last edit has completed, and at most once; a re-homed one is gone
+--        only after its clear pass is covered the same way;
+--   MO-10 the capabilities Adopt, Unadopt, Map and Unmap write back keep
+--        the generation, kind, object, tag and rights; a revoker's re-stamp
+--        is its current capability one generation on (Replaceable, and
+--        In_Place proves each Replace's precondition);
+--   MO-11 the provenance gate: Seal only with write and execute and a
+--        current code-object authority.
 -- Assumed, not proved (the glue's correspondence, reviewed and tested by
 -- memory-objects-check): the kernel calls these transitions at the points
 -- the design names, under the locks it names, and keeps the counts equal
@@ -79,6 +86,13 @@ package Memory_Objects with SPARK_Mode is
     -- The object generation (Object_Table's ledger plus one, never 0).
     subtype Generation is Unsigned_32 range 1 .. Unsigned_32'Last;
     Generation_Limit : constant Generation := Unsigned_32'Last - 1;
+
+    -- The Generation_Limit of the kernel's Objects table (Object_Table,
+    -- whose ledger generation is the object's minus one). With it, a
+    -- ledger that Invalidate can still advance is one whose object can
+    -- still End; and Create refuses (Generation_Exhausted) exactly the slot
+    -- at the ledger's limit, which its Release then retires for ever.
+    Table_Generation_Limit : constant Unsigned_32 := Generation_Limit - 1;
 
     -- TLB round counters (TLB_Shootdown.Rounds_Begun / Rounds_Completed).
     subtype Round_Number is Unsigned_64;
@@ -160,16 +174,25 @@ package Memory_Objects with SPARK_Mode is
     ---------------------------------------------------------------------------
     -- Life
     ---------------------------------------------------------------------------
+    type Create_Result is (Created, Generation_Exhausted);
+
     -- A new object: its creator holds the one root capability (Rights).
+    -- Always callable: a generation with no End left (the slot's ledger at
+    -- Table_Generation_Limit) is refused, and the record is released (its
+    -- slot retires).
     procedure Create (O : out Object; Gen : Generation; Pages : Page_Count;
-                      Rights : CapabilityRights)
-    with Pre  => Gen <= Generation_Limit - 1,
-         Post => Valid (O) and then O.State = Live and then O.Gen = Gen
-                 and then O.Pages = Pages and then O.Creator_Live
-                 and then not O.Sealed and then O.Handles = 1
-                 and then O.Writers = Bit (Rights (RIGHT_WRITE))
-                 and then O.Adopters = 0 and then O.Attached = 0
-                 and then not Releasable (O) and then not O.Released;
+                      Rights : CapabilityRights; Result : out Create_Result)
+    with Post => Valid (O) and then O.Gen = Gen and then O.Pages = Pages
+                 and then (Result = Created) = (Gen <= Generation_Limit - 1)
+                 and then (if Result = Created then
+                             O.State = Live and then O.Creator_Live
+                             and then not O.Sealed and then O.Handles = 1
+                             and then O.Writers = Bit (Rights (RIGHT_WRITE))
+                             and then O.Adopters = 0 and then O.Attached = 0
+                             and then not Releasable (O) and then not O.Released
+                           else
+                             O.State = Ended and then O.Handles = 0
+                             and then O.Attached = 0 and then O.Released);
 
     -- A copy (at a meeting, or a derive) entered a table. Counted only when
     -- current (MO-4: a stale copy arrives stale and is never counted).
@@ -248,7 +271,11 @@ package Memory_Objects with SPARK_Mode is
                             (Result.Counted and then not O'Old.Creator_Live
                              and then O'Old.Adopters = 1)
                  and then (if Result.Counted and then not Result.Began_Ending then
-                             O = (O'Old with delta Adopters => O'Old.Adopters - 1));
+                             O = (O'Old with delta Adopters => O'Old.Adopters - 1))
+                 and then (if Result.Began_Ending then
+                             O.State = Ending and then O.Gen = O'Old.Gen + 1
+                             and then O.Handles = 0 and then O.Adopters = 0
+                             and then O.Attached = O'Old.Attached);
 
     -- The creator exited: with no adopter, the object ends (MO-6).
     procedure Creator_Exit (O : in out Object; Began_Ending : out Boolean)
@@ -263,27 +290,31 @@ package Memory_Objects with SPARK_Mode is
     ---------------------------------------------------------------------------
     -- Revoke and Seal
     ---------------------------------------------------------------------------
-    type Revoke_Result is (Revoked, Stale, Epoch_Exhausted);
+    type Revoke_Result is (Revoked, Stale, Rights_Refused, Epoch_Exhausted);
 
-    -- Revoke by a current capability with RIGHT_REVOKE (the kernel checks
-    -- the right): the generation advances; the revoker's capability (Writer,
-    -- Adopter: its rights and adoption) is the only one counted. The kernel
-    -- then marks the old generation's mappings (Mark).
-    procedure Revoke (O : in out Object; Gen : Generation; Writer, Adopter : Boolean;
+    -- Revoke by the revoker's capability (generation Gen, Rights, Adopter:
+    -- whether it is adopted). It needs RIGHT_REVOKE, which only the root
+    -- has (copies and moves strip it). The generation advances; the
+    -- revoker's capability is the only one counted. The kernel then marks
+    -- the old generation's mappings (Mark).
+    procedure Revoke (O : in out Object; Gen : Generation; Rights : CapabilityRights;
+                      Adopter : Boolean;
                       Result : out Revoke_Result; Began_Ending : out Boolean)
     with Pre  => Valid (O) and then not O.Released,
          Post => Valid (O) and then Kept (O'Old, O) and then not O.Released
                  and then Result = (if not Current (O'Old, Gen) then Stale
+                                    elsif not Rights (RIGHT_REVOKE) then Rights_Refused
                                     elsif O'Old.Gen >= Generation_Limit - 1 then Epoch_Exhausted
                                     else Revoked)
                  and then (if Result /= Revoked then O = O'Old and then not Began_Ending)
                  and then (if Result = Revoked then
-                             O.Gen = O'Old.Gen + 1
+                             Rights (RIGHT_REVOKE)
+                             and then O.Gen = O'Old.Gen + 1
                              and then Began_Ending =
                                         (not O'Old.Creator_Live and then not Adopter)
                              and then (if not Began_Ending then
                                          O.State = Live and then O.Handles = 1
-                                         and then O.Writers = Bit (Writer)
+                                         and then O.Writers = Bit (Rights (RIGHT_WRITE))
                                          and then O.Adopters = Bit (Adopter)
                                        else O.State = Ending and then O.Handles = 0)
                              and then O.Attached = O'Old.Attached
@@ -307,17 +338,29 @@ package Memory_Objects with SPARK_Mode is
                            then O = (O'Old with delta State => Ended)
                            else O = O'Old);
 
-    type Seal_Result is (Sealed_Now, Already_Sealed, Stale, Writable_Mapped);
+    type Seal_Result is
+      (Sealed_Now, Already_Sealed, Stale, Rights_Refused, Not_Authorized, Writable_Mapped);
 
-    -- Seal by a current write-and-execute capability, with procmgr's
-    -- code-object authority checked by the kernel (S3A-DESIGN.md 6.1).
-    procedure Seal (O : in out Object; Gen : Generation; Result : out Seal_Result)
+    -- Seal by a capability of generation Gen with Rights. It needs write
+    -- and execute (only the root has both) and procmgr's code-object
+    -- authority: Authority_Current is the kernel's lookup of a current
+    -- CAP_EXECUTABLE_MEMORY handle with RIGHT_WRITE (S3A-DESIGN.md 6.1).
+    -- The provenance gate: nothing seals without both.
+    procedure Seal (O : in out Object; Gen : Generation; Rights : CapabilityRights;
+                    Authority_Current : Boolean; Result : out Seal_Result)
     with Pre  => Valid (O) and then not O.Released,
          Post => Valid (O) and then Kept (O'Old, O) and then not O.Released
-                 and then Result = (if not Current (O'Old, Gen) then Stale
-                                    elsif O'Old.Sealed then Already_Sealed
-                                    elsif O'Old.Writable_Attached > 0 then Writable_Mapped
-                                    else Sealed_Now)
+                 and then Result =
+                   (if not Current (O'Old, Gen) then Stale
+                    elsif not (Rights (RIGHT_WRITE) and then Rights (RIGHT_EXECUTE))
+                    then Rights_Refused
+                    elsif not Authority_Current then Not_Authorized
+                    elsif O'Old.Sealed then Already_Sealed
+                    elsif O'Old.Writable_Attached > 0 then Writable_Mapped
+                    else Sealed_Now)
+                 and then (if O.Sealed and then not O'Old.Sealed then
+                             Rights (RIGHT_WRITE) and then Rights (RIGHT_EXECUTE)
+                             and then Authority_Current)
                  and then (if Result = Sealed_Now then O = (O'Old with delta Sealed => True)
                            else O = O'Old);
 
@@ -525,6 +568,11 @@ package Memory_Objects with SPARK_Mode is
     -- covered by a completed round, and only while still attached (so at
     -- most once). A swap re-homes the mapping (it no longer shows the
     -- object; its holder may map again); a clear is gone.
+    --
+    -- Glue (S3a path 6): re-homing clears Detached, but a Detached
+    -- mapping's record is charged to its closer's mapping quota until Gone
+    -- (S3A-DESIGN.md 6, #10). The glue carries that charge onto the
+    -- re-homed record, and refunds it at Finalize_Rehomed's Gone_Now.
     procedure Finalize (O : in out Object; M : in out Mapping; P : Progress;
                         Completed : Round_Number; Result : out Finalize_Result;
                         Release : out Boolean)
@@ -564,6 +612,24 @@ package Memory_Objects with SPARK_Mode is
                              and then Release = (Releasable (O) and then not Releasable (O'Old))
                              and then O.Released = Release);
 
+    -- A re-homed mapping (Swapped: on its holder's list only, no object)
+    -- is gone once its clear pass is done and covered by a completed round
+    -- (MO-9 for the swap frame and the window, which are reused only
+    -- after). The clear pass starts from Unmap_After (Deliver_Unmap, then
+    -- Retire_Chunk) and runs under the holder's locks only.
+    procedure Finalize_Rehomed (M : in out Mapping; P : Progress; Completed : Round_Number;
+                                Result : out Finalize_Result)
+    with Pre  => Mapping_Valid (M) and then Progress_Valid (P),
+         Post => Mapping_Valid (M) and then Result /= Rehomed
+                 and then Result =
+                   (if M'Old.Phase /= Swapped then Already_Final
+                    elsif not (P.Pass = Clear and then Pass_Done (P)
+                               and then Covered (P, Completed))
+                    then Not_Yet
+                    else Gone_Now)
+                 and then (if Result = Gone_Now then M = (M'Old with delta Phase => Gone)
+                           else M = M'Old);
+
     ---------------------------------------------------------------------------
     -- The capability's kernel-written parameter, and the in-place rewrites
     -- (MO-10)
@@ -590,35 +656,52 @@ package Memory_Objects with SPARK_Mode is
     with Post => Param_Of'Result mod Half = Pages
                  and then Param_Of'Result / Half = Unsigned_64 (Slot);
 
+    -- C with a new parameter: its kind, object, tag, rights and generation
+    -- kept (the generation-keeping form of Replaceable).
     function With_Param (C : Capability; Pages : Pages_Word; Slot : Mapping_Slot)
       return Capability
-    with Post => Capability_Derivation.Replaceable (With_Param'Result, C)
+    with Post => Capability_Derivation.Replaceable_Keeping (With_Param'Result, C)
+                 and then With_Param'Result.capType = C.capType
+                 and then With_Param'Result.authorityTag = C.authorityTag
+                 and then With_Param'Result.gen = C.gen
                  and then With_Param'Result.rights = C.rights
+                 and then With_Param'Result.object.ref = C.object.ref
                  and then Adopted_Pages (With_Param'Result) = Pages
                  and then Mapping_Of (With_Param'Result) = Slot;
 
     -- Adopt: the pages adopted, the mapping kept.
     function Adopted_Capability (C : Capability; Pages : Page_Count) return Capability is
       (With_Param (C, Pages_Word (Pages), Mapping_Of (C)))
-    with Post => Capability_Derivation.Replaceable (Adopted_Capability'Result, C)
-                 and then Adopted_Capability'Result.rights = C.rights;
+    with Post => Capability_Derivation.Replaceable_Keeping (Adopted_Capability'Result, C)
+                 and then Adopted_Capability'Result.rights = C.rights
+                 and then Adopted_Pages (Adopted_Capability'Result) = Pages_Word (Pages);
 
     -- Unadopt.
     function Unadopted_Capability (C : Capability) return Capability is
       (With_Param (C, 0, Mapping_Of (C)))
-    with Post => Capability_Derivation.Replaceable (Unadopted_Capability'Result, C)
-                 and then Unadopted_Capability'Result.rights = C.rights;
+    with Post => Capability_Derivation.Replaceable_Keeping (Unadopted_Capability'Result, C)
+                 and then Unadopted_Capability'Result.rights = C.rights
+                 and then Adopted_Pages (Unadopted_Capability'Result) = 0;
 
-    -- Map (its mapping record's slot) and Unmap (none).
+    -- Map (its mapping record's slot) and Unmap (No_Mapping_Slot).
     function Mapped_Capability (C : Capability; Slot : Mapping_Slot) return Capability is
       (With_Param (C, Adopted_Pages (C), Slot))
-    with Post => Capability_Derivation.Replaceable (Mapped_Capability'Result, C)
-                 and then Mapped_Capability'Result.rights = C.rights;
+    with Post => Capability_Derivation.Replaceable_Keeping (Mapped_Capability'Result, C)
+                 and then Mapped_Capability'Result.rights = C.rights
+                 and then Mapping_Of (Mapped_Capability'Result) = Slot;
 
-    -- A revoker's re-stamp: the new generation, nothing else.
-    function Restamped_Capability (C : Capability; Gen : Generation) return Capability is
-      ((C with delta gen => Gen))
-    with Post => Capability_Derivation.Replaceable (Restamped_Capability'Result, C)
+    -- A revoker's re-stamp (Capability_Derivation.Restamped): Current is
+    -- the object's generation after Revoke answered Revoked (O.Gen, read
+    -- under the object lock), one past the generation Revoke found the
+    -- revoker's capability current at; so only that capability is ever
+    -- re-stamped, never a stale one, and it holds RIGHT_REVOKE.
+    function Restamped_Capability (C : Capability; Current : Generation) return Capability is
+      (Capability_Derivation.Restamped (C, Current))
+    with Pre  => C.rights (RIGHT_REVOKE) and then C.gen < Generation_Limit
+                 and then Current = C.gen + 1,
+         Post => Capability_Derivation.Restamps (Restamped_Capability'Result, C)
+                 and then Capability_Derivation.Replaceable (Restamped_Capability'Result, C)
+                 and then Restamped_Capability'Result.gen = Current
                  and then Restamped_Capability'Result.rights = C.rights
                  and then Restamped_Capability'Result.object = C.object;
 

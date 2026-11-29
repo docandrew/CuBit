@@ -11,6 +11,8 @@ with Interfaces; use Interfaces;
 with Capabilities; use Capabilities;
 with Capability_Derivation;
 with Memory_Objects; use Memory_Objects;
+with Test_Memory_Tables; use Test_Memory_Tables;
+with Test_In_Place; use Test_In_Place;
 
 procedure Main is
    Checks, Failures : Natural := 0;
@@ -29,14 +31,18 @@ procedure Main is
      (RIGHT_READ | RIGHT_WRITE | RIGHT_EXECUTE | RIGHT_GRANT | RIGHT_REVOKE => True);
    RO   : constant CapabilityRights := (RIGHT_READ => True, others => False);
    RX   : constant CapabilityRights := (RIGHT_READ | RIGHT_EXECUTE => True, others => False);
+   -- A read-only root: Revoke, but no write.
+   RR   : constant CapabilityRights := (RIGHT_READ | RIGHT_REVOKE => True, others => False);
 
    A : constant Holder_Id := 1;
    B : constant Holder_Id := 2;
 
    function Fresh (Rights : CapabilityRights := RW) return Object is
       O : Object;
+      Made : Create_Result;
    begin
-      Create (O, 1, 8, Rights);
+      Create (O, 1, 8, Rights, Made);
+      Check (Made = Created, "created");
       return O;
    end Fresh;
 
@@ -46,6 +52,16 @@ procedure Main is
       R : Close_Result;
    begin
       Check (O.Handles = 1 and then O.Writers = 1 and then not Releasable (O), "create");
+      declare
+         Last : Object;
+         Made : Create_Result;
+      begin
+         Create (Last, Generation_Limit - 1, 8, RW, Made);
+         Check (Made = Created and then Last.State = Live, "the last generation with an End left");
+         Create (Last, Generation_Limit, 8, RW, Made);
+         Check (Made = Generation_Exhausted and then Last.State /= Live and then Last.Handles = 0,
+                "a generation with no End left is refused (the slot retires)");
+      end;
       Copy_Counted (O, 1, Writable => False);
       Check (O.Handles = 2 and then O.Writers = 1, "a current copy is counted");
       Copy_Counted (O, 9, Writable => True);
@@ -94,7 +110,8 @@ procedure Main is
       Adopt (O, 1, Already => False, Reserved => True, Result => Ad);
       Creator_Exit (O, Ended_Now);
       Unadopt (O, 1, R);
-      Check (R.Began_Ending and then O.State = Ending, "an unadopt can end it too (MO-6)");
+      Check (R.Began_Ending and then O.State = Ending and then O.Gen = 2 and then O.Handles = 0
+             and then O.Adopters = 0, "an unadopt can end it too (MO-6)");
    end Test_Adoption;
 
    ---------------------------------------------------------------------------
@@ -113,7 +130,10 @@ procedure Main is
       Check (Map = Mapped and then O.Attached = 2, "another holder maps");
       Map_Done (M_Own);
       Map_Done (M_Other);
-      Revoke (O, 1, Writer => True, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Revoke (O, 1, RW, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Check (Rv = Rights_Refused and then O.Gen = 1 and then O.Handles = 3,
+             "Revoke needs RIGHT_REVOKE (only the root has it)");
+      Revoke (O, 1, RWXG, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
       Check (Rv = Revoked and then O.Gen = 2 and then O.Handles = 1 and then O.Writers = 1
              and then not Ended_Now, "revoke keeps only the revoker counted");
       Mark (O, M_Own, Own => True, Marked_Now => Now);
@@ -124,13 +144,13 @@ procedure Main is
              "the other holder's mapping is marked");
       Mark (O, M_Other, Own => False, Marked_Now => Now);
       Check (not Now and then O.Retiring_Marked = 1, "marked once");
-      Revoke (O, 1, Writer => True, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Revoke (O, 1, RWXG, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
       Check (Rv = Stale and then O.Gen = 2, "a stale capability revokes nothing");
 
       -- The generation budget (MO-8): Revoke stops one short of the limit.
       O := Fresh;
       O.Gen := Generation_Limit - 1;
-      Revoke (O, O.Gen, Writer => True, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Revoke (O, O.Gen, RWXG, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
       Check (Rv = Epoch_Exhausted and then O.Gen = Generation_Limit - 1,
              "Revoke is refused at the limit minus one");
       End_Object (O);
@@ -154,7 +174,11 @@ procedure Main is
       Check (Map = Not_Sealed and then O.Attached = 0, "RX needs Sealed");
       Map_Begin (O, 1, RW, Map_Read_Write, A, M_W, Map);
       Check (Map = Mapped, "RW before the seal");
-      Seal (O, 1, S);
+      Seal (O, 1, RW, Authority_Current => True, Result => S);
+      Check (S = Rights_Refused and then not O.Sealed, "Seal needs write and execute");
+      Seal (O, 1, RWXG, Authority_Current => False, Result => S);
+      Check (S = Not_Authorized and then not O.Sealed, "Seal needs the code-object authority");
+      Seal (O, 1, RWXG, Authority_Current => True, Result => S);
       Check (S = Writable_Mapped and then not O.Sealed, "Seal is refused with a writable mapping");
       -- Retire the RW mapping: it counts until the covering round.
       Install_Chunk (P, 8, First, Count, Stopped);
@@ -165,14 +189,14 @@ procedure Main is
       Finalize (O, M_W, P, Completed => 5, Result => Fin, Release => Release);
       Check (Fin = Not_Yet and then O.Writable_Attached = 1,
              "no finalize before a round that began after the edit completed (MO-9)");
-      Seal (O, 1, S);
+      Seal (O, 1, RWXG, Authority_Current => True, Result => S);
       Check (S = Writable_Mapped, "Seal still refused while the RW translation may be cached");
       Finalize (O, M_W, P, Completed => 6, Result => Fin, Release => Release);
       Check (Fin = Gone_Now and then O.Writable_Attached = 0 and then not O.Mapped_By (A),
              "finalized after the covering round");
       Finalize (O, M_W, P, Completed => 7, Result => Fin, Release => Release);
       Check (Fin = Already_Final and then O.Attached = 0, "finalize is idempotent");
-      Seal (O, 1, S);
+      Seal (O, 1, RWXG, Authority_Current => True, Result => S);
       Check (S = Sealed_Now and then O.Sealed, "sealed");
       Map_Begin (O, 1, RW, Map_Read_Write, B, M_W, Map);
       Check (Map = Sealed_Refused, "RW refused for ever after the seal (MO-3)");
@@ -182,7 +206,7 @@ procedure Main is
       Check (Map = Already_Mapped, "one mapping per process");
       Map_Begin (O, 1, RO, Map_Read_Execute, B, M_X2, Map);
       Check (Map = Rights_Refused, "RX needs RIGHT_EXECUTE (MO-2)");
-      Seal (O, 1, S);
+      Seal (O, 1, RWXG, Authority_Current => True, Result => S);
       Check (S = Already_Sealed, "Seal is one-way and once");
    end Test_Seal;
 
@@ -221,7 +245,7 @@ procedure Main is
       Install_Chunk (P, 4, First, Count, Stopped);
       Map_Done (M);
       Copy_Counted (O, 1, Writable => False);
-      Revoke (O, 1, Writer => False, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
+      Revoke (O, 1, RR, Adopter => False, Result => Rv, Began_Ending => Ended_Now);
       Mark (O, M, Own => False, Marked_Now => Now);
       Deliver_Mark (P);
       Retire_Chunk (P, 4, 10, First, Count);
@@ -229,6 +253,23 @@ procedure Main is
       Check (Fin = Rehomed and then M.Phase = Swapped and then not O.Mapped_By (A)
              and then O.Attached = 0 and then O.Retiring_Marked = 0,
              "a finished swap re-homes; the holder may map again");
+
+      -- The re-homed record goes only after its clear pass is covered (MO-9).
+      Finalize_Rehomed (M, P, Completed => 30, Result => Fin);
+      Check (Fin = Not_Yet and then M.Phase = Swapped, "a swapped mapping is not gone");
+      Deliver_Unmap (P);
+      Retire_Chunk (P, 4, 10, First, Count);
+      Check (Count = 0 and then P.Pass = Clear and then P.Cursor = 0, "its unmap owes a clear pass");
+      Finalize_Rehomed (M, P, Completed => 30, Result => Fin);
+      Check (Fin = Not_Yet, "not gone before the clear pass");
+      Retire_Chunk (P, 4, 20, First, Count);
+      Check (Count = 4 and then Pass_Done (P), "the clear pass");
+      Finalize_Rehomed (M, P, Completed => 20, Result => Fin);
+      Check (Fin = Not_Yet and then M.Phase = Swapped, "not gone before a covering round");
+      Finalize_Rehomed (M, P, Completed => 21, Result => Fin);
+      Check (Fin = Gone_Now and then M.Phase = Gone, "gone after the covering round");
+      Finalize_Rehomed (M, P, Completed => 22, Result => Fin);
+      Check (Fin = Already_Final, "gone once");
    end Test_Progress;
 
    ---------------------------------------------------------------------------
@@ -261,11 +302,56 @@ procedure Main is
              and then Mp.rights = C.rights, "mapped keeps the adoption");
       Un := Mapped_Capability (Mp, No_Mapping_Slot);
       Check (Mapping_Of (Un) = 0 and then Adopted_Pages (Un) = 8, "unmapped");
-      St := Restamped_Capability (Un, 4);
-      Check (St.gen = 4 and then St.object = Un.object and then St.rights = C.rights,
+      St := Restamped_Capability ((Un with delta rights => RWXG), 4);
+      Check (St.gen = 4 and then St.object = Un.object and then St.rights = RWXG,
              "re-stamped: the generation only");
-      Check (Adopted_Pages (Unadopted_Capability (St)) = 0, "unadopted");
+      Check (not Capability_Derivation.Restamps ((Un with delta gen => 4), Un),
+             "a re-stamp needs RIGHT_REVOKE");
+      Check (Adopted_Pages (Unadopted_Capability (St)) = 0
+             and then Unadopted_Capability (St).gen = 4, "unadopted");
+      Check (Ad.gen = C.gen and then Mp.gen = C.gen and then Un.gen = C.gen,
+             "adopt, map and unmap keep the generation");
+      Check (not Capability_Derivation.Replaceable ((Mp with delta gen => 9), Mp)
+             and then not Capability_Derivation.Replaceable ((Mp with delta gen => 1), Mp),
+             "Replaceable never moves a generation but by a re-stamp's one step");
    end Test_Capabilities;
+
+   ---------------------------------------------------------------------------
+   -- The in-place rewrites, in a real table (Memory_Objects.In_Place).
+   procedure Test_In_Place is
+      use type Tables.Handle_Check;
+      use type Tables.Insert_Status;
+      T : Tables.Table;
+      R : Tables.Insert_Result;
+      H : Tables.Handle;
+      C : constant Capability :=
+        (capType => CAP_MEMORY, rights => RWXG, authorityTag => 0,
+         object => (ref => 77, param => 0), gen => 5);
+   begin
+      Tables.Configure (T, Owner, (Kind => Tables.Bounded, Most => 8));
+      Tables.Insert (T, C, R);
+      Check (R.Status = Tables.Opened, "in place: inserted");
+      if R.Status /= Tables.Opened then
+         return;
+      end if;
+      H := R.Opened_Handle;
+      Rewrites.Adopt (T, H, 16);
+      Check (Adopted_Pages (Rewrites.Item (T, H)) = 16 and then Rewrites.Item (T, H).gen = 5
+             and then not Tables.Is_Bound (T, Tables.Slot_Of (H)), "in place: adopted");
+      Rewrites.Map (T, H, 3);
+      Check (Mapping_Of (Rewrites.Item (T, H)) = 3 and then Tables.Is_Bound (T, Tables.Slot_Of (H))
+             and then Adopted_Pages (Rewrites.Item (T, H)) = 16, "in place: mapped and bound");
+      Rewrites.Restamp (T, H, 6);
+      Check (Rewrites.Item (T, H).gen = 6 and then Mapping_Of (Rewrites.Item (T, H)) = 3
+             and then Tables.Is_Bound (T, Tables.Slot_Of (H)), "in place: re-stamped, still mapped");
+      Rewrites.Unmap (T, H);
+      Check (Mapping_Of (Rewrites.Item (T, H)) = No_Mapping_Slot
+             and then not Tables.Is_Bound (T, Tables.Slot_Of (H)), "in place: unmapped and unbound");
+      Rewrites.Unadopt (T, H);
+      Check (Adopted_Pages (Rewrites.Item (T, H)) = 0 and then Rewrites.Item (T, H).rights = RWXG
+             and then Tables.Check (T, H) = Tables.Current, "in place: unadopted, the same handle");
+      Tables.Release_All (T);
+   end Test_In_Place;
 begin
    Test_Life;
    Test_Adoption;
@@ -274,6 +360,7 @@ begin
    Test_Progress;
    Test_Quarantine;
    Test_Capabilities;
+   Test_In_Place;
    if Failures = 0 then
       Put_Line ("memory-objects: PASS (" & Checks'Image & " checks)");
    else

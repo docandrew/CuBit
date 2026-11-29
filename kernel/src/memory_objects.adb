@@ -9,13 +9,22 @@ pragma Ada_2022;
 package body Memory_Objects with SPARK_Mode is
 
     procedure Create (O : out Object; Gen : Generation; Pages : Page_Count;
-                      Rights : CapabilityRights) is
+                      Rights : CapabilityRights; Result : out Create_Result) is
     begin
-        O := (State => Live, Gen => Gen, Pages => Pages, Sealed => False,
-              Creator_Live => True, Handles => 1,
-              Writers => Bit (Rights (RIGHT_WRITE)), Adopters => 0,
-              Attached => 0, Read_Attached => 0, Writable_Attached => 0, Exec_Attached => 0,
-              Retiring_Marked => 0, Mapped_By => No_Holders, Released => False);
+        if Gen <= Generation_Limit - 1 then
+            O := (State => Live, Gen => Gen, Pages => Pages, Sealed => False,
+                  Creator_Live => True, Handles => 1,
+                  Writers => Bit (Rights (RIGHT_WRITE)), Adopters => 0,
+                  Attached => 0, Read_Attached => 0, Writable_Attached => 0, Exec_Attached => 0,
+                  Retiring_Marked => 0, Mapped_By => No_Holders, Released => False);
+            Result := Created;
+        else
+            O := (State => Ended, Gen => Gen, Pages => Pages, Sealed => False,
+                  Creator_Live => True, Handles => 0, Writers => 0, Adopters => 0,
+                  Attached => 0, Read_Attached => 0, Writable_Attached => 0, Exec_Attached => 0,
+                  Retiring_Marked => 0, Mapped_By => No_Holders, Released => True);
+            Result := Generation_Exhausted;
+        end if;
     end Create;
 
     procedure Copy_Counted (O : in out Object; Gen : Generation; Writable : Boolean) is
@@ -99,12 +108,15 @@ package body Memory_Objects with SPARK_Mode is
         end if;
     end Creator_Exit;
 
-    procedure Revoke (O : in out Object; Gen : Generation; Writer, Adopter : Boolean;
+    procedure Revoke (O : in out Object; Gen : Generation; Rights : CapabilityRights;
+                      Adopter : Boolean;
                       Result : out Revoke_Result; Began_Ending : out Boolean) is
     begin
         Began_Ending := False;
         if not Current (O, Gen) then
             Result := Stale;
+        elsif not Rights (RIGHT_REVOKE) then
+            Result := Rights_Refused;
         elsif O.Gen >= Generation_Limit - 1 then
             Result := Epoch_Exhausted;
         else
@@ -115,7 +127,7 @@ package body Memory_Objects with SPARK_Mode is
             else
                 O.Gen := O.Gen + 1;
                 O.Handles := 1;
-                O.Writers := Bit (Writer);
+                O.Writers := Bit (Rights (RIGHT_WRITE));
                 O.Adopters := Bit (Adopter);
             end if;
         end if;
@@ -133,10 +145,15 @@ package body Memory_Objects with SPARK_Mode is
         end if;
     end Finish_Ending;
 
-    procedure Seal (O : in out Object; Gen : Generation; Result : out Seal_Result) is
+    procedure Seal (O : in out Object; Gen : Generation; Rights : CapabilityRights;
+                    Authority_Current : Boolean; Result : out Seal_Result) is
     begin
         if not Current (O, Gen) then
             Result := Stale;
+        elsif not (Rights (RIGHT_WRITE) and then Rights (RIGHT_EXECUTE)) then
+            Result := Rights_Refused;
+        elsif not Authority_Current then
+            Result := Not_Authorized;
         elsif O.Sealed then
             Result := Already_Sealed;
         elsif O.Writable_Attached > 0 then
@@ -293,6 +310,19 @@ package body Memory_Objects with SPARK_Mode is
             O.Released := Release;
         end if;
     end Finalize;
+
+    procedure Finalize_Rehomed (M : in out Mapping; P : Progress; Completed : Round_Number;
+                                Result : out Finalize_Result) is
+    begin
+        if M.Phase /= Swapped then
+            Result := Already_Final;
+        elsif not (P.Pass = Clear and then Pass_Done (P) and then Covered (P, Completed)) then
+            Result := Not_Yet;
+        else
+            M.Phase := Gone;
+            Result := Gone_Now;
+        end if;
+    end Finalize_Rehomed;
 
     function With_Param (C : Capability; Pages : Pages_Word; Slot : Mapping_Slot)
       return Capability
