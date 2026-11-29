@@ -253,6 +253,7 @@ procedure main is
    use type DP.Damage_Mode;
    use type CuBit.Input.Device_Class;
    use type CuBit.Input.Delivery_Class;
+   use type CuBit.Keys.Key;
 
 
    --  The urgency reservation the manifest's "urgency" grant covers.

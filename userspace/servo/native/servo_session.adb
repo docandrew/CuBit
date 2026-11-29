@@ -105,24 +105,23 @@ package body Servo_Session is
    M_11 : aliased constant String := "Reload";
    M_12 : aliased constant String := "Previous tab";
    M_13 : aliased constant String := "Next tab";
-   M_14 : aliased constant String := "Ctrl+T";
-   M_15 : aliased constant String := "Ctrl+N";
-   M_16 : aliased constant String := "Ctrl+W";
-   M_17 : aliased constant String := "Ctrl+Shift+W";
-   M_18 : aliased constant String := "Ctrl+L";
-   M_19 : aliased constant String := "Alt+Left";
-   M_20 : aliased constant String := "Alt+Right";
-   M_21 : aliased constant String := "Ctrl+R";
-   M_22 : aliased constant String := "Ctrl+Shift+Tab";
-   M_23 : aliased constant String := "Ctrl+Tab";
    BM_Menu : aliased constant String := "Bookmarks";
    BM_Add : aliased constant String := "Bookmark this page...";
    BM_Manage : aliased constant String := "Manage bookmarks...";
-   BM_Add_Key : aliased constant String := "Ctrl+D";
-   BM_Manage_Key : aliased constant String := "Ctrl+Shift+B";
    Help_Menu : aliased constant String := "Help";
    Security_Item : aliased constant String := "Connection information...";
    About_Item : aliased constant String := "About Penny...";
+
+   function Chord_Of
+     (K : Keys.Key;
+      Ctrl, Shift, Alt : Boolean := False) return Keys.Chord is
+     ((Modifiers =>
+         [Keys.Ctrl  => Ctrl,
+          Keys.Shift => Shift,
+          Keys.Alt   => Alt,
+          Keys.Super => False],
+       Pressed   => K));
+
    function Menu_Model return Menus.Model is
       M : Menus.Model;
    begin
@@ -132,24 +131,24 @@ package body Servo_Session is
       M.Menus (3) := (M_2'Access, 'v');
       M.Menus (4) := (BM_Menu'Access, 'b');
       M.Menus (5) := (Help_Menu'Access, 'h');
-      M.Items (1) := (1, M_3'Access, M_14'Access, 'n', 5, True, False, False);
-      M.Items (2) := (1, M_4'Access, M_15'Access, 'w', 9, True, False, False);
-      M.Items (3) := (1, null, null, ' ', 0, True, False, True);
-      M.Items (4) := (1, M_5'Access, M_16'Access, 't', 10, True, False, False);
-      M.Items (5) := (1, M_6'Access, M_17'Access, 'c', 11, True, False, False);
-      M.Items (6) := (2, M_7'Access, M_18'Access, 'a', 12, True, False, False);
-      M.Items (7) := (2, null, null, ' ', 0, True, False, True);
-      M.Items (8) := (2, M_8'Access, null, 's', 6, True, False, False);
-      M.Items (9) := (3, M_9'Access, M_19'Access, 'b', 1, True, False, False);
-      M.Items (10) := (3, M_10'Access, M_20'Access, 'f', 2, True, False, False);
-      M.Items (11) := (3, M_11'Access, M_21'Access, 'r', 3, True, False, False);
-      M.Items (12) := (3, null, null, ' ', 0, True, False, True);
-      M.Items (13) := (3, M_12'Access, M_22'Access, 'p', 7, True, False, False);
-      M.Items (14) := (3, M_13'Access, M_23'Access, 'n', 8, True, False, False);
-      M.Items (15) := (4, BM_Add'Access, BM_Add_Key'Access, 'b', 13, True, False, False);
-      M.Items (16) := (4, BM_Manage'Access, BM_Manage_Key'Access, 'm', 14, True, False, False);
-      M.Items (17) := (5, About_Item'Access, null, 'a', 15, True, False, False);
-      M.Items (18) := (3, Security_Item'Access, null, 'c', 16, True, False, False);
+      M.Items (1)  := (Parent => 1, Caption => M_3'Access,  Hint => Chord_Of (Keys.T, Ctrl => True), Mnemonic => 'n', Command => 5, others => <>);
+      M.Items (2)  := (Parent => 1, Caption => M_4'Access,  Hint => Chord_Of (Keys.N, Ctrl => True), Mnemonic => 'w', Command => 9, others => <>);
+      M.Items (3)  := (Parent => 1, Separator => True, others => <>);
+      M.Items (4)  := (Parent => 1, Caption => M_5'Access,  Hint => Chord_Of (Keys.W, Ctrl => True), Mnemonic => 't', Command => 10, others => <>);
+      M.Items (5)  := (Parent => 1, Caption => M_6'Access,  Hint => Chord_Of (Keys.W, Ctrl => True, Shift => True), Mnemonic => 'c', Command => 11, others => <>);
+      M.Items (6)  := (Parent => 2, Caption => M_7'Access,  Hint => Chord_Of (Keys.L, Ctrl => True), Mnemonic => 'a', Command => 12, others => <>);
+      M.Items (7)  := (Parent => 2, Separator => True, others => <>);
+      M.Items (8)  := (Parent => 2, Caption => M_8'Access,  Mnemonic => 's', Command => 6, others => <>);
+      M.Items (9)  := (Parent => 3, Caption => M_9'Access,  Hint => Chord_Of (Keys.Left, Alt => True), Mnemonic => 'b', Command => 1, others => <>);
+      M.Items (10) := (Parent => 3, Caption => M_10'Access, Hint => Chord_Of (Keys.Right, Alt => True), Mnemonic => 'f', Command => 2, others => <>);
+      M.Items (11) := (Parent => 3, Caption => M_11'Access, Hint => Chord_Of (Keys.R, Ctrl => True), Mnemonic => 'r', Command => 3, others => <>);
+      M.Items (12) := (Parent => 3, Separator => True, others => <>);
+      M.Items (13) := (Parent => 3, Caption => M_12'Access, Hint => Chord_Of (Keys.Tab, Ctrl => True, Shift => True), Mnemonic => 'p', Command => 7, others => <>);
+      M.Items (14) := (Parent => 3, Caption => M_13'Access, Hint => Chord_Of (Keys.Tab, Ctrl => True), Mnemonic => 'n', Command => 8, others => <>);
+      M.Items (15) := (Parent => 4, Caption => BM_Add'Access,    Hint => Chord_Of (Keys.D, Ctrl => True), Mnemonic => 'b', Command => 13, others => <>);
+      M.Items (16) := (Parent => 4, Caption => BM_Manage'Access, Hint => Chord_Of (Keys.B, Ctrl => True, Shift => True), Mnemonic => 'm', Command => 14, others => <>);
+      M.Items (17) := (Parent => 5, Caption => About_Item'Access,    Mnemonic => 'a', Command => 15, others => <>);
+      M.Items (18) := (Parent => 3, Caption => Security_Item'Access, Mnemonic => 'c', Command => 16, others => <>);
       M.Items (9).Enabled := Can_Back;
       M.Items (10).Enabled := Can_Forward;
       return M;
