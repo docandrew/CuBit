@@ -10437,7 +10437,7 @@ endpoint-churn: ending while its threads close
            grep -aqF 'readiness-writer: wrote' "$SERIAL_LOG" ||
            ! grep -aqE 'name=readiness-writer pid=0x[0-9A-F]+ kind=write-protection' "$SERIAL_LOG" ||
            grep -aF 'endpoint-churn: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
-           ! grep -aqE 'name=endpoint-churn pid=0x[0-9A-F]+ kind=' "$SERIAL_LOG"; then
+           ! grep -aqE 'name=endpoint-churn[.a-z]* pid=0x[0-9A-F]+ kind=' "$SERIAL_LOG"; then
             echo "headless: wait checks failed, the readiness page was writable, or endpoint-churn did not end by its fault" >&2
             exit 1
         fi
