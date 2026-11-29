@@ -1,0 +1,8 @@
+# Memory objects (IPC revision 2, S3a) regression checks: Create, Describe,
+# Close, the per-process limit, a 1 GiB object's cost, and an exit that
+# lands mid-Close. No authority beyond the program's own self-process handle.
+(executable-manifest v1
+  (identity "com.cubit.memory-objects-check")
+  (version "0.1.0")
+  # ABI-002: its debug text (CuBit.Console_Route).
+  (request-service-optional logstore read-write logstore))

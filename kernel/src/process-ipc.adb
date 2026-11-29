@@ -14,6 +14,7 @@ with Futex_ABI;
 with Process.Futex;
 with Process.Reports;
 with Process.Teardown;
+with Process.Object_Closes;
 with Readiness_Publication;
 with BuddyAllocator;
 with Call_Sequences;
@@ -5014,6 +5015,8 @@ package body Process.IPC is
     procedure retireThread (tid : ThreadID) is
         pid : constant ProcessID := processOf (tid);
         owed : Capabilities.Capability;
+        -- Closes of dropped replies' handles, finished once no lock is held.
+        closes : Object_Closes.Followup := Object_Closes.Nothing;
     begin
         Spinlocks.enterCriticalSection (mailtab(pid).lock);
         Capabilities.Operations.replaceReplyCap
@@ -5067,11 +5070,21 @@ package body Process.IPC is
                     Spinlocks.enterCriticalSection (tableLock (pid));
                     Process_Capabilities.Close
                       (proctab(pid).caps, item.msg.authorityTag, removed, closed);
+                    -- Its object is told in this hold (a memory object
+                    -- counts it out); the frames of a release are freed
+                    -- below, once the mailbox lock is released. A Wait
+                    -- handle's or a reply's follow-up is not run here
+                    -- (their locks come before the mailbox lock): S2b's
+                    -- slice 3 gives them one-hold forms.
+                    if closed = 0 then
+                        Object_Closes.Closed_Locked (pid, removed, closes);
+                    end if;
                     Spinlocks.exitCriticalSection (tableLock (pid));
                 end if;
             end loop;
         end;
         Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        Object_Closes.Finish (closes);
         -- The reply this thread owed: its caller learns now. The main
         -- thread's exit ends the process, whose teardown answers every
         -- request it owed (TARGET_DIED for asynchronous ones).

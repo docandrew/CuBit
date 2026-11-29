@@ -42,8 +42,7 @@ with Process_Frames;
 with Kernel_Window;
 with Memory_Accounting;
 with Process.IPC;
-with Process.Notifications;
-with Process.Created_Endpoints;
+with Process.Object_Closes;
 with Process.Reports;
 with Process.User_Memory;
 with Process_Launch;
@@ -716,40 +715,10 @@ package body Syscall.Admin is
                                  retval    : out Unsigned_64) with
         SPARK_Mode => Off
     is
-        use type Capabilities.CapabilityType;
-        removed : Capabilities.Capability;
-        kind : Capabilities.CapabilityType := Capabilities.CAP_NULL;
     begin
-        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
-        declare
-            found : constant Process_Capabilities.Found :=
-              Process_Capabilities.Find_Any (Process.proctab(callerPID).caps, arg0);
-        begin
-            if found.OK then
-                kind := found.Cap.capType;
-            end if;
-        end;
-        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
-        -- An endpoint's receive right is dropped and its endpoint ended in
-        -- one hold of the endpoint's lock (IPC revision 2, S2b slice 1
-        -- review: a drop then an end could be split by a kill).
-        if kind = Capabilities.CAP_ENDPOINT_RECV then
-            Process.Created_Endpoints.Close_Handle (callerPID, arg0, retval);
-            return;
-        end if;
-        -- So are a notification's Wait handle and its object, and an
-        -- unanswered reply and its caller's answer (S1 follow-up).
-        if kind = Capabilities.CAP_NOTIFICATION_OBJECT then
-            Process.Notifications.Close_Handle (callerPID, arg0, retval);
-            return;
-        end if;
-        if kind = Capabilities.CAP_REPLY then
-            Process.IPC.closeReplyHandle (callerPID, arg0, retval);
-            return;
-        end if;
-        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
-        Process_Capabilities.Close (Process.proctab(callerPID).caps, arg0, removed, retval);
-        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
+        -- The handle's object ends, or is marked ending, in the hold of
+        -- the drop (Process.Object_Closes, by kind).
+        Process.Object_Closes.Close_Handle (callerPID, arg0, retval);
     end handleCloseHandle;
 
     procedure handleResume (callerPID : Process.ProcessID;

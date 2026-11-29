@@ -11,7 +11,7 @@ alr exec -- gprbuild -p -q -P "$here/windows.gpr"
 "$here/build/main"
 if [[ ${1:-} == --prove ]]; then
     units=()
-    for spec in "$here"/w[0-9]_*.ads; do
+    for spec in "$here"/w[0-9]*_*.ads; do
         base=$(basename "$spec" .ads)
         [[ $base == *-broken ]] && continue
         units+=("$base.adb")

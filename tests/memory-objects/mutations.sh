@@ -157,6 +157,13 @@ mutant unadopt-ends-in-place $A "        if not O.Creator_Live and then O.Adopte
             O.Handles := 0;
             O.Writers := 0;"
 
+# Path 1 (revision c): Release_Ended releases only an Ended object, and
+# never while a mapping is attached (MO-1).
+mutant release-ended-while-attached $A "        Release := O.State = Ended and then Releasable (O);" \
+    "        Release := O.State = Ended and then O.Handles = 0 and then O.State /= Quarantined;"
+mutant release-ended-not-ended $A "        Release := O.State = Ended and then Releasable (O);" \
+    "        Release := Releasable (O);"
+
 # Slice 1 review #1: Replace's precondition (May_Replace) binds every
 # in-place rewrite; proved in Memory_Objects.In_Place's instance.
 # Each must fail on that precondition itself, not only on In_Place's own

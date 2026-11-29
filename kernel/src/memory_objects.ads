@@ -29,7 +29,8 @@
 --
 -- Proved (gnatprove level 2, tests/memory-objects):
 --   MO-1 the frames are released exactly when no current capability and no
---        attached mapping remain, never while Quarantined;
+--        attached mapping remain, never while Quarantined (Release_Ended:
+--        only once Ended);
 --   MO-2 a mapping's mode lies within its capability's rights;
 --   MO-3 an executable mapping exists only if Sealed; once Sealed, no
 --        writable mapping is ever attached again;
@@ -337,6 +338,18 @@ package Memory_Objects with SPARK_Mode is
                  and then (if O'Old.State = Ending and then O'Old.Retiring_Marked = 0
                            then O = (O'Old with delta State => Ended)
                            else O = O'Old);
+
+    -- An object that ended with no attached mapping left (Creator_Exit,
+    -- Revoke or Unadopt began its ending; Finish_Ending made it Ended)
+    -- releases its frames now (MO-1): only Ended, never while a mapping
+    -- may still show them. Close and Finalize release by their own
+    -- Release; this is the release of every other path (S3A-DESIGN.md
+    -- revision c).
+    procedure Release_Ended (O : in out Object; Release : out Boolean)
+    with Pre  => Valid (O) and then not O.Released,
+         Post => Valid (O) and then Kept (O'Old, O)
+                 and then Release = (O'Old.State = Ended and then Releasable (O'Old))
+                 and then O = (O'Old with delta Released => Release);
 
     type Seal_Result is
       (Sealed_Now, Already_Sealed, Stale, Rights_Refused, Not_Authorized, Writable_Mapped);

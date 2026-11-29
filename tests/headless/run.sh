@@ -407,7 +407,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|image-share|ladybird-js|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|futex-share|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|screen-settle)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|image-share|ladybird-js|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|futex-share|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|screen-settle)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -1020,6 +1020,18 @@ with open(sys.argv[1], "wb") as f:
         # (wait-check), and a store to the page that must fault
         # (readiness-writer).
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-wait.ccl"
+        ;;
+    memory-objects)
+        # IPC revision 2, S3a: memory objects (memory-objects-check), with
+        # room for a 1 GiB object and an exit that lands mid-Close.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-memory-objects.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-2G}"
+        # One CPU: the closing thread leaves its CPU at an interrupt window
+        # when its time slice ends, and the exiter then ends the process
+        # while the Close is switched out mid-way. With more CPUs the
+        # closer is not made to yield by the stop (it finishes its call and
+        # stops at its return), so the exit seldom lands mid-Close.
+        if [ "$QEMU_CPUS_EXPLICIT" = 0 ]; then QEMU_CPUS=1; fi
         ;;
     futex-share)
         # IPC-010: shared futexes across processes (wake, wait, FIFO,
@@ -2928,6 +2940,16 @@ if [ -n "$INIT_PROFILE" ]; then
             if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$THREADS_IMAGE $THREADS_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then
                 echo "headless: failed to install $THREADS_IMAGE" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$TEST_NAME" = "memory-objects" ]; then
+        for MO_IMAGE in logstore.svc memory-objects-check.app; do
+            debugfs -w -R "rm $MO_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$MO_IMAGE $MO_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $MO_IMAGE (make -C kernel memory-objects-check)" >&2
                 exit 1
             fi
         done
@@ -10439,6 +10461,42 @@ endpoint-churn: ending while its threads close
            grep -aF 'endpoint-churn: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
            ! grep -aqE 'name=endpoint-churn[.a-z]* pid=0x[0-9A-F]+ kind=' "$SERIAL_LOG"; then
             echo "headless: wait checks failed, the readiness page was writable, or endpoint-churn did not end by its fault" >&2
+            exit 1
+        fi
+        ;;
+    memory-objects)
+        required_markers="
+memory-objects-check: create a writable object PASS
+memory-objects-check: Describe: its pages, rights, current, Live, creator alive PASS
+memory-objects-check: Describe: one handle, one writer, nothing adopted or mapped PASS
+memory-objects-check: one more is Too_Many PASS
+memory-objects-check: close the two-level object PASS
+TIMING: memory-object-create-1GiB
+memory-objects-check: ALL PASS
+memory-objects-check: closing; the process ends mid-close
+memory objects: exit resumed an in-flight release
+"
+        # The exit lands while the Close frees the frames: the retirement
+        # worker resumes that release (the kernel's line), and afterwards no
+        # memory object holds a frame and nothing is charged to the
+        # process's account. Kernel and program lines are ordered within
+        # each source only (LOG-009).
+        if grep -aF 'memory-objects-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
+           grep -aqF 'memory-objects-check: the close finished first' "$SERIAL_LOG" ||
+           grep -aqF 'account still charged' "$SERIAL_LOG" ||
+           ! grep -aqE 'memory objects: PID [0-9]+ released; frames held 0;' "$SERIAL_LOG" ||
+           ! awk '/memory objects: exit resumed an in-flight release/ { resumed = 1 }
+                  resumed && /memory objects: PID [0-9]+ released; frames held 0; gave back/ {
+                      for (i = 1; i <= NF; i++) {
+                          if ($i == "back") gave = $(i + 1)
+                          if ($i == "->") { before = $(i - 1); after = $(i + 1) }
+                      }
+                      # The frames came back to the allocator: its free count
+                      # rose by them, less a little others allocated meanwhile.
+                      if (gave > 0 && after + 64 >= before + gave) ok = 1
+                  }
+                  END { exit !ok }' "$SERIAL_LOG"; then
+            echo "headless: memory-objects checks failed, or a frame or charge was left" >&2
             exit 1
         fi
         ;;

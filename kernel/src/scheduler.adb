@@ -14,6 +14,7 @@ with Mem_mgr;
 with Process.Queues;
 with Process.Notifications;
 with Process.Created_Endpoints;
+with Process.Memory_Objects;
 with Virtual_Deadlines;
 with Process_Lifetime;
 with TextIO; use TextIO;
@@ -117,6 +118,7 @@ package body Scheduler is
             Process.Thread_Table.Quiescent (cpuData.cpuNum);
             Process.Notifications.Quiescent (cpuData.cpuNum);
             Process.Created_Endpoints.Quiescent (cpuData.cpuNum);
+            Process.Memory_Objects.Quiescent (cpuData.cpuNum);
 
             enterCriticalSection (Process.lock);
 

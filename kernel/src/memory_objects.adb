@@ -145,6 +145,12 @@ package body Memory_Objects with SPARK_Mode is
         end if;
     end Finish_Ending;
 
+    procedure Release_Ended (O : in out Object; Release : out Boolean) is
+    begin
+        Release := O.State = Ended and then Releasable (O);
+        O.Released := Release;
+    end Release_Ended;
+
     procedure Seal (O : in out Object; Gen : Generation; Rights : CapabilityRights;
                     Authority_Current : Boolean; Result : out Seal_Result) is
     begin

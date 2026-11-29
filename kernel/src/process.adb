@@ -57,6 +57,7 @@ with Process.Futex;
 with Process.Charges;
 with Process.Notifications;
 with Process.Created_Endpoints;
+with Process.Memory_Objects;
 with Process.Private_Futex;
 with Process.Wait_Timers;
 with VM_Objects;
@@ -749,6 +750,7 @@ package body Process is
         Charges.Setup;
         Notifications.Setup;
         Created_Endpoints.Setup;
+        Memory_Objects.Setup;
         chooseSaveInstruction;
         TextIO.println ("Process: user FP/SIMD state saved with " &
             (case saveWith is
@@ -1731,6 +1733,7 @@ package body Process is
         Thread_Table.Reclaim (cpuOnline);
         Notifications.Reclaim;
         Created_Endpoints.Reclaim;
+        Memory_Objects.Reclaim;
     end reclaimTablePages;
 
     ---------------------------------------------------------------------------
@@ -2349,6 +2352,11 @@ package body Process is
         -- are stopped: nothing can move a right out of its table now), and
         -- their charge comes back (IPC revision 2, S2b).
         Created_Endpoints.Release_Held (pid);
+        -- Its memory objects (IPC revision 2, S3a; Process.Memory_Objects):
+        -- (1) what its threads had in flight, from where they stopped; (2)
+        -- its handles, each counted out; (3) its creations' creator exit.
+        -- Before the table and the account go: their refunds go to it.
+        Memory_Objects.Release_Held (pid);
         -- Release the capability table (every page), before the memory
         -- account closes: the refund goes to it.
         Spinlocks.enterCriticalSection (tableLock (pid));

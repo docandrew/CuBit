@@ -23,6 +23,10 @@ with W7_Seal;
 with W7_Seal.Broken;
 with W8_Lifetime_Pin;
 with W8_Lifetime_Pin.Broken;
+with W9_Kill_Inflight;
+with W9_Kill_Inflight.Broken;
+with W10_Pending_Close;
+with W10_Pending_Close.Broken;
 
 procedure Main is
    Failures : Natural := 0;
@@ -181,6 +185,38 @@ procedure Main is
    procedure Check_W8a is new Check ("W8 broken (a): no lifetime pin", True, W8Ba);
    procedure Check_W8b is new Check ("W8 broken (b): no wake at the last unpin", True, W8Bb);
    procedure Check_W8c is new Check ("W8 broken (c): pinner descheduled while pinned", True, W8Bc);
+   package W9 renames W9_Kill_Inflight;
+   function W9_Safe (S : W9.State) return Boolean is (W9.Invariant (S));
+   package W9C is new Explorer
+     (W9.State, W9.Step, W9.Initial, W9.Enabled, W9.Apply, W9_Safe, W9.Settled_Ok);
+   function W9_On_Half is new W9.Broken.Enabled (W9.Broken.Free_Then_Advance);
+   procedure W9_Half is new W9.Broken.Apply (W9.Broken.Free_Then_Advance);
+   function W9_On_First is new W9.Broken.Enabled (W9.Broken.Created_First);
+   procedure W9_First is new W9.Broken.Apply (W9.Broken.Created_First);
+   package W9Ba is new Explorer
+     (W9.State, W9.Step, W9.Initial, W9_On_Half, W9_Half, W9.Safe, W9.Settled_Ok);
+   package W9Bb is new Explorer
+     (W9.State, W9.Step, W9.Initial, W9_On_First, W9_First, W9.Safe, W9.Settled_Ok);
+   procedure Check_W9 is new Check ("W9 kill vs Building and Freeing, exit release order", False, W9C);
+   procedure Check_W9a is new Check ("W9 broken (a): a window between free and cursor advance", True, W9Ba);
+   procedure Check_W9b is new Check ("W9 broken (b): exit step (3) before step (1)", True, W9Bb);
+   package W10 renames W10_Pending_Close;
+   function W10_Safe (S : W10.State) return Boolean is (W10.Invariant (S));
+   package W10C is new Explorer
+     (W10.State, W10.Step, W10.Initial, W10.Enabled, W10.Apply, W10_Safe, W10.Settled_Ok);
+   function W10_On_None is new W10.Broken.Enabled (W10.Broken.No_Record);
+   procedure W10_None is new W10.Broken.Apply (W10.Broken.No_Record);
+   function W10_On_Late is new W10.Broken.Enabled (W10.Broken.Late_Clear);
+   procedure W10_Late is new W10.Broken.Apply (W10.Broken.Late_Clear);
+   --  Broken: unsafe (ended twice) or an unsettled end (never ended).
+   function W10_Ok_Settled (S : W10.State) return Boolean is (W10.Settled_Ok (S));
+   package W10Ba is new Explorer
+     (W10.State, W10.Step, W10.Initial, W10_On_None, W10_None, W10.Safe, W10_Ok_Settled);
+   package W10Bb is new Explorer
+     (W10.State, W10.Step, W10.Initial, W10_On_Late, W10_Late, W10.Safe, W10_Ok_Settled);
+   procedure Check_W10 is new Check ("W10 a recorded close vs kill and teardown", False, W10C);
+   procedure Check_W10a is new Check ("W10 broken (a): no record (orphaned)", True, W10Ba);
+   procedure Check_W10b is new Check ("W10 broken (b): the record cleared later (ended twice)", True, W10Bb);
 begin
    Check_W1;
    Check_W1B;
@@ -209,6 +245,12 @@ begin
    Check_W8a;
    Check_W8b;
    Check_W8c;
+   Check_W9;
+   Check_W9a;
+   Check_W9b;
+   Check_W10;
+   Check_W10a;
+   Check_W10b;
    if Failures = 0 then
       Put_Line ("memory-object-windows: PASS");
    else

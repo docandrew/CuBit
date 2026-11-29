@@ -104,6 +104,16 @@ procedure Main is
       Creator_Exit (O, Ended_Now);
       Check (Ended_Now and then O.State = Ending and then O.Handles = 0,
              "the creator's exit with no adopter ends the object");
+      declare
+         Freed : Boolean;
+      begin
+         Release_Ended (O, Freed);
+         Check (not Freed and then not O.Released, "an Ending object is not released");
+         Finish_Ending (O);
+         Release_Ended (O, Freed);
+         Check (Freed and then O.Released and then O.State = Ended,
+                "an Ended object with no mapping releases its frames");
+      end;
 
       O := Fresh;
       Copy_Counted (O, 1, Writable => False);

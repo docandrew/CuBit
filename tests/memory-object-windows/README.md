@@ -19,6 +19,8 @@ steps are its critical sections, so any interleaving of the parties is a sequenc
 | W6 `w6_bindings` | the object and holder bindings vs Revoke vs signal vs S1's notification Revoke | the event ignoring the binder's generation |
 | W7 `w7_seal` | procmgr's RW → Seal → RX flow vs another process mapping RW or RX and writing | the writable count falling before the flush; Map RW ignoring Sealed; Map RX without Sealed |
 | W8 `w8_lifetime_pin` | a revoker's chunk on holder H vs H's exit, page-table teardown and PID reuse; pin to unpin with preemption off; the reaper sleeps on H and the last unpin wakes it | no lifetime pin; no wake at the last unpin (deadlock); a pinner descheduled while pinned |
+| W9 `w9_kill_inflight` | killProcess at every interrupt window of a Create (Building) and a Close (Freeing), then the exit release's steps (1) resume, (2) handles, (3) created list (revision c) | a window between a frame's free and the cursor's advance; step (3) before step (1) |
+| W10 `w10_pending_close` | Process.Object_Closes' contract: a close whose end needs a lock before the table lock, its end recorded on the closer in the drop's hold, vs kill at every window and the closer's teardown | no record (the object orphaned); the record cleared in a later stretch than the end (ended twice) |
 
 These are models. They don't prove the kernel glue. The glue implements the steps as the design names them, and
 its reviews check that correspondence.

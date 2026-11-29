@@ -12,9 +12,11 @@ with Debug_ABI;
 with VM_Objects;
 with Spinlocks;
 with Notification_ABI;
+with Memory_Object_ABI;
 with Process.Notifications;
 with Process.Created_Endpoints;
 with Endpoint_ABI;
+with Process.Memory_Objects;
 
 package body Kernel_Object_Calls is
     use type Capabilities.CapabilityType;
@@ -99,6 +101,12 @@ package body Kernel_Object_Calls is
                     Result := Answered;
                     return;
                 end if;
+                -- And memory objects (Memory_Object_ABI.Create).
+                if Unsigned_64 (Request.tag.label) = Memory_Object_ABI.Create_Label then
+                    Process.Memory_Objects.Create_Call (Caller, Found.Cap, Request, Reply);
+                    Result := Answered;
+                    return;
+                end if;
                 declare
                     Ours : Boolean;
                 begin
@@ -119,6 +127,9 @@ package body Kernel_Object_Calls is
                 Result := Answered;
             when Capabilities.CAP_NOTIFICATION_OBJECT =>
                 Process.Notifications.Call (Caller, Handle, Found.Cap, Request, Reply);
+                Result := Answered;
+            when Capabilities.CAP_MEMORY =>
+                Process.Memory_Objects.Call (Caller, Found.Cap, Request, Reply);
                 Result := Answered;
             when Capabilities.CAP_TEST_CONSOLE =>
                 Test_Console_Object.Call
