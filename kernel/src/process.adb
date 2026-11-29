@@ -54,6 +54,7 @@ with Page_Admission;
 with User_Page_Walk;
 with PerCPUData;
 with Process.Futex;
+with Process.Charges;
 with Process.Notifications;
 with Process.Created_Endpoints;
 with Process.Private_Futex;
@@ -741,6 +742,7 @@ package body Process is
         Spinlocks.Initialize (threadTableLock, threadTableLockName'Access);
         Process_Table.Initialize;
         Thread_Table.Initialize;
+        Charges.Setup;
         Notifications.Setup;
         Created_Endpoints.Setup;
         chooseSaveInstruction;
@@ -2347,16 +2349,26 @@ package body Process is
         Process_Capabilities.Tables.Release_All (proctab(pid).caps);
         Spinlocks.exitCriticalSection (tableLock (pid));
         -- Every endpoint and notification charge came back with its
-        -- object's end (the charge follows the handle that ends it). One
-        -- left over would be an object orphaned without that handle: said,
-        -- never silent, and not carried into the slot's next life.
-        if proctab(pid).endpointsHeld /= 0 or else proctab(pid).notificationsHeld /= 0 then
-            println ("TEARDOWN-CHARGE-LEAK: pid" & pid'Image & " endpoints" &
-                     proctab(pid).endpointsHeld'Image & " notifications" &
-                     proctab(pid).notificationsHeld'Image);
-            proctab(pid).endpointsHeld := 0;
-            proctab(pid).notificationsHeld := 0;
-        end if;
+        -- object's end (the charge follows the handle that ends it). Close
+        -- the account: no refund or charge changes it after this, and the
+        -- PID's next process starts with its own. One left over is an
+        -- object orphaned without that handle, and that is a kernel bug:
+        -- the console names it and each orphan, and every headless test
+        -- fails on the line (tests/headless/run.sh). A release kernel goes
+        -- on: the orphan's id stays taken, nothing else is lost.
+        declare
+            left : Object_Charges.Held_Counts;
+            who : Charges.Payer;
+        begin
+            Charges.Close (pid, left, who);
+            if Object_Charges.Leaked (left) then
+                println ("TEARDOWN-CHARGE-LEAK: pid" & pid'Image & " endpoints" &
+                         left (Object_Charges.Endpoint_Object)'Image & " notifications" &
+                         left (Object_Charges.Notification_Object)'Image);
+                Created_Endpoints.Report_Orphans (who);
+                Notifications.Report_Orphans (who);
+            end if;
+        end;
         forgetImageCharge (pid);
         if proctab(pid).memoryAccount /= 0 then
             declare

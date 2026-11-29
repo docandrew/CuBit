@@ -3,10 +3,12 @@ with System;
 with Capability_ABI;
 with Notification_ABI;
 with Notification_Objects;
+with Object_Charges;
 with Object_Table;
 with PerCPUData;
 with Process_Capabilities;
 with Quiescent_Reclamation;
+with TextIO;
 with Process.IPC;
 with Process.Wait_Timers;
 
@@ -22,6 +24,7 @@ package body Process.Notifications is
     use type NO.Bind_Outcome;
     use type NA.Outcome;
     use type NO.Link;
+    use type Charges.Payer;
 
     pragma Compile_Time_Error
       (Natural (NO.Thread_Ref'Last) /= Natural (ThreadID'Last),
@@ -33,6 +36,9 @@ package body Process.Notifications is
     pragma Compile_Time_Error
       (NA.Per_Process_Limit * (Natural (ProcessID'Last) + 1) > NO.Max_Objects,
        "the table must hold every process's limit");
+    pragma Compile_Time_Error
+      (NA.Per_Process_Limit > Object_Charges.Largest_Limit,
+       "an account must count every process's notification limit");
 
     -- One object: its lock, the generation its handles carry (Revoke
     -- advances it), its life (the generation it was created with, which
@@ -41,12 +47,15 @@ package body Process.Notifications is
     -- handle it was bound with, so a binding is only as good as that
     -- handle: Revoke and the end both make it stale. Written only under
     -- the lock; the lock is set up once, when its page is mapped, and never
-    -- reset (a stale waker may hold it while the slot is reused).
+    -- reset (a stale waker may hold it while the slot is reused). Payer:
+    -- who its charge comes back to, (PID, process generation), so a late
+    -- refund never lands on a later process at that PID.
     type Kernel_Notification is record
         Lock  : Spinlocks.Spinlock;
         Gen   : Unsigned_32 := 0;
         Life  : Unsigned_32 := 0;
         State : NO.Notification := NO.Empty;
+        Payer : Charges.Payer := Charges.No_Payer;
     end record;
 
     Entries_Per_Page : constant := 40;
@@ -54,10 +63,7 @@ package body Process.Notifications is
 
     objectLockName : aliased String := "notification";
     objectsLockName : aliased String := "notifications";
-    chargeLockName : aliased String := "notify-charge";
     objectsLock : Spinlocks.Spinlock;
-    -- Serializes the per-process counts (notificationsHeld). A leaf lock.
-    chargeLock : Spinlocks.Spinlock;
 
     procedure resetRecord (E : in out Kernel_Notification) is null;
 
@@ -73,6 +79,7 @@ package body Process.Notifications is
                     E.Gen := 0;
                     E.Life := 0;
                     E.State := NO.Empty;
+                    E.Payer := Charges.No_Payer;
                 end loop;
             end;
         end if;
@@ -104,7 +111,6 @@ package body Process.Notifications is
     procedure Setup is
     begin
         Spinlocks.Initialize (objectsLock, objectsLockName'Access);
-        Spinlocks.Initialize (chargeLock, chargeLockName'Access);
         Table.Initialize;
     end Setup;
 
@@ -280,7 +286,7 @@ package body Process.Notifications is
     procedure endObject (id : NO.Object_Id; gen : Unsigned_32;
                          holder : ProcessID; word : Unsigned_64; dropped : out Boolean) is
         waiter, bound : NO.Thread_Ref;
-        owner : ProcessID;
+        payer : Charges.Payer;
         life : Unsigned_32;
         R : constant Table.Element_Ref := slot (Unsigned_64 (id));
     begin
@@ -318,7 +324,8 @@ package body Process.Notifications is
                     return;
                 end if;
             end if;
-            owner := ProcessID (E.State.Owner);
+            payer := E.Payer;
+            E.Payer := Charges.No_Payer;
             life := E.Life;
             NO.Finish (E.State, waiter, bound);
             E.Gen := 0;
@@ -336,11 +343,7 @@ package body Process.Notifications is
             Spinlocks.exitCriticalSection (E.Lock);
         end;
         Table.Release (Table.Id (id));
-        Spinlocks.enterCriticalSection (chargeLock);
-        if proctab (owner).notificationsHeld > 0 then
-            proctab (owner).notificationsHeld := proctab (owner).notificationsHeld - 1;
-        end if;
-        Spinlocks.exitCriticalSection (chargeLock);
+        Charges.Refund (payer, Object_Charges.Notification_Object);
     end endObject;
 
     ---------------------------------------------------------------------------
@@ -488,7 +491,7 @@ package body Process.Notifications is
                            request : Message; reply : out Message)
     is
         pragma Unreferenced (request);
-        allowed : Boolean := False;
+        who : Charges.Payer;
         raw : Table.Id;
         id : NO.Object_Id;
         gen : Unsigned_32;
@@ -500,21 +503,25 @@ package body Process.Notifications is
             answer (reply, NA.Refused_Call);
             return;
         end if;
-        Spinlocks.enterCriticalSection (chargeLock);
-        if proctab (caller).notificationsHeld < NA.Per_Process_Limit then
-            proctab (caller).notificationsHeld := proctab (caller).notificationsHeld + 1;
-            allowed := True;
-        end if;
-        Spinlocks.exitCriticalSection (chargeLock);
-        if not allowed then
+        -- Interrupts off from the charge until the Wait handle is in the
+        -- table (or the object has ended again): this thread does not leave
+        -- the CPU in between, so no kill or preemption can reap it with a
+        -- charge or an object that no handle names (DESIGN-CHECKLIST M).
+        -- Nothing in the span blocks or faults: it touches no user memory,
+        -- takes only spinlocks, and its one allocation (Table.Allocate, at
+        -- most one page from the buddy allocator under the table's
+        -- spinlock) answers 0 rather than waiting.
+        PerCPUData.pushCLI;
+        Charges.Charge (caller, Object_Charges.Notification_Object, NA.Per_Process_Limit, who);
+        if who = Charges.No_Payer then
+            PerCPUData.popCLI;
             answer (reply, NA.Limit_Reached);
             return;
         end if;
         Table.Allocate (raw);
         if raw = 0 then
-            Spinlocks.enterCriticalSection (chargeLock);
-            proctab (caller).notificationsHeld := proctab (caller).notificationsHeld - 1;
-            Spinlocks.exitCriticalSection (chargeLock);
+            Charges.Refund (who, Object_Charges.Notification_Object);
+            PerCPUData.popCLI;
             answer (reply, NA.No_Memory);
             return;
         end if;
@@ -529,6 +536,7 @@ package body Process.Notifications is
             NO.Create (E.State, NO.Owner_Ref (caller));
             E.Gen := gen;
             E.Life := gen;
+            E.Payer := who;
             Spinlocks.exitCriticalSection (E.Lock);
         end;
         -- The Wait handle: Wait and Revoke, never copied (no Grant), and no
@@ -541,9 +549,11 @@ package body Process.Notifications is
             begin
                 endObject (id, gen, NO_PROCESS, 0, ignore);
             end;
+            PerCPUData.popCLI;
             answer (reply, NA.Limit_Reached);
             return;
         end if;
+        PerCPUData.popCLI;
         answer (reply, NA.Ok, word);
     end Create_Call;
 
@@ -933,5 +943,28 @@ package body Process.Notifications is
         threadtab (t).boundNotification := 0;
         threadtab (t).boundGen := 0;
     end Unbind_Thread_Of;
+
+    procedure Report_Orphans (who : Charges.Payer) is
+        orphan : Boolean;
+    begin
+        if who = Charges.No_Payer then
+            return;
+        end if;
+        for id in 1 .. Table.High_Water loop
+            declare
+                R : constant Table.Element_Ref := Table.Lookup (id);
+            begin
+                if not Table.Is_Absent (R) then
+                    Spinlocks.enterCriticalSection (R.E.Lock);
+                    orphan := R.E.Payer = who and then R.E.Gen /= 0;
+                    Spinlocks.exitCriticalSection (R.E.Lock);
+                    if orphan then
+                        TextIO.println ("TEARDOWN-CHARGE-LEAK: pid" & who.PID'Image &
+                                        " notification" & id'Image);
+                    end if;
+                end if;
+            end;
+        end loop;
+    end Report_Orphans;
 
 end Process.Notifications;

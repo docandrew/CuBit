@@ -56,6 +56,7 @@ with LinkedLists;
 with Memory_Grants;
 with Grant_Windows;
 with Object_Table;
+with Object_Charges;
 with Retained_Record_Blocks;
 with Quiescent_Reclamation;
 with Page_Allocation;
@@ -1063,14 +1064,14 @@ package Process is
         controls : Kernel_Controls.Target_State;
 
         -- Its private futex table (IPC revision 2, S1; Process.Private_Futex)
-        -- and the lock that serializes it, and the notifications whose Wait
-        -- right it holds (Process.Notifications; their charge).
+        -- and the lock that serializes it.
         privateFutexes      : Private_Futexes.Table;
         privateFutexLock    : Spinlocks.Spinlock;
-        notificationsHeld   : Natural := 0;
-        -- The created endpoints whose charge it holds (Process.
-        -- Created_Endpoints: one per receive right it holds or is ending).
-        endpointsHeld       : Natural := 0;
+        -- The kernel objects it pays for (Process.Charges): the
+        -- notifications whose Wait right it holds (Process.Notifications)
+        -- and the created endpoints whose receive right it holds or is
+        -- ending (Process.Created_Endpoints). All zero is the empty account.
+        charges             : Object_Charges.Account;
 
         -- Resource quota (populated from CAP_RESOURCE on resume)
         quota               : ResourceQuota;

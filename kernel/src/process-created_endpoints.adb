@@ -3,9 +3,12 @@ with System;
 with Capability_ABI;
 with Endpoint_ABI;
 with Endpoint_Objects;
+with Object_Charges;
 with Object_Table;
+with PerCPUData;
 with Process_Capabilities;
 with Quiescent_Reclamation;
+with TextIO;
 
 package body Process.Created_Endpoints is
 
@@ -15,6 +18,7 @@ package body Process.Created_Endpoints is
     package Tables renames Process_Capabilities.Tables;
     use type Caps.CapabilityType;
     use type Tables.Slot_Count;
+    use type Charges.Payer;
 
     -- Default endpoints are the processes' own: their ids are the PIDs.
     pragma Compile_Time_Error
@@ -24,15 +28,18 @@ package body Process.Created_Endpoints is
       (EA.Per_Process_Endpoints * Natural (ProcessID'Last)
          > EA.Max_Endpoint_Id - EA.Default_Endpoints,
        "the table must hold every process's endpoint limit");
+    pragma Compile_Time_Error
+      (EA.Per_Process_Endpoints > Object_Charges.Largest_Limit,
+       "an account must count every process's endpoint limit");
 
-    -- One endpoint: its lock, its state (Life, Gen, Ended) and the process
-    -- its charge is on. Written only under the lock; the lock is set up
-    -- once, when its page is mapped, and never reset (a stale user may
-    -- hold it while the slot is reused).
+    -- One endpoint: its lock, its state (Life, Gen, Ended) and the payer
+    -- of its charge, (PID, process generation). Written only under the
+    -- lock; the lock is set up once, when its page is mapped, and never
+    -- reset (a stale user may hold it while the slot is reused).
     type Kernel_Endpoint is record
         Lock  : Spinlocks.Spinlock;
         State : EO.Endpoint := (others => <>);
-        Payer : ProcessID := NO_PROCESS;
+        Payer : Charges.Payer := Charges.No_Payer;
     end record;
 
     Entries_Per_Page : constant := 64;
@@ -40,10 +47,7 @@ package body Process.Created_Endpoints is
 
     endpointLockName : aliased String := "endpoint";
     endpointsLockName : aliased String := "endpoints";
-    chargeLockName : aliased String := "endpoint-charge";
     endpointsLock : Spinlocks.Spinlock;
-    -- Serializes the per-process counts (endpointsHeld). A leaf lock.
-    chargeLock : Spinlocks.Spinlock;
 
     procedure resetRecord (E : in out Kernel_Endpoint) is null;
 
@@ -57,7 +61,7 @@ package body Process.Created_Endpoints is
                 for E of Page loop
                     Spinlocks.Initialize (E.Lock, endpointLockName'Access);
                     E.State := (others => <>);
-                    E.Payer := NO_PROCESS;
+                    E.Payer := Charges.No_Payer;
                 end loop;
             end;
         end if;
@@ -91,7 +95,6 @@ package body Process.Created_Endpoints is
     procedure Setup is
     begin
         Spinlocks.Initialize (endpointsLock, endpointsLockName'Access);
-        Spinlocks.Initialize (chargeLock, chargeLockName'Access);
         Table.Initialize;
     end Setup;
 
@@ -115,16 +118,11 @@ package body Process.Created_Endpoints is
     function slot (id : Unsigned_64) return Table.Element_Ref is
       (Table.Lookup (if id in Created_Id then Table.Id (id) else 0));
 
-    procedure refund (payer : ProcessID) is
+    -- The charge back to the life of the PID that paid it, never to a
+    -- later process at that PID.
+    procedure refund (payer : Charges.Payer) is
     begin
-        if payer = NO_PROCESS then
-            return;
-        end if;
-        Spinlocks.enterCriticalSection (chargeLock);
-        if proctab (payer).endpointsHeld > 0 then
-            proctab (payer).endpointsHeld := proctab (payer).endpointsHeld - 1;
-        end if;
-        Spinlocks.exitCriticalSection (chargeLock);
+        Charges.Refund (payer, Object_Charges.Endpoint_Object);
     end refund;
 
     procedure answer (reply : out Message; o : EA.Outcome; w1 : Unsigned_64 := 0) is
@@ -155,7 +153,7 @@ package body Process.Created_Endpoints is
                            dropped : out Boolean)
     is
         R : constant Table.Element_Ref := slot (id);
-        payer : ProcessID := NO_PROCESS;
+        payer : Charges.Payer := Charges.No_Payer;
         released : Boolean := False;
     begin
         dropped := False;
@@ -194,7 +192,7 @@ package body Process.Created_Endpoints is
                 -- released now. Slice 2 drains its waiters first.
                 released := EO.Releasable (E.State, Empty => True);
                 payer := E.Payer;
-                E.Payer := NO_PROCESS;
+                E.Payer := Charges.No_Payer;
             end if;
             Spinlocks.exitCriticalSection (E.Lock);
         end;
@@ -211,7 +209,7 @@ package body Process.Created_Endpoints is
                            request : Message; reply : out Message)
     is
         pragma Unreferenced (request);
-        allowed : Boolean := False;
+        who : Charges.Payer;
         raw : Table.Id;
         life : EO.Generation;
         word : Unsigned_64;
@@ -222,19 +220,26 @@ package body Process.Created_Endpoints is
             answer (reply, EA.Refused_Call);
             return;
         end if;
-        Spinlocks.enterCriticalSection (chargeLock);
-        if proctab (caller).endpointsHeld < EA.Per_Process_Endpoints then
-            proctab (caller).endpointsHeld := proctab (caller).endpointsHeld + 1;
-            allowed := True;
-        end if;
-        Spinlocks.exitCriticalSection (chargeLock);
-        if not allowed then
+        -- Interrupts off from the charge until the right is in the table
+        -- (or the endpoint has ended again): this thread does not leave the
+        -- CPU in between, so no kill or preemption can reap it with a
+        -- charge or an endpoint that no handle names (DESIGN-CHECKLIST M).
+        -- Nothing in the span blocks or faults: it touches no user memory,
+        -- takes only spinlocks, and its one allocation (Table.Allocate, at
+        -- most one page from the buddy allocator under the table's
+        -- spinlock) answers 0 rather than waiting.
+        PerCPUData.pushCLI;
+        Charges.Charge (caller, Object_Charges.Endpoint_Object,
+                        EA.Per_Process_Endpoints, who);
+        if who = Charges.No_Payer then
+            PerCPUData.popCLI;
             answer (reply, EA.Limit_Reached);
             return;
         end if;
         Table.Allocate (raw);
         if raw = 0 then
-            refund (caller);
+            refund (who);
+            PerCPUData.popCLI;
             answer (reply, EA.No_Memory);
             return;
         end if;
@@ -247,7 +252,7 @@ package body Process.Created_Endpoints is
         begin
             Spinlocks.enterCriticalSection (E.Lock);
             EO.Create (E.State, life);
-            E.Payer := caller;
+            E.Payer := who;
             Spinlocks.exitCriticalSection (E.Lock);
         end;
         -- The receive right: receive (Read) and, from slice 3, move (Grant).
@@ -268,9 +273,11 @@ package body Process.Created_Endpoints is
             begin
                 endEndpoint (Unsigned_64 (raw), life, NO_PROCESS, Capability_ABI.No_Handle, ignore);
             end;
+            PerCPUData.popCLI;
             answer (reply, EA.Handle_Refused, word);
             return;
         end if;
+        PerCPUData.popCLI;
         answer (reply, EA.Ok, word);
     end Create_Call;
 
@@ -349,5 +356,28 @@ package body Process.Created_Endpoints is
             exit when cursor >= high;
         end loop;
     end Release_Held;
+
+    procedure Report_Orphans (who : Charges.Payer) is
+        orphan : Boolean;
+    begin
+        if who = Charges.No_Payer then
+            return;
+        end if;
+        for id in Created_Id'First .. Unsigned_64 (Table.High_Water) loop
+            declare
+                R : constant Table.Element_Ref := Table.Lookup (Table.Id (id));
+            begin
+                if not Table.Is_Absent (R) then
+                    Spinlocks.enterCriticalSection (R.E.Lock);
+                    orphan := R.E.Payer = who and then EO.Valid (R.E.State);
+                    Spinlocks.exitCriticalSection (R.E.Lock);
+                    if orphan then
+                        TextIO.println ("TEARDOWN-CHARGE-LEAK: pid" & who.PID'Image &
+                                        " endpoint" & id'Image);
+                    end if;
+                end if;
+            end;
+        end loop;
+    end Report_Orphans;
 
 end Process.Created_Endpoints;

@@ -1,0 +1,12 @@
+--  Hosted tests and proof of Object_Charges (IPC revision 2, S2b).
+project Charges is
+   for Source_Dirs use (".", "../../kernel/src");
+   for Source_Files use ("object_charges.ads", "object_charges.adb", "main.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2", "-gnat2022", "-gnata", "-gnato", "-gnatwa", "-gnatwJ");
+   end Compiler;
+end Charges;

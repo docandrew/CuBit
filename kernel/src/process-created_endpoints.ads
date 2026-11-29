@@ -13,10 +13,12 @@
 -- PID), one spinlock each (the endpoint lock, PLAN-V2 1.3 level 3). A
 -- receive right (CAP_ENDPOINT_RECV) names (id, Life).
 --
--- Charge. Create charges one unit of the caller's endpointsHeld, at most
--- Endpoint_ABI.Per_Process_Endpoints. The charge follows the receive
+-- Charge. Create charges the caller one endpoint unit (Process.Charges),
+-- at most Endpoint_ABI.Per_Process_Endpoints, and the record names the
+-- payer as (PID, process generation). The charge follows the receive
 -- right: until slice 3 lets the right move, the holder is its creator, and
--- the unit comes back when the endpoint is released, after its end.
+-- the unit comes back to that payer when the endpoint is released, after
+-- its end; a late refund never lands on a later process at the PID.
 --
 -- The end. Closing the receive right, or its holder's exit, ends the
 -- endpoint (Endpoint_Objects.End_Endpoint) and releases its id once
@@ -24,12 +26,13 @@
 -- endpoint (no send capability is minted and no receive takes it yet), so
 -- the release follows the end at once; slice 2 adds the drain.
 --
--- Lock order: the charge lock is a leaf (level 5) and is taken alone; an
--- endpoint lock is taken alone, or before its holder's table lock for the
--- exit's re-check (E, then the table: levels 3, 4).
+-- Lock order: the charge lock (Process.Charges) is a leaf (level 5) and is
+-- taken alone; an endpoint lock is taken alone, or before its holder's
+-- table lock for the exit's re-check (E, then the table: levels 3, 4).
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Capabilities;
+with Process.Charges;
 
 package Process.Created_Endpoints is
 
@@ -56,5 +59,10 @@ package Process.Created_Endpoints is
     -- threads' queued calls and receives were cancelled: end every
     -- endpoint whose receive right it holds. No lock held.
     procedure Release_Held (pid : ProcessID);
+
+    -- Teardown found a charge left on who (TEARDOWN-CHARGE-LEAK): name each
+    -- live endpoint still charged to it, one console line each. Only on
+    -- that failure: a walk of every created id, one endpoint lock at a time.
+    procedure Report_Orphans (who : Charges.Payer);
 
 end Process.Created_Endpoints;

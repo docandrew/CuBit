@@ -39,6 +39,7 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Capabilities;
+with Process.Charges;
 
 package Process.Notifications is
 
@@ -72,6 +73,11 @@ package Process.Notifications is
     -- Process teardown, before its table is released: end every object it
     -- holds the Wait right of. No lock held.
     procedure Release_Held (pid : ProcessID);
+
+    -- Teardown found a charge left on who (TEARDOWN-CHARGE-LEAK): name each
+    -- live object still charged to it, one console line each. Only on that
+    -- failure: a walk of every object id, one object lock at a time.
+    procedure Report_Orphans (who : Charges.Payer);
 
     -- Process.Wait_Timers: t's deadline came (its heap lock held).
     procedure Time_Out (t : ThreadID);
