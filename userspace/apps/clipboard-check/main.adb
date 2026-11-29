@@ -12,6 +12,7 @@
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with Startup;
 --  Withed for its elaboration, the startup check (CAP-003); nothing in it
@@ -29,15 +30,11 @@ with CuBit.UI.Editor_Clipboard;
 
 procedure Main is
    package App renames CuBit.UI.App;
+   package Keys renames CuBit.Keys;
    package Editor renames CuBit.UI.Editor;
    package Clip renames CuBit.UI.Clipboard;
-   use type Clip.Outcome, Clip.Sensitivity, Editor.Sensitivity;
+   use type Keys.Key, Clip.Outcome, Clip.Sensitivity, Editor.Sensitivity;
 
-   KEY_TAB       : constant Unsigned_64 := 16#0F#;
-   KEY_BACKSPACE : constant Unsigned_64 := 16#0E#;
-   KEY_A         : constant Unsigned_64 := 16#1E#;
-   KEY_R         : constant Unsigned_64 := 16#13#;
-   KEYMOD_MASK   : constant Unsigned_64 := 16#0F#;
    CODE_POINT_MASK : constant Unsigned_64 := 16#FF#;
 
    WINDOW_W : constant := 460;
@@ -109,19 +106,21 @@ procedure Main is
    procedure Handle (Win : in out App.Window; Event : App.Input_Event;
                      Dirty : in out Rect; Running : in out Boolean) is
       Changed : Boolean := False;
-      Mods : constant Unsigned_64 := Event.payload1 and KEYMOD_MASK;
-      Ctrl : constant Boolean := (Mods and App.KEYMOD_CTRL) /= 0;
+      Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Ctrl : constant Boolean := Mods (Keys.Ctrl);
+      Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
+      Wire_Mods : constant Unsigned_64 := CuBit.UI.Input.Key_Modifiers (Event);
    begin
       if Event.kind = App.INPUT_KEY_DOWN then
          declare
             R : constant CuBit.UI.Editor_Clipboard.Result :=
               CuBit.UI.Editor_Clipboard.Handle_Key
-                (Fields (Focused), App.Surface_ID (Win), Event.payload0, Mods);
+                (Fields (Focused), App.Surface_ID (Win), Event.payload0, Wire_Mods);
          begin
             if R.Handled then
                --  Select All changes only the selection: redraw anyway.
                Changed := True;
-               Say ((case Clip.Chord_Of (Event.payload0, Mods) is
+               Say ((case Clip.Chord_Of (Event.payload0, Wire_Mods) is
                        when Clip.Copy_Chord => "copy",
                        when Clip.Cut_Chord => "cut",
                        when Clip.Paste_Chord => "paste",
@@ -131,18 +130,18 @@ procedure Main is
                     (if Focused = Name_Field then
                        " length=" & Editor.Length (Fields (Focused))'Image
                      else ""));
-            elsif Event.payload0 = KEY_TAB then
+            elsif Pressed = Keys.Tab then
                Focused := (if Focused = Name_Field then Secret_Field else Name_Field);
                Changed := True;
-            elsif Ctrl and then Event.payload0 = KEY_A then
+            elsif Ctrl and then Pressed = Keys.A then
                Editor.Select_All (Fields (Focused));
                Changed := True;
-            elsif Ctrl and then Event.payload0 = KEY_R then
+            elsif Ctrl and then Pressed = Keys.R then
                Revealed := not Revealed;
                Changed := True;
-            elsif Event.payload0 = KEY_BACKSPACE then
+            elsif Pressed = Keys.Backspace then
                Editor.Backspace (Fields (Focused), Changed);
-            elsif Event.payload0 = App.KEY_ESC then
+            elsif Pressed = Keys.Escape then
                Running := False;
             end if;
          end;
