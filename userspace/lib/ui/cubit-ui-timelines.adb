@@ -3,6 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
+with CuBit.Keys;
+
 package body CuBit.UI.Timelines is
    use CuBit.UI.Instrument;
 
@@ -14,12 +16,6 @@ package body CuBit.UI.Timelines is
    PLAYHEAD_W : constant := 2;
    MARKER_W : constant := 3;
    LANE_NAME_CHARS : constant := 8;
-
-   KEY_J : constant := 16#24#;
-   KEY_K : constant := 16#25#;
-   KEY_L : constant := 16#26#;
-   KEY_COMMA : constant := 16#33#;
-   KEY_PERIOD : constant := 16#34#;
 
    function Lane_Of (Name : String) return Lane is
       N : constant Natural := Natural'Min (Name'Length, NAME_CAPACITY);
@@ -135,8 +131,9 @@ package body CuBit.UI.Timelines is
 
    function Scrub_Of (S : Strip; Code : Interfaces.Unsigned_64) return Scrub is
      (if not S.Enabled then No_Scrub
-      else (case Code is
-              when KEY_J => Reverse_Play, when KEY_K => Pause, when KEY_L => Forward_Play,
-              when KEY_COMMA => Step_Back, when KEY_PERIOD => Step_Forward,
+      else (case CuBit.Keys.Key_Of (Code) is
+              when CuBit.Keys.J => Reverse_Play, when CuBit.Keys.K => Pause,
+              when CuBit.Keys.L => Forward_Play,
+              when CuBit.Keys.Comma => Step_Back, when CuBit.Keys.Period => Step_Forward,
               when others => No_Scrub));
 end CuBit.UI.Timelines;

@@ -5,7 +5,7 @@ with "../../fonts_host.gpr";
 with "../../../../allocator/allocator_runtime_host.gpr";
 project Instrument_Tests is
    for Languages use ("Ada");
-   for Source_Dirs use (".", "../..", "../../../theme", "../../../compositor", "../../../display");
+   for Source_Dirs use (".", "../..", "../../../input", "../../../theme", "../../../compositor", "../../../display");
    for Object_Dir use "build";
    for Exec_Dir use "build";
    for Main use ("graphs_tests.adb", "hex_views_tests.adb", "timelines_tests.adb", "code_views_tests.adb", "tree_tables_tests.adb");

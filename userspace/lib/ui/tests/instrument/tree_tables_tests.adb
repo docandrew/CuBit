@@ -9,6 +9,7 @@
 with Ada.Text_IO; use Ada.Text_IO;
 with Ada.Command_Line;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Tree_Tables; use CuBit.UI.Tree_Tables;
 with CuBit.UI.Tree_Tables.Rows;
@@ -53,9 +54,9 @@ procedure Tree_Tables_Tests is
    package Table is new CuBit.UI.Tree_Tables.Rows
      (Model, Item_Total, Depth, Expandable, Expanded, Is_Pager, Cell, Cell_Note, Cell_Tone, Square, Marked);
 
-   KEY_DOWN  : constant := 16#50#;
-   KEY_LEFT  : constant := 16#4B#;
-   KEY_ENTER : constant := 16#1C#;
+   Down_Code  : constant Unsigned_64 := Unsigned_64 (CuBit.Keys.Wire_Code_Of (CuBit.Keys.Down));
+   Left_Code  : constant Unsigned_64 := Unsigned_64 (CuBit.Keys.Wire_Code_Of (CuBit.Keys.Left));
+   Enter_Code : constant Unsigned_64 := Unsigned_64 (CuBit.Keys.Wire_Code_Of (CuBit.Keys.Enter));
    W : constant := 600;
    H : constant := 200;
    type Pixels is array (0 .. W * H - 1) of Color;
@@ -76,14 +77,14 @@ begin
    Check (V.Visible_Total = 3 and then V.Visible (2) = 4, "a closed one hides them");
    M.I (1).Open := True;
    Table.Refresh (V, M);
-   Table.Key (V, M, Area, KEY_DOWN, Result, Which);
+   Table.Key (V, M, Area, Down_Code, Result, Which);
    Check (Result = Moved and then V.Selected = 2, "Down moves");
-   Table.Key (V, M, Area, KEY_LEFT, Result, Which);
+   Table.Key (V, M, Area, Left_Code, Result, Which);
    Check (Result = Moved and then V.Selected = 1, "Left on a field goes to its record");
-   Table.Key (V, M, Area, KEY_LEFT, Result, Which);
+   Table.Key (V, M, Area, Left_Code, Result, Which);
    Check (Result = Collapse and then Which = 1, "Left on an open record asks to collapse it");
    V.Selected := 5;
-   Table.Key (V, M, Area, KEY_ENTER, Result, Which);
+   Table.Key (V, M, Area, Enter_Code, Result, Which);
    Check (Result = Next_Page and then Which = 5, "Enter on a pager asks for the next page");
    Table.Click (V, M, Area, 12, ROW_HEIGHT + ROW_HEIGHT / 2, Result, Which);
    Check (Result = Toggle and then Which = 1, "a click on the triangle toggles");

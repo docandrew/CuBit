@@ -19,12 +19,6 @@ userspace/apps/text/main.adb
 userspace/apps/ui-latency-probe/main.adb
 userspace/ccl/native/ccl_desktop_platform.adb
 userspace/lib/ui/cubit-ui-app.ads
-userspace/lib/ui/cubit-ui-graphs-views.adb
-userspace/lib/ui/cubit-ui-state.adb
-userspace/lib/ui/cubit-ui-timelines.adb
-userspace/lib/ui/cubit-ui-tree_tables-rows.adb
-userspace/lib/ui/tests/instrument/timelines_tests.adb
-userspace/lib/ui/tests/instrument/tree_tables_tests.adb
 userspace/services/desktop/desktop_status_panel.adb
 userspace/services/desktop/main.adb
 userspace/servo/native/servo_bookmarks.adb

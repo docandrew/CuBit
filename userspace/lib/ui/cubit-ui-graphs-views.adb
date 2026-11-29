@@ -3,6 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
+with CuBit.Keys;
+
 package body CuBit.UI.Graphs.Views is
    use CuBit.UI.Instrument;
 
@@ -18,16 +20,6 @@ package body CuBit.UI.Graphs.Views is
    FIT_MARGIN : constant := 24;
    --  Room above the nodes for back edges routed over them.
    BACK_EDGE_MARGIN : constant := 3 * FIT_MARGIN;
-
-   --  Keys (PS/2 set-1 make codes, as CuBit.UI.Input delivers them).
-   KEY_UP    : constant := 16#48#;
-   KEY_DOWN  : constant := 16#50#;
-   KEY_LEFT  : constant := 16#4B#;
-   KEY_RIGHT : constant := 16#4D#;
-   KEY_MINUS : constant := 16#0C#;
-   KEY_EQUAL : constant := 16#0D#;
-   KEY_0     : constant := 16#0B#;
-   KEY_R     : constant := 16#13#;
 
    ---------------------------------------------------------------------------
    function Widest (M : Model; N : Node_Index) return Natural is
@@ -398,21 +390,22 @@ package body CuBit.UI.Graphs.Views is
    end Wheel;
 
    procedure Key (V : in out View; M : Model; Area : Rect; Code : Unsigned_64; Handled : out Boolean) is
+      package Keys renames CuBit.Keys;
       CX : constant Natural := Area.x + Area.w / 2;
       CY : constant Natural := Area.y + Area.h / 2;
    begin
       Handled := True;
-      case Code is
-         when KEY_LEFT => V.Pan_X := V.Pan_X - PAN_STEP;
-         when KEY_RIGHT => V.Pan_X := V.Pan_X + PAN_STEP;
-         when KEY_UP => V.Pan_Y := V.Pan_Y - PAN_STEP;
-         when KEY_DOWN => V.Pan_Y := V.Pan_Y + PAN_STEP;
-         when KEY_EQUAL =>
+      case Keys.Key_Of (Code) is
+         when Keys.Left => V.Pan_X := V.Pan_X - PAN_STEP;
+         when Keys.Right => V.Pan_X := V.Pan_X + PAN_STEP;
+         when Keys.Up => V.Pan_Y := V.Pan_Y - PAN_STEP;
+         when Keys.Down => V.Pan_Y := V.Pan_Y + PAN_STEP;
+         when Keys.Equals =>
             if V.Zoom < Zoom_Step'Last then Zoom_At (V, Area, V.Zoom + 1, CX, CY); end if;
-         when KEY_MINUS =>
+         when Keys.Minus =>
             if V.Zoom > Zoom_Step'First then Zoom_At (V, Area, V.Zoom - 1, CX, CY); end if;
-         when KEY_0 => Fit (V, M, Area);
-         when KEY_R =>
+         when Keys.Digit_0 => Fit (V, M, Area);
+         when Keys.R =>
             Relayout (V, M, Area);
             Fit (V, M, Area);
          when others => Handled := False;

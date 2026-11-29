@@ -1,4 +1,5 @@
 with CuBit.Fonts;
+with CuBit.Keys;
 ------------------------------------------------------------------------------
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
@@ -7,20 +8,6 @@ with CuBit.Fonts;
 --  Immediate-mode UI state
 ------------------------------------------------------------------------------
 package body CuBit.UI.State is
-   KEYMOD_SHIFT : constant Natural := 1;
-   KEYMOD_CTRL  : constant Natural := 2;
-
-   KEY_TAB       : constant Natural := 16#0F#;
-   KEY_ENTER     : constant Natural := 16#1C#;
-   KEY_BACKSPACE : constant Natural := 16#0E#;
-   KEY_LEFT      : constant Natural := 16#4B#;
-   KEY_RIGHT     : constant Natural := 16#4D#;
-   KEY_UP        : constant Natural := 16#48#;
-   KEY_DOWN      : constant Natural := 16#50#;
-   KEY_HOME      : constant Natural := 16#47#;
-   KEY_END       : constant Natural := 16#4F#;
-   KEY_DELETE    : constant Natural := 16#53#;
-
    DOUBLE_CLICK_FRAMES : constant Natural := 20;
    DOUBLE_CLICK_SLOP   : constant Natural := 4;
 
@@ -509,8 +496,12 @@ package body CuBit.UI.State is
        keyCode : Natural;
        modifiers : Natural := 0) return Boolean
    is
-      shift : constant Boolean := (modifiers / KEYMOD_SHIFT) mod 2 /= 0;
-      ctrl : constant Boolean := (modifiers / KEYMOD_CTRL) mod 2 /= 0;
+      package Keys renames CuBit.Keys;
+      use type Keys.Key;
+      key : constant Keys.Key := Keys.Key_Of (Unsigned_64 (keyCode));
+      mods : constant Keys.Modifier_Set := Keys.Modifiers_Of (Unsigned_64 (modifiers));
+      shift : constant Boolean := mods (Keys.Shift);
+      ctrl : constant Boolean := mods (Keys.Ctrl);
       selStart : Natural := st.textSelectionStart;
       selEnd : Natural := st.textSelectionEnd;
       newPos : Natural;
@@ -523,7 +514,7 @@ package body CuBit.UI.State is
       selStart := Min (selStart, textLen);
       selEnd := Min (selEnd, textLen);
 
-      if keyCode = KEY_BACKSPACE then
+      if key = Keys.Backspace then
          if selStart < selEnd then
             Delete_Range (text, textLen, selStart, selEnd);
             Set_Cursor (st, selStart, textLen, False);
@@ -534,7 +525,7 @@ package body CuBit.UI.State is
             return False;
          end if;
          return True;
-      elsif keyCode = KEY_DELETE then
+      elsif key = Keys.Delete then
          if selStart < selEnd then
             Delete_Range (text, textLen, selStart, selEnd);
             Set_Cursor (st, selStart, textLen, False);
@@ -545,7 +536,7 @@ package body CuBit.UI.State is
             return False;
          end if;
          return True;
-      elsif keyCode = KEY_LEFT then
+      elsif key = Keys.Left then
          if not shift and then selStart < selEnd then
             newPos := selStart;
          elsif ctrl and then textLen > 0 then
@@ -558,7 +549,7 @@ package body CuBit.UI.State is
          end if;
          Set_Cursor (st, newPos, textLen, shift);
          return True;
-      elsif keyCode = KEY_RIGHT then
+      elsif key = Keys.Right then
          if not shift and then selStart < selEnd then
             newPos := selEnd;
          elsif ctrl and then textLen > 0 then
@@ -569,13 +560,13 @@ package body CuBit.UI.State is
          end if;
          Set_Cursor (st, newPos, textLen, shift);
          return True;
-      elsif keyCode = KEY_HOME or else keyCode = KEY_UP then
+      elsif key = Keys.Home or else key = Keys.Up then
          Set_Cursor (st, 0, textLen, shift);
          return True;
-      elsif keyCode = KEY_END or else keyCode = KEY_DOWN then
+      elsif key = Keys.End_Key or else key = Keys.Down then
          Set_Cursor (st, textLen, textLen, shift);
          return True;
-      elsif keyCode = KEY_ENTER or else keyCode = KEY_TAB then
+      elsif key = Keys.Enter or else key = Keys.Tab then
          Clear_Keyboard_Focus (st);
          return True;
       end if;
