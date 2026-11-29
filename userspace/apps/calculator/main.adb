@@ -7,6 +7,7 @@
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Desktop_Protocol;
 with CuBit.Logging;
@@ -21,36 +22,9 @@ with Startup;
 with CuBit.Monotonic;
 
 procedure Main is
+   package Keys renames CuBit.Keys;
    package Shell renames Calc_Shell;
 
-   --  Set-1 scan codes the desktop delivers (payload0 of a key event).
-   KEY_ESCAPE : constant Unsigned_64 := CuBit.UI.App.KEY_ESC;
-   KEY_BACKSPACE : constant Unsigned_64 := 16#0E#;
-   KEY_TAB : constant Unsigned_64 := 16#0F#;
-   KEY_ENTER : constant Unsigned_64 := 16#1C#;
-   KEY_ALT : constant Unsigned_64 := 16#38#;
-   KEY_F1 : constant Unsigned_64 := 16#3B#;
-   KEY_F10 : constant Unsigned_64 := 16#44#;
-   KEY_HOME : constant Unsigned_64 := 16#47#;
-   KEY_UP : constant Unsigned_64 := 16#48#;
-   KEY_PAGE_UP : constant Unsigned_64 := 16#49#;
-   KEY_LEFT : constant Unsigned_64 := 16#4B#;
-   KEY_RIGHT : constant Unsigned_64 := 16#4D#;
-   KEY_END : constant Unsigned_64 := 16#4F#;
-   KEY_DOWN : constant Unsigned_64 := 16#50#;
-   KEY_PAGE_DOWN : constant Unsigned_64 := 16#51#;
-   KEY_DELETE : constant Unsigned_64 := 16#53#;
-   --  The keyboard's letter rows by set-1 code (menus' Alt+letter, Ctrl
-   --  shortcuts: no text event comes with Ctrl or Alt).
-   TOP_ROW_FIRST : constant Unsigned_64 := 16#10#;
-   TOP_ROW : constant String := "qwertyuiop";
-   HOME_ROW_FIRST : constant Unsigned_64 := 16#1E#;
-   HOME_ROW : constant String := "asdfghjkl";
-   BOTTOM_ROW_FIRST : constant Unsigned_64 := 16#2C#;
-   BOTTOM_ROW : constant String := "zxcvbnm";
-   --  The digit row (Ctrl+1, 2, 3 switch modes).
-   DIGIT_ROW_FIRST : constant Unsigned_64 := 16#02#;
-   DIGIT_ROW : constant String := "1234567890";
    CODE_POINT_MASK : constant Unsigned_64 := 16#FFFF_FFFF#;
    FIRST_PRINTABLE : constant := 16#20#;
    LAST_PRINTABLE : constant := 16#7E#;
@@ -81,26 +55,30 @@ procedure Main is
       return Image (Image'First + 1 .. Image'Last);
    end Decimal;
 
-   function Letter_Of (Code : Unsigned_64) return Character is
-     (if Code >= TOP_ROW_FIRST and then Code - TOP_ROW_FIRST < TOP_ROW'Length
-      then TOP_ROW (TOP_ROW'First + Natural (Code - TOP_ROW_FIRST))
-      elsif Code >= HOME_ROW_FIRST and then Code - HOME_ROW_FIRST < HOME_ROW'Length
-      then HOME_ROW (HOME_ROW'First + Natural (Code - HOME_ROW_FIRST))
-      elsif Code >= BOTTOM_ROW_FIRST and then Code - BOTTOM_ROW_FIRST < BOTTOM_ROW'Length
-      then BOTTOM_ROW (BOTTOM_ROW'First + Natural (Code - BOTTOM_ROW_FIRST))
-      elsif Code >= DIGIT_ROW_FIRST and then Code - DIGIT_ROW_FIRST < DIGIT_ROW'Length
-      then DIGIT_ROW (DIGIT_ROW'First + Natural (Code - DIGIT_ROW_FIRST))
+   function Letter_Of (Item : Keys.Key) return Character is
+     (if Item in Keys.Letter_Key then Keys.Letter_Of (Item)
+      elsif Item in Keys.Digit_Key then
+        Character'Val (Character'Pos ('0') + (Keys.Key'Pos (Item) - Keys.Key'Pos (Keys.Digit_0)))
       else ' ');
 
-   function Key_Of (Code : Unsigned_64) return Shell.Key is
-     (if Code = KEY_ENTER then Shell.Enter elsif Code = KEY_ESCAPE then Shell.Escape
-      elsif Code = KEY_BACKSPACE then Shell.Backspace elsif Code = KEY_DELETE then Shell.Delete
-      elsif Code = KEY_LEFT then Shell.Left elsif Code = KEY_RIGHT then Shell.Right
-      elsif Code = KEY_UP then Shell.Up elsif Code = KEY_DOWN then Shell.Down
-      elsif Code = KEY_HOME then Shell.Home elsif Code = KEY_END then Shell.End_Key
-      elsif Code = KEY_PAGE_UP then Shell.Page_Up elsif Code = KEY_PAGE_DOWN then Shell.Page_Down
-      elsif Code = KEY_TAB then Shell.Tab elsif Code = KEY_F1 then Shell.F1 elsif Code = KEY_F10 then Shell.F10
-      else Shell.No_Key);
+   function Key_Of (Item : Keys.Key) return Shell.Key is
+     (case Item is
+         when Keys.Enter | Keys.Keypad_Enter => Shell.Enter,
+         when Keys.Escape => Shell.Escape,
+         when Keys.Backspace => Shell.Backspace,
+         when Keys.Delete => Shell.Delete,
+         when Keys.Left => Shell.Left,
+         when Keys.Right => Shell.Right,
+         when Keys.Up => Shell.Up,
+         when Keys.Down => Shell.Down,
+         when Keys.Home => Shell.Home,
+         when Keys.End_Key => Shell.End_Key,
+         when Keys.Page_Up => Shell.Page_Up,
+         when Keys.Page_Down => Shell.Page_Down,
+         when Keys.Tab => Shell.Tab,
+         when Keys.F1 => Shell.F1,
+         when Keys.F10 => Shell.F10,
+         when others => Shell.No_Key);
 
    --  Visibility: serial markers (tests/headless) follow what the window
    --  shows; nothing in the shell depends on them.
@@ -163,16 +141,11 @@ procedure Main is
      (Win : in out CuBit.UI.App.Window; Event : CuBit.UI.App.Input_Event; Dirty : in out Rect;
       Running : in out Boolean)
    is
-      Modifiers : constant Unsigned_64 :=
-        (if Event.kind in CuBit.UI.Input.INPUT_KEY_DOWN | CuBit.UI.Input.INPUT_KEY_UP
-         then CuBit.UI.Input.Key_Modifiers (Event)
-         elsif Event.kind in CuBit.UI.Input.INPUT_POINTER_DOWN | CuBit.UI.Input.INPUT_POINTER_UP
-                             | CuBit.UI.Input.INPUT_POINTER_MOVE
-         then CuBit.UI.Input.Pointer_Modifiers (Event)
-         else 0);
-      Shift : constant Boolean := (Modifiers and CuBit.UI.App.KEYMOD_SHIFT) /= 0;
-      Control : constant Boolean := (Modifiers and CuBit.UI.App.KEYMOD_CTRL) /= 0;
-      Alt : constant Boolean := (Modifiers and CuBit.UI.App.KEYMOD_ALT) /= 0;
+      Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Shift : constant Boolean := Mods (Keys.Shift);
+      Control : constant Boolean := Mods (Keys.Ctrl);
+      Alt : constant Boolean := Mods (Keys.Alt);
+      Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
@@ -180,13 +153,13 @@ procedure Main is
          Shell.Set_Bounds (App, CuBit.UI.App.Full_Rect (Win));
          Shell.Handle (App, (Kind => Shell.Resize_Event, others => <>));
       elsif Event.kind in CuBit.UI.Input.INPUT_KEY_DOWN | CuBit.UI.Input.INPUT_KEY_UP
-        and then Event.payload0 = KEY_ALT
+        and then Pressed in Keys.Left_Alt | Keys.Right_Alt
       then
          Shell.Handle (App, (Kind => Shell.Modifier_Event, Alt => Alt, others => <>));
       elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then
          declare
-            K : constant Shell.Key := Key_Of (Event.payload0);
-            Letter : constant Character := Letter_Of (Event.payload0);
+            K : constant Shell.Key := Key_Of (Pressed);
+            Letter : constant Character := Letter_Of (Pressed);
             use type Shell.Key;
          begin
             --  Printable keys without Ctrl or Alt arrive as text events.
