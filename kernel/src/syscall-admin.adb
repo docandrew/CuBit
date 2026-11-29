@@ -43,6 +43,7 @@ with Kernel_Window;
 with Memory_Accounting;
 with Process.IPC;
 with Process.Notifications;
+with Process.Created_Endpoints;
 with Process.Reports;
 with Process.User_Memory;
 with Process_Launch;
@@ -729,6 +730,10 @@ package body Syscall.Admin is
         -- A notification's Wait handle ends it (IPC revision 2, S1).
         if retval = 0 and then removed.capType = Capabilities.CAP_NOTIFICATION_OBJECT then
             Process.Notifications.Closed (removed);
+        end if;
+        -- An endpoint's receive right ends it (IPC revision 2, S2b).
+        if retval = 0 and then removed.capType = Capabilities.CAP_ENDPOINT_RECV then
+            Process.Created_Endpoints.Closed (removed);
         end if;
     end handleCloseHandle;
 

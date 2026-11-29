@@ -27,6 +27,7 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.System_Facts;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Endpoint_Objects;
 with CuBit.Handles.Control;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Startup;
@@ -155,6 +156,45 @@ procedure Main is
      (Raw_Inspect_Word (Word) = ABI.Refusal_Word (Why)
       and then Inspection = ABI.Inspection'(others => 0));
 
+   --  Created endpoints (IPC revision 2, S2b slice 1): Create gives a
+   --  receive right charged to this process, up to its limit; the next is
+   --  refused Limit_Reached and leaves nothing; closing one gives its
+   --  charge back and its handle names nothing; the slot's next life is a
+   --  new handle.
+   procedure Check_Endpoint_Creation is
+      package EP renames CuBit.Handles.Endpoint_Objects;
+      Limit : constant := EP.ABI.Per_Process_Endpoints;
+      Rights : array (1 .. Limit) of EP.Receive_Right := [others => EP.No_Receive_Right];
+      Self : constant Process := EP.Own_Process;
+      Extra : EP.Receive_Right;
+      All_Made : Boolean := True;
+      All_Closed : Boolean := True;
+      Closed_Word : Unsigned_64;
+   begin
+      for K in Rights'Range loop
+         All_Made := All_Made
+           and then EP.ABI."=" (EP.Create (Self, Rights (K)), EP.ABI.Ok)
+           and then Names_Entry (EP.Word_Of (Rights (K)))
+           and then Inspection (ABI.Capability_Kind) = ABI.Kind'Enum_Rep (ABI.Endpoint_Recv);
+      end loop;
+      Check (All_Made, "endpoint create up to the limit");
+      Check (EP.ABI."=" (EP.Create (Self, Extra), EP.ABI.Limit_Reached)
+             and then not EP.Valid (Extra),
+             "endpoint create over the limit refused, nothing made");
+      Closed_Word := EP.Word_Of (Rights (1));
+      Check (EP.Close (Rights (1)) and then not Names_Entry (Closed_Word),
+             "closing a receive right ends its endpoint");
+      Check (EP.ABI."=" (EP.Create (Self, Rights (1)), EP.ABI.Ok)
+             and then EP.Word_Of (Rights (1)) /= Closed_Word,
+             "the closed endpoint's charge came back");
+      for K in Rights'Range loop
+         All_Closed := EP.Close (Rights (K)) and then All_Closed;
+      end loop;
+      Check (All_Closed and then EP.ABI."=" (EP.Create (Self, Extra), EP.ABI.Ok)
+             and then EP.Close (Extra),
+             "every charge back after closing all");
+   end Check_Endpoint_Creation;
+
    procedure Check_Heap_Admission is
       Before : constant Unsigned_64 := syscall (SYSCALL_SBRK, 0);
       Allocation : Unsigned_64;
@@ -210,6 +250,7 @@ begin
    CuBit.Console_Route.Route_Awaiting;
    Check_Stack_Growth;
    Check_Heap_Admission;
+   Check_Endpoint_Creation;
    --  The shared result words (IPC revision 2, S2b's ABI step): a kernel
    --  label this runtime does not know ends the call, never answers it;
    --  REPLY_REVOKED is its own ending; no word a receive on a receive

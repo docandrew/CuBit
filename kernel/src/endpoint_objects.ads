@@ -3,140 +3,127 @@
 -- Copyright (C) 2026 Jon Andrew
 --
 -- @summary
--- Endpoint objects (IPC revision 2, S2b): the per-endpoint state that says
--- what a capability to an endpoint may do, and how Revoke and the end of
--- the receive right change it. The records live in an Object_Table
--- instance (S1's, after the rebase), each with its own lock: the endpoint
--- lock (PLAN-V2 1.3, level 3).
+-- Endpoint objects (IPC revision 2, S2b; PLAN-V2 12.3, 12.6): what a
+-- capability to a created endpoint may do, and how Revoke and the end of
+-- its receive right change that. The records live in an Object_Table
+-- instance (Process.Created_Endpoints), each under its own lock, the
+-- endpoint lock (PLAN-V2 1.3, level 3).
 --
 -- @description
--- A send capability names (endpoint, generation). A use is authorised only
--- while the endpoint is open and the generation is current:
--- * Revoke advances the generation (stale: every other send capability to
---   the endpoint at once; the revoker's own is re-stamped), and changes
---   nothing else. Callers already taken keep their replies (PLAN-V2 12).
---   At the generation limit the endpoint cannot be revoked again
---   (Limit_Reached); it still works.
--- * The receive right is one, move-only (Capability_Derivation); closing
---   it, or its holder's end, ends the endpoint for good: no capability is
---   authorised afterwards, whatever its generation.
+-- A created endpoint has a Life, the generation it was created with, and
+-- a Gen, the generation of its current send capabilities:
+-- * Create: Gen = Life = the slot's ledger generation + 1, so every life
+--   of a slot starts above every generation an earlier life had, and no
+--   capability carries generation 0 (S2's "do not check").
+-- * The receive right (CAP_ENDPOINT_RECV) names the Life. Revoke never
+--   changes it, so a Revoke never cuts the server off; only the end does.
+-- * A send capability (CAP_ENDPOINT) names the Gen at its minting
+--   (Stamp). Revoke sets Gen to the next ledger generation (New_Gen =
+--   Gen + 1, after the caller's Object_Table.Invalidate): every send
+--   capability of the old generation is stale at once, O(1).
+-- * The end (the receive right closed, or its holder gone): Ended. No
+--   capability of any generation is authorised again.
 --
--- Stored authority (the S1 revoke-bypass lesson): whatever the kernel
--- keeps because a capability allowed it carries that capability's
--- generation, and the generation is checked again when it is used:
--- * a queued caller keeps its send capability's generation; the meeting
---   checks it (May_Meet), so a caller queued before a Revoke is never
---   taken, even before the eager wake reaches it;
--- * a copy (Mint_Send, any derivation) has its source's generation
---   (Capability_Derivation.Is_Derivation), and a kernel-minted grant
---   (sysmgr, Service_Registry, introductions of a default endpoint) is
---   stamped with the current one (Stamp); either is checked at each use;
--- * the waiting slots (Waiting_Slots) name an endpoint only while a
---   caller waits there; the endpoint's id is released only after its
---   waiters have left (Release's precondition), so a later endpoint in
---   that slot never inherits them.
--- Replies to calls already taken are the one deliberate exception
--- (PLAN-V2 12).
+-- Check answers, in this order: Ended (the endpoint ended, or the
+-- capability is from an earlier life of the slot: an earlier life is never
+-- answered Revoked); Revoked (this life, an older generation); Authorised.
 --
--- Proved (level 2, tests/endpoint-objects): a stale or ended capability
--- never authorises a call or a meeting; Revoke changes only the
--- generation and leaves the endpoint open; the endpoint is Ended exactly
--- when its receive right has closed; generations never go back; an id is
--- released only when ended and nobody waits.
+-- Default endpoints (a process's own, id = PID) are not these records:
+-- they keep the process generation and are never revoked (PLAN-V2 12.3).
+--
+-- Proved (level 2, tests/endpoint-objects):
+-- * a stale, earlier-life or ended capability is never authorised;
+-- * an earlier life's capability is Ended, never Revoked;
+-- * Revoke changes only Gen, and to exactly New_Gen; the receive right
+--   stays authorised; every send capability minted before is Revoked;
+-- * End changes only Ended, and then nothing is authorised;
+-- * generations never go back; Life <= Gen always (Valid).
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 
 package Endpoint_Objects with SPARK_Mode is
 
-    -- Object_Table's generation (S1: Unsigned_32, with a limit).
+    -- Object_Table's generation, plus one (the kernel's handles never
+    -- carry 0).
     subtype Generation is Unsigned_32;
-    Generation_Limit : constant Generation := Generation'Last;
-
-    Max_Waiters : constant := 2 ** 16;
-    subtype Waiter_Count is Natural range 0 .. Max_Waiters;
+    No_Generation : constant Generation := 0;
 
     type Endpoint is record
-        Gen          : Generation := 0;
-        -- The receive right is still held (not closed, its holder alive).
-        Receive_Live : Boolean := True;
-        -- Callers queued here (each with its Waiting_Slots entry).
-        Waiters      : Waiter_Count := 0;
+        Life  : Generation := No_Generation;
+        Gen   : Generation := No_Generation;
+        Ended : Boolean := True;
     end record;
 
-    function Ended (E : Endpoint) return Boolean is (not E.Receive_Live);
+    -- A record that has been created: a life, and Gen not below it.
+    function Valid (E : Endpoint) return Boolean is
+      (E.Life /= No_Generation and then E.Life <= E.Gen);
 
-    -- What a send capability stamped Cap_Gen may do at E now.
     type Use_Result is (Authorised, Revoked, Ended_Endpoint);
 
+    -- What a send capability stamped Cap_Gen may do at E now.
     function Check (E : Endpoint; Cap_Gen : Generation) return Use_Result is
-      (if Ended (E) then Ended_Endpoint
+      (if E.Ended or else Cap_Gen < E.Life then Ended_Endpoint
        elsif Cap_Gen /= E.Gen then Revoked
        else Authorised)
-    with Post => (Check'Result = Authorised) = (not Ended (E) and then Cap_Gen = E.Gen);
+    with Post => (Check'Result = Authorised) = (not E.Ended and then Cap_Gen = E.Gen
+                                                and then Cap_Gen >= E.Life);
 
-    -- A queued caller stamped Caller_Gen may be taken (met) now: checked
-    -- at the meeting, not only by Revoke's eager wake.
+    -- What a receive right of life Right_Life may do at E now (Revoke,
+    -- Mint_Send, ReplyRecv): only the end, or another life, stops it.
+    function Check_Receive (E : Endpoint; Right_Life : Generation) return Use_Result is
+      (if E.Ended or else Right_Life /= E.Life then Ended_Endpoint else Authorised);
+
+    -- A queued caller stamped Caller_Gen may be met now (checked at every
+    -- Take, not only by Revoke's walk).
     function May_Meet (E : Endpoint; Caller_Gen : Generation) return Boolean is
       (Check (E, Caller_Gen) = Authorised);
 
-    -- The generation a kernel-minted grant of E is stamped with.
+    -- The generation a send capability minted now is stamped with.
     function Stamp (E : Endpoint) return Generation is (E.Gen)
-    with Post => (if not Ended (E) then Check (E, Stamp'Result) = Authorised);
+    with Pre  => Valid (E),
+         Post => (if not E.Ended then Check (E, Stamp'Result) = Authorised);
 
-    type Revoke_Result is (Done, Stale, Is_Ended, Limit_Reached);
+    -- A new life: Gen = Life.
+    procedure Create (E : out Endpoint; Life : Generation)
+      with Pre  => Life /= No_Generation,
+           Post => E = (Life => Life, Gen => Life, Ended => False)
+                   and then Valid (E)
+                   and then Check (E, Life) = Authorised
+                   and then (for all G in Generation =>
+                               (if G < Life then Check (E, G) = Ended_Endpoint));
 
-    -- Revoke through a send capability stamped Cap_Gen that holds
-    -- RIGHT_REVOKE (the caller checked the right). Done: New_Gen is the
-    -- revoker's re-stamped generation.
-    procedure Revoke (E : in out Endpoint; Cap_Gen : Generation;
-                      Result : out Revoke_Result; New_Gen : out Generation)
-      with Post =>
-             (case Result is
-                when Done =>
-                   Check (E'Old, Cap_Gen) = Authorised
-                   and then E.Gen = E'Old.Gen + 1
-                   and then E.Receive_Live = E'Old.Receive_Live
-                   and then New_Gen = E.Gen
-                   -- the old generation is stale now, the new one works
-                   and then Check (E, Cap_Gen) = Revoked
+    -- Revoke through the receive right (the caller checked Check_Receive
+    -- and advanced the ledger, which gave New_Gen).
+    procedure Revoke (E : in out Endpoint; New_Gen : Generation)
+      with Pre  => Valid (E) and then not E.Ended
+                   and then E.Gen < Generation'Last and then New_Gen = E.Gen + 1,
+           Post => E = (E'Old with delta Gen => New_Gen)
+                   and then Valid (E)
+                   and then Check_Receive (E, E.Life) = Authorised
                    and then Check (E, New_Gen) = Authorised
-                   -- every caller queued, every copy and every grant made
-                   -- before it is stale: not met, not authorised
+                   -- every send capability minted before is stale, and an
+                   -- earlier life's still Ended
                    and then (for all G in Generation =>
                                (if G /= New_Gen then not May_Meet (E, G)))
-                   and then E.Waiters = E'Old.Waiters,
-                when Stale =>
-                   Check (E'Old, Cap_Gen) = Revoked and then E = E'Old,
-                when Is_Ended =>
-                   Ended (E'Old) and then E = E'Old,
-                when Limit_Reached =>
-                   Check (E'Old, Cap_Gen) = Authorised
-                   and then E'Old.Gen = Generation_Limit and then E = E'Old)
-             and then E.Gen >= E'Old.Gen;
+                   and then (for all G in Generation =>
+                               (if G >= E.Life and then G < New_Gen
+                                then Check (E, G) = Revoked))
+                   and then E.Gen > E'Old.Gen;
 
-    -- A caller stamped Caller_Gen joins E's queue (its Waiting_Slots entry
-    -- is set in the same hold), or leaves it.
-    procedure Join (E : in out Endpoint; Caller_Gen : Generation; Admitted : out Boolean)
-      with Pre  => E.Waiters < Max_Waiters,
-           Post => Admitted = May_Meet (E'Old, Caller_Gen)
-                   and then E.Gen = E'Old.Gen and then E.Receive_Live = E'Old.Receive_Live
-                   and then E.Waiters = E'Old.Waiters + (if Admitted then 1 else 0);
-    procedure Leave (E : in out Endpoint)
-      with Pre  => E.Waiters > 0,
-           Post => E.Waiters = E'Old.Waiters - 1
-                   and then E.Gen = E'Old.Gen and then E.Receive_Live = E'Old.Receive_Live;
+    -- The receive right closed, or its holder ended: the endpoint ends for
+    -- good. Its waiters are drained by the caller (Endpoints, in chunks).
+    procedure End_Endpoint (E : in out Endpoint)
+      with Pre  => Valid (E),
+           Post => E = (E'Old with delta Ended => True)
+                   and then (for all G in Generation =>
+                               Check (E, G) = Ended_Endpoint
+                               and then Check_Receive (E, G) = Ended_Endpoint);
 
-    -- E's object id may be released (Object_Table.Release) only once it
-    -- has ended and every waiter has left (been woken with Ended).
-    function Releasable (E : Endpoint) return Boolean is
-      (Ended (E) and then E.Waiters = 0);
-
-    -- The receive right closed (or its holder ended): the endpoint ends.
-    -- Its queued callers are woken with Ended by the caller (Endpoints'
-    -- drain); its generation is left alone.
-    procedure Close_Receive (E : in out Endpoint)
-      with Post => Ended (E) and then E.Gen = E'Old.Gen and then E.Waiters = E'Old.Waiters
-                   and then (for all G in Generation => Check (E, G) = Ended_Endpoint);
+    -- E's id may be released (Object_Table.Release) once it has ended and
+    -- nobody waits at it (Empty: Endpoints.Is_Empty, its rings and its
+    -- receiver queue).
+    function Releasable (E : Endpoint; Empty : Boolean) return Boolean is
+      (E.Ended and then Empty);
 
 end Endpoint_Objects;

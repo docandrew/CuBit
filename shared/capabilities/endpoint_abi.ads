@@ -107,4 +107,32 @@ package Endpoint_ABI with Pure, SPARK_Mode is
    --  (S2b; not answered yet).
    Send_Revoked   : constant Unsigned_64 := 3;
 
+   ---------------------------------------------------------------------------
+   --  Created endpoints (IPC revision 2, S2b; PLAN-V2 12.3, 12.6). The
+   --  object operations are Calls, with the reply's word 0 an Outcome:
+   --    Create  on the caller's own process handle (Write): a new endpoint,
+   --            charged to the caller; (1) = its receive right
+   --            (Capability_ABI.Endpoint_Recv), one per endpoint. Closing
+   --            it, or the holder's exit, ends the endpoint.
+   --  A process holds at most Per_Process_Endpoints receive rights, so
+   --  every process may hold its whole limit at once in the id space.
+   ---------------------------------------------------------------------------
+   --  Endpoint ids: 1 .. Default_Endpoints are processes' own endpoints
+   --  (id = PID, never revocable); created ones come after.
+   Default_Endpoints : constant := 255;
+   Max_Endpoint_Id   : constant := 4096;
+   Per_Process_Endpoints : constant := 15;
+   pragma Compile_Time_Error
+     ((Max_Endpoint_Id - Default_Endpoints) / Default_Endpoints < Per_Process_Endpoints,
+      "every process must be able to hold its whole endpoint limit at once");
+
+   --  Labels (one block, after Memory_Object_ABI's 16#10xx#).
+   Create_Label : constant := 16#1101#;
+
+   function Is_Label (Label : Unsigned_64) return Boolean is
+     (Label = Create_Label);
+
+   type Outcome is (Ok, Refused_Call, Limit_Reached, No_Memory);
+   for Outcome use (Ok => 0, Refused_Call => 1, Limit_Reached => 2, No_Memory => 3);
+
 end Endpoint_ABI;

@@ -13,6 +13,8 @@ with VM_Objects;
 with Spinlocks;
 with Notification_ABI;
 with Process.Notifications;
+with Process.Created_Endpoints;
+with Endpoint_ABI;
 
 package body Kernel_Object_Calls is
     use type Capabilities.CapabilityType;
@@ -88,6 +90,12 @@ package body Kernel_Object_Calls is
                 -- it (Notification_ABI.Create).
                 if Unsigned_64 (Request.tag.label) = Notification_ABI.Create_Label then
                     Process.Notifications.Create_Call (Caller, Found.Cap, Request, Reply);
+                    Result := Answered;
+                    return;
+                end if;
+                -- And endpoints (IPC revision 2, S2b; Endpoint_ABI.Create).
+                if Unsigned_64 (Request.tag.label) = Endpoint_ABI.Create_Label then
+                    Process.Created_Endpoints.Create_Call (Caller, Found.Cap, Request, Reply);
                     Result := Answered;
                     return;
                 end if;
