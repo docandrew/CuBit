@@ -1722,6 +1722,7 @@ package body AML_Execute with SPARK_Mode is
                Apply_Target (F.Targets (2), Value, Status);
             end if;
          end Complete_Arithmetic;
+         Reference_Operand_Type_Fault : Boolean := False;
          procedure Complete_Numeric
            (F : in out Frame; Right_Slot : Slot_Number;
             Value : in out Datum; Status : out Execution_Status)
@@ -1734,6 +1735,7 @@ package body AML_Execute with SPARK_Mode is
             Conversion : AML_Coercions.Result;
             Comparison : Integer_Value;
          begin
+            Reference_Operand_Type_Fault := False;
             Left_Item := F.Left;
             Publish_Held_Root (Environment, Call_Frame, AML_Root_Slots.Numeric_Right,
               True, Value);
@@ -1754,6 +1756,7 @@ package body AML_Execute with SPARK_Mode is
               False, (Integer_Datum, 0, Ordinary_Integer));
             if Status /= Returned then return; end if;
             if Value.Value_Kind = Reference_Datum or else Left_Item.Value_Kind = Reference_Datum then
+               Reference_Operand_Type_Fault := True;
                Status := Unsupported_Value; return;
             end if;
             if Left_Item.Value_Kind = Object_Datum then
@@ -4164,6 +4167,8 @@ package body AML_Execute with SPARK_Mode is
                      if Enable_Runtime_Error_Handler and then not Module_Root and then Numeric_Completed then
                         if S = Division_By_Zero then
                            Mark_Recovery (Recovery.Divide_Fault, True);
+                        elsif S = Unsupported_Value and then Reference_Operand_Type_Fault then
+                           Mark_Recovery (Recovery.Operand_Type_Fault, True);
                         elsif S in Uninitialized | Missing_Argument and then Fault_Cell /= Recovery.No_Fault then
                            Mark_Recovery (Fault_Cell, True);
                         end if;
