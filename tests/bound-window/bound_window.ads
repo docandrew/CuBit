@@ -17,8 +17,10 @@
 -- needs them one after the other).
 --
 -- A Wake sets the bits under the notification lock and, after releasing
--- it, rings the bound thread under the endpoint lock and Process.lock: a
--- blocked thread is woken to look again; any other gets the flag.
+-- it, rings the bound thread under Process.lock only (the flag and the
+-- blocked state are both under Process.lock, and the receive's Block
+-- step holds it): a blocked thread is woken to look again; any other gets
+-- the flag.
 --
 -- A Call takes the endpoint lock: it meets the thread if it is blocked
 -- there, and otherwise queues.
@@ -124,7 +126,7 @@ package Bound_Window with SPARK_Mode is
       with Pre  => Invariant (S) and then Can_Signal (S),
            Post => Invariant (S);
 
-    -- The Wake: the ring (endpoint lock, then Process.lock).
+    -- The Wake: the ring (Process.lock only).
     function Can_Ring (S : State) return Boolean is (S.W = Bits_Set);
     procedure Ring (S : in out State)
       with Pre  => Invariant (S) and then Can_Ring (S),
