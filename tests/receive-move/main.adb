@@ -65,6 +65,7 @@ procedure Main is
             if Can_Wake (S, I) then N := S; Wake (N, I); Go (N); end if;
             if Can_Unmark (S, I) then N := S; Unmark (N, I, Mode); Go (N); end if;
          end loop;
+         if Can_Stage (S) then N := S; Stage (N); Go (N); end if;
          if Can_Meet (S) then N := S; Meet (N, Mode); Go (N); end if;
          if Can_Drop (S) then N := S; Close_Drop (N); Go (N); end if;
          if Can_End (S) then N := S; Close_End (N); Go (N); end if;

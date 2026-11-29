@@ -29,6 +29,14 @@
 --     would jump behind the rest of the stale ring: the first draft did,
 --     and this model caught it.) The tail is read under the lock at each
 --     visit, so no cursor survives a dropped lock.
+-- The kernel keeps one ring per endpoint and a First_Live boundary
+-- (design review 2, N1: a splice of two rings would be O(n), since each
+-- node records its list). This model's Stale and Live are that ring's
+-- prefix before First_Live and its suffix from it: Revoke's Concat is
+-- First_Live := None, the walk's tail-to-head move is First_Live := the
+-- stale tail, and an append while First_Live is None makes the appended
+-- process First_Live (PLAN-V2 12.6).
+--
 -- Each procedure is one critical section. Invariant is kept by every step
 -- (proved, level 2, for Mode = None), so in every interleaving:
 --   * each queue is in join order, so its stale callers come first;
@@ -37,15 +45,22 @@
 --     stale caller waits (Lemma_Walk_Over);
 --   * no stale caller is ever met;
 --   * every waiting process is in exactly one ring, once.
+-- Each Revoke's walk has a budget, snapshotted at its splice: the stale
+-- ring's callers and processes then. Its visits stop when the budget is
+-- spent; later walks and Take's May_Meet cover the rest. The budgets
+-- always cover the work left (Work), so once every budget is spent the
+-- stale ring is empty (Lemma_Budgets_Spent): repeated Revokes never make
+-- one walk unbounded (design review 2, N6).
 -- main.adb also checks that the walk and Revoke never change the service
--- order (but for the removal of a process with no caller left) and that
--- the walk's visits stay within callers + processes spliced.
+-- order (but for the removal of a process with no caller left).
 --
 -- The broken variants (Breakage) must each break the invariant somewhere:
 --   * No_Splice: a Revoke while the stale ring is not empty leaves the
 --     live ring where it is (assuming the walk under way covers it);
 --   * Stop_At_Fresh: the walk ends at the first fresh representative;
---   * Take_Without_May_Meet: Take meets a stale representative.
+--   * Take_Without_May_Meet: Take meets a stale representative;
+--   * Budget_Callers_Only: a walk's budget counts the stale callers but
+--     not the visits that move processes on.
 -------------------------------------------------------------------------------
 package Revoke_Walk with SPARK_Mode is
 
@@ -73,7 +88,13 @@ package Revoke_Walk with SPARK_Mode is
     type Stamp_Array is array (Caller) of Generation;
     type Queue_Array is array (Proc) of Queue;
 
-    type Breakage is (None, No_Splice, Stop_At_Fresh, Take_Without_May_Meet);
+    type Breakage is (None, No_Splice, Stop_At_Fresh, Take_Without_May_Meet, Budget_Callers_Only);
+
+    type Walk_Id is range 1 .. Max_Revokes;
+    -- At most 2 processes x (2 callers + 1).
+    Max_Budget : constant := 6;
+    subtype Budget_Count is Natural range 0 .. Max_Budget;
+    type Budget_Array is array (Walk_Id) of Budget_Count;
 
     type State is record
         Gen       : Generation := 0;
@@ -85,7 +106,9 @@ package Revoke_Walk with SPARK_Mode is
         Live      : Ring := (others => <>);
         Met_Stale : Natural range 0 .. 4 := 0;
         Stopped   : Boolean := False;   -- Stop_At_Fresh's walk gave up
-        Visits    : Natural range 0 .. 16 := 0;
+        -- Each Revoke's walk: visits left in its budget, snapshotted at its
+        -- splice (design review 2, N6).
+        Budget    : Budget_Array := [others => 0];
     end record;
 
     Initial : constant State := (others => <>);
@@ -100,6 +123,15 @@ package Revoke_Walk with SPARK_Mode is
     -- The representative of a waiting process.
     function Rep (S : State; P : Proc) return Caller is (S.Q (P).A);
 
+    -- The work a walk may still have to do: for every process in the
+    -- stale ring, one visit per stale caller and one to move it on.
+    function Stale_Count (S : State; P : Proc) return Len2 is
+      ((if S.Q (P).Len >= 1 and then S.Stamp (S.Q (P).A) < S.Gen then 1 else 0)
+       + (if S.Q (P).Len = 2 and then S.Stamp (S.Q (P).B) < S.Gen then 1 else 0));
+    function Work (S : State) return Natural is
+      ((if In_Ring (S.Stale, 1) then Stale_Count (S, 1) + 1 else 0)
+       + (if In_Ring (S.Stale, 2) then Stale_Count (S, 2) + 1 else 0));
+
     function No_Stale_Queued (S : State) return Boolean is
       (for all C in Caller => (if S.St (C) = Queued then not Is_Stale (S, C)));
 
@@ -108,6 +140,8 @@ package Revoke_Walk with SPARK_Mode is
        and then S.Met_Stale = 0
        -- a walk that has given up leaves no stale caller waiting
        and then (if S.Stopped then No_Stale_Queued (S))
+       -- the walks' budgets cover the work left
+       and then Work (S) <= S.Budget (1) + S.Budget (2)
        and then (S.Stale.Len < 2 or else S.Stale.A /= S.Stale.B)
        and then (S.Live.Len < 2 or else S.Live.A /= S.Live.B)
        and then (for all C in Caller => S.Stamp (C) <= S.Gen)
@@ -147,11 +181,17 @@ package Revoke_Walk with SPARK_Mode is
       with Pre  => Invariant (S) and then Can_Revoke (S),
            Post => (if Mode = None then Invariant (S));
 
-    function Can_Walk (S : State) return Boolean is
-      (S.Stale.Len > 0 and then not S.Stopped and then S.Visits < 16);
-    procedure Walk (S : in out State; Mode : Breakage)
-      with Pre  => Invariant (S) and then Can_Walk (S),
+    function Can_Walk (S : State; K : Walk_Id) return Boolean is
+      (S.Stale.Len > 0 and then not S.Stopped and then S.Budget (K) > 0);
+    procedure Walk (S : in out State; K : Walk_Id; Mode : Breakage)
+      with Pre  => Invariant (S) and then Can_Walk (S, K),
            Post => (if Mode = None then Invariant (S) and then not S.Stopped);
+
+    -- Once every walk has spent its budget, the stale ring is empty.
+    procedure Lemma_Budgets_Spent (S : State)
+      with Ghost,
+           Pre  => Invariant (S) and then S.Budget (1) = 0 and then S.Budget (2) = 0,
+           Post => S.Stale.Len = 0 and then No_Stale_Queued (S);
 
     -- Once the stale ring is empty (the walk is over), no stale caller
     -- waits.

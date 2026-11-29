@@ -52,11 +52,22 @@ package body Receive_Move with SPARK_Mode is
         S.R (I).Step := Done;
     end Unmark;
 
+    procedure Stage (S : in out State) is
+    begin
+        if S.Kind /= Right_R2 then
+            S.Mover := Refused_Gone;
+        elsif S.Marks > 0 then
+            S.Mover := Refused_Busy;
+        else
+            S.Mover := Staged;
+        end if;
+    end Stage;
+
     procedure Meet (S : in out State; Mode : Breakage) is
     begin
         if S.Kind /= Right_R2 then
             S.Mover := Refused_Gone;
-        elsif S.Marks > 0 and then Mode /= Move_Ignores_Mark then
+        elsif S.Marks > 0 and then Mode not in Move_Ignores_Mark | Meet_Trusts_Stage then
             S.Mover := Refused_Busy;
         else
             S.Kind := Vacant;

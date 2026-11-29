@@ -108,14 +108,21 @@ package body Revoke_Walk with SPARK_Mode is
             S.Stale := Concat (S.Stale, S.Live);
             S.Live := (Len => 0, A => 1, B => 1);
         end if;
+        -- This walk's budget, snapshotted under the lock at its splice.
+        S.Budget (Walk_Id (S.Revokes)) :=
+          (if Mode = Budget_Callers_Only
+           then Natural'Min (Max_Budget,
+                             (if In_Ring (S.Stale, 1) then Stale_Count (S, 1) else 0)
+                             + (if In_Ring (S.Stale, 2) then Stale_Count (S, 2) else 0))
+           else Work (S));
     end Revoke;
 
-    procedure Walk (S : in out State; Mode : Breakage) is
+    procedure Walk (S : in out State; K : Walk_Id; Mode : Breakage) is
         -- The stale ring's tail: the process just ahead of the live ring.
         P : constant Proc := (if S.Stale.Len = 2 then S.Stale.B else S.Stale.A);
         C : constant Caller := S.Q (P).A;
     begin
-        S.Visits := S.Visits + 1;
+        S.Budget (K) := S.Budget (K) - 1;
         if Is_Stale (S, C) then
             S.St (C) := Revoked_Woken;
             S.Q (P) := Q_Remove (S.Q (P), C);
@@ -133,5 +140,6 @@ package body Revoke_Walk with SPARK_Mode is
     end Walk;
 
     procedure Lemma_Walk_Over (S : State) is null;
+    procedure Lemma_Budgets_Spent (S : State) is null;
 
 end Revoke_Walk;
