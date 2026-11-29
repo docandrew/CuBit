@@ -3,6 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
+with CuBit.Keys;
+
 package body CuBit.UI.Tree_Tables.Rows is
    use CuBit.UI.Instrument;
 
@@ -13,17 +15,6 @@ package body CuBit.UI.Tree_Tables.Rows is
    MARK_EDGE : constant := 3;
    GAP : constant := 5;
    HEADING_SEPARATOR : constant Character := '|';
-
-   KEY_ENTER : constant := 16#1C#;
-   KEY_SPACE : constant := 16#39#;
-   KEY_UP    : constant := 16#48#;
-   KEY_DOWN  : constant := 16#50#;
-   KEY_LEFT  : constant := 16#4B#;
-   KEY_RIGHT : constant := 16#4D#;
-   KEY_PGUP  : constant := 16#49#;
-   KEY_PGDN  : constant := 16#51#;
-   KEY_HOME  : constant := 16#47#;
-   KEY_END   : constant := 16#4F#;
 
    function Subtree_Last (M : Model; I : Item_Index) return Item_Index is
       Last : Item_Index := I;
@@ -145,6 +136,7 @@ package body CuBit.UI.Tree_Tables.Rows is
 
    procedure Key (V : in out View; M : Model; Area : Rect; Code : Interfaces.Unsigned_64;
                   Result : out Wish; Item : out Item_Index) is
+      package Keys renames CuBit.Keys;
       K : constant Natural := Position (V, V.Selected);
       Page : constant Positive := Natural'Max (1, Rows_In (Area) - 1);
    begin
@@ -153,21 +145,21 @@ package body CuBit.UI.Tree_Tables.Rows is
       if K = 0 then
          return;
       end if;
-      case Code is
-         when KEY_UP => if K > 1 then V.Selected := V.Visible (K - 1); Result := Moved; end if;
-         when KEY_DOWN => if K < V.Visible_Total then V.Selected := V.Visible (K + 1); Result := Moved; end if;
-         when KEY_HOME => V.Selected := V.Visible (1); Result := Moved;
-         when KEY_END => V.Selected := V.Visible (V.Visible_Total); Result := Moved;
-         when KEY_PGUP => V.Selected := V.Visible (Natural'Max (1, K - Page)); Result := Moved;
-         when KEY_PGDN => V.Selected := V.Visible (Natural'Min (V.Visible_Total, K + Page)); Result := Moved;
-         when KEY_RIGHT =>
+      case Keys.Key_Of (Code) is
+         when Keys.Up => if K > 1 then V.Selected := V.Visible (K - 1); Result := Moved; end if;
+         when Keys.Down => if K < V.Visible_Total then V.Selected := V.Visible (K + 1); Result := Moved; end if;
+         when Keys.Home => V.Selected := V.Visible (1); Result := Moved;
+         when Keys.End_Key => V.Selected := V.Visible (V.Visible_Total); Result := Moved;
+         when Keys.Page_Up => V.Selected := V.Visible (Natural'Max (1, K - Page)); Result := Moved;
+         when Keys.Page_Down => V.Selected := V.Visible (Natural'Min (V.Visible_Total, K + Page)); Result := Moved;
+         when Keys.Right =>
             if Expandable (M, V.Selected) and then not Expanded (M, V.Selected) then
                Result := Expand;
             elsif Expanded (M, V.Selected) and then K < V.Visible_Total then
                V.Selected := V.Visible (K + 1);
                Result := Moved;
             end if;
-         when KEY_LEFT =>
+         when Keys.Left =>
             if Expanded (M, V.Selected) then
                Result := Collapse;
             else
@@ -179,7 +171,7 @@ package body CuBit.UI.Tree_Tables.Rows is
                   end if;
                end loop;
             end if;
-         when KEY_ENTER | KEY_SPACE =>
+         when Keys.Enter | Keys.Space =>
             Result := (if Is_Pager (M, V.Selected) then Next_Page
                        elsif Expandable (M, V.Selected) then Toggle else No_Wish);
          when others => null;
