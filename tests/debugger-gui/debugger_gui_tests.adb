@@ -14,6 +14,7 @@ with Ada.Real_Time;
 with Ada.Streams; use Ada.Streams;
 with Ada.Streams.Stream_IO;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with Debugger_Model; use Debugger_Model;
 with Debugger_View; use Debugger_View;
@@ -23,6 +24,8 @@ with Debugger_Graph;
 with Debugger_State; use Debugger_State;
 
 procedure Debugger_Gui_Tests is
+   package Keys renames CuBit.Keys;
+   function Code_Of (K : Keys.Key) return Unsigned_64 is (Unsigned_64 (Keys.Wire_Code_Of (K)));
    package GL renames CuBit.UI.Graphs;
    use type Ada.Real_Time.Time;
    subtype Time is Ada.Real_Time.Time;
@@ -117,14 +120,14 @@ begin
    --  Locals: expand Q, collapse it.
    View.Focus := Locals_Pane;
    View.Locals.Selected := 1;
-   Debugger_View.Key (View, Current, KEY_RIGHT, 0, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.Right), 0, Dirty, Req);
    Check (Req.Cmd = Load_Children and then Req.Local = 1, "Right on an unloaded record asks for its children");
    Debugger_Source.Load_Children (Current, Req.Local);
    Absorb (View, Current);
    Check (View.Locals.Visible_Total = Current.Local_Total and then Current.Locals (2).Depth = 1, "children shown under Q");
-   Debugger_View.Key (View, Current, KEY_LEFT, 0, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.Left), 0, Dirty, Req);
    Check (View.Locals.Visible_Total = Current.Local_Total - 2, "Left collapses Q");
-   Debugger_View.Key (View, Current, KEY_RIGHT, 0, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.Right), 0, Dirty, Req);
    Check (View.Locals.Visible_Total = Current.Local_Total, "Right opens Q again without a read");
 
    --  Type-ahead: "c" jumps to Count; "g" is the graph command, not a jump.
@@ -146,24 +149,24 @@ begin
    --  Tab cycles focus.
    View.Focus := Memory_Pane;
    Dirty := (others => 0);
-   Debugger_View.Key (View, Current, KEY_TAB, 0, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.Tab), 0, Dirty, Req);
    Check (View.Focus = Threads_Pane and then not Is_Empty (Dirty), "Tab wraps to Threads and damages both panes");
-   Debugger_View.Key (View, Current, KEY_TAB, MOD_SHIFT, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.Tab), Keys.WIRE_SHIFT, Dirty, Req);
    Check (View.Focus = Memory_Pane, "Shift+Tab goes back");
 
    --  F fills the window with the focused pane, and back.
    View.Focus := Graph_Pane;
-   Debugger_View.Key (View, Current, KEY_F, 0, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.F), 0, Dirty, Req);
    Check (Pane_Rect (View, Graph_Pane).w = 1920 and then Pane_Rect (View, Source_Pane).w = 0,
           "F maximizes the graph pane");
-   Debugger_View.Key (View, Current, KEY_F, 0, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.F), 0, Dirty, Req);
    Check (Pane_Rect (View, Source_Pane).w > 0, "F again restores the panes");
    View.Focus := Memory_Pane;
 
    --  F10 is greyed: no request.
-   Debugger_View.Key (View, Current, KEY_F10, 0, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.F10), 0, Dirty, Req);
    Check (Req.Cmd = No_Command, "F10 does nothing while stepping is not built");
-   Debugger_View.Key (View, Current, KEY_F5, 0, Dirty, Req);
+   Debugger_View.Key (View, Current, Code_Of (Keys.F5), 0, Dirty, Req);
    Check (Req.Cmd = Continue, "F5 continues");
 
    --  Graph: stable layout across a read, new node placed clear of the rest.

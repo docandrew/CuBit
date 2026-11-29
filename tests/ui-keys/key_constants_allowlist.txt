@@ -2,11 +2,6 @@
 # Managed by tests/ui-keys/check_key_constants.py.
 # Every per-app migration packet must remove its migrated file(s) from this list;
 # the lint fails if any listed file no longer has matches or if any unlisted file matches.
-userspace/apps/debugger/debugger_view.ads
-userspace/apps/observatory/main.adb
-userspace/apps/teapots/main.adb
-userspace/apps/ui-latency-probe/main.adb
-userspace/ccl/native/ccl_desktop_platform.adb
 userspace/lib/ui/cubit-ui-app.ads
 userspace/services/desktop/desktop_status_panel.adb
 userspace/services/desktop/main.adb

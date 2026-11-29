@@ -6,6 +6,7 @@
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Desktop_Protocol;
 with CuBit.Logging;
@@ -33,7 +34,6 @@ procedure Main is
    POLL_MILLISECONDS : constant := 1;
    MICROSECONDS_PER_SECOND : constant := 1_000_000.0;
    MICROSECONDS_PER_MILLISECOND : constant := 1_000;
-   KEY_SPACE : constant Unsigned_64 := 16#39#;
    STATUS_BACKGROUND : constant Color := 16#2D3343#;
    STATUS_INK : constant Color := 16#D9DEE8#;
 
@@ -130,17 +130,20 @@ procedure Main is
       elsif Event.kind = CuBit.UI.Input.INPUT_CONFIGURE then
          Dirty := CuBit.UI.App.Full_Rect (Win);
       elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then
-         if Event.payload0 = CuBit.UI.App.KEY_ESC then
-            Running := False;
-         elsif Event.payload0 = KEY_SPACE then
-            if Paused then
-               Paused_Total_Us := Paused_Total_Us + (Now_Us - Paused_At_Us);
-            else
-               Paused_At_Us := Now_Us;
-            end if;
-            Paused := not Paused;
-            Dirty := Union_Rect (Dirty, Status_Rect);
-         end if;
+         case CuBit.UI.Input.Key_Of (Event) is
+            when CuBit.Keys.Escape =>
+               Running := False;
+            when CuBit.Keys.Space =>
+               if Paused then
+                  Paused_Total_Us := Paused_Total_Us + (Now_Us - Paused_At_Us);
+               else
+                  Paused_At_Us := Now_Us;
+               end if;
+               Paused := not Paused;
+               Dirty := Union_Rect (Dirty, Status_Rect);
+            when others =>
+               null;
+         end case;
       end if;
    end Handle_Event;
 
