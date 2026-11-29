@@ -49,7 +49,7 @@ package body Capability_Derivation with SPARK_Mode is
         then
             -- CD-X 2: write and execute together never leave a code
             -- object's root.
-            return (Accepted => False, Why => ABI.Would_Amplify);
+            return (Accepted => False, Why => ABI.Write_With_Execute);
         else
             -- More rights, a wider object, or a new tag on a tagged endpoint.
             return (Accepted => False, Why => ABI.Would_Amplify);

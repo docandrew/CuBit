@@ -78,6 +78,11 @@ generic
        OK    : out Boolean);
     -- Return a page from Allocate_Page; refunds its charge.
     with procedure Release_Page (Page : System.Address);
+    -- What Replace may write over the live item Old_Item: the element's
+    -- rule for in-place rewrites, part of Replace's precondition so that
+    -- every caller proves it (Capability_Derivation.Replaceable in the
+    -- kernel: S3A-DESIGN.md 2, #9).
+    with function May_Replace (New_Item, Old_Item : Element) return Boolean;
 package Capability_Tables with
     SPARK_Mode => On
 is
@@ -561,8 +566,8 @@ is
     -- place, its slot and generation kept, so H (and its word) stays
     -- current; only its item and its Bound bit change, nothing else in the
     -- table. Close then Insert would give a new word and leave a moment with
-    -- the slot free. What Item may be is the caller's rule
-    -- (Capability_Derivation.Replaceable, Memory_Objects' constructors).
+    -- the slot free. Item must be May_Replace for the item it replaces
+    -- (Memory_Objects.In_Place builds every one the kernel writes).
     function Replaced
       (Before, After : Model_Array; S : Slot_Index; Item : Element; Bound : Boolean)
        return Boolean
@@ -574,7 +579,8 @@ is
 
     procedure Replace (T : in out Table; H : Handle; Item : Element; Bound : Boolean)
     with
-        Pre  => Valid (T) and then Check (T, H) = Current,
+        Pre  => Valid (T) and then Check (T, H) = Current
+                and then May_Replace (Item, Item_At (T, Slot_Of (H))),
         Post => Valid (T)
                 and Replaced (Model (T)'Old, Model (T), Slot_Of (H), Item, Bound)
                 and Check (T, H) = Current

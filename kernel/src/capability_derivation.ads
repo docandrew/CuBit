@@ -39,6 +39,7 @@ with Device_Vector_ABI;
 package Capability_Derivation with SPARK_Mode is
 
     package ABI renames Capability_ABI;
+    use type ABI.Refusal;
     package RA renames Realtime_Admission;
 
     ---------------------------------------------------------------------------
@@ -263,15 +264,52 @@ package Capability_Derivation with SPARK_Mode is
          Pre  => Derivable (Source, Item),
          Post => Is_Derivation (Copy_Of (Source, Item), Source);
 
-    -- What an in-place rewrite of a capability (Capability_Tables.Replace:
-    -- adopt, map, unmap, a revoker's re-stamp) may change: its generation
-    -- and parameter, and its rights only by narrowing; never its kind, its
-    -- object or its tag (S3A-DESIGN.md 2, design review 1 #9).
-    function Replaceable (New_Item, Old_Item : Capability) return Boolean is
+    -- What an in-place rewrite of a capability (Capability_Tables.Replace,
+    -- whose precondition this is in the kernel's tables) may change
+    -- (S3A-DESIGN.md 2, design review 1 #9; slice 1 review #2). Never its
+    -- kind, its object or its tag. Two forms:
+    --
+    -- Keeping: adopt, unadopt, map, unmap. The parameter may change and the
+    -- rights only narrow; the generation stays, so a stale capability is
+    -- never written back as current.
+    function Replaceable_Keeping (New_Item, Old_Item : Capability) return Boolean is
         (New_Item.capType = Old_Item.capType
          and then New_Item.object.ref = Old_Item.object.ref
          and then New_Item.authorityTag = Old_Item.authorityTag
+         and then New_Item.gen = Old_Item.gen
          and then isSubsetOf (New_Item.rights, Old_Item.rights));
+
+    -- C carries the authority to revoke its object: RIGHT_REVOKE, which
+    -- no copy or move carries (Strips_Revoke), so only the object's
+    -- creator holds it. The one place a kind adds its own revoke authority
+    -- (S2b: the endpoint receive holder, if that is by kind).
+    function Holds_Revoke (C : Capability) return Boolean is
+        (C.rights (RIGHT_REVOKE));
+
+    -- Re-stamp, for any kind whose Revoke advances its object's generation
+    -- and keeps the revoker's own capability (a memory object's root; S2b's
+    -- endpoint receive holder): the revoker's capability, which holds the
+    -- revoke authority, unchanged but one generation on. Nothing else may
+    -- move a generation in place.
+    function Restamps (New_Item, Old_Item : Capability) return Boolean is
+        (Holds_Revoke (Old_Item)
+         and then Old_Item.gen < Generation'Last
+         and then New_Item = (Old_Item with delta gen => Old_Item.gen + 1));
+
+    -- The re-stamped capability. Current is the object's generation after
+    -- its Revoke advanced it, read under the object's lock: so the
+    -- capability re-stamped is the one whose generation was the object's
+    -- before (the revoker's, current when Revoke checked it), never a stale
+    -- one, and it comes out current. The caller's object rule supplies
+    -- Current; the table's rule (Restamps) holds whatever it is.
+    function Restamped (C : Capability; Current : Generation) return Capability is
+        ((C with delta gen => Current))
+    with Pre  => Holds_Revoke (C) and then C.gen < Generation'Last
+                 and then Current = C.gen + 1,
+         Post => Restamps (Restamped'Result, C) and then Restamped'Result.gen = Current;
+
+    function Replaceable (New_Item, Old_Item : Capability) return Boolean is
+        (Replaceable_Keeping (New_Item, Old_Item) or else Restamps (New_Item, Old_Item));
 
     -- CD-X (S3A-DESIGN.md 6.1), for a memory capability:
     -- (1) a copy or a move has execute only if its source has it;
@@ -317,6 +355,15 @@ package Capability_Derivation with SPARK_Mode is
                                  not Derive'Result.Copy.rights (RIGHT_REVOKE))
                      and then (if Source.capType = CAP_MEMORY then
                                  not (Derive'Result.Copy.rights (RIGHT_WRITE)
-                                      and then Derive'Result.Copy.rights (RIGHT_EXECUTE))));
+                                      and then Derive'Result.Copy.rights (RIGHT_EXECUTE))))
+        -- Its own refusal word (class G): a memory copy asked for write and
+        -- execute together, and nothing else was wrong.
+        and then (if not Derive'Result.Accepted then
+                     (Derive'Result.Why = ABI.Write_With_Execute) =
+                       (Copyable (Source)
+                        and then Source.capType = CAP_MEMORY
+                        and then not Item.Set_Tag and then not Item.Narrow
+                        and then Item.Rights (RIGHT_WRITE)
+                        and then Item.Rights (RIGHT_EXECUTE)));
 
 end Capability_Derivation;

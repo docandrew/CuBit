@@ -4,6 +4,7 @@
 pragma Unevaluated_Use_Of_Old (Allow);
 with Interfaces;
 with Capabilities;
+with Capability_Derivation;
 with Capability_Tables;
 with Capability_Transfer.Moves;
 with Fake_Pages;
@@ -18,7 +19,8 @@ package Test_Transfer with SPARK_Mode is
       Generation_Limit     => Small_Generation_Limit,
       Leaves_Per_Directory => Small_Leaves,
       Allocate_Page        => Fake_Pages.Allocate_Page,
-      Release_Page         => Fake_Pages.Release_Page);
+      Release_Page         => Fake_Pages.Release_Page,
+      May_Replace          => Capability_Derivation.Replaceable);
    package Small is new Capability_Transfer.Moves (Small_Tables);
 
    Kernel_Leaves : constant := 512;
@@ -29,6 +31,7 @@ package Test_Transfer with SPARK_Mode is
       Generation_Limit     => Interfaces.Unsigned_32'Last,
       Leaves_Per_Directory => Kernel_Leaves,
       Allocate_Page        => Fake_Pages.Allocate_Page,
-      Release_Page         => Fake_Pages.Release_Page);
+      Release_Page         => Fake_Pages.Release_Page,
+      May_Replace          => Capability_Derivation.Replaceable);
    package Kernel is new Capability_Transfer.Moves (Kernel_Tables);
 end Test_Transfer;

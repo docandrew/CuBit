@@ -31,6 +31,7 @@ with System;
 
 with Capabilities; use Capabilities;
 with Capability_ABI;
+with Capability_Derivation;
 with Capability_Tables;
 with Capability_Install.Placement;
 with Capability_Transfer.Moves;
@@ -52,7 +53,8 @@ package Process_Capabilities with SPARK_Mode => Off is
        Generation_Limit     => Unsigned_32'Last,
        Leaves_Per_Directory => Directory_Leaves,
        Allocate_Page        => Allocate_Page,
-       Release_Page         => Release_Page);
+       Release_Page         => Release_Page,
+       May_Replace          => Capability_Derivation.Replaceable);
 
     package Placement is new Capability_Install.Placement (Tables);
     -- Handles in messages (IPC-013 H1): staged, installed, transferred.
