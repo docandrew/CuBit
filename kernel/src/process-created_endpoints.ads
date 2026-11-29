@@ -45,9 +45,12 @@ package Process.Created_Endpoints is
     procedure Create_Call (caller : ProcessID; cap : Capabilities.Capability;
                            request : Message; reply : out Message);
 
-    -- CLOSE_HANDLE removed cap from its holder's table: a receive right
-    -- ends its endpoint. No lock held.
-    procedure Closed (cap : Capabilities.Capability);
+    -- CLOSE_HANDLE of a receive right (word, in holder's table): the right
+    -- is dropped and its endpoint ended in one endpoint-lock hold, so the
+    -- endpoint is never left without its right (a kill or preemption
+    -- between the two would orphan it). result: 0, or the refusal word.
+    -- No lock held.
+    procedure Close_Handle (holder : ProcessID; word : Unsigned_64; result : out Unsigned_64);
 
     -- Process teardown, before its table is released and after its
     -- threads' queued calls and receives were cancelled: end every

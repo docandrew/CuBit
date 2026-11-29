@@ -143,17 +143,22 @@ package body Process.Created_Endpoints is
 
     -- End endpoint id of life life, once: a later or repeated end, or one
     -- for an earlier life, finds it ended or another life and does
-    -- nothing. Checked: when holder /= NO_PROCESS, the end happens only if
-    -- the right is still at word in holder's table (the exit's re-check,
-    -- E then the table), and the right is dropped there in that hold.
+    -- nothing. When holder /= NO_PROCESS, the end happens only if the right
+    -- is still at word in holder's table, and the right is dropped there in
+    -- the same E hold (E, then the table): the drop and the end are one
+    -- critical section, so no departure from the CPU (a preemption, a kill
+    -- of the holder) can fall between them and orphan the endpoint
+    -- (slice 1 review: Close and the exit both take this path). dropped:
+    -- the right was dropped here.
     procedure endEndpoint (id : Unsigned_64; life : EO.Generation;
-                           holder : ProcessID := NO_PROCESS;
-                           word : Unsigned_64 := Capability_ABI.No_Handle)
+                           holder : ProcessID; word : Unsigned_64;
+                           dropped : out Boolean)
     is
         R : constant Table.Element_Ref := slot (id);
         payer : ProcessID := NO_PROCESS;
         released : Boolean := False;
     begin
+        dropped := False;
         if Table.Is_Absent (R) then
             return;
         end if;
@@ -177,6 +182,7 @@ package body Process.Created_Endpoints is
                     still := found.OK and then isRight (found.Cap, id, life);
                     if still then
                         Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+                        dropped := result = 0;
                     end if;
                     Spinlocks.exitCriticalSection (tableLock (holder));
                 end;
@@ -257,19 +263,43 @@ package body Process.Created_Endpoints is
         Spinlocks.exitCriticalSection (tableLock (caller));
         if not Capability_ABI.Is_Handle_Word (word) then
             -- Nothing names it: end and release it, and the charge comes back.
-            endEndpoint (Unsigned_64 (raw), life);
+            declare
+                ignore : Boolean;
+            begin
+                endEndpoint (Unsigned_64 (raw), life, NO_PROCESS, Capability_ABI.No_Handle, ignore);
+            end;
             answer (reply, EA.Handle_Refused, word);
             return;
         end if;
         answer (reply, EA.Ok, word);
     end Create_Call;
 
-    procedure Closed (cap : Capabilities.Capability) is
+    procedure Close_Handle (holder : ProcessID; word : Unsigned_64; result : out Unsigned_64) is
+        found : Process_Capabilities.Found;
+        removed : Caps.Capability;
+        dropped : Boolean := False;
     begin
-        if cap.capType = Caps.CAP_ENDPOINT_RECV and then cap.object.ref in Created_Id then
-            endEndpoint (cap.object.ref, cap.gen);
+        Spinlocks.enterCriticalSection (tableLock (holder));
+        found := Process_Capabilities.Find_Any (proctab (holder).caps, word);
+        Spinlocks.exitCriticalSection (tableLock (holder));
+        if not found.OK then
+            result := Capability_ABI.Refusal_Word (found.Why);
+            return;
         end if;
-    end Closed;
+        if found.Cap.capType = Caps.CAP_ENDPOINT_RECV and then found.Cap.object.ref in Created_Id then
+            -- The drop and the end in one E hold.
+            endEndpoint (found.Cap.object.ref, found.Cap.gen, holder, word, dropped);
+        end if;
+        if dropped then
+            result := 0;
+            return;
+        end if;
+        -- Not a live endpoint's right (it ended, or the handle changed since
+        -- the look): a plain close, which ends nothing.
+        Spinlocks.enterCriticalSection (tableLock (holder));
+        Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+        Spinlocks.exitCriticalSection (tableLock (holder));
+    end Close_Handle;
 
     procedure Release_Held (pid : ProcessID) is
         type Pending is record
@@ -310,7 +340,11 @@ package body Process.Created_Endpoints is
             end loop;
             Spinlocks.exitCriticalSection (tableLock (pid));
             for i in 1 .. count loop
-                endEndpoint (found (i).Id, found (i).Life, holder => pid, word => found (i).Word);
+                declare
+                    ignore : Boolean;
+                begin
+                    endEndpoint (found (i).Id, found (i).Life, pid, found (i).Word, ignore);
+                end;
             end loop;
             exit when cursor >= high;
         end loop;

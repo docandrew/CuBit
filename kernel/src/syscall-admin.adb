@@ -718,7 +718,25 @@ package body Syscall.Admin is
     is
         use type Capabilities.CapabilityType;
         removed : Capabilities.Capability;
+        kind : Capabilities.CapabilityType := Capabilities.CAP_NULL;
     begin
+        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
+        declare
+            found : constant Process_Capabilities.Found :=
+              Process_Capabilities.Find_Any (Process.proctab(callerPID).caps, arg0);
+        begin
+            if found.OK then
+                kind := found.Cap.capType;
+            end if;
+        end;
+        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
+        -- An endpoint's receive right is dropped and its endpoint ended in
+        -- one hold of the endpoint's lock (IPC revision 2, S2b slice 1
+        -- review: a drop then an end could be split by a kill).
+        if kind = Capabilities.CAP_ENDPOINT_RECV then
+            Process.Created_Endpoints.Close_Handle (callerPID, arg0, retval);
+            return;
+        end if;
         Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
         Process_Capabilities.Close (Process.proctab(callerPID).caps, arg0, removed, retval);
         Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
@@ -730,10 +748,6 @@ package body Syscall.Admin is
         -- A notification's Wait handle ends it (IPC revision 2, S1).
         if retval = 0 and then removed.capType = Capabilities.CAP_NOTIFICATION_OBJECT then
             Process.Notifications.Closed (removed);
-        end if;
-        -- An endpoint's receive right ends it (IPC revision 2, S2b).
-        if retval = 0 and then removed.capType = Capabilities.CAP_ENDPOINT_RECV then
-            Process.Created_Endpoints.Closed (removed);
         end if;
     end handleCloseHandle;
 

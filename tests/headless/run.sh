@@ -12166,6 +12166,13 @@ if { [ "$TEST_NAME" = "device-build" ] || [ "$TEST_NAME" = "service-switch" ] \
     fi
     INPUT_INJECTOR_PID=""
 fi
+# Every test: a process ended with a kernel-object charge left over (an
+# object orphaned without the handle that ends it; IPC revision 2, S2b).
+if grep -qa 'TEARDOWN-CHARGE-LEAK' "$SERIAL_LOG"; then
+    grep -a 'TEARDOWN-CHARGE-LEAK' "$SERIAL_LOG" | head -5 >&2
+    echo "headless: $TEST_NAME: a kernel-object charge leaked at teardown" >&2
+    exit 1
+fi
 missing=0
 while IFS= read -r marker; do
     [ -z "$marker" ] && continue
