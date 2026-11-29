@@ -64,6 +64,7 @@ with Readiness_Pages;
 with Image_Shares;
 with Readiness_Publication;
 with Thread_Slots;
+with Undelivered_Reports;
 with Process_Lifetime;
 with Scheduling_Shadow;
 with Scheduling_Turns;
@@ -679,9 +680,11 @@ package Process is
         -- Threads waiting for activity here (waitForActivityUntil): they
         -- take nothing themselves, and every one is woken.
         activityQueue : ProcQueue;
-        -- Messages taken here that had nobody to answer and could not be
-        -- written to the receiver (endUndelivered): counted, and logged.
+        -- Requests taken here that could not be written to the receiver
+        -- (endUndelivered): every one counted, and logged within the
+        -- console bound (Undelivered_Reports).
         undelivered : Unsigned_64 := 0;
+        undeliveredLines : Undelivered_Reports.Limiter := Undelivered_Reports.Closed;
         -- Threads of this mailbox's process blocked in WAITINGFOREVENT or
         -- WAITINGFORCOMPLETION. Publishers wake all of them; each rechecks.
         notifyQueue : ProcQueue;

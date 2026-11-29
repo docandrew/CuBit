@@ -80,6 +80,11 @@ case $base in
         #  S2 third review: a one-way send taken into the freed page has
         #  nobody to answer; the kernel counts and logs the loss.
         clients=("1 1 11 0") ;;
+    undelivered-burst)
+        #  S2 review LOW (in S2b): six one-way losses inside one window,
+        #  then one after it. The kernel prints four lines in the window
+        #  and counts the rest; the next line says two were not printed.
+        clients=("1 1 12 0") ;;
     *)
         echo "profile.sh: unknown case $case_name" >&2; exit 2 ;;
 esac
