@@ -4819,13 +4819,14 @@ package body Process.IPC is
         end if;
         -- Visible (IPC-000 rule 11): a server that receives again before
         -- answering, or whose thread exits owing a reply, is named.
-        if ended and then reason /= Reply_Closed then
+        -- An undelivered request is said by endUndelivered, within its
+        -- console bound.
+        if ended and then reason /= Reply_Closed and then reason /= Reply_Undelivered then
             replyTargetOf (cap, waiterPID, waiter);
             TextIO.println
               ("REPLY-ENDED: " & describe (replier) & " -> " &
                (if waiterPID = NO_PROCESS then "?" else describe (waiterPID)) &
                (if reason = Reply_Displaced then " displaced by a receive"
-                elsif reason = Reply_Undelivered then " not delivered (receive buffer unwritable)"
                 else " holder thread exited") &
                (if cap.object.param = NO_REQUEST_ID then " (call)" else " (async)"));
         end if;
@@ -4837,11 +4838,16 @@ package body Process.IPC is
     end failReply;
 
     procedure endUndelivered (from : ProcessID; closed : Natural) is
+        package Reports renames Undelivered_Reports;
+        use type Reports.Outcome;
         me  : constant ThreadID := PerCPUData.getCurrentThread;
         pid : constant ProcessID := PerCPUData.getCurrentPID;
+        now : constant Reports.Milliseconds := Time.msTicks;
         owed : Capabilities.Capability;
-        lost : Unsigned_64 := 0;
+        lost : Unsigned_64;
         answered : Boolean;
+        print : Boolean;
+        carried : Reports.Loss_Count;
     begin
         -- The reply slot is the receive's, under the mailbox lock.
         Spinlocks.enterCriticalSection (mailtab(pid).lock);
@@ -4851,24 +4857,37 @@ package body Process.IPC is
         Spinlocks.exitCriticalSection (mailtab(pid).lock);
         -- A caller waiting for the answer is answered Ended now.
         endReplyNoted (owed, pid, Reply_Undelivered, answered);
-        if not answered then
-            -- Nobody was waiting to be told (a one-way send, already told
-            -- Taken; a one-way message; an event): the loss is counted and
-            -- logged, never silent.
-            Spinlocks.enterCriticalSection (mailtab(pid).lock);
-            mailtab(pid).undelivered := mailtab(pid).undelivered + 1;
-            lost := mailtab(pid).undelivered;
-            Spinlocks.exitCriticalSection (mailtab(pid).lock);
-            TextIO.println
-              ("UNDELIVERED: " & describe (pid) & " lost a one-way message from " &
-               (if from = NO_PROCESS then "the kernel" else describe (from)) &
-               " (receive buffer unwritable;" & lost'Image & " so far)");
+        -- Every loss is counted; its line is printed within the bound.
+        Spinlocks.enterCriticalSection (mailtab(pid).lock);
+        mailtab(pid).undelivered := mailtab(pid).undelivered + 1;
+        lost := mailtab(pid).undelivered;
+        Reports.Note (mailtab(pid).undeliveredLines, now, print, carried);
+        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        if not print then
+            return;
         end if;
-        if closed > 0 then
+        declare
+            owedReply : constant Boolean := owed.capType = Capabilities.CAP_REPLY;
+            call : constant Boolean := owedReply and then owed.object.param = NO_REQUEST_ID;
+            outcome : constant Reports.Outcome :=
+              Reports.Classify (Reply_Owed => owedReply, Answered => answered);
+        begin
             TextIO.println
-              ("UNDELIVERED: " & describe (pid) & " closed" & closed'Image &
-               " handle(s) the untaken message brought");
-        end if;
+              ("UNDELIVERED: " & describe (pid) & " could not be given " &
+               (if call then "a call" elsif owedReply then "an asynchronous request"
+                else "a one-way message") &
+               " from " & (if from = NO_PROCESS then "the kernel" else describe (from)) &
+               " (receive buffer unwritable): " &
+               (if outcome = Reports.Caller_Answered then
+                  (if call then "its caller was answered REPLY_ENDED"
+                   else "its submitter was told COMPLETION_CANCELLED")
+                elsif outcome = Reports.Caller_Gave_Up then
+                  "its caller had already stopped waiting"
+                else "nobody will hear of it") &
+               (if closed > 0 then "; closed" & closed'Image & " handle(s) it brought" else "") &
+               ";" & lost'Image & " so far" &
+               (if carried > 0 then ";" & carried'Image & " earlier not printed" else ""));
+        end;
     end endUndelivered;
 
     procedure retireThread (tid : ThreadID) is

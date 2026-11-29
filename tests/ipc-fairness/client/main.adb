@@ -113,6 +113,15 @@ begin
          REPLY_ENDED     : constant := 16#FFFF_0002#;
          Freed_After_Ms  : constant := 100;
          Undelivered_Wait_Ms : constant := 300;
+         --  undelivered-burst: more one-way losses inside one window than
+         --  the kernel prints (Undelivered_Reports: four lines per
+         --  receiving process per five seconds), then one more after the
+         --  window: its line says how many the window did not print.
+         Burst_Lines     : constant := 4;
+         Burst_Window_Ms : constant := 5_000;
+         Burst_Losses    : constant := Burst_Lines + 2;
+         --  A round is longer than the server's linger after a loss.
+         Round_Ms        : constant := 700;
          Plain_Wait_Ms  : constant := 2_000;
          M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
          Tag : CuBit.Messages.MessageTag;
@@ -265,6 +274,56 @@ begin
                          else "FAIL the one-way send was not taken"));
                end if;
             end if;
+         elsif P.role = 12 then
+            --  S2 review LOW (in S2b): the losses of (11), one after
+            --  another; the kernel's lines about them are bounded and the
+            --  rest counted (checked by run.sh in the kernel log).
+            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            declare
+               First_Loss : Unsigned_64 := 0;
+               Sent : Natural := 0;
+               procedure Lose_One is
+               begin
+                  M := CuBit.Messages.NULL_MESSAGE;
+                  M.tag := (label => OP_BENCH_UNMAPPED_RECEIVE, length => 1, protocol => 0,
+                            ipc => <>, reserved => 0);
+                  Tag := CuBit.Messages.capCall
+                    (Startup.Ipc_Test, M, CuBit.Monotonic.Milliseconds + Plain_Wait_Ms);
+                  if Tag.label /= REPLY_OK or else M.words (0) /= 1 then
+                     Line ("FAIL no receive into a freed page");
+                     return;
+                  end if;
+                  CuBit.Waits.Sleep_For (Freed_After_Ms);
+                  M := CuBit.Messages.NULL_MESSAGE;
+                  M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>,
+                            reserved => 0);
+                  M.words (0) := Submit_Value;
+                  if IPC."=" (IPC.Send_One_Way
+                                (Startup.Ipc_Test, M,
+                                 CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms),
+                              IPC.Taken)
+                  then
+                     Sent := Sent + 1;
+                  else
+                     Line ("FAIL a burst send was not taken");
+                  end if;
+               end Lose_One;
+            begin
+               for K in 1 .. Burst_Losses loop
+                  Lose_One;
+                  if K = 1 then
+                     First_Loss := CuBit.Monotonic.Milliseconds;
+                  end if;
+               end loop;
+               if CuBit.Monotonic.Milliseconds - First_Loss >= Burst_Window_Ms then
+                  Line ("FAIL the burst outlasted one window");
+               end if;
+               --  One more, after the window the first loss opened.
+               CuBit.Waits.Sleep_Until ((First_Loss + Burst_Window_Ms + Round_Ms) * 1_000);
+               Lose_One;
+               Line ("undelivered burst sent" & Sent'Image & " of" &
+                     Natural'Image (Burst_Losses + 1));
+            end;
          elsif P.role = 9 then
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);
             M.tag := (label => OP_BENCH_UNMAPPED_RECEIVE, length => 1, protocol => 0, ipc => <>,

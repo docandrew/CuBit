@@ -8323,7 +8323,8 @@ usb-eject: end
 bench-ipc-server: registered
 REFUSAL-BURST: undelivered handle call ended
 UNDELIVERED: bench-ipc-server
-closed 1 handle(s) the untaken message brought
+could not be given a call from fairness-client
+its caller was answered REPLY_ENDED; closed 1 handle(s) it brought
 "
         if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
             grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
@@ -8334,7 +8335,8 @@ closed 1 handle(s) the untaken message brought
         required_markers="
 bench-ipc-server: registered
 REFUSAL-BURST: undelivered one-way send returned
-lost a one-way message from fairness-client
+could not be given a one-way message from fairness-client
+(receive buffer unwritable): nobody will hear of it
 "
         if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
             grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
@@ -8345,9 +8347,30 @@ lost a one-way message from fairness-client
         required_markers="
 bench-ipc-server: registered
 REFUSAL-BURST: undelivered call answered Ended at once
+could not be given a call from fairness-client
+its caller was answered REPLY_ENDED
 "
         if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
             grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-undelivered-burst)
+        # S2 review LOW (in S2b): seven one-way losses, six inside one
+        # window: the kernel prints four lines in that window (counting
+        # every loss), and the line after it says two were not printed.
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: undelivered burst sent 7 of 7
+; 7 so far; 2 earlier not printed
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        lines=$(grep -ac 'UNDELIVERED: bench-ipc-server.* could not be given a one-way message from fairness-client' "$SERIAL_LOG" || true)
+        if [[ $lines != 5 ]]; then
+            echo "headless: $TEST_NAME: $lines UNDELIVERED lines for 7 losses (want 4 in the window, then 1)" >&2
             exit 1
         fi
         ;;

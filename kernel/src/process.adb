@@ -1191,6 +1191,9 @@ package body Process is
         mailtab(pid).queues := (others => <>);
         mailtab(pid).nextClass := Request_Class;
         mailtab(pid).nextReceiveLane := Queued_Messages;
+        -- A new life's losses are its own.
+        mailtab(pid).undelivered := 0;
+        mailtab(pid).undeliveredLines := Undelivered_Reports.Closed;
         Spinlocks.exitCriticalSection (mailtab(pid).lock);
 
         -- The handle table (CAP-002): charged to this process's account,
