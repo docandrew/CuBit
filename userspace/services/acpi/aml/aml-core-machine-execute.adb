@@ -1113,7 +1113,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             elsif Left > Match_Greater or else Right > Match_Greater then
                 Result := AML_Operand_Type;
             elsif Result = Ok and then Start >= Word (Element_Count (D, A)) then
-                Result := AML_Buffer_Limit;
+                Result := AML_Package_Limit;   --  as ACPICA: the start lies past the package
             elsif Result = Ok then
                 Count := Element_Count (D, A);
 

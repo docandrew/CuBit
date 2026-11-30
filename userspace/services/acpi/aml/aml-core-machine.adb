@@ -261,8 +261,15 @@ package body AML.Core.Machine with SPARK_Mode is
     --  as hexadecimal up to its first non-hex character, a Buffer as its
     --  first bytes, little-endian.
     procedure To_Integer (D : Data_State; Item : Value; Number : out Word; Result : in out Status) is
+        Bits_Per_Hex_Digit : constant := 4;
+
+        --  C's isspace: space, tab, newline, vertical tab, form feed, return.
+        function Is_Space (Datum : Byte) return Boolean is
+            (Datum = Character'Pos (' ') or else Datum in 16#09# .. 16#0D#);
+
         Digit : Integer;
         Count : Natural;
+        Start : Natural;
     begin
         Number := 0;
 
@@ -271,11 +278,31 @@ package body AML.Core.Machine with SPARK_Mode is
                 Number := Item.Number;
 
             when String_Kind =>
-                --  At most as many digits as the integer width holds.
-                Count := Natural'Min (Byte_Length (D, Item), Width_Bits (D) / 4);
+                --  As ACPICA's AcpiUtImplicitStrtoul64: leading white space,
+                --  a 0x prefix and leading zeros are skipped; then hex digits
+                --  up to the first other character, at most as many as the
+                --  integer width holds (8 or 16; more would overflow).
+                Count := Byte_Length (D, Item);
+                Start := 0;
 
-                for I in 0 .. Count - 1 loop
-                    exit when not Is_Bytes (Item) or else I >= Byte_Length (D, Item);
+                while Start < Count and then Is_Space (Byte_Of (D, Item, Start)) loop
+                    pragma Loop_Invariant (Start < Count and then Count = Byte_Length (D, Item));
+                    Start := Start + 1;
+                end loop;
+
+                if Count - Start >= 2 and then Byte_Of (D, Item, Start) = Character'Pos ('0')
+                  and then Byte_Of (D, Item, Start + 1) in Character'Pos ('x') | Character'Pos ('X')
+                then
+                    Start := Start + 2;
+                end if;
+
+                while Start < Count and then Byte_Of (D, Item, Start) = Character'Pos ('0') loop
+                    pragma Loop_Invariant (Start < Count and then Count = Byte_Length (D, Item));
+                    Start := Start + 1;
+                end loop;
+
+                for I in Start .. Natural'Min (Count, Start + Width_Bits (D) / Bits_Per_Hex_Digit) - 1 loop
+                    exit when I >= Byte_Length (D, Item);
                     Digit := Hex_Digit (Byte_Of (D, Item, I));
                     exit when Digit < 0;
                     Number := Interfaces.Shift_Left (Number, 4) or Word (Digit);
