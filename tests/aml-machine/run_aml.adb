@@ -268,11 +268,11 @@ begin
                 end if;
 
                 for I in 0 .. Natural (AML.Word'Min (Stored, 65_536)) - 1 loop
-                    exit when I >= Machines.Pool.Element_Count (M.Objects, Package_Value.Object);
-                    Element := Machines.Pool.Element_At (M.Objects, Package_Value.Object, I);
+                    exit when I >= Machines.Pool.Element_Count (M.Data.Objects, Package_Value.Object);
+                    Element := Machines.Pool.Element_At (M.Data.Objects, Package_Value.Object, I);
 
                     if Element.Kind = AML.String_Kind and then Element.Object /= Core.No_Object then
-                        Length := Natural'Min (Machines.Pool.Byte_Length (M.Objects, Element.Object),
+                        Length := Natural'Min (Machines.Pool.Byte_Length (M.Data.Objects, Element.Object),
                                                Record_Length_Limit);
 
                         declare
@@ -281,7 +281,7 @@ begin
                             for J in 0 .. Length - 1 loop
                                 Text (J + 1) := Character'Val
                                     (Machines.Pool.Byte_At
-                                        (M.Objects.Bytes.Data, M.Objects.Records (Element.Object).Bytes, J));
+                                        (M.Data.Objects.Bytes.Data, M.Data.Objects.Records (Element.Object).Bytes, J));
                             end loop;
 
                             Ada.Text_IO.Put_Line ("ASLTS_RECORD " & Escape (Text));

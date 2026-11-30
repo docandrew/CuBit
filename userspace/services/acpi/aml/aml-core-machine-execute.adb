@@ -16,8 +16,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     Signature_Length : constant := 4;
 
-    function Truth (M : Machine; On : Boolean) return Value is
-        (Integer_Value (if On then Width_Mask (M) else 0));
+    function Truth (D : Data_State; On : Boolean) return Value is
+        (Integer_Value (if On then Width_Mask (D) else 0));
 
     --  Stores a copy of Item to the operand at Slot (a Target), keeping Item.
     procedure Store_Copy (M : in out Machine; Slot : Operand_Slot; Item : Value; Result : in out Status)
@@ -30,22 +30,22 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             return;
         end if;
 
-        Pool.Retain (M.Objects.Refs, Copy);
+        Pool.Retain (M.Data.Objects.Refs, Copy);
         Store_To (M, Target, Copy, Result);
     end Store_Copy;
 
     --  Compares two Strings or Buffers bytewise: -1, 0 or 1.
-    function Compare_Bytes (M : Machine; Left, Right : Value) return Integer
+    function Compare_Bytes (D : Data_State; Left, Right : Value) return Integer
         with Pre => Is_Bytes (Left) and then Is_Bytes (Right)
     is
-        Left_Length  : constant Natural := Byte_Length (M, Left);
-        Right_Length : constant Natural := Byte_Length (M, Right);
+        Left_Length  : constant Natural := Byte_Length (D, Left);
+        Right_Length : constant Natural := Byte_Length (D, Right);
         A, B         : Byte;
     begin
         for I in 0 .. Natural'Min (Left_Length, Right_Length) - 1 loop
-            exit when I >= Byte_Length (M, Left) or else I >= Byte_Length (M, Right);
-            A := Byte_Of (M, Left, I);
-            B := Byte_Of (M, Right, I);
+            exit when I >= Byte_Length (D, Left) or else I >= Byte_Length (D, Right);
+            A := Byte_Of (D, Left, I);
+            B := Byte_Of (D, Right, I);
 
             if A /= B then
                 return (if A < B then -1 else 1);
@@ -59,28 +59,28 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     --  comparisons do (ACPI 6.5, 19.3.5.4): Strings and Buffers bytewise,
     --  everything else as Integers. Right's reference is taken.
     procedure Order_Of
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Left   : Value;
          Right  : in out Value;
          Order  : out Integer;
          Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M) and then Order in -1 .. 1
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Order in -1 .. 1
     is
         A, B : Word := 0;
     begin
         Order := 0;
 
         if Left.Kind in String_Kind | Buffer_Kind then
-            Convert (M, Right, Left.Kind, Result);
+            Convert (M.Data, Right, Left.Kind, Result);
 
             if Result = Ok and then Is_Bytes (Left) and then Is_Bytes (Right) then
-                Order := Compare_Bytes (M, Left, Right);
+                Order := Compare_Bytes (M.Data, Left, Right);
             elsif Result = Ok then
                 Result := AML_Operand_Type;
             end if;
         else
-            To_Integer (M, Left, A, Result);
-            To_Integer (M, Right, B, Result);
+            To_Integer (M.Data, Left, A, Result);
+            To_Integer (M.Data, Right, B, Result);
             Order := (if A < B then -1 elsif A > B then 1 else 0);
         end if;
     end Order_Of;
@@ -105,12 +105,12 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     --  Whether Element compares as Operator against Object; an element of
     --  another type, or one Object cannot convert to, does not match.
     procedure Element_Matches
-        (M        : in out Machine;
+        (D        : in out Data_State;
          Element  : Value;
          Operator : Word;
          Object   : Value;
          Matched  : out Boolean)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Copy    : Value := Object;
         Order   : Integer;
@@ -122,10 +122,10 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             return;
         end if;
 
-        Pool.Retain (M.Objects.Refs, Copy);
-        Order_Of (M, Element, Copy, Order, Outcome);
+        Pool.Retain (D.Objects.Refs, Copy);
+        Order_Of (M.Data, Element, Copy, Order, Outcome);
         Matched := Outcome = Ok and then Satisfies (Operator, Order);
-        Drop (M, Copy);
+        Drop (M.Data, Copy);
     end Element_Matches;
 
     --  The length of a resource template before its end tag (ACPI 6.5,
@@ -137,10 +137,10 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     Small_Size_Mask : constant Byte := 16#07#;
     Large_Header    : constant := 3;
 
-    procedure Template_Body (M : Machine; Item : Value; Length : out Natural; Found : out Boolean)
+    procedure Template_Body (D : Data_State; Item : Value; Length : out Natural; Found : out Boolean)
         with Pre => Is_Bytes (Item)
     is
-        Total    : constant Natural := Byte_Length (M, Item);
+        Total    : constant Natural := Byte_Length (D, Item);
         Position : Natural := 0;
         Tag      : Byte;
         Size     : Natural;
@@ -150,11 +150,11 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         for Step in 1 .. Total loop
             exit when Position >= Total;
-            Tag := Byte_Of (M, Item, Position);
+            Tag := Byte_Of (D, Item, Position);
 
             if (Tag and Large_Flag) /= 0 then
                 exit when Total - Position < Large_Header;
-                Size := Natural (Byte_Of (M, Item, Position + 1)) + Natural (Byte_Of (M, Item, Position + 2)) * 256;
+                Size := Natural (Byte_Of (D, Item, Position + 1)) + Natural (Byte_Of (D, Item, Position + 2)) * 256;
                 exit when Size > Total - Position - Large_Header;
                 Position := Position + Large_Header + Size;
             elsif Interfaces.Shift_Right (Tag, Small_Name_Bits) = Small_End_Tag then
@@ -171,8 +171,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     --  Concatenate: the result takes the first operand's type (an Integer
     --  first makes a Buffer of both integers).
-    procedure Concatenate (M : in out Machine; Left, Right : in out Value; Item : out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Concatenate (D : in out Data_State; Left, Right : in out Value; Item : out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Kind        : constant Value_Kind := (if Left.Kind = String_Kind then String_Kind else Buffer_Kind);
         Length      : Natural;
@@ -187,27 +187,27 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end if;
 
         if Left.Kind = Integer_Kind then
-            Convert (M, Right, Integer_Kind, Result);
+            Convert (D, Right, Integer_Kind, Result);
         end if;
 
-        Convert (M, Left, Kind, Result);
-        Convert (M, Right, Kind, Result);
+        Convert (D, Left, Kind, Result);
+        Convert (D, Right, Kind, Result);
 
         if Result /= Ok or else not Is_Bytes (Left) or else not Is_Bytes (Right)
-          or else Byte_Length (M, Right) > Natural'Last - Byte_Length (M, Left)
+          or else Byte_Length (D, Right) > Natural'Last - Byte_Length (D, Left)
         then
             Result := (if Result = Ok then No_Memory else Result);
             return;
         end if;
 
-        Left_Bytes := Payload (M, Left);
-        Right_Bytes := Payload (M, Right);
+        Left_Bytes := Payload (D, Left);
+        Right_Bytes := Payload (D, Right);
         Length := Left_Bytes.Length + Right_Bytes.Length;
-        New_Bytes (M, Kind, Length, Item, Result);
+        New_Bytes (D, Kind, Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M, Item) = Length then
-            Pool.Copy_Bytes (M.Objects.Bytes.Data, Left_Bytes, 0, Payload (M, Item), 0, Left_Bytes.Length);
-            Pool.Copy_Bytes (M.Objects.Bytes.Data, Right_Bytes, 0, Payload (M, Item), Left_Bytes.Length,
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Length then
+            Pool.Copy_Bytes (D.Objects.Bytes.Data, Left_Bytes, 0, Payload (D, Item), 0, Left_Bytes.Length);
+            Pool.Copy_Bytes (D.Objects.Bytes.Data, Right_Bytes, 0, Payload (D, Item), Left_Bytes.Length,
                              Right_Bytes.Length);
         end if;
     end Concatenate;
@@ -215,36 +215,36 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     --  Creates a reference object of Class to Source (whose reference it
     --  takes) at Index.
     procedure New_Reference
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Class  : Pool.Reference_Class;
          Source : in out Value;
          Index  : Word;
          Item   : out Value;
          Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Object : Object_Index;
         Done   : Boolean;
     begin
         Item := Uninitialized_Value;
-        Pool.Create (M.Objects, Reference_Kind, Object, Done);
+        Pool.Create (D.Objects, Reference_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
-            Drop (M, Source);
+            Drop (M.Data, Source);
             return;
         end if;
 
-        M.Objects.Records (Object).Class := Class;
-        M.Objects.Records (Object).Target := Source.Object;
-        M.Objects.Records (Object).A := Index;
+        D.Objects.Records (Object).Class := Class;
+        D.Objects.Records (Object).Target := Source.Object;
+        D.Objects.Records (Object).A := Index;
         Source := Uninitialized_Value;
         Item := (Kind => Reference_Kind, Object => Object, others => <>);
     end New_Reference;
 
     --  DerefOf: the value a reference refers to.
-    procedure Dereference (M : in out Machine; Ref : Value; Item : out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Dereference (D : in out Data_State; Ref : Value; Item : out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Object : constant Object_Index := Ref.Object;
         Target : Object_Index;
@@ -262,53 +262,53 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             if Ref.Node = No_Node then
                 Result := AML_Operand_Type;
             else
-                Read_Node (M, Ref.Node, Item, Result);
+                Read_Node (D, Ref.Node, Item, Result);
             end if;
 
             return;
         end if;
 
-        Target := M.Objects.Records (Object).Target;
-        Index := (if M.Objects.Records (Object).A <= Word (Natural'Last)
-                  then Natural (M.Objects.Records (Object).A) else Natural'Last);
+        Target := D.Objects.Records (Object).Target;
+        Index := (if D.Objects.Records (Object).A <= Word (Natural'Last)
+                  then Natural (D.Objects.Records (Object).A) else Natural'Last);
 
-        case M.Objects.Records (Object).Class is
+        case D.Objects.Records (Object).Class is
             when Pool.Element_Reference =>
-                if Target = No_Object or else Index >= Pool.Element_Count (M.Objects, Target) then
+                if Target = No_Object or else Index >= Pool.Element_Count (D.Objects, Target) then
                     Result := AML_Package_Limit;
                     return;
                 end if;
 
-                Held := Pool.Element_At (M.Objects, Target, Index);
+                Held := Pool.Element_At (D.Objects, Target, Index);
 
                 if Held.Kind = Uninitialized then
                     Result := AML_Uninitialized_Element;
                 elsif Held.Kind = Reference_Kind and then Held.Object = No_Object and then Held.Node /= No_Node then
                     --  A name kept in a package: its object.
-                    Read_Node (M, Held.Node, Item, Result);
+                    Read_Node (D, Held.Node, Item, Result);
                 else
                     Item := Held;
-                    Pool.Retain (M.Objects.Refs, Item);
+                    Pool.Retain (D.Objects.Refs, Item);
                 end if;
 
             when Pool.Byte_Reference =>
-                if Target = No_Object or else Index >= Pool.Byte_Length (M.Objects, Target) then
+                if Target = No_Object or else Index >= Pool.Byte_Length (D.Objects, Target) then
                     Result := AML_Buffer_Limit;
                 else
                     Item := Integer_Value
-                        (Word (Pool.Byte_At (M.Objects.Bytes.Data, M.Objects.Records (Target).Bytes, Index)));
+                        (Word (Pool.Byte_At (D.Objects.Bytes.Data, D.Objects.Records (Target).Bytes, Index)));
                 end if;
 
             when Pool.Named_Reference =>
-                if M.Objects.Records (Object).N1 = No_Node then
+                if D.Objects.Records (Object).N1 = No_Node then
                     Result := AML_Operand_Type;
                 else
-                    Read_Node (M, M.Objects.Records (Object).N1, Item, Result);
+                    Read_Node (D, D.Objects.Records (Object).N1, Item, Result);
                 end if;
 
             when Pool.Value_Reference =>
-                Item := M.Objects.Records (Object).Held;
-                Pool.Retain (M.Objects.Refs, Item);
+                Item := D.Objects.Records (Object).Held;
+                Pool.Retain (D.Objects.Refs, Item);
         end case;
     end Dereference;
 
@@ -319,7 +319,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         case Target.Kind is
             when Name_Target =>
                 if Target.Node /= No_Node then
-                    Kind := Names.Value_Of (M.Space, Target.Node).Kind;
+                    Kind := Names.Value_Of (M.Data.Space, Target.Node).Kind;
                 end if;
 
             when Local_Slot =>
@@ -364,13 +364,13 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end if;
 
         Length := Natural'Max (Natural (Size), Given);
-        New_Bytes (M, Buffer_Kind, Length, Item, Result);
+        New_Bytes (M.Data, Buffer_Kind, Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M, Item) = Length then
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M.Data, Item) = Length then
             for I in 0 .. Given - 1 loop
-                pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Byte_Length (M, Item) = Length);
+                pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Byte_Length (M.Data, Item) = Length);
                 exit when I >= Length or else M.Position > Code_Bytes - I;
-                Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), I, M.Code.Data (M.Position + I));
+                Pool.Set_Byte (M.Data.Objects.Bytes.Data, Payload (M.Data, Item), I, M.Data.Code.Data (M.Position + I));
             end loop;
         end if;
 
@@ -394,29 +394,29 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     begin
         if Buffer.Kind /= Buffer_Kind or else Buffer.Object = No_Object then
             Result := AML_Operand_Type;
-            Drop (M, Buffer);
+            Drop (M.Data, Buffer);
             return;
         end if;
 
         if Count = 0 or else First > Word (Natural'Last) or else Count > Word (Natural'Last) - First
-          or else First + Count > Word (Byte_Length (M, Buffer)) * Bits_Per_Byte
+          or else First + Count > Word (Byte_Length (M.Data, Buffer)) * Bits_Per_Byte
         then
             Result := AML_Buffer_Limit;
-            Drop (M, Buffer);
+            Drop (M.Data, Buffer);
             return;
         end if;
 
-        Pool.Create (M.Objects, Buffer_Field_Kind, Object, Done);
+        Pool.Create (M.Data.Objects, Buffer_Field_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
-            Drop (M, Buffer);
+            Drop (M.Data, Buffer);
             return;
         end if;
 
-        M.Objects.Records (Object).Target := Buffer.Object;
-        M.Objects.Records (Object).A := First;
-        M.Objects.Records (Object).B := Count;
+        M.Data.Objects.Records (Object).Target := Buffer.Object;
+        M.Data.Objects.Records (Object).A := First;
+        M.Data.Objects.Records (Object).B := Count;
         Buffer := Uninitialized_Value;
         Item := (Kind => Buffer_Field_Kind, Object => Object, others => <>);
         Declare_Node (M, Path, Item, Node, Result);
@@ -431,16 +431,16 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Item   : Value;
         Node   : Node_Index;
     begin
-        Pool.Create (M.Objects, Region_Kind, Object, Done);
+        Pool.Create (M.Data.Objects, Region_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
             return;
         end if;
 
-        M.Objects.Records (Object).A := Word (Space);
-        M.Objects.Records (Object).B := Base;
-        M.Objects.Records (Object).C := Length;
+        M.Data.Objects.Records (Object).A := Word (Space);
+        M.Data.Objects.Records (Object).B := Base;
+        M.Data.Objects.Records (Object).C := Length;
         Item := (Kind => Region_Kind, Object => Object, others => <>);
         Declare_Node (M, Path, Item, Node, Result);
     end Declare_Region;
@@ -451,27 +451,27 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         with Pre => Valid (M), Post => Valid (M)
     is
         Wanted : Word := 0;
-        Table  : Object_Index := M.Tables;
+        Table  : Object_Index := M.Data.Tables;
     begin
-        if not Is_Bytes (Signature) or else Byte_Length (M, Signature) < Signature_Length then
+        if not Is_Bytes (Signature) or else Byte_Length (M.Data, Signature) < Signature_Length then
             Result := AML_Operand_Type;
             return;
         end if;
 
         for I in reverse 0 .. Signature_Length - 1 loop
-            Wanted := Interfaces.Shift_Left (Wanted, 8) or Word (Byte_Of (M, Signature, I));
+            Wanted := Interfaces.Shift_Left (Wanted, 8) or Word (Byte_Of (M.Data, Signature, I));
         end loop;
 
         for Step in 1 .. Object_Count loop
             exit when Table = No_Object;
 
-            if M.Objects.Records (Table).A = Wanted then
+            if M.Data.Objects.Records (Table).A = Wanted then
                 Declare_Region
-                    (Data_Table_Space, M.Objects.Records (Table).B, M.Objects.Records (Table).C, Path);
+                    (Data_Table_Space, M.Data.Objects.Records (Table).B, M.Data.Objects.Records (Table).C, Path);
                 return;
             end if;
 
-            Table := M.Objects.Records (Table).Target;
+            Table := M.Data.Objects.Records (Table).Target;
         end loop;
 
         Result := Not_Found;
@@ -497,8 +497,8 @@ begin
            | NOr_Op | XOr_Op | Mod_Op | Divide_Op =>
             Take (M, 1, A);
             Take (M, 2, B);
-            To_Integer (M, A, Left, Result);
-            To_Integer (M, B, Right, Result);
+            To_Integer (M.Data, A, Left, Result);
+            To_Integer (M.Data, B, Right, Result);
 
             if Result = Ok and then Op in Divide_Op | Mod_Op and then Right = 0 then
                 Result := AML_Divide_By_Zero;
@@ -508,24 +508,24 @@ begin
                 if Op = Divide_Op then
                     --  Divide (Dividend, Divisor, Remainder, Result).
                     Item := Integer_Value
-                        (AML_Integers.Apply (Byte (Mod_Op), Left, Right, Decode_Width (M)));
+                        (AML_Integers.Apply (Byte (Mod_Op), Left, Right, Decode_Width (M.Data)));
                     Store_Copy (M, 3, Item, Result);
                     Item := Integer_Value
-                        (AML_Integers.Apply (Byte (Divide_Op), Left, Right, Decode_Width (M)));
+                        (AML_Integers.Apply (Byte (Divide_Op), Left, Right, Decode_Width (M.Data)));
                     Store_Copy (M, 4, Item, Result);
                 else
-                    Item := Integer_Value (AML_Integers.Apply (Byte (Op), Left, Right, Decode_Width (M)));
+                    Item := Integer_Value (AML_Integers.Apply (Byte (Op), Left, Right, Decode_Width (M.Data)));
                     Store_Copy (M, 3, Item, Result);
                 end if;
             end if;
 
         when Not_Op | Find_Set_Left_Op | Find_Set_Right_Op =>
             Take (M, 1, A);
-            To_Integer (M, A, Left, Result);
+            To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
                 --  AML_Integers takes a unary operator's operand as Right.
-                Item := Integer_Value (AML_Integers.Apply (Byte (Op), 0, Left, Decode_Width (M)));
+                Item := Integer_Value (AML_Integers.Apply (Byte (Op), 0, Left, Decode_Width (M.Data)));
                 Store_Copy (M, 2, Item, Result);
             end if;
 
@@ -533,18 +533,18 @@ begin
             B := M.Pending (M.Pending_Top).Operands (1);
             Read_Target (M, B, A, Result);
             B := Uninitialized_Value;
-            To_Integer (M, A, Left, Result);
+            To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
                 Item := Integer_Value
-                    ((if Op = Increment_Op then Left + 1 else Left - 1) and Width_Mask (M));
+                    ((if Op = Increment_Op then Left + 1 else Left - 1) and Width_Mask (M.Data));
                 Store_Copy (M, 1, Item, Result);
             end if;
 
         when Store_Op =>
             Take (M, 1, A);
             Item := A;
-            Pool.Retain (M.Objects.Refs, Item);
+            Pool.Retain (M.Data.Objects.Refs, Item);
             B := M.Pending (M.Pending_Top).Operands (2);
             Store_To (M, B, A, Result);
             B := Uninitialized_Value;
@@ -552,29 +552,29 @@ begin
         when Copy_Object_Op =>
             Take (M, 1, A);
             Item := A;
-            Pool.Retain (M.Objects.Refs, Item);
+            Pool.Retain (M.Data.Objects.Refs, Item);
             B := M.Pending (M.Pending_Top).Operands (2);
 
             if B.Kind = Name_Target and then B.Node /= No_Node then
                 --  No conversion: the target takes the source's type.
-                Own (M, A, Result);
-                Names.Replace (M.Space, B.Node, A, C);
+                Own (M.Data, A, Result);
+                Names.Replace (M.Data.Space, B.Node, A, C);
                 A := Uninitialized_Value;
-                Drop (M, C);
+                Drop (M.Data, C);
             else
                 Store_To (M, B, A, Result);
             end if;
 
         when LAnd_Op | LOr_Op | LNot_Op =>
             Take (M, 1, A);
-            To_Integer (M, A, Left, Result);
+            To_Integer (M.Data, A, Left, Result);
 
             if Op /= LNot_Op then
                 Take (M, 2, B);
-                To_Integer (M, B, Right, Result);
+                To_Integer (M.Data, B, Right, Result);
             end if;
 
-            Item := Truth (M, (case Op is
+            Item := Truth (M.Data, (case Op is
                                   when LAnd_Op => Left /= 0 and then Right /= 0,
                                   when LOr_Op => Left /= 0 or else Right /= 0,
                                   when others => Left = 0));
@@ -582,9 +582,9 @@ begin
         when LEqual_Op | LGreater_Op | LLess_Op =>
             Take (M, 1, A);
             Take (M, 2, B);
-            Order_Of (M, A, B, Order, Result);
+            Order_Of (M.Data, A, B, Order, Result);
 
-            Item := Truth (M, (case Op is
+            Item := Truth (M.Data, (case Op is
                                   when LEqual_Op => Order = 0,
                                   when LGreater_Op => Order > 0,
                                   when others => Order < 0));
@@ -592,7 +592,7 @@ begin
         when Concat_Op =>
             Take (M, 1, A);
             Take (M, 2, B);
-            Concatenate (M, A, B, Item, Result);
+            Concatenate (M.Data, A, B, Item, Result);
             Store_Copy (M, 3, Item, Result);
 
         when Size_Of_Op =>
@@ -602,9 +602,9 @@ begin
 
             if Result = Ok then
                 if Is_Bytes (A) then
-                    Item := Integer_Value (Word (Byte_Length (M, A)));
+                    Item := Integer_Value (Word (Byte_Length (M.Data, A)));
                 elsif A.Kind = Package_Kind then
-                    Item := Integer_Value (Word (Element_Count (M, A)));
+                    Item := Integer_Value (Word (Element_Count (M.Data, A)));
                 else
                     Result := AML_Operand_Type;
                 end if;
@@ -613,15 +613,15 @@ begin
         when Index_Op =>
             Take (M, 1, A);
             Take (M, 2, B);
-            To_Integer (M, B, Right, Result);
+            To_Integer (M.Data, B, Right, Result);
 
             if Result = Ok then
-                if Is_Bytes (A) and then Right < Word (Byte_Length (M, A)) then
-                    New_Reference (M, Pool.Byte_Reference, A, Right, Item, Result);
+                if Is_Bytes (A) and then Right < Word (Byte_Length (M.Data, A)) then
+                    New_Reference (M.Data, Pool.Byte_Reference, A, Right, Item, Result);
                 elsif A.Kind = Package_Kind and then A.Object /= No_Object
-                  and then Right < Word (Element_Count (M, A))
+                  and then Right < Word (Element_Count (M.Data, A))
                 then
-                    New_Reference (M, Pool.Element_Reference, A, Right, Item, Result);
+                    New_Reference (M.Data, Pool.Element_Reference, A, Right, Item, Result);
                 elsif Is_Bytes (A) or else A.Kind = Package_Kind then
                     --  Past the end: ACPICA names the limit by the source's type.
                     Result := (case A.Kind is
@@ -637,7 +637,7 @@ begin
 
         when Deref_Of_Op =>
             Take (M, 1, A);
-            Dereference (M, A, Item, Result);
+            Dereference (M.Data, A, Item, Result);
 
         when Ref_Of_Op | Cond_Ref_Of_Op =>
             A := M.Pending (M.Pending_Top).Operands (1);
@@ -648,7 +648,7 @@ begin
 
                 when Reference_Kind =>
                     Item := A;
-                    Pool.Retain (M.Objects.Refs, Item);
+                    Pool.Retain (M.Data.Objects.Refs, Item);
 
                 when No_Target =>
                     Item := Uninitialized_Value;
@@ -659,11 +659,11 @@ begin
                     Read_Target (M, A, C, Result);
 
                     if Result = Ok then
-                        Pool.Create (M.Objects, Reference_Kind, Object, Done);
+                        Pool.Create (M.Data.Objects, Reference_Kind, Object, Done);
 
                         if Done then
-                            M.Objects.Records (Object).Class := Pool.Value_Reference;
-                            M.Objects.Records (Object).Held := C;
+                            M.Data.Objects.Records (Object).Class := Pool.Value_Reference;
+                            M.Data.Objects.Records (Object).Held := C;
                             C := Uninitialized_Value;
                             Item := (Kind => Reference_Kind, Object => Object, others => <>);
                         else
@@ -680,8 +680,8 @@ begin
 
             if Op = Cond_Ref_Of_Op then
                 Store_Copy (M, 2, Item, Result);
-                Drop (M, Item);
-                Item := Truth (M, M.Pending (M.Pending_Top).Operands (1).Kind /= No_Target);
+                Drop (M.Data, Item);
+                Item := Truth (M.Data, M.Pending (M.Pending_Top).Operands (1).Kind /= No_Target);
             end if;
 
         when Object_Type_Op =>
@@ -693,9 +693,9 @@ begin
             case A.Kind is
                 when Integer_Kind =>
                     if Op = To_Hex_String_Op then
-                        Formats.Hex_Integer (M, A.Number, Item, Result);
+                        Formats.Hex_Integer (M.Data, A.Number, Item, Result);
                     else
-                        Formats.Decimal_Integer (M, A.Number, Item, Result);
+                        Formats.Decimal_Integer (M.Data, A.Number, Item, Result);
                     end if;
 
                 when String_Kind =>
@@ -706,9 +706,9 @@ begin
                     if not Is_Bytes (A) then
                         Result := AML_Operand_Type;
                     elsif Op = To_Hex_String_Op then
-                        Formats.Hex_Buffer (M, A, Character'Pos (','), Item, Result);
+                        Formats.Hex_Buffer (M.Data, A, Character'Pos (','), Item, Result);
                     else
-                        Formats.Decimal_Buffer (M, A, Item, Result);
+                        Formats.Decimal_Buffer (M.Data, A, Item, Result);
                     end if;
 
                 when others =>
@@ -721,11 +721,11 @@ begin
             --  ToString (Source, Length, Result); Ones means no limit.
             Take (M, 1, A);
             Take (M, 2, B);
-            Convert (M, A, Buffer_Kind, Result);
-            To_Integer (M, B, Right, Result);
+            Convert (M.Data, A, Buffer_Kind, Result);
+            To_Integer (M.Data, B, Right, Result);
 
             if Result = Ok and then Is_Bytes (A) then
-                Formats.Buffer_Text (M, A, Right, Item, Result);
+                Formats.Buffer_Text (M.Data, A, Right, Item, Result);
             end if;
 
             Store_Copy (M, 3, Item, Result);
@@ -737,14 +737,14 @@ begin
             Take (M, 3, C);
 
             if A.Kind = Integer_Kind then
-                Convert (M, A, Buffer_Kind, Result);
+                Convert (M.Data, A, Buffer_Kind, Result);
             end if;
 
-            To_Integer (M, B, Left, Result);
-            To_Integer (M, C, Right, Result);
+            To_Integer (M.Data, B, Left, Result);
+            To_Integer (M.Data, C, Right, Result);
 
             if Result = Ok and then Is_Bytes (A) then
-                Formats.Middle (M, A, Left, Right, Item, Result);
+                Formats.Middle (M.Data, A, Left, Right, Item, Result);
             elsif Result = Ok then
                 Result := AML_Operand_Type;
             end if;
@@ -753,13 +753,13 @@ begin
 
         when From_BCD_Op | To_BCD_Op =>
             Take (M, 1, A);
-            To_Integer (M, A, Left, Result);
+            To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
                 declare
                     Converted : constant AML_BCD.Result :=
-                        (if Op = From_BCD_Op then AML_BCD.From_BCD (Left, Decode_Width (M))
-                         else AML_BCD.To_BCD (Left, Decode_Width (M)));
+                        (if Op = From_BCD_Op then AML_BCD.From_BCD (Left, Decode_Width (M.Data))
+                         else AML_BCD.To_BCD (Left, Decode_Width (M.Data)));
                 begin
                     if Converted.Status = AML_BCD.Converted then
                         Item := Integer_Value (Converted.Value);
@@ -778,7 +778,7 @@ begin
             Take (M, 5, C);
             Left := M.Pending (M.Pending_Top).Operands (2).Number;
             Right := M.Pending (M.Pending_Top).Operands (4).Number;
-            Item := Integer_Value (Width_Mask (M));
+            Item := Integer_Value (Width_Mask (M.Data));
 
             declare
                 Start_Value : Value;
@@ -786,28 +786,28 @@ begin
                 Count       : Natural;
             begin
                 Take (M, 6, Start_Value);
-                To_Integer (M, Start_Value, Start, Result);
-                Drop (M, Start_Value);
+                To_Integer (M.Data, Start_Value, Start, Result);
+                Drop (M.Data, Start_Value);
 
                 if A.Kind /= Package_Kind or else A.Object = No_Object then
                     Result := AML_Operand_Type;
                 elsif Left > Match_Greater or else Right > Match_Greater then
                     Result := AML_Operand_Type;
-                elsif Result = Ok and then Start >= Word (Element_Count (M, A)) then
+                elsif Result = Ok and then Start >= Word (Element_Count (M.Data, A)) then
                     Result := AML_Buffer_Limit;
                 elsif Result = Ok then
-                    Count := Element_Count (M, A);
+                    Count := Element_Count (M.Data, A);
 
                     for I in Natural (Start) .. Count - 1 loop
                         pragma Loop_Invariant (Valid (M));
-                        exit when A.Object = No_Object or else I >= Pool.Element_Count (M.Objects, A.Object);
+                        exit when A.Object = No_Object or else I >= Pool.Element_Count (M.Data.Objects, A.Object);
 
                         declare
-                            Element       : constant Value := Pool.Element_At (M.Objects, A.Object, I);
+                            Element       : constant Value := Pool.Element_At (M.Data.Objects, A.Object, I);
                             First, Second : Boolean;
                         begin
-                            Element_Matches (M, Element, Left, B, First);
-                            Element_Matches (M, Element, Right, C, Second);
+                            Element_Matches (M.Data, Element, Left, B, First);
+                            Element_Matches (M.Data, Element, Right, C, Second);
 
                             if First and then Second then
                                 Item := Integer_Value (Word (I));
@@ -823,37 +823,39 @@ begin
             --  then one end tag with a zero checksum.
             Take (M, 1, A);
             Take (M, 2, B);
-            Convert (M, A, Buffer_Kind, Result);
-            Convert (M, B, Buffer_Kind, Result);
+            Convert (M.Data, A, Buffer_Kind, Result);
+            Convert (M.Data, B, Buffer_Kind, Result);
 
             if Result = Ok and then Is_Bytes (A) and then Is_Bytes (B) then
                 declare
                     First_Length, Second_Length : Natural;
                     First_Found, Second_Found   : Boolean;
-                    First_Bytes  : constant Pool.Byte_Payload := Payload (M, A);
-                    Second_Bytes : constant Pool.Byte_Payload := Payload (M, B);
+                    First_Bytes  : constant Pool.Byte_Payload := Payload (M.Data, A);
+                    Second_Bytes : constant Pool.Byte_Payload := Payload (M.Data, B);
                 begin
-                    Template_Body (M, A, First_Length, First_Found);
-                    Template_Body (M, B, Second_Length, Second_Found);
+                    Template_Body (M.Data, A, First_Length, First_Found);
+                    Template_Body (M.Data, B, Second_Length, Second_Found);
 
                     if not First_Found or else not Second_Found then
                         Result := AML_Operand_Type;
                     elsif First_Length > Natural'Last - Second_Length - 2 then
                         Result := No_Memory;
                     else
-                        New_Bytes (M, Buffer_Kind, First_Length + Second_Length + 2, Item, Result);
+                        New_Bytes (M.Data, Buffer_Kind, First_Length + Second_Length + 2, Item, Result);
 
                         if Result = Ok and then Is_Bytes (Item)
-                          and then Byte_Length (M, Item) = First_Length + Second_Length + 2
+                          and then Byte_Length (M.Data, Item) = First_Length + Second_Length + 2
                           and then First_Length <= First_Bytes.Length and then Second_Length <= Second_Bytes.Length
                         then
-                            Pool.Copy_Bytes (M.Objects.Bytes.Data, First_Bytes, 0, Payload (M, Item), 0, First_Length);
-                            Pool.Copy_Bytes (M.Objects.Bytes.Data, Second_Bytes, 0, Payload (M, Item), First_Length,
-                                             Second_Length);
-                            Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), First_Length + Second_Length,
-                                           End_Tag);
-                            Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), First_Length + Second_Length + 1,
-                                           0);
+                            declare
+                                Joined : constant Pool.Byte_Payload := Payload (M.Data, Item);
+                                Bytes  : AML.Core.Machine.Pool.Heap.Byte_Arena renames M.Data.Objects.Bytes.Data;
+                            begin
+                                Pool.Copy_Bytes (Bytes, First_Bytes, 0, Joined, 0, First_Length);
+                                Pool.Copy_Bytes (Bytes, Second_Bytes, 0, Joined, First_Length, Second_Length);
+                                Pool.Set_Byte (Bytes, Joined, First_Length + Second_Length, End_Tag);
+                                Pool.Set_Byte (Bytes, Joined, First_Length + Second_Length + 1, 0);
+                            end;
                         end if;
                     end if;
                 end;
@@ -865,14 +867,14 @@ begin
 
         when To_Integer_Op =>
             Take (M, 1, A);
-            Convert (M, A, Integer_Kind, Result);
+            Convert (M.Data, A, Integer_Kind, Result);
             Item := A;
             A := Uninitialized_Value;
             Store_Copy (M, 2, Item, Result);
 
         when To_Buffer_Op =>
             Take (M, 1, A);
-            Convert (M, A, Buffer_Kind, Result);
+            Convert (M.Data, A, Buffer_Kind, Result);
             Item := A;
             A := Uninitialized_Value;
             Store_Copy (M, 2, Item, Result);
@@ -880,7 +882,7 @@ begin
         when Name_Op =>
             Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
             Take (M, 2, A);
-            Own (M, A, Result);
+            Own (M.Data, A, Result);
 
             if Result = Ok then
                 Declare_Node (M, Path, A, Node, Result);
@@ -907,14 +909,14 @@ begin
 
         when Mutex_Op | Event_Op =>
             Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
-            Pool.Create (M.Objects, (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object, Done);
+            Pool.Create (M.Data.Objects, (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object, Done);
 
             if not Done then
                 Result := No_Memory;
             elsif Result = Ok then
                 --  Mutex: A = sync level.
                 if Op = Mutex_Op then
-                    M.Objects.Records (Object).A := M.Pending (M.Pending_Top).Operands (2).Number;
+                    M.Data.Objects.Records (Object).A := M.Pending (M.Pending_Top).Operands (2).Number;
                 end if;
 
                 A := (Kind => (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object => Object, others => <>);
@@ -931,8 +933,8 @@ begin
             Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
             Take (M, 3, A);
             Take (M, 4, B);
-            To_Integer (M, A, Left, Result);
-            To_Integer (M, B, Right, Result);
+            To_Integer (M.Data, A, Left, Result);
+            To_Integer (M.Data, B, Right, Result);
 
             if Result = Ok then
                 Declare_Region (Byte (M.Pending (M.Pending_Top).Operands (2).Number and 16#FF#), Left, Right, Path);
@@ -953,10 +955,10 @@ begin
 
         when Bank_Field_Op =>
             Take (M, 1, A);
-            To_Integer (M, A, Left, Result);
+            To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
-                Read_Data (M.Code.Data, M.Span, M.Position, 1, Right, Result);
+                Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Right, Result);
             end if;
 
             if Result = Ok then
@@ -971,11 +973,11 @@ begin
            | Create_QWord_Field_Op | Create_Field_Op =>
             Take (M, 1, A);
             Take (M, 2, B);
-            To_Integer (M, B, Left, Result);
+            To_Integer (M.Data, B, Left, Result);
 
             if Op = Create_Field_Op then
                 Take (M, 3, C);
-                To_Integer (M, C, Right, Result);
+                To_Integer (M.Data, C, Right, Result);
                 Path_Of (M, M.Pending (M.Pending_Top).Operands (4), Path, Result);
             else
                 Path_Of (M, M.Pending (M.Pending_Top).Operands (3), Path, Result);
@@ -1000,7 +1002,7 @@ begin
 
         when Buffer_Op =>
             Take (M, 1, A);
-            To_Integer (M, A, Left, Result);
+            To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
                 Build_Buffer (M, Left, Extent, Item, Result);
@@ -1008,21 +1010,21 @@ begin
 
         when Var_Package_Op =>
             Take (M, 1, A);
-            To_Integer (M, A, Left, Result);
+            To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok and then Left > Word (Natural'Last) then
                 Result := No_Memory;
             end if;
 
             if Result = Ok then
-                Pool.Create_Package (M.Objects, Natural (Left), Object, Done);
+                Pool.Create_Package (M.Data.Objects, Natural (Left), Object, Done);
 
                 if Done then
                     --  Now collect the elements, like Package.
                     Pop_Pending (M);
                     Push_Pending (M, (Kind => Package_Build, Op => Var_Package_Op, Built => Object,
                                       Extent => Extent, others => <>), Result);
-                    Drop (M, A);
+                    Drop (M.Data, A);
                     return;
                 end if;
 
@@ -1031,8 +1033,8 @@ begin
 
         when If_Op | While_Op =>
             Take (M, 1, A);
-            To_Integer (M, A, Left, Result);
-            Drop (M, A);
+            To_Integer (M.Data, A, Left, Result);
+            Drop (M.Data, A);
             Pop_Pending (M);
 
             if Result /= Ok then
@@ -1051,7 +1053,7 @@ begin
                 if Op = If_Op and then Next_Byte_Is (M, Byte (Else_Op)) then
                     --  A not-taken If runs its Else.
                     M.Position := M.Position + 1;
-                    Read_Package (M.Code.Data, M.Span, M.Position, Else_Extent, Result);
+                    Read_Package (M.Data.Code.Data, M.Span, M.Position, Else_Extent, Result);
 
                     if Result = Ok then
                         Push_Block
@@ -1081,7 +1083,7 @@ begin
         when Fatal_Op =>
             --  Fatal (Type, Code, Argument): reported, then execution goes on.
             Take (M, 3, A);
-            To_Integer (M, A, Right, Result);
+            To_Integer (M.Data, A, Right, Result);
 
             if Result = Ok then
                 Report_Fatal (Byte (M.Pending (M.Pending_Top).Operands (1).Number and 16#FF#),
@@ -1095,14 +1097,14 @@ begin
             M.Fault := Op;
     end case;
 
-    Drop (M, A);
-    Drop (M, B);
-    Drop (M, C);
+    Drop (M.Data, A);
+    Drop (M.Data, B);
+    Drop (M.Data, C);
     Pop_Pending (M);
 
     if Result = Ok and then Produces then
         Push_Result (M, Item);
     else
-        Drop (M, Item);
+        Drop (M.Data, Item);
     end if;
 end Execute;

@@ -51,73 +51,73 @@ package body Formats is
     end Decimal_Digits;
 
     --  Writes Number in decimal at Offset of Item, Count digits wide.
-    procedure Put_Decimal (M : in out Machine; Item : Value; Offset : Natural; Number : Word; Count : Positive)
+    procedure Put_Decimal (D : in out Data_State; Item : Value; Offset : Natural; Number : Word; Count : Positive)
         with Pre => Is_Bytes (Item) and then Count <= Max_Decimal
     is
         Rest : Word := Number;
     begin
         for I in reverse 0 .. Count - 1 loop
-            exit when Offset > Natural'Last - I or else Offset + I >= Byte_Length (M, Item);
+            exit when Offset > Natural'Last - I or else Offset + I >= Byte_Length (D, Item);
             Pool.Set_Byte
-                (M.Objects.Bytes.Data, Payload (M, Item), Offset + I, Character'Pos ('0') + Byte (Rest mod 10));
+                (D.Objects.Bytes.Data, Payload (D, Item), Offset + I, Character'Pos ('0') + Byte (Rest mod 10));
             Rest := Rest / 10;
         end loop;
     end Put_Decimal;
 
     --  Writes "0xHH" for Datum at Offset of Item.
-    procedure Put_Hex_Byte (M : in out Machine; Item : Value; Offset : Natural; Datum : Byte)
+    procedure Put_Hex_Byte (D : in out Data_State; Item : Value; Offset : Natural; Datum : Byte)
         with Pre => Is_Bytes (Item)
     is
     begin
-        if Offset > Natural'Last - Hex_Byte_Width or else Offset + Hex_Byte_Width > Byte_Length (M, Item) then
+        if Offset > Natural'Last - Hex_Byte_Width or else Offset + Hex_Byte_Width > Byte_Length (D, Item) then
             return;
         end if;
 
-        Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), Offset, Character'Pos ('0'));
-        Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), Offset + 1, Character'Pos ('x'));
-        Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), Offset + 2, Hex_Digit_Of (Word (Datum / 16)));
-        Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), Offset + 3, Hex_Digit_Of (Word (Datum mod 16)));
+        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Offset, Character'Pos ('0'));
+        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Offset + 1, Character'Pos ('x'));
+        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Offset + 2, Hex_Digit_Of (Word (Datum / 16)));
+        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Offset + 3, Hex_Digit_Of (Word (Datum mod 16)));
     end Put_Hex_Byte;
 
-    procedure Hex_Integer (M : in out Machine; Number : Word; Item : out Value; Result : in out Status) is
+    procedure Hex_Integer (D : in out Data_State; Number : Word; Item : out Value; Result : in out Status) is
         Count : constant Positive := Hex_Digits (Number);
     begin
-        New_Bytes (M, String_Kind, Hex_Prefix_Length + Count, Item, Result);
+        New_Bytes (D, String_Kind, Hex_Prefix_Length + Count, Item, Result);
 
-        if Result /= Ok or else not Is_Bytes (Item) or else Byte_Length (M, Item) /= Hex_Prefix_Length + Count then
+        if Result /= Ok or else not Is_Bytes (Item) or else Byte_Length (D, Item) /= Hex_Prefix_Length + Count then
             return;
         end if;
 
-        Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), 0, Character'Pos ('0'));
-        Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), 1, Character'Pos ('x'));
+        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), 0, Character'Pos ('0'));
+        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), 1, Character'Pos ('x'));
 
         for I in 0 .. Count - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item)
-                                   and then Byte_Length (M, Item) = Hex_Prefix_Length + Count);
+            pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item)
+                                   and then Byte_Length (D, Item) = Hex_Prefix_Length + Count);
             Pool.Set_Byte
-                (M.Objects.Bytes.Data, Payload (M, Item), Hex_Prefix_Length + I,
+                (D.Objects.Bytes.Data, Payload (D, Item), Hex_Prefix_Length + I,
                  Hex_Digit_Of (Interfaces.Shift_Right (Number, 4 * (Count - 1 - I)) and 16#F#));
         end loop;
     end Hex_Integer;
 
-    procedure Decimal_Integer (M : in out Machine; Number : Word; Item : out Value; Result : in out Status) is
+    procedure Decimal_Integer (D : in out Data_State; Number : Word; Item : out Value; Result : in out Status) is
         Count : constant Positive := Decimal_Digits (Number);
     begin
-        New_Bytes (M, String_Kind, Count, Item, Result);
+        New_Bytes (D, String_Kind, Count, Item, Result);
 
         if Result = Ok and then Is_Bytes (Item) then
-            Put_Decimal (M, Item, 0, Number, Count);
+            Put_Decimal (D, Item, 0, Number, Count);
         end if;
     end Decimal_Integer;
 
     procedure Hex_Buffer
-        (M         : in out Machine;
+        (D         : in out Data_State;
          Source    : Value;
          Separator : Byte;
          Item      : out Value;
          Result    : in out Status)
     is
-        Count  : constant Natural := Byte_Length (M, Source);
+        Count  : constant Natural := Byte_Length (D, Source);
         Stride : constant := Hex_Byte_Width + 1;
     begin
         Item := Uninitialized_Value;
@@ -129,25 +129,25 @@ package body Formats is
 
         --  Each byte is "0xHH" and a separator, but no separator after the
         --  last.
-        New_Bytes (M, String_Kind, (if Count = 0 then 0 else Count * Stride - 1), Item, Result);
+        New_Bytes (D, String_Kind, (if Count = 0 then 0 else Count * Stride - 1), Item, Result);
 
         if Result /= Ok or else not Is_Bytes (Item) then
             return;
         end if;
 
         for I in 0 .. Count - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Is_Bytes (Source));
-            exit when I >= Byte_Length (M, Source);
-            Put_Hex_Byte (M, Item, I * Stride, Byte_Of (M, Source, I));
+            pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item) and then Is_Bytes (Source));
+            exit when I >= Byte_Length (D, Source);
+            Put_Hex_Byte (D, Item, I * Stride, Byte_Of (D, Source, I));
 
-            if I < Count - 1 and then I * Stride + Hex_Byte_Width < Byte_Length (M, Item) then
-                Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), I * Stride + Hex_Byte_Width, Separator);
+            if I < Count - 1 and then I * Stride + Hex_Byte_Width < Byte_Length (D, Item) then
+                Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), I * Stride + Hex_Byte_Width, Separator);
             end if;
         end loop;
     end Hex_Buffer;
 
-    procedure Decimal_Buffer (M : in out Machine; Source : Value; Item : out Value; Result : in out Status) is
-        Count    : constant Natural := Byte_Length (M, Source);
+    procedure Decimal_Buffer (D : in out Data_State; Source : Value; Item : out Value; Result : in out Status) is
+        Count    : constant Natural := Byte_Length (D, Source);
         Length   : Natural := 0;
         Position : Natural := 0;
         Wide     : Positive;
@@ -156,26 +156,26 @@ package body Formats is
 
         --  Each byte takes its digits and a comma, but no comma after the last.
         for I in 0 .. Count - 1 loop
-            exit when I >= Byte_Length (M, Source) or else Length > Natural'Last - (Max_Decimal + 1);
-            Length := Length + Decimal_Digits (Word (Byte_Of (M, Source, I))) + 1;
+            exit when I >= Byte_Length (D, Source) or else Length > Natural'Last - (Max_Decimal + 1);
+            Length := Length + Decimal_Digits (Word (Byte_Of (D, Source, I))) + 1;
         end loop;
 
-        New_Bytes (M, String_Kind, (if Length = 0 then 0 else Length - 1), Item, Result);
+        New_Bytes (D, String_Kind, (if Length = 0 then 0 else Length - 1), Item, Result);
 
         if Result /= Ok or else not Is_Bytes (Item) then
             return;
         end if;
 
         for I in 0 .. Count - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Is_Bytes (Source));
-            exit when I >= Byte_Length (M, Source) or else Position >= Byte_Length (M, Item);
-            Wide := Decimal_Digits (Word (Byte_Of (M, Source, I)));
-            Put_Decimal (M, Item, Position, Word (Byte_Of (M, Source, I)), Wide);
+            pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item) and then Is_Bytes (Source));
+            exit when I >= Byte_Length (D, Source) or else Position >= Byte_Length (D, Item);
+            Wide := Decimal_Digits (Word (Byte_Of (D, Source, I)));
+            Put_Decimal (D, Item, Position, Word (Byte_Of (D, Source, I)), Wide);
             exit when Position > Natural'Last - Wide - 1;
             Position := Position + Wide;
 
-            if Position < Byte_Length (M, Item) then
-                Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), Position, Comma);
+            if Position < Byte_Length (D, Item) then
+                Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Position, Comma);
             end if;
 
             Position := Position + 1;
@@ -183,48 +183,48 @@ package body Formats is
     end Decimal_Buffer;
 
     procedure Buffer_Text
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Source : Value;
          Limit  : Word;
          Item   : out Value;
          Result : in out Status)
     is
-        From   : constant Pool.Byte_Payload := Payload (M, Source);
+        From   : constant Pool.Byte_Payload := Payload (D, Source);
         Length : Natural := 0;
     begin
         Item := Uninitialized_Value;
 
-        for I in 0 .. Byte_Length (M, Source) - 1 loop
-            exit when I >= Byte_Length (M, Source) or else Word (I) >= Limit or else Byte_Of (M, Source, I) = 0;
+        for I in 0 .. Byte_Length (D, Source) - 1 loop
+            exit when I >= Byte_Length (D, Source) or else Word (I) >= Limit or else Byte_Of (D, Source, I) = 0;
             Length := I + 1;
         end loop;
 
-        New_Bytes (M, String_Kind, Length, Item, Result);
+        New_Bytes (D, String_Kind, Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M, Item) = Length
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Length
           and then Length <= From.Length
         then
-            Pool.Copy_Bytes (M.Objects.Bytes.Data, From, 0, Payload (M, Item), 0, Length);
+            Pool.Copy_Bytes (D.Objects.Bytes.Data, From, 0, Payload (D, Item), 0, Length);
         end if;
     end Buffer_Text;
 
     procedure Middle
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Source : Value;
          Index  : Word;
          Length : Word;
          Item   : out Value;
          Result : in out Status)
     is
-        From  : constant Pool.Byte_Payload := Payload (M, Source);
+        From  : constant Pool.Byte_Payload := Payload (D, Source);
         Total : constant Natural := From.Length;
         First : constant Natural := (if Index >= Word (Total) then Total else Natural (Index));
         Count : constant Natural := (if Length >= Word (Total - First) then Total - First else Natural (Length));
     begin
-        New_Bytes (M, Source.Kind, Count, Item, Result);
+        New_Bytes (D, Source.Kind, Count, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M, Item) = Count then
-            Pool.Copy_Bytes (M.Objects.Bytes.Data, From, First, Payload (M, Item), 0, Count);
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Count then
+            Pool.Copy_Bytes (D.Objects.Bytes.Data, From, First, Payload (D, Item), 0, Count);
         end if;
     end Middle;
 

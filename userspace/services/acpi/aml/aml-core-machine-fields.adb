@@ -64,7 +64,7 @@ package body Fields is
         (Word (Widths.Octets (Width)));
 
     --  The region a node holds, if it holds one.
-    procedure Region_Of (M : Machine; Node : Node_Index; Region : out Geometry; Found : out Boolean) is
+    procedure Region_Of (D : Data_State; Node : Node_Index; Region : out Geometry; Found : out Boolean) is
         Held : Value;
     begin
         Region := (others => <>);
@@ -74,16 +74,16 @@ package body Fields is
             return;
         end if;
 
-        Held := Names.Value_Of (M.Space, Node);
+        Held := Names.Value_Of (D.Space, Node);
 
         if Held.Kind /= Region_Kind or else Held.Object = No_Object then
             return;
         end if;
 
         Region :=
-            (Space  => Byte (M.Objects.Records (Held.Object).A and 16#FF#),
-             Base   => M.Objects.Records (Held.Object).B,
-             Length => M.Objects.Records (Held.Object).C);
+            (Space  => Byte (D.Objects.Records (Held.Object).A and 16#FF#),
+             Base   => D.Objects.Records (Held.Object).B,
+             Length => D.Objects.Records (Held.Object).C);
         Found := True;
     end Region_Of;
 
@@ -125,7 +125,7 @@ package body Fields is
     --  One datum of a region: from the platform, or for a DataTableRegion
     --  from the table's bytes in the code arena (little-endian).
     procedure Read_Datum
-        (M      : Machine;
+        (D      : Data_State;
          Region : Geometry;
          Offset : Word;
          Width  : Widths.Access_Width;
@@ -152,7 +152,7 @@ package body Fields is
 
             for I in reverse 0 .. Natural (Size) - 1 loop
                 Datum := Interfaces.Shift_Left (Datum, Bits_Per_Datum_Byte)
-                    or Word (M.Code.Data (Code_Position (Region.Base + Offset + Word (I))));
+                    or Word (D.Code.Data (Code_Position (Region.Base + Offset + Word (I))));
             end loop;
 
             return;
@@ -195,15 +195,15 @@ package body Fields is
     end Write_Datum;
 
     --  Bit Index of a String or Buffer, as the low bit of a word.
-    function Source_Bit (M : Machine; Source : Value; Index : Word) return Word is
-        (if Is_Bytes (Source) and then Index / Bits_Per_Datum_Byte < Word (Byte_Length (M, Source))
+    function Source_Bit (D : Data_State; Source : Value; Index : Word) return Word is
+        (if Is_Bytes (Source) and then Index / Bits_Per_Datum_Byte < Word (Byte_Length (D, Source))
          then Interfaces.Shift_Right
-                (Word (Byte_Of (M, Source, Natural (Index / Bits_Per_Datum_Byte))),
+                (Word (Byte_Of (D, Source, Natural (Index / Bits_Per_Datum_Byte))),
                  Natural (Index mod Bits_Per_Datum_Byte)) and 1
          else 0);
 
     --  The Count bits of Source starting at bit Index, as an integer.
-    function Source_Bits (M : Machine; Source : Value; Number : Word; Index : Word; Count : Positive) return Word
+    function Source_Bits (D : Data_State; Source : Value; Number : Word; Index : Word; Count : Positive) return Word
         with Pre => Count <= 64
     is
         Bits : Word := 0;
@@ -215,52 +215,52 @@ package body Fields is
 
         for I in reverse 0 .. Count - 1 loop
             exit when Index > Word'Last - Word (I);
-            Bits := Interfaces.Shift_Left (Bits, 1) or Source_Bit (M, Source, Index + Word (I));
+            Bits := Interfaces.Shift_Left (Bits, 1) or Source_Bit (D, Source, Index + Word (I));
         end loop;
 
         return Bits;
     end Source_Bits;
 
     procedure Read_Unit_At
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Field  : Object_Id;
          Depth  : Selector_Depth;
          Item   : out Value;
          Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M);
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     procedure Write_Unit_At
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Field  : Object_Id;
          Depth  : Selector_Depth;
          Source : Value;
          Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M);
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     --  The field unit a node holds, if any.
-    function Unit_Of (M : Machine; Node : Node_Index) return Object_Index is
+    function Unit_Of (D : Data_State; Node : Node_Index) return Object_Index is
         (if Node = No_Node then No_Object
-         elsif Names.Value_Of (M.Space, Node).Kind = Field_Unit_Kind then Names.Value_Of (M.Space, Node).Object
+         elsif Names.Value_Of (D.Space, Node).Kind = Field_Unit_Kind then Names.Value_Of (D.Space, Node).Object
          else No_Object);
 
     --  Writes an integer to the selector field at Node.
-    procedure Select_With (M : in out Machine; Node : Node_Index; Number : Word; Depth : Selector_Depth;
+    procedure Select_With (D : in out Data_State; Node : Node_Index; Number : Word; Depth : Selector_Depth;
                            Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
-        Unit : constant Object_Index := Unit_Of (M, Node);
+        Unit : constant Object_Index := Unit_Of (D, Node);
     begin
         if Unit = No_Object or else Depth = Max_Selector_Depth then
             Result := AML_Operand_Type;
             return;
         end if;
 
-        Write_Unit_At (M, Unit, Depth + 1, Integer_Value (Number), Result);
+        Write_Unit_At (D, Unit, Depth + 1, Integer_Value (Number), Result);
     end Select_With;
 
     --  Moves one datum of a field in or out, by its form.
     procedure Transfer
-        (M       : in out Machine;
+        (D       : in out Data_State;
          Field   : Object_Id;
          Depth   : Selector_Depth;
          Region  : Geometry;
@@ -269,17 +269,17 @@ package body Fields is
          Writing : Boolean;
          Datum   : in out Word;
          Result  : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
-        Form  : constant Field_Form := Form_Of (M.Objects.Records (Field).C);
-        Data  : constant Object_Index := Unit_Of (M, M.Objects.Records (Field).N2);
+        Form  : constant Field_Form := Form_Of (D.Objects.Records (Field).C);
+        Data  : constant Object_Index := Unit_Of (D, D.Objects.Records (Field).N2);
         Item  : Value;
     begin
         if Form /= Index_Field then
             if Writing then
                 Write_Datum (Region, Offset, Width, Datum, Result);
             else
-                Read_Datum (M, Region, Offset, Width, Datum, Result);
+                Read_Datum (D, Region, Offset, Width, Datum, Result);
             end if;
 
             return;
@@ -292,64 +292,64 @@ package body Fields is
             return;
         end if;
 
-        Select_With (M, M.Objects.Records (Field).N1, Offset, Depth, Result);
+        Select_With (D, D.Objects.Records (Field).N1, Offset, Depth, Result);
 
         if Result /= Ok then
             return;
         end if;
 
         if Writing then
-            Write_Unit_At (M, Data, Depth + 1, Integer_Value (Datum), Result);
+            Write_Unit_At (D, Data, Depth + 1, Integer_Value (Datum), Result);
         else
-            Read_Unit_At (M, Data, Depth + 1, Item, Result);
-            To_Integer (M, Item, Datum, Result);
-            Drop (M, Item);
+            Read_Unit_At (D, Data, Depth + 1, Item, Result);
+            To_Integer (D, Item, Datum, Result);
+            Drop (D, Item);
         end if;
     end Transfer;
 
     --  Where a field's datums go: its region, or for an IndexField an
     --  unbounded window behind its index register.
     procedure Locate
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Field  : Object_Id;
          Depth  : Selector_Depth;
          Region : out Geometry;
          Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Found : Boolean;
     begin
         Region := (others => <>);
 
-        case Form_Of (M.Objects.Records (Field).C) is
+        case Form_Of (D.Objects.Records (Field).C) is
             when Index_Field =>
                 Region := (Space => 0, Base => 0, Length => Word'Last);
 
             when Ordinary_Field | Bank_Field =>
-                Region_Of (M, M.Objects.Records (Field).N1, Region, Found);
+                Region_Of (D, D.Objects.Records (Field).N1, Region, Found);
 
                 if not Found then
                     Result := AML_Operand_Type;
                     return;
                 end if;
 
-                if Form_Of (M.Objects.Records (Field).C) = Bank_Field then
-                    Select_With (M, M.Objects.Records (Field).N2, M.Objects.Records (Field).Held.Number, Depth,
+                if Form_Of (D.Objects.Records (Field).C) = Bank_Field then
+                    Select_With (D, D.Objects.Records (Field).N2, D.Objects.Records (Field).Held.Number, Depth,
                                  Result);
                 end if;
         end case;
     end Locate;
 
     procedure Read_Unit_At
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Field  : Object_Id;
          Depth  : Selector_Depth;
          Item   : out Value;
          Result : in out Status)
     is
-        First  : constant Word := M.Objects.Records (Field).A;
-        Count  : constant Word := M.Objects.Records (Field).B;
-        Flags  : constant Word := M.Objects.Records (Field).C;
+        First  : constant Word := D.Objects.Records (Field).A;
+        Count  : constant Word := D.Objects.Records (Field).B;
+        Flags  : constant Word := D.Objects.Records (Field).C;
         Region : Geometry;
         Width  : Widths.Access_Width;
         Plan   : Datums.Plan;
@@ -366,7 +366,7 @@ package body Fields is
             return;
         end if;
 
-        Locate (M, Field, Depth, Region, Result);
+        Locate (D, Field, Depth, Region, Result);
 
         if Result /= Ok then
             return;
@@ -381,10 +381,10 @@ package body Fields is
         end if;
 
         --  A field wider than an integer reads as a Buffer.
-        Wide := Count > Word (Width_Bits (M));
+        Wide := Count > Word (Width_Bits (D));
 
         if Wide then
-            New_Bytes (M, Buffer_Kind, Natural ((Count + Bits_Per_Datum_Byte - 1) / Bits_Per_Datum_Byte), Item,
+            New_Bytes (D, Buffer_Kind, Natural ((Count + Bits_Per_Datum_Byte - 1) / Bits_Per_Datum_Byte), Item,
                        Result);
 
             if Result /= Ok then
@@ -393,11 +393,11 @@ package body Fields is
         end if;
 
         for Index in 0 .. Datums.Count (Plan) - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Datums.Valid (Plan) and then Index < Datums.Count (Plan));
+            pragma Loop_Invariant (Data_Valid (D) and then Datums.Valid (Plan) and then Index < Datums.Count (Plan));
 
             Datum := Datums.At_Index (Plan, Index);
             Raw := 0;
-            Transfer (M, Field, Depth, Region, Word (Datum.Offset), Width, False, Raw, Result);
+            Transfer (D, Field, Depth, Region, Word (Datum.Offset), Width, False, Raw, Result);
             exit when Result /= Ok;
 
             Bits := Interfaces.Shift_Right (Raw, Datum.First_Bit)
@@ -412,29 +412,29 @@ package body Fields is
                     if (Interfaces.Shift_Right (Bits, Bit) and 1) = 1
                       and then Word (Datum.Source_Bit) < Word (Natural'Last) - Word (Bit)
                     then
-                        Set_Field_Bit (M, Item.Object, Natural (Datum.Source_Bit) + Bit, True);
+                        Set_Field_Bit (D, Item.Object, Natural (Datum.Source_Bit) + Bit, True);
                     end if;
                 end loop;
             end if;
         end loop;
 
         if Result /= Ok then
-            Drop (M, Item);
+            Drop (D, Item);
         elsif not Wide then
             Item := Integer_Value (Number);
         end if;
     end Read_Unit_At;
 
     procedure Write_Unit_At
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Field  : Object_Id;
          Depth  : Selector_Depth;
          Source : Value;
          Result : in out Status)
     is
-        First  : constant Word := M.Objects.Records (Field).A;
-        Count  : constant Word := M.Objects.Records (Field).B;
-        Flags  : constant Word := M.Objects.Records (Field).C;
+        First  : constant Word := D.Objects.Records (Field).A;
+        Count  : constant Word := D.Objects.Records (Field).B;
+        Flags  : constant Word := D.Objects.Records (Field).C;
         Rule   : constant Datums.Update_Rule := Rule_Of (Flags);
         Region : Geometry;
         Width  : Widths.Access_Width;
@@ -456,7 +456,7 @@ package body Fields is
             return;
         end if;
 
-        Locate (M, Field, Depth, Region, Result);
+        Locate (D, Field, Depth, Region, Result);
 
         if Result /= Ok then
             return;
@@ -471,32 +471,32 @@ package body Fields is
         end if;
 
         for Index in 0 .. Datums.Count (Plan) - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Datums.Valid (Plan) and then Index < Datums.Count (Plan));
+            pragma Loop_Invariant (Data_Valid (D) and then Datums.Valid (Plan) and then Index < Datums.Count (Plan));
 
             Datum := Datums.At_Index (Plan, Index);
             Fresh := Interfaces.Shift_Left
-                (Source_Bits (M, Source, Number, Word (Datum.Source_Bit), Datum.Bits), Datum.First_Bit);
+                (Source_Bits (D, Source, Number, Word (Datum.Source_Bit), Datum.Bits), Datum.First_Bit);
             Old := 0;
 
             if Datums.Needs_Read (Width, Datum.Mask, Rule) then
-                Transfer (M, Field, Depth, Region, Word (Datum.Offset), Width, False, Old, Result);
+                Transfer (D, Field, Depth, Region, Word (Datum.Offset), Width, False, Old, Result);
                 exit when Result /= Ok;
             end if;
 
             Fresh := Datums.Merge (Width, Datum.Mask, Old, Fresh, Rule);
-            Transfer (M, Field, Depth, Region, Word (Datum.Offset), Width, True, Fresh, Result);
+            Transfer (D, Field, Depth, Region, Word (Datum.Offset), Width, True, Fresh, Result);
             exit when Result /= Ok;
         end loop;
     end Write_Unit_At;
 
-    procedure Read_Unit (M : in out Machine; Field : Object_Id; Item : out Value; Result : in out Status) is
+    procedure Read_Unit (D : in out Data_State; Field : Object_Id; Item : out Value; Result : in out Status) is
     begin
-        Read_Unit_At (M, Field, 0, Item, Result);
+        Read_Unit_At (D, Field, 0, Item, Result);
     end Read_Unit;
 
-    procedure Write_Unit (M : in out Machine; Field : Object_Id; Source : Value; Result : in out Status) is
+    procedure Write_Unit (D : in out Data_State; Field : Object_Id; Source : Value; Result : in out Status) is
     begin
-        Write_Unit_At (M, Field, 0, Source, Result);
+        Write_Unit_At (D, Field, 0, Source, Result);
     end Write_Unit;
 
 end Fields;

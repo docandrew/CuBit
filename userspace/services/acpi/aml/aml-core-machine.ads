@@ -159,11 +159,23 @@ package AML.Core.Machine with SPARK_Mode is
 
     type Frame_Stack is array (Frame_Index range 1 .. Call_Depth) of Frame;
 
+    --  The machine's data: objects, names, loaded code, and the settings
+    --  every value operation needs. Value, field and store operations take
+    --  only this part, so they cannot disturb execution state, and callers
+    --  keep every fact about it across them.
+    type Data_State is record
+        Objects : Pool.Pool;
+        Space   : Names.Namespace;
+        Code    : Text.Code_Store;
+        Width   : Integer_Width := Bits_64;
+        Tables  : Object_Index  := No_Object;   --  newest loaded table's handle
+    end record;
+
+    function Data_Valid (D : Data_State) return Boolean is
+        (Pool.Valid (D.Objects));
+
     type Machine is record
-        Objects     : Pool.Pool;
-        Space       : Names.Namespace;
-        Code        : Text.Code_Store;
-        Width       : Integer_Width   := Bits_64;
+        Data        : Data_State;
         Next_Owner  : Names.Owner_Tag := 1;
 
         --  Execution state; empty between evaluations.
@@ -176,7 +188,6 @@ package AML.Core.Machine with SPARK_Mode is
         Position    : Code_Cursor     := 1;
         Span        : Code_Span       := Empty_Span;
         Final       : Value           := Uninitialized_Value;   --  an evaluation's result
-        Tables      : Object_Index    := No_Object;   --  newest loaded table's handle
         Fault       : AML.Opcodes.Opcode := 0;      --  the opcode behind the last Unsupported
     end record;
 
@@ -187,7 +198,7 @@ package AML.Core.Machine with SPARK_Mode is
     --  Every pending operator below the top is waiting on the one above it
     --  for its next operand, so it has room for it.
     function Valid (M : Machine) return Boolean is
-        (Pool.Valid (M.Objects)
+        (Data_Valid (M.Data)
          and then (for all I in 1 .. M.Pending_Top - 1 =>
                        M.Pending (I).Kind = Package_Build
                        or else M.Pending (I).Collected < M.Pending (I).Needed));

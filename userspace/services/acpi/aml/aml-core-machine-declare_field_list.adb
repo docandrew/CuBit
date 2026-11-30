@@ -36,7 +36,7 @@ is
         Next   : Text.Cursor;
         Status : Text.Read_Status;
     begin
-        Text.Read_Field_Bits (M.Code.Data, M.Position, M.Span, Bits, Next, Status);
+        Text.Read_Field_Bits (M.Data.Code.Data, M.Position, M.Span, Bits, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
@@ -55,19 +55,19 @@ is
         Item   : Value;
         Node   : Node_Index;
     begin
-        Pool.Create (M.Objects, Field_Unit_Kind, Object, Done);
+        Pool.Create (M.Data.Objects, Field_Unit_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
             return;
         end if;
 
-        M.Objects.Records (Object).A := Bit;
-        M.Objects.Records (Object).B := Word (Bits);
-        M.Objects.Records (Object).C := Packed_Flags (Current, Form);
-        M.Objects.Records (Object).N1 := First;
-        M.Objects.Records (Object).N2 := Second;
-        M.Objects.Records (Object).Held := Integer_Value (Bank);
+        M.Data.Objects.Records (Object).A := Bit;
+        M.Data.Objects.Records (Object).B := Word (Bits);
+        M.Data.Objects.Records (Object).C := Packed_Flags (Current, Form);
+        M.Data.Objects.Records (Object).N1 := First;
+        M.Data.Objects.Records (Object).N2 := Second;
+        M.Data.Objects.Records (Object).Held := Integer_Value (Bank);
         Item := (Kind => Field_Unit_Kind, Object => Object, others => <>);
         Declare_Node (M, Path, Item, Node, Result);
     end Declare_Unit;
@@ -78,10 +78,10 @@ is
         Access_Type : Word;
         Ignored     : Word;
     begin
-        Read_Data (M.Code.Data, M.Span, M.Position, 1, Access_Type, Result);
+        Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Access_Type, Result);
 
         for I in 1 .. Extra_Bytes loop
-            Read_Data (M.Code.Data, M.Span, M.Position, 1, Ignored, Result);
+            Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Ignored, Result);
         end loop;
 
         Current := (Current and not Access_Type_Mask) or (Access_Type and Access_Type_Mask);
@@ -99,7 +99,7 @@ begin
     for Step in 1 .. Code_Bytes loop
         exit when Result /= Ok or else M.Position > Extent.Last or else not Text.In_Span (M.Position, M.Span);
 
-        Lead := M.Code.Data (M.Position);
+        Lead := M.Data.Code.Data (M.Position);
 
         if Lead = Reserved_Field then
             M.Position := M.Position + 1;
@@ -115,7 +115,7 @@ begin
             Result := Not_Implemented;
             M.Fault := Field_Op;
         else
-            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
+            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
 
             if Result = Ok then
                 Read_Length (Bits);

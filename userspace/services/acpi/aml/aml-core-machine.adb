@@ -60,25 +60,25 @@ package body AML.Core.Machine with SPARK_Mode is
          elsif M.Frame_Top > 0 then M.Frames (M.Frame_Top).Scope
          else Names.Root);
 
-    function Width_Mask (M : Machine) return Word is
-        (if M.Width = Bits_32 then 16#FFFF_FFFF# else Word'Last);
+    function Width_Mask (D : Data_State) return Word is
+        (if D.Width = Bits_32 then 16#FFFF_FFFF# else Word'Last);
 
-    function Width_Bits (M : Machine) return Positive is
-        (if M.Width = Bits_32 then 32 else 64);
+    function Width_Bits (D : Data_State) return Positive is
+        (if D.Width = Bits_32 then 32 else 64);
 
-    function Decode_Width (M : Machine) return AML_Decode.Integer_Width is
-        (if M.Width = Bits_32 then AML_Decode.Bits_32 else AML_Decode.Bits_64);
+    function Decode_Width (D : Data_State) return AML_Decode.Integer_Width is
+        (if D.Width = Bits_32 then AML_Decode.Bits_32 else AML_Decode.Bits_64);
 
     ---------------------------------------------------------------------------
     --  Values
     ---------------------------------------------------------------------------
 
-    procedure Drop (M : in out Machine; Item : in out Value)
-        with Pre => Valid (M), Post => Valid (M) and then Item = Uninitialized_Value
+    procedure Drop (D : in out Data_State; Item : in out Value)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Item = Uninitialized_Value
     is
     begin
         if Is_Pooled (Item) then
-            Pool.Release (M.Objects, Item);
+            Pool.Release (D.Objects, Item);
         else
             Item := Uninitialized_Value;
         end if;
@@ -87,35 +87,35 @@ package body AML.Core.Machine with SPARK_Mode is
     function Is_Bytes (Item : Value) return Boolean is
         (Item.Kind in String_Kind | Buffer_Kind and then Item.Object /= No_Object);
 
-    function Byte_Length (M : Machine; Item : Value) return Natural is
-        (if Is_Bytes (Item) then Pool.Byte_Length (M.Objects, Item.Object) else 0);
+    function Byte_Length (D : Data_State; Item : Value) return Natural is
+        (if Is_Bytes (Item) then Pool.Byte_Length (D.Objects, Item.Object) else 0);
 
-    function Byte_Of (M : Machine; Item : Value; Offset : Natural) return Byte is
-        (Pool.Byte_At (M.Objects.Bytes.Data, M.Objects.Records (Item.Object).Bytes, Offset))
-        with Pre => Is_Bytes (Item) and then Offset < Byte_Length (M, Item);
+    function Byte_Of (D : Data_State; Item : Value; Offset : Natural) return Byte is
+        (Pool.Byte_At (D.Objects.Bytes.Data, D.Objects.Records (Item.Object).Bytes, Offset))
+        with Pre => Is_Bytes (Item) and then Offset < Byte_Length (D, Item);
 
     --  A String's or Buffer's payload: what byte writes and copies take, so
     --  they touch nothing but the byte arena.
-    function Payload (M : Machine; Item : Value) return Pool.Byte_Payload is
-        (M.Objects.Records (Item.Object).Bytes)
+    function Payload (D : Data_State; Item : Value) return Pool.Byte_Payload is
+        (D.Objects.Records (Item.Object).Bytes)
         with Pre  => Is_Bytes (Item),
-             Post => Payload'Result.Length = Byte_Length (M, Item);
+             Post => Payload'Result.Length = Byte_Length (D, Item);
 
-    function Element_Count (M : Machine; Item : Value) return Natural is
+    function Element_Count (D : Data_State; Item : Value) return Natural is
         (if Item.Kind = Package_Kind and then Item.Object /= No_Object
-         then Pool.Element_Count (M.Objects, Item.Object) else 0);
+         then Pool.Element_Count (D.Objects, Item.Object) else 0);
 
     --  A new String or Buffer of Length bytes.
     procedure New_Bytes
-        (M      : in out Machine;
+        (D      : in out Data_State;
          Kind   : Value_Kind;
          Length : Natural;
          Item   : out Value;
          Result : in out Status)
-        with Pre  => Valid (M) and then Kind in String_Kind | Buffer_Kind,
-             Post => Valid (M)
+        with Pre  => Data_Valid (D) and then Kind in String_Kind | Buffer_Kind,
+             Post => Data_Valid (D)
                      and then (if Result = Ok then Is_Bytes (Item) and then Item.Kind = Kind
-                                   and then Byte_Length (M, Item) = Length)
+                                   and then Byte_Length (D, Item) = Length)
     is
         Object : Object_Index;
         Done   : Boolean;
@@ -123,9 +123,9 @@ package body AML.Core.Machine with SPARK_Mode is
         Item := Uninitialized_Value;
 
         if Kind = String_Kind then
-            Pool.Create_String (M.Objects, Length, Object, Done);
+            Pool.Create_String (D.Objects, Length, Object, Done);
         else
-            Pool.Create_Buffer (M.Objects, Length, Object, Done);
+            Pool.Create_Buffer (D.Objects, Length, Object, Done);
         end if;
 
         if Done then
@@ -136,33 +136,33 @@ package body AML.Core.Machine with SPARK_Mode is
     end New_Bytes;
 
     --  An independent copy of a String or Buffer.
-    procedure Copy_Bytes (M : in out Machine; Source : Value; Item : out Value; Result : in out Status)
-        with Pre  => Valid (M) and then Is_Bytes (Source),
-             Post => Valid (M)
+    procedure Copy_Bytes (D : in out Data_State; Source : Value; Item : out Value; Result : in out Status)
+        with Pre  => Data_Valid (D) and then Is_Bytes (Source),
+             Post => Data_Valid (D)
     is
         --  Blocks never move, so the source's payload stays good across the
         --  allocation below.
-        From : constant Pool.Byte_Payload := Payload (M, Source);
+        From : constant Pool.Byte_Payload := Payload (D, Source);
     begin
-        New_Bytes (M, Source.Kind, From.Length, Item, Result);
+        New_Bytes (D, Source.Kind, From.Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M, Item) = From.Length then
-            Pool.Copy_Bytes (M.Objects.Bytes.Data, From, 0, Payload (M, Item), 0, From.Length);
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = From.Length then
+            Pool.Copy_Bytes (D.Objects.Bytes.Data, From, 0, Payload (D, Item), 0, From.Length);
         end if;
     end Copy_Bytes;
 
     --  A new Package whose elements share the source's (each retained).
-    procedure Copy_Package (M : in out Machine; Source : Value; Item : out Value; Result : in out Status)
-        with Pre  => Valid (M) and then Source.Kind = Package_Kind and then Source.Object /= No_Object,
-             Post => Valid (M)
+    procedure Copy_Package (D : in out Data_State; Source : Value; Item : out Value; Result : in out Status)
+        with Pre  => Data_Valid (D) and then Source.Kind = Package_Kind and then Source.Object /= No_Object,
+             Post => Data_Valid (D)
     is
-        Count  : constant Natural := Element_Count (M, Source);
+        Count  : constant Natural := Element_Count (D, Source);
         Object : Object_Index;
         Done   : Boolean;
         Element : Value;
     begin
         Item := Uninitialized_Value;
-        Pool.Create_Package (M.Objects, Count, Object, Done);
+        Pool.Create_Package (D.Objects, Count, Object, Done);
 
         if not Done then
             Result := No_Memory;
@@ -172,35 +172,35 @@ package body AML.Core.Machine with SPARK_Mode is
         Item := (Kind => Package_Kind, Object => Object, others => <>);
 
         for I in 0 .. Count - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Object /= No_Object);
-            exit when I >= Element_Count (M, Source) or else I >= Pool.Element_Count (M.Objects, Object);
-            Element := Pool.Element_At (M.Objects, Source.Object, I);
-            Pool.Retain (M.Objects.Refs, Element);
-            Pool.Put_Element (M.Objects, Object, I, Element);
+            pragma Loop_Invariant (Data_Valid (D) and then Object /= No_Object);
+            exit when I >= Element_Count (D, Source) or else I >= Pool.Element_Count (D.Objects, Object);
+            Element := Pool.Element_At (D.Objects, Source.Object, I);
+            Pool.Retain (D.Objects.Refs, Element);
+            Pool.Put_Element (D.Objects, Object, I, Element);
         end loop;
     end Copy_Package;
 
     --  The Value to keep when storing Source into a Local, Arg or name: a
     --  shared String, Buffer or Package is copied, so later writes through
     --  either holder stay apart; a sole holder's object is simply moved.
-    procedure Own (M : in out Machine; Source : in out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Own (D : in out Data_State; Source : in out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Copy : Value;
     begin
-        if not Is_Pooled (Source) or else M.Objects.Refs (Source.Object) <= 1 then
+        if not Is_Pooled (Source) or else D.Objects.Refs (Source.Object) <= 1 then
             return;
         end if;
 
         if Is_Bytes (Source) then
-            Copy_Bytes (M, Source, Copy, Result);
+            Copy_Bytes (D, Source, Copy, Result);
         elsif Source.Kind = Package_Kind then
-            Copy_Package (M, Source, Copy, Result);
+            Copy_Package (D, Source, Copy, Result);
         else
             return;
         end if;
 
-        Drop (M, Source);
+        Drop (D, Source);
         Source := Copy;
     end Own;
 
@@ -218,7 +218,7 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Implicit conversion to Integer (ACPI 6.5, 19.3.5.7): a String is read
     --  as hexadecimal up to its first non-hex character, a Buffer as its
     --  first bytes, little-endian.
-    procedure To_Integer (M : Machine; Item : Value; Number : out Word; Result : in out Status) is
+    procedure To_Integer (D : Data_State; Item : Value; Number : out Word; Result : in out Status) is
         Digit : Integer;
         Count : Natural;
     begin
@@ -230,70 +230,70 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when String_Kind =>
                 --  At most as many digits as the integer width holds.
-                Count := Natural'Min (Byte_Length (M, Item), Width_Bits (M) / 4);
+                Count := Natural'Min (Byte_Length (D, Item), Width_Bits (D) / 4);
 
                 for I in 0 .. Count - 1 loop
-                    exit when not Is_Bytes (Item) or else I >= Byte_Length (M, Item);
-                    Digit := Hex_Digit (Byte_Of (M, Item, I));
+                    exit when not Is_Bytes (Item) or else I >= Byte_Length (D, Item);
+                    Digit := Hex_Digit (Byte_Of (D, Item, I));
                     exit when Digit < 0;
                     Number := Interfaces.Shift_Left (Number, 4) or Word (Digit);
                 end loop;
 
             when Buffer_Kind =>
-                Count := Natural'Min (Byte_Length (M, Item), Width_Bits (M) / Bits_Per_Byte);
+                Count := Natural'Min (Byte_Length (D, Item), Width_Bits (D) / Bits_Per_Byte);
 
                 for I in reverse 0 .. Count - 1 loop
-                    exit when not Is_Bytes (Item) or else I >= Byte_Length (M, Item);
-                    Number := Interfaces.Shift_Left (Number, Bits_Per_Byte) or Word (Byte_Of (M, Item, I));
+                    exit when not Is_Bytes (Item) or else I >= Byte_Length (D, Item);
+                    Number := Interfaces.Shift_Left (Number, Bits_Per_Byte) or Word (Byte_Of (D, Item, I));
                 end loop;
 
             when others =>
                 Result := AML_Operand_Type;
         end case;
 
-        Number := Number and Width_Mask (M);
+        Number := Number and Width_Mask (D);
     end To_Integer;
 
     --  An integer as AML's implicit String: uppercase hexadecimal, 8 or 16
     --  digits by integer width.
-    procedure Integer_String (M : in out Machine; Number : Word; Item : out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Integer_String (D : in out Data_State; Number : Word; Item : out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
-        Count  : constant Positive := Width_Bits (M) / 4;
+        Count  : constant Positive := Width_Bits (D) / 4;
         Nibble : Word;
     begin
-        New_Bytes (M, String_Kind, Count, Item, Result);
+        New_Bytes (D, String_Kind, Count, Item, Result);
 
-        if Result /= Ok or else not Is_Bytes (Item) or else Byte_Length (M, Item) /= Count then
+        if Result /= Ok or else not Is_Bytes (Item) or else Byte_Length (D, Item) /= Count then
             return;
         end if;
 
         for I in 0 .. Count - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Byte_Length (M, Item) = Count);
+            pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item) and then Byte_Length (D, Item) = Count);
             Nibble := Interfaces.Shift_Right (Number, 4 * (Count - 1 - I)) and 16#F#;
             Pool.Set_Byte
-                (M.Objects.Bytes.Data, Payload (M, Item), I,
+                (D.Objects.Bytes.Data, Payload (D, Item), I,
                  (if Nibble < 10 then Character'Pos ('0') + Byte (Nibble)
                   else Character'Pos ('A') + Byte (Nibble - 10)));
         end loop;
     end Integer_String;
 
     --  An integer as AML's implicit Buffer: 4 or 8 bytes, little-endian.
-    procedure Integer_Buffer (M : in out Machine; Number : Word; Item : out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Integer_Buffer (D : in out Data_State; Number : Word; Item : out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
-        Count : constant Positive := Width_Bits (M) / Bits_Per_Byte;
+        Count : constant Positive := Width_Bits (D) / Bits_Per_Byte;
     begin
-        New_Bytes (M, Buffer_Kind, Count, Item, Result);
+        New_Bytes (D, Buffer_Kind, Count, Item, Result);
 
-        if Result /= Ok or else not Is_Bytes (Item) or else Byte_Length (M, Item) /= Count then
+        if Result /= Ok or else not Is_Bytes (Item) or else Byte_Length (D, Item) /= Count then
             return;
         end if;
 
         for I in 0 .. Count - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Byte_Length (M, Item) = Count);
+            pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item) and then Byte_Length (D, Item) = Count);
             Pool.Set_Byte
-                (M.Objects.Bytes.Data, Payload (M, Item), I,
+                (D.Objects.Bytes.Data, Payload (D, Item), I,
                  Byte (Interfaces.Shift_Right (Number, Bits_Per_Byte * I) and 16#FF#));
         end loop;
     end Integer_Buffer;
@@ -306,47 +306,47 @@ package body AML.Core.Machine with SPARK_Mode is
     package Formats is
 
         --  ToHexString (Integer): "0x" and hex digits, no leading zeros.
-        procedure Hex_Integer (M : in out Machine; Number : Word; Item : out Value; Result : in out Status)
-            with Pre => Valid (M), Post => Valid (M);
+        procedure Hex_Integer (D : in out Data_State; Number : Word; Item : out Value; Result : in out Status)
+            with Pre => Data_Valid (D), Post => Data_Valid (D);
 
         --  ToDecimalString (Integer): decimal digits, no leading zeros.
-        procedure Decimal_Integer (M : in out Machine; Number : Word; Item : out Value; Result : in out Status)
-            with Pre => Valid (M), Post => Valid (M);
+        procedure Decimal_Integer (D : in out Data_State; Number : Word; Item : out Value; Result : in out Status)
+            with Pre => Data_Valid (D), Post => Data_Valid (D);
 
         --  A Buffer as "0xHH" per byte, joined by Separator: a space for the
         --  implicit conversion, a comma for ToHexString.
         procedure Hex_Buffer
-            (M         : in out Machine;
+            (D         : in out Data_State;
              Source    : Value;
              Separator : Byte;
              Item      : out Value;
              Result    : in out Status)
-            with Pre => Valid (M) and then Is_Bytes (Source), Post => Valid (M);
+            with Pre => Data_Valid (D) and then Is_Bytes (Source), Post => Data_Valid (D);
 
         --  ToDecimalString (Buffer): each byte in decimal, joined by commas.
-        procedure Decimal_Buffer (M : in out Machine; Source : Value; Item : out Value; Result : in out Status)
-            with Pre => Valid (M) and then Is_Bytes (Source), Post => Valid (M);
+        procedure Decimal_Buffer (D : in out Data_State; Source : Value; Item : out Value; Result : in out Status)
+            with Pre => Data_Valid (D) and then Is_Bytes (Source), Post => Data_Valid (D);
 
         --  ToString (Buffer, Length): the bytes up to the first zero or
         --  Limit, whichever comes first.
         procedure Buffer_Text
-            (M      : in out Machine;
+            (D      : in out Data_State;
              Source : Value;
              Limit  : Word;
              Item   : out Value;
              Result : in out Status)
-            with Pre => Valid (M) and then Is_Bytes (Source), Post => Valid (M);
+            with Pre => Data_Valid (D) and then Is_Bytes (Source), Post => Data_Valid (D);
 
         --  Mid (Source, Index, Length): up to Length bytes from Index, of
         --  Source's own type; empty if Index is past the end.
         procedure Middle
-            (M      : in out Machine;
+            (D      : in out Data_State;
              Source : Value;
              Index  : Word;
              Length : Word;
              Item   : out Value;
              Result : in out Status)
-            with Pre => Valid (M) and then Is_Bytes (Source), Post => Valid (M);
+            with Pre => Data_Valid (D) and then Is_Bytes (Source), Post => Data_Valid (D);
 
     end Formats;
 
@@ -354,8 +354,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Converts Item in place to Kind (Integer, String or Buffer), taking
     --  over Item's reference.
-    procedure Convert (M : in out Machine; Item : in out Value; Kind : Value_Kind; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Convert (D : in out Data_State; Item : in out Value; Kind : Value_Kind; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Number : Word;
         Output : Value := Uninitialized_Value;
@@ -367,29 +367,29 @@ package body AML.Core.Machine with SPARK_Mode is
 
         case Kind is
             when Integer_Kind =>
-                To_Integer (M, Item, Number, Result);
+                To_Integer (D, Item, Number, Result);
                 Output := Integer_Value (Number);
 
             when String_Kind =>
                 if Item.Kind = Integer_Kind then
-                    Integer_String (M, Item.Number, Output, Result);
+                    Integer_String (D, Item.Number, Output, Result);
                 elsif Is_Bytes (Item) then
                     --  Buffer to String, implicitly: "0xHH 0xHH ...".
-                    Formats.Hex_Buffer (M, Item, Character'Pos (' '), Output, Result);
+                    Formats.Hex_Buffer (D, Item, Character'Pos (' '), Output, Result);
                 else
                     Result := AML_Operand_Type;
                 end if;
 
             when Buffer_Kind =>
                 if Item.Kind = Integer_Kind then
-                    Integer_Buffer (M, Item.Number, Output, Result);
-                elsif Is_Bytes (Item) and then Byte_Length (M, Item) < Natural'Last then
+                    Integer_Buffer (D, Item.Number, Output, Result);
+                elsif Is_Bytes (Item) and then Byte_Length (D, Item) < Natural'Last then
                     --  String to Buffer: the characters, then a zero.
-                    From := Payload (M, Item);
-                    New_Bytes (M, Buffer_Kind, From.Length + 1, Output, Result);
+                    From := Payload (D, Item);
+                    New_Bytes (D, Buffer_Kind, From.Length + 1, Output, Result);
 
-                    if Result = Ok and then Is_Bytes (Output) and then Byte_Length (M, Output) = From.Length + 1 then
-                        Pool.Copy_Bytes (M.Objects.Bytes.Data, From, 0, Payload (M, Output), 0, From.Length);
+                    if Result = Ok and then Is_Bytes (Output) and then Byte_Length (D, Output) = From.Length + 1 then
+                        Pool.Copy_Bytes (D.Objects.Bytes.Data, From, 0, Payload (D, Output), 0, From.Length);
                     end if;
                 else
                     Result := AML_Operand_Type;
@@ -399,7 +399,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Result := AML_Operand_Type;
         end case;
 
-        Drop (M, Item);
+        Drop (D, Item);
         Item := Output;
     end Convert;
 
@@ -414,11 +414,11 @@ package body AML.Core.Machine with SPARK_Mode is
         Node := No_Node;
 
         for Up in 1 .. Path.Ups loop
-            if Start = No_Node or else Names.Parent_Of (M.Space, Start) = No_Node then
+            if Start = No_Node or else Names.Parent_Of (M.Data.Space, Start) = No_Node then
                 return;
             end if;
 
-            Start := Names.Parent_Of (M.Space, Start);
+            Start := Names.Parent_Of (M.Data.Space, Start);
         end loop;
 
         if Start = No_Node then
@@ -428,14 +428,25 @@ package body AML.Core.Machine with SPARK_Mode is
         if Path.Count = 0 then
             Node := Start;
         elsif Path.Count = 1 and then not Path.Absolute and then Path.Ups = 0 then
-            Node := Names.Search (M.Space, Start, Text.Segment (M.Code.Data, Path, 1));
+            Node := Names.Search (M.Data.Space, Start, Text.Segment (M.Data.Code.Data, Path, 1));
         else
-            Node := Start;
+            --  Walk the segments; Current is a node by type, never "none".
+            declare
+                Current : Node_Id := Start;
+                Next    : Node_Index;
+            begin
+                for I in 1 .. Path.Count loop
+                    Next := Names.Child (M.Data.Space, Current, Text.Segment (M.Data.Code.Data, Path, I));
 
-            for I in 1 .. Path.Count loop
-                Node := Names.Child (M.Space, Node, Text.Segment (M.Code.Data, Path, I));
-                exit when Node = No_Node;
-            end loop;
+                    if Next = No_Node then
+                        return;
+                    end if;
+
+                    Current := Next;
+                end loop;
+
+                Node := Current;
+            end;
         end if;
     end Resolve;
 
@@ -457,20 +468,20 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         for Up in 1 .. Path.Ups loop
-            if Start = No_Node or else Names.Parent_Of (M.Space, Start) = No_Node then
+            if Start = No_Node or else Names.Parent_Of (M.Data.Space, Start) = No_Node then
                 return;
             end if;
 
-            Start := Names.Parent_Of (M.Space, Start);
+            Start := Names.Parent_Of (M.Data.Space, Start);
         end loop;
 
         for I in 1 .. Path.Count - 1 loop
             exit when Start = No_Node;
-            Start := Names.Child (M.Space, Start, Text.Segment (M.Code.Data, Path, I));
+            Start := Names.Child (M.Data.Space, Start, Text.Segment (M.Data.Code.Data, Path, I));
         end loop;
 
         Parent := Start;
-        Segment := Text.Segment (M.Code.Data, Path, Path.Count);
+        Segment := Text.Segment (M.Data.Code.Data, Path, Path.Count);
     end Resolve_Parent;
 
     --  The frame (or table) that owns declarations made now.
@@ -494,11 +505,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if Parent = No_Node then
             Result := Not_Found;
-            Drop (M, Item);
+            Drop (M.Data, Item);
             return;
         end if;
 
-        Names.Add (M.Space, Parent, Segment, Item, Owner, Head, Node, Status);
+        Names.Add (M.Data.Space, Parent, Segment, Item, Owner, Head, Node, Status);
 
         case Status is
             when Names.Added =>
@@ -510,11 +521,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Names.Exists =>
                 Result := Already_Exists;
-                Drop (M, Item);
+                Drop (M.Data, Item);
 
             when Names.Full =>
                 Result := No_Memory;
-                Drop (M, Item);
+                Drop (M.Data, Item);
         end case;
     end Declare_Node;
 
@@ -522,36 +533,36 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Buffer fields: Target = the buffer, A = first bit, B = bit count.
     ---------------------------------------------------------------------------
 
-    function Field_Fits (M : Machine; Field : Object_Id) return Boolean is
-        (M.Objects.Records (Field).Target /= No_Object
-         and then M.Objects.Records (Field).A <= Word (Natural'Last)
-         and then M.Objects.Records (Field).B <= Word (Natural'Last)
-         and then M.Objects.Records (Field).A + M.Objects.Records (Field).B
-                  <= Word (Pool.Byte_Length (M.Objects, M.Objects.Records (Field).Target)) * Bits_Per_Byte);
+    function Field_Fits (D : Data_State; Field : Object_Id) return Boolean is
+        (D.Objects.Records (Field).Target /= No_Object
+         and then D.Objects.Records (Field).A <= Word (Natural'Last)
+         and then D.Objects.Records (Field).B <= Word (Natural'Last)
+         and then D.Objects.Records (Field).A + D.Objects.Records (Field).B
+                  <= Word (Pool.Byte_Length (D.Objects, D.Objects.Records (Field).Target)) * Bits_Per_Byte);
 
-    function Field_Bit (M : Machine; Buffer : Object_Id; Bit : Natural) return Boolean is
-        (Bit / Bits_Per_Byte < Pool.Byte_Length (M.Objects, Buffer)
-         and then (Pool.Byte_At (M.Objects.Bytes.Data, M.Objects.Records (Buffer).Bytes, Bit / Bits_Per_Byte)
+    function Field_Bit (D : Data_State; Buffer : Object_Id; Bit : Natural) return Boolean is
+        (Bit / Bits_Per_Byte < Pool.Byte_Length (D.Objects, Buffer)
+         and then (Pool.Byte_At (D.Objects.Bytes.Data, D.Objects.Records (Buffer).Bytes, Bit / Bits_Per_Byte)
                    and Interfaces.Shift_Left (1, Bit mod Bits_Per_Byte)) /= 0);
 
-    procedure Set_Field_Bit (M : in out Machine; Buffer : Object_Id; Bit : Natural; On : Boolean) is
+    procedure Set_Field_Bit (D : in out Data_State; Buffer : Object_Id; Bit : Natural; On : Boolean) is
         Offset : constant Natural := Bit / Bits_Per_Byte;
         Mask   : constant Byte := Interfaces.Shift_Left (1, Bit mod Bits_Per_Byte);
         Datum  : Byte;
     begin
-        if Offset >= Pool.Byte_Length (M.Objects, Buffer) then
+        if Offset >= Pool.Byte_Length (D.Objects, Buffer) then
             return;
         end if;
 
-        Datum := Pool.Byte_At (M.Objects.Bytes.Data, M.Objects.Records (Buffer).Bytes, Offset);
+        Datum := Pool.Byte_At (D.Objects.Bytes.Data, D.Objects.Records (Buffer).Bytes, Offset);
         Datum := (if On then Datum or Mask else Datum and not Mask);
-        Pool.Set_Byte (M.Objects.Bytes.Data, M.Objects.Records (Buffer).Bytes, Offset, Datum);
+        Pool.Set_Byte (D.Objects.Bytes.Data, D.Objects.Records (Buffer).Bytes, Offset, Datum);
     end Set_Field_Bit;
 
     --  A field's value: an Integer if it fits the integer width, else a
     --  Buffer of its bytes.
-    procedure Read_Field (M : in out Machine; Field : Object_Id; Item : out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Read_Field (D : in out Data_State; Field : Object_Id; Item : out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Buffer : Object_Index;
         First  : Natural;
@@ -560,27 +571,27 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         Item := Uninitialized_Value;
 
-        if not Field_Fits (M, Field) then
+        if not Field_Fits (D, Field) then
             Result := AML_Buffer_Limit;
             return;
         end if;
 
-        Buffer := M.Objects.Records (Field).Target;
-        First := Natural (M.Objects.Records (Field).A);
-        Count := Natural (M.Objects.Records (Field).B);
+        Buffer := D.Objects.Records (Field).Target;
+        First := Natural (D.Objects.Records (Field).A);
+        Count := Natural (D.Objects.Records (Field).B);
 
-        if Count <= Width_Bits (M) then
+        if Count <= Width_Bits (D) then
             for I in reverse 0 .. Count - 1 loop
                 Number := Interfaces.Shift_Left (Number, 1)
                     or (if Buffer /= No_Object and then I <= Natural'Last - First
-                          and then Field_Bit (M, Buffer, First + I) then 1 else 0);
+                          and then Field_Bit (D, Buffer, First + I) then 1 else 0);
             end loop;
 
             Item := Integer_Value (Number);
             return;
         end if;
 
-        New_Bytes (M, Buffer_Kind, Count / Bits_Per_Byte + (if Count mod Bits_Per_Byte = 0 then 0 else 1), Item,
+        New_Bytes (D, Buffer_Kind, Count / Bits_Per_Byte + (if Count mod Bits_Per_Byte = 0 then 0 else 1), Item,
                    Result);
 
         if Result /= Ok or else not Is_Bytes (Item) or else Buffer = No_Object then
@@ -588,33 +599,33 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         for I in 0 .. Count - 1 loop
-            pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item));
+            pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item));
             exit when I > Natural'Last - First;
 
-            if Field_Bit (M, Buffer, First + I) then
-                Set_Field_Bit (M, Item.Object, I, True);
+            if Field_Bit (D, Buffer, First + I) then
+                Set_Field_Bit (D, Item.Object, I, True);
             end if;
         end loop;
     end Read_Field;
 
     --  Writes Item (converted to an Integer, or taken as bytes) into a
     --  field, zero-extending or truncating to the field's width.
-    procedure Write_Field (M : in out Machine; Field : Object_Id; Item : Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Write_Field (D : in out Data_State; Field : Object_Id; Item : Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Buffer : Object_Index;
         First  : Natural;
         Count  : Natural;
         Number : Word;
     begin
-        if not Field_Fits (M, Field) then
+        if not Field_Fits (D, Field) then
             Result := AML_Buffer_Limit;
             return;
         end if;
 
-        Buffer := M.Objects.Records (Field).Target;
-        First := Natural (M.Objects.Records (Field).A);
-        Count := Natural (M.Objects.Records (Field).B);
+        Buffer := D.Objects.Records (Field).Target;
+        First := Natural (D.Objects.Records (Field).A);
+        Count := Natural (D.Objects.Records (Field).B);
 
         if Buffer = No_Object then
             return;
@@ -624,16 +635,16 @@ package body AML.Core.Machine with SPARK_Mode is
             for I in 0 .. Count - 1 loop
                 exit when I > Natural'Last - First;
                 Set_Field_Bit
-                    (M, Buffer, First + I,
-                     I / Bits_Per_Byte < Byte_Length (M, Item) and then Field_Bit (M, Item.Object, I));
+                    (D, Buffer, First + I,
+                     I / Bits_Per_Byte < Byte_Length (D, Item) and then Field_Bit (D, Item.Object, I));
             end loop;
         else
-            To_Integer (M, Item, Number, Result);
+            To_Integer (D, Item, Number, Result);
 
             for I in 0 .. Count - 1 loop
                 exit when I > Natural'Last - First;
                 Set_Field_Bit
-                    (M, Buffer, First + I, I < 64 and then (Interfaces.Shift_Right (Number, I) and 1) = 1);
+                    (D, Buffer, First + I, I < 64 and then (Interfaces.Shift_Right (Number, I) and 1) = 1);
             end loop;
         end if;
     end Write_Field;
@@ -668,11 +679,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
     package Fields is
 
-        procedure Read_Unit (M : in out Machine; Field : Object_Id; Item : out Value; Result : in out Status)
-            with Pre => Valid (M), Post => Valid (M);
+        procedure Read_Unit (D : in out Data_State; Field : Object_Id; Item : out Value; Result : in out Status)
+            with Pre => Data_Valid (D), Post => Data_Valid (D);
 
-        procedure Write_Unit (M : in out Machine; Field : Object_Id; Source : Value; Result : in out Status)
-            with Pre => Valid (M), Post => Valid (M);
+        procedure Write_Unit (D : in out Data_State; Field : Object_Id; Source : Value; Result : in out Status)
+            with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     end Fields;
 
@@ -683,8 +694,8 @@ package body AML.Core.Machine with SPARK_Mode is
     ---------------------------------------------------------------------------
 
     --  The value a name evaluates to, owned by the caller.
-    procedure Read_Node (M : in out Machine; Node : Node_Id; Item : out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Read_Node (D : in out Data_State; Node : Node_Id; Item : out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Current : Node_Id := Node;
         Held    : Value;
@@ -692,7 +703,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Item := Uninitialized_Value;
 
         for Hop in 1 .. Alias_Hops loop
-            Held := Names.Value_Of (M.Space, Current);
+            Held := Names.Value_Of (D.Space, Current);
             exit when Held.Kind /= Alias_Kind or else Held.Node = No_Node;
             Current := Held.Node;
         end loop;
@@ -702,14 +713,14 @@ package body AML.Core.Machine with SPARK_Mode is
                 if Held.Object = No_Object then
                     Result := AML_Operand_Type;
                 else
-                    Read_Field (M, Held.Object, Item, Result);
+                    Read_Field (D, Held.Object, Item, Result);
                 end if;
 
             when Field_Unit_Kind =>
                 if Held.Object = No_Object then
                     Result := AML_Operand_Type;
                 else
-                    Fields.Read_Unit (M, Held.Object, Item, Result);
+                    Fields.Read_Unit (D, Held.Object, Item, Result);
                 end if;
 
             when Uninitialized =>
@@ -717,7 +728,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when others =>
                 Item := Held;
-                Pool.Retain (M.Objects.Refs, Item);
+                Pool.Retain (D.Objects.Refs, Item);
         end case;
     end Read_Node;
 
@@ -729,70 +740,70 @@ package body AML.Core.Machine with SPARK_Mode is
     --  and Buffers keep their type, converting the source; a Buffer is
     --  overwritten in place, so fields over it stay valid; a buffer field
     --  is written through; anything else is replaced.
-    procedure Store_To_Node (M : in out Machine; Node : Node_Id; Source : in out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M) and then Source = Uninitialized_Value
+    procedure Store_To_Node (D : in out Data_State; Node : Node_Id; Source : in out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
     is
-        Held   : constant Value := Names.Value_Of (M.Space, Node);
+        Held   : constant Value := Names.Value_Of (D.Space, Node);
         Old    : Value;
         Length : Natural;
     begin
         case Held.Kind is
             when Integer_Kind | String_Kind =>
-                Convert (M, Source, Held.Kind, Result);
-                Own (M, Source, Result);
+                Convert (D, Source, Held.Kind, Result);
+                Own (D, Source, Result);
 
             when Buffer_Kind =>
                 if Is_Bytes (Held) then
                     if Source.Kind = Integer_Kind then
-                        Convert (M, Source, Buffer_Kind, Result);
+                        Convert (D, Source, Buffer_Kind, Result);
                     end if;
 
                     if Result = Ok and then Is_Bytes (Source) then
-                        Length := Natural'Min (Byte_Length (M, Source), Byte_Length (M, Held));
+                        Length := Natural'Min (Byte_Length (D, Source), Byte_Length (D, Held));
 
-                        for I in 0 .. Byte_Length (M, Held) - 1 loop
-                            exit when I >= Byte_Length (M, Held);
+                        for I in 0 .. Byte_Length (D, Held) - 1 loop
+                            exit when I >= Byte_Length (D, Held);
                             Pool.Set_Byte
-                                (M.Objects.Bytes.Data, Payload (M, Held), I,
-                                 (if I < Length and then I < Byte_Length (M, Source)
-                                  then Byte_Of (M, Source, I) else 0));
+                                (D.Objects.Bytes.Data, Payload (D, Held), I,
+                                 (if I < Length and then I < Byte_Length (D, Source)
+                                  then Byte_Of (D, Source, I) else 0));
                         end loop;
                     elsif Result = Ok then
                         Result := AML_Operand_Type;
                     end if;
 
-                    Drop (M, Source);
+                    Drop (D, Source);
                     return;
                 end if;
 
             when Buffer_Field_Kind =>
                 if Held.Object /= No_Object then
-                    Write_Field (M, Held.Object, Source, Result);
+                    Write_Field (D, Held.Object, Source, Result);
                 end if;
 
-                Drop (M, Source);
+                Drop (D, Source);
                 return;
 
             when Field_Unit_Kind =>
                 if Held.Object /= No_Object then
-                    Fields.Write_Unit (M, Held.Object, Source, Result);
+                    Fields.Write_Unit (D, Held.Object, Source, Result);
                 end if;
 
-                Drop (M, Source);
+                Drop (D, Source);
                 return;
 
             when others =>
-                Own (M, Source, Result);
+                Own (D, Source, Result);
         end case;
 
         if Result /= Ok then
-            Drop (M, Source);
+            Drop (D, Source);
             return;
         end if;
 
-        Names.Replace (M.Space, Node, Source, Old);
+        Names.Replace (D.Space, Node, Source, Old);
         Source := Uninitialized_Value;
-        Drop (M, Old);
+        Drop (D, Old);
     end Store_To_Node;
 
     --  Hands a stored value's text to Debug_Output: an Integer in hex, a
@@ -800,36 +811,36 @@ package body AML.Core.Machine with SPARK_Mode is
     Debug_Text_Limit : constant := 4_096;
 
     --  The characters of a String or Buffer, up to Debug_Text_Limit.
-    function Text_Of (M : Machine; Item : Value) return String
+    function Text_Of (D : Data_State; Item : Value) return String
         with Pre => Is_Bytes (Item)
     is
-        Length : constant Natural := Natural'Min (Byte_Length (M, Item), Debug_Text_Limit);
+        Length : constant Natural := Natural'Min (Byte_Length (D, Item), Debug_Text_Limit);
         Text   : String (1 .. Length) := [others => ' '];
     begin
         for I in Text'Range loop
-            Text (I) := Character'Val (Byte_Of (M, Item, I - 1));
+            Text (I) := Character'Val (Byte_Of (D, Item, I - 1));
         end loop;
 
         return Text;
     end Text_Of;
 
-    procedure Show_Debug (M : in out Machine; Item : Value)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Show_Debug (D : in out Data_State; Item : Value)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Shown   : Value := Uninitialized_Value;
         Outcome : Status := Ok;
     begin
         case Item.Kind is
             when Integer_Kind =>
-                Formats.Hex_Integer (M, Item.Number, Shown, Outcome);
+                Formats.Hex_Integer (D, Item.Number, Shown, Outcome);
 
             when String_Kind =>
                 Shown := Item;
-                Pool.Retain (M.Objects.Refs, Shown);
+                Pool.Retain (D.Objects.Refs, Shown);
 
             when Buffer_Kind =>
                 if Is_Bytes (Item) then
-                    Formats.Hex_Buffer (M, Item, Character'Pos (' '), Shown, Outcome);
+                    Formats.Hex_Buffer (D, Item, Character'Pos (' '), Shown, Outcome);
                 end if;
 
             when others =>
@@ -842,10 +853,10 @@ package body AML.Core.Machine with SPARK_Mode is
         end case;
 
         if Outcome = Ok and then Is_Bytes (Shown) then
-            Debug_Output (Text_Of (M, Shown));
+            Debug_Output (Text_Of (D, Shown));
         end if;
 
-        Drop (M, Shown);
+        Drop (D, Shown);
     end Show_Debug;
 
     --  Stores Source (whose reference this takes) into a Target operand.
@@ -859,44 +870,44 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         case Target.Kind is
             when No_Target =>
-                Drop (M, Source);
+                Drop (M.Data, Source);
 
             when Debug_Kind =>
-                Show_Debug (M, Source);
-                Drop (M, Source);
+                Show_Debug (M.Data, Source);
+                Drop (M.Data, Source);
 
             when Local_Slot =>
                 if M.Frame_Top = 0 or else Target.Number > Word (Local_Number'Last) then
                     Result := AML_Operand_Type;
-                    Drop (M, Source);
+                    Drop (M.Data, Source);
                     return;
                 end if;
 
-                Own (M, Source, Result);
+                Own (M.Data, Source, Result);
                 Old := M.Frames (M.Frame_Top).Locals (Local_Number (Target.Number));
                 M.Frames (M.Frame_Top).Locals (Local_Number (Target.Number)) := Source;
                 Source := Uninitialized_Value;
-                Drop (M, Old);
+                Drop (M.Data, Old);
 
             when Arg_Slot =>
                 if M.Frame_Top = 0 or else Target.Number > Word (Arg_Number'Last) then
                     Result := AML_Operand_Type;
-                    Drop (M, Source);
+                    Drop (M.Data, Source);
                     return;
                 end if;
 
-                Own (M, Source, Result);
+                Own (M.Data, Source, Result);
                 Old := M.Frames (M.Frame_Top).Args (Arg_Number (Target.Number));
                 M.Frames (M.Frame_Top).Args (Arg_Number (Target.Number)) := Source;
                 Source := Uninitialized_Value;
-                Drop (M, Old);
+                Drop (M.Data, Old);
 
             when Name_Target =>
                 if Target.Node = No_Node then
                     Result := Not_Found;
-                    Drop (M, Source);
+                    Drop (M.Data, Source);
                 else
-                    Store_To_Node (M, Target.Node, Source, Result);
+                    Store_To_Node (M.Data, Target.Node, Source, Result);
                 end if;
 
             when Reference_Kind =>
@@ -906,63 +917,70 @@ package body AML.Core.Machine with SPARK_Mode is
                     --  A plain reference to a named object.
                     if Target.Node = No_Node then
                         Result := AML_Operand_Type;
-                        Drop (M, Source);
+                        Drop (M.Data, Source);
                     else
-                        Store_To_Node (M, Target.Node, Source, Result);
+                        Store_To_Node (M.Data, Target.Node, Source, Result);
                     end if;
 
                     return;
                 end if;
 
-                Index := (if M.Objects.Records (Ref).A <= Word (Natural'Last)
-                          then Natural (M.Objects.Records (Ref).A) else Natural'Last);
+                Index := (if M.Data.Objects.Records (Ref).A <= Word (Natural'Last)
+                          then Natural (M.Data.Objects.Records (Ref).A) else Natural'Last);
 
-                case M.Objects.Records (Ref).Class is
+                case M.Data.Objects.Records (Ref).Class is
                     when Pool.Element_Reference =>
-                        if M.Objects.Records (Ref).Target /= No_Object
-                          and then Index < Pool.Element_Count (M.Objects, M.Objects.Records (Ref).Target)
-                        then
-                            Own (M, Source, Result);
-                            Pool.Put_Element (M.Objects, M.Objects.Records (Ref).Target, Index, Source);
-                        else
-                            Result := AML_Buffer_Limit;
-                        end if;
+                        --  Copy first: copying can allocate, and the index is
+                        --  checked against the package as it is when stored.
+                        Own (M.Data, Source, Result);
+
+                        declare
+                            Package_Object : constant Object_Index := M.Data.Objects.Records (Ref).Target;
+                        begin
+                            if Package_Object /= No_Object
+                              and then Index < Pool.Element_Count (M.Data.Objects, Package_Object)
+                            then
+                                Pool.Put_Element (M.Data.Objects, Package_Object, Index, Source);
+                            else
+                                Result := AML_Package_Limit;
+                            end if;
+                        end;
 
                     when Pool.Byte_Reference =>
-                        To_Integer (M, Source, Number, Result);
+                        To_Integer (M.Data, Source, Number, Result);
 
-                        if M.Objects.Records (Ref).Target /= No_Object
-                          and then Index < Pool.Byte_Length (M.Objects, M.Objects.Records (Ref).Target)
+                        if M.Data.Objects.Records (Ref).Target /= No_Object
+                          and then Index < Pool.Byte_Length (M.Data.Objects, M.Data.Objects.Records (Ref).Target)
                         then
                             Pool.Set_Byte
-                                (M.Objects.Bytes.Data,
-                                 M.Objects.Records (M.Objects.Records (Ref).Target).Bytes, Index,
+                                (M.Data.Objects.Bytes.Data,
+                                 M.Data.Objects.Records (M.Data.Objects.Records (Ref).Target).Bytes, Index,
                                  Byte (Number and 16#FF#));
                         else
                             Result := AML_Buffer_Limit;
                         end if;
 
                     when Pool.Named_Reference =>
-                        if M.Objects.Records (Ref).N1 = No_Node then
+                        if M.Data.Objects.Records (Ref).N1 = No_Node then
                             Result := AML_Operand_Type;
                         else
-                            Store_To_Node (M, M.Objects.Records (Ref).N1, Source, Result);
+                            Store_To_Node (M.Data, M.Data.Objects.Records (Ref).N1, Source, Result);
                         end if;
 
                     when Pool.Value_Reference =>
                         --  RefOf (LocalX/ArgX): the reference now holds Source.
-                        Own (M, Source, Result);
-                        Old := M.Objects.Records (Ref).Held;
-                        M.Objects.Records (Ref).Held := Source;
+                        Own (M.Data, Source, Result);
+                        Old := M.Data.Objects.Records (Ref).Held;
+                        M.Data.Objects.Records (Ref).Held := Source;
                         Source := Uninitialized_Value;
-                        Drop (M, Old);
+                        Drop (M.Data, Old);
                 end case;
 
-                Drop (M, Source);
+                Drop (M.Data, Source);
 
             when others =>
                 Result := AML_Operand_Type;
-                Drop (M, Source);
+                Drop (M.Data, Source);
         end case;
     end Store_To;
 
@@ -989,19 +1007,19 @@ package body AML.Core.Machine with SPARK_Mode is
                 if Item.Kind = Uninitialized then
                     Result := (if Target.Kind = Arg_Slot then AML_Uninitialized_Arg else AML_Uninitialized_Local);
                 else
-                    Pool.Retain (M.Objects.Refs, Item);
+                    Pool.Retain (M.Data.Objects.Refs, Item);
                 end if;
 
             when Name_Target =>
                 if Target.Node = No_Node then
                     Result := Not_Found;
                 else
-                    Read_Node (M, Target.Node, Item, Result);
+                    Read_Node (M.Data, Target.Node, Item, Result);
                 end if;
 
             when others =>
                 Item := Target;
-                Pool.Retain (M.Objects.Refs, Item);
+                Pool.Retain (M.Data.Objects.Refs, Item);
         end case;
     end Read_Target;
 
@@ -1026,11 +1044,11 @@ package body AML.Core.Machine with SPARK_Mode is
             if M.Frame_Top = 0 then
                 Old := M.Final;
                 M.Final := Uninitialized_Value;
-                Drop (M, Old);
+                Drop (M.Data, Old);
                 M.Final := Item;
                 Item := Uninitialized_Value;
             else
-                Drop (M, Item);
+                Drop (M.Data, Item);
             end if;
 
             return;
@@ -1040,11 +1058,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if M.Pending (Top).Kind = Package_Build then
             if M.Pending (Top).Built /= No_Object
-              and then M.Pending (Top).Filled < Pool.Element_Count (M.Objects, M.Pending (Top).Built)
+              and then M.Pending (Top).Filled < Pool.Element_Count (M.Data.Objects, M.Pending (Top).Built)
             then
-                Pool.Put_Element (M.Objects, M.Pending (Top).Built, M.Pending (Top).Filled, Item);
+                Pool.Put_Element (M.Data.Objects, M.Pending (Top).Built, M.Pending (Top).Filled, Item);
             else
-                Drop (M, Item);
+                Drop (M.Data, Item);
             end if;
 
             if M.Pending (Top).Filled < Natural'Last then
@@ -1086,11 +1104,11 @@ package body AML.Core.Machine with SPARK_Mode is
         for I in Operand_Slot loop
             Item := M.Pending (Top).Operands (I);
             M.Pending (Top).Operands (I) := Uninitialized_Value;
-            Drop (M, Item);
+            Drop (M.Data, Item);
         end loop;
 
         Item := (Kind => Package_Kind, Object => M.Pending (Top).Built, others => <>);
-        Drop (M, Item);
+        Drop (M.Data, Item);
         M.Pending (Top) := (others => <>);
         M.Pending_Top := Top - 1;
     end Pop_Pending;
@@ -1136,20 +1154,20 @@ package body AML.Core.Machine with SPARK_Mode is
         for I in Arg_Number loop
             Item := M.Frames (Top).Args (I);
             M.Frames (Top).Args (I) := Uninitialized_Value;
-            Drop (M, Item);
+            Drop (M.Data, Item);
         end loop;
 
         for I in Local_Number loop
             Item := M.Frames (Top).Locals (I);
             M.Frames (Top).Locals (I) := Uninitialized_Value;
-            Drop (M, Item);
+            Drop (M.Data, Item);
         end loop;
 
         if M.Frames (Top).Temporary then
             for Step in 1 .. Node_Count loop
-                Names.Remove_Newest (M.Space, Head, Item, Removed);
+                Names.Remove_Newest (M.Data.Space, Head, Item, Removed);
                 exit when not Removed;
-                Drop (M, Item);
+                Drop (M.Data, Item);
             end loop;
         end if;
 
@@ -1183,20 +1201,20 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Held := Names.Value_Of (M.Space, Method);
+        Held := Names.Value_Of (M.Data.Space, Method);
 
         if Held.Kind /= Method_Kind or else Held.Object = No_Object
-          or else M.Objects.Records (Held.Object).B > Word (Code_Bytes + 1)
-          or else M.Objects.Records (Held.Object).C > Word (Code_Bytes)
-          or else M.Objects.Records (Held.Object).B = 0
-          or else M.Objects.Records (Held.Object).C + 1 < M.Objects.Records (Held.Object).B
+          or else M.Data.Objects.Records (Held.Object).B > Word (Code_Bytes + 1)
+          or else M.Data.Objects.Records (Held.Object).C > Word (Code_Bytes)
+          or else M.Data.Objects.Records (Held.Object).B = 0
+          or else M.Data.Objects.Records (Held.Object).C + 1 < M.Data.Objects.Records (Held.Object).B
         then
             Result := AML_Operand_Type;
             return;
         end if;
 
-        Body_Of := (First => Code_Cursor (M.Objects.Records (Held.Object).B),
-                    Last  => Code_Index (M.Objects.Records (Held.Object).C));
+        Body_Of := (First => Code_Cursor (M.Data.Objects.Records (Held.Object).B),
+                    Last  => Code_Index (M.Data.Objects.Records (Held.Object).C));
 
         Callee :=
             (Method       => Method,
@@ -1235,7 +1253,7 @@ package body AML.Core.Machine with SPARK_Mode is
     is
     begin
         if M.Frame_Top = 0 then
-            Drop (M, Item);
+            Drop (M.Data, Item);
             return;
         end if;
 
@@ -1254,7 +1272,7 @@ package body AML.Core.Machine with SPARK_Mode is
             Push_Result (M, Item);
         else
             --  Module-level code finishing.
-            Drop (M, Item);
+            Drop (M.Data, Item);
             pragma Unreferenced (Result);
         end if;
     end Return_From;
@@ -1286,13 +1304,13 @@ package body AML.Core.Machine with SPARK_Mode is
     ---------------------------------------------------------------------------
 
     function Next_Byte_Is (M : Machine; Datum : Byte) return Boolean is
-        (Text.In_Span (M.Position, M.Span) and then M.Code.Data (M.Position) = Datum);
+        (Text.In_Span (M.Position, M.Span) and then M.Data.Code.Data (M.Position) = Datum);
 
     --  Position holds the two-byte Debug opcode.
     function Next_Is_Debug (M : Machine) return Boolean is
         (Text.In_Span (M.Position, M.Span)
          and then M.Position < M.Span.Last
-         and then M.Code.Data (M.Position + 1) = Byte (Debug_Op - Extended));
+         and then M.Data.Code.Data (M.Position + 1) = Byte (Debug_Op - Extended));
 
     --  Readers of the code at Position. Each takes only the code, the span
     --  it may read and the position it advances, so a caller keeps every
@@ -1365,7 +1383,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Length    : Natural;
     begin
         Item := Uninitialized_Value;
-        Text.Read_String (M.Code.Data, M.Position, M.Span, Text_Span, Next, Status);
+        Text.Read_String (M.Data.Code.Data, M.Position, M.Span, Text_Span, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
@@ -1374,12 +1392,13 @@ package body AML.Core.Machine with SPARK_Mode is
 
         M.Position := Next;
         Length := Text_Span.Last - Text_Span.First + 1;
-        New_Bytes (M, String_Kind, Length, Item, Result);
+        New_Bytes (M.Data, String_Kind, Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M, Item) = Length then
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M.Data, Item) = Length then
             for I in 0 .. Length - 1 loop
-                pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Byte_Length (M, Item) = Length);
-                Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), I, M.Code.Data (Text_Span.First + I));
+                pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Byte_Length (M.Data, Item) = Length);
+                Pool.Set_Byte
+                    (M.Data.Objects.Bytes.Data, Payload (M.Data, Item), I, M.Data.Code.Data (Text_Span.First + I));
             end loop;
         end if;
     end Read_String_Literal;
@@ -1410,10 +1429,10 @@ package body AML.Core.Machine with SPARK_Mode is
         Object : Object_Index;
         Done   : Boolean;
     begin
-        if Text.In_Span (M.Position, M.Span) and then Text.Starts_Name (M.Code.Data (M.Position))
-          and then M.Code.Data (M.Position) /= 0
+        if Text.In_Span (M.Position, M.Span) and then Text.Starts_Name (M.Data.Code.Data (M.Position))
+          and then M.Data.Code.Data (M.Position) /= 0
         then
-            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
+            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
 
             if Result /= Ok then
                 return;
@@ -1426,18 +1445,18 @@ package body AML.Core.Machine with SPARK_Mode is
                 return;
             end if;
 
-            Held := Names.Value_Of (M.Space, Node);
+            Held := Names.Value_Of (M.Data.Space, Node);
 
             if Held.Kind = Method_Kind and then Held.Object /= No_Object then
                 Push_Pending
                     (M,
                      (Kind   => Invocation,
-                      Needed => Operand_Count (M.Objects.Records (Held.Object).A and Method_Arg_Mask),
+                      Needed => Operand_Count (M.Data.Objects.Records (Held.Object).A and Method_Arg_Mask),
                       Method => Node,
                       others => <>),
                      Result);
             else
-                Read_Node (M, Node, Item, Result);
+                Read_Node (M.Data, Node, Item, Result);
 
                 if Result = Ok then
                     Push_Result (M, Item);
@@ -1447,7 +1466,7 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Text.Read_Opcode (M.Code.Data, M.Position, M.Span, Op, Next, Status);
+        Text.Read_Opcode (M.Data.Code.Data, M.Position, M.Span, Op, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
@@ -1464,18 +1483,18 @@ package body AML.Core.Machine with SPARK_Mode is
                 Item := Integer_Value (1);
 
             when Ones_Op =>
-                Item := Integer_Value (Width_Mask (M));
+                Item := Integer_Value (Width_Mask (M.Data));
 
             when Byte_Prefix | Word_Prefix | DWord_Prefix | QWord_Prefix =>
                 Read_Data
-                    (M.Code.Data, M.Span, M.Position,
+                    (M.Data.Code.Data, M.Span, M.Position,
                      (case Op is
                          when Byte_Prefix => 1,
                          when Word_Prefix => 2,
                          when DWord_Prefix => 4,
                          when others => 8),
                      Number, Result);
-                Item := Integer_Value (Number and Width_Mask (M));
+                Item := Integer_Value (Number and Width_Mask (M.Data));
 
             when String_Prefix =>
                 Read_String_Literal (M, Item, Result);
@@ -1493,7 +1512,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     return;
                 end if;
 
-                Pool.Retain (M.Objects.Refs, Item);
+                Pool.Retain (M.Data.Objects.Refs, Item);
 
             when Arg0_Op .. Arg6_Op =>
                 if M.Frame_Top = 0 then
@@ -1508,7 +1527,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     return;
                 end if;
 
-                Pool.Retain (M.Objects.Refs, Item);
+                Pool.Retain (M.Data.Objects.Refs, Item);
 
             when Revision_Op =>
                 Item := Integer_Value (Interpreter_Revision);
@@ -1520,7 +1539,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Item := Debug_Value;
 
             when Buffer_Op =>
-                Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
+                Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
 
                 if Result = Ok then
                     Push_Pending (M, (Kind => Operator, Op => Buffer_Op, Needed => 1, Extent => Extent, others => <>),
@@ -1530,17 +1549,17 @@ package body AML.Core.Machine with SPARK_Mode is
                 return;
 
             when Package_Op =>
-                Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
+                Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
 
                 if Result = Ok then
-                    Read_Data (M.Code.Data, M.Span, M.Position, 1, Count, Result);
+                    Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Count, Result);
                 end if;
 
                 if Result /= Ok then
                     return;
                 end if;
 
-                Pool.Create_Package (M.Objects, Natural (Count), Object, Done);
+                Pool.Create_Package (M.Data.Objects, Natural (Count), Object, Done);
 
                 if not Done then
                     Result := No_Memory;
@@ -1552,13 +1571,13 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if Result /= Ok then
                     Item := (Kind => Package_Kind, Object => Object, others => <>);
-                    Drop (M, Item);
+                    Drop (M.Data, Item);
                 end if;
 
                 return;
 
             when Var_Package_Op =>
-                Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
+                Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
 
                 if Result = Ok then
                     Push_Pending
@@ -1583,7 +1602,7 @@ package body AML.Core.Machine with SPARK_Mode is
         if Result = Ok then
             Push_Result (M, Item);
         else
-            Drop (M, Item);
+            Drop (M.Data, Item);
         end if;
     end Begin_Term;
 
@@ -1605,14 +1624,14 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Lead := M.Code.Data (M.Position);
+        Lead := M.Data.Code.Data (M.Position);
 
         if Lead = 0 then
             --  NullName: no target.
             M.Position := M.Position + 1;
             Item := (Kind => No_Target, others => <>);
         elsif Text.Starts_Name (Lead) then
-            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
+            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
 
             if Result /= Ok then
                 return;
@@ -1620,7 +1639,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             Resolve (M, Path, Node);
 
-            if Node /= No_Node and then Names.Value_Of (M.Space, Node).Kind = Method_Kind then
+            if Node /= No_Node and then Names.Value_Of (M.Data.Space, Node).Kind = Method_Kind then
                 --  A method call used as a reference (ACPI's UserTermObj).
                 Item := (Kind => Name_Target, Node => Node, others => <>);
             elsif Node = No_Node and then M.Pending (M.Pending_Top).Op = Cond_Ref_Of_Op then
@@ -1666,7 +1685,7 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Text.Read_Name (M.Code.Data, Code_Cursor (Item.Number), M.Span, Path, Next, Status);
+        Text.Read_Name (M.Data.Code.Data, Code_Cursor (Item.Number), M.Span, Path, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
@@ -1700,7 +1719,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Begin_Target (M, Class, Result);
 
             when Name_String =>
-                Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
+                Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
 
                 if Result = Ok then
                     Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
@@ -1709,7 +1728,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Byte_Data | Word_Data | DWord_Data =>
                 Read_Data
-                    (M.Code.Data, M.Span, M.Position,
+                    (M.Data.Code.Data, M.Span, M.Position,
                      (case Class is when Byte_Data => 1, when Word_Data => 2, when others => 4), Number, Result);
 
                 if Result = Ok then
@@ -1731,10 +1750,10 @@ package body AML.Core.Machine with SPARK_Mode is
         Node : Node_Index;
         Item : Value;
     begin
-        if Text.In_Span (M.Position, M.Span) and then M.Code.Data (M.Position) /= 0
-          and then Text.Starts_Name (M.Code.Data (M.Position))
+        if Text.In_Span (M.Position, M.Span) and then M.Data.Code.Data (M.Position) /= 0
+          and then Text.Starts_Name (M.Data.Code.Data (M.Position))
         then
-            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
+            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
 
             if Result = Ok then
                 Resolve (M, Path, Node);
@@ -1802,7 +1821,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 --  A taken If skips its Else.
                 if Next_Byte_Is (M, Byte (Else_Op)) then
                     M.Position := M.Position + 1;
-                    Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
+                    Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
 
                     if Result = Ok then
                         M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
@@ -1967,7 +1986,7 @@ package body AML.Core.Machine with SPARK_Mode is
             with Pre => Name'Length = 4
         is
         begin
-            Names.Add (M.Space, Names.Root, Segment_Of (Name), Held, Names.No_Owner, Head, Node, Added);
+            Names.Add (M.Data.Space, Names.Root, Segment_Of (Name), Held, Names.No_Owner, Head, Node, Added);
         end Add;
 
     begin
@@ -1978,20 +1997,20 @@ package body AML.Core.Machine with SPARK_Mode is
         Add ("_TZ_", (Kind => Device_Kind, others => <>));
         Add ("_REV", Integer_Value (Supported_Revision));
 
-        Pool.Create (M.Objects, Mutex_Kind, Object, Done);
+        Pool.Create (M.Data.Objects, Mutex_Kind, Object, Done);
 
         if Done then
             Add ("_GL_", (Kind => Mutex_Kind, Object => Object, others => <>));
         end if;
 
-        New_Bytes (M, String_Kind, Operating_System_Name'Length, Item, Result);
+        New_Bytes (M.Data, String_Kind, Operating_System_Name'Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M, Item) = Operating_System_Name'Length then
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M.Data, Item) = Operating_System_Name'Length then
             for I in 0 .. Operating_System_Name'Length - 1 loop
                 pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item)
-                                       and then Byte_Length (M, Item) = Operating_System_Name'Length);
+                                       and then Byte_Length (M.Data, Item) = Operating_System_Name'Length);
                 Pool.Set_Byte
-                    (M.Objects.Bytes.Data, Payload (M, Item), I,
+                    (M.Data.Objects.Bytes.Data, Payload (M.Data, Item), I,
                      Character'Pos (Operating_System_Name (Operating_System_Name'First + I)));
             end loop;
 
@@ -2001,8 +2020,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
     procedure Initialize (M : in out Machine) is
     begin
-        Names.Initialize (M.Space);
-        M.Width := Bits_64;
+        Names.Initialize (M.Data.Space);
+        M.Data.Width := Bits_64;
         M.Next_Owner := 1;
         M.Pending_Top := 0;
         M.Block_Top := 0;
@@ -2026,20 +2045,20 @@ package body AML.Core.Machine with SPARK_Mode is
         Object : Object_Index;
         Done   : Boolean;
     begin
-        Pool.Create (M.Objects, Table_Handle_Kind, Object, Done);
+        Pool.Create (M.Data.Objects, Table_Handle_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
             return;
         end if;
 
-        M.Objects.Records (Object).A :=
+        M.Data.Objects.Records (Object).A :=
             Word (Signature (1)) or Interfaces.Shift_Left (Word (Signature (2)), 8)
             or Interfaces.Shift_Left (Word (Signature (3)), 16) or Interfaces.Shift_Left (Word (Signature (4)), 24);
-        M.Objects.Records (Object).B := Word (Span.First);
-        M.Objects.Records (Object).C := (if Span.Last >= Span.First then Word (Span.Last - Span.First + 1) else 0);
-        M.Objects.Records (Object).Target := M.Tables;
-        M.Tables := Object;
+        M.Data.Objects.Records (Object).B := Word (Span.First);
+        M.Data.Objects.Records (Object).C := (if Span.Last >= Span.First then Word (Span.Last - Span.First + 1) else 0);
+        M.Data.Objects.Records (Object).Target := M.Data.Tables;
+        M.Data.Tables := Object;
     end Register_Table;
 
     procedure Load_Table
@@ -2069,7 +2088,7 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Text.Append (M.Code, Table (1 .. Length), Span, Done);
+        Text.Append (M.Data.Code, Table (1 .. Length), Span, Done);
 
         if not Done then
             Result := No_Memory;
@@ -2077,7 +2096,7 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         if M.Next_Owner = 1 then
-            M.Width := (if Table (Revision_Offset + 1) < Wide_Revision then Bits_32 else Bits_64);
+            M.Data.Width := (if Table (Revision_Offset + 1) < Wide_Revision then Bits_32 else Bits_64);
         end if;
 
         Register_Table (M, Table (1 .. Signature_Bytes), Span, Result);
@@ -2117,7 +2136,7 @@ package body AML.Core.Machine with SPARK_Mode is
          Item   : out Value;
          Result : out Status)
     is
-        Held    : constant Value := Names.Value_Of (M.Space, Node);
+        Held    : constant Value := Names.Value_Of (M.Data.Space, Node);
         Call_Of : Pending_Operator;
         Needed  : Operand_Count;
     begin
@@ -2125,23 +2144,23 @@ package body AML.Core.Machine with SPARK_Mode is
         Item := Uninitialized_Value;
 
         if Held.Kind /= Method_Kind or else Held.Object = No_Object then
-            Read_Node (M, Node, Item, Result);
+            Read_Node (M.Data, Node, Item, Result);
             return;
         end if;
 
-        Needed := Operand_Count (M.Objects.Records (Held.Object).A and Method_Arg_Mask);
+        Needed := Operand_Count (M.Data.Objects.Records (Held.Object).A and Method_Arg_Mask);
         Call_Of := (Kind => Invocation, Method => Node, Needed => Needed, Collected => Needed, others => <>);
 
         for I in 1 .. Needed loop
             if I <= Count then
                 Call_Of.Operands (I) := Args (I - 1);
-                Pool.Retain (M.Objects.Refs, Call_Of.Operands (I));
+                Pool.Retain (M.Data.Objects.Refs, Call_Of.Operands (I));
             end if;
         end loop;
 
         Item := M.Final;
         M.Final := Uninitialized_Value;
-        Drop (M, Item);
+        Drop (M.Data, Item);
         Push_Pending (M, Call_Of, Result);
 
         if Result = Ok then
@@ -2154,7 +2173,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
     procedure Release (M : in out Machine; Item : in out Value) is
     begin
-        Drop (M, Item);
+        Drop (M.Data, Item);
     end Release;
 
     function Find (M : Machine; Path : Segment_List) return Node_Index is
@@ -2162,7 +2181,7 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         for Segment of Path loop
             exit when Node = No_Node;
-            Node := Names.Child (M.Space, Node, Segment);
+            Node := Names.Child (M.Data.Space, Node, Segment);
         end loop;
 
         return (if Node = Names.Root then No_Node else Node);
