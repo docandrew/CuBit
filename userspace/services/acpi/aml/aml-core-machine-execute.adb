@@ -1408,12 +1408,12 @@ begin
                 Pool.Create_Package (M.Data.Objects, Natural (Left), Object, Done);
 
                 if Done then
-                    --  Now collect the elements, like Package.
-                    Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
-                    Push_Pending
-                        (M.Pending, M.Started, M.Pending_Top,
-                         (Kind => Package_Build, Op => Var_Package_Op, Built => Object,
-                                      Extent => Extent, others => <>), Result);
+                    --  Now collect the elements, like Package: the operator
+                    --  becomes the package's builder in place. Its operands
+                    --  were moved to Ops, so it holds nothing to release, and
+                    --  the stacks' shape does not change.
+                    M.Pending (M.Pending_Top) :=
+                        (Kind => Package_Build, Op => Var_Package_Op, Built => Object, Extent => Extent, others => <>);
                     pragma Warnings
                         (GNATprove, Off, "* is set by * but not used after the call",
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
@@ -1549,6 +1549,7 @@ begin
     Drop (M.Data, C);
     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+    pragma Assert (Valid (M));   --  proof step
 
     if Result = Ok and then Produces then
         pragma Warnings
@@ -1556,11 +1557,13 @@ begin
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        pragma Assert (Valid (M));   --  proof step
     else
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (M.Data, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        pragma Assert (Valid (M));   --  proof step
     end if;
 end Execute;
