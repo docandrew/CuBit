@@ -78,6 +78,16 @@ package AML.Core with SPARK_Mode is
     function Is_Missing (Item : Value) return Boolean is
         (Item.Kind = Uninitialized and then Item.Number = Missing_Marker);
 
+    --  An operand whose own reading failed (an uninitialized Local, say) and
+    --  was handled: the operator that waited for it does not run, and is not
+    --  reported again, as ACPICA fails the operator once while resolving its
+    --  operands (hosted \_ERR routing only).
+    Failed_Marker : constant Word := 16#4641_494C#;   --  "FAIL"
+    Failed_Value  : constant Value := (Kind => Uninitialized, Number => Failed_Marker, others => <>);
+
+    function Is_Failed (Item : Value) return Boolean is
+        (Item.Kind = Uninitialized and then Item.Number = Failed_Marker);
+
     function Integer_Value (Number : Word) return Value is
         (Kind => Integer_Kind, Number => Number, others => <>);
 

@@ -290,7 +290,11 @@ package body AML.Core.Machine with SPARK_Mode is
                 end loop;
 
             when others =>
-                Result := AML_Operand_Type;
+                --  The first failure stands: an operand read that already
+                --  failed is not reported again as a type error.
+                if Result = Ok then
+                    Result := AML_Operand_Type;
+                end if;
         end case;
 
         Number := Number and Width_Mask (D);
@@ -2637,7 +2641,7 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Handler waits for \_ERR's answer on top of whatever waited for the
     --  failed operator, and \_ERR (code, name, thread) is started. Result is
     --  Ok again if the call is under way; otherwise the failure stands.
-    procedure Divert (M : in out Machine; Result : in out Status)
+    procedure Divert (M : in out Machine; Result : in out Status; In_Operand : Boolean)
         with Pre => Valid (M), Post => Valid (M)
     is
         Node    : Node_Index;
@@ -2690,6 +2694,7 @@ package body AML.Core.Machine with SPARK_Mode is
         --  Result as it is.
         Result := Ok;
         M.Handling := True;
+        M.Operand_Failed := In_Operand;
         Push_Pending (M.Pending, M.Started, M.Pending_Top, (Kind => Handler, Needed => 1, others => <>), Result);
         Push_Pending
             (M.Pending, M.Started, M.Pending_Top,
@@ -2712,7 +2717,7 @@ package body AML.Core.Machine with SPARK_Mode is
              Post => Valid (M)
     is
         Answer  : Value := M.Pending (M.Pending_Top).Operands (1);
-        Nothing : Value := Missing_Value;
+        Nothing : Value := (if M.Operand_Failed then Failed_Value else Missing_Value);
     begin
         M.Pending (M.Pending_Top).Operands (1) := Uninitialized_Value;
         Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
@@ -2749,6 +2754,30 @@ package body AML.Core.Machine with SPARK_Mode is
     is
         Top : constant Pending_Index := M.Pending_Top;
     begin
+        --  An operand whose reading failed and was handled: the operator or
+        --  call fails with it, already reported, and its waiter gets nothing.
+        if M.Pending (Top).Kind in Operator | Invocation
+          and then (for some I in 1 .. M.Pending (Top).Collected => Is_Failed (M.Pending (Top).Operands (I)))
+        then
+            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+
+            if M.Pending_Top > Pending_Base (M) then
+                declare
+                    Nothing : Value := Missing_Value;
+                begin
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                    Push_Result
+                        (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0,
+                         Nothing);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                end;
+            end if;
+
+            return;
+        end if;
+
         --  An operand a handled exception left missing: the operator or call
         --  cannot run, and its own waiter is left missing in turn.
         if M.Pending (Top).Kind in Operator | Invocation
@@ -2871,14 +2900,16 @@ package body AML.Core.Machine with SPARK_Mode is
     procedure Run (M : in out Machine; Fuel : Natural; Result : in out Status)
         with Pre => Valid (M), Post => Valid (M) and then (if Result = Ok then Idle (M) or else Blocked (M))
     is
-        Steps : Natural := Fuel;
-        Top   : Pending_Index;
+        Steps      : Natural := Fuel;
+        Top        : Pending_Index;
+        In_Operand : Boolean;   --  this step reads an operand of the top operator
     begin
         while Result = Ok loop
             pragma Loop_Invariant (Valid (M));
 
             exit when M.Frame_Top = 0 and then M.Pending_Top = 0;
             exit when M.Wait = Waiting;
+            In_Operand := False;
 
             if Steps = 0 then
                 Result := AML_Loop_Timeout;
@@ -2900,6 +2931,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     --  \_ERR's answer arrives from its call, never from the code.
                     Result := AML_Internal;
                 elsif M.Pending (Top).Collected < M.Pending (Top).Needed then
+                    In_Operand := True;
                     Read_Operand (M, Result);
                 elsif M.Wait = Running and then M.Pending (Top).Kind = Operator
                   and then M.Pending (Top).Op in Sleep_Op | Stall_Op | Wait_Op
@@ -2921,7 +2953,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             --  Hosted test runs may route the failure through \_ERR.
             if Result /= Ok then
-                Divert (M, Result);
+                Divert (M, Result, In_Operand);
             end if;
         end loop;
 

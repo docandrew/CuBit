@@ -218,6 +218,7 @@ package AML.Core.Machine with SPARK_Mode is
         Fault       : AML.Opcodes.Opcode := 0;      --  the opcode behind the last Unsupported
         Handle_Errors : Boolean := False;           --  route exceptions through \_ERR (hosted tests)
         Handling      : Boolean := False;           --  a \_ERR call is under way
+        Operand_Failed : Boolean := False;          --  it is for an operand's own reading
 
         --  Sleep, Stall and Wait: the top operator waits until Wake_At (on
         --  the Timer's clock), or for a signal of Wait_On; Spin when the

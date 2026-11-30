@@ -1332,7 +1332,10 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         B := Ops (1);
         Read_Target (D, Slots, Ctx.Frame, B, A, Result);
         B := Uninitialized_Value;
-        To_Integer (D, A, Left, Result);
+
+        if Result = Ok then
+            To_Integer (D, A, Left, Result);
+        end if;
 
         if Result = Ok then
             Item := Integer_Value
