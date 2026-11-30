@@ -1029,7 +1029,9 @@ package body AML.Core.Machine with SPARK_Mode is
          Live     : out Boolean;
          Frame_Of : out Frame_Index;
          Is_Arg   : out Boolean;
-         Number   : out Natural)
+         Arg      : out Arg_Number;
+         Local    : out Local_Number)
+        with Pre => Data_Valid (D)
     is
         Code  : constant Word := D.Objects.Records (Ref).A;
         Frame : constant Word := D.Objects.Records (Ref).B;
@@ -1038,7 +1040,8 @@ package body AML.Core.Machine with SPARK_Mode is
         Live := False;
         Frame_Of := 0;
         Is_Arg := Code >= Arg_Slot_Base;
-        Number := 0;
+        Arg := 0;
+        Local := 0;
 
         if Frame = 0 or else Frame > Word (Call_Depth) then
             return;
@@ -1052,7 +1055,12 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Number := Natural (if Is_Arg then Code - Arg_Slot_Base else Code);
+        if Is_Arg then
+            Arg := Arg_Number (Code - Arg_Slot_Base);
+        else
+            Local := Local_Number (Code);
+        end if;
+
         Live := Slots (Frame_Of).Owner /= Names.No_Owner and then Word (Slots (Frame_Of).Owner) = Tag;
     end Locate_Slot;
 
@@ -1068,17 +1076,18 @@ package body AML.Core.Machine with SPARK_Mode is
         Live     : Boolean;
         Frame_Of : Frame_Index;
         Is_Arg   : Boolean;
-        Number   : Natural;
+        Arg      : Arg_Number;
+        Local    : Local_Number;
     begin
         Item := Uninitialized_Value;
-        Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Number);
+        Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Arg, Local);
 
         if not Live then
             Result := AML_Operand_Type;
             return;
         end if;
 
-        Item := (if Is_Arg then Slots (Frame_Of).Args (Number) else Slots (Frame_Of).Locals (Number));
+        Item := (if Is_Arg then Slots (Frame_Of).Args (Arg) else Slots (Frame_Of).Locals (Local));
 
         if Item.Kind = Uninitialized then
             Result := (if Is_Arg then AML_Uninitialized_Arg else AML_Uninitialized_Local);
@@ -1103,10 +1112,11 @@ package body AML.Core.Machine with SPARK_Mode is
         Live     : Boolean;
         Frame_Of : Frame_Index;
         Is_Arg   : Boolean;
-        Number   : Natural;
+        Arg      : Arg_Number;
+        Local    : Local_Number;
     begin
         Source := Uninitialized_Value;
-        Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Number);
+        Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Arg, Local);
 
         if not Live then
             Result := AML_Operand_Type;
@@ -1121,11 +1131,11 @@ package body AML.Core.Machine with SPARK_Mode is
         Own (D, Work, Result);
 
         if Is_Arg then
-            Old := Slots (Frame_Of).Args (Number);
-            Slots (Frame_Of).Args (Number) := Work;
+            Old := Slots (Frame_Of).Args (Arg);
+            Slots (Frame_Of).Args (Arg) := Work;
         else
-            Old := Slots (Frame_Of).Locals (Number);
-            Slots (Frame_Of).Locals (Number) := Work;
+            Old := Slots (Frame_Of).Locals (Local);
+            Slots (Frame_Of).Locals (Local) := Work;
         end if;
 
         pragma Warnings
@@ -1509,24 +1519,33 @@ package body AML.Core.Machine with SPARK_Mode is
     is
         Item : Value;
     begin
+        --  Only pooled operands hold references. The entry is not reset:
+        --  entries above the top are never read, and a push writes all of
+        --  one.
         for I in Operand_Slot loop
             pragma Loop_Invariant (Data_Valid (D));
-            Item := Pending (Top).Operands (I);
-            Pending (Top).Operands (I) := Uninitialized_Value;
+
+            if Is_Pooled (Pending (Top).Operands (I)) then
+                Item := Pending (Top).Operands (I);
+                Pending (Top).Operands (I) := Uninitialized_Value;
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                Drop (D, Item);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            end if;
+        end loop;
+
+        if Pending (Top).Built /= No_Object then
+            Item := (Kind => Package_Kind, Object => Pending (Top).Built, others => <>);
+            Pending (Top).Built := No_Object;
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (D, Item);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-        end loop;
+        end if;
 
-        Item := (Kind => Package_Kind, Object => Pending (Top).Built, others => <>);
-        pragma Warnings
-            (GNATprove, Off, "* is set by * but not used after the call",
-             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Drop (D, Item);
-        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-        Pending (Top) := (others => <>);
         Top := Top - 1;
     end Pop_Pending;
 
@@ -1926,14 +1945,62 @@ package body AML.Core.Machine with SPARK_Mode is
     --  object is Start.Built).
     type Term_Kind is (Term_Value, Term_Start);
 
-    type Scanned is record
-        Kind  : Term_Kind := Term_Value;
-        Item  : Value     := Uninitialized_Value;
-        Start : Pending_Operator;
+    --  An operator, call or package to start: a pending operator without
+    --  its operands, which start empty. Kept small, since every term
+    --  passes one along.
+    type Start_Info is record
+        Kind    : Pending_Kind       := Operator;
+        Op      : AML.Opcodes.Opcode := 0;
+        Needed  : Operand_Count      := 0;
+        Method  : Node_Index         := No_Node;
+        Built   : Object_Index       := No_Object;
+        Extent  : Code_Span          := Empty_Span;
     end record;
 
-    function Starting (Operator : Pending_Operator) return Scanned is
+    type Scanned is record
+        Kind  : Term_Kind  := Term_Value;
+        Item  : Value      := Uninitialized_Value;
+        Start : Start_Info;
+    end record;
+
+    function Starting (Operator : Start_Info) return Scanned is
         (Kind => Term_Start, Start => Operator, others => <>);
+
+    --  Pushes the operator Item describes, its operands empty: the stack
+    --  entry is written once, in place.
+    procedure Push_Start
+        (Pending : in out Pending_Stack;
+         Started : in out Start_Stack;
+         Top     : in out Pending_Index;
+         Item    : Start_Info;
+         Result  : in out Status)
+        with Pre  => Stack_Valid (Pending, Started, Top) and then Has_Room (Pending, Top),
+             Post => Stack_Valid (Pending, Started, Top)
+                     and then (Top = Top'Old or else (Top > 0 and then Top - 1 = Top'Old and then Started (Top) = 0))
+                     and then (for all I in 1 .. Top'Old =>
+                                   Pending (I) = Pending'Old (I) and then Started (I) = Started'Old (I))
+    is
+    begin
+        if Top = Pending_Depth then
+            Result := AML_Method_Limit;
+            return;
+        end if;
+
+        Top := Top + 1;
+        Pending (Top) :=
+            (Kind      => Item.Kind,
+             Op        => Item.Op,
+             Needed    => Item.Needed,
+             Collected => 0,
+             Operands  => [others => Uninitialized_Value],
+             Method    => Item.Method,
+             Built     => Item.Built,
+             Filled    => 0,
+             Extent    => Item.Extent,
+             Restart   => 1,
+             Partner   => No_Node);
+        Started (Top) := 0;
+    end Push_Start;
 
     --  Reads a term that starts with a NameString: a method call to start,
     --  or a named object's value. Works on the data and the code position.
@@ -2188,7 +2255,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
 
             when Term_Start =>
-                Push_Pending (M.Pending, M.Started, M.Pending_Top, Found.Start, Result);
+                Push_Start (M.Pending, M.Started, M.Pending_Top, Found.Start, Result);
 
                 --  A package that could not start is let go.
                 if Result /= Ok and then Found.Start.Kind = Package_Build then

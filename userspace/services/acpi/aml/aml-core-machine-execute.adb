@@ -317,6 +317,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         --  Each segment: up to four name characters, then '.' or the end.
         for Step in 1 .. Length loop
+            pragma Loop_Invariant (Count < Step);   --  one segment per step: Count cannot overflow
             exit when Position >= Length or else Current = No_Node;
             Segment := 0;
             Taken := 0;
@@ -454,12 +455,16 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     --  it finally names, following aliases and references as ACPICA does
     --  (AcpiExResolveMultiple). An Index into a Buffer or String is a Buffer
     --  Field; an empty package element, a scope and anything unknown are 0.
-    function Type_Of (D : Data_State; Slots : Slot_Stack; Frame : Frame_Index; Target : Value) return Word is
+    procedure Type_Of (D : Data_State; Slots : Slot_Stack; Frame : Frame_Index; Target : Value; Code : out Word)
+        with Pre => Data_Valid (D)
+    is
         Item   : Value := Uninitialized_Value;
         Ref    : Object_Index;
         Holder : Object_Index;
         Index  : Word;
     begin
+        Code := 0;
+
         case Target.Kind is
             when Name_Target =>
                 if Target.Node /= No_Node then
@@ -501,39 +506,47 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                             Live     : Boolean;
                             Frame_Of : Frame_Index;
                             Is_Arg   : Boolean;
-                            Number   : Natural;
+                            Arg      : Arg_Number;
+                            Local    : Local_Number;
                         begin
-                            Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Number);
+                            Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Arg, Local);
 
                             if not Live then
-                                return 0;
+                                return;
                             end if;
 
-                            Item := (if Is_Arg then Slots (Frame_Of).Args (Number)
-                                     else Slots (Frame_Of).Locals (Number));
+                            Item := (if Is_Arg then Slots (Frame_Of).Args (Arg)
+                                     else Slots (Frame_Of).Locals (Local));
                         end;
 
                     when Pool.Element_Reference =>
                         Holder := D.Objects.Records (Ref).Target;
                         Index := D.Objects.Records (Ref).A;
 
-                        if Holder = No_Object or else Index >= Word (Pool.Element_Count (D.Objects, Holder)) then
-                            return 0;
+                        if Holder = No_Object then
+                            return;
                         end if;
 
-                        Item := Pool.Element_At (D.Objects, Holder, Natural (Index));
+                        declare
+                            Count : constant Natural := Pool.Element_Count (D.Objects, Holder);
+                        begin
+                            if Count = 0 or else Index >= Word (Count) then
+                                return;
+                            end if;
+
+                            Item := Pool.Element_At (D.Objects, Holder, Clamp (Index, Count - 1));
+                        end;
 
                     when Pool.Byte_Reference =>
-                        return Object_Type_Code (Buffer_Field_Kind);
+                        Code := Object_Type_Code (Buffer_Field_Kind);
+                        return;
                 end case;
             end if;
         end loop;
 
-        if Item.Kind in Scope_Kind | Alias_Kind | Reference_Kind or else Item.Kind not in Object_Type_Kind then
-            return 0;
+        if Item.Kind not in Scope_Kind | Alias_Kind | Reference_Kind and then Item.Kind in Object_Type_Kind then
+            Code := Object_Type_Code (Item.Kind);
         end if;
-
-        return Object_Type_Code (Item.Kind);
     end Type_Of;
 
     --  A Buffer for Buffer (Size) {bytes}: the larger of Size and the
@@ -1533,7 +1546,12 @@ begin
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Object_Type_Op =>
-            Item := Integer_Value (Type_Of (M.Data, M.Slots, M.Frame_Top, Ops (1)));
+            declare
+                Code : Word;
+            begin
+                Type_Of (M.Data, M.Slots, M.Frame_Top, Ops (1), Code);
+                Item := Integer_Value (Code);
+            end;
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_Hex_String_Op | To_Decimal_String_Op =>
