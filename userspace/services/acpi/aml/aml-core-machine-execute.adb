@@ -7,8 +7,12 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
+with AML_BCD;
+
 separate (AML.Core.Machine)
 procedure Execute (M : in out Machine; Result : in out Status) is
+
+    use type AML_BCD.Conversion_Status;
 
     Signature_Length : constant := 4;
 
@@ -50,6 +54,129 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         return (if Left_Length < Right_Length then -1 elsif Left_Length > Right_Length then 1 else 0);
     end Compare_Bytes;
+
+    --  Orders Left against Right, converting Right to Left's type as AML's
+    --  comparisons do (ACPI 6.5, 19.3.5.4): Strings and Buffers bytewise,
+    --  everything else as Integers. Right's reference is taken.
+    procedure Order_Of
+        (M      : in out Machine;
+         Left   : Value;
+         Right  : in out Value;
+         Order  : out Integer;
+         Result : in out Status)
+        with Pre => Valid (M), Post => Valid (M) and then Order in -1 .. 1
+    is
+        A, B : Word := 0;
+    begin
+        Order := 0;
+
+        if Left.Kind in String_Kind | Buffer_Kind then
+            Convert (M, Right, Left.Kind, Result);
+
+            if Result = Ok and then Is_Bytes (Left) and then Is_Bytes (Right) then
+                Order := Compare_Bytes (M, Left, Right);
+            elsif Result = Ok then
+                Result := Wrong_Operand;
+            end if;
+        else
+            To_Integer (M, Left, A, Result);
+            To_Integer (M, Right, B, Result);
+            Order := (if A < B then -1 elsif A > B then 1 else 0);
+        end if;
+    end Order_Of;
+
+    --  Match's comparison operators (ACPI 6.5, 19.6.83).
+    Match_True          : constant Word := 0;
+    Match_Equal         : constant Word := 1;
+    Match_Less_Equal    : constant Word := 2;
+    Match_Less          : constant Word := 3;
+    Match_Greater_Equal : constant Word := 4;
+    Match_Greater       : constant Word := 5;
+
+    function Satisfies (Operator : Word; Order : Integer) return Boolean is
+        (case Operator is
+            when Match_True          => True,
+            when Match_Equal         => Order = 0,
+            when Match_Less_Equal    => Order <= 0,
+            when Match_Less          => Order < 0,
+            when Match_Greater_Equal => Order >= 0,
+            when others              => Order > 0);
+
+    --  Whether Element compares as Operator against Object; an element of
+    --  another type, or one Object cannot convert to, does not match.
+    function Element_Matches
+        (M        : in out Machine;
+         Element  : Value;
+         Operator : Word;
+         Object   : Value) return Boolean
+        with Side_Effects, Pre => Valid (M), Post => Valid (M);
+
+    function Element_Matches
+        (M        : in out Machine;
+         Element  : Value;
+         Operator : Word;
+         Object   : Value) return Boolean
+    is
+        Copy    : Value := Object;
+        Order   : Integer;
+        Outcome : Status := Ok;
+        Matched : Boolean;
+    begin
+        if Operator = Match_True then
+            return True;
+        end if;
+
+        if Element.Kind not in Integer_Kind | String_Kind | Buffer_Kind then
+            return False;
+        end if;
+
+        Pool.Retain (M.Objects.Refs, Copy);
+        Order_Of (M, Element, Copy, Order, Outcome);
+        Matched := Outcome = Ok and then Satisfies (Operator, Order);
+        Drop (M, Copy);
+        return Matched;
+    end Element_Matches;
+
+    --  The length of a resource template before its end tag (ACPI 6.5,
+    --  6.4.2.9), walking its descriptors. Found is False if it has none.
+    Small_End_Tag   : constant Byte := 16#0F#;
+    End_Tag         : constant Byte := 16#79#;
+    Large_Flag      : constant Byte := 16#80#;
+    Small_Name_Bits : constant := 3;
+    Small_Size_Mask : constant Byte := 16#07#;
+    Large_Header    : constant := 3;
+
+    procedure Template_Body (M : Machine; Item : Value; Length : out Natural; Found : out Boolean)
+        with Pre => Is_Bytes (Item)
+    is
+        Total    : constant Natural := Byte_Length (M, Item);
+        Position : Natural := 0;
+        Tag      : Byte;
+        Size     : Natural;
+    begin
+        Length := 0;
+        Found := Total = 0;   --  ACPICA accepts an empty template
+
+        for Step in 1 .. Total loop
+            exit when Position >= Total;
+            Tag := Byte_Of (M, Item, Position);
+
+            if (Tag and Large_Flag) /= 0 then
+                exit when Total - Position < Large_Header;
+                Size := Natural (Byte_Of (M, Item, Position + 1)) + Natural (Byte_Of (M, Item, Position + 2)) * 256;
+                exit when Size > Total - Position - Large_Header;
+                Position := Position + Large_Header + Size;
+            elsif Interfaces.Shift_Right (Tag, Small_Name_Bits) = Small_End_Tag then
+                Length := Position;
+                Found := True;
+                return;
+            else
+                Size := Natural (Tag and Small_Size_Mask);
+                exit when Size >= Total - Position;
+                Position := Position + 1 + Size;
+            end if;
+        end loop;
+    end Template_Body;
 
     --  Concatenate: the result takes the first operand's type (an Integer
     --  first makes a Buffer of both integers).
@@ -406,7 +533,8 @@ begin
             To_Integer (M, A, Left, Result);
 
             if Result = Ok then
-                Item := Integer_Value (AML_Integers.Apply (Byte (Op), Left, 0, Decode_Width (M)));
+                --  AML_Integers takes a unary operator's operand as Right.
+                Item := Integer_Value (AML_Integers.Apply (Byte (Op), 0, Left, Decode_Width (M)));
                 Store_Copy (M, 2, Item, Result);
             end if;
 
@@ -463,21 +591,7 @@ begin
         when LEqual_Op | LGreater_Op | LLess_Op =>
             Take (M, 1, A);
             Take (M, 2, B);
-
-            if A.Kind in String_Kind | Buffer_Kind then
-                Convert (M, B, A.Kind, Result);
-
-                if Result = Ok and then Is_Bytes (A) and then Is_Bytes (B) then
-                    Order := Compare_Bytes (M, A, B);
-                else
-                    Order := 0;
-                    Result := (if Result = Ok then Wrong_Operand else Result);
-                end if;
-            else
-                To_Integer (M, A, Left, Result);
-                To_Integer (M, B, Right, Result);
-                Order := (if Left < Right then -1 elsif Left > Right then 1 else 0);
-            end if;
+            Order_Of (M, A, B, Order, Result);
 
             Item := Truth (M, (case Op is
                                   when LEqual_Op => Order = 0,
@@ -544,8 +658,27 @@ begin
                 when No_Target =>
                     Item := Uninitialized_Value;
 
+                when Local_Slot | Arg_Slot =>
+                    --  RefOf (LocalX/ArgX): a reference to the object the
+                    --  Local or Arg holds now.
+                    Read_Target (M, A, C, Result);
+
+                    if Result = Ok then
+                        Pool.Create (M.Objects, Reference_Kind, Object, Done);
+
+                        if Done then
+                            M.Objects.Records (Object).Class := Pool.Value_Reference;
+                            M.Objects.Records (Object).Held := C;
+                            C := Uninitialized_Value;
+                            Item := (Kind => Reference_Kind, Object => Object, others => <>);
+                        else
+                            Result := Out_Of_Memory;
+                        end if;
+                    end if;
+
                 when others =>
                     Result := Unsupported;
+                    M.Fault := Op;
             end case;
 
             A := Uninitialized_Value;
@@ -622,6 +755,112 @@ begin
             end if;
 
             Store_Copy (M, 4, Item, Result);
+
+        when From_BCD_Op | To_BCD_Op =>
+            Take (M, 1, A);
+            To_Integer (M, A, Left, Result);
+
+            if Result = Ok then
+                declare
+                    Converted : constant AML_BCD.Result :=
+                        (if Op = From_BCD_Op then AML_BCD.From_BCD (Left, Decode_Width (M))
+                         else AML_BCD.To_BCD (Left, Decode_Width (M)));
+                begin
+                    if Converted.Status = AML_BCD.Converted then
+                        Item := Integer_Value (Converted.Value);
+                    else
+                        Result := Numeric_Overflow;
+                    end if;
+                end;
+            end if;
+
+            Store_Copy (M, 2, Item, Result);
+
+        when Match_Op =>
+            --  Match (Package, Op1, Object1, Op2, Object2, StartIndex).
+            Take (M, 1, A);
+            Take (M, 3, B);
+            Take (M, 5, C);
+            Left := M.Pending (M.Pending_Top).Operands (2).Number;
+            Right := M.Pending (M.Pending_Top).Operands (4).Number;
+            Item := Integer_Value (Width_Mask (M));
+
+            declare
+                Start_Value : Value;
+                Start       : Word := 0;
+                Count       : Natural;
+            begin
+                Take (M, 6, Start_Value);
+                To_Integer (M, Start_Value, Start, Result);
+                Drop (M, Start_Value);
+
+                if A.Kind /= Package_Kind or else A.Object = No_Object then
+                    Result := Wrong_Operand;
+                elsif Left > Match_Greater or else Right > Match_Greater then
+                    Result := Wrong_Operand;
+                elsif Result = Ok and then Start >= Word (Element_Count (M, A)) then
+                    Result := Index_Out_Of_Range;
+                elsif Result = Ok then
+                    Count := Element_Count (M, A);
+
+                    for I in Natural (Start) .. Count - 1 loop
+                        pragma Loop_Invariant (Valid (M));
+                        exit when A.Object = No_Object or else I >= Pool.Element_Count (M.Objects, A.Object);
+
+                        if Element_Matches (M, Pool.Element_At (M.Objects, A.Object, I), Left, B)
+                          and then Element_Matches (M, Pool.Element_At (M.Objects, A.Object, I), Right, C)
+                        then
+                            Item := Integer_Value (Word (I));
+                            exit;
+                        end if;
+                    end loop;
+                end if;
+            end;
+
+        when Concat_Res_Op =>
+            --  ConcatenateResTemplate (Source1, Source2, Result): both bodies,
+            --  then one end tag with a zero checksum.
+            Take (M, 1, A);
+            Take (M, 2, B);
+            Convert (M, A, Buffer_Kind, Result);
+            Convert (M, B, Buffer_Kind, Result);
+
+            if Result = Ok and then Is_Bytes (A) and then Is_Bytes (B) then
+                declare
+                    First_Length, Second_Length : Natural;
+                    First_Found, Second_Found   : Boolean;
+                    First_Bytes  : constant Pool.Byte_Payload := Payload (M, A);
+                    Second_Bytes : constant Pool.Byte_Payload := Payload (M, B);
+                begin
+                    Template_Body (M, A, First_Length, First_Found);
+                    Template_Body (M, B, Second_Length, Second_Found);
+
+                    if not First_Found or else not Second_Found then
+                        Result := Wrong_Operand;
+                    elsif First_Length > Natural'Last - Second_Length - 2 then
+                        Result := Out_Of_Memory;
+                    else
+                        New_Bytes (M, Buffer_Kind, First_Length + Second_Length + 2, Item, Result);
+
+                        if Result = Ok and then Is_Bytes (Item)
+                          and then Byte_Length (M, Item) = First_Length + Second_Length + 2
+                          and then First_Length <= First_Bytes.Length and then Second_Length <= Second_Bytes.Length
+                        then
+                            Pool.Copy_Bytes (M.Objects.Bytes.Data, First_Bytes, 0, Payload (M, Item), 0, First_Length);
+                            Pool.Copy_Bytes (M.Objects.Bytes.Data, Second_Bytes, 0, Payload (M, Item), First_Length,
+                                             Second_Length);
+                            Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), First_Length + Second_Length,
+                                           End_Tag);
+                            Pool.Set_Byte (M.Objects.Bytes.Data, Payload (M, Item), First_Length + Second_Length + 1,
+                                           0);
+                        end if;
+                    end if;
+                end;
+            elsif Result = Ok then
+                Result := Wrong_Operand;
+            end if;
+
+            Store_Copy (M, 3, Item, Result);
 
         when To_Integer_Op =>
             Take (M, 1, A);

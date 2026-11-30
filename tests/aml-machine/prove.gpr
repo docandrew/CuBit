@@ -14,7 +14,8 @@ project Prove is
          "aml-core-machine-begin_statement.adb", "aml-core-machine-fields.adb", "aml-core-machine-formats.adb",
          "aml-core-machine-declare_field_list.adb", "aml_field_datums.ads", "aml_field_datums.adb",
          "acpi_fadt.ads", "acpi_fadt.adb", "acpi_fadt-transactions.ads", "acpi_fadt-transactions.adb",
-         "aml-opcodes.ads", "aml_decode.ads", "aml_decode.adb", "aml_integers.ads", "aml_integers.adb",
+         "aml-opcodes.ads", "aml_decode.ads", "aml_decode.adb", "aml_integers.ads", "aml_integers.adb", "aml_bcd.ads", "aml_bcd.adb",
+         "bcd_binary_lemmas.ads", "bcd_binary_lemmas.adb", "bcd_decimal_lemmas.ads", "bcd_decimal_lemmas.adb",
          "firmware_tables.ads", "firmware_tables.adb",
          "proof_sizes.ads", "proof_core.ads", "proof_objects.ads", "proof_space.ads", "proof_code.ads",
          "proof_machine.ads");

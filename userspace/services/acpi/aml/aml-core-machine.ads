@@ -44,6 +44,8 @@ generic
     --  Operation region access, one datum at a time: Space is the region's
     --  ACPI address space ID, Address the datum's address within it.
     --  Done = False is an access the platform refused or could not make.
+    --  Assumed, not proved here: every provider returns, within a bounded
+    --  time, and does not re-enter the machine.
     with procedure Read_Region
         (Space   : Byte;
          Address : Word;
@@ -85,6 +87,7 @@ package AML.Core.Machine with SPARK_Mode is
          Region_Limit,        --  a field access past its region's end
          Region_Failed,       --  the platform refused or failed an access
          Divide_By_Zero,
+         Numeric_Overflow,    --  ToBCD/FromBCD out of range
          Stack_Exhausted,     --  an operand, operator, block or call depth
          Out_Of_Memory,       --  an object, byte, element or node pool
          Fuel_Exhausted,      --  the evaluation's step budget ran out

@@ -89,7 +89,7 @@ is
 
     Lead : Byte;
     Path : Text.Name_Path;
-    Bits : Text.Field_Bits;
+    Bits : Text.Field_Bits := 0;
 begin
     if Form /= Index_Field and then First = No_Node then
         Result := Undefined_Name;
@@ -113,6 +113,7 @@ begin
             Change_Access (2);
         elsif Lead = Connect_Field then
             Result := Unsupported;
+            M.Fault := Field_Op;
         else
             Read_Name (M, Path, Result);
 

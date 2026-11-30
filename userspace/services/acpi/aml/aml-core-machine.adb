@@ -797,12 +797,25 @@ package body AML.Core.Machine with SPARK_Mode is
     --  String as itself, a Buffer as "0xHH 0xHH ...", anything else by kind.
     Debug_Text_Limit : constant := 4_096;
 
+    --  The characters of a String or Buffer, up to Debug_Text_Limit.
+    function Text_Of (M : Machine; Item : Value) return String
+        with Pre => Is_Bytes (Item)
+    is
+        Length : constant Natural := Natural'Min (Byte_Length (M, Item), Debug_Text_Limit);
+        Text   : String (1 .. Length) := [others => ' '];
+    begin
+        for I in Text'Range loop
+            Text (I) := Character'Val (Byte_Of (M, Item, I - 1));
+        end loop;
+
+        return Text;
+    end Text_Of;
+
     procedure Show_Debug (M : in out Machine; Item : Value)
         with Pre => Valid (M), Post => Valid (M)
     is
-        Shown  : Value := Uninitialized_Value;
+        Shown   : Value := Uninitialized_Value;
         Outcome : Status := Ok;
-        Length : Natural;
     begin
         case Item.Kind is
             when Integer_Kind =>
@@ -827,18 +840,7 @@ package body AML.Core.Machine with SPARK_Mode is
         end case;
 
         if Outcome = Ok and then Is_Bytes (Shown) then
-            Length := Natural'Min (Byte_Length (M, Shown), Debug_Text_Limit);
-
-            declare
-                Text : String (1 .. Length) := [others => ' '];
-            begin
-                for I in Text'Range loop
-                    exit when I - 1 >= Byte_Length (M, Shown);
-                    Text (I) := Character'Val (Byte_Of (M, Shown, I - 1));
-                end loop;
-
-                Debug_Output (Text);
-            end;
+            Debug_Output (Text_Of (M, Shown));
         end if;
 
         Drop (M, Shown);
@@ -946,7 +948,12 @@ package body AML.Core.Machine with SPARK_Mode is
                         end if;
 
                     when Pool.Value_Reference =>
-                        Result := Unsupported;
+                        --  RefOf (LocalX/ArgX): the reference now holds Source.
+                        Own (M, Source, Result);
+                        Old := M.Objects.Records (Ref).Held;
+                        M.Objects.Records (Ref).Held := Source;
+                        Source := Uninitialized_Value;
+                        Drop (M, Old);
                 end case;
 
                 Drop (M, Source);
