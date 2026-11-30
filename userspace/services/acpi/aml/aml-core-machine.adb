@@ -2797,8 +2797,79 @@ package body AML.Core.Machine with SPARK_Mode is
         M.Block_Top := 0;
     end Unwind;
 
+    --  The Timer counts 100 ns ticks (ACPI 6.5, 19.6.141).
+    Ticks_Per_Millisecond : constant := 10_000;
+    Ticks_Per_Microsecond : constant := 10;
+
+    --  As in ACPICA: a Sleep is at most two seconds (ACPI_MAX_SLEEP); a Stall
+    --  over 255 microseconds is refused when it runs; a Wait's timeout is 16
+    --  bits, and its largest value waits for ever.
+    Longest_Sleep  : constant := 2_000;
+    Longest_Stall  : constant := 255;
+    Timeout_Mask   : constant Word := 16#FFFF#;
+    Wait_For_Ever  : constant Word := 16#FFFF#;
+
+    --  The time Delay ticks after Now, or the end of time.
+    function Later (Now, Ticks : Word) return Word is
+        (if Now > Word'Last - Ticks then Word'Last else Now + Ticks);
+
+    --  Decides whether the top operator, a Sleep, Stall or Wait with all
+    --  its operands in, must wait, and until when: Blocked if so, else Due,
+    --  so it runs at once (an operand it cannot use is refused when it runs).
+    procedure Begin_Wait (M : in out Machine)
+        with Pre  => Valid (M) and then M.Pending_Top > 0,
+             Post => Valid (M) and then M.Pending_Top = M.Pending_Top'Old
+    is
+        Operator : Pending_Operator renames M.Pending (M.Pending_Top);
+        Now      : constant Word := Read_Timer;
+        Amount   : Word := 0;
+        Outcome  : Status := Ok;
+        Event    : Value;
+    begin
+        M.Wait := Due;
+        M.Wake_At := Now;
+        M.Wait_On := No_Object;
+        M.Spin := Operator.Op = Stall_Op;
+
+        case Operator.Op is
+            when Sleep_Op =>
+                To_Integer (M.Data, Operator.Operands (1), Amount, Outcome);
+                M.Wake_At := Later (Now, Word'Min (Amount, Longest_Sleep) * Ticks_Per_Millisecond);
+
+            when Stall_Op =>
+                To_Integer (M.Data, Operator.Operands (1), Amount, Outcome);
+
+                if Amount <= Longest_Stall then
+                    M.Wake_At := Later (Now, Amount * Ticks_Per_Microsecond);
+                end if;
+
+            when others =>
+                Read_Target (M.Data, M.Slots, M.Frame_Top, Operator.Operands (1), Event, Outcome);
+                To_Integer (M.Data, Operator.Operands (2), Amount, Outcome);
+                Amount := Amount and Timeout_Mask;
+
+                if Outcome = Ok and then Event.Kind = Event_Kind and then Event.Object /= No_Object
+                  and then Pool.Signals (M.Data.Objects, Event.Object) = 0 and then Amount > 0
+                then
+                    M.Wait_On := Event.Object;
+                    M.Wake_At :=
+                        (if Amount = Wait_For_Ever then Word'Last else Later (Now, Amount * Ticks_Per_Millisecond));
+                end if;
+
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                Drop (M.Data, Event);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end case;
+
+        if Outcome = Ok and then M.Wake_At > Now then
+            M.Wait := Waiting;
+        end if;
+    end Begin_Wait;
+
     procedure Run (M : in out Machine; Fuel : Natural; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M) and then (if Result = Ok then Idle (M))
+        with Pre => Valid (M), Post => Valid (M) and then (if Result = Ok then Idle (M) or else Blocked (M))
     is
         Steps : Natural := Fuel;
         Top   : Pending_Index;
@@ -2807,6 +2878,7 @@ package body AML.Core.Machine with SPARK_Mode is
             pragma Loop_Invariant (Valid (M));
 
             exit when M.Frame_Top = 0 and then M.Pending_Top = 0;
+            exit when M.Wait = Waiting;
 
             if Steps = 0 then
                 Result := AML_Loop_Timeout;
@@ -2829,7 +2901,12 @@ package body AML.Core.Machine with SPARK_Mode is
                     Result := AML_Internal;
                 elsif M.Pending (Top).Collected < M.Pending (Top).Needed then
                     Read_Operand (M, Result);
+                elsif M.Wait = Running and then M.Pending (Top).Kind = Operator
+                  and then M.Pending (Top).Op in Sleep_Op | Stall_Op | Wait_Op
+                then
+                    Begin_Wait (M);
                 else
+                    M.Wait := Running;
                     Complete (M, Result);
                 end if;
             elsif M.Block_Top > Block_Base (M) then
@@ -2848,7 +2925,8 @@ package body AML.Core.Machine with SPARK_Mode is
             end if;
         end loop;
 
-        if Result /= Ok or else not Idle (M) then
+        if Result /= Ok or else (not Idle (M) and then M.Wait /= Waiting) then
+            M.Wait := Running;
             Unwind (M);
         end if;
     end Run;
@@ -3088,6 +3166,24 @@ package body AML.Core.Machine with SPARK_Mode is
         Item := M.Final;
         M.Final := Uninitialized_Value;
     end Evaluate;
+
+    procedure Resume (M : in out Machine; Fuel : Natural; Item : out Value; Result : out Status) is
+    begin
+        Item := Uninitialized_Value;
+        Result := Ok;
+
+        if Read_Timer >= M.Wake_At
+          or else (M.Wait_On /= No_Object and then Pool.Signals (M.Data.Objects, M.Wait_On) > 0)
+        then
+            M.Wait := Due;
+            Run (M, Fuel, Result);
+        end if;
+
+        if Idle (M) then
+            Item := M.Final;
+            M.Final := Uninitialized_Value;
+        end if;
+    end Resume;
 
     procedure Enable_Error_Method (M : in out Machine) is
     begin

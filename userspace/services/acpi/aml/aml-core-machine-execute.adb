@@ -17,6 +17,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     Signature_Length : constant := 4;
 
+    --  ACPICA refuses a Stall longer than this many microseconds.
+    Stall_Limit : constant := 255;
+
     function Truth (D : Data_State; On : Boolean) return Value is
         (Integer_Value (if On then Width_Mask (D) else 0));
 
@@ -1782,21 +1785,59 @@ begin
             pragma Assert (Valid (M));   --  proof step
             return;
 
-        when Notify_Op | Sleep_Op | Stall_Op =>
+        when Notify_Op | Sleep_Op =>
+            --  A Sleep's time has passed: Run waited for it (Begin_Wait).
             Produces := False;
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+
+        when Stall_Op =>
+            Produces := False;
+            Take_Op (1, A);
+            To_Integer (M.Data, A, Left, Result);
+
+            if Result = Ok and then Left > Stall_Limit then
+                Result := AML_Operand_Value;
+            end if;
+
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Signal_Op | Reset_Op | Release_Op =>
             Produces := False;
             Check_Sync_Object (Op, M.Data, M.Slots);
+
+            --  An Event counts its signals; Reset forgets them.
+            if Result = Ok and then Op /= Release_Op and then A.Kind = Event_Kind and then A.Object /= No_Object then
+                Pool.Set_Signals
+                    (M.Data.Objects, A.Object,
+                     (if Op = Reset_Op then 0
+                      elsif Pool.Signals (M.Data.Objects, A.Object) = Word'Last then Word'Last
+                      else Pool.Signals (M.Data.Objects, A.Object) + 1));
+            end if;
+
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
-        when Acquire_Op | Wait_Op =>
-            --  One thread: an Acquire or Wait of the right object succeeds at once.
+        when Acquire_Op =>
+            --  One context: a Mutex of the right type is free or already its own.
             Check_Sync_Object (Op, M.Data, M.Slots);
 
             if Result = Ok then
                 Item := Integer_Value (0);
+            end if;
+
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+
+        when Wait_Op =>
+            --  Run waited until a signal or the timeout (Begin_Wait): a signal
+            --  is taken and Wait yields 0; none left means it timed out (True).
+            Check_Sync_Object (Op, M.Data, M.Slots);
+
+            if Result = Ok and then A.Kind = Event_Kind and then A.Object /= No_Object
+              and then Pool.Signals (M.Data.Objects, A.Object) > 0
+            then
+                Pool.Set_Signals (M.Data.Objects, A.Object, Pool.Signals (M.Data.Objects, A.Object) - 1);
+                Item := Integer_Value (0);
+            elsif Result = Ok then
+                Item := Truth (M.Data, True);
             end if;
 
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step

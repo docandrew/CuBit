@@ -163,6 +163,13 @@ package AML.Core.Objects with SPARK_Mode is
     procedure Describe (P : in out Pool; Object : Object_Id; Facts : Description)
         with Pre => Valid (P), Post => Valid (P);
 
+    --  An Event's count of signals not yet waited for (its B).
+    function Signals (P : Pool; Object : Object_Id) return Word is
+        (P.Records (Object).B);
+
+    procedure Set_Signals (P : in out Pool; Object : Object_Id; Count : Word)
+        with Pre => Valid (P), Post => Valid (P);
+
     --  Drops the holder's reference, freeing the object (and dropping what
     --  its payload held) if it was the last. Item becomes Uninitialized, so
     --  a holder cannot give the same reference up twice.

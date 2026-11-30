@@ -195,6 +195,10 @@ package AML.Core.Machine with SPARK_Mode is
     function Data_Valid (D : Data_State) return Boolean is
         (Pool.Valid (D.Objects));
 
+    --  Running: no wait under way. Waiting: blocked (Blocked). Due: the
+    --  wait is over and the waiting operator runs next.
+    type Wait_State is (Running, Waiting, Due);
+
     type Machine is record
         Data        : Data_State;
         Next_Owner  : Names.Owner_Tag := 1;
@@ -214,7 +218,27 @@ package AML.Core.Machine with SPARK_Mode is
         Fault       : AML.Opcodes.Opcode := 0;      --  the opcode behind the last Unsupported
         Handle_Errors : Boolean := False;           --  route exceptions through \_ERR (hosted tests)
         Handling      : Boolean := False;           --  a \_ERR call is under way
+
+        --  Sleep, Stall and Wait: the top operator waits until Wake_At (on
+        --  the Timer's clock), or for a signal of Wait_On; Spin when the
+        --  caller must busy-wait (Stall) rather than run anything else.
+        Wait          : Wait_State   := Running;
+        Wake_At       : Word         := 0;
+        Wait_On       : Object_Index := No_Object;
+        Spin          : Boolean      := False;
     end record;
+
+    --  Waiting for time to pass or an Event's signal; Resume goes on.
+    function Blocked (M : Machine) return Boolean is
+        (M.Wait = Waiting);
+
+    --  When a blocked machine is due to go on, on the Timer's clock.
+    function Wake_Time (M : Machine) return Word is
+        (M.Wake_At);
+
+    --  Whether a blocked machine is in a Stall, which busy-waits.
+    function Spinning (M : Machine) return Boolean is
+        (M.Spin);
 
     --  Between evaluations: no frame or pending operator is open.
     function Idle (M : Machine) return Boolean is
@@ -317,7 +341,7 @@ package AML.Core.Machine with SPARK_Mode is
          Fuel   : Natural;
          Result : out Status)
         with Pre  => Valid (M) and then Idle (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
-             Post => Valid (M) and then Idle (M);
+             Post => Valid (M) and then (Idle (M) or else Blocked (M));
 
     --  Runs the method at Node with Args (Count of them), or reads the
     --  object at Node if it is not a method. Value is owned by the caller
@@ -331,7 +355,16 @@ package AML.Core.Machine with SPARK_Mode is
          Item   : out Value;
          Result : out Status)
         with Pre  => Valid (M) and then Idle (M),
-             Post => Valid (M) and then Idle (M);
+             Post => Valid (M) and then (Idle (M) or else Blocked (M));
+
+    --  A Load_Table or Evaluate can stop Blocked in a Sleep, Stall or Wait:
+    --  the machine never waits itself. Once the clock reaches Wake_Time (or
+    --  sooner, for a Wait whose Event is signalled), Resume goes on; until
+    --  then it returns at once, still blocked. Item is the evaluation's
+    --  result once it finishes.
+    procedure Resume (M : in out Machine; Fuel : Natural; Item : out Value; Result : out Status)
+        with Pre  => Valid (M) and then Blocked (M),
+             Post => Valid (M) and then (Idle (M) or else Blocked (M));
 
     procedure Release (M : in out Machine; Item : in out Value)
         with Pre  => Valid (M),

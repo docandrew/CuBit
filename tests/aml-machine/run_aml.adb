@@ -231,6 +231,30 @@ begin
                  (AML.Exceptions.Name (Item)
                  & (if Item = AML.Exceptions.Not_Implemented then " opcode" & Natural'Image (M.Fault) else ""));
 
+            --  While a Sleep, Stall or Wait has the machine blocked, waits for
+            --  its wake time and resumes it. Like acpiexec's AcpiOsStall
+            --  (usleep), this host sleeps for a Stall too rather than spin,
+            --  and ASLTS's Stall timings assume that overshoot. With one
+            --  evaluation at a time nothing else can signal an Event, so a
+            --  wait with no deadline ends the run (AE_TIME).
+            procedure Finish (Item : in out Core.Value; Result : in out Machines.Status) is
+                Wake : AML.Word;
+            begin
+                while Result = AML.Exceptions.Ok and then Machines.Blocked (M.all) loop
+                    Wake := Machines.Wake_Time (M.all);
+
+                    if Wake = AML.Word'Last then
+                        Result := AML.Exceptions.Time;
+                        exit;
+                    end if;
+
+                    delay until Started + Ada.Real_Time.To_Time_Span (Duration (Wake) / Ticks_Per_Second);
+
+                    Machines.Release (M.all, Item);
+                    Machines.Resume (M.all, Fuel, Item, Result);
+                end loop;
+            end Finish;
+
             --  An integer-valued name, or 0 if absent.
             function Integer_Of (Name : String) return AML.Word is
                 Found  : constant Core.Node_Index := Machines.Find (M.all, Path (Name));
@@ -243,6 +267,7 @@ begin
                 end if;
 
                 Machines.Evaluate (M.all, Found, None, 0, Fuel, Held, Result);
+                Finish (Held, Result);
 
                 if Result = AML.Exceptions.Ok and then Held.Kind = AML.Integer_Kind then
                     Number := Held.Number;
@@ -265,6 +290,7 @@ begin
                 end if;
 
                 Machines.Evaluate (M.all, Found, None, 0, Fuel, Package_Value, Result);
+                Finish (Package_Value, Result);
 
                 if Result /= AML.Exceptions.Ok or else Package_Value.Kind /= AML.Package_Kind then
                     Machines.Release (M.all, Package_Value);
@@ -326,6 +352,13 @@ begin
 
             Machines.Load_Table (M.all, Table, Fuel, Status);
 
+            declare
+                Module_Result : Core.Value := Core.Uninitialized_Value;
+            begin
+                Finish (Module_Result, Status);
+                Machines.Release (M.all, Module_Result);
+            end;
+
             if Status /= AML.Exceptions.Ok then
                 Emit (Status_Name (Status), "module", Reason (Status));
                 return;
@@ -339,6 +372,7 @@ begin
             end if;
 
             Machines.Evaluate (M.all, Node, None, 0, Fuel, Item, Status);
+            Finish (Item, Status);
             Read_Records;
 
             declare

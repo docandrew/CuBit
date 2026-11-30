@@ -156,6 +156,11 @@ package body AML.Core.Objects with SPARK_Mode is
                 Code   => Facts.Code);
     end Describe;
 
+    procedure Set_Signals (P : in out Pool; Object : Object_Id; Count : Word) is
+    begin
+        P.Records (Object).B := Count;
+    end Set_Signals;
+
     procedure Retain (Refs : in out Count_Array; Item : Value) is
     begin
         if Is_Pooled (Item) and then Refs (Item.Object) < Ref_Count'Last then
