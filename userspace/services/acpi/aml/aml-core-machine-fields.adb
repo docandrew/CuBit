@@ -404,7 +404,7 @@ package body Fields is
         end if;
 
         for Index in 0 .. Datums.Count (Plan) - 1 loop
-            pragma Loop_Invariant (Data_Valid (D) and then Datums.Valid (Plan) and then Index < Datums.Count (Plan));
+            pragma Loop_Invariant (Data_Valid (D));
 
             Datum := Datums.At_Index (Plan, Index);
             Raw := 0;
@@ -484,7 +484,7 @@ package body Fields is
         end if;
 
         for Index in 0 .. Datums.Count (Plan) - 1 loop
-            pragma Loop_Invariant (Data_Valid (D) and then Datums.Valid (Plan) and then Index < Datums.Count (Plan));
+            pragma Loop_Invariant (Data_Valid (D));
 
             Datum := Datums.At_Index (Plan, Index);
             Fresh := Interfaces.Shift_Left

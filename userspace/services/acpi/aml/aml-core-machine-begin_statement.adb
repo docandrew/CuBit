@@ -23,11 +23,17 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
             return;
         end if;
 
+        --  The body runs from here to the end of the PkgLength; malformed
+        --  AML can put that end before here.
+        if Extent.Last < M.Position - 1 then
+            Result := AML_Bad_Opcode;
+            return;
+        end if;
+
         Push_Block
             (M.Blocks, M.Block_Top,
-             (Kind => Scope_Block, Extent => (First => M.Position, Last => Extent.Last), Scope => Node,
-                 others => <>),
-                 Result);
+             (Kind => Scope_Block, Extent => (First => M.Position, Last => Extent.Last), Scope => Node, others => <>),
+             Result);
     end Open_Scope;
 
     --  Declares a payload-free or object-backed named scope and opens it.
@@ -61,7 +67,7 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
     --  and BankField (Region, Bank, BankValue, Flags) {...}. BankValue is a
     --  TermArg, so a BankField's list is read once it has been evaluated.
     procedure Begin_Field (Op : Opcode; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Valid (M) and then M.Pending_Top <= Pending_Base (M), Post => Valid (M)
     is
         Extent : Code_Span;
         Path   : Text.Name_Path;

@@ -143,11 +143,16 @@ package AML.Core.Machine with SPARK_Mode is
 
     type Block_Stack is array (Block_Index range 1 .. Block_Depth) of Block;
 
+    --  What a store can change in a frame: its Args and Locals.
+    type Frame_Slots is record
+        Args   : Arg_Values   := [others => Uninitialized_Value];
+        Locals : Local_Values := [others => Uninitialized_Value];
+    end record;
+
     type Frame is record
         Method       : Node_Index    := No_Node;
         Scope        : Node_Id       := Names.Root;
-        Args         : Arg_Values    := [others => Uninitialized_Value];
-        Locals       : Local_Values  := [others => Uninitialized_Value];
+        Slots        : Frame_Slots;
         Return_At    : Code_Cursor   := 1;
         Return_Span  : Code_Span     := Empty_Span;
         Owner        : Names.Owner_Tag := Names.No_Owner;
@@ -157,7 +162,9 @@ package AML.Core.Machine with SPARK_Mode is
         Pending_Base : Pending_Index := 0;
     end record;
 
-    type Frame_Stack is array (Frame_Index range 1 .. Call_Depth) of Frame;
+    --  Frame 0 is no frame: outside any method, a store's slots are its
+    --  (unused) ones, so a store always has slots to take.
+    type Frame_Stack is array (Frame_Index) of Frame;
 
     --  The machine's data: objects, names, loaded code, and the settings
     --  every value operation needs. Value, field and store operations take
@@ -197,10 +204,13 @@ package AML.Core.Machine with SPARK_Mode is
         (M.Frame_Top = 0 and then M.Pending_Top = 0);
 
     --  The pending stack's invariant: every operator below the top is
-    --  waiting on the one above it, so has room for its next operand.
+    --  waiting on the one above it, so has room for its next operand; and a
+    --  started invocation has room too, so its method's statements can
+    --  start on it.
     function Stack_Valid (Pending : Pending_Stack; Top : Pending_Index) return Boolean is
-        (for all I in 1 .. Top - 1 =>
-             Pending (I).Kind = Package_Build or else Pending (I).Collected < Pending (I).Needed);
+        (for all I in 1 .. Top =>
+             (if I < Top or else Pending (I).Started /= 0 then
+                  Pending (I).Kind = Package_Build or else Pending (I).Collected < Pending (I).Needed));
 
     --  Whether the top operator (if any) can take one more result.
     function Has_Room (Pending : Pending_Stack; Top : Pending_Index) return Boolean is
@@ -213,17 +223,30 @@ package AML.Core.Machine with SPARK_Mode is
     --  strictly from frame to frame, so only the outermost frame can be
     --  module-level, above the innermost frame's base no invocation has
     --  started, and no two frames share a base.
+    --  Frame bases sit on the stack, at or below the innermost frame's, and
+    --  rise strictly from frame to frame.
+    function Bases_Ordered (M : Machine) return Boolean is
+        (for all F in 1 .. M.Frame_Top =>
+             M.Frames (F).Pending_Base <= M.Pending_Top
+             and then M.Frames (F).Pending_Base <= M.Frames (M.Frame_Top).Pending_Base
+             and then (for all G in F + 1 .. M.Frame_Top => M.Frames (F).Pending_Base < M.Frames (G).Pending_Base));
+
+    --  A method's frame base is the invocation that started it, which names
+    --  the frame back.
+    function Bases_Invoked (M : Machine) return Boolean is
+        (for all F in 1 .. M.Frame_Top =>
+             M.Frames (F).Pending_Base = 0
+             or else (M.Pending (M.Frames (F).Pending_Base).Kind = Invocation
+                      and then M.Pending (M.Frames (F).Pending_Base).Started = F));
+
+    --  A started invocation names a live frame whose base it is.
+    function Starts_Framed (M : Machine) return Boolean is
+        (for all I in 1 .. M.Pending_Top =>
+             M.Pending (I).Started = 0
+             or else (M.Pending (I).Started <= M.Frame_Top and then M.Frames (M.Pending (I).Started).Pending_Base = I));
+
     function Frames_Valid (M : Machine) return Boolean is
-        ((for all F in 1 .. M.Frame_Top =>
-              M.Frames (F).Pending_Base <= M.Pending_Top
-              and then (M.Frames (F).Pending_Base = 0
-                        or else (M.Pending (M.Frames (F).Pending_Base).Kind = Invocation
-                                 and then M.Pending (M.Frames (F).Pending_Base).Started = F))
-              and then (for all G in F + 1 .. M.Frame_Top => M.Frames (F).Pending_Base < M.Frames (G).Pending_Base))
-         and then (for all I in 1 .. M.Pending_Top =>
-                       M.Pending (I).Started = 0
-                       or else (M.Pending (I).Started <= M.Frame_Top
-                                and then M.Frames (M.Pending (I).Started).Pending_Base = I)));
+        (Bases_Ordered (M) and then Bases_Invoked (M) and then Starts_Framed (M));
 
     function Valid (M : Machine) return Boolean is
         (Data_Valid (M.Data) and then Stack_Valid (M.Pending, M.Pending_Top) and then Frames_Valid (M));

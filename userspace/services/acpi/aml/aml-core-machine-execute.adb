@@ -20,9 +20,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         (Integer_Value (if On then Width_Mask (D) else 0));
 
     --  Stores a copy of Item to the operand at Slot (a Target), keeping Item.
-    procedure Store_Copy (M : in out Machine; Slot : Operand_Slot; Item : Value; Result : in out Status)
-        with Pre => Valid (M) and then M.Pending_Top > 0, Post => Valid (M)
-    is
+    --  No contract, so proof sees through it: a store changes only the data
+    --  and the frame's slots, and callers keep every other fact.
+    procedure Store_Copy (M : in out Machine; Slot : Operand_Slot; Item : Value; Result : in out Status) is
         Target : constant Value := M.Pending (M.Pending_Top).Operands (Slot);
         Copy   : Value := Item;
     begin
@@ -35,7 +35,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Store_To (M, Target, Copy, Result);
+        Store_To (M.Data, M.Frames (M.Frame_Top).Slots, M.Frame_Top > 0, Target, Copy, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Store_Copy;
 
@@ -336,12 +336,12 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
             when Local_Slot =>
                 if M.Frame_Top > 0 and then Target.Number <= Word (Local_Number'Last) then
-                    Kind := M.Frames (M.Frame_Top).Locals (Local_Number (Target.Number)).Kind;
+                    Kind := M.Frames (M.Frame_Top).Slots.Locals (Local_Number (Target.Number)).Kind;
                 end if;
 
             when Arg_Slot =>
                 if M.Frame_Top > 0 and then Target.Number <= Word (Arg_Number'Last) then
-                    Kind := M.Frames (M.Frame_Top).Args (Arg_Number (Target.Number)).Kind;
+                    Kind := M.Frames (M.Frame_Top).Slots.Args (Arg_Number (Target.Number)).Kind;
                 end if;
 
             when Debug_Kind =>
@@ -549,7 +549,7 @@ begin
 
         when Increment_Op | Decrement_Op =>
             B := M.Pending (M.Pending_Top).Operands (1);
-            Read_Target (M, B, A, Result);
+            Read_Target (M.Data, M.Frames (M.Frame_Top).Slots, M.Frame_Top > 0, B, A, Result);
             B := Uninitialized_Value;
             To_Integer (M.Data, A, Left, Result);
 
@@ -564,7 +564,7 @@ begin
             Item := A;
             Pool.Retain (M.Data.Objects.Refs, Item);
             B := M.Pending (M.Pending_Top).Operands (2);
-            Store_To (M, B, A, Result);
+            Store_To (M.Data, M.Frames (M.Frame_Top).Slots, M.Frame_Top > 0, B, A, Result);
             B := Uninitialized_Value;
 
         when Copy_Object_Op =>
@@ -580,7 +580,7 @@ begin
                 A := Uninitialized_Value;
                 Drop (M.Data, C);
             else
-                Store_To (M, B, A, Result);
+                Store_To (M.Data, M.Frames (M.Frame_Top).Slots, M.Frame_Top > 0, B, A, Result);
             end if;
 
         when LAnd_Op | LOr_Op | LNot_Op =>
@@ -615,7 +615,7 @@ begin
 
         when Size_Of_Op =>
             B := M.Pending (M.Pending_Top).Operands (1);
-            Read_Target (M, B, A, Result);
+            Read_Target (M.Data, M.Frames (M.Frame_Top).Slots, M.Frame_Top > 0, B, A, Result);
             B := Uninitialized_Value;
 
             if Result = Ok then
@@ -674,7 +674,7 @@ begin
                 when Local_Slot | Arg_Slot =>
                     --  RefOf (LocalX/ArgX): a reference to the object the
                     --  Local or Arg holds now.
-                    Read_Target (M, A, C, Result);
+                    Read_Target (M.Data, M.Frames (M.Frame_Top).Slots, M.Frame_Top > 0, A, C, Result);
 
                     if Result = Ok then
                         Pool.Create (M.Data.Objects, Reference_Kind, Object, Done);

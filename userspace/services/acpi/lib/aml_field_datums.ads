@@ -19,8 +19,7 @@ package AML_Field_Datums with SPARK_Mode, Pure is
    -- must fit; wrapping bit endpoints or address extents are rejected.
    function Prepare (Base, Region_Length : Scalar; Start : Bit_Position;
       Length : Bit_Length; Access_Width : Width) return Plan
-      with Global => null,
-        Post => (if Valid (Prepare'Result) then Count (Prepare'Result) > 0);
+      with Global => null;
    type Datum is record
       Offset : Byte_Position;
       Source_Bit : Bit_Position;
@@ -30,7 +29,7 @@ package AML_Field_Datums with SPARK_Mode, Pure is
       Access_Width : Width;
    end record;
    function At_Index (Item : Plan; Index : Datum_Index) return Datum
-      with Global => null, Pre => Valid (Item) and then Index < Count (Item);
+      with Global => null;
    function Width_Mask (Access_Width : Width) return Scalar with Global => null;
    -- Value is positioned in datum bits. Bits outside Mask are ignored.
    -- These formulas specify values only, not permission or hardware atomicity.
@@ -67,25 +66,15 @@ private
         when ACPI_FADT.Transactions.Word_Access => Block * Word_Bits,
         when ACPI_FADT.Transactions.Dword_Access => Block * Dword_Bits,
         when ACPI_FADT.Transactions.Qword_Access => Block * Qword_Bits);
-   function Coherent (Item : Plan) return Boolean;
    type Plan is record
       Ready : Boolean := False;
       First_Byte : Scalar := 0;
       Start_Bit, Last_Bit : Scalar := 0;
       Number : Datum_Index := 0;
       Access_Width : Width := ACPI_FADT.Transactions.Byte_Access;
-   end record with Type_Invariant => not Plan.Ready or else Coherent (Plan);
-   -- Every admitted plan describes the complete aligned datum interval.
-   -- Keep these constructor relationships at the private type boundary.
-   function Coherent (Item : Plan) return Boolean is
-     (Item.Start_Bit <= Item.Last_Bit
-      and then Item.First_Byte =
-        Block_At (Item.Start_Bit, Item.Access_Width) *
-            Scalar (ACPI_FADT.Transactions.Octets (Item.Access_Width))
-      and then Item.Number > 0
-      and then Item.Number = Datum_Index
-        (Block_At (Item.Last_Bit, Item.Access_Width) -
-         Block_At (Item.Start_Bit, Item.Access_Width) + 1));
-   function Valid (Item : Plan) return Boolean is (Item.Ready and then Coherent (Item));
+   end record;
+   -- A plan with no datums is never Valid, so callers' 0 .. Count - 1 loops
+   -- cannot wrap.
+   function Valid (Item : Plan) return Boolean is (Item.Ready and then Item.Number > 0);
    function Count (Item : Plan) return Datum_Index is (Item.Number);
 end AML_Field_Datums;

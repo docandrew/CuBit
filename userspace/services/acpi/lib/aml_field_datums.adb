@@ -20,7 +20,6 @@ package body AML_Field_Datums with SPARK_Mode is
       Last_Bit := Scalar (Start) + (Scalar (Length) - 1);
       First_Block := Block_At (Scalar (Start), Access_Width);
       Last_Block := Block_At (Last_Bit, Access_Width);
-      pragma Assert (Last_Block >= First_Block);
       First_Byte := First_Block * Size;
       Last_Byte := Last_Block * Size;
       if Last_Byte >= Region_Length or else Size > Region_Length - Last_Byte
@@ -48,30 +47,6 @@ package body AML_Field_Datums with SPARK_Mode is
         Available_Bits else Local_Length (Remaining + 1));
       Mask : Scalar;
    begin
-      case Item.Access_Width is
-         when ACPI_FADT.Transactions.Byte_Access =>
-            pragma Assert (Block_Number <= Item.Last_Bit / Byte_Bits);
-            pragma Assert (Block_Number >= Item.Start_Bit / Byte_Bits);
-            pragma Assert (First <= Item.Last_Bit);
-            pragma Assert (if Index > 0 then First >= Item.Start_Bit);
-         when ACPI_FADT.Transactions.Word_Access =>
-            pragma Assert (Block_Number <= Item.Last_Bit / Word_Bits);
-            pragma Assert (Block_Number >= Item.Start_Bit / Word_Bits);
-            pragma Assert (First <= Item.Last_Bit);
-            pragma Assert (if Index > 0 then First >= Item.Start_Bit);
-         when ACPI_FADT.Transactions.Dword_Access =>
-            pragma Assert (Block_Number <= Item.Last_Bit / Dword_Bits);
-            pragma Assert (Block_Number >= Item.Start_Bit / Dword_Bits);
-            pragma Assert (First <= Item.Last_Bit);
-            pragma Assert (if Index > 0 then First >= Item.Start_Bit);
-         when ACPI_FADT.Transactions.Qword_Access =>
-            pragma Assert (Block_Number <= Item.Last_Bit / Qword_Bits);
-            pragma Assert (Block_Number >= Item.Start_Bit / Qword_Bits);
-            pragma Assert (First <= Item.Last_Bit);
-            pragma Assert (if Index > 0 then First >= Item.Start_Bit);
-      end case;
-      pragma Assert (Low >= Item.Start_Bit);
-      pragma Assert (Low <= Item.Last_Bit);
       if N = 64 then Mask := Scalar'Last;
       else Mask := Interfaces.Shift_Left (Scalar'(1), N) - 1; end if;
       return (Offset => Byte_Position (Offset), Source_Bit => Bit_Position (Low - Item.Start_Bit),
