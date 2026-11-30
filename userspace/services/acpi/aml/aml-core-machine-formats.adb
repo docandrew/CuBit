@@ -227,9 +227,9 @@ package body Formats is
     is
         From  : constant Pool.Byte_Payload := Payload (D, Source);
         Total : constant Natural := From.Length;
-        First : constant Natural range 0 .. Total := (if Index >= Word (Total) then Total else Natural (Index));
+        First : constant Natural := Clamp (Index, Total);
         Rest  : constant Natural := Total - First;
-        Count : constant Natural range 0 .. Rest := (if Length >= Word (Rest) then Rest else Natural (Length));
+        Count : constant Natural := Clamp (Length, Rest);
     begin
         New_Bytes (D, Source.Kind, Count, Item, Result);
 

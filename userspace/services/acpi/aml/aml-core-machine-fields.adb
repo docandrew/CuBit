@@ -207,14 +207,13 @@ package body Fields is
     --  the end.
     function Source_Bit (D : Data_State; Source : Value; Index : Word) return Word is
         Length : constant Natural := Byte_Length (D, Source);
-        Octet  : constant Word := Index / Bits_Per_Datum_Byte;
+        Octet  : constant Natural := Clamp (Index / Bits_Per_Datum_Byte, Length);
     begin
-        if not Is_Bytes (Source) or else Octet >= Word (Length) then
+        if not Is_Bytes (Source) or else Octet >= Length then
             return 0;
         end if;
 
-        return Interfaces.Shift_Right
-                   (Word (Byte_Of (D, Source, Natural (Octet))), Natural (Index mod Bits_Per_Datum_Byte))
+        return Interfaces.Shift_Right (Word (Byte_Of (D, Source, Octet)), Natural (Index mod Bits_Per_Datum_Byte))
                and 1;
     end Source_Bit;
 

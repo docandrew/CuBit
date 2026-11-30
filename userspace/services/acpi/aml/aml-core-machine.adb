@@ -83,6 +83,20 @@ package body AML.Core.Machine with SPARK_Mode is
          In_Method => M.Frame_Top > 0,
          Owner     => (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner));
 
+    --  X as a Natural, or Limit if X is Limit or more: an AML-supplied
+    --  count or index, bounded by what it indexes.
+    function Clamp (X : Word; Limit : Natural) return Natural
+        with Post => Clamp'Result <= Limit
+    is
+    begin
+        if X >= Word (Limit) then
+            return Limit;
+        end if;
+
+        pragma Assert (X < Word (Natural'Last));
+        return Natural (X);
+    end Clamp;
+
     function Width_Mask (D : Data_State) return Word is
         (if D.Width = Bits_32 then 16#FFFF_FFFF# else Word'Last);
 
@@ -1564,10 +1578,10 @@ package body AML.Core.Machine with SPARK_Mode is
         (Text.In_Span (M.Position, M.Span) and then M.Data.Code.Data (M.Position) = Datum);
 
     --  Position holds the two-byte Debug opcode.
-    function Next_Is_Debug (M : Machine) return Boolean is
-        (Text.In_Span (M.Position, M.Span)
-         and then M.Position < M.Span.Last
-         and then M.Data.Code.Data (M.Position + 1) = Byte (Debug_Op - Extended));
+    function Next_Is_Debug (Code : Text.Code_Arena; Span : Code_Span; Position : Code_Cursor) return Boolean is
+        (Text.In_Span (Position, Span)
+         and then Position < Span.Last
+         and then Code (Position + 1) = Byte (Debug_Op - Extended));
 
     --  Readers of the code at Position. Each takes only the code, the span
     --  it may read and the position it advances, so a caller keeps every
@@ -1686,65 +1700,75 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Starting terms
     ---------------------------------------------------------------------------
 
-    --  A term that starts with a NameString: a method call or a named object's value.
-    procedure Begin_Name_Term (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then (M.Pending_Top <= Pending_Base (M)
-                               or else M.Pending (M.Pending_Top).Kind = Package_Build
-                               or else M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed),
-             Post => Valid (M)
+    --  What reading a term yields: a value for whatever waits on it, or an
+    --  operator, method call or package to start (a started package's
+    --  object is Start.Built).
+    type Term_Kind is (Term_Value, Term_Start);
+
+    type Scanned is record
+        Kind  : Term_Kind := Term_Value;
+        Item  : Value     := Uninitialized_Value;
+        Start : Pending_Operator;
+    end record;
+
+    function Starting (Operator : Pending_Operator) return Scanned is
+        (Kind => Term_Start, Start => Operator, others => <>);
+
+    --  Reads a term that starts with a NameString: a method call to start,
+    --  or a named object's value. Works on the data and the code position.
+    procedure Scan_Name_Term
+        (D        : in out Data_State;
+         Ctx      : Context;
+         Position : in out Code_Cursor;
+         Found    : out Scanned;
+         Result   : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Found.Start.Started = 0
     is
-        Item   : Value;
-        Path   : Text.Name_Path;
-        Node   : Node_Index;
-        Held   : Value;
+        Path : Text.Name_Path;
+        Node : Node_Index;
+        Held : Value;
     begin
-        Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
+        Found := (others => <>);
+        Read_Name (D.Code.Data, Ctx.Span, Position, Path, Result);
 
         if Result /= Ok then
             return;
         end if;
 
-        Resolve (M, Path, Node);
+        Resolve (D, Ctx, Path, Node);
 
         if Node = No_Node then
             Result := Not_Found;
             return;
         end if;
 
-        Held := Names.Value_Of (M.Data.Space, Node);
+        Held := Names.Value_Of (D.Space, Node);
 
         if Held.Kind = Method_Kind and then Held.Object /= No_Object then
-            Push_Pending
-                (M.Pending, M.Pending_Top,
-                 (Kind   => Invocation,
-                  Needed => Operand_Count (M.Data.Objects.Records (Held.Object).A and Method_Arg_Mask),
-                  Method => Node,
-                  others => <>),
-                  Result);
+            Found :=
+                (Kind   => Term_Start,
+                 Start  => (Kind   => Invocation,
+                            Needed => Operand_Count (D.Objects.Records (Held.Object).A and Method_Arg_Mask),
+                            Method => Node,
+                            others => <>),
+                 others => <>);
         else
-            Read_Node (M.Data, Node, Item, Result);
-
-            if Result = Ok then
-                pragma Warnings
-                    (GNATprove, Off, "* is set by * but not used after the call",
-                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
-                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-            end if;
+            Read_Node (D, Node, Found.Item, Result);
         end if;
+    end Scan_Name_Term;
 
-        return;
-    end Begin_Name_Term;
-
-    --  A term that starts with an opcode: a constant, a Local or Arg, or the
-    --  start of an operator.
-    procedure Begin_Opcode_Term (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then (M.Pending_Top <= Pending_Base (M)
-                               or else M.Pending (M.Pending_Top).Kind = Package_Build
-                               or else M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed),
-             Post => Valid (M)
+    --  Reads a term that starts with an opcode: a constant, a Local or Arg,
+    --  a String, or the start of an operator, Buffer or Package. Works on
+    --  the data, the frame's slots and the code position.
+    procedure Scan_Opcode_Term
+        (D        : in out Data_State;
+         Slots    : Frame_Slots;
+         Ctx      : Context;
+         Position : in out Code_Cursor;
+         Fault    : in out Opcode;
+         Found    : out Scanned;
+         Result   : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Found.Start.Started = 0
     is
         Op     : Opcode;
         Next   : Text.Cursor;
@@ -1756,14 +1780,15 @@ package body AML.Core.Machine with SPARK_Mode is
         Object : Object_Index;
         Done   : Boolean;
     begin
-        Text.Read_Opcode (M.Data.Code.Data, M.Position, M.Span, Op, Next, Status);
+        Found := (others => <>);
+        Text.Read_Opcode (D.Code.Data, Position, Ctx.Span, Op, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
             return;
         end if;
 
-        M.Position := Next;
+        Position := Next;
 
         case Op is
             when Zero_Op =>
@@ -1773,51 +1798,51 @@ package body AML.Core.Machine with SPARK_Mode is
                 Item := Integer_Value (1);
 
             when Ones_Op =>
-                Item := Integer_Value (Width_Mask (M.Data));
+                Item := Integer_Value (Width_Mask (D));
 
             when Byte_Prefix | Word_Prefix | DWord_Prefix | QWord_Prefix =>
                 Read_Data
-                    (M.Data.Code.Data, M.Span, M.Position,
+                    (D.Code.Data, Ctx.Span, Position,
                      (case Op is
                          when Byte_Prefix => 1,
                          when Word_Prefix => 2,
                          when DWord_Prefix => 4,
                          when others => 8),
                      Number, Result);
-                Item := Integer_Value (Number and Width_Mask (M.Data));
+                Item := Integer_Value (Number and Width_Mask (D));
 
             when String_Prefix =>
-                Read_String_Literal (M.Data, M.Span, M.Position, Item, Result);
+                Read_String_Literal (D, Ctx.Span, Position, Item, Result);
 
             when Local0_Op .. Local7_Op =>
-                if M.Frame_Top = 0 then
+                if not Ctx.In_Method then
                     Result := AML_Operand_Type;
                     return;
                 end if;
 
-                Item := M.Slots (M.Frame_Top).Locals (Op - Local0_Op);
+                Item := Slots.Locals (Op - Local0_Op);
 
                 if Item.Kind = Uninitialized then
                     Result := AML_Uninitialized_Local;
                     return;
                 end if;
 
-                Pool.Retain (M.Data.Objects.Refs, Item);
+                Pool.Retain (D.Objects.Refs, Item);
 
             when Arg0_Op .. Arg6_Op =>
-                if M.Frame_Top = 0 then
+                if not Ctx.In_Method then
                     Result := AML_Operand_Type;
                     return;
                 end if;
 
-                Item := M.Slots (M.Frame_Top).Args (Op - Arg0_Op);
+                Item := Slots.Args (Op - Arg0_Op);
 
                 if Item.Kind = Uninitialized then
                     Result := AML_Uninitialized_Arg;
                     return;
                 end if;
 
-                Pool.Retain (M.Data.Objects.Refs, Item);
+                Pool.Retain (D.Objects.Refs, Item);
 
             when Revision_Op =>
                 Item := Integer_Value (Interpreter_Revision);
@@ -1829,93 +1854,75 @@ package body AML.Core.Machine with SPARK_Mode is
                 Item := Debug_Value;
 
             when Buffer_Op =>
-                Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
+                Read_Package (D.Code.Data, Ctx.Span, Position, Extent, Result);
 
                 if Result = Ok then
-                    Push_Pending
-                        (M.Pending, M.Pending_Top,
-                         (Kind => Operator, Op => Buffer_Op, Needed => 1, Extent => Extent, others => <>),
-                         Result);
+                    Found :=
+                        Starting
+                            ((Kind => Operator, Op => Buffer_Op, Needed => 1, Extent => Extent, others => <>));
                 end if;
 
                 return;
 
             when Package_Op =>
-                Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
+                Read_Package (D.Code.Data, Ctx.Span, Position, Extent, Result);
 
                 if Result = Ok then
-                    Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Count, Result);
+                    Read_Data (D.Code.Data, Ctx.Span, Position, 1, Count, Result);
                 end if;
 
                 if Result /= Ok then
                     return;
                 end if;
 
-                Pool.Create_Package (M.Data.Objects, Natural (Count), Object, Done);
+                Pool.Create_Package (D.Objects, Natural (Count), Object, Done);
 
                 if not Done then
                     Result := No_Memory;
                     return;
                 end if;
 
-                Push_Pending
-                    (M.Pending, M.Pending_Top,
-                     (Kind => Package_Build, Op => Package_Op, Built => Object, Extent => Extent,
-                                  others => <>), Result);
-
-                if Result /= Ok then
-                    Item := (Kind => Package_Kind, Object => Object, others => <>);
-                    pragma Warnings
-                        (GNATprove, Off, "* is set by * but not used after the call",
-                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Drop (M.Data, Item);
-                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                end if;
+                Found :=
+                    Starting
+                        ((Kind => Package_Build, Op => Package_Op, Built => Object, Extent => Extent, others => <>));
 
                 return;
 
             when Var_Package_Op =>
-                Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
+                Read_Package (D.Code.Data, Ctx.Span, Position, Extent, Result);
 
                 if Result = Ok then
-                    Push_Pending
-                        (M.Pending, M.Pending_Top,
-                         (Kind => Operator, Op => Var_Package_Op, Needed => 1, Extent => Extent, others => <>),
-                         Result);
+                    Found :=
+                        Starting
+                            ((Kind => Operator, Op => Var_Package_Op, Needed => 1, Extent => Extent, others => <>));
                 end if;
 
                 return;
 
             when others =>
                 if Signatures (Op).Form = Expression then
-                    Push_Pending
-                        (M.Pending, M.Pending_Top,
-                         (Kind => Operator, Op => Op, Needed => Signatures (Op).Count, others => <>), Result);
+                    Found := Starting ((Kind => Operator, Op => Op, Needed => Signatures (Op).Count, others => <>));
                 else
                     Result := (if Signatures (Op).Form = Structured then AML_Operand_Type else Not_Implemented);
-                    M.Fault := Op;
+                    Fault := Op;
                 end if;
 
                 return;
         end case;
 
         if Result = Ok then
-            pragma Warnings
-                (GNATprove, Off, "* is set by * but not used after the call",
-                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
-            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            Found := (Kind => Term_Value, Item => Item, others => <>);
         else
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Drop (M.Data, Item);
+            Drop (D, Item);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end if;
-    end Begin_Opcode_Term;
+    end Scan_Opcode_Term;
 
-    --  Reads a TermArg at Position: pushes its value, or starts its
-    --  operator or method call.
+    --  Reads a TermArg at Position, then hands its value to whatever waits
+    --  or starts its operator or method call: the one change to the stacks.
     procedure Begin_Term (M : in out Machine; Result : in out Status)
         with Pre  => Valid (M)
                      and then (M.Pending_Top <= Pending_Base (M)
@@ -1923,82 +1930,113 @@ package body AML.Core.Machine with SPARK_Mode is
                                or else M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed),
              Post => Valid (M)
     is
+        Found : Scanned;
+        Fault : Opcode := M.Fault;
+        Built : Value;
     begin
         if Text.In_Span (M.Position, M.Span) and then Text.Starts_Name (M.Data.Code.Data (M.Position))
           and then M.Data.Code.Data (M.Position) /= 0
         then
-            Begin_Name_Term (M, Result);
+            Scan_Name_Term (M.Data, Context_Of (M), M.Position, Found, Result);
         else
-            Begin_Opcode_Term (M, Result);
+            Scan_Opcode_Term (M.Data, M.Slots (M.Frame_Top), Context_Of (M), M.Position, Fault, Found, Result);
+            M.Fault := Fault;
         end if;
+
+        if Result /= Ok then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (M.Data, Found.Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            return;
+        end if;
+
+        case Found.Kind is
+            when Term_Value =>
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Found.Item);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+            when Term_Start =>
+                Push_Pending (M.Pending, M.Pending_Top, Found.Start, Result);
+
+                --  A package that could not start is let go.
+                if Result /= Ok and then Found.Start.Kind = Package_Build then
+                    Built := (Kind => Package_Kind, Object => Found.Start.Built, others => <>);
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                    Drop (M.Data, Built);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                end if;
+        end case;
     end Begin_Term;
 
-    --  Reads a SuperName or Target operand at Position.
-    procedure Begin_Target (M : in out Machine; Class : Operand_Class; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind /= Package_Build
-                     and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
-             Post => Valid (M)
+    --  Reads a SuperName or Target operand at Position as a target value,
+    --  or finds a reference-producing expression (Index, RefOf, DerefOf)
+    --  that must be read as a term (Is_Term). Reads the data only.
+    procedure Scan_Target
+        (D           : Data_State;
+         Ctx         : Context;
+         Position    : in out Code_Cursor;
+         Conditional : Boolean;
+         Item        : out Value;
+         Is_Term     : out Boolean;
+         Result      : in out Status)
     is
-        Item : Value;
         Path : Text.Name_Path;
         Node : Node_Index;
         Lead : Byte;
     begin
-        if not Text.In_Span (M.Position, M.Span) then
+        Item := Uninitialized_Value;
+        Is_Term := False;
+
+        if not Text.In_Span (Position, Ctx.Span) then
             Result := AML_Bad_Opcode;
             return;
         end if;
 
-        Lead := M.Data.Code.Data (M.Position);
+        Lead := D.Code.Data (Position);
 
         if Lead = 0 then
             --  NullName: no target.
-            M.Position := M.Position + 1;
+            Position := Position + 1;
             Item := (Kind => No_Target, others => <>);
         elsif Text.Starts_Name (Lead) then
-            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
+            Read_Name (D.Code.Data, Ctx.Span, Position, Path, Result);
 
             if Result /= Ok then
                 return;
             end if;
 
-            Resolve (M, Path, Node);
+            Resolve (D, Ctx, Path, Node);
 
-            if Node /= No_Node and then Names.Value_Of (M.Data.Space, Node).Kind = Method_Kind then
+            if Node /= No_Node and then Names.Value_Of (D.Space, Node).Kind = Method_Kind then
                 --  A method call used as a reference (ACPI's UserTermObj).
                 Item := (Kind => Name_Target, Node => Node, others => <>);
-            elsif Node = No_Node and then M.Pending (M.Pending_Top).Op = Cond_Ref_Of_Op then
+            elsif Node = No_Node and then Conditional then
                 Item := (Kind => No_Target, others => <>);
             elsif Node = No_Node then
                 Result := Not_Found;
-                return;
             else
                 Item := (Kind => Name_Target, Node => Node, others => <>);
             end if;
         elsif Lead in Byte (Local0_Op) .. Byte (Local7_Op) then
-            M.Position := M.Position + 1;
+            Position := Position + 1;
             Item := (Kind => Local_Slot, Number => Word (Lead) - Word (Local0_Op), others => <>);
         elsif Lead in Byte (Arg0_Op) .. Byte (Arg6_Op) then
-            M.Position := M.Position + 1;
+            Position := Position + 1;
             Item := (Kind => Arg_Slot, Number => Word (Lead) - Word (Arg0_Op), others => <>);
-        elsif Lead = Byte (Text.Extended_Prefix) and then Next_Is_Debug (M) then
-            M.Position := M.Position + 2;
+        elsif Lead = Byte (Text.Extended_Prefix) and then Next_Is_Debug (D.Code.Data, Ctx.Span, Position) then
+            Position := Position + 2;
             Item := Debug_Value;
         else
-            --  A reference-producing expression: Index, RefOf, DerefOf.
-            pragma Unreferenced (Class);
-            Begin_Term (M, Result);
-            return;
+            Is_Term := True;
         end if;
-
-        pragma Warnings
-            (GNATprove, Off, "* is set by * but not used after the call",
-             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
-        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-    end Begin_Target;
+    end Scan_Target;
 
     ---------------------------------------------------------------------------
     --  Operands
@@ -2042,50 +2080,51 @@ package body AML.Core.Machine with SPARK_Mode is
                      and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
              Post => Valid (M)
     is
-        Top    : constant Pending_Index := M.Pending_Top;
-        Class  : Operand_Class := Term;
-        Start  : constant Code_Cursor := M.Position;
-        Path   : Text.Name_Path;
-        Number : Word;
-        Item   : Value;
+        Top     : constant Pending_Index := M.Pending_Top;
+        Class   : Operand_Class := Term;
+        Start   : constant Code_Cursor := M.Position;
+        Path    : Text.Name_Path;
+        Number  : Word;
+        Item    : Value := Uninitialized_Value;
+        Is_Term : Boolean := False;
     begin
-        if M.Pending (Top).Kind = Operator and then M.Pending (Top).Collected < Max_Operands then
+        if M.Pending (Top).Kind = Operator and then M.Pending (Top).Collected < AML.Opcodes.Max_Operands then
             Class := Signatures (M.Pending (Top).Op).Operands (M.Pending (Top).Collected + 1);
         end if;
 
+        --  Read the operand: a term reads (and pushes) itself; anything else
+        --  yields Item, or a target that turns out to be a term.
         case Class is
             when Term =>
-                Begin_Term (M, Result);
+                Is_Term := True;
 
             when Super_Name | Target =>
-                Begin_Target (M, Class, Result);
+                Scan_Target
+                    (M.Data, Context_Of (M), M.Position, M.Pending (Top).Op = Cond_Ref_Of_Op, Item, Is_Term, Result);
 
             when Name_String =>
                 Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
-
-                if Result = Ok then
-                    Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
-                    pragma Warnings
-                        (GNATprove, Off, "* is set by * but not used after the call",
-                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
-                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                end if;
+                Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
 
             when Byte_Data | Word_Data | DWord_Data =>
                 Read_Data
                     (M.Data.Code.Data, M.Span, M.Position,
                      (case Class is when Byte_Data => 1, when Word_Data => 2, when others => 4), Number, Result);
-
-                if Result = Ok then
-                    Item := Integer_Value (Number);
-                    pragma Warnings
-                        (GNATprove, Off, "* is set by * but not used after the call",
-                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
-                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                end if;
+                Item := Integer_Value (Number);
         end case;
+
+        --  The one change to the stacks.
+        if Result /= Ok then
+            return;
+        elsif Is_Term then
+            Begin_Term (M, Result);
+        else
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
     end Read_Operand;
 
     --  Reads one Package element: data objects are evaluated; a name is

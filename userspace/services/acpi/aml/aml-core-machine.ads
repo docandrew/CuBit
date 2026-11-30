@@ -255,13 +255,24 @@ package AML.Core.Machine with SPARK_Mode is
              Pending (I).Started = 0
              or else (Pending (I).Started <= Frame_Top and then Frames (Pending (I).Started).Pending_Base = I));
 
+    --  Above the innermost frame's base no invocation has started. This
+    --  follows from the parts above; stated directly, it is what pushing a
+    --  result needs without reasoning across every frame.
+    function Above_Base_Fresh
+        (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack; Pending_Top : Pending_Index)
+        return Boolean
+    is
+        (for all I in (if Frame_Top = 0 then 0 else Frames (Frame_Top).Pending_Base) + 1 .. Pending_Top =>
+             Pending (I).Started = 0);
+
     function Frames_Valid
         (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack; Pending_Top : Pending_Index)
         return Boolean
     is
         (Bases_Ordered (Frames, Frame_Top, Pending_Top)
          and then Bases_Invoked (Frames, Frame_Top, Pending)
-         and then Starts_Framed (Frames, Frame_Top, Pending, Pending_Top));
+         and then Starts_Framed (Frames, Frame_Top, Pending, Pending_Top)
+         and then Above_Base_Fresh (Frames, Frame_Top, Pending, Pending_Top));
 
     function Valid (M : Machine) return Boolean is
         (Data_Valid (M.Data) and then Stack_Valid (M.Pending, M.Pending_Top)
