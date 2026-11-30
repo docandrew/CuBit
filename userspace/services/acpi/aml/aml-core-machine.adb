@@ -2088,12 +2088,71 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Path_Of;
 
-    procedure Path_Of (M : Machine; Item : Value; Path : out Text.Name_Path; Result : in out Status) is
+    --  A SuperName or Target operand: a target value for the top operator,
+    --  or a reference-producing expression read as a term.
+    procedure Read_Target_Operand (M : in out Machine; Result : in out Status)
+        with Pre  => Valid (M)
+                     and then M.Pending_Top > Pending_Base (M)
+                     and then M.Pending (M.Pending_Top).Kind /= Package_Build
+                     and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
+             Post => Valid (M)
+    is
+        Item    : Value;
+        Is_Term : Boolean;
     begin
-        Path_Of (M.Data, Context_Of (M), Item, Path, Result);
-    end Path_Of;
+        Scan_Target
+            (M.Data, Context_Of (M), M.Position, M.Pending (M.Pending_Top).Op = Cond_Ref_Of_Op, Item, Is_Term, Result);
 
-    --  Reads the next operand of the top pending operator.
+        if Result /= Ok then
+            return;
+        elsif Is_Term then
+            Begin_Term (M, Result);
+        else
+            pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Push_Result
+                (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+    end Read_Target_Operand;
+
+    --  A NameString (kept as the code position it starts at) or a data
+    --  operand of the given width, for the top operator.
+    procedure Read_Literal_Operand (M : in out Machine; Class : Operand_Class; Result : in out Status)
+        with Pre  => Valid (M)
+                     and then M.Pending_Top > Pending_Base (M)
+                     and then M.Pending (M.Pending_Top).Kind /= Package_Build
+                     and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
+             Post => Valid (M)
+    is
+        Start  : constant Code_Cursor := M.Position;
+        Path   : Text.Name_Path;
+        Number : Word;
+        Item   : Value;
+    begin
+        if Class = Name_String then
+            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
+            Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
+        else
+            Read_Data
+                (M.Data.Code.Data, M.Span, M.Position,
+                 (case Class is when Byte_Data => 1, when Word_Data => 2, when others => 4), Number, Result);
+            Item := Integer_Value (Number);
+        end if;
+
+        if Result = Ok then
+            pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Push_Result
+                (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+    end Read_Literal_Operand;
+
+    --  Reads the next operand of the top pending operator, by the class its
+    --  signature gives that operand.
     procedure Read_Operand (M : in out Machine; Result : in out Status)
         with Pre  => Valid (M)
                      and then M.Pending_Top > Pending_Base (M)
@@ -2101,59 +2160,23 @@ package body AML.Core.Machine with SPARK_Mode is
                      and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
              Post => Valid (M)
     is
-        Top     : constant Pending_Index := M.Pending_Top;
-        Class   : Operand_Class := Term;
-        Start   : constant Code_Cursor := M.Position;
-        Path    : Text.Name_Path;
-        Number  : Word;
-        Item    : Value := Uninitialized_Value;
-        Is_Term : Boolean := False;
+        Top   : constant Pending_Index := M.Pending_Top;
+        Class : Operand_Class := Term;
     begin
         if M.Pending (Top).Kind = Operator and then M.Pending (Top).Collected < AML.Opcodes.Max_Operands then
             Class := Signatures (M.Pending (Top).Op).Operands (M.Pending (Top).Collected + 1);
         end if;
 
-        --  Read the operand: a term reads (and pushes) itself; anything else
-        --  yields Item, or a target that turns out to be a term.
         case Class is
             when Term =>
-                Is_Term := True;
+                Begin_Term (M, Result);
 
             when Super_Name | Target =>
-                Scan_Target
-                    (M.Data, Context_Of (M), M.Position, M.Pending (Top).Op = Cond_Ref_Of_Op, Item, Is_Term, Result);
+                Read_Target_Operand (M, Result);
 
-            when Name_String =>
-                Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
-                Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
-
-            when Byte_Data | Word_Data | DWord_Data =>
-                Read_Data
-                    (M.Data.Code.Data, M.Span, M.Position,
-                     (case Class is when Byte_Data => 1, when Word_Data => 2, when others => 4), Number, Result);
-                Item := Integer_Value (Number);
+            when Name_String | Byte_Data | Word_Data | DWord_Data =>
+                Read_Literal_Operand (M, Class, Result);
         end case;
-
-        --  The one change to the stacks.
-        if Result /= Ok then
-            return;
-        elsif Is_Term then
-            Begin_Term (M, Result);
-            --  Proof steps: each part of the invariant, on this branch.
-            pragma Assert (Data_Valid (M.Data));
-            pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
-            pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
-        else
-            pragma Warnings
-                (GNATprove, Off, "* is set by * but not used after the call",
-                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
-            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-            --  Proof steps: each part of the invariant, on this branch.
-            pragma Assert (Data_Valid (M.Data));
-            pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
-            pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
-        end if;
     end Read_Operand;
 
     --  Reads one Package element: data objects are evaluated; a name is

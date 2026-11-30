@@ -133,6 +133,7 @@ begin
       and then Text.Starts_Name (M.Data.Code.Data (M.Position))
     then
         Begin_Term (M, Result);
+        pragma Assert (Valid (M));   --  proof step
         return;
     end if;
 
@@ -140,6 +141,7 @@ begin
 
     if Status /= Text.Read then
         Result := AML_Bad_Opcode;
+        pragma Assert (Valid (M));   --  proof step
         return;
     end if;
 
@@ -156,6 +158,7 @@ begin
                          others => <>),
                          Result);
             end if;
+            pragma Assert (Valid (M));   --  proof step
 
         when Else_Op =>
             --  The Else of an If whose body ran: skip it.
@@ -164,20 +167,25 @@ begin
             if Result = Ok then
                 M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
             end if;
+            pragma Assert (Valid (M));   --  proof step
 
         when Return_Op =>
             Push_Pending
                 (M.Pending, M.Started, M.Pending_Top,
                  (Kind => Operator, Op => Return_Op, Needed => 1, others => <>), Result);
+            pragma Assert (Valid (M));   --  proof step
 
         when Break_Op =>
             Leave_Loop (M.Blocks, M.Block_Top, Block_Base (M), M.Position, False, Result);
+            pragma Assert (Valid (M));   --  proof step
 
         when Continue_Op =>
             Leave_Loop (M.Blocks, M.Block_Top, Block_Base (M), M.Position, True, Result);
+            pragma Assert (Valid (M));   --  proof step
 
         when Noop_Op | Break_Point_Op =>
             null;
+            pragma Assert (Valid (M));   --  proof step
 
         when Method_Op =>
             Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
@@ -191,12 +199,14 @@ begin
             end if;
 
             if Result /= Ok then
+                pragma Assert (Valid (M));   --  proof step
                 return;
             end if;
 
             --  The body is what follows the flags, up to the method's end.
             if Extent.Last < M.Position - 1 then
                 Result := AML_Bad_Opcode;
+                pragma Assert (Valid (M));   --  proof step
                 return;
             end if;
 
@@ -204,6 +214,7 @@ begin
 
             if not Done then
                 Result := No_Memory;
+                pragma Assert (Valid (M));   --  proof step
                 return;
             end if;
 
@@ -218,6 +229,7 @@ begin
             Declare_At (M.Data, M.Slots (M.Frame_Top), Site, Item, Result);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
+            pragma Assert (Valid (M));   --  proof step
 
         when Scope_Op =>
             Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
@@ -230,6 +242,7 @@ begin
                 Resolve (M, Path, Node);
                 Open_Scope (M, Node, Extent, Result);
             end if;
+            pragma Assert (Valid (M));   --  proof step
 
         when Device_Op | Thermal_Zone_Op =>
             Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
@@ -242,6 +255,7 @@ begin
                 Declare_Scope (M, (if Op = Device_Op then Device_Kind else Thermal_Zone_Kind), Path, No_Object,
                                Extent, Result);
             end if;
+            pragma Assert (Valid (M));   --  proof step
 
         when Processor_Op | Power_Resource_Op =>
             Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
@@ -251,6 +265,7 @@ begin
             end if;
 
             if Result /= Ok then
+                pragma Assert (Valid (M));   --  proof step
                 return;
             end if;
 
@@ -259,6 +274,7 @@ begin
 
             if not Done then
                 Result := No_Memory;
+                pragma Assert (Valid (M));   --  proof step
                 return;
             end if;
 
@@ -275,13 +291,16 @@ begin
 
             Declare_Scope (M, (if Op = Processor_Op then Processor_Kind else Power_Resource_Kind), Path,
                            Object, Extent, Result);
+            pragma Assert (Valid (M));   --  proof step
 
         when Field_Op | Index_Field_Op | Bank_Field_Op =>
             Begin_Field (Op, Result);
+            pragma Assert (Valid (M));   --  proof step
 
         when others =>
             --  An expression used as a statement.
             M.Position := Start;
             Begin_Term (M, Result);
+            pragma Assert (Valid (M));   --  proof step
     end case;
 end Begin_Statement;

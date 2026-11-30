@@ -120,6 +120,7 @@ begin
     end if;
 
     for Step in 1 .. Code_Bytes loop
+        pragma Loop_Invariant (Data_Valid (D));
         exit when Result /= Ok or else Position > Extent.Last or else not Text.In_Span (Position, Ctx.Span);
 
         Lead := D.Code.Data (Position);

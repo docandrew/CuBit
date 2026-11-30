@@ -524,12 +524,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     A, B, C  : Value := Uninitialized_Value;
     Item     : Value := Uninitialized_Value;
     Left     : Word;
-    Right    : Word;
-    Path     : Text.Name_Path;
     Object   : Object_Index;
     Done     : Boolean;
     Produces : Boolean := True;   --  whether the operator yields a value
-    Order    : Ordering;
     Else_Extent : Code_Span;
     --  Integer arithmetic and bitwise operators; Divide stores remainder and quotient.
     procedure Do_Arithmetic (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
@@ -1052,7 +1049,222 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Produces := False;
     end Do_Bank_Field;
 
-    Site     : Declaration_Site;
+    --  Not, Find_Set_Left, Find_Set_Right.
+    procedure Do_Not (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Not_Op | Find_Set_Left_Op | Find_Set_Right_Op,
+             Post => Data_Valid (D)
+    is
+        Left  : Word;
+    begin
+        Take_Op (1, A);
+        To_Integer (D, A, Left, Result);
+
+        if Result = Ok then
+            --  AML_Integers takes a unary operator's operand as Right.
+            Item := Integer_Value (AML_Integers.Apply (Byte (Op), 0, Left, Decode_Width (D)));
+            Store_Copy (D, Slots, 2, Item);
+        end if;
+    end Do_Not;
+
+    --  Increment, Decrement.
+    procedure Do_Increment (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Increment_Op | Decrement_Op,
+             Post => Data_Valid (D)
+    is
+        Left : Word;
+    begin
+        B := Ops (1);
+        Read_Target (D, Slots, Ctx.In_Method, B, A, Result);
+        B := Uninitialized_Value;
+        To_Integer (D, A, Left, Result);
+
+        if Result = Ok then
+            Item := Integer_Value
+                ((if Op = Increment_Op then Left + 1 else Left - 1) and Width_Mask (D));
+            Store_Copy (D, Slots, 1, Item);
+        end if;
+    end Do_Increment;
+
+    --  Store.
+    procedure Do_Store (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Store_Op,
+             Post => Data_Valid (D)
+    is
+    begin
+        Take_Op (1, A);
+        Item := A;
+        Pool.Retain (D.Objects.Refs, Item);
+        B := Ops (2);
+        Store_To (D, Slots, Ctx.In_Method, B, A, Result);
+        B := Uninitialized_Value;
+    end Do_Store;
+
+    --  LEqual, LGreater, LLess.
+    procedure Do_LEqual (Op : Opcode; D : in out Data_State)
+        with Pre  => Data_Valid (D) and then Op in LEqual_Op | LGreater_Op | LLess_Op,
+             Post => Data_Valid (D)
+    is
+        Order : Ordering;
+    begin
+        Take_Op (1, A);
+        Take_Op (2, B);
+        Order_Of (D, A, B, Order, Result);
+
+        Item := Truth (D, (case Op is
+                              when LEqual_Op => Order = 0,
+                              when LGreater_Op => Order > 0,
+                              when others => Order < 0));
+    end Do_LEqual;
+
+    --  Concat.
+    procedure Do_Concat (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Concat_Op,
+             Post => Data_Valid (D)
+    is
+    begin
+        Take_Op (1, A);
+        Take_Op (2, B);
+        Concatenate (D, A, B, Item, Result);
+        Store_Copy (D, Slots, 3, Item);
+    end Do_Concat;
+
+    --  Deref_Of.
+    procedure Do_Deref_Of (Op : Opcode; D : in out Data_State)
+        with Pre  => Data_Valid (D) and then Op in Deref_Of_Op,
+             Post => Data_Valid (D)
+    is
+    begin
+        Take_Op (1, A);
+        Dereference (D, A, Item, Result);
+    end Do_Deref_Of;
+
+    --  To_Integer.
+    procedure Do_To_Integer (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in To_Integer_Op,
+             Post => Data_Valid (D)
+    is
+    begin
+        Take_Op (1, A);
+        Convert (D, A, Integer_Kind, Result);
+        Item := A;
+        A := Uninitialized_Value;
+        Store_Copy (D, Slots, 2, Item);
+    end Do_To_Integer;
+
+    --  To_Buffer.
+    procedure Do_To_Buffer (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in To_Buffer_Op,
+             Post => Data_Valid (D)
+    is
+    begin
+        Take_Op (1, A);
+        Convert (D, A, Buffer_Kind, Result);
+        Item := A;
+        A := Uninitialized_Value;
+        Store_Copy (D, Slots, 2, Item);
+    end Do_To_Buffer;
+
+    --  Name.
+    procedure Do_Name (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Name_Op,
+             Post => Data_Valid (D)
+    is
+        Path : Text.Name_Path;
+        Site : Declaration_Site;
+    begin
+        Path_Of (D, Ctx, Ops (1), Path, Result);
+        Take_Op (2, A);
+        Own (D, A, Result);
+
+        if Result = Ok then
+            Locate (D, Ctx, Path, Site);
+            Declare_At (D, Slots, Site, A, Result);
+        end if;
+
+        Produces := False;
+    end Do_Name;
+
+    --  Data_Region.
+    procedure Do_Data_Region (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Data_Region_Op,
+             Post => Data_Valid (D)
+    is
+        Path : Text.Name_Path;
+        Site : Declaration_Site;
+    begin
+        --  DataTableRegion (Name, Signature, OEMID, OEMTableID).
+        Path_Of (D, Ctx, Ops (1), Path, Result);
+        Take_Op (2, A);
+
+        if Result = Ok then
+            Locate (D, Ctx, Path, Site);
+            Declare_Table_Region (D, Slots, Site, A, Result);
+        end if;
+
+        Produces := False;
+    end Do_Data_Region;
+
+    --  Create_Bit_Field, Create_Byte_Field, Create_Word_Field, Create_DWord_Field, Create_QWord_Field, Create_Field.
+    procedure Do_Create_Bit_Field (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D)
+                     and then Op in Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op |
+                                    Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op,
+             Post => Data_Valid (D)
+    is
+        Left  : Word;
+        Right : Word;
+        Path  : Text.Name_Path;
+        Site  : Declaration_Site;
+    begin
+        Take_Op (1, A);
+        Take_Op (2, B);
+        To_Integer (D, B, Left, Result);
+
+        if Op = Create_Field_Op then
+            Take_Op (3, C);
+            To_Integer (D, C, Right, Result);
+            Path_Of (D, Ctx, Ops (4), Path, Result);
+        else
+            Path_Of (D, Ctx, Ops (3), Path, Result);
+            Right := (case Op is
+                         when Create_Bit_Field_Op => 1,
+                         when Create_Byte_Field_Op => 8,
+                         when Create_Word_Field_Op => 16,
+                         when Create_DWord_Field_Op => 32,
+                         when others => 64);
+
+            if Op /= Create_Bit_Field_Op then
+                --  Byte-indexed fields: the index is in bytes.
+                Left := (if Left <= Word'Last / Bits_Per_Byte then Left * Bits_Per_Byte else Word'Last);
+            end if;
+        end if;
+
+        if Result = Ok then
+            Locate (D, Ctx, Path, Site);
+            Create_Field (D, Slots, Site, A, Left, Right, Result);
+        end if;
+
+        Produces := False;
+    end Do_Create_Bit_Field;
+
+    --  Fatal.
+    procedure Do_Fatal (Op : Opcode; D : Data_State)
+        with Pre => Op in Fatal_Op
+    is
+        Right  : Word;
+    begin
+        --  Fatal (Type, Code, Argument): reported, then execution goes on.
+        Take_Op (3, A);
+        To_Integer (D, A, Right, Result);
+
+        if Result = Ok then
+            Report_Fatal (Byte (Ops (1).Number and 16#FF#),
+                          Ops (2).Number, Right);
+        end if;
+
+        Produces := False;
+    end Do_Fatal;
+
 begin
     --  The operands are Ops now.
     M.Pending (M.Pending_Top).Operands := [others => Uninitialized_Value];
@@ -1061,177 +1273,119 @@ begin
         when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op
            | NOr_Op | XOr_Op | Mod_Op | Divide_Op =>
             Do_Arithmetic (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Not_Op | Find_Set_Left_Op | Find_Set_Right_Op =>
-            Take_Op (1, A);
-            To_Integer (M.Data, A, Left, Result);
-
-            if Result = Ok then
-                --  AML_Integers takes a unary operator's operand as Right.
-                Item := Integer_Value (AML_Integers.Apply (Byte (Op), 0, Left, Decode_Width (M.Data)));
-                Store_Copy (M.Data, M.Slots (M.Frame_Top), 2, Item);
-            end if;
+            Do_Not (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Increment_Op | Decrement_Op =>
-            B := Ops (1);
-            Read_Target (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, B, A, Result);
-            B := Uninitialized_Value;
-            To_Integer (M.Data, A, Left, Result);
-
-            if Result = Ok then
-                Item := Integer_Value
-                    ((if Op = Increment_Op then Left + 1 else Left - 1) and Width_Mask (M.Data));
-                Store_Copy (M.Data, M.Slots (M.Frame_Top), 1, Item);
-            end if;
+            Do_Increment (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Store_Op =>
-            Take_Op (1, A);
-            Item := A;
-            Pool.Retain (M.Data.Objects.Refs, Item);
-            B := Ops (2);
-            Store_To (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, B, A, Result);
-            B := Uninitialized_Value;
+            Do_Store (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Copy_Object_Op =>
             Do_Copy_Object (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when LAnd_Op | LOr_Op | LNot_Op =>
             Do_Logical (Op, M.Data);
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when LEqual_Op | LGreater_Op | LLess_Op =>
-            Take_Op (1, A);
-            Take_Op (2, B);
-            Order_Of (M.Data, A, B, Order, Result);
-
-            Item := Truth (M.Data, (case Op is
-                                  when LEqual_Op => Order = 0,
-                                  when LGreater_Op => Order > 0,
-                                  when others => Order < 0));
+            Do_LEqual (Op, M.Data);
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Concat_Op =>
-            Take_Op (1, A);
-            Take_Op (2, B);
-            Concatenate (M.Data, A, B, Item, Result);
-            Store_Copy (M.Data, M.Slots (M.Frame_Top), 3, Item);
+            Do_Concat (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Size_Of_Op =>
             Do_Size_Of (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Index_Op =>
             Do_Index (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Deref_Of_Op =>
-            Take_Op (1, A);
-            Dereference (M.Data, A, Item, Result);
+            Do_Deref_Of (Op, M.Data);
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Ref_Of_Op | Cond_Ref_Of_Op =>
             Do_Ref_Of (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Object_Type_Op =>
             Item := Integer_Value (Type_Of (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, Ops (1)));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_Hex_String_Op | To_Decimal_String_Op =>
             Do_Format_Integer (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_String_Op =>
             Do_To_String (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Mid_Op =>
             Do_Mid (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when From_BCD_Op | To_BCD_Op =>
             Do_BCD (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Match_Op =>
             Do_Match (Op, M.Data);
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Concat_Res_Op =>
             Do_Concat_Res (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_Integer_Op =>
-            Take_Op (1, A);
-            Convert (M.Data, A, Integer_Kind, Result);
-            Item := A;
-            A := Uninitialized_Value;
-            Store_Copy (M.Data, M.Slots (M.Frame_Top), 2, Item);
+            Do_To_Integer (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_Buffer_Op =>
-            Take_Op (1, A);
-            Convert (M.Data, A, Buffer_Kind, Result);
-            Item := A;
-            A := Uninitialized_Value;
-            Store_Copy (M.Data, M.Slots (M.Frame_Top), 2, Item);
+            Do_To_Buffer (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Name_Op =>
-            Path_Of (M, Ops (1), Path, Result);
-            Take_Op (2, A);
-            Own (M.Data, A, Result);
-
-            if Result = Ok then
-                Locate (M, Path, Site);
-                Declare_At (M.Data, M.Slots (M.Frame_Top), Site, A, Result);
-            end if;
-
-            Produces := False;
+            Do_Name (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Alias_Op =>
             Do_Alias (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Mutex_Op | Event_Op =>
             Do_Sync_Object (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when External_Op =>
             Produces := False;
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Region_Op =>
             Do_Region (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Data_Region_Op =>
-            --  DataTableRegion (Name, Signature, OEMID, OEMTableID).
-            Path_Of (M, Ops (1), Path, Result);
-            Take_Op (2, A);
-
-            if Result = Ok then
-                Locate (M, Path, Site);
-                Declare_Table_Region (M.Data, M.Slots (M.Frame_Top), Site, A, Result);
-            end if;
-
-            Produces := False;
+            Do_Data_Region (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Bank_Field_Op =>
             Do_Bank_Field (Op);
 
         when Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op | Create_DWord_Field_Op
            | Create_QWord_Field_Op | Create_Field_Op =>
-            Take_Op (1, A);
-            Take_Op (2, B);
-            To_Integer (M.Data, B, Left, Result);
-
-            if Op = Create_Field_Op then
-                Take_Op (3, C);
-                To_Integer (M.Data, C, Right, Result);
-                Path_Of (M, Ops (4), Path, Result);
-            else
-                Path_Of (M, Ops (3), Path, Result);
-                Right := (case Op is
-                             when Create_Bit_Field_Op => 1,
-                             when Create_Byte_Field_Op => 8,
-                             when Create_Word_Field_Op => 16,
-                             when Create_DWord_Field_Op => 32,
-                             when others => 64);
-
-                if Op /= Create_Bit_Field_Op then
-                    --  Byte-indexed fields: the index is in bytes.
-                    Left := (if Left <= Word'Last / Bits_Per_Byte then Left * Bits_Per_Byte else Word'Last);
-                end if;
-            end if;
-
-            if Result = Ok then
-                Locate (M, Path, Site);
-                Create_Field (M.Data, M.Slots (M.Frame_Top), Site, A, Left, Right, Result);
-            end if;
-
-            Produces := False;
+            Do_Create_Bit_Field (Op, M.Data, M.Slots (M.Frame_Top));
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Buffer_Op =>
             Take_Op (1, A);
@@ -1240,6 +1394,7 @@ begin
             if Result = Ok then
                 Build_Buffer (M.Data, M.Position, Left, Extent, Item, Result);
             end if;
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Var_Package_Op =>
             Take_Op (1, A);
@@ -1264,11 +1419,13 @@ begin
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Drop (M.Data, A);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                    pragma Assert (Valid (M));   --  proof step
                     return;
                 end if;
 
                 Result := No_Memory;
             end if;
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when If_Op | While_Op =>
             pragma Warnings
@@ -1285,6 +1442,7 @@ begin
             Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
 
             if Result /= Ok then
+                pragma Assert (Valid (M));   --  proof step
                 return;
             end if;
 
@@ -1292,6 +1450,7 @@ begin
                 --  Malformed AML can end the body before it starts.
                 if Extent.Last < M.Position - 1 then
                     Result := AML_Bad_Opcode;
+                    pragma Assert (Valid (M));   --  proof step
                     return;
                 end if;
 
@@ -1320,6 +1479,7 @@ begin
                 end if;
             end if;
 
+            pragma Assert (Valid (M));   --  proof step
             return;
 
         when Return_Op =>
@@ -1334,40 +1494,34 @@ begin
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Return_From (M, A);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            pragma Assert (Valid (M));   --  proof step
             return;
 
         when Notify_Op | Sleep_Op | Stall_Op | Signal_Op | Reset_Op | Release_Op =>
             Produces := False;
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Acquire_Op | Wait_Op =>
             --  One thread: an Acquire or Wait always succeeds at once.
             Item := Integer_Value (0);
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Fatal_Op =>
-            --  Fatal (Type, Code, Argument): reported, then execution goes on.
-            Take_Op (3, A);
-            To_Integer (M.Data, A, Right, Result);
-
-            if Result = Ok then
-                Report_Fatal (Byte (Ops (1).Number and 16#FF#),
-                              Ops (2).Number, Right);
-            end if;
-
-            Produces := False;
+            Do_Fatal (Op, M.Data);
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when others =>
             Result := Not_Implemented;
             M.Fault := Op;
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
     end case;
 
     if Fault /= 0 then
         M.Fault := Fault;
     end if;
 
-    --  Proof steps: the invariant's parts, carried out of the case.
-    pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
-    pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
-    pragma Assert (M.Pending_Top > Pending_Base (M));
+    --  Proof step: the invariant, carried out of the case.
+    pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));
 
     --  Whatever operands the operator did not take.
     for I in Operand_Slot loop
