@@ -59,11 +59,14 @@ package AML.Core with SPARK_Mode is
 
     Empty_Span : constant Code_Span := (First => 1, Last => 0);
 
+    --  From_Constant: an Integer that Zero, One, Ones or Revision made in
+    --  the AML (ACPICA's AOPOBJ_AML_CONSTANT): a store to it does nothing.
     type Value is record
-        Kind   : Value_Kind   := Uninitialized;
-        Number : Word         := 0;
-        Object : Object_Index := No_Object;
-        Node   : Node_Index   := No_Node;
+        Kind          : Value_Kind   := Uninitialized;
+        From_Constant : Boolean      := False;
+        Number        : Word         := 0;
+        Object        : Object_Index := No_Object;
+        Node          : Node_Index   := No_Node;
     end record;
 
     Uninitialized_Value : constant Value := (others => <>);

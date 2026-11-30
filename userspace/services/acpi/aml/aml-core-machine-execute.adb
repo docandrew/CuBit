@@ -334,6 +334,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Parent_Prefix : constant Byte := Character'Pos ('^');
         Separator     : constant Byte := Character'Pos ('.');
         Pad           : constant Byte := Character'Pos ('_');
+        Lower_A       : constant Byte := Character'Pos ('a');
+        Lower_Z       : constant Byte := Character'Pos ('z');
+        Case_Offset   : constant Byte := Character'Pos ('a') - Character'Pos ('A');
         Segment_Bytes : constant := 4;
 
         Length   : constant Natural := Byte_Length (D, Item);
@@ -381,6 +384,12 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                 exit when Position >= Length;
                 Datum := Byte_Of (D, Item, Position);
                 exit when Datum = Separator;
+
+                --  ACPICA upper-cases a path it is given (AcpiNsBuildInternalName).
+                if Datum in Lower_A .. Lower_Z then
+                    Datum := Datum - Case_Offset;
+                end if;
+
                 Segment := Segment + Name_Segment (Datum) * Weight;
                 Weight := Weight * 16#100#;
                 Taken := Taken + 1;
@@ -1361,12 +1370,12 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         if Result = Ok then
             To_Integer (D, A, Left, Result);
-        end if;
 
-        if Result = Ok then
-            Item := Integer_Value
-                ((if Op = Increment_Op then Left + 1 else Left - 1) and Width_Mask (D));
-            Store_Copy (D, Slots, 1, Item);
+            if Result = Ok then
+                Item := Integer_Value
+                    ((if Op = Increment_Op then Left + 1 else Left - 1) and Width_Mask (D));
+                Store_Copy (D, Slots, 1, Item);
+            end if;
         end if;
     end Do_Increment;
 

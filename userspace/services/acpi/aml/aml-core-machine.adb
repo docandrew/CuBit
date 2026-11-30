@@ -744,7 +744,9 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        if Is_Bytes (Item) and then Item.Kind = Buffer_Kind then
+        --  As ACPICA's AcpiExWriteDataToField: a Buffer's bytes, a String's
+        --  characters (not converted), or an Integer's value.
+        if Is_Bytes (Item) then
             for I in 0 .. Count - 1 loop
                 exit when I > Natural'Last - First;
                 Set_Field_Bit
@@ -1236,6 +1238,19 @@ package body AML.Core.Machine with SPARK_Mode is
 
         case Target.Kind is
             when No_Target =>
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                Drop (D, Work);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+            when Integer_Kind =>
+                --  A store to a constant does nothing (ACPICA's AcpiExStore);
+                --  to any other value it is AE_AML_OPERAND_TYPE.
+                if not Target.From_Constant then
+                    Result := AML_Operand_Type;
+                end if;
+
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
                      Reason => "clear-on-give-up: a cleared reference cannot be released twice");
@@ -1775,7 +1790,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Lets go every Mutex the evaluation still holds, as ACPICA does when
     --  an evaluation ends (AcpiExReleaseAllMutexes).
-    procedure Give_All (D : in out Data_State; Sync_Level : in out Word; Held : in out Object_Index)
+    procedure Give_All (D : in out Data_State; Sync_Level : out Word; Held : in out Object_Index)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Next : Object_Index;
@@ -2317,13 +2332,13 @@ package body AML.Core.Machine with SPARK_Mode is
 
         case Op is
             when Zero_Op =>
-                Item := Integer_Value (0);
+                Item := (Kind => Integer_Kind, From_Constant => True, Number => 0, others => <>);
 
             when One_Op =>
-                Item := Integer_Value (1);
+                Item := (Kind => Integer_Kind, From_Constant => True, Number => 1, others => <>);
 
             when Ones_Op =>
-                Item := Integer_Value (Width_Mask (D));
+                Item := (Kind => Integer_Kind, From_Constant => True, Number => Width_Mask (D), others => <>);
 
             when Byte_Prefix | Word_Prefix | DWord_Prefix | QWord_Prefix =>
                 Read_Data
@@ -2370,7 +2385,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Pool.Retain (D.Objects.Refs, Item);
 
             when Revision_Op =>
-                Item := Integer_Value (Interpreter_Revision);
+                Item := (Kind => Integer_Kind, From_Constant => True, Number => Interpreter_Revision, others => <>);
 
             when Timer_Op =>
                 Item := Integer_Value (Read_Timer);
