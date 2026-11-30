@@ -18,8 +18,6 @@ pragma Ada_2022;
 generic
 package AML.Core.Code with SPARK_Mode is
 
-    use type Word;
-
     type Byte_String is array (Positive range <>) of Byte;
     subtype Code_Arena  is Byte_String (Code_Position);
 

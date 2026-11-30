@@ -11,8 +11,6 @@ with Interfaces;
 
 package body AML.Core.Space with SPARK_Mode is
 
-    use type Interfaces.Unsigned_64;
-
     --  Fibonacci hashing of (parent, name); any spread is correct, a good
     --  one keeps chains short.
     Hash_Multiplier : constant Interfaces.Unsigned_64 := 16#9E37_79B9_7F4A_7C15#;

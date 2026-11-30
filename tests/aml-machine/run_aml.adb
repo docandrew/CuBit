@@ -150,12 +150,16 @@ procedure Run_AML is
     File : Streams.File_Type;
 
 begin
-    if Ada.Command_Line.Argument_Count /= 1 then
-        Emit ("BLOCKED", "harness", "one AML table argument required");
+    --  run_aml [--error-method] TABLE.aml: the option routes exceptions
+    --  through \_ERR, as acpiexec does for ASLTS.
+    if Ada.Command_Line.Argument_Count not in 1 .. 2
+      or else (Ada.Command_Line.Argument_Count = 2 and then Ada.Command_Line.Argument (1) /= "--error-method")
+    then
+        Emit ("BLOCKED", "harness", "usage: run_aml [--error-method] TABLE.aml");
         return;
     end if;
 
-    Streams.Open (File, Streams.In_File, Ada.Command_Line.Argument (1));
+    Streams.Open (File, Streams.In_File, Ada.Command_Line.Argument (Ada.Command_Line.Argument_Count));
 
     declare
         Size : constant Streams.Count := Streams.Size (File);
@@ -314,6 +318,10 @@ begin
             if Status /= AML.Exceptions.Ok then
                 Emit ("BLOCKED", "harness", "machine capacities too small: " & Reason (Status));
                 return;
+            end if;
+
+            if Ada.Command_Line.Argument_Count = 2 then
+                Machines.Enable_Error_Method (M.all);
             end if;
 
             Machines.Load_Table (M.all, Table, Fuel, Status);

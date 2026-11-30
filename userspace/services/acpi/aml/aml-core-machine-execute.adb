@@ -266,7 +266,102 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Item := (Kind => Reference_Kind, Object => Object, others => <>);
     end New_Reference;
 
-    --  DerefOf: the value a reference refers to.
+    --  Resolves a String holding an external name path (ACPI 6.5, 5.3; the
+    --  form ACPICA's AcpiNsGetNode takes): an optional root prefix '\' or
+    --  parent prefixes '^', then segments of at most four characters joined
+    --  by '.', each padded with '_'. A lone segment searches outward from
+    --  the scope, as a name in code does. No_Node if malformed or absent.
+    procedure Resolve_String (D : Data_State; Item : Value; Node : out Node_Index)
+        with Pre => Is_Bytes (Item)
+    is
+        Root_Prefix   : constant Byte := Character'Pos ('\');
+        Parent_Prefix : constant Byte := Character'Pos ('^');
+        Separator     : constant Byte := Character'Pos ('.');
+        Pad           : constant Byte := Character'Pos ('_');
+        Segment_Bytes : constant := 4;
+
+        Length   : constant Natural := Byte_Length (D, Item);
+        Position : Natural := 0;
+        Start    : Node_Index := Ctx.Scope;
+        Prefixed : Boolean := False;
+        Current  : Node_Index;
+        Segment  : Name_Segment;
+        Taken    : Natural;
+        Datum    : Byte;
+        Weight   : Name_Segment;   --  where the next character goes: little-endian
+        Count    : Natural := 0;
+    begin
+        Node := No_Node;
+
+        if Length > 0 and then Byte_Of (D, Item, 0) = Root_Prefix then
+            Start := Names.Root;
+            Prefixed := True;
+            Position := 1;
+        else
+            for Up in 1 .. Length loop
+                exit when Position >= Length or else Byte_Of (D, Item, Position) /= Parent_Prefix;
+
+                if Start = No_Node then
+                    return;
+                end if;
+
+                Start := Names.Parent_Of (D.Space, Start);
+                Prefixed := True;
+                Position := Position + 1;
+            end loop;
+        end if;
+
+        Current := Start;
+
+        --  Each segment: up to four name characters, then '.' or the end.
+        for Step in 1 .. Length loop
+            exit when Position >= Length or else Current = No_Node;
+            Segment := 0;
+            Taken := 0;
+            Weight := 1;
+
+            for K in 1 .. Segment_Bytes loop
+                exit when Position >= Length;
+                Datum := Byte_Of (D, Item, Position);
+                exit when Datum = Separator;
+                Segment := Segment + Name_Segment (Datum) * Weight;
+                Weight := Weight * 16#100#;
+                Taken := Taken + 1;
+                Position := Position + 1;
+            end loop;
+
+            --  Five name characters, or an empty segment, is no name.
+            if Taken = 0 or else (Position < Length and then Byte_Of (D, Item, Position) /= Separator) then
+                Node := No_Node;
+                return;
+            end if;
+
+            for K in Taken .. Segment_Bytes - 1 loop
+                Segment := Segment + Name_Segment (Pad) * Weight;
+                Weight := Weight * 16#100#;
+            end loop;
+
+            if Position < Length then
+                Position := Position + 1;   --  the separator
+            end if;
+
+            Count := Count + 1;
+
+            --  A lone, unprefixed segment searches outward; a path walks down.
+            if Count = 1 and then not Prefixed and then Position >= Length then
+                Current := Names.Search (D.Space, Current, Segment);
+            else
+                Current := Names.Child (D.Space, Current, Segment);
+            end if;
+        end loop;
+
+        if Count > 0 then
+            Node := Current;
+        end if;
+    end Resolve_String;
+
+    --  DerefOf: the value a reference refers to; a String names the object
+    --  by path (ACPI 6.5, 19.6.30), resolved from the current scope.
     procedure Dereference (D : in out Data_State; Ref : Value; Item : out Value; Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
@@ -274,8 +369,21 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Target : Object_Index;
         Index  : Natural;
         Held   : Value;
+        Named  : Node_Index;
     begin
         Item := Uninitialized_Value;
+
+        if Ref.Kind = String_Kind and then Is_Bytes (Ref) then
+            Resolve_String (D, Ref, Named);
+
+            if Named = No_Node then
+                Result := Not_Found;
+            else
+                Read_Node (D, Named, Item, Result);
+            end if;
+
+            return;
+        end if;
 
         if Ref.Kind /= Reference_Kind then
             Result := AML_Operand_Type;
@@ -336,38 +444,76 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end case;
     end Dereference;
 
-    --  The ObjectType of a SuperName operand.
+    --  ObjectType (ACPI 6.5, 19.6.97) of an operand: the type of the object
+    --  it finally names, following aliases and references as ACPICA does
+    --  (AcpiExResolveMultiple). An Index into a Buffer or String is a Buffer
+    --  Field; an empty package element, a scope and anything unknown are 0.
     function Type_Of (D : Data_State; Slots : Frame_Slots; In_Method : Boolean; Target : Value) return Word is
-        Kind : Value_Kind := Uninitialized;
+        Item   : Value := Uninitialized_Value;
+        Ref    : Object_Index;
+        Holder : Object_Index;
+        Index  : Word;
     begin
         case Target.Kind is
             when Name_Target =>
                 if Target.Node /= No_Node then
-                    Kind := Names.Value_Of (D.Space, Target.Node).Kind;
+                    Item := Names.Value_Of (D.Space, Target.Node);
                 end if;
 
             when Local_Slot =>
                 if In_Method and then Target.Number <= Word (Local_Number'Last) then
-                    Kind := Slots.Locals (Local_Number (Target.Number)).Kind;
+                    Item := Slots.Locals (Local_Number (Target.Number));
                 end if;
 
             when Arg_Slot =>
                 if In_Method and then Target.Number <= Word (Arg_Number'Last) then
-                    Kind := Slots.Args (Arg_Number (Target.Number)).Kind;
+                    Item := Slots.Args (Arg_Number (Target.Number));
                 end if;
 
-            when Debug_Kind =>
-                Kind := Debug_Kind;
-
             when others =>
-                Kind := Target.Kind;
+                Item := Target;
         end case;
 
-        if Kind = Scope_Kind or else Kind = Alias_Kind then
-            Kind := Uninitialized;
+        --  References and aliases chain; each step names a different object
+        --  or node, so the walk ends within the pool's and namespace's size.
+        for Step in 1 .. Object_Count + Node_Count loop
+            exit when Item.Kind not in Alias_Kind | Reference_Kind;
+
+            if Item.Kind = Alias_Kind or else Item.Object = No_Object then
+                exit when Item.Node = No_Node;
+                Item := Names.Value_Of (D.Space, Item.Node);
+            else
+                Ref := Item.Object;
+
+                case D.Objects.Records (Ref).Class is
+                    when Pool.Named_Reference =>
+                        exit when D.Objects.Records (Ref).N1 = No_Node;
+                        Item := Names.Value_Of (D.Space, D.Objects.Records (Ref).N1);
+
+                    when Pool.Value_Reference =>
+                        Item := D.Objects.Records (Ref).Held;
+
+                    when Pool.Element_Reference =>
+                        Holder := D.Objects.Records (Ref).Target;
+                        Index := D.Objects.Records (Ref).A;
+
+                        if Holder = No_Object or else Index >= Word (Pool.Element_Count (D.Objects, Holder)) then
+                            return 0;
+                        end if;
+
+                        Item := Pool.Element_At (D.Objects, Holder, Natural (Index));
+
+                    when Pool.Byte_Reference =>
+                        return Object_Type_Code (Buffer_Field_Kind);
+                end case;
+            end if;
+        end loop;
+
+        if Item.Kind in Scope_Kind | Alias_Kind | Reference_Kind or else Item.Kind not in Object_Type_Kind then
+            return 0;
         end if;
 
-        return (if Kind in Object_Type_Kind then Object_Type_Code (Kind) else 0);
+        return Object_Type_Code (Item.Kind);
     end Type_Of;
 
     --  A Buffer for Buffer (Size) {bytes}: the larger of Size and the
@@ -404,6 +550,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Build_Buffer;
 
     --  Declares a buffer field over Buffer at bit First, Count bits long.
+    --  Whole marks a field made by CreateField, which always reads as a
+    --  Buffer (ACPICA's IsCreateField); the sized forms read as Integers
+    --  when they fit.
     procedure Create_Field
         (D      : in out Data_State;
          Slots  : in out Frame_Slots;
@@ -411,6 +560,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
          Buffer : in out Value;
          First  : Word;
          Count  : Word;
+         Whole  : Boolean;
          Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
@@ -440,7 +590,10 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             return;
         end if;
 
-        Pool.Describe (D.Objects, Object, (Target => Buffer.Object, A => First, B => Count, others => <>));
+        Pool.Describe
+            (D.Objects, Object,
+             (Target => Buffer.Object, A => First, B => Count, C => (if Whole then Whole_Buffer_Field else 0),
+              others => <>));
         Buffer := Uninitialized_Value;
         Item := (Kind => Buffer_Field_Kind, Object => Object, others => <>);
         pragma Warnings
@@ -1241,7 +1394,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         if Result = Ok then
             Locate (D, Ctx, Path, Site);
-            Create_Field (D, Slots, Site, A, Left, Right, Result);
+            Create_Field (D, Slots, Site, A, Left, Right, Op = Create_Field_Op, Result);
         end if;
 
         Produces := False;

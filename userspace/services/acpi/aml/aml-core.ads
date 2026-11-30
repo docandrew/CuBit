@@ -25,6 +25,8 @@ generic
     Code_Bytes       : Code_Capacity;      --  bytes of loaded AML tables
 package AML.Core with SPARK_Mode is
 
+    use type Interfaces.Unsigned_64;
+
     --  Index 0 is "none" for every pool, so a default record is empty.
     subtype Object_Index is Natural range 0 .. Object_Count;
     subtype Object_Id    is Object_Index range 1 .. Object_Count;
@@ -66,6 +68,15 @@ package AML.Core with SPARK_Mode is
 
     Uninitialized_Value : constant Value := (others => <>);
     Debug_Value         : constant Value := (Kind => Debug_Kind, others => <>);
+
+    --  What a failed operator leaves whatever waited for it when \_ERR lets
+    --  execution go on (hosted tests only): using it is AE_AML_NO_RETURN_VALUE,
+    --  as ACPICA reports a missing operand.
+    Missing_Marker : constant Word := 16#4D49_5353#;   --  "MISS"
+    Missing_Value  : constant Value := (Kind => Uninitialized, Number => Missing_Marker, others => <>);
+
+    function Is_Missing (Item : Value) return Boolean is
+        (Item.Kind = Uninitialized and then Item.Number = Missing_Marker);
 
     function Integer_Value (Number : Word) return Value is
         (Kind => Integer_Kind, Number => Number, others => <>);

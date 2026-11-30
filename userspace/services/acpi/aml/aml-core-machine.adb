@@ -14,6 +14,8 @@ with AML_Integers;
 
 package body AML.Core.Machine with SPARK_Mode is
 
+    use type Pool.Reference_Class;
+
     --  Giving a value up (an in out parameter, Post Uninitialized) clears
     --  the holder's copy, so the same reference cannot be given up twice.
     --  Where the cleared copy is not used again flow analysis says so; each
@@ -24,7 +26,6 @@ package body AML.Core.Machine with SPARK_Mode is
 
     use AML.Opcodes;
     use type Interfaces.Unsigned_8;
-    use type Interfaces.Unsigned_64;
     use type Text.Read_Status;
     use type Names.Add_Status;
     use type Pool.Ref_Count;
@@ -659,7 +660,7 @@ package body AML.Core.Machine with SPARK_Mode is
         First := Natural (D.Objects.Records (Field).A);
         Count := Natural (D.Objects.Records (Field).B);
 
-        if Count <= Width_Bits (D) then
+        if Count <= Width_Bits (D) and then D.Objects.Records (Field).C /= Whole_Buffer_Field then
             for I in reverse 0 .. Count - 1 loop
                 Number := Interfaces.Shift_Left (Number, 1)
                     or (if Buffer /= No_Object and then I <= Natural'Last - First
@@ -911,6 +912,50 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Store_To_Node;
 
+    --  Stores Source into a named object without implicit conversion, as a
+    --  store through an Arg's RefOf reference does (ACPI 6.5, 19.3.5.8;
+    --  ACPICA AcpiDsStoreObjectToLocal): a field or buffer field is written
+    --  through, anything else is replaced. Takes over Source's reference.
+    procedure Store_Unconverted (D : in out Data_State; Node : Node_Id; Source : in out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
+    is
+        Work : Value := Source;
+        Old  : Value;
+    begin
+        Source := Uninitialized_Value;
+
+        if Names.Value_Of (D.Space, Node).Kind in Buffer_Field_Kind | Field_Unit_Kind then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Store_To_Node (D, Node, Work, Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            return;
+        end if;
+
+        Own (D, Work, Result);
+
+        if Result /= Ok then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, Work);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            return;
+        end if;
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Names.Replace (D.Space, Node, Work, Old);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (D, Old);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    end Store_Unconverted;
+
     --  Hands a stored value's text to Debug_Output: an Integer in hex, a
     --  String as itself, a Buffer as "0xHH 0xHH ...", anything else by kind.
     Debug_Text_Limit : constant := 4_096;
@@ -1010,6 +1055,40 @@ package body AML.Core.Machine with SPARK_Mode is
                     Drop (D, Work);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                     return;
+                end if;
+
+                --  An Arg holding a RefOf reference is stored through, unconverted;
+                --  a Local is simply overwritten (ACPICA AcpiDsStoreObjectToLocal).
+                if Target.Kind = Arg_Slot and then Slots.Args (Arg_Number (Target.Number)).Kind = Reference_Kind then
+                    Ref := Slots.Args (Arg_Number (Target.Number)).Object;
+
+                    if Ref = No_Object and then Slots.Args (Arg_Number (Target.Number)).Node /= No_Node then
+                        pragma Warnings
+                            (GNATprove, Off, "* is set by * but not used after the call",
+                             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                        Store_Unconverted (D, Slots.Args (Arg_Number (Target.Number)).Node, Work, Result);
+                        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                        return;
+                    elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Named_Reference
+                      and then D.Objects.Records (Ref).N1 /= No_Node
+                    then
+                        pragma Warnings
+                            (GNATprove, Off, "* is set by * but not used after the call",
+                             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                        Store_Unconverted (D, D.Objects.Records (Ref).N1, Work, Result);
+                        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                        return;
+                    elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Value_Reference then
+                        Own (D, Work, Result);
+                        Old := D.Objects.Records (Ref).Held;
+                        D.Objects.Records (Ref).Held := Work;
+                        pragma Warnings
+                            (GNATprove, Off, "* is set by * but not used after the call",
+                             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                        Drop (D, Old);
+                        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                        return;
+                    end if;
                 end if;
 
                 Own (D, Work, Result);
@@ -1277,6 +1356,7 @@ package body AML.Core.Machine with SPARK_Mode is
          Result  : in out Status)
         with Pre  => Stack_Valid (Pending, Started, Top) and then Has_Room (Pending, Top),
              Post => Stack_Valid (Pending, Started, Top)
+                     and then (if Top'Old < Pending_Depth then Top = Top'Old + 1 and then Result = Result'Old)
                      and then (Top = Top'Old
                                or else (Top > 0 and then Top - 1 = Top'Old and then Pending (Top) = Item
                                         and then Started (Top) = 0))
@@ -2317,12 +2397,150 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Finish_Package;
 
+    --  Packs a four-character name as a Name_Segment.
+    function Segment_Of (Name : String) return Name_Segment is
+        (Name_Segment (Character'Pos (Name (Name'First)))
+         or Name_Segment (Character'Pos (Name (Name'First + 1))) * 16#100#
+         or Name_Segment (Character'Pos (Name (Name'First + 2))) * 16#1_0000#
+         or Name_Segment (Character'Pos (Name (Name'First + 3))) * 16#100_0000#)
+        with Pre => Name'Length = 4;
+
+    --  The \_ERR method's name.
+    Error_Method_Name : constant String := "_ERR";
+
+    --  The thread id \_ERR receives: one interpreter thread.
+    Error_Thread : constant Word := 1;
+
+    --  Routes a failed operator through \_ERR when the hosted runner asked
+    --  for it: the operator is popped, a Handler waits for \_ERR's answer,
+    --  and \_ERR (code, name, thread) is started. Result is Ok again if the
+    --  call is under way; otherwise the failure stands.
+    --  Routes a failure through \_ERR when the hosted runner asked for it: a
+    --  Handler waits for \_ERR's answer on top of whatever waited for the
+    --  failed operator, and \_ERR (code, name, thread) is started. Result is
+    --  Ok again if the call is under way; otherwise the failure stands.
+    procedure Divert (M : in out Machine; Result : in out Status)
+        with Pre => Valid (M), Post => Valid (M)
+    is
+        Node    : Node_Index;
+        Failure : constant Status := Result;
+        Name    : constant String := AML.Exceptions.Name (Failure);
+        Text    : Value;
+        Made    : Status := Ok;
+    begin
+        if not M.Handle_Errors or else M.Handling or else Failure in Ok | AML_Loop_Timeout then
+            return;
+        end if;
+
+        Node := Names.Child (M.Data.Space, Names.Root, Segment_Of (Error_Method_Name));
+
+        if Node = No_Node or else Names.Value_Of (M.Data.Space, Node).Kind /= Method_Kind then
+            return;
+        end if;
+
+        --  Hosted diagnostics: what failed and where, before \_ERR sees it.
+        Debug_Output
+            ("[exception] " & Name & " opcode"
+             & (if M.Pending_Top > 0 then AML.Opcodes.Opcode'Image (M.Pending (M.Pending_Top).Op) else " none")
+             & " at" & Code_Cursor'Image (M.Position));
+
+        --  A Handler and the \_ERR call go on top of whatever waits for the
+        --  failed operator (which is gone, or never completed); without room
+        --  for both, the failure stands.
+        if not Has_Room (M.Pending, M.Pending_Top) or else M.Pending_Top > Pending_Depth - 2 then
+            return;
+        end if;
+
+        New_Bytes (M.Data, String_Kind, Name'Length, Text, Made);
+
+        if Made /= Ok or else not Is_Bytes (Text) or else Byte_Length (M.Data, Text) /= Name'Length then
+            pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (M.Data, Text);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            return;
+        end if;
+
+        for I in 0 .. Name'Length - 1 loop
+            pragma Loop_Invariant
+                (Valid (M) and then Is_Bytes (Text) and then Byte_Length (M.Data, Text) = Name'Length);
+            Pool.Set_Byte (M.Data.Objects.Bytes.Data, Payload (M.Data, Text), I, Character'Pos (Name (Name'First + I)));
+        end loop;
+
+        --  The call is under way: with space for both entries the pushes keep
+        --  Result as it is.
+        Result := Ok;
+        M.Handling := True;
+        Push_Pending (M.Pending, M.Started, M.Pending_Top, (Kind => Handler, Needed => 1, others => <>), Result);
+        Push_Pending
+            (M.Pending, M.Started, M.Pending_Top,
+             (Kind      => Invocation,
+              Method    => Node,
+              Needed    => 3,
+              Collected => 3,
+              Operands  => [1 => Integer_Value (AML.Exceptions.Code (Failure)), 2 => Text,
+                            3 => Integer_Value (Error_Thread), others => Uninitialized_Value],
+              others    => <>),
+             Result);
+    end Divert;
+
+    --  \_ERR has answered: 0 lets execution go on, the failed operator's
+    --  waiter getting nothing (an uninitialized value); anything else is the
+    --  status the failure becomes.
+    procedure Finish_Handler (M : in out Machine; Result : in out Status)
+        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
+                     and then M.Pending (M.Pending_Top).Kind = Handler,
+             Post => Valid (M)
+    is
+        Answer  : Value := M.Pending (M.Pending_Top).Operands (1);
+        Nothing : Value := Missing_Value;
+    begin
+        M.Pending (M.Pending_Top).Operands (1) := Uninitialized_Value;
+        Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+        M.Handling := False;
+
+        if Answer.Kind = Integer_Kind and then Answer.Number = 0
+          and then M.Pending_Top > Pending_Base (M) and then not Has_Room (M.Pending, M.Pending_Top)
+        then
+            --  Divert left room in the waiter; anything else is a machine fault.
+            Result := AML_Internal;
+        elsif Answer.Kind = Integer_Kind and then Answer.Number = 0 then
+            pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Push_Result
+                (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Nothing);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        else
+            Result := (if Answer.Kind = Integer_Kind then AML.Exceptions.From_Code (Answer.Number) else Error);
+        end if;
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (M.Data, Answer);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        pragma Assert (Valid (M));   --  proof step
+    end Finish_Handler;
+
     --  Finishes the top pending operator.
     procedure Complete (M : in out Machine; Result : in out Status)
         with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M),
              Post => Valid (M)
     is
+        Top : constant Pending_Index := M.Pending_Top;
     begin
+        --  An operand a handled exception left missing: the operator or call
+        --  cannot run, and its own waiter is left missing in turn.
+        if M.Pending (Top).Kind in Operator | Invocation
+          and then (for some I in 1 .. M.Pending (Top).Collected => Is_Missing (M.Pending (Top).Operands (I)))
+        then
+            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+            Result := AML_No_Return_Value;
+            return;
+        end if;
+
         case M.Pending (M.Pending_Top).Kind is
             when Package_Build =>
                 Finish_Package (M);
@@ -2333,6 +2551,9 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Operator =>
                 Execute (M, Result);
+
+            when Handler =>
+                Finish_Handler (M, Result);
         end case;
     end Complete;
 
@@ -2385,6 +2606,9 @@ package body AML.Core.Machine with SPARK_Mode is
                     else
                         Complete (M, Result);
                     end if;
+                elsif M.Pending (Top).Kind = Handler and then M.Pending (Top).Collected < M.Pending (Top).Needed then
+                    --  \_ERR's answer arrives from its call, never from the code.
+                    Result := AML_Internal;
                 elsif M.Pending (Top).Collected < M.Pending (Top).Needed then
                     Read_Operand (M, Result);
                 else
@@ -2399,6 +2623,11 @@ package body AML.Core.Machine with SPARK_Mode is
             else
                 Return_Nothing (M);
             end if;
+
+            --  Hosted test runs may route the failure through \_ERR.
+            if Result /= Ok then
+                Divert (M, Result);
+            end if;
         end loop;
 
         if Result /= Ok or else not Idle (M) then
@@ -2409,14 +2638,6 @@ package body AML.Core.Machine with SPARK_Mode is
     ---------------------------------------------------------------------------
     --  Use
     ---------------------------------------------------------------------------
-
-    --  Packs a four-character name as a Name_Segment.
-    function Segment_Of (Name : String) return Name_Segment is
-        (Name_Segment (Character'Pos (Name (Name'First)))
-         or Name_Segment (Character'Pos (Name (Name'First + 1))) * 16#100#
-         or Name_Segment (Character'Pos (Name (Name'First + 2))) * 16#1_0000#
-         or Name_Segment (Character'Pos (Name (Name'First + 3))) * 16#100_0000#)
-        with Pre => Name'Length = 4;
 
     --  What \_OS evaluates to; ACPICA reports the same, and firmware
     --  written for it expects nothing else.
@@ -2649,6 +2870,11 @@ package body AML.Core.Machine with SPARK_Mode is
         Item := M.Final;
         M.Final := Uninitialized_Value;
     end Evaluate;
+
+    procedure Enable_Error_Method (M : in out Machine) is
+    begin
+        M.Handle_Errors := True;
+    end Enable_Error_Method;
 
     procedure Release (M : in out Machine; Item : in out Value) is
     begin

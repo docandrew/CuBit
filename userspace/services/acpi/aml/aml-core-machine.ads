@@ -105,7 +105,12 @@ package AML.Core.Machine with SPARK_Mode is
     --  A pending operator reads plain operands (an opcode's signature),
     --  calls a method (its Args, all Terms), or fills a Package (one
     --  element at a time, straight into the package).
-    type Pending_Kind is (Operator, Invocation, Package_Build);
+    --  A buffer field's C: made by CreateField, so it always reads as a Buffer.
+    Whole_Buffer_Field : constant Word := 1;
+
+    --  Handler: waits for what \_ERR returned for a failed operator (hosted
+    --  test runs only; see Enable_Error_Method).
+    type Pending_Kind is (Operator, Invocation, Package_Build, Handler);
 
     Max_Operands : constant := 7;   --  a method's Args are the most
 
@@ -206,6 +211,8 @@ package AML.Core.Machine with SPARK_Mode is
         Span        : Code_Span       := Empty_Span;
         Final       : Value           := Uninitialized_Value;   --  an evaluation's result
         Fault       : AML.Opcodes.Opcode := 0;      --  the opcode behind the last Unsupported
+        Handle_Errors : Boolean := False;           --  route exceptions through \_ERR (hosted tests)
+        Handling      : Boolean := False;           --  a \_ERR call is under way
     end record;
 
     --  Between evaluations: no frame or pending operator is open.
@@ -288,6 +295,14 @@ package AML.Core.Machine with SPARK_Mode is
     --  predefined root objects.
     procedure Initialize (M : in out Machine; Result : out Status)
         with Pre => Valid (M), Post => Valid (M) and then Idle (M);
+
+    --  Hosted test runs only: an AML exception calls \_ERR (code, name,
+    --  thread) as acpiexec's handler does for ASLTS, and \_ERR returning 0
+    --  lets execution go on past the failed operator. Off by default; the
+    --  ACPI service never enables it, so there an exception aborts the
+    --  method, as in ACPICA without a handler.
+    procedure Enable_Error_Method (M : in out Machine)
+        with Pre => Valid (M) and then Idle (M), Post => Valid (M) and then Idle (M);
 
     ---------------------------------------------------------------------------
     --  Use
