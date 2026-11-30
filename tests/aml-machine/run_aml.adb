@@ -17,12 +17,14 @@
 pragma Ada_2022;
 
 with Ada.Command_Line;
+with Ada.Containers.Hashed_Maps;
 with Ada.Exceptions;
 with Ada.Real_Time;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Fixed;
 with Ada.Text_IO;
 
+with ACPI_FADT.Transactions;
 with AML;
 with AML.Core;
 with AML.Core.Machine;
@@ -35,6 +37,8 @@ procedure Run_AML is
     use type Ada.Streams.Stream_Element_Offset;
     use type Ada.Real_Time.Time;
     use type AML.Word;
+    use type AML.Byte;
+    use type AML.Name_Segment;
 
     Minimum_Table_Bytes : constant := 36;
     Maximum_Table_Bytes : constant := 64 * 1024 * 1024;
@@ -52,6 +56,66 @@ procedure Run_AML is
 
     function Clock return AML.Word is
         (AML.Word (Long_Long_Integer (Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Started) * Ticks_Per_Second)));
+
+    ---------------------------------------------------------------------------
+    --  Operation regions: a sparse byte memory per address space, as
+    --  acpiexec simulates them. Unwritten bytes read as zero.
+    ---------------------------------------------------------------------------
+
+    type Cell is record
+        Space   : AML.Byte;
+        Address : AML.Word;
+    end record;
+
+    function Hash (Item : Cell) return Ada.Containers.Hash_Type is
+        (Ada.Containers.Hash_Type'Mod (Item.Address * 16#9E37_79B9# + AML.Word (Item.Space)));
+
+    package Memories is new Ada.Containers.Hashed_Maps
+        (Key_Type => Cell, Element_Type => AML.Byte, Hash => Hash, Equivalent_Keys => "=");
+
+    Memory : Memories.Map;
+
+    procedure Read_Region
+        (Space   : AML.Byte;
+         Address : AML.Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : out AML.Word;
+         Done    : out Boolean)
+    is
+        Octets : constant Positive := ACPI_FADT.Transactions.Octets (Width);
+        Found  : Memories.Cursor;
+    begin
+        Datum := 0;
+
+        for I in reverse 0 .. Octets - 1 loop
+            Found := Memory.Find ((Space, Address + AML.Word (I)));
+            Datum := Datum * 256 + (if Memories.Has_Element (Found) then AML.Word (Memories.Element (Found)) else 0);
+        end loop;
+
+        Done := True;
+    end Read_Region;
+
+    procedure Write_Region
+        (Space   : AML.Byte;
+         Address : AML.Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : AML.Word;
+         Done    : out Boolean)
+    is
+        Rest : AML.Word := Datum;
+    begin
+        for I in 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
+            Memory.Include ((Space, Address + AML.Word (I)), AML.Byte (Rest mod 256));
+            Rest := Rest / 256;
+        end loop;
+
+        Done := True;
+    end Write_Region;
+
+    procedure Debug_Output (Text : String) is
+    begin
+        Ada.Text_IO.Put_Line ("ACPI Debug:  """ & Text & """");
+    end Debug_Output;
 
     function Image (Value : Natural) return String is
         (Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Left));
@@ -109,7 +173,10 @@ begin
                 (Pending_Depth => 4_096,
                  Block_Depth   => 4_096,
                  Call_Depth    => 256,
-                 Read_Timer    => Clock);
+                 Read_Timer    => Clock,
+                 Read_Region   => Read_Region,
+                 Write_Region  => Write_Region,
+                 Debug_Output  => Debug_Output);
 
             use type Machines.Status;
             use type AML.Value_Kind;
@@ -127,12 +194,35 @@ begin
 
             Records, Passed, Failed, Skipped : Natural := 0;
 
+            --  "\_SB_.PCI0" or "MN00" as name segments from the root.
+            function Path (Text : String) return Machines.Segment_List is
+                Start : constant Positive := (if Text (Text'First) = '\' then Text'First + 1 else Text'First);
+                Count : constant Natural := (Text'Last - Start + 2) / 5;
+                List  : Machines.Segment_List (1 .. Count);
+                At_Position : Positive;
+            begin
+                for I in List'Range loop
+                    At_Position := Start + (I - 1) * 5;
+                    List (I) := AML.Name_Segment (Character'Pos (Text (At_Position)))
+                        + AML.Name_Segment (Character'Pos (Text (At_Position + 1))) * 16#100#
+                        + AML.Name_Segment (Character'Pos (Text (At_Position + 2))) * 16#1_0000#
+                        + AML.Name_Segment (Character'Pos (Text (At_Position + 3))) * 16#100_0000#;
+                end loop;
+
+                return List;
+            end Path;
+
             function Status_Name (Item : Machines.Status) return String is
                 (if Item = Machines.Fuel_Exhausted then "TIMEOUT" else "UNSUPPORTED");
 
+            --  The status, and for Unsupported the opcode the machine refused.
+            function Reason (Item : Machines.Status) return String is
+                (Machines.Status'Image (Item)
+                 & (if Item = Machines.Unsupported then " opcode" & Natural'Image (M.Fault) else ""));
+
             --  An integer-valued name, or 0 if absent.
             function Integer_Of (Name : String) return AML.Word is
-                Found  : constant Core.Node_Index := Machines.Find (M.all, Name);
+                Found  : constant Core.Node_Index := Machines.Find (M.all, Path (Name));
                 Held   : Core.Value;
                 Result : Machines.Status;
                 Number : AML.Word := 0;
@@ -153,7 +243,7 @@ begin
 
             procedure Read_Records is
                 Stored  : constant AML.Word := Integer_Of ("RMRC");
-                Found   : constant Core.Node_Index := Machines.Find (M.all, "RP0P");
+                Found   : constant Core.Node_Index := Machines.Find (M.all, Path ("RP0P"));
                 Package_Value : Core.Value;
                 Result  : Machines.Status;
                 Element : Core.Value;
@@ -216,11 +306,11 @@ begin
             Machines.Load_Table (M.all, Table, Fuel, Status);
 
             if Status /= Machines.Ok then
-                Emit (Status_Name (Status), "module", Machines.Status'Image (Status));
+                Emit (Status_Name (Status), "module", Reason (Status));
                 return;
             end if;
 
-            Node := Machines.Find (M.all, "MN00");
+            Node := Machines.Find (M.all, Path ("MN00"));
 
             if Node = Core.No_Node then
                 Emit ("BLOCKED", "entry", "payload has no MN00 entry");
@@ -234,7 +324,7 @@ begin
                 Errors : constant AML.Word := Integer_Of ("ERRS");
             begin
                 if Status /= Machines.Ok then
-                    Emit (Status_Name (Status), "MN00", Machines.Status'Image (Status), Records, Passed, Failed,
+                    Emit (Status_Name (Status), "MN00", Reason (Status), Records, Passed, Failed,
                           Skipped);
                 elsif Errors /= 0 or else Failed /= 0
                   or else (Item.Kind = AML.Integer_Kind and then Item.Number /= 0)

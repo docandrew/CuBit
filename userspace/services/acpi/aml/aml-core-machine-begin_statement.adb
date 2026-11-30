@@ -46,6 +46,50 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
         Open_Scope (M, Node, Extent, Result);
     end Declare_Scope;
 
+    --  Field (Region, Flags) {...}, IndexField (Index, Data, Flags) {...}
+    --  and BankField (Region, Bank, BankValue, Flags) {...}. BankValue is a
+    --  TermArg, so a BankField's list is read once it has been evaluated.
+    procedure Begin_Field (Op : Opcode; Result : in out Status)
+        with Pre => Valid (M), Post => Valid (M)
+    is
+        Extent : Code_Span;
+        Path   : Text.Name_Path;
+        First  : Node_Index := No_Node;
+        Second : Node_Index := No_Node;
+        Flags  : Word;
+    begin
+        Read_Package (M, Extent, Result);
+
+        if Result = Ok then
+            Read_Name (M, Path, Result);
+            Resolve (M, Path, First);
+        end if;
+
+        if Result = Ok and then Op /= Field_Op then
+            Read_Name (M, Path, Result);
+            Resolve (M, Path, Second);
+        end if;
+
+        if Result /= Ok then
+            return;
+        end if;
+
+        if Op = Bank_Field_Op then
+            Push_Pending
+                (M, (Kind => Operator, Op => Bank_Field_Op, Needed => 1, Extent => Extent, Method => First,
+                     Partner => Second, others => <>),
+                 Result);
+            return;
+        end if;
+
+        Read_Data (M, 1, Flags, Result);
+
+        if Result = Ok then
+            Declare_Field_List
+                (M, (if Op = Field_Op then Ordinary_Field else Index_Field), First, Second, 0, Flags, Extent, Result);
+        end if;
+    end Begin_Field;
+
     Start  : constant Code_Cursor := M.Position;
     Op     : Opcode;
     Next   : Text.Cursor;
@@ -53,8 +97,8 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
     Extent : Code_Span;
     Path   : Text.Name_Path;
     Node   : Node_Index;
-    Flags  : Word;
-    Data   : Word;
+    Flags  : Word := 0;
+    Data   : Word := 0;
     Object : Object_Index;
     Done   : Boolean;
     Item   : Value;
@@ -194,7 +238,7 @@ begin
                            Object, Extent, Result);
 
         when Field_Op | Index_Field_Op | Bank_Field_Op =>
-            Result := Unsupported;
+            Begin_Field (Op, Result);
 
         when others =>
             --  An expression used as a statement.

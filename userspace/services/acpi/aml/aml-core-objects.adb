@@ -141,10 +141,10 @@ package body AML.Core.Objects with SPARK_Mode is
     --  Ownership
     ---------------------------------------------------------------------------
 
-    procedure Retain (P : in out Pool; Item : Value) is
+    procedure Retain (Refs : in out Count_Array; Item : Value) is
     begin
-        if Is_Pooled (Item) and then P.Refs (Item.Object) < Ref_Count'Last then
-            P.Refs (Item.Object) := P.Refs (Item.Object) + 1;
+        if Is_Pooled (Item) and then Refs (Item.Object) < Ref_Count'Last then
+            Refs (Item.Object) := Refs (Item.Object) + 1;
         end if;
     end Retain;
 

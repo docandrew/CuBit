@@ -26,6 +26,8 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
+with ACPI_FADT.Transactions;
+
 with AML.Core.Code;
 with AML.Opcodes;
 with AML.Core.Objects;
@@ -38,6 +40,27 @@ generic
 
     --  The platform clock, in the 100 ns units AML's Timer returns.
     with function Read_Timer return Word;
+
+    --  Operation region access, one datum at a time: Space is the region's
+    --  ACPI address space ID, Address the datum's address within it.
+    --  Done = False is an access the platform refused or could not make.
+    with procedure Read_Region
+        (Space   : Byte;
+         Address : Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : out Word;
+         Done    : out Boolean);
+
+    with procedure Write_Region
+        (Space   : Byte;
+         Address : Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : Word;
+         Done    : out Boolean);
+
+    --  Where Store (x, Debug) goes: one line of text per store. Passive: it
+    --  must return normally and must not re-enter the machine.
+    with procedure Debug_Output (Text : String);
 package AML.Core.Machine with SPARK_Mode is
 
     package Pool  is new AML.Core.Objects;
@@ -59,6 +82,8 @@ package AML.Core.Machine with SPARK_Mode is
          Duplicate_Name,      --  a declaration of a name that exists
          Uninitialized_Use,   --  reading an unset Local, Arg or element
          Index_Out_Of_Range,  --  Index, Mid, CreateField past the end
+         Region_Limit,        --  a field access past its region's end
+         Region_Failed,       --  the platform refused or failed an access
          Divide_By_Zero,
          Stack_Exhausted,     --  an operand, operator, block or call depth
          Out_Of_Memory,       --  an object, byte, element or node pool
@@ -108,6 +133,7 @@ package AML.Core.Machine with SPARK_Mode is
         Extent    : Code_Span          := Empty_Span;  --  its PkgLength's extent
         Called    : Boolean            := False;       --  Invocation: awaiting the return value
         Restart   : Code_Cursor        := 1;           --  While: its opcode, to re-test
+        Partner   : Node_Index         := No_Node;     --  BankField: the bank selector
     end record
         with Dynamic_Predicate => Pending_Operator.Collected <= Pending_Operator.Needed;
 
@@ -157,7 +183,13 @@ package AML.Core.Machine with SPARK_Mode is
         Position    : Code_Cursor     := 1;
         Span        : Code_Span       := Empty_Span;
         Final       : Value           := Uninitialized_Value;   --  an evaluation's result
+        Tables      : Object_Index    := No_Object;   --  newest loaded table's handle
+        Fault       : AML.Opcodes.Opcode := 0;      --  the opcode behind the last Unsupported
     end record;
+
+    --  Between evaluations: no frame or pending operator is open.
+    function Idle (M : Machine) return Boolean is
+        (M.Frame_Top = 0 and then M.Pending_Top = 0);
 
     --  Every pending operator below the top is waiting on the one above it
     --  for its next operand, so it has room for it.
@@ -170,7 +202,7 @@ package AML.Core.Machine with SPARK_Mode is
     --  Prepares a freshly allocated (default-initialized) machine. Works in
     --  place: a machine is large and is never copied.
     procedure Initialize (M : in out Machine)
-        with Post => Valid (M);
+        with Pre => Valid (M), Post => Valid (M) and then Idle (M);
 
     ---------------------------------------------------------------------------
     --  Use
@@ -183,8 +215,8 @@ package AML.Core.Machine with SPARK_Mode is
          Table  : Text.Byte_String;
          Fuel   : Natural;
          Result : out Status)
-        with Pre  => Valid (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
-             Post => Valid (M);
+        with Pre  => Valid (M) and then Idle (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => Valid (M) and then Idle (M);
 
     --  Runs the method at Node with Args (Count of them), or reads the
     --  object at Node if it is not a method. Value is owned by the caller
@@ -197,18 +229,16 @@ package AML.Core.Machine with SPARK_Mode is
          Fuel   : Natural;
          Item   : out Value;
          Result : out Status)
-        with Pre  => Valid (M),
-             Post => Valid (M);
+        with Pre  => Valid (M) and then Idle (M),
+             Post => Valid (M) and then Idle (M);
 
     procedure Release (M : in out Machine; Item : in out Value)
         with Pre  => Valid (M),
              Post => Valid (M) and then Item = Uninitialized_Value;
 
-    --  Finds a node by an absolute path written as "\_SB_.PCI0" or a single
-    --  segment relative to the root.
-    Max_Path : constant := 1_024;
+    --  Finds a node by its absolute path, as name segments from the root.
+    type Segment_List is array (Positive range <>) of Name_Segment;
 
-    function Find (M : Machine; Path : String) return Node_Index
-        with Pre => Path'First = 1 and then Path'Length <= Max_Path;
+    function Find (M : Machine; Path : Segment_List) return Node_Index;
 
 end AML.Core.Machine;

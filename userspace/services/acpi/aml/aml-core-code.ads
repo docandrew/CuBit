@@ -18,6 +18,8 @@ pragma Ada_2022;
 generic
 package AML.Core.Code with SPARK_Mode is
 
+    use type Word;
+
     type Byte_String is array (Positive range <>) of Byte;
     subtype Code_Arena  is Byte_String (Code_Position);
 
@@ -29,7 +31,9 @@ package AML.Core.Code with SPARK_Mode is
     --  Copies a table into the arena and returns its span; Done is False
     --  if the arena cannot hold it.
     procedure Append (Store : in out Code_Store; Table : Byte_String; Span : out Code_Span; Done : out Boolean)
-        with Pre => Table'First = 1 and then Table'Length <= Code_Bytes;
+        with Pre  => Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => (if Done and then Table'Length > 0
+                      then Span.Last >= Span.First and then Span.Last - Span.First + 1 = Table'Length);
 
     ---------------------------------------------------------------------------
     --  Cursor reads. Each takes the position to read at and the span it may
@@ -67,6 +71,20 @@ package AML.Core.Code with SPARK_Mode is
          At_Position : Cursor;
          Within      : Code_Span;
          Body_Span   : out Code_Span;
+         Status      : out Read_Status);
+
+    --  A field element's length: PkgLength's encoding, read as a count of
+    --  bits rather than an extent (ACPI 6.5, 20.2.5.2).
+    Max_Field_Bits : constant := 2 ** 28 - 1;
+
+    subtype Field_Bits is Natural range 0 .. Max_Field_Bits;
+
+    procedure Read_Field_Bits
+        (Data        : Code_Arena;
+         At_Position : Cursor;
+         Within      : Code_Span;
+         Bits        : out Field_Bits;
+         Next        : out Cursor;
          Status      : out Read_Status);
 
     --  A NameString, unresolved: an absolute flag, the number of parent
@@ -107,6 +125,11 @@ package AML.Core.Code with SPARK_Mode is
     --  little-endian.
     subtype Data_Size is Positive range 1 .. 8;
 
+    --  The largest value Size bytes hold.
+    Data_Limits : constant array (Data_Size) of Word :=
+        [16#FF#, 16#FFFF#, 16#FF_FFFF#, 16#FFFF_FFFF#, 16#FF_FFFF_FFFF#, 16#FFFF_FFFF_FFFF#,
+         16#FF_FFFF_FFFF_FFFF#, Word'Last];
+
     procedure Read_Data
         (Data        : Code_Arena;
          At_Position : Cursor;
@@ -114,7 +137,8 @@ package AML.Core.Code with SPARK_Mode is
          Size        : Data_Size;
          Number      : out Word;
          Next        : out Cursor;
-         Status      : out Read_Status);
+         Status      : out Read_Status)
+        with Post => Number <= Data_Limits (Size);
 
     --  A String literal's text (ASCII 1 .. 16#7F#, then a NUL), as a span
     --  excluding the NUL.

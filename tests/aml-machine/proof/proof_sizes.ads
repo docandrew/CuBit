@@ -9,6 +9,7 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
+with ACPI_FADT.Transactions;
 with AML;
 
 package Proof_Sizes with SPARK_Mode is
@@ -39,5 +40,24 @@ package Proof_Sizes with SPARK_Mode is
 
     function Timer return AML.Word
         with Import, Convention => C, External_Name => "proof_sizes_timer", Global => null;
+
+    procedure Read_Region
+        (Space   : AML.Byte;
+         Address : AML.Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : out AML.Word;
+         Done    : out Boolean)
+        with Import, Convention => C, External_Name => "proof_sizes_read_region", Global => null;
+
+    procedure Write_Region
+        (Space   : AML.Byte;
+         Address : AML.Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : AML.Word;
+         Done    : out Boolean)
+        with Import, Convention => C, External_Name => "proof_sizes_write_region", Global => null;
+
+    procedure Debug_Output (Text : String)
+        with Import, Convention => C, External_Name => "proof_sizes_debug_output", Global => null;
 
 end Proof_Sizes;

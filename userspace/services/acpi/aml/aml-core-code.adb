@@ -12,7 +12,6 @@ with Interfaces;
 package body AML.Core.Code with SPARK_Mode is
 
     use type Interfaces.Unsigned_8;
-    use type Interfaces.Unsigned_64;
 
     Root_Char         : constant Byte := 16#5C#;   --  '\'
     Parent_Char       : constant Byte := 16#5E#;   --  '^'
@@ -132,6 +131,50 @@ package body AML.Core.Code with SPARK_Mode is
         Status := Read;
     end Read_Package_Length;
 
+    procedure Read_Field_Bits
+        (Data        : Code_Arena;
+         At_Position : Cursor;
+         Within      : Code_Span;
+         Bits        : out Field_Bits;
+         Next        : out Cursor;
+         Status      : out Read_Status)
+    is
+        Lead  : Byte;
+        Extra : Natural range 0 .. 3;
+    begin
+        Bits := 0;
+        Next := At_Position;
+        Status := Truncated;
+
+        if not In_Span (At_Position, Within) then
+            return;
+        end if;
+
+        Lead := Data (At_Position);
+        Extra := Natural (Lead / 64);
+
+        if Extra > Within.Last - At_Position then
+            return;
+        end if;
+
+        if Extra = 0 then
+            Bits := Natural (Lead mod 64);
+        else
+            Bits := Natural (Lead mod 16) + Natural (Data (At_Position + 1)) * 16;
+
+            if Extra >= 2 then
+                Bits := Bits + Natural (Data (At_Position + 2)) * 4_096;
+            end if;
+
+            if Extra = 3 then
+                Bits := Bits + Natural (Data (At_Position + 3)) * 1_048_576;
+            end if;
+        end if;
+
+        Next := At_Position + Extra + 1;
+        Status := Read;
+    end Read_Field_Bits;
+
     procedure Read_Name
         (Data        : Code_Arena;
          At_Position : Cursor;
@@ -245,6 +288,8 @@ package body AML.Core.Code with SPARK_Mode is
         for I in reverse 0 .. Size - 1 loop
             Number := Interfaces.Shift_Left (Number, 8) or Word (Data (At_Position + I));
         end loop;
+
+        Number := Number and Data_Limits (Size);
 
         Next := At_Position + Size;
         Status := Read;

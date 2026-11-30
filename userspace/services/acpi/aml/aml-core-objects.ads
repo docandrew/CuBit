@@ -142,8 +142,9 @@ package AML.Core.Objects with SPARK_Mode is
     --  Ownership
     ---------------------------------------------------------------------------
 
-    --  Adds a reference for a second holder of Item.
-    procedure Retain (P : in out Pool; Item : Value);
+    --  Adds a reference for a second holder of Item. Takes only the counts,
+    --  so a caller keeps every other fact about its pool.
+    procedure Retain (Refs : in out Count_Array; Item : Value);
 
     --  Drops the holder's reference, freeing the object (and dropping what
     --  its payload held) if it was the last. Item becomes Uninitialized.

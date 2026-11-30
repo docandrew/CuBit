@@ -1,0 +1,133 @@
+-------------------------------------------------------------------------------
+-- CuBitOS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary
+-- Reading a FieldList (ACPI 6.5, 20.2.5.2): the named fields of a Field,
+-- IndexField or BankField, each declared as a field unit at the running
+-- bit offset, with reserved gaps and access-type changes along the way.
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+
+separate (AML.Core.Machine)
+procedure Declare_Field_List
+    (M      : in out Machine;
+     Form   : Field_Form;
+     First  : Node_Index;
+     Second : Node_Index;
+     Bank   : Word;
+     Flags  : Word;
+     Extent : Code_Span;
+     Result : in out Status)
+is
+    Reserved_Field : constant Byte := 16#00#;
+    Access_Field   : constant Byte := 16#01#;
+    Connect_Field  : constant Byte := 16#02#;
+    Extended_Field : constant Byte := 16#03#;
+
+    Access_Type_Mask : constant Word := 16#0F#;
+
+    --  The bit offset the next field starts at.
+    Bit     : Word := 0;
+    Current : Word := Flags;
+
+    --  Reads a field length at Position and advances past it.
+    procedure Read_Length (Bits : out Text.Field_Bits) is
+        Next   : Text.Cursor;
+        Status : Text.Read_Status;
+    begin
+        Text.Read_Field_Bits (M.Code.Data, M.Position, M.Span, Bits, Next, Status);
+
+        if Status /= Text.Read then
+            Result := Malformed_AML;
+            Bits := 0;
+        else
+            M.Position := Next;
+        end if;
+    end Read_Length;
+
+    --  Declares one named field unit of Bits bits at Bit.
+    procedure Declare_Unit (Path : Text.Name_Path; Bits : Text.Field_Bits)
+        with Pre => Valid (M), Post => Valid (M)
+    is
+        Object : Object_Index;
+        Done   : Boolean;
+        Item   : Value;
+        Node   : Node_Index;
+    begin
+        Pool.Create (M.Objects, Field_Unit_Kind, Object, Done);
+
+        if not Done then
+            Result := Out_Of_Memory;
+            return;
+        end if;
+
+        M.Objects.Records (Object).A := Bit;
+        M.Objects.Records (Object).B := Word (Bits);
+        M.Objects.Records (Object).C := Packed_Flags (Current, Form);
+        M.Objects.Records (Object).N1 := First;
+        M.Objects.Records (Object).N2 := Second;
+        M.Objects.Records (Object).Held := Integer_Value (Bank);
+        Item := (Kind => Field_Unit_Kind, Object => Object, others => <>);
+        Declare_Node (M, Path, Item, Node, Result);
+    end Declare_Unit;
+
+    --  An AccessField or ExtendedAccessField: the access type for the
+    --  fields after it.
+    procedure Change_Access (Extra_Bytes : Natural) is
+        Access_Type : Word;
+        Ignored     : Word;
+    begin
+        Read_Data (M, 1, Access_Type, Result);
+
+        for I in 1 .. Extra_Bytes loop
+            Read_Data (M, 1, Ignored, Result);
+        end loop;
+
+        Current := (Current and not Access_Type_Mask) or (Access_Type and Access_Type_Mask);
+    end Change_Access;
+
+    Lead : Byte;
+    Path : Text.Name_Path;
+    Bits : Text.Field_Bits;
+begin
+    if Form /= Index_Field and then First = No_Node then
+        Result := Undefined_Name;
+        return;
+    end if;
+
+    for Step in 1 .. Code_Bytes loop
+        exit when Result /= Ok or else M.Position > Extent.Last or else not Text.In_Span (M.Position, M.Span);
+
+        Lead := M.Code.Data (M.Position);
+
+        if Lead = Reserved_Field then
+            M.Position := M.Position + 1;
+            Read_Length (Bits);
+            Bit := Bit + Word (Bits);
+        elsif Lead = Access_Field then
+            M.Position := M.Position + 1;
+            Change_Access (1);
+        elsif Lead = Extended_Field then
+            M.Position := M.Position + 1;
+            Change_Access (2);
+        elsif Lead = Connect_Field then
+            Result := Unsupported;
+        else
+            Read_Name (M, Path, Result);
+
+            if Result = Ok then
+                Read_Length (Bits);
+            end if;
+
+            if Result = Ok then
+                Declare_Unit (Path, Bits);
+                Bit := Bit + Word (Bits);
+            end if;
+        end if;
+    end loop;
+
+    if Result = Ok then
+        M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
+    end if;
+end Declare_Field_List;
