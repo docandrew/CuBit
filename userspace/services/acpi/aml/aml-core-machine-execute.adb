@@ -1491,58 +1491,116 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Produces := False;
     end Do_Fatal;
 
+    --  The operators that work on the data and the slots alone, apart, so
+    --  that what they keep (the data's invariant) is shown in one place and
+    --  Execute's own case joins few branches.
+    procedure Run_Data_Operator (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+    begin
+        case Op is
+            when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op
+               | NOr_Op | XOr_Op | Mod_Op | Divide_Op =>
+                Do_Arithmetic (Op, D, Slots);
+
+            when Not_Op | Find_Set_Left_Op | Find_Set_Right_Op =>
+                Do_Not (Op, D, Slots);
+
+            when Increment_Op | Decrement_Op =>
+                Do_Increment (Op, D, Slots);
+
+            when Store_Op =>
+                Do_Store (Op, D, Slots);
+
+            when Copy_Object_Op =>
+                Do_Copy_Object (Op, D, Slots);
+
+            when LAnd_Op | LOr_Op | LNot_Op =>
+                Do_Logical (Op, D);
+
+            when LEqual_Op | LGreater_Op | LLess_Op =>
+                Do_LEqual (Op, D);
+
+            when Concat_Op =>
+                Do_Concat (Op, D, Slots);
+
+            when Size_Of_Op =>
+                Do_Size_Of (Op, D, Slots);
+
+            when Index_Op =>
+                Do_Index (Op, D, Slots);
+
+            when Deref_Of_Op =>
+                Do_Deref_Of (Op, D, Slots);
+
+            when Ref_Of_Op | Cond_Ref_Of_Op =>
+                Do_Ref_Of (Op, D, Slots);
+
+            when To_Hex_String_Op | To_Decimal_String_Op =>
+                Do_Format_Integer (Op, D, Slots);
+
+            when To_String_Op =>
+                Do_To_String (Op, D, Slots);
+
+            when Mid_Op =>
+                Do_Mid (Op, D, Slots);
+
+            when From_BCD_Op | To_BCD_Op =>
+                Do_BCD (Op, D, Slots);
+
+            when Match_Op =>
+                Do_Match (Op, D);
+
+            when Concat_Res_Op =>
+                Do_Concat_Res (Op, D, Slots);
+
+            when To_Integer_Op =>
+                Do_To_Integer (Op, D, Slots);
+
+            when To_Buffer_Op =>
+                Do_To_Buffer (Op, D, Slots);
+
+            when Name_Op =>
+                Do_Name (Op, D, Slots);
+
+            when Alias_Op =>
+                Do_Alias (Op, D, Slots);
+
+            when Mutex_Op | Event_Op =>
+                Do_Sync_Object (Op, D, Slots);
+
+            when External_Op =>
+                Produces := False;
+
+            when Region_Op =>
+                Do_Region (Op, D, Slots);
+
+            when Data_Region_Op =>
+                Do_Data_Region (Op, D, Slots);
+
+            when Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op | Create_DWord_Field_Op
+               | Create_QWord_Field_Op | Create_Field_Op =>
+                Do_Create_Bit_Field (Op, D, Slots);
+
+            when others =>
+                null;
+        end case;
+    end Run_Data_Operator;
+
 begin
     --  The operands are Ops now.
     M.Pending (M.Pending_Top).Operands := [others => Uninitialized_Value];
 
     case Op is
-        when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op
-           | NOr_Op | XOr_Op | Mod_Op | Divide_Op =>
-            Do_Arithmetic (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Not_Op | Find_Set_Left_Op | Find_Set_Right_Op =>
-            Do_Not (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Increment_Op | Decrement_Op =>
-            Do_Increment (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Store_Op =>
-            Do_Store (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Copy_Object_Op =>
-            Do_Copy_Object (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when LAnd_Op | LOr_Op | LNot_Op =>
-            Do_Logical (Op, M.Data);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when LEqual_Op | LGreater_Op | LLess_Op =>
-            Do_LEqual (Op, M.Data);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Concat_Op =>
-            Do_Concat (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Size_Of_Op =>
-            Do_Size_Of (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Index_Op =>
-            Do_Index (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Deref_Of_Op =>
-            Do_Deref_Of (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Ref_Of_Op | Cond_Ref_Of_Op =>
-            Do_Ref_Of (Op, M.Data, M.Slots);
+        when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op | NOr_Op
+           | XOr_Op | Mod_Op | Divide_Op | Not_Op | Find_Set_Left_Op | Find_Set_Right_Op | Increment_Op
+           | Decrement_Op | Store_Op | Copy_Object_Op | LAnd_Op | LOr_Op | LNot_Op | LEqual_Op | LGreater_Op
+           | LLess_Op | Concat_Op | Size_Of_Op | Index_Op | Deref_Of_Op | Ref_Of_Op | Cond_Ref_Of_Op
+           | To_Hex_String_Op | To_Decimal_String_Op | To_String_Op | Mid_Op | From_BCD_Op | To_BCD_Op | Match_Op
+           | Concat_Res_Op | To_Integer_Op | To_Buffer_Op | Name_Op | Alias_Op | Mutex_Op | Event_Op | External_Op
+           | Region_Op | Data_Region_Op | Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op
+           | Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op =>
+            Run_Data_Operator (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Object_Type_Op =>
@@ -1554,69 +1612,8 @@ begin
             end;
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
-        when To_Hex_String_Op | To_Decimal_String_Op =>
-            Do_Format_Integer (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when To_String_Op =>
-            Do_To_String (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Mid_Op =>
-            Do_Mid (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when From_BCD_Op | To_BCD_Op =>
-            Do_BCD (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Match_Op =>
-            Do_Match (Op, M.Data);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Concat_Res_Op =>
-            Do_Concat_Res (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when To_Integer_Op =>
-            Do_To_Integer (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when To_Buffer_Op =>
-            Do_To_Buffer (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Name_Op =>
-            Do_Name (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Alias_Op =>
-            Do_Alias (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Mutex_Op | Event_Op =>
-            Do_Sync_Object (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when External_Op =>
-            Produces := False;
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Region_Op =>
-            Do_Region (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Data_Region_Op =>
-            Do_Data_Region (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
         when Bank_Field_Op =>
             Do_Bank_Field (Op);
-
-        when Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op | Create_DWord_Field_Op
-           | Create_QWord_Field_Op | Create_Field_Op =>
-            Do_Create_Bit_Field (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Buffer_Op =>
             Take_Op (1, A);

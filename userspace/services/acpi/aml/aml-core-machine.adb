@@ -1047,7 +1047,7 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Frame_Of := Frame_Index (Frame);
+        Frame_Of := Clamp (Frame, Call_Depth);
 
         if (Is_Arg and then Code - Arg_Slot_Base > Word (Arg_Number'Last))
           or else (not Is_Arg and then Code > Word (Local_Number'Last))
