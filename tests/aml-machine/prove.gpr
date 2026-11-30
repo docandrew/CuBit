@@ -4,12 +4,25 @@
 --    systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
 --      gnatprove -P tests/aml-machine/prove.gpr -j2
 project Prove is
-    for Source_Dirs use ("../../userspace/services/acpi/aml", "proof");
+    for Source_Dirs use
+        ("../../userspace/services/acpi/aml", "proof",
+         "../../userspace/services/acpi/lib", "../../shared/firmware");
+    for Source_Files use
+        ("aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
+         "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
+         "aml-core-code.ads", "aml-core-code.adb", "aml-core-machine.ads", "aml-core-machine.adb", "aml-core-machine-execute.adb",
+         "aml-core-machine-begin_statement.adb",
+         "aml-opcodes.ads", "aml_decode.ads", "aml_decode.adb", "aml_integers.ads", "aml_integers.adb",
+         "firmware_tables.ads", "firmware_tables.adb",
+         "proof_sizes.ads", "proof_core.ads", "proof_objects.ads", "proof_space.ads", "proof_code.ads",
+         "proof_machine.ads");
     for Object_Dir use "obj-prove";
 
     package Compiler is
         for Default_Switches ("Ada") use
-            ("-gnat2022", "-gnatwa", "-gnatwe", "-gnaty4aAbCefhiklnprStuxM120");
+            ("-gnat2022", "-gnatwa", "-gnatwe");
+        for Switches ("aml-*.ad?") use ("-gnat2022", "-gnatwa", "-gnatwe", "-gnaty4aAbCefhiklnprStuxM120");
+        for Switches ("aml.ads") use ("-gnat2022", "-gnatwa", "-gnatwe", "-gnaty4aAbCefhiklnprStuxM120");
     end Compiler;
 
     package Prove is

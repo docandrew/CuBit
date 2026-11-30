@@ -28,4 +28,16 @@ package Proof_Sizes with SPARK_Mode is
     Code_Bytes : constant AML.Code_Capacity
         with Import, Convention => C, External_Name => "proof_sizes_code_bytes";
 
+    Pending_Depth : constant Positive
+        with Import, Convention => C, External_Name => "proof_sizes_pending_depth";
+
+    Block_Depth : constant Positive
+        with Import, Convention => C, External_Name => "proof_sizes_block_depth";
+
+    Call_Depth : constant Positive
+        with Import, Convention => C, External_Name => "proof_sizes_call_depth";
+
+    function Timer return AML.Word
+        with Import, Convention => C, External_Name => "proof_sizes_timer", Global => null;
+
 end Proof_Sizes;

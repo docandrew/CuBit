@@ -206,6 +206,9 @@ package AML.Core.Machine with SPARK_Mode is
 
     --  Finds a node by an absolute path written as "\_SB_.PCI0" or a single
     --  segment relative to the root.
-    function Find (M : Machine; Path : String) return Node_Index;
+    Max_Path : constant := 1_024;
+
+    function Find (M : Machine; Path : String) return Node_Index
+        with Pre => Path'First = 1 and then Path'Length <= Max_Path;
 
 end AML.Core.Machine;

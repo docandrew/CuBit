@@ -6,7 +6,8 @@ project Run is
     for Source_Files use
         ("run_aml.adb", "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
          "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
-         "aml-core-code.ads", "aml-core-code.adb", "aml-core-machine.ads", "aml-core-machine.adb",
+         "aml-core-code.ads", "aml-core-code.adb", "aml-core-machine.ads", "aml-core-machine.adb", "aml-core-machine-execute.adb",
+         "aml-core-machine-begin_statement.adb",
          "aml-opcodes.ads", "aml_decode.ads", "aml_decode.adb", "aml_integers.ads", "aml_integers.adb",
          "firmware_tables.ads", "firmware_tables.adb");
     for Object_Dir use "obj-run";

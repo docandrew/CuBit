@@ -1,0 +1,19 @@
+-------------------------------------------------------------------------------
+-- CuBitOS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary
+-- The proof instance of the AML machine, at unknown stack depths.
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+pragma SPARK_Mode;
+
+with AML.Core.Machine;
+with Proof_Core;
+with Proof_Sizes;
+
+package Proof_Machine is new Proof_Core.Machine
+    (Pending_Depth => Proof_Sizes.Pending_Depth,
+     Block_Depth   => Proof_Sizes.Block_Depth,
+     Call_Depth    => Proof_Sizes.Call_Depth,
+     Read_Timer    => Proof_Sizes.Timer);
