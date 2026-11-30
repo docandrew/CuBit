@@ -1639,7 +1639,7 @@ begin
             else
                 M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
 
-                if Op = If_Op and then Next_Byte_Is (M, Byte (Else_Op)) then
+                if Op = If_Op and then Else_Follows (M) then
                     --  A not-taken If runs its Else.
                     M.Position := M.Position + 1;
                     Read_Package (M.Data.Code.Data, M.Span, M.Position, Else_Extent, Result);

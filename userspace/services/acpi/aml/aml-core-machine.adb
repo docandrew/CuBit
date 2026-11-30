@@ -1699,8 +1699,9 @@ package body AML.Core.Machine with SPARK_Mode is
     procedure Return_From (M : in out Machine; Item : in out Value)
         with Pre => Valid (M), Post => Valid (M) and then Item = Uninitialized_Value
     is
-        --  A method that returns nothing yields Integer 0.
-        Returned : Value := (if Item.Kind = Uninitialized then Integer_Value (0) else Item);
+        --  A method that returns nothing yields no value: using it is
+        --  AE_AML_NO_RETURN_VALUE, as in ACPICA without interpreter slack.
+        Returned : Value := (if Item.Kind = Uninitialized then Missing_Value else Item);
     begin
         --  Returned holds the reference now.
         Item := Uninitialized_Value;
@@ -1783,6 +1784,13 @@ package body AML.Core.Machine with SPARK_Mode is
 
     function Next_Byte_Is (M : Machine; Datum : Byte) return Boolean is
         (Text.In_Span (M.Position, M.Span) and then M.Data.Code.Data (M.Position) = Datum);
+
+    --  Whether an Else follows at Position for the If just finished: it
+    --  must lie inside the innermost enclosing block, since an Else just
+    --  past that block's end belongs to an If further out.
+    function Else_Follows (M : Machine) return Boolean is
+        (Next_Byte_Is (M, Byte (Else_Op))
+         and then (M.Block_Top = 0 or else M.Position <= M.Blocks (M.Block_Top).Extent.Last));
 
     --  Position holds the two-byte Debug opcode.
     function Next_Is_Debug (Code : Text.Code_Arena; Span : Code_Span; Position : Code_Cursor) return Boolean is
@@ -2470,7 +2478,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when If_Block =>
                 --  A taken If skips its Else.
-                if Next_Byte_Is (M, Byte (Else_Op)) then
+                if Else_Follows (M) then
                     M.Position := M.Position + 1;
                     Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
 
