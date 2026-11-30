@@ -144,13 +144,14 @@ package body Fields is
 
         if Region.Space = Data_Table_Space then
             --  Bound everything by the arena once, then index in Naturals.
-            if Region.Base = 0 or else Region.Base > Word (Code_Bytes) or else Offset > Word (Code_Bytes) then
+            if Region.Base = 0 or else Region.Base > Word (Code_Bytes) or else Offset > Word (Code_Bytes) - Region.Base
+            then
                 Result := AML_Region_Limit;
                 return;
             end if;
 
             declare
-                First : constant Natural := Natural (Region.Base) + Natural (Offset);
+                First : constant Natural := Natural (Region.Base + Offset);
                 Count : constant Positive := Widths.Octets (Width);
             begin
                 if First > Code_Bytes - Count + 1 then
@@ -202,13 +203,20 @@ package body Fields is
         end if;
     end Write_Datum;
 
-    --  Bit Index of a String or Buffer, as the low bit of a word.
+    --  Bit Index of a String or Buffer, as the low bit of a word; 0 past
+    --  the end.
     function Source_Bit (D : Data_State; Source : Value; Index : Word) return Word is
-        (if Is_Bytes (Source) and then Index / Bits_Per_Datum_Byte < Word (Byte_Length (D, Source))
-         then Interfaces.Shift_Right
-                (Word (Byte_Of (D, Source, Natural (Index / Bits_Per_Datum_Byte))),
-                 Natural (Index mod Bits_Per_Datum_Byte)) and 1
-         else 0);
+        Length : constant Natural := Byte_Length (D, Source);
+        Octet  : constant Word := Index / Bits_Per_Datum_Byte;
+    begin
+        if not Is_Bytes (Source) or else Octet >= Word (Length) then
+            return 0;
+        end if;
+
+        return Interfaces.Shift_Right
+                   (Word (Byte_Of (D, Source, Natural (Octet))), Natural (Index mod Bits_Per_Datum_Byte))
+               and 1;
+    end Source_Bit;
 
     --  The Count bits of Source starting at bit Index, as an integer.
     function Source_Bits (D : Data_State; Source : Value; Number : Word; Index : Word; Count : Positive) return Word

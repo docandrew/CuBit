@@ -504,49 +504,66 @@ package body AML.Core.Machine with SPARK_Mode is
         Segment := Text.Segment (M.Data.Code.Data, Path, Path.Count);
     end Resolve_Parent;
 
-    --  Declares Path, holding Item (whose reference it takes), owned by the
-    --  current frame or table.
-    procedure Declare_Object
-        (M      : in out Machine;
-         Path   : Text.Name_Path;
-         Item   : in out Value;
-         Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M) and then Item = Uninitialized_Value
+    --  Adds Segment under Parent, holding Item (whose reference it takes).
+    --  In a method the node joins the frame's chain of created nodes, owned
+    --  by Owner. Takes only the data and the frame's slots.
+    procedure Declare_At
+        (D         : in out Data_State;
+         Slots     : in out Frame_Slots;
+         In_Method : Boolean;
+         Owner     : Names.Owner_Tag;
+         Parent    : Node_Index;
+         Segment   : Name_Segment;
+         Item      : in out Value;
+         Result    : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Item = Uninitialized_Value
     is
-        Parent  : Node_Index;
-        Segment : Name_Segment;
-        Added   : Names.Add_Status;
-        Owner   : constant Names.Owner_Tag :=
-            (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner);
-        Head    : Node_Index := (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owned else No_Node);
+        Added : Names.Add_Status;
+        Head  : Node_Index := (if In_Method then Slots.Owned else No_Node);
     begin
-        Resolve_Parent (M, Path, Parent, Segment);
-
         if Parent = No_Node then
             Result := Not_Found;
-            Drop (M.Data, Item);
+            Drop (D, Item);
             return;
         end if;
 
-        Names.Add (M.Data.Space, Parent, Segment, Item, Owner, Head, Added);
+        Names.Add (D.Space, Parent, Segment, Item, Owner, Head, Added);
 
         case Added is
             when Names.Added =>
                 --  The node holds the reference now.
                 Item := Uninitialized_Value;
 
-                if M.Frame_Top > 0 then
-                    M.Frames (M.Frame_Top).Owned := Head;
+                if In_Method then
+                    Slots.Owned := Head;
                 end if;
 
             when Names.Exists =>
                 Result := Already_Exists;
-                Drop (M.Data, Item);
+                Drop (D, Item);
 
             when Names.Full =>
                 Result := No_Memory;
-                Drop (M.Data, Item);
+                Drop (D, Item);
         end case;
+    end Declare_At;
+
+    --  Declares Path, holding Item (whose reference it takes), owned by the
+    --  current frame or table. No contract, so proof sees through it: only
+    --  the data and the frame's slots change.
+    procedure Declare_Object (M : in out Machine; Path : Text.Name_Path; Item : in out Value; Result : in out Status) is
+        Parent  : Node_Index;
+        Segment : Name_Segment;
+    begin
+        Resolve_Parent (M, Path, Parent, Segment);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Declare_At
+            (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0,
+             (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner), Parent, Segment, Item,
+             Result);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Declare_Object;
 
     ---------------------------------------------------------------------------
@@ -1291,7 +1308,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Releases what an ended frame held: its Args and Locals, and the
     --  objects a method created. Touches only the data.
-    procedure Release_Frame (D : in out Data_State; Ending : Frame)
+    procedure Release_Frame (D : in out Data_State; Ending : Frame_Slots; Temporary : Boolean)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Item    : Value;
@@ -1300,7 +1317,7 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         for I in Arg_Number loop
             pragma Loop_Invariant (Data_Valid (D));
-            Item := Ending.Slots.Args (I);
+            Item := Ending.Args (I);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
@@ -1310,7 +1327,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         for I in Local_Number loop
             pragma Loop_Invariant (Data_Valid (D));
-            Item := Ending.Slots.Locals (I);
+            Item := Ending.Locals (I);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
@@ -1318,7 +1335,7 @@ package body AML.Core.Machine with SPARK_Mode is
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end loop;
 
-        if Ending.Temporary then
+        if Temporary then
             for Step in 1 .. Node_Count loop
                 pragma Loop_Invariant (Data_Valid (D));
                 Names.Remove_Newest (D.Space, Head, Item, Removed);
@@ -1344,6 +1361,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Top    : constant Frame_Index := M.Frame_Top;
         Base   : constant Pending_Index := M.Frames (Top).Pending_Base;
         Ending : constant Frame := M.Frames (Top);
+        Held   : constant Frame_Slots := M.Slots (Top);
     begin
         --  Pending operators left by an abrupt exit.
         while M.Pending_Top > Base loop
@@ -1355,6 +1373,7 @@ package body AML.Core.Machine with SPARK_Mode is
         M.Position := Ending.Return_At;
         M.Span := Ending.Return_Span;
         M.Frames (Top) := (others => <>);
+        M.Slots (Top) := (others => <>);
         M.Frame_Top := Top - 1;
 
         --  The starting invocation, now on top; its operands went to Args.
@@ -1362,7 +1381,7 @@ package body AML.Core.Machine with SPARK_Mode is
             Pop_Pending (M.Data, M.Pending, M.Pending_Top);
         end if;
 
-        Release_Frame (M.Data, Ending);
+        Release_Frame (M.Data, Held, Ending.Temporary);
     end Pop_Frame;
 
     --  Moves an invocation's operands into a new frame's Args.
@@ -1389,6 +1408,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Top      : constant Pending_Index := M.Pending_Top;
         Method   : constant Node_Index := M.Pending (Top).Method;
         Invoked  : Pending_Operator := M.Pending (Top);
+        Callee_Slots : Frame_Slots;
         Held     : Value;
         Callee   : Frame;
         Body_Of  : Code_Span;
@@ -1419,7 +1439,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         --  The invocation, started: its operands are the Args, it waits on
         --  no operands of its own, and it and its frame name each other.
-        Take_Args (Invoked, Callee.Slots.Args);
+        Take_Args (Invoked, Callee_Slots.Args);
         Invoked.Collected := 0;
         Invoked.Needed := 1;
         Invoked.Started := M.Frame_Top + 1;
@@ -1430,6 +1450,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         M.Frame_Top := M.Frame_Top + 1;
         M.Frames (M.Frame_Top) := Callee;
+        M.Slots (M.Frame_Top) := Callee_Slots;
         M.Pending (Top) := Invoked;
         M.Span := Body_Of;
         M.Position := Body_Of.First;
@@ -1590,33 +1611,48 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Read_Data;
 
+    --  Copies up to Count code bytes from From into the start of Target.
+    --  Takes only the byte arena, so callers keep every fact about the data.
+    procedure Copy_Code
+        (Bytes  : in out Pool.Heap.Byte_Arena;
+         Target : Pool.Byte_Payload;
+         Code   : Text.Code_Arena;
+         From   : Code_Cursor;
+         Count  : Natural)
+    is
+    begin
+        for I in 0 .. Count - 1 loop
+            exit when I >= Target.Length or else From > Code_Bytes - I;
+            Pool.Set_Byte (Bytes, Target, I, Code (From + I));
+        end loop;
+    end Copy_Code;
+
     --  A String literal at Position, as a new String object.
-    procedure Read_String_Literal (M : in out Machine; Item : out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Read_String_Literal
+        (D        : in out Data_State;
+         Span     : Code_Span;
+         Position : in out Code_Cursor;
+         Item     : out Value;
+         Result   : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Text_Span : Code_Span;
         Next      : Text.Cursor;
         Status    : Text.Read_Status;
-        Length    : Natural;
     begin
         Item := Uninitialized_Value;
-        Text.Read_String (M.Data.Code.Data, M.Position, M.Span, Text_Span, Next, Status);
+        Text.Read_String (D.Code.Data, Position, Span, Text_Span, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
             return;
         end if;
 
-        M.Position := Next;
-        Length := Text_Span.Last - Text_Span.First + 1;
-        New_Bytes (M.Data, String_Kind, Length, Item, Result);
+        Position := Next;
+        New_Bytes (D, String_Kind, Text_Span.Last - Text_Span.First + 1, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M.Data, Item) = Length then
-            for I in 0 .. Length - 1 loop
-                pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item) and then Byte_Length (M.Data, Item) = Length);
-                Pool.Set_Byte
-                    (M.Data.Objects.Bytes.Data, Payload (M.Data, Item), I, M.Data.Code.Data (Text_Span.First + I));
-            end loop;
+        if Result = Ok and then Is_Bytes (Item) then
+            Copy_Code (D.Objects.Bytes.Data, Payload (D, Item), D.Code.Data, Text_Span.First, Byte_Length (D, Item));
         end if;
     end Read_String_Literal;
 
@@ -1718,7 +1754,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Item := Integer_Value (Number and Width_Mask (M.Data));
 
             when String_Prefix =>
-                Read_String_Literal (M, Item, Result);
+                Read_String_Literal (M.Data, M.Span, M.Position, Item, Result);
 
             when Local0_Op .. Local7_Op =>
                 if M.Frame_Top = 0 then
@@ -1726,7 +1762,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     return;
                 end if;
 
-                Item := M.Frames (M.Frame_Top).Slots.Locals (Op - Local0_Op);
+                Item := M.Slots (M.Frame_Top).Locals (Op - Local0_Op);
 
                 if Item.Kind = Uninitialized then
                     Result := AML_Uninitialized_Local;
@@ -1741,7 +1777,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     return;
                 end if;
 
-                Item := M.Frames (M.Frame_Top).Slots.Args (Op - Arg0_Op);
+                Item := M.Slots (M.Frame_Top).Args (Op - Arg0_Op);
 
                 if Item.Kind = Uninitialized then
                     Result := AML_Uninitialized_Arg;
@@ -2312,30 +2348,30 @@ package body AML.Core.Machine with SPARK_Mode is
     Signature_Bytes : constant := 4;
 
     procedure Register_Table
-        (M         : in out Machine;
+        (D         : in out Data_State;
          Signature : Text.Byte_String;
          Span      : Code_Span;
          Result    : in out Status)
-        with Pre  => Valid (M) and then Signature'First = 1 and then Signature'Length = Signature_Bytes,
-             Post => Valid (M)
+        with Pre  => Data_Valid (D) and then Signature'First = 1 and then Signature'Length = Signature_Bytes,
+             Post => Data_Valid (D)
     is
         Object : Object_Index;
         Done   : Boolean;
     begin
-        Pool.Create (M.Data.Objects, Table_Handle_Kind, Object, Done);
+        Pool.Create (D.Objects, Table_Handle_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
             return;
         end if;
 
-        M.Data.Objects.Records (Object).A :=
+        D.Objects.Records (Object).A :=
             Word (Signature (1)) or Interfaces.Shift_Left (Word (Signature (2)), 8)
             or Interfaces.Shift_Left (Word (Signature (3)), 16) or Interfaces.Shift_Left (Word (Signature (4)), 24);
-        M.Data.Objects.Records (Object).B := Word (Span.First);
-        M.Data.Objects.Records (Object).C := (if Span.Last >= Span.First then Word (Span.Last - Span.First + 1) else 0);
-        M.Data.Objects.Records (Object).Target := M.Data.Tables;
-        M.Data.Tables := Object;
+        D.Objects.Records (Object).B := Word (Span.First);
+        D.Objects.Records (Object).C := (if Span.Last >= Span.First then Word (Span.Last - Span.First + 1) else 0);
+        D.Objects.Records (Object).Target := D.Tables;
+        D.Tables := Object;
     end Register_Table;
 
     procedure Load_Table
@@ -2376,7 +2412,7 @@ package body AML.Core.Machine with SPARK_Mode is
             M.Data.Width := (if Table (Revision_Offset + 1) < Wide_Revision then Bits_32 else Bits_64);
         end if;
 
-        Register_Table (M, Table (1 .. Signature_Bytes), Span, Result);
+        Register_Table (M.Data, Table (1 .. Signature_Bytes), Span, Result);
 
         if Result /= Ok then
             return;
@@ -2387,6 +2423,7 @@ package body AML.Core.Machine with SPARK_Mode is
         M.Frame_Top := 1;
         M.Frames (1) := (Owner => M.Next_Owner, Temporary => False, Return_At => M.Position,
                          Return_Span => M.Span, others => <>);
+        M.Slots (1) := (others => <>);
 
         if M.Next_Owner < Names.Owner_Tag'Last then
             M.Next_Owner := M.Next_Owner + 1;

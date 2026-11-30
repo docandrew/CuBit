@@ -29,6 +29,10 @@ project Prove is
     end Compiler;
 
     package Prove is
-        for Proof_Switches ("Ada") use ("--level=2", "--mode=all", "--checks-as-errors=on", "--warnings=error");
+        --  Level 2's provers with a fixed step budget in place of its time
+        --  limit, so a result does not depend on how loaded the machine is.
+        for Proof_Switches ("Ada") use
+            ("--level=2", "--timeout=0", "--steps=100000", "--mode=all", "--checks-as-errors=on",
+             "--warnings=error");
     end Prove;
 end Prove;

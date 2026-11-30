@@ -143,20 +143,21 @@ package AML.Core.Machine with SPARK_Mode is
 
     type Block_Stack is array (Block_Index range 1 .. Block_Depth) of Block;
 
-    --  What a store can change in a frame: its Args and Locals.
+    --  What a frame's statements change: its Args and Locals, and the chain
+    --  of nodes the call created. Kept apart from the frames themselves,
+    --  which change only when a call starts or ends.
     type Frame_Slots is record
         Args   : Arg_Values   := [others => Uninitialized_Value];
         Locals : Local_Values := [others => Uninitialized_Value];
+        Owned  : Node_Index   := No_Node;   --  newest node this call created
     end record;
 
     type Frame is record
         Method       : Node_Index    := No_Node;
         Scope        : Node_Id       := Names.Root;
-        Slots        : Frame_Slots;
         Return_At    : Code_Cursor   := 1;
         Return_Span  : Code_Span     := Empty_Span;
         Owner        : Names.Owner_Tag := Names.No_Owner;
-        Owned        : Node_Index    := No_Node;   --  newest node this call created
         Temporary    : Boolean       := True;      --  a method call: its nodes go at return
         Block_Base   : Block_Index   := 0;
         Pending_Base : Pending_Index := 0;
@@ -165,6 +166,7 @@ package AML.Core.Machine with SPARK_Mode is
     --  Frame 0 is no frame: outside any method, a store's slots are its
     --  (unused) ones, so a store always has slots to take.
     type Frame_Stack is array (Frame_Index) of Frame;
+    type Slot_Stack  is array (Frame_Index) of Frame_Slots;
 
     --  The machine's data: objects, names, loaded code, and the settings
     --  every value operation needs. Value, field and store operations take
@@ -192,6 +194,7 @@ package AML.Core.Machine with SPARK_Mode is
         Blocks      : Block_Stack;
         Block_Top   : Block_Index     := 0;
         Frames      : Frame_Stack;
+        Slots       : Slot_Stack;
         Frame_Top   : Frame_Index     := 0;
         Position    : Code_Cursor     := 1;
         Span        : Code_Span       := Empty_Span;
