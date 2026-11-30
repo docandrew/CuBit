@@ -22,6 +22,7 @@ generic
     Node_Count       : Node_Capacity;
     Byte_Granules    : Granule_Capacity;   --  String/Buffer bytes, in granules
     Element_Granules : Granule_Capacity;   --  Package elements, in granules
+    Code_Bytes       : Code_Capacity;      --  bytes of loaded AML tables
 package AML.Core with SPARK_Mode is
 
     --  Index 0 is "none" for every pool, so a default record is empty.
@@ -32,6 +33,25 @@ package AML.Core with SPARK_Mode is
 
     No_Object : constant Object_Index := 0;
     No_Node   : constant Node_Index   := 0;
+
+    --  Positions in the code arena, where loaded tables' AML lives,
+    --  immutable once loaded. Code_Index 0 is "before the first byte".
+    subtype Code_Index    is Natural range 0 .. Code_Bytes;
+    subtype Code_Position is Code_Index range 1 .. Code_Bytes;
+
+    --  A run of code bytes: a method body, a package's contents, a whole
+    --  table. Empty when Last = First - 1, which may sit just past the end
+    --  of the arena. It can never extend past the arena, so reading any
+    --  position from First to Last is in range.
+    subtype Code_Cursor is Natural range 1 .. Code_Bytes + 1;
+
+    type Code_Span is record
+        First : Code_Cursor := 1;
+        Last  : Code_Index  := 0;
+    end record
+        with Dynamic_Predicate => Code_Span.Last >= Code_Span.First - 1;
+
+    Empty_Span : constant Code_Span := (First => 1, Last => 0);
 
     type Value is record
         Kind   : Value_Kind   := Uninitialized;

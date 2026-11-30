@@ -25,4 +25,7 @@ package Proof_Sizes with SPARK_Mode is
     Element_Granules : constant AML.Granule_Capacity
         with Import, Convention => C, External_Name => "proof_sizes_element_granules";
 
+    Code_Bytes : constant AML.Code_Capacity
+        with Import, Convention => C, External_Name => "proof_sizes_code_bytes";
+
 end Proof_Sizes;

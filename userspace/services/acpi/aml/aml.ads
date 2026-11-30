@@ -72,5 +72,6 @@ package AML with SPARK_Mode, Pure is
     subtype Object_Capacity  is Positive range 1 .. 2 ** 24;
     subtype Node_Capacity    is Positive range 1 .. 2 ** 24;
     subtype Granule_Capacity is Positive range 1 .. 2 ** 26;   --  * Granule fits Positive
+    subtype Code_Capacity    is Positive range 1 .. 2 ** 30;   --  loaded AML table bytes
 
 end AML;
