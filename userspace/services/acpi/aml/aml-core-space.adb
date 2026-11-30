@@ -26,9 +26,10 @@ package body AML.Core.Space with SPARK_Mode is
         return Folded mod Node_Count + 1;
     end Bucket_Of;
 
-    procedure Initialize (Space : out Namespace) is
+    procedure Initialize (Space : in out Namespace) is
     begin
-        Space := (Nodes => [others => <>], Buckets => [others => No_Node], Top => Root, Free_Head => No_Node);
+        Space.Top := Root;
+        Space.Free_Head := No_Node;
         Space.Nodes (Root) :=
             (Name => Root_Segment,
              Item => (Kind => Scope_Kind, Node => Root, others => <>),

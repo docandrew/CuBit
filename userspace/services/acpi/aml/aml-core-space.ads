@@ -62,8 +62,9 @@ package AML.Core.Space with SPARK_Mode is
         Free_Head : Node_Index   := No_Node;
     end record;
 
-    --  An empty namespace holding only the root.
-    procedure Initialize (Space : out Namespace);
+    --  Makes a freshly allocated (default-initialized) namespace hold only
+    --  the root. Works in place, never through a copy of the node array.
+    procedure Initialize (Space : in out Namespace);
 
     function Is_Live (Space : Namespace; Node : Node_Id) return Boolean is
         (Space.Nodes (Node).Live);

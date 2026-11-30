@@ -9,8 +9,6 @@ pragma Ada_2022;
 
 package body AML.Core.Objects with SPARK_Mode is
 
-    use type Heap.Element_Slot;
-
     ---------------------------------------------------------------------------
     --  Records
     ---------------------------------------------------------------------------

@@ -1,0 +1,211 @@
+-------------------------------------------------------------------------------
+-- CuBitOS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary
+-- The AML execution machine: one loop over the code arena, with explicit
+-- stacks instead of recursion.
+--
+--   Pending   operators whose operands are still being read, each holding
+--             the operands it has so far.
+--   Blocks    open If/Else/While/Scope bodies, each with its end.
+--   Frames    method invocations: Args, Locals, return point, and the
+--             owner chain of the objects the method created.
+--
+-- AML is prefix-encoded: an opcode is followed by its operands, which are
+-- themselves expressions. The loop reads one item per step: an operand
+-- for the top pending operator (pushing a value, or a new pending
+-- operator), or, when the top operator has all its operands, executes it.
+-- With no pending operator it reads the next statement of the innermost
+-- block. Native stack use is constant whatever the AML does; every depth
+-- is a ranged index, and exceeding one is an ordinary AML error.
+--
+-- Table bytes are hostile: every read is checked against the span it lies
+-- in, every operand's kind against what its operator accepts. Internal
+-- state is safe by type.
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+
+with AML.Core.Code;
+with AML.Opcodes;
+with AML.Core.Objects;
+with AML.Core.Space;
+
+generic
+    Pending_Depth : Positive;   --  operators in flight across all frames
+    Block_Depth   : Positive;   --  open blocks across all frames
+    Call_Depth    : Positive;   --  nested method invocations
+
+    --  The platform clock, in the 100 ns units AML's Timer returns.
+    with function Read_Timer return Word;
+package AML.Core.Machine with SPARK_Mode is
+
+    package Pool  is new AML.Core.Objects;
+    package Names is new AML.Core.Space;
+    package Text  is new AML.Core.Code;
+
+    use type Names.Owner_Tag;
+
+    ---------------------------------------------------------------------------
+    --  Outcomes
+    ---------------------------------------------------------------------------
+
+    type Status is
+        (Ok,
+         Malformed_AML,       --  an encoding that does not parse
+         Unsupported,         --  a valid opcode this machine does not run yet
+         Wrong_Operand,       --  an operand of a kind its operator rejects
+         Undefined_Name,      --  a name that resolves to nothing
+         Duplicate_Name,      --  a declaration of a name that exists
+         Uninitialized_Use,   --  reading an unset Local, Arg or element
+         Index_Out_Of_Range,  --  Index, Mid, CreateField past the end
+         Divide_By_Zero,
+         Stack_Exhausted,     --  an operand, operator, block or call depth
+         Out_Of_Memory,       --  an object, byte, element or node pool
+         Fuel_Exhausted,      --  the evaluation's step budget ran out
+         Break_Outside_Loop,
+         Fatal_Requested);    --  the AML executed Fatal
+
+    ---------------------------------------------------------------------------
+    --  State
+    ---------------------------------------------------------------------------
+
+    subtype Pending_Index is Natural range 0 .. Pending_Depth;
+    subtype Block_Index   is Natural range 0 .. Block_Depth;
+    subtype Frame_Index   is Natural range 0 .. Call_Depth;
+
+    Max_Args   : constant := 7;
+    Max_Locals : constant := 8;
+
+    subtype Arg_Number   is Natural range 0 .. Max_Args - 1;
+    subtype Local_Number is Natural range 0 .. Max_Locals - 1;
+    subtype Arg_Count    is Natural range 0 .. Max_Args;
+
+    type Arg_Values   is array (Arg_Number) of Value;
+    type Local_Values is array (Local_Number) of Value;
+
+    --  A pending operator reads plain operands (an opcode's signature),
+    --  calls a method (its Args, all Terms), or fills a Package (one
+    --  element at a time, straight into the package).
+    type Pending_Kind is (Operator, Invocation, Package_Build);
+
+    Max_Operands : constant := 7;   --  a method's Args are the most
+
+    subtype Operand_Count is Natural range 0 .. Max_Operands;
+    subtype Operand_Slot  is Positive range 1 .. Max_Operands;
+
+    type Operand_Values is array (Operand_Slot) of Value;
+
+    type Pending_Operator is record
+        Kind      : Pending_Kind       := Operator;
+        Op        : AML.Opcodes.Opcode := 0;
+        Needed    : Operand_Count      := 0;
+        Collected : Operand_Count      := 0;
+        Operands  : Operand_Values     := [others => Uninitialized_Value];
+        Method    : Node_Index         := No_Node;
+        Built     : Object_Index       := No_Object;   --  Package_Build: the package
+        Filled    : Natural            := 0;           --  Package_Build: elements so far
+        Extent    : Code_Span          := Empty_Span;  --  its PkgLength's extent
+        Called    : Boolean            := False;       --  Invocation: awaiting the return value
+        Restart   : Code_Cursor        := 1;           --  While: its opcode, to re-test
+    end record
+        with Dynamic_Predicate => Pending_Operator.Collected <= Pending_Operator.Needed;
+
+    type Pending_Stack is array (Pending_Index range 1 .. Pending_Depth) of Pending_Operator;
+
+    type Block_Kind is (Body_Block, If_Block, Else_Block, While_Block, Scope_Block);
+
+    type Block is record
+        Kind       : Block_Kind := Body_Block;
+        Extent     : Code_Span  := Empty_Span;
+        Loop_Start : Code_Cursor := 1;    --  While: the While opcode
+        Scope      : Node_Id    := Names.Root;
+    end record;
+
+    type Block_Stack is array (Block_Index range 1 .. Block_Depth) of Block;
+
+    type Frame is record
+        Method       : Node_Index    := No_Node;
+        Scope        : Node_Id       := Names.Root;
+        Args         : Arg_Values    := [others => Uninitialized_Value];
+        Locals       : Local_Values  := [others => Uninitialized_Value];
+        Return_At    : Code_Cursor   := 1;
+        Return_Span  : Code_Span     := Empty_Span;
+        Owner        : Names.Owner_Tag := Names.No_Owner;
+        Owned        : Node_Index    := No_Node;   --  newest node this call created
+        Temporary    : Boolean       := True;      --  a method call: its nodes go at return
+        Block_Base   : Block_Index   := 0;
+        Pending_Base : Pending_Index := 0;
+    end record;
+
+    type Frame_Stack is array (Frame_Index range 1 .. Call_Depth) of Frame;
+
+    type Machine is record
+        Objects     : Pool.Pool;
+        Space       : Names.Namespace;
+        Code        : Text.Code_Store;
+        Width       : Integer_Width   := Bits_64;
+        Next_Owner  : Names.Owner_Tag := 1;
+
+        --  Execution state; empty between evaluations.
+        Pending     : Pending_Stack;
+        Pending_Top : Pending_Index   := 0;
+        Blocks      : Block_Stack;
+        Block_Top   : Block_Index     := 0;
+        Frames      : Frame_Stack;
+        Frame_Top   : Frame_Index     := 0;
+        Position    : Code_Cursor     := 1;
+        Span        : Code_Span       := Empty_Span;
+        Final       : Value           := Uninitialized_Value;   --  an evaluation's result
+    end record;
+
+    --  Every pending operator below the top is waiting on the one above it
+    --  for its next operand, so it has room for it.
+    function Valid (M : Machine) return Boolean is
+        (Pool.Valid (M.Objects)
+         and then (for all I in 1 .. M.Pending_Top - 1 =>
+                       M.Pending (I).Kind = Package_Build
+                       or else M.Pending (I).Collected < M.Pending (I).Needed));
+
+    --  Prepares a freshly allocated (default-initialized) machine. Works in
+    --  place: a machine is large and is never copied.
+    procedure Initialize (M : in out Machine)
+        with Post => Valid (M);
+
+    ---------------------------------------------------------------------------
+    --  Use
+    ---------------------------------------------------------------------------
+
+    --  Loads a DefinitionBlock (DSDT or SSDT, header included) and runs its
+    --  module-level code. The first table loaded sets the integer width.
+    procedure Load_Table
+        (M      : in out Machine;
+         Table  : Text.Byte_String;
+         Fuel   : Natural;
+         Result : out Status)
+        with Pre  => Valid (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => Valid (M);
+
+    --  Runs the method at Node with Args (Count of them), or reads the
+    --  object at Node if it is not a method. Value is owned by the caller
+    --  (release it through Release).
+    procedure Evaluate
+        (M      : in out Machine;
+         Node   : Node_Id;
+         Args   : Arg_Values;
+         Count  : Arg_Count;
+         Fuel   : Natural;
+         Item   : out Value;
+         Result : out Status)
+        with Pre  => Valid (M),
+             Post => Valid (M);
+
+    procedure Release (M : in out Machine; Item : in out Value)
+        with Pre  => Valid (M),
+             Post => Valid (M) and then Item = Uninitialized_Value;
+
+    --  Finds a node by an absolute path written as "\_SB_.PCI0" or a single
+    --  segment relative to the root.
+    function Find (M : Machine; Path : String) return Node_Index;
+
+end AML.Core.Machine;

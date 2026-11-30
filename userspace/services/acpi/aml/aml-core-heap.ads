@@ -52,7 +52,6 @@ package AML.Core.Heap with SPARK_Mode is
     --  Byte arena
     ---------------------------------------------------------------------------
 
-    Byte_Slots    : constant Positive := Byte_Granules;
     Byte_Capacity : constant Positive := Byte_Slots * Granule;
 
     subtype Byte_Slot     is Natural range 0 .. Byte_Slots;
@@ -111,7 +110,6 @@ package AML.Core.Heap with SPARK_Mode is
     --  Element arena
     ---------------------------------------------------------------------------
 
-    Element_Slots    : constant Positive := Element_Granules;
     Element_Capacity : constant Positive := Element_Slots * Granule;
 
     subtype Element_Slot     is Natural range 0 .. Element_Slots;

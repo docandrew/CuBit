@@ -36,8 +36,6 @@ package AML.Core.Objects with SPARK_Mode is
     --  The pool's own arenas.
     package Heap is new AML.Core.Heap;
 
-    use type Heap.Byte_Slot;
-
     --  Saturates: hostile AML can make any number of references, and an
     --  object whose count reaches the top is simply never freed.
     type Ref_Count is range 0 .. 2 ** 31 - 1;

@@ -1,0 +1,24 @@
+--  Hosted runner for the AML core. Release build: -O2, checks suppressed,
+--  as the service will run once the core is proved.
+project Run is
+    for Source_Dirs use
+        (".", "../../userspace/services/acpi/aml", "../../userspace/services/acpi/lib", "../../shared/firmware");
+    for Source_Files use
+        ("run_aml.adb", "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
+         "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
+         "aml-core-code.ads", "aml-core-code.adb", "aml-core-machine.ads", "aml-core-machine.adb",
+         "aml-opcodes.ads", "aml_decode.ads", "aml_decode.adb", "aml_integers.ads", "aml_integers.adb",
+         "firmware_tables.ads", "firmware_tables.adb");
+    for Object_Dir use "obj-run";
+    for Exec_Dir use "bin";
+    for Main use ("run_aml.adb");
+
+    Style := "-gnaty4aAbCefhiklnprStuxM120";
+
+    package Compiler is
+        for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatwa", "-gnatp");
+        for Switches ("aml-*.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
+        for Switches ("aml.ads") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
+        for Switches ("run_aml.adb") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", Style);
+    end Compiler;
+end Run;

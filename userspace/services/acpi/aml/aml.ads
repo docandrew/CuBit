@@ -48,13 +48,23 @@ package AML with SPARK_Mode, Pure is
          Debug_Kind,
          Reference_Kind,   --  RefOf, Index, CondRefOf results
          Scope_Kind,       --  the root and Scope-only nodes
-         Alias_Kind);      --  Alias: Node is the target
+         Alias_Kind,       --  Alias: Node is the target
+
+         --  Operand-only kinds: what a Target or SuperName operand names.
+         --  They exist only while an operator is being evaluated.
+         Local_Slot,       --  Number = Local number
+         Arg_Slot,         --  Number = Arg number
+         Name_Target,      --  Node
+         No_Target,        --  NullName: discard
+         Path_Literal);    --  an unresolved NameString; Number = its position
 
     subtype Object_Type_Kind is Value_Kind range Uninitialized .. Debug_Kind;
 
     --  Kinds whose payload is a pool object.
     subtype Pooled_Kind is Value_Kind range String_Kind .. Reference_Kind
         with Static_Predicate => Pooled_Kind not in Device_Kind | Thermal_Zone_Kind | Debug_Kind;
+
+    subtype Target_Kind is Value_Kind range Local_Slot .. No_Target;
 
     --  The kinds AML calls "data": what Store and arithmetic operate on.
     subtype Data_Kind is Value_Kind range Integer_Kind .. Package_Kind;

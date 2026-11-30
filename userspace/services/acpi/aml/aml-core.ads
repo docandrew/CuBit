@@ -34,6 +34,10 @@ package AML.Core with SPARK_Mode is
     No_Object : constant Object_Index := 0;
     No_Node   : constant Node_Index   := 0;
 
+    --  Arena sizes, in granules of Granule items.
+    Byte_Slots    : constant Positive := Byte_Granules;
+    Element_Slots : constant Positive := Element_Granules;
+
     --  Positions in the code arena, where loaded tables' AML lives,
     --  immutable once loaded. Code_Index 0 is "before the first byte".
     subtype Code_Index    is Natural range 0 .. Code_Bytes;

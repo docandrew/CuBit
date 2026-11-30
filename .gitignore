@@ -96,6 +96,7 @@ src/build.ads
 /.gpu-status-test.*/
 /.vm-intel-*/
 /tests/aml-machine/obj-*/
+/tests/aml-machine/bin/
 
 # ACPI/AML tool output: compiled AML, ASL sources and disassembly generated
 # by the AML tests (cached ACPICA references are curated separately).
