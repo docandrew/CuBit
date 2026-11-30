@@ -326,8 +326,15 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     --  form ACPICA's AcpiNsGetNode takes): an optional root prefix '\' or
     --  parent prefixes '^', then segments of at most four characters joined
     --  by '.', each padded with '_'. A lone segment searches outward from
-    --  the scope, as a name in code does. No_Node if malformed or absent.
-    procedure Resolve_String (D : Data_State; Item : Value; Node : out Node_Index)
+    --  the scope From, as a name in code does; a lone prefix names the node
+    --  it reaches. No_Node if malformed (Malformed: a segment of more than
+    --  four characters, or an empty one, ACPICA's AE_BAD_PATHNAME) or absent.
+    procedure Resolve_String
+        (D         : Data_State;
+         Item      : Value;
+         From      : Node_Index;
+         Node      : out Node_Index;
+         Malformed : out Boolean)
         with Pre => Is_Bytes (Item)
     is
         Root_Prefix   : constant Byte := Character'Pos ('\');
@@ -341,7 +348,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         Length   : constant Natural := Byte_Length (D, Item);
         Position : Natural := 0;
-        Start    : Node_Index := Ctx.Scope;
+        Start    : Node_Index := From;
         Prefixed : Boolean := False;
         Current  : Node_Index;
         Segment  : Name_Segment;
@@ -351,6 +358,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Count    : Natural := 0;
     begin
         Node := No_Node;
+        Malformed := False;
 
         if Length > 0 and then Byte_Of (D, Item, 0) = Root_Prefix then
             Start := Names.Root;
@@ -399,6 +407,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             --  Five name characters, or an empty segment, is no name.
             if Taken = 0 or else (Position < Length and then Byte_Of (D, Item, Position) /= Separator) then
                 Node := No_Node;
+                Malformed := True;
                 return;
             end if;
 
@@ -423,6 +432,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         if Count > 0 then
             Node := Current;
+        elsif Prefixed then
+            Node := Start;
         end if;
     end Resolve_String;
 
@@ -439,16 +450,17 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Object : constant Object_Index := Ref.Object;
         Target : Object_Index;
         Index  : Natural;
-        Held   : Value;
-        Named  : Node_Index;
+        Held      : Value;
+        Named     : Node_Index;
+        Malformed : Boolean;
     begin
         Item := Uninitialized_Value;
 
         if Ref.Kind = String_Kind and then Is_Bytes (Ref) then
-            Resolve_String (D, Ref, Named);
+            Resolve_String (D, Ref, Ctx.Scope, Named, Malformed);
 
             if Named = No_Node then
-                Result := Not_Found;
+                Result := (if Malformed then Bad_Pathname else Not_Found);
             else
                 Read_Node (D, Named, Item, Result);
             end if;
@@ -1609,6 +1621,130 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Produces := False;
     end Do_Fatal;
 
+    --  LoadTable (Signature, OEMID, OEMTableID, RootPath, ParameterPath,
+    --  ParameterData), as ACPICA's AcpiExLoadTableOp checks it, in its
+    --  order: an OEMID over 6 or an OEMTableID over 8 characters is
+    --  AE_AML_STRING_LIMIT; a Signature that is not a name segment
+    --  AE_BAD_SIGNATURE; no matching table (an empty ID matches any) yields
+    --  0 and no exception; the RootPath (from the current scope) and the
+    --  ParameterPath (from the RootPath unless it starts with \ or ^) must
+    --  resolve (AE_BAD_PATHNAME, AE_NOT_FOUND); a table already loaded is
+    --  AE_ALREADY_EXISTS. Loading a table that is only installed is not done
+    --  yet (AE_NOT_IMPLEMENTED).
+    procedure Do_Load_Table (Op : Opcode; D : in out Data_State)
+        with Pre  => Data_Valid (D) and then Op in Load_Table_Op,
+             Post => Data_Valid (D)
+    is
+        OEM_ID_Size       : constant := 6;
+        OEM_Table_ID_Size : constant := 8;
+        OEM_ID_Offset     : constant := 10;
+        OEM_Table_Offset  : constant := 16;
+        Name_Bytes        : constant := 4;
+        Last_Name_Byte    : constant := 3;
+
+        type Text_Operands is array (1 .. 5) of Value;
+
+        Texts     : Text_Operands := [others => Uninitialized_Value];
+        Table     : Object_Index := D.Tables;
+        Found     : Object_Index := No_Object;
+        Root      : Node_Index := Names.Root;
+        Parameter : Node_Index := No_Node;
+        Malformed : Boolean;
+
+        --  Whether Datum may stand at Position in a name segment
+        --  (AcpiUtValidNameChar: '!' only last).
+        function Name_Byte (Datum : Byte; Position : Natural) return Boolean is
+            (Datum in Character'Pos ('A') .. Character'Pos ('Z') | Character'Pos ('0') .. Character'Pos ('9')
+                    | Character'Pos ('_')
+             or else (Datum = Character'Pos ('!') and then Position = Last_Name_Byte));
+
+        --  The byte of Item at Offset, or 0 past its end (the C string's NUL).
+        function Text_Byte (Item : Value; Offset : Natural) return Byte is
+            (if Is_Bytes (Item) and then Offset < Byte_Length (D, Item) then Byte_Of (D, Item, Offset) else 0);
+
+        --  Whether the table's header field at Offset, Size bytes, is ID
+        --  (an empty ID matches any).
+        function Matches (Start : Word; Offset, Size : Natural; ID : Value) return Boolean is
+            (Byte_Length (D, ID) = 0
+             or else (Offset + Size <= Code_Bytes
+                      and then Start in 1 .. Word (Code_Bytes - (Offset + Size))
+                      and then (for all I in 0 .. Size - 1 =>
+                                    D.Code.Data (Natural (Start) + Offset + I) = Text_Byte (ID, I))));
+    begin
+        Item := Integer_Value (0);
+
+        for I in Text_Operands'Range loop
+            pragma Loop_Invariant (Data_Valid (D));
+            Take_Op (I, Texts (I));
+            Convert (D, Texts (I), String_Kind, Result);
+        end loop;
+
+        if Result /= Ok then
+            null;
+        elsif Byte_Length (D, Texts (2)) > OEM_ID_Size or else Byte_Length (D, Texts (3)) > OEM_Table_ID_Size then
+            Result := AML_String_Limit;
+        elsif not (for all I in 0 .. Name_Bytes - 1 => Name_Byte (Text_Byte (Texts (1), I), I)) then
+            Result := Bad_Signature;
+        else
+            --  The oldest match, as ACPICA searches its table list in order.
+            for Step in 1 .. Object_Count loop
+                pragma Loop_Invariant (Data_Valid (D));
+                exit when Table = No_Object;
+
+                if D.Objects.Records (Table).A
+                     = (Word (Text_Byte (Texts (1), 0)) or Interfaces.Shift_Left (Word (Text_Byte (Texts (1), 1)), 8)
+                        or Interfaces.Shift_Left (Word (Text_Byte (Texts (1), 2)), 16)
+                        or Interfaces.Shift_Left (Word (Text_Byte (Texts (1), 3)), 24))
+                  and then Matches (D.Objects.Records (Table).B, OEM_ID_Offset, OEM_ID_Size, Texts (2))
+                  and then Matches (D.Objects.Records (Table).B, OEM_Table_Offset, OEM_Table_ID_Size, Texts (3))
+                then
+                    Found := Table;
+                end if;
+
+                Table := D.Objects.Records (Table).Target;
+            end loop;
+        end if;
+
+        if Result = Ok and then Found /= No_Object then
+            if Byte_Length (D, Texts (4)) > 0 then
+                Resolve_String (D, Texts (4), Ctx.Scope, Root, Malformed);
+
+                if Root = No_Node then
+                    Result := (if Malformed then Bad_Pathname else Not_Found);
+                end if;
+            end if;
+
+            if Result = Ok and then Byte_Length (D, Texts (5)) > 0 then
+                Resolve_String
+                    (D, Texts (5),
+                     (if Text_Byte (Texts (5), 0) in Character'Pos ('\') | Character'Pos ('^') then Ctx.Scope
+                      else Root),
+                     Parameter, Malformed);
+
+                if Parameter = No_Node then
+                    Result := (if Malformed then Bad_Pathname else Not_Found);
+                end if;
+            end if;
+
+            if Result /= Ok then
+                null;
+            elsif D.Objects.Records (Found).N1 /= No_Node then
+                Result := Already_Exists;
+            else
+                Result := Not_Implemented;
+            end if;
+        end if;
+
+        for I in Text_Operands'Range loop
+            pragma Loop_Invariant (Data_Valid (D));
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, Texts (I));
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end loop;
+    end Do_Load_Table;
+
     --  The operators that work on the data and the slots alone, apart, so
     --  that what they keep (the data's invariant) is shown in one place and
     --  Execute's own case joins few branches.
@@ -1696,6 +1832,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             when Data_Region_Op =>
                 Do_Data_Region (Op, D, Slots);
 
+            when Load_Table_Op =>
+                Do_Load_Table (Op, D);
+
             when Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op | Create_DWord_Field_Op
                | Create_QWord_Field_Op | Create_Field_Op =>
                 Do_Create_Bit_Field (Op, D, Slots);
@@ -1717,7 +1856,7 @@ begin
            | To_Hex_String_Op | To_Decimal_String_Op | To_String_Op | Mid_Op | From_BCD_Op | To_BCD_Op | Match_Op
            | Concat_Res_Op | To_Integer_Op | To_Buffer_Op | Name_Op | Alias_Op | Mutex_Op | Event_Op | External_Op
            | Region_Op | Data_Region_Op | Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op
-           | Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op =>
+           | Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op | Load_Table_Op =>
             Run_Data_Operator (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 

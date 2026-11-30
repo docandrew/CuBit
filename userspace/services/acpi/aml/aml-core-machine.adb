@@ -3330,15 +3330,17 @@ package body AML.Core.Machine with SPARK_Mode is
         Predefine (M, Result);
     end Initialize;
 
-    --  Records a loaded table for DataTableRegion: a Table_Handle object
-    --  with A = its signature, B = its first byte in the code arena, C = its
-    --  length, Target = the table loaded before it.
+    --  Records a table for DataTableRegion and LoadTable: a Table_Handle
+    --  object with A = its signature, B = its first byte in the code arena,
+    --  C = its length, N1 = the node it was loaded under (No_Node: installed
+    --  but not loaded), Target = the table recorded before it.
     Signature_Bytes : constant := 4;
 
     procedure Register_Table
         (D         : in out Data_State;
          Signature : Text.Byte_String;
          Span      : Code_Span;
+         Under     : Node_Index;
          Result    : in out Status)
         with Pre  => Data_Valid (D) and then Signature'First = 1 and then Signature'Length = Signature_Bytes,
              Post => Data_Valid (D)
@@ -3360,23 +3362,22 @@ package body AML.Core.Machine with SPARK_Mode is
                         or Interfaces.Shift_Left (Word (Signature (4)), 24),
               B      => Word (Span.First),
               C      => (if Span.Last >= Span.First then Word (Span.Last - Span.First + 1) else 0),
+              N1     => Under,
               Target => D.Tables,
               others => <>));
         D.Tables := Object;
     end Register_Table;
 
-    procedure Load_Table
-        (M      : in out Machine;
-         Table  : Text.Byte_String;
-         Fuel   : Natural;
-         Result : out Status)
+    --  Copies a table, as long as its header says, into the code arena.
+    procedure Append_Table (M : in out Machine; Table : Text.Byte_String; Span : out Code_Span; Result : out Status)
+        with Pre  => Valid (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => Valid (M)
     is
-        Span   : Code_Span;
         Done   : Boolean;
         Length : Natural;
-        Body_Of : Code_Span;
     begin
         Result := Ok;
+        Span := Empty_Span;
 
         if Table'Length < Header_Bytes then
             Result := AML_Bad_Opcode;
@@ -3396,6 +3397,31 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if not Done then
             Result := No_Memory;
+        end if;
+    end Append_Table;
+
+    procedure Install_Table (M : in out Machine; Table : Text.Byte_String; Result : out Status) is
+        Span : Code_Span;
+    begin
+        Append_Table (M, Table, Span, Result);
+
+        if Result = Ok then
+            Register_Table (M.Data, Table (1 .. Signature_Bytes), Span, No_Node, Result);
+        end if;
+    end Install_Table;
+
+    procedure Load_Table
+        (M      : in out Machine;
+         Table  : Text.Byte_String;
+         Fuel   : Natural;
+         Result : out Status)
+    is
+        Span    : Code_Span;
+        Body_Of : Code_Span;
+    begin
+        Append_Table (M, Table, Span, Result);
+
+        if Result /= Ok then
             return;
         end if;
 
@@ -3403,7 +3429,7 @@ package body AML.Core.Machine with SPARK_Mode is
             M.Data.Width := (if Table (Revision_Offset + 1) < Wide_Revision then Bits_32 else Bits_64);
         end if;
 
-        Register_Table (M.Data, Table (1 .. Signature_Bytes), Span, Result);
+        Register_Table (M.Data, Table (1 .. Signature_Bytes), Span, Names.Root, Result);
 
         if Result /= Ok then
             return;

@@ -152,7 +152,8 @@ procedure Run_AML is
 
     --  Room in the code arena beyond the file for acpiexec's own tables.
     Extra_Code_Bytes : constant Natural :=
-        Acpiexec_Tables.Local_Dsdt'Length + Acpiexec_Tables.Ssdt1'Length + Acpiexec_Tables.Ssdt2'Length;
+        Acpiexec_Tables.Local_Dsdt'Length + Acpiexec_Tables.Ssdt1'Length + Acpiexec_Tables.Ssdt2'Length
+        + Acpiexec_Tables.Oem1'Length + Acpiexec_Tables.Oemx'Length;
 
     Usage        : constant String := "usage: run_aml [--error-method] [--test-tables] TABLE.aml";
     Error_Method : Boolean := False;
@@ -450,6 +451,15 @@ begin
 
             if Test_Tables and then Status = AML.Exceptions.Ok then
                 Load (Bytes_Of (Acpiexec_Tables.Ssdt2), Status);
+            end if;
+
+            --  And OEM1 and OEMX, installed for LoadTable to find, not loaded.
+            if Test_Tables and then Status = AML.Exceptions.Ok then
+                Machines.Install_Table (M.all, Bytes_Of (Acpiexec_Tables.Oem1), Status);
+            end if;
+
+            if Test_Tables and then Status = AML.Exceptions.Ok then
+                Machines.Install_Table (M.all, Bytes_Of (Acpiexec_Tables.Oemx), Status);
             end if;
 
             if Status /= AML.Exceptions.Ok then

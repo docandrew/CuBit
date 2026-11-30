@@ -35,6 +35,13 @@ package AML.Exceptions with SPARK_Mode, Pure is
          Access_Denied,
          IO_Error,
 
+         --  Programmer (AE_CODE_PROGRAMMER, 16#1000#): what LoadTable reports.
+         Bad_Character,
+         Bad_Pathname,
+
+         --  ACPI tables (AE_CODE_ACPI_TABLES, 16#2000#).
+         Bad_Signature,
+
          --  AML (AE_CODE_AML, 16#3000#).
          AML_Bad_Opcode,
          AML_No_Operand,
@@ -79,6 +86,8 @@ package AML.Exceptions with SPARK_Mode, Pure is
     subtype Failure is Exception_Kind range Error .. Exception_Kind'Last;
 
     Environmental_Base : constant Word := 16#0000#;
+    Programmer_Base    : constant Word := 16#1000#;
+    Tables_Base        : constant Word := 16#2000#;
     AML_Base           : constant Word := 16#3000#;
 
     type Code_Table is array (Exception_Kind) of Word;
@@ -102,6 +111,9 @@ package AML.Exceptions with SPARK_Mode, Pure is
          No_Handler                => Environmental_Base + 16#1A#,
          Access_Denied             => Environmental_Base + 16#1D#,
          IO_Error                  => Environmental_Base + 16#1E#,
+         Bad_Character             => Programmer_Base + 16#02#,
+         Bad_Pathname              => Programmer_Base + 16#03#,
+         Bad_Signature             => Tables_Base + 16#01#,
          AML_Bad_Opcode            => AML_Base + 16#01#,
          AML_No_Operand            => AML_Base + 16#02#,
          AML_Operand_Type          => AML_Base + 16#03#,
@@ -165,6 +177,9 @@ package AML.Exceptions with SPARK_Mode, Pure is
             when No_Handler                => "AE_NO_HANDLER",
             when Access_Denied             => "AE_ACCESS",
             when IO_Error                  => "AE_IO_ERROR",
+            when Bad_Character             => "AE_BAD_CHARACTER",
+            when Bad_Pathname              => "AE_BAD_PATHNAME",
+            when Bad_Signature             => "AE_BAD_SIGNATURE",
             when AML_Bad_Opcode            => "AE_AML_BAD_OPCODE",
             when AML_No_Operand            => "AE_AML_NO_OPERAND",
             when AML_Operand_Type          => "AE_AML_OPERAND_TYPE",

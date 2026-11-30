@@ -349,6 +349,12 @@ package AML.Core.Machine with SPARK_Mode is
         with Pre  => Valid (M) and then Idle (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
              Post => Valid (M) and then (Idle (M) or else Blocked (M));
 
+    --  Records a table without loading it, for LoadTable to find (as the
+    --  host's table list has tables firmware loads only on request).
+    procedure Install_Table (M : in out Machine; Table : Text.Byte_String; Result : out Status)
+        with Pre  => Valid (M) and then Idle (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => Valid (M) and then Idle (M);
+
     --  Runs the method at Node with Args (Count of them), or reads the
     --  object at Node if it is not a method. Value is owned by the caller
     --  (release it through Release).
