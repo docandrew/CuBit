@@ -2676,8 +2676,12 @@ package body AML.Core.Machine with SPARK_Mode is
         end case;
     end Read_Operand;
 
-    --  Reads one Package element: data objects are evaluated; a name is
-    --  kept as a reference to its object, not evaluated.
+    --  Reads one Package element: data objects are evaluated. A name is
+    --  resolved now, as ACPICA's AcpiDsResolvePackageElement does: a field
+    --  unit or buffer field becomes the value it reads; any other name stays
+    --  a reference to its object, so an element naming data reads that
+    --  object as it is then (ACPICA shares the object itself). An Alias
+    --  names its target.
     procedure Begin_Element (M : in out Machine; Result : in out Status)
         with Pre  => Valid (M)
                      and then M.Pending_Top > Pending_Base (M)
@@ -2687,6 +2691,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Path : Text.Name_Path;
         Node : Node_Index;
         Item : Value;
+        Held : Value;
     begin
         if Text.In_Span (M.Position, M.Span) and then M.Data.Code.Data (M.Position) /= 0
           and then Text.Starts_Name (M.Data.Code.Data (M.Position))
@@ -2695,8 +2700,19 @@ package body AML.Core.Machine with SPARK_Mode is
 
             if Result = Ok then
                 Resolve (M, Path, Node);
-                Item := (if Node = No_Node then Uninitialized_Value
-                         else (Kind => Reference_Kind, Node => Node, others => <>));
+                Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (M.Data.Space, Node));
+
+                if Held.Kind = Alias_Kind then
+                    Node := Held.Node;
+                    Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (M.Data.Space, Node));
+                end if;
+
+                if Node /= No_Node and then Held.Kind in Field_Unit_Kind | Buffer_Field_Kind then
+                    Read_Node (M.Data, Node, Item, Result);
+                else
+                    Item := (if Node = No_Node then Uninitialized_Value
+                             else (Kind => Reference_Kind, Node => Node, others => <>));
+                end if;
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
                      Reason => "clear-on-give-up: a cleared reference cannot be released twice");

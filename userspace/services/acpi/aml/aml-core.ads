@@ -88,6 +88,17 @@ package AML.Core with SPARK_Mode is
     function Is_Failed (Item : Value) return Boolean is
         (Item.Kind = Uninitialized and then Item.Number = Failed_Marker);
 
+    --  A reference to a named object, without an object of its own, comes
+    --  in two kinds, as ACPICA's do: a name a Package's initializer kept
+    --  (ACPI_REFCLASS_NAME), which reads as the object it names when the
+    --  element is fetched, and one RefOf made (ACPI_REFCLASS_REFOF), marked
+    --  in Number, which stays a reference.
+    Ref_Of_Marker : constant Word := 1;
+
+    function Is_Kept_Name (Item : Value) return Boolean is
+        (Item.Kind = Reference_Kind and then Item.Object = No_Object and then Item.Node /= No_Node
+         and then Item.Number /= Ref_Of_Marker);
+
     function Integer_Value (Number : Word) return Value is
         (Kind => Integer_Kind, Number => Number, others => <>);
 

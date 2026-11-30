@@ -477,7 +477,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
                 if Held.Kind = Uninitialized then
                     Result := AML_Uninitialized_Element;
-                elsif Held.Kind = Reference_Kind and then Held.Object = No_Object and then Held.Node /= No_Node then
+                elsif Is_Kept_Name (Held) then
                     --  A name kept in a package: its object.
                     Read_Node (D, Held.Node, Item, Result);
                 else
@@ -815,11 +815,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         B := Ops (2);
 
         if B.Kind = Name_Target and then B.Node /= No_Node then
-            --  No conversion: the target takes the source's type.
-            Own (D, A, Result);
-            Names.Replace (D.Space, B.Node, A, C);
-            A := Uninitialized_Value;
-            Drop (D, C);
+            --  No conversion: the target takes the source's type, except a
+            --  field or buffer field, which is written through (ACPICA's
+            --  AcpiExStoreObjectToNode).
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Store_Unconverted (D, B.Node, A, Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         else
             Store_To (D, Slots, Ctx.Frame, B, A, Result);
         end if;
@@ -938,7 +941,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         case A.Kind is
             when Name_Target =>
-                Item := (Kind => Reference_Kind, Node => A.Node, others => <>);
+                Item := (Kind => Reference_Kind, Node => A.Node, Number => Ref_Of_Marker, others => <>);
 
             when Reference_Kind =>
                 Item := A;
