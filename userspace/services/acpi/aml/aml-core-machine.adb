@@ -853,8 +853,10 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Store into a named object (ACPI 6.5, 19.3.5.8): Integers, Strings
     --  and Buffers keep their type, converting the source; a Buffer is
     --  overwritten in place, so fields over it stay valid; a buffer field
-    --  or field unit is written through; anything else is replaced. Takes
-    --  over Source's reference.
+    --  or field unit is written through; a Device, Event, Mutex, Region,
+    --  power resource, Processor or ThermalZone, or a Package given anything
+    --  but a Package, refuses it (AE_AML_TARGET_TYPE); anything else is
+    --  replaced. Takes over Source's reference.
     procedure Store_To_Node (D : in out Data_State; Node : Node_Id; Source : in out Value; Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
     is
@@ -930,6 +932,19 @@ package body AML.Core.Machine with SPARK_Mode is
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 return;
 
+            --  As ACPICA's AcpiExStoreObjectToNode: these have no value to
+            --  store over, and a Package takes only a Package.
+            when Device_Kind | Event_Kind | Mutex_Kind | Region_Kind | Power_Resource_Kind | Processor_Kind
+               | Thermal_Zone_Kind =>
+                Result := AML_Target_Type;
+
+            when Package_Kind =>
+                if Work.Kind = Package_Kind then
+                    Own (D, Work, Result);
+                else
+                    Result := AML_Target_Type;
+                end if;
+
             when others =>
                 Own (D, Work, Result);
         end case;
@@ -953,15 +968,38 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Stores Source into a named object without implicit conversion, as a
     --  store through an Arg's RefOf reference does (ACPI 6.5, 19.3.5.8;
-    --  ACPICA AcpiDsStoreObjectToLocal): a field or buffer field is written
-    --  through, anything else is replaced. Takes over Source's reference.
-    procedure Store_Unconverted (D : in out Data_State; Node : Node_Id; Source : in out Value; Result : in out Status)
+    --  ACPICA AcpiDsStoreObjectToLocal) and CopyObject does: a field or
+    --  buffer field is written through, anything else is replaced. A store
+    --  (not CopyObject: Checked) into an object without a value, or into a
+    --  Package from anything but a Package, is AE_AML_TARGET_TYPE, as in
+    --  ACPICA's AcpiExStoreObjectToNode. Takes over Source's reference.
+    procedure Store_Unconverted
+        (D       : in out Data_State;
+         Node    : Node_Id;
+         Source  : in out Value;
+         Checked : Boolean;
+         Result  : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
     is
         Work : Value := Source;
         Old  : Value;
+        Kind : constant Value_Kind := Names.Value_Of (D.Space, Node).Kind;
     begin
         Source := Uninitialized_Value;
+
+        if Checked
+          and then (Kind in Device_Kind | Event_Kind | Mutex_Kind | Region_Kind | Power_Resource_Kind | Processor_Kind
+                           | Thermal_Zone_Kind
+                    or else (Kind = Package_Kind and then Work.Kind /= Package_Kind))
+        then
+            Result := AML_Target_Type;
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, Work);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            return;
+        end if;
 
         if Names.Value_Of (D.Space, Node).Kind in Buffer_Field_Kind | Field_Unit_Kind then
             pragma Warnings
@@ -1236,7 +1274,7 @@ package body AML.Core.Machine with SPARK_Mode is
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Store_Unconverted (D, Slots (Frame).Args (Arg_Number (Target.Number)).Node, Work, Result);
+                        Store_Unconverted (D, Slots (Frame).Args (Arg_Number (Target.Number)).Node, Work, True, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         return;
                     elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Named_Reference
@@ -1245,7 +1283,7 @@ package body AML.Core.Machine with SPARK_Mode is
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Store_Unconverted (D, D.Objects.Records (Ref).N1, Work, Result);
+                        Store_Unconverted (D, D.Objects.Records (Ref).N1, Work, True, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         return;
                     elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Slot_Reference then

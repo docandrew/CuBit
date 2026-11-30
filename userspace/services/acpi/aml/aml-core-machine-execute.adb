@@ -821,7 +821,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Store_Unconverted (D, B.Node, A, Result);
+            Store_Unconverted (D, B.Node, A, False, Result);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         else
             Store_To (D, Slots, Ctx.Frame, B, A, Result);
