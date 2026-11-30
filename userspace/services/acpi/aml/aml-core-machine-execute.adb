@@ -8,6 +8,7 @@
 pragma Ada_2022;
 
 with AML_BCD;
+with AML.Resource_Rules;
 
 separate (AML.Core.Machine)
 procedure Execute (M : in out Machine; Result : in out Status) is
@@ -157,44 +158,94 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Element_Matches;
 
     --  The length of a resource template before its end tag (ACPI 6.5,
-    --  6.4.2.9), walking its descriptors. Found is False if it has none.
-    Small_End_Tag   : constant Byte := 16#0F#;
-    End_Tag         : constant Byte := 16#79#;
-    Large_Flag      : constant Byte := 16#80#;
-    Small_Name_Bits : constant := 3;
-    Small_Size_Mask : constant Byte := 16#07#;
-    Large_Header    : constant := 3;
+    --  6.4.2.9), walking and checking its descriptors as ACPICA does
+    --  (AcpiUtWalkAmlResources): an empty template has no body; otherwise
+    --  each descriptor must be a known type of a valid length that fits.
+    End_Tag    : constant Byte := 16#79#;
+    Byte_Radix : constant := 256;
 
-    procedure Template_Body (D : Data_State; Item : Value; Length : out Natural; Found : out Boolean)
+    procedure Template_Body (D : Data_State; Item : Value; Length : out Natural; Outcome : out Status)
         with Pre => Is_Bytes (Item)
     is
-        Total    : constant Natural := Byte_Length (D, Item);
-        Position : Natural := 0;
-        Tag      : Byte;
-        Size     : Natural;
+        package Rules renames AML.Resource_Rules;
+
+        use type Rules.Length_Policy;
+
+        Total     : constant Natural := Byte_Length (D, Item);
+        Position  : Natural := 0;
+        Remaining : Natural;
+        Tag       : Byte;
+        Is_Large  : Boolean;
+        Name      : Rules.Large_Name;
+        Size      : Rules.Payload_Length;
+        Header    : Natural;
+        Item_Rule : Rules.Rule;
     begin
         Length := 0;
-        Found := Total = 0;   --  ACPICA accepts an empty template
+        Outcome := Ok;
+
+        if Total = 0 then
+            return;
+        elsif Total < Rules.End_Tag_Size then
+            Outcome := AML_No_Resource_End_Tag;
+            return;
+        end if;
 
         for Step in 1 .. Total loop
-            exit when Position >= Total;
-            Tag := Byte_Of (D, Item, Position);
+            pragma Loop_Invariant (Position < Total);
+            Remaining := Total - Position;
 
-            if (Tag and Large_Flag) /= 0 then
-                exit when Total - Position < Large_Header;
-                Size := Natural (Byte_Of (D, Item, Position + 1)) + Natural (Byte_Of (D, Item, Position + 2)) * 256;
-                exit when Size > Total - Position - Large_Header;
-                Position := Position + Large_Header + Size;
-            elsif Interfaces.Shift_Right (Tag, Small_Name_Bits) = Small_End_Tag then
-                Length := Position;
-                Found := True;
+            if Remaining < Rules.End_Tag_Size then
+                Outcome := AML_Buffer_Length;
                 return;
-            else
-                Size := Natural (Tag and Small_Size_Mask);
-                exit when Size >= Total - Position;
-                Position := Position + 1 + Size;
             end if;
+
+            Tag := Byte_Of (D, Item, Position);
+            Is_Large := (Tag and Rules.Large_Bit) /= 0;
+
+            if Is_Large then
+                if Remaining < Rules.Large_Window then
+                    Outcome := AML_Buffer_Length;
+                    return;
+                end if;
+
+                Header := Rules.Large_Header;
+                Name := Natural (Tag and Rules.Large_Name_Mask);
+                Item_Rule := Rules.Large_Rules (Name);
+                Size := Natural (Byte_Of (D, Item, Position + 1))
+                        + Byte_Radix * Natural (Byte_Of (D, Item, Position + 2));
+            else
+                Header := Rules.Small_Header;
+                Name := Natural (Interfaces.Shift_Right (Tag, Rules.Small_Name_Shift));
+                Item_Rule := Rules.Small_Rules (Name);
+                Size := Natural (Tag and Rules.Small_Length_Mask);
+            end if;
+
+            if Item_Rule.Policy = Rules.Reserved then
+                Outcome := AML_Invalid_Resource_Type;
+                return;
+            elsif not Rules.Length_Valid (Item_Rule, Size) then
+                Outcome := AML_Bad_Resource_Length;
+                return;
+            elsif Is_Large and then Name = Rules.Serial_Name
+              and then Byte_Of (D, Item, Position + Rules.Serial_Type_Offset)
+                         not in Rules.Serial_First_Type .. Rules.Serial_Last_Type
+            then
+                Outcome := AML_Invalid_Resource_Type;
+                return;
+            elsif Size > Remaining - Header then
+                Outcome := AML_Buffer_Length;
+                return;
+            elsif not Is_Large and then Name = Rules.End_Tag_Name then
+                Length := Position;
+                return;
+            end if;
+
+            Position := Position + Header + Size;
+            exit when Position >= Total;
         end loop;
+
+        Outcome := AML_No_Resource_End_Tag;
     end Template_Body;
 
     --  Concatenate: the result takes the first operand's type (an Integer
@@ -1100,15 +1151,21 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         if Result = Ok and then Is_Bytes (A) and then Is_Bytes (B) then
             declare
                 First_Length, Second_Length : Natural;
-                First_Found, Second_Found   : Boolean;
+                Second_Outcome : Status;
                 First_Bytes  : constant Pool.Byte_Payload := Payload (D, A);
                 Second_Bytes : constant Pool.Byte_Payload := Payload (D, B);
             begin
-                Template_Body (D, A, First_Length, First_Found);
-                Template_Body (D, B, Second_Length, Second_Found);
+                Template_Body (D, A, First_Length, Result);
 
-                if not First_Found or else not Second_Found then
-                    Result := AML_Operand_Type;
+                if Result = Ok then
+                    Template_Body (D, B, Second_Length, Second_Outcome);
+                    Result := Second_Outcome;
+                else
+                    Second_Length := 0;
+                end if;
+
+                if Result /= Ok then
+                    null;
                 elsif First_Length > Natural'Last - Second_Length - 2 then
                     Result := No_Memory;
                 else

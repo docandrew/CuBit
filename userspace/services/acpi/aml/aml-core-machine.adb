@@ -2274,20 +2274,25 @@ package body AML.Core.Machine with SPARK_Mode is
     end Begin_Term;
 
     --  Reads a SuperName or Target operand at Position as a target value,
-    --  or finds a reference-producing expression (Index, RefOf, DerefOf)
-    --  that must be read as a term (Is_Term). Reads the data only.
+    --  or finds a reference-producing expression (Index, RefOf, DerefOf) or
+    --  a method call that must be read as a term (Is_Term). A SimpleName
+    --  (Simple) names a method without calling it, as in RefOf (M000); in
+    --  any other SuperName or Target a method name is a call (ACPICA
+    --  AcpiPsGetNextNamepath, ACPI_POSSIBLE_METHOD_CALL). Reads the data only.
     procedure Scan_Target
         (D           : Data_State;
          Ctx         : Context;
          Position    : in out Code_Cursor;
          Conditional : Boolean;
+         Simple      : Boolean;
          Item        : out Value;
          Is_Term     : out Boolean;
          Result      : in out Status)
     is
-        Path : Text.Name_Path;
-        Node : Node_Index;
-        Lead : Byte;
+        Path       : Text.Name_Path;
+        Node       : Node_Index;
+        Lead       : Byte;
+        Name_Start : constant Code_Cursor := Position;
     begin
         Item := Uninitialized_Value;
         Is_Term := False;
@@ -2312,9 +2317,12 @@ package body AML.Core.Machine with SPARK_Mode is
 
             Resolve (D, Ctx, Path, Node);
 
-            if Node /= No_Node and then Names.Value_Of (D.Space, Node).Kind = Method_Kind then
-                --  A method call used as a reference (ACPI's UserTermObj).
+            if Node /= No_Node and then Names.Value_Of (D.Space, Node).Kind = Method_Kind and then Simple then
                 Item := (Kind => Name_Target, Node => Node, others => <>);
+            elsif Node /= No_Node and then Names.Value_Of (D.Space, Node).Kind = Method_Kind then
+                --  A method call: read again from its name, as a term.
+                Position := Name_Start;
+                Is_Term := True;
             elsif Node = No_Node and then Conditional then
                 Item := (Kind => No_Target, others => <>);
             elsif Node = No_Node then
@@ -2369,7 +2377,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  A SuperName or Target operand: a target value for the top operator,
     --  or a reference-producing expression read as a term.
-    procedure Read_Target_Operand (M : in out Machine; Result : in out Status)
+    procedure Read_Target_Operand (M : in out Machine; Simple : Boolean; Result : in out Status)
         with Pre  => Valid (M)
                      and then M.Pending_Top > Pending_Base (M)
                      and then M.Pending (M.Pending_Top).Kind /= Package_Build
@@ -2380,7 +2388,8 @@ package body AML.Core.Machine with SPARK_Mode is
         Is_Term : Boolean;
     begin
         Scan_Target
-            (M.Data, Context_Of (M), M.Position, M.Pending (M.Pending_Top).Op = Cond_Ref_Of_Op, Item, Is_Term, Result);
+            (M.Data, Context_Of (M), M.Position, M.Pending (M.Pending_Top).Op = Cond_Ref_Of_Op, Simple, Item, Is_Term,
+             Result);
 
         if Result /= Ok then
             return;
@@ -2450,15 +2459,15 @@ package body AML.Core.Machine with SPARK_Mode is
             when Term =>
                 Begin_Term (M, Result);
 
-            when Super_Name | Target =>
-                Read_Target_Operand (M, Result);
+            when Super_Name | Target | Simple_Name =>
+                Read_Target_Operand (M, Class = Simple_Name, Result);
 
             when Slot_Or_Term =>
                 if Text.In_Span (M.Position, M.Span)
                   and then M.Data.Code.Data (M.Position) in Byte (Local0_Op) .. Byte (Local7_Op)
                                                             | Byte (Arg0_Op) .. Byte (Arg6_Op)
                 then
-                    Read_Target_Operand (M, Result);
+                    Read_Target_Operand (M, False, Result);
                 else
                     Begin_Term (M, Result);
                 end if;

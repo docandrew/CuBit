@@ -151,6 +151,7 @@ package AML.Opcodes with SPARK_Mode, Pure is
         (Term,         --  TermArg: an expression, evaluated
          Super_Name,   --  SuperName: where to read or write, not evaluated
          Target,       --  Target: a SuperName or NullName (discard)
+         Simple_Name,  --  SimpleName: a name not called even if a method
          Slot_Or_Term, --  TermArg, but a Local or Arg kept as its slot (DerefOf)
          Name_String,  --  NameString, inline and unevaluated
          Byte_Data,    --  inline constants
@@ -179,6 +180,7 @@ package AML.Opcodes with SPARK_Mode, Pure is
     T : constant Operand_Class := Term;
     S : constant Operand_Class := Super_Name;
     G : constant Operand_Class := Target;
+    I : constant Operand_Class := Simple_Name;
     R : constant Operand_Class := Slot_Or_Term;
     N : constant Operand_Class := Name_String;
     B : constant Operand_Class := Byte_Data;
@@ -187,7 +189,7 @@ package AML.Opcodes with SPARK_Mode, Pure is
 
     Signatures : constant array (Opcode) of Signature :=
         [Store_Op              => (Expression, 2, [T, S, T, T, T, T]),
-         Ref_Of_Op             => (Expression, 1, [S, T, T, T, T, T]),
+         Ref_Of_Op             => (Expression, 1, [I, T, T, T, T, T]),
          Add_Op                => (Expression, 3, [T, T, G, T, T, T]),
          Concat_Op             => (Expression, 3, [T, T, G, T, T, T]),
          Subtract_Op           => (Expression, 3, [T, T, G, T, T, T]),
@@ -216,7 +218,7 @@ package AML.Opcodes with SPARK_Mode, Pure is
          Create_Word_Field_Op  => (Expression, 3, [T, T, N, T, T, T]),
          Create_Byte_Field_Op  => (Expression, 3, [T, T, N, T, T, T]),
          Create_Bit_Field_Op   => (Expression, 3, [T, T, N, T, T, T]),
-         Object_Type_Op        => (Expression, 1, [S, T, T, T, T, T]),
+         Object_Type_Op        => (Expression, 1, [I, T, T, T, T, T]),
          Create_QWord_Field_Op => (Expression, 3, [T, T, N, T, T, T]),
          LAnd_Op               => (Expression, 2, [T, T, T, T, T, T]),
          LOr_Op                => (Expression, 2, [T, T, T, T, T, T]),
@@ -229,10 +231,10 @@ package AML.Opcodes with SPARK_Mode, Pure is
          To_Hex_String_Op      => (Expression, 2, [T, G, T, T, T, T]),
          To_Integer_Op         => (Expression, 2, [T, G, T, T, T, T]),
          To_String_Op          => (Expression, 3, [T, T, G, T, T, T]),
-         Copy_Object_Op        => (Expression, 2, [T, S, T, T, T, T]),
+         Copy_Object_Op        => (Expression, 2, [T, I, T, T, T, T]),
          Mid_Op                => (Expression, 4, [T, T, T, G, T, T]),
          Return_Op             => (Expression, 1, [T, T, T, T, T, T]),
-         Cond_Ref_Of_Op        => (Expression, 2, [S, G, T, T, T, T]),
+         Cond_Ref_Of_Op        => (Expression, 2, [I, G, T, T, T, T]),
          Create_Field_Op       => (Expression, 4, [T, T, T, N, T, T]),
          Load_Table_Op         => (Expression, 6, [T, T, T, T, T, T]),
          Load_Op               => (Expression, 2, [N, G, T, T, T, T]),
