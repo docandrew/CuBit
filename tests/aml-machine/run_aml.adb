@@ -150,8 +150,9 @@ procedure Run_AML is
 
     File : Streams.File_Type;
 
-    --  Room in the code arena beyond the table for acpiexec's test SSDTs.
-    Extra_Code_Bytes : constant Natural := Acpiexec_Tables.Ssdt1'Length + Acpiexec_Tables.Ssdt2'Length;
+    --  Room in the code arena beyond the file for acpiexec's own tables.
+    Extra_Code_Bytes : constant Natural :=
+        Acpiexec_Tables.Local_Dsdt'Length + Acpiexec_Tables.Ssdt1'Length + Acpiexec_Tables.Ssdt2'Length;
 
     Usage        : constant String := "usage: run_aml [--error-method] [--test-tables] TABLE.aml";
     Error_Method : Boolean := False;
@@ -276,8 +277,9 @@ begin
             --  Loads a table and runs its module-level code to the end.
             procedure Load (Bytes : Machines.Text.Byte_String; Result : out Machines.Status) is
                 Module_Result : Core.Value := Core.Uninitialized_Value;
+                Rebased       : constant Machines.Text.Byte_String (1 .. Bytes'Length) := Bytes;
             begin
-                Machines.Load_Table (M.all, Bytes, Fuel, Result);
+                Machines.Load_Table (M.all, Rebased, Fuel, Result);
                 Finish (Module_Result, Result);
                 Machines.Release (M.all, Module_Result);
             end Load;
@@ -387,7 +389,59 @@ begin
                 Machines.Enable_Error_Method (M.all);
             end if;
 
-            Load (Table, Status);
+            --  Every table in the file, one after another, as acpiexec loads
+            --  a file iasl compiled from several DefinitionBlocks; and before
+            --  them, when none is a DSDT, acpiexec's own empty one, which
+            --  also sets the integer width ("Use the local DSDT").
+            declare
+                Header_Bytes  : constant := 36;
+                Length_Offset : constant := 4;
+                DSDT          : constant Machines.Text.Byte_String (1 .. 4) :=
+                    [Character'Pos ('D'), Character'Pos ('S'), Character'Pos ('D'), Character'Pos ('T')];
+
+                --  The length of the table at Start, or 0 if none fits there.
+                function Size_At (Start : Positive) return Natural is
+                    Size : Natural := 0;
+                begin
+                    if Table'Last - Start + 1 < Header_Bytes then
+                        return 0;
+                    end if;
+
+                    for I in reverse 0 .. 3 loop
+                        Size := Size * 256 + Natural (Table (Start + Length_Offset + I));
+                    end loop;
+
+                    return (if Size < Header_Bytes or else Size > Table'Last - Start + 1 then 0 else Size);
+                end Size_At;
+
+                use type Machines.Text.Byte_String;
+
+                Start    : Positive := Table'First;
+                Size     : Natural;
+                Has_DSDT : Boolean := False;
+            begin
+                loop
+                    Size := Size_At (Start);
+                    exit when Size = 0;
+                    Has_DSDT := Has_DSDT or else Table (Start .. Start + 3) = DSDT;
+                    exit when Start + Size > Table'Last;
+                    Start := Start + Size;
+                end loop;
+
+                if not Has_DSDT then
+                    Load (Bytes_Of (Acpiexec_Tables.Local_Dsdt), Status);
+                end if;
+
+                Start := Table'First;
+
+                while Status = AML.Exceptions.Ok loop
+                    Size := Size_At (Start);
+                    exit when Size = 0;
+                    Load (Table (Start .. Start + Size - 1), Status);
+                    exit when Start + Size > Table'Last;
+                    Start := Start + Size;
+                end loop;
+            end;
 
             --  As acpiexec -el: its two test SSDTs load after the DSDT.
             if Test_Tables and then Status = AML.Exceptions.Ok then
