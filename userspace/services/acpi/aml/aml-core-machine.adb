@@ -2386,6 +2386,16 @@ package body AML.Core.Machine with SPARK_Mode is
             when Super_Name | Target =>
                 Read_Target_Operand (M, Result);
 
+            when Slot_Or_Term =>
+                if Text.In_Span (M.Position, M.Span)
+                  and then M.Data.Code.Data (M.Position) in Byte (Local0_Op) .. Byte (Local7_Op)
+                                                            | Byte (Arg0_Op) .. Byte (Arg6_Op)
+                then
+                    Read_Target_Operand (M, Result);
+                else
+                    Begin_Term (M, Result);
+                end if;
+
             when Name_String | Byte_Data | Word_Data | DWord_Data =>
                 Read_Literal_Operand (M, Class, Result);
         end case;

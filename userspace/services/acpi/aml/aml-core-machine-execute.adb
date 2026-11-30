@@ -1311,14 +1311,44 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Store_Copy (D, Slots, 3, Item);
     end Do_Concat;
 
-    --  DerefOf.
+    --  Acquire and Release take a Mutex; Signal, Reset and Wait an Event
+    --  (ACPICA ARGI_MUTEX, ARGI_EVENT): anything else is
+    --  AE_AML_OPERAND_TYPE. A reference is let through.
+    procedure Check_Sync_Object (Op : Opcode; D : in out Data_State; Slots : Slot_Stack)
+        with Pre  => Data_Valid (D) and then Op in Acquire_Op | Release_Op | Signal_Op | Reset_Op | Wait_Op,
+             Post => Data_Valid (D)
+    is
+        Expected : constant Value_Kind := (if Op in Acquire_Op | Release_Op then Mutex_Kind else Event_Kind);
+    begin
+        Read_Target (D, Slots, Ctx.Frame, Ops (1), A, Result);
+
+        if Result = Ok and then A.Kind /= Expected and then A.Kind /= Reference_Kind then
+            Result := AML_Operand_Type;
+        end if;
+    end Check_Sync_Object;
+
+    --  DerefOf. A Local or Arg operand comes as its slot: one holding
+    --  neither a reference nor a String is AE_TYPE, as in ACPICA (an
+    --  "unknown class in reference"); any other operand that is neither is
+    --  AE_AML_OPERAND_TYPE (Dereference).
     procedure Do_Deref_Of (Op : Opcode; D : in out Data_State; Slots : Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Deref_Of_Op,
              Post => Data_Valid (D)
     is
     begin
-        Take_Op (1, A);
-        Dereference (D, Slots, A, Item, Result);
+        if Ops (1).Kind in Local_Slot | Arg_Slot then
+            Read_Target (D, Slots, Ctx.Frame, Ops (1), A, Result);
+
+            if Result = Ok and then A.Kind not in String_Kind | Reference_Kind then
+                Result := Type_Error;
+            end if;
+        else
+            Take_Op (1, A);
+        end if;
+
+        if Result = Ok then
+            Dereference (D, Slots, A, Item, Result);
+        end if;
     end Do_Deref_Of;
 
     --  To_Integer.
@@ -1680,13 +1710,23 @@ begin
             pragma Assert (Valid (M));   --  proof step
             return;
 
-        when Notify_Op | Sleep_Op | Stall_Op | Signal_Op | Reset_Op | Release_Op =>
+        when Notify_Op | Sleep_Op | Stall_Op =>
             Produces := False;
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
+        when Signal_Op | Reset_Op | Release_Op =>
+            Produces := False;
+            Check_Sync_Object (Op, M.Data, M.Slots);
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+
         when Acquire_Op | Wait_Op =>
-            --  One thread: an Acquire or Wait always succeeds at once.
-            Item := Integer_Value (0);
+            --  One thread: an Acquire or Wait of the right object succeeds at once.
+            Check_Sync_Object (Op, M.Data, M.Slots);
+
+            if Result = Ok then
+                Item := Integer_Value (0);
+            end if;
+
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Fatal_Op =>

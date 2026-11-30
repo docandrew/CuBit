@@ -151,6 +151,7 @@ package AML.Opcodes with SPARK_Mode, Pure is
         (Term,         --  TermArg: an expression, evaluated
          Super_Name,   --  SuperName: where to read or write, not evaluated
          Target,       --  Target: a SuperName or NullName (discard)
+         Slot_Or_Term, --  TermArg, but a Local or Arg kept as its slot (DerefOf)
          Name_String,  --  NameString, inline and unevaluated
          Byte_Data,    --  inline constants
          Word_Data,
@@ -178,6 +179,7 @@ package AML.Opcodes with SPARK_Mode, Pure is
     T : constant Operand_Class := Term;
     S : constant Operand_Class := Super_Name;
     G : constant Operand_Class := Target;
+    R : constant Operand_Class := Slot_Or_Term;
     N : constant Operand_Class := Name_String;
     B : constant Operand_Class := Byte_Data;
     W : constant Operand_Class := Word_Data;
@@ -203,7 +205,7 @@ package AML.Opcodes with SPARK_Mode, Pure is
          Not_Op                => (Expression, 2, [T, G, T, T, T, T]),
          Find_Set_Left_Op      => (Expression, 2, [T, G, T, T, T, T]),
          Find_Set_Right_Op     => (Expression, 2, [T, G, T, T, T, T]),
-         Deref_Of_Op           => (Expression, 1, [T, T, T, T, T, T]),
+         Deref_Of_Op           => (Expression, 1, [R, T, T, T, T, T]),
          Concat_Res_Op         => (Expression, 3, [T, T, G, T, T, T]),
          Mod_Op                => (Expression, 3, [T, T, G, T, T, T]),
          Notify_Op             => (Expression, 2, [S, T, T, T, T, T]),
