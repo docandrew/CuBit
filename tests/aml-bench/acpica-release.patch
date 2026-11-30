@@ -1,0 +1,29 @@
+--- acpica-232ff3f8ae1a4da11c709f61d9154482cfe8e6df/source/include/platform/acenv.h	2026-04-08 10:31:35.000000000 -0600
++++ acpica-release/source/include/platform/acenv.h	2026-11-29 17:25:19.875069372 -0700
+@@ -206,9 +206,11 @@
+ 
+ #ifdef ACPI_EXEC_APP
+ #define ACPI_APPLICATION
+-#define ACPI_FULL_DEBUG
+-#define ACPI_MUTEX_DEBUG
+-#define ACPI_DBG_TRACK_ALLOCATIONS
++/* CuBit benchmark build: ACPI_FULL_DEBUG's debug output, mutex debugging
++ * and allocation tracking are removed so acpiexec measures a production
++ * interpreter; the debugger and disassembler acpiexec needs stay. */
++#define ACPI_DEBUGGER
++#define ACPI_DISASSEMBLER
+ #endif
+ 
+ /* AcpiHelp configuration. Error messages disabled. */
+--- acpica-232ff3f8ae1a4da11c709f61d9154482cfe8e6df/source/tools/acpiexec/aemain.c	2026-04-08 10:31:35.000000000 -0600
++++ acpica-release/source/tools/acpiexec/aemain.c	2026-11-29 17:25:33.296063151 -0700
+@@ -543,7 +543,9 @@
+ 
+         case 'a':
+ 
++#ifdef ACPI_DBG_TRACK_ALLOCATIONS
+             AcpiGbl_VerboseLeakDump = TRUE;
++#endif
+             break;
+ 
+         case 'd':
