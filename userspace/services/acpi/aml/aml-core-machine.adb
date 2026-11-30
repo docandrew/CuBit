@@ -1108,15 +1108,18 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Blocks and frames
     ---------------------------------------------------------------------------
 
-    procedure Push_Block (M : in out Machine; Item : Block; Result : in out Status) is
+    --  Opens a block. Takes only the block stack, so a caller keeps every
+    --  other fact about its machine.
+    procedure Push_Block (Blocks : in out Block_Stack; Top : in out Block_Index; Item : Block; Result : in out Status)
+    is
     begin
-        if M.Block_Top = Block_Depth then
+        if Top = Block_Depth then
             Result := AML_Method_Limit;
             return;
         end if;
 
-        M.Block_Top := M.Block_Top + 1;
-        M.Blocks (M.Block_Top) := Item;
+        Top := Top + 1;
+        Blocks (Top) := Item;
     end Push_Block;
 
     --  Ends the top frame: drops its Args and Locals, removes the objects a
@@ -1222,7 +1225,8 @@ package body AML.Core.Machine with SPARK_Mode is
         M.Frames (M.Frame_Top) := Callee;
         M.Span := Body_Of;
         M.Position := Body_Of.First;
-        Push_Block (M, (Kind => Body_Block, Extent => Body_Of, Scope => Method, others => <>), Result);
+        Push_Block
+            (M.Blocks, M.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Method, others => <>), Result);
     end Call;
 
     --  Returns from the top frame with Item.
@@ -1290,41 +1294,64 @@ package body AML.Core.Machine with SPARK_Mode is
          and then M.Position < M.Span.Last
          and then M.Code.Data (M.Position + 1) = Byte (Debug_Op - Extended));
 
-    procedure Read_Name (M : in out Machine; Path : out Text.Name_Path; Result : in out Status) is
+    --  Readers of the code at Position. Each takes only the code, the span
+    --  it may read and the position it advances, so a caller keeps every
+    --  other fact about its machine.
+    procedure Read_Name
+        (Data     : Text.Code_Arena;
+         Span     : Code_Span;
+         Position : in out Code_Cursor;
+         Path     : out Text.Name_Path;
+         Result   : in out Status)
+    is
         Next   : Text.Cursor;
         Status : Text.Read_Status;
     begin
-        Text.Read_Name (M.Code.Data, M.Position, M.Span, Path, Next, Status);
+        Text.Read_Name (Data, Position, Span, Path, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
         else
-            M.Position := Next;
+            Position := Next;
         end if;
     end Read_Name;
 
-    procedure Read_Package (M : in out Machine; Extent : out Code_Span; Result : in out Status) is
+    procedure Read_Package
+        (Data     : Text.Code_Arena;
+         Span     : Code_Span;
+         Position : in out Code_Cursor;
+         Extent   : out Code_Span;
+         Result   : in out Status)
+    is
         Status : Text.Read_Status;
     begin
-        Text.Read_Package_Length (M.Code.Data, M.Position, M.Span, Extent, Status);
+        Text.Read_Package_Length (Data, Position, Span, Extent, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
         else
-            M.Position := Extent.First;
+            Position := Extent.First;
         end if;
     end Read_Package;
 
-    procedure Read_Data (M : in out Machine; Size : Text.Data_Size; Number : out Word; Result : in out Status) is
+    procedure Read_Data
+        (Data     : Text.Code_Arena;
+         Span     : Code_Span;
+         Position : in out Code_Cursor;
+         Size     : Text.Data_Size;
+         Number   : out Word;
+         Result   : in out Status)
+        with Post => Number <= Text.Data_Limits (Size)
+    is
         Next   : Text.Cursor;
         Status : Text.Read_Status;
     begin
-        Text.Read_Data (M.Code.Data, M.Position, M.Span, Size, Number, Next, Status);
+        Text.Read_Data (Data, Position, Span, Size, Number, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
         else
-            M.Position := Next;
+            Position := Next;
         end if;
     end Read_Data;
 
@@ -1386,7 +1413,7 @@ package body AML.Core.Machine with SPARK_Mode is
         if Text.In_Span (M.Position, M.Span) and then Text.Starts_Name (M.Code.Data (M.Position))
           and then M.Code.Data (M.Position) /= 0
         then
-            Read_Name (M, Path, Result);
+            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
 
             if Result /= Ok then
                 return;
@@ -1441,11 +1468,12 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Byte_Prefix | Word_Prefix | DWord_Prefix | QWord_Prefix =>
                 Read_Data
-                    (M, (case Op is
-                            when Byte_Prefix => 1,
-                            when Word_Prefix => 2,
-                            when DWord_Prefix => 4,
-                            when others => 8),
+                    (M.Code.Data, M.Span, M.Position,
+                     (case Op is
+                         when Byte_Prefix => 1,
+                         when Word_Prefix => 2,
+                         when DWord_Prefix => 4,
+                         when others => 8),
                      Number, Result);
                 Item := Integer_Value (Number and Width_Mask (M));
 
@@ -1492,7 +1520,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Item := Debug_Value;
 
             when Buffer_Op =>
-                Read_Package (M, Extent, Result);
+                Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
                 if Result = Ok then
                     Push_Pending (M, (Kind => Operator, Op => Buffer_Op, Needed => 1, Extent => Extent, others => <>),
@@ -1502,10 +1530,10 @@ package body AML.Core.Machine with SPARK_Mode is
                 return;
 
             when Package_Op =>
-                Read_Package (M, Extent, Result);
+                Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
                 if Result = Ok then
-                    Read_Data (M, 1, Count, Result);
+                    Read_Data (M.Code.Data, M.Span, M.Position, 1, Count, Result);
                 end if;
 
                 if Result /= Ok then
@@ -1530,7 +1558,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 return;
 
             when Var_Package_Op =>
-                Read_Package (M, Extent, Result);
+                Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
                 if Result = Ok then
                     Push_Pending
@@ -1584,7 +1612,7 @@ package body AML.Core.Machine with SPARK_Mode is
             M.Position := M.Position + 1;
             Item := (Kind => No_Target, others => <>);
         elsif Text.Starts_Name (Lead) then
-            Read_Name (M, Path, Result);
+            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
 
             if Result /= Ok then
                 return;
@@ -1672,7 +1700,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Begin_Target (M, Class, Result);
 
             when Name_String =>
-                Read_Name (M, Path, Result);
+                Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
 
                 if Result = Ok then
                     Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
@@ -1680,8 +1708,9 @@ package body AML.Core.Machine with SPARK_Mode is
                 end if;
 
             when Byte_Data | Word_Data | DWord_Data =>
-                Read_Data (M, (case Class is when Byte_Data => 1, when Word_Data => 2, when others => 4), Number,
-                           Result);
+                Read_Data
+                    (M.Code.Data, M.Span, M.Position,
+                     (case Class is when Byte_Data => 1, when Word_Data => 2, when others => 4), Number, Result);
 
                 if Result = Ok then
                     Item := Integer_Value (Number);
@@ -1705,7 +1734,7 @@ package body AML.Core.Machine with SPARK_Mode is
         if Text.In_Span (M.Position, M.Span) and then M.Code.Data (M.Position) /= 0
           and then Text.Starts_Name (M.Code.Data (M.Position))
         then
-            Read_Name (M, Path, Result);
+            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
 
             if Result = Ok then
                 Resolve (M, Path, Node);
@@ -1773,7 +1802,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 --  A taken If skips its Else.
                 if Next_Byte_Is (M, Byte (Else_Op)) then
                     M.Position := M.Position + 1;
-                    Read_Package (M, Extent, Result);
+                    Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
                     if Result = Ok then
                         M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
@@ -2069,7 +2098,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
         M.Span := Body_Of;
         M.Position := Body_Of.First;
-        Push_Block (M, (Kind => Body_Block, Extent => Body_Of, Scope => Names.Root, others => <>), Result);
+        Push_Block
+            (M.Blocks, M.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Names.Root, others => <>), Result);
 
         if Result = Ok then
             Run (M, Fuel, Result);

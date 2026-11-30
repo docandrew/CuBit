@@ -956,7 +956,7 @@ begin
             To_Integer (M, A, Left, Result);
 
             if Result = Ok then
-                Read_Data (M, 1, Right, Result);
+                Read_Data (M.Code.Data, M.Span, M.Position, 1, Right, Result);
             end if;
 
             if Result = Ok then
@@ -1041,7 +1041,7 @@ begin
 
             if Left /= 0 then
                 Push_Block
-                    (M, (Kind => (if Op = If_Op then If_Block else While_Block),
+                    (M.Blocks, M.Block_Top, (Kind => (if Op = If_Op then If_Block else While_Block),
                          Extent => (First => M.Position, Last => Extent.Last),
                          Loop_Start => Restart, Scope => Current_Scope (M)),
                      Result);
@@ -1051,11 +1051,12 @@ begin
                 if Op = If_Op and then Next_Byte_Is (M, Byte (Else_Op)) then
                     --  A not-taken If runs its Else.
                     M.Position := M.Position + 1;
-                    Read_Package (M, Else_Extent, Result);
+                    Read_Package (M.Code.Data, M.Span, M.Position, Else_Extent, Result);
 
                     if Result = Ok then
                         Push_Block
-                            (M, (Kind => Else_Block, Extent => (First => M.Position, Last => Else_Extent.Last),
+                            (M.Blocks, M.Block_Top,
+                             (Kind => Else_Block, Extent => (First => M.Position, Last => Else_Extent.Last),
                                  Scope => Current_Scope (M), others => <>),
                              Result);
                     end if;

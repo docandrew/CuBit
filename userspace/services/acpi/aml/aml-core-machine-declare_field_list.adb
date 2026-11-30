@@ -78,10 +78,10 @@ is
         Access_Type : Word;
         Ignored     : Word;
     begin
-        Read_Data (M, 1, Access_Type, Result);
+        Read_Data (M.Code.Data, M.Span, M.Position, 1, Access_Type, Result);
 
         for I in 1 .. Extra_Bytes loop
-            Read_Data (M, 1, Ignored, Result);
+            Read_Data (M.Code.Data, M.Span, M.Position, 1, Ignored, Result);
         end loop;
 
         Current := (Current and not Access_Type_Mask) or (Access_Type and Access_Type_Mask);
@@ -115,7 +115,7 @@ begin
             Result := Not_Implemented;
             M.Fault := Field_Op;
         else
-            Read_Name (M, Path, Result);
+            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
 
             if Result = Ok then
                 Read_Length (Bits);

@@ -24,7 +24,8 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
         end if;
 
         Push_Block
-            (M, (Kind => Scope_Block, Extent => (First => M.Position, Last => Extent.Last), Scope => Node,
+            (M.Blocks, M.Block_Top,
+             (Kind => Scope_Block, Extent => (First => M.Position, Last => Extent.Last), Scope => Node,
                  others => <>),
              Result);
     end Open_Scope;
@@ -58,15 +59,15 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
         Second : Node_Index := No_Node;
         Flags  : Word;
     begin
-        Read_Package (M, Extent, Result);
+        Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
         if Result = Ok then
-            Read_Name (M, Path, Result);
+            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
             Resolve (M, Path, First);
         end if;
 
         if Result = Ok and then Op /= Field_Op then
-            Read_Name (M, Path, Result);
+            Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
             Resolve (M, Path, Second);
         end if;
 
@@ -82,7 +83,7 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
             return;
         end if;
 
-        Read_Data (M, 1, Flags, Result);
+        Read_Data (M.Code.Data, M.Span, M.Position, 1, Flags, Result);
 
         if Result = Ok then
             Declare_Field_List
@@ -121,7 +122,7 @@ begin
 
     case Op is
         when If_Op | While_Op =>
-            Read_Package (M, Extent, Result);
+            Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
             if Result = Ok then
                 Push_Pending
@@ -132,7 +133,7 @@ begin
 
         when Else_Op =>
             --  The Else of an If whose body ran: skip it.
-            Read_Package (M, Extent, Result);
+            Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
             if Result = Ok then
                 M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
@@ -151,14 +152,14 @@ begin
             null;
 
         when Method_Op =>
-            Read_Package (M, Extent, Result);
+            Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
             if Result = Ok then
-                Read_Name (M, Path, Result);
+                Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
             end if;
 
             if Result = Ok then
-                Read_Data (M, 1, Flags, Result);
+                Read_Data (M.Code.Data, M.Span, M.Position, 1, Flags, Result);
             end if;
 
             if Result /= Ok then
@@ -180,10 +181,10 @@ begin
             M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
 
         when Scope_Op =>
-            Read_Package (M, Extent, Result);
+            Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
             if Result = Ok then
-                Read_Name (M, Path, Result);
+                Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
             end if;
 
             if Result = Ok then
@@ -192,10 +193,10 @@ begin
             end if;
 
         when Device_Op | Thermal_Zone_Op =>
-            Read_Package (M, Extent, Result);
+            Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
             if Result = Ok then
-                Read_Name (M, Path, Result);
+                Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
             end if;
 
             if Result = Ok then
@@ -204,10 +205,10 @@ begin
             end if;
 
         when Processor_Op | Power_Resource_Op =>
-            Read_Package (M, Extent, Result);
+            Read_Package (M.Code.Data, M.Span, M.Position, Extent, Result);
 
             if Result = Ok then
-                Read_Name (M, Path, Result);
+                Read_Name (M.Code.Data, M.Span, M.Position, Path, Result);
             end if;
 
             if Result /= Ok then
@@ -224,13 +225,13 @@ begin
 
             --  Processor: ProcID, PblkAddr, PblkLen. PowerResource:
             --  SystemLevel, ResourceOrder.
-            Read_Data (M, 1, Data, Result);
+            Read_Data (M.Code.Data, M.Span, M.Position, 1, Data, Result);
             M.Objects.Records (Object).A := Data;
-            Read_Data (M, (if Op = Processor_Op then 4 else 2), Data, Result);
+            Read_Data (M.Code.Data, M.Span, M.Position, (if Op = Processor_Op then 4 else 2), Data, Result);
             M.Objects.Records (Object).B := Data;
 
             if Op = Processor_Op then
-                Read_Data (M, 1, Data, Result);
+                Read_Data (M.Code.Data, M.Span, M.Position, 1, Data, Result);
                 M.Objects.Records (Object).C := Data;
             end if;
 
