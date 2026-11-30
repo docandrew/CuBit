@@ -1370,13 +1370,25 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end if;
     end Do_Increment;
 
-    --  Store.
+    --  Store. Its source must be data or a reference (ACPICA's
+    --  ARGI_DATAREFOBJ): a Device, Event, Mutex, OperationRegion,
+    --  PowerResource, Processor, ThermalZone or Method object (one CopyObject
+    --  put in a Local, say) is AE_AML_OPERAND_TYPE and the target is left
+    --  alone. (CopyObject takes any of them.)
     procedure Do_Store (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Store_Op,
              Post => Data_Valid (D)
     is
     begin
         Take_Op (1, A);
+
+        if A.Kind in Device_Kind | Event_Kind | Mutex_Kind | Region_Kind | Power_Resource_Kind | Processor_Kind
+                   | Thermal_Zone_Kind | Method_Kind
+        then
+            Result := AML_Operand_Type;
+            return;
+        end if;
+
         Item := A;
         Pool.Retain (D.Objects.Refs, Item);
         B := Ops (2);
