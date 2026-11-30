@@ -11,14 +11,6 @@ pragma Ada_2022;
 
 separate (AML.Core.Machine)
 package body Formats is
-    --  A holder that gives a value up has its copy cleared (an in out
-    --  parameter, Post Uninitialized) so it can never give the same
-    --  reference up twice. The cleared copy often dies right there; that is
-    --  the point, not an oversight, so only this flow message is silenced.
-    pragma Warnings
-        (GNATprove, Off, "* is set by * but not used after the call",
-         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
-
 
     Hex_Prefix_Length : constant := 2;   --  "0x"
     Byte_Hex_Digits   : constant := 2;
@@ -58,33 +50,44 @@ package body Formats is
         return Count;
     end Decimal_Digits;
 
-    --  Writes Number in decimal at Offset of Item, Count digits wide.
-    procedure Put_Decimal (D : in out Data_State; Item : Value; Offset : Natural; Number : Word; Count : Positive)
-        with Pre => Is_Bytes (Item) and then Count <= Max_Decimal
+    --  The helpers below write only byte contents, so they take just the
+    --  byte arena and the target's payload: callers keep every fact about
+    --  the rest of the data.
+
+    --  Writes Number in decimal at Offset of Target, Count digits wide.
+    procedure Put_Decimal
+        (Bytes  : in out Pool.Heap.Byte_Arena;
+         Target : Pool.Byte_Payload;
+         Offset : Natural;
+         Number : Word;
+         Count  : Positive)
+        with Pre => Count <= Max_Decimal
     is
         Rest : Word := Number;
     begin
         for I in reverse 0 .. Count - 1 loop
-            exit when Offset > Natural'Last - I or else Offset + I >= Byte_Length (D, Item);
-            Pool.Set_Byte
-                (D.Objects.Bytes.Data, Payload (D, Item), Offset + I, Character'Pos ('0') + Byte (Rest mod 10));
+            exit when Offset > Natural'Last - I or else Offset + I >= Target.Length;
+            Pool.Set_Byte (Bytes, Target, Offset + I, Character'Pos ('0') + Byte (Rest mod 10));
             Rest := Rest / 10;
         end loop;
     end Put_Decimal;
 
-    --  Writes "0xHH" for Datum at Offset of Item.
-    procedure Put_Hex_Byte (D : in out Data_State; Item : Value; Offset : Natural; Datum : Byte)
-        with Pre => Is_Bytes (Item)
+    --  Writes "0xHH" for Datum at Offset of Target.
+    procedure Put_Hex_Byte
+        (Bytes  : in out Pool.Heap.Byte_Arena;
+         Target : Pool.Byte_Payload;
+         Offset : Natural;
+         Datum  : Byte)
     is
     begin
-        if Offset > Natural'Last - Hex_Byte_Width or else Offset + Hex_Byte_Width > Byte_Length (D, Item) then
+        if Offset > Natural'Last - Hex_Byte_Width or else Offset + Hex_Byte_Width > Target.Length then
             return;
         end if;
 
-        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Offset, Character'Pos ('0'));
-        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Offset + 1, Character'Pos ('x'));
-        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Offset + 2, Hex_Digit_Of (Word (Datum / 16)));
-        Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), Offset + 3, Hex_Digit_Of (Word (Datum mod 16)));
+        Pool.Set_Byte (Bytes, Target, Offset, Character'Pos ('0'));
+        Pool.Set_Byte (Bytes, Target, Offset + 1, Character'Pos ('x'));
+        Pool.Set_Byte (Bytes, Target, Offset + 2, Hex_Digit_Of (Word (Datum / 16)));
+        Pool.Set_Byte (Bytes, Target, Offset + 3, Hex_Digit_Of (Word (Datum mod 16)));
     end Put_Hex_Byte;
 
     procedure Hex_Integer (D : in out Data_State; Number : Word; Item : out Value; Result : in out Status) is
@@ -114,7 +117,7 @@ package body Formats is
         New_Bytes (D, String_Kind, Count, Item, Result);
 
         if Result = Ok and then Is_Bytes (Item) then
-            Put_Decimal (D, Item, 0, Number, Count);
+            Put_Decimal (D.Objects.Bytes.Data, Payload (D, Item), 0, Number, Count);
         end if;
     end Decimal_Integer;
 
@@ -146,7 +149,7 @@ package body Formats is
         for I in 0 .. Count - 1 loop
             pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item) and then Is_Bytes (Source));
             exit when I >= Byte_Length (D, Source);
-            Put_Hex_Byte (D, Item, I * Stride, Byte_Of (D, Source, I));
+            Put_Hex_Byte (D.Objects.Bytes.Data, Payload (D, Item), I * Stride, Byte_Of (D, Source, I));
 
             if I < Count - 1 and then I * Stride + Hex_Byte_Width < Byte_Length (D, Item) then
                 Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), I * Stride + Hex_Byte_Width, Separator);
@@ -177,7 +180,7 @@ package body Formats is
             pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item) and then Is_Bytes (Source));
             exit when I >= Byte_Length (D, Source) or else Position >= Byte_Length (D, Item);
             Wide := Decimal_Digits (Word (Byte_Of (D, Source, I)));
-            Put_Decimal (D, Item, Position, Word (Byte_Of (D, Source, I)), Wide);
+            Put_Decimal (D.Objects.Bytes.Data, Payload (D, Item), Position, Word (Byte_Of (D, Source, I)), Wide);
             exit when Position > Natural'Last - Wide - 1;
             Position := Position + Wide;
 

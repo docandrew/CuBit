@@ -74,6 +74,7 @@ package AML.Core.Objects with SPARK_Mode is
         Target   : Object_Index    := No_Object;
         Class    : Reference_Class := Named_Reference;
         Held     : Value           := Uninitialized_Value;
+        Code     : Code_Span;                               --  a Method's body
     end record;
 
     type Object_Array is array (Object_Id) of Object_Record;

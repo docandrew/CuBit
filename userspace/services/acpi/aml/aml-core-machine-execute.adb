@@ -11,14 +11,6 @@ with AML_BCD;
 
 separate (AML.Core.Machine)
 procedure Execute (M : in out Machine; Result : in out Status) is
-    --  A holder that gives a value up has its copy cleared (an in out
-    --  parameter, Post Uninitialized) so it can never give the same
-    --  reference up twice. The cleared copy often dies right there; that is
-    --  the point, not an oversight, so only this flow message is silenced.
-    pragma Warnings
-        (GNATprove, Off, "* is set by * but not used after the call",
-         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
-
 
     use type AML_BCD.Conversion_Status;
 
@@ -40,7 +32,11 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         --  The target takes a reference of its own.
         Pool.Retain (M.Data.Objects.Refs, Copy);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Store_To (M, Target, Copy, Result);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Store_Copy;
 
     --  How two values order: less, equal or greater.
@@ -137,7 +133,11 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Pool.Retain (D.Objects.Refs, Copy);
         Order_Of (D, Element, Copy, Order, Outcome);
         Matched := Outcome = Ok and then Satisfies (Operator, Order);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (D, Copy);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Element_Matches;
 
     --  The length of a resource template before its end tag (ACPI 6.5,
@@ -430,7 +430,11 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         M.Data.Objects.Records (Object).B := Count;
         Buffer := Uninitialized_Value;
         Item := (Kind => Buffer_Field_Kind, Object => Object, others => <>);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Declare_Object (M, Path, Item, Result);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Create_Field;
 
     --  Declares a region object of Space at Base, Length bytes long.
@@ -452,7 +456,11 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         M.Data.Objects.Records (Object).B := Base;
         M.Data.Objects.Records (Object).C := Length;
         Item := (Kind => Region_Kind, Object => Object, others => <>);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Declare_Object (M, Path, Item, Result);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Declare_Region;
 
     --  The loaded table whose signature is the first four bytes of
@@ -690,7 +698,11 @@ begin
 
             if Op = Cond_Ref_Of_Op then
                 Store_Copy (M, 2, Item, Result);
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (M.Data, Item);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 Item := Truth (M.Data, M.Pending (M.Pending_Top).Operands (1).Kind /= No_Target);
             end if;
 
@@ -797,7 +809,11 @@ begin
             begin
                 Take (M.Pending (M.Pending_Top), 6, Start_Value);
                 To_Integer (M.Data, Start_Value, Start, Result);
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (M.Data, Start_Value);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
                 if A.Kind /= Package_Kind or else A.Object = No_Object then
                     Result := AML_Operand_Type;
@@ -1036,7 +1052,11 @@ begin
                         (M.Pending, M.Pending_Top,
                          (Kind => Package_Build, Op => Var_Package_Op, Built => Object,
                                       Extent => Extent, others => <>), Result);
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Drop (M.Data, A);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                     return;
                 end if;
 
@@ -1046,7 +1066,11 @@ begin
         when If_Op | While_Op =>
             Take (M.Pending (M.Pending_Top), 1, A);
             To_Integer (M.Data, A, Left, Result);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (M.Data, A);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             Pop_Pending (M.Data, M.Pending, M.Pending_Top);
 
             if Result /= Ok then
@@ -1082,7 +1106,11 @@ begin
         when Return_Op =>
             Take (M.Pending (M.Pending_Top), 1, A);
             Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Return_From (M, A);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             return;
 
         when Notify_Op | Sleep_Op | Stall_Op | Signal_Op | Reset_Op | Release_Op =>
@@ -1109,14 +1137,34 @@ begin
             M.Fault := Op;
     end case;
 
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
     Drop (M.Data, A);
+    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
     Drop (M.Data, B);
+    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
     Drop (M.Data, C);
+    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     Pop_Pending (M.Data, M.Pending, M.Pending_Top);
 
     if Result = Ok and then Produces then
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     else
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (M.Data, Item);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end if;
 end Execute;

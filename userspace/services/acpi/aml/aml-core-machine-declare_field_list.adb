@@ -20,14 +20,6 @@ procedure Declare_Field_List
      Extent : Code_Span;
      Result : in out Status)
 is
-    --  A holder that gives a value up has its copy cleared (an in out
-    --  parameter, Post Uninitialized) so it can never give the same
-    --  reference up twice. The cleared copy often dies right there; that is
-    --  the point, not an oversight, so only this flow message is silenced.
-    pragma Warnings
-        (GNATprove, Off, "* is set by * but not used after the call",
-         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
-
     Reserved_Field : constant Byte := 16#00#;
     Access_Field   : constant Byte := 16#01#;
     Connect_Field  : constant Byte := 16#02#;
@@ -76,7 +68,11 @@ is
         M.Data.Objects.Records (Object).N2 := Second;
         M.Data.Objects.Records (Object).Held := Integer_Value (Bank);
         Item := (Kind => Field_Unit_Kind, Object => Object, others => <>);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Declare_Object (M, Path, Item, Result);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Declare_Unit;
 
     --  An AccessField or ExtendedAccessField: the access type for the

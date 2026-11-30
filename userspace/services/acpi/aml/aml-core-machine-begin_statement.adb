@@ -9,14 +9,6 @@ pragma Ada_2022;
 
 separate (AML.Core.Machine)
 procedure Begin_Statement (M : in out Machine; Result : in out Status) is
-    --  A holder that gives a value up has its copy cleared (an in out
-    --  parameter, Post Uninitialized) so it can never give the same
-    --  reference up twice. The cleared copy often dies right there; that is
-    --  the point, not an oversight, so only this flow message is silenced.
-    pragma Warnings
-        (GNATprove, Off, "* is set by * but not used after the call",
-         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
-
 
     --  Opens a named scope (Device, Processor, ...) over the rest of its
     --  PkgLength extent.
@@ -51,7 +43,11 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
         Item : Value := (Kind => Kind, Object => Object, others => <>);
         Node : Node_Index;
     begin
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Declare_Object (M, Path, Item, Result);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if Result /= Ok then
             return;
@@ -184,6 +180,12 @@ begin
                 return;
             end if;
 
+            --  The body is what follows the flags, up to the method's end.
+            if Extent.Last < M.Position - 1 then
+                Result := AML_Bad_Opcode;
+                return;
+            end if;
+
             Pool.Create (M.Data.Objects, Method_Kind, Object, Done);
 
             if not Done then
@@ -192,10 +194,13 @@ begin
             end if;
 
             M.Data.Objects.Records (Object).A := Flags;
-            M.Data.Objects.Records (Object).B := Word (M.Position);
-            M.Data.Objects.Records (Object).C := Word (Extent.Last);
+            M.Data.Objects.Records (Object).Code := (First => M.Position, Last => Extent.Last);
             Item := (Kind => Method_Kind, Object => Object, others => <>);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Declare_Object (M, Path, Item, Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
 
         when Scope_Op =>

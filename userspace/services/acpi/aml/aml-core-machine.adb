@@ -13,14 +13,12 @@ with AML_Decode;
 with AML_Integers;
 
 package body AML.Core.Machine with SPARK_Mode is
-    --  A holder that gives a value up has its copy cleared (an in out
-    --  parameter, Post Uninitialized) so it can never give the same
-    --  reference up twice. The cleared copy often dies right there; that is
-    --  the point, not an oversight, so only this flow message is silenced.
-    pragma Warnings
-        (GNATprove, Off, "* is set by * but not used after the call",
-         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
 
+    --  Giving a value up (an in out parameter, Post Uninitialized) clears
+    --  the holder's copy, so the same reference cannot be given up twice.
+    --  Where the cleared copy is not used again flow analysis says so; each
+    --  such call, and only it, is bracketed by pragma Warnings Off and On
+    --  for that one message.
 
     use AML.Exceptions;
 
@@ -186,7 +184,11 @@ package body AML.Core.Machine with SPARK_Mode is
             exit when I >= Element_Count (D, Source) or else I >= Pool.Element_Count (D.Objects, Object);
             Element := Pool.Element_At (D.Objects, Source.Object, I);
             Pool.Retain (D.Objects.Refs, Element);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Pool.Put_Element (D.Objects, Object, I, Element);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end loop;
     end Copy_Package;
 
@@ -210,7 +212,11 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (D, Source);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         Source := Copy;
     end Own;
 
@@ -409,7 +415,11 @@ package body AML.Core.Machine with SPARK_Mode is
                 Result := AML_Operand_Type;
         end case;
 
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (D, Item);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         Item := Output;
     end Convert;
 
@@ -786,7 +796,11 @@ package body AML.Core.Machine with SPARK_Mode is
                         Result := AML_Operand_Type;
                     end if;
 
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Drop (D, Work);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                     return;
                 end if;
 
@@ -797,7 +811,11 @@ package body AML.Core.Machine with SPARK_Mode is
                     Write_Field (D, Held.Object, Work, Result);
                 end if;
 
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (D, Work);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 return;
 
             when Field_Unit_Kind =>
@@ -805,7 +823,11 @@ package body AML.Core.Machine with SPARK_Mode is
                     Fields.Write_Unit (D, Held.Object, Work, Result);
                 end if;
 
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (D, Work);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 return;
 
             when others =>
@@ -813,12 +835,20 @@ package body AML.Core.Machine with SPARK_Mode is
         end case;
 
         if Result /= Ok then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (D, Work);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             return;
         end if;
 
         Names.Replace (D.Space, Node, Work, Old);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (D, Old);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Store_To_Node;
 
     --  Hands a stored value's text to Debug_Output: an Integer in hex, a
@@ -866,7 +896,11 @@ package body AML.Core.Machine with SPARK_Mode is
             Debug_Output (Text_Of (D, Shown));
         end if;
 
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (D, Shown);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Show_Debug;
 
     --  Stores Source into a Target operand, taking over its reference. Each
@@ -885,18 +919,30 @@ package body AML.Core.Machine with SPARK_Mode is
 
         case Target.Kind is
             when No_Target =>
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (M.Data, Work);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             when Debug_Kind =>
                 Show_Debug (M.Data, Work);
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (M.Data, Work);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             when Local_Slot | Arg_Slot =>
                 if M.Frame_Top = 0
                   or else Target.Number > Word (if Target.Kind = Local_Slot then Local_Number'Last else Arg_Number'Last)
                 then
                     Result := AML_Operand_Type;
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Drop (M.Data, Work);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                     return;
                 end if;
 
@@ -910,14 +956,26 @@ package body AML.Core.Machine with SPARK_Mode is
                     M.Frames (M.Frame_Top).Args (Arg_Number (Target.Number)) := Work;
                 end if;
 
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (M.Data, Old);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             when Name_Target =>
                 if Target.Node = No_Node then
                     Result := Not_Found;
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Drop (M.Data, Work);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 else
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Store_To_Node (M.Data, Target.Node, Work, Result);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
 
             when Reference_Kind =>
@@ -927,9 +985,17 @@ package body AML.Core.Machine with SPARK_Mode is
                     --  A plain reference to a named object.
                     if Target.Node = No_Node then
                         Result := AML_Operand_Type;
+                        pragma Warnings
+                            (GNATprove, Off, "* is set by * but not used after the call",
+                             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                         Drop (M.Data, Work);
+                        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                     else
+                        pragma Warnings
+                            (GNATprove, Off, "* is set by * but not used after the call",
+                             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                         Store_To_Node (M.Data, Target.Node, Work, Result);
+                        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                     end if;
 
                     return;
@@ -950,10 +1016,18 @@ package body AML.Core.Machine with SPARK_Mode is
                             if Package_Object /= No_Object
                               and then Index < Pool.Element_Count (M.Data.Objects, Package_Object)
                             then
+                                pragma Warnings
+                                    (GNATprove, Off, "* is set by * but not used after the call",
+                                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                                 Pool.Put_Element (M.Data.Objects, Package_Object, Index, Work);
+                                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                             else
                                 Result := AML_Package_Limit;
+                                pragma Warnings
+                                    (GNATprove, Off, "* is set by * but not used after the call",
+                                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                                 Drop (M.Data, Work);
+                                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                             end if;
                         end;
 
@@ -972,14 +1046,26 @@ package body AML.Core.Machine with SPARK_Mode is
                             end if;
                         end;
 
+                        pragma Warnings
+                            (GNATprove, Off, "* is set by * but not used after the call",
+                             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                         Drop (M.Data, Work);
+                        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
                     when Pool.Named_Reference =>
                         if M.Data.Objects.Records (Ref).N1 = No_Node then
                             Result := AML_Operand_Type;
+                            pragma Warnings
+                                (GNATprove, Off, "* is set by * but not used after the call",
+                                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                             Drop (M.Data, Work);
+                            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         else
+                            pragma Warnings
+                                (GNATprove, Off, "* is set by * but not used after the call",
+                                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                             Store_To_Node (M.Data, M.Data.Objects.Records (Ref).N1, Work, Result);
+                            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         end if;
 
                     when Pool.Value_Reference =>
@@ -987,12 +1073,20 @@ package body AML.Core.Machine with SPARK_Mode is
                         Own (M.Data, Work, Result);
                         Old := M.Data.Objects.Records (Ref).Held;
                         M.Data.Objects.Records (Ref).Held := Work;
+                        pragma Warnings
+                            (GNATprove, Off, "* is set by * but not used after the call",
+                             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                         Drop (M.Data, Old);
+                        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end case;
 
             when others =>
                 Result := AML_Operand_Type;
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (M.Data, Work);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end case;
     end Store_To;
 
@@ -1045,7 +1139,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Hands a finished value to whatever is waiting for it: the top pending
     --  operator above Base, else (Outermost) the evaluation's result; a
-    --  statement's own value is dropped.
+    --  statement's own value is dropped. An operator above Base is still
+    --  collecting operands; none of them has started a method call.
     procedure Push_Result
         (D         : in out Data_State;
          Final     : in out Value;
@@ -1055,12 +1150,12 @@ package body AML.Core.Machine with SPARK_Mode is
          Outermost : Boolean;
          Item      : in out Value)
         with Pre  => Data_Valid (D) and then Stack_Valid (Pending, Top)
-                     and then (Top <= Base or else Has_Room (Pending, Top)),
+                     and then (Top <= Base or else (Has_Room (Pending, Top) and then Pending (Top).Started = 0)),
              Post => Data_Valid (D) and then Stack_Valid (Pending, Top) and then Item = Uninitialized_Value
                      and then (for all I in 1 .. Top =>
                                    (if I < Top or else Top <= Base then Pending (I) = Pending'Old (I)))
                      and then (if Top > 0 then Pending (Top).Kind = Pending'Old (Top).Kind
-                                   and then Pending (Top).Called = Pending'Old (Top).Called)
+                                   and then Pending (Top).Started = Pending'Old (Top).Started)
     is
         Old : Value;
     begin
@@ -1069,7 +1164,11 @@ package body AML.Core.Machine with SPARK_Mode is
                 Old := Final;
                 Final := Item;
                 Item := Uninitialized_Value;
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (D, Old);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             else
                 Drop (D, Item);
             end if;
@@ -1103,10 +1202,9 @@ package body AML.Core.Machine with SPARK_Mode is
          Top     : in out Pending_Index;
          Item    : Pending_Operator;
          Result  : in out Status)
-        with Pre  => Stack_Valid (Pending, Top) and then Has_Room (Pending, Top) and then not Item.Called,
+        with Pre  => Stack_Valid (Pending, Top) and then Has_Room (Pending, Top) and then Item.Started = 0,
              Post => Stack_Valid (Pending, Top)
-                     and then Top >= Top'Old and then Top <= Top'Old + 1
-                     and then (if Top = Top'Old + 1 then Pending (Top) = Item)
+                     and then (Top = Top'Old or else (Top > 0 and then Top - 1 = Top'Old and then Pending (Top) = Item))
                      and then (for all I in 1 .. Top'Old => Pending (I) = Pending'Old (I))
     is
     begin
@@ -1131,18 +1229,26 @@ package body AML.Core.Machine with SPARK_Mode is
             pragma Loop_Invariant (Data_Valid (D));
             Item := Pending (Top).Operands (I);
             Pending (Top).Operands (I) := Uninitialized_Value;
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (D, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end loop;
 
         Item := (Kind => Package_Kind, Object => Pending (Top).Built, others => <>);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (D, Item);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         Pending (Top) := (others => <>);
         Top := Top - 1;
     end Pop_Pending;
 
     --  Takes operand I out of a pending operator.
     procedure Take (Operator : in out Pending_Operator; I : Operand_Slot; Item : out Value)
-        with Post => Operator.Kind = Operator'Old.Kind and then Operator.Called = Operator'Old.Called
+        with Post => Operator.Kind = Operator'Old.Kind and then Operator.Started = Operator'Old.Started
                      and then Operator.Collected = Operator'Old.Collected
                      and then Operator.Needed = Operator'Old.Needed
                      and then Operator.Op = Operator'Old.Op
@@ -1172,42 +1278,58 @@ package body AML.Core.Machine with SPARK_Mode is
     end Push_Block;
 
     --  Ends the top frame: drops its Args and Locals, removes the objects a
-    --  method created, and resumes the caller.
+    --  method created and the pending operators above it, and finally the
+    --  invocation that started it (module-level code has none), then
+    --  resumes the caller.
     procedure Pop_Frame (M : in out Machine)
         with Pre  => Valid (M) and then M.Frame_Top > 0,
-             Post => Valid (M)
+             Post => Valid (M) and then M.Frame_Top = M.Frame_Top'Old - 1
     is
         Top     : constant Frame_Index := M.Frame_Top;
+        Base    : constant Pending_Index := M.Frames (Top).Pending_Base;
         Item    : Value;
         Head    : Node_Index := M.Frames (Top).Owned;
         Removed : Boolean;
     begin
         for I in Arg_Number loop
-            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top);
+            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top and then M.Frames (Top).Pending_Base = Base);
             Item := M.Frames (Top).Args (I);
             M.Frames (Top).Args (I) := Uninitialized_Value;
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (M.Data, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end loop;
 
         for I in Local_Number loop
-            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top);
+            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top and then M.Frames (Top).Pending_Base = Base);
             Item := M.Frames (Top).Locals (I);
             M.Frames (Top).Locals (I) := Uninitialized_Value;
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (M.Data, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end loop;
 
         if M.Frames (Top).Temporary then
             for Step in 1 .. Node_Count loop
-                pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top);
+                pragma Loop_Invariant
+                    (Valid (M) and then M.Frame_Top = Top and then M.Frames (Top).Pending_Base = Base);
                 Names.Remove_Newest (M.Data.Space, Head, Item, Removed);
                 exit when not Removed;
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (M.Data, Item);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             end loop;
         end if;
 
-        --  Blocks and pending operators left by an abrupt exit.
-        while M.Pending_Top > M.Frames (Top).Pending_Base loop
-            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top);
+        --  Pending operators left by an abrupt exit.
+        while M.Pending_Top > Base loop
+            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top and then M.Frames (Top).Pending_Base = Base);
             Pop_Pending (M.Data, M.Pending, M.Pending_Top);
         end loop;
 
@@ -1216,12 +1338,36 @@ package body AML.Core.Machine with SPARK_Mode is
         M.Span := M.Frames (Top).Return_Span;
         M.Frames (Top) := (others => <>);
         M.Frame_Top := Top - 1;
+
+        --  The starting invocation, now on top; its operands went to Args.
+        if Base > 0 then
+            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+        end if;
     end Pop_Frame;
 
+    --  Moves an invocation's operands into a new frame's Args.
+    procedure Take_Args (Operator : in out Pending_Operator; Args : in out Arg_Values)
+        with Post => Operator.Kind = Operator'Old.Kind and then Operator.Started = Operator'Old.Started
+                     and then Operator.Collected = Operator'Old.Collected
+                     and then Operator.Needed = Operator'Old.Needed
+    is
+    begin
+        for I in 1 .. Operand_Slot'Min (Operator.Needed, Max_Args) loop
+            pragma Loop_Invariant (Operator.Kind = Operator'Loop_Entry.Kind
+                                   and then Operator.Started = Operator'Loop_Entry.Started
+                                   and then Operator.Collected = Operator'Loop_Entry.Collected
+                                   and then Operator.Needed = Operator'Loop_Entry.Needed);
+            Args (I - 1) := Operator.Operands (I);
+            Operator.Operands (I) := Uninitialized_Value;
+        end loop;
+    end Take_Args;
+
     --  Starts running Method with the top pending invocation's operands as
-    --  its Args. The invocation then waits for one operand: the return value.
+    --  its Args. The invocation then stays below the new frame until it
+    --  returns.
     procedure Call (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M) and then M.Pending_Top > 0,
+        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
+                     and then M.Pending (M.Pending_Top).Kind = Invocation,
              Post => Valid (M)
     is
         Top      : constant Pending_Index := M.Pending_Top;
@@ -1237,18 +1383,12 @@ package body AML.Core.Machine with SPARK_Mode is
 
         Held := Names.Value_Of (M.Data.Space, Method);
 
-        if Held.Kind /= Method_Kind or else Held.Object = No_Object
-          or else M.Data.Objects.Records (Held.Object).B > Word (Code_Bytes + 1)
-          or else M.Data.Objects.Records (Held.Object).C > Word (Code_Bytes)
-          or else M.Data.Objects.Records (Held.Object).B = 0
-          or else M.Data.Objects.Records (Held.Object).C + 1 < M.Data.Objects.Records (Held.Object).B
-        then
+        if Held.Kind /= Method_Kind or else Held.Object = No_Object then
             Result := AML_Operand_Type;
             return;
         end if;
 
-        Body_Of := (First => Code_Cursor (M.Data.Objects.Records (Held.Object).B),
-                    Last  => Code_Index (M.Data.Objects.Records (Held.Object).C));
+        Body_Of := M.Data.Objects.Records (Held.Object).Code;
 
         Callee :=
             (Method       => Method,
@@ -1260,21 +1400,19 @@ package body AML.Core.Machine with SPARK_Mode is
              Pending_Base => Top,
              others       => <>);
 
-        for I in 1 .. M.Pending (Top).Needed loop
-            exit when I > Max_Args;
-            Take (M.Pending (M.Pending_Top), I, Callee.Args (I - 1));
-        end loop;
+        Take_Args (M.Pending (Top), Callee.Args);
 
         if M.Next_Owner < Names.Owner_Tag'Last then
             M.Next_Owner := M.Next_Owner + 1;
         end if;
 
-        M.Pending (Top).Called := True;
+        --  A started invocation waits on no operands of its own, and it and
+        --  its frame name each other.
         M.Pending (Top).Collected := 0;
         M.Pending (Top).Needed := 1;
-
         M.Frame_Top := M.Frame_Top + 1;
         M.Frames (M.Frame_Top) := Callee;
+        M.Pending (Top).Started := M.Frame_Top;
         M.Span := Body_Of;
         M.Position := Body_Of.First;
         Push_Block
@@ -1291,26 +1429,28 @@ package body AML.Core.Machine with SPARK_Mode is
         --  Returned holds the reference now.
         Item := Uninitialized_Value;
 
-        if M.Frame_Top = 0 then
+        --  Module-level code finishing has nowhere to send a value.
+        if M.Frame_Top = 0 or else M.Frames (M.Frame_Top).Pending_Base = 0 then
+            if M.Frame_Top > 0 then
+                Pop_Frame (M);
+            end if;
+
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (M.Data, Returned);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             return;
         end if;
 
+        --  The frame and the invocation that started it are gone; the result
+        --  goes straight to what was waiting for the invocation.
         Pop_Frame (M);
-
-        --  The caller's invocation is now on top: it is done. Its result goes
-        --  straight to what was waiting for it.
-        if M.Pending_Top > 0
-          and then M.Pending (M.Pending_Top).Kind = Invocation
-          and then M.Pending (M.Pending_Top).Called
-        then
-            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
-            Push_Result
-                (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Returned);
-        else
-            --  Module-level code finishing.
-            Drop (M.Data, Returned);
-        end if;
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Returned);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Return_From;
 
     --  Returns from a method that ends without a Return.
@@ -1319,7 +1459,11 @@ package body AML.Core.Machine with SPARK_Mode is
     is
         Nothing : Value := Uninitialized_Value;
     begin
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Return_From (M, Nothing);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Return_Nothing;
 
     --  Leaves the innermost While, for Break (resume after it) or Continue
@@ -1370,7 +1514,11 @@ package body AML.Core.Machine with SPARK_Mode is
         Next   : Text.Cursor;
         Status : Text.Read_Status;
     begin
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Text.Read_Name (Data, Position, Span, Path, Next, Status);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
@@ -1504,7 +1652,11 @@ package body AML.Core.Machine with SPARK_Mode is
                 Read_Node (M.Data, Node, Item, Result);
 
                 if Result = Ok then
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
             end if;
 
@@ -1620,7 +1772,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if Result /= Ok then
                     Item := (Kind => Package_Kind, Object => Object, others => <>);
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Drop (M.Data, Item);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
 
                 return;
@@ -1651,9 +1807,17 @@ package body AML.Core.Machine with SPARK_Mode is
         end case;
 
         if Result = Ok then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         else
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (M.Data, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end if;
     end Begin_Term;
 
@@ -1717,7 +1881,11 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Begin_Target;
 
     ---------------------------------------------------------------------------
@@ -1736,7 +1904,11 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Text.Read_Name (M.Data.Code.Data, Code_Cursor (Item.Number), M.Span, Path, Next, Status);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
@@ -1774,7 +1946,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if Result = Ok then
                     Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
 
             when Byte_Data | Word_Data | DWord_Data =>
@@ -1784,7 +1960,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if Result = Ok then
                     Item := Integer_Value (Number);
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
         end case;
     end Read_Operand;
@@ -1810,7 +1990,11 @@ package body AML.Core.Machine with SPARK_Mode is
                 Resolve (M, Path, Node);
                 Item := (if Node = No_Node then Uninitialized_Value
                          else (Kind => Reference_Kind, Node => Node, others => <>));
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             end if;
         else
             Begin_Term (M, Result);
@@ -1909,16 +2093,15 @@ package body AML.Core.Machine with SPARK_Mode is
                 M.Pending (Top).Built := No_Object;
                 M.Position := Code_Cursor'Min (Code_Cursor'Last, M.Pending (Top).Extent.Last + 1);
                 Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             when Invocation =>
-                if M.Pending (Top).Called then
-                    Take (M.Pending (M.Pending_Top), 1, Item);
-                    Pop_Pending (M.Data, M.Pending, M.Pending_Top);
-                    Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
-                else
-                    Call (M, Result);
-                end if;
+                --  Above the frame's base no invocation has started yet.
+                Call (M, Result);
 
             when Operator =>
                 Execute (M, Result);
@@ -2036,7 +2219,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
             if Added /= Names.Added then
                 Result := No_Memory;
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Drop (M.Data, Owned);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             end if;
         end Add;
 
@@ -2216,7 +2403,11 @@ package body AML.Core.Machine with SPARK_Mode is
 
         Item := M.Final;
         M.Final := Uninitialized_Value;
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (M.Data, Item);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         Push_Pending (M.Pending, M.Pending_Top, Call_Of, Result);
 
         if Result = Ok then

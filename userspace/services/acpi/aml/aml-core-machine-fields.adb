@@ -16,14 +16,6 @@ with AML_Field_Datums;
 
 separate (AML.Core.Machine)
 package body Fields is
-    --  A holder that gives a value up has its copy cleared (an in out
-    --  parameter, Post Uninitialized) so it can never give the same
-    --  reference up twice. The cleared copy often dies right there; that is
-    --  the point, not an oversight, so only this flow message is silenced.
-    pragma Warnings
-        (GNATprove, Off, "* is set by * but not used after the call",
-         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
-
 
     package Datums renames AML_Field_Datums;
     package Widths renames ACPI_FADT.Transactions;
@@ -319,7 +311,11 @@ package body Fields is
         else
             Read_Unit_At (D, Data, Depth + 1, Item, Result);
             To_Integer (D, Item, Datum, Result);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (D, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end if;
     end Transfer;
 
@@ -501,7 +497,11 @@ package body Fields is
             end if;
 
             Fresh := Datums.Merge (Width, Datum.Mask, Old, Fresh, Rule);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Transfer (D, Field, Depth, Region, Word (Datum.Offset), Width, True, Fresh, Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             exit when Result /= Ok;
         end loop;
     end Write_Unit_At;
