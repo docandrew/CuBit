@@ -24,14 +24,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         with Pre => Valid (M) and then M.Pending_Top > 0, Post => Valid (M)
     is
         Target : constant Value := M.Pending (M.Pending_Top).Operands (Slot);
-        Copy   : Value := Item;
     begin
         if Target.Kind in No_Target | Uninitialized then
             return;
         end if;
 
-        Pool.Retain (M.Data.Objects.Refs, Copy);
-        Store_To (M, Target, Copy, Result);
+        --  The target takes a reference of its own.
+        Pool.Retain (M.Data.Objects.Refs, Item);
+        Store_To (M, Target, Item, Result);
     end Store_Copy;
 
     --  Compares two Strings or Buffers bytewise: -1, 0 or 1.
@@ -390,7 +390,6 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Object : Object_Index;
         Done   : Boolean;
         Item   : Value;
-        Node   : Node_Index;
     begin
         if Buffer.Kind /= Buffer_Kind or else Buffer.Object = No_Object then
             Result := AML_Operand_Type;
@@ -419,7 +418,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         M.Data.Objects.Records (Object).B := Count;
         Buffer := Uninitialized_Value;
         Item := (Kind => Buffer_Field_Kind, Object => Object, others => <>);
-        Declare_Node (M, Path, Item, Node, Result);
+        Declare_Object (M, Path, Item, Result);
     end Create_Field;
 
     --  Declares a region object of Space at Base, Length bytes long.
@@ -429,7 +428,6 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Object : Object_Index;
         Done   : Boolean;
         Item   : Value;
-        Node   : Node_Index;
     begin
         Pool.Create (M.Data.Objects, Region_Kind, Object, Done);
 
@@ -442,7 +440,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         M.Data.Objects.Records (Object).B := Base;
         M.Data.Objects.Records (Object).C := Length;
         Item := (Kind => Region_Kind, Object => Object, others => <>);
-        Declare_Node (M, Path, Item, Node, Result);
+        Declare_Object (M, Path, Item, Result);
     end Declare_Region;
 
     --  The loaded table whose signature is the first four bytes of
@@ -547,6 +545,7 @@ begin
             Pool.Retain (M.Data.Objects.Refs, Item);
             B := M.Pending (M.Pending_Top).Operands (2);
             Store_To (M, B, A, Result);
+            A := Uninitialized_Value;   --  given up above
             B := Uninitialized_Value;
 
         when Copy_Object_Op =>
@@ -561,8 +560,10 @@ begin
                 Names.Replace (M.Data.Space, B.Node, A, C);
                 A := Uninitialized_Value;
                 Drop (M.Data, C);
+                C := Uninitialized_Value;   --  given up above
             else
                 Store_To (M, B, A, Result);
+                A := Uninitialized_Value;   --  given up above
             end if;
 
         when LAnd_Op | LOr_Op | LNot_Op =>
@@ -885,7 +886,8 @@ begin
             Own (M.Data, A, Result);
 
             if Result = Ok then
-                Declare_Node (M, Path, A, Node, Result);
+                Declare_Object (M, Path, A, Result);
+                A := Uninitialized_Value;   --  given up above
             end if;
 
             Produces := False;
@@ -901,7 +903,8 @@ begin
                 else
                     Path_Of (M, M.Pending (M.Pending_Top).Operands (2), Path, Result);
                     A := (Kind => Alias_Kind, Node => Node, others => <>);
-                    Declare_Node (M, Path, A, Node, Result);
+                    Declare_Object (M, Path, A, Result);
+                    A := Uninitialized_Value;   --  given up above
                 end if;
             end if;
 
@@ -920,7 +923,8 @@ begin
                 end if;
 
                 A := (Kind => (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object => Object, others => <>);
-                Declare_Node (M, Path, A, Node, Result);
+                Declare_Object (M, Path, A, Result);
+                A := Uninitialized_Value;   --  given up above
             end if;
 
             Produces := False;
@@ -1072,7 +1076,7 @@ begin
         when Return_Op =>
             Take (M.Pending (M.Pending_Top), 1, A);
             Pop_Pending (M.Data, M.Pending, M.Pending_Top);
-            Return_From (M, A, Result);
+            Return_From (M, A);
             return;
 
         when Notify_Op | Sleep_Op | Stall_Op | Signal_Op | Reset_Op | Release_Op =>

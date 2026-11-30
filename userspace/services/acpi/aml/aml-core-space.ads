@@ -98,8 +98,8 @@ package AML.Core.Space with SPARK_Mode is
 
     --  Adds a child of Parent named Name, holding Item, owned by Owner and
     --  threaded on the chain whose head is Owner_Head. On Added the node
-    --  takes over Item; otherwise Item is unchanged and Node is the
-    --  existing child (Exists) or No_Node (Full).
+    --  takes over Item; otherwise (a child of that name Exists, or the
+    --  namespace is Full) nothing changes.
     procedure Add
         (Space      : in out Namespace;
          Parent     : Node_Id;
@@ -107,7 +107,6 @@ package AML.Core.Space with SPARK_Mode is
          Item       : Value;
          Owner      : Owner_Tag;
          Owner_Head : in out Node_Index;
-         Node       : out Node_Index;
          Status     : out Add_Status);
 
     --  Stores Item in Node and hands back the Value it replaces.

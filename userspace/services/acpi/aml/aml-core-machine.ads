@@ -164,11 +164,12 @@ package AML.Core.Machine with SPARK_Mode is
     --  only this part, so they cannot disturb execution state, and callers
     --  keep every fact about it across them.
     type Data_State is record
-        Objects : Pool.Pool;
-        Space   : Names.Namespace;
-        Code    : Text.Code_Store;
-        Width   : Integer_Width := Bits_64;
-        Tables  : Object_Index  := No_Object;   --  newest loaded table's handle
+        Objects    : Pool.Pool;
+        Space      : Names.Namespace;
+        Code       : Text.Code_Store;
+        Width      : Integer_Width := Bits_64;
+        Tables     : Object_Index := No_Object;   --  newest loaded table's handle
+        Predefined : Node_Index   := No_Node;     --  the predefined root objects' owner chain
     end record;
 
     function Data_Valid (D : Data_State) return Boolean is
@@ -224,7 +225,9 @@ package AML.Core.Machine with SPARK_Mode is
 
     --  Prepares a freshly allocated (default-initialized) machine. Works in
     --  place: a machine is large and is never copied.
-    procedure Initialize (M : in out Machine)
+    --  Result is No_Memory if the capacities cannot hold even the
+    --  predefined root objects.
+    procedure Initialize (M : in out Machine; Result : out Status)
         with Pre => Valid (M), Post => Valid (M) and then Idle (M);
 
     ---------------------------------------------------------------------------

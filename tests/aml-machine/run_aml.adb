@@ -309,7 +309,13 @@ begin
                 Table (I) := AML.Byte (Raw (Ada.Streams.Stream_Element_Offset (I)));
             end loop;
 
-            Machines.Initialize (M.all);
+            Machines.Initialize (M.all, Status);
+
+            if Status /= AML.Exceptions.Ok then
+                Emit ("BLOCKED", "harness", "machine capacities too small: " & Reason (Status));
+                return;
+            end if;
+
             Machines.Load_Table (M.all, Table, Fuel, Status);
 
             if Status /= AML.Exceptions.Ok then

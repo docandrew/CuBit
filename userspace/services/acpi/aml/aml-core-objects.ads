@@ -147,10 +147,11 @@ package AML.Core.Objects with SPARK_Mode is
     procedure Retain (Refs : in out Count_Array; Item : Value);
 
     --  Drops the holder's reference, freeing the object (and dropping what
-    --  its payload held) if it was the last. Item becomes Uninitialized.
-    procedure Release (P : in out Pool; Item : in out Value)
+    --  its payload held) if it was the last. The holder gives Item up: it
+    --  must not use it afterwards.
+    procedure Release (P : in out Pool; Item : Value)
         with Pre  => Valid (P),
-             Post => Valid (P) and then Item = Uninitialized_Value;
+             Post => Valid (P);
 
     ---------------------------------------------------------------------------
     --  String and Buffer bytes. Offsets are zero-based, as in AML; the
@@ -186,8 +187,8 @@ package AML.Core.Objects with SPARK_Mode is
 
     --  Stores Item as element Index, taking over the caller's reference and
     --  releasing the element it replaces.
-    procedure Put_Element (P : in out Pool; Package_Object : Object_Id; Index : Natural; Item : in out Value)
+    procedure Put_Element (P : in out Pool; Package_Object : Object_Id; Index : Natural; Item : Value)
         with Pre  => Valid (P) and then Index < Element_Count (P, Package_Object),
-             Post => Valid (P) and then Item = Uninitialized_Value;
+             Post => Valid (P);
 
 end AML.Core.Objects;

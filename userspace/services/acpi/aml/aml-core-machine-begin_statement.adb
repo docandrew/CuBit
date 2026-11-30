@@ -40,10 +40,15 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
          Result : in out Status)
         with Pre => Valid (M), Post => Valid (M)
     is
-        Item : Value := (Kind => Kind, Object => Object, others => <>);
+        Item : constant Value := (Kind => Kind, Object => Object, others => <>);
         Node : Node_Index;
     begin
-        Declare_Node (M, Path, Item, Node, Result);
+        Declare_Object (M, Path, Item, Result);
+
+        if Result = Ok then
+            Resolve (M, Path, Node);
+        end if;
+
         Open_Scope (M, Node, Extent, Result);
     end Declare_Scope;
 
@@ -181,7 +186,7 @@ begin
             M.Data.Objects.Records (Object).B := Word (M.Position);
             M.Data.Objects.Records (Object).C := Word (Extent.Last);
             Item := (Kind => Method_Kind, Object => Object, others => <>);
-            Declare_Node (M, Path, Item, Node, Result);
+            Declare_Object (M, Path, Item, Result);
             M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
 
         when Scope_Op =>

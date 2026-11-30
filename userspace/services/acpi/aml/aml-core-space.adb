@@ -78,16 +78,14 @@ package body AML.Core.Space with SPARK_Mode is
          Item       : Value;
          Owner      : Owner_Tag;
          Owner_Head : in out Node_Index;
-         Node       : out Node_Index;
          Status     : out Add_Status)
     is
         Bucket : constant Node_Id := Bucket_Of (Parent, Name);
         Last   : constant Node_Index := Space.Nodes (Parent).Last_Child;
         Head   : constant Node_Index := Space.Buckets (Bucket);
+        Node   : Node_Index;
     begin
-        Node := Child (Space, Parent, Name);
-
-        if Node /= No_Node then
+        if Child (Space, Parent, Name) /= No_Node then
             Status := Exists;
             return;
         end if;

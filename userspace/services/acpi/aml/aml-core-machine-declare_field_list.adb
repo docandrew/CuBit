@@ -53,7 +53,6 @@ is
         Object : Object_Index;
         Done   : Boolean;
         Item   : Value;
-        Node   : Node_Index;
     begin
         Pool.Create (M.Data.Objects, Field_Unit_Kind, Object, Done);
 
@@ -69,7 +68,7 @@ is
         M.Data.Objects.Records (Object).N2 := Second;
         M.Data.Objects.Records (Object).Held := Integer_Value (Bank);
         Item := (Kind => Field_Unit_Kind, Object => Object, others => <>);
-        Declare_Node (M, Path, Item, Node, Result);
+        Declare_Object (M, Path, Item, Result);
     end Declare_Unit;
 
     --  An AccessField or ExtendedAccessField: the access type for the
