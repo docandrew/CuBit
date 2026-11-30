@@ -125,7 +125,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             when others              => Order > 0);
 
     --  Whether Element compares as Operator against Object; an element of
-    --  another type, or one Object cannot convert to, does not match.
+    --  another type, or one that cannot convert to Object's type, does not
+    --  match. As in ACPICA (AcpiExDoMatch), Object is the left operand, so
+    --  the element converts to Object's type, and the order is turned round.
     procedure Element_Matches
         (D        : in out Data_State;
          Element  : Value;
@@ -134,7 +136,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
          Matched  : out Boolean)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
-        Copy    : Value := Object;
+        Copy    : Value := Element;
         Order   : Ordering;
         Outcome : Status := Ok;
     begin
@@ -145,8 +147,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end if;
 
         Pool.Retain (D.Objects.Refs, Copy);
-        Order_Of (D, Element, Copy, Order, Outcome);
-        Matched := Outcome = Ok and then Satisfies (Operator, Order);
+        Order_Of (D, Object, Copy, Order, Outcome);
+        Matched := Outcome = Ok and then Satisfies (Operator, -Order);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");

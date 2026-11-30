@@ -841,12 +841,16 @@ package body AML.Core.Machine with SPARK_Mode is
                 Own (D, Work, Result);
 
             when Buffer_Kind =>
+                --  ACPICA (AcpiExStoreBufferToBuffer): an empty Buffer takes
+                --  the source's length; any other keeps its own.
                 if Is_Bytes (Held) then
-                    if Work.Kind = Integer_Kind then
+                    if Work.Kind in Integer_Kind | String_Kind then
                         Convert (D, Work, Buffer_Kind, Result);
                     end if;
 
-                    if Result = Ok and then Is_Bytes (Work) then
+                    if Result = Ok and then Is_Bytes (Work) and then Byte_Length (D, Held) = 0 then
+                        Own (D, Work, Result);
+                    elsif Result = Ok and then Is_Bytes (Work) then
                         Length := Natural'Min (Byte_Length (D, Work), Byte_Length (D, Held));
 
                         for I in 0 .. Byte_Length (D, Held) - 1 loop
@@ -859,15 +863,17 @@ package body AML.Core.Machine with SPARK_Mode is
                         Result := AML_Operand_Type;
                     end if;
 
-                    pragma Warnings
-                        (GNATprove, Off, "* is set by * but not used after the call",
-                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Drop (D, Work);
-                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                    return;
+                    if Result /= Ok or else Byte_Length (D, Held) > 0 then
+                        pragma Warnings
+                            (GNATprove, Off, "* is set by * but not used after the call",
+                             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                        Drop (D, Work);
+                        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                        return;
+                    end if;
+                else
+                    Own (D, Work, Result);
                 end if;
-
-                Own (D, Work, Result);
 
             when Buffer_Field_Kind =>
                 if Held.Object /= No_Object then
