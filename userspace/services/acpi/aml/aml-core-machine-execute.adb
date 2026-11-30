@@ -846,28 +846,51 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                               when others => Left = 0));
     end Do_Logical;
 
-    --  SizeOf: bytes of a String or Buffer, elements of a Package.
+    --  SizeOf (ACPI 6.5, 19.6.125) of what its operand finally names, as
+    --  ACPICA's AcpiExResolveMultiple finds it: through references to the
+    --  object at the end of the chain. Only an Integer (its width in bytes),
+    --  String, Buffer or Package has a size; a field unit, buffer field or
+    --  byte of a Buffer is AE_AML_OPERAND_TYPE, and is not read.
     procedure Do_Size_Of (Op : Opcode; D : in out Data_State; Slots : Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Size_Of_Op,
              Post => Data_Valid (D)
     is
+        Integer_Code : constant Word := Object_Type_Code (Integer_Kind);
+        Package_Code : constant Word := Object_Type_Code (Package_Kind);
+        Code         : Word;
+        Next         : Value;
     begin
-        B := Ops (1);
-        Read_Target (D, Slots, Ctx.Frame, B, A, Result);
-        B := Uninitialized_Value;
+        Type_Of (D, Slots, Ctx.Frame, Ops (1), Code);
 
-        if Result = Ok then
-            --  An Integer's size is the integer width in bytes (ACPICA
-            --  AcpiExOpcode_1A_0T_1R, AcpiGbl_IntegerByteWidth).
-            if Is_Bytes (A) then
-                Item := Integer_Value (Word (Byte_Length (D, A)));
-            elsif A.Kind = Package_Kind then
-                Item := Integer_Value (Word (Element_Count (D, A)));
-            elsif A.Kind = Integer_Kind then
-                Item := Integer_Value (Word (Width_Bits (D) / Bits_Per_Byte));
-            else
-                Result := AML_Operand_Type;
-            end if;
+        if Code not in Integer_Code .. Package_Code then
+            Result := AML_Operand_Type;
+            return;
+        end if;
+
+        Read_Target (D, Slots, Ctx.Frame, Ops (1), A, Result);
+
+        for Step in 1 .. Object_Count loop
+            pragma Loop_Invariant (Data_Valid (D));
+            exit when Result /= Ok or else A.Kind /= Reference_Kind;
+            Dereference (D, Slots, A, Next, Result);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, A);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            A := Next;
+        end loop;
+
+        if Result /= Ok then
+            return;
+        elsif Is_Bytes (A) then
+            Item := Integer_Value (Word (Byte_Length (D, A)));
+        elsif A.Kind = Package_Kind then
+            Item := Integer_Value (Word (Element_Count (D, A)));
+        elsif A.Kind = Integer_Kind then
+            Item := Integer_Value (Word (Width_Bits (D) / Bits_Per_Byte));
+        else
+            Result := AML_Operand_Type;
         end if;
     end Do_Size_Of;
 

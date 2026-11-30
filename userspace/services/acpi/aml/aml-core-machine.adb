@@ -2974,8 +2974,10 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         --  An operand a handled exception left missing: the operator or call
-        --  cannot run, and its own waiter is left missing in turn.
+        --  cannot run, and its own waiter is left missing in turn. A Return
+        --  still returns, with nothing, and reports nothing, as in ACPICA.
         if M.Pending (Top).Kind in Operator | Invocation
+          and then not (M.Pending (Top).Kind = Operator and then M.Pending (Top).Op = Return_Op)
           and then (for some I in 1 .. M.Pending (Top).Collected => Is_Missing (M.Pending (Top).Operands (I)))
         then
             Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
