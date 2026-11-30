@@ -25,6 +25,7 @@ with Ada.Strings.Fixed;
 with Ada.Text_IO;
 
 with ACPI_FADT.Transactions;
+with Acpiexec_Tables;
 with AML;
 with AML.Core;
 with AML.Core.Machine;
@@ -149,15 +150,32 @@ procedure Run_AML is
 
     File : Streams.File_Type;
 
+    --  Room in the code arena beyond the table for acpiexec's test SSDTs.
+    Extra_Code_Bytes : constant Natural := Acpiexec_Tables.Ssdt1'Length + Acpiexec_Tables.Ssdt2'Length;
+
+    Usage        : constant String := "usage: run_aml [--error-method] [--test-tables] TABLE.aml";
+    Error_Method : Boolean := False;
+    Test_Tables  : Boolean := False;
+
 begin
-    --  run_aml [--error-method] TABLE.aml: the option routes exceptions
-    --  through \_ERR, as acpiexec does for ASLTS.
-    if Ada.Command_Line.Argument_Count not in 1 .. 2
-      or else (Ada.Command_Line.Argument_Count = 2 and then Ada.Command_Line.Argument (1) /= "--error-method")
-    then
-        Emit ("BLOCKED", "harness", "usage: run_aml [--error-method] TABLE.aml");
+    --  run_aml [--error-method] [--test-tables] TABLE.aml. --error-method
+    --  routes exceptions through \_ERR, as acpiexec does for ASLTS;
+    --  --test-tables also loads the SSDTs acpiexec -el installs.
+    if Ada.Command_Line.Argument_Count = 0 then
+        Emit ("BLOCKED", "harness", Usage);
         return;
     end if;
+
+    for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
+        if Ada.Command_Line.Argument (I) = "--error-method" then
+            Error_Method := True;
+        elsif Ada.Command_Line.Argument (I) = "--test-tables" then
+            Test_Tables := True;
+        else
+            Emit ("BLOCKED", "harness", Usage);
+            return;
+        end if;
+    end loop;
 
     Streams.Open (File, Streams.In_File, Ada.Command_Line.Argument (Ada.Command_Line.Argument_Count));
 
@@ -177,7 +195,7 @@ begin
                  Node_Count       => Positive'Min (AML.Node_Capacity'Last, Length + 4_096),
                  Byte_Granules    => Positive'Min (AML.Granule_Capacity'Last, Length * 2 + 4_096),
                  Element_Granules => Positive'Min (AML.Granule_Capacity'Last, Length / 2 + 4_096),
-                 Code_Bytes       => Length);
+                 Code_Bytes       => Length + Extra_Code_Bytes);
 
             package Machines is new Core.Machine
                 (Pending_Depth => 4_096,
@@ -254,6 +272,25 @@ begin
                     Machines.Resume (M.all, Fuel, Item, Result);
                 end loop;
             end Finish;
+
+            --  Loads a table and runs its module-level code to the end.
+            procedure Load (Bytes : Machines.Text.Byte_String; Result : out Machines.Status) is
+                Module_Result : Core.Value := Core.Uninitialized_Value;
+            begin
+                Machines.Load_Table (M.all, Bytes, Fuel, Result);
+                Finish (Module_Result, Result);
+                Machines.Release (M.all, Module_Result);
+            end Load;
+
+            function Bytes_Of (Table : Acpiexec_Tables.Table_Bytes) return Machines.Text.Byte_String is
+                Result : Machines.Text.Byte_String (1 .. Table'Length);
+            begin
+                for I in Table'Range loop
+                    Result (I - Table'First + 1) := Table (I);
+                end loop;
+
+                return Result;
+            end Bytes_Of;
 
             --  An integer-valued name, or 0 if absent.
             function Integer_Of (Name : String) return AML.Word is
@@ -346,18 +383,20 @@ begin
                 return;
             end if;
 
-            if Ada.Command_Line.Argument_Count = 2 then
+            if Error_Method then
                 Machines.Enable_Error_Method (M.all);
             end if;
 
-            Machines.Load_Table (M.all, Table, Fuel, Status);
+            Load (Table, Status);
 
-            declare
-                Module_Result : Core.Value := Core.Uninitialized_Value;
-            begin
-                Finish (Module_Result, Status);
-                Machines.Release (M.all, Module_Result);
-            end;
+            --  As acpiexec -el: its two test SSDTs load after the DSDT.
+            if Test_Tables and then Status = AML.Exceptions.Ok then
+                Load (Bytes_Of (Acpiexec_Tables.Ssdt1), Status);
+            end if;
+
+            if Test_Tables and then Status = AML.Exceptions.Ok then
+                Load (Bytes_Of (Acpiexec_Tables.Ssdt2), Status);
+            end if;
 
             if Status /= AML.Exceptions.Ok then
                 Emit (Status_Name (Status), "module", Reason (Status));

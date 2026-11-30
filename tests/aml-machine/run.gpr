@@ -4,7 +4,7 @@ project Run is
     for Source_Dirs use
         (".", "../../userspace/services/acpi/aml", "../../userspace/services/acpi/lib", "../../shared/firmware");
     for Source_Files use
-        ("run_aml.adb", "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
+        ("run_aml.adb", "acpiexec_tables.ads", "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
          "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
          "aml-core-code.ads", "aml-core-code.adb", "aml-resource_rules.ads",
          "aml-core-machine.ads", "aml-core-machine.adb", "aml-core-machine-execute.adb",

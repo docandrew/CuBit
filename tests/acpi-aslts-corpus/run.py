@@ -277,7 +277,7 @@ class Corpus:
     def run_cubit(self, aml, folder):
         # --error-method routes exceptions through \_ERR, as acpiexec's handler
         # does for ASLTS; the hosted runner only, never the service.
-        receipt = run_command([self.args.runner, "--error-method", aml], folder, folder / "cubit.log",
+        receipt = run_command([self.args.runner, "--error-method", "--test-tables", aml], folder, folder / "cubit.log",
                               CUBIT_TIMEOUT_SECONDS)
         text = pathlib.Path(receipt["log"]).read_text(errors="replace")
         outcome = dict(elapsed=receipt["elapsed"], tests=parse_records(text))
