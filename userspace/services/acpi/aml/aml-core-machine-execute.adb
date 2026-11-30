@@ -372,13 +372,18 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     --  A Buffer for Buffer (Size) {bytes}: the larger of Size and the
     --  initializer, zero-filled, then the initializer copied in.
-    procedure Build_Buffer (M : in out Machine; Size : Word; Extent : Code_Span; Item : out Value;
-                            Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Build_Buffer
+        (D        : in out Data_State;
+         Position : in out Code_Cursor;
+         Size     : Word;
+         Extent   : Code_Span;
+         Item     : out Value;
+         Result   : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         --  The initializer: what is left of the package after the size.
         Given  : constant Natural :=
-            (if M.Position <= Extent.Last then Extent.Last - M.Position + 1 else 0);
+            (if Position <= Extent.Last then Extent.Last - Position + 1 else 0);
         Length : Natural;
     begin
         Item := Uninitialized_Value;
@@ -389,13 +394,13 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end if;
 
         Length := Natural'Max (Natural (Size), Given);
-        New_Bytes (M.Data, Buffer_Kind, Length, Item, Result);
+        New_Bytes (D, Buffer_Kind, Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Given <= Byte_Length (M.Data, Item) then
-            Copy_Code (M.Data.Objects.Bytes.Data, Payload (M.Data, Item), M.Data.Code.Data, M.Position, Given);
+        if Result = Ok and then Is_Bytes (Item) and then Given <= Byte_Length (D, Item) then
+            Copy_Code (D.Objects.Bytes.Data, Payload (D, Item), D.Code.Data, Position, Given);
         end if;
 
-        M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
+        Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
     end Build_Buffer;
 
     --  Declares a buffer field over Buffer at bit First, Count bits long.
@@ -1040,8 +1045,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         if Result = Ok then
             Declare_Field_List
-                (M, Bank_Field, M.Pending (M.Pending_Top).Method, M.Pending (M.Pending_Top).Partner, Left,
-                 Right, Extent, Result);
+                (M.Data, M.Slots (M.Frame_Top), Ctx, M.Position, Fault, Bank_Field, M.Pending (M.Pending_Top).Method,
+                 M.Pending (M.Pending_Top).Partner, Left, Right, Extent, Result);
         end if;
 
         Produces := False;
@@ -1233,7 +1238,7 @@ begin
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
-                Build_Buffer (M, Left, Extent, Item, Result);
+                Build_Buffer (M.Data, M.Position, Left, Extent, Item, Result);
             end if;
 
         when Var_Package_Op =>
@@ -1249,9 +1254,9 @@ begin
 
                 if Done then
                     --  Now collect the elements, like Package.
-                    Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+                    Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
                     Push_Pending
-                        (M.Pending, M.Pending_Top,
+                        (M.Pending, M.Started, M.Pending_Top,
                          (Kind => Package_Build, Op => Var_Package_Op, Built => Object,
                                       Extent => Extent, others => <>), Result);
                     pragma Warnings
@@ -1277,13 +1282,19 @@ begin
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (M.Data, A);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
 
             if Result /= Ok then
                 return;
             end if;
 
             if Left /= 0 then
+                --  Malformed AML can end the body before it starts.
+                if Extent.Last < M.Position - 1 then
+                    Result := AML_Bad_Opcode;
+                    return;
+                end if;
+
                 Push_Block
                     (M.Blocks, M.Block_Top, (Kind => (if Op = If_Op then If_Block else While_Block),
                          Extent => (First => M.Position, Last => Extent.Last),
@@ -1297,7 +1308,9 @@ begin
                     M.Position := M.Position + 1;
                     Read_Package (M.Data.Code.Data, M.Span, M.Position, Else_Extent, Result);
 
-                    if Result = Ok then
+                    if Result = Ok and then Else_Extent.Last < M.Position - 1 then
+                        Result := AML_Bad_Opcode;
+                    elsif Result = Ok then
                         Push_Block
                             (M.Blocks, M.Block_Top,
                              (Kind => Else_Block, Extent => (First => M.Position, Last => Else_Extent.Last),
@@ -1315,7 +1328,7 @@ begin
                  Reason => "the branch returns before the tail; its one operand is taken, the rest are empty");
             Take_Op (1, A);
             pragma Warnings (GNATprove, On, "unused assignment");
-            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
@@ -1351,6 +1364,11 @@ begin
         M.Fault := Fault;
     end if;
 
+    --  Proof steps: the invariant's parts, carried out of the case.
+    pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
+    pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
+    pragma Assert (M.Pending_Top > Pending_Base (M));
+
     --  Whatever operands the operator did not take.
     for I in Operand_Slot loop
         pragma Loop_Invariant (Valid (M) and then M.Pending_Top > Pending_Base (M));
@@ -1376,13 +1394,13 @@ begin
          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
     Drop (M.Data, C);
     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-    Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+    Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
 
     if Result = Ok and then Produces then
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+        Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     else
         pragma Warnings

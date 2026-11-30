@@ -124,13 +124,18 @@ package AML.Core.Machine with SPARK_Mode is
         Built     : Object_Index       := No_Object;   --  Package_Build: the package
         Filled    : Natural            := 0;           --  Package_Build: elements so far
         Extent    : Code_Span          := Empty_Span;  --  its PkgLength's extent
-        Started   : Frame_Index        := 0;           --  Invocation: the frame its method runs in, once called
         Restart   : Code_Cursor        := 1;           --  While: its opcode, to re-test
         Partner   : Node_Index         := No_Node;     --  BankField: the bank selector
     end record
         with Dynamic_Predicate => Pending_Operator.Collected <= Pending_Operator.Needed;
 
     type Pending_Stack is array (Pending_Index range 1 .. Pending_Depth) of Pending_Operator;
+
+    --  For each pending operator, the frame its method runs in once it is a
+    --  started method call, else 0. Kept beside the operators, not in them:
+    --  results and operands change operators, never this, so the frames'
+    --  invariant is untouched by them.
+    type Start_Stack is array (Pending_Index range 1 .. Pending_Depth) of Frame_Index;
 
     type Block_Kind is (Body_Block, If_Block, Else_Block, While_Block, Scope_Block);
 
@@ -190,6 +195,7 @@ package AML.Core.Machine with SPARK_Mode is
 
         --  Execution state; empty between evaluations.
         Pending     : Pending_Stack;
+        Started     : Start_Stack     := [others => 0];
         Pending_Top : Pending_Index   := 0;
         Blocks      : Block_Stack;
         Block_Top   : Block_Index     := 0;
@@ -210,9 +216,9 @@ package AML.Core.Machine with SPARK_Mode is
     --  waiting on the one above it, so has room for its next operand; and a
     --  started invocation has room too, so its method's statements can
     --  start on it.
-    function Stack_Valid (Pending : Pending_Stack; Top : Pending_Index) return Boolean is
+    function Stack_Valid (Pending : Pending_Stack; Started : Start_Stack; Top : Pending_Index) return Boolean is
         (for all I in 1 .. Top =>
-             (if I < Top or else Pending (I).Started /= 0 then
+             (if I < Top or else Started (I) /= 0 then
                   Pending (I).Kind = Package_Build or else Pending (I).Collected < Pending (I).Needed));
 
     --  Whether the top operator (if any) can take one more result.
@@ -238,45 +244,43 @@ package AML.Core.Machine with SPARK_Mode is
 
     --  A method's frame base is the invocation that started it, which names
     --  the frame back.
-    function Bases_Invoked (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack)
+    function Bases_Invoked (Frames : Frame_Stack; Frame_Top : Frame_Index; Started : Start_Stack)
         return Boolean
     is
         (for all F in 1 .. Frame_Top =>
-             Frames (F).Pending_Base = 0
-             or else (Pending (Frames (F).Pending_Base).Kind = Invocation
-                      and then Pending (Frames (F).Pending_Base).Started = F));
+             Frames (F).Pending_Base = 0 or else Started (Frames (F).Pending_Base) = F);
 
     --  A started invocation names a live frame whose base it is.
     function Starts_Framed
-        (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack; Pending_Top : Pending_Index)
+        (Frames : Frame_Stack; Frame_Top : Frame_Index; Started : Start_Stack; Pending_Top : Pending_Index)
         return Boolean
     is
         (for all I in 1 .. Pending_Top =>
-             Pending (I).Started = 0
-             or else (Pending (I).Started <= Frame_Top and then Frames (Pending (I).Started).Pending_Base = I));
+             Started (I) = 0
+             or else (Started (I) <= Frame_Top and then Frames (Started (I)).Pending_Base = I));
 
     --  Above the innermost frame's base no invocation has started. This
     --  follows from the parts above; stated directly, it is what pushing a
     --  result needs without reasoning across every frame.
     function Above_Base_Fresh
-        (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack; Pending_Top : Pending_Index)
+        (Frames : Frame_Stack; Frame_Top : Frame_Index; Started : Start_Stack; Pending_Top : Pending_Index)
         return Boolean
     is
         (for all I in (if Frame_Top = 0 then 0 else Frames (Frame_Top).Pending_Base) + 1 .. Pending_Top =>
-             Pending (I).Started = 0);
+             Started (I) = 0);
 
     function Frames_Valid
-        (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack; Pending_Top : Pending_Index)
+        (Frames : Frame_Stack; Frame_Top : Frame_Index; Started : Start_Stack; Pending_Top : Pending_Index)
         return Boolean
     is
         (Bases_Ordered (Frames, Frame_Top, Pending_Top)
-         and then Bases_Invoked (Frames, Frame_Top, Pending)
-         and then Starts_Framed (Frames, Frame_Top, Pending, Pending_Top)
-         and then Above_Base_Fresh (Frames, Frame_Top, Pending, Pending_Top));
+         and then Bases_Invoked (Frames, Frame_Top, Started)
+         and then Starts_Framed (Frames, Frame_Top, Started, Pending_Top)
+         and then Above_Base_Fresh (Frames, Frame_Top, Started, Pending_Top));
 
     function Valid (M : Machine) return Boolean is
-        (Data_Valid (M.Data) and then Stack_Valid (M.Pending, M.Pending_Top)
-         and then Frames_Valid (M.Frames, M.Frame_Top, M.Pending, M.Pending_Top));
+        (Data_Valid (M.Data) and then Stack_Valid (M.Pending, M.Started, M.Pending_Top)
+         and then Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
 
     --  Prepares a freshly allocated (default-initialized) machine. Works in
     --  place: a machine is large and is never copied.

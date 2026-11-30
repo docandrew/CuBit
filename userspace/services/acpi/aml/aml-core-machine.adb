@@ -85,17 +85,9 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  X as a Natural, or Limit if X is Limit or more: an AML-supplied
     --  count or index, bounded by what it indexes.
-    function Clamp (X : Word; Limit : Natural) return Natural
-        with Post => Clamp'Result <= Limit
-    is
-    begin
-        if X >= Word (Limit) then
-            return Limit;
-        end if;
-
-        pragma Assert (X < Word (Natural'Last));
-        return Natural (X);
-    end Clamp;
+    function Clamp (X : Word; Limit : Natural) return Natural is
+        (Natural'Min (Limit, Natural (Word'Min (X, Word (Limit)))))
+        with Post => Clamp'Result <= Limit;
 
     function Width_Mask (D : Data_State) return Word is
         (if D.Width = Bits_32 then 16#FFFF_FFFF# else Word'Last);
@@ -625,18 +617,25 @@ package body AML.Core.Machine with SPARK_Mode is
          and then (Pool.Byte_At (D.Objects.Bytes.Data, D.Objects.Records (Buffer).Bytes, Bit / Bits_Per_Byte)
                    and Interfaces.Shift_Left (1, Bit mod Bits_Per_Byte)) /= 0);
 
-    procedure Set_Field_Bit (D : in out Data_State; Buffer : Object_Id; Bit : Natural; On : Boolean) is
+    --  Sets or clears bit Bit of Target. Takes only the byte arena, so
+    --  callers keep every fact about the data.
+    procedure Set_Field_Bit
+        (Bytes  : in out Pool.Heap.Byte_Arena;
+         Target : Pool.Byte_Payload;
+         Bit    : Natural;
+         On     : Boolean)
+    is
         Offset : constant Natural := Bit / Bits_Per_Byte;
         Mask   : constant Byte := Interfaces.Shift_Left (1, Bit mod Bits_Per_Byte);
         Datum  : Byte;
     begin
-        if Offset >= Pool.Byte_Length (D.Objects, Buffer) then
+        if Offset >= Target.Length then
             return;
         end if;
 
-        Datum := Pool.Byte_At (D.Objects.Bytes.Data, D.Objects.Records (Buffer).Bytes, Offset);
+        Datum := Pool.Byte_At (Bytes, Target, Offset);
         Datum := (if On then Datum or Mask else Datum and not Mask);
-        Pool.Set_Byte (D.Objects.Bytes.Data, D.Objects.Records (Buffer).Bytes, Offset, Datum);
+        Pool.Set_Byte (Bytes, Target, Offset, Datum);
     end Set_Field_Bit;
 
     --  A field's value: an Integer if it fits the integer width, else a
@@ -683,7 +682,7 @@ package body AML.Core.Machine with SPARK_Mode is
             exit when I > Natural'Last - First;
 
             if Field_Bit (D, Buffer, First + I) then
-                Set_Field_Bit (D, Item.Object, I, True);
+                Set_Field_Bit (D.Objects.Bytes.Data, Payload (D, Item), I, True);
             end if;
         end loop;
     end Read_Field;
@@ -715,7 +714,7 @@ package body AML.Core.Machine with SPARK_Mode is
             for I in 0 .. Count - 1 loop
                 exit when I > Natural'Last - First;
                 Set_Field_Bit
-                    (D, Buffer, First + I,
+                    (D.Objects.Bytes.Data, D.Objects.Records (Buffer).Bytes, First + I,
                      I / Bits_Per_Byte < Byte_Length (D, Item) and then Field_Bit (D, Item.Object, I));
             end loop;
         else
@@ -724,7 +723,8 @@ package body AML.Core.Machine with SPARK_Mode is
             for I in 0 .. Count - 1 loop
                 exit when I > Natural'Last - First;
                 Set_Field_Bit
-                    (D, Buffer, First + I, I < 64 and then (Interfaces.Shift_Right (Number, I) and 1) = 1);
+                    (D.Objects.Bytes.Data, D.Objects.Records (Buffer).Bytes, First + I,
+                     I < 64 and then (Interfaces.Shift_Right (Number, I) and 1) = 1);
             end loop;
         end if;
     end Write_Field;
@@ -1217,17 +1217,17 @@ package body AML.Core.Machine with SPARK_Mode is
         (D         : in out Data_State;
          Final     : in out Value;
          Pending   : in out Pending_Stack;
+         Started   : Start_Stack;
          Top       : Pending_Index;
          Base      : Pending_Index;
          Outermost : Boolean;
          Item      : in out Value)
-        with Pre  => Data_Valid (D) and then Stack_Valid (Pending, Top)
-                     and then (Top <= Base or else (Has_Room (Pending, Top) and then Pending (Top).Started = 0)),
-             Post => Data_Valid (D) and then Stack_Valid (Pending, Top) and then Item = Uninitialized_Value
+        with Pre  => Data_Valid (D) and then Stack_Valid (Pending, Started, Top)
+                     and then (Top <= Base or else (Has_Room (Pending, Top) and then Started (Top) = 0)),
+             Post => Data_Valid (D) and then Stack_Valid (Pending, Started, Top) and then Item = Uninitialized_Value
                      and then (for all I in 1 .. Top =>
                                    (if I < Top or else Top <= Base then Pending (I) = Pending'Old (I))
-                                   and then Pending (I).Kind = Pending'Old (I).Kind
-                                   and then Pending (I).Started = Pending'Old (I).Started)
+                                   and then Pending (I).Kind = Pending'Old (I).Kind)
     is
         Old : Value;
     begin
@@ -1271,13 +1271,17 @@ package body AML.Core.Machine with SPARK_Mode is
     --  not started any method call.
     procedure Push_Pending
         (Pending : in out Pending_Stack;
+         Started : in out Start_Stack;
          Top     : in out Pending_Index;
          Item    : Pending_Operator;
          Result  : in out Status)
-        with Pre  => Stack_Valid (Pending, Top) and then Has_Room (Pending, Top) and then Item.Started = 0,
-             Post => Stack_Valid (Pending, Top)
-                     and then (Top = Top'Old or else (Top > 0 and then Top - 1 = Top'Old and then Pending (Top) = Item))
-                     and then (for all I in 1 .. Top'Old => Pending (I) = Pending'Old (I))
+        with Pre  => Stack_Valid (Pending, Started, Top) and then Has_Room (Pending, Top),
+             Post => Stack_Valid (Pending, Started, Top)
+                     and then (Top = Top'Old
+                               or else (Top > 0 and then Top - 1 = Top'Old and then Pending (Top) = Item
+                                        and then Started (Top) = 0))
+                     and then (for all I in 1 .. Top'Old =>
+                                   Pending (I) = Pending'Old (I) and then Started (I) = Started'Old (I))
     is
     begin
         if Top = Pending_Depth then
@@ -1287,12 +1291,17 @@ package body AML.Core.Machine with SPARK_Mode is
 
         Top := Top + 1;
         Pending (Top) := Item;
+        Started (Top) := 0;
     end Push_Pending;
 
     --  Drops the top pending operator's operands and removes it.
-    procedure Pop_Pending (D : in out Data_State; Pending : in out Pending_Stack; Top : in out Pending_Index)
-        with Pre  => Data_Valid (D) and then Stack_Valid (Pending, Top) and then Top > 0,
-             Post => Data_Valid (D) and then Stack_Valid (Pending, Top) and then Top = Top'Old - 1
+    procedure Pop_Pending
+        (D       : in out Data_State;
+         Pending : in out Pending_Stack;
+         Started : Start_Stack;
+         Top     : in out Pending_Index)
+        with Pre  => Data_Valid (D) and then Stack_Valid (Pending, Started, Top) and then Top > 0,
+             Post => Data_Valid (D) and then Stack_Valid (Pending, Started, Top) and then Top = Top'Old - 1
                      and then (for all I in 1 .. Top => Pending (I) = Pending'Old (I))
     is
         Item : Value;
@@ -1396,7 +1405,7 @@ package body AML.Core.Machine with SPARK_Mode is
         --  Pending operators left by an abrupt exit.
         while M.Pending_Top > Base loop
             pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top and then M.Frames (Top).Pending_Base = Base);
-            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
         end loop;
 
         M.Block_Top := Natural'Min (M.Block_Top, Ending.Block_Base);
@@ -1408,7 +1417,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         --  The starting invocation, now on top; its operands went to Args.
         if Base > 0 then
-            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
         end if;
 
         Release_Frame (M.Data, Held, Ending.Temporary);
@@ -1472,7 +1481,6 @@ package body AML.Core.Machine with SPARK_Mode is
         Take_Args (Invoked, Callee_Slots.Args);
         Invoked.Collected := 0;
         Invoked.Needed := 1;
-        Invoked.Started := M.Frame_Top + 1;
 
         if M.Next_Owner < Names.Owner_Tag'Last then
             M.Next_Owner := M.Next_Owner + 1;
@@ -1482,6 +1490,7 @@ package body AML.Core.Machine with SPARK_Mode is
         M.Frames (M.Frame_Top) := Callee;
         M.Slots (M.Frame_Top) := Callee_Slots;
         M.Pending (Top) := Invoked;
+        M.Started (Top) := M.Frame_Top;
         M.Span := Body_Of;
         M.Position := Body_Of.First;
         Push_Block
@@ -1518,14 +1527,14 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Returned);
+        Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Returned);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         --  Proof steps: the frame invariant, part by part, so the prover
         --  carries it across the pop and the push.
         pragma Assert (Bases_Ordered (M.Frames, M.Frame_Top, M.Pending_Top));
-        pragma Assert (Bases_Invoked (M.Frames, M.Frame_Top, M.Pending));
-        pragma Assert (Starts_Framed (M.Frames, M.Frame_Top, M.Pending, M.Pending_Top));
+        pragma Assert (Bases_Invoked (M.Frames, M.Frame_Top, M.Started));
+        pragma Assert (Starts_Framed (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
     end Return_From;
 
     --  Returns from a method that ends without a Return.
@@ -1722,7 +1731,7 @@ package body AML.Core.Machine with SPARK_Mode is
          Position : in out Code_Cursor;
          Found    : out Scanned;
          Result   : in out Status)
-        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Found.Start.Started = 0
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Path : Text.Name_Path;
         Node : Node_Index;
@@ -1768,7 +1777,7 @@ package body AML.Core.Machine with SPARK_Mode is
          Fault    : in out Opcode;
          Found    : out Scanned;
          Result   : in out Status)
-        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Found.Start.Started = 0
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Op     : Opcode;
         Next   : Text.Cursor;
@@ -1957,11 +1966,17 @@ package body AML.Core.Machine with SPARK_Mode is
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
                      Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Found.Item);
+                Push_Result
+                    (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top,
+                     Pending_Base (M), M.Frame_Top = 0, Found.Item);
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                --  Proof steps: each part of the invariant, on this branch.
+                pragma Assert (Data_Valid (M.Data));
+                pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
+                pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
 
             when Term_Start =>
-                Push_Pending (M.Pending, M.Pending_Top, Found.Start, Result);
+                Push_Pending (M.Pending, M.Started, M.Pending_Top, Found.Start, Result);
 
                 --  A package that could not start is let go.
                 if Result /= Ok and then Found.Start.Kind = Package_Build then
@@ -1972,6 +1987,10 @@ package body AML.Core.Machine with SPARK_Mode is
                     Drop (M.Data, Built);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
+                --  Proof steps: each part of the invariant, on this branch.
+                pragma Assert (Data_Valid (M.Data));
+                pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
+                pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
         end case;
     end Begin_Term;
 
@@ -2048,10 +2067,12 @@ package body AML.Core.Machine with SPARK_Mode is
     is
         Next   : Text.Cursor;
         Status : Text.Read_Status;
+        --  Where the NameString starts; 0 or past the code is not a path.
+        Start  : constant Natural := Clamp (Item.Number, Code_Bytes + 1);
     begin
         Path := (others => <>);
 
-        if Item.Kind /= Path_Literal or else Item.Number = 0 or else Item.Number > Word (Code_Bytes) then
+        if Item.Kind /= Path_Literal or else Start = 0 or else Start > Code_Bytes then
             Result := AML_Operand_Type;
             return;
         end if;
@@ -2059,7 +2080,7 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Text.Read_Name (D.Code.Data, Code_Cursor (Item.Number), Ctx.Span, Path, Next, Status);
+        Text.Read_Name (D.Code.Data, Code_Cursor (Start), Ctx.Span, Path, Next, Status);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if Status /= Text.Read then
@@ -2118,12 +2139,20 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         elsif Is_Term then
             Begin_Term (M, Result);
+            --  Proof steps: each part of the invariant, on this branch.
+            pragma Assert (Data_Valid (M.Data));
+            pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
+            pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
         else
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+            Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            --  Proof steps: each part of the invariant, on this branch.
+            pragma Assert (Data_Valid (M.Data));
+            pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
+            pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
         end if;
     end Read_Operand;
 
@@ -2151,7 +2180,8 @@ package body AML.Core.Machine with SPARK_Mode is
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
                      Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                Push_Result
+                    (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             end if;
         else
@@ -2166,25 +2196,33 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Declares the field units of a FieldList read from Position to the
     --  end of Extent (aml-core-machine-declare_field_list.adb).
     procedure Declare_Field_List
-        (M      : in out Machine;
-         Form   : Field_Form;
-         First  : Node_Index;
-         Second : Node_Index;
-         Bank   : Word;
-         Flags  : Word;
-         Extent : Code_Span;
-         Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M);
+        (D        : in out Data_State;
+         Slots    : in out Frame_Slots;
+         Ctx      : Context;
+         Position : in out Code_Cursor;
+         Fault    : in out Opcode;
+         Form     : Field_Form;
+         First    : Node_Index;
+         Second   : Node_Index;
+         Bank     : Word;
+         Flags    : Word;
+         Extent   : Code_Span;
+         Result   : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     procedure Declare_Field_List
-        (M      : in out Machine;
-         Form   : Field_Form;
-         First  : Node_Index;
-         Second : Node_Index;
-         Bank   : Word;
-         Flags  : Word;
-         Extent : Code_Span;
-         Result : in out Status) is separate;
+        (D        : in out Data_State;
+         Slots    : in out Frame_Slots;
+         Ctx      : Context;
+         Position : in out Code_Cursor;
+         Fault    : in out Opcode;
+         Form     : Field_Form;
+         First    : Node_Index;
+         Second   : Node_Index;
+         Bank     : Word;
+         Flags    : Word;
+         Extent   : Code_Span;
+         Result   : in out Status) is separate;
 
     procedure Begin_Statement (M : in out Machine; Result : in out Status)
         with Pre  => Valid (M) and then M.Pending_Top <= Pending_Base (M),
@@ -2248,11 +2286,11 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         M.Pending (Top).Built := No_Object;
         M.Position := Code_Cursor'Min (Code_Cursor'Last, M.Pending (Top).Extent.Last + 1);
-        Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+        Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+        Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Finish_Package;
 
@@ -2291,7 +2329,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         while M.Pending_Top > 0 loop
             pragma Loop_Invariant (Valid (M) and then M.Frame_Top = 0);
-            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
         end loop;
 
         M.Block_Top := 0;
@@ -2579,7 +2617,7 @@ package body AML.Core.Machine with SPARK_Mode is
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (M.Data, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-        Push_Pending (M.Pending, M.Pending_Top, Call_Of, Result);
+        Push_Pending (M.Pending, M.Started, M.Pending_Top, Call_Of, Result);
 
         if Result = Ok then
             Run (M, Fuel, Result);

@@ -431,7 +431,7 @@ package body Fields is
                         Position : constant Word := Word (Datum.Source_Bit) + Word (Bit);
                     begin
                         if (Interfaces.Shift_Right (Bits, Bit) and 1) = 1 and then Position <= Word (Natural'Last) then
-                            Set_Field_Bit (D, Item.Object, Natural (Position), True);
+                            Set_Field_Bit (D.Objects.Bytes.Data, Payload (D, Item), Natural (Position), True);
                         end if;
                     end;
                 end loop;

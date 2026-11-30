@@ -95,7 +95,7 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
 
         if Op = Bank_Field_Op then
             Push_Pending
-                (M.Pending, M.Pending_Top,
+                (M.Pending, M.Started, M.Pending_Top,
                  (Kind => Operator, Op => Bank_Field_Op, Needed => 1, Extent => Extent, Method => First,
                      Partner => Second, others => <>),
                  Result);
@@ -106,7 +106,8 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
 
         if Result = Ok then
             Declare_Field_List
-                (M, (if Op = Field_Op then Ordinary_Field else Index_Field), First, Second, 0, Flags, Extent, Result);
+                (M.Data, M.Slots (M.Frame_Top), Context_Of (M), M.Position, M.Fault,
+                 (if Op = Field_Op then Ordinary_Field else Index_Field), First, Second, 0, Flags, Extent, Result);
         end if;
     end Begin_Field;
 
@@ -150,7 +151,7 @@ begin
 
             if Result = Ok then
                 Push_Pending
-                    (M.Pending, M.Pending_Top,
+                    (M.Pending, M.Started, M.Pending_Top,
                      (Kind => Operator, Op => Op, Needed => 1, Extent => Extent, Restart => Start,
                          others => <>),
                          Result);
@@ -166,7 +167,7 @@ begin
 
         when Return_Op =>
             Push_Pending
-                (M.Pending, M.Pending_Top,
+                (M.Pending, M.Started, M.Pending_Top,
                  (Kind => Operator, Op => Return_Op, Needed => 1, others => <>), Result);
 
         when Break_Op =>

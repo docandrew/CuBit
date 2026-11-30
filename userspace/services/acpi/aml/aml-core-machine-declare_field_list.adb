@@ -11,14 +11,18 @@ pragma Ada_2022;
 
 separate (AML.Core.Machine)
 procedure Declare_Field_List
-    (M      : in out Machine;
-     Form   : Field_Form;
-     First  : Node_Index;
-     Second : Node_Index;
-     Bank   : Word;
-     Flags  : Word;
-     Extent : Code_Span;
-     Result : in out Status)
+    (D        : in out Data_State;
+     Slots    : in out Frame_Slots;
+     Ctx      : Context;
+     Position : in out Code_Cursor;
+     Fault    : in out Opcode;
+     Form     : Field_Form;
+     First    : Node_Index;
+     Second   : Node_Index;
+     Bank     : Word;
+     Flags    : Word;
+     Extent   : Code_Span;
+     Result   : in out Status)
 is
     Reserved_Field : constant Byte := 16#00#;
     Access_Field   : constant Byte := 16#01#;
@@ -36,26 +40,26 @@ is
         Next   : Text.Cursor;
         Status : Text.Read_Status;
     begin
-        Text.Read_Field_Bits (M.Data.Code.Data, M.Position, M.Span, Bits, Next, Status);
+        Text.Read_Field_Bits (D.Code.Data, Position, Ctx.Span, Bits, Next, Status);
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
             Bits := 0;
         else
-            M.Position := Next;
+            Position := Next;
         end if;
     end Read_Length;
 
     --  Declares one named field unit of Bits bits at Bit.
     procedure Declare_Unit (Path : Text.Name_Path; Bits : Text.Field_Bits)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Site : Declaration_Site;
         Object : Object_Index;
         Done   : Boolean;
         Item   : Value;
     begin
-        Pool.Create (M.Data.Objects, Field_Unit_Kind, Object, Done);
+        Pool.Create (D.Objects, Field_Unit_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
@@ -63,7 +67,7 @@ is
         end if;
 
         Pool.Describe
-            (M.Data.Objects, Object,
+            (D.Objects, Object,
              (A    => Bit,
               B    => Word (Bits),
               C    => Packed_Flags (Current, Form),
@@ -72,11 +76,11 @@ is
               Held => Integer_Value (Bank),
               others => <>));
         Item := (Kind => Field_Unit_Kind, Object => Object, others => <>);
-        Locate (M, Path, Site);
+        Locate (D, Ctx, Path, Site);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Declare_At (M.Data, M.Slots (M.Frame_Top), Site, Item, Result);
+        Declare_At (D, Slots, Site, Item, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Declare_Unit;
 
@@ -86,10 +90,10 @@ is
     --  use.
     procedure Skip_Byte is
     begin
-        if not Text.In_Span (M.Position, M.Span) or else M.Position = Code_Cursor'Last then
+        if not Text.In_Span (Position, Ctx.Span) or else Position = Code_Cursor'Last then
             Result := AML_Bad_Opcode;
         else
-            M.Position := M.Position + 1;
+            Position := Position + 1;
         end if;
     end Skip_Byte;
 
@@ -100,7 +104,7 @@ is
     procedure Change_Access is
         Access_Type : Word;
     begin
-        Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Access_Type, Result);
+        Read_Data (D.Code.Data, Ctx.Span, Position, 1, Access_Type, Result);
         Skip_Byte;
 
         Current := (Current and not Access_Type_Mask) or (Access_Type and Access_Type_Mask);
@@ -116,26 +120,26 @@ begin
     end if;
 
     for Step in 1 .. Code_Bytes loop
-        exit when Result /= Ok or else M.Position > Extent.Last or else not Text.In_Span (M.Position, M.Span);
+        exit when Result /= Ok or else Position > Extent.Last or else not Text.In_Span (Position, Ctx.Span);
 
-        Lead := M.Data.Code.Data (M.Position);
+        Lead := D.Code.Data (Position);
 
         if Lead = Reserved_Field then
-            M.Position := M.Position + 1;
+            Position := Position + 1;
             Read_Length (Bits);
             Bit := Bit + Word (Bits);
         elsif Lead = Access_Field then
-            M.Position := M.Position + 1;
+            Position := Position + 1;
             Change_Access;
         elsif Lead = Extended_Field then
-            M.Position := M.Position + 1;
+            Position := Position + 1;
             Change_Access;
             Skip_Byte;
         elsif Lead = Connect_Field then
             Result := Not_Implemented;
-            M.Fault := Field_Op;
+            Fault := Field_Op;
         else
-            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
+            Read_Name (D.Code.Data, Ctx.Span, Position, Path, Result);
 
             if Result = Ok then
                 Read_Length (Bits);
@@ -149,6 +153,6 @@ begin
     end loop;
 
     if Result = Ok then
-        M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
+        Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
     end if;
 end Declare_Field_List;
