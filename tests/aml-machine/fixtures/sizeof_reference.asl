@@ -72,6 +72,15 @@ DefinitionBlock ("", "DSDT", 2, "CUBIT", "SIZEOFRF", 1)
         Local2 = SizeOf (F000)
         CHEK (2, 0x3012)
 
+        /* An uninitialized Local is reported as such. */
+        If (ERRS == 0x7FFF)
+        {
+            Local3 = 0
+        }
+
+        Local4 = SizeOf (Local3)
+        CHEK (2, 0x3012)
+
         /* The failed Return returns at once, reporting nothing more. */
         SIZE (Index (BUF0, 1))
         CHEK (1, 0x3003)

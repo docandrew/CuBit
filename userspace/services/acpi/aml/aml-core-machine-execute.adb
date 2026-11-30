@@ -833,7 +833,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             Store_Unconverted (D, B.Node, A, False, Result);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         else
-            Store_To (D, Slots, Ctx.Frame, B, A, Result);
+            Store_To (D, Slots, Ctx.Frame, B, A, Result, Checked => False);
         end if;
     end Do_Copy_Object;
 
@@ -875,7 +875,15 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Type_Of (D, Slots, Ctx.Frame, Ops (1), Code);
 
         if Code not in Integer_Code .. Package_Code then
-            Result := AML_Operand_Type;
+            --  An uninitialized Local or Arg is reported as such.
+            if Ops (1).Kind in Local_Slot | Arg_Slot then
+                Read_Target (D, Slots, Ctx.Frame, Ops (1), A, Result);
+            end if;
+
+            if Result = Ok then
+                Result := AML_Operand_Type;
+            end if;
+
             return;
         end if;
 

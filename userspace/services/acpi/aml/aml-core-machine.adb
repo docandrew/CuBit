@@ -1219,12 +1219,13 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Stores Source into a Target operand, taking over its reference. Each
     --  branch gives the reference up exactly once.
     procedure Store_To
-        (D      : in out Data_State;
-         Slots  : in out Slot_Stack;
-         Frame  : Frame_Index;
-         Target : Value;
-         Source : in out Value;
-         Result : in out Status)
+        (D       : in out Data_State;
+         Slots   : in out Slot_Stack;
+         Frame   : Frame_Index;
+         Target  : Value;
+         Source  : in out Value;
+         Result  : in out Status;
+         Checked : Boolean := True)   --  False for CopyObject: no target type is refused
         with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
     is
         Work   : Value := Source;
@@ -1289,7 +1290,8 @@ package body AML.Core.Machine with SPARK_Mode is
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Store_Unconverted (D, Slots (Frame).Args (Arg_Number (Target.Number)).Node, Work, True, Result);
+                        Store_Unconverted
+                            (D, Slots (Frame).Args (Arg_Number (Target.Number)).Node, Work, Checked, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         return;
                     elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Named_Reference
@@ -1298,7 +1300,7 @@ package body AML.Core.Machine with SPARK_Mode is
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Store_Unconverted (D, D.Objects.Records (Ref).N1, Work, True, Result);
+                        Store_Unconverted (D, D.Objects.Records (Ref).N1, Work, Checked, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         return;
                     elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Slot_Reference then

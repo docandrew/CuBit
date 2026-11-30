@@ -3,10 +3,10 @@
  * Device, Event, Mutex, OperationRegion, PowerResource, Processor or
  * ThermalZone, or into a named Package from anything but a Package, is
  * AE_AML_TARGET_TYPE and leaves the object as it was, as ACPICA's
- * AcpiExStoreObjectToNode has it; a Package stored into a Package
- * replaces it. Found through ASLTS exceptions/exc_result2 m693. Each
- * expected value is what ACPICA produces. Any mismatch counts in ERRS,
- * which MN00 returns.
+ * AcpiExStoreObjectToNode has it; a Package stored into a Package replaces
+ * it, and CopyObject replaces any of them. Found through ASLTS
+ * exceptions/exc_result2 m693. Each expected value is what ACPICA
+ * produces. Any mismatch counts in ERRS, which MN00 returns.
  */
 DefinitionBlock ("", "DSDT", 2, "CUBIT", "STORETGT", 1)
 {
@@ -40,6 +40,11 @@ DefinitionBlock ("", "DSDT", 2, "CUBIT", "STORETGT", 1)
         Store (1, Arg0)
     }
 
+    Method (COPY, 1)
+    {
+        CopyObject ("replaced", Arg0)
+    }
+
     Method (STRP, 1)
     {
         Store (Package (2) { 1, 2 }, Arg0)
@@ -71,6 +76,14 @@ DefinitionBlock ("", "DSDT", 2, "CUBIT", "STORETGT", 1)
         STRP (RefOf (PK01))
 
         If (SizeOf (PK01) != 2 || EXC0 != 5)
+        {
+            ERRS++
+        }
+
+        /* CopyObject through the same Arg reference replaces the Device. */
+        COPY (RefOf (DV00))
+
+        If (ObjectType (DV00) != 2 || EXC0 != 5)
         {
             ERRS++
         }
