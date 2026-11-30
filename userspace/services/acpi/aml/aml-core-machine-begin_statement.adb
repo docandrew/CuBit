@@ -27,7 +27,7 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
             (M.Blocks, M.Block_Top,
              (Kind => Scope_Block, Extent => (First => M.Position, Last => Extent.Last), Scope => Node,
                  others => <>),
-             Result);
+                 Result);
     end Open_Scope;
 
     --  Declares a payload-free or object-backed named scope and opens it.
@@ -77,7 +77,8 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
 
         if Op = Bank_Field_Op then
             Push_Pending
-                (M, (Kind => Operator, Op => Bank_Field_Op, Needed => 1, Extent => Extent, Method => First,
+                (M.Pending, M.Pending_Top,
+                 (Kind => Operator, Op => Bank_Field_Op, Needed => 1, Extent => Extent, Method => First,
                      Partner => Second, others => <>),
                  Result);
             return;
@@ -126,9 +127,10 @@ begin
 
             if Result = Ok then
                 Push_Pending
-                    (M, (Kind => Operator, Op => Op, Needed => 1, Extent => Extent, Restart => Start,
+                    (M.Pending, M.Pending_Top,
+                     (Kind => Operator, Op => Op, Needed => 1, Extent => Extent, Restart => Start,
                          others => <>),
-                     Result);
+                         Result);
             end if;
 
         when Else_Op =>
@@ -140,7 +142,9 @@ begin
             end if;
 
         when Return_Op =>
-            Push_Pending (M, (Kind => Operator, Op => Return_Op, Needed => 1, others => <>), Result);
+            Push_Pending
+                (M.Pending, M.Pending_Top,
+                 (Kind => Operator, Op => Return_Op, Needed => 1, others => <>), Result);
 
         when Break_Op =>
             Leave_Loop (M, False, Result);

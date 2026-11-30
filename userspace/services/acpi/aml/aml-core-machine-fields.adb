@@ -409,11 +409,13 @@ package body Fields is
                 end if;
             elsif Is_Bytes (Item) then
                 for Bit in 0 .. Datum.Bits - 1 loop
-                    if (Interfaces.Shift_Right (Bits, Bit) and 1) = 1
-                      and then Word (Datum.Source_Bit) < Word (Natural'Last) - Word (Bit)
-                    then
-                        Set_Field_Bit (D, Item.Object, Natural (Datum.Source_Bit) + Bit, True);
-                    end if;
+                    declare
+                        Position : constant Word := Word (Datum.Source_Bit) + Word (Bit);
+                    begin
+                        if (Interfaces.Shift_Right (Bits, Bit) and 1) = 1 and then Position <= Word (Natural'Last) then
+                            Set_Field_Bit (D, Item.Object, Natural (Position), True);
+                        end if;
+                    end;
                 end loop;
             end if;
         end loop;

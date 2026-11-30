@@ -195,13 +195,32 @@ package AML.Core.Machine with SPARK_Mode is
     function Idle (M : Machine) return Boolean is
         (M.Frame_Top = 0 and then M.Pending_Top = 0);
 
-    --  Every pending operator below the top is waiting on the one above it
-    --  for its next operand, so it has room for it.
+    --  The pending stack's invariant: every operator below the top is
+    --  waiting on the one above it, so has room for its next operand; and an
+    --  invocation whose method is running always awaits its one result.
+    function Stack_Valid (Pending : Pending_Stack; Top : Pending_Index) return Boolean is
+        (for all I in 1 .. Top =>
+             (if I < Top then Pending (I).Kind = Package_Build or else Pending (I).Collected < Pending (I).Needed)
+             and then (if Pending (I).Kind = Invocation and then Pending (I).Called
+                       then Pending (I).Collected < Pending (I).Needed));
+
+    --  Whether the top operator (if any) can take one more result.
+    function Has_Room (Pending : Pending_Stack; Top : Pending_Index) return Boolean is
+        (Top = 0 or else Pending (Top).Kind = Package_Build or else Pending (Top).Collected < Pending (Top).Needed);
+
+    --  The frames' invariant: each frame's pending base is at or below the
+    --  stack top and above its caller's, and is either 0 (module-level code)
+    --  or the caller's running invocation.
+    function Frames_Valid (M : Machine) return Boolean is
+        (for all F in 1 .. M.Frame_Top =>
+             M.Frames (F).Pending_Base <= M.Pending_Top
+             and then (F = 1 or else M.Frames (F - 1).Pending_Base <= M.Frames (F).Pending_Base)
+             and then (M.Frames (F).Pending_Base = 0
+                       or else (M.Pending (M.Frames (F).Pending_Base).Kind = Invocation
+                                and then M.Pending (M.Frames (F).Pending_Base).Called)));
+
     function Valid (M : Machine) return Boolean is
-        (Data_Valid (M.Data)
-         and then (for all I in 1 .. M.Pending_Top - 1 =>
-                       M.Pending (I).Kind = Package_Build
-                       or else M.Pending (I).Collected < M.Pending (I).Needed));
+        (Data_Valid (M.Data) and then Stack_Valid (M.Pending, M.Pending_Top) and then Frames_Valid (M));
 
     --  Prepares a freshly allocated (default-initialized) machine. Works in
     --  place: a machine is large and is never copied.

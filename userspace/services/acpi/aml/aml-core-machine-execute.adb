@@ -71,16 +71,16 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Order := 0;
 
         if Left.Kind in String_Kind | Buffer_Kind then
-            Convert (M.Data, Right, Left.Kind, Result);
+            Convert (D, Right, Left.Kind, Result);
 
             if Result = Ok and then Is_Bytes (Left) and then Is_Bytes (Right) then
-                Order := Compare_Bytes (M.Data, Left, Right);
+                Order := Compare_Bytes (D, Left, Right);
             elsif Result = Ok then
                 Result := AML_Operand_Type;
             end if;
         else
-            To_Integer (M.Data, Left, A, Result);
-            To_Integer (M.Data, Right, B, Result);
+            To_Integer (D, Left, A, Result);
+            To_Integer (D, Right, B, Result);
             Order := (if A < B then -1 elsif A > B then 1 else 0);
         end if;
     end Order_Of;
@@ -123,9 +123,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end if;
 
         Pool.Retain (D.Objects.Refs, Copy);
-        Order_Of (M.Data, Element, Copy, Order, Outcome);
+        Order_Of (D, Element, Copy, Order, Outcome);
         Matched := Outcome = Ok and then Satisfies (Operator, Order);
-        Drop (M.Data, Copy);
+        Drop (D, Copy);
     end Element_Matches;
 
     --  The length of a resource template before its end tag (ACPI 6.5,
@@ -231,7 +231,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         if not Done then
             Result := No_Memory;
-            Drop (M.Data, Source);
+            Drop (D, Source);
             return;
         end if;
 
@@ -495,8 +495,8 @@ begin
     case Op is
         when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op
            | NOr_Op | XOr_Op | Mod_Op | Divide_Op =>
-            Take (M, 1, A);
-            Take (M, 2, B);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 2, B);
             To_Integer (M.Data, A, Left, Result);
             To_Integer (M.Data, B, Right, Result);
 
@@ -520,7 +520,7 @@ begin
             end if;
 
         when Not_Op | Find_Set_Left_Op | Find_Set_Right_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
@@ -542,7 +542,7 @@ begin
             end if;
 
         when Store_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             Item := A;
             Pool.Retain (M.Data.Objects.Refs, Item);
             B := M.Pending (M.Pending_Top).Operands (2);
@@ -550,7 +550,7 @@ begin
             B := Uninitialized_Value;
 
         when Copy_Object_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             Item := A;
             Pool.Retain (M.Data.Objects.Refs, Item);
             B := M.Pending (M.Pending_Top).Operands (2);
@@ -566,11 +566,11 @@ begin
             end if;
 
         when LAnd_Op | LOr_Op | LNot_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Op /= LNot_Op then
-                Take (M, 2, B);
+                Take (M.Pending (M.Pending_Top), 2, B);
                 To_Integer (M.Data, B, Right, Result);
             end if;
 
@@ -580,8 +580,8 @@ begin
                                   when others => Left = 0));
 
         when LEqual_Op | LGreater_Op | LLess_Op =>
-            Take (M, 1, A);
-            Take (M, 2, B);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 2, B);
             Order_Of (M.Data, A, B, Order, Result);
 
             Item := Truth (M.Data, (case Op is
@@ -590,8 +590,8 @@ begin
                                   when others => Order < 0));
 
         when Concat_Op =>
-            Take (M, 1, A);
-            Take (M, 2, B);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 2, B);
             Concatenate (M.Data, A, B, Item, Result);
             Store_Copy (M, 3, Item, Result);
 
@@ -611,8 +611,8 @@ begin
             end if;
 
         when Index_Op =>
-            Take (M, 1, A);
-            Take (M, 2, B);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 2, B);
             To_Integer (M.Data, B, Right, Result);
 
             if Result = Ok then
@@ -636,7 +636,7 @@ begin
             Store_Copy (M, 3, Item, Result);
 
         when Deref_Of_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             Dereference (M.Data, A, Item, Result);
 
         when Ref_Of_Op | Cond_Ref_Of_Op =>
@@ -688,7 +688,7 @@ begin
             Item := Integer_Value (Type_Of (M, M.Pending (M.Pending_Top).Operands (1)));
 
         when To_Hex_String_Op | To_Decimal_String_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
 
             case A.Kind is
                 when Integer_Kind =>
@@ -719,8 +719,8 @@ begin
 
         when To_String_Op =>
             --  ToString (Source, Length, Result); Ones means no limit.
-            Take (M, 1, A);
-            Take (M, 2, B);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 2, B);
             Convert (M.Data, A, Buffer_Kind, Result);
             To_Integer (M.Data, B, Right, Result);
 
@@ -732,9 +732,9 @@ begin
 
         when Mid_Op =>
             --  Mid (Source, Index, Length, Result).
-            Take (M, 1, A);
-            Take (M, 2, B);
-            Take (M, 3, C);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 2, B);
+            Take (M.Pending (M.Pending_Top), 3, C);
 
             if A.Kind = Integer_Kind then
                 Convert (M.Data, A, Buffer_Kind, Result);
@@ -752,7 +752,7 @@ begin
             Store_Copy (M, 4, Item, Result);
 
         when From_BCD_Op | To_BCD_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
@@ -773,9 +773,9 @@ begin
 
         when Match_Op =>
             --  Match (Package, Op1, Object1, Op2, Object2, StartIndex).
-            Take (M, 1, A);
-            Take (M, 3, B);
-            Take (M, 5, C);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 3, B);
+            Take (M.Pending (M.Pending_Top), 5, C);
             Left := M.Pending (M.Pending_Top).Operands (2).Number;
             Right := M.Pending (M.Pending_Top).Operands (4).Number;
             Item := Integer_Value (Width_Mask (M.Data));
@@ -785,7 +785,7 @@ begin
                 Start       : Word := 0;
                 Count       : Natural;
             begin
-                Take (M, 6, Start_Value);
+                Take (M.Pending (M.Pending_Top), 6, Start_Value);
                 To_Integer (M.Data, Start_Value, Start, Result);
                 Drop (M.Data, Start_Value);
 
@@ -821,8 +821,8 @@ begin
         when Concat_Res_Op =>
             --  ConcatenateResTemplate (Source1, Source2, Result): both bodies,
             --  then one end tag with a zero checksum.
-            Take (M, 1, A);
-            Take (M, 2, B);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 2, B);
             Convert (M.Data, A, Buffer_Kind, Result);
             Convert (M.Data, B, Buffer_Kind, Result);
 
@@ -866,14 +866,14 @@ begin
             Store_Copy (M, 3, Item, Result);
 
         when To_Integer_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             Convert (M.Data, A, Integer_Kind, Result);
             Item := A;
             A := Uninitialized_Value;
             Store_Copy (M, 2, Item, Result);
 
         when To_Buffer_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             Convert (M.Data, A, Buffer_Kind, Result);
             Item := A;
             A := Uninitialized_Value;
@@ -881,7 +881,7 @@ begin
 
         when Name_Op =>
             Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
-            Take (M, 2, A);
+            Take (M.Pending (M.Pending_Top), 2, A);
             Own (M.Data, A, Result);
 
             if Result = Ok then
@@ -931,8 +931,8 @@ begin
         when Region_Op =>
             --  OperationRegion (Name, Space, Offset, Length).
             Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
-            Take (M, 3, A);
-            Take (M, 4, B);
+            Take (M.Pending (M.Pending_Top), 3, A);
+            Take (M.Pending (M.Pending_Top), 4, B);
             To_Integer (M.Data, A, Left, Result);
             To_Integer (M.Data, B, Right, Result);
 
@@ -945,7 +945,7 @@ begin
         when Data_Region_Op =>
             --  DataTableRegion (Name, Signature, OEMID, OEMTableID).
             Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
-            Take (M, 2, A);
+            Take (M.Pending (M.Pending_Top), 2, A);
 
             if Result = Ok then
                 Declare_Table_Region (A, Path);
@@ -954,7 +954,7 @@ begin
             Produces := False;
 
         when Bank_Field_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
@@ -971,12 +971,12 @@ begin
 
         when Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op | Create_DWord_Field_Op
            | Create_QWord_Field_Op | Create_Field_Op =>
-            Take (M, 1, A);
-            Take (M, 2, B);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Take (M.Pending (M.Pending_Top), 2, B);
             To_Integer (M.Data, B, Left, Result);
 
             if Op = Create_Field_Op then
-                Take (M, 3, C);
+                Take (M.Pending (M.Pending_Top), 3, C);
                 To_Integer (M.Data, C, Right, Result);
                 Path_Of (M, M.Pending (M.Pending_Top).Operands (4), Path, Result);
             else
@@ -1001,7 +1001,7 @@ begin
             Produces := False;
 
         when Buffer_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
@@ -1009,7 +1009,7 @@ begin
             end if;
 
         when Var_Package_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok and then Left > Word (Natural'Last) then
@@ -1021,8 +1021,10 @@ begin
 
                 if Done then
                     --  Now collect the elements, like Package.
-                    Pop_Pending (M);
-                    Push_Pending (M, (Kind => Package_Build, Op => Var_Package_Op, Built => Object,
+                    Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+                    Push_Pending
+                        (M.Pending, M.Pending_Top,
+                         (Kind => Package_Build, Op => Var_Package_Op, Built => Object,
                                       Extent => Extent, others => <>), Result);
                     Drop (M.Data, A);
                     return;
@@ -1032,10 +1034,10 @@ begin
             end if;
 
         when If_Op | While_Op =>
-            Take (M, 1, A);
+            Take (M.Pending (M.Pending_Top), 1, A);
             To_Integer (M.Data, A, Left, Result);
             Drop (M.Data, A);
-            Pop_Pending (M);
+            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
 
             if Result /= Ok then
                 return;
@@ -1068,8 +1070,8 @@ begin
             return;
 
         when Return_Op =>
-            Take (M, 1, A);
-            Pop_Pending (M);
+            Take (M.Pending (M.Pending_Top), 1, A);
+            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
             Return_From (M, A, Result);
             return;
 
@@ -1082,7 +1084,7 @@ begin
 
         when Fatal_Op =>
             --  Fatal (Type, Code, Argument): reported, then execution goes on.
-            Take (M, 3, A);
+            Take (M.Pending (M.Pending_Top), 3, A);
             To_Integer (M.Data, A, Right, Result);
 
             if Result = Ok then
@@ -1100,10 +1102,10 @@ begin
     Drop (M.Data, A);
     Drop (M.Data, B);
     Drop (M.Data, C);
-    Pop_Pending (M);
+    Pop_Pending (M.Data, M.Pending, M.Pending_Top);
 
     if Result = Ok and then Produces then
-        Push_Result (M, Item);
+        Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
     else
         Drop (M.Data, Item);
     end if;

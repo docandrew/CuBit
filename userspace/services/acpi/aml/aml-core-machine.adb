@@ -1027,99 +1027,118 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Results
     ---------------------------------------------------------------------------
 
+    --  The routines below take only the parts of the machine they change,
+    --  and say which pending operators they leave as they were, so callers
+    --  keep every other fact about the machine.
+
     --  Hands a finished value to whatever is waiting for it: the top pending
-    --  operator of this frame, else (at the outermost level) the
-    --  evaluation's result; a statement's own value is dropped.
-    procedure Push_Result (M : in out Machine; Item : in out Value)
-        with Pre  => Valid (M)
-                     and then (M.Pending_Top <= Pending_Base (M)
-                               or else M.Pending (M.Pending_Top).Kind = Package_Build
-                               or else M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed),
-             Post => Valid (M) and then Item = Uninitialized_Value
+    --  operator above Base, else (Outermost) the evaluation's result; a
+    --  statement's own value is dropped.
+    procedure Push_Result
+        (D         : in out Data_State;
+         Final     : in out Value;
+         Pending   : in out Pending_Stack;
+         Top       : Pending_Index;
+         Base      : Pending_Index;
+         Outermost : Boolean;
+         Item      : in out Value)
+        with Pre  => Data_Valid (D) and then Stack_Valid (Pending, Top)
+                     and then (Top <= Base or else Has_Room (Pending, Top)),
+             Post => Data_Valid (D) and then Stack_Valid (Pending, Top) and then Item = Uninitialized_Value
+                     and then (for all I in 1 .. Top =>
+                                   (if I < Top or else Top <= Base then Pending (I) = Pending'Old (I)))
+                     and then (if Top > 0 then Pending (Top).Kind = Pending'Old (Top).Kind
+                                   and then Pending (Top).Called = Pending'Old (Top).Called)
     is
-        Top : Pending_Index;
         Old : Value;
     begin
-        if M.Pending_Top <= Pending_Base (M) then
-            if M.Frame_Top = 0 then
-                Old := M.Final;
-                M.Final := Uninitialized_Value;
-                Drop (M.Data, Old);
-                M.Final := Item;
+        if Top <= Base then
+            if Outermost then
+                Old := Final;
+                Final := Item;
                 Item := Uninitialized_Value;
+                Drop (D, Old);
             else
-                Drop (M.Data, Item);
+                Drop (D, Item);
             end if;
 
             return;
         end if;
 
-        Top := M.Pending_Top;
-
-        if M.Pending (Top).Kind = Package_Build then
-            if M.Pending (Top).Built /= No_Object
-              and then M.Pending (Top).Filled < Pool.Element_Count (M.Data.Objects, M.Pending (Top).Built)
+        if Pending (Top).Kind = Package_Build then
+            if Pending (Top).Built /= No_Object
+              and then Pending (Top).Filled < Pool.Element_Count (D.Objects, Pending (Top).Built)
             then
-                Pool.Put_Element (M.Data.Objects, M.Pending (Top).Built, M.Pending (Top).Filled, Item);
+                Pool.Put_Element (D.Objects, Pending (Top).Built, Pending (Top).Filled, Item);
             else
-                Drop (M.Data, Item);
+                Drop (D, Item);
             end if;
 
-            if M.Pending (Top).Filled < Natural'Last then
-                M.Pending (Top).Filled := M.Pending (Top).Filled + 1;
+            if Pending (Top).Filled < Natural'Last then
+                Pending (Top).Filled := Pending (Top).Filled + 1;
             end if;
         else
-            M.Pending (Top).Operands (M.Pending (Top).Collected + 1) := Item;
-            M.Pending (Top).Collected := M.Pending (Top).Collected + 1;
+            Pending (Top).Operands (Pending (Top).Collected + 1) := Item;
+            Pending (Top).Collected := Pending (Top).Collected + 1;
             Item := Uninitialized_Value;
         end if;
     end Push_Result;
 
-    --  Starts a pending operator above the current top.
-    procedure Push_Pending (M : in out Machine; Item : Pending_Operator; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then (M.Pending_Top <= Pending_Base (M)
-                               or else M.Pending (M.Pending_Top).Kind = Package_Build
-                               or else M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed),
-             Post => Valid (M)
+    --  Starts a pending operator above the current top. A new operator has
+    --  not started any method call.
+    procedure Push_Pending
+        (Pending : in out Pending_Stack;
+         Top     : in out Pending_Index;
+         Item    : Pending_Operator;
+         Result  : in out Status)
+        with Pre  => Stack_Valid (Pending, Top) and then Has_Room (Pending, Top) and then not Item.Called,
+             Post => Stack_Valid (Pending, Top)
+                     and then Top >= Top'Old and then Top <= Top'Old + 1
+                     and then (if Top = Top'Old + 1 then Pending (Top) = Item)
+                     and then (for all I in 1 .. Top'Old => Pending (I) = Pending'Old (I))
     is
     begin
-        if M.Pending_Top = Pending_Depth then
+        if Top = Pending_Depth then
             Result := AML_Method_Limit;
             return;
         end if;
 
-        M.Pending_Top := M.Pending_Top + 1;
-        M.Pending (M.Pending_Top) := Item;
+        Top := Top + 1;
+        Pending (Top) := Item;
     end Push_Pending;
 
-    --  Drops a pending operator's operands and removes it.
-    procedure Pop_Pending (M : in out Machine)
-        with Pre  => Valid (M) and then M.Pending_Top > 0,
-             Post => Valid (M) and then M.Pending_Top = M.Pending_Top'Old - 1
+    --  Drops the top pending operator's operands and removes it.
+    procedure Pop_Pending (D : in out Data_State; Pending : in out Pending_Stack; Top : in out Pending_Index)
+        with Pre  => Data_Valid (D) and then Stack_Valid (Pending, Top) and then Top > 0,
+             Post => Data_Valid (D) and then Stack_Valid (Pending, Top) and then Top = Top'Old - 1
+                     and then (for all I in 1 .. Top => Pending (I) = Pending'Old (I))
     is
-        Top : constant Pending_Index := M.Pending_Top;
         Item : Value;
     begin
         for I in Operand_Slot loop
-            Item := M.Pending (Top).Operands (I);
-            M.Pending (Top).Operands (I) := Uninitialized_Value;
-            Drop (M.Data, Item);
+            pragma Loop_Invariant (Data_Valid (D));
+            Item := Pending (Top).Operands (I);
+            Pending (Top).Operands (I) := Uninitialized_Value;
+            Drop (D, Item);
         end loop;
 
-        Item := (Kind => Package_Kind, Object => M.Pending (Top).Built, others => <>);
-        Drop (M.Data, Item);
-        M.Pending (Top) := (others => <>);
-        M.Pending_Top := Top - 1;
+        Item := (Kind => Package_Kind, Object => Pending (Top).Built, others => <>);
+        Drop (D, Item);
+        Pending (Top) := (others => <>);
+        Top := Top - 1;
     end Pop_Pending;
 
-    --  Takes operand I of the top pending operator out of it.
-    procedure Take (M : in out Machine; I : Operand_Slot; Item : out Value)
-        with Pre => M.Pending_Top > 0
+    --  Takes operand I out of a pending operator.
+    procedure Take (Operator : in out Pending_Operator; I : Operand_Slot; Item : out Value)
+        with Post => Operator.Kind = Operator'Old.Kind and then Operator.Called = Operator'Old.Called
+                     and then Operator.Collected = Operator'Old.Collected
+                     and then Operator.Needed = Operator'Old.Needed
+                     and then Operator.Op = Operator'Old.Op
+                     and then Operator.Extent = Operator'Old.Extent
     is
     begin
-        Item := M.Pending (M.Pending_Top).Operands (I);
-        M.Pending (M.Pending_Top).Operands (I) := Uninitialized_Value;
+        Item := Operator.Operands (I);
+        Operator.Operands (I) := Uninitialized_Value;
     end Take;
 
     ---------------------------------------------------------------------------
@@ -1152,12 +1171,14 @@ package body AML.Core.Machine with SPARK_Mode is
         Removed : Boolean;
     begin
         for I in Arg_Number loop
+            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top);
             Item := M.Frames (Top).Args (I);
             M.Frames (Top).Args (I) := Uninitialized_Value;
             Drop (M.Data, Item);
         end loop;
 
         for I in Local_Number loop
+            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top);
             Item := M.Frames (Top).Locals (I);
             M.Frames (Top).Locals (I) := Uninitialized_Value;
             Drop (M.Data, Item);
@@ -1165,6 +1186,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if M.Frames (Top).Temporary then
             for Step in 1 .. Node_Count loop
+                pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top);
                 Names.Remove_Newest (M.Data.Space, Head, Item, Removed);
                 exit when not Removed;
                 Drop (M.Data, Item);
@@ -1174,7 +1196,7 @@ package body AML.Core.Machine with SPARK_Mode is
         --  Blocks and pending operators left by an abrupt exit.
         while M.Pending_Top > M.Frames (Top).Pending_Base loop
             pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top);
-            Pop_Pending (M);
+            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
         end loop;
 
         M.Block_Top := Natural'Min (M.Block_Top, M.Frames (Top).Block_Base);
@@ -1228,7 +1250,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         for I in 1 .. M.Pending (Top).Needed loop
             exit when I > Max_Args;
-            Take (M, I, Callee.Args (I - 1));
+            Take (M.Pending (M.Pending_Top), I, Callee.Args (I - 1));
         end loop;
 
         if M.Next_Owner < Names.Owner_Tag'Last then
@@ -1259,17 +1281,20 @@ package body AML.Core.Machine with SPARK_Mode is
 
         Pop_Frame (M);
 
-        if M.Pending_Top > Pending_Base (M)
+        --  The caller's invocation is now on top: it is done. Its result goes
+        --  straight to what was waiting for it.
+        if M.Pending_Top > 0
           and then M.Pending (M.Pending_Top).Kind = Invocation
           and then M.Pending (M.Pending_Top).Called
-          and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed
         then
+            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+
             if Item.Kind = Uninitialized then
                 --  A method that returns nothing yields Integer 0.
                 Item := Integer_Value (0);
             end if;
 
-            Push_Result (M, Item);
+            Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
         else
             --  Module-level code finishing.
             Drop (M.Data, Item);
@@ -1449,17 +1474,17 @@ package body AML.Core.Machine with SPARK_Mode is
 
             if Held.Kind = Method_Kind and then Held.Object /= No_Object then
                 Push_Pending
-                    (M,
+                    (M.Pending, M.Pending_Top,
                      (Kind   => Invocation,
                       Needed => Operand_Count (M.Data.Objects.Records (Held.Object).A and Method_Arg_Mask),
                       Method => Node,
                       others => <>),
-                     Result);
+                      Result);
             else
                 Read_Node (M.Data, Node, Item, Result);
 
                 if Result = Ok then
-                    Push_Result (M, Item);
+                    Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
                 end if;
             end if;
 
@@ -1542,8 +1567,10 @@ package body AML.Core.Machine with SPARK_Mode is
                 Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
 
                 if Result = Ok then
-                    Push_Pending (M, (Kind => Operator, Op => Buffer_Op, Needed => 1, Extent => Extent, others => <>),
-                                  Result);
+                    Push_Pending
+                        (M.Pending, M.Pending_Top,
+                         (Kind => Operator, Op => Buffer_Op, Needed => 1, Extent => Extent, others => <>),
+                         Result);
                 end if;
 
                 return;
@@ -1566,7 +1593,9 @@ package body AML.Core.Machine with SPARK_Mode is
                     return;
                 end if;
 
-                Push_Pending (M, (Kind => Package_Build, Op => Package_Op, Built => Object, Extent => Extent,
+                Push_Pending
+                    (M.Pending, M.Pending_Top,
+                     (Kind => Package_Build, Op => Package_Op, Built => Object, Extent => Extent,
                                   others => <>), Result);
 
                 if Result /= Ok then
@@ -1581,7 +1610,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if Result = Ok then
                     Push_Pending
-                        (M, (Kind => Operator, Op => Var_Package_Op, Needed => 1, Extent => Extent, others => <>),
+                        (M.Pending, M.Pending_Top,
+                         (Kind => Operator, Op => Var_Package_Op, Needed => 1, Extent => Extent, others => <>),
                          Result);
                 end if;
 
@@ -1590,7 +1620,8 @@ package body AML.Core.Machine with SPARK_Mode is
             when others =>
                 if Signatures (Op).Form = Expression then
                     Push_Pending
-                        (M, (Kind => Operator, Op => Op, Needed => Signatures (Op).Count, others => <>), Result);
+                        (M.Pending, M.Pending_Top,
+                         (Kind => Operator, Op => Op, Needed => Signatures (Op).Count, others => <>), Result);
                 else
                     Result := (if Signatures (Op).Form = Structured then AML_Operand_Type else Not_Implemented);
                     M.Fault := Op;
@@ -1600,7 +1631,7 @@ package body AML.Core.Machine with SPARK_Mode is
         end case;
 
         if Result = Ok then
-            Push_Result (M, Item);
+            Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
         else
             Drop (M.Data, Item);
         end if;
@@ -1666,7 +1697,7 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Push_Result (M, Item);
+        Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
     end Begin_Target;
 
     ---------------------------------------------------------------------------
@@ -1723,7 +1754,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if Result = Ok then
                     Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
-                    Push_Result (M, Item);
+                    Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
                 end if;
 
             when Byte_Data | Word_Data | DWord_Data =>
@@ -1733,7 +1764,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if Result = Ok then
                     Item := Integer_Value (Number);
-                    Push_Result (M, Item);
+                    Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
                 end if;
         end case;
     end Read_Operand;
@@ -1759,7 +1790,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Resolve (M, Path, Node);
                 Item := (if Node = No_Node then Uninitialized_Value
                          else (Kind => Reference_Kind, Node => Node, others => <>));
-                Push_Result (M, Item);
+                Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
             end if;
         else
             Begin_Term (M, Result);
@@ -1858,14 +1889,14 @@ package body AML.Core.Machine with SPARK_Mode is
                 Item := (Kind => Package_Kind, Object => M.Pending (Top).Built, others => <>);
                 M.Pending (Top).Built := No_Object;
                 M.Position := Code_Cursor'Min (Code_Cursor'Last, M.Pending (Top).Extent.Last + 1);
-                Pop_Pending (M);
-                Push_Result (M, Item);
+                Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+                Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
 
             when Invocation =>
                 if M.Pending (Top).Called then
-                    Take (M, 1, Item);
-                    Pop_Pending (M);
-                    Push_Result (M, Item);
+                    Take (M.Pending (M.Pending_Top), 1, Item);
+                    Pop_Pending (M.Data, M.Pending, M.Pending_Top);
+                    Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
                 else
                     Call (M, Result);
                 end if;
@@ -1891,7 +1922,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         while M.Pending_Top > 0 loop
             pragma Loop_Invariant (Valid (M) and then M.Frame_Top = 0);
-            Pop_Pending (M);
+            Pop_Pending (M.Data, M.Pending, M.Pending_Top);
         end loop;
 
         M.Block_Top := 0;
@@ -2161,7 +2192,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Item := M.Final;
         M.Final := Uninitialized_Value;
         Drop (M.Data, Item);
-        Push_Pending (M, Call_Of, Result);
+        Push_Pending (M.Pending, M.Pending_Top, Call_Of, Result);
 
         if Result = Ok then
             Run (M, Fuel, Result);
