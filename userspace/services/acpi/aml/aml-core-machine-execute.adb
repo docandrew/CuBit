@@ -790,10 +790,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         B := Uninitialized_Value;
 
         if Result = Ok then
+            --  An Integer's size is the integer width in bytes (ACPICA
+            --  AcpiExOpcode_1A_0T_1R, AcpiGbl_IntegerByteWidth).
             if Is_Bytes (A) then
                 Item := Integer_Value (Word (Byte_Length (D, A)));
             elsif A.Kind = Package_Kind then
                 Item := Integer_Value (Word (Element_Count (D, A)));
+            elsif A.Kind = Integer_Kind then
+                Item := Integer_Value (Word (Width_Bits (D) / Bits_Per_Byte));
             else
                 Result := AML_Operand_Type;
             end if;
