@@ -50,6 +50,7 @@ is
     procedure Declare_Unit (Path : Text.Name_Path; Bits : Text.Field_Bits)
         with Pre => Valid (M), Post => Valid (M)
     is
+        Site : Declaration_Site;
         Object : Object_Index;
         Done   : Boolean;
         Item   : Value;
@@ -61,17 +62,21 @@ is
             return;
         end if;
 
-        M.Data.Objects.Records (Object).A := Bit;
-        M.Data.Objects.Records (Object).B := Word (Bits);
-        M.Data.Objects.Records (Object).C := Packed_Flags (Current, Form);
-        M.Data.Objects.Records (Object).N1 := First;
-        M.Data.Objects.Records (Object).N2 := Second;
-        M.Data.Objects.Records (Object).Held := Integer_Value (Bank);
+        Pool.Describe
+            (M.Data.Objects, Object,
+             (A    => Bit,
+              B    => Word (Bits),
+              C    => Packed_Flags (Current, Form),
+              N1   => First,
+              N2   => Second,
+              Held => Integer_Value (Bank),
+              others => <>));
         Item := (Kind => Field_Unit_Kind, Object => Object, others => <>);
+        Locate (M, Path, Site);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Declare_Object (M, Path, Item, Result);
+        Declare_At (M.Data, M.Slots (M.Frame_Top), Site, Item, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Declare_Unit;
 

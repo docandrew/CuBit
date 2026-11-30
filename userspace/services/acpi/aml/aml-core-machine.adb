@@ -504,37 +504,51 @@ package body AML.Core.Machine with SPARK_Mode is
         Segment := Text.Segment (M.Data.Code.Data, Path, Path.Count);
     end Resolve_Parent;
 
-    --  Adds Segment under Parent, holding Item (whose reference it takes).
-    --  In a method the node joins the frame's chain of created nodes, owned
-    --  by Owner. Takes only the data and the frame's slots.
+    --  Where a declaration goes: the resolved parent and last segment, and
+    --  whether a method is running (its frame then owns the new node).
+    type Declaration_Site is record
+        Parent    : Node_Index      := No_Node;
+        Segment   : Name_Segment;
+        In_Method : Boolean         := False;
+        Owner     : Names.Owner_Tag := Names.No_Owner;
+    end record;
+
+    --  Resolves Path for a declaration. Reads the machine only.
+    procedure Locate (M : Machine; Path : Text.Name_Path; Site : out Declaration_Site) is
+    begin
+        Resolve_Parent (M, Path, Site.Parent, Site.Segment);
+        Site.In_Method := M.Frame_Top > 0;
+        Site.Owner := (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner);
+    end Locate;
+
+    --  Adds the node Site names, holding Item (whose reference it takes); in
+    --  a method it joins the frame's chain of created nodes. Takes only the
+    --  data and the frame's slots, so callers keep every other fact.
     procedure Declare_At
-        (D         : in out Data_State;
-         Slots     : in out Frame_Slots;
-         In_Method : Boolean;
-         Owner     : Names.Owner_Tag;
-         Parent    : Node_Index;
-         Segment   : Name_Segment;
-         Item      : in out Value;
-         Result    : in out Status)
+        (D      : in out Data_State;
+         Slots  : in out Frame_Slots;
+         Site   : Declaration_Site;
+         Item   : in out Value;
+         Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D) and then Item = Uninitialized_Value
     is
         Added : Names.Add_Status;
-        Head  : Node_Index := (if In_Method then Slots.Owned else No_Node);
+        Head  : Node_Index := (if Site.In_Method then Slots.Owned else No_Node);
     begin
-        if Parent = No_Node then
+        if Site.Parent = No_Node then
             Result := Not_Found;
             Drop (D, Item);
             return;
         end if;
 
-        Names.Add (D.Space, Parent, Segment, Item, Owner, Head, Added);
+        Names.Add (D.Space, Site.Parent, Site.Segment, Item, Site.Owner, Head, Added);
 
         case Added is
             when Names.Added =>
                 --  The node holds the reference now.
                 Item := Uninitialized_Value;
 
-                if In_Method then
+                if Site.In_Method then
                     Slots.Owned := Head;
                 end if;
 
@@ -547,24 +561,6 @@ package body AML.Core.Machine with SPARK_Mode is
                 Drop (D, Item);
         end case;
     end Declare_At;
-
-    --  Declares Path, holding Item (whose reference it takes), owned by the
-    --  current frame or table. No contract, so proof sees through it: only
-    --  the data and the frame's slots change.
-    procedure Declare_Object (M : in out Machine; Path : Text.Name_Path; Item : in out Value; Result : in out Status) is
-        Parent  : Node_Index;
-        Segment : Name_Segment;
-    begin
-        Resolve_Parent (M, Path, Parent, Segment);
-        pragma Warnings
-            (GNATprove, Off, "* is set by * but not used after the call",
-             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Declare_At
-            (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0,
-             (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner), Parent, Segment, Item,
-             Result);
-        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-    end Declare_Object;
 
     ---------------------------------------------------------------------------
     --  Buffer fields: Target = the buffer, A = first bit, B = bit count.
@@ -1660,9 +1656,60 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Starting terms
     ---------------------------------------------------------------------------
 
-    --  Reads a TermArg at Position: pushes its value, or starts its
-    --  operator or method call.
-    procedure Begin_Term (M : in out Machine; Result : in out Status)
+    --  A term that starts with a NameString: a method call or a named object's value.
+    procedure Begin_Name_Term (M : in out Machine; Result : in out Status)
+        with Pre  => Valid (M)
+                     and then (M.Pending_Top <= Pending_Base (M)
+                               or else M.Pending (M.Pending_Top).Kind = Package_Build
+                               or else M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed),
+             Post => Valid (M)
+    is
+        Item   : Value;
+        Path   : Text.Name_Path;
+        Node   : Node_Index;
+        Held   : Value;
+    begin
+        Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
+
+        if Result /= Ok then
+            return;
+        end if;
+
+        Resolve (M, Path, Node);
+
+        if Node = No_Node then
+            Result := Not_Found;
+            return;
+        end if;
+
+        Held := Names.Value_Of (M.Data.Space, Node);
+
+        if Held.Kind = Method_Kind and then Held.Object /= No_Object then
+            Push_Pending
+                (M.Pending, M.Pending_Top,
+                 (Kind   => Invocation,
+                  Needed => Operand_Count (M.Data.Objects.Records (Held.Object).A and Method_Arg_Mask),
+                  Method => Node,
+                  others => <>),
+                  Result);
+        else
+            Read_Node (M.Data, Node, Item, Result);
+
+            if Result = Ok then
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            end if;
+        end if;
+
+        return;
+    end Begin_Name_Term;
+
+    --  A term that starts with an opcode: a constant, a Local or Arg, or the
+    --  start of an operator.
+    procedure Begin_Opcode_Term (M : in out Machine; Result : in out Status)
         with Pre  => Valid (M)
                      and then (M.Pending_Top <= Pending_Base (M)
                                or else M.Pending (M.Pending_Top).Kind = Package_Build
@@ -1674,55 +1721,11 @@ package body AML.Core.Machine with SPARK_Mode is
         Status : Text.Read_Status;
         Item   : Value;
         Number : Word;
-        Path   : Text.Name_Path;
-        Node   : Node_Index;
-        Held   : Value;
         Extent : Code_Span;
         Count  : Word := 0;
         Object : Object_Index;
         Done   : Boolean;
     begin
-        if Text.In_Span (M.Position, M.Span) and then Text.Starts_Name (M.Data.Code.Data (M.Position))
-          and then M.Data.Code.Data (M.Position) /= 0
-        then
-            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
-
-            if Result /= Ok then
-                return;
-            end if;
-
-            Resolve (M, Path, Node);
-
-            if Node = No_Node then
-                Result := Not_Found;
-                return;
-            end if;
-
-            Held := Names.Value_Of (M.Data.Space, Node);
-
-            if Held.Kind = Method_Kind and then Held.Object /= No_Object then
-                Push_Pending
-                    (M.Pending, M.Pending_Top,
-                     (Kind   => Invocation,
-                      Needed => Operand_Count (M.Data.Objects.Records (Held.Object).A and Method_Arg_Mask),
-                      Method => Node,
-                      others => <>),
-                      Result);
-            else
-                Read_Node (M.Data, Node, Item, Result);
-
-                if Result = Ok then
-                    pragma Warnings
-                        (GNATprove, Off, "* is set by * but not used after the call",
-                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Push_Result (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
-                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                end if;
-            end if;
-
-            return;
-        end if;
-
         Text.Read_Opcode (M.Data.Code.Data, M.Position, M.Span, Op, Next, Status);
 
         if Status /= Text.Read then
@@ -1878,6 +1881,25 @@ package body AML.Core.Machine with SPARK_Mode is
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Drop (M.Data, Item);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+    end Begin_Opcode_Term;
+
+    --  Reads a TermArg at Position: pushes its value, or starts its
+    --  operator or method call.
+    procedure Begin_Term (M : in out Machine; Result : in out Status)
+        with Pre  => Valid (M)
+                     and then (M.Pending_Top <= Pending_Base (M)
+                               or else M.Pending (M.Pending_Top).Kind = Package_Build
+                               or else M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed),
+             Post => Valid (M)
+    is
+    begin
+        if Text.In_Span (M.Position, M.Span) and then Text.Starts_Name (M.Data.Code.Data (M.Position))
+          and then M.Data.Code.Data (M.Position) /= 0
+        then
+            Begin_Name_Term (M, Result);
+        else
+            Begin_Opcode_Term (M, Result);
         end if;
     end Begin_Term;
 
@@ -2365,12 +2387,15 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        D.Objects.Records (Object).A :=
-            Word (Signature (1)) or Interfaces.Shift_Left (Word (Signature (2)), 8)
-            or Interfaces.Shift_Left (Word (Signature (3)), 16) or Interfaces.Shift_Left (Word (Signature (4)), 24);
-        D.Objects.Records (Object).B := Word (Span.First);
-        D.Objects.Records (Object).C := (if Span.Last >= Span.First then Word (Span.Last - Span.First + 1) else 0);
-        D.Objects.Records (Object).Target := D.Tables;
+        Pool.Describe
+            (D.Objects, Object,
+             (A      => Word (Signature (1)) or Interfaces.Shift_Left (Word (Signature (2)), 8)
+                        or Interfaces.Shift_Left (Word (Signature (3)), 16)
+                        or Interfaces.Shift_Left (Word (Signature (4)), 24),
+              B      => Word (Span.First),
+              C      => (if Span.Last >= Span.First then Word (Span.Last - Span.First + 1) else 0),
+              Target => D.Tables,
+              others => <>));
         D.Tables := Object;
     end Register_Table;
 

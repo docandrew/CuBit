@@ -46,13 +46,15 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
          Result : in out Status)
         with Pre => Valid (M), Post => Valid (M)
     is
+        Site : Declaration_Site;
         Item : Value := (Kind => Kind, Object => Object, others => <>);
         Node : Node_Index;
     begin
+        Locate (M, Path, Site);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Declare_Object (M, Path, Item, Result);
+        Declare_At (M.Data, M.Slots (M.Frame_Top), Site, Item, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if Result /= Ok then
@@ -118,8 +120,13 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
     Flags  : Word := 0;
     Data   : Word;
     Object : Object_Index;
+    --  A Processor's ProcID and PblkLen, or a PowerResource's SystemLevel
+    --  (with no third datum).
+    First_Datum : Word;
+    Third_Datum : Word := 0;
     Done   : Boolean;
     Item   : Value;
+    Site     : Declaration_Site;
 begin
     if Text.In_Span (M.Position, M.Span) and then M.Data.Code.Data (M.Position) /= 0
       and then Text.Starts_Name (M.Data.Code.Data (M.Position))
@@ -199,13 +206,15 @@ begin
                 return;
             end if;
 
-            M.Data.Objects.Records (Object).A := Flags;
-            M.Data.Objects.Records (Object).Code := (First => M.Position, Last => Extent.Last);
+            Pool.Describe
+                (M.Data.Objects, Object,
+                 (A => Flags, Code => (First => M.Position, Last => Extent.Last), others => <>));
             Item := (Kind => Method_Kind, Object => Object, others => <>);
+            Locate (M, Path, Site);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Declare_Object (M, Path, Item, Result);
+            Declare_At (M.Data, M.Slots (M.Frame_Top), Site, Item, Result);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
 
@@ -254,15 +263,14 @@ begin
 
             --  Processor: ProcID, PblkAddr, PblkLen. PowerResource:
             --  SystemLevel, ResourceOrder.
-            Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Data, Result);
-            M.Data.Objects.Records (Object).A := Data;
+            Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, First_Datum, Result);
             Read_Data (M.Data.Code.Data, M.Span, M.Position, (if Op = Processor_Op then 4 else 2), Data, Result);
-            M.Data.Objects.Records (Object).B := Data;
 
             if Op = Processor_Op then
-                Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Data, Result);
-                M.Data.Objects.Records (Object).C := Data;
+                Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Third_Datum, Result);
             end if;
+
+            Pool.Describe (M.Data.Objects, Object, (A => First_Datum, B => Data, C => Third_Datum, others => <>));
 
             Declare_Scope (M, (if Op = Processor_Op then Processor_Kind else Power_Resource_Kind), Path,
                            Object, Extent, Result);

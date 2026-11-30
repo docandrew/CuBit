@@ -141,6 +141,21 @@ package body AML.Core.Objects with SPARK_Mode is
     --  Ownership
     ---------------------------------------------------------------------------
 
+    procedure Describe (P : in out Pool; Object : Object_Id; Facts : Description) is
+    begin
+        P.Records (Object) :=
+            (P.Records (Object) with delta
+                A      => Facts.A,
+                B      => Facts.B,
+                C      => Facts.C,
+                N1     => Facts.N1,
+                N2     => Facts.N2,
+                Target => Facts.Target,
+                Class  => Facts.Class,
+                Held   => Facts.Held,
+                Code   => Facts.Code);
+    end Describe;
+
     procedure Retain (Refs : in out Count_Array; Item : Value) is
     begin
         if Is_Pooled (Item) and then Refs (Item.Object) < Ref_Count'Last then

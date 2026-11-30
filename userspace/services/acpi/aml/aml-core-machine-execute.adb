@@ -247,9 +247,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             return;
         end if;
 
-        D.Objects.Records (Object).Class := Class;
-        D.Objects.Records (Object).Target := Source.Object;
-        D.Objects.Records (Object).A := Index;
+        Pool.Describe (D.Objects, Object, (Class => Class, Target => Source.Object, A => Index, others => <>));
         Source := Uninitialized_Value;
         Item := (Kind => Reference_Kind, Object => Object, others => <>);
     end New_Reference;
@@ -387,13 +385,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     --  Declares a buffer field over Buffer at bit First, Count bits long.
     procedure Create_Field
-        (M      : in out Machine;
+        (D      : in out Data_State;
+         Slots  : in out Frame_Slots;
+         Site   : Declaration_Site;
          Buffer : in out Value;
          First  : Word;
          Count  : Word;
-         Path   : Text.Name_Path;
          Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Object : Object_Index;
         Done   : Boolean;
@@ -401,91 +400,99 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     begin
         if Buffer.Kind /= Buffer_Kind or else Buffer.Object = No_Object then
             Result := AML_Operand_Type;
-            Drop (M.Data, Buffer);
+            Drop (D, Buffer);
             return;
         end if;
 
         if Count = 0 or else First > Word (Natural'Last) or else Count > Word (Natural'Last) - First
-          or else First + Count > Word (Byte_Length (M.Data, Buffer)) * Bits_Per_Byte
+          or else First + Count > Word (Byte_Length (D, Buffer)) * Bits_Per_Byte
         then
             Result := AML_Buffer_Limit;
-            Drop (M.Data, Buffer);
+            Drop (D, Buffer);
             return;
         end if;
 
-        Pool.Create (M.Data.Objects, Buffer_Field_Kind, Object, Done);
+        Pool.Create (D.Objects, Buffer_Field_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
-            Drop (M.Data, Buffer);
+            Drop (D, Buffer);
             return;
         end if;
 
-        M.Data.Objects.Records (Object).Target := Buffer.Object;
-        M.Data.Objects.Records (Object).A := First;
-        M.Data.Objects.Records (Object).B := Count;
+        Pool.Describe (D.Objects, Object, (Target => Buffer.Object, A => First, B => Count, others => <>));
         Buffer := Uninitialized_Value;
         Item := (Kind => Buffer_Field_Kind, Object => Object, others => <>);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Declare_Object (M, Path, Item, Result);
+        Declare_At (D, Slots, Site, Item, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Create_Field;
 
     --  Declares a region object of Space at Base, Length bytes long.
-    procedure Declare_Region (Space : Byte; Base, Length : Word; Path : Text.Name_Path)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Declare_Region
+        (D            : in out Data_State;
+         Slots        : in out Frame_Slots;
+         Site         : Declaration_Site;
+         Space        : Byte;
+         Base, Length : Word;
+         Result       : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Object : Object_Index;
         Done   : Boolean;
         Item   : Value;
     begin
-        Pool.Create (M.Data.Objects, Region_Kind, Object, Done);
+        Pool.Create (D.Objects, Region_Kind, Object, Done);
 
         if not Done then
             Result := No_Memory;
             return;
         end if;
 
-        M.Data.Objects.Records (Object).A := Word (Space);
-        M.Data.Objects.Records (Object).B := Base;
-        M.Data.Objects.Records (Object).C := Length;
+        Pool.Describe (D.Objects, Object, (A => Word (Space), B => Base, C => Length, others => <>));
         Item := (Kind => Region_Kind, Object => Object, others => <>);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Declare_Object (M, Path, Item, Result);
+        Declare_At (D, Slots, Site, Item, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Declare_Region;
 
     --  The loaded table whose signature is the first four bytes of
     --  Signature, as a DataTableRegion over the table's bytes.
-    procedure Declare_Table_Region (Signature : Value; Path : Text.Name_Path)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Declare_Table_Region
+        (D         : in out Data_State;
+         Slots     : in out Frame_Slots;
+         Site      : Declaration_Site;
+         Signature : Value;
+         Result    : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Wanted : Word := 0;
-        Table  : Object_Index := M.Data.Tables;
+        Table  : Object_Index := D.Tables;
     begin
-        if not Is_Bytes (Signature) or else Byte_Length (M.Data, Signature) < Signature_Length then
+        if not Is_Bytes (Signature) or else Byte_Length (D, Signature) < Signature_Length then
             Result := AML_Operand_Type;
             return;
         end if;
 
         for I in reverse 0 .. Signature_Length - 1 loop
-            Wanted := Interfaces.Shift_Left (Wanted, 8) or Word (Byte_Of (M.Data, Signature, I));
+            Wanted := Interfaces.Shift_Left (Wanted, 8) or Word (Byte_Of (D, Signature, I));
         end loop;
 
         for Step in 1 .. Object_Count loop
             exit when Table = No_Object;
 
-            if M.Data.Objects.Records (Table).A = Wanted then
+            if D.Objects.Records (Table).A = Wanted then
                 Declare_Region
-                    (Data_Table_Space, M.Data.Objects.Records (Table).B, M.Data.Objects.Records (Table).C, Path);
+                    (D, Slots, Site, Data_Table_Space, D.Objects.Records (Table).B, D.Objects.Records (Table).C,
+                     Result);
                 return;
             end if;
 
-            Table := M.Data.Objects.Records (Table).Target;
+            Table := D.Objects.Records (Table).Target;
         end loop;
 
         Result := Not_Found;
@@ -666,8 +673,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                     Pool.Create (M.Data.Objects, Reference_Kind, Object, Done);
 
                     if Done then
-                        M.Data.Objects.Records (Object).Class := Pool.Value_Reference;
-                        M.Data.Objects.Records (Object).Held := C;
+                        Pool.Describe
+                            (M.Data.Objects, Object, (Class => Pool.Value_Reference, Held => C, others => <>));
                         C := Uninitialized_Value;
                         Item := (Kind => Reference_Kind, Object => Object, others => <>);
                     else
@@ -923,6 +930,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Alias_Op,
              Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
     is
+        Site : Declaration_Site;
         Path : Text.Name_Path;
         Node : Node_Index;
     begin
@@ -936,7 +944,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             else
                 Path_Of (M, M.Pending (M.Pending_Top).Operands (2), Path, Result);
                 A := (Kind => Alias_Kind, Node => Node, others => <>);
-                Declare_Object (M, Path, A, Result);
+                Locate (M, Path, Site);
+                Declare_At (M.Data, M.Slots (M.Frame_Top), Site, A, Result);
             end if;
         end if;
 
@@ -948,6 +957,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Mutex_Op | Event_Op,
              Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
     is
+        Site : Declaration_Site;
         Path   : Text.Name_Path;
         Object : Object_Index;
         Done   : Boolean;
@@ -960,11 +970,13 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         elsif Result = Ok then
             --  Mutex: A = sync level.
             if Op = Mutex_Op then
-                M.Data.Objects.Records (Object).A := M.Pending (M.Pending_Top).Operands (2).Number;
+                Pool.Describe
+                    (M.Data.Objects, Object, (A => M.Pending (M.Pending_Top).Operands (2).Number, others => <>));
             end if;
 
             A := (Kind => (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object => Object, others => <>);
-            Declare_Object (M, Path, A, Result);
+            Locate (M, Path, Site);
+            Declare_At (M.Data, M.Slots (M.Frame_Top), Site, A, Result);
         end if;
 
         Produces := False;
@@ -975,6 +987,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Region_Op,
              Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
     is
+        Site : Declaration_Site;
         Left  : Word;
         Right : Word;
         Path  : Text.Name_Path;
@@ -987,7 +1000,10 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         To_Integer (M.Data, B, Right, Result);
 
         if Result = Ok then
-            Declare_Region (Byte (M.Pending (M.Pending_Top).Operands (2).Number and 16#FF#), Left, Right, Path);
+            Locate (M, Path, Site);
+            Declare_Region
+                (M.Data, M.Slots (M.Frame_Top), Site, Byte (M.Pending (M.Pending_Top).Operands (2).Number and 16#FF#),
+                 Left, Right, Result);
         end if;
 
         Produces := False;
@@ -1017,6 +1033,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Produces := False;
     end Do_Bank_Field;
 
+    Site     : Declaration_Site;
 begin
     case Op is
         when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op
@@ -1129,7 +1146,8 @@ begin
             Own (M.Data, A, Result);
 
             if Result = Ok then
-                Declare_Object (M, Path, A, Result);
+                Locate (M, Path, Site);
+                Declare_At (M.Data, M.Slots (M.Frame_Top), Site, A, Result);
             end if;
 
             Produces := False;
@@ -1152,7 +1170,8 @@ begin
             Take (M.Pending (M.Pending_Top), 2, A);
 
             if Result = Ok then
-                Declare_Table_Region (A, Path);
+                Locate (M, Path, Site);
+                Declare_Table_Region (M.Data, M.Slots (M.Frame_Top), Site, A, Result);
             end if;
 
             Produces := False;
@@ -1186,7 +1205,8 @@ begin
             end if;
 
             if Result = Ok then
-                Create_Field (M, A, Left, Right, Path, Result);
+                Locate (M, Path, Site);
+                Create_Field (M.Data, M.Slots (M.Frame_Top), Site, A, Left, Right, Result);
             end if;
 
             Produces := False;

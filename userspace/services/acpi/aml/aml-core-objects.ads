@@ -147,6 +147,22 @@ package AML.Core.Objects with SPARK_Mode is
     --  so a caller keeps every other fact about its pool.
     procedure Retain (Refs : in out Count_Array; Item : Value);
 
+    --  What a non-payload object says about itself, beyond its kind; each
+    --  kind's use of the fields is documented where the kind is created.
+    type Description is record
+        A, B, C : Word            := 0;
+        N1, N2  : Node_Index      := No_Node;
+        Target  : Object_Index    := No_Object;
+        Class   : Reference_Class := Named_Reference;
+        Held    : Value           := Uninitialized_Value;
+        Code    : Code_Span       := Empty_Span;
+    end record;
+
+    --  Fills in a fresh object's description in one update, so a caller
+    --  keeps the pool's invariant without reasoning field by field.
+    procedure Describe (P : in out Pool; Object : Object_Id; Facts : Description)
+        with Pre => Valid (P), Post => Valid (P);
+
     --  Drops the holder's reference, freeing the object (and dropping what
     --  its payload held) if it was the last. Item becomes Uninitialized, so
     --  a holder cannot give the same reference up twice.
