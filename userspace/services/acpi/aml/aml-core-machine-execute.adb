@@ -34,7 +34,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Take_Op;
 
     --  Stores a copy of Item to the operand at Slot (a Target), keeping Item.
-    procedure Store_Copy (D : in out Data_State; Slots : in out Frame_Slots; Slot : Operand_Slot; Item : Value)
+    procedure Store_Copy (D : in out Data_State; Slots : in out Slot_Stack; Slot : Operand_Slot; Item : Value)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Target : constant Value := Ops (Slot);
@@ -49,7 +49,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Store_To (D, Slots, Ctx.In_Method, Target, Copy, Result);
+        Store_To (D, Slots, Ctx.Frame, Target, Copy, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Store_Copy;
 
@@ -362,7 +362,12 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     --  DerefOf: the value a reference refers to; a String names the object
     --  by path (ACPI 6.5, 19.6.30), resolved from the current scope.
-    procedure Dereference (D : in out Data_State; Ref : Value; Item : out Value; Result : in out Status)
+    procedure Dereference
+        (D      : in out Data_State;
+         Slots  : Slot_Stack;
+         Ref    : Value;
+         Item   : out Value;
+         Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Object : constant Object_Index := Ref.Object;
@@ -438,9 +443,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                     Read_Node (D, D.Objects.Records (Object).N1, Item, Result);
                 end if;
 
-            when Pool.Value_Reference =>
-                Item := D.Objects.Records (Object).Held;
-                Pool.Retain (D.Objects.Refs, Item);
+            when Pool.Slot_Reference =>
+                Read_Slot (D, Slots, Object, Item, Result);
         end case;
     end Dereference;
 
@@ -448,7 +452,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     --  it finally names, following aliases and references as ACPICA does
     --  (AcpiExResolveMultiple). An Index into a Buffer or String is a Buffer
     --  Field; an empty package element, a scope and anything unknown are 0.
-    function Type_Of (D : Data_State; Slots : Frame_Slots; In_Method : Boolean; Target : Value) return Word is
+    function Type_Of (D : Data_State; Slots : Slot_Stack; Frame : Frame_Index; Target : Value) return Word is
         Item   : Value := Uninitialized_Value;
         Ref    : Object_Index;
         Holder : Object_Index;
@@ -461,13 +465,13 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                 end if;
 
             when Local_Slot =>
-                if In_Method and then Target.Number <= Word (Local_Number'Last) then
-                    Item := Slots.Locals (Local_Number (Target.Number));
+                if Frame > 0 and then Target.Number <= Word (Local_Number'Last) then
+                    Item := Slots (Frame).Locals (Local_Number (Target.Number));
                 end if;
 
             when Arg_Slot =>
-                if In_Method and then Target.Number <= Word (Arg_Number'Last) then
-                    Item := Slots.Args (Arg_Number (Target.Number));
+                if Frame > 0 and then Target.Number <= Word (Arg_Number'Last) then
+                    Item := Slots (Frame).Args (Arg_Number (Target.Number));
                 end if;
 
             when others =>
@@ -490,8 +494,22 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                         exit when D.Objects.Records (Ref).N1 = No_Node;
                         Item := Names.Value_Of (D.Space, D.Objects.Records (Ref).N1);
 
-                    when Pool.Value_Reference =>
-                        Item := D.Objects.Records (Ref).Held;
+                    when Pool.Slot_Reference =>
+                        declare
+                            Live     : Boolean;
+                            Frame_Of : Frame_Index;
+                            Is_Arg   : Boolean;
+                            Number   : Natural;
+                        begin
+                            Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Number);
+
+                            if not Live then
+                                return 0;
+                            end if;
+
+                            Item := (if Is_Arg then Slots (Frame_Of).Args (Number)
+                                     else Slots (Frame_Of).Locals (Number));
+                        end;
 
                     when Pool.Element_Reference =>
                         Holder := D.Objects.Records (Ref).Target;
@@ -682,7 +700,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     Produces : Boolean := True;   --  whether the operator yields a value
     Else_Extent : Code_Span;
     --  Integer arithmetic and bitwise operators; Divide stores remainder and quotient.
-    procedure Do_Arithmetic (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Arithmetic (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D)
                      and then Op in Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op |
                         NAnd_Op | Or_Op | NOr_Op | XOr_Op | Mod_Op | Divide_Op,
@@ -717,7 +735,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Arithmetic;
 
     --  CopyObject (Source, Destination): a deep copy, replacing the target's type.
-    procedure Do_Copy_Object (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Copy_Object (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Copy_Object_Op,
              Post => Data_Valid (D)
     is
@@ -734,7 +752,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             A := Uninitialized_Value;
             Drop (D, C);
         else
-            Store_To (D, Slots, Ctx.In_Method, B, A, Result);
+            Store_To (D, Slots, Ctx.Frame, B, A, Result);
         end if;
     end Do_Copy_Object;
 
@@ -760,13 +778,13 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Logical;
 
     --  SizeOf: bytes of a String or Buffer, elements of a Package.
-    procedure Do_Size_Of (Op : Opcode; D : in out Data_State; Slots : Frame_Slots)
+    procedure Do_Size_Of (Op : Opcode; D : in out Data_State; Slots : Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Size_Of_Op,
              Post => Data_Valid (D)
     is
     begin
         B := Ops (1);
-        Read_Target (D, Slots, Ctx.In_Method, B, A, Result);
+        Read_Target (D, Slots, Ctx.Frame, B, A, Result);
         B := Uninitialized_Value;
 
         if Result = Ok then
@@ -781,7 +799,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Size_Of;
 
     --  Index (Source, Index, Result): a reference to one byte or element.
-    procedure Do_Index (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Index (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Index_Op,
              Post => Data_Valid (D)
     is
@@ -813,7 +831,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Index;
 
     --  RefOf and CondRefOf: a reference to a named object, Local or Arg.
-    procedure Do_Ref_Of (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Ref_Of (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Ref_Of_Op | Cond_Ref_Of_Op,
              Post => Data_Valid (D)
     is
@@ -834,17 +852,23 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                 Item := Uninitialized_Value;
 
             when Local_Slot | Arg_Slot =>
-                --  RefOf (LocalX/ArgX): a reference to the object the
-                --  Local or Arg holds now.
-                Read_Target (D, Slots, Ctx.In_Method, A, C, Result);
-
-                if Result = Ok then
+                --  RefOf (LocalX/ArgX): a reference to the Local or Arg itself,
+                --  initialized or not, in this call (ACPICA's method data node).
+                if not Ctx.In_Method
+                  or else A.Number > Word (if A.Kind = Local_Slot then Local_Number'Last else Arg_Number'Last)
+                then
+                    Result := AML_Operand_Type;
+                else
                     Pool.Create (D.Objects, Reference_Kind, Object, Done);
 
                     if Done then
                         Pool.Describe
-                            (D.Objects, Object, (Class => Pool.Value_Reference, Held => C, others => <>));
-                        C := Uninitialized_Value;
+                            (D.Objects, Object,
+                             (Class  => Pool.Slot_Reference,
+                              A      => (if A.Kind = Arg_Slot then Arg_Slot_Base + A.Number else A.Number),
+                              B      => Word (Ctx.Frame),
+                              C      => Word (Slots (Ctx.Frame).Owner),
+                              others => <>));
                         Item := (Kind => Reference_Kind, Object => Object, others => <>);
                     else
                         Result := No_Memory;
@@ -870,7 +894,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Ref_Of;
 
     --  ToHexString and ToDecimalString.
-    procedure Do_Format_Integer (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Format_Integer (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D)
                      and then Op in To_Hex_String_Op | To_Decimal_String_Op,
              Post => Data_Valid (D)
@@ -907,7 +931,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Format_Integer;
 
     --  ToString (Buffer, Length).
-    procedure Do_To_String (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_To_String (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in To_String_Op,
              Post => Data_Valid (D)
     is
@@ -927,7 +951,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_To_String;
 
     --  Mid (Source, Index, Length, Result).
-    procedure Do_Mid (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Mid (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Mid_Op,
              Post => Data_Valid (D)
     is
@@ -956,7 +980,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Mid;
 
     --  FromBCD and ToBCD.
-    procedure Do_BCD (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_BCD (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in From_BCD_Op | To_BCD_Op,
              Post => Data_Valid (D)
     is
@@ -1042,7 +1066,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Match;
 
     --  ConcatenateResTemplate: two resource templates joined with one end tag.
-    procedure Do_Concat_Res (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Concat_Res (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Concat_Res_Op,
              Post => Data_Valid (D)
     is
@@ -1095,7 +1119,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Concat_Res;
 
     --  Alias (Source, Name).
-    procedure Do_Alias (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Alias (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Alias_Op,
              Post => Data_Valid (D)
     is
@@ -1114,7 +1138,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                 Path_Of (D, Ctx, Ops (2), Path, Result);
                 A := (Kind => Alias_Kind, Node => Node, others => <>);
                 Locate (D, Ctx, Path, Site);
-                Declare_At (D, Slots, Site, A, Result);
+                Declare_At (D, Slots (Ctx.Frame), Site, A, Result);
             end if;
         end if;
 
@@ -1122,7 +1146,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Alias;
 
     --  Mutex and Event declarations.
-    procedure Do_Sync_Object (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Sync_Object (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Mutex_Op | Event_Op,
              Post => Data_Valid (D)
     is
@@ -1145,14 +1169,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
             A := (Kind => (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object => Object, others => <>);
             Locate (D, Ctx, Path, Site);
-            Declare_At (D, Slots, Site, A, Result);
+            Declare_At (D, Slots (Ctx.Frame), Site, A, Result);
         end if;
 
         Produces := False;
     end Do_Sync_Object;
 
     --  OperationRegion (Name, Space, Offset, Length).
-    procedure Do_Region (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Region (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Region_Op,
              Post => Data_Valid (D)
     is
@@ -1171,7 +1195,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         if Result = Ok then
             Locate (D, Ctx, Path, Site);
             Declare_Region
-                (D, Slots, Site, Byte (Ops (2).Number and 16#FF#),
+                (D, Slots (Ctx.Frame), Site, Byte (Ops (2).Number and 16#FF#),
                  Left, Right, Result);
         end if;
 
@@ -1203,7 +1227,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Bank_Field;
 
     --  Not, Find_Set_Left, Find_Set_Right.
-    procedure Do_Not (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Not (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Not_Op | Find_Set_Left_Op | Find_Set_Right_Op,
              Post => Data_Valid (D)
     is
@@ -1220,14 +1244,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Not;
 
     --  Increment, Decrement.
-    procedure Do_Increment (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Increment (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Increment_Op | Decrement_Op,
              Post => Data_Valid (D)
     is
         Left : Word;
     begin
         B := Ops (1);
-        Read_Target (D, Slots, Ctx.In_Method, B, A, Result);
+        Read_Target (D, Slots, Ctx.Frame, B, A, Result);
         B := Uninitialized_Value;
         To_Integer (D, A, Left, Result);
 
@@ -1239,7 +1263,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Increment;
 
     --  Store.
-    procedure Do_Store (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Store (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Store_Op,
              Post => Data_Valid (D)
     is
@@ -1248,7 +1272,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Item := A;
         Pool.Retain (D.Objects.Refs, Item);
         B := Ops (2);
-        Store_To (D, Slots, Ctx.In_Method, B, A, Result);
+        Store_To (D, Slots, Ctx.Frame, B, A, Result);
         B := Uninitialized_Value;
     end Do_Store;
 
@@ -1270,7 +1294,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_LEqual;
 
     --  Concat.
-    procedure Do_Concat (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Concat (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Concat_Op,
              Post => Data_Valid (D)
     is
@@ -1281,18 +1305,18 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Store_Copy (D, Slots, 3, Item);
     end Do_Concat;
 
-    --  Deref_Of.
-    procedure Do_Deref_Of (Op : Opcode; D : in out Data_State)
+    --  DerefOf.
+    procedure Do_Deref_Of (Op : Opcode; D : in out Data_State; Slots : Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Deref_Of_Op,
              Post => Data_Valid (D)
     is
     begin
         Take_Op (1, A);
-        Dereference (D, A, Item, Result);
+        Dereference (D, Slots, A, Item, Result);
     end Do_Deref_Of;
 
     --  To_Integer.
-    procedure Do_To_Integer (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_To_Integer (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in To_Integer_Op,
              Post => Data_Valid (D)
     is
@@ -1305,7 +1329,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_To_Integer;
 
     --  To_Buffer.
-    procedure Do_To_Buffer (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_To_Buffer (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in To_Buffer_Op,
              Post => Data_Valid (D)
     is
@@ -1318,7 +1342,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_To_Buffer;
 
     --  Name.
-    procedure Do_Name (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Name (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Name_Op,
              Post => Data_Valid (D)
     is
@@ -1331,14 +1355,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         if Result = Ok then
             Locate (D, Ctx, Path, Site);
-            Declare_At (D, Slots, Site, A, Result);
+            Declare_At (D, Slots (Ctx.Frame), Site, A, Result);
         end if;
 
         Produces := False;
     end Do_Name;
 
     --  Data_Region.
-    procedure Do_Data_Region (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Data_Region (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D) and then Op in Data_Region_Op,
              Post => Data_Valid (D)
     is
@@ -1351,14 +1375,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         if Result = Ok then
             Locate (D, Ctx, Path, Site);
-            Declare_Table_Region (D, Slots, Site, A, Result);
+            Declare_Table_Region (D, Slots (Ctx.Frame), Site, A, Result);
         end if;
 
         Produces := False;
     end Do_Data_Region;
 
     --  Create_Bit_Field, Create_Byte_Field, Create_Word_Field, Create_DWord_Field, Create_QWord_Field, Create_Field.
-    procedure Do_Create_Bit_Field (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+    procedure Do_Create_Bit_Field (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
         with Pre  => Data_Valid (D)
                      and then Op in Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op |
                                     Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op,
@@ -1394,7 +1418,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         if Result = Ok then
             Locate (D, Ctx, Path, Site);
-            Create_Field (D, Slots, Site, A, Left, Right, Op = Create_Field_Op, Result);
+            Create_Field (D, Slots (Ctx.Frame), Site, A, Left, Right, Op = Create_Field_Op, Result);
         end if;
 
         Produces := False;
@@ -1425,23 +1449,23 @@ begin
     case Op is
         when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op
            | NOr_Op | XOr_Op | Mod_Op | Divide_Op =>
-            Do_Arithmetic (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Arithmetic (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Not_Op | Find_Set_Left_Op | Find_Set_Right_Op =>
-            Do_Not (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Not (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Increment_Op | Decrement_Op =>
-            Do_Increment (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Increment (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Store_Op =>
-            Do_Store (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Store (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Copy_Object_Op =>
-            Do_Copy_Object (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Copy_Object (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when LAnd_Op | LOr_Op | LNot_Op =>
@@ -1453,43 +1477,43 @@ begin
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Concat_Op =>
-            Do_Concat (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Concat (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Size_Of_Op =>
-            Do_Size_Of (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Size_Of (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Index_Op =>
-            Do_Index (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Index (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Deref_Of_Op =>
-            Do_Deref_Of (Op, M.Data);
+            Do_Deref_Of (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Ref_Of_Op | Cond_Ref_Of_Op =>
-            Do_Ref_Of (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Ref_Of (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Object_Type_Op =>
-            Item := Integer_Value (Type_Of (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, Ops (1)));
+            Item := Integer_Value (Type_Of (M.Data, M.Slots, M.Frame_Top, Ops (1)));
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_Hex_String_Op | To_Decimal_String_Op =>
-            Do_Format_Integer (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Format_Integer (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_String_Op =>
-            Do_To_String (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_To_String (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Mid_Op =>
-            Do_Mid (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Mid (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when From_BCD_Op | To_BCD_Op =>
-            Do_BCD (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_BCD (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Match_Op =>
@@ -1497,27 +1521,27 @@ begin
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Concat_Res_Op =>
-            Do_Concat_Res (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Concat_Res (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_Integer_Op =>
-            Do_To_Integer (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_To_Integer (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when To_Buffer_Op =>
-            Do_To_Buffer (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_To_Buffer (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Name_Op =>
-            Do_Name (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Name (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Alias_Op =>
-            Do_Alias (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Alias (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Mutex_Op | Event_Op =>
-            Do_Sync_Object (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Sync_Object (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when External_Op =>
@@ -1525,11 +1549,11 @@ begin
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Region_Op =>
-            Do_Region (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Region (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Data_Region_Op =>
-            Do_Data_Region (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Data_Region (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Bank_Field_Op =>
@@ -1537,7 +1561,7 @@ begin
 
         when Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op | Create_DWord_Field_Op
            | Create_QWord_Field_Op | Create_Field_Op =>
-            Do_Create_Bit_Field (Op, M.Data, M.Slots (M.Frame_Top));
+            Do_Create_Bit_Field (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Buffer_Op =>

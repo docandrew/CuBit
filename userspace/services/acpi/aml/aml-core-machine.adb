@@ -75,6 +75,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Span      : Code_Span       := Empty_Span;
         Scope     : Node_Id         := Names.Root;
         In_Method : Boolean         := False;
+        Frame     : Frame_Index     := 0;
         Owner     : Names.Owner_Tag := Names.No_Owner;
     end record;
 
@@ -82,6 +83,7 @@ package body AML.Core.Machine with SPARK_Mode is
         (Span      => M.Span,
          Scope     => Current_Scope (M),
          In_Method => M.Frame_Top > 0,
+         Frame     => M.Frame_Top,
          Owner     => (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner));
 
     --  X as a Natural, or Limit if X is Limit or more: an AML-supplied
@@ -1008,15 +1010,134 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Show_Debug;
 
+    --  A Slot_Reference's A: Locals 0 .. 7, Args 16 + 0 .. 6.
+    Arg_Slot_Base : constant Word := 16;
+
+    --  Where a Slot_Reference points, if the call it was made in is still
+    --  running (its frame's slots carry the same call tag); otherwise Live
+    --  is False and the reference names nothing.
+    procedure Locate_Slot
+        (D        : Data_State;
+         Slots    : Slot_Stack;
+         Ref      : Object_Id;
+         Live     : out Boolean;
+         Frame_Of : out Frame_Index;
+         Is_Arg   : out Boolean;
+         Number   : out Natural)
+    is
+        Code  : constant Word := D.Objects.Records (Ref).A;
+        Frame : constant Word := D.Objects.Records (Ref).B;
+        Tag   : constant Word := D.Objects.Records (Ref).C;
+    begin
+        Live := False;
+        Frame_Of := 0;
+        Is_Arg := Code >= Arg_Slot_Base;
+        Number := 0;
+
+        if Frame = 0 or else Frame > Word (Call_Depth) then
+            return;
+        end if;
+
+        Frame_Of := Frame_Index (Frame);
+
+        if (Is_Arg and then Code - Arg_Slot_Base > Word (Arg_Number'Last))
+          or else (not Is_Arg and then Code > Word (Local_Number'Last))
+        then
+            return;
+        end if;
+
+        Number := Natural (if Is_Arg then Code - Arg_Slot_Base else Code);
+        Live := Slots (Frame_Of).Owner /= Names.No_Owner and then Word (Slots (Frame_Of).Owner) = Tag;
+    end Locate_Slot;
+
+    --  The value a Slot_Reference's slot holds, owned by the caller.
+    procedure Read_Slot
+        (D      : in out Data_State;
+         Slots  : Slot_Stack;
+         Ref    : Object_Id;
+         Item   : out Value;
+         Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Live     : Boolean;
+        Frame_Of : Frame_Index;
+        Is_Arg   : Boolean;
+        Number   : Natural;
+    begin
+        Item := Uninitialized_Value;
+        Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Number);
+
+        if not Live then
+            Result := AML_Operand_Type;
+            return;
+        end if;
+
+        Item := (if Is_Arg then Slots (Frame_Of).Args (Number) else Slots (Frame_Of).Locals (Number));
+
+        if Item.Kind = Uninitialized then
+            Result := (if Is_Arg then AML_Uninitialized_Arg else AML_Uninitialized_Local);
+            Item := Uninitialized_Value;
+        else
+            Pool.Retain (D.Objects.Refs, Item);
+        end if;
+    end Read_Slot;
+
+    --  Stores Source (whose reference this takes) into a Slot_Reference's
+    --  slot, as storing into that Local or Arg directly would.
+    procedure Write_Slot
+        (D      : in out Data_State;
+         Slots  : in out Slot_Stack;
+         Ref    : Object_Id;
+         Source : in out Value;
+         Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
+    is
+        Work     : Value := Source;
+        Old      : Value;
+        Live     : Boolean;
+        Frame_Of : Frame_Index;
+        Is_Arg   : Boolean;
+        Number   : Natural;
+    begin
+        Source := Uninitialized_Value;
+        Locate_Slot (D, Slots, Ref, Live, Frame_Of, Is_Arg, Number);
+
+        if not Live then
+            Result := AML_Operand_Type;
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, Work);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            return;
+        end if;
+
+        Own (D, Work, Result);
+
+        if Is_Arg then
+            Old := Slots (Frame_Of).Args (Number);
+            Slots (Frame_Of).Args (Number) := Work;
+        else
+            Old := Slots (Frame_Of).Locals (Number);
+            Slots (Frame_Of).Locals (Number) := Work;
+        end if;
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (D, Old);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    end Write_Slot;
+
     --  Stores Source into a Target operand, taking over its reference. Each
     --  branch gives the reference up exactly once.
     procedure Store_To
-        (D         : in out Data_State;
-         Slots     : in out Frame_Slots;
-         In_Method : Boolean;
-         Target    : Value;
-         Source    : in out Value;
-         Result    : in out Status)
+        (D      : in out Data_State;
+         Slots  : in out Slot_Stack;
+         Frame  : Frame_Index;
+         Target : Value;
+         Source : in out Value;
+         Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
     is
         Work   : Value := Source;
@@ -1045,7 +1166,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             when Local_Slot | Arg_Slot =>
-                if not In_Method
+                if Frame = 0
                   or else Target.Number > Word (if Target.Kind = Local_Slot then Local_Number'Last else Arg_Number'Last)
                 then
                     Result := AML_Operand_Type;
@@ -1059,14 +1180,16 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 --  An Arg holding a RefOf reference is stored through, unconverted;
                 --  a Local is simply overwritten (ACPICA AcpiDsStoreObjectToLocal).
-                if Target.Kind = Arg_Slot and then Slots.Args (Arg_Number (Target.Number)).Kind = Reference_Kind then
-                    Ref := Slots.Args (Arg_Number (Target.Number)).Object;
+                if Target.Kind = Arg_Slot
+                  and then Slots (Frame).Args (Arg_Number (Target.Number)).Kind = Reference_Kind
+                then
+                    Ref := Slots (Frame).Args (Arg_Number (Target.Number)).Object;
 
-                    if Ref = No_Object and then Slots.Args (Arg_Number (Target.Number)).Node /= No_Node then
+                    if Ref = No_Object and then Slots (Frame).Args (Arg_Number (Target.Number)).Node /= No_Node then
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Store_Unconverted (D, Slots.Args (Arg_Number (Target.Number)).Node, Work, Result);
+                        Store_Unconverted (D, Slots (Frame).Args (Arg_Number (Target.Number)).Node, Work, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         return;
                     elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Named_Reference
@@ -1078,14 +1201,11 @@ package body AML.Core.Machine with SPARK_Mode is
                         Store_Unconverted (D, D.Objects.Records (Ref).N1, Work, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         return;
-                    elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Value_Reference then
-                        Own (D, Work, Result);
-                        Old := D.Objects.Records (Ref).Held;
-                        D.Objects.Records (Ref).Held := Work;
+                    elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Slot_Reference then
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Drop (D, Old);
+                        Write_Slot (D, Slots, Ref, Work, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         return;
                     end if;
@@ -1094,11 +1214,11 @@ package body AML.Core.Machine with SPARK_Mode is
                 Own (D, Work, Result);
 
                 if Target.Kind = Local_Slot then
-                    Old := Slots.Locals (Local_Number (Target.Number));
-                    Slots.Locals (Local_Number (Target.Number)) := Work;
+                    Old := Slots (Frame).Locals (Local_Number (Target.Number));
+                    Slots (Frame).Locals (Local_Number (Target.Number)) := Work;
                 else
-                    Old := Slots.Args (Arg_Number (Target.Number));
-                    Slots.Args (Arg_Number (Target.Number)) := Work;
+                    Old := Slots (Frame).Args (Arg_Number (Target.Number));
+                    Slots (Frame).Args (Arg_Number (Target.Number)) := Work;
                 end if;
 
                 pragma Warnings
@@ -1213,15 +1333,12 @@ package body AML.Core.Machine with SPARK_Mode is
                             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         end if;
 
-                    when Pool.Value_Reference =>
-                        --  RefOf (LocalX/ArgX): the reference now holds Source.
-                        Own (D, Work, Result);
-                        Old := D.Objects.Records (Ref).Held;
-                        D.Objects.Records (Ref).Held := Work;
+                    when Pool.Slot_Reference =>
+                        --  RefOf (LocalX/ArgX): the store goes to that Local or Arg.
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Drop (D, Old);
+                        Write_Slot (D, Slots, Ref, Work, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end case;
 
@@ -1237,12 +1354,12 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  The current value a SuperName operand names, owned by the caller.
     procedure Read_Target
-        (D         : in out Data_State;
-         Slots     : Frame_Slots;
-         In_Method : Boolean;
-         Target    : Value;
-         Item      : out Value;
-         Result    : in out Status)
+        (D      : in out Data_State;
+         Slots  : Slot_Stack;
+         Frame  : Frame_Index;
+         Target : Value;
+         Item   : out Value;
+         Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
     begin
@@ -1250,15 +1367,15 @@ package body AML.Core.Machine with SPARK_Mode is
 
         case Target.Kind is
             when Local_Slot | Arg_Slot =>
-                if not In_Method then
+                if Frame = 0 then
                     Result := AML_Operand_Type;
                     return;
                 end if;
 
                 if Target.Kind = Local_Slot and then Target.Number <= Word (Local_Number'Last) then
-                    Item := Slots.Locals (Local_Number (Target.Number));
+                    Item := Slots (Frame).Locals (Local_Number (Target.Number));
                 elsif Target.Kind = Arg_Slot and then Target.Number <= Word (Arg_Number'Last) then
-                    Item := Slots.Args (Arg_Number (Target.Number));
+                    Item := Slots (Frame).Args (Arg_Number (Target.Number));
                 end if;
 
                 if Item.Kind = Uninitialized then
@@ -1559,6 +1676,7 @@ package body AML.Core.Machine with SPARK_Mode is
         --  The invocation, started: its operands are the Args, it waits on
         --  no operands of its own, and it and its frame name each other.
         Take_Args (Invoked, Callee_Slots.Args);
+        Callee_Slots.Owner := Callee.Owner;
         Invoked.Collected := 0;
         Invoked.Needed := 1;
 
@@ -2806,7 +2924,7 @@ package body AML.Core.Machine with SPARK_Mode is
         M.Frame_Top := 1;
         M.Frames (1) := (Owner => M.Next_Owner, Temporary => False, Return_At => M.Position,
                          Return_Span => M.Span, others => <>);
-        M.Slots (1) := (others => <>);
+        M.Slots (1) := (Owner => M.Next_Owner, others => <>);
 
         if M.Next_Owner < Names.Owner_Tag'Last then
             M.Next_Owner := M.Next_Owner + 1;

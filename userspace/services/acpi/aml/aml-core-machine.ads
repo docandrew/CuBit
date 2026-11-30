@@ -160,6 +160,7 @@ package AML.Core.Machine with SPARK_Mode is
         Args   : Arg_Values   := [others => Uninitialized_Value];
         Locals : Local_Values := [others => Uninitialized_Value];
         Owned  : Node_Index   := No_Node;   --  newest node this call created
+        Owner  : Names.Owner_Tag := Names.No_Owner;   --  the call these slots belong to
     end record;
 
     type Frame is record

@@ -45,7 +45,7 @@ package AML.Core.Objects with SPARK_Mode is
         (Named_Reference,     --  RefOf (Name): N1
          Element_Reference,   --  Index (Package, I): Target = package, A = I
          Byte_Reference,      --  Index (Buffer or String, I): Target, A = I
-         Value_Reference);    --  RefOf (Local/Arg): Held
+         Slot_Reference);     --  RefOf (Local/Arg): A = the slot, B = its frame, C = its call's tag
 
     type Byte_Payload is record
         Block  : Heap.Byte_Block := Heap.No_Byte_Block;
