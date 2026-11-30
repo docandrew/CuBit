@@ -210,13 +210,22 @@ package body AML.Core.Objects with SPARK_Mode is
         end loop;
     end Reclaim;
 
-    procedure Release (P : in out Pool; Item : Value) is
+    procedure Drop (P : in out Pool; Item : Value)
+        with Pre  => Valid (P),
+             Post => Valid (P)
+    is
         Dying : Object_Index := No_Object;
     begin
         if Is_Pooled (Item) then
             Decrement (P.Refs, P.Links, Item.Object, Dying);
             Reclaim (P, Dying);
         end if;
+    end Drop;
+
+    procedure Release (P : in out Pool; Item : in out Value) is
+    begin
+        Drop (P, Item);
+        Item := Uninitialized_Value;
     end Release;
 
     ---------------------------------------------------------------------------
@@ -261,13 +270,14 @@ package body AML.Core.Objects with SPARK_Mode is
     function Element_At (P : Pool; Package_Object : Object_Id; Index : Natural) return Value is
         (P.Elements.Data (Heap.First_Element (P.Records (Package_Object).Elements.Block) + Index));
 
-    procedure Put_Element (P : in out Pool; Package_Object : Object_Id; Index : Natural; Item : Value) is
+    procedure Put_Element (P : in out Pool; Package_Object : Object_Id; Index : Natural; Item : in out Value) is
         Slot : constant Heap.Element_Position :=
             Heap.First_Element (P.Records (Package_Object).Elements.Block) + Index;
         Old  : constant Value := P.Elements.Data (Slot);
     begin
         P.Elements.Data (Slot) := Item;
-        Release (P, Old);
+        Item := Uninitialized_Value;
+        Drop (P, Old);
     end Put_Element;
 
 end AML.Core.Objects;

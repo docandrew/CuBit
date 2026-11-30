@@ -16,6 +16,14 @@ with AML_Field_Datums;
 
 separate (AML.Core.Machine)
 package body Fields is
+    --  A holder that gives a value up has its copy cleared (an in out
+    --  parameter, Post Uninitialized) so it can never give the same
+    --  reference up twice. The cleared copy often dies right there; that is
+    --  the point, not an oversight, so only this flow message is silenced.
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
+
 
     package Datums renames AML_Field_Datums;
     package Widths renames ACPI_FADT.Transactions;
@@ -327,7 +335,6 @@ package body Fields is
     is
         Found : Boolean;
     begin
-        Region := (others => <>);
 
         case Form_Of (D.Objects.Records (Field).C) is
             when Index_Field =>

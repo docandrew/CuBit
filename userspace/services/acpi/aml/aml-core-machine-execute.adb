@@ -11,6 +11,14 @@ with AML_BCD;
 
 separate (AML.Core.Machine)
 procedure Execute (M : in out Machine; Result : in out Status) is
+    --  A holder that gives a value up has its copy cleared (an in out
+    --  parameter, Post Uninitialized) so it can never give the same
+    --  reference up twice. The cleared copy often dies right there; that is
+    --  the point, not an oversight, so only this flow message is silenced.
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
+
 
     use type AML_BCD.Conversion_Status;
 
@@ -24,14 +32,15 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         with Pre => Valid (M) and then M.Pending_Top > 0, Post => Valid (M)
     is
         Target : constant Value := M.Pending (M.Pending_Top).Operands (Slot);
+        Copy   : Value := Item;
     begin
         if Target.Kind in No_Target | Uninitialized then
             return;
         end if;
 
         --  The target takes a reference of its own.
-        Pool.Retain (M.Data.Objects.Refs, Item);
-        Store_To (M, Target, Item, Result);
+        Pool.Retain (M.Data.Objects.Refs, Copy);
+        Store_To (M, Target, Copy, Result);
     end Store_Copy;
 
     --  How two values order: less, equal or greater.
@@ -69,7 +78,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
          Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
-        A, B : Word := 0;
+        A, B : Word;
     begin
         Order := 0;
 
@@ -483,7 +492,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     Restart  : constant Code_Cursor := M.Pending (M.Pending_Top).Restart;
     A, B, C  : Value := Uninitialized_Value;
     Item     : Value := Uninitialized_Value;
-    Left     : Word := 0;
+    Left     : Word;
     Right    : Word := 0;
     Path     : Text.Name_Path;
     Node     : Node_Index;
@@ -548,7 +557,6 @@ begin
             Pool.Retain (M.Data.Objects.Refs, Item);
             B := M.Pending (M.Pending_Top).Operands (2);
             Store_To (M, B, A, Result);
-            A := Uninitialized_Value;   --  given up above
             B := Uninitialized_Value;
 
         when Copy_Object_Op =>
@@ -563,10 +571,8 @@ begin
                 Names.Replace (M.Data.Space, B.Node, A, C);
                 A := Uninitialized_Value;
                 Drop (M.Data, C);
-                C := Uninitialized_Value;   --  given up above
             else
                 Store_To (M, B, A, Result);
-                A := Uninitialized_Value;   --  given up above
             end if;
 
         when LAnd_Op | LOr_Op | LNot_Op =>
@@ -786,7 +792,7 @@ begin
 
             declare
                 Start_Value : Value;
-                Start       : Word := 0;
+                Start       : Word;
                 Count       : Natural;
             begin
                 Take (M.Pending (M.Pending_Top), 6, Start_Value);
@@ -890,7 +896,6 @@ begin
 
             if Result = Ok then
                 Declare_Object (M, Path, A, Result);
-                A := Uninitialized_Value;   --  given up above
             end if;
 
             Produces := False;
@@ -907,7 +912,6 @@ begin
                     Path_Of (M, M.Pending (M.Pending_Top).Operands (2), Path, Result);
                     A := (Kind => Alias_Kind, Node => Node, others => <>);
                     Declare_Object (M, Path, A, Result);
-                    A := Uninitialized_Value;   --  given up above
                 end if;
             end if;
 
@@ -927,7 +931,6 @@ begin
 
                 A := (Kind => (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object => Object, others => <>);
                 Declare_Object (M, Path, A, Result);
-                A := Uninitialized_Value;   --  given up above
             end if;
 
             Produces := False;

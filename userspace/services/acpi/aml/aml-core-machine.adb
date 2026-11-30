@@ -13,6 +13,14 @@ with AML_Decode;
 with AML_Integers;
 
 package body AML.Core.Machine with SPARK_Mode is
+    --  A holder that gives a value up has its copy cleared (an in out
+    --  parameter, Post Uninitialized) so it can never give the same
+    --  reference up twice. The cleared copy often dies right there; that is
+    --  the point, not an oversight, so only this flow message is silenced.
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
+
 
     use AML.Exceptions;
 
@@ -73,14 +81,16 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Values
     ---------------------------------------------------------------------------
 
-    --  Gives up a holder's reference to Item; the holder must not use Item
-    --  afterwards.
-    procedure Drop (D : in out Data_State; Item : Value)
-        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    --  Gives up a holder's reference to Item. Item becomes Uninitialized, so
+    --  the same reference cannot be given up twice.
+    procedure Drop (D : in out Data_State; Item : in out Value)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Item = Uninitialized_Value
     is
     begin
         if Is_Pooled (Item) then
             Pool.Release (D.Objects, Item);
+        else
+            Item := Uninitialized_Value;
         end if;
     end Drop;
 
@@ -489,9 +499,9 @@ package body AML.Core.Machine with SPARK_Mode is
     procedure Declare_Object
         (M      : in out Machine;
          Path   : Text.Name_Path;
-         Item   : Value;
+         Item   : in out Value;
          Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+        with Pre => Valid (M), Post => Valid (M) and then Item = Uninitialized_Value
     is
         Parent  : Node_Index;
         Segment : Name_Segment;
@@ -512,6 +522,9 @@ package body AML.Core.Machine with SPARK_Mode is
 
         case Added is
             when Names.Added =>
+                --  The node holds the reference now.
+                Item := Uninitialized_Value;
+
                 if M.Frame_Top > 0 then
                     M.Frames (M.Frame_Top).Owned := Head;
                 end if;
@@ -738,14 +751,17 @@ package body AML.Core.Machine with SPARK_Mode is
     --  overwritten in place, so fields over it stay valid; a buffer field
     --  or field unit is written through; anything else is replaced. Takes
     --  over Source's reference.
-    procedure Store_To_Node (D : in out Data_State; Node : Node_Id; Source : Value; Result : in out Status)
-        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    procedure Store_To_Node (D : in out Data_State; Node : Node_Id; Source : in out Value; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
     is
         Held   : constant Value := Names.Value_Of (D.Space, Node);
         Work   : Value := Source;
         Old    : Value;
         Length : Natural;
     begin
+        --  Work holds the reference now; each branch gives it up once.
+        Source := Uninitialized_Value;
+
         case Held.Kind is
             when Integer_Kind | String_Kind =>
                 Convert (D, Work, Held.Kind, Result);
@@ -855,8 +871,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Stores Source into a Target operand, taking over its reference. Each
     --  branch gives the reference up exactly once.
-    procedure Store_To (M : in out Machine; Target : Value; Source : Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Store_To (M : in out Machine; Target : Value; Source : in out Value; Result : in out Status)
+        with Pre => Valid (M), Post => Valid (M) and then Source = Uninitialized_Value
     is
         Work   : Value := Source;
         Old    : Value;
@@ -864,6 +880,9 @@ package body AML.Core.Machine with SPARK_Mode is
         Index  : Natural;
         Number : Word;
     begin
+        --  Work holds the reference now; each branch gives it up once.
+        Source := Uninitialized_Value;
+
         case Target.Kind is
             when No_Target =>
                 Drop (M.Data, Work);
@@ -1034,10 +1053,10 @@ package body AML.Core.Machine with SPARK_Mode is
          Top       : Pending_Index;
          Base      : Pending_Index;
          Outermost : Boolean;
-         Item      : Value)
+         Item      : in out Value)
         with Pre  => Data_Valid (D) and then Stack_Valid (Pending, Top)
                      and then (Top <= Base or else Has_Room (Pending, Top)),
-             Post => Data_Valid (D) and then Stack_Valid (Pending, Top)
+             Post => Data_Valid (D) and then Stack_Valid (Pending, Top) and then Item = Uninitialized_Value
                      and then (for all I in 1 .. Top =>
                                    (if I < Top or else Top <= Base then Pending (I) = Pending'Old (I)))
                      and then (if Top > 0 then Pending (Top).Kind = Pending'Old (Top).Kind
@@ -1049,6 +1068,7 @@ package body AML.Core.Machine with SPARK_Mode is
             if Outermost then
                 Old := Final;
                 Final := Item;
+                Item := Uninitialized_Value;
                 Drop (D, Old);
             else
                 Drop (D, Item);
@@ -1072,6 +1092,7 @@ package body AML.Core.Machine with SPARK_Mode is
         else
             Pending (Top).Operands (Pending (Top).Collected + 1) := Item;
             Pending (Top).Collected := Pending (Top).Collected + 1;
+            Item := Uninitialized_Value;
         end if;
     end Push_Result;
 
@@ -1261,14 +1282,17 @@ package body AML.Core.Machine with SPARK_Mode is
     end Call;
 
     --  Returns from the top frame with Item.
-    procedure Return_From (M : in out Machine; Item : Value)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Return_From (M : in out Machine; Item : in out Value)
+        with Pre => Valid (M), Post => Valid (M) and then Item = Uninitialized_Value
     is
         --  A method that returns nothing yields Integer 0.
-        Returned : constant Value := (if Item.Kind = Uninitialized then Integer_Value (0) else Item);
+        Returned : Value := (if Item.Kind = Uninitialized then Integer_Value (0) else Item);
     begin
+        --  Returned holds the reference now.
+        Item := Uninitialized_Value;
+
         if M.Frame_Top = 0 then
-            Drop (M.Data, Item);
+            Drop (M.Data, Returned);
             return;
         end if;
 
@@ -1285,9 +1309,18 @@ package body AML.Core.Machine with SPARK_Mode is
                 (M.Data, M.Final, M.Pending, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Returned);
         else
             --  Module-level code finishing.
-            Drop (M.Data, Item);
+            Drop (M.Data, Returned);
         end if;
     end Return_From;
+
+    --  Returns from a method that ends without a Return.
+    procedure Return_Nothing (M : in out Machine)
+        with Pre => Valid (M), Post => Valid (M)
+    is
+        Nothing : Value := Uninitialized_Value;
+    begin
+        Return_From (M, Nothing);
+    end Return_Nothing;
 
     --  Leaves the innermost While, for Break (resume after it) or Continue
     --  (re-test its predicate).
@@ -1431,7 +1464,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Op     : Opcode;
         Next   : Text.Cursor;
         Status : Text.Read_Status;
-        Item   : Value := Uninitialized_Value;
+        Item   : Value;
         Number : Word;
         Path   : Text.Name_Path;
         Node   : Node_Index;
@@ -1632,7 +1665,7 @@ package body AML.Core.Machine with SPARK_Mode is
                      and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
              Post => Valid (M)
     is
-        Item : Value := Uninitialized_Value;
+        Item : Value;
         Path : Text.Name_Path;
         Node : Node_Index;
         Lead : Byte;
@@ -1829,7 +1862,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         case Ending.Kind is
             when Body_Block =>
-                Return_From (M, Uninitialized_Value);
+                Return_Nothing (M);
 
             when While_Block =>
                 M.Position := Ending.Loop_Start;
@@ -1953,7 +1986,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     Begin_Statement (M, Result);
                 end if;
             else
-                Return_From (M, Uninitialized_Value);
+                Return_Nothing (M);
             end if;
         end loop;
 
@@ -1997,12 +2030,13 @@ package body AML.Core.Machine with SPARK_Mode is
             with Pre => Name'Length = 4 and then Valid (M), Post => Valid (M)
         is
             Added : Names.Add_Status;
+            Owned : Value := Held;
         begin
-            Names.Add (M.Data.Space, Names.Root, Segment_Of (Name), Held, Names.No_Owner, Head, Added);
+            Names.Add (M.Data.Space, Names.Root, Segment_Of (Name), Owned, Names.No_Owner, Head, Added);
 
             if Added /= Names.Added then
                 Result := No_Memory;
-                Drop (M.Data, Held);
+                Drop (M.Data, Owned);
             end if;
         end Add;
 
@@ -2164,7 +2198,6 @@ package body AML.Core.Machine with SPARK_Mode is
         Needed  : Operand_Count;
     begin
         Result := Ok;
-        Item := Uninitialized_Value;
 
         if Held.Kind /= Method_Kind or else Held.Object = No_Object then
             Read_Node (M.Data, Node, Item, Result);

@@ -11,6 +11,14 @@ pragma Ada_2022;
 
 separate (AML.Core.Machine)
 package body Formats is
+    --  A holder that gives a value up has its copy cleared (an in out
+    --  parameter, Post Uninitialized) so it can never give the same
+    --  reference up twice. The cleared copy often dies right there; that is
+    --  the point, not an oversight, so only this flow message is silenced.
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
+
 
     Hex_Prefix_Length : constant := 2;   --  "0x"
     Byte_Hex_Digits   : constant := 2;
@@ -152,7 +160,6 @@ package body Formats is
         Position : Natural := 0;
         Wide     : Positive;
     begin
-        Item := Uninitialized_Value;
 
         --  Each byte takes its digits and a comma, but no comma after the last.
         for I in 0 .. Count - 1 loop
@@ -192,7 +199,6 @@ package body Formats is
         From   : constant Pool.Byte_Payload := Payload (D, Source);
         Length : Natural := 0;
     begin
-        Item := Uninitialized_Value;
 
         for I in 0 .. Byte_Length (D, Source) - 1 loop
             exit when I >= Byte_Length (D, Source) or else Word (I) >= Limit or else Byte_Of (D, Source, I) = 0;

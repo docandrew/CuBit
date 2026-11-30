@@ -9,6 +9,14 @@ pragma Ada_2022;
 
 separate (AML.Core.Machine)
 procedure Begin_Statement (M : in out Machine; Result : in out Status) is
+    --  A holder that gives a value up has its copy cleared (an in out
+    --  parameter, Post Uninitialized) so it can never give the same
+    --  reference up twice. The cleared copy often dies right there; that is
+    --  the point, not an oversight, so only this flow message is silenced.
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
+
 
     --  Opens a named scope (Device, Processor, ...) over the rest of its
     --  PkgLength extent.
@@ -40,15 +48,16 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
          Result : in out Status)
         with Pre => Valid (M), Post => Valid (M)
     is
-        Item : constant Value := (Kind => Kind, Object => Object, others => <>);
+        Item : Value := (Kind => Kind, Object => Object, others => <>);
         Node : Node_Index;
     begin
         Declare_Object (M, Path, Item, Result);
 
-        if Result = Ok then
-            Resolve (M, Path, Node);
+        if Result /= Ok then
+            return;
         end if;
 
+        Resolve (M, Path, Node);
         Open_Scope (M, Node, Extent, Result);
     end Declare_Scope;
 
@@ -105,7 +114,7 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
     Path   : Text.Name_Path;
     Node   : Node_Index;
     Flags  : Word := 0;
-    Data   : Word := 0;
+    Data   : Word;
     Object : Object_Index;
     Done   : Boolean;
     Item   : Value;

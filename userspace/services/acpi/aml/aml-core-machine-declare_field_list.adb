@@ -20,6 +20,14 @@ procedure Declare_Field_List
      Extent : Code_Span;
      Result : in out Status)
 is
+    --  A holder that gives a value up has its copy cleared (an in out
+    --  parameter, Post Uninitialized) so it can never give the same
+    --  reference up twice. The cleared copy often dies right there; that is
+    --  the point, not an oversight, so only this flow message is silenced.
+    pragma Warnings
+        (GNATprove, Off, "* is set by * but not used after the call",
+         Reason => "clear-on-give-up ownership: a cleared reference cannot be released twice");
+
     Reserved_Field : constant Byte := 16#00#;
     Access_Field   : constant Byte := 16#01#;
     Connect_Field  : constant Byte := 16#02#;
@@ -73,15 +81,26 @@ is
 
     --  An AccessField or ExtendedAccessField: the access type for the
     --  fields after it.
-    procedure Change_Access (Extra_Bytes : Natural) is
+    --  Skips one byte the field list carries but this interpreter does not
+    --  use.
+    procedure Skip_Byte is
+    begin
+        if not Text.In_Span (M.Position, M.Span) or else M.Position = Code_Cursor'Last then
+            Result := AML_Bad_Opcode;
+        else
+            M.Position := M.Position + 1;
+        end if;
+    end Skip_Byte;
+
+    --  The access type and access attribute of an AccessField, or the first
+    --  two bytes of an ExtendedAccessField (whose access length follows).
+    --  The attribute and length matter only to serial-bus fields
+    --  (Connection), which are not supported.
+    procedure Change_Access is
         Access_Type : Word;
-        Ignored     : Word;
     begin
         Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Access_Type, Result);
-
-        for I in 1 .. Extra_Bytes loop
-            Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Ignored, Result);
-        end loop;
+        Skip_Byte;
 
         Current := (Current and not Access_Type_Mask) or (Access_Type and Access_Type_Mask);
     end Change_Access;
@@ -106,10 +125,11 @@ begin
             Bit := Bit + Word (Bits);
         elsif Lead = Access_Field then
             M.Position := M.Position + 1;
-            Change_Access (1);
+            Change_Access;
         elsif Lead = Extended_Field then
             M.Position := M.Position + 1;
-            Change_Access (2);
+            Change_Access;
+            Skip_Byte;
         elsif Lead = Connect_Field then
             Result := Not_Implemented;
             M.Fault := Field_Op;
