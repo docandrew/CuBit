@@ -63,4 +63,8 @@ package Proof_Sizes with SPARK_Mode is
         with Import, Convention => C, External_Name => "proof_sizes_debug_output", Global => null,
              Always_Terminates;
 
+    procedure Report_Fatal (Kind : AML.Byte; Code : AML.Word; Argument : AML.Word)
+        with Import, Convention => C, External_Name => "proof_sizes_report_fatal", Global => null,
+             Always_Terminates;
+
 end Proof_Sizes;

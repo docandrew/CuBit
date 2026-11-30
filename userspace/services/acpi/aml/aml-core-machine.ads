@@ -29,6 +29,7 @@ pragma Ada_2022;
 with ACPI_FADT.Transactions;
 
 with AML.Core.Code;
+with AML.Exceptions;
 with AML.Opcodes;
 with AML.Core.Objects;
 with AML.Core.Space;
@@ -63,6 +64,10 @@ generic
     --  Where Store (x, Debug) goes: one line of text per store. Passive: it
     --  must return normally and must not re-enter the machine.
     with procedure Debug_Output (Text : String);
+
+    --  Fatal (Type, Code, Argument): the AML asks the platform to handle a
+    --  fatal firmware error. As in ACPICA, execution continues afterwards.
+    with procedure Report_Fatal (Kind : Byte; Code : Word; Argument : Word);
 package AML.Core.Machine with SPARK_Mode is
 
     package Pool  is new AML.Core.Objects;
@@ -75,24 +80,9 @@ package AML.Core.Machine with SPARK_Mode is
     --  Outcomes
     ---------------------------------------------------------------------------
 
-    type Status is
-        (Ok,
-         Malformed_AML,       --  an encoding that does not parse
-         Unsupported,         --  a valid opcode this machine does not run yet
-         Wrong_Operand,       --  an operand of a kind its operator rejects
-         Undefined_Name,      --  a name that resolves to nothing
-         Duplicate_Name,      --  a declaration of a name that exists
-         Uninitialized_Use,   --  reading an unset Local, Arg or element
-         Index_Out_Of_Range,  --  Index, Mid, CreateField past the end
-         Region_Limit,        --  a field access past its region's end
-         Region_Failed,       --  the platform refused or failed an access
-         Divide_By_Zero,
-         Numeric_Overflow,    --  ToBCD/FromBCD out of range
-         Stack_Exhausted,     --  an operand, operator, block or call depth
-         Out_Of_Memory,       --  an object, byte, element or node pool
-         Fuel_Exhausted,      --  the evaluation's step budget ran out
-         Break_Outside_Loop,
-         Fatal_Requested);    --  the AML executed Fatal
+    --  ACPICA's exceptions, so firmware and ASLTS see the codes ACPICA
+    --  reports (AML.Exceptions).
+    subtype Status is AML.Exceptions.Exception_Kind;
 
     ---------------------------------------------------------------------------
     --  State

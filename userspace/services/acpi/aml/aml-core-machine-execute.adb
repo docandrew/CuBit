@@ -76,7 +76,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             if Result = Ok and then Is_Bytes (Left) and then Is_Bytes (Right) then
                 Order := Compare_Bytes (M, Left, Right);
             elsif Result = Ok then
-                Result := Wrong_Operand;
+                Result := AML_Operand_Type;
             end if;
         else
             To_Integer (M, Left, A, Result);
@@ -104,37 +104,28 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     --  Whether Element compares as Operator against Object; an element of
     --  another type, or one Object cannot convert to, does not match.
-    function Element_Matches
+    procedure Element_Matches
         (M        : in out Machine;
          Element  : Value;
          Operator : Word;
-         Object   : Value) return Boolean
-        with Side_Effects, Pre => Valid (M), Post => Valid (M);
-
-    function Element_Matches
-        (M        : in out Machine;
-         Element  : Value;
-         Operator : Word;
-         Object   : Value) return Boolean
+         Object   : Value;
+         Matched  : out Boolean)
+        with Pre => Valid (M), Post => Valid (M)
     is
         Copy    : Value := Object;
         Order   : Integer;
         Outcome : Status := Ok;
-        Matched : Boolean;
     begin
-        if Operator = Match_True then
-            return True;
-        end if;
+        Matched := Operator = Match_True;
 
-        if Element.Kind not in Integer_Kind | String_Kind | Buffer_Kind then
-            return False;
+        if Matched or else Element.Kind not in Integer_Kind | String_Kind | Buffer_Kind then
+            return;
         end if;
 
         Pool.Retain (M.Objects.Refs, Copy);
         Order_Of (M, Element, Copy, Order, Outcome);
         Matched := Outcome = Ok and then Satisfies (Operator, Order);
         Drop (M, Copy);
-        return Matched;
     end Element_Matches;
 
     --  The length of a resource template before its end tag (ACPI 6.5,
@@ -191,7 +182,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Item := Uninitialized_Value;
 
         if Left.Kind not in Integer_Kind | String_Kind | Buffer_Kind then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             return;
         end if;
 
@@ -205,7 +196,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         if Result /= Ok or else not Is_Bytes (Left) or else not Is_Bytes (Right)
           or else Byte_Length (M, Right) > Natural'Last - Byte_Length (M, Left)
         then
-            Result := (if Result = Ok then Out_Of_Memory else Result);
+            Result := (if Result = Ok then No_Memory else Result);
             return;
         end if;
 
@@ -239,7 +230,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Pool.Create (M.Objects, Reference_Kind, Object, Done);
 
         if not Done then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             Drop (M, Source);
             return;
         end if;
@@ -263,13 +254,13 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Item := Uninitialized_Value;
 
         if Ref.Kind /= Reference_Kind then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             return;
         end if;
 
         if Object = No_Object then
             if Ref.Node = No_Node then
-                Result := Wrong_Operand;
+                Result := AML_Operand_Type;
             else
                 Read_Node (M, Ref.Node, Item, Result);
             end if;
@@ -284,14 +275,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         case M.Objects.Records (Object).Class is
             when Pool.Element_Reference =>
                 if Target = No_Object or else Index >= Pool.Element_Count (M.Objects, Target) then
-                    Result := Index_Out_Of_Range;
+                    Result := AML_Package_Limit;
                     return;
                 end if;
 
                 Held := Pool.Element_At (M.Objects, Target, Index);
 
                 if Held.Kind = Uninitialized then
-                    Result := Uninitialized_Use;
+                    Result := AML_Uninitialized_Element;
                 elsif Held.Kind = Reference_Kind and then Held.Object = No_Object and then Held.Node /= No_Node then
                     --  A name kept in a package: its object.
                     Read_Node (M, Held.Node, Item, Result);
@@ -302,7 +293,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
             when Pool.Byte_Reference =>
                 if Target = No_Object or else Index >= Pool.Byte_Length (M.Objects, Target) then
-                    Result := Index_Out_Of_Range;
+                    Result := AML_Buffer_Limit;
                 else
                     Item := Integer_Value
                         (Word (Pool.Byte_At (M.Objects.Bytes.Data, M.Objects.Records (Target).Bytes, Index)));
@@ -310,7 +301,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
             when Pool.Named_Reference =>
                 if M.Objects.Records (Object).N1 = No_Node then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 else
                     Read_Node (M, M.Objects.Records (Object).N1, Item, Result);
                 end if;
@@ -368,7 +359,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Item := Uninitialized_Value;
 
         if Size > Word (Natural'Last) then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             return;
         end if;
 
@@ -402,7 +393,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Node   : Node_Index;
     begin
         if Buffer.Kind /= Buffer_Kind or else Buffer.Object = No_Object then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             Drop (M, Buffer);
             return;
         end if;
@@ -410,7 +401,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         if Count = 0 or else First > Word (Natural'Last) or else Count > Word (Natural'Last) - First
           or else First + Count > Word (Byte_Length (M, Buffer)) * Bits_Per_Byte
         then
-            Result := Index_Out_Of_Range;
+            Result := AML_Buffer_Limit;
             Drop (M, Buffer);
             return;
         end if;
@@ -418,7 +409,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Pool.Create (M.Objects, Buffer_Field_Kind, Object, Done);
 
         if not Done then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             Drop (M, Buffer);
             return;
         end if;
@@ -443,7 +434,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Pool.Create (M.Objects, Region_Kind, Object, Done);
 
         if not Done then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             return;
         end if;
 
@@ -463,7 +454,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Table  : Object_Index := M.Tables;
     begin
         if not Is_Bytes (Signature) or else Byte_Length (M, Signature) < Signature_Length then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             return;
         end if;
 
@@ -483,7 +474,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             Table := M.Objects.Records (Table).Target;
         end loop;
 
-        Result := Undefined_Name;
+        Result := Not_Found;
     end Declare_Table_Region;
 
     Op       : constant Opcode := M.Pending (M.Pending_Top).Op;
@@ -510,7 +501,7 @@ begin
             To_Integer (M, B, Right, Result);
 
             if Result = Ok and then Op in Divide_Op | Mod_Op and then Right = 0 then
-                Result := Divide_By_Zero;
+                Result := AML_Divide_By_Zero;
             end if;
 
             if Result = Ok then
@@ -615,7 +606,7 @@ begin
                 elsif A.Kind = Package_Kind then
                     Item := Integer_Value (Word (Element_Count (M, A)));
                 else
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 end if;
             end if;
 
@@ -632,9 +623,13 @@ begin
                 then
                     New_Reference (M, Pool.Element_Reference, A, Right, Item, Result);
                 elsif Is_Bytes (A) or else A.Kind = Package_Kind then
-                    Result := Index_Out_Of_Range;
+                    --  Past the end: ACPICA names the limit by the source's type.
+                    Result := (case A.Kind is
+                                  when Package_Kind => AML_Package_Limit,
+                                  when String_Kind => AML_String_Limit,
+                                  when others => AML_Buffer_Limit);
                 else
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 end if;
             end if;
 
@@ -672,12 +667,12 @@ begin
                             C := Uninitialized_Value;
                             Item := (Kind => Reference_Kind, Object => Object, others => <>);
                         else
-                            Result := Out_Of_Memory;
+                            Result := No_Memory;
                         end if;
                     end if;
 
                 when others =>
-                    Result := Unsupported;
+                    Result := Not_Implemented;
                     M.Fault := Op;
             end case;
 
@@ -709,7 +704,7 @@ begin
 
                 when Buffer_Kind =>
                     if not Is_Bytes (A) then
-                        Result := Wrong_Operand;
+                        Result := AML_Operand_Type;
                     elsif Op = To_Hex_String_Op then
                         Formats.Hex_Buffer (M, A, Character'Pos (','), Item, Result);
                     else
@@ -717,7 +712,7 @@ begin
                     end if;
 
                 when others =>
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
             end case;
 
             Store_Copy (M, 2, Item, Result);
@@ -751,7 +746,7 @@ begin
             if Result = Ok and then Is_Bytes (A) then
                 Formats.Middle (M, A, Left, Right, Item, Result);
             elsif Result = Ok then
-                Result := Wrong_Operand;
+                Result := AML_Operand_Type;
             end if;
 
             Store_Copy (M, 4, Item, Result);
@@ -769,7 +764,7 @@ begin
                     if Converted.Status = AML_BCD.Converted then
                         Item := Integer_Value (Converted.Value);
                     else
-                        Result := Numeric_Overflow;
+                        Result := AML_Numeric_Overflow;
                     end if;
                 end;
             end if;
@@ -795,11 +790,11 @@ begin
                 Drop (M, Start_Value);
 
                 if A.Kind /= Package_Kind or else A.Object = No_Object then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 elsif Left > Match_Greater or else Right > Match_Greater then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 elsif Result = Ok and then Start >= Word (Element_Count (M, A)) then
-                    Result := Index_Out_Of_Range;
+                    Result := AML_Buffer_Limit;
                 elsif Result = Ok then
                     Count := Element_Count (M, A);
 
@@ -807,12 +802,18 @@ begin
                         pragma Loop_Invariant (Valid (M));
                         exit when A.Object = No_Object or else I >= Pool.Element_Count (M.Objects, A.Object);
 
-                        if Element_Matches (M, Pool.Element_At (M.Objects, A.Object, I), Left, B)
-                          and then Element_Matches (M, Pool.Element_At (M.Objects, A.Object, I), Right, C)
-                        then
-                            Item := Integer_Value (Word (I));
-                            exit;
-                        end if;
+                        declare
+                            Element       : constant Value := Pool.Element_At (M.Objects, A.Object, I);
+                            First, Second : Boolean;
+                        begin
+                            Element_Matches (M, Element, Left, B, First);
+                            Element_Matches (M, Element, Right, C, Second);
+
+                            if First and then Second then
+                                Item := Integer_Value (Word (I));
+                                exit;
+                            end if;
+                        end;
                     end loop;
                 end if;
             end;
@@ -836,9 +837,9 @@ begin
                     Template_Body (M, B, Second_Length, Second_Found);
 
                     if not First_Found or else not Second_Found then
-                        Result := Wrong_Operand;
+                        Result := AML_Operand_Type;
                     elsif First_Length > Natural'Last - Second_Length - 2 then
-                        Result := Out_Of_Memory;
+                        Result := No_Memory;
                     else
                         New_Bytes (M, Buffer_Kind, First_Length + Second_Length + 2, Item, Result);
 
@@ -857,7 +858,7 @@ begin
                     end if;
                 end;
             elsif Result = Ok then
-                Result := Wrong_Operand;
+                Result := AML_Operand_Type;
             end if;
 
             Store_Copy (M, 3, Item, Result);
@@ -894,7 +895,7 @@ begin
                 Resolve (M, Path, Node);
 
                 if Node = No_Node then
-                    Result := Undefined_Name;
+                    Result := Not_Found;
                 else
                     Path_Of (M, M.Pending (M.Pending_Top).Operands (2), Path, Result);
                     A := (Kind => Alias_Kind, Node => Node, others => <>);
@@ -909,7 +910,7 @@ begin
             Pool.Create (M.Objects, (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object, Done);
 
             if not Done then
-                Result := Out_Of_Memory;
+                Result := No_Memory;
             elsif Result = Ok then
                 --  Mutex: A = sync level.
                 if Op = Mutex_Op then
@@ -1010,7 +1011,7 @@ begin
             To_Integer (M, A, Left, Result);
 
             if Result = Ok and then Left > Word (Natural'Last) then
-                Result := Out_Of_Memory;
+                Result := No_Memory;
             end if;
 
             if Result = Ok then
@@ -1025,7 +1026,7 @@ begin
                     return;
                 end if;
 
-                Result := Out_Of_Memory;
+                Result := No_Memory;
             end if;
 
         when If_Op | While_Op =>
@@ -1077,10 +1078,19 @@ begin
             Item := Integer_Value (0);
 
         when Fatal_Op =>
-            Result := Fatal_Requested;
+            --  Fatal (Type, Code, Argument): reported, then execution goes on.
+            Take (M, 3, A);
+            To_Integer (M, A, Right, Result);
+
+            if Result = Ok then
+                Report_Fatal (Byte (M.Pending (M.Pending_Top).Operands (1).Number and 16#FF#),
+                              M.Pending (M.Pending_Top).Operands (2).Number, Right);
+            end if;
+
+            Produces := False;
 
         when others =>
-            Result := Unsupported;
+            Result := Not_Implemented;
             M.Fault := Op;
     end case;
 

@@ -14,6 +14,8 @@ with AML_Integers;
 
 package body AML.Core.Machine with SPARK_Mode is
 
+    use AML.Exceptions;
+
     use AML.Opcodes;
     use type Interfaces.Unsigned_8;
     use type Interfaces.Unsigned_64;
@@ -129,7 +131,7 @@ package body AML.Core.Machine with SPARK_Mode is
         if Done then
             Item := (Kind => Kind, Object => Object, others => <>);
         else
-            Result := Out_Of_Memory;
+            Result := No_Memory;
         end if;
     end New_Bytes;
 
@@ -163,7 +165,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Pool.Create_Package (M.Objects, Count, Object, Done);
 
         if not Done then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             return;
         end if;
 
@@ -246,7 +248,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 end loop;
 
             when others =>
-                Result := Wrong_Operand;
+                Result := AML_Operand_Type;
         end case;
 
         Number := Number and Width_Mask (M);
@@ -375,7 +377,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     --  Buffer to String, implicitly: "0xHH 0xHH ...".
                     Formats.Hex_Buffer (M, Item, Character'Pos (' '), Output, Result);
                 else
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 end if;
 
             when Buffer_Kind =>
@@ -390,11 +392,11 @@ package body AML.Core.Machine with SPARK_Mode is
                         Pool.Copy_Bytes (M.Objects.Bytes.Data, From, 0, Payload (M, Output), 0, From.Length);
                     end if;
                 else
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 end if;
 
             when others =>
-                Result := Wrong_Operand;
+                Result := AML_Operand_Type;
         end case;
 
         Drop (M, Item);
@@ -491,7 +493,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Resolve_Parent (M, Path, Parent, Segment);
 
         if Parent = No_Node then
-            Result := Undefined_Name;
+            Result := Not_Found;
             Drop (M, Item);
             return;
         end if;
@@ -507,11 +509,11 @@ package body AML.Core.Machine with SPARK_Mode is
                 end if;
 
             when Names.Exists =>
-                Result := Duplicate_Name;
+                Result := Already_Exists;
                 Drop (M, Item);
 
             when Names.Full =>
-                Result := Out_Of_Memory;
+                Result := No_Memory;
                 Drop (M, Item);
         end case;
     end Declare_Node;
@@ -559,7 +561,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Item := Uninitialized_Value;
 
         if not Field_Fits (M, Field) then
-            Result := Index_Out_Of_Range;
+            Result := AML_Buffer_Limit;
             return;
         end if;
 
@@ -606,7 +608,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Number : Word;
     begin
         if not Field_Fits (M, Field) then
-            Result := Index_Out_Of_Range;
+            Result := AML_Buffer_Limit;
             return;
         end if;
 
@@ -698,20 +700,20 @@ package body AML.Core.Machine with SPARK_Mode is
         case Held.Kind is
             when Buffer_Field_Kind =>
                 if Held.Object = No_Object then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 else
                     Read_Field (M, Held.Object, Item, Result);
                 end if;
 
             when Field_Unit_Kind =>
                 if Held.Object = No_Object then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                 else
                     Fields.Read_Unit (M, Held.Object, Item, Result);
                 end if;
 
             when Uninitialized =>
-                Result := Uninitialized_Use;
+                Result := AML_Uninitialized_Local;
 
             when others =>
                 Item := Held;
@@ -756,7 +758,7 @@ package body AML.Core.Machine with SPARK_Mode is
                                   then Byte_Of (M, Source, I) else 0));
                         end loop;
                     elsif Result = Ok then
-                        Result := Wrong_Operand;
+                        Result := AML_Operand_Type;
                     end if;
 
                     Drop (M, Source);
@@ -865,7 +867,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Local_Slot =>
                 if M.Frame_Top = 0 or else Target.Number > Word (Local_Number'Last) then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                     Drop (M, Source);
                     return;
                 end if;
@@ -878,7 +880,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Arg_Slot =>
                 if M.Frame_Top = 0 or else Target.Number > Word (Arg_Number'Last) then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                     Drop (M, Source);
                     return;
                 end if;
@@ -891,7 +893,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Name_Target =>
                 if Target.Node = No_Node then
-                    Result := Undefined_Name;
+                    Result := Not_Found;
                     Drop (M, Source);
                 else
                     Store_To_Node (M, Target.Node, Source, Result);
@@ -903,7 +905,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 if Ref = No_Object then
                     --  A plain reference to a named object.
                     if Target.Node = No_Node then
-                        Result := Wrong_Operand;
+                        Result := AML_Operand_Type;
                         Drop (M, Source);
                     else
                         Store_To_Node (M, Target.Node, Source, Result);
@@ -923,7 +925,7 @@ package body AML.Core.Machine with SPARK_Mode is
                             Own (M, Source, Result);
                             Pool.Put_Element (M.Objects, M.Objects.Records (Ref).Target, Index, Source);
                         else
-                            Result := Index_Out_Of_Range;
+                            Result := AML_Buffer_Limit;
                         end if;
 
                     when Pool.Byte_Reference =>
@@ -937,12 +939,12 @@ package body AML.Core.Machine with SPARK_Mode is
                                  M.Objects.Records (M.Objects.Records (Ref).Target).Bytes, Index,
                                  Byte (Number and 16#FF#));
                         else
-                            Result := Index_Out_Of_Range;
+                            Result := AML_Buffer_Limit;
                         end if;
 
                     when Pool.Named_Reference =>
                         if M.Objects.Records (Ref).N1 = No_Node then
-                            Result := Wrong_Operand;
+                            Result := AML_Operand_Type;
                         else
                             Store_To_Node (M, M.Objects.Records (Ref).N1, Source, Result);
                         end if;
@@ -959,7 +961,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Drop (M, Source);
 
             when others =>
-                Result := Wrong_Operand;
+                Result := AML_Operand_Type;
                 Drop (M, Source);
         end case;
     end Store_To;
@@ -974,7 +976,7 @@ package body AML.Core.Machine with SPARK_Mode is
         case Target.Kind is
             when Local_Slot | Arg_Slot =>
                 if M.Frame_Top = 0 then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                     return;
                 end if;
 
@@ -985,14 +987,14 @@ package body AML.Core.Machine with SPARK_Mode is
                 end if;
 
                 if Item.Kind = Uninitialized then
-                    Result := Uninitialized_Use;
+                    Result := (if Target.Kind = Arg_Slot then AML_Uninitialized_Arg else AML_Uninitialized_Local);
                 else
                     Pool.Retain (M.Objects.Refs, Item);
                 end if;
 
             when Name_Target =>
                 if Target.Node = No_Node then
-                    Result := Undefined_Name;
+                    Result := Not_Found;
                 else
                     Read_Node (M, Target.Node, Item, Result);
                 end if;
@@ -1065,7 +1067,7 @@ package body AML.Core.Machine with SPARK_Mode is
     is
     begin
         if M.Pending_Top = Pending_Depth then
-            Result := Stack_Exhausted;
+            Result := AML_Method_Limit;
             return;
         end if;
 
@@ -1109,7 +1111,7 @@ package body AML.Core.Machine with SPARK_Mode is
     procedure Push_Block (M : in out Machine; Item : Block; Result : in out Status) is
     begin
         if M.Block_Top = Block_Depth then
-            Result := Stack_Exhausted;
+            Result := AML_Method_Limit;
             return;
         end if;
 
@@ -1174,7 +1176,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Body_Of  : Code_Span;
     begin
         if Method = No_Node or else M.Frame_Top = Call_Depth then
-            Result := (if Method = No_Node then Undefined_Name else Stack_Exhausted);
+            Result := (if Method = No_Node then Not_Found else AML_Method_Limit);
             return;
         end if;
 
@@ -1186,7 +1188,7 @@ package body AML.Core.Machine with SPARK_Mode is
           or else M.Objects.Records (Held.Object).B = 0
           or else M.Objects.Records (Held.Object).C + 1 < M.Objects.Records (Held.Object).B
         then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             return;
         end if;
 
@@ -1259,7 +1261,7 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         for Step in 1 .. Block_Depth loop
             if M.Block_Top <= Block_Base (M) then
-                Result := Break_Outside_Loop;
+                Result := AML_No_While;
                 return;
             end if;
 
@@ -1295,7 +1297,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Text.Read_Name (M.Code.Data, M.Position, M.Span, Path, Next, Status);
 
         if Status /= Text.Read then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
         else
             M.Position := Next;
         end if;
@@ -1307,7 +1309,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Text.Read_Package_Length (M.Code.Data, M.Position, M.Span, Extent, Status);
 
         if Status /= Text.Read then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
         else
             M.Position := Extent.First;
         end if;
@@ -1320,7 +1322,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Text.Read_Data (M.Code.Data, M.Position, M.Span, Size, Number, Next, Status);
 
         if Status /= Text.Read then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
         else
             M.Position := Next;
         end if;
@@ -1339,7 +1341,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Text.Read_String (M.Code.Data, M.Position, M.Span, Text_Span, Next, Status);
 
         if Status /= Text.Read then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
             return;
         end if;
 
@@ -1393,7 +1395,7 @@ package body AML.Core.Machine with SPARK_Mode is
             Resolve (M, Path, Node);
 
             if Node = No_Node then
-                Result := Undefined_Name;
+                Result := Not_Found;
                 return;
             end if;
 
@@ -1421,7 +1423,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Text.Read_Opcode (M.Code.Data, M.Position, M.Span, Op, Next, Status);
 
         if Status /= Text.Read then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
             return;
         end if;
 
@@ -1452,14 +1454,14 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Local0_Op .. Local7_Op =>
                 if M.Frame_Top = 0 then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                     return;
                 end if;
 
                 Item := M.Frames (M.Frame_Top).Locals (Op - Local0_Op);
 
                 if Item.Kind = Uninitialized then
-                    Result := Uninitialized_Use;
+                    Result := AML_Uninitialized_Local;
                     return;
                 end if;
 
@@ -1467,14 +1469,14 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Arg0_Op .. Arg6_Op =>
                 if M.Frame_Top = 0 then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                     return;
                 end if;
 
                 Item := M.Frames (M.Frame_Top).Args (Op - Arg0_Op);
 
                 if Item.Kind = Uninitialized then
-                    Result := Uninitialized_Use;
+                    Result := AML_Uninitialized_Arg;
                     return;
                 end if;
 
@@ -1513,7 +1515,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Pool.Create_Package (M.Objects, Natural (Count), Object, Done);
 
                 if not Done then
-                    Result := Out_Of_Memory;
+                    Result := No_Memory;
                     return;
                 end if;
 
@@ -1543,7 +1545,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     Push_Pending
                         (M, (Kind => Operator, Op => Op, Needed => Signatures (Op).Count, others => <>), Result);
                 else
-                    Result := (if Signatures (Op).Form = Structured then Wrong_Operand else Unsupported);
+                    Result := (if Signatures (Op).Form = Structured then AML_Operand_Type else Not_Implemented);
                     M.Fault := Op;
                 end if;
 
@@ -1571,7 +1573,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Lead : Byte;
     begin
         if not Text.In_Span (M.Position, M.Span) then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
             return;
         end if;
 
@@ -1596,7 +1598,7 @@ package body AML.Core.Machine with SPARK_Mode is
             elsif Node = No_Node and then M.Pending (M.Pending_Top).Op = Cond_Ref_Of_Op then
                 Item := (Kind => No_Target, others => <>);
             elsif Node = No_Node then
-                Result := Undefined_Name;
+                Result := Not_Found;
                 return;
             else
                 Item := (Kind => Name_Target, Node => Node, others => <>);
@@ -1632,14 +1634,14 @@ package body AML.Core.Machine with SPARK_Mode is
         Path := (others => <>);
 
         if Item.Kind /= Path_Literal or else Item.Number = 0 or else Item.Number > Word (Code_Bytes) then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             return;
         end if;
 
         Text.Read_Name (M.Code.Data, Code_Cursor (Item.Number), M.Span, Path, Next, Status);
 
         if Status /= Text.Read then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
         end if;
     end Path_Of;
 
@@ -1859,7 +1861,7 @@ package body AML.Core.Machine with SPARK_Mode is
             exit when M.Frame_Top = 0 and then M.Pending_Top = 0;
 
             if Steps = 0 then
-                Result := Fuel_Exhausted;
+                Result := AML_Loop_Timeout;
                 exit;
             end if;
 
@@ -1998,7 +2000,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Pool.Create (M.Objects, Table_Handle_Kind, Object, Done);
 
         if not Done then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             return;
         end if;
 
@@ -2025,7 +2027,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Result := Ok;
 
         if Table'Length < Header_Bytes then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
             return;
         end if;
 
@@ -2034,14 +2036,14 @@ package body AML.Core.Machine with SPARK_Mode is
             + Natural'Min (Natural (Table (Length_Offset + 4)), 16#7F#) * 16#100_0000#;
 
         if Length < Header_Bytes or else Length > Table'Length then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
             return;
         end if;
 
         Text.Append (M.Code, Table (1 .. Length), Span, Done);
 
         if not Done then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             return;
         end if;
 

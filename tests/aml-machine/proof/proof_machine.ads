@@ -19,4 +19,5 @@ package Proof_Machine is new Proof_Core.Machine
      Read_Timer    => Proof_Sizes.Timer,
      Read_Region   => Proof_Sizes.Read_Region,
      Write_Region  => Proof_Sizes.Write_Region,
-     Debug_Output  => Proof_Sizes.Debug_Output);
+     Debug_Output  => Proof_Sizes.Debug_Output,
+     Report_Fatal  => Proof_Sizes.Report_Fatal);

@@ -19,7 +19,7 @@ procedure Begin_Statement (M : in out Machine; Result : in out Status) is
         end if;
 
         if Node = No_Node then
-            Result := Undefined_Name;
+            Result := Not_Found;
             return;
         end if;
 
@@ -113,7 +113,7 @@ begin
     Text.Read_Opcode (M.Code.Data, M.Position, M.Span, Op, Next, Status);
 
     if Status /= Text.Read then
-        Result := Malformed_AML;
+        Result := AML_Bad_Opcode;
         return;
     end if;
 
@@ -168,7 +168,7 @@ begin
             Pool.Create (M.Objects, Method_Kind, Object, Done);
 
             if not Done then
-                Result := Out_Of_Memory;
+                Result := No_Memory;
                 return;
             end if;
 
@@ -218,7 +218,7 @@ begin
                          Done);
 
             if not Done then
-                Result := Out_Of_Memory;
+                Result := No_Memory;
                 return;
             end if;
 

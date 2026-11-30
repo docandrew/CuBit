@@ -31,7 +31,10 @@ CASES = {
     "assertions": ("FAIL", ["FAIL"],
                    f"Name(ERRS,1) Name(RMRC,One) Name(RP0P,Package(){{{FAIL_RECORD}}}) Method(MN00,0){{Return(One)}}"),
     "no_report": ("BLOCKED", [], "Name(ERRS,Zero) Method(MN00,0){Return(Zero)}"),
-    "fatal": ("UNSUPPORTED", [], "Method(MN00,0){Fatal(0,0,0) Return(Zero)}"),
+    # Fatal is reported to the platform and execution continues, as in ACPICA.
+    "fatal": ("PASS", ["PASS"],
+              f"Name(ERRS,Zero) Name(RMRC,One) Name(RP0P,Package(){{{PASS_RECORD}}}) "
+              "Method(MN00,0){Fatal(1,2,3) Return(Zero)}"),
     "loop": ("TIMEOUT", [], "Method(MN00,0){While(One){Noop}}"),
 }
 

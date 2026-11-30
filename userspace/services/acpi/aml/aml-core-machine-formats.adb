@@ -123,7 +123,7 @@ package body Formats is
         Item := Uninitialized_Value;
 
         if Count > (Natural'Last - Stride) / Stride then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             return;
         end if;
 

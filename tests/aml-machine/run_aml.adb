@@ -28,6 +28,7 @@ with ACPI_FADT.Transactions;
 with AML;
 with AML.Core;
 with AML.Core.Machine;
+with AML.Exceptions;
 
 procedure Run_AML is
 
@@ -117,6 +118,11 @@ procedure Run_AML is
         Ada.Text_IO.Put_Line ("ACPI Debug:  """ & Text & """");
     end Debug_Output;
 
+    procedure Report_Fatal (Kind : AML.Byte; Code : AML.Word; Argument : AML.Word) is
+    begin
+        Ada.Text_IO.Put_Line ("ACPI Fatal: type" & Kind'Image & " code" & Code'Image & " argument" & Argument'Image);
+    end Report_Fatal;
+
     function Image (Value : Natural) return String is
         (Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Left));
 
@@ -176,9 +182,10 @@ begin
                  Read_Timer    => Clock,
                  Read_Region   => Read_Region,
                  Write_Region  => Write_Region,
-                 Debug_Output  => Debug_Output);
+                 Debug_Output  => Debug_Output,
+                 Report_Fatal  => Report_Fatal);
 
-            use type Machines.Status;
+            use type AML.Exceptions.Exception_Kind;
             use type AML.Value_Kind;
 
             type Machine_Access is access Machines.Machine;
@@ -213,12 +220,12 @@ begin
             end Path;
 
             function Status_Name (Item : Machines.Status) return String is
-                (if Item = Machines.Fuel_Exhausted then "TIMEOUT" else "UNSUPPORTED");
+                (if Item = AML.Exceptions.AML_Loop_Timeout then "TIMEOUT" else "UNSUPPORTED");
 
             --  The status, and for Unsupported the opcode the machine refused.
             function Reason (Item : Machines.Status) return String is
-                (Machines.Status'Image (Item)
-                 & (if Item = Machines.Unsupported then " opcode" & Natural'Image (M.Fault) else ""));
+                 (AML.Exceptions.Name (Item)
+                 & (if Item = AML.Exceptions.Not_Implemented then " opcode" & Natural'Image (M.Fault) else ""));
 
             --  An integer-valued name, or 0 if absent.
             function Integer_Of (Name : String) return AML.Word is
@@ -233,7 +240,7 @@ begin
 
                 Machines.Evaluate (M.all, Found, None, 0, Fuel, Held, Result);
 
-                if Result = Machines.Ok and then Held.Kind = AML.Integer_Kind then
+                if Result = AML.Exceptions.Ok and then Held.Kind = AML.Integer_Kind then
                     Number := Held.Number;
                 end if;
 
@@ -255,7 +262,7 @@ begin
 
                 Machines.Evaluate (M.all, Found, None, 0, Fuel, Package_Value, Result);
 
-                if Result /= Machines.Ok or else Package_Value.Kind /= AML.Package_Kind then
+                if Result /= AML.Exceptions.Ok or else Package_Value.Kind /= AML.Package_Kind then
                     Machines.Release (M.all, Package_Value);
                     return;
                 end if;
@@ -305,7 +312,7 @@ begin
             Machines.Initialize (M.all);
             Machines.Load_Table (M.all, Table, Fuel, Status);
 
-            if Status /= Machines.Ok then
+            if Status /= AML.Exceptions.Ok then
                 Emit (Status_Name (Status), "module", Reason (Status));
                 return;
             end if;
@@ -323,7 +330,7 @@ begin
             declare
                 Errors : constant AML.Word := Integer_Of ("ERRS");
             begin
-                if Status /= Machines.Ok then
+                if Status /= AML.Exceptions.Ok then
                     Emit (Status_Name (Status), "MN00", Reason (Status), Records, Passed, Failed,
                           Skipped);
                 elsif Errors /= 0 or else Failed /= 0

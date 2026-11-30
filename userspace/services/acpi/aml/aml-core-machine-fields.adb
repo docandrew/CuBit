@@ -138,7 +138,7 @@ package body Fields is
         Datum := 0;
 
         if Offset > Region.Length or else Size > Region.Length - Offset then
-            Result := Region_Limit;
+            Result := AML_Region_Limit;
             return;
         end if;
 
@@ -146,7 +146,7 @@ package body Fields is
             if Region.Base = 0 or else Region.Base > Word (Code_Bytes)
               or else Offset + Size > Word (Code_Bytes) - Region.Base + 1
             then
-                Result := Region_Limit;
+                Result := AML_Region_Limit;
                 return;
             end if;
 
@@ -161,7 +161,7 @@ package body Fields is
         Read_Region (Region.Space, Region.Base + Offset, Width, Datum, Done);
 
         if not Done then
-            Result := Region_Failed;
+            Result := Error;
         end if;
     end Read_Datum;
 
@@ -178,19 +178,19 @@ package body Fields is
         Size : constant Word := Octets (Width);
     begin
         if Offset > Region.Length or else Size > Region.Length - Offset then
-            Result := Region_Limit;
+            Result := AML_Region_Limit;
             return;
         end if;
 
         if Region.Space = Data_Table_Space then
-            Result := Region_Failed;
+            Result := Error;
             return;
         end if;
 
         Write_Region (Region.Space, Region.Base + Offset, Width, Datum, Done);
 
         if not Done then
-            Result := Region_Failed;
+            Result := Error;
         end if;
     end Write_Datum;
 
@@ -251,7 +251,7 @@ package body Fields is
         Unit : constant Object_Index := Unit_Of (M, Node);
     begin
         if Unit = No_Object or else Depth = Max_Selector_Depth then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             return;
         end if;
 
@@ -288,7 +288,7 @@ package body Fields is
         --  IndexField: the datum's offset goes to the index field, the datum
         --  itself through the data field.
         if Data = No_Object or else Depth = Max_Selector_Depth then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             return;
         end if;
 
@@ -329,7 +329,7 @@ package body Fields is
                 Region_Of (M, M.Objects.Records (Field).N1, Region, Found);
 
                 if not Found then
-                    Result := Wrong_Operand;
+                    Result := AML_Operand_Type;
                     return;
                 end if;
 
@@ -362,7 +362,7 @@ package body Fields is
         Item := Uninitialized_Value;
 
         if Count = 0 or else Count > Max_Field_Bits or else First > Max_Field_Bits * Bits_Per_Datum_Byte then
-            Result := Region_Limit;
+            Result := AML_Region_Limit;
             return;
         end if;
 
@@ -376,7 +376,7 @@ package body Fields is
         Plan := Datums.Prepare (0, Region.Length, Datums.Bit_Position (First), Datums.Bit_Length (Count), Width);
 
         if not Datums.Valid (Plan) then
-            Result := Region_Limit;
+            Result := AML_Region_Limit;
             return;
         end if;
 
@@ -445,14 +445,14 @@ package body Fields is
         Fresh  : Word;
     begin
         if Count = 0 or else Count > Max_Field_Bits or else First > Max_Field_Bits * Bits_Per_Datum_Byte then
-            Result := Region_Limit;
+            Result := AML_Region_Limit;
             return;
         end if;
 
         if Source.Kind = Integer_Kind then
             Number := Source.Number;
         elsif not Is_Bytes (Source) then
-            Result := Wrong_Operand;
+            Result := AML_Operand_Type;
             return;
         end if;
 
@@ -466,7 +466,7 @@ package body Fields is
         Plan := Datums.Prepare (0, Region.Length, Datums.Bit_Position (First), Datums.Bit_Length (Count), Width);
 
         if not Datums.Valid (Plan) then
-            Result := Region_Limit;
+            Result := AML_Region_Limit;
             return;
         end if;
 

@@ -39,7 +39,7 @@ is
         Text.Read_Field_Bits (M.Code.Data, M.Position, M.Span, Bits, Next, Status);
 
         if Status /= Text.Read then
-            Result := Malformed_AML;
+            Result := AML_Bad_Opcode;
             Bits := 0;
         else
             M.Position := Next;
@@ -58,7 +58,7 @@ is
         Pool.Create (M.Objects, Field_Unit_Kind, Object, Done);
 
         if not Done then
-            Result := Out_Of_Memory;
+            Result := No_Memory;
             return;
         end if;
 
@@ -92,7 +92,7 @@ is
     Bits : Text.Field_Bits := 0;
 begin
     if Form /= Index_Field and then First = No_Node then
-        Result := Undefined_Name;
+        Result := Not_Found;
         return;
     end if;
 
@@ -112,7 +112,7 @@ begin
             M.Position := M.Position + 1;
             Change_Access (2);
         elsif Lead = Connect_Field then
-            Result := Unsupported;
+            Result := Not_Implemented;
             M.Fault := Field_Op;
         else
             Read_Name (M, Path, Result);
