@@ -161,6 +161,13 @@ package body AML.Core.Objects with SPARK_Mode is
         P.Records (Object).B := Count;
     end Set_Signals;
 
+    procedure Set_Lock (P : in out Pool; Object : Object_Id; Depth, Origin : Word; Next : Object_Index) is
+    begin
+        P.Records (Object).B := Depth;
+        P.Records (Object).C := Origin;
+        P.Records (Object).Target := Next;
+    end Set_Lock;
+
     procedure Retain (Refs : in out Count_Array; Item : Value) is
     begin
         if Is_Pooled (Item) and then Refs (Item.Object) < Ref_Count'Last then

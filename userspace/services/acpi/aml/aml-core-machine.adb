@@ -1645,6 +1645,167 @@ package body AML.Core.Machine with SPARK_Mode is
     --  invocation that started it (module-level code has none), resumes the
     --  caller, then releases what the frame held. The operator now on top,
     --  if any, was waiting on the one above it, so has room for a result.
+    ---------------------------------------------------------------------------
+    --  Locks (ACPI 6.5, 19.6.2 Acquire, 19.6.117 Release; 19.6.85 Method's
+    --  SyncLevel), one evaluation at a time, as ACPICA's exmutex.c and
+    --  dsmethod.c apply them
+    ---------------------------------------------------------------------------
+
+    Sync_Level_Mask   : constant Word := 16#0F#;
+    Method_Serialized : constant Word := 16#08#;
+    Method_Sync_Shift : constant := 4;
+
+    function Deeper (Depth : Word) return Word is
+        (if Depth = Word'Last then Depth else Depth + 1);
+
+    --  Acquire of a Mutex: refused when the evaluation's sync level is above
+    --  the Mutex's; again by its holder, one deeper; else taken, remembering
+    --  the level to go back to and raising the evaluation's to the Mutex's.
+    procedure Take_Mutex
+        (D : in out Data_State; Sync_Level : in out Word; Held : in out Object_Index; Mutex : Object_Id;
+         Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Level : constant Word := D.Objects.Records (Mutex).A and Sync_Level_Mask;
+        Depth : constant Word := Pool.Lock_Depth (D.Objects, Mutex);
+    begin
+        if Sync_Level > Level then
+            Result := AML_Mutex_Order;
+        elsif Depth > 0 then
+            Pool.Set_Lock (D.Objects, Mutex, Deeper (Depth), Pool.Lock_Origin (D.Objects, Mutex),
+                           Pool.Lock_Next (D.Objects, Mutex));
+        else
+            Pool.Set_Lock (D.Objects, Mutex, 1, Sync_Level, Held);
+            Held := Mutex;
+            Sync_Level := Level;
+        end if;
+    end Take_Mutex;
+
+    --  Release of a Mutex: refused when not held, or when its level is not
+    --  the evaluation's (a Mutex taken later is still held); else one
+    --  shallower, and let go at depth 0, the evaluation's level going back
+    --  to what the newest held Mutex remembered.
+    procedure Give_Mutex
+        (D : in out Data_State; Sync_Level : in out Word; Held : in out Object_Index; Mutex : Object_Id;
+         Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Level    : constant Word := D.Objects.Records (Mutex).A and Sync_Level_Mask;
+        Depth    : constant Word := Pool.Lock_Depth (D.Objects, Mutex);
+        Previous : Word;
+        Cursor   : Object_Index;
+        Next     : Object_Index;
+    begin
+        if Depth = 0 then
+            Result := AML_Mutex_Not_Acquired;
+            return;
+        elsif Level /= Sync_Level then
+            Result := AML_Mutex_Order;
+            return;
+        elsif Depth > 1 then
+            Pool.Set_Lock (D.Objects, Mutex, Depth - 1, Pool.Lock_Origin (D.Objects, Mutex),
+                           Pool.Lock_Next (D.Objects, Mutex));
+            return;
+        end if;
+
+        Previous := (if Held = No_Object then 0 else Pool.Lock_Origin (D.Objects, Held));
+
+        --  Out of the held list: it is the head, or follows one that is.
+        if Held = Mutex then
+            Held := Pool.Lock_Next (D.Objects, Mutex);
+        else
+            Cursor := Held;
+
+            for Step in 1 .. Object_Count loop
+                pragma Loop_Invariant (Data_Valid (D));
+                exit when Cursor = No_Object;
+                Next := Pool.Lock_Next (D.Objects, Cursor);
+
+                if Next = Mutex then
+                    Pool.Set_Lock (D.Objects, Cursor, Pool.Lock_Depth (D.Objects, Cursor),
+                                   Pool.Lock_Origin (D.Objects, Cursor), Pool.Lock_Next (D.Objects, Mutex));
+                    exit;
+                end if;
+
+                Cursor := Next;
+            end loop;
+        end if;
+
+        Pool.Set_Lock (D.Objects, Mutex, 0, 0, No_Object);
+        Sync_Level := Previous;
+    end Give_Mutex;
+
+    --  Lets go every Mutex the evaluation still holds, as ACPICA does when
+    --  an evaluation ends (AcpiExReleaseAllMutexes).
+    procedure Give_All (D : in out Data_State; Sync_Level : in out Word; Held : in out Object_Index)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Next : Object_Index;
+    begin
+        for Step in 1 .. Object_Count loop
+            pragma Loop_Invariant (Data_Valid (D));
+            exit when Held = No_Object;
+            Next := Pool.Lock_Next (D.Objects, Held);
+            Pool.Set_Lock (D.Objects, Held, 0, 0, No_Object);
+            Held := Next;
+        end loop;
+
+        Held := No_Object;
+        Sync_Level := 0;
+    end Give_All;
+
+    --  Entering a Serialized method takes its own lock: refused when the
+    --  evaluation's level is above the method's SyncLevel; the outermost
+    --  call (from Evaluate) is not checked and does not raise the level,
+    --  as in ACPICA's AcpiDsBeginMethodExecution without a walk state.
+    procedure Enter_Method
+        (D : in out Data_State; Sync_Level : in out Word; Method : Object_Id; Outermost : Boolean;
+         Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Flags : constant Word := D.Objects.Records (Method).A;
+        Level : constant Word := Interfaces.Shift_Right (Flags, Method_Sync_Shift) and Sync_Level_Mask;
+        Depth : constant Word := Pool.Lock_Depth (D.Objects, Method);
+    begin
+        if (Flags and Method_Serialized) = 0 then
+            return;
+        elsif not Outermost and then Sync_Level > Level then
+            Result := AML_Mutex_Order;
+        elsif Depth > 0 then
+            Pool.Set_Lock (D.Objects, Method, Deeper (Depth), Pool.Lock_Origin (D.Objects, Method), No_Object);
+        else
+            Pool.Set_Lock (D.Objects, Method, 1, (if Outermost then Level else Sync_Level), No_Object);
+
+            if not Outermost then
+                Sync_Level := Level;
+            end if;
+        end if;
+    end Enter_Method;
+
+    --  Leaving a Serialized method: its lock one shallower, and at depth 0
+    --  the evaluation's level goes back to what entering it remembered.
+    procedure Leave_Method (D : in out Data_State; Sync_Level : in out Word; Method : Node_Index)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Held  : constant Value := (if Method = No_Node then Uninitialized_Value else Names.Value_Of (D.Space, Method));
+        Depth : Word;
+    begin
+        if Held.Kind /= Method_Kind or else Held.Object = No_Object
+          or else (D.Objects.Records (Held.Object).A and Method_Serialized) = 0
+        then
+            return;
+        end if;
+
+        Depth := Pool.Lock_Depth (D.Objects, Held.Object);
+
+        if Depth = 1 then
+            Sync_Level := Pool.Lock_Origin (D.Objects, Held.Object);
+            Pool.Set_Lock (D.Objects, Held.Object, 0, 0, No_Object);
+        elsif Depth > 1 then
+            Pool.Set_Lock (D.Objects, Held.Object, Depth - 1, Pool.Lock_Origin (D.Objects, Held.Object), No_Object);
+        end if;
+    end Leave_Method;
+
     procedure Pop_Frame (M : in out Machine)
         with Pre  => Valid (M) and then M.Frame_Top > 0,
              Post => Valid (M) and then M.Frame_Top = M.Frame_Top'Old - 1
@@ -1674,6 +1835,7 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         Release_Frame (M.Data, Held, Ending.Temporary);
+        Leave_Method (M.Data, M.Sync_Level, Ending.Method);
     end Pop_Frame;
 
     --  Moves an invocation's operands into a new frame's Args.
@@ -1714,6 +1876,12 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if Held.Kind /= Method_Kind or else Held.Object = No_Object then
             Result := AML_Operand_Type;
+            return;
+        end if;
+
+        Enter_Method (M.Data, M.Sync_Level, Held.Object, M.Frame_Top = 0, Result);
+
+        if Result /= Ok then
             return;
         end if;
 
@@ -2823,6 +2991,13 @@ package body AML.Core.Machine with SPARK_Mode is
                 --  Above the frame's base no invocation has started yet.
                 Call (M, Result);
 
+                --  A call refused before it started (no such method, a sync
+                --  level too high) goes, as a failed operator does, so its
+                --  waiter is on top for what comes next.
+                if Result /= Ok and then M.Pending_Top = Top and then M.Started (Top) = 0 then
+                    Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+                end if;
+
             when Operator =>
                 Execute (M, Result);
 
@@ -2987,6 +3162,11 @@ package body AML.Core.Machine with SPARK_Mode is
         if Result /= Ok or else (not Idle (M) and then M.Wait /= Waiting) then
             M.Wait := Running;
             Unwind (M);
+        end if;
+
+        --  An evaluation that has ended holds nothing.
+        if Idle (M) then
+            Give_All (M.Data, M.Sync_Level, M.Held);
         end if;
     end Run;
 

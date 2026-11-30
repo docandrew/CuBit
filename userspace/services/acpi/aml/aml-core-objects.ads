@@ -170,6 +170,22 @@ package AML.Core.Objects with SPARK_Mode is
     procedure Set_Signals (P : in out Pool; Object : Object_Id; Count : Word)
         with Pre => Valid (P), Post => Valid (P);
 
+    --  A lock: a Mutex, or a Serialized method's own. Depth counts its
+    --  acquisitions by the evaluation holding it (0: free), Origin is the
+    --  sync level to restore when it is let go, and Next links the
+    --  evaluation's held Mutexes, newest first (its B, C and Target).
+    function Lock_Depth (P : Pool; Object : Object_Id) return Word is
+        (P.Records (Object).B);
+
+    function Lock_Origin (P : Pool; Object : Object_Id) return Word is
+        (P.Records (Object).C);
+
+    function Lock_Next (P : Pool; Object : Object_Id) return Object_Index is
+        (P.Records (Object).Target);
+
+    procedure Set_Lock (P : in out Pool; Object : Object_Id; Depth, Origin : Word; Next : Object_Index)
+        with Pre => Valid (P), Post => Valid (P);
+
     --  Drops the holder's reference, freeing the object (and dropping what
     --  its payload held) if it was the last. Item becomes Uninitialized, so
     --  a holder cannot give the same reference up twice.

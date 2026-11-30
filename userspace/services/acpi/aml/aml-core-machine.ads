@@ -223,6 +223,11 @@ package AML.Core.Machine with SPARK_Mode is
         --  Sleep, Stall and Wait: the top operator waits until Wake_At (on
         --  the Timer's clock), or for a signal of Wait_On; Spin when the
         --  caller must busy-wait (Stall) rather than run anything else.
+        --  The evaluation's sync level (ACPI 6.5, 19.6.87) and the Mutexes it
+        --  holds, newest first (linked by Lock_Next); all let go when it ends.
+        Sync_Level    : Word         := 0;
+        Held          : Object_Index := No_Object;
+
         Wait          : Wait_State   := Running;
         Wake_At       : Word         := 0;
         Wait_On       : Object_Index := No_Object;

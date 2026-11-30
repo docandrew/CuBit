@@ -1804,12 +1804,22 @@ begin
 
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
-        when Signal_Op | Reset_Op | Release_Op =>
+        when Release_Op =>
+            Produces := False;
+            Check_Sync_Object (Op, M.Data, M.Slots);
+
+            if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
+                Give_Mutex (M.Data, M.Sync_Level, M.Held, A.Object, Result);
+            end if;
+
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+
+        when Signal_Op | Reset_Op =>
             Produces := False;
             Check_Sync_Object (Op, M.Data, M.Slots);
 
             --  An Event counts its signals; Reset forgets them.
-            if Result = Ok and then Op /= Release_Op and then A.Kind = Event_Kind and then A.Object /= No_Object then
+            if Result = Ok and then A.Kind = Event_Kind and then A.Object /= No_Object then
                 Pool.Set_Signals
                     (M.Data.Objects, A.Object,
                      (if Op = Reset_Op then 0
@@ -1820,8 +1830,13 @@ begin
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Acquire_Op =>
-            --  One context: a Mutex of the right type is free or already its own.
+            --  One evaluation at a time: a Mutex is free or already its own,
+            --  so an Acquire never waits and yields 0 unless refused.
             Check_Sync_Object (Op, M.Data, M.Slots);
+
+            if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
+                Take_Mutex (M.Data, M.Sync_Level, M.Held, A.Object, Result);
+            end if;
 
             if Result = Ok then
                 Item := Integer_Value (0);
