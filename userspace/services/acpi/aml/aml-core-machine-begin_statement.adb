@@ -170,10 +170,10 @@ begin
                  (Kind => Operator, Op => Return_Op, Needed => 1, others => <>), Result);
 
         when Break_Op =>
-            Leave_Loop (M, False, Result);
+            Leave_Loop (M.Blocks, M.Block_Top, Block_Base (M), M.Position, False, Result);
 
         when Continue_Op =>
-            Leave_Loop (M, True, Result);
+            Leave_Loop (M.Blocks, M.Block_Top, Block_Base (M), M.Position, True, Result);
 
         when Noop_Op | Break_Point_Op =>
             null;

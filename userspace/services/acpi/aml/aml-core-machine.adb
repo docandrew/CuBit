@@ -66,6 +66,23 @@ package body AML.Core.Machine with SPARK_Mode is
          elsif M.Frame_Top > 0 then M.Frames (M.Frame_Top).Scope
          else Names.Root);
 
+    --  What an operator's body may read of the machine besides the data: the
+    --  span its code runs in, the scope names resolve in, and whether a
+    --  method is running (whose frame owns what it declares). Operators take
+    --  this instead of the machine, so they cannot disturb its control state.
+    type Context is record
+        Span      : Code_Span       := Empty_Span;
+        Scope     : Node_Id         := Names.Root;
+        In_Method : Boolean         := False;
+        Owner     : Names.Owner_Tag := Names.No_Owner;
+    end record;
+
+    function Context_Of (M : Machine) return Context is
+        (Span      => M.Span,
+         Scope     => Current_Scope (M),
+         In_Method => M.Frame_Top > 0,
+         Owner     => (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner));
+
     function Width_Mask (D : Data_State) return Word is
         (if D.Width = Bits_32 then 16#FFFF_FFFF# else Word'Last);
 
@@ -428,17 +445,19 @@ package body AML.Core.Machine with SPARK_Mode is
     ---------------------------------------------------------------------------
 
     --  Resolves a NameString read at Path to an existing node.
-    procedure Resolve (M : Machine; Path : Text.Name_Path; Node : out Node_Index) is
-        Start : Node_Index := (if Path.Absolute then Names.Root else Current_Scope (M));
+    procedure Resolve (D : Data_State; Ctx : Context; Path : Text.Name_Path; Node : out Node_Index)
+        with No_Inline   --  keeps proof from copying it into every caller
+    is
+        Start : Node_Index := (if Path.Absolute then Names.Root else Ctx.Scope);
     begin
         Node := No_Node;
 
         for Up in 1 .. Path.Ups loop
-            if Start = No_Node or else Names.Parent_Of (M.Data.Space, Start) = No_Node then
+            if Start = No_Node or else Names.Parent_Of (D.Space, Start) = No_Node then
                 return;
             end if;
 
-            Start := Names.Parent_Of (M.Data.Space, Start);
+            Start := Names.Parent_Of (D.Space, Start);
         end loop;
 
         if Start = No_Node then
@@ -448,7 +467,7 @@ package body AML.Core.Machine with SPARK_Mode is
         if Path.Count = 0 then
             Node := Start;
         elsif Path.Count = 1 and then not Path.Absolute and then Path.Ups = 0 then
-            Node := Names.Search (M.Data.Space, Start, Text.Segment (M.Data.Code.Data, Path, 1));
+            Node := Names.Search (D.Space, Start, Text.Segment (D.Code.Data, Path, 1));
         else
             --  Walk the segments; Current is a node by type, never "none".
             declare
@@ -456,7 +475,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 Next    : Node_Index;
             begin
                 for I in 1 .. Path.Count loop
-                    Next := Names.Child (M.Data.Space, Current, Text.Segment (M.Data.Code.Data, Path, I));
+                    Next := Names.Child (D.Space, Current, Text.Segment (D.Code.Data, Path, I));
 
                     if Next = No_Node then
                         return;
@@ -470,15 +489,22 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Resolve;
 
+    procedure Resolve (M : Machine; Path : Text.Name_Path; Node : out Node_Index) is
+    begin
+        Resolve (M.Data, Context_Of (M), Path, Node);
+    end Resolve;
+
     --  Resolves all but the last segment of a declaration's name: the new
     --  node's parent and its own segment.
     procedure Resolve_Parent
-        (M       : Machine;
+        (D       : Data_State;
+         Ctx     : Context;
          Path    : Text.Name_Path;
          Parent  : out Node_Index;
          Segment : out Name_Segment)
+        with No_Inline   --  keeps proof from copying it into every caller
     is
-        Start : Node_Index := (if Path.Absolute then Names.Root else Current_Scope (M));
+        Start : Node_Index := (if Path.Absolute then Names.Root else Ctx.Scope);
     begin
         Parent := No_Node;
         Segment := 0;
@@ -488,20 +514,20 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         for Up in 1 .. Path.Ups loop
-            if Start = No_Node or else Names.Parent_Of (M.Data.Space, Start) = No_Node then
+            if Start = No_Node or else Names.Parent_Of (D.Space, Start) = No_Node then
                 return;
             end if;
 
-            Start := Names.Parent_Of (M.Data.Space, Start);
+            Start := Names.Parent_Of (D.Space, Start);
         end loop;
 
         for I in 1 .. Path.Count - 1 loop
             exit when Start = No_Node;
-            Start := Names.Child (M.Data.Space, Start, Text.Segment (M.Data.Code.Data, Path, I));
+            Start := Names.Child (D.Space, Start, Text.Segment (D.Code.Data, Path, I));
         end loop;
 
         Parent := Start;
-        Segment := Text.Segment (M.Data.Code.Data, Path, Path.Count);
+        Segment := Text.Segment (D.Code.Data, Path, Path.Count);
     end Resolve_Parent;
 
     --  Where a declaration goes: the resolved parent and last segment, and
@@ -514,11 +540,18 @@ package body AML.Core.Machine with SPARK_Mode is
     end record;
 
     --  Resolves Path for a declaration. Reads the machine only.
+    procedure Locate (D : Data_State; Ctx : Context; Path : Text.Name_Path; Site : out Declaration_Site)
+        with No_Inline   --  keeps proof from copying it into every caller
+    is
+    begin
+        Resolve_Parent (D, Ctx, Path, Site.Parent, Site.Segment);
+        Site.In_Method := Ctx.In_Method;
+        Site.Owner := Ctx.Owner;
+    end Locate;
+
     procedure Locate (M : Machine; Path : Text.Name_Path; Site : out Declaration_Site) is
     begin
-        Resolve_Parent (M, Path, Site.Parent, Site.Segment);
-        Site.In_Method := M.Frame_Top > 0;
-        Site.Owner := (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner);
+        Locate (M.Data, Context_Of (M), Path, Site);
     end Locate;
 
     --  Adds the node Site names, holding Item (whose reference it takes); in
@@ -1271,19 +1304,6 @@ package body AML.Core.Machine with SPARK_Mode is
         Top := Top - 1;
     end Pop_Pending;
 
-    --  Takes operand I out of a pending operator.
-    procedure Take (Operator : in out Pending_Operator; I : Operand_Slot; Item : out Value)
-        with Post => Operator.Kind = Operator'Old.Kind and then Operator.Started = Operator'Old.Started
-                     and then Operator.Collected = Operator'Old.Collected
-                     and then Operator.Needed = Operator'Old.Needed
-                     and then Operator.Op = Operator'Old.Op
-                     and then Operator.Extent = Operator'Old.Extent
-    is
-    begin
-        Item := Operator.Operands (I);
-        Operator.Operands (I) := Uninitialized_Value;
-    end Take;
-
     ---------------------------------------------------------------------------
     --  Blocks and frames
     ---------------------------------------------------------------------------
@@ -1489,9 +1509,9 @@ package body AML.Core.Machine with SPARK_Mode is
 
         --  Proof steps: the frame invariant, part by part, so the prover
         --  carries it across the pop and the push.
-        pragma Assert (Bases_Ordered (M));
-        pragma Assert (Bases_Invoked (M));
-        pragma Assert (Starts_Framed (M));
+        pragma Assert (Bases_Ordered (M.Frames, M.Frame_Top, M.Pending_Top));
+        pragma Assert (Bases_Invoked (M.Frames, M.Frame_Top, M.Pending));
+        pragma Assert (Starts_Framed (M.Frames, M.Frame_Top, M.Pending, M.Pending_Top));
     end Return_From;
 
     --  Returns from a method that ends without a Return.
@@ -1509,23 +1529,30 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Leaves the innermost While, for Break (resume after it) or Continue
     --  (re-test its predicate).
-    procedure Leave_Loop (M : in out Machine; Again : Boolean; Result : in out Status) is
+    procedure Leave_Loop
+        (Blocks   : Block_Stack;
+         Top      : in out Block_Index;
+         Base     : Block_Index;
+         Position : in out Code_Cursor;
+         Again    : Boolean;
+         Result   : in out Status)
+    is
     begin
         for Step in 1 .. Block_Depth loop
-            if M.Block_Top <= Block_Base (M) then
+            if Top <= Base then
                 Result := AML_No_While;
                 return;
             end if;
 
-            if M.Blocks (M.Block_Top).Kind = While_Block then
-                M.Position :=
-                    (if Again then M.Blocks (M.Block_Top).Loop_Start
-                     else Code_Cursor'Min (Code_Cursor'Last, M.Blocks (M.Block_Top).Extent.Last + 1));
-                M.Block_Top := M.Block_Top - 1;
+            if Blocks (Top).Kind = While_Block then
+                Position :=
+                    (if Again then Blocks (Top).Loop_Start
+                     else Code_Cursor'Min (Code_Cursor'Last, Blocks (Top).Extent.Last + 1));
+                Top := Top - 1;
                 return;
             end if;
 
-            M.Block_Top := M.Block_Top - 1;
+            Top := Top - 1;
         end loop;
     end Leave_Loop;
 
@@ -1607,18 +1634,19 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Read_Data;
 
-    --  Copies up to Count code bytes from From into the start of Target.
-    --  Takes only the byte arena, so callers keep every fact about the data.
+    --  Copies Count code bytes from From into the start of Target. Takes
+    --  only the byte arena, so callers keep every fact about the data; its
+    --  contract also keeps proof from inlining the loop into callers.
     procedure Copy_Code
         (Bytes  : in out Pool.Heap.Byte_Arena;
          Target : Pool.Byte_Payload;
          Code   : Text.Code_Arena;
          From   : Code_Cursor;
          Count  : Natural)
+        with Pre => Count <= Target.Length and then Count <= Code_Bytes - From + 1
     is
     begin
         for I in 0 .. Count - 1 loop
-            exit when I >= Target.Length or else From > Code_Bytes - I;
             Pool.Set_Byte (Bytes, Target, I, Code (From + I));
         end loop;
     end Copy_Code;
@@ -1648,7 +1676,9 @@ package body AML.Core.Machine with SPARK_Mode is
         New_Bytes (D, String_Kind, Text_Span.Last - Text_Span.First + 1, Item, Result);
 
         if Result = Ok and then Is_Bytes (Item) then
-            Copy_Code (D.Objects.Bytes.Data, Payload (D, Item), D.Code.Data, Text_Span.First, Byte_Length (D, Item));
+            Copy_Code
+                (D.Objects.Bytes.Data, Payload (D, Item), D.Code.Data, Text_Span.First,
+                 Natural'Min (Byte_Length (D, Item), Text_Span.Last - Text_Span.First + 1));
         end if;
     end Read_String_Literal;
 
@@ -1975,7 +2005,9 @@ package body AML.Core.Machine with SPARK_Mode is
     ---------------------------------------------------------------------------
 
     --  Re-reads the NameString an operand recorded (Path_Literal).
-    procedure Path_Of (M : Machine; Item : Value; Path : out Text.Name_Path; Result : in out Status) is
+    procedure Path_Of (D : Data_State; Ctx : Context; Item : Value; Path : out Text.Name_Path; Result : in out Status)
+        with No_Inline   --  keeps proof from copying it into every caller
+    is
         Next   : Text.Cursor;
         Status : Text.Read_Status;
     begin
@@ -1989,12 +2021,17 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Text.Read_Name (M.Data.Code.Data, Code_Cursor (Item.Number), M.Span, Path, Next, Status);
+        Text.Read_Name (D.Code.Data, Code_Cursor (Item.Number), Ctx.Span, Path, Next, Status);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if Status /= Text.Read then
             Result := AML_Bad_Opcode;
         end if;
+    end Path_Of;
+
+    procedure Path_Of (M : Machine; Item : Value; Path : out Text.Name_Path; Result : in out Status) is
+    begin
+        Path_Of (M.Data, Context_Of (M), Item, Path, Result);
     end Path_Of;
 
     --  Reads the next operand of the top pending operator.

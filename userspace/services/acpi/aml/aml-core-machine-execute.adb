@@ -19,11 +19,25 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     function Truth (D : Data_State; On : Boolean) return Value is
         (Integer_Value (if On then Width_Mask (D) else 0));
 
+    --  The top operator's operands, moved out once so the operator's body
+    --  works on them and the data without touching the machine's stacks; the
+    --  context it may read; and the opcode to record if it is unsupported.
+    Ops   : Operand_Values := M.Pending (M.Pending_Top).Operands;
+    Ctx   : constant Context := Context_Of (M);
+    Fault : Opcode := 0;
+
+    --  Takes operand I.
+    procedure Take_Op (I : Operand_Slot; Item : out Value) is
+    begin
+        Item := Ops (I);
+        Ops (I) := Uninitialized_Value;
+    end Take_Op;
+
     --  Stores a copy of Item to the operand at Slot (a Target), keeping Item.
-    --  No contract, so proof sees through it: a store changes only the data
-    --  and the frame's slots, and callers keep every other fact.
-    procedure Store_Copy (M : in out Machine; Slot : Operand_Slot; Item : Value; Result : in out Status) is
-        Target : constant Value := M.Pending (M.Pending_Top).Operands (Slot);
+    procedure Store_Copy (D : in out Data_State; Slots : in out Frame_Slots; Slot : Operand_Slot; Item : Value)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Target : constant Value := Ops (Slot);
         Copy   : Value := Item;
     begin
         if Target.Kind in No_Target | Uninitialized then
@@ -31,11 +45,11 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end if;
 
         --  The target takes a reference of its own.
-        Pool.Retain (M.Data.Objects.Refs, Copy);
+        Pool.Retain (D.Objects.Refs, Copy);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Store_To (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, Target, Copy, Result);
+        Store_To (D, Slots, Ctx.In_Method, Target, Copy, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Store_Copy;
 
@@ -323,23 +337,23 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Dereference;
 
     --  The ObjectType of a SuperName operand.
-    function Type_Of (M : Machine; Target : Value) return Word is
+    function Type_Of (D : Data_State; Slots : Frame_Slots; In_Method : Boolean; Target : Value) return Word is
         Kind : Value_Kind := Uninitialized;
     begin
         case Target.Kind is
             when Name_Target =>
                 if Target.Node /= No_Node then
-                    Kind := Names.Value_Of (M.Data.Space, Target.Node).Kind;
+                    Kind := Names.Value_Of (D.Space, Target.Node).Kind;
                 end if;
 
             when Local_Slot =>
-                if M.Frame_Top > 0 and then Target.Number <= Word (Local_Number'Last) then
-                    Kind := M.Slots (M.Frame_Top).Locals (Local_Number (Target.Number)).Kind;
+                if In_Method and then Target.Number <= Word (Local_Number'Last) then
+                    Kind := Slots.Locals (Local_Number (Target.Number)).Kind;
                 end if;
 
             when Arg_Slot =>
-                if M.Frame_Top > 0 and then Target.Number <= Word (Arg_Number'Last) then
-                    Kind := M.Slots (M.Frame_Top).Args (Arg_Number (Target.Number)).Kind;
+                if In_Method and then Target.Number <= Word (Arg_Number'Last) then
+                    Kind := Slots.Args (Arg_Number (Target.Number)).Kind;
                 end if;
 
             when Debug_Kind =>
@@ -362,6 +376,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                             Result : in out Status)
         with Pre => Valid (M), Post => Valid (M)
     is
+        --  The initializer: what is left of the package after the size.
         Given  : constant Natural :=
             (if M.Position <= Extent.Last then Extent.Last - M.Position + 1 else 0);
         Length : Natural;
@@ -376,7 +391,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Length := Natural'Max (Natural (Size), Given);
         New_Bytes (M.Data, Buffer_Kind, Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) then
+        if Result = Ok and then Is_Bytes (Item) and then Given <= Byte_Length (M.Data, Item) then
             Copy_Code (M.Data.Objects.Bytes.Data, Payload (M.Data, Item), M.Data.Code.Data, M.Position, Given);
         end if;
 
@@ -512,19 +527,19 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     Order    : Ordering;
     Else_Extent : Code_Span;
     --  Integer arithmetic and bitwise operators; Divide stores remainder and quotient.
-    procedure Do_Arithmetic (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Arithmetic (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D)
                      and then Op in Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op |
                         NAnd_Op | Or_Op | NOr_Op | XOr_Op | Mod_Op | Divide_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+             Post => Data_Valid (D)
     is
         Left  : Word;
         Right : Word;
     begin
-        Take (M.Pending (M.Pending_Top), 1, A);
-        Take (M.Pending (M.Pending_Top), 2, B);
-        To_Integer (M.Data, A, Left, Result);
-        To_Integer (M.Data, B, Right, Result);
+        Take_Op (1, A);
+        Take_Op (2, B);
+        To_Integer (D, A, Left, Result);
+        To_Integer (D, B, Right, Result);
 
         if Result = Ok and then Op in Divide_Op | Mod_Op and then Right = 0 then
             Result := AML_Divide_By_Zero;
@@ -534,77 +549,76 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             if Op = Divide_Op then
                 --  Divide (Dividend, Divisor, Remainder, Result).
                 Item := Integer_Value
-                    (AML_Integers.Apply (Byte (Mod_Op), Left, Right, Decode_Width (M.Data)));
-                Store_Copy (M, 3, Item, Result);
+                    (AML_Integers.Apply (Byte (Mod_Op), Left, Right, Decode_Width (D)));
+                Store_Copy (D, Slots, 3, Item);
                 Item := Integer_Value
-                    (AML_Integers.Apply (Byte (Divide_Op), Left, Right, Decode_Width (M.Data)));
-                Store_Copy (M, 4, Item, Result);
+                    (AML_Integers.Apply (Byte (Divide_Op), Left, Right, Decode_Width (D)));
+                Store_Copy (D, Slots, 4, Item);
             else
-                Item := Integer_Value (AML_Integers.Apply (Byte (Op), Left, Right, Decode_Width (M.Data)));
-                Store_Copy (M, 3, Item, Result);
+                Item := Integer_Value (AML_Integers.Apply (Byte (Op), Left, Right, Decode_Width (D)));
+                Store_Copy (D, Slots, 3, Item);
             end if;
         end if;
     end Do_Arithmetic;
 
     --  CopyObject (Source, Destination): a deep copy, replacing the target's type.
-    procedure Do_Copy_Object (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Copy_Object_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Copy_Object (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Copy_Object_Op,
+             Post => Data_Valid (D)
     is
     begin
-        Take (M.Pending (M.Pending_Top), 1, A);
+        Take_Op (1, A);
         Item := A;
-        Pool.Retain (M.Data.Objects.Refs, Item);
-        B := M.Pending (M.Pending_Top).Operands (2);
+        Pool.Retain (D.Objects.Refs, Item);
+        B := Ops (2);
 
         if B.Kind = Name_Target and then B.Node /= No_Node then
             --  No conversion: the target takes the source's type.
-            Own (M.Data, A, Result);
-            Names.Replace (M.Data.Space, B.Node, A, C);
+            Own (D, A, Result);
+            Names.Replace (D.Space, B.Node, A, C);
             A := Uninitialized_Value;
-            Drop (M.Data, C);
+            Drop (D, C);
         else
-            Store_To (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, B, A, Result);
+            Store_To (D, Slots, Ctx.In_Method, B, A, Result);
         end if;
     end Do_Copy_Object;
 
     --  LAnd, LOr, LNot on integer operands.
-    procedure Do_Logical (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in LAnd_Op | LOr_Op | LNot_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Logical (Op : Opcode; D : Data_State)
+        with Pre => Op in LAnd_Op | LOr_Op | LNot_Op
     is
         Left  : Word;
         Right : Word := 0;
     begin
-        Take (M.Pending (M.Pending_Top), 1, A);
-        To_Integer (M.Data, A, Left, Result);
+        Take_Op (1, A);
+        To_Integer (D, A, Left, Result);
 
         if Op /= LNot_Op then
-            Take (M.Pending (M.Pending_Top), 2, B);
-            To_Integer (M.Data, B, Right, Result);
+            Take_Op (2, B);
+            To_Integer (D, B, Right, Result);
         end if;
 
-        Item := Truth (M.Data, (case Op is
+        Item := Truth (D, (case Op is
                               when LAnd_Op => Left /= 0 and then Right /= 0,
                               when LOr_Op => Left /= 0 or else Right /= 0,
                               when others => Left = 0));
     end Do_Logical;
 
     --  SizeOf: bytes of a String or Buffer, elements of a Package.
-    procedure Do_Size_Of (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Size_Of_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Size_Of (Op : Opcode; D : in out Data_State; Slots : Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Size_Of_Op,
+             Post => Data_Valid (D)
     is
     begin
-        B := M.Pending (M.Pending_Top).Operands (1);
-        Read_Target (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, B, A, Result);
+        B := Ops (1);
+        Read_Target (D, Slots, Ctx.In_Method, B, A, Result);
         B := Uninitialized_Value;
 
         if Result = Ok then
             if Is_Bytes (A) then
-                Item := Integer_Value (Word (Byte_Length (M.Data, A)));
+                Item := Integer_Value (Word (Byte_Length (D, A)));
             elsif A.Kind = Package_Kind then
-                Item := Integer_Value (Word (Element_Count (M.Data, A)));
+                Item := Integer_Value (Word (Element_Count (D, A)));
             else
                 Result := AML_Operand_Type;
             end if;
@@ -612,23 +626,23 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Size_Of;
 
     --  Index (Source, Index, Result): a reference to one byte or element.
-    procedure Do_Index (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Index_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Index (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Index_Op,
+             Post => Data_Valid (D)
     is
         Right  : Word;
     begin
-        Take (M.Pending (M.Pending_Top), 1, A);
-        Take (M.Pending (M.Pending_Top), 2, B);
-        To_Integer (M.Data, B, Right, Result);
+        Take_Op (1, A);
+        Take_Op (2, B);
+        To_Integer (D, B, Right, Result);
 
         if Result = Ok then
-            if Is_Bytes (A) and then Right < Word (Byte_Length (M.Data, A)) then
-                New_Reference (M.Data, Pool.Byte_Reference, A, Right, Item, Result);
+            if Is_Bytes (A) and then Right < Word (Byte_Length (D, A)) then
+                New_Reference (D, Pool.Byte_Reference, A, Right, Item, Result);
             elsif A.Kind = Package_Kind and then A.Object /= No_Object
-              and then Right < Word (Element_Count (M.Data, A))
+              and then Right < Word (Element_Count (D, A))
             then
-                New_Reference (M.Data, Pool.Element_Reference, A, Right, Item, Result);
+                New_Reference (D, Pool.Element_Reference, A, Right, Item, Result);
             elsif Is_Bytes (A) or else A.Kind = Package_Kind then
                 --  Past the end: ACPICA names the limit by the source's type.
                 Result := (case A.Kind is
@@ -640,18 +654,18 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             end if;
         end if;
 
-        Store_Copy (M, 3, Item, Result);
+        Store_Copy (D, Slots, 3, Item);
     end Do_Index;
 
     --  RefOf and CondRefOf: a reference to a named object, Local or Arg.
-    procedure Do_Ref_Of (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Ref_Of_Op | Cond_Ref_Of_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Ref_Of (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Ref_Of_Op | Cond_Ref_Of_Op,
+             Post => Data_Valid (D)
     is
         Object : Object_Index;
         Done   : Boolean;
     begin
-        A := M.Pending (M.Pending_Top).Operands (1);
+        A := Ops (1);
 
         case A.Kind is
             when Name_Target =>
@@ -659,7 +673,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
             when Reference_Kind =>
                 Item := A;
-                Pool.Retain (M.Data.Objects.Refs, Item);
+                Pool.Retain (D.Objects.Refs, Item);
 
             when No_Target =>
                 Item := Uninitialized_Value;
@@ -667,14 +681,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             when Local_Slot | Arg_Slot =>
                 --  RefOf (LocalX/ArgX): a reference to the object the
                 --  Local or Arg holds now.
-                Read_Target (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, A, C, Result);
+                Read_Target (D, Slots, Ctx.In_Method, A, C, Result);
 
                 if Result = Ok then
-                    Pool.Create (M.Data.Objects, Reference_Kind, Object, Done);
+                    Pool.Create (D.Objects, Reference_Kind, Object, Done);
 
                     if Done then
                         Pool.Describe
-                            (M.Data.Objects, Object, (Class => Pool.Value_Reference, Held => C, others => <>));
+                            (D.Objects, Object, (Class => Pool.Value_Reference, Held => C, others => <>));
                         C := Uninitialized_Value;
                         Item := (Kind => Reference_Kind, Object => Object, others => <>);
                     else
@@ -684,37 +698,37 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
             when others =>
                 Result := Not_Implemented;
-                M.Fault := Op;
+                Fault := Op;
         end case;
 
         A := Uninitialized_Value;
 
         if Op = Cond_Ref_Of_Op then
-            Store_Copy (M, 2, Item, Result);
+            Store_Copy (D, Slots, 2, Item);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Drop (M.Data, Item);
+            Drop (D, Item);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-            Item := Truth (M.Data, M.Pending (M.Pending_Top).Operands (1).Kind /= No_Target);
+            Item := Truth (D, Ops (1).Kind /= No_Target);
         end if;
     end Do_Ref_Of;
 
     --  ToHexString and ToDecimalString.
-    procedure Do_Format_Integer (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Format_Integer (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D)
                      and then Op in To_Hex_String_Op | To_Decimal_String_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+             Post => Data_Valid (D)
     is
     begin
-        Take (M.Pending (M.Pending_Top), 1, A);
+        Take_Op (1, A);
 
         case A.Kind is
             when Integer_Kind =>
                 if Op = To_Hex_String_Op then
-                    Formats.Hex_Integer (M.Data, A.Number, Item, Result);
+                    Formats.Hex_Integer (D, A.Number, Item, Result);
                 else
-                    Formats.Decimal_Integer (M.Data, A.Number, Item, Result);
+                    Formats.Decimal_Integer (D, A.Number, Item, Result);
                 end if;
 
             when String_Kind =>
@@ -725,82 +739,82 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                 if not Is_Bytes (A) then
                     Result := AML_Operand_Type;
                 elsif Op = To_Hex_String_Op then
-                    Formats.Hex_Buffer (M.Data, A, Character'Pos (','), Item, Result);
+                    Formats.Hex_Buffer (D, A, Character'Pos (','), Item, Result);
                 else
-                    Formats.Decimal_Buffer (M.Data, A, Item, Result);
+                    Formats.Decimal_Buffer (D, A, Item, Result);
                 end if;
 
             when others =>
                 Result := AML_Operand_Type;
         end case;
 
-        Store_Copy (M, 2, Item, Result);
+        Store_Copy (D, Slots, 2, Item);
     end Do_Format_Integer;
 
     --  ToString (Buffer, Length).
-    procedure Do_To_String (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in To_String_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_To_String (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in To_String_Op,
+             Post => Data_Valid (D)
     is
         Right : Word;
     begin
         --  ToString (Source, Length, Result); Ones means no limit.
-        Take (M.Pending (M.Pending_Top), 1, A);
-        Take (M.Pending (M.Pending_Top), 2, B);
-        Convert (M.Data, A, Buffer_Kind, Result);
-        To_Integer (M.Data, B, Right, Result);
+        Take_Op (1, A);
+        Take_Op (2, B);
+        Convert (D, A, Buffer_Kind, Result);
+        To_Integer (D, B, Right, Result);
 
         if Result = Ok and then Is_Bytes (A) then
-            Formats.Buffer_Text (M.Data, A, Right, Item, Result);
+            Formats.Buffer_Text (D, A, Right, Item, Result);
         end if;
 
-        Store_Copy (M, 3, Item, Result);
+        Store_Copy (D, Slots, 3, Item);
     end Do_To_String;
 
     --  Mid (Source, Index, Length, Result).
-    procedure Do_Mid (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Mid_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Mid (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Mid_Op,
+             Post => Data_Valid (D)
     is
         Left  : Word;
         Right : Word;
     begin
         --  Mid (Source, Index, Length, Result).
-        Take (M.Pending (M.Pending_Top), 1, A);
-        Take (M.Pending (M.Pending_Top), 2, B);
-        Take (M.Pending (M.Pending_Top), 3, C);
+        Take_Op (1, A);
+        Take_Op (2, B);
+        Take_Op (3, C);
 
         if A.Kind = Integer_Kind then
-            Convert (M.Data, A, Buffer_Kind, Result);
+            Convert (D, A, Buffer_Kind, Result);
         end if;
 
-        To_Integer (M.Data, B, Left, Result);
-        To_Integer (M.Data, C, Right, Result);
+        To_Integer (D, B, Left, Result);
+        To_Integer (D, C, Right, Result);
 
         if Result = Ok and then Is_Bytes (A) then
-            Formats.Middle (M.Data, A, Left, Right, Item, Result);
+            Formats.Middle (D, A, Left, Right, Item, Result);
         elsif Result = Ok then
             Result := AML_Operand_Type;
         end if;
 
-        Store_Copy (M, 4, Item, Result);
+        Store_Copy (D, Slots, 4, Item);
     end Do_Mid;
 
     --  FromBCD and ToBCD.
-    procedure Do_BCD (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in From_BCD_Op | To_BCD_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_BCD (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in From_BCD_Op | To_BCD_Op,
+             Post => Data_Valid (D)
     is
         Left : Word;
     begin
-        Take (M.Pending (M.Pending_Top), 1, A);
-        To_Integer (M.Data, A, Left, Result);
+        Take_Op (1, A);
+        To_Integer (D, A, Left, Result);
 
         if Result = Ok then
             declare
                 Converted : constant AML_BCD.Result :=
-                    (if Op = From_BCD_Op then AML_BCD.From_BCD (Left, Decode_Width (M.Data))
-                     else AML_BCD.To_BCD (Left, Decode_Width (M.Data)));
+                    (if Op = From_BCD_Op then AML_BCD.From_BCD (Left, Decode_Width (D))
+                     else AML_BCD.To_BCD (Left, Decode_Width (D)));
             begin
                 if Converted.Status = AML_BCD.Converted then
                     Item := Integer_Value (Converted.Value);
@@ -810,57 +824,57 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             end;
         end if;
 
-        Store_Copy (M, 2, Item, Result);
+        Store_Copy (D, Slots, 2, Item);
     end Do_BCD;
 
     --  Match (Package, Op1, Value1, Op2, Value2, Start): the first matching element.
-    procedure Do_Match (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Match_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Match (Op : Opcode; D : in out Data_State)
+        with Pre  => Data_Valid (D) and then Op in Match_Op,
+             Post => Data_Valid (D)
     is
         Left   : Word;
         Right  : Word;
     begin
         --  Match (Package, Op1, Object1, Op2, Object2, StartIndex).
-        Take (M.Pending (M.Pending_Top), 1, A);
-        Take (M.Pending (M.Pending_Top), 3, B);
-        Take (M.Pending (M.Pending_Top), 5, C);
-        Left := M.Pending (M.Pending_Top).Operands (2).Number;
-        Right := M.Pending (M.Pending_Top).Operands (4).Number;
-        Item := Integer_Value (Width_Mask (M.Data));
+        Take_Op (1, A);
+        Take_Op (3, B);
+        Take_Op (5, C);
+        Left := Ops (2).Number;
+        Right := Ops (4).Number;
+        Item := Integer_Value (Width_Mask (D));
 
         declare
             Start_Value : Value;
             Start       : Word;
             Count       : Natural;
         begin
-            Take (M.Pending (M.Pending_Top), 6, Start_Value);
-            To_Integer (M.Data, Start_Value, Start, Result);
+            Take_Op (6, Start_Value);
+            To_Integer (D, Start_Value, Start, Result);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Drop (M.Data, Start_Value);
+            Drop (D, Start_Value);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             if A.Kind /= Package_Kind or else A.Object = No_Object then
                 Result := AML_Operand_Type;
             elsif Left > Match_Greater or else Right > Match_Greater then
                 Result := AML_Operand_Type;
-            elsif Result = Ok and then Start >= Word (Element_Count (M.Data, A)) then
+            elsif Result = Ok and then Start >= Word (Element_Count (D, A)) then
                 Result := AML_Buffer_Limit;
             elsif Result = Ok then
-                Count := Element_Count (M.Data, A);
+                Count := Element_Count (D, A);
 
                 for I in Natural (Start) .. Count - 1 loop
-                    pragma Loop_Invariant (Valid (M));
-                    exit when A.Object = No_Object or else I >= Pool.Element_Count (M.Data.Objects, A.Object);
+                    pragma Loop_Invariant (Data_Valid (D));
+                    exit when A.Object = No_Object or else I >= Pool.Element_Count (D.Objects, A.Object);
 
                     declare
-                        Element       : constant Value := Pool.Element_At (M.Data.Objects, A.Object, I);
+                        Element       : constant Value := Pool.Element_At (D.Objects, A.Object, I);
                         First, Second : Boolean;
                     begin
-                        Element_Matches (M.Data, Element, Left, B, First);
-                        Element_Matches (M.Data, Element, Right, C, Second);
+                        Element_Matches (D, Element, Left, B, First);
+                        Element_Matches (D, Element, Right, C, Second);
 
                         if First and then Second then
                             Item := Integer_Value (Word (I));
@@ -873,42 +887,42 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Match;
 
     --  ConcatenateResTemplate: two resource templates joined with one end tag.
-    procedure Do_Concat_Res (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Concat_Res_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Concat_Res (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Concat_Res_Op,
+             Post => Data_Valid (D)
     is
     begin
         --  ConcatenateResTemplate (Source1, Source2, Result): both bodies,
         --  then one end tag with a zero checksum.
-        Take (M.Pending (M.Pending_Top), 1, A);
-        Take (M.Pending (M.Pending_Top), 2, B);
-        Convert (M.Data, A, Buffer_Kind, Result);
-        Convert (M.Data, B, Buffer_Kind, Result);
+        Take_Op (1, A);
+        Take_Op (2, B);
+        Convert (D, A, Buffer_Kind, Result);
+        Convert (D, B, Buffer_Kind, Result);
 
         if Result = Ok and then Is_Bytes (A) and then Is_Bytes (B) then
             declare
                 First_Length, Second_Length : Natural;
                 First_Found, Second_Found   : Boolean;
-                First_Bytes  : constant Pool.Byte_Payload := Payload (M.Data, A);
-                Second_Bytes : constant Pool.Byte_Payload := Payload (M.Data, B);
+                First_Bytes  : constant Pool.Byte_Payload := Payload (D, A);
+                Second_Bytes : constant Pool.Byte_Payload := Payload (D, B);
             begin
-                Template_Body (M.Data, A, First_Length, First_Found);
-                Template_Body (M.Data, B, Second_Length, Second_Found);
+                Template_Body (D, A, First_Length, First_Found);
+                Template_Body (D, B, Second_Length, Second_Found);
 
                 if not First_Found or else not Second_Found then
                     Result := AML_Operand_Type;
                 elsif First_Length > Natural'Last - Second_Length - 2 then
                     Result := No_Memory;
                 else
-                    New_Bytes (M.Data, Buffer_Kind, First_Length + Second_Length + 2, Item, Result);
+                    New_Bytes (D, Buffer_Kind, First_Length + Second_Length + 2, Item, Result);
 
                     if Result = Ok and then Is_Bytes (Item)
-                      and then Byte_Length (M.Data, Item) = First_Length + Second_Length + 2
+                      and then Byte_Length (D, Item) = First_Length + Second_Length + 2
                       and then First_Length <= First_Bytes.Length and then Second_Length <= Second_Bytes.Length
                     then
                         declare
-                            Joined : constant Pool.Byte_Payload := Payload (M.Data, Item);
-                            Bytes  : AML.Core.Machine.Pool.Heap.Byte_Arena renames M.Data.Objects.Bytes.Data;
+                            Joined : constant Pool.Byte_Payload := Payload (D, Item);
+                            Bytes  : AML.Core.Machine.Pool.Heap.Byte_Arena renames D.Objects.Bytes.Data;
                         begin
                             Pool.Copy_Bytes (Bytes, First_Bytes, 0, Joined, 0, First_Length);
                             Pool.Copy_Bytes (Bytes, Second_Bytes, 0, Joined, First_Length, Second_Length);
@@ -922,30 +936,30 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             Result := AML_Operand_Type;
         end if;
 
-        Store_Copy (M, 3, Item, Result);
+        Store_Copy (D, Slots, 3, Item);
     end Do_Concat_Res;
 
     --  Alias (Source, Name).
-    procedure Do_Alias (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Alias_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Alias (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Alias_Op,
+             Post => Data_Valid (D)
     is
         Site : Declaration_Site;
         Path : Text.Name_Path;
         Node : Node_Index;
     begin
-        Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
+        Path_Of (D, Ctx, Ops (1), Path, Result);
 
         if Result = Ok then
-            Resolve (M, Path, Node);
+            Resolve (D, Ctx, Path, Node);
 
             if Node = No_Node then
                 Result := Not_Found;
             else
-                Path_Of (M, M.Pending (M.Pending_Top).Operands (2), Path, Result);
+                Path_Of (D, Ctx, Ops (2), Path, Result);
                 A := (Kind => Alias_Kind, Node => Node, others => <>);
-                Locate (M, Path, Site);
-                Declare_At (M.Data, M.Slots (M.Frame_Top), Site, A, Result);
+                Locate (D, Ctx, Path, Site);
+                Declare_At (D, Slots, Site, A, Result);
             end if;
         end if;
 
@@ -953,17 +967,17 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     end Do_Alias;
 
     --  Mutex and Event declarations.
-    procedure Do_Sync_Object (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Mutex_Op | Event_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Sync_Object (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Mutex_Op | Event_Op,
+             Post => Data_Valid (D)
     is
         Site : Declaration_Site;
         Path   : Text.Name_Path;
         Object : Object_Index;
         Done   : Boolean;
     begin
-        Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
-        Pool.Create (M.Data.Objects, (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object, Done);
+        Path_Of (D, Ctx, Ops (1), Path, Result);
+        Pool.Create (D.Objects, (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object, Done);
 
         if not Done then
             Result := No_Memory;
@@ -971,21 +985,21 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             --  Mutex: A = sync level.
             if Op = Mutex_Op then
                 Pool.Describe
-                    (M.Data.Objects, Object, (A => M.Pending (M.Pending_Top).Operands (2).Number, others => <>));
+                    (D.Objects, Object, (A => Ops (2).Number, others => <>));
             end if;
 
             A := (Kind => (if Op = Mutex_Op then Mutex_Kind else Event_Kind), Object => Object, others => <>);
-            Locate (M, Path, Site);
-            Declare_At (M.Data, M.Slots (M.Frame_Top), Site, A, Result);
+            Locate (D, Ctx, Path, Site);
+            Declare_At (D, Slots, Site, A, Result);
         end if;
 
         Produces := False;
     end Do_Sync_Object;
 
     --  OperationRegion (Name, Space, Offset, Length).
-    procedure Do_Region (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Region_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+    procedure Do_Region (Op : Opcode; D : in out Data_State; Slots : in out Frame_Slots)
+        with Pre  => Data_Valid (D) and then Op in Region_Op,
+             Post => Data_Valid (D)
     is
         Site : Declaration_Site;
         Left  : Word;
@@ -993,16 +1007,16 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Path  : Text.Name_Path;
     begin
         --  OperationRegion (Name, Space, Offset, Length).
-        Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
-        Take (M.Pending (M.Pending_Top), 3, A);
-        Take (M.Pending (M.Pending_Top), 4, B);
-        To_Integer (M.Data, A, Left, Result);
-        To_Integer (M.Data, B, Right, Result);
+        Path_Of (D, Ctx, Ops (1), Path, Result);
+        Take_Op (3, A);
+        Take_Op (4, B);
+        To_Integer (D, A, Left, Result);
+        To_Integer (D, B, Right, Result);
 
         if Result = Ok then
-            Locate (M, Path, Site);
+            Locate (D, Ctx, Path, Site);
             Declare_Region
-                (M.Data, M.Slots (M.Frame_Top), Site, Byte (M.Pending (M.Pending_Top).Operands (2).Number and 16#FF#),
+                (D, Slots, Site, Byte (Ops (2).Number and 16#FF#),
                  Left, Right, Result);
         end if;
 
@@ -1017,7 +1031,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Left  : Word;
         Right : Word := 0;
     begin
-        Take (M.Pending (M.Pending_Top), 1, A);
+        Take_Op (1, A);
         To_Integer (M.Data, A, Left, Result);
 
         if Result = Ok then
@@ -1035,23 +1049,26 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     Site     : Declaration_Site;
 begin
+    --  The operands are Ops now.
+    M.Pending (M.Pending_Top).Operands := [others => Uninitialized_Value];
+
     case Op is
         when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op
            | NOr_Op | XOr_Op | Mod_Op | Divide_Op =>
-            Do_Arithmetic (Op);
+            Do_Arithmetic (Op, M.Data, M.Slots (M.Frame_Top));
 
         when Not_Op | Find_Set_Left_Op | Find_Set_Right_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            Take_Op (1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
                 --  AML_Integers takes a unary operator's operand as Right.
                 Item := Integer_Value (AML_Integers.Apply (Byte (Op), 0, Left, Decode_Width (M.Data)));
-                Store_Copy (M, 2, Item, Result);
+                Store_Copy (M.Data, M.Slots (M.Frame_Top), 2, Item);
             end if;
 
         when Increment_Op | Decrement_Op =>
-            B := M.Pending (M.Pending_Top).Operands (1);
+            B := Ops (1);
             Read_Target (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, B, A, Result);
             B := Uninitialized_Value;
             To_Integer (M.Data, A, Left, Result);
@@ -1059,26 +1076,26 @@ begin
             if Result = Ok then
                 Item := Integer_Value
                     ((if Op = Increment_Op then Left + 1 else Left - 1) and Width_Mask (M.Data));
-                Store_Copy (M, 1, Item, Result);
+                Store_Copy (M.Data, M.Slots (M.Frame_Top), 1, Item);
             end if;
 
         when Store_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            Take_Op (1, A);
             Item := A;
             Pool.Retain (M.Data.Objects.Refs, Item);
-            B := M.Pending (M.Pending_Top).Operands (2);
+            B := Ops (2);
             Store_To (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, B, A, Result);
             B := Uninitialized_Value;
 
         when Copy_Object_Op =>
-            Do_Copy_Object (Op);
+            Do_Copy_Object (Op, M.Data, M.Slots (M.Frame_Top));
 
         when LAnd_Op | LOr_Op | LNot_Op =>
-            Do_Logical (Op);
+            Do_Logical (Op, M.Data);
 
         when LEqual_Op | LGreater_Op | LLess_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
-            Take (M.Pending (M.Pending_Top), 2, B);
+            Take_Op (1, A);
+            Take_Op (2, B);
             Order_Of (M.Data, A, B, Order, Result);
 
             Item := Truth (M.Data, (case Op is
@@ -1087,62 +1104,62 @@ begin
                                   when others => Order < 0));
 
         when Concat_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
-            Take (M.Pending (M.Pending_Top), 2, B);
+            Take_Op (1, A);
+            Take_Op (2, B);
             Concatenate (M.Data, A, B, Item, Result);
-            Store_Copy (M, 3, Item, Result);
+            Store_Copy (M.Data, M.Slots (M.Frame_Top), 3, Item);
 
         when Size_Of_Op =>
-            Do_Size_Of (Op);
+            Do_Size_Of (Op, M.Data, M.Slots (M.Frame_Top));
 
         when Index_Op =>
-            Do_Index (Op);
+            Do_Index (Op, M.Data, M.Slots (M.Frame_Top));
 
         when Deref_Of_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            Take_Op (1, A);
             Dereference (M.Data, A, Item, Result);
 
         when Ref_Of_Op | Cond_Ref_Of_Op =>
-            Do_Ref_Of (Op);
+            Do_Ref_Of (Op, M.Data, M.Slots (M.Frame_Top));
 
         when Object_Type_Op =>
-            Item := Integer_Value (Type_Of (M, M.Pending (M.Pending_Top).Operands (1)));
+            Item := Integer_Value (Type_Of (M.Data, M.Slots (M.Frame_Top), M.Frame_Top > 0, Ops (1)));
 
         when To_Hex_String_Op | To_Decimal_String_Op =>
-            Do_Format_Integer (Op);
+            Do_Format_Integer (Op, M.Data, M.Slots (M.Frame_Top));
 
         when To_String_Op =>
-            Do_To_String (Op);
+            Do_To_String (Op, M.Data, M.Slots (M.Frame_Top));
 
         when Mid_Op =>
-            Do_Mid (Op);
+            Do_Mid (Op, M.Data, M.Slots (M.Frame_Top));
 
         when From_BCD_Op | To_BCD_Op =>
-            Do_BCD (Op);
+            Do_BCD (Op, M.Data, M.Slots (M.Frame_Top));
 
         when Match_Op =>
-            Do_Match (Op);
+            Do_Match (Op, M.Data);
 
         when Concat_Res_Op =>
-            Do_Concat_Res (Op);
+            Do_Concat_Res (Op, M.Data, M.Slots (M.Frame_Top));
 
         when To_Integer_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            Take_Op (1, A);
             Convert (M.Data, A, Integer_Kind, Result);
             Item := A;
             A := Uninitialized_Value;
-            Store_Copy (M, 2, Item, Result);
+            Store_Copy (M.Data, M.Slots (M.Frame_Top), 2, Item);
 
         when To_Buffer_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            Take_Op (1, A);
             Convert (M.Data, A, Buffer_Kind, Result);
             Item := A;
             A := Uninitialized_Value;
-            Store_Copy (M, 2, Item, Result);
+            Store_Copy (M.Data, M.Slots (M.Frame_Top), 2, Item);
 
         when Name_Op =>
-            Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
-            Take (M.Pending (M.Pending_Top), 2, A);
+            Path_Of (M, Ops (1), Path, Result);
+            Take_Op (2, A);
             Own (M.Data, A, Result);
 
             if Result = Ok then
@@ -1153,21 +1170,21 @@ begin
             Produces := False;
 
         when Alias_Op =>
-            Do_Alias (Op);
+            Do_Alias (Op, M.Data, M.Slots (M.Frame_Top));
 
         when Mutex_Op | Event_Op =>
-            Do_Sync_Object (Op);
+            Do_Sync_Object (Op, M.Data, M.Slots (M.Frame_Top));
 
         when External_Op =>
             Produces := False;
 
         when Region_Op =>
-            Do_Region (Op);
+            Do_Region (Op, M.Data, M.Slots (M.Frame_Top));
 
         when Data_Region_Op =>
             --  DataTableRegion (Name, Signature, OEMID, OEMTableID).
-            Path_Of (M, M.Pending (M.Pending_Top).Operands (1), Path, Result);
-            Take (M.Pending (M.Pending_Top), 2, A);
+            Path_Of (M, Ops (1), Path, Result);
+            Take_Op (2, A);
 
             if Result = Ok then
                 Locate (M, Path, Site);
@@ -1181,16 +1198,16 @@ begin
 
         when Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op | Create_DWord_Field_Op
            | Create_QWord_Field_Op | Create_Field_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
-            Take (M.Pending (M.Pending_Top), 2, B);
+            Take_Op (1, A);
+            Take_Op (2, B);
             To_Integer (M.Data, B, Left, Result);
 
             if Op = Create_Field_Op then
-                Take (M.Pending (M.Pending_Top), 3, C);
+                Take_Op (3, C);
                 To_Integer (M.Data, C, Right, Result);
-                Path_Of (M, M.Pending (M.Pending_Top).Operands (4), Path, Result);
+                Path_Of (M, Ops (4), Path, Result);
             else
-                Path_Of (M, M.Pending (M.Pending_Top).Operands (3), Path, Result);
+                Path_Of (M, Ops (3), Path, Result);
                 Right := (case Op is
                              when Create_Bit_Field_Op => 1,
                              when Create_Byte_Field_Op => 8,
@@ -1212,7 +1229,7 @@ begin
             Produces := False;
 
         when Buffer_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            Take_Op (1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok then
@@ -1220,7 +1237,7 @@ begin
             end if;
 
         when Var_Package_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            Take_Op (1, A);
             To_Integer (M.Data, A, Left, Result);
 
             if Result = Ok and then Left > Word (Natural'Last) then
@@ -1249,7 +1266,11 @@ begin
             end if;
 
         when If_Op | While_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            pragma Warnings
+                (GNATprove, Off, "unused assignment",
+                 Reason => "the branch returns before the tail; its one operand is taken, the rest are empty");
+            Take_Op (1, A);
+            pragma Warnings (GNATprove, On, "unused assignment");
             To_Integer (M.Data, A, Left, Result);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
@@ -1289,7 +1310,11 @@ begin
             return;
 
         when Return_Op =>
-            Take (M.Pending (M.Pending_Top), 1, A);
+            pragma Warnings
+                (GNATprove, Off, "unused assignment",
+                 Reason => "the branch returns before the tail; its one operand is taken, the rest are empty");
+            Take_Op (1, A);
+            pragma Warnings (GNATprove, On, "unused assignment");
             Pop_Pending (M.Data, M.Pending, M.Pending_Top);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
@@ -1307,12 +1332,12 @@ begin
 
         when Fatal_Op =>
             --  Fatal (Type, Code, Argument): reported, then execution goes on.
-            Take (M.Pending (M.Pending_Top), 3, A);
+            Take_Op (3, A);
             To_Integer (M.Data, A, Right, Result);
 
             if Result = Ok then
-                Report_Fatal (Byte (M.Pending (M.Pending_Top).Operands (1).Number and 16#FF#),
-                              M.Pending (M.Pending_Top).Operands (2).Number, Right);
+                Report_Fatal (Byte (Ops (1).Number and 16#FF#),
+                              Ops (2).Number, Right);
             end if;
 
             Produces := False;
@@ -1321,6 +1346,20 @@ begin
             Result := Not_Implemented;
             M.Fault := Op;
     end case;
+
+    if Fault /= 0 then
+        M.Fault := Fault;
+    end if;
+
+    --  Whatever operands the operator did not take.
+    for I in Operand_Slot loop
+        pragma Loop_Invariant (Valid (M) and then M.Pending_Top > Pending_Base (M));
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (M.Data, Ops (I));
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    end loop;
 
     pragma Warnings
         (GNATprove, Off, "* is set by * but not used after the call",

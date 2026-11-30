@@ -228,31 +228,44 @@ package AML.Core.Machine with SPARK_Mode is
     --  started, and no two frames share a base.
     --  Frame bases sit on the stack, at or below the innermost frame's, and
     --  rise strictly from frame to frame.
-    function Bases_Ordered (M : Machine) return Boolean is
-        (for all F in 1 .. M.Frame_Top =>
-             M.Frames (F).Pending_Base <= M.Pending_Top
-             and then M.Frames (F).Pending_Base <= M.Frames (M.Frame_Top).Pending_Base
-             and then (for all G in F + 1 .. M.Frame_Top => M.Frames (F).Pending_Base < M.Frames (G).Pending_Base));
+    function Bases_Ordered (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending_Top : Pending_Index)
+        return Boolean
+    is
+        (for all F in 1 .. Frame_Top =>
+             Frames (F).Pending_Base <= Pending_Top
+             and then Frames (F).Pending_Base <= Frames (Frame_Top).Pending_Base
+             and then (for all G in F + 1 .. Frame_Top => Frames (F).Pending_Base < Frames (G).Pending_Base));
 
     --  A method's frame base is the invocation that started it, which names
     --  the frame back.
-    function Bases_Invoked (M : Machine) return Boolean is
-        (for all F in 1 .. M.Frame_Top =>
-             M.Frames (F).Pending_Base = 0
-             or else (M.Pending (M.Frames (F).Pending_Base).Kind = Invocation
-                      and then M.Pending (M.Frames (F).Pending_Base).Started = F));
+    function Bases_Invoked (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack)
+        return Boolean
+    is
+        (for all F in 1 .. Frame_Top =>
+             Frames (F).Pending_Base = 0
+             or else (Pending (Frames (F).Pending_Base).Kind = Invocation
+                      and then Pending (Frames (F).Pending_Base).Started = F));
 
     --  A started invocation names a live frame whose base it is.
-    function Starts_Framed (M : Machine) return Boolean is
-        (for all I in 1 .. M.Pending_Top =>
-             M.Pending (I).Started = 0
-             or else (M.Pending (I).Started <= M.Frame_Top and then M.Frames (M.Pending (I).Started).Pending_Base = I));
+    function Starts_Framed
+        (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack; Pending_Top : Pending_Index)
+        return Boolean
+    is
+        (for all I in 1 .. Pending_Top =>
+             Pending (I).Started = 0
+             or else (Pending (I).Started <= Frame_Top and then Frames (Pending (I).Started).Pending_Base = I));
 
-    function Frames_Valid (M : Machine) return Boolean is
-        (Bases_Ordered (M) and then Bases_Invoked (M) and then Starts_Framed (M));
+    function Frames_Valid
+        (Frames : Frame_Stack; Frame_Top : Frame_Index; Pending : Pending_Stack; Pending_Top : Pending_Index)
+        return Boolean
+    is
+        (Bases_Ordered (Frames, Frame_Top, Pending_Top)
+         and then Bases_Invoked (Frames, Frame_Top, Pending)
+         and then Starts_Framed (Frames, Frame_Top, Pending, Pending_Top));
 
     function Valid (M : Machine) return Boolean is
-        (Data_Valid (M.Data) and then Stack_Valid (M.Pending, M.Pending_Top) and then Frames_Valid (M));
+        (Data_Valid (M.Data) and then Stack_Valid (M.Pending, M.Pending_Top)
+         and then Frames_Valid (M.Frames, M.Frame_Top, M.Pending, M.Pending_Top));
 
     --  Prepares a freshly allocated (default-initialized) machine. Works in
     --  place: a machine is large and is never copied.

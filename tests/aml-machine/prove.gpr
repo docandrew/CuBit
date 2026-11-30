@@ -30,7 +30,8 @@ project Prove is
 
     package Prove is
         --  Level 2's provers with a fixed step budget in place of its time
-        --  limit, so a result does not depend on how loaded the machine is.
+        --  limit, so a result does not depend on how loaded the machine is;
+        --  a goal that does not prove whole is retried one path at a time.
         for Proof_Switches ("Ada") use
             ("--level=2", "--timeout=0", "--steps=100000", "--mode=all", "--checks-as-errors=on",
              "--warnings=error");
