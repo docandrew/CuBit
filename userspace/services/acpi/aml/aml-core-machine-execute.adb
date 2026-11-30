@@ -34,8 +34,11 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Store_To (M, Target, Item, Result);
     end Store_Copy;
 
-    --  Compares two Strings or Buffers bytewise: -1, 0 or 1.
-    function Compare_Bytes (D : Data_State; Left, Right : Value) return Integer
+    --  How two values order: less, equal or greater.
+    subtype Ordering is Integer range -1 .. 1;
+
+    --  Compares two Strings or Buffers bytewise.
+    function Compare_Bytes (D : Data_State; Left, Right : Value) return Ordering
         with Pre => Is_Bytes (Left) and then Is_Bytes (Right)
     is
         Left_Length  : constant Natural := Byte_Length (D, Left);
@@ -62,9 +65,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         (D      : in out Data_State;
          Left   : Value;
          Right  : in out Value;
-         Order  : out Integer;
+         Order  : out Ordering;
          Result : in out Status)
-        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Order in -1 .. 1
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         A, B : Word := 0;
     begin
@@ -93,7 +96,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     Match_Greater_Equal : constant Word := 4;
     Match_Greater       : constant Word := 5;
 
-    function Satisfies (Operator : Word; Order : Integer) return Boolean is
+    function Satisfies (Operator : Word; Order : Ordering) return Boolean is
         (case Operator is
             when Match_True          => True,
             when Match_Equal         => Order = 0,
@@ -113,7 +116,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Copy    : Value := Object;
-        Order   : Integer;
+        Order   : Ordering;
         Outcome : Status := Ok;
     begin
         Matched := Operator = Match_True;
@@ -487,7 +490,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     Object   : Object_Index;
     Done     : Boolean;
     Produces : Boolean := True;   --  whether the operator yields a value
-    Order    : Integer;
+    Order    : Ordering;
     Else_Extent : Code_Span;
 begin
     case Op is

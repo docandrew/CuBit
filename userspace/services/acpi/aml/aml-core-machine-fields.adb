@@ -143,17 +143,25 @@ package body Fields is
         end if;
 
         if Region.Space = Data_Table_Space then
-            if Region.Base = 0 or else Region.Base > Word (Code_Bytes)
-              or else Offset + Size > Word (Code_Bytes) - Region.Base + 1
-            then
+            --  Bound everything by the arena once, then index in Naturals.
+            if Region.Base = 0 or else Region.Base > Word (Code_Bytes) or else Offset > Word (Code_Bytes) then
                 Result := AML_Region_Limit;
                 return;
             end if;
 
-            for I in reverse 0 .. Natural (Size) - 1 loop
-                Datum := Interfaces.Shift_Left (Datum, Bits_Per_Datum_Byte)
-                    or Word (D.Code.Data (Code_Position (Region.Base + Offset + Word (I))));
-            end loop;
+            declare
+                First : constant Natural := Natural (Region.Base) + Natural (Offset);
+                Count : constant Positive := Widths.Octets (Width);
+            begin
+                if First > Code_Bytes - Count + 1 then
+                    Result := AML_Region_Limit;
+                    return;
+                end if;
+
+                for I in reverse 0 .. Count - 1 loop
+                    Datum := Interfaces.Shift_Left (Datum, Bits_Per_Datum_Byte) or Word (D.Code.Data (First + I));
+                end loop;
+            end;
 
             return;
         end if;
