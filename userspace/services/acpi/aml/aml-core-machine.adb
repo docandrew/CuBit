@@ -3041,6 +3041,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 end;
             end if;
 
+            pragma Assert (Valid (M));   --  proof step
             return;
         end if;
 
@@ -3053,6 +3054,7 @@ package body AML.Core.Machine with SPARK_Mode is
         then
             Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
             Result := AML_No_Return_Value;
+            pragma Assert (Valid (M));   --  proof step
             return;
         end if;
 
@@ -3070,6 +3072,8 @@ package body AML.Core.Machine with SPARK_Mode is
                 if Result /= Ok and then M.Pending_Top = Top and then M.Started (Top) = 0 then
                     Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
                 end if;
+
+                pragma Assert (Valid (M));   --  proof step
 
             when Operator =>
                 Execute (M, Result);
@@ -3370,10 +3374,17 @@ package body AML.Core.Machine with SPARK_Mode is
         D.Tables := Object;
     end Register_Table;
 
-    --  Copies a table, as long as its header says, into the code arena.
-    procedure Append_Table (M : in out Machine; Table : Text.Byte_String; Span : out Code_Span; Result : out Status)
-        with Pre  => Valid (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
-             Post => Valid (M)
+    --  Copies a table, as long as its header says, into the code arena:
+    --  Span holds at least the header.
+    procedure Append_Table
+        (Code   : in out Text.Code_Store;
+         Table  : Text.Byte_String;
+         Span   : out Code_Span;
+         Result : out Status)
+        with Pre  => Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => (if Result = Ok
+                      then Table'Length >= Header_Bytes
+                           and then Span.Last >= Span.First and then Span.Last - Span.First + 1 >= Header_Bytes)
     is
         Done   : Boolean;
         Length : Natural;
@@ -3395,7 +3406,7 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
-        Text.Append (M.Data.Code, Table (1 .. Length), Span, Done);
+        Text.Append (Code, Table (1 .. Length), Span, Done);
 
         if not Done then
             Result := No_Memory;
@@ -3405,7 +3416,7 @@ package body AML.Core.Machine with SPARK_Mode is
     procedure Install_Table (M : in out Machine; Table : Text.Byte_String; Result : out Status) is
         Span : Code_Span;
     begin
-        Append_Table (M, Table, Span, Result);
+        Append_Table (M.Data.Code, Table, Span, Result);
 
         if Result = Ok then
             Register_Table (M.Data, Table (1 .. Signature_Bytes), Span, No_Node, Result);
@@ -3421,7 +3432,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Span    : Code_Span;
         Body_Of : Code_Span;
     begin
-        Append_Table (M, Table, Span, Result);
+        Append_Table (M.Data.Code, Table, Span, Result);
 
         if Result /= Ok then
             return;

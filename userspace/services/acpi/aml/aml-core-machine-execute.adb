@@ -1644,6 +1644,10 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         type Text_Operands is array (1 .. 5) of Value;
 
+        --  Where an ID lies in a table's header, and how long it is.
+        subtype Header_Offset is Natural range 1 .. Header_Bytes;
+        subtype ID_Size       is Natural range 1 .. OEM_Table_ID_Size;
+
         Texts     : Text_Operands := [others => Uninitialized_Value];
         Table     : Object_Index := D.Tables;
         Found     : Object_Index := No_Object;
@@ -1664,12 +1668,13 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         --  Whether the table's header field at Offset, Size bytes, is ID
         --  (an empty ID matches any).
-        function Matches (Start : Word; Offset, Size : Natural; ID : Value) return Boolean is
+        function Matches (Start : Word; Offset : Header_Offset; Size : ID_Size; ID : Value) return Boolean is
             (Byte_Length (D, ID) = 0
              or else (Offset + Size <= Code_Bytes
                       and then Start in 1 .. Word (Code_Bytes - (Offset + Size))
                       and then (for all I in 0 .. Size - 1 =>
-                                    D.Code.Data (Natural (Start) + Offset + I) = Text_Byte (ID, I))));
+                                    D.Code.Data (Clamp (Start, Code_Bytes - (Offset + Size)) + Offset + I)
+                                    = Text_Byte (ID, I))));
     begin
         Item := Integer_Value (0);
 
@@ -1844,6 +1849,84 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end case;
     end Run_Data_Operator;
 
+    --  The synchronization operators on an Event or Mutex and Stall, on the
+    --  data and the evaluation's sync level and held Mutexes alone, apart,
+    --  as Run_Data_Operator is.
+    procedure Run_Sync_Operator
+        (Op         : Opcode;
+         D          : in out Data_State;
+         Slots      : Slot_Stack;
+         Sync_Level : in out Word;
+         Held       : in out Object_Index)
+        with Pre  => Data_Valid (D)
+                     and then Op in Stall_Op | Release_Op | Signal_Op | Reset_Op | Acquire_Op | Wait_Op,
+             Post => Data_Valid (D)
+    is
+        Microseconds : Word;
+    begin
+        case Op is
+            when Stall_Op =>
+                Produces := False;
+                Take_Op (1, A);
+                To_Integer (D, A, Microseconds, Result);
+
+                if Result = Ok and then Microseconds > Stall_Limit then
+                    Result := AML_Operand_Value;
+                end if;
+
+            when Release_Op =>
+                Produces := False;
+                Check_Sync_Object (Op, D, Slots);
+
+                if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
+                    Give_Mutex (D, Sync_Level, Held, A.Object, Result);
+                end if;
+
+            when Signal_Op | Reset_Op =>
+                Produces := False;
+                Check_Sync_Object (Op, D, Slots);
+
+                --  An Event counts its signals; Reset forgets them.
+                if Result = Ok and then A.Kind = Event_Kind and then A.Object /= No_Object then
+                    Pool.Set_Signals
+                        (D.Objects, A.Object,
+                         (if Op = Reset_Op then 0
+                          elsif Pool.Signals (D.Objects, A.Object) = Word'Last then Word'Last
+                          else Pool.Signals (D.Objects, A.Object) + 1));
+                end if;
+
+            when Acquire_Op =>
+                --  One evaluation at a time: a Mutex is free or already its own,
+                --  so an Acquire never waits and yields 0 unless refused.
+                Check_Sync_Object (Op, D, Slots);
+
+                if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
+                    Take_Mutex (D, Sync_Level, Held, A.Object, Result);
+                end if;
+
+                if Result = Ok then
+                    Item := Integer_Value (0);
+                end if;
+
+            when Wait_Op =>
+                --  Run waited until a signal or the timeout (Begin_Wait): a signal
+                --  is taken and Wait yields 0; none left means it timed out (True).
+                Check_Sync_Object (Op, D, Slots);
+
+                if Result = Ok and then A.Kind = Event_Kind and then A.Object /= No_Object
+                  and then Pool.Signals (D.Objects, A.Object) > 0
+                then
+                    Pool.Set_Signals (D.Objects, A.Object, Pool.Signals (D.Objects, A.Object) - 1);
+                    Item := Integer_Value (0);
+                elsif Result = Ok then
+                    Item := Truth (D, True);
+                end if;
+
+            when others =>
+                null;
+        end case;
+    end Run_Sync_Operator;
+
 begin
     --  The operands are Ops now.
     M.Pending (M.Pending_Top).Operands := [others => Uninitialized_Value];
@@ -1987,71 +2070,8 @@ begin
             Produces := False;
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
-        when Stall_Op =>
-            Produces := False;
-            Take_Op (1, A);
-            To_Integer (M.Data, A, Left, Result);
-
-            if Result = Ok and then Left > Stall_Limit then
-                Result := AML_Operand_Value;
-            end if;
-
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Release_Op =>
-            Produces := False;
-            Check_Sync_Object (Op, M.Data, M.Slots);
-
-            if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
-                Give_Mutex (M.Data, M.Sync_Level, M.Held, A.Object, Result);
-            end if;
-
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Signal_Op | Reset_Op =>
-            Produces := False;
-            Check_Sync_Object (Op, M.Data, M.Slots);
-
-            --  An Event counts its signals; Reset forgets them.
-            if Result = Ok and then A.Kind = Event_Kind and then A.Object /= No_Object then
-                Pool.Set_Signals
-                    (M.Data.Objects, A.Object,
-                     (if Op = Reset_Op then 0
-                      elsif Pool.Signals (M.Data.Objects, A.Object) = Word'Last then Word'Last
-                      else Pool.Signals (M.Data.Objects, A.Object) + 1));
-            end if;
-
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Acquire_Op =>
-            --  One evaluation at a time: a Mutex is free or already its own,
-            --  so an Acquire never waits and yields 0 unless refused.
-            Check_Sync_Object (Op, M.Data, M.Slots);
-
-            if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
-                Take_Mutex (M.Data, M.Sync_Level, M.Held, A.Object, Result);
-            end if;
-
-            if Result = Ok then
-                Item := Integer_Value (0);
-            end if;
-
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
-
-        when Wait_Op =>
-            --  Run waited until a signal or the timeout (Begin_Wait): a signal
-            --  is taken and Wait yields 0; none left means it timed out (True).
-            Check_Sync_Object (Op, M.Data, M.Slots);
-
-            if Result = Ok and then A.Kind = Event_Kind and then A.Object /= No_Object
-              and then Pool.Signals (M.Data.Objects, A.Object) > 0
-            then
-                Pool.Set_Signals (M.Data.Objects, A.Object, Pool.Signals (M.Data.Objects, A.Object) - 1);
-                Item := Integer_Value (0);
-            elsif Result = Ok then
-                Item := Truth (M.Data, True);
-            end if;
-
+        when Stall_Op | Release_Op | Signal_Op | Reset_Op | Acquire_Op | Wait_Op =>
+            Run_Sync_Operator (Op, M.Data, M.Slots, M.Sync_Level, M.Held);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Fatal_Op =>
