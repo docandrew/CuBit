@@ -42,6 +42,7 @@ compile devices
 compile events
 compile ec_events
 compile sleep
+compile requests
 
 ec_expected='loaded: AE_OK
 \TBYT: AE_OK INTEGER_KIND 0x0000000000005AA5
@@ -179,6 +180,27 @@ enabled after: 07'
 sleep_check 3 'prepare: NOT_SUPPORTED
 entered: FALSE
 enabled after: 03'
+
+requests_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+               timeout 60 "$here/bin/server_smoke" --request Inspect "$out/requests.aml" '\NINT' '\NSTR' '\NBUF' \
+               '\NPKG' '\_SB_.BAT0._BST' '\_SB_.BAT0._ON_' 2>&1 | grep '^request')
+requests_expected='request \NINT: AE_OK 012211000000000000
+request \NINT (stale): STALE
+request \NSTR: AE_OK 02020000004142
+request \NSTR (stale): STALE
+request \NBUF: AE_OK 0302000000DEAD
+request \NBUF (stale): STALE
+request \NPKG: AE_OK 0402000000010700000000000000040100000002010000005A
+request \NPKG (stale): STALE
+request \_SB_.BAT0._BST: AE_OK 0404000000010100000000000000010200000000000000010300000000000000010400000000000000
+request \_SB_.BAT0._BST (stale): STALE
+request \_SB_.BAT0._ON_: NOT_ALLOWED
+request \_SB_.BAT0._ON_ (stale): STALE'
+if [ "$requests_got" = "$requests_expected" ]; then
+    echo "PASS requests: encodings, the Inspect role, stale generations"
+else
+    echo "FAIL requests"; diff <(echo "$requests_expected") <(echo "$requests_got") | sed 's/^/    /'; fail=1
+fi
 
 # Startup order. The oracle is acpiexec's own device initialization (its
 # Debug lines between "Initializing Device" and "Executed"), less _REG:

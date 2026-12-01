@@ -406,6 +406,28 @@ _DSM, _SEG/_BBN, and the power objects.
    serves, decoded by the kept power/ decoders.
 
 6. **Protocol + loop** (CuBit.ACPI, the native loop on IPC revision 2).
+   *6a landed (2026-12-01), hosted:* the transport-independent half.
+   ACPI_Server.Encoding (proved): a value as tag + little-endian payload
+   (integer, string, buffer, nested package to depth 8, node reference
+   with generation, none), written into what the client lent; too small:
+   nothing written, the size needed returned. ACPI_Server.Requests
+   (proved): an evaluation is a ticket on a Client_Work execution (32 open
+   at most), answered when it ends; authority by role (Devices: any;
+   Power: data and the power methods; Inspect: data and the side-effect-
+   free methods; Platform: none); a node named with a stale generation is
+   refused, never run on the node that reused its slot. Test:
+   fixtures/requests.asl. *Native survey (2026-12-01):* one binary acpi.svc
+   (native/component.ccl, ccl-build, checks still on); its Startup package
+   gives Tables (firmware snapshot), Hardware (CuBit.ACPI_Windows.Grant:
+   IO and memory windows, the SCI line), Hardware_Data and Pci_Windows
+   (devmgr endpoints), Registration, Power; ports are capability calls
+   (CuBit.Handles.Devices.In_/Out_); mapping by Map_Device; the SCI a
+   thread-bound notification (Device_Interrupts.Open/Poll, Lines.Acknowledge);
+   the loop polls events and requests, then Wait_For_Activity_Until; replies
+   saved with Save_Reply/Answer. Headless checks (acpi-one-service,
+   acpi-sci, acpi-shutdown) key on acpi: stage markers that the new loop
+   must emit anew.
+
 7. Cutover: consumers moved, old service deleted, Chungus gates.
 
 ## 7. Order

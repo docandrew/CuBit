@@ -22,7 +22,10 @@
 -- --ec-events: with --events, the EC holds events 16#20# and 16#31# and
 -- its GPE (16#16#) fires too; --sleep N: with --events, sleep state N is
 -- prepared and entered (PM1a control at 16#404#), and the PM1 control
--- writes and the GPE enables after are printed.
+-- writes and the GPE enables after are printed; --request ROLE: each path
+-- is evaluated through ACPI_Server.Requests with that role (Devices,
+-- Power, Inspect, Platform) and its encoded result printed in hex; and
+-- once more with a stale generation.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -37,6 +40,8 @@ with ACPI_Server;
 with ACPI_Server.Executions;
 with ACPI_Server.Devices;
 with ACPI_Server.Events;
+with ACPI_Server.Encoding;
+with ACPI_Server.Requests;
 with ACPI_Server.Routes;
 with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
@@ -167,6 +172,8 @@ procedure Server_Smoke is
     Show_Events  : Boolean := False;
     EC_Events    : Boolean := False;
     Sleep_State  : Integer := -1;   --  none
+    Use_Requests : Boolean := False;
+    Request_Role : ACPI_Server.Requests.Role := ACPI_Server.Requests.Devices_Role;
 
     --  Runs executions until none can go on for a while (Quiet_Turns idle
     --  turns in a row), moving events on each turn.
@@ -215,6 +222,10 @@ begin
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--sleep" then
             Sleep_State := Natural'Value (Ada.Command_Line.Argument (First + 1));
+            First := First + 2;
+        elsif Ada.Command_Line.Argument (First) = "--request" then
+            Request_Role := ACPI_Server.Requests.Role'Value (Ada.Command_Line.Argument (First + 1) & "_Role");
+            Use_Requests := True;
             First := First + 2;
         elsif Ada.Command_Line.Argument (First) = "--ec-events" then
             EC_Events := True;
@@ -451,6 +462,57 @@ begin
         end;
     end if;
 
+    if Use_Requests then
+        for I in First + 1 .. Ada.Command_Line.Argument_Count loop
+            for Stale in Boolean loop
+                declare
+                    package R renames ACPI_Server.Requests;
+                    Path   : constant String := Ada.Command_Line.Argument (I);
+                    Node   : constant Core.Node_Index := Machine.Find (X.Data, Segments (Path));
+                    Taken  : R.Ticket_Index;
+                    Asked  : R.Submission;
+                    Done   : R.Ticket;
+                    Found  : Boolean := False;
+                    Ran    : Boolean;
+                    Bytes  : ACPI_Server.Encoding.Byte_Array (0 .. 4095) := [others => 0];
+                    Used   : ACPI_Server.Encoding.Encoded_Length;
+                    Fits   : Boolean;
+                    Needed : ACPI_Server.Encoding.Encoded_Length;
+                    Outcome : AML.Exceptions.Exception_Kind;
+                    Line   : Ada.Strings.Unbounded.Unbounded_String;
+                    use type R.Submission;
+                    use Ada.Strings.Unbounded;
+                    Generation : constant AML.Word :=
+                        (if Node = Core.No_Node then 0
+                         else AML.Word (Machine.Names.Generation_Of (X.Data.Space, Node)));
+                begin
+                    R.Evaluate
+                        (Request_Role, Node, (if Stale then Generation + 1 else Generation), [others => 0], 0, Taken,
+                         Asked);
+
+                    if Asked /= R.Accepted then
+                        Ada.Text_IO.Put_Line
+                            ("request " & Path & (if Stale then " (stale)" else "") & ": " & Asked'Image);
+                    else
+                        while not Found loop
+                            X.Step (Fuel, Ran);
+                            R.Next_Ended (Done, Found);
+                        end loop;
+
+                        R.Finish (Done, Outcome, Bytes, Used, Fits, Needed);
+
+                        for B in 0 .. Used - 1 loop
+                            Append (Line, Hex (AML.Word (Bytes (B))) (18 .. 19));
+                        end loop;
+
+                        Ada.Text_IO.Put_Line
+                            ("request " & Path & ": " & AML.Exceptions.Name (Outcome) & " " & To_String (Line));
+                    end if;
+                end;
+            end loop;
+        end loop;
+    end if;
+
     if Together then
         declare
             Count : constant Natural := Ada.Command_Line.Argument_Count - First;
@@ -487,7 +549,7 @@ begin
         end;
     end if;
 
-    for I in First + 1 .. (if Together then First else Ada.Command_Line.Argument_Count) loop
+    for I in First + 1 .. (if Together or else Use_Requests then First else Ada.Command_Line.Argument_Count) loop
         declare
             Path : constant String := Ada.Command_Line.Argument (I);
             Node : constant Core.Node_Index := Machine.Find (X.Data, Segments (Path));
