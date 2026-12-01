@@ -12,7 +12,9 @@ with AML.Exceptions;
 package body ACPI_Server.Startup
     with SPARK_Mode,
          Refined_State => (Startup_State => (Tables, Table_Count, Next_Table, Now, Cursor, Cursor_Generation,
-                                             Device_Step, Waiting, Waiting_For, Sta_Known, Sta_Flags, Has_Ini))
+                                             Device_Step, Waiting, Waiting_For, Sta_Known, Sta_Flags, Has_Ini,
+                                             EC_Device, EC_Id_Asked, EC_Id_Match, EC_Ports_Set,
+                                             EC_Crs_Asked))
 is
 
     use type AML.Value_Kind;
@@ -30,6 +32,16 @@ is
     Sta_Name : constant AML.Name_Segment := Segment_Of ("_STA");
     Reg_Name : constant AML.Name_Segment := Segment_Of ("_REG");
     Bus_Name : constant AML.Name_Segment := Segment_Of ("_SB_");
+    Hid_Name : constant AML.Name_Segment := Segment_Of ("_HID");
+    Crs_Name : constant AML.Name_Segment := Segment_Of ("_CRS");
+
+    --  The Embedded Controller's ID (ACPI 6.5, 12.11): PNP0C09, as text and
+    --  as an EISA ID ("PNP" in 15 bits, then the hex digits, little-endian).
+    EC_Text : constant String := "PNP0C09";
+    EC_Eisa : constant AML.Word := 16#090C_D041#;
+
+    --  _REG's space for the EC (ACPI 6.5, 5.5.2.4).
+    EC_Space : constant AML.Word := 3;
 
     --  _STA's bits (ACPI 6.5, 6.3.7).
     Present_Bit     : constant AML.Word := 16#01#;
@@ -56,7 +68,8 @@ is
     Table_Count : Table_Count_Type := 0;
     Next_Table  : Positive range 1 .. Max_Tables + 1 := 1;
 
-    type Phase is (Loading, Marking, Root_Init, Bus_Init, Regions, Devices, Walked);
+    type Phase is (Loading, Marking, Root_Init, Bus_Init, Regions, Devices, EC_Find, EC_Resources, EC_Regions,
+                   EC_Orphan, Walked);
 
     Now : Phase := Loading;
 
@@ -71,7 +84,7 @@ is
     Device_Step : Step_Kind := Visit;
 
     --  The execution the walk waits for, and what it runs.
-    type Purpose is (Nothing, Table_Load, Init, Region_Connect, Status_Read);
+    type Purpose is (Nothing, Table_Load, Init, Region_Connect, Status_Read, EC_Id, EC_Ports);
 
     Waiting     : Executions.Slot_Index := Executions.No_Slot;
     Waiting_For : Purpose := Nothing;
@@ -84,6 +97,14 @@ is
     type Node_Flags is array (Core.Node_Id) of Boolean;
 
     Has_Ini : Node_Flags := [others => False];
+
+    --  The Embedded Controller: its device, whether a method _HID's answer
+    --  is in (and what it said), its ports as its _CRS gives them.
+    EC_Device    : Core.Node_Index := Core.No_Node;
+    EC_Id_Asked  : Boolean := False;
+    EC_Id_Match  : Boolean := False;
+    EC_Ports_Set : Boolean := False;
+    EC_Crs_Asked : Boolean := False;
 
     ---------------------------------------------------------------------------
     --  The namespace, read.
@@ -99,6 +120,10 @@ is
 
     function Child (Node : Core.Node_Id; Name : AML.Name_Segment) return Core.Node_Index is
         (Names.Child (Executions.Data.Space, Node, Name))
+        with Global => (Input => Executions.Data);
+
+    function Child_Of (Node : Core.Node_Index; Name : AML.Name_Segment) return Core.Node_Index is
+        (if Live (Node) then Child (Node, Name) else Core.No_Node)
         with Global => (Input => Executions.Data);
 
     --  The node after Node depth first: its first child (when Descend),
@@ -126,6 +151,30 @@ is
 
         return Core.No_Node;
     end Following;
+
+    --  As Following, but within Top's subtree: No_Node past its end.
+    function Following_Within (Node : Core.Node_Id; Top : Core.Node_Index) return Core.Node_Index
+        with Global => (Input => Executions.Data)
+    is
+        At_Node : Core.Node_Index := Node;
+    begin
+        if Names.First_Child (Executions.Data.Space, Node) /= Core.No_Node then
+            return Names.First_Child (Executions.Data.Space, Node);
+        end if;
+
+        for Climb in Core.Node_Id loop
+            pragma Unreferenced (Climb);
+            exit when At_Node = Core.No_Node or else At_Node = Top or else At_Node = Names.Root;
+
+            if Names.Next_Sibling (Executions.Data.Space, At_Node) /= Core.No_Node then
+                return Names.Next_Sibling (Executions.Data.Space, At_Node);
+            end if;
+
+            At_Node := Names.Parent_Of (Executions.Data.Space, At_Node);
+        end loop;
+
+        return Core.No_Node;
+    end Following_Within;
 
     procedure Move_To (Node : Core.Node_Index)
         with Global => (Input => Executions.Data, Output => (Cursor, Cursor_Generation))
@@ -199,6 +248,10 @@ is
     end Start;
 
     No_Args : constant Machine.Arg_Values := [others => Core.Uninitialized_Value];
+
+    --  _REG's arguments: Space, connect.
+    function Connect_Args (Space : AML.Word) return Machine.Arg_Values is
+        ([0 => Core.Integer_Value (Space), 1 => Core.Integer_Value (Connect), others => Core.Uninitialized_Value]);
 
     ---------------------------------------------------------------------------
     --  The phases.
@@ -290,11 +343,7 @@ is
                 Reg := (if Live (Scope) then Child (Scope, Reg_Name) else Core.No_Node);
 
                 if Live (Reg) then
-                    Start
-                        (Reg,
-                         [0 => Core.Integer_Value (PCI_Config_Space), 1 => Core.Integer_Value (Connect),
-                          others => Core.Uninitialized_Value],
-                         2, Region_Connect, Started);
+                    Start (Reg, Connect_Args (PCI_Config_Space), 2, Region_Connect, Started);
 
                     if not Started then
                         return;
@@ -328,11 +377,13 @@ is
             pragma Loop_Invariant (Executions.Consistent);
 
             if Cursor = Core.No_Node then
-                Now := Walked;
+                Move_To (Names.Root);
+                Now := EC_Find;
                 return;
             elsif not Cursor_Holds then
                 ACPI_Server_Platform.Log ("ACPI: a device the startup walk stood on was removed; the walk stops");
-                Now := Walked;
+                Move_To (Names.Root);
+                Now := EC_Find;
                 return;
             end if;
 
@@ -398,14 +449,273 @@ is
         end loop;
     end Device_Next;
 
+    ---------------------------------------------------------------------------
+    --  The Embedded Controller, after the device walk (as Linux probes the
+    --  DSDT's EC): its device, its ports, then _REG (EmbeddedControl,
+    --  connect) for the EC regions below it and, with none directly in its
+    --  scope, its own _REG (ACPICA's AcpiEvExecuteRegMethods and
+    --  AcpiEvExecuteOrphanRegMethod, run when an EC handler is installed at
+    --  the EC device).
+    ---------------------------------------------------------------------------
+
+    --  The first Device whose _HID is PNP0C09 (none: no EC; the walk ends).
+    procedure EC_Find_Next (Started : out Boolean)
+        with Global => (In_Out => (Executions.Execution_State, Waiting, Waiting_For, Now, Cursor, Cursor_Generation,
+                                   EC_Device, EC_Id_Asked),
+                        Input  => (Executions.Data, EC_Id_Match)),
+             Pre    => Executions.Consistent,
+             Post   => Executions.Consistent
+    is
+        Hid : Core.Node_Index;
+    begin
+        Started := False;
+
+        for Look in Core.Node_Id loop
+            pragma Unreferenced (Look);
+            pragma Loop_Invariant (Executions.Consistent);
+
+            if Cursor = Core.No_Node or else not Cursor_Holds then
+                Now := Walked;   --  no EC
+                return;
+            end if;
+
+            if EC_Id_Asked then
+                EC_Id_Asked := False;
+
+                if EC_Id_Match then
+                    EC_Device := Cursor;
+                    Now := EC_Resources;
+                    return;
+                end if;
+            elsif Machine.Kind_Of (Executions.Data, Cursor) = AML.Device_Kind then
+                Hid := Child (Cursor, Hid_Name);
+
+                if Live (Hid) and then Machine.Kind_Of (Executions.Data, Hid) = AML.Method_Kind then
+                    Start (Hid, No_Args, 0, EC_Id, Started);
+                    return;   --  its answer comes back through Collect
+                elsif Live (Hid)
+                  and then Machine.Has_Id (Executions.Data, Names.Value_Of (Executions.Data.Space, Hid), EC_Eisa,
+                                           EC_Text)
+                then
+                    EC_Device := Cursor;
+                    Now := EC_Resources;
+                    return;
+                end if;
+            end if;
+
+            Move_To (Following (Cursor, Descend => True));
+        end loop;
+    end EC_Find_Next;
+
+    --  The EC's ports from its _CRS (unless the ECDT gave them).
+    procedure EC_Resources_Next (Started : out Boolean)
+        with Global => (In_Out => (Executions.Execution_State, Waiting, Waiting_For, Now, Cursor, Cursor_Generation,
+                                   EC_Crs_Asked, ACPI_Server_Platform.Hardware),
+                        Input  => (Executions.Data, EC_Device, EC_Ports_Set)),
+             Pre    => Executions.Consistent,
+             Post   => Executions.Consistent
+    is
+        Crs : constant Core.Node_Index := Child_Of (EC_Device, Crs_Name);
+    begin
+        Started := False;
+
+        if EC_Ports_Set then
+            Move_To (EC_Device);
+            Now := EC_Regions;
+        elsif EC_Crs_Asked or else not Live (Crs) then
+            ACPI_Server_Platform.Log ("ACPI: the EC's _CRS names no data and command ports; no EC");
+            Now := Walked;
+        else
+            Start (Crs, No_Args, 0, EC_Ports, Started);
+            EC_Crs_Asked := Started;
+        end if;
+    end EC_Resources_Next;
+
+    --  The next EC region below the EC device: its _REG.
+    procedure EC_Regions_Next (Started : out Boolean)
+        with Global => (In_Out => (Executions.Execution_State, Waiting, Waiting_For, Now, Cursor, Cursor_Generation),
+                        Input  => (Executions.Data, EC_Device)),
+             Pre    => Executions.Consistent,
+             Post   => Executions.Consistent
+    is
+        Reg : Core.Node_Index;
+    begin
+        Started := False;
+
+        for Look in Core.Node_Id loop
+            pragma Unreferenced (Look);
+            pragma Loop_Invariant (Executions.Consistent);
+
+            if Cursor = Core.No_Node or else not Cursor_Holds then
+                Now := EC_Orphan;
+                return;
+            end if;
+
+            if Machine.Region_Space_Of (Executions.Data, Cursor) = EC_Space then
+                Reg := Child_Of (Names.Parent_Of (Executions.Data.Space, Cursor), Reg_Name);
+
+                if Live (Reg) then
+                    Start (Reg, Connect_Args (EC_Space), 2, Region_Connect, Started);
+
+                    if not Started then
+                        return;
+                    end if;
+
+                    Move_To (Following_Within (Cursor, EC_Device));
+                    return;
+                end if;
+            end if;
+
+            Move_To (Following_Within (Cursor, EC_Device));
+        end loop;
+    end EC_Regions_Next;
+
+    --  The EC device's own _REG, if no EC region is directly in its scope.
+    procedure EC_Orphan_Next (Started : out Boolean)
+        with Global => (In_Out => (Executions.Execution_State, Waiting, Waiting_For, Now),
+                        Input  => (Executions.Data, EC_Device)),
+             Pre    => Executions.Consistent,
+             Post   => Executions.Consistent
+    is
+        Reg  : constant Core.Node_Index := Child_Of (EC_Device, Reg_Name);
+        Kid  : Core.Node_Index := (if Live (EC_Device) then Names.First_Child (Executions.Data.Space, EC_Device)
+                                   else Core.No_Node);
+    begin
+        Started := False;
+
+        for Look in Core.Node_Id loop
+            pragma Unreferenced (Look);
+            exit when Kid = Core.No_Node;
+
+            if Machine.Region_Space_Of (Executions.Data, Kid) = EC_Space then
+                Now := Walked;   --  its _REG ran for that region
+                return;
+            end if;
+
+            Kid := Names.Next_Sibling (Executions.Data.Space, Kid);
+        end loop;
+
+        if Live (Reg) then
+            Start (Reg, Connect_Args (EC_Space), 2, Region_Connect, Started);
+
+            if not Started then
+                return;
+            end if;
+        end if;
+
+        Now := Walked;
+    end EC_Orphan_Next;
+
+    --  The EC's data and command ports: its _CRS's first two I/O
+    --  descriptors, IO or Fixed IO, in that order (ACPI 6.5, 12.11; small
+    --  and large resource descriptors, 6.4.2 and 6.4.3).
+    procedure Read_EC_Ports
+        (Item         : Core.Value;
+         Data_Port    : out AML.Word;
+         Command_Port : out AML.Word;
+         Found        : out Boolean)
+        with Global => (Input => Executions.Data),
+             Pre    => Machine.Data_Valid (Executions.Data)
+    is
+        Large_Bit       : constant := 16#80#;
+        Large_Header    : constant := 3;
+        Small_Size_Mask : constant := 16#07#;
+        Small_Type_Unit : constant := 8;
+        IO_Type         : constant := 16#08#;
+        IO_Size         : constant := 8;
+        Fixed_IO_Type   : constant := 16#09#;
+        Fixed_IO_Size   : constant := 4;
+        End_Type        : constant := 16#0F#;
+        Fixed_IO_Mask   : constant AML.Word := 16#3FF#;   --  a Fixed IO base is 10 bits
+        Byte_Range      : constant := 256;
+
+        Length  : constant Natural := Machine.Byte_Length (Executions.Data, Item);
+        At_Byte : Natural := 0;
+        Seen    : Natural range 0 .. 1 := 0;   --  I/O descriptors before this one
+        Tag     : Natural;
+        Size    : Natural;
+        Base    : AML.Word;
+        Is_IO   : Boolean;
+
+        function At_Offset (Offset : Natural) return Natural is
+            (Natural (Machine.Byte_Of (Executions.Data, Item, Offset)))
+            with Pre => Machine.Is_Bytes (Item) and then Offset < Machine.Byte_Length (Executions.Data, Item);
+    begin
+        Data_Port := 0;
+        Command_Port := 0;
+        Found := False;
+
+        if Item.Kind /= AML.Buffer_Kind or else not Machine.Is_Bytes (Item) then
+            return;
+        end if;
+
+        for Step in 1 .. Length loop
+            pragma Unreferenced (Step);
+            pragma Loop_Invariant (At_Byte < Length + 1);
+            exit when At_Byte >= Length;
+
+            Tag := At_Offset (At_Byte);
+            Is_IO := False;
+            Base := 0;
+
+            if Tag >= Large_Bit then
+                exit when Length - At_Byte < Large_Header;
+                Size := Large_Header + At_Offset (At_Byte + 1) + Byte_Range * At_Offset (At_Byte + 2);
+            else
+                Size := 1 + Tag mod (Small_Size_Mask + 1);
+                exit when Tag / Small_Type_Unit = End_Type or else Size > Length - At_Byte;
+
+                if Tag / Small_Type_Unit = IO_Type and then Size = IO_Size then
+                    Base := AML.Word (At_Offset (At_Byte + 2) + Byte_Range * At_Offset (At_Byte + 3));
+                    Is_IO := True;
+                elsif Tag / Small_Type_Unit = Fixed_IO_Type and then Size = Fixed_IO_Size then
+                    Base := AML.Word (At_Offset (At_Byte + 1) + Byte_Range * At_Offset (At_Byte + 2)) and Fixed_IO_Mask;
+                    Is_IO := True;
+                end if;
+            end if;
+
+            if Is_IO then
+                if Seen = 0 then
+                    Data_Port := Base;
+                    Seen := 1;
+                else
+                    Command_Port := Base;
+                    Found := True;
+                    return;
+                end if;
+            end if;
+
+            exit when Size > Length - At_Byte;
+            At_Byte := At_Byte + Size;
+        end loop;
+    end Read_EC_Ports;
+
     --  What the execution the walk waited for left.
     procedure Collect (Result : Core.Value; Outcome : Executions.Status)
-        with Global => (Input => Waiting_For, Output => (Sta_Known, Sta_Flags),
-                        In_Out => ACPI_Server_Platform.Hardware)
+        with Global => (Input  => (Waiting_For, Executions.Data),
+                        Output => (Sta_Known, Sta_Flags),
+                        In_Out => (ACPI_Server_Platform.Hardware, EC_Id_Asked, EC_Id_Match, EC_Ports_Set)),
+             Pre    => Machine.Data_Valid (Executions.Data)
     is
+        Data_Port    : AML.Word;
+        Command_Port : AML.Word;
+        Found        : Boolean;
     begin
         Sta_Known := Outcome = AML.Exceptions.Ok and then Result.Kind = AML.Integer_Kind;
         Sta_Flags := (if Sta_Known then Result.Number else 0);
+
+        if Waiting_For = EC_Id then
+            EC_Id_Asked := True;
+            EC_Id_Match :=
+                Outcome = AML.Exceptions.Ok and then Machine.Has_Id (Executions.Data, Result, EC_Eisa, EC_Text);
+        elsif Waiting_For = EC_Ports and then Outcome = AML.Exceptions.Ok then
+            Read_EC_Ports (Result, Data_Port, Command_Port, Found);
+
+            if Found then
+                ACPI_Server_Platform.Set_EC (Data_Port, Command_Port);
+                EC_Ports_Set := True;
+            end if;
+        end if;
 
         if Outcome /= AML.Exceptions.Ok then
             case Waiting_For is
@@ -415,6 +725,10 @@ is
                     ACPI_Server_Platform.Log ("ACPI: an _INI failed: " & AML.Exceptions.Name (Outcome));
                 when Region_Connect =>
                     ACPI_Server_Platform.Log ("ACPI: a _REG failed: " & AML.Exceptions.Name (Outcome));
+                when EC_Id =>
+                    null;   --  a _HID that cannot be evaluated names no EC
+                when EC_Ports =>
+                    ACPI_Server_Platform.Log ("ACPI: the EC's _CRS failed: " & AML.Exceptions.Name (Outcome));
                 when Status_Read | Nothing =>
                     null;
             end case;
@@ -435,9 +749,8 @@ is
         end if;
     end Add_Table;
 
-    --  Phase changes in one Advance, at most: Loading, Marking, Root_Init,
-    --  Bus_Init, Regions, Devices, Walked.
-    Most_Phases : constant := 7;
+    --  Phase changes in one Advance, at most: one per phase.
+    Most_Phases : constant := Phase'Pos (Phase'Last) + 1;
 
     procedure Advance (Finished : out Boolean) is
         Result  : Core.Value;
@@ -483,6 +796,14 @@ is
                     Connect_Next (Started);
                 when Devices =>
                     Device_Next (Started);
+                when EC_Find =>
+                    EC_Find_Next (Started);
+                when EC_Resources =>
+                    EC_Resources_Next (Started);
+                when EC_Regions =>
+                    EC_Regions_Next (Started);
+                when EC_Orphan =>
+                    EC_Orphan_Next (Started);
                 when Walked =>
                     null;
             end case;

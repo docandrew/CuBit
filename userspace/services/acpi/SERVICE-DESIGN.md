@@ -294,8 +294,20 @@ windows (procmgr computes them from the tables), refused otherwise.
    initialization of the same table (identical order, 13 lines; acpiexec
    runs no PCI_Config _REG because its test handler replaces the default
    one, so _REG is checked on its own); five mutants of the rules caught;
-   the q35 DSDT starts up. *Not yet:* EC discovery (ECDT, then the EC
-   device's _CRS) and its _REG when Set_EC.
+   the q35 DSDT starts up.
+   *EC setup landed (2026-12-01), hosted:* after the walk (as Linux's DSDT
+   EC probe), the first Device whose _HID (data or method) is PNP0C09; its
+   ports from its _CRS (the first two IO or Fixed IO descriptors: data,
+   then command); then _REG (EmbeddedControl, connect) for each EC region
+   below it and, with no EC region directly in its scope, its own _REG
+   (ACPICA's AcpiEvExecuteRegMethods at the EC device, and
+   AcpiEvExecuteOrphanRegMethod). Until then an EC access is AE_NOT_EXIST,
+   as ACPICA without a handler. Tests: fixtures/ec_startup.asl (its _INI
+   sees ECON 0, its _REG connects, AML then reaches the EC),
+   fixtures/ec_orphan.asl (method _HID, Fixed IO, orphan _REG); mutants of
+   the orphan rule, the port order and the region walk caught. *Not yet:*
+   the ECDT (ports known before the tables load, so _INI can reach the EC;
+   the native startup gives them to Set_EC first), _GPE.
    *3b landed (2026-12-01), hosted:* ACPI_Server.Routes (proved, level 2)
    gives a waiting PCI_Config region its function as ACPICA's
    AcpiEvPciConfigRegionSetup and AcpiHwDerivePciId do: the nearest

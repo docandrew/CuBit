@@ -333,6 +333,17 @@ package AML.Core.Machine with SPARK_Mode is
     function Data_Valid (D : Data_State) return Boolean is
         (Pool.Valid (D.Objects));
 
+    --  A String's or Buffer's bytes, read (for the service: a _CRS, an ID).
+    function Is_Bytes (Item : Value) return Boolean is
+        (Item.Kind in String_Kind | Buffer_Kind and then Item.Object /= No_Object);
+
+    function Byte_Length (D : Data_State; Item : Value) return Natural is
+        (if Is_Bytes (Item) then Pool.Byte_Length (D.Objects, Item.Object) else 0);
+
+    function Byte_Of (D : Data_State; Item : Value; Offset : Natural) return Byte is
+        (Pool.Byte_At (D.Objects.Bytes.Data, D.Objects.Records (Item.Object).Bytes, Offset))
+        with Pre => Is_Bytes (Item) and then Offset < Byte_Length (D, Item);
+
     --  Running: no wait under way (an execution whose turn ended before it
     --  finished is Running too: Resume goes on). Waiting: blocked (Blocked).
     --  Due: the wait is over and the waiting operator runs next.

@@ -24,7 +24,7 @@ check() {   # label expected-file args...
     local label=$1 expected=$2; shift 2
     local got
     got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
-          timeout 60 "$here/bin/server_smoke" "$@" 2>&1 | grep -E '^\\|^loaded|^firmware')
+          timeout 60 "$here/bin/server_smoke" "$@" 2>&1 | grep -E '^\\|^loaded|^firmware|^EC0')
     if [ "$got" = "$expected" ]; then
         echo "PASS $label"
     else
@@ -36,6 +36,8 @@ compile ec_fields -f   # forced: its WordAcc/QWordAcc EC fields break the spec o
 compile lock_and_pci
 compile init_order
 compile routes
+compile ec_startup
+compile ec_orphan
 
 ec_expected='loaded: AE_OK
 \TBYT: AE_OK INTEGER_KIND 0x0000000000005AA5
@@ -90,6 +92,16 @@ check "routes: a method's region on a reused node" 'loaded: AE_OK
 \TLR1: AE_OK INTEGER_KIND 0x0000000003030510
 \TLR2: AE_OK INTEGER_KIND 0x0000000003000730
 firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' "$out/routes.aml" '\TLR1' '\TLR2'
+
+check "ec_startup: EC by _HID, ports by _CRS, _REG after the walk" 'EC0 _INI ECON 0x0
+EC0 _REG 0x3
+loaded: AE_OK
+\TECR: AE_OK INTEGER_KIND 0x0000000000000042
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 1' --startup "$out/ec_startup.aml" '\TECR'
+check "ec_orphan: method _HID, Fixed IO, the EC device's own _REG" 'EC0 orphan _REG 0x3
+loaded: AE_OK
+\TECR: AE_OK INTEGER_KIND 0x0000000000000024
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 1' --startup "$out/ec_orphan.aml" '\TECR'
 
 # Startup order. The oracle is acpiexec's own device initialization (its
 # Debug lines between "Initializing Device" and "Executed"), less _REG:

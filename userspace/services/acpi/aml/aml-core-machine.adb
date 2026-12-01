@@ -185,16 +185,6 @@ package body AML.Core.Machine with SPARK_Mode is
     function Generation_Word (D : Data_State; Node : Node_Index) return Word is
         (if Node = No_Node then 0 else Word (Names.Generation_Of (D.Space, Node)));
 
-    function Is_Bytes (Item : Value) return Boolean is
-        (Item.Kind in String_Kind | Buffer_Kind and then Item.Object /= No_Object);
-
-    function Byte_Length (D : Data_State; Item : Value) return Natural is
-        (if Is_Bytes (Item) then Pool.Byte_Length (D.Objects, Item.Object) else 0);
-
-    function Byte_Of (D : Data_State; Item : Value; Offset : Natural) return Byte is
-        (Pool.Byte_At (D.Objects.Bytes.Data, D.Objects.Records (Item.Object).Bytes, Offset))
-        with Pre => Is_Bytes (Item) and then Offset < Byte_Length (D, Item);
-
     --  A String's or Buffer's payload: what byte writes and copies take, so
     --  they touch nothing but the byte arena.
     function Payload (D : Data_State; Item : Value) return Pool.Byte_Payload is
