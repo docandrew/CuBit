@@ -1968,6 +1968,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         (Op         : Opcode;
          D          : in out Data_State;
          Owner      : Execution_Id;
+         Gave_Up    : Boolean;
          Slots      : Slot_Stack;
          Sync_Level : in out Word;
          Held       : in out Object_Index)
@@ -2018,7 +2019,11 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
                     Taken : Boolean := False;
                 begin
                     if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
-                        Take_Mutex (D, Owner, Sync_Level, Held, A.Object, Taken, Result);
+                        --  Waits for \_GL's firmware half only with a timeout
+                        --  that has not passed.
+                        Take_Mutex
+                            (D, Owner, Sync_Level, Held, A.Object,
+                             (Ops (2).Number and Timeout_Mask) /= 0 and then not Gave_Up, Taken, Result);
                     end if;
 
                     if Result = Ok then
@@ -2349,7 +2354,7 @@ begin
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Stall_Op | Release_Op | Signal_Op | Reset_Op | Acquire_Op | Wait_Op =>
-            Run_Sync_Operator (Op, D, C.Id, C.Slots, C.Sync_Level, C.Held);
+            Run_Sync_Operator (Op, D, C.Id, C.Gave_Up, C.Slots, C.Sync_Level, C.Held);
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Fatal_Op =>

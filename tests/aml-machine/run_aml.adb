@@ -54,6 +54,10 @@ procedure Run_AML is
     --  asltsrun runs acpiexec with -to 60: a While times out after 60 s.
     Loop_Timeout : constant := 60;
 
+    --  Region waits taken up in a row before the runner gives up on a
+    --  provider that stays Busy.
+    Region_Retry_Limit : constant := 100_000;
+
     Record_Length_Limit : constant := 4_096;
 
     Started : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
@@ -115,6 +119,37 @@ procedure Run_AML is
         end if;
     end Count;
 
+    --  The FACS Global Lock, as firmware might hold it: Lock_Mode at
+    --  address 0 of space 0x9B (0, the default, as acpiexec's: always free;
+    --  1: always held by firmware; 2: held every other time it is taken);
+    --  takes, releases and whether it is held read at addresses 1, 2 and 3.
+    Lock_Space    : constant AML.Byte := 16#9B#;
+    Lock_Mode     : AML.Word := 0;
+    Lock_Takes    : AML.Word := 0;
+    Lock_Releases : AML.Word := 0;
+    Lock_Held     : Boolean  := False;
+    Lock_Refuse   : Boolean  := False;
+
+    procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome) is
+    begin
+        if not Take then
+            Lock_Releases := Lock_Releases + 1;
+            Lock_Held := False;
+            Outcome := AML.Done;
+            return;
+        end if;
+
+        Lock_Refuse := (case Lock_Mode is when 0 => False, when 1 => True, when others => not Lock_Refuse);
+
+        if Lock_Refuse then
+            Outcome := AML.Busy;
+        else
+            Lock_Takes := Lock_Takes + 1;
+            Lock_Held := True;
+            Outcome := AML.Done;
+        end if;
+    end Global_Lock;
+
     procedure Read_Region
         (Space   : AML.Byte;
          Address : AML.Word;
@@ -129,6 +164,12 @@ procedure Run_AML is
 
         if Busy_Now (Space) then
             Outcome := AML.Busy;
+            return;
+        elsif Space = Lock_Space then
+            Datum := (case Address is
+                          when 0 => Lock_Mode, when 1 => Lock_Takes, when 2 => Lock_Releases,
+                          when 3 => (if Lock_Held then 1 else 0), when others => 0);
+            Outcome := AML.Done;
             return;
         elsif Space = Counting_Space then
             Datum := AML.Word (if Performed.Contains ((Waiting_Space, Address))
@@ -157,6 +198,13 @@ procedure Run_AML is
     begin
         if Busy_Now (Space) then
             Outcome := AML.Busy;
+            return;
+        elsif Space = Lock_Space then
+            if Address = 0 then
+                Lock_Mode := Datum;
+            end if;
+
+            Outcome := AML.Done;
             return;
         end if;
 
@@ -277,6 +325,7 @@ begin
                  Call_Depth    => 256,
                  Notice_Depth  => 256,
                  Executions    => AML.Execution_Id (Max_Threads),
+                 Global_Lock   => Global_Lock,
                  Read_Timer    => Clock,
                  Read_Region   => Read_Region,
                  Write_Region  => Write_Region,
@@ -351,6 +400,7 @@ begin
             procedure Finish (Item : in out Core.Value; Result : in out Machines.Status) is
                 Wake    : AML.Word;
                 Forever : Boolean;   --  blocked with no deadline before this turn
+                Retries : Natural := 0;   --  region waits taken up in a row
             begin
                 while Result = AML.Exceptions.Ok and then not Machines.Idle (C.all) loop
                     --  A Notify waiting for room goes on once these are taken.
@@ -377,6 +427,14 @@ begin
                     then
                         Result := AML.Exceptions.Time;
                     end if;
+
+                    --  A provider that stays Busy (firmware never letting the
+                    --  lock go) ends the run, as nothing here would free it.
+                    Retries := (if Machines.On_Region (C.all) then Retries + 1 else 0);
+
+                    if Retries > Region_Retry_Limit then
+                        Result := AML.Exceptions.Time;
+                    end if;
                 end loop;
 
                 Drain_Notices;
@@ -401,6 +459,7 @@ begin
                 Args     : Machines.Arg_Values := [others => Core.Uninitialized_Value];
                 Wake     : AML.Word;
                 Moved    : Boolean;
+                Rounds   : Natural := 0;   --  rounds over every execution
 
                 --  Runs execution I until it blocks (not in a Stall) or ends.
                 procedure Turn (I : Thread_Count) is
@@ -430,6 +489,13 @@ begin
                     Drain_Notices;
                     Moved := False;
                     Wake := AML.Word'Last;
+                    Rounds := Rounds + 1;
+
+                    --  Providers that stay Busy end the run (nothing here frees them).
+                    if Rounds > Region_Retry_Limit * Max_Threads then
+                        Outcomes (Outcomes'First) := AML.Exceptions.Time;
+                        exit;
+                    end if;
 
                     for I in Runs'Range loop
                         if Outcomes (I) = AML.Exceptions.Ok and then not Machines.Idle (Runs (I).all) then

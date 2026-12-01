@@ -625,6 +625,7 @@ package body Fields is
             if D.Logs (D.Running).Field = Field and then D.Logs (D.Running).Writing = Writing then
                 D.Logs (D.Running).Next := 0;
             else
+                Give_Field_Lock (D, D.Running);
                 D.Logs (D.Running).Field := Field;
                 D.Logs (D.Running).Writing := Writing;
                 D.Logs (D.Running).Done := 0;
@@ -634,12 +635,29 @@ package body Fields is
         end if;
     end Begin_Access;
 
-    --  A field access ends: done or failed, its log goes; waiting, it stays.
+    --  LockRule Lock (FieldFlags bit 4), on the field or on the fields an
+    --  IndexField or BankField writes through: the access holds \_GL.
+    Lock_Rule : constant Word := 16#10#;
+
+    function Locks (D : Data_State; Unit : Object_Index) return Boolean is
+        (Unit /= No_Object and then (D.Objects.Records (Unit).C and Lock_Rule) /= 0);
+
+    function Wants_Lock (D : Data_State; Field : Object_Id) return Boolean is
+        (Locks (D, Field)
+         or else (Form_Of (D.Objects.Records (Field).C) = Index_Field
+                  and then (Locks (D, Unit_Of (D, Link_1 (D, Field)))
+                            or else Locks (D, Unit_Of (D, Link_2 (D, Field)))))
+         or else (Form_Of (D.Objects.Records (Field).C) = Bank_Field
+                  and then Locks (D, Unit_Of (D, Link_2 (D, Field)))));
+
+    --  A field access ends: done or failed, its log goes, and \_GL if it held
+    --  it; waiting, both stay.
     procedure End_Access (D : in out Data_State; Result : Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
     begin
         if D.Running in Execution_Slot and then Result /= Region_Busy then
+            Give_Field_Lock (D, D.Running);
             D.Logs (D.Running).Field := No_Object;
             D.Logs (D.Running).Done := 0;
             D.Logs (D.Running).Next := 0;
@@ -653,15 +671,32 @@ package body Fields is
 
     procedure Read_Unit (D : in out Data_State; Field : Object_Id; Item : out Value; Result : in out Status) is
     begin
+        Item := Uninitialized_Value;
         Begin_Access (D, Field, False);
-        Read_Unit_At (D, Field, 0, Item, Result);
+
+        if Wants_Lock (D, Field) then
+            Take_Field_Lock (D, Result);
+        end if;
+
+        if Result = Ok then
+            Read_Unit_At (D, Field, 0, Item, Result);
+        end if;
+
         End_Access (D, Result);
     end Read_Unit;
 
     procedure Write_Unit (D : in out Data_State; Field : Object_Id; Source : Value; Result : in out Status) is
     begin
         Begin_Access (D, Field, True);
-        Write_Unit_At (D, Field, 0, Source, Result);
+
+        if Wants_Lock (D, Field) then
+            Take_Field_Lock (D, Result);
+        end if;
+
+        if Result = Ok then
+            Write_Unit_At (D, Field, 0, Source, Result);
+        end if;
+
         End_Access (D, Result);
     end Write_Unit;
 

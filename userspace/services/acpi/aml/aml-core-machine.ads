@@ -64,6 +64,14 @@ generic
          Datum   : Word;
          Outcome : out Region_Outcome);
 
+    --  The FACS Global Lock, the hardware half of \_GL (ACPI 6.5, 5.2.10.1):
+    --  Take acquires it (Busy: firmware holds it, and has been told it is
+    --  wanted; the service resumes the execution on GBL_RLS; Refused: there
+    --  is no FACS lock, so \_GL is a plain Mutex), Take = False releases it
+    --  (signalling firmware if it was pending). Assumed, not proved here: it
+    --  returns in bounded time and does not re-enter the machine.
+    with procedure Global_Lock (Take : Boolean; Outcome : out Region_Outcome);
+
     --  Where Store (x, Debug) goes: one line of text per store. Passive: it
     --  must return normally and must not re-enter the machine.
     with procedure Debug_Output (Text : String);
@@ -245,6 +253,7 @@ package AML.Core.Machine with SPARK_Mode is
         Done     : Log_Count    := 0;           --  datums done so far
         Next     : Log_Count    := 0;           --  datums walked again so far
         Full     : Boolean      := False;       --  more done than Log_Depth: cannot wait
+        Locked   : Boolean      := False;       --  it holds \_GL (LockRule Lock), until it ends
         Datums   : Logged_Datums;
     end record;
 
@@ -278,6 +287,8 @@ package AML.Core.Machine with SPARK_Mode is
         Running    : Execution_Index := No_Execution;   --  the execution Run is running
         Logs       : Access_Logs;                 --  each execution's field access in progress
         Step_Accesses : Natural := 0;             --  field accesses the running step has completed
+        Busy_On    : Object_Index := No_Object;   --  a field access waits for this Mutex (\_GL), not a provider
+        Global_Lock : Object_Index := No_Object;  --  \_GL's Mutex
         Notices    : Notice_Ring;                 --  Notify requests not yet taken, from Oldest on
         Oldest     : Notice_Slot  := Notice_Slot'First;
         Waiting_Notices : Notice_Count := 0;
@@ -335,6 +346,8 @@ package AML.Core.Machine with SPARK_Mode is
         Spin          : Boolean      := False;
         Wait_Notice   : Boolean      := False;   --  a Notify waits for room in the queue
         Wait_Region   : Boolean      := False;   --  a field access waits for its provider (Busy)
+        Acquire_By    : Word         := Word'Last;   --  an Acquire's timeout, on the Timer's clock
+        Gave_Up       : Boolean      := False;   --  that timeout passed while \_GL's firmware half was held
     end record;
 
     --  Waiting for time to pass or an Event's signal; Resume goes on.

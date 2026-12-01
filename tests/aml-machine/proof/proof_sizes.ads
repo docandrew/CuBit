@@ -44,6 +44,16 @@ package Proof_Sizes with SPARK_Mode is
     Executions : constant AML.Execution_Id
         with Import, Convention => C, External_Name => "proof_sizes_executions";
 
+    --  The platform the FACS Global Lock lives in: taking and releasing it
+    --  changes it, which the machine must not treat as doing nothing.
+    Platform : Integer
+        with Import, Convention => C, External_Name => "proof_sizes_platform", Volatile, Async_Writers,
+             Async_Readers, Effective_Reads, Effective_Writes;
+
+    procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome)
+        with Import, Convention => C, External_Name => "proof_sizes_global_lock",
+             Global => (In_Out => Platform), Always_Terminates;
+
     function Timer return AML.Word
         with Import, Convention => C, External_Name => "proof_sizes_timer", Global => null;
 

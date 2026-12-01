@@ -103,6 +103,18 @@ package body AML.Core.Machine with SPARK_Mode is
     function Current_Owner (C : Execution) return Names.Owner_Tag is
         (if C.Frame_Top = 0 then Names.No_Owner else C.Frames (C.Frame_Top).Owner);
 
+    --  The Timer counts 100 ns ticks (ACPI 6.5, 19.6.141).
+    Ticks_Per_Millisecond : constant := 10_000;
+    Ticks_Per_Microsecond : constant := 10;
+
+    --  As in ACPICA: a Sleep is at most two seconds (ACPI_MAX_SLEEP); a Stall
+    --  over 255 microseconds is refused when it runs; a Wait's timeout is 16
+    --  bits, and its largest value waits for ever.
+    Longest_Sleep  : constant := 2_000;
+    Longest_Stall  : constant := 255;
+    Timeout_Mask   : constant Word := 16#FFFF#;
+    Wait_For_Ever  : constant Word := 16#FFFF#;
+
     --  The time Ticks after Now, or the end of time.
     function Later (Now, Ticks : Word) return Word is
         (if Now > Word'Last - Ticks then Word'Last else Now + Ticks);
@@ -851,6 +863,109 @@ package body AML.Core.Machine with SPARK_Mode is
     --  The longest field AML can declare: a field length is a PkgLength-style
     --  count of at most 28 bits.
     Max_Field_Bits : constant := 2 ** 28 - 1;
+
+    function Deeper (Depth : Word) return Word is
+        (if Depth = Word'Last then Depth else Depth + 1);
+
+    --  Lets the FACS lock go with \_GL's last holding.
+    procedure Give_Hardware (D : Data_State; Mutex : Object_Id) is
+        Outcome : Region_Outcome;
+    begin
+        if Mutex = D.Global_Lock then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "a release cannot be refused in a way AML could act on");
+            Global_Lock (False, Outcome);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+    end Give_Hardware;
+
+    ---------------------------------------------------------------------------
+    --  \_GL for a field access with LockRule Lock, as ACPICA's
+    --  AcpiExAcquireGlobalLock: the Mutex (by the running execution, nested
+    --  in any holding of its own, no sync level) and the FACS lock with its
+    --  first holding. Held, it stays held while the access waits on a
+    --  region, and goes when the access ends or its execution is abandoned.
+    ---------------------------------------------------------------------------
+
+    --  Takes \_GL for the running execution's field access: another
+    --  execution holding the Mutex, or firmware the FACS lock, makes the
+    --  access wait (Region_Busy; Busy_On names the Mutex in the first case).
+    procedure Take_Field_Lock (D : in out Data_State; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Lock    : constant Object_Index := D.Global_Lock;
+        Outcome : Region_Outcome;
+    begin
+        if Lock = No_Object or else D.Running not in Execution_Slot or else D.Logs (D.Running).Locked then
+            return;
+        end if;
+
+        --  A wait now, after another access this step completed, would do
+        --  that one again.
+        if Pool.Lock_Depth (D.Objects, Lock) > 0 and then Pool.Lock_Owner (D.Objects, Lock) /= D.Running then
+            D.Busy_On := Lock;
+            Result := (if D.Step_Accesses = 0 then Region_Busy else AML_Internal);
+            return;
+        end if;
+
+        if Pool.Lock_Depth (D.Objects, Lock) = 0 then
+            Global_Lock (True, Outcome);
+
+            if Outcome = Busy then
+                D.Busy_On := No_Object;
+                Result := (if D.Step_Accesses = 0 then Region_Busy else AML_Internal);
+                return;
+            end if;
+
+            Pool.Set_Lock (D.Objects, Lock, 1, 0, No_Object);
+            Pool.Set_Owner (D.Objects, Lock, D.Running);
+        else
+            Pool.Set_Lock
+                (D.Objects, Lock, Deeper (Pool.Lock_Depth (D.Objects, Lock)), Pool.Lock_Origin (D.Objects, Lock),
+                 Pool.Lock_Next (D.Objects, Lock));
+        end if;
+
+        D.Logs (D.Running).Locked := True;
+    end Take_Field_Lock;
+
+    --  Gives back \_GL if Who's field access took it.
+    procedure Give_Field_Lock (D : in out Data_State; Who : Execution_Slot)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Lock  : constant Object_Index := D.Global_Lock;
+        Depth : Word;
+    begin
+        if Lock = No_Object or else not D.Logs (Who).Locked then
+            return;
+        end if;
+
+        D.Logs (Who).Locked := False;
+        Depth := Pool.Lock_Depth (D.Objects, Lock);
+
+        if Depth > 1 then
+            Pool.Set_Lock
+                (D.Objects, Lock, Depth - 1, Pool.Lock_Origin (D.Objects, Lock), Pool.Lock_Next (D.Objects, Lock));
+        elsif Depth = 1 then
+            Pool.Set_Lock (D.Objects, Lock, 0, 0, No_Object);
+            Give_Hardware (D, Lock);
+        end if;
+    end Give_Field_Lock;
+
+    --  An execution abandoned (failed, unwound) gives up its field access in
+    --  progress: the log goes, with \_GL if the access held it.
+    procedure Abandon_Access (D : in out Data_State; Who : Execution_Index)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+    begin
+        if Who in Execution_Slot then
+            Give_Field_Lock (D, Who);
+            D.Logs (Who).Field := No_Object;
+            D.Logs (Who).Done := 0;
+            D.Logs (Who).Next := 0;
+            D.Logs (Who).Full := False;
+        end if;
+    end Abandon_Access;
 
     package Fields is
 
@@ -1789,19 +1904,21 @@ package body AML.Core.Machine with SPARK_Mode is
     Method_Serialized : constant Word := 16#08#;
     Method_Sync_Shift : constant := 4;
 
-    function Deeper (Depth : Word) return Word is
-        (if Depth = Word'Last then Depth else Depth + 1);
-
     --  Acquire of a Mutex by Owner: refused when the evaluation's sync level
     --  is above the Mutex's; again by its holder, one deeper; held by another
     --  execution, not Taken; else taken, remembering the level to go back to
     --  and raising the evaluation's to the Mutex's.
+    --  For \_GL the FACS lock is taken too, with the Mutex's first taking:
+    --  firmware holding it, a Patient Acquire (a timeout, not yet passed)
+    --  waits for it (Region_Busy), any other is not Taken (timed out), as
+    --  ACPICA's AcpiEvAcquireGlobalLock.
     procedure Take_Mutex
         (D          : in out Data_State;
          Owner      : Execution_Id;
          Sync_Level : in out Word;
          Held       : in out Object_Index;
          Mutex      : Object_Id;
+         Patient    : Boolean;
          Taken      : out Boolean;
          Result     : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
@@ -1814,12 +1931,33 @@ package body AML.Core.Machine with SPARK_Mode is
         if Sync_Level > Level then
             Result := AML_Mutex_Order;
         elsif Depth > 0 and then Pool.Lock_Owner (D.Objects, Mutex) /= Owner then
+            --  Taken by another since Begin_Wait let this one go: a Patient
+            --  Acquire waits for it again; any other is not Taken.
+            if Patient then
+                D.Busy_On := Mutex;
+                Result := Region_Busy;
+            end if;
+
             return;
         elsif Depth > 0 then
             Pool.Set_Lock (D.Objects, Mutex, Deeper (Depth), Pool.Lock_Origin (D.Objects, Mutex),
                            Pool.Lock_Next (D.Objects, Mutex));
             Taken := True;
         else
+            if Mutex = D.Global_Lock then
+                declare
+                    Outcome : Region_Outcome;
+                begin
+                    Global_Lock (True, Outcome);
+
+                    if Outcome = Busy then
+                        D.Busy_On := No_Object;
+                        Result := (if Patient then Region_Busy else Ok);
+                        return;
+                    end if;
+                end;
+            end if;
+
             Pool.Set_Lock (D.Objects, Mutex, 1, Sync_Level, Held);
             Pool.Set_Owner (D.Objects, Mutex, Owner);
             Held := Mutex;
@@ -1886,6 +2024,7 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         Pool.Set_Lock (D.Objects, Mutex, 0, 0, No_Object);
+        Give_Hardware (D, Mutex);
         Sync_Level := Previous;
     end Give_Mutex;
 
@@ -1901,6 +2040,7 @@ package body AML.Core.Machine with SPARK_Mode is
             exit when Held = No_Object;
             Next := Pool.Lock_Next (D.Objects, Held);
             Pool.Set_Lock (D.Objects, Held, 0, 0, No_Object);
+            Give_Hardware (D, Held);
             Held := Next;
         end loop;
 
@@ -3763,18 +3903,6 @@ package body AML.Core.Machine with SPARK_Mode is
         C.Block_Top := 0;
     end Unwind;
 
-    --  The Timer counts 100 ns ticks (ACPI 6.5, 19.6.141).
-    Ticks_Per_Millisecond : constant := 10_000;
-    Ticks_Per_Microsecond : constant := 10;
-
-    --  As in ACPICA: a Sleep is at most two seconds (ACPI_MAX_SLEEP); a Stall
-    --  over 255 microseconds is refused when it runs; a Wait's timeout is 16
-    --  bits, and its largest value waits for ever.
-    Longest_Sleep  : constant := 2_000;
-    Longest_Stall  : constant := 255;
-    Timeout_Mask   : constant Word := 16#FFFF#;
-    Wait_For_Ever  : constant Word := 16#FFFF#;
-
     --  Decides whether the top operator, a Sleep, Stall or Wait with all
     --  its operands in, must wait, and until when: Blocked if so, else Due,
     --  so it runs at once (an operand it cannot use is refused when it runs).
@@ -3864,6 +3992,9 @@ package body AML.Core.Machine with SPARK_Mode is
                 Read_Target (D, C.Slots, C.Frame_Top, First, Event, Outcome);
                 To_Integer (D, Second, Amount, Outcome);
                 Amount := Amount and Timeout_Mask;
+                C.Gave_Up := False;
+                C.Acquire_By :=
+                    (if Amount = Wait_For_Ever then Word'Last else Later (Now, Amount * Ticks_Per_Millisecond));
 
                 --  Wait waits on an Event, Acquire on a Mutex; any other
                 --  object is refused when the operator runs, without waiting.
@@ -3992,6 +4123,11 @@ package body AML.Core.Machine with SPARK_Mode is
                     C.Wait := Waiting;
                     C.Wait_Region := True;
                     C.Wake_At := Word'Last;
+
+                    --  A field access waiting for \_GL's Mutex, which
+                    --  another execution holds: it waits on that Mutex.
+                    C.Wait_On := D.Busy_On;
+                    D.Busy_On := No_Object;
                     Result := Ok;
                 else
                     Result := AML_Internal;
@@ -4006,6 +4142,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if Result /= Ok then
             C.Wait := Running;
+            Abandon_Access (D, C.Id);
             Unwind (D, C);
         end if;
 
@@ -4067,6 +4204,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Pool.Create (D.Objects, Mutex_Kind, Object, Done);
 
         if Done then
+            D.Global_Lock := Object;
             Add ("_GL_", (Kind => Mutex_Kind, Object => Object, others => <>));
         else
             Result := No_Memory;
@@ -4444,11 +4582,23 @@ package body AML.Core.Machine with SPARK_Mode is
             Run (D, C, Fuel, Result);
         elsif C.Wait_Region then
             --  The service takes a step that waited on a region up again when
-            --  its provider is ready; Busy again, it waits again. The step
-            --  begins anew, so nothing is Due.
-            C.Wait_Region := False;
-            C.Wait := Running;
-            Run (D, C, Fuel, Result);
+            --  its provider is ready; Busy again, it waits again. One waiting
+            --  for \_GL's Mutex goes on only once that is free. The step
+            --  begins anew, so nothing is Due; an Acquire waiting for \_GL's
+            --  firmware half past its timeout gives up.
+            if C.Wait_On = No_Object or else Released (D, C, C.Wait_On) or else Read_Timer >= C.Acquire_By then
+                C.Gave_Up := Read_Timer >= C.Acquire_By;
+                C.Wait_Region := False;
+                C.Wait_On := No_Object;
+
+                --  An Acquire already went through Begin_Wait, which set its
+                --  deadline: it completes now, keeping that deadline.
+                C.Wait :=
+                    (if C.Pending_Top > 0 and then C.Pending (C.Pending_Top).Kind = Operator
+                       and then C.Pending (C.Pending_Top).Op = Acquire_Op
+                     then Due else Running);
+                Run (D, C, Fuel, Result);
+            end if;
         elsif Read_Timer >= C.Wake_At or else (C.Wait_On /= No_Object and then Released (D, C, C.Wait_On))
           or else (C.Wait_Notice and then D.Waiting_Notices < Notice_Depth)
         then
