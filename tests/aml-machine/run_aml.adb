@@ -225,6 +225,7 @@ begin
                 (Pending_Depth => 4_096,
                  Block_Depth   => 4_096,
                  Call_Depth    => 256,
+                 Notice_Depth  => 256,
                  Read_Timer    => Clock,
                  Read_Region   => Read_Region,
                  Write_Region  => Write_Region,
@@ -275,6 +276,21 @@ begin
                  (AML.Exceptions.Name (Item)
                  & (if Item = AML.Exceptions.Not_Implemented then " opcode" & Natural'Image (C.Fault) else ""));
 
+            --  Takes every waiting Notify, as the service would, and shows it
+            --  as acpiexec's notify handler does.
+            procedure Drain_Notices is
+                Node  : Core.Node_Index;
+                Value : AML.Word;
+                Found : Boolean;
+            begin
+                loop
+                    Machines.Take_Notice (D.all, Node, Value, Found);
+                    exit when not Found;
+                    Ada.Text_IO.Put_Line
+                        ("ACPI Notify: node" & Node'Image & " value" & Value'Image);
+                end loop;
+            end Drain_Notices;
+
             --  Gives the evaluation turns until it ends. While a Sleep, Stall,
             --  Wait or Acquire has it blocked, waits for its wake time first. Like acpiexec's AcpiOsStall
             --  (usleep), this host sleeps for a Stall too rather than spin,
@@ -282,23 +298,36 @@ begin
             --  evaluation at a time nothing else can signal an Event, so a
             --  wait with no deadline ends the run (AE_TIME).
             procedure Finish (Item : in out Core.Value; Result : in out Machines.Status) is
-                Wake : AML.Word;
+                Wake    : AML.Word;
+                Forever : Boolean;   --  blocked with no deadline before this turn
             begin
                 while Result = AML.Exceptions.Ok and then not Machines.Idle (C.all) loop
+                    --  A Notify waiting for room goes on once these are taken.
+                    Drain_Notices;
+                    Forever := False;
+
                     if Machines.Blocked (C.all) then
                         Wake := Machines.Wake_Time (C.all);
+                        Forever := Wake = AML.Word'Last;
 
-                        if Wake = AML.Word'Last then
-                            Result := AML.Exceptions.Time;
-                            exit;
+                        if not Forever then
+                            delay until Started + Ada.Real_Time.To_Time_Span (Duration (Wake) / Ticks_Per_Second);
                         end if;
-
-                        delay until Started + Ada.Real_Time.To_Time_Span (Duration (Wake) / Ticks_Per_Second);
                     end if;
 
                     Machines.Release (D.all, Item);
                     Machines.Resume (D.all, C.all, Fuel, Item, Result);
+
+                    --  Still blocked for ever after a turn: nothing here can
+                    --  ever release it.
+                    if Forever and then Machines.Blocked (C.all)
+                      and then Machines.Wake_Time (C.all) = AML.Word'Last
+                    then
+                        Result := AML.Exceptions.Time;
+                    end if;
                 end loop;
+
+                Drain_Notices;
             end Finish;
 
             --  Runs MN00 (Threads, id, index) in Threads executions over the
@@ -346,6 +375,7 @@ begin
                 end loop;
 
                 loop
+                    Drain_Notices;
                     Moved := False;
                     Wake := AML.Word'Last;
 
@@ -376,6 +406,7 @@ begin
                     end if;
                 end loop;
 
+                Drain_Notices;
                 Status := AML.Exceptions.Ok;
 
                 for I in Runs'Range loop

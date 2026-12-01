@@ -3626,7 +3626,9 @@ package body AML.Core.Machine with SPARK_Mode is
         (C.Pending_Top > 0
          and then (case C.Pending (C.Pending_Top).Kind is
                        when Operator =>
-                           C.Pending (C.Pending_Top).Op in Sleep_Op | Stall_Op | Wait_Op | Acquire_Op,
+                           C.Pending (C.Pending_Top).Op in Sleep_Op | Stall_Op | Wait_Op | Acquire_Op
+                           or else (C.Pending (C.Pending_Top).Op = Notify_Op
+                                    and then D.Waiting_Notices = Notice_Depth),
                        when Invocation =>
                            Method_Busy (D, C.Id, C.Pending (C.Pending_Top).Method),
                        when others => False));
@@ -3646,7 +3648,19 @@ package body AML.Core.Machine with SPARK_Mode is
         C.Wait := Due;
         C.Wake_At := Now;
         C.Wait_On := No_Object;
+        C.Wait_Notice := False;
         C.Spin := C.Pending (C.Pending_Top).Kind = Operator and then Op = Stall_Op;
+
+        --  A Notify whose queue is full waits until the service takes one.
+        if C.Pending (C.Pending_Top).Kind = Operator and then Op = Notify_Op then
+            if D.Waiting_Notices = Notice_Depth then
+                C.Wait_Notice := True;
+                C.Wake_At := Word'Last;
+                C.Wait := Waiting;
+            end if;
+
+            return;
+        end if;
 
         --  A Serialized method's call waits, for as long as it takes, until
         --  its lock is free (ACPICA's AcpiDsBeginMethodExecution).
@@ -4191,7 +4205,9 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if C.Wait /= Waiting then
             Run (D, C, Fuel, Result);
-        elsif Read_Timer >= C.Wake_At or else (C.Wait_On /= No_Object and then Released (D, C, C.Wait_On)) then
+        elsif Read_Timer >= C.Wake_At or else (C.Wait_On /= No_Object and then Released (D, C, C.Wait_On))
+          or else (C.Wait_Notice and then D.Waiting_Notices < Notice_Depth)
+        then
             C.Wait := Due;
             Run (D, C, Fuel, Result);
         end if;
@@ -4201,6 +4217,23 @@ package body AML.Core.Machine with SPARK_Mode is
             C.Final := Uninitialized_Value;
         end if;
     end Resume;
+
+    procedure Take_Notice (D : in out Data_State; Node : out Node_Index; Notified : out Word; Found : out Boolean) is
+        Taken : constant Notice := D.Notices (D.Oldest);
+    begin
+        Found := D.Waiting_Notices > 0;
+        Node := No_Node;
+        Notified := 0;
+
+        if Found then
+            Node := Node_Of (D, (Kind => Reference_Kind, Node => Taken.Node, Generation => Taken.Generation,
+                                 others => <>));
+            Notified := Taken.Value;
+            D.Notices (D.Oldest) := (others => <>);
+            D.Oldest := (if D.Oldest = Notice_Depth then Notice_Slot'First else D.Oldest + 1);
+            D.Waiting_Notices := D.Waiting_Notices - 1;
+        end if;
+    end Take_Notice;
 
     procedure Set_Loop_Timeout (D : in out Data_State; Seconds : Loop_Seconds) is
     begin

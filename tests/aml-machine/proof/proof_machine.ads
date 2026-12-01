@@ -16,6 +16,7 @@ package Proof_Machine is new Proof_Core.Machine
     (Pending_Depth => Proof_Sizes.Pending_Depth,
      Block_Depth   => Proof_Sizes.Block_Depth,
      Call_Depth    => Proof_Sizes.Call_Depth,
+     Notice_Depth  => Proof_Sizes.Notice_Depth,
      Read_Timer    => Proof_Sizes.Timer,
      Read_Region   => Proof_Sizes.Read_Region,
      Write_Region  => Proof_Sizes.Write_Region,

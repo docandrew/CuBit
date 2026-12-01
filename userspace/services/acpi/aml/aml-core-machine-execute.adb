@@ -1872,6 +1872,40 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     --  The synchronization operators on an Event or Mutex and Stall, on the
     --  data and the evaluation's sync level and held Mutexes alone, apart,
     --  as Run_Data_Operator is.
+    --  ACPICA takes a Notify's value as 32 bits.
+    Notify_Mask : constant Word := 16#FFFF_FFFF#;
+
+    procedure Queue_Notice (D : in out Data_State; Object : Value; Number : Value)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Target   : constant Node_Index := (if Object.Kind = Name_Target then Node_Of (D, Object) else No_Node);
+        Notified : Word;
+        Slot     : Notice_Slot;
+    begin
+        if Target = No_Node
+          or else Names.Value_Of (D.Space, Target).Kind not in Device_Kind | Processor_Kind | Thermal_Zone_Kind
+        then
+            Result := AML_Operand_Type;
+            return;
+        end if;
+
+        To_Integer (D, Number, Notified, Result);
+
+        if Result /= Ok then
+            return;
+        elsif D.Waiting_Notices = Notice_Depth then
+            --  Begin_Wait let the Notify run only once there was room.
+            Result := AML_Internal;
+            return;
+        end if;
+
+        Slot := (if D.Oldest > Notice_Depth - D.Waiting_Notices then D.Oldest - (Notice_Depth - D.Waiting_Notices)
+                 else D.Oldest + D.Waiting_Notices);
+        D.Notices (Slot) :=
+            (Node => Target, Generation => Names.Generation_Of (D.Space, Target), Value => Notified and Notify_Mask);
+        D.Waiting_Notices := D.Waiting_Notices + 1;
+    end Queue_Notice;
+
     procedure Run_Sync_Operator
         (Op         : Opcode;
          D          : in out Data_State;
@@ -2231,9 +2265,18 @@ begin
             pragma Assert (Valid (D, C));   --  proof step
             return;
 
-        when Notify_Op | Sleep_Op =>
+        when Sleep_Op =>
             --  A Sleep's time has passed: Run waited for it (Begin_Wait).
             Produces := False;
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
+
+        when Notify_Op =>
+            --  Notify (Object, Value), as ACPICA's: only a Device, Processor
+            --  or ThermalZone takes one (else AE_AML_OPERAND_TYPE); it is
+            --  queued for the service, in order. Run waited for room in the
+            --  queue first (Begin_Wait).
+            Produces := False;
+            Queue_Notice (D, Ops (1), Ops (2));
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Stall_Op | Release_Op | Signal_Op | Reset_Op | Acquire_Op | Wait_Op =>

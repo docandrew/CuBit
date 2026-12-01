@@ -38,6 +38,7 @@ generic
     Pending_Depth : Positive;   --  operators in flight across all frames
     Block_Depth   : Positive;   --  open blocks across all frames
     Call_Depth    : Positive;   --  nested method invocations
+    Notice_Depth  : Positive;   --  Notify requests waiting for the service
 
     --  The platform clock, in the 100 ns units AML's Timer returns.
     with function Read_Timer return Word;
@@ -93,6 +94,20 @@ package AML.Core.Machine with SPARK_Mode is
     subtype Frame_Index   is Natural range 0 .. Call_Depth;
 
     Max_Args   : constant := 7;
+
+    --  A Notify (Object, Value) waiting for the service, in the order AML
+    --  made them (ACPICA queues them too, to run after the method). Node's
+    --  generation tells whether the object is still there when it is taken.
+    type Notice is record
+        Node       : Node_Index      := No_Node;
+        Generation : Node_Generation := 0;
+        Value      : Word            := 0;
+    end record;
+
+    subtype Notice_Count is Natural range 0 .. Notice_Depth;
+    subtype Notice_Slot  is Positive range 1 .. Notice_Depth;
+
+    type Notice_Ring is array (Notice_Slot) of Notice;
     Max_Locals : constant := 8;
 
     subtype Arg_Number   is Natural range 0 .. Max_Args - 1;
@@ -218,6 +233,9 @@ package AML.Core.Machine with SPARK_Mode is
         Next_Owner : Names.Owner_Tag := 1;        --  the next table's or call's owner tag
         Loop_Ticks : Word := Default_Loop_Seconds * Ticks_Per_Second;   --  a While's longest run
         Handle_Errors : Boolean := False;         --  route exceptions through \_ERR (hosted tests)
+        Notices    : Notice_Ring;                 --  Notify requests not yet taken, from Oldest on
+        Oldest     : Notice_Slot  := Notice_Slot'First;
+        Waiting_Notices : Notice_Count := 0;
     end record;
 
     --  How long a While may run before it fails with AE_AML_LOOP_TIMEOUT
@@ -270,6 +288,7 @@ package AML.Core.Machine with SPARK_Mode is
         Wake_At       : Word         := 0;
         Wait_On       : Object_Index := No_Object;
         Spin          : Boolean      := False;
+        Wait_Notice   : Boolean      := False;   --  a Notify waits for room in the queue
     end record;
 
     --  Waiting for time to pass or an Event's signal; Resume goes on.
@@ -431,6 +450,13 @@ package AML.Core.Machine with SPARK_Mode is
     procedure Release (D : in out Data_State; Item : in out Value)
         with Pre  => Data_Valid (D),
              Post => Data_Valid (D) and then Item = Uninitialized_Value;
+
+    --  Takes the oldest Notify request: its object (No_Node if that is gone
+    --  since, as a method's own Device is when the method returns) and its
+    --  value, Notified. Found is False when none is waiting. A Notify whose queue is
+    --  full waits (Blocked) until one is taken, so none is ever dropped.
+    procedure Take_Notice (D : in out Data_State; Node : out Node_Index; Notified : out Word; Found : out Boolean)
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     --  Finds a node by its absolute path, as name segments from the root.
     type Segment_List is array (Positive range <>) of Name_Segment;
