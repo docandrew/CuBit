@@ -21,10 +21,7 @@ is
 
     package Platform renames ACPI_Server_Platform;
 
-    --  PM1 control (ACPI 6.5, 4.8.3.2.1): SLP_TYP in bits 10-12, SLP_EN bit 13.
-    Type_Shift : constant := 2 ** 10;
-    Type_Mask  : constant AML.Word := 16#1C00#;
-    Enable_Bit : constant AML.Word := 16#2000#;
+    --  A sleep type is 3 bits (PM1 control's SLP_TYP, ACPI 6.5, 4.8.3.2.1).
     Type_Bits  : constant AML.Word := 16#07#;
     Byte_Range : constant := 256;
 
@@ -168,36 +165,9 @@ is
                        when others      => Preparing);
     end Advance;
 
-    --  Writes PM1 control (a and b) with the sleep types, Enable_Too adding
-    --  SLP_EN (Done False: PM1a could not be written).
-    procedure Write_Control (Enable_Too : Boolean; Done : out Boolean)
-        with Global => (In_Out => Platform.Hardware, Input => (Type_A, Type_B))
-    is
-        Control : AML.Word;
-        Read    : Boolean;
-        B_Done  : Boolean;
-    begin
-        Platform.Read_Event_Word (Platform.PM1A_Control, 0, Control, Read);
-        Control := (if Read then Control else 0) and not (Type_Mask or Enable_Bit);
-        Platform.Write_Event_Word
-            (Platform.PM1A_Control, 0, Control or Type_A * Type_Shift or (if Enable_Too then Enable_Bit else 0), Done);
-
-        if Platform.Length_Of (Platform.PM1B_Control) > 0 then
-            Platform.Read_Event_Word (Platform.PM1B_Control, 0, Control, Read);
-            Control := (if Read then Control else 0) and not (Type_Mask or Enable_Bit);
-            pragma Warnings
-                (GNATprove, Off, "* is set by * but not used after the call",
-                 Reason => "PM1a's write is the one that must happen");
-            Platform.Write_Event_Word
-                (Platform.PM1B_Control, 0, Control or Type_B * Type_Shift or (if Enable_Too then Enable_Bit else 0),
-                 B_Done);
-            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-        end if;
-    end Write_Control;
-
     procedure Enter (Entered : out Boolean)
         with Refined_Global => (In_Out => (Events.Event_State, Platform.Hardware, Prepared),
-                                Input  => (Type_A, Type_B))
+                                Input  => (Type_A, Type_B, Target))
     is
     begin
         Entered := False;
@@ -208,11 +178,7 @@ is
 
         Prepared := False;
         Events.Arm_For_Sleep;
-        Write_Control (Enable_Too => False, Done => Entered);
-
-        if Entered then
-            Write_Control (Enable_Too => True, Done => Entered);
-        end if;
+        Platform.Enter_Sleep (Target, Type_A, Type_B, Entered);
     end Enter;
 
 end ACPI_Server.Sleep;

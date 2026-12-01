@@ -5,8 +5,8 @@
 -- @summary
 -- The state of the hosted devices under acpi.svc's platform
 -- (acpi_server_platform-devices.adb here), open to the tests: the
--- simulated EC's cells, the FACS lock word and firmware's hold on it, and
--- how many times the platform signalled GBL_RLS.
+-- simulated EC's cells, the FACS lock word, the event registers and the
+-- word writes to them (PM1 control: sleep entry, GBL_RLS).
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -28,8 +28,7 @@ package Simulated_Hardware is
     EC_Writes : Natural := 0;
 
     --  Owned bit 1 (value 2), pending bit 0 (value 1): ACPI 6.5, 5.2.10.1.
-    Lock_Word       : Interfaces.Unsigned_32 := 0;
-    Release_Signals : Natural := 0;
+    Lock_Word : Interfaces.Unsigned_32 := 0;
 
     --  Steps of the EC's status register reads that report IBF (input
     --  buffer full) before each byte is taken: a slow EC.

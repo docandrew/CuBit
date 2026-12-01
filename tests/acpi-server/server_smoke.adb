@@ -81,6 +81,20 @@ procedure Server_Smoke is
 
     Byte_Range : constant := 256;   --  one name character's worth of a segment
 
+    --  GBL_RLS writes (PM1 control bit 2) the platform made.
+    function Release_Signals return Natural is
+        GBL_RLS : constant := 4;
+        Count   : Natural := 0;
+    begin
+        for I in 1 .. Simulated_Hardware.Word_Count loop
+            if Simulated_Hardware.Word_Writes (I).Datum / GBL_RLS mod 2 = 1 then
+                Count := Count + 1;
+            end if;
+        end loop;
+
+        return Count;
+    end Release_Signals;
+
     --  Firmware's side of the FACS lock (ACPI 6.5, 5.2.10.1): it holds it
     --  for a while, then releases it, and signals GBL_STS if it was wanted.
     procedure Firmware_Turn is
@@ -201,7 +215,10 @@ procedure Server_Smoke is
 
     EC_Data_Port    : constant := 16#62#;
     EC_Command_Port : constant := 16#66#;
+    Simulated_FACS : constant := 16#1000#;   --  any address: one simulated FACS
 begin
+    ACPI_Server_Platform.Set_FACS (Simulated_FACS);
+
     while Ada.Command_Line.Argument (First) (1) = '-' loop
         if Ada.Command_Line.Argument (First) = "--ec" then
             ACPI_Server_Platform.Set_EC (EC_Data_Port, EC_Command_Port);
@@ -564,6 +581,6 @@ begin
     Ada.Text_IO.Put_Line ("polls:" & Polls'Image);
     Ada.Text_IO.Put_Line
         ("firmware releases:" & Firmware_Releases'Image
-         & ", GBL_RLS signals:" & Simulated_Hardware.Release_Signals'Image & ", lock word:"
+         & ", GBL_RLS signals:" & Release_Signals'Image & ", lock word:"
          & Simulated_Hardware.Lock_Word'Image & ", EC writes:" & Simulated_Hardware.EC_Writes'Image);
 end Server_Smoke;

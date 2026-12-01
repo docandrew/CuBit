@@ -93,19 +93,17 @@ is
         with Global => (In_Out => State),
              Always_Terminates;
 
-    --  The FACS Global Lock word: whether there is one, a read, and one
-    --  atomic compare-and-exchange (Swapped: the word was Expected and is
-    --  now Replacement; Seen: what it held). Done False: the exchange may
-    --  or may not have happened.
-    function Has_Lock_Word return Boolean
-        with Global => (Input => State);
-
-    procedure Read_Lock_Word (Item : out Interfaces.Unsigned_32; Done : out Boolean)
+    --  The FACS Global Lock word at Address (the FACS's, plus its offset):
+    --  a read, and one atomic compare-and-exchange (Swapped: the word was
+    --  Expected and is now Replacement; Seen: what it held). Done False:
+    --  the exchange may or may not have happened.
+    procedure Read_Lock_Word (Address : AML.Word; Item : out Interfaces.Unsigned_32; Done : out Boolean)
         with Global => (In_Out => State),
              Always_Terminates;
 
     procedure Exchange_Lock_Word
-        (Expected    : Interfaces.Unsigned_32;
+        (Address     : AML.Word;
+         Expected    : Interfaces.Unsigned_32;
          Replacement : Interfaces.Unsigned_32;
          Seen        : out Interfaces.Unsigned_32;
          Swapped     : out Boolean;
@@ -113,8 +111,15 @@ is
         with Global => (In_Out => State),
              Always_Terminates;
 
-    --  Sets GBL_RLS (PM1 control): firmware waiting for the lock may take it.
-    procedure Signal_Lock_Release (Done : out Boolean)
+    --  Enters sleep state Target with the sleep types (natively the kernel
+    --  writes the sleep registers: CuBit.Handles.Power.Enter_State). Done
+    --  False: refused; for S5 a success never returns on real hardware.
+    procedure Enter_Sleep
+        (Target  : Natural;
+         Type_A  : AML.Word;
+         Type_B  : AML.Word;
+         Control : AML.Word;   --  PM1a control's address (SystemIO), for a build that writes it itself
+         Done    : out Boolean)
         with Global => (In_Out => State),
              Always_Terminates;
 

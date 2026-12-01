@@ -57,7 +57,8 @@ is
         with Global => (In_Out => Hardware);
 
     --  The FACS Global Lock (Take, or release): Busy while firmware holds it;
-    --  Refused: there is no FACS lock (\_GL is then a plain Mutex).
+    --  Refused: there is no FACS lock (\_GL is then a plain Mutex: no
+    --  Set_FACS).
     procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome)
         with Global => (In_Out => Hardware);
 
@@ -185,6 +186,30 @@ is
         with Global => (In_Out => Hardware);
 
     procedure Write_Event_Word (Which : Event_Block; Offset : Natural; Datum : AML.Word; Done : out Boolean)
+        with Global => (In_Out => Hardware);
+
+    ---------------------------------------------------------------------------
+    --  The FACS and fixed hardware setup (from the FADT).
+    ---------------------------------------------------------------------------
+
+    --  The FACS's physical address (its Global Lock is the word at offset
+    --  16, ACPI 6.5, 5.2.10). 0: none.
+    procedure Set_FACS (Address : AML.Word)
+        with Global => (In_Out => Hardware);
+
+    --  The FADT's SMI_CMD port and ACPI_ENABLE value (0 for either: the
+    --  platform is always in ACPI mode).
+    procedure Set_SMI (Command_Port : AML.Word; Enable_Value : AML.Byte)
+        with Global => (In_Out => Hardware);
+
+    --  Puts the platform in ACPI mode if it is not (ACPI 6.5, 4.8.2.5:
+    --  ACPI_ENABLE written to SMI_CMD, then SCI_EN in PM1 control read
+    --  until set, at most Tries times). Enabled: SCI_EN is set.
+    procedure Enable_ACPI (Tries : Positive; Enabled : out Boolean)
+        with Global => (In_Out => Hardware);
+
+    --  Enters a sleep state with its sleep types (Done False: refused).
+    procedure Enter_Sleep (State : Natural; Type_A : AML.Word; Type_B : AML.Word; Done : out Boolean)
         with Global => (In_Out => Hardware);
 
 end ACPI_Server_Platform;

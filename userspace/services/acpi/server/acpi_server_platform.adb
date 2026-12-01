@@ -30,7 +30,8 @@ with ACPI_Server_Platform.EC_Ports;
 package body ACPI_Server_Platform
     with SPARK_Mode,
          Refined_State =>
-             (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Blocks, Devices.State, EC_Ports.Pair))
+             (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Fixed, Blocks, Devices.State,
+                           EC_Ports.Pair))
 is
 
     use type AML.Word;
@@ -122,6 +123,18 @@ is
     type Lock_Stage is (Free, Holding, Waiting, Uncertain);
 
     Lock : Lock_Stage := Free;
+
+    --  The FACS's Global Lock word's address (0: no FACS), and the SMI
+    --  command that enables ACPI mode.
+    FACS_Lock_Offset : constant := 16;
+
+    type Fixed_Setup is record
+        Lock_Word    : AML.Word := 0;
+        SMI_Port     : AML.Word := 0;
+        SMI_Enable   : AML.Byte := 0;
+    end record;
+
+    Fixed : Fixed_Setup;
 
     --  The fixed event blocks, as the FADT gives them.
     type Block_Place is record
@@ -370,8 +383,71 @@ is
     --  exchange each time).
     Lock_Attempts : constant := 16;
 
+    --  A PM1 control register (a or b), as a word: read, and written.
+    procedure Read_Control (Which : Event_Block; Datum : out AML.Word; Done : out Boolean)
+        with Global => (Input => Blocks, In_Out => Devices.State),
+             Pre    => Which in PM1A_Control | PM1B_Control
+    is
+        Place : constant Block_Place := Blocks (Which);
+    begin
+        Datum := 0;
+        Done := False;
+
+        if Place.Length < 2 or else (Place.In_IO and then Place.Base > Max_Port - 1) then
+            return;
+        elsif Place.In_IO then
+            Devices.Read_Port (Devices.Port_Number (Place.Base), Widths.Word_Access, Datum, Done);
+        else
+            Devices.Read_Memory (Place.Base, Widths.Word_Access, Datum, Done);
+        end if;
+    end Read_Control;
+
+    procedure Write_Control (Which : Event_Block; Datum : AML.Word; Done : out Boolean)
+        with Global => (Input => Blocks, In_Out => Devices.State),
+             Pre    => Which in PM1A_Control | PM1B_Control
+    is
+        Place : constant Block_Place := Blocks (Which);
+    begin
+        Done := False;
+
+        if Place.Length < 2 or else (Place.In_IO and then Place.Base > Max_Port - 1) then
+            return;
+        elsif Place.In_IO then
+            Devices.Write_Port (Devices.Port_Number (Place.Base), Widths.Word_Access, Datum mod 2 ** 16, Done);
+        else
+            Devices.Write_Memory (Place.Base, Widths.Word_Access, Datum mod 2 ** 16, Done);
+        end if;
+    end Write_Control;
+
+    --  GBL_RLS (PM1 control bit 2, ACPI 6.5, 4.8.3.2.1): firmware waiting
+    --  for the Global Lock may take it. Done: PM1a was written.
+    Release_Bit : constant AML.Word := 16#04#;
+
+    procedure Signal_Lock_Release (Done : out Boolean)
+        with Global => (Input => Blocks, In_Out => Devices.State)
+    is
+        Word   : AML.Word;
+        B_Done : Boolean;
+    begin
+        Read_Control (PM1A_Control, Word, Done);
+
+        if Done then
+            Write_Control (PM1A_Control, Word or Release_Bit, Done);
+        end if;
+
+        Read_Control (PM1B_Control, Word, B_Done);
+
+        if B_Done then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "PM1b is often absent; PM1a's write is the one asked");
+            Write_Control (PM1B_Control, Word or Release_Bit, B_Done);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+    end Signal_Lock_Release;
+
     procedure Take_Lock (Outcome : out AML.Region_Outcome)
-        with Global => (In_Out => (Lock, Devices.State))
+        with Global => (In_Out => (Lock, Devices.State), Input => Fixed)
     is
         Word     : Interfaces.Unsigned_32;
         Seen     : Interfaces.Unsigned_32;
@@ -388,7 +464,7 @@ is
             return;
         end if;
 
-        Devices.Read_Lock_Word (Word, Done);
+        Devices.Read_Lock_Word (Fixed.Lock_Word, Word, Done);
 
         if not Done then
             return;
@@ -397,7 +473,7 @@ is
         for Attempt in 1 .. Lock_Attempts loop
             pragma Unreferenced (Attempt);
             Proposal := ACPI_Global_Lock_Policy.Propose_Acquire (Word);
-            Devices.Exchange_Lock_Word (Word, Proposal.Replacement, Seen, Swapped, Done);
+            Devices.Exchange_Lock_Word (Fixed.Lock_Word, Word, Proposal.Replacement, Seen, Swapped, Done);
 
             if not Done then
                 Lock := Uncertain;
@@ -419,7 +495,7 @@ is
     end Take_Lock;
 
     procedure Give_Lock
-        with Global => (In_Out => (Lock, Devices.State))
+        with Global => (In_Out => (Lock, Devices.State), Input => (Fixed, Blocks))
     is
         Word     : Interfaces.Unsigned_32;
         Seen     : Interfaces.Unsigned_32;
@@ -431,7 +507,7 @@ is
             return;
         end if;
 
-        Devices.Read_Lock_Word (Word, Done);
+        Devices.Read_Lock_Word (Fixed.Lock_Word, Word, Done);
 
         for Attempt in 1 .. Lock_Attempts loop
             pragma Unreferenced (Attempt);
@@ -443,13 +519,13 @@ is
             end if;
 
             Proposal := ACPI_Global_Lock_Policy.Propose_Release (Word);
-            Devices.Exchange_Lock_Word (Word, Proposal.Replacement, Seen, Swapped, Done);
+            Devices.Exchange_Lock_Word (Fixed.Lock_Word, Word, Proposal.Replacement, Seen, Swapped, Done);
 
             if Done and then Swapped then
                 Lock := Free;
 
                 if Proposal.Signal_Required then
-                    Devices.Signal_Lock_Release (Done);
+                    Signal_Lock_Release (Done);
 
                     if not Done then
                         Devices.Log ("ACPI: GBL_RLS could not be set; firmware waits for the Global Lock");
@@ -595,10 +671,10 @@ is
     end Write_Region;
 
     procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome)
-        with Refined_Global => (In_Out => (Lock, Devices.State))
+        with Refined_Global => (In_Out => (Lock, Devices.State), Input => (Fixed, Blocks))
     is
     begin
-        if not Devices.Has_Lock_Word then
+        if Fixed.Lock_Word = 0 then
             Outcome := AML.Refused;
         elsif Take then
             Take_Lock (Outcome);
@@ -863,5 +939,61 @@ is
             end if;
         end if;
     end Write_Event_Word;
+
+    procedure Set_FACS (Address : AML.Word)
+        with Refined_Global => (In_Out => Fixed)
+    is
+    begin
+        Fixed.Lock_Word :=
+            (if Address /= 0 and then Address <= AML.Word'Last - FACS_Lock_Offset then Address + FACS_Lock_Offset
+             else 0);
+    end Set_FACS;
+
+    procedure Set_SMI (Command_Port : AML.Word; Enable_Value : AML.Byte)
+        with Refined_Global => (In_Out => Fixed)
+    is
+    begin
+        Fixed.SMI_Port := (if Command_Port <= Max_Port then Command_Port else 0);
+        Fixed.SMI_Enable := Enable_Value;
+    end Set_SMI;
+
+    --  SCI_EN: PM1 control bit 0.
+    SCI_Enabled_Bit : constant AML.Word := 16#01#;
+
+    procedure Enable_ACPI (Tries : Positive; Enabled : out Boolean)
+        with Refined_Global => (Input => (Fixed, Blocks), In_Out => Devices.State)
+    is
+        Word : AML.Word;
+        Done : Boolean;
+    begin
+        Read_Control (PM1A_Control, Word, Done);
+        Enabled := Done and then (Word and SCI_Enabled_Bit) /= 0;
+
+        if Enabled or else Fixed.SMI_Port = 0 or else Fixed.SMI_Port > Max_Port or else Fixed.SMI_Enable = 0 then
+            return;
+        end if;
+
+        Devices.Write_Port
+            (Devices.Port_Number (Fixed.SMI_Port), Widths.Byte_Access, AML.Word (Fixed.SMI_Enable), Done);
+
+        if not Done then
+            return;
+        end if;
+
+        for Try in 1 .. Tries loop
+            pragma Unreferenced (Try);
+            Read_Control (PM1A_Control, Word, Done);
+            Enabled := Done and then (Word and SCI_Enabled_Bit) /= 0;
+            exit when Enabled;
+        end loop;
+    end Enable_ACPI;
+
+    procedure Enter_Sleep (State : Natural; Type_A : AML.Word; Type_B : AML.Word; Done : out Boolean)
+        with Refined_Global => (Input => Blocks, In_Out => Devices.State)
+    is
+    begin
+        Devices.Enter_Sleep
+            (State, Type_A, Type_B, (if Blocks (PM1A_Control).In_IO then Blocks (PM1A_Control).Base else 0), Done);
+    end Enter_Sleep;
 
 end ACPI_Server_Platform;

@@ -7,7 +7,7 @@
 -- ports and configuration space as sparse bytes (as acpiexec simulates
 -- regions), an Embedded Controller behind ports 16#62#/16#66# answering
 -- read and write commands over 256 cells, a FACS lock word firmware can be
--- made to hold, and the log printed.
+-- made to hold, the kernel's sleep entry, and the log printed.
 --
 -- @description
 -- Hosted test scaffolding, not part of the service (the native body is
@@ -97,7 +97,6 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
     EC_Full   : Boolean := False;
 
     Lock_Word renames Simulated_Hardware.Lock_Word;
-    Release_Signals renames Simulated_Hardware.Release_Signals;
 
     function Clock return AML.Word is
         (AML.Word (Long_Long_Integer (Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Started) * Ticks_Per_Second)));
@@ -254,21 +253,22 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
         Done := True;
     end Read_Config;
 
-    function Has_Lock_Word return Boolean is (True);
-
-    procedure Read_Lock_Word (Item : out Interfaces.Unsigned_32; Done : out Boolean) is
+    procedure Read_Lock_Word (Address : AML.Word; Item : out Interfaces.Unsigned_32; Done : out Boolean) is
+        pragma Unreferenced (Address);   --  one simulated FACS
     begin
         Item := Lock_Word;
         Done := True;
     end Read_Lock_Word;
 
     procedure Exchange_Lock_Word
-        (Expected    : Interfaces.Unsigned_32;
+        (Address     : AML.Word;
+         Expected    : Interfaces.Unsigned_32;
          Replacement : Interfaces.Unsigned_32;
          Seen        : out Interfaces.Unsigned_32;
          Swapped     : out Boolean;
          Done        : out Boolean)
     is
+        pragma Unreferenced (Address);
     begin
         Seen := Lock_Word;
         Swapped := Lock_Word = Expected;
@@ -280,11 +280,36 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
         Done := True;
     end Exchange_Lock_Word;
 
-    procedure Signal_Lock_Release (Done : out Boolean) is
+    --  As the kernel does natively (CuBit.Handles.Power.Enter_State): PM1a
+    --  control written with SLP_TYP, then with SLP_TYP and SLP_EN, the
+    --  register's other bits kept (ACPI 6.5, 4.8.3.2.1).
+    procedure Enter_Sleep
+        (Target  : Natural;
+         Type_A  : AML.Word;
+         Type_B  : AML.Word;
+         Control : AML.Word;
+         Done    : out Boolean)
+    is
+        pragma Unreferenced (Target, Type_B);   --  one PM1 control block simulated
+        Type_Shift : constant := 2 ** 10;
+        Type_Mask  : constant AML.Word := 16#1C00#;
+        Enable_Bit : constant AML.Word := 16#2000#;
+        Word       : AML.Word;
     begin
-        Release_Signals := Release_Signals + 1;
-        Done := True;
-    end Signal_Lock_Release;
+        Done := Control /= 0;
+
+        if not Done then
+            return;
+        end if;
+
+        Read_Port (Port_Number (Control), ACPI_FADT.Transactions.Word_Access, Word, Done);
+        Word := (Word and not (Type_Mask or Enable_Bit)) or Type_A * Type_Shift;
+        Write_Port (Port_Number (Control), ACPI_FADT.Transactions.Word_Access, Word, Done);
+
+        if Done then
+            Write_Port (Port_Number (Control), ACPI_FADT.Transactions.Word_Access, Word or Enable_Bit, Done);
+        end if;
+    end Enter_Sleep;
 
     procedure Log (Text : String) is
     begin
