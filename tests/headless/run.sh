@@ -9768,7 +9768,9 @@ cpu-times-check: write to the CPU times page armed
         # snapshot; the SSDT's module-level read of a pool-backed register
         # (laptop image 11's MBAR shape) served through the platform-register
         # pool devmgr grants over the firmware-data endpoint; the namespace's
-        # startup, the device walk, the SCI armed; the metrics census.
+        # startup, the device walk; PCI configuration through devmgr's
+        # PCI-window broker and the PCI interrupt routes; the SCI armed; the
+        # metrics census.
         # The service's lines come through logstore, prefixed with its name.
         expected_acpi_tables=8
         expected_acpi_modules=2
@@ -9783,6 +9785,8 @@ acpi: platform-register pool held
 acpi: stage aml-startup ok
 acpi: stage devices ok count=
 acpi: stage registration ok
+acpi: PCI route PCI0 dev=31 INTA link=GSIA gsi=16 level high
+acpi: stage pci-routes ok routes=128 unresolved=0 dropped=0
 acpi: SCI armed
 acpi-metrics-check: metrics reply well formed PASS
 acpi-metrics-check: phase complete PASS
@@ -9792,9 +9796,12 @@ acpi-metrics-check: revision stable across reads PASS
 TEST: PASS acpi-metrics
 "
         # A failed stage, a table whose load failed (the pool read refused),
-        # heap exhaustion, or the service exiting fails. (AML refused the
-        # HPET, which the kernel holds, is right and not a failure.)
-        if grep -aqE '(^|: )acpi: stage [a-z-]+ fail|a table.s load failed|Ada heap: cannot allocate|com\.cubit\.acpi pid[0-9]+ exited|acpi-metrics-check: .* FAIL' "$SERIAL_LOG"; then
+        # a PCI configuration access refused (space 2) or a bus the broker
+        # did not grant, heap exhaustion, or the service exiting fails.
+        # (AML refused the HPET, which the kernel holds, is right and not a
+        # failure.) The routes: q35's APIC _PRT (after _PIC (1)) through its
+        # GSI link devices, every row resolved.
+        if grep -aqE '(^|: )acpi: stage [a-z-]+ fail|a table.s load failed|AML (read|write) refused: space 2 |PCI window for bus|Ada heap: cannot allocate|com\.cubit\.acpi pid[0-9]+ exited|acpi-metrics-check: .* FAIL' "$SERIAL_LOG"; then
             echo "headless: one-service acpi.svc bring-up or metrics check failed" >&2
             exit 1
         fi

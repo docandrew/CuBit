@@ -44,6 +44,7 @@ compile events
 compile ec_events
 compile ec_events_glk
 compile cmos
+compile routes_irq -f   # forced: one _PRT row is malformed on purpose
 compile sleep
 compile requests
 
@@ -208,6 +209,23 @@ loaded: AE_OK
 \TCSS: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
 \TCCE: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
 firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' --cmos --startup "$out/cmos.aml" '\TCRD' '\TCWR' '\TCSS' '\TCCE'
+
+routes_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+              timeout 60 "$here/bin/server_smoke" --startup --routes "$out/routes_irq.aml" 2>&1 \
+              | grep -E '^(_PIC|route)')
+routes_expected='_PIC 0x1
+route PCI0 dev 0x0000000000000001 INTA fixed gsi 0x0000000000000017 level low shared
+route PCI0 dev 0x0000000000000002 INTB link LNKA gsi 0x0000000000000010 level low shared
+route PCI0 dev 0x0000000000000003 INTC link LNKB gsi 0x0000000000000015 edge high
+route PCI0 dev 0x0000000000000004 INTD link LNKC gsi 0x000000000000000B edge high
+route PCI0 dev 0x0000000000000005 INTA link LNKD unresolved
+route RP01 dev 0x0000000000000000 INTA link LNKA gsi 0x0000000000000010 level low shared
+routes dropped: 0'
+if [ "$routes_got" = "$routes_expected" ]; then
+    echo "PASS routes_irq: _PIC (1), _PRT rows, link _CRS (extended, index, small IRQ, none), a bridge's _PRT"
+else
+    echo "FAIL routes_irq"; diff <(echo "$routes_expected") <(echo "$routes_got") | sed 's/^/    /'; fail=1
+fi
 
 sleep_check() {   # state expected
     local got

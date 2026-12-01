@@ -3,7 +3,7 @@
 project Server is
     for Source_Dirs use
         (".", "../../userspace/services/acpi/server", "../../userspace/services/acpi/aml",
-         "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec", "../../userspace/services/acpi/power",
+         "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec", "../../userspace/services/acpi/power", "../../userspace/services/acpi/resource-data",
          "../../shared/firmware");
     for Source_Files use
         ("server_smoke.adb", "simulated_hardware.ads", "acpi_server_platform.ads", "acpi_server_platform.adb",
@@ -12,7 +12,10 @@ project Server is
          "acpi_ec_types.ads", "acpi_ec_engine.ads", "acpi_ec_engine.adb",
          "acpi_cmos_indices.ads", "acpi_cmos_indices.adb", "acpi_cmos_profiles.ads", "acpi_cmos_profiles.adb",
          "acpi_cmos_transactions.ads", "acpi_cmos_transactions.adb",
-         "acpi_server-power_sources.ads", "acpi_server-power_sources.adb", "acpi_observation_values.ads",
+         "acpi_server-power_sources.ads", "acpi_server-power_sources.adb", "acpi_server-interrupt_routes.ads", "acpi_server-interrupt_routes.adb",
+         "acpi_resource_data.ads", "acpi_resource_data.adb", "acpi_resource_data-basic_descriptors.ads",
+         "acpi_resource_data-basic_descriptors.adb", "acpi_resource_data-extended_interrupts.ads",
+         "acpi_resource_data-extended_interrupts.adb", "acpi_observation_values.ads",
          "acpi_cached_power_values.ads", "acpi_cached_battery_values.ads", "acpi_battery_status.ads",
          "acpi_battery_status.adb", "acpi_battery_information.ads", "acpi_battery_information.adb",
          "acpi_battery_legacy_information.ads", "acpi_battery_legacy_information.adb",

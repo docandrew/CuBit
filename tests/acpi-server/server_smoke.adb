@@ -43,6 +43,7 @@ with ACPI_Server.Events;
 with ACPI_Server.Encoding;
 with ACPI_Server.Requests;
 with ACPI_Server.Routes;
+with ACPI_Server.Interrupt_Routes;
 with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
 with ACPI_Server_Platform;
@@ -191,6 +192,7 @@ procedure Server_Smoke is
     Startup  : Boolean := False;
 
     Show_Devices : Boolean := False;
+    Show_Routes  : Boolean := False;
     Show_Events  : Boolean := False;
     EC_Events    : Boolean := False;
     Sleep_State  : Integer := -1;   --  none
@@ -259,6 +261,11 @@ begin
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--devices" then
             Show_Devices := True;
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--routes" then
+            --  The device table, then the PCI interrupt routes.
+            Show_Devices := True;
+            Show_Routes := True;
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--events" then
             Show_Events := True;
@@ -374,6 +381,41 @@ begin
                     Ada.Text_IO.Put_Line (To_String (Line));
                 end;
             end loop;
+        end;
+    end if;
+
+    if Show_Routes then
+        declare
+            package R renames ACPI_Server.Interrupt_Routes;
+            Pins     : constant array (R.Pin_Number) of Character := "ABCD";
+            Finished : Boolean := False;
+            Ran      : Boolean;
+        begin
+            R.Start;
+
+            while not Finished loop
+                R.Advance (Finished);
+                X.Step (Fuel, Ran);
+            end loop;
+
+            for I in 1 .. R.Count loop
+                declare
+                    Item : constant R.Route := R.Get (I);
+                begin
+                    Ada.Text_IO.Put_Line
+                        ("route " & Segment_Text (Machine.Names.Name_Of (X.Data.Space, Item.Bridge))
+                         & " dev" & Hex (Item.Device) & " INT" & Pins (Item.Pin)
+                         & (if Item.Link = Core.No_Node then " fixed"
+                            else " link " & Segment_Text (Machine.Names.Name_Of (X.Data.Space, Item.Link)))
+                         & (if Item.Resolved
+                            then " gsi" & Hex (Item.GSI) & (if Item.Edge then " edge" else " level")
+                                 & (if Item.Active_Low then " low" else " high")
+                                 & (if Item.Shared then " shared" else "")
+                            else " unresolved"));
+                end;
+            end loop;
+
+            Ada.Text_IO.Put_Line ("routes dropped:" & R.Dropped'Image);
         end;
     end if;
 

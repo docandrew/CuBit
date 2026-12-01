@@ -24,6 +24,7 @@ with ACPI_Server;
 with ACPI_Server.Devices;
 with ACPI_Server.Events;
 with ACPI_Server.Executions;
+with ACPI_Server.Interrupt_Routes;
 with ACPI_Server.Routes;
 with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
@@ -575,7 +576,47 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     --  The loop.
     ---------------------------------------------------------------------------
 
-    type Phase is (Starting, Building, Arming, Serving);
+    type Phase is (Starting, Building, Routing, Arming, Serving);
+
+    --  A name segment's four characters (trailing underscores kept).
+    Byte_Range : constant := 256;
+
+    function Segment_Text (Name : AML.Name_Segment) return String is
+        (Character'Val (Natural (Name mod Byte_Range)) & Character'Val (Natural (Name / Byte_Range mod Byte_Range))
+         & Character'Val (Natural (Name / Byte_Range ** 2 mod Byte_Range))
+         & Character'Val (Natural (Name / Byte_Range ** 3 mod Byte_Range)));
+
+    --  The PCI interrupt routes (_PIC (1), _PRT, link devices): each, then
+    --  the stage's line.
+    procedure Log_Routes is
+        package R renames ACPI_Server.Interrupt_Routes;
+        Pins       : constant array (R.Pin_Number) of Character := "ABCD";
+        Unresolved : Natural := 0;
+
+        function Name (Node : ACPI_Server.Core.Node_Index) return String is
+            (Segment_Text (ACPI_Server.Machine.Names.Name_Of (X.Data.Space, Node)));
+    begin
+        for I in 1 .. R.Count loop
+            declare
+                Item : constant R.Route := R.Get (I);
+            begin
+                if not Item.Resolved then
+                    Unresolved := Unresolved + 1;
+                end if;
+
+                Log.Info ("acpi: PCI route " & Name (Item.Bridge) & " dev=" & Image (Natural (Item.Device)) & " INT"
+                          & Pins (Item.Pin)
+                          & (if Item.Link = ACPI_Server.Core.No_Node then "" else " link=" & Name (Item.Link))
+                          & (if Item.Resolved
+                             then " gsi=" & Image (Natural (Item.GSI)) & (if Item.Edge then " edge" else " level")
+                                  & (if Item.Active_Low then " low" else " high")
+                             else " unresolved"));
+            end;
+        end loop;
+
+        Log.Info ("acpi: stage pci-routes ok routes=" & Image (R.Count) & " unresolved=" & Image (Unresolved)
+                  & " dropped=" & Image (R.Dropped));
+    end Log_Routes;
 
     procedure Run (Stopped : out Boolean) is
         Now_Phase   : Phase := Starting;
@@ -668,6 +709,15 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                         end loop;
 
                         Log.Info ("acpi: stage devices ok count=" & Image (ACPI_Server.Devices.Count));
+                        ACPI_Server.Interrupt_Routes.Start;
+                        Now_Phase := Routing;
+                    end if;
+
+                when Routing =>
+                    ACPI_Server.Interrupt_Routes.Advance (Finished);
+
+                    if Finished then
+                        Log_Routes;
                         Now_Phase := Arming;
                     end if;
 
