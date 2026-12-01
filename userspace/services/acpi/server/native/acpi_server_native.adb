@@ -12,7 +12,6 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
-with Ada.Strings.Unbounded;
 with Interfaces;
 with AML;
 with AML.Exceptions;
@@ -476,12 +475,19 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     Button_Notify : constant := 16#80#;
     Intel_Power   : constant := 16#CE#;
 
-    --  Takes the events' records (Fixed: the fixed events among them, for
-    --  the SCI's line).
-    procedure Drain_Events (Fixed : in out Ada.Strings.Unbounded.Unbounded_String) is
+    --  The fixed events one SCI brought, for its log line.
+    type Fixed_Seen is record
+        Power : Boolean := False;
+        Sleep : Boolean := False;
+    end record;
+
+    function Image (Seen : Fixed_Seen) return String is
+        ((if Seen.Power then "PWRBTN " else "") & (if Seen.Sleep then "SLPBTN " else ""));
+
+    --  Takes the events' records (Fixed: the fixed events among them).
+    procedure Drain_Events (Fixed : in out Fixed_Seen) is
         Item  : ACPI_Server.Events.Event;
         Found : Boolean;
-        use Ada.Strings.Unbounded;
     begin
         loop
             ACPI_Server.Events.Take_Event (Item, Found);
@@ -489,10 +495,10 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
 
             case Item.Kind is
                 when ACPI_Server.Events.Power_Button =>
-                    Append (Fixed, "PWRBTN ");
+                    Fixed.Power := True;
                     Note_Press (PE.Fixed_Event);
                 when ACPI_Server.Events.Sleep_Button =>
-                    Append (Fixed, "SLPBTN ");
+                    Fixed.Sleep := True;
                 when ACPI_Server.Events.Notify =>
                     if Item.Value = Button_Notify and then Is_Device (Item.Node, "PNP0C0C") then
                         Note_Press (PE.Control_Method);
@@ -560,11 +566,10 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                 ACPI_Server.Events.Handle_SCI;
 
                 declare
-                    Fixed : Ada.Strings.Unbounded.Unbounded_String;
+                    Fixed : Fixed_Seen;
                 begin
                     Drain_Events (Fixed);
-                    Log.Info ("acpi: SCI" & Interrupts'Image & " fixed=[" & Ada.Strings.Unbounded.To_String (Fixed)
-                              & "] gpe=[]");
+                    Log.Info ("acpi: SCI" & Interrupts'Image & " fixed=[" & Image (Fixed) & "] gpe=[]");
                 end;
 
                 declare
@@ -626,7 +631,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                     ACPI_Server.Events.Advance;
 
                     declare
-                        Fixed : Ada.Strings.Unbounded.Unbounded_String;
+                        Fixed : Fixed_Seen;
                     begin
                         Drain_Events (Fixed);   --  Notify records from GPE and EC methods
                     end;
