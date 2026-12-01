@@ -45,8 +45,6 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
 
     use Interfaces;
     use type AML.Exceptions.Exception_Kind;
-    use type AML.Value_Kind;
-    use type ACPI_Server.Core.Node_Index;
     use type ACPI_FADT.Registers.Status;
     use type ACPI_FADT.Registers.Space_Kind;
     use type CuBit.Firmware_Snapshot.Outcome;

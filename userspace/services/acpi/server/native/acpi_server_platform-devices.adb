@@ -36,7 +36,6 @@ package body ACPI_Server_Platform.Devices
 is
 
     use type AML.Word;
-    use type Interfaces.Unsigned_8;
     use type Interfaces.Unsigned_32;
     use type CuBit.ACPI_Memory_Classes.Memory_Kind;
 
