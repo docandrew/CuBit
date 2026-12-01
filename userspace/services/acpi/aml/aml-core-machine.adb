@@ -3507,10 +3507,11 @@ package body AML.Core.Machine with SPARK_Mode is
                      and then C.Pending (C.Pending_Top).Kind = Package_Build,
              Post => Valid (D, C)
     is
-        Path : Text.Name_Path;
-        Node : Node_Index;
-        Item : Value;
-        Held : Value;
+        Path  : Text.Name_Path;
+        Node  : Node_Index;
+        Item  : Value;
+        Held  : Value;
+        Start : constant Code_Cursor := C.Position;
     begin
         if Text.In_Span (C.Position, C.Span) and then D.Code.Data (C.Position) /= 0
           and then Text.Starts_Name (D.Code.Data (C.Position))
@@ -3531,6 +3532,21 @@ package body AML.Core.Machine with SPARK_Mode is
                 else
                     Item := (if Node = No_Node then Uninitialized_Value
                              else Named (D, Reference_Kind, Node));
+                end if;
+
+                --  Not declared yet while the tables load: resolved once they
+                --  are (Set_Initialized), the element marked until then.
+                if Node = No_Node and then not D.Initialized and then D.Deferrals < Deferred_Depth
+                  and then C.Pending (C.Pending_Top).Built /= No_Object
+                then
+                    D.Deferrals := D.Deferrals + 1;
+                    D.Deferred (D.Deferrals) :=
+                        (Owner   => C.Pending (C.Pending_Top).Built,
+                         Element => C.Pending (C.Pending_Top).Filled,
+                         Name_At => Start,
+                         Span    => C.Span,
+                         Scope   => Context_Of (C).Scope);
+                    Item := (Kind => Uninitialized, Number => Deferred_Marker + Word (D.Deferrals), others => <>);
                 end if;
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
@@ -4873,8 +4889,52 @@ package body AML.Core.Machine with SPARK_Mode is
     end Set_Locked_Space;
 
     procedure Set_Initialized (D : in out Data_State) is
+        Path   : Text.Name_Path;
+        Node   : Node_Index;
+        Held   : Value;
+        Item   : Value;
+        At_Pos : Code_Cursor;
+        Status : AML.Exceptions.Exception_Kind;
     begin
         D.Initialized := True;
+
+        for I in 1 .. D.Deferrals loop
+            pragma Loop_Invariant (Data_Valid (D));
+
+            declare
+                Entry_Of : constant Deferred_Element := D.Deferred (I);
+            begin
+                At_Pos := Entry_Of.Name_At;
+                Status := Ok;
+                Read_Name (D.Code.Data, Entry_Of.Span, At_Pos, Path, Status);
+                Node := No_Node;
+
+                if Status = Ok and then Entry_Of.Scope /= No_Node then
+                    Resolve_From (D, Entry_Of.Scope, Path, Node);
+                end if;
+
+                Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (D.Space, Node));
+
+                if Held.Kind = Alias_Kind then
+                    Node := Node_Of (D, Held);
+                end if;
+
+                --  Only the element still holding this entry's marker: a name
+                --  found becomes a reference to its object, one still
+                --  missing a plain uninitialized element.
+                if Entry_Of.Owner /= No_Object
+                  and then D.Objects.Records (Entry_Of.Owner).Kind = Package_Kind
+                  and then Entry_Of.Element < Pool.Element_Count (D.Objects, Entry_Of.Owner)
+                  and then Pool.Element_At (D.Objects, Entry_Of.Owner, Entry_Of.Element)
+                           = (Kind => Uninitialized, Number => Deferred_Marker + Word (I), others => <>)
+                then
+                    Item := (if Node = No_Node then Uninitialized_Value else Named (D, Reference_Kind, Node));
+                    Pool.Put_Element (D.Objects, Entry_Of.Owner, Entry_Of.Element, Item);
+                end if;
+            end;
+        end loop;
+
+        D.Deferrals := 0;
     end Set_Initialized;
 
     procedure Enable_Error_Method (D : in out Data_State) is

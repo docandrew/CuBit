@@ -310,6 +310,30 @@ package AML.Core.Machine with SPARK_Mode is
     --  this is none (Region_Space_Of of any other node; Set_Locked_Space).
     No_Space : constant Word := 16#100#;
 
+    --  A Package element naming an object not declared yet while a table
+    --  loads (a forward reference, as q35's _PRT naming its link devices):
+    --  resolved once the tables are loaded (Set_Initialized), as ACPICA's
+    --  AcpiNsInitOnePackage. Its package and element, where the name lies
+    --  in the loaded code, and the scope it is read in. The element holds a
+    --  marker meanwhile (uninitialized, numbered Deferred_Marker + its
+    --  entry): only an element still holding it is resolved, so a package
+    --  freed (or its slot reused) meanwhile is never written. No reference
+    --  is held: one would make a Name declaring the package copy it.
+    Deferred_Depth  : constant := 1_024;
+    Deferred_Marker : constant Word := 16#4445_4645_0000_0000#;   --  "DEFE
+
+    subtype Deferred_Count is Natural range 0 .. Deferred_Depth;
+
+    type Deferred_Element is record
+        Owner   : Object_Index := No_Object;
+        Element : Natural      := 0;
+        Name_At : Code_Cursor  := Code_Cursor'First;
+        Span    : Code_Span    := Empty_Span;
+        Scope   : Node_Index   := No_Node;
+    end record;
+
+    type Deferred_List is array (1 .. Deferred_Depth) of Deferred_Element;
+
     --  The machine's data: objects, names, loaded code, and the settings
     --  every value operation needs. Value, field and store operations take
     --  only this part, so they cannot disturb execution state, and callers
@@ -326,6 +350,8 @@ package AML.Core.Machine with SPARK_Mode is
         Handle_Errors : Boolean := False;         --  route exceptions through \_ERR (hosted tests)
         Initialized   : Boolean := False;         --  the namespace is initialized (Set_Initialized)
         Locked_Space  : Word    := No_Space;      --  a space whose accesses hold \_GL (Set_Locked_Space)
+        Deferred      : Deferred_List;            --  Package elements naming what is not declared yet
+        Deferrals     : Deferred_Count := 0;
         Running    : Execution_Index := No_Execution;   --  the execution Run is running
         Logs       : Access_Logs;                 --  each execution's field access in progress
         Step_Accesses : Natural := 0;             --  field accesses the running step has completed
@@ -537,9 +563,11 @@ package AML.Core.Machine with SPARK_Mode is
     procedure Set_Locked_Space (D : in out Data_State; Space : Word)
         with Pre => Data_Valid (D), Post => Data_Valid (D);
 
-    --  The namespace is initialized (the service's startup walk ran; ACPICA's
-    --  AcpiGbl_NamespaceInitialized): from now on an OperationRegion a method
-    --  creates has its _REG (Space, connect) run there and then.
+    --  The namespace is initialized (the tables are loaded; ACPICA's
+    --  AcpiGbl_NamespaceInitialized): the Package elements that named what
+    --  was not declared yet are resolved now (one still missing stays
+    --  uninitialized), and from now on an OperationRegion a method creates
+    --  has its _REG (Space, connect) run there and then.
     procedure Set_Initialized (D : in out Data_State)
         with Pre => Data_Valid (D), Post => Data_Valid (D);
 
