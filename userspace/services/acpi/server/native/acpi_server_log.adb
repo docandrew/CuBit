@@ -7,33 +7,21 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
-with CuBit.Logging;
-with CuBit.Log_Records;
-with Startup;
+with CuBit.Log;
 
+--  CuBit.Log: each record to logstore, and echoed as console text (which a
+--  test build's logstore mirrors to the serial console the headless tests
+--  read), once main has routed the console (CuBit.Console_Route).
 package body ACPI_Server_Log is
-
-    Logger : CuBit.Logging.Publisher := CuBit.Logging.Bound_To (Startup.Logstore);
-
-    procedure Write (Text : String; Level : CuBit.Log_Records.Severity) is
-        Value     : constant CuBit.Log_Records.Decoded := CuBit.Log_Records.Make (Text, Level);
-        Submitted : Boolean;
-    begin
-        if Value.Success then
-            pragma Warnings (Off, "variable ""Submitted"" is assigned but never read");
-            CuBit.Logging.Emit (Logger, Value.Value, Submitted);
-            pragma Warnings (On, "variable ""Submitted"" is assigned but never read");
-        end if;
-    end Write;
 
     procedure Info (Text : String) is
     begin
-        Write (Text, CuBit.Log_Records.Information);
+        CuBit.Log.Info (Text);
     end Info;
 
     procedure Warning (Text : String) is
     begin
-        Write (Text, CuBit.Log_Records.Warning);
+        CuBit.Log.Warning (Text);
     end Warning;
 
 end ACPI_Server_Log;
