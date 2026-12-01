@@ -243,6 +243,35 @@ fields. ACPICA allows any port but a fixed list of legacy ones
 The jerk posture suggests: allowed only within the launch grant's IO
 windows (procmgr computes them from the tables), refused otherwise.
 
+## 6c. What consumers take today (survey, 2026-12-01)
+
+Only power.svc calls acpi.svc; everything else is acpi.svc *pushing*
+facts it evaluated to devmgr, which hands them to drivers at launch:
+
+- devmgr GPIO admission (before any _INI): the device whose _HID is
+  INTC1057/INTC1055; its _STA, _UID, path, table, _CRS memory spans and
+  one Extended IRQ (`GPIO_Bootstrap_Payload.Request`).
+- devmgr HID offer: each _CID PNP0C50 device: _STA, _DSM (HID-I2C UUID,
+  rev 1, fn 1: descriptor register), _CRS one I2CSerialBus + one GpioInt;
+  the I2C controller's _SEG/_BBN/_ADR and root bridge; paths
+  (`HID_Offer_Payload.Request`).
+- devmgr host-bridge windows: each PNP0A03/08 root's _SEG, _BBN and raw
+  _CRS plus decoded address/IO/memory rows (`ACPI_Host_Bridge_Wire.Row`).
+- devmgr consumer-initialization complete: a phase status per epoch.
+- power.svc: button watch (PM1 PWRBTN, PNP0C0C Notify 0x80, INTC1070
+  0xCE), Prepare_To_Sleep (\_TTS, \_PTS, \_S5), Enter_Sleep_State,
+  sources (ACPI0003 _PSR; PNP0C0A _STA/_BIX/_BIF/_BST; paths), and a
+  watch on Notify for them.
+- The passive query client (find by ID/ADR, describe, resources) and lid
+  (_LID) have no production consumer.
+
+The resource-data/ decoders and the power value decoders are SPARK over
+raw bytes or raw values: they carry over as they are; only their glue
+(generics over ACPI_Service_Core) is rewritten on the new machine. So the
+device table keeps per device: node and generation, _HID, _CIDs, _UID,
+_ADR, _STA; and the service evaluates on demand _CRS (raw bytes),
+_DSM, _SEG/_BBN, and the power objects.
+
 ## 6b. Build steps for the service core (hosted first, SPARK)
 
 1. **Executions** (ACPI_Executions): the service's set of executions over one

@@ -2691,6 +2691,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Drop (D, Data);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         pragma Assert (Valid (D, C) and then Has_Room (C.Pending, C.Pending_Top));   --  proof step
+        pragma Assert (Above_Base_Fresh (C.Frames, C.Frame_Top, C.Started, C.Pending_Top));   --  proof step
         pragma Assert   --  proof step: Above_Base_Fresh, at the top
             (if C.Pending_Top > Pending_Base (C) then C.Started (C.Pending_Top) = 0);
         pragma Warnings
