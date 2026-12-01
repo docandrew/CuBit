@@ -624,17 +624,18 @@ package body Fields is
     procedure Begin_Access (D : in out Data_State; Field : Object_Id; Writing : Boolean)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
+        Who : constant Execution_Index := D.Running;
     begin
-        if D.Running in Execution_Slot then
-            if D.Logs (D.Running).Field = Field and then D.Logs (D.Running).Writing = Writing then
-                D.Logs (D.Running).Next := 0;
+        if Who in Execution_Slot then
+            if D.Logs (Who).Field = Field and then D.Logs (Who).Writing = Writing then
+                D.Logs (Who).Next := 0;
             else
-                Give_Field_Lock (D, D.Running);
-                D.Logs (D.Running).Field := Field;
-                D.Logs (D.Running).Writing := Writing;
-                D.Logs (D.Running).Done := 0;
-                D.Logs (D.Running).Next := 0;
-                D.Logs (D.Running).Full := False;
+                Give_Field_Lock (D, Who);
+                D.Logs (Who).Field := Field;
+                D.Logs (Who).Writing := Writing;
+                D.Logs (Who).Done := 0;
+                D.Logs (Who).Next := 0;
+                D.Logs (Who).Full := False;
             end if;
         end if;
     end Begin_Access;
@@ -659,13 +660,14 @@ package body Fields is
     procedure End_Access (D : in out Data_State; Result : Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
+        Who : constant Execution_Index := D.Running;
     begin
-        if D.Running in Execution_Slot and then Result /= Region_Busy then
-            Give_Field_Lock (D, D.Running);
-            D.Logs (D.Running).Field := No_Object;
-            D.Logs (D.Running).Done := 0;
-            D.Logs (D.Running).Next := 0;
-            D.Logs (D.Running).Full := False;
+        if Who in Execution_Slot and then Result /= Region_Busy then
+            Give_Field_Lock (D, Who);
+            D.Logs (Who).Field := No_Object;
+            D.Logs (Who).Done := 0;
+            D.Logs (Who).Next := 0;
+            D.Logs (Who).Full := False;
 
             if Result = Ok and then D.Step_Accesses < Natural'Last then
                 D.Step_Accesses := D.Step_Accesses + 1;
