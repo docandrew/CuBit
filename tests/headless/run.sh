@@ -7235,7 +7235,7 @@ if [ "$TEST_NAME" = "acpi-shutdown" ] || [ "$TEST_NAME" = "shutdown" ] || [ "$TE
     rm -f "$MONITOR_SOCKET"
     MONITOR_ARGS=(-monitor "unix:$MONITOR_SOCKET,server,nowait")
     if [ "$TEST_NAME" = "acpi-shutdown" ]; then
-        SHUTDOWN_READY=("acpi: stage runtime-selection ok one-service mode=LOCAL_RUNTIME" "acpi: SCI armed" "power: ready" "shutdown-cooperative: running" "shutdown-stubborn: running")
+        SHUTDOWN_READY=("acpi: stage devices ok" "acpi: SCI armed" "power: ready" "shutdown-cooperative: running" "shutdown-stubborn: running")
         if [ -n "${ACPI_SHUTDOWN_REFUSAL_TABLE:-}" ]; then
             SHUTDOWN_READY+=("acpi: sample refusal family=BATTERY isolated=TRUE" "acpi: battery guard=" "acpi: AC ONLINE" "acpi: lid OPEN")
         fi
