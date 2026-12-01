@@ -49,7 +49,7 @@ availability/value relative to the decoded span/count. The ghost model reads
 the actual little-endian bytes at that reported location. Complete descriptor
 field-to-wire mapping, all error semantics and hardware admission remain outside
 the proof. This supersedes the initial unproved status above; see
- tests/acpi-gpio-routing-proof/README.md for immutable evidence and exact scope.
+ the acpi-server proof target (tests/prove-all.targets), which proves this unit today.
 
 The later wire-correspondence proof strengthens successful Decode contracts:
 header, relative-to-absolute offsets, span lengths/count and common/connection
@@ -58,4 +58,6 @@ contracts at that wire-derived pin span. The GPIO unit discharges238 proof
 checks/405 goals plus30 flow. This does not establish acceptance completeness,
 exact error classification or controller/source validity. The only operational
 refinement is a bounded offset-addition helper with an inverse-offset contract;
-parser decisions are unchanged. See tests/acpi-gpio-routing-proof/README.md.
+parser decisions are unchanged. It is proved today in the acpi-server target
+(tests/prove-all.targets); the earlier evidence directory was removed with the
+old service.

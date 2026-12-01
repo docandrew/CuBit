@@ -5,7 +5,7 @@ Every runtime MAIN.asl entrypoint in the pinned ACPICA tree is compiled in
 each of the four ASLTS modes (n32, n64, o32, o64) with the flags the
 upstream Makefiles use. Each compiled payload then runs on:
 
-  * the CuBit hosted runner (aslts_corpus_runner), and
+  * the CuBit hosted runner (run_aml, tests/aml-machine), and
   * acpiexec built from the same pinned ACPICA tree, invoked exactly as
     tests/aslts/bin/asltsrun invokes it (-ef -el -to 60, "ex,MN00", or
     "thr,6,1" for mt_* collections).
@@ -482,7 +482,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--upstream", type=pathlib.Path, required=True, help="extracted pinned ACPICA tree")
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--runner", type=pathlib.Path, required=True, help="CuBit aslts_corpus_runner")
+    parser.add_argument("--runner", type=pathlib.Path, required=True, help="CuBit run_aml (tests/aml-machine)")
     parser.add_argument("--iasl", type=pathlib.Path, required=True)
     parser.add_argument("--acpiexec", type=pathlib.Path, required=True, help="acpiexec built from the pinned tree")
     parser.add_argument("--engines", default="cubit,acpica", help="comma list: cubit, acpica")

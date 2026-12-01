@@ -1,5 +1,0 @@
-{
-  "checks": 1449,
-  "passed": true,
-  "scope": "synthetic parser negatives and bounded child-output capture; not CuBit replay"
-}

@@ -51,7 +51,7 @@ accepted output bound to its original source, not a later README/recipe hash.
 
 The SAME accepted A3wVB00I source passed3,227,583 focused runtime checks/profile:
 clock197879+pin1969581+serial795976+PCI263543+actualCore604, five mains/ten stages
-in release-cwuqcsj7 and checked-ug4xc2lj under tests/acpi-resource-data/results.
+in release-cwuqcsj7 and checked-ug4xc2lj under tests/acpi-resource-data/results (removed with the old service, 2026-12-01).
 Independent audits verify188ALI/183strict compiler commands per profile plus
 source/reference/tool/runtime/compiled/binary/artifact hashes. All223production
 and1062Ada/GPR inputs carry unchanged into publication, including the closed

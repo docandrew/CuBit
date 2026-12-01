@@ -24,7 +24,8 @@ linkage. Changing an endpoint authority tag is not a substitute. Kernel catalog
 admission must also establish safe register semantics; a write mask alone does
 not establish that writing zeros outside the mask is safe.
 
-Validation is integrated in tests/aml-core/run.sh --prove. The hosted region
-suite checks permission combinations and mask restrictions; the native-envelope
-suite checks the production adapter with mock hardware. No live hardware or
+Its validation lived in tests/aml-core, removed with the old interpreter
+(2026-12-01); the hosted region suite there checked permission combinations and
+mask restrictions, and the native-envelope suite the production adapter with
+mock hardware. No live hardware or
 kernel group-delegation implementation is claimed.

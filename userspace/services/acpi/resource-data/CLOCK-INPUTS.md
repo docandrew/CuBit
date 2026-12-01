@@ -49,7 +49,7 @@ https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html#clock-input-resourc
 https://uefi.org/sites/default/files/resources/ACPI_Spec_6.6.pdf
 
 Accepted immutable source clock-resource-replay-GV9Zkbz3/source, focused suite
-results/release-zf5oef1v and checked-qzpabpax under tests/acpi-resource-data:
+results/release-zf5oef1v and checked-qzpabpax under tests/acpi-resource-data (removed with the old service, 2026-12-01):
 3227583checks/profile (clock197879/pin1969581/serial795976/PCI263543/Core604).
 Five mains/ten stages/profile,188ALI/183strict commands independently audited
 alongside all source/reference/tool/runtime/compiler/binary/artifact hashes.

@@ -3,9 +3,9 @@
 `pins.py` uses Python 3's standard library. Nominate catalogs explicitly:
 
 ```sh
-python3 -I tests/acpi-tools/pins.py --check tests/acpi-host-bridge-watch/sources.json
-python3 -I tests/acpi-tools/pins.py --write tests/acpi-bootstrap-driver/source-manifest.json tests/acpi-bootstrap-driver/closure.json
-python3 -I tests/acpi-tools/pins.py --write --remove /inputs=shared/removed.ads --add /inputs=shared/replacement.ads tests/acpi-example/sources.json
+python3 -I tests/acpi-tools/pins.py --check tests/hid-i2c-native/sources.json
+python3 -I tests/acpi-tools/pins.py --write tests/<test>/source-manifest.json tests/<test>/closure.json
+python3 -I tests/acpi-tools/pins.py --write --remove /inputs=shared/removed.ads --add /inputs=shared/replacement.ads tests/<test>/sources.json
 python3 -I tests/acpi-tools/test_pins.py
 ```
 

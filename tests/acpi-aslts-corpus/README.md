@@ -8,7 +8,7 @@ This corpus runs ACPICA's ASLTS runtime suite on the CuBit AML interpreter. It r
   - Standalone leaves take the expected diagnostics of their configured aggregate (`aggregate-flags.json`). An aggregate code is applied only if this compile actually emits it.
   - If the only error is iasl's Device-without-_HID/_ADR lint (6141), the compile is retried with just that diagnostic expected. `--strict` disables the retry.
 - **ACPICA:** `acpiexec -ef -el -to 60 -b"ex,MN00"`, or `thr,6,1` for `mt_*` collections, exactly as `tests/aslts/bin/asltsrun` invokes it.
-- **CuBit:** `aslts_corpus_runner` loads the payload into `ACPI_Service_Core`, runs module-level code and `MN00`, and prints each `RP0P` status record.
+- **CuBit:** `run_aml` (`tests/aml-machine`, the AML machine acpi.svc runs) loads the payload with `--error-method --test-tables`, runs module-level code and `MN00`, and prints each `RP0P` status record.
 
 ## Scoring
 

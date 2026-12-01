@@ -6,7 +6,6 @@ project Interrupt_Lines is
      (".", external ("LINES_SHARED_SRC", "../../shared/interrupts"),
       external ("LINES_KERNEL_SRC", "../../kernel/src"),
       external ("LINES_RUNTIME_SRC", "../../userspace/runtime/gnat"),
-      "../../userspace/services/acpi/native", "../../userspace/services/acpi/lib",
       "../../shared/firmware");
    for Source_Files use
      ("main.adb",
@@ -14,9 +13,7 @@ project Interrupt_Lines is
       "interrupt_line_policy.ads", "interrupt_line_policy.adb",
       "cubit.ads", "cubit-acpi_fixed_windows.ads", "cubit-acpi_fixed_windows.adb",
       "cubit-acpi_sci_route.ads", "cubit-acpi_sci_route.adb",
-      "acpi_sci_registers.ads", "acpi_sci_registers.adb",
-      "acpi_sci_quiesce.ads", "acpi_sci_quiesce.adb",
-      "acpi_fadt.ads", "acpi_fadt.adb", "firmware_tables.ads", "firmware_tables.adb");
+      "firmware_tables.ads", "firmware_tables.adb");
    for Object_Dir use external ("LINES_OBJ", "build/obj");
    for Exec_Dir use external ("LINES_EXEC", "build");
    for Main use ("main.adb");

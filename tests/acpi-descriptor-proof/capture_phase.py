@@ -4,7 +4,7 @@ import signal
 import sys
 
 root = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(root / "tests/acpi-field-remote"))
+sys.path.insert(0, str(root / "tests/acpi-resource-proof"))
 from hosted_capture import capture, CaptureInterrupted
 
 def interrupted(signum, frame):

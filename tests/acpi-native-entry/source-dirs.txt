@@ -1,1 +1,0 @@
-tests/acpi-native-entry/fixtures/actual

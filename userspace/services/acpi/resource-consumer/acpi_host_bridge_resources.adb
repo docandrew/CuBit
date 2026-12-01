@@ -1,9 +1,8 @@
 pragma Ada_2022;
 package body ACPI_Host_Bridge_Resources with SPARK_Mode is
    use type R.Template_Status, R.Frame_Status, R.Item_Encoding;
-   use type R.Item_Name, R.Byte_Count, R.Item_Count;
+   use type R.Byte_Count;
    use type A.Decode_Status, E.Decode_Status, B.Decode_Status, M.Decode_Status;
-   use type B.Resource_Kind;
    End_Name : constant R.Item_Name := 15;
    Word_Address_Name : constant R.Item_Name := 8;
    DWord_Address_Name : constant R.Item_Name := 7;

@@ -20,6 +20,26 @@ Import/Address), and at least as fast as ACPICA, natively. Services reach it
 only through the standard library, on IPC revision 2 (rendezvous endpoints,
 badged notifications, memory objects; PLAN-V2, CUTOVER.md).
 
+## Status (2026-12-01)
+
+- The service runs on the new core natively (`server/native`); the old
+  interpreter, facade and service (`lib/aml_*`, `ACPI_Service_Core`,
+  `native/`, `backend/`, `field-client/`, `passive/` and the rest) are
+  deleted, with their tests. Section 1 describes the deleted service.
+- Done and proved: startup walk, device table, events (SCI, GPEs, Notify,
+  power button), EC with _GLK, CMOS, power sources, sleep (S5), PCI
+  interrupt routes, host bridges, GPIO admission, HID-over-I2C offers,
+  client requests.
+- **Departure from this design:** the four startup facts devmgr needs (host
+  bridges, GPIO admission, HID offers, the consumer-initialization report)
+  still go out on the old push exchanges (acpi.svc calls devmgr over the
+  firmware-data endpoint), not the leaf-server pull of section 2. They run
+  once, during startup, before acpi.svc serves anyone. Moving devmgr to pull
+  them is open.
+- Open: SPARK for `server/native` beyond its hardware-access leaves; the
+  native benchmark against ACPICA (`tests/aml-bench` is hosted); the I/O
+  port and PCI-write capability rules (user decisions pending).
+
 ## 1. What is wrong with the current service
 
 - **The facade is built on the old interpreter's types.** `ACPI_Service_Core`

@@ -137,24 +137,13 @@ multiboot-memory-map    | boot     | . | bash tests/multiboot-memory-map/prove.s
 display-pool            | desktop  | . | bash tests/compositor/check-display-pool.sh
 
 # --- Proof projects documented in READMEs and design notes ------------------
-# The AML proofs (tests/aml-core/run.sh --prove) and the libc's Ada proofs
-# (tests/libc-ada/run.sh --prove) are listed one by one so they do not wait
-# on those scripts' hosted tests and musl headers.
+# The libc's Ada proofs (tests/libc-ada/run.sh --prove) are listed one by
+# one so they do not wait on that script's hosted tests and musl headers.
+# acpi.svc: the AML machine, then the service units on it (level 2; the
+# switches are in the projects). The machine needs about 20 GB.
+aml-machine             | acpi     | . | gnatprove -P tests/aml-machine/prove.gpr -j2
+acpi-server             | acpi     | . | gnatprove -P tests/acpi-server/prove.gpr -j2 -u acpi_server-devices.adb acpi_server-encoding.adb acpi_server-events.adb acpi_server-executions.adb acpi_server-gpio_admission.adb acpi_server-hid_offers.adb acpi_server-host_bridges.adb acpi_server-interrupt_routes.adb acpi_server-power_sources.adb acpi_server-requests.adb acpi_server-routes.adb acpi_server-sleep.adb acpi_server-startup.adb acpi_server-walks.adb acpi_server_platform-ec_ports.adb acpi_server_platform.adb acpi_resource_data.adb acpi_resource_data-basic_descriptors.adb acpi_resource_data-extended_interrupts.adb acpi_resource_data-gpio_connections.adb acpi_resource_data-serial_connections.adb acpi_host_bridge_resources.adb acpi_host_bridge_projection.adb
 allocation-failures     | kernel   | kernel | alr exec -- gnatprove -P ../tests/allocation-failures/allocation_tests.gpr -u page_admission.adb allocation_proof.adb elf_admission.adb heap_growth_proof.adb --mode=all --level=2 --checks-as-errors=on -j2
-aml-hardware-capabilities | acpi   | kernel | alr exec -- gnatprove -P ../tests/aml-core/hardware-capabilities/capabilities.gpr -u capabilities.ads --mode=all --level=2 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-hardware-catalog    | acpi     | kernel | alr exec -- gnatprove -P ../tests/aml-core/hardware-catalog/catalog.gpr -u hardware_catalog.adb hardware_authority.ads --mode=all --level=2 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-hardware-grants     | acpi     | kernel | alr exec -- gnatprove -P ../tests/aml-core/hardware-grants/grants.gpr -u hardware_grants.adb hardware_catalog.adb hardware_authority.ads --mode=all --level=2 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-provisioning        | acpi     | . | gnatprove -P tests/aml-core/provisioning/provisioning.gpr -u firmware_tables-provisioning.adb --mode=all --level=2 --timeout=30 --memlimit=2000 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-snapshots           | acpi     | kernel | ulimit -S -s 65536; alr exec -- gnatprove -P ../tests/aml-core/snapshots/snapshots.gpr -u firmware_tables-snapshots.adb --mode=all --level=2 --prover=cvc5,z3 --checks-as-errors=on -j2
-# --no-inlining: gnat2why's contextual inlining of local subprograms passed
-# as generic actuals (aml_namespace.adb Execute instances) hits a GNAT bug
-# box (inline.adb:3290). Without it the proofs rely on declared contracts.
-aml-native-loop         | acpi     | kernel | alr exec -- gnatprove -P ../tests/aml-core/native-loop/acpi_loop.gpr -u acpi_launch.adb --mode=all --no-inlining --level=2 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-regions             | acpi     | kernel | alr exec -- gnatprove -P ../tests/aml-core/regions/regions.gpr -u hardware_authority.ads acpi_region_policy.adb region_mock.adb region_io_instance.ads --mode=all --level=2 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-transactions        | acpi     | kernel | alr exec -- gnatprove -P ../tests/aml-core/transactions/transactions.gpr -u acpi_fadt-transactions.adb --mode=all --level=2 --timeout=30 --steps=0 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-interpreter         | acpi     | kernel | alr exec -- gnatprove -P ../tests/aml-core/aml.gpr -u aml_coercions-strings.adb aml_table_backing.adb firmware_tables-identifiers.adb firmware_tables-copies.adb firmware_tables-exposure.adb firmware_tables-catalog.adb acpi_fadt-registers.adb acpi_fadt.adb aml_decode.adb aml_fields.adb aml_field_data.adb aml_names.adb aml_execute.adb aml_integers.adb aml_coercions.adb aml_logic.adb aml_objects.adb aml_objects-byte_references.adb aml_objects-package_references.adb aml_data.adb namespace_instance.ads acpi_service.ads aml_clock.adb timer_verification.adb timer_service_verification.adb acpi_bootstrap.adb acpi_requests.adb acpi_endpoint.adb --mode=all --no-inlining --level=2 --timeout=30 --memlimit=2000 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-backing             | acpi     | kernel | alr exec -- gnatprove -P ../tests/aml-core/backing.gpr -u multiboot_memory_map-reclaim.adb --mode=all --level=2 --prover=cvc5,z3 --checks-as-errors=on -j2
-aml-delay               | acpi     | . | gnatprove -P tests/aml-delay/proof.gpr -u aml_delays.adb --mode=all --level=1 --timeout=5 --prover=cvc5,z3 -j1 --checks-as-errors=on --report=all
 boot-hpet               | boot     | kernel | alr exec -- gnatprove -P ../tests/boot-hpet/hpet.gpr -u firmware_tables-hpet.adb --mode=all --level=2 --prover=cvc5,z3 --checks-as-errors=on -j2
 boot-timer-rates        | boot     | kernel | alr exec -- gnatprove -P ../tests/boot-timer-rates/rates.gpr -u boot_timer_rates.adb --level=1 --report=all --checks-as-errors=on -j2
 ccl-callbacks-queue     | ccl      | kernel | alr exec -- gnatprove -P ../tests/ccl-callbacks/callbacks_tests.gpr --subdirs=queue-proof -u queue_model.ads --mode=all --level=1 --timeout=5 -j2

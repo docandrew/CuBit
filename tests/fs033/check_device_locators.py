@@ -50,7 +50,6 @@ ALLOW = {
 # shrinks; a new file here needs review). Path-parsing tests that use
 # device names as data move to ALLOW instead.
 PENDING = {
-    "tests/acpi-native-entry/fixtures/actual/cubit-path_names.ads",
     "tests/agent/agent_main.adb",
     "tests/binutils/check/main.adb",
     "tests/binutils/check/manifest.ccl",

@@ -82,7 +82,7 @@ LOCAL into the workspace as system/SERVICE and runs system activate on it.
 For ACPI, from the repository root (the log says why a program failed its
 window, so it is shown whatever the outcome):
   nix develop -c make -C kernel acpi-native && { tools/cubit-remote/cubit-remote \
-    system replace acpi.svc userspace/services/acpi/native/build/acpi.svc \
+    system replace acpi.svc userspace/services/acpi/server/native/build/acpi.svc \
     --health-ms 20000 --stop-grace-ms 10000; tools/cubit-remote/cubit-remote logs acpi; }
 
 Pairing tokens are stored in ~/.config/cubit-remote/hosts.json (0600, the

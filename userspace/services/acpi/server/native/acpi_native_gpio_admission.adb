@@ -131,6 +131,7 @@ package body ACPI_Native_GPIO_Admission is
          declare
             Address : constant System.Address := Buffer_Address;
             Length : constant Positive := P.Encoded_Length(Data.Spans);
+            -- SEC-025: own freshly reserved private page; the request is encoded before the read-only grant.
             Bytes : P.Byte_Array(0 .. Natural(Page_Bytes)-1) with Import, Address => Address;
          begin
             Bytes := [others=>0]; P.Encode(Data,Bytes(0 .. Length-1));

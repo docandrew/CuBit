@@ -26,5 +26,6 @@ The selected unit's bounds, geometry/progress and quota/termination contracts
 have 51 proved checks (93 valid goals) and 10 flow checks, with no unresolved/skipped
 checks. Full checksum functional equivalence and descriptor-specific semantics
 are tested or unfinished, not established by those postconditions. See the
-[hosted tests](../../../../tests/acpi-resource-data) and
-[proof recipe](../../../../tests/acpi-resource-proof).
+[proof recipe](../../../../tests/acpi-resource-proof); the decoders acpi.svc
+uses are also proved in the acpi-server target (tests/prove-all.targets).
+The old hosted decoder tests were removed with the old service.
