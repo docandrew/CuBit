@@ -133,6 +133,12 @@ is
     function Next_Poll return AML.Word
         with Global => (Input => Hardware);
 
+    --  Asks the EC which event it has (QR_EC, ACPI 6.5, 12.3.5): Done with
+    --  Query (0: none); Busy while a transaction is under way (ask again
+    --  after Poll); Refused with no EC, or when it failed.
+    procedure Query_EC (Query : out AML.Byte; Outcome : out AML.Region_Outcome)
+        with Global => (In_Out => Hardware);
+
     --  GBL_STS seen on the SCI: firmware let the Global Lock go.
     procedure Firmware_Released
         with Global => (In_Out => Hardware);

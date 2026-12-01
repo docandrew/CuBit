@@ -18,7 +18,9 @@
 -- startup walk (ACPI_Server.Startup) instead of a plain load; --devices:
 -- then the device table is built and printed; --events: then the event
 -- hardware (PM1a at 16#400#, GPE0 at 16#420#, 32 GPEs) is armed, GPEs 3, 5
--- and 7 and the power button fire, and what came of it is printed.
+-- and 7 and the power button fire, and what came of it is printed;
+-- --ec-events: with --events, the EC holds events 16#20# and 16#31# and
+-- its GPE (16#16#) fires too.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -160,6 +162,7 @@ procedure Server_Smoke is
 
     Show_Devices : Boolean := False;
     Show_Events  : Boolean := False;
+    EC_Events    : Boolean := False;
 
     --  Runs executions until none can go on for a while (Quiet_Turns idle
     --  turns in a row), moving events on each turn.
@@ -205,6 +208,9 @@ begin
         elsif Ada.Command_Line.Argument (First) = "--events" then
             Show_Events := True;
             Show_Devices := True;
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--ec-events" then
+            EC_Events := True;
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--together" then
             Together := True;
@@ -362,6 +368,13 @@ begin
             --  GPEs 3, 5 and 7 and the power button fire.
             S.Event_Ports (GPE_Port - S.Event_Base) := 16#A8#;
             S.Event_Ports (PM1_Port - S.Event_Base + 1) := 16#01#;
+
+            if EC_Events then
+                S.EC_Queries (1 .. 2) := [16#20#, 16#31#];
+                S.EC_Query_Count := 2;
+                S.Event_Ports (GPE_Port - S.Event_Base + 2) := 16#40#;   --  GPE 16#16#
+            end if;
+
             E.Handle_SCI;
             Settle_All;
 
@@ -374,6 +387,12 @@ begin
                         then " " & Segment_Text (Machine.Names.Name_Of (X.Data.Space, Item.Node)) else "")
                      & Hex (Item.Value));
             end loop;
+
+            if EC_Events then
+                Ada.Text_IO.Put_Line
+                    ("ec: queries left" & S.EC_Query_Count'Image & ", gpe 16 enabled " & E.Enabled (16#16#)'Image
+                     & ", gpe 16 status" & Hex (AML.Word (S.Event_Ports (GPE_Port - S.Event_Base + 2))));
+            end if;
 
             E.Take_Rebuild (Wanted);
             Ada.Text_IO.Put_Line ("rebuild: " & Wanted'Image);

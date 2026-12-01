@@ -14,7 +14,8 @@ package body ACPI_Server.Events
     with SPARK_Mode,
          Refined_State => (Event_State => (Gpes, Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Arming, Prw_At,
                                            Prw_Waiting, Running, Running_Gpe, Ring, Ring_Head, Ring_Count,
-                                           Lost_Count, Rebuild))
+                                           Lost_Count, Rebuild, EC_Node, Has_EC_Gpe, EC_Gpe, EC_Wanted,
+                                           EC_Running, EC_Held))
 is
 
     use type AML.Byte;
@@ -62,7 +63,7 @@ is
     Fixed_Sleep : Boolean := False;
     Fixed_Lock  : Boolean := False;
 
-    type Arm_Phase is (Unarmed, Methods, Wake_Scan, Enabling, Armed);
+    type Arm_Phase is (Unarmed, Methods, Wake_Scan, EC_Scan, Enabling, Armed);
 
     Arming      : Arm_Phase := Unarmed;
     Prw_At      : Devices.Device_Count := 0;   --  devices whose _PRW was read
@@ -70,6 +71,17 @@ is
 
     Running     : Executions.Slot_Index := Executions.No_Slot;
     Running_Gpe : Gpe_Number := 0;
+
+    --  The Embedded Controller's events (ACPI 6.5, 12.3.5, 12.11): its GPE
+    --  (its _GPE, an integer) fires; QR_EC says which event; the EC
+    --  device's _Qxx runs; again until the EC has none, as Linux's EC
+    --  driver, which takes the GPE as edge.
+    EC_Node    : Core.Node_Index := Core.No_Node;
+    Has_EC_Gpe : Boolean := False;
+    EC_Gpe     : Gpe_Number := 0;
+    EC_Wanted  : Boolean := False;   --  a query to make
+    EC_Running : Executions.Slot_Index := Executions.No_Slot;   --  a _Qxx running
+    EC_Held    : AML.Byte := 0;   --  a query the EC answered whose _Qxx has not started (0: none)
 
     Ring_Size : constant := 256;
 
@@ -308,6 +320,42 @@ is
         end if;
     end Mark_Wake;
 
+    --  The EC device (PNP0C09 in the device table) and its _GPE: a data
+    --  integer (a method _GPE, or a GPE block device's package form, is not
+    --  handled: logged).
+    procedure Find_EC_Gpe
+        with Global => (Input  => (Executions.Data, Devices.Device_State),
+                        Output => (EC_Node, Has_EC_Gpe, EC_Gpe),
+                        In_Out => Platform.Hardware)
+    is
+        Gpe  : Core.Node_Index;
+        Item : Core.Value;
+    begin
+        EC_Node := Core.No_Node;
+        Has_EC_Gpe := False;
+        EC_Gpe := 0;
+
+        for I in 1 .. Devices.Count loop
+            if Devices.Has (Devices.Get (I), "PNP0C09") then
+                EC_Node := Devices.Get (I).Node;
+                Gpe := Walks.Child (EC_Node, Segment_Of ("_GPE"));
+
+                if Walks.Live (Gpe) then
+                    Item := Names.Value_Of (Executions.Data.Space, Gpe);
+
+                    if Item.Kind = AML.Integer_Kind and then Item.Number < Max_Gpes then
+                        EC_Gpe := Gpe_Number (Item.Number);
+                        Has_EC_Gpe := True;
+                    else
+                        Platform.Log ("ACPI: the EC's _GPE is not a plain GPE number; EC events are not taken");
+                    end if;
+                end if;
+
+                return;
+            end if;
+        end loop;
+    end Find_EC_Gpe;
+
     procedure Configure (Gpe1_Base : Gpe_Number; Power_Button, Sleep_Button, Global_Lock : Boolean)
         with Refined_Global => (Output => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock))
     is
@@ -350,7 +398,7 @@ is
 
     procedure Arm (Finished : out Boolean)
         with Refined_Global => (In_Out => (Executions.Execution_State, Executions.Data, Platform.Hardware, Gpes,
-                                           Arming, Prw_At, Prw_Waiting),
+                                           Arming, Prw_At, Prw_Waiting, EC_Node, Has_EC_Gpe, EC_Gpe),
                                 Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Devices.Device_State))
     is
         Result  : Core.Value;
@@ -395,7 +443,7 @@ is
             pragma Loop_Variant (Increases => Prw_At);
 
             if Prw_At >= Devices.Count then
-                Arming := Enabling;
+                Arming := EC_Scan;
             else
                 Prw_At := Prw_At + 1;
                 Prw := Walks.Child (Devices.Get (Prw_At).Node, Segment_Of ("_PRW"));
@@ -419,8 +467,18 @@ is
             end if;
         end loop;
 
+        if Arming = EC_Scan then
+            Find_EC_Gpe;
+            Arming := Enabling;
+        end if;
+
         if Arming = Enabling then
             Enable_All;
+
+            if Has_EC_Gpe then
+                Set_Enable (EC_Gpe, True);
+            end if;
+
             Arming := Armed;
         end if;
 
@@ -432,8 +490,9 @@ is
     ---------------------------------------------------------------------------
 
     procedure Handle_SCI
-        with Refined_Global => (In_Out => (Platform.Hardware, Gpes, Ring, Ring_Count, Lost_Count),
-                                Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Ring_Head))
+        with Refined_Global => (In_Out => (Platform.Hardware, Gpes, Ring, Ring_Count, Lost_Count, EC_Wanted),
+                                Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Ring_Head, Has_EC_Gpe,
+                                           EC_Gpe))
     is
         Low      : AML.Byte;
         High     : AML.Byte;
@@ -482,7 +541,10 @@ is
                         if (Fired and AML.Byte (2 ** Bit)) /= 0 and then Number < Max_Gpes then
                             Set_Enable (Number, False);
 
-                            if Gpes (Number).Method /= Core.No_Node then
+                            if Has_EC_Gpe and then Number = EC_Gpe then
+                                Clear_Status (Number);   --  edge, as Linux's EC driver takes it
+                                EC_Wanted := True;
+                            elsif Gpes (Number).Method /= Core.No_Node then
                                 if Gpes (Number).Edge then
                                     Clear_Status (Number);
                                 end if;
@@ -500,10 +562,95 @@ is
     --  The GPE methods, and Notify.
     ---------------------------------------------------------------------------
 
+    --  The EC's events: a _Qxx that ended asks the EC again; a query the EC
+    --  answers runs its _Qxx; none left, the EC's GPE is enabled again.
+    procedure Advance_EC
+        with Global => (In_Out => (Executions.Execution_State, Executions.Data, Platform.Hardware, Gpes, EC_Wanted,
+                                   EC_Running, EC_Held),
+                        Input  => (Gpe1_First, EC_Node, Has_EC_Gpe, EC_Gpe)),
+             Pre    => Executions.Consistent,
+             Post   => Executions.Consistent
+    is
+        Result  : Core.Value;
+        Outcome : Executions.Status;
+        Query   : AML.Byte;
+        Asked   : AML.Region_Outcome;
+        Method  : Core.Node_Index;
+        Taken   : Executions.Slot_Index;
+    begin
+        if EC_Running /= Executions.No_Slot then
+            if not Executions.Ended (EC_Running) then
+                return;
+            end if;
+
+            Executions.Take (EC_Running, Result, Outcome);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "Release clears what it lets go");
+            Executions.Release (Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            EC_Running := Executions.No_Slot;
+
+            if Outcome /= AML.Exceptions.Ok then
+                Platform.Log ("ACPI: an EC query method failed: " & AML.Exceptions.Name (Outcome));
+            end if;
+
+            EC_Wanted := True;   --  the EC may hold more
+        end if;
+
+        if EC_Held = 0 then
+            if not EC_Wanted then
+                return;
+            end if;
+
+            Platform.Query_EC (Query, Asked);
+        else
+            Query := EC_Held;   --  answered before, its method not yet started
+            Asked := AML.Done;
+        end if;
+
+        case Asked is
+            when AML.Busy =>
+                null;   --  a transaction is under way: ask again later
+
+            when AML.Refused =>
+                EC_Wanted := False;
+                Set_Enable (EC_Gpe, Has_EC_Gpe);
+
+            when AML.Done =>
+                if Query = 0 then
+                    EC_Wanted := False;   --  none left
+                    Set_Enable (EC_Gpe, Has_EC_Gpe);
+                    return;
+                end if;
+
+                Method := Walks.Child (EC_Node, Segment_Of ("_Q" & Hex (1 + Natural (Query) / 16)
+                                                            & Hex (1 + Natural (Query) mod 16)));
+
+                if Walks.Live (Method) then
+                    Executions.Submit
+                        ((Kind => Executions.Event_Work, Does => Executions.Evaluate_Node, Node => Method,
+                          Args => [others => Core.Uninitialized_Value], Count => 0, Table => Core.No_Object),
+                         Taken);
+
+                    if Taken /= Executions.No_Slot then
+                        EC_Running := Taken;
+                        EC_Wanted := False;
+                        EC_Held := 0;
+                    else
+                        EC_Held := Query;   --  no execution free: it waits, the EC asked no more meanwhile
+                    end if;
+                else
+                    EC_Held := 0;   --  no method for it: ACPICA and Linux pass it over
+                end if;
+        end case;
+    end Advance_EC;
+
     procedure Advance
         with Refined_Global => (In_Out => (Executions.Execution_State, Executions.Data, Platform.Hardware, Gpes,
-                                           Running, Running_Gpe, Ring, Ring_Count, Lost_Count, Rebuild),
-                                Input  => (Gpe1_First, Ring_Head))
+                                           Running, Running_Gpe, Ring, Ring_Count, Lost_Count, Rebuild, EC_Wanted,
+                                           EC_Running, EC_Held),
+                                Input  => (Gpe1_First, Ring_Head, EC_Node, Has_EC_Gpe, EC_Gpe))
     is
         Result  : Core.Value;
         Outcome : Executions.Status;
@@ -556,6 +703,8 @@ is
                 end if;
             end loop;
         end if;
+
+        Advance_EC;
 
         --  Notify requests, in order.
         for Turn in 1 .. Notice_Depth loop

@@ -40,6 +40,7 @@ compile ec_startup
 compile ec_orphan
 compile devices
 compile events
+compile ec_events
 
 ec_expected='loaded: AE_OK
 \TBYT: AE_OK INTEGER_KIND 0x0000000000005AA5
@@ -139,6 +140,21 @@ if [ "$events_got" = "$events_expected" ]; then
     echo "PASS events: GPEs armed and run, wake GPEs left, fixed events, Notify"
 else
     echo "FAIL events"; diff <(echo "$events_expected") <(echo "$events_got") | sed 's/^/    /'; fail=1
+fi
+
+ec_events_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+                timeout 60 "$here/bin/server_smoke" --startup --events --ec-events "$out/ec_events.aml" 2>&1 \
+                | grep -E '^(enabled|Q|event|ec:)')
+ec_events_expected='enabled: 16
+Q20
+Q31
+event POWER_BUTTON 0x0000000000000000
+event NOTIFY BAT0 0x0000000000000081
+ec: queries left 0, gpe 16 enabled TRUE, gpe 16 status 0x0000000000000000'
+if [ "$ec_events_got" = "$ec_events_expected" ]; then
+    echo "PASS ec_events: the EC's GPE, QR_EC until none, each _Qxx"
+else
+    echo "FAIL ec_events"; diff <(echo "$ec_events_expected") <(echo "$ec_events_got") | sed 's/^/    /'; fail=1
 fi
 
 # Startup order. The oracle is acpiexec's own device initialization (its

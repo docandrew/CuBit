@@ -17,6 +17,13 @@ package Simulated_Hardware is
 
     EC_Cells : array (AML.Byte) of AML.Byte := [others => 0];
 
+    --  Events the simulated EC holds for QR_EC (16#84#), first to last; it
+    --  sets SCI_EVT while it holds one (ACPI 6.5, 12.2.1, 12.3.5).
+    Max_EC_Queries : constant := 16;
+
+    EC_Queries     : array (1 .. Max_EC_Queries) of AML.Byte := [others => 0];
+    EC_Query_Count : Natural range 0 .. Max_EC_Queries := 0;
+
     --  WR_EC commands the simulated EC carried out.
     EC_Writes : Natural := 0;
 

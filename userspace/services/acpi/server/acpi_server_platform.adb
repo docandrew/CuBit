@@ -106,6 +106,7 @@ is
         Active  : Boolean := False;
         Who     : AML.Execution_Index := AML.No_Execution;
         Writing : Boolean := False;
+        Query   : Boolean := False;   --  QR_EC: which event the EC has (the service's own)
         First   : EC_Cell := 0;
         Count   : EC_Count := 1;
         Datum   : AML.Word := 0;   --  a write's datum, or the bytes read so far
@@ -187,10 +188,16 @@ is
     ---------------------------------------------------------------------------
 
     function Same_Access
-        (Who : AML.Execution_Index; Writing : Boolean; First : AML.Word; Count : Positive; Datum : AML.Word)
+        (Who     : AML.Execution_Index;
+         Writing : Boolean;
+         Query   : Boolean;
+         First   : AML.Word;
+         Count   : Positive;
+         Datum   : AML.Word)
          return Boolean
     is
-        (EC_Request.Who = Who and then EC_Request.Writing = Writing and then AML.Word (EC_Request.First) = First
+        (EC_Request.Who = Who and then EC_Request.Writing = Writing and then EC_Request.Query = Query
+         and then AML.Word (EC_Request.First) = First
          and then EC_Request.Count = Count and then (if Writing then EC_Request.Datum = Datum))
         with Global => (Input => EC_Request);
 
@@ -206,7 +213,9 @@ is
     begin
         EC_Engine.Start
             (Controller,
-             (if EC_Request.Writing then ACPI_EC_Types.Write_Cell else ACPI_EC_Types.Read_Cell),
+             (if EC_Request.Query then ACPI_EC_Types.Query_Event
+              elsif EC_Request.Writing then ACPI_EC_Types.Write_Cell
+              else ACPI_EC_Types.Read_Cell),
              ACPI_EC_Types.Cell_Offset (Cell),
              (if EC_Request.Writing then ACPI_EC_Types.Byte ((EC_Request.Datum / 2 ** (8 * EC_Request.Next)) mod 2 ** 8)
               else 0),
@@ -266,6 +275,14 @@ is
                         return;
                     end if;
 
+                when ACPI_EC_Types.No_Event =>
+                    --  A query the EC had no event for: query 0, as QR_EC
+                    --  answering 0 (ACPI 6.5, 12.3.5).
+                    EC_Engine.Acknowledge (Controller, Accepted);
+                    EC_Request.Active := False;
+                    Outcome := (if EC_Request.Query and then Accepted then AML.Done else AML.Refused);
+                    return;
+
                 when ACPI_EC_Types.Idle =>
                     --  Not started (only after a refused start).
                     EC_Request.Active := False;
@@ -293,6 +310,7 @@ is
     procedure Access_EC
         (Who     : AML.Execution_Index;
          Writing : Boolean;
+         Query   : Boolean;
          Address : AML.Word;
          Width   : Widths.Access_Width;
          Datum   : in out AML.Word;
@@ -309,7 +327,7 @@ is
         end if;
 
         if EC_Request.Active then
-            if not Same_Access (Who, Writing, Address, Count, Datum) then
+            if not Same_Access (Who, Writing, Query, Address, Count, Datum) then
                 Outcome := AML.Busy;   --  another access's transaction is under way
                 return;
             end if;
@@ -325,8 +343,8 @@ is
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             EC_Request :=
-                (Active => True, Who => Who, Writing => Writing, First => EC_Cell (Address), Count => Count,
-                 Datum => (if Writing then Datum else 0), Next => 0);
+                (Active => True, Who => Who, Writing => Writing, Query => Query, First => EC_Cell (Address),
+                 Count => Count, Datum => (if Writing then Datum else 0), Next => 0);
             Start_Byte (Started);
 
             if not Started then
@@ -538,7 +556,7 @@ is
         elsif Space = PCI_Config then
             Read_PCI (Region, Generation, Address, Width, Datum, Outcome);
         elsif Space = Embedded_Control then
-            Access_EC (Who, False, Address, Width, Datum, Outcome);
+            Access_EC (Who, False, False, Address, Width, Datum, Outcome);
         end if;
     end Read_Region;
 
@@ -571,7 +589,7 @@ is
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "a write's datum is its own");
-            Access_EC (Who, True, Address, Width, Kept, Outcome);
+            Access_EC (Who, True, False, Address, Width, Kept, Outcome);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end if;
     end Write_Region;
@@ -718,6 +736,15 @@ is
          then AML.Word (EC_Engine.Wake_At (Controller)) * EC_Ports.Timer_Units_Per_Microsecond
          else AML.Word'Last)
         with Refined_Global => (Input => Controller);
+
+    procedure Query_EC (Query : out AML.Byte; Outcome : out AML.Region_Outcome)
+        with Refined_Global => (In_Out => (EC_Request, Controller, Devices.State), Input => EC_Ports.Pair)
+    is
+        Datum : AML.Word := 0;
+    begin
+        Access_EC (AML.No_Execution, False, True, 0, Widths.Byte_Access, Datum, Outcome);
+        Query := AML.Byte (Datum mod 2 ** 8);
+    end Query_EC;
 
     procedure Firmware_Released
         with Refined_Global => (In_Out => Lock)

@@ -81,6 +81,8 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
     EC_Command_Port : constant Port_Number := 16#66#;
     Output_Full     : constant := 1;
     Input_Full      : constant := 2;
+    Event_Pending   : constant := 16#20#;   --  SCI_EVT
+    Query_Command   : constant := 16#84#;
     Read_Command    : constant := 16#80#;
     Write_Command   : constant := 16#81#;
 
@@ -111,7 +113,8 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
         if Is_Event_Port (Port) then
             Datum := AML.Word (Simulated_Hardware.Event_Ports (Natural (Port) - Simulated_Hardware.Event_Base));
         elsif Port = EC_Command_Port then
-            Datum := (if EC_Full then Output_Full else 0) + (if EC_Busy > 0 then Input_Full else 0);
+            Datum := (if EC_Full then Output_Full else 0) + (if EC_Busy > 0 then Input_Full else 0)
+                     + (if Simulated_Hardware.EC_Query_Count > 0 then Event_Pending else 0);
 
             if EC_Busy > 0 then
                 EC_Busy := EC_Busy - 1;
@@ -156,6 +159,20 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
                            when Read_Command  => Read_Address,
                            when Write_Command => Write_Address,
                            when others        => Idle);
+
+            if Value = Query_Command then
+                --  The next event, or 0 for none.
+                if Simulated_Hardware.EC_Query_Count > 0 then
+                    EC_Out := Simulated_Hardware.EC_Queries (1);
+                    Simulated_Hardware.EC_Queries (1 .. Simulated_Hardware.Max_EC_Queries - 1) :=
+                        Simulated_Hardware.EC_Queries (2 .. Simulated_Hardware.Max_EC_Queries);
+                    Simulated_Hardware.EC_Query_Count := Simulated_Hardware.EC_Query_Count - 1;
+                else
+                    EC_Out := 0;
+                end if;
+
+                EC_Full := True;
+            end if;
         elsif Port = EC_Data_Port then
             case EC_Now is
                 when Read_Address =>

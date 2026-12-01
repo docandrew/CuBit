@@ -384,8 +384,17 @@ _DSM, _SEG/_BBN, and the power objects.
    to the FADT's PM1 and GPE blocks (SystemIO or SystemMemory).
    Executions.Take_Notice keeps the scheduler's invariant. Test:
    fixtures/events.asl over simulated write-1-to-clear registers; four
-   mutants caught. *Not yet:* EC queries (_Qxx on the EC's _GPE, 5b),
-   GPE block devices (_PRW package form), the power models.
+   mutants caught.
+   *5b landed (2026-12-01), hosted:* EC events: the EC's GPE (its _GPE, a
+   data integer) is enabled at arming and taken as edge (as Linux's EC
+   driver); when it fires, QR_EC through the same one-transaction engine
+   (Platform.Query_EC: Busy while an AML access is under way), the EC
+   device's _Qxx as Event_Work, again until QR_EC answers 0, then the GPE
+   is enabled again. An answered query whose method cannot start yet is
+   held, never dropped (QR_EC consumed it). Test: fixtures/ec_events.asl
+   with the simulated EC holding two events; two mutants caught.
+   *Not yet:* GPE block devices (_PRW package form, a method _GPE), the
+   power models.
 
 6. **Protocol + loop** (CuBit.ACPI, the native loop on IPC revision 2).
 7. Cutover: consumers moved, old service deleted, Chungus gates.
