@@ -124,6 +124,11 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     Have_FADT  : Boolean := False;
     Table_Load : Natural := 0;
 
+    --  The snapshot's tables: how many it has, and how many of them the
+    --  service read (the metrics' captured and installed counts).
+    Tables_Captured : Natural := 0;
+    Tables_Read     : Natural := 0;
+
     --  The ECDT (ACPI 6.5, 5.2.16): the boot EC's ports, usable before the
     --  namespace is (an _INI may read the EC), as Linux's
     --  acpi_ec_ecdt_probe. The DSDT's EC device, found by the startup walk,
@@ -178,6 +183,18 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
             Log.Warning ("acpi: stage snapshot fail " & Status'Image);
             return;
         end if;
+
+        Tables_Captured := Natural (Catalog.Table_Count);
+
+        --  Every table is described and readable (the metrics' installed).
+        for ID in 1 .. Snap.Table_ID (Catalog.Table_Count) loop
+            Snap.Describe (Startup.Tables, ID, Item, Status);
+
+            if Status = Snap.Ok then
+                Read_Table (ID, Natural (Item.Extent), Done);
+                Tables_Read := Tables_Read + (if Done then 1 else 0);
+            end if;
+        end loop;
 
         for Pass in 1 .. 3 loop   --  1: FADT, ECDT; 2: DSDT; 3: SSDTs
             for ID in 1 .. Snap.Table_ID (Catalog.Table_Count) loop
@@ -340,6 +357,15 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
 
     Ready : Boolean := False;   --  the namespace is up (startup done)
 
+    --  The metrics request (label 0) and its reply (REPLY_OK, four words),
+    --  as acpi-metrics-check reads them.
+    Read_Metrics     : constant Unsigned_32 := 0;
+    Reply_OK         : constant Unsigned_32 := 16#F000#;
+    Metrics_Words    : constant := 4;
+    Metrics_Revision : constant Unsigned_64 := 1;
+    Phase_Starting   : constant Unsigned_64 := 1;
+    Phase_Complete   : constant Unsigned_64 := 2;
+
     function Reply_Message (Label : Unsigned_32; Length : Natural; Words : M.MessageWords) return M.Message is
         ((tag          => (label => Label, length => Unsigned_8 (Length), reserved => 0, others => <>),
           authorityTag => 0,
@@ -397,7 +423,17 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         Now := True;
         Answer := Reply_Message (Label, 0, Words);
 
-        if Label = PE.Button_Watch then
+        if Label = Read_Metrics then
+            --  The observer's census (acpi-metrics-check): a revision that
+            --  stays the same between reads, the phase (complete once the
+            --  service serves), the snapshot's tables and those read.
+            Words (0) := Metrics_Revision;
+            Words (1) := (if Ready then Phase_Complete else Phase_Starting);
+            Words (2) := Unsigned_64 (Tables_Captured);
+            Words (3) := Unsigned_64 (Tables_Read);
+            Answer := Reply_Message (Reply_OK, Metrics_Words, Words);
+
+        elsif Label = PE.Button_Watch then
             if Request.authorityTag /= PE.Authority_Tag then
                 Answer := Watch_Answer (Id, PE.Not_Approved);
             elsif Id = 0 or else Natural (Request.tag.length) /= PE.Watch_Request_Words then
