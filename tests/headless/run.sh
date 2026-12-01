@@ -9831,8 +9831,9 @@ acpi: power-button presses=
 "
         # The event domain (queue 24) publishes one copied power-button fact
         # per delivered press, once the service is quiet again.
-        presses=$(grep -acE '^acpi: power-button presses= *[0-9]+' "$SERIAL_LOG")
-        interrupts=$(grep -acE '^acpi: SCI [0-9]+ fixed=' "$SERIAL_LOG")
+        # The service's lines come through logstore, prefixed with its name.
+        presses=$(grep -acE '^(acpi\.svc: )?acpi: power-button presses= *[0-9]+' "$SERIAL_LOG")
+        interrupts=$(grep -acE '^(acpi\.svc: )?acpi: SCI [0-9]+ fixed=' "$SERIAL_LOG")
         if [ "$presses" -ne 2 ] || [ "$interrupts" -ne 2 ] ||
            grep -aqE 'acpi: SCI unavailable|acpi: SCI acknowledgement refused|ACPI-mode switch failed|ACPI SCI refused|ENABLE_IRQ: refused|has no consumer' "$SERIAL_LOG" ||
            grep -aqE 'com\.cubit\.acpi pid[0-9]+ exited|Ada heap: cannot allocate' "$SERIAL_LOG"; then

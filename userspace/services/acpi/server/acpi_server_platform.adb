@@ -32,7 +32,7 @@ package body ACPI_Server_Platform
     with SPARK_Mode,
          Refined_State =>
              (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Query_Holds, EC_Locked, Fixed,
-                           Blocks, CMOS, Devices.State, EC_Ports.Pair))
+                           Blocks, CMOS, Refusals, Devices.State, EC_Ports.Pair))
 is
 
     use type AML.Word;
@@ -130,6 +130,15 @@ is
     --  The CMOS's owner: its layout, the century, NMI's mask, and its one
     --  transfer at a time (an unknown outcome pins it).
     CMOS : ACPI_CMOS_Transactions.State;
+
+    --  Region accesses refused here (a space with no provider, or one not
+    --  ready to serve): the first are logged, so what AML wanted shows.
+    --  SystemMemory and SystemIO refusals are the devices layer's to log.
+    Logged_Refusals : constant := 16;
+
+    subtype Refusal_Count is Natural range 0 .. Logged_Refusals;
+
+    Refusals : Refusal_Count := 0;
 
     --  The EC needs the Global Lock (its _GLK), and the service's own query
     --  transaction holds it now (else AML's \_GL holding is the one, if any).
@@ -616,6 +625,19 @@ is
         end case;
     end Read_PCI;
 
+    --  Logs one of the first refused accesses (Refusals).
+    procedure Note_Refusal (Space : AML.Byte; Address : AML.Word; Writing : Boolean)
+        with Global => (In_Out => (Refusals, Devices.State))
+    is
+    begin
+        if Refusals < Logged_Refusals and then Space not in System_Memory | System_IO then
+            Refusals := Refusals + 1;
+            Devices.Log
+                ("ACPI: AML " & (if Writing then "write" else "read") & " refused: space" & Space'Image
+                 & " address" & Address'Image);
+        end if;
+    end Note_Refusal;
+
     ---------------------------------------------------------------------------
     --  CMOS.
     ---------------------------------------------------------------------------
@@ -741,7 +763,8 @@ is
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out AML.Word;
          Outcome : out AML.Region_Outcome)
-        with Refined_Global => (In_Out => (Routes, Next_Victim, EC_Request, Controller, CMOS, Devices.State),
+        with Refined_Global => (In_Out => (Routes, Next_Victim, EC_Request, Controller, CMOS, Refusals,
+                                           Devices.State),
                                 Input  => EC_Ports.Pair)
     is
         Done : Boolean;
@@ -764,6 +787,10 @@ is
         elsif Space = System_CMOS then
             Access_CMOS (False, Address, Width, Datum, Outcome);
         end if;
+
+        if Outcome = AML.Refused then
+            Note_Refusal (Space, Address, Writing => False);
+        end if;
     end Read_Region;
 
     procedure Write_Region
@@ -775,7 +802,8 @@ is
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : AML.Word;
          Outcome : out AML.Region_Outcome)
-        with Refined_Global => (In_Out => (EC_Request, Controller, CMOS, Devices.State), Input => EC_Ports.Pair)
+        with Refined_Global => (In_Out => (EC_Request, Controller, CMOS, Refusals, Devices.State),
+                                Input  => EC_Ports.Pair)
     is
         pragma Unreferenced (Region, Generation);   --  PCI_Config writes are refused, whatever the route
         Done : Boolean;
@@ -803,6 +831,10 @@ is
                  Reason => "a write's datum is its own");
             Access_CMOS (True, Address, Width, Kept, Outcome);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+
+        if Outcome = AML.Refused then
+            Note_Refusal (Space, Address, Writing => True);
         end if;
     end Write_Region;
 

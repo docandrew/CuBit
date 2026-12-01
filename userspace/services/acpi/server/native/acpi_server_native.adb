@@ -655,8 +655,8 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
 
                         Log.Info ("acpi: SCI armed line=" & Image (Natural (Grant.SCI.Vector)) & " pm1a="
                                   & Hex (Block_Base (ACPI_FADT.PM1A_Event)) & " gpe0="
-                                  & Hex (Block_Base (ACPI_FADT.GPE0)) & "+"
-                                  & Image (Platform.Length_Of (Platform.GPE0_Block)));
+                                  & Hex (Block_Base (ACPI_FADT.GPE0)) & "+"   --  its status bytes
+                                  & Image (Platform.Length_Of (Platform.GPE0_Block) / 2));
                         Log.Info ("acpi: acpi_mode=" & (if Enabled then "ON" else "OFF") & " acpi_mode_switch="
                                   & (if Have_FADT and then FADT.SMI_Command /= 0 then "SMI" else "NONE")
                                   & (if Has_Button then " fixed=[POWER_BUTTON]" else " fixed=[]"));
