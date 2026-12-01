@@ -233,8 +233,9 @@ package body Formats is
     begin
         New_Bytes (D, Source.Kind, Count, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Count then
-            pragma Assert (Data_Valid (D));   --  proof step: the copy changes only byte contents
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Count
+          and then First <= From.Length and then Count <= From.Length - First
+        then
             Pool.Copy_Bytes (D.Objects.Bytes.Data, From, First, Payload (D, Item), 0, Count);
         end if;
     end Middle;

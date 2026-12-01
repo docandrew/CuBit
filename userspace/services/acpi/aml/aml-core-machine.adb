@@ -1617,6 +1617,23 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Push_Result;
 
+    --  Rewrites the top operator in place (Load, LoadTable and VarPackage
+    --  become an invocation or a package builder). An operator that has not
+    --  started a call has no part in the stack's invariant, so any entry
+    --  can take its place; only the stack is passed, so the rest of the
+    --  execution is plainly unchanged.
+    procedure Replace_Top
+        (Pending : in out Pending_Stack;
+         Started : Start_Stack;
+         Top     : Pending_Index;
+         Item    : Pending_Operator)
+        with Pre  => Top > 0 and then Stack_Valid (Pending, Started, Top) and then Started (Top) = 0,
+             Post => Stack_Valid (Pending, Started, Top)
+    is
+    begin
+        Pending (Top) := Item;
+    end Replace_Top;
+
     --  Starts a pending operator above the current top. A new operator has
     --  not started any method call.
     procedure Push_Pending
@@ -1932,7 +1949,8 @@ package body AML.Core.Machine with SPARK_Mode is
     function Creates_Names (D : Data_State; Method : Node_Id; Code : Code_Span) return Boolean
         with Pre => Data_Valid (D)   --  a contract, so proof does not inline the scan into its caller
     is
-        Ctx      : constant Context := (Span => Code, Scope => Method, In_Method => True, others => <>);
+        Ctx      : constant Context :=
+            (Span => Code, Scope => Method, In_Method => True, Frame => 0, Owner => Names.No_Owner);
         Stack    : Scan_Stack;
         Top      : Natural range 0 .. Scan_Depth := 0;
         Position : Code_Cursor := Code.First;
@@ -2227,47 +2245,55 @@ package body AML.Core.Machine with SPARK_Mode is
     --  returns. An invocation of no method that names a table (Built) runs
     --  that table's module-level code instead, under the node Partner names,
     --  for LoadTable: its nodes are the table's, and go if the load fails.
-    procedure Call (D : in out Data_State; C : in out Execution; Result : in out Status)
-        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
-                     and then C.Pending (C.Pending_Top).Kind = Invocation,
-             Post => Valid (D, C)
+    --  The data half of a call: what the invocation names (a method, or a
+    --  table LoadTable or Load is loading) gives the code to run (Body_Of)
+    --  and the scope its names resolve in; a Serialized method's lock is
+    --  taken (Enter_Method), after its first-call scan (Scan_Method); and
+    --  the call gets its owner tag. Kept apart from the frame push, so
+    --  the push's proof has no data work in its way.
+    procedure Enter_Body
+        (D          : in out Data_State;
+         Owner      : Execution_Id;
+         Sync_Level : in out Word;
+         Outermost  : Boolean;
+         Method     : Node_Index;
+         Table      : Object_Index;
+         Partner    : Node_Index;
+         Body_Of    : out Code_Span;
+         Scope      : out Node_Id;
+         Tag        : out Names.Owner_Tag;
+         Result     : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
-        Top      : constant Pending_Index := C.Pending_Top;
-        Method   : constant Node_Index := C.Pending (Top).Method;
-        Invoked  : Pending_Operator := C.Pending (Top);
-        Callee_Slots : Frame_Slots;
-        Held     : Value;
-        Callee   : Frame;
-        Body_Of  : Code_Span;
-        Scope    : Node_Id := Names.Root;
-        Table    : constant Object_Index := (if Method = No_Node then C.Pending (Top).Built else No_Object);
+        Held : Value;
     begin
-        if C.Frame_Top = Call_Depth then
-            Result := AML_Method_Limit;
-            return;
-        elsif Table /= No_Object then
+        Body_Of := Empty_Span;
+        Scope := Names.Root;
+        Tag := D.Next_Owner;
+
+        if Table /= No_Object then
             --  A table's body: what follows its header in the code arena.
             declare
-                First  : constant Word := D.Objects.Records (Table).B;
-                Length : constant Word := D.Objects.Records (Table).C;
-                Start  : Natural;
+                --  The table's place in the arena, as recorded (Register_Table),
+                --  checked in Naturals: Start .. Start + Count - 1 lies in the
+                --  arena, and the header within it.
+                Start : constant Natural := Clamp (D.Objects.Records (Table).B, Code_Bytes);
+                Count : constant Natural := Clamp (D.Objects.Records (Table).C, Code_Bytes);
             begin
                 if D.Objects.Records (Table).Kind /= Table_Handle_Kind
-                  or else First = 0 or else First > Word (Code_Bytes)
-                  or else Length < Header_Bytes or else Length - 1 > Word (Code_Bytes) - First
+                  or else Word (Start) /= D.Objects.Records (Table).B
+                  or else Word (Count) /= D.Objects.Records (Table).C
+                  or else Start = 0 or else Count < Header_Bytes or else Count - 1 > Code_Bytes - Start
                 then
                     Result := AML_Internal;
                     return;
                 end if;
 
-                --  First .. First + Length - 1 lies in the arena, and the
-                --  header is within it.
-                Start := Natural (First);
-                Body_Of := (First => Start + Header_Bytes, Last => Start + Natural (Length) - 1);
+                Body_Of := (First => Start + Header_Bytes, Last => Start + Count - 1);
             end;
 
-            if C.Pending (Top).Partner /= No_Node then
-                Scope := C.Pending (Top).Partner;
+            if Partner /= No_Node then
+                Scope := Partner;
             end if;
         elsif Method = No_Node then
             Result := Not_Found;
@@ -2281,7 +2307,7 @@ package body AML.Core.Machine with SPARK_Mode is
             end if;
 
             Scan_Method (D, Method, Held.Object);
-            Enter_Method (D, C.Id, C.Sync_Level, Held.Object, C.Frame_Top = 0, Result);
+            Enter_Method (D, Owner, Sync_Level, Held.Object, Outermost, Result);
 
             if Result /= Ok then
                 return;
@@ -2291,12 +2317,47 @@ package body AML.Core.Machine with SPARK_Mode is
             Scope := Method;
         end if;
 
+        if D.Next_Owner < Names.Owner_Tag'Last then
+            D.Next_Owner := D.Next_Owner + 1;
+        end if;
+    end Enter_Body;
+
+    procedure Call (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind = Invocation,
+             Post => Valid (D, C)
+    is
+        Top          : constant Pending_Index := C.Pending_Top;
+        Method       : constant Node_Index := C.Pending (Top).Method;
+        Table        : constant Object_Index := (if Method = No_Node then C.Pending (Top).Built else No_Object);
+        Invoked      : Pending_Operator := C.Pending (Top);
+        Callee_Slots : Frame_Slots;
+        Callee       : Frame;
+        Body_Of      : Code_Span;
+        Scope        : Node_Id;
+        Tag          : Names.Owner_Tag;
+    begin
+        if C.Frame_Top = Call_Depth then
+            Result := AML_Method_Limit;
+            return;
+        end if;
+
+        Enter_Body
+            (D, C.Id, C.Sync_Level, C.Frame_Top = 0, Method, Table, C.Pending (Top).Partner, Body_Of, Scope, Tag,
+             Result);
+
+        if Result /= Ok then
+            return;
+        end if;
+
+        pragma Assert (Valid (D, C));   --  proof step: the frames as they were
+
         Callee :=
             (Method       => Method,
              Scope        => Scope,
              Return_At    => C.Position,
              Return_Span  => C.Span,
-             Owner        => D.Next_Owner,
+             Owner        => Tag,
              Block_Base   => C.Block_Top,
              Pending_Base => Top,
              Table        => Table,
@@ -2305,17 +2366,13 @@ package body AML.Core.Machine with SPARK_Mode is
         --  The invocation, started: its operands are the Args, it waits on
         --  no operands of its own, and it and its frame name each other.
         Take_Args (Invoked, Callee_Slots.Args);
-        Callee_Slots.Owner := Callee.Owner;
+        Callee_Slots.Owner := Tag;
         Invoked.Collected := 0;
         Invoked.Needed := 1;
 
         --  A table's record is the table list's; the frame only names it, so
         --  popping the invocation must not let it go.
         Invoked.Built := No_Object;
-
-        if D.Next_Owner < Names.Owner_Tag'Last then
-            D.Next_Owner := D.Next_Owner + 1;
-        end if;
 
         C.Frame_Top := C.Frame_Top + 1;
         C.Frames (C.Frame_Top) := Callee;
@@ -2324,6 +2381,13 @@ package body AML.Core.Machine with SPARK_Mode is
         C.Started (Top) := C.Frame_Top;
         C.Span := Body_Of;
         C.Position := Body_Of.First;
+
+        --  Proof steps: the frame invariant, part by part, with the new frame.
+        pragma Assert (Bases_Ordered (C.Frames, C.Frame_Top, C.Pending_Top));
+        pragma Assert (Bases_Invoked (C.Frames, C.Frame_Top, C.Started));
+        pragma Assert (Starts_Framed (C.Frames, C.Frame_Top, C.Started, C.Pending_Top));
+        pragma Assert (Above_Base_Fresh (C.Frames, C.Frame_Top, C.Started, C.Pending_Top));
+
         Push_Block
             (C.Blocks, C.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Scope, others => <>), Result);
     end Call;

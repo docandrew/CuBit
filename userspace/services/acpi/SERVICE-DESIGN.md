@@ -138,6 +138,45 @@ exchanges (`hid_offer_exchange`, `gpio_bootstrap_exchange`,
   `_INI` times out (AE_AML_LOOP_TIMEOUT, Stall bounds) instead of hanging
   the boot.
 
+### 4.1 Region access that waits (EC, Global Lock)
+
+User decision (2026-11-30): "whatever is safest and most correct": a field
+access resumes where it stopped, as ACPICA's does; nothing is re-run.
+
+What ACPICA does: it calls a region handler once per datum, synchronously,
+releasing its interpreter lock around any non-default handler
+(evregion.c, AcpiEvAddressSpaceDispatch), so the calling thread blocks in the
+EC handler while other threads run AML; the field access's state lives on
+that thread's stack and it carries on from the same datum. A LockRule=Lock
+field takes the Global Lock before its first datum and gives it back after
+its last (exfield.c), holding it across any EC waits in between.
+
+Here, with one thread:
+
+- **A provider may answer Busy** for a datum (the EC is mid-transaction; the
+  FACS Global Lock is held by firmware): it has not performed that datum, and
+  will tell the service when the space is ready.
+- **The field access keeps a cursor** in its execution: which field, reading
+  or writing, the next datum, the value built so far (a read) or the source
+  (a write), and whether it took the Global Lock. On Busy the execution
+  waits (Blocked) on that space; on Resume the same field access goes on from
+  that datum. Datums already done are never done again.
+- **Operators never touch a region while they compute.** An operator's
+  evaluation is split as ACPICA orders it: operands read (an operand that is
+  a field unit is read in its own step); then, for an operator that needs a
+  field's current value (Increment/Decrement of a field, DerefOf of a
+  reference to one, Load from a region), a reading phase, one field per
+  step; then the evaluation itself, which touches no region and so never
+  runs twice; then a storing phase, one field target per step (Divide has
+  two), after which the result goes to the waiting operator. Stores to
+  Locals, Args and plain named objects stay in line; only field targets pay
+  for the extra steps. Every hardware access is thus the last thing its step
+  does, and the cursor makes each resumable.
+- **The Global Lock** is `\_GL`, a Mutex, plus the FACS lock through the
+  platform (pending bit, GBL_RLS). Held by another execution: the mutex wait.
+  Held by firmware: Busy on the lock, resumed on GBL_RLS. Acquire (\_GL)
+  takes both too.
+
 ## 5. What is kept, what goes
 
 - **Kept, restyled as touched:** `Firmware_Tables.*` (MADT, DMAR, SRAT, MCFG,

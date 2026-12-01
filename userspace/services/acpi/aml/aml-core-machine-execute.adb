@@ -510,11 +510,15 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
                 elsif Is_Kept_Name (Held) then
                     --  A name kept in a package: its object, unless the node
                     --  it named is gone.
-                    if Node_Of (D, Held) = No_Node then
-                        Result := AML_Operand_Type;
-                    else
-                        Read_Node (D, Node_Of (D, Held), Item, Result);
-                    end if;
+                    declare
+                        Kept : constant Node_Index := Node_Of (D, Held);
+                    begin
+                        if Kept = No_Node then
+                            Result := AML_Operand_Type;
+                        else
+                            Read_Node (D, Kept, Item, Result);
+                        end if;
+                    end;
                 else
                     Item := Held;
                     Pool.Retain (D.Objects.Refs, Item);
@@ -2071,17 +2075,18 @@ begin
 
                 if Result = Ok and then Load_Of /= No_Object then
                     --  The operator becomes the table's invocation in place.
-                    C.Pending (C.Pending_Top) :=
-                        (Kind      => Invocation,
-                         Op        => Load_Op,
-                         Needed    => 2,
-                         Collected => 2,
-                         Operands  => [1      => Truth (D, True),
-                                       2      => Target,
-                                       others => Uninitialized_Value],
-                         Built     => Load_Of,
-                         Partner   => Names.Root,
-                         others    => <>);
+                    Replace_Top
+                        (C.Pending, C.Started, C.Pending_Top,
+                         (Kind      => Invocation,
+                          Op        => Load_Op,
+                          Needed    => 2,
+                          Collected => 2,
+                          Operands  => [1      => Truth (D, True),
+                                        2      => Target,
+                                        others => Uninitialized_Value],
+                          Built     => Load_Of,
+                          Partner   => Names.Root,
+                          others    => <>));
                     pragma Assert (Valid (D, C));   --  proof step
                     return;
                 end if;
@@ -2116,18 +2121,19 @@ begin
                     --  The operator becomes the table's invocation in place
                     --  (Call runs its code); it yields True when that ends.
                     --  ParameterData moves from Ops into the invocation.
-                    C.Pending (C.Pending_Top) :=
-                        (Kind      => Invocation,
-                         Op        => Load_Table_Op,
-                         Needed    => 2,
-                         Collected => 2,
-                         Operands  => [1      => Ops (6),
-                                       2      => (if Parameter = No_Node then (Kind => No_Target, others => <>)
-                                                  else Named (D, Name_Target, Parameter)),
-                                       others => Uninitialized_Value],
-                         Built     => Load_Of,
-                         Partner   => Under,
-                         others    => <>);
+                    Replace_Top
+                        (C.Pending, C.Started, C.Pending_Top,
+                         (Kind      => Invocation,
+                          Op        => Load_Table_Op,
+                          Needed    => 2,
+                          Collected => 2,
+                          Operands  => [1      => Ops (6),
+                                        2      => (if Parameter = No_Node then (Kind => No_Target, others => <>)
+                                                   else Named (D, Name_Target, Parameter)),
+                                        others => Uninitialized_Value],
+                          Built     => Load_Of,
+                          Partner   => Under,
+                          others    => <>));
                     pragma Assert (Valid (D, C));   --  proof step
                     return;
                 end if;
@@ -2151,8 +2157,13 @@ begin
                     --  becomes the package's builder in place. Its operands
                     --  were moved to Ops, so it holds nothing to release, and
                     --  the stacks' shape does not change.
-                    C.Pending (C.Pending_Top) :=
-                        (Kind => Package_Build, Op => Var_Package_Op, Built => Object, Extent => Extent, others => <>);
+                    Replace_Top
+                        (C.Pending, C.Started, C.Pending_Top,
+                         (Kind   => Package_Build,
+                          Op     => Var_Package_Op,
+                          Built  => Object,
+                          Extent => Extent,
+                          others => <>));
                     pragma Warnings
                         (GNATprove, Off, "* is set by * but not used after the call",
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
