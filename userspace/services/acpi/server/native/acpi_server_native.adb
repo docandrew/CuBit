@@ -643,6 +643,16 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                             SCI := CuBit.Device_Interrupts.Open (Grant.SCI.Line);
                         end if;
 
+                        --  The events' statuses are clear now (Arm): the line
+                        --  is unmasked, in case it fired before it was bound
+                        --  (a level line the kernel masked stays so until
+                        --  acknowledged).
+                        if not CuBit.Device_Interrupts.Is_Open (SCI) then
+                            Log.Warning ("acpi: SCI unavailable");
+                        elsif not CuBit.Handles.Lines.Acknowledge (Grant.SCI.Line, Grant.SCI.Vector).Accepted then
+                            Log.Info ("acpi: SCI first acknowledgement not taken (the line was not masked)");
+                        end if;
+
                         Log.Info ("acpi: SCI armed line=" & Image (Natural (Grant.SCI.Vector)) & " pm1a="
                                   & Hex (Block_Base (ACPI_FADT.PM1A_Event)) & " gpe0="
                                   & Hex (Block_Base (ACPI_FADT.GPE0)) & "+"
