@@ -845,7 +845,6 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     Item     : Value := Uninitialized_Value;
     Left     : Word;
     Object   : Object_Index;
-    Done     : Boolean;
     Produces : Boolean := True;   --  whether the operator yields a value
     Else_Extent : Code_Span;
     --  Integer arithmetic and bitwise operators; Divide stores remainder and quotient.
@@ -1690,6 +1689,88 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         Produces := False;
     end Do_Fatal;
 
+    --  Load (Object, Target)'s data half, as ACPICA's AcpiExLoadOp: Target
+    --  must hold an Integer (a name, or a Local or Arg); the table is read
+    --  from Object (Stage_Table). Load_Of names it, staged, for its code to
+    --  run (No_Object if none).
+    procedure Do_Load (Op : Opcode; D : in out Data_State; Load_Of : out Object_Index)
+        with Pre  => Data_Valid (D) and then Op in Load_Op,
+             Post => Data_Valid (D)
+    is
+        Target : constant Value := Ops (2);
+        Path   : Text.Name_Path;
+        Source : Node_Index;
+        Held   : Value := Uninitialized_Value;
+    begin
+        Load_Of := No_Object;
+
+        if not (case Target.Kind is
+                    when Name_Target =>
+                        Node_Of (D, Target) /= No_Node
+                        and then Names.Value_Of (D.Space, Node_Of (D, Target)).Kind = Integer_Kind,
+                    when Local_Slot | Arg_Slot =>
+                        Slot_Kind (Target) in Integer_Kind | Uninitialized,
+                    when others => False)
+        then
+            Result := AML_Operand_Type;
+            return;
+        end if;
+
+        Path_Of (D, Ctx, Ops (1), Path, Result);
+
+        if Result = Ok then
+            Resolve (D, Ctx, Path, Source);
+
+            if Source = No_Node then
+                Result := Not_Found;
+            else
+                Read_Node (D, Source, Held, Result);
+            end if;
+        end if;
+
+        if Result = Ok then
+            Stage_Table (D, Held, Load_Of, Result);
+        end if;
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (D, Held);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    end Do_Load;
+
+    --  VarPackage's data half: the package of the size its operand says.
+    procedure Do_Var_Package (Op : Opcode; D : in out Data_State; Object : out Object_Index)
+        with Pre  => Data_Valid (D) and then Op in Var_Package_Op,
+             Post => Data_Valid (D) and then (if Result = Ok then Object /= No_Object)
+    is
+        Count : Word;
+        Done  : Boolean;
+    begin
+        Object := No_Object;
+        Take_Op (1, A);
+        To_Integer (D, A, Count, Result);
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (D, A);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+        if Result /= Ok then
+            return;
+        elsif Count > Word (Natural'Last) then
+            Result := No_Memory;
+            return;
+        end if;
+
+        Pool.Create_Package (D.Objects, Natural (Count), Object, Done);
+
+        if not Done or else Object = No_Object then
+            Result := No_Memory;
+        end if;
+    end Do_Var_Package;
+
     --  LoadTable (Signature, OEMID, OEMTableID, RootPath, ParameterPath,
     --  ParameterData), as ACPICA's AcpiExLoadTableOp checks it, in its
     --  order: an OEMID over 6 or an OEMTableID over 8 characters is
@@ -2085,54 +2166,16 @@ begin
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Load_Op =>
-            --  Load (Object, Target), as ACPICA's AcpiExLoadOp: Target must
-            --  hold an Integer (a name, or a Local or Arg); the
-            --  table is read from Object (Stage_Table) and its code runs; once
-            --  it has, Target is True. Load yields no value.
+            --  Load (Object, Target), as ACPICA's AcpiExLoadOp (Do_Load): the
+            --  table read from Object, its code runs; once it has, Target
+            --  is True. Load yields no value.
             declare
-                Target  : constant Value := Ops (2);
-                Path    : Text.Name_Path;
-                Source  : Node_Index;
-                Held    : Value := Uninitialized_Value;
-                Load_Of : Object_Index := No_Object;
+                Load_Of : Object_Index;
             begin
-                if not (case Target.Kind is
-                            when Name_Target =>
-                                Node_Of (D, Target) /= No_Node
-                                and then Names.Value_Of (D.Space, Node_Of (D, Target)).Kind = Integer_Kind,
-                            when Local_Slot | Arg_Slot =>
-                                Slot_Kind (Target) in Integer_Kind | Uninitialized,
-                            when others => False)
-                then
-                    Result := AML_Operand_Type;
-                else
-                    Path_Of (D, Ctx, Ops (1), Path, Result);
-
-                    if Result = Ok then
-                        Resolve (D, Ctx, Path, Source);
-
-                        if Source = No_Node then
-                            Result := Not_Found;
-                        else
-                            Read_Node (D, Source, Held, Result);
-                        end if;
-                    end if;
-
-                    if Result = Ok then
-                        Stage_Table (D, Held, Load_Of, Result);
-                    end if;
-
-                    pragma Warnings
-                        (GNATprove, Off, "* is set by * but not used after the call",
-                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Drop (D, Held);
-                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                end if;
+                Do_Load (Op, D, Load_Of);
 
                 if Result = Ok and then Load_Of /= No_Object then
                     --  The operator becomes the table's invocation in place.
-                    pragma Assert (Stack_Valid (C.Pending, C.Started, C.Pending_Top));   --  proof step
-                    pragma Assert (C.Started (C.Pending_Top) = 0);   --  proof step: above the frame's base
                     Replace_Top
                         (C.Pending, C.Started, C.Pending_Top,
                          (Kind      => Invocation,
@@ -2140,7 +2183,7 @@ begin
                           Needed    => 2,
                           Collected => 2,
                           Operands  => [1      => Truth (D, True),
-                                        2      => Target,
+                                        2      => Ops (2),
                                         others => Uninitialized_Value],
                           Built     => Load_Of,
                           Partner   => Names.Root,
@@ -2200,41 +2243,24 @@ begin
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Var_Package_Op =>
-            Take_Op (1, A);
-            To_Integer (D, A, Left, Result);
-
-            if Result = Ok and then Left > Word (Natural'Last) then
-                Result := No_Memory;
-            end if;
+            --  The package is made (Do_Var_Package); then the operator becomes
+            --  its builder in place, to collect the elements, like Package.
+            --  Its operands were moved to Ops, so it holds nothing to release,
+            --  and the stacks' shape does not change.
+            Do_Var_Package (Op, D, Object);
 
             if Result = Ok then
-                Pool.Create_Package (D.Objects, Natural (Left), Object, Done);
-
-                if Done then
-                    --  Now collect the elements, like Package: the operator
-                    --  becomes the package's builder in place. Its operands
-                    --  were moved to Ops, so it holds nothing to release, and
-                    --  the stacks' shape does not change.
-                    pragma Assert (Stack_Valid (C.Pending, C.Started, C.Pending_Top));   --  proof step
-                    pragma Assert (C.Started (C.Pending_Top) = 0);   --  proof step: above the frame's base
-                    Replace_Top
-                        (C.Pending, C.Started, C.Pending_Top,
-                         (Kind   => Package_Build,
-                          Op     => Var_Package_Op,
-                          Built  => Object,
-                          Extent => Extent,
-                          others => <>));
-                    pragma Warnings
-                        (GNATprove, Off, "* is set by * but not used after the call",
-                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Drop (D, A);
-                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                    pragma Assert (Valid (D, C));   --  proof step
-                    return;
-                end if;
-
-                Result := No_Memory;
+                Replace_Top
+                    (C.Pending, C.Started, C.Pending_Top,
+                     (Kind   => Package_Build,
+                      Op     => Var_Package_Op,
+                      Built  => Object,
+                      Extent => Extent,
+                      others => <>));
+                pragma Assert (Valid (D, C));   --  proof step
+                return;
             end if;
+
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when If_Op | While_Op =>

@@ -236,7 +236,7 @@ package body Formats is
         if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Count
           and then First <= From.Length and then Count <= From.Length - First
         then
-            Pool.Copy_Bytes (D.Objects.Bytes.Data, From, First, Payload (D, Item), 0, Count);
+            Copy_Into (D, From, First, Item, Count);
         end if;
     end Middle;
 

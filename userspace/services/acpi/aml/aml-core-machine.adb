@@ -438,6 +438,23 @@ package body AML.Core.Machine with SPARK_Mode is
     --  AcpiExConvertToString and the ACPI 6.5 operator definitions.
     ---------------------------------------------------------------------------
 
+    --  Copies Count bytes of From, from First, into the String or Buffer
+    --  Into, from its start. Only byte contents change, so the data stays
+    --  valid: proved here once, for every caller.
+    procedure Copy_Into
+        (D     : in out Data_State;
+         From  : Pool.Byte_Payload;
+         First : Natural;
+         Into  : Value;
+         Count : Natural)
+        with Pre  => Data_Valid (D) and then Is_Bytes (Into) and then Count <= Byte_Length (D, Into)
+                     and then First <= From.Length and then Count <= From.Length - First,
+             Post => Data_Valid (D)
+    is
+    begin
+        Pool.Copy_Bytes (D.Objects.Bytes.Data, From, First, Payload (D, Into), 0, Count);
+    end Copy_Into;
+
     package Formats is
 
         --  ToHexString (Integer): "0x" and hex digits, no leading zeros.
