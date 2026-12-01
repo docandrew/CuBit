@@ -9787,6 +9787,8 @@ acpi: stage devices ok count=
 acpi: stage registration ok
 acpi: PCI route PCI0 dev=31 INTA link=GSIA gsi=16 level high
 acpi: stage pci-routes ok routes=128 unresolved=0 dropped=0
+acpi: stage host-bridges ok roots=1 accepted=1
+devmgr: host-bridge root 1 snapshot COMPLETE
 acpi: SCI armed
 acpi-metrics-check: metrics reply well formed PASS
 acpi-metrics-check: phase complete PASS

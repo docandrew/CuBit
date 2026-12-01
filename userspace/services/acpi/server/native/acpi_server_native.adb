@@ -26,6 +26,10 @@ with ACPI_Server.Events;
 with ACPI_Server.Executions;
 with ACPI_Server.Interrupt_Routes;
 with ACPI_Server.Power_Sources;
+with ACPI_Server.Host_Bridges;
+with ACPI_Host_Bridge_Channel;
+with CuBit.Host_Bridge_Windows;
+with CuBit.Handles.Startup;
 with ACPI_Battery_Observation_Protocol;
 with ACPI_Cached_Battery_Codec;
 with ACPI_Cached_Battery_Dispatch;
@@ -786,7 +790,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     --  The loop.
     ---------------------------------------------------------------------------
 
-    type Phase is (Starting, Building, Routing, Arming, Serving);
+    type Phase is (Starting, Building, Routing, Bridging, Publishing, Arming, Serving);
 
     --  A name segment's four characters (trailing underscores kept).
     use type AML.Name_Segment;
@@ -797,6 +801,124 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         (Character'Val (Natural (Name mod Byte_Range)) & Character'Val (Natural (Name / Byte_Range mod Byte_Range))
          & Character'Val (Natural (Name / Byte_Range ** 2 mod Byte_Range))
          & Character'Val (Natural (Name / Byte_Range ** 3 mod Byte_Range)));
+
+    ---------------------------------------------------------------------------
+    --  Host-bridge windows to devmgr (its host-bridge consumer, over the
+    --  PCI-windows endpoint): a channel a root, in turn (devmgr keeps one:
+    --  a new open replaces the last), the root's snapshot published and its
+    --  receipt awaited, then closed.
+    ---------------------------------------------------------------------------
+
+    package HB  renames ACPI_Server.Host_Bridges;
+    package HBC renames ACPI_Host_Bridge_Channel;
+
+    type Bridge_Sessions is array (HB.Root_Index) of HBC.Session;
+
+    Sessions        : Bridge_Sessions;
+    Bridge_Current  : Natural := 0;   --  0: not begun
+    Bridge_Accepted : Natural := 0;
+    Bridge_Deadline_Ms : constant := 2_000;
+    Bridge_Connector   : constant Unsigned_16 := 0;
+
+    --  One step of the publication; Finished once every root is done.
+    procedure Publish_Bridges (Finished : out Boolean) is
+        use type HBC.Phase;
+        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Pci_Windows;
+        Now      : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+        Done     : Boolean;
+    begin
+        Finished := False;
+
+        if Bridge_Current = 0 then
+            if HB.Count = 0 or else not Endpoint.Present then
+                Log.Info ("acpi: stage host-bridges ok roots=" & Image (HB.Count) & " published=0"
+                          & (if Endpoint.Present then "" else " (no pci-windows endpoint)"));
+                Finished := True;
+                return;
+            end if;
+
+            Bridge_Current := 1;
+        end if;
+
+        if Bridge_Current > HB.Count then
+            Log.Info ("acpi: stage host-bridges ok roots=" & Image (HB.Count) & " accepted="
+                      & Image (Bridge_Accepted));
+            Finished := True;
+            return;
+        end if;
+
+        declare
+            I      : constant HB.Root_Index := Bridge_Current;
+            IO     : HBC.Session renames Sessions (I);
+            Report : constant HBC.Report := HBC.Observe (IO);
+            Next   : Boolean := False;
+        begin
+            case Report.Stage is
+                when HBC.Not_Started =>
+                    declare
+                        Items  : HBC.W.Rows (1 .. HB.Rows_Of (I));
+                        Source : HBC.S.Bytes (1 .. HB.Source_Of (I));
+                        Peer   : constant CuBit.Process_IDs.Process_ID :=
+                            CuBit.Process_IDs.From_Word (CuBit.Handles.IPC.Describe (Endpoint.Value).Object);
+                        Token  : constant Unsigned_64 := Unsigned_64 (I) * 2;
+                    begin
+                        for R in Items'Range loop
+                            Items (R) := HB.Row (I, R);
+                        end loop;
+
+                        for B in Source'Range loop
+                            Source (B) := HB.Source_Byte (I, B);
+                        end loop;
+
+                        HBC.Begin_Open
+                            (IO, Endpoint.Value, Peer, CuBit.Host_Bridge_Windows.Element, Bridge_Connector,
+                             Open_Token => Token + 1, Data_Token => Token + 2, Deadline => Now + Bridge_Deadline_Ms,
+                             Now => Now, Info => HB.Header (I), Items => Items, Source => Source,
+                             Submitted => Done);
+
+                        if not Done then
+                            Log.Warning ("acpi: host-bridge root" & I'Image & " not opened: "
+                                         & HBC.Observe (IO).Why'Image);
+                            Next := True;
+                        end if;
+                    end;
+
+                when HBC.Ready =>
+                    HBC.Publish (IO, Now, Done);
+
+                    if not Done then
+                        Log.Warning ("acpi: host-bridge root" & I'Image & " not published: "
+                                     & HBC.Observe (IO).Why'Image);
+                        Next := True;
+                    end if;
+
+                when HBC.Awaiting_Receipt =>
+                    HBC.Poll (IO);
+                    HBC.Note_Time (IO, Now);
+
+                    if HBC.Observe (IO).Expired then
+                        Log.Warning ("acpi: host-bridge root" & I'Image & " receipt not in time");
+                        Next := True;
+                    end if;
+
+                when HBC.Receipt_Known =>
+                    if Report.Peer_Accepted then
+                        Bridge_Accepted := Bridge_Accepted + 1;
+                    end if;
+
+                    Log.Info ("acpi: host-bridge root" & I'Image & " " & Report.Acceptance'Image);
+                    HBC.Close (IO, Done);
+                    Next := True;
+
+                when HBC.Opening | HBC.Closed | HBC.Setup_Refused =>
+                    Next := True;
+            end case;
+
+            if Next then
+                Bridge_Current := Bridge_Current + 1;
+            end if;
+        end;
+    end Publish_Bridges;
 
     --  The PCI interrupt routes (_PIC (1), _PRT, link devices): each, then
     --  the stage's line.
@@ -930,6 +1052,21 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
 
                     if Finished then
                         Log_Routes;
+                        ACPI_Server.Host_Bridges.Start;
+                        Now_Phase := Bridging;
+                    end if;
+
+                when Bridging =>
+                    ACPI_Server.Host_Bridges.Advance (Finished);
+
+                    if Finished then
+                        Now_Phase := Publishing;
+                    end if;
+
+                when Publishing =>
+                    Publish_Bridges (Finished);
+
+                    if Finished then
                         Now_Phase := Arming;
                     end if;
 
