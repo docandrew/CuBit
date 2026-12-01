@@ -8136,7 +8136,7 @@ capability-test: receive into a unmapped address refused PASS
 capability-test: the refused message was kept (unmapped) PASS
 capability-test: call from a unmapped address refused PASS
 capability-test: completions into a unmapped address refused PASS
-capability-test: retired WRITE rejected PASS
+capability-test: out-of-range syscall rejected PASS
 capability-test: all tests passed
 "
         if ! grep -qF 'TEST: PASS network-authority' "$SERIAL_LOG"; then
@@ -11428,7 +11428,7 @@ procmgr: init spawn failed: bad-segment.app
 procmgr: init spawn failed: bad-stack.app
 procmgr: init spawn failed: overlap.app
 
-capability-test: retired SBRK rejected PASS
+capability-test: zero syscall rejected PASS
 capability-test: owned-region wrapping request rejected PASS
 capability-test: owned-region oversized request rejected PASS
 capability-test: owned-region usable after rejected requests PASS
@@ -11470,7 +11470,7 @@ capability-test: authorityless capability submit rejected PASS
 capability-test: kernel-only message flags refused PASS
 capability-test: protocol flags delivered unchanged PASS
 capability-test: authorityless capability call rejected PASS
-capability-test: retired WRITE rejected PASS
+capability-test: out-of-range syscall rejected PASS
 capability-test: retired mint, delegate and restore calls rejected PASS
 capability-test: mint denial leaves the old slot number empty PASS
 capability-test: no offer taken without a call to answer PASS

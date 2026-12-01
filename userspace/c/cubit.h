@@ -48,17 +48,17 @@ typedef long                ssize_t;
 #include "cubit_handles.h"
 
 /*---------------------------------------------------------------------------
- * Syscall Numbers
+ * Syscall Numbers (contiguous 1 .. 14; 0 is invalid)
  *---------------------------------------------------------------------------*/
-#define SYSCALL_EXIT            0
-/* SYSCALL_SBRK (8) removed in S4b.2; SYSCALL_WRITE (12) removed in S4b.3. */
-
-/* Waiting: WAIT_ONE (150) / WAKE (151) (Notification_ABI). */
+#define SYSCALL_CALL            1
+#define SYSCALL_SEND            2
+#define SYSCALL_REPLY_RECV      3
+/* Waiting: WAIT_ONE (4) / WAKE (5) (Notification_ABI). */
 #define CUBIT_WAIT_NOW          0u
 #define CUBIT_WAIT_NOTHING      UINT64_MAX
 
-/* Time */
-#define SYSCALL_YIELD           118
+#define SYSCALL_EXIT            7
+#define SYSCALL_YIELD           8
 
 /* The meetings at an endpoint (IPC revision 2, S2; shared/capabilities/
  * endpoint_abi.ads). CALL: a0 the handle, a1 the message, a2 a
@@ -66,9 +66,6 @@ typedef long                ssize_t;
  * REPLY_RECV: a0 whom the reply answers, a1 the reply, a2 its list, a3
  * where the next request goes, a4 the receive's list, a5 the deadline, a6
  * the flags (CUBIT_REPLY_RECV_*). */
-#define SYSCALL_CALL            152
-#define SYSCALL_SEND            153
-#define SYSCALL_REPLY_RECV      155
 #define CUBIT_REPLY_RECV_NO_REPLY      0u
 #define CUBIT_REPLY_RECV_REPLY_CURRENT 1u
 #define CUBIT_REPLY_RECV_SAVE_CURRENT  2u

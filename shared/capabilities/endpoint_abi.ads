@@ -61,10 +61,9 @@ with Interfaces; use Interfaces;
 
 package Endpoint_ABI with Pure, SPARK_Mode is
 
-   Call_Number       : constant := 152;
-   Send_Number       : constant := 153;
-   --  154 (old PID-based ReplyRecv) retired in IPC revision 2, E7b.
-   Reply_Recv_Number : constant := 155;
+   Call_Number       : constant := 1;
+   Send_Number       : constant := 2;
+   Reply_Recv_Number : constant := 3;
 
    Now     : constant Unsigned_64 := 0;
    Forever : constant Unsigned_64 := Unsigned_64'Last;

@@ -15,10 +15,11 @@ with Capability_ABI;
 
 package CuBit.Messages is
 
-   --  Syscall Numbers
+   --  Syscall Numbers (contiguous 1 .. 14; 0 is invalid)
 
-   SYSCALL_EXIT            : constant Unsigned_64 := 0;
-   --  8 (SYSCALL_SBRK) removed in S4b.2; 12 (SYSCALL_WRITE) removed in S4b.3.
+   SYSCALL_EXIT            : constant Unsigned_64 := 7;
+   --  Give the CPU to any other ready thread and run again when next picked.
+   SYSCALL_YIELD           : constant Unsigned_64 := 8;
    --  Owned memory, one region API (kernel Process.Owned_Memory, ABI-002);
    --  CuBit.Owned_Reservations wraps these. Reserve: arg0 page-aligned
    --  bytes (up to 2 GiB), arg1 alignment (0: a page); the base, or zero.
@@ -27,17 +28,15 @@ package CuBit.Messages is
    --  zero, or Last. Release: arg0 base, arg1 exact capacity; zero, or
    --  Last. A release also gives back a read-only boot-image view range.
    --  Existing grant acquisitions retain their backing until returned.
-   SYSCALL_RESERVE_OWNED_REGION : constant Unsigned_64 := 146;
-   SYSCALL_CHANGE_OWNED_RANGE   : constant Unsigned_64 := 147;
-   SYSCALL_RELEASE_OWNED_REGION : constant Unsigned_64 := 148;
-   --  Give the CPU to any other ready thread and run again when next picked.
-   SYSCALL_YIELD           : constant Unsigned_64 := 118;
+   SYSCALL_RESERVE_OWNED_REGION : constant Unsigned_64 := 11;
+   SYSCALL_CHANGE_OWNED_RANGE   : constant Unsigned_64 := 12;
+   SYSCALL_RELEASE_OWNED_REGION : constant Unsigned_64 := 13;
 
    --  Every system call that takes or returns a capability handle is
    --  reached through CuBit.Handles and its children (CAP-002): their
    --  numbers are not here, so no program can pass a number for a handle.
 
-   SYSCALL_SET_LATENCY_CONTRACT : constant Unsigned_64 := 81;
+   SYSCALL_SET_LATENCY_CONTRACT : constant Unsigned_64 := 14;
 
    type Activity_Result is (Work_Available, Deadline_Reached, Unavailable);
    --  Readiness hint only: drain typed queues separately.

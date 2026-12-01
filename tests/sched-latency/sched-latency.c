@@ -752,7 +752,7 @@ static void run_wake(struct result *r)
 /* With a deadline (docs/ipc-fastpath.md, "Call deadlines"): none here. */
 /* CALL (IPC revision 2, S2; shared/capabilities/endpoint_abi.ads): the
  * handle, the message, a Transfer_List (0), the deadline. */
-#define SYSCALL_CALL 152
+#define SYSCALL_CALL 1
 #define WAIT_FOREVER (~0ul)
 #define OP_BENCH_ECHO 0x0910
 #define REPLY_OK 0xF000

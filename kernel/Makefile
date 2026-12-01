@@ -1489,7 +1489,7 @@ ccl-test-native:
 # user runtime, ccl-manifest, or the Nix flake changes (never ship a stale .app).
 RUST_CORE_INPUTS := $(shell find ../userspace/rust ../userspace/allocator -type d \
 	\( -name 'build*' -o -name target \) -prune -o -type f -print) \
-	../userspace/c/link.ld $(HOST_TOOL_INPUTS)
+	../userspace/c/link.ld ../userspace/runtime/start/cubit_start.S $(HOST_TOOL_INPUTS)
 rust-probe: isodir/boot/rust-probe.app isodir/boot/rust-probe-denied.app isodir/boot/rust-probe-mismatch.app
 build/gate/rust-probe.stamp: $(RUST_CORE_INPUTS) build/gate/ccl-manifest.stamp build/gate/user_runtime.stamp | ccl-manifest user_runtime
 	$(MAKE) -C ../userspace/rust
@@ -2252,9 +2252,9 @@ $(foreach app,$(DEBUG_KERNEL_APPS),$(eval $(call ccl_program,../userspace/apps/$
 # The debugger preview's Rust target and the engine's native Rust check,
 # headless --test debug-engine-rs.
 .PHONY : debug-demo-rs debug-engine-rs-check
-DEBUG_DEMO_RS_INPUTS := $(shell find ../userspace/apps/debug-demo-rs ../userspace/rust/std ../userspace/rust/cubit -type d \
+DEBUG_DEMO_RS_INPUTS := $(shell find ../userspace/apps/debug-demo-rs ../userspace/lib/debug/stub-rs ../userspace/rust/std ../userspace/rust/cubit -type d \
 	\( -name 'build*' -o -name target \) -prune -o -type f -print) \
-	../userspace/c/link.ld $(HOST_TOOL_INPUTS)
+	../userspace/c/link.ld ../userspace/runtime/start/cubit_start.S $(HOST_TOOL_INPUTS)
 debug-demo-rs: isodir/boot/debug-demo-rs.app
 build/gate/debug-demo-rs.stamp: $(DEBUG_DEMO_RS_INPUTS) build/gate/ccl-manifest.stamp build/gate/user_runtime.stamp | ccl-manifest user_runtime
 	bash ../userspace/apps/debug-demo-rs/build.sh
@@ -3105,7 +3105,8 @@ $(eval $(call ccl_program,../userspace/apps/shell,shell.app,))
 # BLD-001 interim: its script (gprbuild, the Turso crate, cargo, ld) runs
 # only when one of its sources, the Rust std port or a shared input changed.
 config-storage: build/gpr/config-storage.stamp
-build/gpr/config-storage.stamp: $(GPR_STEP_INPUTS) $(shell find ../userspace/services/config-storage \
+build/gpr/config-storage.stamp: $(GPR_STEP_INPUTS) ../userspace/runtime/start/cubit_start.S \
+		$(shell find ../userspace/services/config-storage ../userspace/rust/cubit \
 		../tests/config-turso/native ../userspace/rust/std -type d \( -name 'build*' -o -name target \) -prune \
 		-o -type f -print) | user_runtime ccl-manifest
 	bash ../userspace/services/config-storage/build.sh

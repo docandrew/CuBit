@@ -33,9 +33,9 @@
     # The table is padded to a word.
     .set CUBIT_WORD_BYTES, 8
 
-    # IPC revision 2 (M3) bootstrap envelope constants.
-    .set CUBIT_SYSCALL_CALL_ENDPOINT, 152
-    .set CUBIT_SYSCALL_REPLY_RECV, 155
+    # IPC revision 2 (M3) bootstrap envelope constants (contiguous 1..14 ABI).
+    .set CUBIT_SYSCALL_CALL_ENDPOINT, 1
+    .set CUBIT_SYSCALL_REPLY_RECV, 3
     .set CUBIT_ENVELOPE_LABEL, 0x1321
     .set CUBIT_MO_MAP_LABEL, 0x1003
     .set CUBIT_MO_ADOPT_LABEL, 0x1006

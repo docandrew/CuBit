@@ -79,8 +79,8 @@ with Interfaces; use Interfaces;
 
 package Notification_ABI with Pure, SPARK_Mode is
 
-   Wait_System_Call : constant := 150;
-   Wake_System_Call : constant := 151;
+   Wait_System_Call : constant := 4;
+   Wake_System_Call : constant := 5;
 
    --  Wait's and Wake's Kind (arg0).
    Notification      : constant Unsigned_64 := 1;

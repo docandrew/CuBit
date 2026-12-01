@@ -195,7 +195,7 @@ impl Table {
     fn resolve_bootstrap(&mut self) -> Option<()> {
         const PENDING_GEN: u64 = 0xFFFF_FFFE;
         const BOOTSTRAP_LABEL: u32 = 0x1320;
-        const SYSCALL_REPLY_RECV: u64 = 155;
+        const SYSCALL_REPLY_RECV: u64 = 3;
         const NO_REPLY: u64 = 0;
         const REPLY_CURRENT: u64 = 1;
         const NOTIFICATION_WOKEN: u64 = u64::MAX - 4;

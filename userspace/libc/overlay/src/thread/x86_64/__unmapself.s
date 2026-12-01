@@ -29,9 +29,9 @@ __unmapself:
 1:	add $8,%rsp
 	pop %rsi
 	pop %rdi
-	mov $148,%eax            /* RELEASE_OWNED_REGION(base, bytes) */
+	mov $13,%eax             /* RELEASE_OWNED_REGION(base, bytes) */
 	syscall
-	mov $91,%eax             /* THREAD_EXIT */
+	mov $10,%eax             /* THREAD_EXIT */
 	syscall
 	ud2
 .size __unmapself,.-__unmapself

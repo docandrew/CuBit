@@ -23,7 +23,7 @@ with CuBit.Messages; use CuBit.Messages;
 --     vector 3 (a user INT3 is a #BP, not a #GP).
 procedure Main is
    use ASCII;
-   Syscall_Yield : constant Unsigned_64 := 118;
+   Syscall_Yield : constant Unsigned_64 := CuBit.Messages.SYSCALL_YIELD;
    Attempts      : constant := 32;
 
    Selector : aliased Unsigned_16 := 0 with Volatile;

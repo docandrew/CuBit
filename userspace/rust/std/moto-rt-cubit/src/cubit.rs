@@ -85,20 +85,20 @@ pub extern "C" fn cubit_rust_runtime_start() {
     ensure_installed();
 }
 
-// --- syscalls ---------------------------------------------------------------
+// --- syscalls (contiguous 1 .. 14 ABI; 0 is invalid) -----------------------
 
-const SYS_EXIT: u64 = 0;
-const SYS_THREAD_CREATE: u64 = 90;
-const SYS_THREAD_EXIT: u64 = 91;
-const SYS_RESERVE_OWNED_REGION: u64 = 146;
-const SYS_CHANGE_OWNED_RANGE: u64 = 147;
-const SYS_RELEASE_OWNED_REGION: u64 = 148;
+const SYS_WAIT_ONE: u64 = 4;
+const SYS_WAKE: u64 = 5;
+const SYS_EXIT: u64 = 7;
+const SYS_THREAD_CREATE: u64 = 9;
+const SYS_THREAD_EXIT: u64 = 10;
+const SYS_RESERVE_OWNED_REGION: u64 = 11;
+const SYS_CHANGE_OWNED_RANGE: u64 = 12;
+const SYS_RELEASE_OWNED_REGION: u64 = 13;
 const OWNED_OP_COMMIT: u64 = 0;
 // IPC revision 2 (shared/capabilities/notification_abi.ads): Wait on one
 // object and Wake it; futexes are words of the process's own memory, in its
 // private table (Private_Word), with microsecond deadlines.
-const SYS_WAIT_ONE: u64 = 150;
-const SYS_WAKE: u64 = 151;
 const PRIVATE_WORD: u64 = 2;
 
 const FUTEX_TIMED_OUT: u64 = 2;

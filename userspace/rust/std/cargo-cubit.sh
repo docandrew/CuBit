@@ -11,6 +11,7 @@ rust_source="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
 test -f "$rust_source/Cargo.lock"
 key=$({ printf '%s\n' "$rust_source"
         cat "$std_dir/prepare-std.py"
+        cat "$std_dir/../../runtime/start/cubit_start.S"
         find "$std_dir/moto-rt-cubit" -type f -name '*.rs' -o -name Cargo.toml -type f |
             sort | xargs cat; } | sha256sum | cut -c1-20)
 prepared=$(realpath -m "$std_dir/../build/std-src-$key")

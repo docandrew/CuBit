@@ -101,7 +101,7 @@ procedure Main is
    Word_Offset   : constant := 16#900#;
    Marker        : constant Unsigned_64 := 16#4B52_414D_4B47_4244#;   --  "DBGKMARK"
    Futex_Value   : constant := 16#2A#;
-   Wait_Call     : constant := 150;   --  Notification_ABI.Wait_System_Call
+   Wait_Call     : constant := 4;     --  Notification_ABI.Wait_System_Call
    Futex_Form    : constant := 2;     --  Notification_ABI.Private_Word
    After_Syscall : constant := 92;    --  the JMP after the SYSCALL
 

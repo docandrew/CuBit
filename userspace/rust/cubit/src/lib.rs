@@ -21,20 +21,18 @@ pub mod thread;
 
 #[repr(u64)]
 enum Syscall {
-    Exit = 0,
-    /// Endpoint_ABI.Call_Number (IPC revision 2, S2): meet the endpoint's
-    /// receiver, wait for the reply.
-    Call = 152,
-    ThreadCreate = 90,
-    ThreadExit = 91,
+    /// Endpoint_ABI.Call_Number (IPC revision 2, contiguous 1..14 ABI).
+    Call = 1,
+    /// Notification_ABI (Wait on one object, Wake it).
+    WaitOne = 4,
+    Wake = 5,
+    Exit = 7,
+    ThreadCreate = 9,
+    ThreadExit = 10,
     /// Owned memory (Process.Owned_Memory, ABI-002).
-    ReserveOwnedRegion = 146,
-    ChangeOwnedRange = 147,
-    ReleaseOwnedRegion = 148,
-    /// IPC revision 2 (shared/capabilities/notification_abi.ads): Wait on
-    /// one object, Wake it.
-    WaitOne = 150,
-    Wake = 151,
+    ReserveOwnedRegion = 11,
+    ChangeOwnedRange = 12,
+    ReleaseOwnedRegion = 13,
 }
 
 /// Debug text, through the Ada run time the program links (feature

@@ -14,18 +14,15 @@ with Notification_ABI;
 private package CuBit.Handles.Kernel is
 
    --  Call numbers of every system call that takes or returns a handle
-   --  (kernel Syscall.SyscallNumber). Nothing outside this hierarchy names
-   --  them: a program reaches them only through typed handles.
-   --  60 (Spawn), 70 (Map_Device), 74 (Allocate_DMA), 76 (Map_Into) removed in S4b.4.
-   Set_Latency_Contract        : constant Unsigned_64 := 81;
-   Close_Handle                : constant Unsigned_64 := 137;
-   --  IPC revision 2 (Notification_ABI): Wait on one object, Wake it.
-   Wait_One                    : constant Unsigned_64 := Notification_ABI.Wait_System_Call;
-   Wake                        : constant Unsigned_64 := Notification_ABI.Wake_System_Call;
-   --  The meetings at an endpoint (IPC revision 2, S2; Endpoint_ABI).
+   --  (kernel Syscall.SyscallNumber, contiguous 1 .. 14). Nothing outside
+   --  this hierarchy names them: a program reaches them only through typed handles.
    Call_Endpoint               : constant Unsigned_64 := Endpoint_ABI.Call_Number;
    Send_Endpoint               : constant Unsigned_64 := Endpoint_ABI.Send_Number;
    Reply_Recv                  : constant Unsigned_64 := Endpoint_ABI.Reply_Recv_Number;
+   Wait_One                    : constant Unsigned_64 := Notification_ABI.Wait_System_Call;
+   Wake                        : constant Unsigned_64 := Notification_ABI.Wake_System_Call;
+   Close_Handle                : constant Unsigned_64 := 6;
+   Set_Latency_Contract        : constant Unsigned_64 := 14;
 
    --  One system call with up to seven arguments (the seventh in R12, as
    --  the kernel's entry takes it).

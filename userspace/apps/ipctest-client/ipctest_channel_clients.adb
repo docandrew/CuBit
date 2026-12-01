@@ -15,9 +15,9 @@ package body IPCtest_Channel_Clients is
    package KC renames CuBit.Kernel_Calls;
    use type Clients.Submit_Result, Clients.Wait_Outcome;
 
-   --  Kernel thread calls (docs/threads.md; kernel Syscall.SyscallNumber).
-   Thread_Create : constant := 90;
-   Thread_Exit   : constant := 91;
+   --  Kernel thread calls (docs/threads.md; CuBit.Kernel_ABI).
+   Thread_Create : constant Unsigned_64 := KA.Thread_Create;
+   Thread_Exit   : constant Unsigned_64 := KA.Thread_Exit;
    Stack_Size    : constant := 64 * 1024;
    Phase_Ms      : constant := 30_000;
    Create_Failed : constant Unsigned_64 := Unsigned_64'Last;

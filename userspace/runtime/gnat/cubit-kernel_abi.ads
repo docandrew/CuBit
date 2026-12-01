@@ -20,37 +20,31 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
 
    subtype System_Call is Unsigned_64;
 
-   Exit_Process                 : constant System_Call := 0;
-   --  8 (SYSCALL_SBRK) removed in S4b.2; 12 (SYSCALL_WRITE) removed in S4b.3.
-   --  The meetings at an endpoint (IPC revision 2, S2; Endpoint_ABI). CALL:
-   --  arg0 the handle, arg1 the Message, arg2 a Transfer_List or 0, arg3
-   --  the deadline (microseconds on CuBit.Monotonic's clock; Forever,
-   --  spelled out, for none). REPLY_RECV: answer and receive.
+   --  Contiguous 1 .. 14 kernel ABI (0 is invalid).
+   --  1 .. 6: IPC
    Call_Endpoint                : constant System_Call := Endpoint_ABI.Call_Number;
    Reply_Recv                   : constant System_Call := Endpoint_ABI.Reply_Recv_Number;
-   --  42 (Submit_Via_Endpoint_Capability) retired in E6;
-   --  102, 103, 106, 108..112, 122 (shared-memory grants) retired in M2.
-   --  Entry, stack pointer, argument (RDI), FS base, exit word.
-   Thread_Create                : constant System_Call := 90;
-   Thread_Exit                  : constant System_Call := 91;
-   --  93 (FUTEX_WAKE) retired in E5; 149 (WAIT) retired in E9.
-   --  IPC revision 2 (Notification_ABI): Wait on one object (notification,
-   --  private futex word, timer, or endpoint activity) and Wake it.
    Wait_One                     : constant System_Call := Notification_ABI.Wait_System_Call;
    Wake                         : constant System_Call := Notification_ABI.Wake_System_Call;
-   Close_Handle                 : constant System_Call := 137;
+   Close_Handle                 : constant System_Call := 6;
 
-   Yield                        : constant System_Call := 118;
-   --  Owned memory, one region API (kernel Process.Owned_Memory, ABI-002;
-   --  CuBit.Owned_Reservations wraps it). Reserve_Owned_Region (bytes,
+   --  7 .. 10: Process & Thread Lifecycle
+   Exit_Process                 : constant System_Call := 7;
+   Yield                        : constant System_Call := 8;
+   --  Entry, stack pointer, argument (RDI), FS base, exit word.
+   Thread_Create                : constant System_Call := 9;
+   Thread_Exit                  : constant System_Call := 10;
+
+   --  11 .. 13: Owned memory, one region API (kernel Process.Owned_Memory,
+   --  ABI-002; CuBit.Owned_Reservations wraps it). Reserve_Owned_Region (bytes,
    --  alignment): page-aligned capacity, no RAM; the base is a multiple of
    --  the alignment (0: a page; else a power of two up to 1 GiB), or 0.
    --  Change_Owned_Range (address, bytes, Owned_Range_Operation): one
    --  operation on a page range of one region; 0, or Failed.
    --  Release_Owned_Region (base, bytes): the exact region; 0, or Failed.
-   Reserve_Owned_Region         : constant System_Call := 146;
-   Change_Owned_Range           : constant System_Call := 147;
-   Release_Owned_Region         : constant System_Call := 148;
+   Reserve_Owned_Region         : constant System_Call := 11;
+   Change_Owned_Range           : constant System_Call := 12;
+   Release_Owned_Region         : constant System_Call := 13;
    --  CHANGE_OWNED_RANGE's operation; the wire value is the position
    --  (kernel Owned_Reservation_Policy.Range_Operation). Commit: fresh zero
    --  pages, read/write, over a range with no committed page. Decommit:

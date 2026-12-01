@@ -63,33 +63,38 @@ package body Syscall is
     --
     -- The hardware ABI accepts an arbitrary 64-bit value from userspace. Do
     -- not apply Enum_Val or an unchecked conversion to that untrusted value:
-    -- only explicitly represented operations enter the typed dispatcher.
+    -- a single range check against the contiguous 1 .. 14 lookup table gates
+    -- entry to the typed dispatcher (0 is invalid).
     ---------------------------------------------------------------------------
+    type Syscall_Lookup is array (Unsigned_64 range 1 .. 14) of SyscallNumber;
+    Decode_Table : constant Syscall_Lookup :=
+        (Endpoint_ABI.Call_Number         => SYSCALL_CALL,
+         Endpoint_ABI.Send_Number         => SYSCALL_SEND,
+         Endpoint_ABI.Reply_Recv_Number   => SYSCALL_REPLY_RECV,
+         Notification_ABI.Wait_System_Call => SYSCALL_WAIT_ONE,
+         Notification_ABI.Wake_System_Call => SYSCALL_WAKE,
+         6  => SYSCALL_CLOSE_HANDLE,
+         7  => SYSCALL_EXIT,
+         8  => SYSCALL_YIELD,
+         9  => SYSCALL_THREAD_CREATE,
+         10 => SYSCALL_THREAD_EXIT,
+         11 => SYSCALL_RESERVE_OWNED_REGION,
+         12 => SYSCALL_CHANGE_OWNED_RANGE,
+         13 => SYSCALL_RELEASE_OWNED_REGION,
+         14 => SYSCALL_SET_LATENCY_CONTRACT);
+
     procedure decodeSyscall (raw    : in Unsigned_64;
                              number : out SyscallNumber;
                              valid  : out Boolean) with SPARK_Mode => On
     is
     begin
-        valid := True;
-        case raw is
-            when 0    => number := SYSCALL_EXIT;
-            when 146  => number := SYSCALL_RESERVE_OWNED_REGION;
-            when 147  => number := SYSCALL_CHANGE_OWNED_RANGE;
-            when 148  => number := SYSCALL_RELEASE_OWNED_REGION;
-            when 118  => number := SYSCALL_YIELD;
-            when 137  => number := SYSCALL_CLOSE_HANDLE;
-            when Notification_ABI.Wait_System_Call => number := SYSCALL_WAIT_ONE;
-            when Notification_ABI.Wake_System_Call => number := SYSCALL_WAKE;
-            when Endpoint_ABI.Call_Number => number := SYSCALL_CALL;
-            when Endpoint_ABI.Send_Number => number := SYSCALL_SEND;
-            when Endpoint_ABI.Reply_Recv_Number => number := SYSCALL_REPLY_RECV;
-            when 81   => number := SYSCALL_SET_LATENCY_CONTRACT;
-            when 90   => number := SYSCALL_THREAD_CREATE;
-            when 91   => number := SYSCALL_THREAD_EXIT;
-            when others =>
-                number := SYSCALL_EXIT;
-                valid := False;
-        end case;
+        if raw in Decode_Table'Range then
+            number := Decode_Table (raw);
+            valid := True;
+        else
+            number := SYSCALL_EXIT;
+            valid := False;
+        end if;
     end decodeSyscall;
 
 

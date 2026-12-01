@@ -52,11 +52,9 @@ PER_CPU_STACK_SIZE      equ (STACK_TOP - STACK_BOTTOM) / MAX_CPUS
 ; Make sure this matches s-parame.ads in the runtime
 SEC_STACK_SIZE          equ 2048
 
-; Syscall numbers (rax) - make sure this matches syscall.ads
-SYSCALL_EXIT            equ 0
-; SYSCALL_SBRK (8) removed in S4b.2.
-; SYSCALL_WRITE (12) removed in S4b.3.
-SYSCALL_SET_LATENCY_CONTRACT equ 81
+; Syscall numbers (rax) - make sure this matches syscall.ads (contiguous 1..14)
+SYSCALL_EXIT            equ 7
+SYSCALL_SET_LATENCY_CONTRACT equ 14
 
 ; Useful constants for init.asm
 STDIN                   equ 0

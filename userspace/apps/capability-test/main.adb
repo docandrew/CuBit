@@ -66,13 +66,14 @@ procedure Main is
    Retired_Delegate_Endpoint : constant Unsigned_64 := 121;
    Retired_Restore_Reply     : constant Unsigned_64 := 136;
    Retired_Wait              : constant Unsigned_64 := 149;
-   --  The calls IPC revision 2 removed (tests/removed-abi/removed-calls.txt):
-   --  unknown numbers now.
+   --  Under the contiguous 1 .. 14 ABI, 0 and every number >= 15 (including
+   --  all retired and formerly sparse syscall numbers) are unknown.
    type Removed_Call_List is array (Positive range <>) of Unsigned_64;
    Removed_Sync_Calls : constant Removed_Call_List :=
-     [7, 8, 12, 18, 29, 30, 31, 32, 33, 36, 37, 48, 51, 52, 60, 70,
-      73, 74, 75, 76, 84, 102, 103, 106, 108, 109, 110, 111, 112, 122,
-      126, 128, 129, 130, 131, 132, 135, 138, 139, 140, 143, 149, 154,
+     [0, 15, 18, 19, 29, 30, 31, 32, 33, 36, 37, 42, 48, 51, 52, 60, 70,
+      73, 74, 75, 76, 81, 84, 90, 91, 93, 102, 103, 106, 108, 109, 110,
+      111, 112, 118, 122, 126, 128, 129, 130, 131, 132, 135, 137, 138,
+      139, 140, 143, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155,
       2000];
    --  Every number a slot was once written as (the old 64-entry table).
    Old_Slot_Count : constant := 64;
@@ -212,12 +213,12 @@ procedure Main is
    end Check_Endpoint_Creation;
 
    procedure Check_Heap_Admission is
-      Retired_Sbrk : constant Unsigned_64 := 8;
+      Zero_Syscall : constant Unsigned_64 := 0;
       Allocation : Unsigned_64;
       Zeroed : Boolean := True;
       type Page_Bytes is array (Natural range 0 .. 8191) of Unsigned_8;
    begin
-      Check (syscall (Retired_Sbrk, 0) = ABI.No_Such_Call, "retired SBRK rejected");
+      Check (syscall (Zero_Syscall, 0) = ABI.No_Such_Call, "zero syscall rejected");
       Check (CuBit.Owned_Reservations.Reserve (Unsigned_64'Last) = 0,
              "owned-region wrapping request rejected");
       for Attempt in 1 .. 2 loop
@@ -586,10 +587,10 @@ begin
                 "completions into a " & Name (P) & " address refused");
       end loop;
       declare
-         Retired_Write : constant Unsigned_64 := 12;
+         Past_Last_Syscall : constant Unsigned_64 := 15;
       begin
-         Check (syscall (Retired_Write, 1, Kernel_Address, 64) = ABI.No_Such_Call,
-                "retired WRITE rejected");
+         Check (syscall (Past_Last_Syscall, 1, Kernel_Address, 64) = ABI.No_Such_Call,
+                "out-of-range syscall rejected");
       end;
    end;
 

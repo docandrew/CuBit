@@ -78,14 +78,13 @@ use protocol as p;
 /// Notification_ABI, CuBit.Messages): the numbers and forms the Ada stub uses.
 mod sys {
     use core::arch::asm;
-    pub const EXIT: u64 = 0;
-    /// IPC revision 2 (Notification_ABI): Wait on one object and Wake it.
-    pub const WAIT_ONE: u64 = 150;
-    pub const WAKE: u64 = 151;
-    /// Endpoint_ABI.Call_Number and Reply_Recv_Number (IPC revision 2, E7b).
-    pub const CALL: u64 = 152;
-    pub const REPLY_RECV: u64 = 155;
-    pub const CLOSE_HANDLE: u64 = 64;
+    /// Contiguous 1 .. 14 kernel ABI (0 is invalid).
+    pub const CALL: u64 = 1;
+    pub const REPLY_RECV: u64 = 3;
+    pub const WAIT_ONE: u64 = 4;
+    pub const WAKE: u64 = 5;
+    pub const CLOSE_HANDLE: u64 = 6;
+    pub const EXIT: u64 = 7;
     pub const NO_REPLY: u64 = 0;
     pub const REPLY_CURRENT: u64 = 1;
     /// Memory_Object_ABI labels and rights.
@@ -95,7 +94,6 @@ mod sys {
     pub const RIGHT_READ: u64 = 1;
     pub const RIGHT_GRANT: u64 = 8;
     pub const COPY_HANDLE: u64 = 4;
-    pub const WAIT: u64 = 149;
     pub const PUBLISH_ROLE_LABEL: u32 = 0x1315;
     pub const PRIVATE_WORD: u64 = 2; // Notification_ABI.Private_Word
     pub const FOREVER: u64 = u64::MAX;

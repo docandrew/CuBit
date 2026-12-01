@@ -1,6 +1,7 @@
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Kernel_ABI;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 
@@ -8,8 +9,8 @@ with CuBit.Monotonic;
 --  Library-level, so thread entry points need no trampolines.
 package Futex_Check_Support is
 
-   SYSCALL_THREAD_CREATE : constant Unsigned_64 := 90;
-   SYSCALL_THREAD_EXIT   : constant Unsigned_64 := 91;
+   SYSCALL_THREAD_CREATE : constant Unsigned_64 := CuBit.Kernel_ABI.Thread_Create;
+   SYSCALL_THREAD_EXIT   : constant Unsigned_64 := CuBit.Kernel_ABI.Thread_Exit;
 
    FUTEX_WOKEN     : constant Unsigned_64 := 0;
    FUTEX_RETRY     : constant Unsigned_64 := 1;

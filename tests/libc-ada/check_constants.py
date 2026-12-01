@@ -308,4 +308,46 @@ for line in rust_bad:
 print(f"rust-abi: {'PASS' if not rust_bad else 'FAIL'} ({rust_checked} system calls)")
 if rust_bad:
     failed = True
+
+# Contiguous 1 .. N syscall numbering invariant + Ada/C/assembly agreement.
+abi_bad = []
+syscall_vals = sorted(v for k, v in abi_nums.items() if k.startswith("SYSCALL_"))
+expected_range = list(range(1, len(syscall_vals) + 1))
+if syscall_vals != expected_range:
+    abi_bad.append(f"kernel/src/syscall.ads numbers are not contiguous 1..{len(syscall_vals)}: {syscall_vals}")
+
+def check_re(rel_path, pattern, expected_key, label):
+    text = (repo / rel_path).read_text()
+    m = re.search(pattern, text)
+    if not m or int(m.group(1), 0) != abi_nums.get(expected_key):
+        abi_bad.append(f"{rel_path}: {label}={m.group(1) if m else None} != {expected_key}={abi_nums.get(expected_key)}")
+
+# Assembly & C & Ada secondary syscall definitions
+check_re("kernel/src/cubit.inc", r"SYSCALL_EXIT\s+equ\s+(\d+)", "SYSCALL_EXIT", "SYSCALL_EXIT")
+check_re("kernel/src/cubit.inc", r"SYSCALL_SET_LATENCY_CONTRACT\s+equ\s+(\d+)", "SYSCALL_SET_LATENCY_CONTRACT", "SYSCALL_SET_LATENCY_CONTRACT")
+check_re("userspace/runtime/start/cubit_start.S", r"\.set\s+CUBIT_SYSCALL_CALL_ENDPOINT,\s*(\d+)", "SYSCALL_CALL", "CUBIT_SYSCALL_CALL_ENDPOINT")
+check_re("userspace/runtime/start/cubit_start.S", r"\.set\s+CUBIT_SYSCALL_REPLY_RECV,\s*(\d+)", "SYSCALL_REPLY_RECV", "CUBIT_SYSCALL_REPLY_RECV")
+check_re("userspace/c/crt0.S", r"movq\s+\$(\d+),\s*%rax\s*/\*\s*SYSCALL_EXIT", "SYSCALL_EXIT", "_exit SYSCALL_EXIT")
+check_re("userspace/libc/overlay/src/thread/x86_64/__unmapself.s", r"mov\s+\$(\d+),%eax\s*/\*\s*RELEASE_OWNED_REGION", "SYSCALL_RELEASE_OWNED_REGION", "RELEASE_OWNED_REGION")
+check_re("userspace/libc/overlay/src/thread/x86_64/__unmapself.s", r"mov\s+\$(\d+),%eax\s*/\*\s*THREAD_EXIT", "SYSCALL_THREAD_EXIT", "THREAD_EXIT")
+check_re("userspace/libc/overlay/src/thread/x86_64/clone.s", r"mov\s+\$(\d+),%eax\s*/\*\s*THREAD_CREATE", "SYSCALL_THREAD_CREATE", "THREAD_CREATE")
+check_re("userspace/libc/overlay/src/thread/x86_64/clone.s", r"mov\s+\$(\d+),%eax\s*/\*\s*THREAD_EXIT", "SYSCALL_THREAD_EXIT", "THREAD_EXIT")
+for cname in ("SYSCALL_CALL", "SYSCALL_SEND", "SYSCALL_REPLY_RECV", "SYSCALL_EXIT", "SYSCALL_YIELD"):
+    check_re("userspace/c/cubit.h", rf"#define\s+{cname}\s+(\d+)", cname, cname)
+for aname in ("SYSCALL_EXIT", "SYSCALL_YIELD", "SYSCALL_RESERVE_OWNED_REGION", "SYSCALL_CHANGE_OWNED_RANGE", "SYSCALL_RELEASE_OWNED_REGION", "SYSCALL_SET_LATENCY_CONTRACT"):
+    check_re("userspace/runtime/gnat/cubit-messages.ads", rf"{aname}\s*:\s*constant\s+Unsigned_64\s*:=\s*(\d+)\s*;", aname, aname)
+check_re("userspace/runtime/gnat/cubit-handles-kernel.ads", r"Close_Handle\s*:\s*constant\s+Unsigned_64\s*:=\s*(\d+)\s*;", "SYSCALL_CLOSE_HANDLE", "Close_Handle")
+check_re("userspace/runtime/gnat/cubit-handles-kernel.ads", r"Set_Latency_Contract\s*:\s*constant\s+Unsigned_64\s*:=\s*(\d+)\s*;", "SYSCALL_SET_LATENCY_CONTRACT", "Set_Latency_Contract")
+check_re("userspace/rust/cubit/src/startup.rs", r"const\s+SYSCALL_REPLY_RECV\s*:\s*u64\s*=\s*(\d+)\s*;", "SYSCALL_REPLY_RECV", "startup.rs SYSCALL_REPLY_RECV")
+for sname, kname in (("CALL", "SYSCALL_CALL"), ("REPLY_RECV", "SYSCALL_REPLY_RECV"),
+                     ("WAIT_ONE", "SYSCALL_WAIT_ONE"), ("WAKE", "SYSCALL_WAKE"),
+                     ("CLOSE_HANDLE", "SYSCALL_CLOSE_HANDLE"), ("EXIT", "SYSCALL_EXIT")):
+    check_re("userspace/lib/debug/stub-rs/src/lib.rs", rf"pub\s+const\s+{sname}\s*:\s*u64\s*=\s*(\d+)\s*;", kname, f"stub-rs {sname}")
+check_re("userspace/apps/debug-observe-check/main.adb", r"Wait_Call\s*:\s*constant\s*:=\s*(\d+)\s*;", "SYSCALL_WAIT_ONE", "debug-observe-check Wait_Call")
+
+for line in abi_bad:
+    print("FAIL:", line)
+print(f"contiguous-abi: {'PASS' if not abi_bad else 'FAIL'} (1..{len(syscall_vals)}, 22 cross-language checks)")
+if abi_bad:
+    failed = True
 sys.exit(1 if failed else 0)
