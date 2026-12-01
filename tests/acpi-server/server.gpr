@@ -3,7 +3,7 @@
 project Server is
     for Source_Dirs use
         (".", "../../userspace/services/acpi/server", "../../userspace/services/acpi/aml",
-         "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec",
+         "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec", "../../userspace/services/acpi/power",
          "../../shared/firmware");
     for Source_Files use
         ("server_smoke.adb", "simulated_hardware.ads", "acpi_server_platform.ads", "acpi_server_platform.adb",
@@ -12,6 +12,10 @@ project Server is
          "acpi_ec_types.ads", "acpi_ec_engine.ads", "acpi_ec_engine.adb",
          "acpi_cmos_indices.ads", "acpi_cmos_indices.adb", "acpi_cmos_profiles.ads", "acpi_cmos_profiles.adb",
          "acpi_cmos_transactions.ads", "acpi_cmos_transactions.adb",
+         "acpi_server-power_sources.ads", "acpi_server-power_sources.adb", "acpi_observation_values.ads",
+         "acpi_cached_power_values.ads", "acpi_cached_battery_values.ads", "acpi_battery_status.ads",
+         "acpi_battery_status.adb", "acpi_battery_information.ads", "acpi_battery_information.adb",
+         "acpi_battery_legacy_information.ads", "acpi_battery_legacy_information.adb",
          "acpi_global_lock_policy.ads", "acpi_global_lock_policy.adb",
          "acpi_server.ads", "acpi_server-executions.ads", "acpi_server-executions.adb",
          "acpi_server-startup.ads", "acpi_server-startup.adb",
