@@ -70,7 +70,7 @@ is
     Table_Count : Table_Count_Type := 0;
     Next_Table  : Positive range 1 .. Max_Tables + 1 := 1;
 
-    type Phase is (Loading, Marking, Root_Init, Bus_Init, Regions, Devices, EC_Find, EC_Resources, EC_Lock,
+    type Phase is (Loading, GPIO, Marking, Root_Init, Bus_Init, Regions, Devices, EC_Find, EC_Resources, EC_Lock,
                    EC_Regions, EC_Orphan, CMOS_Start, CMOS_Regions, Walked);
 
     Now : Phase := Loading;
@@ -211,7 +211,7 @@ is
 
         if Next_Table > Table_Count then
             Executions.Set_Initialized;
-            Now := Marking;
+            Now := GPIO;   --  the GPIO controller admitted (or not) before any _INI
             return;
         end if;
 
@@ -826,9 +826,10 @@ is
     Most_Phases : constant := Phase'Pos (Phase'Last) + 1;
 
     procedure Advance (Finished : out Boolean) is
-        Result  : Core.Value;
-        Outcome : Executions.Status;
-        Started : Boolean := False;
+        Result   : Core.Value;
+        Outcome  : Executions.Status;
+        Started  : Boolean := False;
+        Done_Now : Boolean;
     begin
         if Waiting /= Executions.No_Slot then
             if not Executions.Ended (Waiting) then
@@ -854,6 +855,14 @@ is
             case Now is
                 when Loading =>
                     Load_Next (Started);
+                when GPIO =>
+                    GPIO_Admission.Advance (Done_Now);
+
+                    if Done_Now then
+                        Now := Marking;
+                    else
+                        exit;   --  waits for the observation, or devmgr's answer
+                    end if;
                 when Marking =>
                     Mark_Subtrees;
                     Now := Root_Init;

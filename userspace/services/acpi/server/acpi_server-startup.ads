@@ -29,6 +29,7 @@
 pragma Ada_2022;
 
 with ACPI_Server.Executions;
+with ACPI_Server.GPIO_Admission;
 
 package ACPI_Server.Startup
     with SPARK_Mode,
@@ -47,7 +48,7 @@ is
     --  the next step; Finished once the walk is done.
     procedure Advance (Finished : out Boolean)
         with Global => (In_Out => (Startup_State, Executions.Execution_State, Executions.Data,
-                                   ACPI_Server_Platform.Hardware)),
+                                   ACPI_Server_Platform.Hardware, GPIO_Admission.Admission_State)),
              Pre    => Executions.Consistent,
              Post   => Executions.Consistent;
 

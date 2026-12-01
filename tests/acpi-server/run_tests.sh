@@ -46,6 +46,7 @@ compile ec_events_glk
 compile cmos
 compile power
 compile bridges
+compile gpio
 compile routes_irq -f   # forced: one _PRT row is malformed on purpose
 compile sleep
 compile requests
@@ -211,6 +212,19 @@ loaded: AE_OK
 \TCSS: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
 \TCCE: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
 firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' --cmos --startup "$out/cmos.aml" '\TCRD' '\TCWR' '\TCSS' '\TCCE'
+
+gpio_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+            timeout 60 "$here/bin/server_smoke" --gpio "$out/gpio.aml" 2>&1 \
+            | grep -E '^(gpio|  span|TPD0)')
+gpio_expected='gpio INTC1057 path \_SB_\GPI0 table DSDT GPIOADMT uid STRING_UID 810111047 sta DEFAULT_STA 15 spans 2 irq TRUE 14 LEVEL ACTIVE_LOW
+  span 0x00000000FD6E0000 0x0000000000010000 MEMORY32_FIXED writable TRUE
+  span 0x00000000FD6D0000 0x0000000000010000 MEMORY32_FIXED writable TRUE
+TPD0 _INI'
+if [ "$gpio_got" = "$gpio_expected" ]; then
+    echo "PASS gpio: the GPIO controller observed before any _INI (method _HID, string _UID, default _STA, spans, IRQ)"
+else
+    echo "FAIL gpio"; diff <(echo "$gpio_expected") <(echo "$gpio_got") | sed 's/^/    /'; fail=1
+fi
 
 bridges_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
                timeout 60 "$here/bin/server_smoke" --startup --bridges "$out/bridges.aml" 2>&1 \

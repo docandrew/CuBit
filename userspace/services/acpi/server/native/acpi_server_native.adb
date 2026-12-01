@@ -27,6 +27,9 @@ with ACPI_Server.Executions;
 with ACPI_Server.Interrupt_Routes;
 with ACPI_Server.Power_Sources;
 with ACPI_Server.Host_Bridges;
+with ACPI_Server.GPIO_Admission;
+with ACPI_Native_GPIO_Admission;
+with CuBit.GPIO_Bootstrap_Exchange;
 with ACPI_Host_Bridge_Channel;
 with CuBit.Host_Bridge_Windows;
 with CuBit.Handles.Startup;
@@ -920,6 +923,48 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         end;
     end Publish_Bridges;
 
+    ---------------------------------------------------------------------------
+    --  GPIO bootstrap admission: the startup walk observes the controller
+    --  before any _INI (ACPI_Server.GPIO_Admission); its request goes to
+    --  devmgr over the firmware-data endpoint (in a read-only page granted
+    --  to it), and the walk goes on once devmgr answered (or could not).
+    ---------------------------------------------------------------------------
+
+    --  The startup walk is paused at its GPIO step while the request is sent.
+    function Startup_Paused return Boolean is (ACPI_Server.GPIO_Admission.Ready);
+
+    package Admission is new ACPI_Native_GPIO_Admission (Startup_Paused);
+
+    GPIO_Request_Id : constant Unsigned_64 := 1;
+
+    procedure Admit_GPIO is
+        use type Admission.Outcome;
+        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Hardware_Data;
+        Result   : Admission.Report;
+    begin
+        if not Endpoint.Present then
+            Log.Warning ("acpi: the GPIO controller was not admitted: no firmware-data endpoint");
+        else
+            Admission.Submit (Endpoint.Value, ACPI_Server.GPIO_Admission.Request, GPIO_Request_Id, Result);
+
+            if Result.State in Admission.Completion_Unknown | Admission.Invalid_Reply then
+                Admission.Confirm (Result);   --  once, same request: devmgr never admits twice
+            end if;
+
+            if Result.State = Admission.Reply_Confirmed then
+                Log.Info ("acpi: stage gpio-admission " & CuBit.GPIO_Bootstrap_Exchange.Disposition'Image (Result.Answer)
+                          & " detail=" & Image (Natural (Result.Detail mod 2 ** 31)) & " members="
+                          & Image (Natural (Result.Members mod 2 ** 31)));
+            else
+                Log.Warning ("acpi: the GPIO controller was not admitted: " & Result.State'Image);
+            end if;
+
+            Admission.Advance_Cleanup;
+        end if;
+
+        ACPI_Server.GPIO_Admission.Release;   --  device _INI goes on either way
+    end Admit_GPIO;
+
     --  The PCI interrupt routes (_PIC (1), _PRT, link devices): each, then
     --  the stage's line.
     procedure Log_Routes is
@@ -977,6 +1022,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         Log.Info ("acpi: stage service-start ok new-core");
         X.Initialize (Status);
         Load_Tables;
+        ACPI_Server.GPIO_Admission.Start (Epoch => M.To_Word (M.Own_Process));
         Configure_Fixed;
         Configure_CMOS;
         Platform.Enable_ACPI (Tries => 1_000, Enabled => Enabled);
@@ -1023,6 +1069,10 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
             case Now_Phase is
                 when Starting =>
                     ACPI_Server.Startup.Advance (Finished);
+
+                    if ACPI_Server.GPIO_Admission.Ready then
+                        Admit_GPIO;
+                    end if;
 
                     if Finished then
                         Log.Info ("acpi: stage aml-startup ok");

@@ -4645,12 +4645,18 @@ package body AML.Core.Machine with SPARK_Mode is
         (D      : in out Data_State;
          C      : in out Execution;
          Code   : Code_Span;
+         Table  : Object_Index;
          Fuel   : Natural;
          Result : in out Status)
         with Pre  => Valid (D, C) and then Idle (C) and then Result = Ok,
              Post => Valid (D, C) and then (if Result /= Ok then Idle (C))
     is
     begin
+        if Table /= No_Object and then D.Owned_Tables < Table_Owner_Depth then
+            D.Owned_Tables := D.Owned_Tables + 1;
+            D.Table_Owners (D.Owned_Tables) := (Owner => D.Next_Owner, Table => Table);
+        end if;
+
         C.Frame_Top := 1;
         C.Frames (1) := (Owner => D.Next_Owner, Temporary => False, Return_At => C.Position,
                          Return_Span => C.Span, others => <>);
@@ -4722,7 +4728,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Mark_Installed_Loaded (D, Handle, Code, Result);
 
         if Result = Ok then
-            Begin_Module (D, C, Code, Fuel, Result);
+            Begin_Module (D, C, Code, Handle, Fuel, Result);
         end if;
     end Load_Installed;
 
@@ -4753,7 +4759,7 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         Body_Of := (First => Span.First + Header_Bytes, Last => Span.Last);
-        Begin_Module (D, C, Body_Of, Fuel, Result);
+        Begin_Module (D, C, Body_Of, D.Tables, Fuel, Result);
     end Load_Table;
 
     procedure Evaluate
@@ -4946,6 +4952,33 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         Drop (D, Item);
     end Release;
+
+    function Defining_Table (D : Data_State; Node : Node_Id) return Object_Index is
+        Owner : constant Names.Owner_Tag := Names.Owner_Of (D.Space, Node);
+    begin
+        for I in 1 .. D.Owned_Tables loop
+            if D.Table_Owners (I).Owner = Owner and then Owner /= Names.No_Owner then
+                return D.Table_Owners (I).Table;
+            end if;
+        end loop;
+
+        return No_Object;
+    end Defining_Table;
+
+    function Table_Signature (D : Data_State; Table : Object_Id) return Word is
+        (if D.Objects.Records (Table).Kind = Table_Handle_Kind then D.Objects.Records (Table).A else 0);
+
+    function Table_Header_Byte (D : Data_State; Table : Object_Id; Offset : Natural) return Byte is
+        Start : constant Word := D.Objects.Records (Table).B;
+    begin
+        if D.Objects.Records (Table).Kind /= Table_Handle_Kind or else Offset >= Header_Bytes
+          or else Start = 0 or else Start > Word (Code_Bytes - Header_Bytes)
+        then
+            return 0;
+        end if;
+
+        return D.Code.Data (Natural (Start) + Offset);
+    end Table_Header_Byte;
 
     function Region_Space_Of (D : Data_State; Node : Node_Id) return Word is
         Region_Space_Mask : constant Word := 16#FF#;   --  a region record's A: its space in the low byte

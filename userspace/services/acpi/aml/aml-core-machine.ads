@@ -334,6 +334,19 @@ package AML.Core.Machine with SPARK_Mode is
 
     type Deferred_List is array (1 .. Deferred_Depth) of Deferred_Element;
 
+    --  Which table each loaded table's code ran as (its owner tag): a node's
+    --  owner tag names the table that declared it (Defining_Table).
+    Table_Owner_Depth : constant := 64;
+
+    subtype Table_Owner_Count is Natural range 0 .. Table_Owner_Depth;
+
+    type Table_Owner is record
+        Owner : Names.Owner_Tag := Names.No_Owner;
+        Table : Object_Index    := No_Object;
+    end record;
+
+    type Table_Owner_List is array (1 .. Table_Owner_Depth) of Table_Owner;
+
     --  The machine's data: objects, names, loaded code, and the settings
     --  every value operation needs. Value, field and store operations take
     --  only this part, so they cannot disturb execution state, and callers
@@ -350,6 +363,8 @@ package AML.Core.Machine with SPARK_Mode is
         Handle_Errors : Boolean := False;         --  route exceptions through \_ERR (hosted tests)
         Initialized   : Boolean := False;         --  the namespace is initialized (Set_Initialized)
         Locked_Space  : Word    := No_Space;      --  a space whose accesses hold \_GL (Set_Locked_Space)
+        Table_Owners  : Table_Owner_List;         --  each loaded table's owner tag
+        Owned_Tables  : Table_Owner_Count := 0;
         Deferred      : Deferred_List;            --  Package elements naming what is not declared yet
         Deferrals     : Deferred_Count := 0;
         Running    : Execution_Index := No_Execution;   --  the execution Run is running
@@ -672,6 +687,19 @@ package AML.Core.Machine with SPARK_Mode is
     --  What a node holds (Uninitialized when it is not live).
     function Kind_Of (D : Data_State; Node : Node_Id) return Value_Kind is
         (if Names.Is_Live (D.Space, Node) then Names.Value_Of (D.Space, Node).Kind else Uninitialized);
+
+    --  The loaded table whose code declared Node (No_Object: none known, as
+    --  a node a method or a dynamic Load declared).
+    function Defining_Table (D : Data_State; Node : Node_Id) return Object_Index
+        with Pre => Data_Valid (D);
+
+    --  A loaded table's signature (its four bytes, the first lowest), and a
+    --  byte of its header (Offset 0 .. 35: ACPI 6.5, 5.2.6; 0 past it).
+    function Table_Signature (D : Data_State; Table : Object_Id) return Word
+        with Pre => Data_Valid (D);
+
+    function Table_Header_Byte (D : Data_State; Table : Object_Id; Offset : Natural) return Byte
+        with Pre => Data_Valid (D);
 
     --  An OperationRegion node's address space ID (No_Space for any other).
     function Region_Space_Of (D : Data_State; Node : Node_Id) return Word

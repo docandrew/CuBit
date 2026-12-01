@@ -46,6 +46,8 @@ with ACPI_Server.Routes;
 with ACPI_Server.Interrupt_Routes;
 with ACPI_Server.Power_Sources;
 with ACPI_Server.Host_Bridges;
+with ACPI_Server.GPIO_Admission;
+with GPIO_Bootstrap_Payload;
 with ACPI_Host_Bridge_Wire;
 with ACPI_Cached_Battery_Values;
 with ACPI_Cached_Power_Values;
@@ -200,6 +202,7 @@ procedure Server_Smoke is
     Show_Routes  : Boolean := False;
     Show_Power   : Boolean := False;
     Show_Bridges : Boolean := False;
+    Show_GPIO    : Boolean := False;
     Show_Events  : Boolean := False;
     EC_Events    : Boolean := False;
     Sleep_State  : Integer := -1;   --  none
@@ -269,6 +272,12 @@ begin
         elsif Ada.Command_Line.Argument (First) = "--devices" then
             Show_Devices := True;
             First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--gpio" then
+            --  The GPIO controller observed before any _INI; its request
+            --  printed when ready, then released (as devmgr's answer would).
+            Show_GPIO := True;
+            Startup := True;
+            First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--bridges" then
             --  The device table, then the host bridges' windows.
             Show_Devices := True;
@@ -337,9 +346,40 @@ begin
         begin
             ACPI_Server.Startup.Add_Table (Handle, Accepted);
 
+            if Show_GPIO then
+                ACPI_Server.GPIO_Admission.Start (Epoch => 1);
+            end if;
+
             while not Finished loop
                 ACPI_Server.Startup.Advance (Finished);
                 X.Step (Fuel, Ran);
+
+                if ACPI_Server.GPIO_Admission.Ready then
+                    declare
+                        package GP renames GPIO_Bootstrap_Payload;
+                        R : constant GP.Request := ACPI_Server.GPIO_Admission.Request;
+                        Path : Ada.Strings.Unbounded.Unbounded_String;
+                        use Ada.Strings.Unbounded;
+                    begin
+                        for I in 1 .. R.Segments loop
+                            Append (Path, "\" & R.Path (I));
+                        end loop;
+
+                        Ada.Text_IO.Put_Line
+                            ("gpio " & R.HID & " path " & To_String (Path) & " table " & R.Table & " " & R.Table_ID
+                             & " uid " & R.UID_Type'Image & R.UID'Image & " sta " & R.STA_From'Image & R.STA'Image
+                             & " spans" & R.Spans'Image & " irq " & R.IRQ.Present'Image & R.IRQ.GSI'Image & " "
+                             & R.IRQ.Mode'Image & " " & R.IRQ.Level_Of'Image);
+
+                        for I in 1 .. R.Spans loop
+                            Ada.Text_IO.Put_Line
+                                ("  span" & Hex (R.Items (I).Base) & Hex (R.Items (I).Length) & " "
+                                 & R.Items (I).From'Image & " writable " & R.Items (I).Writable'Image);
+                        end loop;
+                    end;
+
+                    ACPI_Server.GPIO_Admission.Release;
+                end if;
 
                 if not Ran then
                     ACPI_Server_Platform.Poll;
