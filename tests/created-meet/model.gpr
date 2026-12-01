@@ -1,0 +1,16 @@
+--  Hosted check and SPARK Level 2 proof of the Rev 2b created-endpoint
+--  concurrency models (IPC revision 2, Cutover E1).
+project Model is
+   for Source_Dirs use (".");
+   for Source_Files use
+     ("created_meet.ads", "created_meet.adb",
+      "saved_reply_timer.ads", "saved_reply_timer.adb",
+      "main.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2", "-gnat2022", "-gnata", "-gnato", "-gnatwa", "-gnatwJ");
+   end Compiler;
+end Model;

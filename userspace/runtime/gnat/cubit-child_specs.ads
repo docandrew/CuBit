@@ -84,6 +84,16 @@ package CuBit.Child_Specs with Pure, SPARK_Mode is
    Release_Operation : constant := 16#0115#;
    Release_Words     : constant := 2;
 
+   --  Device-manager -> procmgr inverted pull for HID child starts/releases
+   --  (IPC rev 2: devmgr never calls or submits to procmgr; procmgr registers
+   --  a waker with devmgr, takes queued Start/Release actions, and posts back
+   --  the receipt carrying any requested sink handle).
+   Watch_Actions_Operation  : constant := 16#0116#;
+   Take_Action_Operation    : constant := 16#0117#;
+   Action_Receipt_Operation : constant := 16#0118#;
+   Action_Start             : constant Unsigned_64 := 1;
+   Action_Release           : constant Unsigned_64 := 2;
+
    Magic        : constant Unsigned_32 := 16#43505343#;   --  "CSPC"
    Spec_Version : constant := 3;
    Header_Bytes : constant := 40;

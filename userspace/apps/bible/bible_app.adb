@@ -3,6 +3,7 @@ with CuBit.Desktop_Protocol;
 with CuBit.Keys;
 with System;
 with CuBit.Reading_Faces;
+with CuBit.Console_Route;
 with CuBit.Logging;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.UI; use CuBit.UI;
@@ -145,6 +146,7 @@ package body Bible_App is
    procedure Run is
       Opened, Announced : Boolean;
    begin
+      CuBit.Console_Route.Route_To (Startup.Logstore);
       debugPrint (Name & ": starting" & ASCII.LF);
       CuBit.Logging.Announce (Name & ": started", Announced, Startup.Logstore);
       --  The reading faces, Literata first (the default): the embedded

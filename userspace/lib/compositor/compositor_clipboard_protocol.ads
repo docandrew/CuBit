@@ -15,11 +15,9 @@
 ------------------------------------------------------------------------------
 with Interfaces;
 with CuBit.Desktop_Protocol;
-with CuBit.Grant_References;
 
 package Compositor_Clipboard_Protocol with SPARK_Mode, Pure is
    package DP renames CuBit.Desktop_Protocol;
-   package GR renames CuBit.Grant_References;
    subtype Word is Interfaces.Unsigned_64;
    use type Interfaces.Unsigned_64;
    use type DP.Status_Code;
@@ -61,7 +59,6 @@ package Compositor_Clipboard_Protocol with SPARK_Mode, Pure is
    --  Copy: offer the window's first Total (Shape) bytes as a new entry.
    type Offer_Request is record
       Surface : Surface_Name := 1;
-      Window  : GR.Reference;
       Shape   : Layout;
       Kind    : Sensitivity := Ordinary;
    end record;
@@ -91,7 +88,6 @@ package Compositor_Clipboard_Protocol with SPARK_Mode, Pure is
    --  (a secret field) consumes whatever it receives: paste once.
    type Paste_Request is record
       Surface  : Surface_Name := 1;
-      Window   : GR.Reference;
       Want_CCL : Boolean := False;
       Target   : Sensitivity := Ordinary;
    end record;

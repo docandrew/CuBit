@@ -1,7 +1,7 @@
 pragma Ada_2022;
 with CuBit.Handles;
 with Interfaces; use Interfaces;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Metric_Protocol;
 with CuBit.Process_IDs;
 package CuBit.Metric_Raw_Observer with SPARK_Mode is
@@ -17,12 +17,11 @@ package CuBit.Metric_Raw_Observer with SPARK_Mode is
       Next, Gap, Dropped : out Unsigned_64; Result : out P.Status);
    procedure Disconnect (Item : in out Observer; Done : out Boolean);
 private
-   type Buffer is new P.Raw_Page with Alignment => 4096;
+   pragma SPARK_Mode (Off);
    type Observer is limited record
       Slot : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-      Page : Buffer := (others => (others => 0));
-      Grant : CuBit.Memory_Grants.Grant_Reference;
-      Has_Grant, Off : Boolean := False;
+      Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      Off : Boolean := False;
       Identity : CuBit.Process_IDs.Process_ID := CuBit.Process_IDs.No_Process;
    end record;
 end CuBit.Metric_Raw_Observer;

@@ -108,6 +108,21 @@ package body Memory_Objects with SPARK_Mode is
         end if;
     end Creator_Exit;
 
+    procedure Note_Exit_Accounting
+      (O        : Object;
+       Creator  : Creator_Id;
+       Exiting  : Valid_Exiting_Id;
+       Mode     : Freeing_Mode;
+       Deferred : in out Boolean)
+    is
+    begin
+        if Creator_Matches (Creator, Exiting)
+          and then (Mode = Async_Reaper or else not O.Released)
+        then
+            Deferred := True;
+        end if;
+    end Note_Exit_Accounting;
+
     procedure Revoke (O : in out Object; Gen : Generation; Rights : CapabilityRights;
                       Adopter : Boolean;
                       Result : out Revoke_Result; Began_Ending : out Boolean) is
@@ -235,9 +250,7 @@ package body Memory_Objects with SPARK_Mode is
     procedure Detach (M : in out Mapping; Closed : Boolean) is
     begin
         if Attached (M) then
-            if M.Phase = Live_Mapping then
-                M.Phase := Retiring;
-            end if;
+            M.Phase := Retiring;
             M.Detached := M.Detached or else Closed;
         end if;
     end Detach;

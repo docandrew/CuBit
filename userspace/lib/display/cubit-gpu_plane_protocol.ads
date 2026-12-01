@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Display_Protocol;
-with CuBit.Grant_References;
 with CuBit.Display_Planes;
 
 --  display.svc -> GPU driver hardware planes. One request names one plane
@@ -85,10 +84,10 @@ package CuBit.GPU_Plane_Protocol with Pure, SPARK_Mode is
      with Post => (if Decode_Plane'Result.Valid then
                      Encode (Kind, Decode_Plane'Result.Value) = Wire);
 
-   --  Map_Plane reply: the plane buffer grant and its fixed layout.
+   --  Map_Plane reply: the plane buffer's fixed layout (its CAP_MEMORY handle
+   --  travels on the IPC reply transfer list).
    Bytes_Per_Pixel : constant := 4;
    type Buffer is record
-      Grant  : CuBit.Grant_References.Reference;
       Width, Height : DPL.Cursor_Extent := DPL.Cursor_Extent'First;
    end record;
    function Pitch (Item : Buffer) return Unsigned_64 is

@@ -1,4 +1,4 @@
-with Wait_ABI;
+with Notification_ABI;
 with CuBit.Console_Route;
 with CuBit.Waits;
 with Intel_GPU_ADLN_L3;
@@ -87,6 +87,8 @@ with Intel_GPU_Ring_Reservation;
 with CuBit.GPU_Queues;
 with CuBit.GPU_Queues.Kinds;
 with CuBit.Channels;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
 with Intel_GPU_Native_TLB_IO;
@@ -487,8 +489,18 @@ procedure Main is
       Reply_Message.tag := (label => Application_Maps.Map_Label, length => 4,
                             protocol => 0, ipc => <>, reserved => 0);
       Reply_Message.words := [Response (0), Response (1), Response (2), Response (3)];
-      Delivery := (if Kept then Replies.Answer (Map_Reply, Reply_Message)
-                   else Replies.Respond (From, Reply_Message));
+      if Created /= 0 and then Response (0) = Application_Buffers.OK then
+         declare
+            Deriv : constant CuBit.Handles.Derivation :=
+              Application_Maps.View_Derivation (Application_Map_State, Created);
+         begin
+            Delivery := (if Kept then Replies.Answer_With_Derivation (Map_Reply, Reply_Message, Deriv)
+                         else Replies.Respond_With_Derivation (From, Reply_Message, Deriv));
+         end;
+      else
+         Delivery := (if Kept then Replies.Answer (Map_Reply, Reply_Message)
+                      else Replies.Respond (From, Reply_Message));
+      end if;
       if Delivery /= 1 then
          Application_Maps.Reject_Delivery (Application_Buffer_State, Application_Map_State, Created);
       end if;
@@ -703,6 +715,8 @@ procedure Main is
    -- Separate from budget61 and application62; reserved through completion.
    Activation_Reply : Replies.Owed;
    Activation_Reply_Pending : Boolean := False;
+   Activation_Control_Slot : Protocol_Flags := 0;
+   Broker_Process : Process_ID := No_Process;
    Activation_Session, Activation_Identity : Unsigned_64 := 0;
    function Session_Healthy (Session : Unsigned_64) return Boolean;
    function Render_Backend_Ready return Boolean;
@@ -819,7 +833,8 @@ procedure Main is
       package Control renames Intel_GPU_Render_Control;
       Response : Message := NULL_MESSAGE;
       Accepted : Boolean;
-      Delivery : Unsigned_64;
+      Delivered : Boolean;
+      Slot : constant Protocol_Flags := Activation_Control_Slot;
    begin
       if not Activation_Reply_Pending or else Private_Pending /= 0 or else
         Table_Ledger_Busy then return; end if;
@@ -830,13 +845,23 @@ procedure Main is
          Control.Reject_Delivery (Render_Admission, Activation_Identity, Activation_Session);
          Retire_Application_Resources (Activation_Session);
       end if;
-      Response.tag := (label => Control.Label, length => 4,
-                       protocol => 0, ipc => <>, reserved => 0);
-      Response.words := [(if Accepted then Control.OK else Control.Unavailable),
-                        Control.Version, Activation_Session, 0];
       Activation_Reply_Pending := False;
-      Delivery := Replies.Answer (Activation_Reply, Response);
-      if Delivery /= 1 and then Accepted then
+      Activation_Control_Slot := 0;
+      if Slot /= 0 then
+         Response.tag := (label => Control.Answer_Control_Label, length => 4,
+                          protocol => Slot, ipc => <>, reserved => 0);
+         Response.words := [(if Accepted then Control.OK else Control.Unavailable),
+                           Control.Version, Activation_Session, 0];
+         Delivered := Supervisor.Call_Once (Response, Deadline_After (5_000))
+           and then Response.tag.label = 16#F000#;
+      else
+         Response.tag := (label => Control.Label, length => 4,
+                          protocol => 0, ipc => <>, reserved => 0);
+         Response.words := [(if Accepted then Control.OK else Control.Unavailable),
+                           Control.Version, Activation_Session, 0];
+         Delivered := Replies.Answer (Activation_Reply, Response) = 1;
+      end if;
+      if not Delivered and then Accepted then
          Control.Reject_Delivery (Render_Admission, Activation_Identity, Activation_Session);
          Retire_Application_Resources (Activation_Session);
       end if;
@@ -970,15 +995,27 @@ procedure Main is
    procedure Submit_Budget_Query is
       Token : Unsigned_64;
       Outgoing : Message := NULL_MESSAGE;
+      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Consumed : Boolean := False;
+      OK : Boolean;
+      pragma Unreferenced (Consumed);
    begin
       Intel_GPU_Budget_Query.Start
-        (Budget_Query, CuBit.Monotonic.Milliseconds,
+        (Budget_Query, Now,
          Publication_Owner_Ready and then not Runtime_Fault, Token);
       if Token /= 0 then
          Outgoing.tag := (label => Intel_GPU_Buffer_Backing.Budget_Request_Label, length => 4,
                           protocol => 0, ipc => <>, reserved => 0);
          Outgoing.words := [Intel_GPU_Buffer_Backing.Budget_Version, 0, 0, 0];
-         if not Supervisor.Submit (Outgoing, Token) then
+         OK := Supervisor.Call_Once (Outgoing, Deadline_After (5_000));
+         if OK then
+            Intel_GPU_Budget_Query.Complete
+              (Budget_Query, Token, CuBit.Monotonic.Milliseconds,
+               Publication_Owner_Ready and then not Runtime_Fault,
+               True, Outgoing.tag.label, Outgoing.tag.length,
+               CuBit.Messages.Flag_Byte (Outgoing.tag), Outgoing.tag.reserved,
+               Intel_GPU_Buffer_Backing.Budget_Words (Outgoing.words), Consumed);
+         else
             Intel_GPU_Budget_Query.Cancel (Budget_Query);
          end if;
       end if;
@@ -1207,6 +1244,83 @@ procedure Main is
       Reply_Message.words := [Response (0), Response (1), Response (2), Response (3)];
       Delivery := Replies.Respond (From, Reply_Message);
    end Handle_Close_Own;
+   procedure Handle_Render_Control_Pulled (Slot : Protocol_Flags; Msg : Message) is
+      package Control renames Intel_GPU_Render_Control;
+      Response : Control.Words;
+      Reply_Message : Message := NULL_MESSAGE;
+      Delivered : Boolean;
+      Started : Boolean;
+      Backend_Ready : Boolean := False;
+      From_Word : constant Unsigned_64 := To_Word (Broker_Process);
+      Tag_Word : constant Unsigned_64 := Intel_GPU_Boot.Broker_Tag;
+      Clean_Tag : constant MessageTag :=
+        (label => Control.Label, length => 4, protocol => 0, ipc => <>, reserved => 0);
+   begin
+      if Control.Is_Broker (Render_Admission, From_Word, Tag_Word)
+        and then Msg.words (0) = Control.Version
+        and then Msg.words (3) in Control.Reserve | Control.Activate
+      then
+         Backend_Ready := Render_Backend_Ready;
+         if Backend_Ready and then Msg.words (3) = Control.Reserve and then
+           not Control.Free_Slot (Render_Admission)
+         then
+            Grow_Sessions (Backend_Ready);
+         end if;
+      end if;
+      Control.Handle (Render_Admission, From_Word, Tag_Word,
+        Backend_Ready, Clean_Tag.label, Clean_Tag.length,
+        CuBit.Messages.Flag_Byte (Clean_Tag), Clean_Tag.reserved,
+        [Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3)], Response);
+      if Response (0) = Control.OK and then Msg.words (3) = Control.Abort_Session then
+         Retire_Application_Resources (Response (2));
+      end if;
+      if Response (0) = Control.OK and then Msg.words (3) = Control.Activate then
+         if not Activation_Reply_Pending and then Private_Pending = 0 then
+            Activation_Reply_Pending := True;
+            Activation_Control_Slot := Slot;
+            Activation_Session := Response (2);
+            Activation_Identity := Msg.words (1);
+            Start_Private_Context (Activation_Session, Activation_Identity, Started);
+            if not Started then
+               Control.Reject_Delivery (Render_Admission, Activation_Identity, Activation_Session);
+               Retire_Application_Resources (Activation_Session);
+            end if;
+            Complete_Render_Activation;
+            return;
+         end if;
+         Control.Reject_Delivery (Render_Admission, Msg.words (1), Response (2));
+         Retire_Application_Resources (Response (2));
+         Response (0) := Control.Unavailable;
+      end if;
+      Reply_Message.tag := (label => Control.Answer_Control_Label, length => 4,
+                            protocol => Slot, ipc => <>, reserved => 0);
+      Reply_Message.words := [Response (0), Response (1), Response (2), Response (3)];
+      Delivered := Supervisor.Call_Once (Reply_Message, Deadline_After (5_000))
+        and then Reply_Message.tag.label = 16#F000#;
+      if not Delivered and then Response (0) = Control.OK then
+         Control.Reject_Delivery (Render_Admission, Msg.words (1), Response (2));
+         Retire_Application_Resources (Response (2));
+      end if;
+   end Handle_Render_Control_Pulled;
+
+   procedure Pump_Render_Control is
+      package Control renames Intel_GPU_Render_Control;
+      Take_Msg : Message := NULL_MESSAGE;
+   begin
+      if Activation_Reply_Pending or else Broker_Process = No_Process then
+         return;
+      end if;
+      Take_Msg.tag := (label => Control.Take_Control_Label, length => 0,
+                       protocol => 0, ipc => <>, reserved => 0);
+      if Supervisor.Call_Once (Take_Msg, Deadline_After (1_000))
+        and then Take_Msg.tag.label = Control.Label
+        and then Take_Msg.tag.length = 4
+        and then Take_Msg.tag.protocol /= 0
+      then
+         Handle_Render_Control_Pulled (Take_Msg.tag.protocol, Take_Msg);
+      end if;
+   end Pump_Render_Control;
+
    procedure Handle_Render_Control (From : Process_ID; Msg : Message) is
       package Control renames Intel_GPU_Render_Control;
       Response : Control.Words;
@@ -1542,8 +1656,18 @@ procedure Main is
       Reply_Message.tag := (label => Native_GPU_Probe_Protocol.Label, length => 4,
                             protocol => 0, ipc => <>, reserved => 0);
       Reply_Message.words := MessageWords (Response);
-      Delivery := (if Kept then Replies.Answer (Probe_Reply, Reply_Message)
-                   else Replies.Respond (From, Reply_Message));
+      if Msg.words (1) = 0 and then Response (0) = 0 then
+         declare
+            Deriv : constant CuBit.Handles.Derivation :=
+              Probe_Export.View_Derivation (Probe_State);
+         begin
+            Delivery := (if Kept then Replies.Answer_With_Derivation (Probe_Reply, Reply_Message, Deriv)
+                         else Replies.Respond_With_Derivation (From, Reply_Message, Deriv));
+         end;
+      else
+         Delivery := (if Kept then Replies.Answer (Probe_Reply, Reply_Message)
+                      else Replies.Respond (From, Reply_Message));
+      end if;
       if Delivery /= 1 and then Response (0) = 0 then
          Probe_Export.Reject_Delivery (Probe_State);
       end if;
@@ -1918,13 +2042,6 @@ procedure Main is
    end Render_Backend_Ready;
    function Request_Authorization (Label : Unsigned_32; Word : Unsigned_64 := 0) return Boolean is
       Msg : Message := NULL_MESSAGE;
-      Receipt : aliased CompletionEntry;
-      Token : constant Unsigned_64 := 16#4947_1000# + Unsigned_64 (Label);
-      Started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Now : Unsigned_64;
-      Previous : Unsigned_64 := Started;
-      Activity : Activity_Result;
-      pragma Unreferenced (Activity);
    begin
       if Label not in 16#022E# | 16#022F# |
         Intel_GPU_PCI_Interrupts.Disable_Request_Label | Intel_GPU_MSI_Enable.Request_Label
@@ -1938,80 +2055,31 @@ procedure Main is
          end if;
       end if;
       if Label = 16#022E# and then not Reset_Pages_Mapped then return False; end if;
-      if Started = Unsigned_64'Last then return False; end if;
       Msg.tag := (label => Label, length => (if Word /= 0 then 1 else 0), protocol => 0, ipc => <>, reserved => 0);
       Msg.words (0) := Word;
-      if not Supervisor.Submit (Msg, Token) then return False; end if;
-      for Poll in 1 .. 30_000 loop
-         Now := CuBit.Monotonic.Milliseconds;
-         if Now = Unsigned_64'Last or else Now < Previous or else
-           Now - Started >= 30_000
-         then return False; end if;
-         Previous := Now;
-         if CuBit.Messages.Poll_Completion (Receipt'Address) /= 0 and then Receipt.token = Token then
-            if Receipt.status = COMPLETION_OK and then
-              Supervisor.Reply_Tag (Receipt) = (label => 16#F002#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-              Receipt.msg.words = [0, 0, 0, 0]
-            then
-               if not Supervisor.Submit (Msg, Token) then return False; end if;
-            else
-               return Receipt.status = COMPLETION_OK and then
-                 Supervisor.Reply_Tag (Receipt) = (label => 16#F000#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-                 Receipt.msg.words = [0, 0, 0, 0];
-            end if;
-         end if;
-         Intel_GPU_Wait_Report.Pulse (Intel_GPU_Wait_Report.Devmgr_Grant);
-         Activity := Wait_For_Activity_Until
-           (if Now < Unsigned_64'Last then Now + 1 else Now);
-      end loop;
-      return False;
+      return Supervisor.Call (Msg, 30_000)
+        and then Msg.tag = (label => 16#F000#, length => 0, protocol => 0, ipc => <>, reserved => 0)
+        and then Msg.words = [0, 0, 0, 0];
    end Request_Authorization;
    function Map_Reset_Pages return String is
       Msg : Message := NULL_MESSAGE;
-      Receipt : aliased CompletionEntry;
-      Started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Now : Unsigned_64;
-      Granted : Boolean;
       Region : CuBit.Handles.Device_Memory := CuBit.Handles.No_Device_Memory;
-      Activity : Activity_Result;
       Clock : constant CuBit.Monotonic.Reading := CuBit.Monotonic.Read;
-      pragma Unreferenced (Activity);
    begin
       if Reset_Pages_Mapped then return "already-mapped (NOT reset)"; end if;
       if not Engine_Inventory.Valid then return "inventory-unavailable"; end if;
       if not Clock.Available then return "clock-unavailable"; end if;
       for Index in Intel_GPU_Reset_Pages.Page_Index loop
          declare
-            Token : constant Unsigned_64 := 16#4947_0010# + Unsigned_64 (Index);
             Offset : constant Unsigned_64 := Intel_GPU_Reset_Pages.Offset (Index);
          begin
             Msg.tag := (label => 16#022D#, length => 1, protocol => 0, ipc => <>, reserved => 0);
             Msg.words := [Unsigned_64 (Index), 0, 0, 0];
-            if not Supervisor.Submit_Accepting (Msg, Token) then return "submit-failed"; end if;
-            Granted := False;
-            loop
-               Now := CuBit.Monotonic.Milliseconds;
-               if Now < Started or else Now - Started >= 30_000 then return "grant-timeout"; end if;
-               if CuBit.Messages.Poll_Completion (Receipt'Address) /= 0 and then Receipt.token = Token then
-                  if Receipt.status = COMPLETION_OK and then
-                    Supervisor.Reply_Tag (Receipt) = (label => 16#F002#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-                    Receipt.msg.words = [0, 0, 0, 0]
-                  then
-                     if not Supervisor.Submit_Accepting (Msg, Token) then return "retry-failed"; end if;
-                  else
-                     Granted := Receipt.status = COMPLETION_OK and then
-                       Supervisor.Reply_Tag (Receipt) = (label => 16#F000#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-                       Receipt.msg.words = [0, 0, 0, 0];
-                     Region := Supervisor.Granted_Region (Receipt);
-                     Granted := Granted and then CuBit.Handles.Valid (Region);
-                     exit;
-                  end if;
-               end if;
-               Intel_GPU_Wait_Report.Pulse (Intel_GPU_Wait_Report.Devmgr_Grant);
-               Activity := Wait_For_Activity_Until
-                 (if Now < Unsigned_64'Last then Now + 1 else Now);
-            end loop;
-            if not Granted then return "grant-denied"; end if;
+            if not Supervisor.Call_Region (Msg, Region, 30_000)
+              or else Msg.tag /= (label => 16#F000#, length => 0, protocol => 0, ipc => <>, reserved => 0)
+              or else Msg.words /= [0, 0, 0, 0]
+              or else not CuBit.Handles.Valid (Region)
+            then return "grant-denied"; end if;
             if Offset > Unsigned_64'Last - Plan.Physical_Base then return "address-overflow"; end if;
             if not CuBit.Handles.Devices.Map_Device
                  (Region, Plan.Physical_Base + Offset,
@@ -2758,11 +2826,20 @@ procedure Main is
          Quarantine_Session (S, GQ.Session_Ended);
       end if;
    end Call_Finished;
+   Wake_Notify_Mode : Boolean := False;
    procedure Answer_Wake (S : Session_Slot; Result : GQ.Wake_Result) is
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
-      pragma Unreferenced (S, Delivered);
+      Sig : CuBit.Channels.Signal_Result;
+      pragma Unreferenced (Delivered, Sig);
    begin
+      if Wake_Notify_Mode then
+         Wake_Notify_Mode := False;
+         if S <= Grown_Sessions and then Queue_Links (S).Active then
+            CuBit.Channels.Signal (Queue_Links (S), Sync => False, Result => Sig);
+         end if;
+         return;
+      end if;
       Response.tag := (label => GQ.OP_GPU_WAKE, length => 1,
                        protocol => 0, ipc => <>, reserved => 0);
       Response.words (GQ.Wake_Result_Word) := GQ.Wake_Result'Enum_Rep (Result);
@@ -3070,7 +3147,7 @@ procedure Main is
             Answer := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.No_Room);
          end if;
       end if;
-      Delivered := Replies.Respond (From, Answer);
+      Delivered := CuBit.Channels.Reply_Open (From, Answer);
    end Handle_Channel_Open;
    -- A session's queue channel is the session (docs/capability-handles.md
    -- section 4): its end, by the client's close or by the client's death
@@ -3131,11 +3208,16 @@ procedure Main is
             Answer_Wake (Stored, GQ.Woken);
          end if;
          if not Answer_Now then
-            if Replies.Keep (Wake_Reply) then
+            if Msg.tag.length >= 3 and then Msg.words (2) = 1 then
+               Wake_Notify_Mode := True;
+               Result := GQ.Woken;
+            elsif Replies.Keep (Wake_Reply) then
+               Wake_Notify_Mode := False;
                return;
+            else
+               Queue_Service.Wake_Hold_Failed (Queue_State, Stored);
+               Result := GQ.Not_Held;
             end if;
-            Queue_Service.Wake_Hold_Failed (Queue_State, Stored);
-            Result := GQ.Not_Held;
          end if;
       end if;
       Response.tag := (label => GQ.OP_GPU_WAKE, length => 1,
@@ -7553,6 +7635,8 @@ procedure Main is
    --  the i915 order (MSTR_IRQ off, GT banks, display IIRs, MSTR_IRQ on).
    ---------------------------------------------------------------------------
    Device_Interrupt : CuBit.Device_Interrupts.Interrupt_Block;
+   Device_IRQ       : CuBit.Device_Interrupts.Receiver :=
+     CuBit.Device_Interrupts.No_Receiver;
    --  Set once devmgr enabled the MSI (Setup_Hotplug_Interrupts).
    Device_Interrupts_Enabled : Boolean := False;
    Device_Doorbells : Unsigned_64 := 0;
@@ -7612,15 +7696,14 @@ procedure Main is
       Notice : CuBit.Control_Events.Event;
       use type CuBit.Control_Events.Event_Kind;
    begin
+      if Device_Interrupts_Enabled and then
+        CuBit.Device_Interrupts.Poll (Device_IRQ) /= 0
+      then
+         Device_Doorbells := Device_Doorbells + 1;
+         Handle_Device_Interrupt;
+      end if;
       while Poll_Event (Event) loop
-         if CuBit.Device_Interrupts.Is_Doorbell (Event) then
-            if Device_Interrupts_Enabled and then Device_Interrupt.Valid and then
-              CuBit.Device_Interrupts.Fired (Event, Device_Interrupt, 0)
-            then
-               Device_Doorbells := Device_Doorbells + 1;
-               Handle_Device_Interrupt;
-            end if;
-         elsif Intel_GPU_Stop_Policy.Is_Stop (Event.tag.label, Event.tag.length, Event.words (0)) then
+         if Intel_GPU_Stop_Policy.Is_Stop (Event.tag.label, Event.tag.length, Event.words (0)) then
             if not Stopping.Requested then
                debugPrint ("intel-gpu: Stop received; finishing submitted GPU work (at most" &
                            Unsigned_64'Image (Intel_GPU_Stop_Policy.Drain_Ms) &
@@ -7669,7 +7752,6 @@ procedure Main is
       Write_Base : constant Unsigned_64 := 16#6020_0000#;
       Token : constant Unsigned_64 := 16#4947_0003#;
       Msg : Message := NULL_MESSAGE;
-      Receipt : aliased CompletionEntry;
       Started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       Now : Unsigned_64;
       Activity : Activity_Result;
@@ -7739,35 +7821,10 @@ procedure Main is
       end Describe;
    begin
       Msg.tag := (label => 16#022A#, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      if not Supervisor.Submit_Accepting (Msg, Token) then return "grant-submit-failed"; end if;
-      loop
-         Now := Clock;
-         if Now < Started or else Now - Started >= 30_000 then
-            return "grant-timeout";
-         end if;
-         if CuBit.Messages.Poll_Completion (Receipt'Address) /= 0 and then Receipt.token = Token then
-            if Receipt.status = COMPLETION_OK and then
-              Supervisor.Reply_Tag (Receipt) = (label => 16#F002#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-              Receipt.msg.words = [0, 0, 0, 0]
-            then
-               --  Devmgr is still collecting other drivers' ready messages.
-               --  This completed request minted nothing; retry within budget.
-               if not Supervisor.Submit_Accepting (Msg, Token) then
-                  return "grant-retry-failed";
-               end if;
-            else
-            Granted := Receipt.status = COMPLETION_OK and then
-              Supervisor.Reply_Tag (Receipt) = (label => 16#F000#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-              Receipt.msg.words = [0, 0, 0, 0];
-            Region := Supervisor.Granted_Region (Receipt);
-            Granted := Granted and then CuBit.Handles.Valid (Region);
-            exit;
-            end if;
-         end if;
-         Intel_GPU_Wait_Report.Pulse (Intel_GPU_Wait_Report.Devmgr_Grant);
-         Activity := Wait_For_Activity_Until
-           (if Now < Unsigned_64'Last then Now + 1 else Now);
-      end loop;
+      Granted := Supervisor.Call_Region (Msg, Region, 30_000)
+        and then Msg.tag = (label => 16#F000#, length => 0, protocol => 0, ipc => <>, reserved => 0)
+        and then Msg.words = [0, 0, 0, 0]
+        and then CuBit.Handles.Valid (Region);
       if not Granted then return "grant-denied"; end if;
       --  Separate alias: retain the original read-only register mapping.
       if not CuBit.Handles.Devices.Map_Device
@@ -7829,45 +7886,21 @@ procedure Main is
      (Hex (Unsigned_32 (Shift_Right (Value, 32))) &
       Hex (Unsigned_32 (Value and 16#FFFF_FFFF#)));
    function Inspect_GGTT return String is
-      Token : constant Unsigned_64 := 16#4947_0004#;
       Virtual : constant Unsigned_64 := 16#6040_0000#;
       Msg : Message := NULL_MESSAGE;
-      Receipt : aliased CompletionEntry;
-      Start : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Now, Physical : Unsigned_64;
+      Physical : Unsigned_64;
       Region : CuBit.Handles.Device_Memory := CuBit.Handles.No_Device_Memory;
-      Activity : Activity_Result;
       Low, High : Unsigned_32;
       Present : Natural := 0;
-      pragma Unreferenced (Activity);
    begin
       if Table_Bytes = 0 then return "unavailable"; end if;
       Msg.tag := (label => 16#022B#, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      if not Supervisor.Submit_Accepting (Msg, Token) then return "submit-failed"; end if;
-      loop
-         Now := CuBit.Monotonic.Milliseconds;
-         if Now < Start or else Now - Start >= 30_000 then return "timeout"; end if;
-         if CuBit.Messages.Poll_Completion (Receipt'Address) /= 0 and then Receipt.token = Token then
-            if Receipt.status = COMPLETION_OK and then
-              Supervisor.Reply_Tag (Receipt) = (label => 16#F002#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-              Receipt.msg.words = [0, 0, 0, 0]
-            then
-               if not Supervisor.Submit_Accepting (Msg, Token) then return "retry-failed"; end if;
-            else
-               if Receipt.status /= COMPLETION_OK or else
-                 Supervisor.Reply_Tag (Receipt) /= (label => 16#F000#, length => 2, protocol => 0, ipc => <>, reserved => 0) or else
-                 Receipt.msg.words (1 .. 3) /= [Table_Bytes, 0, 0]
-               then return "grant-denied"; end if;
-               Region := Supervisor.Granted_Region (Receipt);
-               if not CuBit.Handles.Valid (Region) then return "grant-carried-nothing"; end if;
-               Physical := Receipt.msg.words (0);
-               exit;
-            end if;
-         end if;
-         Intel_GPU_Wait_Report.Pulse (Intel_GPU_Wait_Report.Devmgr_Grant);
-         Activity := Wait_For_Activity_Until
-           (if Now < Unsigned_64'Last then Now + 1 else Now);
-      end loop;
+      if not Supervisor.Call_Region (Msg, Region, 30_000) then return "call-failed"; end if;
+      if Msg.tag /= (label => 16#F000#, length => 2, protocol => 0, ipc => <>, reserved => 0) or else
+        Msg.words (1 .. 3) /= [Table_Bytes, 0, 0]
+      then return "grant-denied"; end if;
+      if not CuBit.Handles.Valid (Region) then return "grant-carried-nothing"; end if;
+      Physical := Msg.words (0);
       if Physical = 0 or else Physical mod 4096 /= 0 or else
         Physical > Unsigned_64'Last - Table_Bytes
       then return Intel_GPU_Map_Report.Denied (Physical, Table_Bytes) & " (bad grant range)"; end if;
@@ -8149,8 +8182,7 @@ procedure Main is
       if Now = Unsigned_64'Last or else Now > Unsigned_64'Last - Submission_Poll_Us then
          Ignored := CuBit.Waits.Sleep_For (Submission_Poll_Ms);
       else
-         Ignored := CuBit.Waits.Wait (Wait_ABI.Timer_Sources, Wait_ABI.Forever,
-                             Now + Submission_Poll_Us);
+         CuBit.Waits.Sleep_Until (Now + Submission_Poll_Us);
       end if;
    end Sleep_While_GPU_Busy;
    -- Dispatch one client request. May_Defer: GPU work is in flight, and a
@@ -8643,6 +8675,7 @@ procedure Main is
       Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Exit_Status (Early_Stop'Enum_Rep (Why)));
    end Stop_Early;
 begin
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: its lines into its logstore ring, never the kernel console;
    --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
    CuBit.Console_Route.Route_Named ("logstore");
@@ -8688,6 +8721,7 @@ begin
       Stop_Early (Resource_Rejected, "register window " & Name (Plan.Status));
       return;
    end if;
+   Broker_Process := Sender;
    Intel_GPU_Render_Control.Bind
      (Render_Admission, To_Word (Sender), Intel_GPU_Boot.Broker_Tag);
    -- Capture identity only after sender/protocol/resource admission. Later
@@ -8747,6 +8781,9 @@ begin
         (if Startup.Device.Present
          then CuBit.Device_Interrupts.Block_Of (Startup.Device.Value)
          else (others => <>));
+      if Startup.Device.Present and then Device_Interrupt.Valid then
+         Device_IRQ := CuBit.Device_Interrupts.Open (Startup.Device.Value);
+      end if;
       Publish_Snapshot
         (if Device_Interrupt.Valid then
            "intel-gpu: MSI vector" & Natural'Image (Device_Interrupt.Head) &
@@ -9912,6 +9949,29 @@ begin
       end if;
    end if;
    Setup_Hotplug_Interrupts;
+   --  IPC rev 2: register thread waker with devmgr so devmgr can wake intel-gpu
+   --  whenever a 16#0A21# render-admission command is staged.
+   declare
+      package N renames CuBit.Handles.Notifications;
+      package IPC renames CuBit.Handles.IPC;
+      use type N.ABI.Outcome;
+      Waker : N.Waker := N.No_Waker;
+      Watch_Msg : Message := NULL_MESSAGE;
+      Watch_Res : IPC.Call_Result;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      if N.Mint_Thread_Waker (Badge => 1, Grant => False, Result => Waker) = N.ABI.Ok then
+         Watch_Msg.tag := (label => Intel_GPU_Render_Control.Watch_Control_Label, length => 0,
+                           protocol => 0, ipc => <>, reserved => 0);
+         Watch_Res := IPC.Call_With
+           (Supervisor.Endpoint, Watch_Msg, Deadline_After (5_000),
+            [1 => IPC.Moved (Waker)], 0);
+         if not Watch_Res.Sent_Taken then
+            Ignore_Close := N.Close (Waker);
+         end if;
+      end if;
+   end;
    Submit_Budget_Query;
    --  Render last: Desktop (and every GPU app) gets a render session only
    --  once the backend is ready; otherwise devmgr's admission is refused
@@ -10018,24 +10078,11 @@ begin
             end if;
          end;
          declare
-            Receipt : aliased CompletionEntry;
-            Unused : Unsigned_64;
             Found : Boolean;
             Activity : Activity_Result;
-            Consumed : Boolean;
             Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
             pragma Unreferenced (Activity);
          begin
-            Unused := CuBit.Messages.Poll_Completion (Receipt'Address);
-            Consumed := False;
-            if Unused /= 0 then
-               Intel_GPU_Budget_Query.Complete
-                 (Budget_Query, Receipt.token, Now,
-                  Publication_Owner_Ready and then not Runtime_Fault,
-                  Receipt.status = COMPLETION_OK, Receipt.msg.tag.label,
-                  Receipt.msg.tag.length, CuBit.Messages.Flag_Byte (Receipt.msg.tag), Receipt.msg.tag.reserved,
-                  Intel_GPU_Buffer_Backing.Budget_Words (Receipt.msg.words), Consumed);
-            end if;
             Intel_GPU_Budget_Query.Tick
               (Budget_Query, Now, Publication_Owner_Ready and then not Runtime_Fault);
             if Budget_Reply_Pending and then not Intel_GPU_Budget_Query.Pending (Budget_Query) then
@@ -10067,10 +10114,6 @@ begin
                     " max-allocation=" & Unsigned_64'Image (Budget.Maximum_Allocation) &
                     " (snapshot; NOT reserved)");
                end;
-            end if;
-            if Unused /= 0 and then not Consumed and then
-              (Application_Pending /= 0 or Private_Pending /= 0 or Update_Pending /= 0 or Buffer_Retirement_Pending /= 0) then
-               Buffer_Memory.Complete (Buffer_Pool, Receipt, Consumed);
             end if;
             if Update_Image_Pending then
                Update_Storage.Step (Update_Images);
@@ -10134,6 +10177,7 @@ begin
             begin
                Note_Request_Gate (Open, Now);
                if Open then
+                  Pump_Render_Control;
                   if Allocation_Waiter_Ready then
                      -- The allocator went idle: the oldest waiting Create
                      -- goes before anything newer.

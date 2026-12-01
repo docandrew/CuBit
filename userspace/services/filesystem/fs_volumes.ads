@@ -17,7 +17,7 @@
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Handles;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Block_Devices;
 with Volume_Admission;
 with Ext2;
@@ -35,7 +35,7 @@ package Fs_Volumes is
 
    procedure initBlockDevice
      (fs : out Store; endpoint : CuBit.Handles.Endpoint; volume : Unsigned_64;
-      grant : CuBit.Memory_Grants.Grant_Reference; grantBuf : System.Address; grantBytes : Unsigned_32;
+      loan : CuBit.Memory_Loans.Buffer; grantBuf : System.Address; grantBytes : Unsigned_32;
       window : Ext2.Volume_Window; result : out Volume_Admission.Admission_Result);
 
    --  For the volume description and the stop path.

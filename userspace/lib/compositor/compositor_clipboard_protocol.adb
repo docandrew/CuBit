@@ -43,13 +43,13 @@ package body Compositor_Clipboard_Protocol with SPARK_Mode is
 
    function Encode (Value : Offer_Request) return DP.Wire_Message is
      (Offer_Label, 4, 0, 0,
-      [Word (Value.Surface), GR.Encode (Value.Window),
+      [Word (Value.Surface), 0,
        Pack (Value.Shape, Value.Kind), 0]);
 
    function Decode_Offer (Wire : DP.Wire_Message) return Offer_Decoding is
    begin
       if not Header (Wire, Offer_Label, 4) or else Wire.Words (0) = 0 or else
-        not GR.Valid_Wire (Wire.Words (1)) or else Wire.Words (3) /= 0
+        Wire.Words (1) /= 0 or else Wire.Words (3) /= 0
       then
          return (Accepted => False);
       end if;
@@ -60,7 +60,7 @@ package body Compositor_Clipboard_Protocol with SPARK_Mode is
             return (Accepted => False);
          end if;
          return (True, (Surface_Name (Wire.Words (0)),
-                        GR.Decode (Wire.Words (1)), D.Shape, D.Kind));
+                        D.Shape, D.Kind));
       end;
    end Decode_Offer;
 
@@ -109,19 +109,19 @@ package body Compositor_Clipboard_Protocol with SPARK_Mode is
 
    function Encode (Value : Paste_Request) return DP.Wire_Message is
      (Paste_Label, 4, 0, 0,
-      [Word (Value.Surface), GR.Encode (Value.Window),
+      [Word (Value.Surface), 0,
        (if Value.Want_CCL then Want_CCL_Bit else 0) +
        (if Value.Target = Sensitive then Target_Bit else 0), 0]);
 
    function Decode_Paste (Wire : DP.Wire_Message) return Paste_Decoding is
    begin
       if not Header (Wire, Paste_Label, 4) or else Wire.Words (0) = 0 or else
-        not GR.Valid_Wire (Wire.Words (1)) or else
+        Wire.Words (1) /= 0 or else
         Wire.Words (2) > Want_CCL_Bit + Target_Bit or else Wire.Words (3) /= 0
       then
          return (Accepted => False);
       end if;
-      return (True, (Surface_Name (Wire.Words (0)), GR.Decode (Wire.Words (1)),
+      return (True, (Surface_Name (Wire.Words (0)),
                      Wire.Words (2) mod 2 = 1,
                      (if Wire.Words (2) / 2 = 1 then Sensitive else Ordinary)));
    end Decode_Paste;

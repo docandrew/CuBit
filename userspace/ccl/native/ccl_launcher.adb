@@ -1,4 +1,5 @@
 with CuBit.Child_Exits;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Services;
 with CuBit.Launch_Arguments;
 with CuBit.Launch_Failure_Text;
@@ -6,7 +7,6 @@ with CuBit.Launch_Authority;
 with CuBit.Launch_Grants;
 with CuBit.Launching;
 with CuBit.Process_IDs;
-with CuBit.Memory_Grants;
 with CuBit.Messages;
 with CuBit.Outlet_Rings;
 with CuBit.Stream_Regions;
@@ -44,7 +44,7 @@ package body CCL_Launcher is
    end record;
    type Base_Array is array (PD.Connector_Index) of Unsigned_64;
    type Page_Array is array (PD.Connector_Index) of Natural;
-   type Reference_Array is array (PD.Connector_Index) of CuBit.Memory_Grants.Grant_Reference;
+   type Reference_Array is array (PD.Connector_Index) of CuBit.Handles.Memory_Objects.Memory;
    type Partial_Array is array (PD.Connector_Index) of Partial;
    type Run_State is record
       Active : Boolean := False;
@@ -52,21 +52,19 @@ package body CCL_Launcher is
       Connector_Total : PD.Connector_Count := 0;
       Bases : Base_Array := [others => 0];      --  0: no ring for the outlet
       Pages : Page_Array := [others => 0];
-      References : Reference_Array := [others => (others => <>)];
+      References : Reference_Array := [others => CuBit.Handles.Memory_Objects.No_Memory];
       Lines : Partial_Array;
       Exited : Boolean := False;
       How : Ending;
    end record;
    Runs : array (Run_Index) of Run_State;
 
-   --  Rings of released runs: their grants revoked, their pages reused for
-   --  a later run once the kernel confirms the grant retired (no mapping
-   --  of them remains).
+   --  Rings of released runs: CAP_MEMORY wrappers are revoked & closed
+   --  synchronously on release, so their pages are immediately reusable.
    MAXIMUM_SPARE : constant := 64;
    type Spare is record
       Base : Unsigned_64 := 0;          --  0: empty
       Pages : Natural := 0;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
    end record;
    Spares : array (1 .. MAXIMUM_SPARE) of Spare;
 
@@ -74,9 +72,7 @@ package body CCL_Launcher is
    function Take_Spare (Pages : Positive) return Unsigned_64 is
    begin
       for S of Spares loop
-         if S.Base /= 0 and then S.Pages >= Pages
-           and then CuBit.Memory_Grants.Retirement_Confirmed (S.Reference)
-         then
+         if S.Base /= 0 and then S.Pages >= Pages then
             return Base : constant Unsigned_64 := S.Base do
                S := (others => <>);
             end return;
@@ -376,7 +372,8 @@ package body CCL_Launcher is
             declare
                Base : Unsigned_64 := Take_Spare (Description.Connectors (P).Pages);
                Grant : Unsigned_64;
-               Reference : CuBit.Memory_Grants.Grant_Reference;
+               Reference : CuBit.Handles.Memory_Objects.Memory :=
+                 CuBit.Handles.Memory_Objects.No_Memory;
                Lent : Boolean;
             begin
                CuBit.Launching.Lend_Ring
@@ -477,22 +474,25 @@ package body CCL_Launcher is
    end Poll;
 
    procedure Release (Item : Run) is
+      package MO renames CuBit.Handles.Memory_Objects;
       State : Run_State renames Runs (Item.Index);
-      Revoked : Boolean;
+      Ignore_Rev : MO.ABI.Outcome;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Rev, Ignore_Close);
    begin
       if CuBit.Process_IDs.To_Word (State.Child.Process) /= Item.Process then
          return;
       end if;
-      --  Revoke each ring's grant and keep its pages for a later run. When
-      --  the spare table is full the pages are not reused; the grant is
-      --  still revoked.
       for P in 0 .. State.Connector_Total - 1 loop
          if State.Bases (P) /= 0 then
-            CuBit.Memory_Grants.Revoke (State.References (P), Revoked);
+            if MO.Valid (State.References (P)) then
+               Ignore_Rev := MO.Revoke (State.References (P));
+               Ignore_Close := MO.Close (State.References (P));
+               State.References (P) := MO.No_Memory;
+            end if;
             for S of Spares loop
                if S.Base = 0 then
-                  S := (Base => State.Bases (P), Pages => State.Pages (P),
-                        Reference => State.References (P));
+                  S := (Base => State.Bases (P), Pages => State.Pages (P));
                   exit;
                end if;
             end loop;

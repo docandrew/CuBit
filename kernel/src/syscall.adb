@@ -9,24 +9,15 @@ with Process;
 with Syscall_Census;
 with Modules;
 with Process_Identities;
-with Process.Futex;
 with Process.Owned_Memory;
 with Process_Pool;
 with Owned_Reservation_Policy;
 with Owned_Memory_ABI;
-with Process.IPC;
-with Process.User_Memory;
-with Process.Map_Probe;
-with Debug_Register_Probe;
-with Clock_Stall_Probe;
 with Capabilities;
 with Capability_ABI;
 with Process_Capabilities;
 with Spinlocks;
 with Process_Launch;
-with Syscall.IPC;
-with Syscall.Memory;
-with Syscall.Processes;
 with Syscall.Admin;
 with Syscall.Waits;
 with Syscall.Calls;
@@ -39,9 +30,6 @@ with Build;
 with Boot_Timeline;
 with Boot_Timeline_Layout;
 with Endpoint_ABI;
-with Wait_ABI;
-with Wait_Policy;
-with Futex_ABI;
 with Latency_Contract_ABI;
 with Thread_ABI;
 with Thread_Slots;
@@ -53,8 +41,7 @@ package body Syscall is
         (SyscallNumber'Pos (SyscallNumber'Last) >= Syscall_Census.Calls,
          "the system call census needs an index per call");
 
-    -- The most an sbrk prepares before its lock (64 MiB of frames).
-    Sbrk_Prepare_Pages : constant := 16384;
+    -- Sbrk_Prepare_Pages removed with SYSCALL_SBRK in S4b.2.
 
     ---------------------------------------------------------------------------
     -- exit
@@ -68,61 +55,8 @@ package body Syscall is
         Process.kill (currentPID);
     end exitp;
 
-    ---------------------------------------------------------------------------
-    -- write
-    ---------------------------------------------------------------------------
-    function write (fd    : in Descriptors.DescriptorNum;
-                    buf   : in System.Address;
-                    count : in Unsigned_64) return Unsigned_64 with SPARK_Mode => Off
-    is
-        use Descriptors;    -- for '=' comparison
-        Chunk_Size : constant := 256;
-        bytesWritten : Unsigned_64 := 0;
-        chunk : String (1 .. Chunk_Size);
-        length : Natural;
-        copied : Boolean;
-    begin
-        -- for testing
-        if fd = Descriptors.STDOUT then
-            -- Copy each chunk from user memory first, so a fault on the user
-            -- buffer never happens under TextIO's output lock, then print the
-            -- chunk as one string: other CPUs' output cannot interleave in it.
-            -- buf is a user pointer: read through Process.User_Memory, so
-            -- only the caller's own memory can be printed.
-            while bytesWritten < count loop
-                length := Natural (Unsigned_64'Min (count - bytesWritten, Chunk_Size));
-                Process.User_Memory.Copy
-                  (PerCPUData.getCurrentPID,
-                   Unsigned_64 (To_Integer (buf)) + bytesWritten,
-                   chunk'Address, Storage_Count (length), copied);
-                exit when not copied;
-                declare
-                    probed : Boolean := False;
-                begin
-                    if Build.Kernel_Map_Probe then
-                        Process.Map_Probe.Handle_Request
-                          (PerCPUData.getCurrentPID, chunk (1 .. length), probed);
-                    end if;
-                    if Build.Debug_Register_Probe and then not probed then
-                        Debug_Register_Probe.Handle_Request
-                          (PerCPUData.getCurrentPID, chunk (1 .. length), probed);
-                    end if;
-                    if Build.Clock_Stall_Probe and then not probed then
-                        Clock_Stall_Probe.Handle_Request
-                          (PerCPUData.getCurrentPID, chunk (1 .. length), probed);
-                    end if;
-                    -- A process's text, not a kernel line: it stays out of
-                    -- the kernel log ring (LOG-004).
-                    if not probed then
-                        printUser (chunk (1 .. length));
-                    end if;
-                end;
-                bytesWritten := bytesWritten + Unsigned_64 (length);
-            end loop;
-        end if;
-
-        return bytesWritten;
-    end write;
+    -- SYSCALL_WRITE (12) removed in S4b.3; diagnostics go through logstore
+    -- (CAP_TEST_CONSOLE in test builds) and probe kernels use Probe_Request_Label.
 
     ---------------------------------------------------------------------------
     -- decodeSyscall
@@ -139,67 +73,19 @@ package body Syscall is
         valid := True;
         case raw is
             when 0    => number := SYSCALL_EXIT;
-            when 7    => number := SYSCALL_KILL;
-            when 8    => number := SYSCALL_SBRK;
             when 146  => number := SYSCALL_RESERVE_OWNED_REGION;
             when 147  => number := SYSCALL_CHANGE_OWNED_RANGE;
             when 148  => number := SYSCALL_RELEASE_OWNED_REGION;
-            when 126  => number := SYSCALL_INSTALL_LAUNCH_ARGUMENTS;
-            when 127  => number := SYSCALL_SEND_CONTROL;
             when 118  => number := SYSCALL_YIELD;
-            when 12   => number := SYSCALL_WRITE;
-            when 19   => number := SYSCALL_SEND_EVENT;
-            when 29   => number := SYSCALL_MAPFB;
-            when 30   => number := SYSCALL_INP8;
-            when 31   => number := SYSCALL_OUTP8;
-            when 32   => number := SYSCALL_INP16;
-            when 33   => number := SYSCALL_OUTP16;
-            when 36   => number := SYSCALL_INP32;
-            when 37   => number := SYSCALL_OUTP32;
-            when 130  => number := SYSCALL_ALLOCATE_DEVICE_VECTORS;
-            when 131  => number := SYSCALL_RELEASE_DEVICE_VECTORS;
-            when 132  => number := SYSCALL_READ_DEVICE_VECTOR;
-            when 135  => number := SYSCALL_PUBLISH;
             when 137  => number := SYSCALL_CLOSE_HANDLE;
-            when 138  => number := SYSCALL_INSTALL_CAPABILITY;
-            when 143  => number := SYSCALL_DERIVE_CAPABILITY;
-            when Wait_ABI.System_Call_Number => number := SYSCALL_WAIT;
             when Notification_ABI.Wait_System_Call => number := SYSCALL_WAIT_ONE;
             when Notification_ABI.Wake_System_Call => number := SYSCALL_WAKE;
             when Endpoint_ABI.Call_Number => number := SYSCALL_CALL;
             when Endpoint_ABI.Send_Number => number := SYSCALL_SEND;
             when Endpoint_ABI.Reply_Recv_Number => number := SYSCALL_REPLY_RECV;
-            when 42   => number := SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY;
-            when 60   => number := SYSCALL_SPAWN;
-            when 70   => number := SYSCALL_MAP_DEVICE;
-            when 73   => number := SYSCALL_RESUME;
-            when 74   => number := SYSCALL_ALLOC_DMA;
-            when 75   => number := SYSCALL_ENABLE_IRQ;
-            when 76   => number := SYSCALL_MAP_INTO;
             when 81   => number := SYSCALL_SET_LATENCY_CONTRACT;
-            when 84   => number := SYSCALL_INSPECT_CAPABILITY;
             when 90   => number := SYSCALL_THREAD_CREATE;
             when 91   => number := SYSCALL_THREAD_EXIT;
-            when 93   => number := SYSCALL_FUTEX_WAKE;
-            when 102  =>
-                number :=
-                    SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID;
-            when 103  => number := SYSCALL_REVOKE_SHARED_MEMORY_GRANT;
-            when 106  =>
-                number :=
-                    SYSCALL_CREATE_SHARED_MEMORY_GRANT_VIA_CAPABILITY;
-            when 108  =>
-                number :=
-                    SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION;
-            when 109  => number := SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT;
-            when 110  =>
-                number := SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE;
-            when 111  =>
-                number := SYSCALL_RETURN_SHARED_MEMORY_GRANT_ACQUISITION;
-            when 112  =>
-                number := SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT_VIA_CAPABILITY;
-            when 122 => number := SYSCALL_DERIVE_SHARED_MEMORY_GRANT_VIA_CAPABILITY;
-            when 2000 => number := SYSCALL_REGISTER_DRIVER;
             when others =>
                 number := SYSCALL_EXIT;
                 valid := False;
@@ -301,32 +187,36 @@ package body Syscall is
                 -- Entering a receive: the first one after registration is
                 -- the process's Ready (its request loop).
                 when SYSCALL_REPLY_RECV =>
-                    if arg3 /= 0 then
+                    if arg3 /= 0
+                      or else arg0 = Endpoint_ABI.Reply_Current_In_Registers
+                      or else arg0 = Endpoint_ABI.No_Reply_In_Registers
+                    then
                         Boot_Timeline.Note_Event
                           (Natural (Process.processOf (caller)),
                            Boot_Timeline.Received);
-                        waitKind := Boot_Timeline_Layout.Receive;
-                    end if;
-                -- Entering a receive: the first one after registration is
-                -- the process's Ready (its request loop).
-                when SYSCALL_WAIT =>
-                    case Wait_Policy.Decide (arg0, arg1, arg3, arg4) is
-                        when Wait_Policy.Ready | Wait_Policy.Ready_Word =>
-                            Boot_Timeline.Note_Event
-                              (Natural (Process.processOf (caller)),
-                               Boot_Timeline.Received);
+                        if Boot_Timeline.Tracks_Startup_Wait
+                             (Natural (Process.processOf (caller)))
+                        then
                             waitKind := Boot_Timeline_Layout.Receive;
-                        when Wait_Policy.Timer =>
-                            waitKind := Boot_Timeline_Layout.Sleep;
-                        when Wait_Policy.Completions_Wait =>
-                            waitKind := Boot_Timeline_Layout.Completion;
-                        when Wait_Policy.Futex =>
-                            waitKind := Boot_Timeline_Layout.Futex;
-                        when others =>
-                            null;
-                    end case;
+                        end if;
+                    end if;
                 when SYSCALL_WAIT_ONE =>
-                    waitKind := Boot_Timeline_Layout.Futex;
+                    if arg0 = Notification_ABI.Endpoint_Activity then
+                        Boot_Timeline.Note_Event
+                          (Natural (Process.processOf (caller)),
+                           Boot_Timeline.Received);
+                        if Boot_Timeline.Tracks_Startup_Wait
+                             (Natural (Process.processOf (caller)))
+                        then
+                            waitKind := Boot_Timeline_Layout.Receive;
+                        end if;
+                    elsif arg0 = Notification_ABI.Timer then
+                        waitKind := Boot_Timeline_Layout.Sleep;
+                    elsif Boot_Timeline.Tracks_Startup_Wait
+                            (Natural (Process.processOf (caller)))
+                    then
+                        waitKind := Boot_Timeline_Layout.Futex;
+                    end if;
                 when others =>
                     null;
             end case;
@@ -339,16 +229,6 @@ package body Syscall is
         case syscallNum is
             when SYSCALL_EXIT =>
                 exitp (Process.processOf (caller), arg0);
-
-            when SYSCALL_KILL =>
-                Admin.handleKill (
-                    Process.processOf (caller), arg0, arg1, retval);
-
-            when SYSCALL_WRITE =>
-                retval := write (
-                    fd    => Descriptors.DescriptorNum(arg0),
-                    buf   => Util.numToAddr(arg1),
-                    count => arg2);
 
             -- arg0 entry, arg1 stack pointer, arg2 argument (RDI), arg3 FS
             -- base, arg4 word cleared and futex-woken at exit (0: none).
@@ -375,31 +255,7 @@ package body Syscall is
             when SYSCALL_THREAD_EXIT =>
                 Process.exitThread;
 
-            -- arg0 the word (an address, a shared word, or a peer's grant),
-            -- arg1 maximum waiters to wake, arg2 its space, arg3 a sync hint
-            -- (Futex_ABI, IPC-010).
-            when SYSCALL_FUTEX_WAKE =>
-                retval := Process.Futex.wakeSpace
-                  (arg0, arg1, arg2,
-                   sync   => Futex_ABI.Has_Hint (arg3, Futex_ABI.Sync_Hint),
-                   urgent => Futex_ABI.Has_Hint (arg3, Futex_ABI.Urgent_Hint));
-
-            when SYSCALL_SBRK =>
-                -- The new pages' frames are made clean first, with no lock
-                -- held and interrupt windows between batches (as for an
-                -- owned-memory commit); what is left under the lock below
-                -- is mapping. At most Sbrk_Prepare_Pages: a request can name
-                -- any size, and Heap_Admission decides under the lock.
-                if arg0 > 0 then
-                    Process_Pool.Prepare
-                      (Natural (Unsigned_64'Min (arg0 / Owned_Reservation_Policy.Page_Bytes + 1,
-                                               Sbrk_Prepare_Pages)));
-                end if;
-                -- Serialized against sibling threads' faults and sbrk.
-                Process.lockAddressSpace (Process.processOf (caller));
-                Memory.handleSbrk (
-                    Process.processOf (caller), arg0, retval);
-                Process.unlockAddressSpace (Process.processOf (caller));
+            -- SYSCALL_SBRK (8) removed in S4b.2; owned memory is the sole allocation API.
 
             -- Owned memory (Process.Owned_Memory, ABI-002): three calls,
             -- no flags. Reserve: arg0 page-aligned bytes, arg1 the base's
@@ -464,80 +320,9 @@ package body Syscall is
                 Process.yield;
                 retval := 0;
 
-            when SYSCALL_MAPFB =>
-                Memory.handleMapFB (
-                    Process.processOf (caller), arg0, retval);
-
-            when SYSCALL_SEND_EVENT =>
-                IPC.handleSendEvent (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, arg3, arg4, arg5, arg6, retval);
-
-            when SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID =>
-                IPC.handleGrant (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, arg3, retval);
-
-            when SYSCALL_REVOKE_SHARED_MEMORY_GRANT =>
-                IPC.handleRevoke (
-                    Process.processOf (caller), arg0, retval);
-
-            when SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION =>
-                IPC.handleGetOwnedGrantGeneration (arg0, retval);
-
-            when SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT =>
-                IPC.handleAcquireGrant
-                  (arg0, arg1, arg2, arg3, arg4, arg5, retval);
-
-            when SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE =>
-                IPC.handleRevokeGrantReference (arg0, arg1, retval);
-
-            when SYSCALL_RETURN_SHARED_MEMORY_GRANT_ACQUISITION =>
-                IPC.handleReturnGrant (arg0, arg1, retval);
-
-            when SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT_VIA_CAPABILITY =>
-                IPC.handleAcquireGrantViaCap
-                  (Process.processOf (caller),
-                   arg0, arg1, arg2, arg3, arg4, arg5, retval);
-
-            when SYSCALL_DERIVE_SHARED_MEMORY_GRANT_VIA_CAPABILITY =>
-                IPC.handleDeriveGrantViaCap
-                  (Process.processOf (caller),
-                   arg0, arg1, arg2, arg3, arg4, arg5, retval);
-
-            when SYSCALL_PUBLISH =>
-                Admin.handlePublish (
-                    Process.processOf (caller), arg0, arg1, retval);
-
-            when SYSCALL_REGISTER_DRIVER =>
-                Admin.handleRegisterDriver (
-                    Process.processOf (caller), arg0, arg1, retval);
-
-            when SYSCALL_INP8 | SYSCALL_OUTP8 |
-                 SYSCALL_INP16 | SYSCALL_OUTP16 |
-                 SYSCALL_INP32 | SYSCALL_OUTP32 =>
-                Admin.handlePortIO (
-                    Process.processOf (caller), syscallNum,
-                    arg0, arg1, arg2, retval);
-
             when SYSCALL_CLOSE_HANDLE =>
                 Admin.handleCloseHandle (
                     Process.processOf (caller), arg0, retval);
-
-            when SYSCALL_INSTALL_CAPABILITY =>
-                Admin.handleInstallCap (
-                    Process.processOf (caller), arg0, arg1, retval);
-
-            when SYSCALL_DERIVE_CAPABILITY =>
-                Admin.handleDeriveCap (
-                    Process.processOf (caller), arg0, retval);
-
-            -- arg0 authority handle, arg1 operation, arg2 table, arg3
-            -- offset, arg4 destination, arg5 capacity, arg6 reply record.
-            -- The one wait (Wait_ABI): arg0 the Sources word, arg1 the
-            -- deadline, arg2 .. arg4 the source's parameters.
-            when SYSCALL_WAIT =>
-                IPC.handleWait (arg0, arg1, arg2, arg3, arg4, arg5, retval);
 
             -- IPC revision 2 (Notification_ABI): arg0 the kind, arg1 the
             -- object, then the expected value and deadline, or the count.
@@ -550,7 +335,8 @@ package body Syscall is
             -- The meetings (Endpoint_ABI): Call, Send, ReplyRecv.
             when SYSCALL_CALL =>
                 Calls.handleCall (
-                    Process.processOf (caller), arg0, arg1, arg2, arg3, retval);
+                    Process.processOf (caller),
+                    arg0, arg1, arg2, arg3, arg4, arg5, arg6, retval);
 
             when SYSCALL_SEND =>
                 Calls.handleSend (
@@ -558,64 +344,6 @@ package body Syscall is
 
             when SYSCALL_REPLY_RECV =>
                 Calls.handleReplyRecv (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, arg3, arg4, arg5, arg6, retval);
-
-            when SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY =>
-                Admin.handleCapSubmit (
-                    arg0, arg1, arg2, arg3, arg4, arg5, arg6, retval);
-
-            when SYSCALL_SPAWN =>
-                Processes.handleSpawn (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, retval);
-
-            when SYSCALL_MAP_DEVICE =>
-                Memory.handleMapDevice (
-                    Process.processOf (caller), arg0, arg1, arg2, arg3, arg4, arg5, retval);
-
-            when SYSCALL_INSPECT_CAPABILITY =>
-                Admin.handleInspectCap (
-                    Process.processOf (caller), arg0, arg1, retval);
-
-            when SYSCALL_RESUME =>
-                Admin.handleResume (
-                    Process.processOf (caller), arg0, arg1, arg2, arg3, retval);
-
-            when SYSCALL_SEND_CONTROL =>
-                Admin.handleSendControl (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, retval);
-
-            when SYSCALL_INSTALL_LAUNCH_ARGUMENTS =>
-                Admin.handleInstallLaunchArguments (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, arg3, arg4, retval);
-
-            when SYSCALL_ALLOC_DMA =>
-                Memory.handleAllocDma (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, arg3, arg4, arg5, arg6, retval);
-
-            when SYSCALL_ENABLE_IRQ =>
-                Admin.handleEnableIrq (
-                    Process.processOf (caller), arg0, arg1, arg2, arg3, arg4, retval);
-
-            when SYSCALL_ALLOCATE_DEVICE_VECTORS =>
-                Admin.handleAllocateDeviceVectors (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, arg3, arg4, arg5, retval);
-
-            when SYSCALL_RELEASE_DEVICE_VECTORS =>
-                Admin.handleReleaseDeviceVectors (
-                    Process.processOf (caller), arg0, arg1, retval);
-
-            when SYSCALL_READ_DEVICE_VECTOR =>
-                Admin.handleReadDeviceVector (
-                    Process.processOf (caller), arg0, arg1, arg2, retval);
-
-            when SYSCALL_MAP_INTO =>
-                Memory.handleMapInto (
                     Process.processOf (caller),
                     arg0, arg1, arg2, arg3, arg4, arg5, arg6, retval);
 
@@ -672,11 +400,6 @@ package body Syscall is
                         end if;
                     end;
                 end if;
-
-            when SYSCALL_CREATE_SHARED_MEMORY_GRANT_VIA_CAPABILITY =>
-                IPC.handleGrantViaCap (
-                    Process.processOf (caller),
-                    arg0, arg1, arg2, arg3, retval);
 
         end case;
 

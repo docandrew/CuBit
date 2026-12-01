@@ -1,9 +1,10 @@
 with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Console_Route;
+with CuBit.Handles.Control;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Owned_Reservations;
-with CuBit.Process_Calls;
 
 --  Kernel-map probe (KERN-014, docs/kernel-memory-map.md): writes a marker
 --  into its own heap page, prints it, and asks a probe kernel
@@ -34,7 +35,7 @@ procedure Main is
       end loop;
       return Result;
    end Hex;
-   procedure Request (Text : String) renames CuBit.Process_Calls.Write_Console;
+   procedure Request (Text : String) renames CuBit.Handles.Control.Probe_Request;
 
    --  KERN-014 slice 2: the kernel stores into this process's memory
    --  through its own mapping; the hardware decides. Into a writable page
@@ -69,6 +70,7 @@ procedure Main is
       Request ("KERN014-PROBE-FAULTS");
    end Kernel_Stores;
 begin
+   CuBit.Console_Route.Route_Named ("logstore");
    Buffer.all := (others => 0);
    Buffer (Probed) := Marker;
    debugPrint ("kernel-map-probe: marker 0x" & Hex (Marker) & LF);

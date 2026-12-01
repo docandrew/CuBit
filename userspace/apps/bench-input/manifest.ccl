@@ -7,7 +7,7 @@
   identity => "com.cubit.bench-input"
   version => "0.1.0"
   requests => [(service "desktop" "desktop")
-               (notification "keyboard" Notify_Access.Publish "keyboard")
+               (service "process-manager" "procmgr")
                (Request.Kernel_Object (Kernel_Object_Request Kernel_Object.Trace "trace"))
     # ABI-002: its debug text (CuBit.Console_Route).
     (service "logstore" "logstore")

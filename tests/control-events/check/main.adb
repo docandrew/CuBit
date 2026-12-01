@@ -17,11 +17,12 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
-with Wait_ABI;
+with CuBit.Waits;
 with Interfaces; use Interfaces;
 with Startup;
 with CuBit.Child_Exits;
 with CuBit.Control_Events;
+with CuBit.Handles.IPC;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with CuBit.Launch_Arguments;
@@ -68,23 +69,23 @@ procedure Main is
    Flood_Label : constant := 16#7E58#;
    Flooded : Natural := 0;
    procedure Top_Up_Flood is
+      use type CuBit.Handles.IPC.Send_Outcome;
       Junk : Message := NULL_MESSAGE;
-      Flood_Limit : constant := 64;
+      Flood_Limit : constant := 8;
    begin
       Junk.tag := (label => Flood_Label, length => 0, protocol => 0, ipc => <>, reserved => 0);
       for N in 1 .. Flood_Limit loop
-         exit when not capSubmit (Startup.Ipc_Test, Junk, NO_COMPLETION_TOKEN);
+         exit when CuBit.Handles.IPC.Send_One_Way
+           (Startup.Ipc_Test, Junk, Deadline => Deadline_After (10)) /= CuBit.Handles.IPC.Taken;
          Flooded := Flooded + 1;
       end loop;
    end Top_Up_Flood;
 
    procedure Pause is
-      Ignore : Unsigned_64;
    begin
       Top_Up_Flood;
-      Ignore := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
-         CuBit.Monotonic.Microseconds
+      CuBit.Waits.Sleep_Until
+        (CuBit.Monotonic.Microseconds
            + Poll_Milliseconds * Microseconds_Per_Millisecond);
    end Pause;
 
@@ -158,7 +159,7 @@ begin
    Say ("the child writes into it", Ready);
 
    CuBit.Launching.Send_Control
-     ((Process => Registered_Driver (DRIVER_PROCMGR)), CV.Stop, Control);   --  not its child
+     ((Process => Registered_Driver (DRIVER_PROCMGR), others => <>), CV.Stop, Control);   --  not its child
    Say ("a control message to a process it did not launch is refused",
         Control = CuBit.Launching.Refused);
 

@@ -7,6 +7,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Deadlines.Clock;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
+with CuBit.Process_Calls;
 
 package body IPCtest_Channel_Clients is
 
@@ -49,7 +50,7 @@ package body IPCtest_Channel_Clients is
    end Worker;
 
    function Start_Worker return Boolean is
-      Base : constant Unsigned_64 := KC.Call (KA.Grow_Heap, Stack_Size);
+      Base : constant Unsigned_64 := CuBit.Process_Calls.Grow_Heap (Stack_Size);
       Stack : Unsigned_64;
    begin
       if Base = Unsigned_64'Last or else Base = 0 then

@@ -13,6 +13,8 @@ with Stream_Writers;
 with Publisher_Rings;
 with CuBit.Channel_Protocol;
 with CuBit.Channels;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Devices;
 with CuBit.Control_Events;
 with CuBit.Process_Events;
 with Kernel_Device_Memory;
@@ -21,8 +23,8 @@ with Kernel_Log_Reader;
 with Startup;
 with CuBit.Refusal_Notes;
 with CuBit.Log_Sources;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with System;
 with Source_Identities;
 with Source_Registrars;
@@ -176,25 +178,23 @@ procedure Main is
    --  first after Skip, written as CuBit.Log_Sources entries into the page
    --  Reference names, which Reader lends. Written and Total for the reply.
    procedure List_Sources
-     (Reader : Process_ID; Reference_Word, Skip : Unsigned_64;
+     (Reader : Process_ID; Skip : Unsigned_64;
       Written, Total : out Unsigned_64; Result : out Status)
    is
       package LS renames CuBit.Log_Sources;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Mem : CuBit.Handles.Memory_Objects.Memory;
       Mapped : System.Address;
-      Acquired, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Acquired : Boolean;
       Known : constant Natural := Source_Identities.Count (Identities);
       Bytes : LS.Entry_Buffer;
    begin
       Written := 0;
       Total := Unsigned_64 (Known);
       Result := Invalid_Request;
-      if not CuBit.Grant_References.Valid_Wire (Reference_Word) then
-         return;
-      end if;
-      Reference := CuBit.Grant_References.Decode (Reference_Word);
-      CuBit.Memory_Grants.Acquire
-        (Reference, Reader, 0, LS.Page_Bytes, CuBit.Memory_Grants.Write_Access, Mapped, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (Reader, LS.Page_Bytes, Writable => True,
+         Mem => Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then
          return;
       end if;
@@ -212,7 +212,7 @@ procedure Main is
             Written := Written + 1;
          end loop;
       end;
-      CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+      CuBit.Memory_Loans.Close_Mapped (Mem);
       Result := OK;
    end List_Sources;
 
@@ -420,6 +420,7 @@ procedure Main is
       end if;
    end Publish_Own_Lines;
 begin
+   CuBit.Handles.IPC.Accept_Handles (4);
    CuBit.Messages.Set_Console_Sink (Own_Text'Unrestricted_Access);
    if Mirroring then
       Publisher_Rings.Set_Mirror (Mirror_Record'Unrestricted_Access);
@@ -431,6 +432,10 @@ begin
       Log_Fanout.Publish
         (Store, (Source => Own_Process_Word, Node => This_Node, Publication_Tag => 0,
                  Monotonic_Ms => Now_Ms, Data => Decoded.Value));
+   end if;
+   if not CuBit.Handles.Devices.Map_Logstore (Startup.Registration) then
+      debugPrint ("logstore: kernel log mapping failed" & ASCII.LF);
+      return;
    end if;
    Ignore := registerDriver (DRIVER_LOGSTORE, Startup.Registration);
    if Ignore = Unsigned_64'Last then
@@ -511,7 +516,7 @@ begin
             Report_Refusal (From, "opening a publisher channel");
             Response := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported);
          end if;
-         Ignore := reply (From, Response);
+         Ignore := CuBit.Channels.Reply_Open (From, Response);
       elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
          --  A reader opening its stream (Subscribe binds it).
          if From /= No_Process and then May_Invoke (Request.authorityTag, Subscribe) then
@@ -520,7 +525,7 @@ begin
             Report_Refusal (From, "opening a reader stream");
             Response := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported);
          end if;
-         Ignore := reply (From, Response);
+         Ignore := CuBit.Channels.Reply_Open (From, Response);
       elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
          if CuBit.Channels.Number_Of (Request) > Stream_Writers.First_Number then
             Stream_Writers.Close (Writers, From, Request);
@@ -589,6 +594,9 @@ begin
                        Request.words (3) in Replay_Report'Enum_Rep (Records_Only) |
                                             Replay_Report'Enum_Rep (With_Tallies)
                      then
+                        --  Drain pending publisher rings before taking the
+                        --  initial replay snapshot.
+                        Publisher_Rings.Drain (Publishers, Store, Budgets, Minimum, Now_Ms, Waiting_Records);
                         Log_Fanout.Subscribe
                           (Store, From, Request.authorityTag, Handle, Result,
                            Logs.Severity'Val (Request.words (0)), Request.words (1),
@@ -630,9 +638,9 @@ begin
                         Result := OK;
                      end if;
                   when List_Sources =>
-                     --  Words: the lent page, the sources to skip.
+                     --  Words: [0, skip, 0, 0] + offered CAP_MEMORY page.
                      if Request.words (2 .. 3) = [0, 0] then
-                        List_Sources (From, Request.words (0), Request.words (1),
+                        List_Sources (From, Request.words (1),
                                       Response.words (0), Response.words (1), Result);
                      end if;
                   when Close =>

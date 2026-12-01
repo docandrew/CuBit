@@ -65,7 +65,6 @@ package ACPI_Host_Bridge_Owners is
          Metadata_Budget : Natural; Metadata_Batch : Positive; AML_Budget : Natural;
          Maximum_Items : G.H.R.Item_Count);
       procedure Advance (Result : out Step_Result);
-      procedure Complete_Open (Item : CuBit.Messages.CompletionEntry; Handled : out Boolean);
       procedure Note_Event (Item : CuBit.Control_Events.Event; Ends : out Boolean);
       procedure Prepare_Wait (Armed : out Boolean);
       procedure Disarm;

@@ -276,8 +276,8 @@ package body Scheduler is
                     -- list, just save context.
                     Process.threadtab (tid).context := cpuData.oldContext;
 
-                when WAITING | RECEIVING | SENDING | WAITINGFOREVENT |
-                     WAITINGFORREPLY | WAITINGFORCOMPLETION | SUSPENDED |
+                when WAITING | RECEIVING | MEETING | SENDING |
+                     WAITINGFORREPLY | SUSPENDED |
                      SLEEPING | FUTEXWAITING | VMHALTED =>
                     -- print ("Scheduler: process "); print (i);
                     -- print (" is blocked (waiting), saving context: ");

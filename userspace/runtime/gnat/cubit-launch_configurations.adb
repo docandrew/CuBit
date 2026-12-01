@@ -8,11 +8,13 @@ with System;
 
 package body CuBit.Launch_Configurations is
 
-   --  Kept by the start code (userspace/runtime/start/cubit_start.S) from
-   --  the entry RDI.
+   --  Kept by the start code (userspace/runtime/start/cubit_start.S).
    Launch_Length : Unsigned_64
    with Import, Convention => C,
         External_Name => "__cubit_launch_arguments_length";
+   Mapped_Address : Unsigned_64
+   with Import, Convention => C,
+        External_Name => "__cubit_launch_block_address";
 
    --  The installed words, or an empty block (refused by every decoder).
    procedure Read (Words : out LC.Word_Array; Length : out LC.Word_Count)
@@ -29,7 +31,7 @@ package body CuBit.Launch_Configurations is
             Count : constant LC.Word_Count :=
               LC.Word_Count (Launch_Length / LC.Word_Bytes);
             Mapped : constant LC.Word_Array (1 .. Count)
-            with Import, Address => System'To_Address (LC.Block_Address);
+            with Import, Address => System'To_Address (Mapped_Address);
          begin
             Words (1 .. Count) := Mapped;
             Length := Count;
@@ -47,7 +49,7 @@ package body CuBit.Launch_Configurations is
    procedure Get (Value : out LC.Device_Manager_Configuration; Valid : out Boolean) is
       Length : constant LC.Word_Count := Block_Length;
       Mapped : constant LC.Word_Array (1 .. Length)
-      with Import, Address => System'To_Address (LC.Block_Address);
+      with Import, Address => System'To_Address (Mapped_Address);
    begin
       LC.Decode (Mapped, Value, Valid);
    end Get;
@@ -55,7 +57,7 @@ package body CuBit.Launch_Configurations is
    function Root_Word (Index : LC.Word_Index) return Unsigned_64 is
       Length : constant LC.Word_Count := Block_Length;
       Mapped : constant LC.Word_Array (1 .. Length)
-      with Import, Address => System'To_Address (LC.Block_Address);
+      with Import, Address => System'To_Address (Mapped_Address);
    begin
       return (if Index <= Length then Mapped (Index) else 0);
    end Root_Word;

@@ -1,10 +1,15 @@
 pragma Ada_2022;
 with Interfaces;
 package body ACPI_Native_Query_Codec with SPARK_Mode => Off is
+   use type CuBit.Messages.IPC_Flags, CuBit.Messages.Protocol_Flags;
    function Copy_Header (Value : CuBit.Messages.Message) return Transport.Packet is
      (Label => Transport.Message_Label (Value.tag.label),
       Length => Transport.Header_Byte (Value.tag.length),
-      Flags => Transport.Header_Byte (CuBit.Messages.Flag_Byte (Value.tag)),
+      Flags => (if Value.tag.protocol = 0
+                  and then (Value.tag.ipc = CuBit.Messages.No_IPC_Flags
+                            or else Value.tag.ipc = (Capability_Offered => True, others => False))
+                then 0
+                else Transport.Header_Byte (CuBit.Messages.Flag_Byte (Value.tag))),
       Reserved => Transport.Reserved_Field (Value.tag.reserved),
       Data => Transport.Words (Value.words));
    function Message (Value : Transport.Packet) return CuBit.Messages.Message is
@@ -25,9 +30,9 @@ package body ACPI_Native_Query_Codec with SPARK_Mode => Off is
       Reference_Word := Result.Reference_Word; Declared_Length := Result.Declared_Length;
    end Decode;
    function Request
-     (Loan : CuBit.Grant_References.Reference; Declared_Length : Transport.Word)
+     (Loan : ACPI_Query_Admission.Loan_Reference; Declared_Length : Transport.Word)
       return CuBit.Messages.Message is
-     (Message (Transport.Encode_Request (CuBit.Grant_References.Encode (Loan), Declared_Length)));
+     (Message (Transport.Encode_Request (ACPI_Query_Admission.Encode (Loan), Declared_Length)));
    function Reply (Value : Transport.Reply_Details) return CuBit.Messages.Message is
      (Message (Transport.Encode_Reply (Value)));
    function Decode_Reply

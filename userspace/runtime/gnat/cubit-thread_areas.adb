@@ -64,10 +64,12 @@ package body CuBit.Thread_Areas is
    --  A fixed message; nothing here uses the secondary stack.
    procedure Write_Console (Text : String);
    procedure Write_Console (Text : String) is
-      Ignore : Unsigned_64;
+      procedure Console_Put (Text : System.Address; Length : Unsigned_64)
+      with Import, Convention => C, External_Name => "cubit_console_put";
    begin
-      Ignore := CuBit.Kernel_Calls.Call
-        (ABI.Write, ABI.Console, Value_Of (Text'Address), Unsigned_64 (Text'Length));
+      if Text'Length > 0 then
+         Console_Put (Text'Address, Unsigned_64 (Text'Length));
+      end if;
    end Write_Console;
 
    --  The calling thread's thread pointer: its control block's first word.

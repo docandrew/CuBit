@@ -1,3 +1,4 @@
+with Interfaces;
 with TLB_Reclamation;
 
 -- Trusted x86/SMP adapter for TLB_Reclamation. No CPU hot-unplug support.
@@ -13,4 +14,15 @@ package TLB_Shootdown is
     -- Covers all online CPUs, including other threads sharing an address space.
     -- Returns only after every target flushed; timeout is fatal, never success.
     procedure Invalidate_All;
+
+    -- Round counters (IPC revision 2, S3a path 2; S3A-DESIGN.md 6, L2), read
+    -- with acquire. Rounds_Begun advances under the round lock before the
+    -- round's requests reach any CPU; Rounds_Completed is stored (release)
+    -- after every target acknowledged it, with the round's number. So a
+    -- reader that saw Rounds_Begun = E after its fenced page-table edit and
+    -- later sees Rounds_Completed > E knows that a round begun after the
+    -- edit was visible has been flushed on every CPU. Unsigned_64: they
+    -- never wrap.
+    function Rounds_Begun return Interfaces.Unsigned_64 with Inline;
+    function Rounds_Completed return Interfaces.Unsigned_64 with Inline;
 end TLB_Shootdown;

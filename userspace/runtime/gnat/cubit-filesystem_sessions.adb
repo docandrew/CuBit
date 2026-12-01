@@ -2,6 +2,7 @@ pragma Ada_2022;
 with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Channel_Protocol;
+with CuBit.Messages;
 with CuBit.Published_Clock;
 with CuBit.Filesystems;
 
@@ -224,42 +225,12 @@ package body CuBit.Filesystem_Sessions is
       Result := (if OK then Event_Result'(Taken) else Event_Result'(Malformed));
    end Take_Event;
 
-   function Wake_Armed (S : Session) return Boolean is
-     (not CuBit.Async_Requests.Drained (S.Wake));
+   function Wake_Armed (S : Session) return Boolean is (S.Opened);
 
-   procedure Arm_Wake
-     (S : in out Session; Wake_Token : CuBit.Async_Requests.Token; Accepted : out Boolean)
-   is
-      Request : constant CuBit.Messages.Message :=
-        (tag => (label => FQ.OP_FS_WAKE, length => 0, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0]);
+   procedure Arm_Wake (S : in out Session; Accepted : out Boolean) is
    begin
-      Accepted := False;
-      if not S.Opened or else not CuBit.Async_Requests.Can_Reserve (S.Wake, Wake_Token) then
-         return;
-      end if;
-      CuBit.Async_Requests.Reserve (S.Wake, Wake_Token, Accepted);
-      if not Accepted then
-         return;
-      end if;
-      Accepted := CuBit.Messages.capSubmit (S.Endpoint, Request, Wake_Token);
-      CuBit.Async_Requests.Submitted (S.Wake, Accepted);
+      Accepted := S.Opened;
    end Arm_Wake;
-
-   procedure Complete_Wake
-     (S : in out Session; Receipt : CuBit.Messages.CompletionEntry;
-      Consumed, Woken : out Boolean)
-   is
-   begin
-      Woken := False;
-      CuBit.Async_Requests.Capture (S.Wake, Receipt.token, Receipt.valid, Consumed);
-      if not Consumed then
-         return;
-      end if;
-      CuBit.Async_Requests.Release (S.Wake);
-      Woken := Receipt.status = CuBit.Messages.COMPLETION_OK and then
-               Receipt.msg.tag.label = CuBit.Filesystems.REPLY_OK;
-   end Complete_Wake;
 
    procedure Wait_Answer
      (S : in out Session; Deadline : Unsigned_64; Result : out Wait_Result)

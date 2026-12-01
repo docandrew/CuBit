@@ -1,8 +1,7 @@
 with System;
 with CuBit.Handles;
 with CuBit.Messages;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Memory_Loans;
 with CuBit.Net_Link;
 with CuBit.Net_Management;
 with CuBit.Wifi_Scan;
@@ -126,20 +125,28 @@ package body CCL_Wifi is
                if S.Valid and then S.Item.Kind = NL.Wireless then
                   declare
                      Name : constant NL.Interface_Name := NL.Name_Of (S.Item.Identity, S.Item.Address);
-                     Loan : CuBit.Memory_Grants.Grant_Reference;
-                     Lent, Revoked : Boolean;
+                     Buf : CuBit.Memory_Loans.Buffer;
+                     Lent : Boolean;
                      Block : WS.Block;
                   begin
-                     CuBit.Memory_Grants.Create_Via_Capability
-                       (Netstack, Page'Address, 1, True, Loan, Lent);
+                     CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
                      if Lent then
-                        M := Request (NM.Scan_Results, Previous, CuBit.Grant_References.Encode (Loan));
-                        Tag := CuBit.Messages.capCall (Netstack, M, CuBit.Messages.Wait_Forever);
-                        CuBit.Memory_Grants.Revoke (Loan, Revoked);
+                        M := Request (NM.Scan_Results, Previous, 0);
+                        Tag := CuBit.Memory_Loans.Call_Lending
+                          (Netstack, M, Buf, Writable => True,
+                           Deadline => CuBit.Messages.Wait_Forever);
                         if Tag.label = REPLY_OK then
-                           for W in WS.Block_Word_Index loop
-                              Block (W) := Page (W);
-                           end loop;
+                           declare
+                              Scan_Page : array (0 .. NM.Scan_Page_Bytes / WS.Word_Bytes - 1) of Unsigned_32
+                                with Import, Address => Buf.Base;
+                           begin
+                              for W in WS.Block_Word_Index loop
+                                 Block (W) := Scan_Page (W);
+                              end loop;
+                           end;
+                        end if;
+                        CuBit.Memory_Loans.Close (Buf);
+                        if Tag.label = REPLY_OK then
                            declare
                               D : constant WS.Decoded_Result := WS.Decode (Block);
                            begin
@@ -352,14 +359,10 @@ package body CCL_Wifi is
       Pending_Length := 0;
    end Cancel_Passphrase;
 
-   --  The page lent to wifi.svc for one Set_Passphrase: SSID, passphrase.
-   Secret_Page : String (1 .. WC.Page_Bytes) := [others => ASCII.NUL]
-     with Alignment => WC.Page_Bytes, Volatile;
-
    procedure Store_Passphrase (Passphrase : String; Result : out Control_Result) is
-      Loan : CuBit.Memory_Grants.Grant_Reference;
-      Lent, Revoked : Boolean;
-      Answer : CuBit.Messages.MessageWords;
+      Buf : CuBit.Memory_Loans.Buffer;
+      Lent : Boolean;
+      M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
       Tag : CuBit.Messages.MessageTag;
    begin
       if not Pending then
@@ -370,19 +373,26 @@ package body CCL_Wifi is
          Cancel_Passphrase;
          return;
       end if;
-      Secret_Page (1 .. Pending_Length) := Pending_SSID (1 .. Pending_Length);
-      Secret_Page (Pending_Length + 1 .. Pending_Length + Passphrase'Length) := Passphrase;
-      CuBit.Memory_Grants.Create_Via_Capability (CCL_Native_Bindings.Wifi, Secret_Page'Address, 1, False, Loan, Lent);
+      CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
       if not Lent then
          Result := Unavailable;
       else
-         Tag := Call (WC.Set_Passphrase,
-                      [Loan.slot, Loan.generation, WC.Lengths_Word (Pending_Length, Passphrase'Length), 0], 3,
-                      Answer);
-         CuBit.Memory_Grants.Revoke (Loan, Revoked);
-         Result := Result_Of (Tag, Answer (0));
+         declare
+            Loan_Page : String (1 .. WC.Page_Bytes) with Import, Address => Buf.Base;
+         begin
+            Loan_Page (1 .. Pending_Length) := Pending_SSID (1 .. Pending_Length);
+            Loan_Page (Pending_Length + 1 .. Pending_Length + Passphrase'Length) := Passphrase;
+            M.tag := (label => WC.Label (WC.Set_Passphrase), length => 3,
+                      protocol => 0, ipc => <>, reserved => 0);
+            M.words := [0, 0, WC.Lengths_Word (Pending_Length, Passphrase'Length), 0];
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (CCL_Native_Bindings.Wifi, M, Buf, Writable => False,
+               Deadline => CuBit.Messages.Deadline_After (Call_Deadline_MS));
+            Loan_Page := [others => ASCII.NUL];
+         end;
+         CuBit.Memory_Loans.Close (Buf);
+         Result := Result_Of (Tag, M.words (0));
       end if;
-      Secret_Page := [others => ASCII.NUL];
       Cancel_Passphrase;
    end Store_Passphrase;
 end CCL_Wifi;

@@ -11,15 +11,15 @@ with CuBit.Debug_Protocol;
 with CuBit.Filesystem_Queues;
 with CuBit.Filesystem_Sessions;
 with CuBit.Filesystems;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with Debug_ABI;
 
 package body CuBit.Debug_Target is
    package P renames CuBit.Debug_Protocol;
-   package GR renames CuBit.Grant_References;
-   package MG renames CuBit.Memory_Grants;
+   package HIPC renames CuBit.Handles.IPC;
+   package MO renames CuBit.Handles.Memory_Objects;
    package FS renames CuBit.Filesystem_Sessions;
    package FQ renames CuBit.Filesystem_Queues;
    use type FS.Token;
@@ -58,23 +58,23 @@ package body CuBit.Debug_Target is
    function Deadline_After (Milliseconds : Unsigned_64) return Unsigned_64 is
      (CuBit.Messages.Deadline_After (Milliseconds));
 
-   procedure Acquire
-     (C : Connection; Ref_Word : Unsigned_64; Pages : Unsigned_64;
-      Mapped : out Unsigned_64; Ok : out Boolean)
+   procedure Map_Carried_Region
+     (Item : HIPC.Carried; Pages : Unsigned_64;
+      Mem : out MO.Memory; Mapped : out Unsigned_64; Ok : out Boolean)
    is
       Where : System.Address;
+      Mapped_Bytes : Unsigned_64;
    begin
+      Mem := MO.No_Memory;
       Mapped := 0;
       Ok := False;
-      if not GR.Valid_Wire (Ref_Word) then
-         return;
-      end if;
-      MG.Acquire_Via_Capability
-        (C.Handle.Target, GR.Decode (Ref_Word), 0, Pages * Page, MG.Read_Access, Where, Ok);
+      CuBit.Memory_Loans.Map_Carried
+        (Item => Item, Min_Bytes => Pages * Page, Writable => False,
+         Mem => Mem, Base => Where, Mapped_Bytes => Mapped_Bytes, OK => Ok);
       if Ok then
          Mapped := Unsigned_64 (To_Integer (Where));
       end if;
-   end Acquire;
+   end Map_Carried_Region;
 
    ---------------------------------------------------------------------------
    --  The kernel path
@@ -257,8 +257,12 @@ package body CuBit.Debug_Target is
    is
       M : Message := Message_Of (P.Op_Attach);
       Tag : MessageTag;
+      Carried : HIPC.Carried;
+      Mem : MO.Memory;
       Mapped : Unsigned_64;
       Granted : Boolean;
+      Ignore_Close : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_Close);
    begin
       C := null;
       Result := No_Target;
@@ -268,24 +272,28 @@ package body CuBit.Debug_Target is
       elsif not CuBit.Handles.Valid (Handle.Target) then
          return;
       end if;
-      Tag := capCall (Handle.Target, M, Until_Time);
+      Tag := HIPC.Call_Accepting (Handle.Target, M, Until_Time, Carried);
       if Ending_Of (Tag) = Call_Timed_Out then
+         Ignore_Close := HIPC.Close (Carried);
          Result := Timed_Out;
          return;
       elsif not Answered (Tag) then
+         Ignore_Close := HIPC.Close (Carried);
          return;
       elsif M.tag.label /= P.Reply_Ok then
+         Ignore_Close := HIPC.Close (Carried);
          Result := Refused;
          return;
       end if;
       C := new Connection;
       C.Handle := Handle;
-      Acquire (C.all, M.words (0), 1, Mapped, Granted);
+      Map_Carried_Region (Carried, 1, Mem, Mapped, Granted);
       if not Granted then
          Free (C);
          Result := Refused;
          return;
       end if;
+      C.State_Mem := Mem;
       C.State_At := Mapped;
       Result := Ok;
    end Connect;
@@ -306,7 +314,11 @@ package body CuBit.Debug_Target is
          Free (C);
          return;
       end if;
-      --  The target revokes every grant it made to this process.
+      for I in 1 .. C.Region_Count loop
+         CuBit.Memory_Loans.Close_Mapped (C.Regions (I).Mem);
+      end loop;
+      CuBit.Memory_Loans.Close_Mapped (C.State_Mem);
+      --  The target revokes and closes every memory object it wrapped for this process.
       Ignore := capCall (C.Handle.Target, M, Until_Time);
       Free (C);
    end Disconnect;
@@ -328,20 +340,25 @@ package body CuBit.Debug_Target is
    procedure Share (C : in out Connection; Base, Pages : Unsigned_64; Ok : out Boolean) is
       M : Message := Message_Of (P.Op_Share, Base, Pages);
       Tag : MessageTag;
+      Carried : HIPC.Carried;
+      Mem : MO.Memory;
       Mapped : Unsigned_64;
+      Ignore_Close : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_Close);
    begin
       Ok := False;
       if C.Region_Count = Region_Ceiling then
          return;
       end if;
-      Tag := capCall (C.Handle.Target, M, Deadline_After (Share_Answer_Ms));
+      Tag := HIPC.Call_Accepting (C.Handle.Target, M, Deadline_After (Share_Answer_Ms), Carried);
       if not Answered (Tag) or else M.tag.label /= P.Reply_Ok or else M.words (1) /= Pages then
+         Ignore_Close := HIPC.Close (Carried);
          return;
       end if;
-      Acquire (C, M.words (0), Pages, Mapped, Ok);
+      Map_Carried_Region (Carried, Pages, Mem, Mapped, Ok);
       if Ok then
          C.Region_Count := C.Region_Count + 1;
-         C.Regions (C.Region_Count) := (Base => Base, Pages => Pages, Mapped => Mapped);
+         C.Regions (C.Region_Count) := (Base => Base, Pages => Pages, Mapped => Mapped, Mem => Mem);
       end if;
    end Share;
 

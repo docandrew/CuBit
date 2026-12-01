@@ -26,7 +26,6 @@
 --  changed; the result is reported once both are done.
 ------------------------------------------------------------------------------
 with Interfaces;
-with CuBit.Messages;
 with CuBit.Wifi_Control;
 with CuBit.Wifi_Report;
 with CuBit.Net_Manager_Report;
@@ -46,10 +45,6 @@ package Desktop_Network_Refresh is
    --  back pages whose grants the kernel confirms retired. Now: monotonic
    --  milliseconds.
    procedure Start (Now : Interfaces.Unsigned_64; Sequence : in out Interfaces.Unsigned_64);
-
-   function Matches (Token : Interfaces.Unsigned_64) return Boolean;
-   procedure Collect (C_Entry : CuBit.Messages.CompletionEntry;
-                      Sequence : in out Interfaces.Unsigned_64);
 
    --  The newest reports. Have: one was ever decoded and its watch has not
    --  ended; Fresh is cleared by Take_*.

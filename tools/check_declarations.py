@@ -246,13 +246,83 @@ def candidates(root):
     return sorted(root / name for name in out.decode(errors='replace').split('\0') if name)
 
 
+def strip_ada_comments(text):
+    """Strip Ada -- line comments so comments never trigger source checks."""
+    return re.sub(r'--[^\n]*', '', text)
+
+
+def strip_ccl_comments(text):
+    """Strip CCL # line comments."""
+    return re.sub(r'#[^\n]*', '', text)
+
+
+CONSOLE_ROUTE_CALL = re.compile(
+    r'\bConsole_Route\.(Route_To|Open|Route_Awaiting|Open_Awaiting|Route_Named)\b|\bSet_Console_Sink\b')
+CONSOLE_ROUTE_NEEDS_LOGSTORE = re.compile(
+    r'\bConsole_Route\.(Route_To|Open|Route_Named)\b')
+MANIFEST_HAS_LOGSTORE = re.compile(
+    r'\(\s*(?:(?:Request\.)?Service\s+"logstore"|service\s+"logstore"|request-service(?:-optional)?\s+logstore\b)')
+MANIFEST_HAS_TEST_CONSOLE = re.compile(r'\btest-console\b')
+DEBUG_PRINT_CALL = re.compile(r'\bdebugPrint\b')
+
+
+def check_component_console(rel_dir, manifest_text, ada_sources):
+    """Check one component's manifest and Ada sources for console routing (CAP-003)."""
+    findings = []
+    m_code = strip_ccl_comments(manifest_text)
+    has_logstore = bool(MANIFEST_HAS_LOGSTORE.search(m_code))
+    has_test_console = bool(MANIFEST_HAS_TEST_CONSOLE.search(m_code))
+    ada_code = '\n'.join(strip_ada_comments(s) for s in ada_sources)
+    uses_dbg = bool(DEBUG_PRINT_CALL.search(ada_code))
+    uses_route = bool(CONSOLE_ROUTE_CALL.search(ada_code))
+    needs_logstore = bool(CONSOLE_ROUTE_NEEDS_LOGSTORE.search(ada_code))
+    if uses_dbg and not uses_route and not has_test_console:
+        findings.append((
+            f'{rel_dir}/manifest.ccl', 0,
+            'calls debugPrint without routing console (use CuBit.Console_Route.Open/Route_To with Startup.Logstore or CuBit.Logging)'))
+    if needs_logstore and not has_logstore:
+        findings.append((
+            f'{rel_dir}/manifest.ccl', 0,
+            'routes console via CuBit.Console_Route without declaring logstore in manifest.ccl (CAP-003)'))
+    return findings
+
+
+def check_console_routing(root, files):
+    """Every manifest-declared Ada component that prints must declare and route logstore."""
+    findings = []
+    manifests = [
+        p for p in files
+        if p.name == 'manifest.ccl' and p.is_file()
+        and 'userspace' in p.relative_to(root).parts[:1]
+        and not any(part in p.parts for part in ('build', 'ports', 'mesa', 'tests'))
+    ]
+    for manifest in manifests:
+        comp_dir = manifest.parent
+        rel_dir = comp_dir.relative_to(root).as_posix()
+        ada_files = [
+            p for p in sorted(comp_dir.glob('*.ad[sb]'))
+            if p.is_file()
+        ]
+        if not ada_files:
+            continue
+        try:
+            m_text = manifest.read_text(errors='replace')
+            sources = [p.read_text(errors='replace') for p in ada_files]
+        except OSError:
+            continue
+        findings.extend(check_component_console(rel_dir, m_text, sources))
+    return findings
+
+
 def scan(root):
     findings = check_start_constants(root)
+    files = candidates(root)
+    findings.extend(check_console_routing(root, files))
     # An exemption names a file that exists: none outlives its evidence.
     for rel in sorted(RECORDED_EVIDENCE):
         if not (root / rel).is_file():
             findings.append((rel, 0, 'recorded-evidence exemption names no file'))
-    for path in candidates(root):
+    for path in files:
         if not path.is_file():
             continue
         rel_entry = path.relative_to(root).as_posix()
@@ -322,7 +392,33 @@ def self_test():
         if check_text(rel, text, suffix):
             print(f'self-test: false finding: {text}')
             failures += 1
-    print(f'self-test: {len(bad) + len(entry_bad)} rejected, {len(good) + len(entry_good)} accepted, '
+    # Console routing (CAP-003): unrouted debugPrint or missing logstore declaration.
+    console_bad = [
+        ('userspace/apps/x', '(Executable_Manifest requests => [])',
+         ['procedure Main is begin debugPrint ("hi"); end Main;']),
+        ('userspace/apps/x', '(Executable_Manifest requests => [])',
+         ['procedure Main is begin CuBit.Console_Route.Route_Named ("logstore"); end Main;']),
+        ('userspace/apps/x', '(Executable_Manifest requests => [(service "logstore" "logstore")])',
+         ['procedure Main is begin debugPrint ("hi"); end Main;']),
+    ]
+    console_good = [
+        ('userspace/apps/x', '(Executable_Manifest requests => [(service "logstore" "logstore")])',
+         ['procedure Main is begin CuBit.Console_Route.Route_To (Startup.Logstore); debugPrint ("hi"); end Main;']),
+        ('userspace/apps/x', '(Executable_Manifest requests => [(service "logstore" "logstore")])',
+         ['procedure Main is C : constant CuBit.Console_Route.Console := CuBit.Console_Route.Open (Startup.Logstore); begin CuBit.Console_Route.Put_Line (C, "hi"); end Main;']),
+        ('userspace/apps/x', '(Executable_Manifest requests => [(test-console)])',
+         ['procedure Main is begin debugPrint ("hi"); end Main;']),
+    ]
+    for d, m, s in console_bad:
+        if not check_component_console(d, m, s):
+            print(f'self-test: console rule not caught: {m} / {s}')
+            failures += 1
+    for d, m, s in console_good:
+        if check_component_console(d, m, s):
+            print(f'self-test: false console finding: {m} / {s}')
+            failures += 1
+    print(f'self-test: {len(bad) + len(entry_bad) + len(console_bad)} rejected, '
+          f'{len(good) + len(entry_good) + len(console_good)} accepted, '
           f'{failures} wrong')
     return failures == 0
 

@@ -8,8 +8,7 @@
 --
 --  @description
 --  An owner holds an Interrupt handle naming exactly its line (read right,
---  no grant). Interrupts arrive as the IRQ doorbell event
---  (CuBit.Device_Interrupts.Is_Doorbell) on its ordinary receive.
+--  no grant), and binds a notification via CuBit.Device_Interrupts.Open.
 --
 --  Level-triggered lines (ACPI's SCI; PCI INTx): the kernel masks the
 --  line when it delivers it, so it cannot fire again while the owner works.

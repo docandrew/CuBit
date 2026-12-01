@@ -6,7 +6,6 @@
 -- Process.Teardown - implementation.
 -------------------------------------------------------------------------------
 with Process.DMA;
-with Process.IPC;
 with Process.Reports;
 with Spinlocks;
 with TLB_Shootdown;
@@ -17,11 +16,11 @@ package body Process.Teardown is
         complete : Boolean;
         reusable : Boolean;
     begin
-        -- Only the retirement worker calls this, after Take_Ready. No grant
-        -- lock is held across the bounded ownership-tag cleanup.
+        -- Only the retirement worker calls this, after Take_Ready. No lock
+        -- is held across the bounded ownership-tag cleanup.
         Spinlocks.enterCriticalSection (grantLock);
         if not proctab(pid).grantTeardownPending or else
-           not proctab(pid).grantTeardownReady or else IPC.hasActiveGrants (pid)
+           not proctab(pid).grantTeardownReady
         then
             DMA.Finish_Step (pid, True);
             Spinlocks.exitCriticalSection (grantLock);
@@ -46,8 +45,7 @@ package body Process.Teardown is
     procedure completeOwnerPIDIfReady (owner : ProcessID) is
     begin
         if proctab(owner).grantTeardownPending and then
-           proctab(owner).grantTeardownReady and then
-           not IPC.hasActiveGrants (owner)
+           proctab(owner).grantTeardownReady
         then
             -- Enqueue only: never walk allocation pages while holding
             -- grantLock. Repeated notifications cannot duplicate a worker job.
@@ -64,7 +62,7 @@ package body Process.Teardown is
     begin
         deferred := False;
         Spinlocks.enterCriticalSection (grantLock);
-        deferred := IPC.hasActiveGrants (pid) or else DMA.Has_Records (pid);
+        deferred := DMA.Has_Records (pid);
 
         if deferred then
             proctab(pid).grantTeardownPending := True;
@@ -87,7 +85,6 @@ package body Process.Teardown is
             completeOwnerPIDIfReady (pid);
         end if;
         Spinlocks.exitCriticalSection (grantLock);
-        IPC.ringGrantNotices;
         notifyDMAWork;
     end finishGrantProtectedTeardown;
 

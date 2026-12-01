@@ -163,12 +163,6 @@ package body ACPI_Host_Bridge_Publications is
          Run.Info.Stage := No_Report; Finish_Window (Run, Now); Run.Info.Working := False;
       exception when others => Run.Info.Recovery_Needed := True; raise;
       end Cancel;
-      procedure Complete_Open (Run : in out Session; Item : CuBit.Messages.CompletionEntry; Handled : out Boolean) is
-      begin
-         Handled := False;
-         if Run.Info.Working then Run.Info.Recovery_Needed := True; return; end if;
-         if Run.Info.Window_Closed and then not Run.Info.Recovery_Needed then B.Complete_Open (Run.Channel, Item, Handled); end if;
-      end Complete_Open;
       procedure Advance (Run : in out Session; Now : W.Word; Submitted : out Boolean) is
       begin
          Submitted := False;

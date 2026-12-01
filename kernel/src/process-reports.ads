@@ -3,21 +3,28 @@
 -- Copyright (C) 2021 Jon Andrew
 --
 -- @summary
--- Exit and fault reports (moved from Process.IPC, IPC revision 2 S0): the
--- kernel's reports about a process to its parent, its manager and its
--- supervisor, kept in Kernel_Reports until read, and the PID retention
--- that waits for the last read. Process.IPC's notice lane delivers them.
+-- Exit reports, fault reports, and control signals (IPC revision 2, E3):
+-- kept on Kernel_Reports and per-process control slots, signalled through
+-- badged notifications (Process.Notifications.Signal_Kernel) and drained
+-- via CAP_PROCESS Calls (Process_Event_ABI).
 -------------------------------------------------------------------------------
+pragma Ada_2022;
+with Capabilities;
+
 package Process.Reports is
 
     -- pid's exit report, kept for its parent and for the process manager
-    -- (their lives as given); ring* say whom to ring (ringReport) once the
-    -- caller's locks are released. Before releaseRetiredPID.
-    procedure reportExit
+    -- (their lives as given). Call recordExit before releaseRetiredPID so the
+    -- PID stays held until read, and wakeExit after locks are released.
+    type Exit_Wakes is private;
+
+    procedure recordExit
       (pid : ProcessID; msg : Message;
        parent : ProcessID; parentGeneration : Capabilities.Generation;
        manager : ProcessID; managerGeneration : Capabilities.Generation;
-       ringParent, ringManager : out Boolean);
+       wakes : out Exit_Wakes);
+
+    procedure wakeExit (wakes : Exit_Wakes);
 
     -- A retired, invalidated pid goes back to the allocator once no report
     -- about it is unread; until then its release waits for the last read.
@@ -27,11 +34,6 @@ package Process.Reports is
     -- notifySupervisor
     -- Send a non-blocking fault event to the supervisor of the given process.
     -- Safe to call before acquiring Process.lock (respects lock ordering).
-    -- @param pid        - offending process
-    -- @param faultLabel - EVENT_CAP_FAULT or EVENT_PROCESS_FAULT
-    -- @param detail0    - syscall number or exception vector
-    -- @param detail1    - what was attempted (arg0 or fault address)
-    -- @param detail2    - additional context (arg1 or RIP)
     ---------------------------------------------------------------------------
     procedure notifySupervisor (pid        : ProcessID;
                                 faultLabel : Unsigned_32;
@@ -39,15 +41,37 @@ package Process.Reports is
                                 detail1    : Unsigned_64;
                                 detail2    : Unsigned_64);
 
-    -- The notice lane's side (Process.IPC): whether receiver has an unread
-    -- report; take its next one into msg (msg is unchanged when found is
-    -- False); open the store for pid's current life; close it at
-    -- reclamation, freeing PIDs that waited only for pid's reading. Each
-    -- takes reportLock, a leaf.
-    function anyUnread (receiver : ProcessID) return Boolean;
-    procedure takeReport
-      (receiver : ProcessID; msg : in out Message; found : out Boolean);
+    -- Open/close pid's exit/fault reports and control state at process
+    -- publication and reclamation. reportLock is a leaf.
     procedure openReports (pid : ProcessID);
     procedure closeReports (pid : ProcessID);
 
+    -- The process manager receiving system-wide exit reports.
+    procedure Set_Manager (pid : ProcessID);
+    procedure Clear_Manager (pid : ProcessID);
+    function Manager return ProcessID;
+
+    -- Kernel_Object_Calls: handle Process_Event_ABI Calls on CAP_PROCESS.
+    procedure Call
+      (Caller  : ProcessID;
+       Cap     : Capabilities.Capability;
+       Request : Message;
+       Reply   : out Message;
+       Handled : out Boolean);
+
+private
+    type Exit_Wakes is record
+        Parent          : ProcessID := NO_PROCESS;
+        Wake_Parent     : Boolean   := False;
+        Parent_Bound    : Boolean   := False;
+        Parent_Id       : Unsigned_32 := 0;
+        Parent_Gen      : Unsigned_32 := 0;
+        Parent_Badge    : Unsigned_64 := 0;
+        Manager         : ProcessID := NO_PROCESS;
+        Wake_Manager    : Boolean   := False;
+        Manager_Bound   : Boolean   := False;
+        Manager_Id      : Unsigned_32 := 0;
+        Manager_Gen     : Unsigned_32 := 0;
+        Manager_Badge   : Unsigned_64 := 0;
+    end record;
 end Process.Reports;

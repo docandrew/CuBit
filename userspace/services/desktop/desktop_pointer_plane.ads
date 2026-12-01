@@ -14,7 +14,6 @@
 pragma Ada_2022;
 with Interfaces;
 with System;
-with CuBit.Messages;
 with CuBit.Display_Planes;
 
 package Desktop_Pointer_Plane is
@@ -70,12 +69,4 @@ package Desktop_Pointer_Plane is
    function Frame_Epoch return DPL.Plan_Epoch;
    --  Hardware changed since the last call: the pointer area needs a frame.
    function Take_Change return Boolean;
-
-   function Token return Interfaces.Unsigned_64;
-   function Shape_Token return Interfaces.Unsigned_64;
-   function Matches (Completion_Token : Interfaces.Unsigned_64) return Boolean is
-     (Completion_Token /= 0 and then
-      (Completion_Token = Token or else Completion_Token = Shape_Token));
-   procedure Collect (Completion : CuBit.Messages.CompletionEntry;
-                      Sequence : in out Interfaces.Unsigned_64);
 end Desktop_Pointer_Plane;

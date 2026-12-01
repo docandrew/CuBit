@@ -9,6 +9,7 @@
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with System;
+with CuBit.Device_Interrupts;
 with CuBit.Handles;
 with NVMe_Layout;
 with NVMe_Queue_Cursors;
@@ -187,6 +188,8 @@ package NVMe is
    --  completion queue signals MSI-X entry CuBit.NVMe_Control
    --  .Completion_Message, which devmgr has programmed; otherwise
    --  completions are polled.
+   procedure setInterruptReceiver (R : CuBit.Device_Interrupts.Receiver);
+
    procedure createIOQueues (interrupts : Boolean; ok : out Boolean);
 
    --  Whether completions interrupt (createIOQueues succeeded with MSI-X).

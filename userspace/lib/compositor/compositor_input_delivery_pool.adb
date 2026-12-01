@@ -1,7 +1,7 @@
 package body Compositor_Input_Delivery_Pool with SPARK_Mode is
    procedure Publish
      (S : in out State; Sender, Target : W.Identity;
-      Grant : GR.Reference; Payload : W.Snapshot_Words;
+      Loan_Id : W.Word; Payload : W.Snapshot_Words;
       Result : out Delivery.Outcome)
    is
       Available : Slot := 1;
@@ -23,7 +23,7 @@ package body Compositor_Input_Delivery_Pool with SPARK_Mode is
              not (Pending (S, J) and then Owner (S, J) = Sender and then Surface (S, J) = Target));
       end loop;
       if not Found then Result := Delivery.Busy; return; end if;
-      Delivery.Deliver (S.Items (Available).Loan, Sender, Grant, Payload, Result);
+      Delivery.Deliver (S.Items (Available).Loan, Sender, Loan_Id, Payload, Result);
       S.Items (Available).Owner := Sender;
       S.Items (Available).Surface := Target;
    end Publish;

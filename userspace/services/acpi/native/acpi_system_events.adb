@@ -1,16 +1,14 @@
 pragma Ada_2022;
 with Channel_Wake_ABI;
 with CuBit.Control_Events;
-with CuBit.Grant_References;
 with Interfaces;
 package body ACPI_System_Events with SPARK_Mode is
    package M renames CuBit.Messages;
    package P renames CuBit.Process_IDs;
    package CV renames CuBit.Control_Events;
-   package G renames CuBit.Grant_References;
    use type P.Process_ID, M.IPC_Flags, M.Protocol_Flags;
    use type CV.Control_Kind, CV.Event_Kind;
-   use type Interfaces.Unsigned_32;
+   use type Interfaces.Unsigned_32, Interfaces.Unsigned_64;
    function Classify (Publisher : P.Process_ID; Item : M.Message) return Action is
       Value : CV.Event;
    begin
@@ -29,7 +27,7 @@ package body ACPI_System_Events with SPARK_Mode is
          Item.words (0), Item.words (1), Item.words (2));
       case Value.Kind is
          when CV.Grant_Revoked | CV.Grant_Returned =>
-            if Value.Slot not in G.Global_Slot or else Value.Generation not in G.Generation then return Rejected; end if;
+            if Value.Generation = 0 then return Rejected; end if;
             return Grant_Notice;
          when CV.Control =>
             return (if Value.Control = CV.Stop then Stop_Requested else Ignored_Control);

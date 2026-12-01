@@ -10,16 +10,12 @@
 -- lookup bounded by the process's 128 slots, wakes in batches of at most
 -- Private_Futexes.Chunk under one hold of the process's privateFutexLock.
 -- Wait checks the word and enqueues under that lock and Wake takes it, the
--- discipline of the proved protocol (tests/private-futexes Word_Protocol,
--- tests/futex-queues Futex_Protocol): no wake is lost when every store that
+-- discipline of the proved protocol (tests/private-futexes Word_Protocol):
+-- no wake is lost when every store that
 -- changes the word is followed by a wake. A process cannot reach another's
 -- table at all, so the only thread it can slow is its own.
 --
--- Serves the Wait and Wake system calls (Notification_ABI.Private_Word)
--- and the old WAIT futex form and FUTEX_WAKE for private words
--- (Process.Futex), so old and new callers in one process share one table.
--- A private wake also wakes the process's wake word (IPC-010 option B,
--- Process.IPC.noteWakeWord) when it woke fewer than it was asked to.
+-- Serves the Wait and Wake system calls (Notification_ABI.Private_Word).
 --
 -- Lock order: a deadline heap lock (Process.Wait_Timers), then
 -- privateFutexLock, then Process.lock.

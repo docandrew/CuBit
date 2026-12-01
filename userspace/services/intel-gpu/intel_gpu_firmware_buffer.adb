@@ -48,13 +48,8 @@ package body Intel_GPU_Firmware_Buffer is
         Region_Bytes => Log_Region_Bytes);
    end Prepared_Log;
    function Prepare (Source : System.Address; Bytes : Unsigned_64) return String is
-      Token : constant Unsigned_64 := 16#4947_0005#;
       Msg : Message := NULL_MESSAGE;
-      Receipt : aliased CompletionEntry;
-      Start : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Now, Physical : Unsigned_64;
-      Activity : Activity_Result;
-      pragma Unreferenced (Activity);
+      Physical : Unsigned_64;
    begin
       if Attempted then return "already-attempted"; end if;
       Attempted := True;
@@ -63,32 +58,14 @@ package body Intel_GPU_Firmware_Buffer is
         Unsigned_64 (To_Integer (Source)) > Unsigned_64'Last - Bytes
       then return "invalid-source"; end if;
       Msg.tag := (label => 16#022C#, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      if not Intel_GPU_Supervisor.Submit (Msg, Token) then return "submit-failed"; end if;
-      loop
-         Now := CuBit.Monotonic.Milliseconds;
-         if Now < Start or else Now - Start >= 30_000 then return "timeout"; end if;
-         if CuBit.Messages.Poll_Completion (Receipt'Address) /= 0 and then Receipt.token = Token then
-            if Receipt.status = COMPLETION_OK and then
-              Intel_GPU_Supervisor.Reply_Tag (Receipt) = (label => 16#F002#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-              Receipt.msg.words = [0, 0, 0, 0]
-            then
-               if not Intel_GPU_Supervisor.Submit (Msg, Token) then return "retry-failed"; end if;
-            else
-               if Receipt.status /= COMPLETION_OK or else
-                 Intel_GPU_Supervisor.Reply_Tag (Receipt) /= (label => 16#F000#, length => 3, protocol => 0, ipc => <>, reserved => 0) or else
-                 Receipt.msg.words (1 .. 3) /= [Virtual, Capacity, 0]
-               then return "allocation-denied"; end if;
-               Physical := Receipt.msg.words (0);
-               if Physical = 0 or else Physical mod 4096 /= 0 or else
-                 Physical > 2 ** 32 - Capacity
-               then return "invalid-DMA-address"; end if;
-               exit;
-            end if;
-         end if;
-         Intel_GPU_Wait_Report.Pulse (Intel_GPU_Wait_Report.Devmgr_Grant);
-         Activity := Wait_For_Activity_Until
-           (if Now < Unsigned_64'Last then Now + 1 else Now);
-      end loop;
+      if not Intel_GPU_Supervisor.Call (Msg, 30_000) then return "call-failed"; end if;
+      if Msg.tag /= (label => 16#F000#, length => 3, protocol => 0, ipc => <>, reserved => 0) or else
+        Msg.words (1 .. 3) /= [Virtual, Capacity, 0]
+      then return "allocation-denied"; end if;
+      Physical := Msg.words (0);
+      if Physical = 0 or else Physical mod 4096 /= 0 or else
+        Physical > 2 ** 32 - Capacity
+      then return "invalid-DMA-address"; end if;
       declare
          type Buffer is array (Unsigned_64 range <>) of Unsigned_8;
          Input : Buffer (0 .. Bytes - 1) with Import, Address => Source;

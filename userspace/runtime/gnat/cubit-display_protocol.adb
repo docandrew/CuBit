@@ -9,8 +9,7 @@ package body CuBit.Display_Protocol with SPARK_Mode is
    begin
       if Wire.Label /= Code (Attach_Buffer) or else Wire.Length /= 4 or else
         Wire.Flags /= 0 or else Wire.Reserved /= 0 or else
-        Wire.Words (0) > Grant_References.Maximum_Slot or else
-        Wire.Words (1) not in 1 .. Grant_References.Maximum_Generation or else
+        Wire.Words (1) /= 0 or else
         Width not in 1 .. Unsigned_64 (DP.Positive_Extent'Last) or else
         Height not in 1 .. Unsigned_64 (DP.Positive_Extent'Last) or else
         Wire.Words (3) > Unsigned_64 (DP.Buffer_Pitch'Last)
@@ -22,13 +21,13 @@ package body CuBit.Display_Protocol with SPARK_Mode is
       if not DP.Valid_Layout (Layout) then
          return (Valid => False);
       end if;
-      return (True, ((Wire.Words (0), Wire.Words (1)), Layout));
+      return (True, (Wire.Words (0), Layout));
    end Decode_Attachment;
 
    function Encode_Attachment (Item : Attachment_Request) return Wire_Message
    is
      (Label => Code (Attach_Buffer), Length => 4,
-      Words => [Item.Grant.slot, Item.Grant.generation,
+      Words => [Item.Buffer_Id, 0,
                 Unsigned_64 (Item.Layout.Width) +
                   Unsigned_64 (Item.Layout.Height) * 2 ** 32,
                 Unsigned_64 (Item.Layout.Pitch)], others => <>);

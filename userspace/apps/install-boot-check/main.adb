@@ -12,13 +12,11 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
-with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Logging;
 with CuBit.Log_Records;
@@ -30,17 +28,16 @@ procedure Main is
    Marker : constant String := "install-boot-check: boot marker";
    Boot_Header : constant String := "== logstore: boot";
    Loan_Pages : constant := 16;
-   Loan_Bytes : constant := Loan_Pages * CuBit.Memory_Grants.PAGE_SIZE;
+   Loan_Bytes : constant := Loan_Pages * CuBit.Memory_Loans.Page_Bytes;
    --  How long the log may take to appear: logstore opens it once the
    --  root attaches and it has records to write.
    Wait_Milliseconds : constant := 20_000;
    Poll_Milliseconds : constant := 250;
 
    Writer : CuBit.Logging.Publisher := CuBit.Logging.Bound_To (Startup.Logstore);
-   Loan : CuBit.Memory_Grants.Grant_Reference;
+   Loan : CuBit.Memory_Loans.Buffer;
    Buffer : System.Address;
    Granted : Boolean;
-   Raw : Unsigned_64;
    Handle : File_Handle := 0;
    Request : Message;
    Offset : Unsigned_64 := 0;
@@ -54,6 +51,13 @@ procedure Main is
       Item.tag := capCall (Startup.Filesystem, Item, Wait_Forever);
       return Item.tag.label = REPLY_OK;
    end Call;
+
+   function Call_Lent (Item : in out Message; Writable : Boolean) return Boolean is
+   begin
+      Item.tag := CuBit.Memory_Loans.Call_Lending
+        (Startup.Filesystem, Item, Loan, Writable => Writable, Deadline => Wait_Forever);
+      return Item.tag.label = REPLY_OK;
+   end Call_Lent;
 
    function Count (Text, Pattern : String) return Natural is
       Result : Natural := 0;
@@ -81,18 +85,16 @@ procedure Main is
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
-   Raw := CuBit.Process_Calls.Grow_Heap ((Loan_Pages + 1) * CuBit.Memory_Grants.PAGE_SIZE);
-   Buffer := To_Address (Integer_Address
-     ((Raw + CuBit.Memory_Grants.PAGE_SIZE - 1) and not (CuBit.Memory_Grants.PAGE_SIZE - 1)));
-   CuBit.Memory_Grants.Create_Via_Capability (Startup.Filesystem, Buffer, Loan_Pages, True, Loan, Granted);
+   CuBit.Memory_Loans.Create_Mapped (Loan_Pages, Loan, Granted);
+   Buffer := Loan.Base;
    while Granted and then not Opened loop
       declare
          Path : String (1 .. Log_Path'Length) with Import, Address => Buffer;
       begin
          Path := Log_Path;
       end;
-      Request := Open_Request (Loan, Log_Path'Length);
-      Opened := Call (Request);
+      Request := Open_Request (Log_Path'Length);
+      Opened := Call_Lent (Request, Writable => False);
       exit when Opened or else CuBit.Monotonic.Milliseconds - Started > Wait_Milliseconds;
       Ignore := CuBit.Waits.Sleep_For (Poll_Milliseconds);
    end loop;
@@ -104,8 +106,8 @@ begin
    --  Count across chunks; a pattern split by a chunk boundary is missed,
    --  which only undercounts (the check needs at least one).
    loop
-      Request := Read_At_Request (Handle, Loan, Loan_Bytes, Offset);
-      exit when not Call (Request) or else Request.words (0) = 0;
+      Request := Read_At_Request (Handle, Loan_Bytes, Offset);
+      exit when not Call_Lent (Request, Writable => True) or else Request.words (0) = 0;
       declare
          Got : constant Natural := Natural (Unsigned_64'Min (Request.words (0), Loan_Bytes));
          Text : String (1 .. Got) with Import, Address => Buffer;
@@ -119,6 +121,7 @@ begin
    if not Call (Request) then
       null;
    end if;
+   CuBit.Memory_Loans.Close (Loan);
    Emit ("install-boot-check: persistent log" & Offset'Image & " bytes," & Boots'Image &
          " boots," & Markers'Image & " markers from earlier boots");
    if Markers > 0 then

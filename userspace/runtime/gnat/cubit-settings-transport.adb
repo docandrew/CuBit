@@ -4,16 +4,14 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with System;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Config_Protocol;
 with CuBit.Handles;
 
 package body CuBit.Settings.Transport is
-   use type System.Address;
    package CP renames CuBit.Config_Protocol;
+   package Loans renames CuBit.Memory_Loans;
 
    --  Config's data labels (CuBit.Config_Protocol.Operation, services/
    --  config) and replies.
@@ -27,34 +25,19 @@ package body CuBit.Settings.Transport is
    --  List answers at most this many keys.
    Maximum_Names : constant := 256;
 
-   Page_Bytes : constant := 4096;
    Buffer_Pages : constant := 2;
-   Buffer : System.Address := System.Null_Address;
-   Grant : CuBit.Memory_Grants.Grant_Reference;
-   Lent : Boolean := False;
+   Buf : Loans.Buffer := Loans.Empty_Buffer;
 
-   --  Lend the buffer to Config, once (Through: the program's Config endpoint).
-   procedure Ensure_Lent (Through : Endpoint);
-   procedure Ensure_Lent (Through : Endpoint) is
-      Raw, Aligned : Unsigned_64;
+   --  Allocate the reusable CAP_MEMORY buffer once.
+   procedure Ensure_Buf;
+   procedure Ensure_Buf is
       OK : Boolean;
    begin
-      if Lent then
+      if Loans.Ready (Buf) then
          return;
       end if;
-      if Buffer = System.Null_Address then
-         --  One page more, to start on a page boundary.
-         Raw := syscall (SYSCALL_SBRK, (Buffer_Pages + 1) * Page_Bytes);
-         if Raw = Unsigned_64'Last then
-            return;
-         end if;
-         Aligned := (Raw + Page_Bytes - 1) and not Unsigned_64 (Page_Bytes - 1);
-         Buffer := To_Address (Integer_Address (Aligned));
-      end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (CuBit.Handles.Services.Config.Handle (Through), Buffer, Buffer_Pages, True, Grant, OK);
-      Lent := OK;
-   end Ensure_Lent;
+      Loans.Create_Mapped (Buffer_Pages, Buf, OK);
+   end Ensure_Buf;
 
    function Status_Of (Label : Unsigned_32) return Status is
      (if Label = Reply_OK then OK
@@ -64,7 +47,7 @@ package body CuBit.Settings.Transport is
 
    procedure Put (At_Offset : Natural; Item : String);
    procedure Put (At_Offset : Natural; Item : String) is
-      Bytes : String (1 .. At_Offset + Item'Length) with Import, Address => Buffer;
+      Bytes : String (1 .. At_Offset + Item'Length) with Import, Address => Buf.Base;
    begin
       Bytes (At_Offset + 1 .. At_Offset + Item'Length) := Item;
    end Put;
@@ -77,8 +60,10 @@ package body CuBit.Settings.Transport is
       Msg : Message := NULL_MESSAGE;
    begin
       Msg.tag := (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [Grant.slot, Grant.generation, Unsigned_64 (Key_Length), Unsigned_64 (Value_Length)];
-      Msg.tag := capCall (CuBit.Handles.Services.Config.Handle (Through), Msg, CuBit.Messages.Wait_Forever);
+      Msg.words := [0, 0, Unsigned_64 (Key_Length), Unsigned_64 (Value_Length)];
+      Msg.tag := Loans.Call_Lending
+        (CuBit.Handles.Services.Config.Handle (Through), Msg, Buf,
+         Writable => Label in Get_Label | List_Label);
       return Msg;
    end Call;
 
@@ -90,8 +75,8 @@ package body CuBit.Settings.Transport is
       if Key'Length not in 1 .. CP.Maximum_Key then
          return;
       end if;
-      Ensure_Lent (Through);
-      if not Lent then
+      Ensure_Buf;
+      if not Loans.Ready (Buf) then
          return;
       end if;
       Put (0, Key);
@@ -103,7 +88,8 @@ package body CuBit.Settings.Transport is
             return;
          end if;
          declare
-            Bytes : constant String (1 .. Natural (Reply.words (0))) with Import, Address => Buffer;
+            Bytes : constant String (1 .. Natural (Reply.words (0)))
+              with Import, Address => Buf.Base;
          begin
             Value.Length := Bytes'Length;
             Value.Data (1 .. Bytes'Length) := Bytes;
@@ -117,8 +103,8 @@ package body CuBit.Settings.Transport is
       if Key'Length not in 1 .. CP.Maximum_Key or else Value'Length > CP.Maximum_Value then
          return;
       end if;
-      Ensure_Lent (Through);
-      if not Lent then
+      Ensure_Buf;
+      if not Loans.Ready (Buf) then
          return;
       end if;
       Put (0, Key);
@@ -132,8 +118,8 @@ package body CuBit.Settings.Transport is
       if Key'Length not in 1 .. CP.Maximum_Key then
          return;
       end if;
-      Ensure_Lent (Through);
-      if not Lent then
+      Ensure_Buf;
+      if not Loans.Ready (Buf) then
          return;
       end if;
       Put (0, Key);
@@ -151,8 +137,8 @@ package body CuBit.Settings.Transport is
       if Prefix'Length > CP.Maximum_Key then
          return;
       end if;
-      Ensure_Lent (Through);
-      if not Lent then
+      Ensure_Buf;
+      if not Loans.Ready (Buf) then
          return;
       end if;
       Put (0, Prefix);
@@ -166,7 +152,8 @@ package body CuBit.Settings.Transport is
          Count := Natural (Reply.words (0));
          --  Count NUL-terminated names, within the value's room.
          declare
-            Bytes : constant String (1 .. CP.Maximum_Value) with Import, Address => Buffer;
+            Bytes : constant String (1 .. CP.Maximum_Value)
+              with Import, Address => Buf.Base;
             Seen : Natural := 0;
             Last : Natural := 0;
          begin

@@ -1,6 +1,7 @@
 with CuBit.Messages; use CuBit.Messages;
 with Native_GPU_Calls;
-with CuBit.Grant_References;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
 package body Native_GPU_Buffers is
    function Query_Accounting
      (Endpoint : Native_GPU_Calls.C_Endpoint; Limit, Charged : access Unsigned_64)
@@ -191,8 +192,13 @@ package body Native_GPU_Buffers is
      (Endpoint : Native_GPU_Calls.C_Endpoint; Handle : Unsigned_32; Offset, Bytes : Unsigned_64;
       Operation : Unsigned_32; Mapping : access Unsigned_32;
       Reference : access Unsigned_64) return Unsigned_32 is
+      package HIPC renames CuBit.Handles.IPC;
+      package MO renames CuBit.Handles.Memory_Objects;
       Msg : Message := NULL_MESSAGE;
       Returned : MessageTag;
+      Carried : HIPC.Carried;
+      Mem : MO.Memory;
+      Deadline : Unsigned_64;
    begin
       if Mapping /= null then Mapping.all := 0; end if;
       if Reference /= null then Reference.all := 0; end if;
@@ -201,22 +207,60 @@ package body Native_GPU_Buffers is
         or Offset mod 4096 /= 0 or Bytes = 0
         or Bytes mod 4096 /= 0 or Bytes > 16 * 1024 * 1024
         or Offset > Unsigned_64'Last - Bytes then return 5; end if;
+      if Native_GPU_Calls.Service_Stalled then return 5; end if;
       Msg.tag := Map_Tag;
       Msg.words := [1 + Shift_Left (Unsigned_64 (Operation), 32),
                     Unsigned_64 (Handle), Offset, Bytes];
-      Returned := Native_GPU_Calls.Call (Native_GPU_Calls.Target_Of (Endpoint), Msg);
-      if Returned /= Map_Tag or Msg.tag /= Map_Tag or Msg.words (0) > 3 or
-        Msg.words (1) /= 1 then return 5; end if;
+      Deadline := Native_GPU_Calls.Call_Deadline;
+      Returned := HIPC.Call_Accepting
+        (Native_GPU_Calls.Target_Of (Endpoint), Msg, Deadline, Carried);
+      if Returned.label = REPLY_TIMEOUT then
+         Native_GPU_Calls.Note_Timeout (Map_Tag.label);
+         return 5;
+      end if;
+      if Returned.label /= Map_Tag.label or Returned.length /= Map_Tag.length or
+        Returned.protocol /= 0 or Returned.reserved /= 0 or
+        Msg.tag /= Returned or Msg.words (0) > 3 or Msg.words (1) /= 1
+      then
+         declare
+            Ignore_Close : constant HIPC.Close_Result := HIPC.Close (Carried);
+            pragma Unreferenced (Ignore_Close);
+         begin null; end;
+         return 5;
+      end if;
       if Msg.words (0) /= 0 then
+         declare
+            Ignore_Close : constant HIPC.Close_Result := HIPC.Close (Carried);
+            pragma Unreferenced (Ignore_Close);
+         begin null; end;
          if Msg.words (2) /= 0 or Msg.words (3) /= 0 then return 5; end if;
          return Unsigned_32 (Msg.words (0));
       end if;
-      -- Use the shared codec, including its admitted namespace bound.
-      -- Acquisition independently authenticates this reference in the kernel.
+      declare
+         Accepted : constant HIPC.Accepted_Memory := HIPC.Accept_Memory (Carried);
+         Ignore_Close : HIPC.Close_Result;
+         pragma Unreferenced (Ignore_Close);
+      begin
+         if Accepted.OK then
+            Mem := Accepted.Value;
+         else
+            Ignore_Close := HIPC.Close (Carried);
+            Mem := MO.No_Memory;
+         end if;
+      end;
       if Msg.words (2) = 0 or Msg.words (2) > Unsigned_64 (Unsigned_32'Last) or
-        not CuBit.Grant_References.Valid_Wire (Msg.words (3)) then return 5; end if;
+        not MO.Valid (Mem)
+      then
+         if MO.Valid (Mem) then
+            declare
+               Ignored : constant Boolean := MO.Close (Mem);
+               pragma Unreferenced (Ignored);
+            begin null; end;
+         end if;
+         return 5;
+      end if;
       Mapping.all := Unsigned_32 (Msg.words (2));
-      Reference.all := Msg.words (3);
+      Reference.all := MO.Word_Of (Mem);
       return 0;
    end Map_Operation;
    function Map

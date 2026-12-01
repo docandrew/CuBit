@@ -3,11 +3,15 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Wait_ABI;
+with Process_Event_ABI;
+with Notification_ABI;
+with Capability_ABI;
+with Memory_Object_ABI;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Kernel_ABI; use CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
+with CuBit.Launch_Handles;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
 with CuBit.Libc_Imports; use CuBit.Libc_Imports;
 with CuBit.Launch_Arguments;
@@ -61,13 +65,13 @@ package body CuBit.Libc_Process is
    with Import, Convention => C, External_Name => "__cubit_cwd_name";
 
    --  A launch request: the program name, the block, the delegated places,
-   --  then the child's outlet rings, lent read-only to procmgr once.
+   --  then the child's outlet rings, backed by a CAP_MEMORY object once.
    Request_Bytes : constant :=
      LA.Maximum_Name_Bytes + LA.Maximum_Block_Bytes + LG.Maximum_Bytes
      + OR_T.Maximum_Bytes;
    Request_Pages : constant := (Request_Bytes + Page_Bytes - 1) / Page_Bytes;
    Request : System.Address := System.Null_Address;
-   Request_Grant : Unsigned_64 := 0;
+   Request_Mem : Unsigned_64 := 0;
 
    --  A wakeup that brought no exit event (other traffic is for other parts
    --  of the program): pause this long before looking again.
@@ -119,37 +123,64 @@ package body CuBit.Libc_Process is
       Errno_Location.all := Value;
    end Set_Errno;
 
-   --  Lend procmgr the request buffer, once. 0, or an errno value.
+   --  Create & map a grantable RW CAP_MEMORY object of Pages pages.
+   procedure Make_Mem (Pages : Unsigned_64; Handle : out Unsigned_64; Area : out System.Address);
+   procedure Make_Mem (Pages : Unsigned_64; Handle : out Unsigned_64; Area : out System.Address) is
+      Self_Proc : constant Unsigned_64 := CuBit.Libc_Startup.Granted
+        (CuBit.Startup_Tables.Self_Process_Text, CuBit.Startup_Tables.Process);
+      M : aliased Message := (others => <>);
+      Tag, Ignore : Unsigned_64;
+   begin
+      Handle := 0;
+      Area := System.Null_Address;
+      if Self_Proc = 0 then
+         return;
+      end if;
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Create_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Create_Words),
+            Words => [Pages,
+                      Memory_Object_ABI.Right_Read + Memory_Object_ABI.Right_Write
+                      + Memory_Object_ABI.Right_Grant, 0, 0],
+            others => <>);
+      Tag := CuBit.Kernel_Calls.Call
+        (Call_Endpoint, Self_Proc, Unsigned_64 (To_Integer (M'Address)), 0, Forever);
+      if Tag = 0 or else Tag = Failed or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
+         return;
+      end if;
+      Handle := M.Words (Memory_Object_ABI.Value_Word);
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Map_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Map_Words),
+            Words => [Memory_Object_ABI.Map_Read_Write, 0, 0, 0],
+            others => <>);
+      Tag := CuBit.Kernel_Calls.Call
+        (Call_Endpoint, Handle, Unsigned_64 (To_Integer (M'Address)), 0, Forever);
+      if Tag = 0 or else Tag = Failed or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+        or else M.Words (Memory_Object_ABI.Value_Word) = 0
+      then
+         Ignore := CuBit.Kernel_Calls.Call (Close_Handle, Handle);
+         Handle := 0;
+         return;
+      end if;
+      Area := To_Address (Integer_Address (M.Words (Memory_Object_ABI.Value_Word)));
+   end Make_Mem;
+
+   --  Allocate the request CAP_MEMORY buffer, once. 0, or an errno value.
    function Lend_Request return int;
 
    function Lend_Request return int is
-      Area : System.Address;
-      Slot, Generation : Unsigned_64;
-      Ignore : int;
    begin
       if Request /= System.Null_Address then
          return 0;
       end if;
-      Area := mmap (System.Null_Address, Request_Pages * Page_Bytes,
-                    int (PROT_READ + PROT_WRITE), int (MAP_PRIVATE + MAP_ANONYMOUS),
-                    -1, 0);
-      if Area = MAP_FAILED then
+      Make_Mem (Request_Pages, Request_Mem, Request);
+      if Request = System.Null_Address then
          return ENOMEM;
       end if;
-      Slot := CuBit.Kernel_Calls.Call
-        (Create_Shared_Memory_Grant_Via_Capability, Process_Manager_Handle,
-         Unsigned_64 (To_Integer (Area)), Request_Pages, Grant_Read_Only);
-      if Slot = Failed then
-         Ignore := munmap (Area, Request_Pages * Page_Bytes);
-         return EPERM;                    --  no process-manager authority
-      end if;
-      Generation := CuBit.Kernel_Calls.Call
-        (Get_Owned_Shared_Memory_Grant_Generation, Slot);
-      if Generation = Failed or else Generation = 0 then
-         return EPERM;
-      end if;
-      Request_Grant := Shift_Left (Generation, Generation_Shift) or Slot;
-      Request := Area;
       return 0;
    end Lend_Request;
 
@@ -159,53 +190,55 @@ package body CuBit.Libc_Process is
 
    function Fetch_Places return int is
       Area : System.Address;
-      Slot, Generation : Unsigned_64;
-      Ignore : int;
+      Places_Mem, Ignore : Unsigned_64 := 0;
    begin
       if Places_Known then
          return 0;
       end if;
-      Area := mmap (System.Null_Address, Places_Pages * Page_Bytes,
-                    int (PROT_READ + PROT_WRITE), int (MAP_PRIVATE + MAP_ANONYMOUS),
-                    -1, 0);
-      if Area = MAP_FAILED then
+      Make_Mem (Places_Pages, Places_Mem, Area);
+      if Area = System.Null_Address then
          return ENOMEM;
-      end if;
-      Slot := CuBit.Kernel_Calls.Call
-        (Create_Shared_Memory_Grant_Via_Capability, Process_Manager_Handle,
-         Unsigned_64 (To_Integer (Area)), Places_Pages, Grant_Read_Write);
-      if Slot = Failed then
-         Ignore := munmap (Area, Places_Pages * Page_Bytes);
-         return EPERM;
-      end if;
-      Generation := CuBit.Kernel_Calls.Call
-        (Get_Owned_Shared_Memory_Grant_Generation, Slot);
-      if Generation = Failed or else Generation = 0 then
-         return EPERM;
       end if;
       declare
          M : aliased Message :=
            (Label => LG.Places_Operation, Length => LG.Places_Request_Words,
-            Words => [Shift_Left (Generation, Generation_Shift) or Slot, 0, 0, 0],
+            Words => [0, 0, 0, 0],
             others => <>);
-         Label : constant Unsigned_32 := Unsigned_32 (CuBit.Kernel_Calls.Call
-           (Call_Endpoint, Process_Manager_Handle,
-            Unsigned_64 (To_Integer (M'Address)), 0, CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
+         Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64 :=
+           [others => 0];
+         Header : Capability_ABI.Transfer_Header with Import, Address => Raw_List'Address;
+         Entries : array (1 .. Capability_ABI.Max_Message_Handles) of Capability_ABI.Derivation
+           with Import,
+                Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Entries_Offset);
+         Label : Unsigned_32;
          Answer : constant LG.Bytes (1 .. LG.Maximum_Bytes)
          with Import, Address => Area;
       begin
+         Header (Capability_ABI.Sent_Count) := 1;
+         Header (Capability_ABI.Take_Capacity) := 0;
+         Entries (1) :=
+           [Capability_ABI.Source => Places_Mem,
+            Capability_ABI.Rights => Capability_ABI.Right_Read + Capability_ABI.Right_Write,
+            Capability_ABI.Flags  => Capability_ABI.Copy_Handle,
+            Capability_ABI.Tag    => 0,
+            Capability_ABI.Base   => 0,
+            Capability_ABI.Length => 0];
+         Label := Unsigned_32 (CuBit.Kernel_Calls.Call
+           (Call_Endpoint, Process_Manager_Handle,
+            Unsigned_64 (To_Integer (M'Address)),
+            Unsigned_64 (To_Integer (Raw_List'Address)), CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
          if Label /= Reply_OK or else M.Words (0) > LG.Maximum_Bytes then
+            Ignore := CuBit.Kernel_Calls.Call (Close_Handle, Places_Mem);
             return EPERM;
          end if;
          Places_Length := Natural (M.Words (0));
          Places (1 .. Places_Length) := Answer (1 .. Places_Length);
+         Ignore := CuBit.Kernel_Calls.Call (Close_Handle, Places_Mem);
          if Places_Length > 0 and then not LG.Valid (Places (1 .. Places_Length)) then
             Places_Length := 0;
             return EPERM;
          end if;
       end;
-      --  The grant stays lent: procmgr returns its acquisition after the
-      --  answer, and nothing else uses the pages.
       Places_Known := True;
       return 0;
    end Fetch_Places;
@@ -351,9 +384,16 @@ package body CuBit.Libc_Process is
          Block : constant LA.Block (1 .. Length) := Encoder.Data (1 .. Length);
          M : aliased Message :=
            (Label => LA.Launch_Operation, Length => LA.Launch_Request_Words,
-            Words => [Request_Grant, Unsigned_64 (Name'Length),
+            Words => [0, Unsigned_64 (Name'Length),
                       Unsigned_64 (Length), LG.Request_Word (Given'Length, Ring_Length)],
             others => <>);
+         Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64 :=
+           [others => 0];
+         Header : Capability_ABI.Transfer_Header with Import, Address => Raw_List'Address;
+         Entries : array (1 .. Capability_ABI.Max_Message_Handles) of Capability_ABI.Derivation
+           with Import,
+                Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Entries_Offset);
+         Ring_H : constant Unsigned_64 := CO.Ring_Handle (Slot);
          Label : Unsigned_32;
       begin
          Buffer (1 .. Name'Length) := Name;
@@ -367,11 +407,31 @@ package body CuBit.Libc_Process is
             Buffer (Name'Length + Length + Given'Length + K) :=
               Character'Val (Ring_Table (K));
          end loop;
+         Header (Capability_ABI.Sent_Count) := (if Ring_H /= 0 then 2 else 1);
+         Header (Capability_ABI.Take_Capacity) := 0;
+         Entries (1) :=
+           [Capability_ABI.Source => Request_Mem,
+            Capability_ABI.Rights => Capability_ABI.Right_Read,
+            Capability_ABI.Flags  => Capability_ABI.Copy_Handle,
+            Capability_ABI.Tag    => 0,
+            Capability_ABI.Base   => 0,
+            Capability_ABI.Length => 0];
+         if Ring_H /= 0 then
+            Entries (2) :=
+              [Capability_ABI.Source => Ring_H,
+               Capability_ABI.Rights => Capability_ABI.Right_Read + Capability_ABI.Right_Write
+                                        + Capability_ABI.Right_Grant,
+               Capability_ABI.Flags  => Capability_ABI.Copy_Handle,
+               Capability_ABI.Tag    => 0,
+               Capability_ABI.Base   => 0,
+               Capability_ABI.Length => 0];
+         end if;
          --  Registered under the lock waiting drains exit events under, so
          --  an early exit event cannot be missed.
          Label := Unsigned_32 (CuBit.Kernel_Calls.Call
            (Call_Endpoint, Launch_Handle,
-            Unsigned_64 (To_Integer (M'Address)), 0, CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
+            Unsigned_64 (To_Integer (M'Address)),
+            Unsigned_64 (To_Integer (Raw_List'Address)), CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
          --  The reply names the child by identity (KERN-003); POSIX sees
          --  it folded to a pid_t.
          if Label = Reply_OK
@@ -653,18 +713,17 @@ package body CuBit.Libc_Process is
       end if;
    end Note_Event;
 
-   --  Whether the stream dispatcher thread runs (it receives this process's
-   --  messages and events; CuBit.Libc_Descriptors).
-   function Dispatcher_Running return int
-   with Import, Convention => C, External_Name => "__cubit_dispatcher_running";
-
    --  Move every queued exit event of our children into Children, and take
    --  control messages (Note_Event). Other events are dropped: nothing else
    --  in the libc consumes events. Child_Lock is held.
    procedure Drain_Events;
 
    procedure Drain_Events is
-      M : aliased Message;
+      M        : aliased Message;
+      Self_P   : constant Unsigned_64 :=
+        CuBit.Libc_Startup.Granted ("self-process", CuBit.Startup_Tables.Process);
+      PM_Ep    : constant Unsigned_64 := Launch_Handle;
+      Status   : Unsigned_64;
    begin
       Lock (Exit_Lock'Access);
       for K in 1 .. Pending_Count loop
@@ -672,20 +731,64 @@ package body CuBit.Libc_Process is
       end loop;
       Pending_Count := 0;
       Unlock (Exit_Lock'Access);
-      while CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Events_Sources, Wait_ABI.Now,
-         Unsigned_64 (To_Integer (M'Address)))
-        = Event_Received
-      loop
-         Take_Control (M);
-         if CuBit.Child_Exits.Is_Exit
-              (M.Label, M.Length, M.Authority, M.Words (0), M.Words (1), M.Words (2))
-         then
-            CuBit.Child_Table.Exited
-              (Children, CuBit.Child_Exits.Decode
-                 (M.Words (0), M.Words (1), M.Words (2)));
-         end if;
-      end loop;
+      --  IPC revision 2, E3: drain controls and kernel exit/fault reports via
+      --  CAP_PROCESS Calls on self-process.
+      if Self_P /= 0 then
+         loop
+            M := (others => <>);
+            M.Label := Unsigned_32 (Process_Event_ABI.Take_Control_Label);
+            M.Length := 0;
+            Status := CuBit.Kernel_Calls.Call
+              (Call_Endpoint, Self_P, Unsigned_64 (To_Integer (M'Address)),
+               0, Unsigned_64'Last);
+            exit when Status = 0 or else Status = Unsigned_64'Last
+              or else M.Length /= 4 or else M.Words (0) /= 1;
+            M.Label := CuBit.Control_Events.Control_Label;
+            M.Length := CuBit.Control_Events.Control_Words;
+            M.Words (0) := M.Words (1);
+            M.Words (1) := M.Words (2);
+            Take_Control (M);
+         end loop;
+         loop
+            M := (others => <>);
+            M.Label := Unsigned_32 (Process_Event_ABI.Take_Next_Report_Label);
+            M.Length := 0;
+            Status := CuBit.Kernel_Calls.Call
+              (Call_Endpoint, Self_P, Unsigned_64 (To_Integer (M'Address)),
+               0, Unsigned_64'Last);
+            exit when Status = 0 or else Status = Unsigned_64'Last
+              or else M.Label = 0 or else M.Length = 0;
+            if CuBit.Child_Exits.Is_Exit
+                 (M.Label, M.Length, M.Authority, M.Words (0), M.Words (1), M.Words (2))
+            then
+               CuBit.Child_Table.Exited
+                 (Children, CuBit.Child_Exits.Decode
+                    (M.Words (0), M.Words (1), M.Words (2)));
+            end if;
+         end loop;
+      end if;
+      --  IPC revision 2, E4: drain session-child exit notices from procmgr.
+      if PM_Ep /= 0 then
+         loop
+            M := (others => <>);
+            M.Label := CuBit.Launch_Handles.Take_Exit_Notice_Op;
+            M.Length := 0;
+            Status := CuBit.Kernel_Calls.Call
+              (Call_Endpoint, PM_Ep, Unsigned_64 (To_Integer (M'Address)),
+               0, Unsigned_64'Last);
+            exit when Status = 0 or else Status = Unsigned_64'Last
+              or else M.Label /= Reply_OK or else M.Words (0) /= 1;
+            if CuBit.Child_Exits.Is_Exit
+                 (CuBit.Launch_Handles.Exit_Notice_Label, 3,
+                  CuBit.Launch_Handles.Notice_Tag,
+                  M.Words (1), M.Words (2), M.Words (3))
+            then
+               CuBit.Child_Table.Exited
+                 (Children, CuBit.Child_Exits.Decode
+                    (M.Words (1), M.Words (2), M.Words (3)));
+            end if;
+         end loop;
+      end if;
    end Drain_Events;
 
    function Wait_With_Usage
@@ -695,7 +798,7 @@ package body CuBit.Libc_Process is
       Known_Options : constant int := WNOHANG + WUNTRACED + WCONTINUED;
       Found : int;
       Found_Status : CuBit.Child_Table.Wait_Status;
-      Waiting, Ready, Forwarding : Boolean;
+      Waiting, Ready : Boolean;
       Ignore : Unsigned_64;
    begin
       if (Interfaces.C.unsigned (Options)
@@ -721,7 +824,6 @@ package body CuBit.Libc_Process is
             CO.Ended (Found);
          end if;
          Waiting := CuBit.Child_Table.Has_Child (Children, Process);
-         Forwarding := CO.Any_Watched;
          Unlock (Child_Lock'Access);
          if Found /= 0 then
             if Status /= System.Null_Address then
@@ -746,17 +848,15 @@ package body CuBit.Libc_Process is
          --  while the stream dispatcher runs, an exit it receives wakes no
          --  one (Note_Event), so look again soon.
          Ignore := CuBit.Kernel_Calls.Call
-           (CuBit.Kernel_ABI.Wait, Wait_ABI.Ready_Sources,
-            (if Forwarding or else Dispatcher_Running /= 0
-             then CuBit.Published_Clock.Milliseconds + Forward_Pause_Milliseconds
-             else Forever));
+           (CuBit.Kernel_ABI.Wait_One, Notification_ABI.Endpoint_Activity, 0, 0,
+            CuBit.Published_Clock.Milliseconds + Forward_Pause_Milliseconds);
          Lock (Child_Lock'Access);
          Drain_Events;
          Ready := Children.Ended_Count > 0;
          Unlock (Child_Lock'Access);
          if not Ready then
             Ignore := CuBit.Kernel_Calls.Call
-              (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
+              (CuBit.Kernel_ABI.Wait_One, Notification_ABI.Timer, 0, 0,
                CuBit.Published_Clock.Microseconds_Now
                + Idle_Pause_Microseconds);
          end if;

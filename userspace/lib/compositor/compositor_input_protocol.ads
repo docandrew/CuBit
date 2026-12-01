@@ -1,12 +1,10 @@
 with CuBit.Desktop_Protocol;
-with CuBit.Grant_References;
 with Compositor_Input_Batch_Wire;
 
 -- Desktop protocol extension, like the existing publication extension. The
 -- endpoint authenticates sender identity; no authority is encoded here.
 package Compositor_Input_Protocol with SPARK_Mode, Pure is
    package DP renames CuBit.Desktop_Protocol;
-   package GR renames CuBit.Grant_References;
    package W renames Compositor_Input_Batch_Wire;
    use type W.Word;
    use type DP.Status_Code;
@@ -14,7 +12,6 @@ package Compositor_Input_Protocol with SPARK_Mode, Pure is
    type Request is record
       Surface : W.Identity := 1;
       After : W.Word := 0;
-      Grant : GR.Reference;
       Identity : W.Identity := 1;
    end record;
    type Request_Decoding (Accepted : Boolean := False) is record

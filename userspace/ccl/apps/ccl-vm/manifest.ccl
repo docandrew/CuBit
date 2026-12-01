@@ -3,4 +3,5 @@
   (identity "com.cubit.ccl-vm")
   (version "0.1.0")
   (request-service ccl-test-host read-write test-host)
-  (request-service clock read-write clock))
+  (request-service clock read-write clock)
+  (request-service-optional logstore read-write logstore))

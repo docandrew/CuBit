@@ -65,9 +65,13 @@ pub enum Kind {
     TestConsole = 18,
     /// The VM creation authority (VMM-001, CuBit.VM_Create_Authority).
     VmCreate = 19,
+    /// The process's own created-endpoint receive right (IPC rev 2, E7).
+    EndpointRecv = 20,
+    /// A shared memory object (CAP_MEMORY, IPC rev 2 M2).
+    Memory = 21,
 }
 
-const LAST_KIND: u8 = Kind::VmCreate as u8;
+const LAST_KIND: u8 = Kind::Memory as u8;
 
 /// Whether a program's launch needs a startup capability
 /// (CuBit.Startup_Tables.Need).
@@ -135,37 +139,237 @@ fn word_at(bytes: &[u8], at: usize) -> u64 {
 }
 
 impl Table {
-    /// The table of a launch block of `block_length` bytes (the main
-    /// thread's entry RDI), or None when it has none or it is malformed.
+    /// The table of a launch block of `block_length` bytes mapped at
+    /// `block_address`, or None when it has none or it is malformed.
     ///
     /// # Safety
-    /// `block_length` must be the value the kernel passed at entry: the
-    /// kernel maps exactly that many bytes at the launch block address.
-    pub unsafe fn load(block_length: u64) -> Option<Table> {
+    /// `block_address` must point to at least `block_length` readable bytes
+    /// mapped for the life of the process.
+    pub unsafe fn load_at(block_address: usize, block_length: u64) -> Option<Table> {
         let length = usize::try_from(block_length).ok()?;
-        if length < TRAILER_BYTES || length > MAXIMUM_BLOCK_BYTES {
+        if block_address == 0 || length < TRAILER_BYTES || length > MAXIMUM_BLOCK_BYTES {
             return None;
         }
-        // SAFETY: the caller guarantees the kernel mapped `length` readable
-        // bytes at BLOCK_ADDRESS for the life of the process.
+        // SAFETY: the caller guarantees `length` readable bytes at `block_address`.
         let block = unsafe {
-            core::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u8>(BLOCK_ADDRESS), length)
+            core::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u8>(block_address), length)
         };
         Self::from_block(block)
     }
 
-    /// The table, from the length the start code kept (feature
+    /// The table of a launch block of `block_length` bytes at the default
+    /// boot-module address, or None when it has none or it is malformed.
+    ///
+    /// # Safety
+    /// `block_length` must be the value the kernel passed at entry.
+    pub unsafe fn load(block_length: u64) -> Option<Table> {
+        // SAFETY: caller's guarantee for the boot-module address.
+        unsafe { Self::load_at(BLOCK_ADDRESS, block_length) }
+    }
+
+    /// The table, from the address and length the start code kept (feature
     /// `start-symbols`: every program's entry is the shared
     /// userspace/runtime/start/cubit_start.S, which defines
-    /// __cubit_launch_block_length).
+    /// __cubit_launch_block_address and __cubit_launch_block_length).
+    /// Resolves any pending bootstrap-meeting handles (IPC rev 2, E9) once
+    /// and caches them for later lookups.
     #[cfg(feature = "start-symbols")]
     pub fn from_start() -> Option<Table> {
         unsafe extern "C" {
+            static __cubit_launch_block_address: usize;
             static __cubit_launch_block_length: u64;
         }
-        // SAFETY: the start code wrote the kernel's entry RDI there before
-        // any Rust code ran; it is never written again.
-        unsafe { Self::load(core::ptr::read_volatile(&raw const __cubit_launch_block_length)) }
+        // SAFETY: the start code wrote the mapped address and byte length
+        // before any Rust code ran; neither is written again.
+        let mut table = unsafe {
+            Self::load_at(
+                core::ptr::read_volatile(&raw const __cubit_launch_block_address),
+                core::ptr::read_volatile(&raw const __cubit_launch_block_length),
+            )
+        }?;
+        table.resolve_bootstrap()?;
+        Some(table)
+    }
+
+    #[cfg(feature = "start-symbols")]
+    fn resolve_bootstrap(&mut self) -> Option<()> {
+        const PENDING_GEN: u64 = 0xFFFF_FFFE;
+        const BOOTSTRAP_LABEL: u32 = 0x1320;
+        const SYSCALL_REPLY_RECV: u64 = 155;
+        const NO_REPLY: u64 = 0;
+        const REPLY_CURRENT: u64 = 1;
+        const NOTIFICATION_WOKEN: u64 = u64::MAX - 4;
+        const MAX_HANDLES: usize = 64;
+
+        unsafe extern "C" {
+            static mut __cubit_bootstrap_resolved_state: u64;
+            static mut __cubit_bootstrap_resolved_count: u64;
+            static mut __cubit_bootstrap_resolved_words: [u64; MAXIMUM_ENTRIES];
+        }
+
+        #[repr(C)]
+        struct RawMsg {
+            tag: u64,
+            authority: u64,
+            words: [u64; 4],
+        }
+        #[repr(C)]
+        struct TransferList {
+            header: [u64; 7],
+            entries: [[u64; 6]; MAX_HANDLES],
+            words: [u64; MAX_HANDLES],
+        }
+
+        // SAFETY: invokes SYSCALL_REPLY_RECV with valid user pointers.
+        unsafe fn reply_recv(
+            a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64,
+        ) -> u64 {
+            let result: u64;
+            unsafe {
+                core::arch::asm!(
+                    "push r12",
+                    "mov r12, {a6}",
+                    "syscall",
+                    "pop r12",
+                    a6 = in(reg) a6,
+                    inlateout("rax") SYSCALL_REPLY_RECV => result,
+                    in("rdi") a0,
+                    in("rsi") a1,
+                    in("rdx") a2,
+                    in("r10") a3,
+                    in("r8") a4,
+                    in("r9") a5,
+                    lateout("rcx") _,
+                    lateout("r11") _,
+                );
+            }
+            result
+        }
+
+        let mut pending: usize = 0;
+        for index in 0..self.count {
+            let at = HEADER_BYTES + index * ENTRY_BYTES;
+            if self.bytes[at + STATE_AT] == STATE_GRANTED {
+                let handle = word_at(&self.bytes, at + HANDLE_AT);
+                if (handle >> 32) == PENDING_GEN {
+                    let idx = (handle & 0xFFFF_FFFF) as usize;
+                    if idx == 0 || idx > MAXIMUM_ENTRIES {
+                        return None;
+                    }
+                    if idx > pending {
+                        pending = idx;
+                    }
+                }
+            }
+        }
+        if pending == 0 {
+            return Some(());
+        }
+
+        // SAFETY: shared cache lives in .data.cubit_launch; startup is single-threaded.
+        let state = unsafe { core::ptr::read_volatile(&raw const __cubit_bootstrap_resolved_state) };
+        match state {
+            1 => {
+                let cached = unsafe {
+                    core::ptr::read_volatile(&raw const __cubit_bootstrap_resolved_count)
+                } as usize;
+                if cached < pending {
+                    return None;
+                }
+            }
+            2 => return None,
+            _ => {
+                let self_recv = self.granted("self-recv", Kind::EndpointRecv)?;
+                let mut offset: usize = 0;
+                let mut need_ack = false;
+                let ack = RawMsg { tag: BOOTSTRAP_LABEL as u64, authority: 0, words: [0; 4] };
+                let mut req = RawMsg { tag: 0, authority: 0, words: [0; 4] };
+                let mut list = TransferList {
+                    header: [0; 7],
+                    entries: [[0; 6]; MAX_HANDLES],
+                    words: [0; MAX_HANDLES],
+                };
+                while offset < pending {
+                    let batch = (pending - offset).min(MAX_HANDLES);
+                    loop {
+                        list.header = [0, batch as u64, 0, 0, 0, 0, 0];
+                        // SAFETY: stack-local RawMsg and TransferList live for the call.
+                        let res = unsafe {
+                            reply_recv(
+                                if need_ack { REPLY_CURRENT } else { NO_REPLY },
+                                if need_ack { &raw const ack as u64 } else { 0 },
+                                0,
+                                self_recv,
+                                &raw mut req as u64,
+                                &raw mut list as u64,
+                                u64::MAX,
+                            )
+                        };
+                        need_ack = false;
+                        if res >= NOTIFICATION_WOKEN {
+                            unsafe {
+                                core::ptr::write_volatile(&raw mut __cubit_bootstrap_resolved_state, 2);
+                            }
+                            return None;
+                        }
+                        let label = (req.tag & 0xFFFF_FFFF) as u32;
+                        let length = ((req.tag >> 32) & 0xFF) as u8;
+                        let rec = list.header[3];
+                        if label == BOOTSTRAP_LABEL && req.authority == 0 {
+                            if length != 2
+                                || req.words[0] != (offset + 1) as u64
+                                || req.words[1] != batch as u64
+                                || rec != batch as u64
+                            {
+                                unsafe {
+                                    core::ptr::write_volatile(&raw mut __cubit_bootstrap_resolved_state, 2);
+                                }
+                                return None;
+                            }
+                            for k in 0..batch {
+                                // SAFETY: written once during single-threaded startup before state=1.
+                                unsafe {
+                                    (&raw mut __cubit_bootstrap_resolved_words)
+                                        .cast::<u64>()
+                                        .add(offset + k)
+                                        .write_volatile(list.words[k]);
+                                }
+                            }
+                            need_ack = true;
+                            break;
+                        }
+                    }
+                    offset += batch;
+                }
+                // Final ACK so the launcher's Deliver_Bootstrap returns.
+                // SAFETY: ack lives for the call.
+                unsafe {
+                    reply_recv(REPLY_CURRENT, &raw const ack as u64, 0, 0, 0, 0, 0);
+                    core::ptr::write_volatile(&raw mut __cubit_bootstrap_resolved_count, pending as u64);
+                    core::ptr::write_volatile(&raw mut __cubit_bootstrap_resolved_state, 1);
+                }
+            }
+        }
+
+        for index in 0..self.count {
+            let at = HEADER_BYTES + index * ENTRY_BYTES;
+            if self.bytes[at + STATE_AT] == STATE_GRANTED {
+                let handle = word_at(&self.bytes, at + HANDLE_AT);
+                if (handle >> 32) == PENDING_GEN {
+                    let idx = (handle & 0xFFFF_FFFF) as usize;
+                    // SAFETY: state == 1 ensures resolved_words[0..pending] are initialized.
+                    let real = unsafe {
+                        (&raw const __cubit_bootstrap_resolved_words)
+                            .cast::<u64>()
+                            .add(idx - 1)
+                            .read_volatile()
+                    };
+                    self.bytes[at + HANDLE_AT..at + HANDLE_AT + 8]
+                        .copy_from_slice(&real.to_le_bytes());
+                }
+            }
+        }
+        Some(())
     }
 
     /// The table a launch block's bytes end with (see `load`).
@@ -276,6 +480,16 @@ impl Table {
         self.granted(name, Kind::Notification)
     }
 
+    /// The process handle word granted as `name` (e.g. `"self-process"`).
+    pub fn process(&self, name: &str) -> Option<u64> {
+        self.granted(name, Kind::Process)
+    }
+
+    /// The endpoint receive right granted as `name` (e.g. `"self-recv"`).
+    pub fn endpoint_recv(&self, name: &str) -> Option<u64> {
+        self.granted(name, Kind::EndpointRecv)
+    }
+
     /// The endpoint granted as `name` (a service, render or network entry).
     pub fn endpoint(&self, name: &str) -> Option<Endpoint> {
         [Kind::Endpoint, Kind::Render, Kind::Network]
@@ -377,11 +591,11 @@ mod tests {
 
     #[test]
     fn accepts_every_startup_kind_and_no_later_one() {
-        // CuBit.Startup_Tables.Capability_Kind'Last is VM_Create (19).
-        let vm = block(b"", &[entry(Kind::VmCreate, NEED_REQUIRED, STATE_GRANTED, CLOCK, "vm-create")]);
-        assert!(Table::from_block(&vm).is_some());
-        let mut later = vm.clone();
-        later[HEADER_BYTES + KIND_AT] = Kind::VmCreate as u8 + 1;
+        // CuBit.Startup_Tables.Capability_Kind'Last is Endpoint_Recv (20).
+        let ep = block(b"", &[entry(Kind::EndpointRecv, NEED_REQUIRED, STATE_GRANTED, CLOCK, "self-recv")]);
+        assert!(Table::from_block(&ep).is_some());
+        let mut later = ep.clone();
+        later[HEADER_BYTES + KIND_AT] = Kind::EndpointRecv as u8 + 1;
         assert!(Table::from_block(&later).is_none());
     }
 

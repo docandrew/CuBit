@@ -151,7 +151,7 @@ package body CuBit.GPU_Plane_Protocol with SPARK_Mode is
 
    function Encode (Item : Buffer) return D.Wire_Message is
      (Label => Code (Map_Plane), Length => Payload_Words,
-      Words => [Item.Grant.slot, Item.Grant.generation,
+      Words => [0, 0,
                 Unsigned_64 (Item.Width) + Unsigned_64 (Item.Height) * Half,
                 Pitch (Item)],
       others => <>);
@@ -161,8 +161,8 @@ package body CuBit.GPU_Plane_Protocol with SPARK_Mode is
       Height : constant Unsigned_64 := Wire.Words (2) / Half;
    begin
       if not Header_Valid (Wire, Map_Plane) or else
-        Wire.Words (0) > CuBit.Grant_References.Maximum_Slot or else
-        Wire.Words (1) not in CuBit.Grant_References.Generation or else
+        Wire.Words (0) /= 0 or else
+        Wire.Words (1) /= 0 or else
         Width not in 1 .. DPL.Cursor_Extent_Limit or else
         Height not in 1 .. DPL.Cursor_Extent_Limit or else
         Wire.Words (3) /= Width * Bytes_Per_Pixel
@@ -173,8 +173,7 @@ package body CuBit.GPU_Plane_Protocol with SPARK_Mode is
       pragma Assert (Height in 1 .. DPL.Cursor_Extent_Limit);
       declare
          Result : constant Buffer :=
-           ((Wire.Words (0), Wire.Words (1)),
-            DPL.Cursor_Extent (Width), DPL.Cursor_Extent (Height));
+           (DPL.Cursor_Extent (Width), DPL.Cursor_Extent (Height));
       begin
          --  Canonical form: re-encoding must reproduce every bit.
          if Encode (Result) /= Wire then

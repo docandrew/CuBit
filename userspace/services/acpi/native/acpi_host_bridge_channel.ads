@@ -6,8 +6,8 @@ with ACPI_Host_Bridge_Wire;
 with CuBit.Channels;
 with CuBit.Channel_Contracts;
 with CuBit.Control_Events;
-with CuBit.Grant_References;
 with CuBit.Handles;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Messages;
 with CuBit.Process_IDs;
 with CuBit.Protocols;
@@ -29,29 +29,20 @@ package ACPI_Host_Bridge_Channel is
       Expired, Published, Acknowledged, Peer_Accepted, Poisoned : Boolean := False;
       Root_ID, Sequence, Deadline, Open_Token, Data_Token : W.Word := 0;
       Packet_Bytes : Natural := 0;
-      Completion_Status : W.Word := CuBit.Messages.COMPLETION_OK;
+      Completion_Status : W.Word := 0;
       Acceptance : M.Acceptance := M.Malformed;
    end record;
    type Session is limited private;
    function Observe (IO : Session) return Report;
-   -- All provisioning fields must come from one trusted bundle. Tokens are
-   -- process-wide unique, nonzero, distinct and never reused by another owner.
-   -- Encoding completes before any channel allocation/submission. A false
-   -- Submitted result never permits restarting this same Session.
+   --  All provisioning fields must come from one trusted bundle.
+   --  Encoding completes before any channel allocation/open. A false
+   --  Submitted result never permits restarting this same Session.
    procedure Begin_Open (IO : in out Session; Endpoint : CuBit.Handles.Endpoint;
       Peer : P.Process_ID; Schema : CuBit.Protocols.Schema_Contract;
       Connector : Interfaces.Unsigned_16; Open_Token, Data_Token, Deadline, Now : W.Word;
       Info : S.Header; Items : W.Rows; Source : S.Bytes; Submitted : out Boolean);
-   -- Exactly one copied original open completion. Unknown/mismatched input
-   -- is refused and retains the original pending setup, never a new open.
-   -- A matching kernel TARGET_DIED/CANCELLED completion ends the pending
-   -- request without interpreting its message as a peer reply. Closing the
-   -- local channel still leaves its original grant retirement to confirm.
-   -- Unknown statuses (including reserved QUEUE_OVERFLOW) retain the setup.
-   procedure Complete_Open (IO : in out Session; Item : CuBit.Messages.CompletionEntry;
-      Handled : out Boolean);
-   -- One request, immutable until its original receipt. False has no new
-   -- publication; a failed wake after publication still returns True.
+   --  One request, immutable until its original receipt. False has no new
+   --  publication; a failed wake after publication still returns True.
    procedure Publish (IO : in out Session; Now : W.Word; Submitted : out Boolean);
    procedure Poll (IO : in out Session);
    procedure Note_Time (IO : in out Session; Now : W.Word);
@@ -68,7 +59,7 @@ package ACPI_Host_Bridge_Channel is
    procedure Close (IO : in out Session; Completed : out Boolean);
    function Retired (IO : Session) return Boolean;
 private
-   package GR renames CuBit.Grant_References;
+   package MO renames CuBit.Handles.Memory_Objects;
    type Region_State is (Unknown_Region, No_Region, Owned_Region);
    type Session is limited record
       View : Report;
@@ -78,6 +69,6 @@ private
       Contract : CuBit.Channel_Contracts.Contract;
       Ring : RC.Client;
       Region : Region_State := Unknown_Region;
-      Own_Grant, Peer_Grant : GR.Reference;
+      Own_Mem, Peer_Mem : MO.Memory := MO.No_Memory;
    end record;
 end ACPI_Host_Bridge_Channel;

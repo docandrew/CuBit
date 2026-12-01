@@ -69,7 +69,7 @@ package body Fs_Partitions is
    GPT_Header_LBA : constant := 1;
 
    procedure Find_Root
-     (Endpoint : CuBit.Handles.Endpoint; Grant : CuBit.Memory_Grants.Grant_Reference;
+     (Endpoint : CuBit.Handles.Endpoint; Loan : CuBit.Memory_Loans.Buffer;
       Buffer : System.Address; Buffer_Bytes : Unsigned_32;
       Window : out Ext2.Volume_Window; Result : out Window_Result)
    is
@@ -79,13 +79,16 @@ package body Fs_Partitions is
 
       --  Count blocks at First into Buffer. False: refused or short.
       function Read (First, Count : Unsigned_64) return Boolean is
+         Reply : Message;
+         OK : Boolean;
       begin
          Msg := (tag => (label => OP_READ_BLOCKS, length => Transfer_Words, protocol => 0,
                          ipc => <>, reserved => 0),
-                 authorityTag => 0, words => [First, Grant.slot, Count, Grant.generation]);
-         Ignore := capCall (Endpoint, Msg, Wait_Forever);
-         return Msg.tag.label = REPLY_OK
-           and then Msg.words (0) = Count * Unsigned_64 (Description.logicalBlockSize);
+                 authorityTag => 0, words => [First, 0, Count, 0]);
+         CuBit.Memory_Loans.Call_Lending
+           (Endpoint, Loan, Writable => True, Request => Msg, Reply => Reply, OK => OK);
+         return OK and then Reply.tag.label = REPLY_OK
+           and then Reply.words (0) = Count * Unsigned_64 (Description.logicalBlockSize);
       end Read;
    begin
       Window := Ext2.Whole_Device;

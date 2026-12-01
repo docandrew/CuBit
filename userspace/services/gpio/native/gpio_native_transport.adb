@@ -39,7 +39,9 @@ package body GPIO_Native_Transport is
       Message.tag.protocol := M.Protocol_Flags (W.Protocol_Version);
       Message.tag.length := Interfaces.Unsigned_8 (Data'Length);
       for Index in Data'Range loop Message.words (Index) := Data (Index); end loop;
-      Accepted := M.trySendEvent (Sink.Destination, Message, Sink.Authority);
+      Accepted := CuBit.Handles.IPC."="
+        (CuBit.Handles.IPC.Send_One_Way (Sink.Authority, Message, Deadline => 0),
+         CuBit.Handles.IPC.Taken);
    end Try_Event;
    procedure Close (Sink : Event_Sink; Closed : out Boolean) is
       Result : constant CuBit.Handles.IPC.Close_Result := CuBit.Handles.IPC.Close (Sink.Authority);

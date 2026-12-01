@@ -17,7 +17,6 @@
 --  blocking calls by call site (count/total/max).
 ------------------------------------------------------------------------------
 with Interfaces;
-with CuBit.Messages;
 package Desktop_GPU_Wake is
    use type Interfaces.Unsigned_64;
 
@@ -50,7 +49,4 @@ package Desktop_GPU_Wake is
    --  the Mesa glue may still be in use on that thread, so from now on no
    --  call goes into it from here (no reports, hints, policy or arms).
    procedure Disable;
-
-   function Matches (Token : Interfaces.Unsigned_64) return Boolean;
-   procedure Collect (C : CuBit.Messages.CompletionEntry; Now_Ms : Interfaces.Unsigned_64);
 end Desktop_GPU_Wake;

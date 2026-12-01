@@ -24,9 +24,7 @@ with Device_Memory_Diagnostics;
 with Device_Memory_Publication;
 with DMA_Allocation_ABI;
 with DMA_Remapping;
-with Heap_Admission;
-with Heap_Growth;
-with Memory_Grants;
+with Memory_Object_Windows;
 with Modules;
 with Owned_Memory_Layout;
 with Contiguous_Memory;
@@ -163,8 +161,7 @@ package body Syscall.Memory is
                       or else arg1 mod Unsigned_64 (Virtmem.PAGE_SIZE) /= 0
                       or else arg1 >= USER_ADDRESS_LIMIT
                       or else numPages * Unsigned_64 (Virtmem.PAGE_SIZE) > USER_ADDRESS_LIMIT - arg1
-                      or else Memory_Grants.Overlaps_Received_Region
-                                (arg1, Memory_Grants.Page_Count (numPages))
+                      or else Memory_Object_Windows.Overlaps_Pages (arg1, numPages)
                       or else Owned_Memory_Layout.Conflicts
                                 (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
                     then
@@ -202,12 +199,11 @@ package body Syscall.Memory is
                (Why => Device_Memory_Publication.Invalid_Range, others => <>));
             return;
         end if;
-        if Memory_Grants.Overlaps_Received_Region
-          (arg1, Memory_Grants.Page_Count (numPages))
+        if Memory_Object_Windows.Overlaps_Pages (arg1, numPages)
           or else Owned_Memory_Layout.Conflicts
             (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
         then
-            return; -- only the grant subsystem may mutate its aperture
+            return; -- only memory objects may mutate their aperture
         end if;
 
         -- Device-mappable pages only (CAP-001): RAM, kernel memory, boot
@@ -365,7 +361,7 @@ package body Syscall.Memory is
         then
             return;
         end if;
-        if Memory_Grants.Overlaps_Received_Bytes
+        if Memory_Object_Windows.Overlaps_Bytes
           (arg2, (2 ** Natural (order)) * Unsigned_64 (Virtmem.PAGE_SIZE))
           or else Owned_Memory_Layout.Conflicts
             (arg2, (2 ** Natural (order)) * Unsigned_64 (Virtmem.PAGE_SIZE))
@@ -668,12 +664,11 @@ package body Syscall.Memory is
             First : constant Process.ProcessID := Process.ProcessID'Min (callerPID, Target);
             Last : constant Process.ProcessID := Process.ProcessID'Max (callerPID, Target);
         begin
-            -- Same ordered mailbox locks used by cross-process publication.
             -- Pin both the authority table and destination incarnation until
             -- physical allocation, mapping and tracking publication complete.
-            Spinlocks.enterCriticalSection (Process.mailtab(First).lock);
+            Spinlocks.enterCriticalSection (Process.admissionLock (First));
             if Last /= First then
-                Spinlocks.enterCriticalSection (Process.mailtab(Last).lock);
+                Spinlocks.enterCriticalSection (Process.admissionLock (Last));
             end if;
             Spinlocks.enterCriticalSection (Process.tableLock (First));
             if Last /= First then
@@ -696,9 +691,9 @@ package body Syscall.Memory is
             end if;
             Spinlocks.exitCriticalSection (Process.tableLock (First));
             if Last /= First then
-                Spinlocks.exitCriticalSection (Process.mailtab(Last).lock);
+                Spinlocks.exitCriticalSection (Process.admissionLock (Last));
             end if;
-            Spinlocks.exitCriticalSection (Process.mailtab(First).lock);
+            Spinlocks.exitCriticalSection (Process.admissionLock (First));
         end;
     end handleAllocDma;
 
@@ -817,8 +812,7 @@ package body Syscall.Memory is
                 Refuse_Into ((Why => Device_Memory_Publication.Invalid_Range, others => <>));
                 return;
         end case;
-        if Memory_Grants.Overlaps_Received_Region
-          (arg2, Memory_Grants.Page_Count (arg3))
+        if Memory_Object_Windows.Overlaps_Pages (arg2, arg3)
           or else Owned_Memory_Layout.Conflicts
             (arg2, arg3 * Unsigned_64 (Virtmem.PAGE_SIZE))
         then
@@ -929,93 +923,7 @@ package body Syscall.Memory is
         end;
     end handleMapInto;
 
-    ---------------------------------------------------------------------------
-    -- handleSbrk
-    ---------------------------------------------------------------------------
-    procedure handleSbrk (callerPID : Process.ProcessID;
-                          arg0      : Unsigned_64;
-                          retval    : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        use type Heap_Admission.Status;
-        use type Process.Page_Allocation_Result;
-        plan : constant Heap_Admission.Growth_Plan := Heap_Admission.Plan
-          (Heap_Start => Unsigned_64 (To_Integer (Process.proctab(callerPID).heapStart)),
-           Current_Break => Unsigned_64 (To_Integer (Process.proctab(callerPID).heapEnd)),
-           Exclusive_Limit => Unsigned_64
-             (Integer_Address'Min
-                (Integer_Address'Min
-                   (Process.GRANT_REGION_BASE,
-                    -- The owned-memory aperture lies below the received
-                    -- grants (MEM-007): the heap stops at it.
-                    Integer_Address (Owned_Memory_Layout.First)),
-                 To_Integer (Process.proctab(callerPID).stackBottom)) and Virtmem.PAGE_MASK),
-           Increment => arg0,
-           Used_Frames => Unsigned_64 (Process.proctab(callerPID).frames.length),
-           Tracking_Capacity => Unsigned_64 (Natural'Last),
-           Quota => Unsigned_64 (Process.proctab(callerPID).quota.maxFrames));
-        frames : Process.FrameLists.List renames Process.proctab(callerPID).frames;
-        oldCapacity : constant Natural := frames.capacity;
-        newCapacity : Natural;
-        success : Boolean;
-
-        procedure Add (Index : Natural; Success : out Boolean) is
-            storage : Process_Frames.Process_Frame;
-            allocation : Process.Page_Allocation_Result;
-        begin
-            Process.tryAddPage
-              (proc => Process.proctab(callerPID),
-               mapTo => To_Address (Integer_Address (plan.First_Page) +
-                                    Integer_Address (Index) * Virtmem.PAGE_SIZE),
-               frame => storage, result => allocation, flags => Virtmem.PG_USERDATA);
-            Success := allocation = Process.Page_Added;
-        end Add;
-        procedure Unmap (Index : Natural) is
-            removed : Boolean;
-        begin
-            Virtmem.unmapPage
-              (Integer_Address (plan.First_Page) + Integer_Address (Index) * Virtmem.PAGE_SIZE,
-               Process.addrtab(Process.proctab(callerPID).pgTable), removed);
-            if not removed then
-                raise Process.ProcessException with "Heap rollback lost a new mapping";
-            end if;
-        end Unmap;
-        procedure Release_Latest is
-            frame : constant Virtmem.PhysAddress := Process.FrameLists.front (frames);
-        begin
-            Process.FrameLists.popFront (frames);
-            Process.publishOwnedBytes (callerPID);
-            BuddyAllocator.freeFrame (frame);
-        end Release_Latest;
-        procedure Grow is new Heap_Growth.Apply
-          (Add, Unmap, TLB_Shootdown.Invalidate_All, Release_Latest);
-    begin
-        retval := reterr;
-        if plan.Result /= Heap_Admission.Ready then return; end if;
-
-        newCapacity := Heap_Admission.Expanded_Capacity
-          (oldCapacity, Natural (plan.Page_Count));
-        if newCapacity = 0 then return; end if;
-
-        --  One executing member per user address space is enforced by create;
-        --  its execution pin prevents reaping while this syscall runs. Shared
-        --  address spaces will require reservation/serialization before they
-        --  can be enabled. No new global allocator lock is introduced here.
-        -- List nodes are supplied on demand, not preallocated by capacity.
-        -- Representation and policy quota were checked for the whole request;
-        -- physical/node/page-table failures are rolled back before returning.
-        -- Heap growth must not consume capacity reserved for future stack
-        -- faults. The list is node-allocated, so headroom costs no pages here.
-        frames.capacity := newCapacity;
-        Grow (Natural (plan.Page_Count), success);
-        if not success then
-            frames.capacity := oldCapacity;
-            return;
-        end if;
-        Process.proctab(callerPID).heapEnd :=
-          To_Address (Integer_Address (plan.New_Break));
-        retval := plan.Old_Break;
-    end handleSbrk;
+    -- handleSbrk removed in S4b.2 with SYSCALL_SBRK.
 
     ---------------------------------------------------------------------------
     -- handleMapFB

@@ -62,18 +62,34 @@ package Process.Memory_Objects is
     procedure Create_Call (caller : ProcessID; cap : Capabilities.Capability;
                            request : Message; reply : out Message);
 
-    -- Kernel_Object_Calls: a Call on a CAP_MEMORY handle.
-    procedure Call (caller : ProcessID; cap : Capabilities.Capability;
+    -- Kernel_Object_Calls: a Call on a CAP_MEMORY handle (handle is the
+    -- caller's handle word, so Map/Unmap/Adopt/Unadopt/Revoke can rewrite it
+    -- in place through Memory_Objects.In_Place).
+    procedure Call (caller : ProcessID; handle : Unsigned_64; cap : Capabilities.Capability;
                     request : Message; reply : out Message);
 
-    -- cap, a CAP_MEMORY capability, was just removed from pid's table, in
-    -- this hold of tableLock (pid) (Process.Object_Closes): count it out
-    -- now. If its object's frames are to be released, the record goes to
-    -- pid's Pending list in the same hold; Drain (pid) frees them.
-    procedure Closed_Locked (pid : ProcessID; cap : Capabilities.Capability);
+    -- cap, a CAP_MEMORY capability (at handle word handle), was just removed
+    -- from pid's table, in this hold of tableLock (pid) (Process.Object_Closes):
+    -- count it out now, detach any mapping, and queue any adoption refund.
+    -- If its object's frames are to be released, the record goes to pid's
+    -- Pending list in the same hold; Drain (pid) finishes them.
+    procedure Closed_Locked (pid : ProcessID; handle : Unsigned_64;
+                             cap : Capabilities.Capability);
 
-    -- Free the frames of every released object on pid's Pending list, with
-    -- no lock held (a thread of pid, after its close).
+    -- A CAP_MEMORY copy just entered a table (deriveCap, or Transfer_Direct
+    -- Copy), under the table lock(s): count it in the object (MO.Copy_Counted).
+    procedure Copy_Counted_Locked (cap : Capabilities.Capability);
+
+    -- A CAP_MEMORY handle just moved from fromPid (oldHandle) to toPid
+    -- (newHandle) in Transfer_Direct, under lockTables (fromPid, toPid):
+    -- re-attach any adoption record to (toPid, newHandle).
+    procedure Moved_Locked (fromPid, toPid : ProcessID;
+                            oldHandle, newHandle : Unsigned_64;
+                            cap : Capabilities.Capability);
+
+    -- Finish detached mappings, swap any marked mappings of ended objects,
+    -- refund pending adoption charges, and free released objects on pid's
+    -- Pending list, with no lock held (a thread of pid, after its close).
     procedure Drain (pid : ProcessID);
 
     -- Process teardown (the retirement worker), every thread of pid

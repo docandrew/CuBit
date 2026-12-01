@@ -9,7 +9,7 @@ with PerCPUData;
 with Process_Capabilities;
 with Quiescent_Reclamation;
 with TextIO;
-with Process.IPC;
+with Process.Created_Endpoints;
 with Process.Wait_Timers;
 
 package body Process.Notifications is
@@ -194,17 +194,14 @@ package body Process.Notifications is
         end case;
     end act;
 
-    -- The bridge to the old receive (deleted with it, S3c): a signal of a
-    -- bound notification with no waiter rings the bound thread's process.
-    procedure ringBound (t : ThreadID) is
-        pid : ProcessID;
-        ignore : Boolean;
+    -- A signal of a bound notification with no waiter wakes the bound thread's
+    -- endpoint receive (E7b: Process.lock only, never takes an endpoint lock).
+    procedure ringBound
+      (t : ThreadID; fromIRQ : Boolean := False; urgent : Boolean := False)
+    is
     begin
         if t /= NO_THREAD then
-            pid := processOf (t);
-            if pid /= NO_PROCESS then
-                ignore := IPC.ringDoorbell (pid);
-            end if;
+            Created_Endpoints.Wake_Bound_Thread (t, fromIRQ => fromIRQ, urgent => urgent);
         end if;
     end ringBound;
 
@@ -214,7 +211,9 @@ package body Process.Notifications is
     -- was bound) is unbound; the badge is kept in it for its own Wait, and
     -- the waker learns it was cut off: Revoked, or Ended. (Bound again with
     -- a fresh Wake handle of the root, it forwards again.)
-    function signal (id : NO.Object_Id; gen : Unsigned_32; badge : Unsigned_64) return Unsigned_64 is
+    function signal (id : NO.Object_Id; gen : Unsigned_32; badge : Unsigned_64;
+                     fromIRQ : Boolean := False; urgent : Boolean := False)
+      return Unsigned_64 is
         r1, r2 : NO.Signal_Result;
         ring1, ring2 : ThreadID := NO_THREAD;
         delivered : Boolean := False;
@@ -270,8 +269,8 @@ package body Process.Notifications is
                 end;
             end if;
         end if;
-        ringBound (ring1);
-        ringBound (ring2);
+        ringBound (ring1, fromIRQ => fromIRQ, urgent => urgent);
+        ringBound (ring2, fromIRQ => fromIRQ, urgent => urgent);
         return result;
     end signal;
 
@@ -441,7 +440,7 @@ package body Process.Notifications is
         end;
     end wait;
 
-    function wake (handle : Unsigned_64) return Unsigned_64 is
+    function wake (handle : Unsigned_64; urgent : Boolean := False) return Unsigned_64 is
         pid : constant ProcessID := PerCPUData.getCurrentPID;
         h : Resolved;
     begin
@@ -452,7 +451,7 @@ package body Process.Notifications is
         if not h.OK or else h.Badge = 0 or else h.Badge > NA.Badge_Last then
             return NA.Refused;
         end if;
-        return signal (h.Id, h.Gen, h.Badge);
+        return signal (h.Id, h.Gen, h.Badge, urgent => urgent);
     end wake;
 
     ---------------------------------------------------------------------------
@@ -948,6 +947,23 @@ package body Process.Notifications is
         threadtab (t).boundNotification := 0;
         threadtab (t).boundGen := 0;
     end Unbind_Thread_Of;
+
+    function Resolve_Wake (pid : ProcessID; handle : Unsigned_64) return Target is
+        r : constant Resolved := resolve (pid, handle, Caps.RIGHT_WRITE);
+    begin
+        if not r.OK or else r.Badge = 0 then
+            return Unbound_Target;
+        end if;
+        return (Bound => True, Id => Unsigned_32 (r.Id), Gen => r.Gen, Badge => r.Badge);
+    end Resolve_Wake;
+
+    procedure Signal_Kernel (T : Target; From_IRQ : Boolean := False) is
+        ignore : Unsigned_64;
+    begin
+        if T.Bound and then T.Id in 1 .. NO.Max_Objects and then T.Badge /= 0 then
+            ignore := signal (NO.Object_Id (T.Id), T.Gen, T.Badge, fromIRQ => From_IRQ);
+        end if;
+    end Signal_Kernel;
 
     procedure Report_Orphans (who : Charges.Payer) is
         orphan : Boolean;

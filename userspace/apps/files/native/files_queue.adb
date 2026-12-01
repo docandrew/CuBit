@@ -1,21 +1,16 @@
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
-with CuBit.Async_Requests;
 with CuBit.Filesystem_Sessions;
-with CuBit.UI.App;
 with Startup;
 
 --  On CuBit: Files' queue is a CuBit.Filesystem_Sessions session on the
 --  filesystem endpoint its manifest grants. Submit and Reap never block;
---  the wake (OP_FS_WAKE) is armed while requests are out and its completion
---  arrives in CuBit.UI.App.Run's one activity wait (Activity_Wait), which
---  hands it to Complete.
+--  answers and events wake CuBit.UI.App.Run's activity wait directly via the
+--  queue channel's notification waker.
 package body Files_Queue is
    package FS renames CuBit.Filesystem_Sessions;
 
    Session : FS.Session;
-   --  Wake tokens: Files' own range, above the window's input waits.
-   Last_Wake_Token : CuBit.Async_Requests.Token := CuBit.UI.App.APPLICATION_TOKEN_FIRST;
 
    procedure Open (Arena_Pages : Positive; Success : out Boolean) is
    begin
@@ -55,20 +50,12 @@ package body Files_Queue is
 
    procedure Arm_Wake is
       Accepted : Boolean;
+      pragma Unreferenced (Accepted);
    begin
-      if Ready and then (FS.Outstanding (Session) > 0 or else FS.Events_Open (Session))
-        and then not FS.Wake_Armed (Session)
-        and then Last_Wake_Token < CuBit.Async_Requests.Token'Last - 1
-      then
-         Last_Wake_Token := Last_Wake_Token + 1;
-         FS.Arm_Wake (Session, Last_Wake_Token, Accepted);
+      if Ready then
+         FS.Arm_Wake (Session, Accepted);
       end if;
    end Arm_Wake;
-
-   procedure Complete (Receipt : CuBit.Messages.CompletionEntry; Consumed, Woken : out Boolean) is
-   begin
-      FS.Complete_Wake (Session, Receipt, Consumed, Woken);
-   end Complete;
 
    procedure Open_Events (Success : out Boolean) is
    begin

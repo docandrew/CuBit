@@ -1,16 +1,28 @@
 pragma Ada_2022;
 with System;
+with Call_Sequences;
+with Capabilities.Operations;
 with Capability_ABI;
+with Channel_Wake_ABI;
 with Endpoint_ABI;
+with Endpoint_Lists;
 with Endpoint_Objects;
 with Endpoints;
+with IPC_Labels;
 with Object_Charges;
 with Object_Table;
 with PerCPUData;
 with Process_Capabilities;
+with Process_Identities;
 with Quiescent_Reclamation;
+with Readiness_Pages;
+with Readiness_Publication;
 with TextIO;
-with Process.IPC;
+with Time;
+with Transfer_Bundles;
+with Undelivered_Reports;
+with Process.Memory_Objects;
+with Process.Wait_Timers;
 
 package body Process.Created_Endpoints is
 
@@ -18,36 +30,49 @@ package body Process.Created_Endpoints is
     package EA renames Endpoint_ABI;
     package Caps renames Capabilities;
     package Tables renames Process_Capabilities.Tables;
+    use type System.Address;
     use type Caps.CapabilityType;
     use type Tables.Slot_Count;
     use type Charges.Payer;
+    use type EO.Use_Result;
+    use type Endpoints.Endpoint_Or_None;
+    use type Endpoint_Lists.Node;
+    use type Capability_Transfer.Transfer_Mode;
 
-    -- Default endpoints are the processes' own: their ids are the PIDs.
+    -- Every endpoint is a created endpoint (Reserved_Last => 0).
     pragma Compile_Time_Error
-      (EA.Default_Endpoints /= Natural (ProcessID'Last),
-       "the default endpoint ids must be exactly the PIDs");
+      (EA.Default_Endpoints /= 0,
+       "default endpoints are retired; Reserved_Last must be 0");
     pragma Compile_Time_Error
-      (EA.Per_Process_Endpoints * Natural (ProcessID'Last)
-         > EA.Max_Endpoint_Id - EA.Default_Endpoints,
+      (EA.Per_Process_Endpoints * Natural (ProcessID'Last) > EA.Max_Endpoint_Id,
        "the table must hold every process's endpoint limit");
     pragma Compile_Time_Error
       (EA.Per_Process_Endpoints > Object_Charges.Largest_Limit,
        "an account must count every process's endpoint limit");
+    pragma Compile_Time_Error
+      (Endpoint_Lists.List_Slots < Readiness_Publication.Maximum_Threads,
+       "a process needs a list slot for each of its threads");
+    pragma Compile_Time_Error
+      (Natural (Endpoint_Lists.Real_Node'Last) < Natural (ThreadID'Last),
+       "every thread must fit Endpoints' waiters");
+    pragma Compile_Time_Error
+      (Endpoint_Lists.Endpoint_Count /= EA.Max_Endpoint_Id,
+       "Endpoints' ids must be the endpoint objects'");
 
-    -- One endpoint: its lock, its state (Life, Gen, Ended) and the payer
-    -- of its charge, (PID, process generation). Written only under the
-    -- lock; the lock is set up once, when its page is mapped, and never
-    -- reset (a stale user may hold it while the slot is reused).
+    -- One endpoint: its lock (level 3), its state (Life, Gen, Ended), the
+    -- payer of its charge, and its intrusive doubly-linked list of waiting
+    -- receivers (linked via Thread.recvNext / recvPrev, never Thread.next).
     type Kernel_Endpoint is record
-        Lock  : Spinlocks.Spinlock;
-        State : EO.Endpoint := (others => <>);
-        Payer : Charges.Payer := Charges.No_Payer;
+        Lock      : Spinlocks.Spinlock;
+        State     : EO.Endpoint := (others => <>);
+        Payer     : Charges.Payer := Charges.No_Payer;
+        Recv_Head : ThreadID := NO_THREAD;
+        Recv_Tail : ThreadID := NO_THREAD;
     end record;
 
-    Entries_Per_Page : constant := 64;
+    Entries_Per_Page : constant := 40;
     type Page_Records is array (0 .. Entries_Per_Page - 1) of aliased Kernel_Endpoint;
 
-    endpointLockName : aliased String := "endpoint";
     endpointsLockName : aliased String := "endpoints";
     endpointsLock : Spinlocks.Spinlock;
 
@@ -56,14 +81,16 @@ package body Process.Created_Endpoints is
     procedure allocPage (Page_Bytes : Natural; Addr : out System.Address) is
     begin
         allocTablePage (Page_Bytes, Addr);
-        if System."/=" (Addr, System.Null_Address) then
+        if Addr /= System.Null_Address then
             declare
                 Page : Page_Records with Import, Address => Addr;
             begin
                 for E of Page loop
-                    Spinlocks.Initialize (E.Lock, endpointLockName'Access);
+                    Spinlocks.Initialize (E.Lock, Spinlocks.Endpoint_Lock_Name);
                     E.State := (others => <>);
                     E.Payer := Charges.No_Payer;
+                    E.Recv_Head := NO_THREAD;
+                    E.Recv_Tail := NO_THREAD;
                 end loop;
             end;
         end if;
@@ -83,8 +110,7 @@ package body Process.Created_Endpoints is
       (Element          => Kernel_Endpoint,
        Max_Id           => EA.Max_Endpoint_Id,
        Entries_Per_Page => Entries_Per_Page,
-       Reserved_Last    => EA.Default_Endpoints,
-       -- A handle's generation is the ledger's plus one, never 0.
+       Reserved_Last    => 0,
        Generation_Limit => Unsigned_32'Last - 1,
        Reset            => resetRecord,
        Alloc_Page       => allocPage,
@@ -92,7 +118,22 @@ package body Process.Created_Endpoints is
        Lock             => lockTable,
        Unlock           => unlockTable);
 
-    subtype Created_Id is Unsigned_64 range EA.Default_Endpoints + 1 .. EA.Max_Endpoint_Id;
+    subtype Created_Id is Unsigned_64 range 1 .. EA.Max_Endpoint_Id;
+
+    Drain_Chunk       : constant := 16;
+    Refusals_Per_Take : constant := 16;
+
+    ENDED_REPLY : constant Message :=
+      (tag => (label => IPC_Labels.REPLY_ENDED, length => 0, protocol => 0,
+               ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
+       authorityTag => 0, words => [others => 0]);
+
+    TIMEOUT_REPLY : constant Message :=
+      (tag => (label => IPC_Labels.REPLY_TIMEOUT, length => 0, protocol => 0,
+               ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
+       authorityTag => 0, words => [others => 0]);
+
+    type Reply_End is (Reply_Displaced, Reply_Closed, Reply_Holder_Exited, Reply_Undelivered);
 
     procedure Setup is
     begin
@@ -111,17 +152,34 @@ package body Process.Created_Endpoints is
     end Reclaim;
 
     ---------------------------------------------------------------------------
-    -- Helpers
+    -- Lock & low-level helpers
     ---------------------------------------------------------------------------
-    -- The record of id, looked up once: Table.Is_Absent when it is not
-    -- live (its lock is then never taken and it is never written). A live
-    -- record may still end and be reused after this; its lock and its Life
-    -- decide, never a second look.
     function slot (id : Unsigned_64) return Table.Element_Ref is
       (Table.Lookup (if id in Created_Id then Table.Id (id) else 0));
 
-    -- The charge back to the life of the PID that paid it, never to a
-    -- later process at that PID.
+    function waiting (id : Unsigned_64) return Endpoints.Endpoint is
+      (Endpoints.Endpoint (id));
+
+    procedure lockTables (A, B : ProcessID) is
+        First  : constant ProcessID := ProcessID'Min (A, B);
+        Second : constant ProcessID := ProcessID'Max (A, B);
+    begin
+        Spinlocks.enterCriticalSection (tableLock (First));
+        if Second /= First then
+            Spinlocks.enterCriticalSection (tableLock (Second));
+        end if;
+    end lockTables;
+
+    procedure unlockTables (A, B : ProcessID) is
+        First  : constant ProcessID := ProcessID'Min (A, B);
+        Second : constant ProcessID := ProcessID'Max (A, B);
+    begin
+        if Second /= First then
+            Spinlocks.exitCriticalSection (tableLock (Second));
+        end if;
+        Spinlocks.exitCriticalSection (tableLock (First));
+    end unlockTables;
+
     procedure refund (payer : Charges.Payer) is
     begin
         Charges.Refund (payer, Object_Charges.Endpoint_Object);
@@ -135,27 +193,191 @@ package body Process.Created_Endpoints is
         reply.words := [Unsigned_64 (EA.Outcome'Enum_Rep (o)), w1, 0, 0];
     end answer;
 
-    -- The receive right for (id, life) names this record.
     function isRight (item : Caps.Capability; id : Unsigned_64; life : EO.Generation)
       return Boolean is
       (item.capType = Caps.CAP_ENDPOINT_RECV and then item.object.ref = id
        and then item.gen = life);
 
-    -- Its waiting structures (Endpoints): one per created id, under E's
-    -- lock.
-    function waiting (id : Unsigned_64) return Endpoints.Endpoint is (Endpoints.Endpoint (id));
+    function replyRights (msg : Message) return Caps.CapabilityRights is
+      ([Caps.RIGHT_READ  => True,
+        Caps.RIGHT_WRITE => True,
+        Caps.RIGHT_GRANT => msg.tag.ipc.Accepts_Capability,
+        others => False]);
 
-    -- How many waiters one hold of E's lock wakes while draining: E's lock
-    -- is dropped, with interrupts on, between chunks (DESIGN-CHECKLIST F).
-    Drain_Chunk : constant := 16;
+    function stampedRequest
+      (msg : Message; authorityTag : Caps.Authority_Tag) return Message is
+      ((tag => (label    => msg.tag.label,
+                length   => msg.tag.length,
+                protocol => msg.tag.protocol,
+                ipc      => (Accepts_Capability     => msg.tag.ipc.Accepts_Capability,
+                             Capability_Transferred => False,
+                             Capability_Refused     => False,
+                             Capability_Offered     => False),
+                reserved => msg.tag.reserved),
+        authorityTag => authorityTag,
+        words => msg.words));
 
-    -- Drain the ended endpoint id of life life, in chunks: each caller
-    -- still waiting there wakes with REPLY_ENDED. The chunk that finds it
-    -- empty releases its id and refunds its payer, in the same E hold, so
-    -- nothing can fall between the last wake and the release. A drain of
-    -- an endpoint released or reused since does nothing. Paid by whoever
-    -- ended it (the closer, or the exiting holder), or by the teardown
-    -- that finishes a drain a kill cut short (Release_Held).
+    function sanitizedReply
+      (msg : Message; kernelFlags : Capability_ABI.IPC_Flags) return Message is
+      ((tag => (label    => msg.tag.label,
+                length   => msg.tag.length,
+                protocol => msg.tag.protocol,
+                ipc      => (Accepts_Capability     => False,
+                             Capability_Transferred => kernelFlags.Capability_Transferred,
+                             Capability_Refused     => kernelFlags.Capability_Refused,
+                             Capability_Offered     => kernelFlags.Capability_Offered),
+                reserved => msg.tag.reserved),
+        authorityTag => msg.authorityTag,
+        words => msg.words));
+
+    function describe (pid : ProcessID) return String is
+        raw : constant ProcessName := proctab (pid).name;
+        last : Natural := raw'First - 1;
+    begin
+        for I in raw'Range loop
+            exit when raw (I) = ASCII.NUL;
+            if raw (I) /= ' ' then
+                last := I;
+            end if;
+        end loop;
+        return raw (raw'First .. last) & " (pid" & pid'Image & ")";
+    end describe;
+
+    procedure noteWake (owner : ProcessID) is
+    begin
+        if owner /= NO_PROCESS and then proctab (owner).readinessFrame /= 0 then
+            Readiness_Pages.Note_Wake (proctab (owner).readinessFrame);
+        end if;
+    end noteWake;
+
+    procedure noteRequest (owner : ProcessID; epId : Unsigned_64) is
+    begin
+        if owner /= NO_PROCESS
+          and then proctab (owner).ownEndpointId = epId
+          and then proctab (owner).readinessFrame /= 0
+        then
+            Readiness_Pages.Note (proctab (owner).readinessFrame, Readiness_Publication.Requests);
+        end if;
+    end noteRequest;
+
+    ---------------------------------------------------------------------------
+    -- Endpoints list-slot wrappers (caller holds E.Lock, level 3)
+    ---------------------------------------------------------------------------
+    procedure waitOnEndpoint
+      (W : Endpoints.Endpoint; P : ProcessID; T : ThreadID; joined : out Boolean) is
+    begin
+        Spinlocks.enterCriticalSection (proctab (P).listSlotLock);
+        Endpoints.Wait (W, Endpoints.Process (P), Endpoints.Waiter (T), joined);
+        Spinlocks.exitCriticalSection (proctab (P).listSlotLock);
+    end waitOnEndpoint;
+
+    procedure takeWaiter (W : Endpoints.Endpoint; T : out Endpoints.Waiter) is
+        P : constant ProcessID := ProcessID (Endpoints.Next_Process (W));
+    begin
+        Spinlocks.enterCriticalSection (proctab (P).listSlotLock);
+        Endpoints.Take (W, T);
+        Spinlocks.exitCriticalSection (proctab (P).listSlotLock);
+    end takeWaiter;
+
+    procedure refuseStaleWaiter (W : Endpoints.Endpoint; T : out Endpoints.Waiter) is
+        P : constant ProcessID := ProcessID (Endpoints.Next_Process (W));
+    begin
+        Spinlocks.enterCriticalSection (proctab (P).listSlotLock);
+        Endpoints.Refuse_Stale (W, T);
+        Spinlocks.exitCriticalSection (proctab (P).listSlotLock);
+    end refuseStaleWaiter;
+
+    procedure cancelWaiter (W : Endpoints.Endpoint; T : Endpoints.Waiter) is
+        P : constant ProcessID := processOf (ThreadID (T));
+    begin
+        Spinlocks.enterCriticalSection (proctab (P).listSlotLock);
+        Endpoints.Cancel (W, T);
+        Spinlocks.exitCriticalSection (proctab (P).listSlotLock);
+    end cancelWaiter;
+
+    procedure walkVisitWaiter (W : Endpoints.Endpoint; T : out Endpoint_Lists.Node) is
+        R : constant Endpoint_Lists.Ring_List := Endpoint_Lists.Ring_Of (W);
+        X : constant Endpoint_Lists.Real_Node :=
+          (if Endpoints.First_Live (W) = Endpoint_Lists.None
+           then Endpoint_Lists.Prev (Endpoint_Lists.Ring, Endpoint_Lists.Head (R))
+           else Endpoint_Lists.Prev (Endpoint_Lists.Ring, Endpoints.First_Live (W)));
+        P : constant ProcessID := processOf (ThreadID (X));
+    begin
+        Spinlocks.enterCriticalSection (proctab (P).listSlotLock);
+        Endpoints.Walk_Visit (W, T);
+        Spinlocks.exitCriticalSection (proctab (P).listSlotLock);
+    end walkVisitWaiter;
+
+    ---------------------------------------------------------------------------
+    -- Receiver intrusive list helpers (caller holds E.Lock, level 3)
+    ---------------------------------------------------------------------------
+    procedure pushReceiverTail
+      (E : in out Kernel_Endpoint; id : Unsigned_64; t : ThreadID; activityOnly : Boolean) is
+    begin
+        threadtab (t).recvNext := NO_THREAD;
+        threadtab (t).recvPrev := E.Recv_Tail;
+        if E.Recv_Tail /= NO_THREAD then
+            threadtab (E.Recv_Tail).recvNext := t;
+        else
+            E.Recv_Head := t;
+        end if;
+        E.Recv_Tail := t;
+        threadtab (t).waitEndpoint := id;
+        threadtab (t).waitActivityOnly := activityOnly;
+    end pushReceiverTail;
+
+    procedure pushReceiverHead
+      (E : in out Kernel_Endpoint; id : Unsigned_64; t : ThreadID) is
+    begin
+        threadtab (t).recvPrev := NO_THREAD;
+        threadtab (t).recvNext := E.Recv_Head;
+        if E.Recv_Head /= NO_THREAD then
+            threadtab (E.Recv_Head).recvPrev := t;
+        else
+            E.Recv_Tail := t;
+        end if;
+        E.Recv_Head := t;
+        threadtab (t).waitEndpoint := id;
+        threadtab (t).waitActivityOnly := False;
+    end pushReceiverHead;
+
+    procedure unlinkReceiver (E : in out Kernel_Endpoint; t : ThreadID) is
+        prevT : constant ThreadID := threadtab (t).recvPrev;
+        nextT : constant ThreadID := threadtab (t).recvNext;
+    begin
+        if prevT /= NO_THREAD then
+            threadtab (prevT).recvNext := nextT;
+        elsif E.Recv_Head = t then
+            E.Recv_Head := nextT;
+        end if;
+        if nextT /= NO_THREAD then
+            threadtab (nextT).recvPrev := prevT;
+        elsif E.Recv_Tail = t then
+            E.Recv_Tail := prevT;
+        end if;
+        threadtab (t).recvPrev := NO_THREAD;
+        threadtab (t).recvNext := NO_THREAD;
+        threadtab (t).waitEndpoint := 0;
+    end unlinkReceiver;
+
+    -- Wake a caller that was just removed from Endpoints (caller holds E.Lock,
+    -- NOT ipcLocks(t) and NOT Process.lock). Lock order: E(3) -> ipcLocks(3b) -> Process.lock(6).
+    procedure endWaitingCaller (t : ThreadID) is
+    begin
+        Spinlocks.enterCriticalSection (ipcLocks (t));
+        threadtab (t).replyMsg := ENDED_REPLY;
+        threadtab (t).callAnswered := True;
+        Spinlocks.enterCriticalSection (lock);
+        if threadtab (t).state = SENDING then
+            ready (t);
+        end if;
+        Spinlocks.exitCriticalSection (lock);
+        Spinlocks.exitCriticalSection (ipcLocks (t));
+    end endWaitingCaller;
+
+    ---------------------------------------------------------------------------
+    -- Endpoint draining and ending (Create / Close / Release_Held / Revoke)
+    ---------------------------------------------------------------------------
     procedure drainEndpoint (id : Unsigned_64; life : EO.Generation) is
         done : Boolean := False;
     begin
@@ -168,35 +390,42 @@ package body Process.Created_Endpoints is
                     E : Kernel_Endpoint renames R.E.all;
                     W : constant Endpoints.Endpoint := waiting (id);
                     stuck : Endpoints.Waiter;
+                    recT  : ThreadID;
                 begin
                     Spinlocks.enterCriticalSection (E.Lock);
                     if E.State.Life /= life or else not E.State.Ended then
                         Spinlocks.exitCriticalSection (E.Lock);
                         exit;
                     end if;
-                    Spinlocks.enterCriticalSection (lock);
+                    -- Drain blocked callers from Endpoints in chunks.
                     for k in 1 .. Drain_Chunk loop
                         exit when Endpoints.Is_Empty (W);
                         if Endpoints.Is_Stale (Endpoints.Next_Waiter (W), W) then
-                            IPC.refuseStaleWaiter (W, stuck);
+                            refuseStaleWaiter (W, stuck);
                         else
-                            IPC.takeWaiter (W, stuck);
+                            takeWaiter (W, stuck);
                         end if;
-                        IPC.endWaitingCaller (ThreadID (stuck));
+                        endWaitingCaller (ThreadID (stuck));
                     end loop;
-                    done := Endpoints.Is_Empty (W);
-                    Spinlocks.exitCriticalSection (lock);
+                    -- Drain blocked receivers (and activity waiters) in chunks.
+                    for k in 1 .. Drain_Chunk loop
+                        exit when E.Recv_Head = NO_THREAD;
+                        recT := E.Recv_Head;
+                        unlinkReceiver (E, recT);
+                        Spinlocks.enterCriticalSection (lock);
+                        if threadtab (recT).state = RECEIVING then
+                            threadtab (recT).recvOutcome := Recv_Ended;
+                            ready (recT);
+                        end if;
+                        Spinlocks.exitCriticalSection (lock);
+                    end loop;
+                    done := Endpoints.Is_Empty (W) and then E.Recv_Head = NO_THREAD;
                     if done and then EO.Releasable (E.State, Empty => True) then
                         declare
                             payer : constant Charges.Payer := E.Payer;
                         begin
                             E.Payer := Charges.No_Payer;
-                            -- No later lookup of this life, however stale,
-                            -- can match it and release the id again.
                             E.State.Life := EO.No_Generation;
-                            -- The id and the charge go back in this hold
-                            -- (E, then the table's lock, then the charge
-                            -- lock: leaves).
                             Table.Release (Table.Id (id));
                             refund (payer);
                         end;
@@ -207,18 +436,6 @@ package body Process.Created_Endpoints is
         end loop;
     end drainEndpoint;
 
-    -- End endpoint id of life life, once: a later or repeated end, or one
-    -- for an earlier life, finds it ended or another life and does
-    -- nothing. When holder /= NO_PROCESS, the end happens only if the right
-    -- is still at word in holder's table, and the right is dropped there in
-    -- the same E hold (E, then the table): the drop and the end are one
-    -- critical section, so no departure from the CPU (a preemption, a kill
-    -- of the holder) can fall between them and orphan the endpoint
-    -- (slice 1 review). In that hold ender (NO_THREAD: a teardown, which
-    -- drains at once) records that it is ending (id, life), so a kill
-    -- between the drain's chunks leaves the drain to its process's
-    -- teardown. Then the drain runs to the release. dropped: the right was
-    -- dropped here.
     procedure endEndpoint (id : Unsigned_64; life : EO.Generation;
                            holder : ProcessID; word : Unsigned_64; ender : ThreadID;
                            dropped : out Boolean)
@@ -257,8 +474,6 @@ package body Process.Created_Endpoints is
             end if;
             if still then
                 EO.End_Endpoint (E.State);
-                -- No caller joins from now on (Join checks Ended in its
-                -- hold of this lock).
                 Endpoints.Close (waiting (id));
                 if ender /= NO_THREAD then
                     threadtab (ender).endingEndpoint := id;
@@ -278,8 +493,82 @@ package body Process.Created_Endpoints is
     end endEndpoint;
 
     ---------------------------------------------------------------------------
-    -- Operations
+    -- Creation, Object Calls (Mint_Send / Revoke), Close, Teardown
     ---------------------------------------------------------------------------
+    procedure Create_Own_Endpoint (pid : ProcessID; ok : out Boolean) is
+        who  : Charges.Payer;
+        raw  : Table.Id;
+        life : EO.Generation;
+        recvWord, sendWord : Unsigned_64;
+    begin
+        ok := False;
+        PerCPUData.pushCLI;
+        Charges.Charge (pid, Object_Charges.Endpoint_Object,
+                        EA.Per_Process_Endpoints, who);
+        if who = Charges.No_Payer then
+            PerCPUData.popCLI;
+            return;
+        end if;
+        Table.Allocate (raw);
+        if raw = 0 then
+            refund (who);
+            PerCPUData.popCLI;
+            return;
+        end if;
+        life := EO.Generation (Table.Generation_Of (raw)) + 1;
+        declare
+            E : Kernel_Endpoint renames Table.Lookup (raw).E.all;
+        begin
+            Spinlocks.enterCriticalSection (E.Lock);
+            EO.Create (E.State, life);
+            Endpoints.Reopen (waiting (Unsigned_64 (raw)), Endpoints.Generation (life));
+            E.Payer := who;
+            E.Recv_Head := NO_THREAD;
+            E.Recv_Tail := NO_THREAD;
+            Spinlocks.exitCriticalSection (E.Lock);
+        end;
+        -- Receive right carries RIGHT_READ only (no RIGHT_GRANT: receive rights
+        -- never move, so E.Payer is always the creator; E1 CRITICAL-4).
+        Spinlocks.enterCriticalSection (tableLock (pid));
+        Process_Capabilities.Insert
+          (proctab (pid).caps,
+           (capType      => Caps.CAP_ENDPOINT_RECV,
+            rights       => [Caps.RIGHT_READ => True, others => False],
+            authorityTag => 0,
+            object       => (ref => Unsigned_64 (raw), param => 0),
+            gen          => life), recvWord);
+        if Capability_ABI.Is_Handle_Word (recvWord) then
+            Process_Capabilities.Insert
+              (proctab (pid).caps,
+               (capType      => Caps.CAP_ENDPOINT,
+                rights       => Caps.READ_WRITE,
+                authorityTag => Process_Identities.To_Word (identityOf (pid)),
+                object       => (ref => Unsigned_64 (raw), param => 0),
+                gen          => life), sendWord);
+        else
+            sendWord := 0;
+        end if;
+        Spinlocks.exitCriticalSection (tableLock (pid));
+        if not Capability_ABI.Is_Handle_Word (recvWord)
+          or else not Capability_ABI.Is_Handle_Word (sendWord)
+        then
+            declare
+                ignore : Boolean;
+            begin
+                endEndpoint (Unsigned_64 (raw), life, NO_PROCESS, Capability_ABI.No_Handle,
+                             NO_THREAD, ignore);
+            end;
+            PerCPUData.popCLI;
+            return;
+        end if;
+        proctab (pid).selfRecvHandle := recvWord;
+        proctab (pid).selfHandle := sendWord;
+        proctab (pid).ownEndpointId := Unsigned_64 (raw);
+        proctab (pid).ownEndpointLife := Unsigned_32 (life);
+        PerCPUData.popCLI;
+        ok := True;
+    end Create_Own_Endpoint;
+
     procedure Create_Call (caller : ProcessID; cap : Capabilities.Capability;
                            request : Message; reply : out Message)
     is
@@ -295,14 +584,6 @@ package body Process.Created_Endpoints is
             answer (reply, EA.Refused_Call);
             return;
         end if;
-        -- Interrupts off from the charge until the right is in the table
-        -- (or the endpoint has ended again): this thread does not leave the
-        -- CPU in between, so no kill or preemption can reap it with a
-        -- charge or an endpoint that no handle names (DESIGN-CHECKLIST M).
-        -- Nothing in the span blocks or faults: it touches no user memory,
-        -- takes only spinlocks, and its one allocation (Table.Allocate, at
-        -- most one page from the buddy allocator under the table's
-        -- spinlock) answers 0 rather than waiting.
         PerCPUData.pushCLI;
         Charges.Charge (caller, Object_Charges.Endpoint_Object,
                         EA.Per_Process_Endpoints, who);
@@ -318,34 +599,29 @@ package body Process.Created_Endpoints is
             answer (reply, EA.No_Memory);
             return;
         end if;
-        -- Every life of a slot starts above every generation an earlier
-        -- life had (the release advanced the ledger), and never at 0.
         life := EO.Generation (Table.Generation_Of (raw)) + 1;
         declare
-            -- Just allocated by this thread: live, and nothing names it yet.
             E : Kernel_Endpoint renames Table.Lookup (raw).E.all;
         begin
             Spinlocks.enterCriticalSection (E.Lock);
             EO.Create (E.State, life);
-            -- Its waiting structures open with it (its last life drained
-            -- them empty before its id was released).
             Endpoints.Reopen (waiting (Unsigned_64 (raw)), Endpoints.Generation (life));
             E.Payer := who;
+            E.Recv_Head := NO_THREAD;
+            E.Recv_Tail := NO_THREAD;
             Spinlocks.exitCriticalSection (E.Lock);
         end;
-        -- The receive right: receive (Read) and, from slice 3, move (Grant).
-        -- It never carries Revoke: holding it is the authority to revoke.
+        -- Receive right: RIGHT_READ only (no RIGHT_GRANT; E1 CRITICAL-4).
         Spinlocks.enterCriticalSection (tableLock (caller));
         Process_Capabilities.Insert
           (proctab (caller).caps,
            (capType      => Caps.CAP_ENDPOINT_RECV,
-            rights       => [Caps.RIGHT_READ | Caps.RIGHT_GRANT => True, others => False],
+            rights       => [Caps.RIGHT_READ => True, others => False],
             authorityTag => 0,
             object       => (ref => Unsigned_64 (raw), param => 0),
             gen          => life), word);
         Spinlocks.exitCriticalSection (tableLock (caller));
         if not Capability_ABI.Is_Handle_Word (word) then
-            -- Nothing names it: end and release it, and the charge comes back.
             declare
                 ignore : Boolean;
             begin
@@ -360,6 +636,112 @@ package body Process.Created_Endpoints is
         answer (reply, EA.Ok, word);
     end Create_Call;
 
+    procedure Object_Call (caller : ProcessID; cap : Capabilities.Capability;
+                           request : Message; reply : out Message)
+    is
+        label : constant Unsigned_64 := Unsigned_64 (request.tag.label);
+        id    : constant Unsigned_64 := cap.object.ref;
+        ref   : constant Table.Element_Ref := slot (id);
+    begin
+        if cap.capType /= Caps.CAP_ENDPOINT_RECV or else not cap.rights (Caps.RIGHT_READ)
+          or else id not in Created_Id or else Table.Is_Absent (ref)
+        then
+            answer (reply, EA.Refused_Call);
+            return;
+        end if;
+        if label = EA.Mint_Send_Label then
+            declare
+                badge   : constant Unsigned_64 := request.words (0);
+                grant   : constant Unsigned_64 := request.words (1);
+                E       : Kernel_Endpoint renames ref.E.all;
+                live    : Boolean := False;
+                sendGen : EO.Generation := EO.No_Generation;
+                word    : Unsigned_64;
+            begin
+                if grant > 1 then
+                    answer (reply, EA.Refused_Call);
+                    return;
+                end if;
+                Spinlocks.enterCriticalSection (E.Lock);
+                if EO.Check_Receive (E.State, cap.gen) = EO.Authorised then
+                    live := True;
+                    sendGen := EO.Stamp (E.State);
+                end if;
+                Spinlocks.exitCriticalSection (E.Lock);
+                if not live then
+                    answer (reply, EA.Refused_Call);
+                    return;
+                end if;
+                Spinlocks.enterCriticalSection (tableLock (caller));
+                Process_Capabilities.Insert
+                  (proctab (caller).caps,
+                   (capType      => Caps.CAP_ENDPOINT,
+                    rights       => [Caps.RIGHT_READ | Caps.RIGHT_WRITE => True,
+                                     Caps.RIGHT_GRANT => grant = 1, others => False],
+                    authorityTag => badge,
+                    object       => (ref => id, param => 0),
+                    gen          => sendGen), word);
+                Spinlocks.exitCriticalSection (tableLock (caller));
+                if Capability_ABI.Is_Handle_Word (word) then
+                    answer (reply, EA.Ok, word);
+                else
+                    answer (reply, EA.Handle_Refused, word);
+                end if;
+            end;
+        elsif label = EA.Revoke_Label then
+            declare
+                E         : Kernel_Endpoint renames ref.E.all;
+                W         : constant Endpoints.Endpoint := waiting (id);
+                saturated : Boolean := False;
+                newGen    : EO.Generation := EO.No_Generation;
+                ok        : Boolean := False;
+                done      : Boolean := False;
+                staleT    : Endpoint_Lists.Node;
+            begin
+                Spinlocks.enterCriticalSection (E.Lock);
+                if EO.Check_Receive (E.State, cap.gen) = EO.Authorised then
+                    Table.Invalidate (Table.Id (id), saturated);
+                    if not saturated then
+                        newGen := EO.Generation (Table.Generation_Of (Table.Id (id))) + 1;
+                        EO.Revoke (E.State, newGen);
+                        Endpoints.Revoke (W, Endpoints.Generation (newGen));
+                        ok := True;
+                    end if;
+                end if;
+                Spinlocks.exitCriticalSection (E.Lock);
+                if saturated then
+                    answer (reply, EA.Limit_Reached);
+                    return;
+                elsif not ok then
+                    answer (reply, EA.Refused_Call);
+                    return;
+                end if;
+                -- Drain stale waiting callers in bounded chunks.
+                while not done loop
+                    Spinlocks.enterCriticalSection (E.Lock);
+                    if EO.Check_Receive (E.State, cap.gen) /= EO.Authorised
+                      or else Endpoints.Stale_Part_Empty (W)
+                    then
+                        done := True;
+                    else
+                        for k in 1 .. Drain_Chunk loop
+                            exit when Endpoints.Stale_Part_Empty (W);
+                            walkVisitWaiter (W, staleT);
+                            if staleT /= Endpoint_Lists.None then
+                                endWaitingCaller (ThreadID (staleT));
+                            end if;
+                        end loop;
+                        done := Endpoints.Stale_Part_Empty (W);
+                    end if;
+                    Spinlocks.exitCriticalSection (E.Lock);
+                end loop;
+                answer (reply, EA.Ok);
+            end;
+        else
+            answer (reply, EA.Refused_Call);
+        end if;
+    end Object_Call;
+
     procedure Close_Handle (holder : ProcessID; word : Unsigned_64; result : out Unsigned_64) is
         found : Process_Capabilities.Found;
         removed : Caps.Capability;
@@ -373,7 +755,6 @@ package body Process.Created_Endpoints is
             return;
         end if;
         if found.Cap.capType = Caps.CAP_ENDPOINT_RECV and then found.Cap.object.ref in Created_Id then
-            -- The drop and the end in one E hold.
             endEndpoint (found.Cap.object.ref, found.Cap.gen, holder, word,
                          PerCPUData.getCurrentThread, dropped);
         end if;
@@ -381,12 +762,2215 @@ package body Process.Created_Endpoints is
             result := 0;
             return;
         end if;
-        -- Not a live endpoint's right (it ended, or the handle changed since
-        -- the look): a plain close, which ends nothing.
         Spinlocks.enterCriticalSection (tableLock (holder));
         Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
         Spinlocks.exitCriticalSection (tableLock (holder));
     end Close_Handle;
+
+    ---------------------------------------------------------------------------
+    -- Reply resolution, ending, and closing saved CAP_REPLY (E1 HIGH-6)
+    ---------------------------------------------------------------------------
+    procedure Reply_Target_Of (cap : Capabilities.Capability;
+                               pid : out ProcessID;
+                               tid : out ThreadID)
+    is
+    begin
+        pid := NO_PROCESS;
+        tid := NO_THREAD;
+        if cap.capType /= Caps.CAP_REPLY or else cap.object.ref = 0 then
+            return;
+        end if;
+        if cap.object.ref <= Unsigned_64 (ThreadID'Last) and then
+           cap.gen = threadGenerationOf (ThreadID (cap.object.ref))
+        then
+            tid := ThreadID (cap.object.ref);
+            pid := processOf (tid);
+            if pid = NO_PROCESS then
+                tid := NO_THREAD;
+            end if;
+        end if;
+    end Reply_Target_Of;
+
+    procedure endReplyNoted (cap : Caps.Capability; replier : ProcessID;
+                             reason : Reply_End; ended : out Boolean)
+    is
+        targetPID : ProcessID;
+        targetTID : ThreadID;
+    begin
+        ended := False;
+        if cap.capType /= Caps.CAP_REPLY then
+            return;
+        end if;
+        Reply_Target_Of (cap, targetPID, targetTID);
+        if targetPID = NO_PROCESS or else targetTID = NO_THREAD then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (ipcLocks (targetTID));
+        if threadGenerationOf (targetTID) = cap.gen
+          and then Call_Sequences.Accepts
+                     (threadtab (targetTID).state = WAITINGFORREPLY,
+                      threadtab (targetTID).callSequence, cap.authorityTag)
+        then
+            threadtab (targetTID).replyMsg := ENDED_REPLY;
+            threadtab (targetTID).callAnswered := True;
+            threadtab (targetTID).callSequence :=
+              Call_Sequences.Next (threadtab (targetTID).callSequence);
+            Spinlocks.enterCriticalSection (lock);
+            if threadtab (targetTID).state = WAITINGFORREPLY then
+                ready (targetTID);
+                ended := True;
+            end if;
+            Spinlocks.exitCriticalSection (lock);
+        end if;
+        Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+        if ended and then reason = Reply_Displaced then
+            TextIO.println
+              ("REPLY-ENDED: " & describe (replier) &
+               " started a new receive without answering " & describe (targetPID));
+        end if;
+    end endReplyNoted;
+
+    procedure endReply (cap : Caps.Capability; replier : ProcessID; reason : Reply_End) is
+        ignore : Boolean;
+    begin
+        endReplyNoted (cap, replier, reason, ignore);
+    end endReply;
+
+    -- E1 HIGH-6: peek under tableLock(4), release, then acquire target
+    -- ipcLock(3b) -> tableLock(4), re-verify handle, close, and wake caller!
+    procedure Close_Saved_Reply (holder : ProcessID; word : Unsigned_64; result : out Unsigned_64) is
+        found     : Process_Capabilities.Found;
+        targetPID : ProcessID;
+        targetTID : ThreadID;
+        removed   : Caps.Capability;
+        matched   : Boolean := False;
+    begin
+        Spinlocks.enterCriticalSection (tableLock (holder));
+        found := Process_Capabilities.Find_Any (proctab (holder).caps, word);
+        Spinlocks.exitCriticalSection (tableLock (holder));
+        if not found.OK then
+            result := Capability_ABI.Refusal_Word (found.Why);
+            return;
+        end if;
+        if found.Cap.capType /= Caps.CAP_REPLY then
+            Spinlocks.enterCriticalSection (tableLock (holder));
+            Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+            Spinlocks.exitCriticalSection (tableLock (holder));
+            return;
+        end if;
+        Reply_Target_Of (found.Cap, targetPID, targetTID);
+        if targetPID = NO_PROCESS or else targetTID = NO_THREAD then
+            Spinlocks.enterCriticalSection (tableLock (holder));
+            Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+            Spinlocks.exitCriticalSection (tableLock (holder));
+            return;
+        end if;
+        -- Strict ascending order: target ipcLock(3b) -> holder tableLock(4) -> Process.lock(6).
+        Spinlocks.enterCriticalSection (ipcLocks (targetTID));
+        Spinlocks.enterCriticalSection (tableLock (holder));
+        declare
+            again : constant Process_Capabilities.Found :=
+              Process_Capabilities.Find_Any (proctab (holder).caps, word);
+        begin
+            if again.OK and then again.Cap.capType = Caps.CAP_REPLY
+              and then again.Cap.object.ref = found.Cap.object.ref
+              and then again.Cap.gen = found.Cap.gen
+              and then again.Cap.authorityTag = found.Cap.authorityTag
+            then
+                Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+                matched := result = 0;
+            end if;
+        end;
+        Spinlocks.exitCriticalSection (tableLock (holder));
+        if matched and then threadGenerationOf (targetTID) = removed.gen
+          and then Call_Sequences.Accepts
+                     (threadtab (targetTID).state = WAITINGFORREPLY,
+                      threadtab (targetTID).callSequence, removed.authorityTag)
+        then
+            threadtab (targetTID).replyMsg := ENDED_REPLY;
+            threadtab (targetTID).callAnswered := True;
+            threadtab (targetTID).callSequence :=
+              Call_Sequences.Next (threadtab (targetTID).callSequence);
+            Spinlocks.enterCriticalSection (lock);
+            if threadtab (targetTID).state = WAITINGFORREPLY then
+                ready (targetTID);
+            end if;
+            Spinlocks.exitCriticalSection (lock);
+        end if;
+        Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+        if not matched then
+            Spinlocks.enterCriticalSection (tableLock (holder));
+            Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
+            Spinlocks.exitCriticalSection (tableLock (holder));
+        end if;
+    end Close_Saved_Reply;
+
+    ---------------------------------------------------------------------------
+    -- Handle slot reservation and handle movement helpers
+    ---------------------------------------------------------------------------
+    -- Caller holds ipcLocks (tid) (level 3b). Acquires tableLock (pid) (level 4).
+    procedure setHeldLocked (tid : ThreadID; capacity : Capability_Transfer.Handle_Count;
+                             held : out Boolean; why : out Unsigned_64) is
+        pid    : constant ProcessID := processOf (tid);
+        have   : constant Natural := threadtab (tid).heldSlots;
+        status : Tables.Reserve_Status;
+        use type Tables.Reserve_Status;
+    begin
+        held := True;
+        why := 0;
+        if have = capacity then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (tableLock (pid));
+        if capacity > have then
+            Tables.Reserve (proctab (pid).caps, Tables.Slot_Count (capacity - have), status);
+            if status = Tables.Held then
+                threadtab (tid).heldSlots := capacity;
+            else
+                held := False;
+                why := Capability_ABI.Refusal_Word
+                  (case status is
+                     when Tables.Past_Limit => Capability_ABI.Limit_Reached,
+                     when Tables.No_Room    => Capability_ABI.Table_Full,
+                     when Tables.No_Memory  => Capability_ABI.Out_Of_Memory,
+                     when Tables.Held       => Capability_ABI.Not_Accepted);
+            end if;
+        else
+            Tables.Unreserve (proctab (pid).caps, Tables.Slot_Count (have - capacity));
+            threadtab (tid).heldSlots := capacity;
+        end if;
+        Spinlocks.exitCriticalSection (tableLock (pid));
+    end setHeldLocked;
+
+    procedure Hold_Slots (capacity : Capability_Transfer.Handle_Count;
+                          held     : out Boolean;
+                          why      : out Unsigned_64) is
+        me : constant ThreadID := PerCPUData.getCurrentThread;
+    begin
+        held := True;
+        why := 0;
+        if threadtab (me).heldSlots = capacity then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (ipcLocks (me));
+        setHeldLocked (me, capacity, held, why);
+        Spinlocks.exitCriticalSection (ipcLocks (me));
+    end Hold_Slots;
+
+    -- Caller holds E.Lock (3) and ipcLocks (receiver) (3b).
+    -- Acquires tableLock(spid, rpid) (4, ascending) when count > 0.
+    procedure meet (sender, receiver : ThreadID; ok : out Boolean;
+                    why : out Unsigned_64;
+                    at_entry : out Capability_Transfer.Handle_Count) is
+        spid  : constant ProcessID := processOf (sender);
+        rpid  : constant ProcessID := processOf (receiver);
+        count : constant Natural := threadtab (sender).callCount;
+    begin
+        threadtab (receiver).recvCount := 0;
+        ok := True;
+        why := 0;
+        at_entry := 0;
+        if count = 0 then
+            return;
+        end if;
+        ok := False;
+        if count > threadtab (receiver).recvCapacity
+          or else count > threadtab (receiver).heldSlots
+          or else threadtab (receiver).recvPage = System.Null_Address
+          or else spid = rpid
+        then
+            why := Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+            return;
+        end if;
+        declare
+            use type Process_Capabilities.Transfers.Direct_Status;
+            entries : Capability_Transfer.Entry_Array
+              with Import, Address => threadtab (sender).callEntries;
+            R : Transfer_Bundles.Reply_Page
+              with Import, Address => threadtab (receiver).recvPage;
+            moved : Process_Capabilities.Transfers.Direct_Result;
+        begin
+            lockTables (spid, rpid);
+            Process_Capabilities.Transfers.Transfer_Direct
+              (proctab (spid).caps, proctab (rpid).caps, entries, count,
+               R.Handles, R.Items, moved, Reserved => True);
+            if moved.Status = Process_Capabilities.Transfers.Transferred then
+                for k in 1 .. count loop
+                    if R.Items.Items (k).capType = Caps.CAP_MEMORY then
+                        if entries (k).Mode = Capability_Transfer.Copy then
+                            Memory_Objects.Copy_Counted_Locked (R.Items.Items (k));
+                        else
+                            Memory_Objects.Moved_Locked
+                              (spid, rpid, entries (k).Source,
+                               Tables.To_Word (R.Handles (k)), R.Items.Items (k));
+                        end if;
+                    end if;
+                end loop;
+            end if;
+            unlockTables (spid, rpid);
+            case moved.Status is
+                when Process_Capabilities.Transfers.Transferred =>
+                    threadtab (receiver).heldSlots := threadtab (receiver).heldSlots - count;
+                    threadtab (receiver).recvCount := count;
+                    ok := True;
+                when Process_Capabilities.Transfers.Entry_Refused =>
+                    why := Capability_ABI.Refusal_Word (moved.Why);
+                    at_entry := moved.At_Entry;
+                when Process_Capabilities.Transfers.Target_Refused =>
+                    why := Capability_ABI.Refusal_Word (moved.Target_Why);
+            end case;
+        end;
+    end meet;
+
+    function replyCapacityOf (page : System.Address) return Capability_Transfer.Handle_Count is
+    begin
+        if page = System.Null_Address then
+            return 1;
+        end if;
+        declare
+            P : Transfer_Bundles.Call_Page with Import, Address => page;
+        begin
+            return P.Reply_Capacity;
+        end;
+    end replyCapacityOf;
+
+    procedure transferReply
+      (mypid, replyTo : ProcessID;
+       target         : ThreadID;
+       page           : System.Address;
+       scratch        : System.Address;
+       entries        : Capability_Transfer.Entry_Array;
+       count          : Capability_Transfer.Handle_Count;
+       moved          : out Process_Capabilities.Transfers.Direct_Result)
+    is
+        use type Process_Capabilities.Transfers.Direct_Status;
+        S : Transfer_Bundles.Reply_Page with Import, Address => scratch;
+        reserved : constant Boolean :=
+          page /= System.Null_Address and then target /= NO_THREAD
+          and then count <= threadtab (target).heldSlots;
+    begin
+        Process_Capabilities.Transfers.Transfer_Direct
+          (proctab (mypid).caps, proctab (replyTo).caps, entries, count, S.Handles,
+           S.Items, moved, Reserved => reserved);
+        if moved.Status = Process_Capabilities.Transfers.Transferred then
+            for k in 1 .. count loop
+                if S.Items.Items (k).capType = Caps.CAP_MEMORY then
+                    if entries (k).Mode = Capability_Transfer.Copy then
+                        Memory_Objects.Copy_Counted_Locked (S.Items.Items (k));
+                    else
+                        Memory_Objects.Moved_Locked
+                          (mypid, replyTo, entries (k).Source,
+                           Tables.To_Word (S.Handles (k)), S.Items.Items (k));
+                    end if;
+                end if;
+            end loop;
+        end if;
+        if reserved and then moved.Status = Process_Capabilities.Transfers.Transferred then
+            threadtab (target).heldSlots := threadtab (target).heldSlots - count;
+        end if;
+        if moved.Status = Process_Capabilities.Transfers.Transferred
+          and then page /= System.Null_Address
+        then
+            declare
+                P : Transfer_Bundles.Call_Page with Import, Address => page;
+            begin
+                P.Handles := S.Handles;
+                P.Reply_Count := count;
+            end;
+        end if;
+    end transferReply;
+
+    procedure stampReply
+      (moved   : Process_Capabilities.Transfers.Direct_Result;
+       first   : Unsigned_64;
+       stamped : in out Message;
+       flags   : out Capability_ABI.IPC_Flags)
+    is
+        use type Process_Capabilities.Transfers.Direct_Status;
+    begin
+        if moved.Status = Process_Capabilities.Transfers.Transferred then
+            flags := (Capability_Transferred => True, others => False);
+            stamped.authorityTag := first;
+        else
+            flags := (Capability_Refused => True, others => False);
+            stamped.authorityTag := Capability_ABI.Refusal_Word
+              (if moved.Status = Process_Capabilities.Transfers.Target_Refused
+               then moved.Target_Why else Capability_ABI.Not_Permitted);
+        end if;
+    end stampReply;
+
+    ---------------------------------------------------------------------------
+    -- Call & Send on a created endpoint
+    ---------------------------------------------------------------------------
+    procedure resolveSendHandle
+      (pid            : ProcessID;
+       handle         : Unsigned_64;
+       requiredRights : Caps.CapabilityRights;
+       epId           : out Unsigned_64;
+       epGen          : out EO.Generation;
+       authorityTag   : out Caps.Authority_Tag;
+       ok             : out Boolean)
+    is
+        found : Process_Capabilities.Found;
+    begin
+        epId := 0;
+        epGen := EO.No_Generation;
+        authorityTag := Caps.NO_AUTHORITY_TAG;
+        ok := False;
+        Spinlocks.enterCriticalSection (tableLock (pid));
+        found := Process_Capabilities.Find (proctab (pid).caps, handle, Caps.CAP_ENDPOINT, requiredRights);
+        if found.OK and then found.Cap.object.ref in Created_Id then
+            epId := found.Cap.object.ref;
+            epGen := found.Cap.gen;
+            authorityTag := found.Cap.authorityTag;
+            ok := True;
+        end if;
+        Spinlocks.exitCriticalSection (tableLock (pid));
+    end resolveSendHandle;
+
+    -- Core rendezvous Call / Send.
+    procedure callCore
+      (handle     : Unsigned_64;
+       msg        : Message;
+       deadlineUs : Unsigned_64;
+       oneWay     : Boolean;
+       entries    : System.Address;
+       count      : Capability_Transfer.Handle_Count;
+       capacity   : Capability_Transfer.Handle_Count;
+       hasList    : Boolean;
+       words      : out Capability_Transfer.Word_Array;
+       replyCount : out Capability_Transfer.Handle_Count;
+       answered   : out Boolean;
+       met        : out Boolean;
+       refusal    : out Unsigned_64;
+       refusedAt  : out Capability_Transfer.Handle_Count;
+       replyTag   : out MessageTag)
+    is
+        me     : constant ThreadID := PerCPUData.getCurrentThread;
+        mypid  : constant ProcessID := PerCPUData.getCurrentPID;
+        epId   : Unsigned_64;
+        epGen  : EO.Generation;
+        badge  : Caps.Authority_Tag;
+        ok     : Boolean;
+        block  : Boolean := deadlineUs /= EA.Now;
+        timed  : Boolean := block and then deadlineUs /= EA.Forever;
+        passed : Boolean := False;
+        tsc    : Unsigned_64 := 0;
+        page   : System.Address := System.Null_Address;
+        stamped : Message;
+    begin
+        if hasList then
+            words := [others => 0];
+        end if;
+        replyCount := 0;
+        answered := False;
+        met := False;
+        refusal := 0;
+        refusedAt := 0;
+        replyTag := NULL_TAG;
+
+        threadtab (me).callRefusal := 0;
+        if Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc) then
+            return;
+        end if;
+        resolveSendHandle
+          (mypid, handle,
+           (if oneWay then [Caps.RIGHT_WRITE => True, others => False] else Caps.READ_WRITE),
+           epId, epGen, badge, ok);
+        if not ok then
+            return;
+        end if;
+
+        declare
+            R : constant Table.Element_Ref := slot (epId);
+        begin
+            if Table.Is_Absent (R) then
+                return;
+            end if;
+
+            -- Allocate reply handle buffer and reserve table slots when needed.
+            if not oneWay and then capacity > 0 then
+                declare
+                    held : Boolean;
+                    why  : Unsigned_64;
+                begin
+                    Hold_Slots (capacity, held, why);
+                    if not held then
+                        refusal := why;
+                        threadtab (me).callRefusal := why;
+                        return;
+                    end if;
+                    Transfer_Bundles.Allocate (proctab (mypid).memoryAccount, page);
+                    if page = System.Null_Address then
+                        refusal := Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
+                        threadtab (me).callRefusal := refusal;
+                        return;
+                    end if;
+                    declare
+                        P : Transfer_Bundles.Call_Page with Import, Address => page;
+                    begin
+                        P.Reply_Capacity := capacity;
+                        P.Reply_Count := 0;
+                    end;
+                end;
+            end if;
+
+            stamped := stampedRequest (msg, badge);
+            if not oneWay and then capacity > 0 then
+                stamped.tag.ipc.Accepts_Capability := True;
+            end if;
+
+            if timed then
+                Wait_Timers.Deadline_Of (deadlineUs, tsc, passed);
+                if passed then
+                    block := False;
+                    timed := False;
+                end if;
+            end if;
+
+            -- Initialize caller IPC state while me is RUNNING (not queued,
+            -- not WAITINGFORREPLY, no timer armed yet, and no live CAP_REPLY
+            -- matches the new callSequence). sendMsg is only written if we
+            -- enter the handle-list or queued path (skipped on plain direct meet).
+            threadtab (me).callSequence := Call_Sequences.Next (threadtab (me).callSequence);
+            threadtab (me).oneWay := oneWay;
+            threadtab (me).callEntries := entries;
+            threadtab (me).callCount := count;
+            threadtab (me).callTransfer := page;
+            threadtab (me).callMet := False;
+            threadtab (me).callAnswered := False;
+            threadtab (me).callRefusal := 0;
+            threadtab (me).callRefusedAt := 0;
+            threadtab (me).callWaiting := True;
+            threadtab (me).callTarget := NO_PROCESS;
+            threadtab (me).callStartMs := Time.msTicks;
+            if count > 0 then
+                threadtab (me).sendMsg := stamped;
+            end if;
+
+            -- Arm deadline before entering E.Lock (level 1 -> released -> level 3).
+            if timed then
+                threadtab (me).oneWaitKind := Call_Wait;
+                threadtab (me).oneWaitObject := Unsigned_32 (epId);
+                threadtab (me).oneWaitGen := Unsigned_32 (epGen);
+                threadtab (me).oneWaitStatus := Wait_Pending;
+                Wait_Timers.Arm (me, tsc);
+            end if;
+
+            declare
+                E       : Kernel_Endpoint renames R.E.all;
+                W       : constant Endpoints.Endpoint := waiting (epId);
+                recT    : ThreadID := NO_THREAD;
+                needSleep : Boolean := False;
+                earlyDone : Boolean := False;
+                meetOk  : Boolean := False;
+                meetWhy : Unsigned_64 := 0;
+                meetAt  : Capability_Transfer.Handle_Count := 0;
+                callSeq : constant Unsigned_64 := threadtab (me).callSequence;
+            begin
+                Spinlocks.enterCriticalSection (E.Lock);
+                if EO.Check (E.State, epGen) /= EO.Authorised then
+                    Spinlocks.exitCriticalSection (E.Lock);
+                    earlyDone := True;
+                elsif timed and then threadtab (me).oneWaitStatus = Wait_Timed_Out then
+                    Spinlocks.exitCriticalSection (E.Lock);
+                    Spinlocks.enterCriticalSection (ipcLocks (me));
+                    threadtab (me).replyMsg := TIMEOUT_REPLY;
+                    threadtab (me).callAnswered := True;
+                    Spinlocks.exitCriticalSection (ipcLocks (me));
+                    earlyDone := True;
+                else
+                    -- Record endpoint creator as callTarget for stuck-call diagnostics.
+                    if E.Payer.PID /= NO_PROCESS then
+                        threadtab (me).callTarget := E.Payer.PID;
+                    end if;
+                    -- Try to claim a waiting receiver off E.Receivers (E1 CRITICAL-1).
+                    -- Fast path when count = 0 (no handle transfer): deliver and
+                    -- readySync in a single E.Lock -> Process.lock hold!
+                    Spinlocks.enterCriticalSection (lock);
+                    declare
+                        cur  : ThreadID := E.Recv_Head;
+                        nxt  : ThreadID;
+                    begin
+                        while cur /= NO_THREAD loop
+                            nxt := threadtab (cur).recvNext;
+                            if threadtab (cur).state /= RECEIVING then
+                                unlinkReceiver (E, cur);
+                            elsif not threadtab (cur).waitActivityOnly then
+                                unlinkReceiver (E, cur);
+                                recT := cur;
+                                if count = 0 then
+                                    threadtab (recT).recvCount := 0;
+                                    threadtab (recT).recvMsg := stamped;
+                                    threadtab (recT).recvExpectedFrom := mypid;
+                                    threadtab (recT).recvOutcome := Recv_Message;
+                                    if not oneWay then
+                                        threadtab (recT).replyCap :=
+                                          (capType      => Caps.CAP_REPLY,
+                                           rights       => replyRights (stamped),
+                                           authorityTag => callSeq,
+                                           object       => (ref => Unsigned_64 (me), param => 0),
+                                           gen          => threadGenerationOf (me));
+                                    end if;
+                                    noteRequest (E.Payer.PID, epId);
+                                    threadtab (me).callMet := True;
+                                    noteWake (processOf (recT));
+                                    lendUrgency (recT);
+                                    if oneWay then
+                                        threadtab (me).replyMsg.tag.label := Unsigned_32 (EA.Taken);
+                                        threadtab (me).callAnswered := True;
+                                        ready (recT);
+                                        earlyDone := True;
+                                    else
+                                        threadtab (me).state := WAITINGFORREPLY;
+                                        needSleep := True;
+                                    end if;
+                                else
+                                    threadtab (recT).state := MEETING;
+                                end if;
+                                exit;
+                            end if;
+                            cur := nxt;
+                        end loop;
+                    end;
+
+                    if recT /= NO_THREAD and then count = 0 then
+                        -- Release E.Lock while keeping Process.lock (numCLI 2 -> 1),
+                        -- then hand this CPU straight to recT without enqueue/detach.
+                        Spinlocks.exitCriticalSection (E.Lock);
+                        if needSleep then
+                            handoffDirectLocked (recT);
+                            needSleep := False;
+                        end if;
+                        Spinlocks.exitCriticalSection (lock);
+                    else
+                        Spinlocks.exitCriticalSection (lock);
+                    end if;
+
+                    if recT /= NO_THREAD and then count = 0 then
+                        null;
+                    elsif recT /= NO_THREAD then
+                        -- Meeting directly with claimed receiver recT (in MEETING state).
+                        Spinlocks.enterCriticalSection (ipcLocks (recT));
+                        meet (me, recT, meetOk, meetWhy, meetAt);
+                        if meetOk then
+                            declare
+                                delivered : Message := stamped;
+                            begin
+                                delivered.tag.ipc.Capability_Offered :=
+                                  threadtab (recT).recvCount > 0;
+                                threadtab (recT).recvMsg := delivered;
+                                threadtab (recT).recvExpectedFrom := mypid;
+                                threadtab (recT).recvOutcome := Recv_Message;
+                                if not oneWay then
+                                    threadtab (recT).replyCap :=
+                                      (capType      => Caps.CAP_REPLY,
+                                       rights       => replyRights (delivered),
+                                       authorityTag => callSeq,
+                                       object       => (ref => Unsigned_64 (me), param => 0),
+                                       gen          => threadGenerationOf (me));
+                                end if;
+                            end;
+                        end if;
+                        Spinlocks.exitCriticalSection (ipcLocks (recT));
+
+                        if not meetOk then
+                            -- Refused: return recT to E.Receivers (or wake if bound notif arrived).
+                            Spinlocks.enterCriticalSection (lock);
+                            declare
+                                rpid : constant ProcessID := processOf (recT);
+                            begin
+                                if threadtab (recT).boundPending then
+                                    threadtab (recT).boundPending := False;
+                                    threadtab (recT).recvOutcome := Recv_Notification;
+                                    ready (recT);
+                                elsif rpid /= NO_PROCESS and then proctab (rpid).eventWakePending then
+                                    proctab (rpid).eventWakePending := False;
+                                    threadtab (recT).recvOutcome := Recv_Notification;
+                                    ready (recT);
+                                else
+                                    pushReceiverHead (E, epId, recT);
+                                    threadtab (recT).state := RECEIVING;
+                                end if;
+                            end;
+                            Spinlocks.exitCriticalSection (lock);
+                            Spinlocks.exitCriticalSection (E.Lock);
+                            Spinlocks.enterCriticalSection (ipcLocks (me));
+                            threadtab (me).callRefusal := meetWhy;
+                            threadtab (me).callRefusedAt := meetAt;
+                            Spinlocks.exitCriticalSection (ipcLocks (me));
+                            earlyDone := True;
+                        else
+                            -- Meeting succeeded!
+                            noteRequest (E.Payer.PID, epId);
+                            Spinlocks.enterCriticalSection (ipcLocks (me));
+                            threadtab (me).callMet := True;
+                            if oneWay then
+                                threadtab (me).replyMsg.tag.label := Unsigned_32 (EA.Taken);
+                                threadtab (me).callAnswered := True;
+                            end if;
+                            Spinlocks.exitCriticalSection (ipcLocks (me));
+
+                            Spinlocks.enterCriticalSection (lock);
+                            noteWake (processOf (recT));
+                            lendUrgency (recT);
+                            if oneWay then
+                                ready (recT);
+                                earlyDone := True;
+                            else
+                                threadtab (me).state := WAITINGFORREPLY;
+                                readySync (recT);
+                                needSleep := True;
+                            end if;
+                            Spinlocks.exitCriticalSection (lock);
+                            Spinlocks.exitCriticalSection (E.Lock);
+                        end if;
+                    elsif not block then
+                        -- Non-blocking (Now) and no receiver waiting.
+                        Spinlocks.exitCriticalSection (E.Lock);
+                        Spinlocks.enterCriticalSection (ipcLocks (me));
+                        threadtab (me).replyMsg := TIMEOUT_REPLY;
+                        threadtab (me).callAnswered := True;
+                        Spinlocks.exitCriticalSection (ipcLocks (me));
+                        earlyDone := True;
+                    else
+                        -- Queue caller on Endpoints and wake any activity waiters.
+                        if count = 0 then
+                            threadtab (me).sendMsg := stamped;
+                        end if;
+                        declare
+                            joined : Boolean;
+                        begin
+                            waitOnEndpoint (W, mypid, me, joined);
+                            if not joined then
+                                Spinlocks.exitCriticalSection (E.Lock);
+                                earlyDone := True;
+                            else
+                                noteRequest (E.Payer.PID, epId);
+                                Spinlocks.enterCriticalSection (lock);
+                                threadtab (me).state := SENDING;
+                                declare
+                                    cur : ThreadID := E.Recv_Head;
+                                    nxt : ThreadID;
+                                begin
+                                    while cur /= NO_THREAD loop
+                                        nxt := threadtab (cur).recvNext;
+                                        if threadtab (cur).state /= RECEIVING then
+                                            unlinkReceiver (E, cur);
+                                        elsif threadtab (cur).waitActivityOnly then
+                                            unlinkReceiver (E, cur);
+                                            threadtab (cur).recvOutcome := Recv_Message;
+                                            noteWake (processOf (cur));
+                                            lendUrgency (cur);
+                                            ready (cur);
+                                        end if;
+                                        cur := nxt;
+                                    end loop;
+                                end;
+                                Spinlocks.exitCriticalSection (lock);
+                                Spinlocks.exitCriticalSection (E.Lock);
+                                needSleep := True;
+                            end if;
+                        end;
+                    end if;
+                end if;
+
+                if needSleep and then not earlyDone then
+                    yieldToSyncWakee;
+                end if;
+            end;
+
+            -- Disarm timer BEFORE clearing callWaiting so Time_Out_Call cannot
+            -- race our cleanup.
+            if timed then
+                Wait_Timers.Disarm (me);
+                threadtab (me).oneWaitKind := No_One_Wait;
+            end if;
+
+            -- Collect final outcome. On the common plain answered path (no timer,
+            -- no transfer page, reply already advanced callSequence under ipcLocks(me)
+            -- before waking me), no concurrent responder or timer can match callSequence.
+            if not timed and then page = System.Null_Address
+              and then threadtab (me).callAnswered
+            then
+                threadtab (me).callWaiting := False;
+                met := threadtab (me).callMet;
+                answered := True;
+                refusal := threadtab (me).callRefusal;
+                refusedAt := threadtab (me).callRefusedAt;
+                replyTag := threadtab (me).replyMsg.tag;
+                threadtab (me).callEntries := System.Null_Address;
+                threadtab (me).callCount := 0;
+            else
+                Spinlocks.enterCriticalSection (ipcLocks (me));
+                threadtab (me).callWaiting := False;
+                met := threadtab (me).callMet;
+                answered := threadtab (me).callAnswered;
+                refusal := threadtab (me).callRefusal;
+                refusedAt := threadtab (me).callRefusedAt;
+                replyTag := (if answered then threadtab (me).replyMsg.tag else NULL_TAG);
+                page := threadtab (me).callTransfer;
+                threadtab (me).callTransfer := System.Null_Address;
+                threadtab (me).callEntries := System.Null_Address;
+                threadtab (me).callCount := 0;
+                Spinlocks.exitCriticalSection (ipcLocks (me));
+            end if;
+
+            if page /= System.Null_Address then
+                if hasList and then answered then
+                    declare
+                        P : Transfer_Bundles.Call_Page with Import, Address => page;
+                    begin
+                        replyCount := P.Reply_Count;
+                        for K in 1 .. replyCount loop
+                            words (K) := Tables.To_Word (P.Handles (K));
+                        end loop;
+                    end;
+                end if;
+                Transfer_Bundles.Release (page);
+            end if;
+        end;
+    end callCore;
+
+    procedure Call_Plain_Fast (handle : in  Unsigned_64;
+                               msg    : in  Message;
+                               reply  : out Message)
+    is
+        me      : constant ThreadID := PerCPUData.getCurrentThread;
+        mypid   : constant ProcessID := PerCPUData.getCurrentPID;
+        found   : Process_Capabilities.Found;
+        epId    : Unsigned_64;
+        epGen   : EO.Generation;
+        badge   : Caps.Authority_Tag;
+        stamped : Message;
+    begin
+        reply := NULL_MESSAGE;
+        threadtab (me).callRefusal := 0;
+        if Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc) then
+            threadtab (me).callRefusal :=
+              Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+            return;
+        end if;
+
+        Spinlocks.enterCriticalSection (tableLock (mypid));
+        found := Process_Capabilities.Find
+          (proctab (mypid).caps, handle, Caps.CAP_ENDPOINT,
+           [Caps.RIGHT_WRITE => True, others => False]);
+        Spinlocks.exitCriticalSection (tableLock (mypid));
+        if not found.OK or else found.Cap.object.ref not in Created_Id then
+            return;
+        end if;
+        epId  := found.Cap.object.ref;
+        epGen := found.Cap.gen;
+        badge := found.Cap.authorityTag;
+
+        declare
+            R : constant Table.Element_Ref := slot (epId);
+        begin
+            if Table.Is_Absent (R) then
+                return;
+            end if;
+
+            stamped := stampedRequest (msg, badge);
+            threadtab (me).callSequence := Call_Sequences.Next (threadtab (me).callSequence);
+            threadtab (me).oneWay := False;
+            threadtab (me).callEntries := System.Null_Address;
+            threadtab (me).callCount := 0;
+            threadtab (me).callTransfer := System.Null_Address;
+            threadtab (me).callMet := False;
+            threadtab (me).callAnswered := False;
+            threadtab (me).callRefusedAt := 0;
+            threadtab (me).callWaiting := True;
+            threadtab (me).callTarget := NO_PROCESS;
+            threadtab (me).callStartMs := Time.msTicks;
+
+            declare
+                E         : Kernel_Endpoint renames R.E.all;
+                W         : constant Endpoints.Endpoint := waiting (epId);
+                recT      : ThreadID := NO_THREAD;
+                needSleep : Boolean := False;
+                callSeq   : constant Unsigned_64 := threadtab (me).callSequence;
+            begin
+                Spinlocks.enterCriticalSection (E.Lock);
+                if EO.Check (E.State, epGen) /= EO.Authorised then
+                    Spinlocks.exitCriticalSection (E.Lock);
+                else
+                    if E.Payer.PID /= NO_PROCESS then
+                        threadtab (me).callTarget := E.Payer.PID;
+                    end if;
+                    Spinlocks.enterCriticalSection (lock);
+                    declare
+                        cur : ThreadID := E.Recv_Head;
+                        nxt : ThreadID;
+                    begin
+                        while cur /= NO_THREAD loop
+                            nxt := threadtab (cur).recvNext;
+                            if threadtab (cur).state /= RECEIVING then
+                                unlinkReceiver (E, cur);
+                            elsif not threadtab (cur).waitActivityOnly then
+                                unlinkReceiver (E, cur);
+                                recT := cur;
+                                threadtab (recT).recvCount := 0;
+                                threadtab (recT).recvMsg := stamped;
+                                threadtab (recT).recvExpectedFrom := mypid;
+                                threadtab (recT).recvOutcome := Recv_Message;
+                                threadtab (recT).replyCap :=
+                                  (capType      => Caps.CAP_REPLY,
+                                   rights       => replyRights (stamped),
+                                   authorityTag => callSeq,
+                                   object       => (ref => Unsigned_64 (me), param => 0),
+                                   gen          => threadGenerationOf (me));
+                                noteRequest (E.Payer.PID, epId);
+                                threadtab (me).callMet := True;
+                                noteWake (processOf (recT));
+                                lendUrgency (recT);
+                                threadtab (me).state := WAITINGFORREPLY;
+                                exit;
+                            end if;
+                            cur := nxt;
+                        end loop;
+                    end;
+
+                    if recT /= NO_THREAD then
+                        Spinlocks.exitCriticalSection (E.Lock);
+                        handoffDirectLocked (recT);
+                        Spinlocks.exitCriticalSection (lock);
+                    else
+                        Spinlocks.exitCriticalSection (lock);
+                        threadtab (me).sendMsg := stamped;
+                        declare
+                            joined : Boolean;
+                        begin
+                            waitOnEndpoint (W, mypid, me, joined);
+                            if not joined then
+                                Spinlocks.exitCriticalSection (E.Lock);
+                            else
+                                noteRequest (E.Payer.PID, epId);
+                                Spinlocks.enterCriticalSection (lock);
+                                threadtab (me).state := SENDING;
+                                declare
+                                    cur : ThreadID := E.Recv_Head;
+                                    nxt : ThreadID;
+                                begin
+                                    while cur /= NO_THREAD loop
+                                        nxt := threadtab (cur).recvNext;
+                                        if threadtab (cur).state /= RECEIVING then
+                                            unlinkReceiver (E, cur);
+                                        elsif threadtab (cur).waitActivityOnly then
+                                            unlinkReceiver (E, cur);
+                                            threadtab (cur).recvOutcome := Recv_Message;
+                                            noteWake (processOf (cur));
+                                            lendUrgency (cur);
+                                            ready (cur);
+                                        end if;
+                                        cur := nxt;
+                                    end loop;
+                                end;
+                                Spinlocks.exitCriticalSection (lock);
+                                Spinlocks.exitCriticalSection (E.Lock);
+                                needSleep := True;
+                            end if;
+                        end;
+                    end if;
+                end if;
+
+                if needSleep then
+                    yieldToSyncWakee;
+                end if;
+            end;
+
+            if threadtab (me).callAnswered then
+                threadtab (me).callWaiting := False;
+                reply := threadtab (me).replyMsg;
+            else
+                Spinlocks.enterCriticalSection (ipcLocks (me));
+                threadtab (me).callWaiting := False;
+                if threadtab (me).callAnswered then
+                    reply := threadtab (me).replyMsg;
+                end if;
+                Spinlocks.exitCriticalSection (ipcLocks (me));
+            end if;
+        end;
+    end Call_Plain_Fast;
+
+    function Call_Plain (handle     : Unsigned_64;
+                         msg        : Message;
+                         deadlineUs : Unsigned_64;
+                         oneWay     : Boolean := False) return MessageTag
+    is
+        dummyWords : Capability_Transfer.Word_Array;
+        dummyCount, dummyRefusedAt : Capability_Transfer.Handle_Count;
+        answered, met : Boolean;
+        refusal : Unsigned_64;
+        tag : MessageTag;
+    begin
+        callCore
+          (handle     => handle,
+           msg        => msg,
+           deadlineUs => deadlineUs,
+           oneWay     => oneWay,
+           entries    => System.Null_Address,
+           count      => 0,
+           capacity   => 0,
+           hasList    => False,
+           words      => dummyWords,
+           replyCount => dummyCount,
+           answered   => answered,
+           met        => met,
+           refusal    => refusal,
+           refusedAt  => dummyRefusedAt,
+           replyTag   => tag);
+        return tag;
+    end Call_Plain;
+
+    function Call_Listed
+        (handle     : Unsigned_64;
+         msg        : Message;
+         deadlineUs : Unsigned_64;
+         oneWay     : Boolean;
+         entries    : System.Address;
+         count      : Capability_Transfer.Handle_Count;
+         capacity   : Capability_Transfer.Handle_Count;
+         words      : out Capability_Transfer.Word_Array;
+         replyCount : out Capability_Transfer.Handle_Count;
+         answered   : out Boolean;
+         met        : out Boolean;
+         refusal    : out Unsigned_64;
+         refusedAt  : out Capability_Transfer.Handle_Count) return MessageTag
+    is
+        tag : MessageTag;
+    begin
+        callCore
+          (handle     => handle,
+           msg        => msg,
+           deadlineUs => deadlineUs,
+           oneWay     => oneWay,
+           entries    => entries,
+           count      => count,
+           capacity   => capacity,
+           hasList    => True,
+           words      => words,
+           replyCount => replyCount,
+           answered   => answered,
+           met        => met,
+           refusal    => refusal,
+           refusedAt  => refusedAt,
+           replyTag   => tag);
+        return tag;
+    end Call_Listed;
+
+    ---------------------------------------------------------------------------
+    -- Receive on a CAP_ENDPOINT_RECV handle (ReplyRecv 155 receive phase)
+    ---------------------------------------------------------------------------
+    procedure Receive_On_Endpoint
+        (recvHandle     : in  Unsigned_64;
+         deadlineUs     : in  Unsigned_64;
+         capacity       : in  Capability_Transfer.Handle_Count;
+         page           : in  System.Address;
+         from           : out ProcessID;
+         msg            : out Message;
+         count          : out Capability_Transfer.Handle_Count;
+         outcome        : out Recv_Outcome;
+         directWakee    : in  ThreadID := NO_THREAD;
+         directWakeeGen : in  Capabilities.Generation := 0)
+    is
+        me        : constant ThreadID := PerCPUData.getCurrentThread;
+        mypid     : constant ProcessID := PerCPUData.getCurrentPID;
+        displaced : Caps.Capability;
+        found     : Process_Capabilities.Found;
+        epId      : Unsigned_64;
+        epLife    : EO.Generation;
+        block     : Boolean := deadlineUs /= EA.Now;
+        timed     : Boolean := block and then deadlineUs /= EA.Forever;
+        passed    : Boolean := False;
+        tsc       : Unsigned_64 := 0;
+        slept     : Boolean := False;
+        wakee     : ThreadID := directWakee;
+        wakeeGen  : constant Capabilities.Generation := directWakeeGen;
+
+        procedure releaseWakee is
+            w : constant ThreadID := wakee;
+        begin
+            if w = NO_THREAD then
+                return;
+            end if;
+            wakee := NO_THREAD;
+            Spinlocks.enterCriticalSection (lock);
+            if threadtab (w).state = WAITINGFORREPLY
+              and then threadGenerationOf (w) = wakeeGen
+            then
+                lendUrgency (w);
+                ready (w);
+            end if;
+            Spinlocks.exitCriticalSection (lock);
+        end releaseWakee;
+    begin
+        from := NO_PROCESS;
+        msg := NULL_MESSAGE;
+        count := 0;
+        outcome := Recv_Refused;
+
+        -- Rule 3 (BUG-004): capture any unanswered current reply before
+        -- receiving, but defer waking the displaced caller until after our
+        -- initial queue check (or before entering RECEIVING) so a displaced
+        -- caller on another CPU cannot race into an empty poll (deadline = 0).
+        -- me is RUNNING, so replyCap and recv* are exclusively owned by me.
+        Caps.Operations.replaceReplyCap
+          (slot => threadtab (me).replyCap,
+           incoming => Caps.NULL_CAPABILITY,
+           displaced => displaced);
+        threadtab (me).recvCapacity := capacity;
+        threadtab (me).recvPage := page;
+        threadtab (me).recvCount := 0;
+
+        -- Resolve the CAP_ENDPOINT_RECV handle.
+        Spinlocks.enterCriticalSection (tableLock (mypid));
+        found := Process_Capabilities.Find
+          (proctab (mypid).caps, recvHandle, Caps.CAP_ENDPOINT_RECV,
+           [Caps.RIGHT_READ => True, others => False]);
+        Spinlocks.exitCriticalSection (tableLock (mypid));
+        if not found.OK or else found.Cap.object.ref not in Created_Id then
+            releaseWakee;
+            if displaced.capType = Caps.CAP_REPLY then
+                endReply (displaced, mypid, Reply_Displaced);
+            end if;
+            threadtab (me).recvCapacity := 0;
+            outcome := Recv_Refused;
+            return;
+        end if;
+        epId := found.Cap.object.ref;
+        epLife := found.Cap.gen;
+
+        declare
+            R : constant Table.Element_Ref := slot (epId);
+        begin
+            if Table.Is_Absent (R) then
+                releaseWakee;
+                if displaced.capType = Caps.CAP_REPLY then
+                    endReply (displaced, mypid, Reply_Displaced);
+                end if;
+                threadtab (me).recvCapacity := 0;
+                outcome := Recv_Ended;
+                return;
+            end if;
+
+            if timed then
+                Wait_Timers.Deadline_Of (deadlineUs, tsc, passed);
+                if passed then
+                    block := False;
+                    timed := False;
+                end if;
+            end if;
+
+            if timed then
+                threadtab (me).oneWaitKind := Recv_Wait;
+                threadtab (me).oneWaitObject := Unsigned_32 (epId);
+                threadtab (me).oneWaitGen := Unsigned_32 (epLife);
+                threadtab (me).oneWaitStatus := Wait_Pending;
+                Wait_Timers.Arm (me, tsc);
+            end if;
+
+            declare
+                E : Kernel_Endpoint renames R.E.all;
+                W : constant Endpoints.Endpoint := waiting (epId);
+                sender : Endpoints.Waiter;
+                senderT : ThreadID;
+                meetOk : Boolean;
+                meetWhy : Unsigned_64;
+                meetAt : Capability_Transfer.Handle_Count;
+                gotMsg : Boolean := False;
+                callSeq : Unsigned_64 := 0;
+                isOneWay : Boolean := False;
+                retryAfterDisplace : Boolean;
+            begin
+                loop
+                    retryAfterDisplace := False;
+                    Spinlocks.enterCriticalSection (E.Lock);
+                    if EO.Check_Receive (E.State, epLife) /= EO.Authorised then
+                        Spinlocks.exitCriticalSection (E.Lock);
+                        outcome := Recv_Ended;
+                    else
+                        -- Try to take a waiting caller from Endpoints.
+                        for attempt in 1 .. Refusals_Per_Take loop
+                            exit when Endpoints.Is_Empty (W);
+                            if Endpoints.Is_Stale (Endpoints.Next_Waiter (W), W) then
+                                refuseStaleWaiter (W, sender);
+                                endWaitingCaller (ThreadID (sender));
+                            else
+                                takeWaiter (W, sender);
+                                senderT := ThreadID (sender);
+                                -- Perform handle transfer under E(3) -> ipcLocks(me)(3b) -> tables(4).
+                                Spinlocks.enterCriticalSection (ipcLocks (me));
+                                meet (senderT, me, meetOk, meetWhy, meetAt);
+                                count := threadtab (me).recvCount;
+                                Spinlocks.exitCriticalSection (ipcLocks (me));
+                                if not meetOk then
+                                    Spinlocks.enterCriticalSection (ipcLocks (senderT));
+                                    threadtab (senderT).callRefusal := meetWhy;
+                                    threadtab (senderT).callRefusedAt := meetAt;
+                                    Spinlocks.enterCriticalSection (lock);
+                                    if threadtab (senderT).state = SENDING then
+                                        ready (senderT);
+                                    end if;
+                                    Spinlocks.exitCriticalSection (lock);
+                                    Spinlocks.exitCriticalSection (ipcLocks (senderT));
+                                else
+                                    msg := threadtab (senderT).sendMsg;
+                                    msg.tag.ipc.Capability_Offered := count > 0;
+                                    from := processOf (senderT);
+                                    isOneWay := threadtab (senderT).oneWay;
+
+                                    Spinlocks.enterCriticalSection (ipcLocks (senderT));
+                                    threadtab (senderT).callMet := True;
+                                    callSeq := threadtab (senderT).callSequence;
+                                    if isOneWay then
+                                        threadtab (senderT).replyMsg.tag.label :=
+                                          Unsigned_32 (EA.Taken);
+                                        threadtab (senderT).callAnswered := True;
+                                    end if;
+                                    Spinlocks.enterCriticalSection (lock);
+                                    if isOneWay then
+                                        if threadtab (senderT).state = SENDING then
+                                            lendUrgency (senderT);
+                                            ready (senderT);
+                                        end if;
+                                    else
+                                        threadtab (senderT).state := WAITINGFORREPLY;
+                                    end if;
+                                    Spinlocks.exitCriticalSection (lock);
+                                    Spinlocks.exitCriticalSection (ipcLocks (senderT));
+
+                                    if not isOneWay then
+                                        Spinlocks.enterCriticalSection (ipcLocks (me));
+                                        threadtab (me).replyCap :=
+                                          (capType      => Caps.CAP_REPLY,
+                                           rights       => replyRights (msg),
+                                           authorityTag => callSeq,
+                                           object       => (ref => Unsigned_64 (senderT), param => 0),
+                                           gen          => threadGenerationOf (senderT));
+                                        Spinlocks.exitCriticalSection (ipcLocks (me));
+                                    end if;
+                                    gotMsg := True;
+                                    outcome := Recv_Message;
+                                    exit;
+                                end if;
+                            end if;
+                        end loop;
+
+                        if gotMsg then
+                            Spinlocks.exitCriticalSection (E.Lock);
+                        else
+                            -- No waiting caller: check pending bound notification or
+                            -- process event under Process.lock(6) before blocking.
+                            Spinlocks.enterCriticalSection (lock);
+                            if threadtab (me).boundPending then
+                                threadtab (me).boundPending := False;
+                                outcome := Recv_Notification;
+                            elsif proctab (mypid).eventWakePending then
+                                proctab (mypid).eventWakePending := False;
+                                outcome := Recv_Notification;
+                            elsif not block or else
+                              (timed and then threadtab (me).oneWaitStatus = Wait_Timed_Out)
+                            then
+                                outcome := Recv_Timed_Out;
+                            elsif displaced.capType = Caps.CAP_REPLY then
+                                -- End displaced caller while RUNNING (no locks held)
+                                -- before entering RECEIVING.
+                                retryAfterDisplace := True;
+                            else
+                                pushReceiverTail (E, epId, me, activityOnly => False);
+                                threadtab (me).recvOutcome := Recv_Pending;
+                                threadtab (me).state := RECEIVING;
+                                slept := True;
+                            end if;
+                            if slept then
+                                -- Drop E.Lock while keeping Process.lock (numCLI 2 -> 1),
+                                -- then hand this CPU straight to our replied caller with
+                                -- zero runqueue enqueue/detach (or yieldToSyncWakeeLocked).
+                                Spinlocks.exitCriticalSection (E.Lock);
+                                if wakee /= NO_THREAD then
+                                    declare
+                                        w : constant ThreadID := wakee;
+                                    begin
+                                        wakee := NO_THREAD;
+                                        if threadtab (w).state = WAITINGFORREPLY
+                                          and then threadGenerationOf (w) = wakeeGen
+                                        then
+                                            lendUrgency (w);
+                                            handoffDirectLocked (w);
+                                        else
+                                            yieldToSyncWakeeLocked;
+                                        end if;
+                                    end;
+                                else
+                                    yieldToSyncWakeeLocked;
+                                end if;
+                                Spinlocks.exitCriticalSection (lock);
+                            else
+                                Spinlocks.exitCriticalSection (lock);
+                                Spinlocks.exitCriticalSection (E.Lock);
+                            end if;
+                        end if;
+                    end if;
+
+                    releaseWakee;
+                    if displaced.capType = Caps.CAP_REPLY then
+                        endReply (displaced, mypid, Reply_Displaced);
+                        displaced := Caps.NULL_CAPABILITY;
+                    end if;
+                    exit when not retryAfterDisplace;
+                end loop;
+
+                if slept then
+                    -- Lazily unlink if woken by Wake_Bound_Thread / Wake_Process_Event.
+                    if threadtab (me).waitEndpoint /= 0 then
+                        Spinlocks.enterCriticalSection (E.Lock);
+                        if threadtab (me).waitEndpoint = epId
+                          and then E.State.Life = epLife
+                        then
+                            unlinkReceiver (E, me);
+                        end if;
+                        Spinlocks.exitCriticalSection (E.Lock);
+                    end if;
+                    outcome := threadtab (me).recvOutcome;
+                    if outcome = Recv_Message then
+                        from := threadtab (me).recvExpectedFrom;
+                        msg := threadtab (me).recvMsg;
+                        count := threadtab (me).recvCount;
+                    end if;
+                end if;
+            end;
+
+            if timed then
+                Wait_Timers.Disarm (me);
+                threadtab (me).oneWaitKind := No_One_Wait;
+            end if;
+            threadtab (me).recvCapacity := 0;
+        end;
+    end Receive_On_Endpoint;
+
+    ---------------------------------------------------------------------------
+    -- Save_Current, Reply_Current, Reply_Saved
+    ---------------------------------------------------------------------------
+    procedure Save_Current (callerPID : ProcessID; retval : out Unsigned_64) is
+        me : constant ThreadID := PerCPUData.getCurrentThread;
+    begin
+        Spinlocks.enterCriticalSection (ipcLocks (me));
+        Spinlocks.enterCriticalSection (tableLock (callerPID));
+        if threadtab (me).replyCap.capType /= Caps.CAP_REPLY then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+        else
+            Process_Capabilities.Insert
+              (proctab (callerPID).caps, threadtab (me).replyCap, retval);
+            if Capability_ABI.Is_Handle_Word (retval) then
+                threadtab (me).replyCap := Caps.NULL_CAPABILITY;
+            end if;
+        end if;
+        Spinlocks.exitCriticalSection (tableLock (callerPID));
+        Spinlocks.exitCriticalSection (ipcLocks (me));
+    end Save_Current;
+
+    procedure Prepare_Reply_Current (callerPID : ProcessID;
+                                     msg       : Message;
+                                     wakee     : out ThreadID;
+                                     wakeeGen  : out Capabilities.Generation;
+                                     retval    : out Unsigned_64)
+    is
+        pragma Unreferenced (callerPID);
+        me        : constant ThreadID := PerCPUData.getCurrentThread;
+        cap       : Caps.Capability;
+        targetPID : ProcessID;
+        targetTID : ThreadID;
+    begin
+        wakee := NO_THREAD;
+        wakeeGen := 0;
+        retval := 0;
+        if IPC_Labels.Is_Kernel_Reply (msg.tag.label)
+          or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc)
+        then
+            return;
+        end if;
+        -- me is RUNNING, so replyCap is exclusively owned by me.
+        Caps.Operations.replaceReplyCap
+          (slot => threadtab (me).replyCap,
+           incoming => Caps.NULL_CAPABILITY,
+           displaced => cap);
+        if cap.capType /= Caps.CAP_REPLY then
+            return;
+        end if;
+        Reply_Target_Of (cap, targetPID, targetTID);
+        if targetPID = NO_PROCESS or else targetTID = NO_THREAD or else targetTID = me then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (ipcLocks (targetTID));
+        if threadGenerationOf (targetTID) = cap.gen
+          and then Call_Sequences.Accepts
+                     (threadtab (targetTID).state = WAITINGFORREPLY,
+                      threadtab (targetTID).callSequence, cap.authorityTag)
+        then
+            threadtab (targetTID).replyMsg := msg;
+            threadtab (targetTID).replyMsg.tag.ipc := Capability_ABI.No_IPC_Flags;
+            threadtab (targetTID).callAnswered := True;
+            threadtab (targetTID).callSequence :=
+              Call_Sequences.Next (threadtab (targetTID).callSequence);
+            wakee := targetTID;
+            wakeeGen := cap.gen;
+            retval := 1;
+        end if;
+        Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+    end Prepare_Reply_Current;
+
+    procedure Reply_Current (callerPID : ProcessID;
+                             msg       : Message;
+                             sync      : Boolean;
+                             retval    : out Unsigned_64)
+    is
+        pragma Unreferenced (callerPID);
+        me        : constant ThreadID := PerCPUData.getCurrentThread;
+        cap       : Caps.Capability;
+        targetPID : ProcessID;
+        targetTID : ThreadID;
+        delivered : Boolean := False;
+    begin
+        retval := 0;
+        if IPC_Labels.Is_Kernel_Reply (msg.tag.label)
+          or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc)
+        then
+            return;
+        end if;
+        -- me is RUNNING, so replyCap is exclusively owned by me.
+        Caps.Operations.replaceReplyCap
+          (slot => threadtab (me).replyCap,
+           incoming => Caps.NULL_CAPABILITY,
+           displaced => cap);
+        if cap.capType /= Caps.CAP_REPLY then
+            return;
+        end if;
+        Reply_Target_Of (cap, targetPID, targetTID);
+        if targetPID = NO_PROCESS or else targetTID = NO_THREAD or else targetTID = me then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (ipcLocks (targetTID));
+        if threadGenerationOf (targetTID) = cap.gen
+          and then Call_Sequences.Accepts
+                     (threadtab (targetTID).state = WAITINGFORREPLY,
+                      threadtab (targetTID).callSequence, cap.authorityTag)
+        then
+            threadtab (targetTID).replyMsg := msg;
+            threadtab (targetTID).replyMsg.tag.ipc := Capability_ABI.No_IPC_Flags;
+            threadtab (targetTID).callAnswered := True;
+            threadtab (targetTID).callSequence :=
+              Call_Sequences.Next (threadtab (targetTID).callSequence);
+            Spinlocks.enterCriticalSection (lock);
+            if threadtab (targetTID).state = WAITINGFORREPLY then
+                lendUrgency (targetTID);
+                if sync then
+                    readySync (targetTID);
+                else
+                    ready (targetTID);
+                end if;
+                delivered := True;
+            end if;
+            Spinlocks.exitCriticalSection (lock);
+        end if;
+        Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+        retval := (if delivered then 1 else 0);
+    end Reply_Current;
+
+    procedure Reply_Current_With_Handles
+        (callerPID : ProcessID;
+         msg       : Message;
+         entries   : Capability_Transfer.Entry_Array;
+         count     : Capability_Transfer.Handle_Count;
+         sync      : Boolean;
+         refusedAt : out Capability_Transfer.Handle_Count;
+         retval    : out Unsigned_64)
+    is
+        use type Process_Capabilities.Transfers.Direct_Status;
+        me        : constant ThreadID := PerCPUData.getCurrentThread;
+        cap       : Caps.Capability;
+        targetPID : ProcessID;
+        targetTID : ThreadID;
+        scratch   : System.Address;
+        page      : System.Address;
+        moved     : Process_Capabilities.Transfers.Direct_Result;
+        flags     : Capability_ABI.IPC_Flags;
+        stamped   : Message := msg;
+        consume   : Boolean := False;
+    begin
+        refusedAt := 0;
+        if callerPID = NO_PROCESS
+          or else IPC_Labels.Is_Kernel_Reply (msg.tag.label)
+          or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc)
+          or else count = 0
+        then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+            return;
+        end if;
+        -- Peek current replyCap (only me mutates me.replyCap while me runs).
+        Spinlocks.enterCriticalSection (ipcLocks (me));
+        cap := threadtab (me).replyCap;
+        Spinlocks.exitCriticalSection (ipcLocks (me));
+        if cap.capType /= Caps.CAP_REPLY then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Not_Permitted);
+            return;
+        elsif not cap.rights (Caps.RIGHT_GRANT) then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+            return;
+        end if;
+        Reply_Target_Of (cap, targetPID, targetTID);
+        if targetPID = NO_PROCESS or else targetTID = NO_THREAD then
+            Spinlocks.enterCriticalSection (ipcLocks (me));
+            threadtab (me).replyCap := Caps.NULL_CAPABILITY;
+            Spinlocks.exitCriticalSection (ipcLocks (me));
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+            return;
+        end if;
+        if targetPID = callerPID or else targetTID = me then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+            return;
+        end if;
+        Transfer_Bundles.Allocate (proctab (callerPID).memoryAccount, scratch);
+        if scratch = System.Null_Address then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
+            return;
+        end if;
+
+        declare
+            S : Transfer_Bundles.Reply_Page with Import, Address => scratch;
+        begin
+            Spinlocks.enterCriticalSection (ipcLocks (targetTID));
+            if threadGenerationOf (targetTID) /= cap.gen
+              or else not Call_Sequences.Accepts
+                            (threadtab (targetTID).state = WAITINGFORREPLY,
+                             threadtab (targetTID).callSequence, cap.authorityTag)
+            then
+                Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+                consume := True;
+                retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+            else
+                page := threadtab (targetTID).callTransfer;
+                if count > replyCapacityOf (page) then
+                    Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+                    retval := Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+                else
+                    lockTables (callerPID, targetPID);
+                    transferReply (callerPID, targetPID, targetTID, page, scratch, entries, count, moved);
+                    unlockTables (callerPID, targetPID);
+                    if moved.Status = Process_Capabilities.Transfers.Entry_Refused then
+                        refusedAt := moved.At_Entry;
+                        retval := Capability_ABI.Refusal_Word (moved.Why);
+                    else
+                        stampReply (moved, Tables.To_Word (S.Handles (1)), stamped, flags);
+                        threadtab (targetTID).replyMsg := sanitizedReply (stamped, flags);
+                        threadtab (targetTID).callAnswered := True;
+                        threadtab (targetTID).callSequence :=
+                          Call_Sequences.Next (threadtab (targetTID).callSequence);
+                        Spinlocks.enterCriticalSection (lock);
+                        if threadtab (targetTID).state = WAITINGFORREPLY then
+                            lendUrgency (targetTID);
+                            if sync then
+                                readySync (targetTID);
+                            else
+                                ready (targetTID);
+                            end if;
+                        end if;
+                        Spinlocks.exitCriticalSection (lock);
+                        consume := True;
+                        retval := stamped.authorityTag;
+                    end if;
+                    Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+                end if;
+            end if;
+        end;
+        Transfer_Bundles.Release (scratch);
+        if consume then
+            Spinlocks.enterCriticalSection (ipcLocks (me));
+            threadtab (me).replyCap := Caps.NULL_CAPABILITY;
+            Spinlocks.exitCriticalSection (ipcLocks (me));
+        end if;
+    end Reply_Current_With_Handles;
+
+    -- E1 HIGH-6: peek under tableLock(4), release, then acquire target
+    -- ipcLock(3b) -> tableLock(4), re-verify, close handle, and wake caller!
+    procedure Reply_Saved (callerPID : ProcessID;
+                           handle    : Unsigned_64;
+                           msg       : Message;
+                           sync      : Boolean;
+                           retval    : out Unsigned_64)
+    is
+        me        : constant ThreadID := PerCPUData.getCurrentThread;
+        found     : Process_Capabilities.Found;
+        removed   : Caps.Capability;
+        closedRes : Unsigned_64;
+        targetPID : ProcessID;
+        targetTID : ThreadID;
+        delivered : Boolean := False;
+    begin
+        retval := 0;
+        if IPC_Labels.Is_Kernel_Reply (msg.tag.label)
+          or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc)
+        then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (tableLock (callerPID));
+        found := Process_Capabilities.Find_Any (proctab (callerPID).caps, handle);
+        Spinlocks.exitCriticalSection (tableLock (callerPID));
+        if not found.OK or else found.Cap.capType /= Caps.CAP_REPLY then
+            return;
+        end if;
+        Reply_Target_Of (found.Cap, targetPID, targetTID);
+        if targetPID = NO_PROCESS or else targetTID = NO_THREAD or else targetTID = me then
+            -- Stale CAP_REPLY: consume it.
+            Spinlocks.enterCriticalSection (tableLock (callerPID));
+            declare
+                again : constant Process_Capabilities.Found :=
+                  Process_Capabilities.Find_Any (proctab (callerPID).caps, handle);
+            begin
+                if again.OK and then again.Cap.capType = Caps.CAP_REPLY then
+                    Process_Capabilities.Close (proctab (callerPID).caps, handle, removed, closedRes);
+                end if;
+            end;
+            Spinlocks.exitCriticalSection (tableLock (callerPID));
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (ipcLocks (targetTID));
+        Spinlocks.enterCriticalSection (tableLock (callerPID));
+        declare
+            again : constant Process_Capabilities.Found :=
+              Process_Capabilities.Find_Any (proctab (callerPID).caps, handle);
+            matched : Boolean := False;
+        begin
+            if again.OK and then again.Cap.capType = Caps.CAP_REPLY
+              and then again.Cap.object.ref = found.Cap.object.ref
+              and then again.Cap.gen = found.Cap.gen
+              and then again.Cap.authorityTag = found.Cap.authorityTag
+            then
+                Process_Capabilities.Close (proctab (callerPID).caps, handle, removed, closedRes);
+                matched := closedRes = 0;
+            end if;
+            Spinlocks.exitCriticalSection (tableLock (callerPID));
+            if matched and then threadGenerationOf (targetTID) = removed.gen
+              and then Call_Sequences.Accepts
+                         (threadtab (targetTID).state = WAITINGFORREPLY,
+                          threadtab (targetTID).callSequence, removed.authorityTag)
+            then
+                threadtab (targetTID).replyMsg :=
+                  sanitizedReply (msg, Capability_ABI.No_IPC_Flags);
+                threadtab (targetTID).callAnswered := True;
+                threadtab (targetTID).callSequence :=
+                  Call_Sequences.Next (threadtab (targetTID).callSequence);
+                Spinlocks.enterCriticalSection (lock);
+                if threadtab (targetTID).state = WAITINGFORREPLY then
+                    lendUrgency (targetTID);
+                    if sync then
+                        readySync (targetTID);
+                    else
+                        ready (targetTID);
+                    end if;
+                    delivered := True;
+                end if;
+                Spinlocks.exitCriticalSection (lock);
+            end if;
+        end;
+        Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+        retval := (if delivered then 1 else 0);
+    end Reply_Saved;
+
+    procedure Reply_Saved_With_Handles
+        (callerPID : ProcessID;
+         handle    : Unsigned_64;
+         msg       : Message;
+         entries   : Capability_Transfer.Entry_Array;
+         count     : Capability_Transfer.Handle_Count;
+         sync      : Boolean;
+         refusedAt : out Capability_Transfer.Handle_Count;
+         retval    : out Unsigned_64)
+    is
+        use type Process_Capabilities.Transfers.Direct_Status;
+        me        : constant ThreadID := PerCPUData.getCurrentThread;
+        found     : Process_Capabilities.Found;
+        removed   : Caps.Capability;
+        closedRes : Unsigned_64;
+        targetPID : ProcessID;
+        targetTID : ThreadID;
+        scratch   : System.Address;
+        page      : System.Address;
+        moved     : Process_Capabilities.Transfers.Direct_Result;
+        flags     : Capability_ABI.IPC_Flags;
+        stamped   : Message := msg;
+    begin
+        refusedAt := 0;
+        if callerPID = NO_PROCESS
+          or else IPC_Labels.Is_Kernel_Reply (msg.tag.label)
+          or else Capability_ABI.Claims_Kernel_Flags (msg.tag.ipc)
+          or else count = 0
+        then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (tableLock (callerPID));
+        found := Process_Capabilities.Find_Any (proctab (callerPID).caps, handle);
+        Spinlocks.exitCriticalSection (tableLock (callerPID));
+        if not found.OK then
+            retval := Capability_ABI.Refusal_Word (found.Why);
+            return;
+        end if;
+        if found.Cap.capType /= Caps.CAP_REPLY then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Wrong_Kind);
+            return;
+        elsif not found.Cap.rights (Caps.RIGHT_GRANT) then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+            return;
+        end if;
+        Reply_Target_Of (found.Cap, targetPID, targetTID);
+        if targetPID = NO_PROCESS or else targetTID = NO_THREAD then
+            Spinlocks.enterCriticalSection (tableLock (callerPID));
+            declare
+                again : constant Process_Capabilities.Found :=
+                  Process_Capabilities.Find_Any (proctab (callerPID).caps, handle);
+            begin
+                if again.OK and then again.Cap.capType = Caps.CAP_REPLY then
+                    Process_Capabilities.Close (proctab (callerPID).caps, handle, removed, closedRes);
+                end if;
+            end;
+            Spinlocks.exitCriticalSection (tableLock (callerPID));
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+            return;
+        end if;
+        if targetPID = callerPID or else targetTID = me then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
+            return;
+        end if;
+        Transfer_Bundles.Allocate (proctab (callerPID).memoryAccount, scratch);
+        if scratch = System.Null_Address then
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
+            return;
+        end if;
+
+        declare
+            S : Transfer_Bundles.Reply_Page with Import, Address => scratch;
+        begin
+            -- Strict ascending lock order: target ipcLock(3b) -> tables(4, asc) -> Process.lock(6).
+            Spinlocks.enterCriticalSection (ipcLocks (targetTID));
+            lockTables (callerPID, targetPID);
+            declare
+                again : constant Process_Capabilities.Found :=
+                  Process_Capabilities.Find_Any (proctab (callerPID).caps, handle);
+            begin
+                if not again.OK or else again.Cap.capType /= Caps.CAP_REPLY
+                  or else again.Cap.object.ref /= found.Cap.object.ref
+                  or else again.Cap.gen /= found.Cap.gen
+                  or else again.Cap.authorityTag /= found.Cap.authorityTag
+                then
+                    unlockTables (callerPID, targetPID);
+                    retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Handle);
+                elsif threadGenerationOf (targetTID) /= again.Cap.gen
+                  or else not Call_Sequences.Accepts
+                                (threadtab (targetTID).state = WAITINGFORREPLY,
+                                 threadtab (targetTID).callSequence, again.Cap.authorityTag)
+                then
+                    Process_Capabilities.Close (proctab (callerPID).caps, handle, removed, closedRes);
+                    unlockTables (callerPID, targetPID);
+                    retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+                else
+                    page := threadtab (targetTID).callTransfer;
+                    if count > replyCapacityOf (page) then
+                        unlockTables (callerPID, targetPID);
+                        retval := Capability_ABI.Refusal_Word (Capability_ABI.Not_Accepted);
+                    else
+                        transferReply (callerPID, targetPID, targetTID, page, scratch, entries, count, moved);
+                        if moved.Status = Process_Capabilities.Transfers.Entry_Refused then
+                            unlockTables (callerPID, targetPID);
+                            refusedAt := moved.At_Entry;
+                            retval := Capability_ABI.Refusal_Word (moved.Why);
+                        else
+                            Process_Capabilities.Close (proctab (callerPID).caps, handle, removed, closedRes);
+                            unlockTables (callerPID, targetPID);
+                            stampReply (moved, Tables.To_Word (S.Handles (1)), stamped, flags);
+                            threadtab (targetTID).replyMsg := sanitizedReply (stamped, flags);
+                            threadtab (targetTID).callAnswered := True;
+                            threadtab (targetTID).callSequence :=
+                              Call_Sequences.Next (threadtab (targetTID).callSequence);
+                            Spinlocks.enterCriticalSection (lock);
+                            if threadtab (targetTID).state = WAITINGFORREPLY then
+                                lendUrgency (targetTID);
+                                if sync then
+                                    readySync (targetTID);
+                                else
+                                    ready (targetTID);
+                                end if;
+                            end if;
+                            Spinlocks.exitCriticalSection (lock);
+                            retval := stamped.authorityTag;
+                        end if;
+                    end if;
+                end if;
+            end;
+            Spinlocks.exitCriticalSection (ipcLocks (targetTID));
+        end;
+        Transfer_Bundles.Release (scratch);
+    end Reply_Saved_With_Handles;
+
+    ---------------------------------------------------------------------------
+    -- End_Undelivered
+    ---------------------------------------------------------------------------
+    procedure End_Undelivered (from : ProcessID; closed : Natural) is
+        package Reports renames Undelivered_Reports;
+        use type Reports.Outcome;
+        me       : constant ThreadID := PerCPUData.getCurrentThread;
+        pid      : constant ProcessID := PerCPUData.getCurrentPID;
+        now      : constant Reports.Milliseconds := Time.msTicks;
+        owed     : Caps.Capability;
+        lost     : Unsigned_64;
+        answered : Boolean;
+        print    : Boolean;
+        carried  : Reports.Loss_Count;
+    begin
+        Spinlocks.enterCriticalSection (ipcLocks (me));
+        Caps.Operations.replaceReplyCap
+          (slot => threadtab (me).replyCap,
+           incoming => Caps.NULL_CAPABILITY,
+           displaced => owed);
+        Spinlocks.exitCriticalSection (ipcLocks (me));
+        endReplyNoted (owed, pid, Reply_Undelivered, answered);
+        Spinlocks.enterCriticalSection (lock);
+        proctab (pid).undelivered := proctab (pid).undelivered + 1;
+        lost := proctab (pid).undelivered;
+        Reports.Note (proctab (pid).undeliveredLines, now, print, carried);
+        Spinlocks.exitCriticalSection (lock);
+        if not print then
+            return;
+        end if;
+        declare
+            owedReply : constant Boolean := owed.capType = Caps.CAP_REPLY;
+            outcome : constant Reports.Outcome :=
+              Reports.Classify (Reply_Owed => owedReply, Answered => answered);
+        begin
+            TextIO.println
+              ("UNDELIVERED: " & describe (pid) & " could not be given " &
+               (if owedReply then "a call" else "a one-way message") &
+               " from " & (if from = NO_PROCESS then "the kernel" else describe (from)) &
+               " (receive buffer unwritable): " &
+               (if outcome = Reports.Caller_Answered then
+                  "its caller was answered REPLY_ENDED"
+                elsif outcome = Reports.Caller_Gave_Up then
+                  "its caller had already stopped waiting"
+                else "nobody will hear of it") &
+               (if closed > 0 then "; closed" & closed'Image & " handle(s) it brought" else "") &
+               ";" & lost'Image & " so far" &
+               (if carried > 0 then ";" & carried'Image & " earlier not printed" else ""));
+        end;
+    end End_Undelivered;
+
+    ---------------------------------------------------------------------------
+    -- Notification & Process Event Wakeups (Process.lock (6) only!)
+    ---------------------------------------------------------------------------
+    procedure Wake_Bound_Thread
+      (t : ThreadID; fromIRQ : Boolean := False; urgent : Boolean := False)
+    is
+        pid    : ProcessID;
+        s      : ThreadID;
+        wokeAc : Boolean := False;
+    begin
+        if t = NO_THREAD then
+            return;
+        end if;
+        Spinlocks.enterCriticalSection (lock);
+        threadtab (t).boundPending := True;
+        if threadtab (t).state = RECEIVING then
+            threadtab (t).boundPending := False;
+            threadtab (t).recvOutcome := Recv_Notification;
+            noteWake (processOf (t));
+            if not fromIRQ then
+                lendUrgency (t, input => urgent);
+            end if;
+            ready (t);
+        else
+            -- Interim E9 bridge: if t is not in RECEIVING, wake any sibling
+            -- thread of the same process currently blocked in Wait_Activity
+            -- (waitActivityOnly), or latch activityWakePending for Wait_Activity.
+            -- Never wakes another thread's ReplyRecv (IPC-012 preserved).
+            pid := processOf (t);
+            if pid /= NO_PROCESS and then proctab (pid).admitted then
+                s := mainThreadOf (pid);
+                while s /= NO_THREAD loop
+                    if threadtab (s).state = RECEIVING
+                      and then threadtab (s).waitActivityOnly
+                    then
+                        threadtab (s).recvOutcome := Recv_Notification;
+                        noteWake (pid);
+                        if not fromIRQ then
+                            lendUrgency (s, input => urgent);
+                        end if;
+                        ready (s);
+                        wokeAc := True;
+                    end if;
+                    s := threadtab (s).nextSibling;
+                end loop;
+                if not wokeAc then
+                    proctab (pid).activityWakePending := True;
+                end if;
+            end if;
+        end if;
+        Spinlocks.exitCriticalSection (lock);
+    end Wake_Bound_Thread;
+
+    procedure Wake_Process_Event
+      (pid : ProcessID; fromIRQ : Boolean := False; urgent : Boolean := False)
+    is
+        t     : ThreadID;
+        woken : Boolean := False;
+    begin
+        if pid = NO_PROCESS or else not proctab (pid).admitted then
+            return;
+        end if;
+        if proctab (pid).readinessFrame /= 0 then
+            Readiness_Pages.Note (proctab (pid).readinessFrame, Readiness_Publication.Events);
+        end if;
+        Spinlocks.enterCriticalSection (lock);
+        t := mainThreadOf (pid);
+        while t /= NO_THREAD loop
+            if threadtab (t).state = RECEIVING then
+                threadtab (t).recvOutcome := Recv_Notification;
+                noteWake (pid);
+                if not fromIRQ then
+                    lendUrgency (t, input => urgent);
+                end if;
+                ready (t);
+                woken := True;
+                exit when not threadtab (t).waitActivityOnly;
+            end if;
+            t := threadtab (t).nextSibling;
+        end loop;
+        if not woken then
+            proctab (pid).eventWakePending := True;
+        end if;
+        Spinlocks.exitCriticalSection (lock);
+    end Wake_Process_Event;
+
+    ---------------------------------------------------------------------------
+    -- Endpoint_Activity Wait_One (Notification_ABI) handler.
+    ---------------------------------------------------------------------------
+    procedure Wait_Activity
+      (deadlineMs : Unsigned_64; takeEvent : Boolean;
+       event : out Message; result : out Unsigned_64)
+    is
+        me     : constant ThreadID := PerCPUData.getCurrentThread;
+        mypid  : constant ProcessID := PerCPUData.getCurrentPID;
+        epId   : constant Unsigned_64 := proctab (mypid).ownEndpointId;
+        epLife : constant EO.Generation := EO.Generation (proctab (mypid).ownEndpointLife);
+        R      : constant Table.Element_Ref := slot (epId);
+        timed  : Boolean;
+        passed : Boolean := False;
+        tsc    : Unsigned_64 := 0;
+        slept  : Boolean;
+        got    : Recv_Outcome;
+    begin
+        event := NULL_MESSAGE;
+        if epId = 0 or else Table.Is_Absent (R) then
+            result := Activity_Closed;
+            return;
+        end if;
+        loop
+            slept := False;
+            timed := deadlineMs /= Unsigned_64'Last;
+            if timed then
+                Wait_Timers.Deadline_Of_Ms (deadlineMs, tsc, passed);
+                if passed then
+                    timed := False;
+                end if;
+            end if;
+            if timed then
+                threadtab (me).oneWaitKind := Recv_Wait;
+                threadtab (me).oneWaitObject := Unsigned_32 (epId);
+                threadtab (me).oneWaitGen := Unsigned_32 (epLife);
+                threadtab (me).oneWaitStatus := Wait_Pending;
+                Wait_Timers.Arm (me, tsc);
+            end if;
+            declare
+                E : Kernel_Endpoint renames R.E.all;
+                W : constant Endpoints.Endpoint := waiting (epId);
+            begin
+                Spinlocks.enterCriticalSection (E.Lock);
+                if EO.Check_Receive (E.State, epLife) /= EO.Authorised then
+                    Spinlocks.exitCriticalSection (E.Lock);
+                    if timed then Wait_Timers.Disarm (me); threadtab (me).oneWaitKind := No_One_Wait; end if;
+                    result := Activity_Closed;
+                    return;
+                end if;
+                if not Endpoints.Is_Empty (W) then
+                    Spinlocks.exitCriticalSection (E.Lock);
+                    if timed then Wait_Timers.Disarm (me); threadtab (me).oneWaitKind := No_One_Wait; end if;
+                    result := Activity_Work;
+                    return;
+                end if;
+                Spinlocks.enterCriticalSection (lock);
+                if threadtab (me).boundPending
+                  or else proctab (mypid).eventWakePending
+                  or else proctab (mypid).activityWakePending
+                then
+                    threadtab (me).boundPending := False;
+                    proctab (mypid).eventWakePending := False;
+                    proctab (mypid).activityWakePending := False;
+                    Spinlocks.exitCriticalSection (lock);
+                    Spinlocks.exitCriticalSection (E.Lock);
+                    if timed then Wait_Timers.Disarm (me); threadtab (me).oneWaitKind := No_One_Wait; end if;
+                    if takeEvent then
+                        event := NULL_MESSAGE;
+                        event.tag.label := Channel_Wake_ABI.Wake_Label;
+                        result := Activity_Event;
+                    else
+                        result := Activity_Work;
+                    end if;
+                    return;
+                elsif Time.msTicks >= deadlineMs
+                  or else (timed and then threadtab (me).oneWaitStatus = Wait_Timed_Out)
+                then
+                    Spinlocks.exitCriticalSection (lock);
+                    Spinlocks.exitCriticalSection (E.Lock);
+                    if timed then Wait_Timers.Disarm (me); threadtab (me).oneWaitKind := No_One_Wait; end if;
+                    result := Activity_Deadline;
+                    return;
+                else
+                    pushReceiverTail (E, epId, me, activityOnly => True);
+                    threadtab (me).recvOutcome := Recv_Pending;
+                    threadtab (me).state := RECEIVING;
+                    slept := True;
+                end if;
+                Spinlocks.exitCriticalSection (lock);
+                Spinlocks.exitCriticalSection (E.Lock);
+
+                if slept then
+                    yieldToSyncWakee;
+                    if timed then
+                        Wait_Timers.Disarm (me);
+                        threadtab (me).oneWaitKind := No_One_Wait;
+                    end if;
+                    if threadtab (me).waitEndpoint /= 0 then
+                        Spinlocks.enterCriticalSection (E.Lock);
+                        if threadtab (me).waitEndpoint = epId
+                          and then E.State.Life = epLife
+                        then
+                            unlinkReceiver (E, me);
+                        end if;
+                        Spinlocks.exitCriticalSection (E.Lock);
+                    end if;
+                    threadtab (me).waitActivityOnly := False;
+                    got := threadtab (me).recvOutcome;
+                    if got = Recv_Notification then
+                        if takeEvent then
+                            event := NULL_MESSAGE;
+                            event.tag.label := Channel_Wake_ABI.Wake_Label;
+                            result := Activity_Event;
+                        else
+                            result := Activity_Work;
+                        end if;
+                        return;
+                    elsif got = Recv_Ended then
+                        result := Activity_Closed;
+                        return;
+                    elsif got = Recv_Timed_Out then
+                        result := Activity_Deadline;
+                        return;
+                    end if;
+                end if;
+            end;
+        end loop;
+    end Wait_Activity;
+
+    ---------------------------------------------------------------------------
+    -- Wait_Timers Callbacks (heapLocks (1) held -> E(3) -> ipcLocks(3b) -> Process.lock(6))
+    ---------------------------------------------------------------------------
+    procedure Time_Out_Call (t : ThreadID) is
+        epId  : constant Unsigned_64 := Unsigned_64 (threadtab (t).oneWaitObject);
+        R     : constant Table.Element_Ref := slot (epId);
+        cancelledFromEp : Boolean := False;
+    begin
+        if not Table.Is_Absent (R) then
+            declare
+                E : Kernel_Endpoint renames R.E.all;
+                W : constant Endpoints.Endpoint := waiting (epId);
+            begin
+                Spinlocks.enterCriticalSection (E.Lock);
+                if Endpoints.Waits_At (Endpoints.Waiter (t), W) then
+                    cancelWaiter (W, Endpoints.Waiter (t));
+                    cancelledFromEp := True;
+                end if;
+                Spinlocks.exitCriticalSection (E.Lock);
+            end;
+        end if;
+        Spinlocks.enterCriticalSection (ipcLocks (t));
+        threadtab (t).oneWaitStatus := Wait_Timed_Out;
+        if threadtab (t).callWaiting and then not threadtab (t).callAnswered
+          and then threadtab (t).callRefusal = 0
+        then
+            if cancelledFromEp then
+                threadtab (t).replyMsg := TIMEOUT_REPLY;
+                threadtab (t).callAnswered := True;
+                Spinlocks.enterCriticalSection (lock);
+                if threadtab (t).state = SENDING then
+                    ready (t);
+                end if;
+                Spinlocks.exitCriticalSection (lock);
+            else
+                Spinlocks.enterCriticalSection (lock);
+                if threadtab (t).state = WAITINGFORREPLY then
+                    threadtab (t).replyMsg := TIMEOUT_REPLY;
+                    threadtab (t).callAnswered := True;
+                    threadtab (t).callSequence :=
+                      Call_Sequences.Next (threadtab (t).callSequence);
+                    ready (t);
+                end if;
+                Spinlocks.exitCriticalSection (lock);
+            end if;
+        end if;
+        Spinlocks.exitCriticalSection (ipcLocks (t));
+    end Time_Out_Call;
+
+    procedure Time_Out_Recv (t : ThreadID) is
+        epId   : constant Unsigned_64 := Unsigned_64 (threadtab (t).oneWaitObject);
+        epLife : constant EO.Generation := EO.Generation (threadtab (t).oneWaitGen);
+        R      : constant Table.Element_Ref := slot (epId);
+    begin
+        if Table.Is_Absent (R) then
+            return;
+        end if;
+        declare
+            E : Kernel_Endpoint renames R.E.all;
+        begin
+            Spinlocks.enterCriticalSection (E.Lock);
+            threadtab (t).oneWaitStatus := Wait_Timed_Out;
+            if threadtab (t).waitEndpoint = epId and then E.State.Life = epLife then
+                Spinlocks.enterCriticalSection (lock);
+                if threadtab (t).state = RECEIVING then
+                    unlinkReceiver (E, t);
+                    threadtab (t).recvOutcome := Recv_Timed_Out;
+                    ready (t);
+                end if;
+                Spinlocks.exitCriticalSection (lock);
+            end if;
+            Spinlocks.exitCriticalSection (E.Lock);
+        end;
+    end Time_Out_Recv;
+
+    ---------------------------------------------------------------------------
+    -- Idempotent Thread & Process Teardown (E1 MEDIUM-1)
+    ---------------------------------------------------------------------------
+    procedure Clean_Thread (t : ThreadID) is
+        pid  : constant ProcessID := processOf (t);
+        owed : Caps.Capability;
+    begin
+        if t = NO_THREAD then
+            return;
+        end if;
+        -- Pass 1: Remove from any endpoint caller queue or receiver list.
+        if Endpoints.Waiting (Endpoints.Waiter (t)) then
+            declare
+                ep : constant Endpoints.Endpoint_Or_None :=
+                  Endpoints.Endpoint_Of (Endpoints.Waiter (t));
+                R  : constant Table.Element_Ref := slot (Unsigned_64 (ep));
+            begin
+                if ep /= Endpoints.No_Endpoint and then not Table.Is_Absent (R) then
+                    Spinlocks.enterCriticalSection (R.E.Lock);
+                    if Endpoints.Waits_At (Endpoints.Waiter (t), Endpoints.Endpoint (ep)) then
+                        cancelWaiter (Endpoints.Endpoint (ep), Endpoints.Waiter (t));
+                    end if;
+                    Spinlocks.exitCriticalSection (R.E.Lock);
+                end if;
+            end;
+        end if;
+        if threadtab (t).waitEndpoint /= 0 then
+            declare
+                ep : constant Unsigned_64 := threadtab (t).waitEndpoint;
+                R  : constant Table.Element_Ref := slot (ep);
+            begin
+                if not Table.Is_Absent (R) then
+                    Spinlocks.enterCriticalSection (R.E.Lock);
+                    if threadtab (t).waitEndpoint = ep then
+                        unlinkReceiver (R.E.all, t);
+                    end if;
+                    Spinlocks.exitCriticalSection (R.E.Lock);
+                else
+                    threadtab (t).waitEndpoint := 0;
+                end if;
+            end;
+        end if;
+
+        -- Pass 2: Displace current replyCap, release all bundle pages & reserved slots.
+        Spinlocks.enterCriticalSection (ipcLocks (t));
+        Caps.Operations.replaceReplyCap
+          (slot => threadtab (t).replyCap,
+           incoming => Caps.NULL_CAPABILITY,
+           displaced => owed);
+        threadtab (t).callWaiting := False;
+        Transfer_Bundles.Release (threadtab (t).recvPage);
+        threadtab (t).recvPage := System.Null_Address;
+        Transfer_Bundles.Release (threadtab (t).callTransfer);
+        threadtab (t).callTransfer := System.Null_Address;
+        Transfer_Bundles.Release (threadtab (t).callList);
+        threadtab (t).callList := System.Null_Address;
+        Transfer_Bundles.Release (threadtab (t).replyBundlePage);
+        threadtab (t).replyBundlePage := System.Null_Address;
+        threadtab (t).recvCapacity := 0;
+        if pid /= NO_PROCESS and then threadtab (t).heldSlots > 0 then
+            declare
+                held : Boolean;
+                why  : Unsigned_64;
+            begin
+                setHeldLocked (t, 0, held, why);
+            end;
+        end if;
+        Spinlocks.exitCriticalSection (ipcLocks (t));
+
+        if owed.capType = Caps.CAP_REPLY then
+            endReply (owed, pid, Reply_Holder_Exited);
+        end if;
+    end Clean_Thread;
+
+    procedure Retire_Process (pid : ProcessID) is
+        t      : ThreadID;
+        Chunk  : constant := 16;
+        words  : array (1 .. Chunk) of Unsigned_64;
+        count  : Natural;
+        cursor : Tables.Slot_Count := 0;
+        high   : Tables.Slot_Count;
+        item   : Caps.Capability;
+        ignore : Unsigned_64;
+    begin
+        if pid = NO_PROCESS then
+            return;
+        end if;
+        -- Cancel timers and clean every thread of this dead process.
+        t := mainThreadOf (pid);
+        while t /= NO_THREAD loop
+            Wait_Timers.Cancel (t);
+            Clean_Thread (t);
+            t := threadtab (t).nextSibling;
+        end loop;
+        -- Pass 3: Close every saved CAP_REPLY in pid's table so waiting callers wake Ended.
+        loop
+            count := 0;
+            Spinlocks.enterCriticalSection (tableLock (pid));
+            high := Tables.High_Water (proctab (pid).caps);
+            while cursor < high and then count < Chunk loop
+                if Tables.Is_Live_At (proctab (pid).caps, cursor) then
+                    item := Tables.Item_At (proctab (pid).caps, cursor);
+                    if item.capType = Caps.CAP_REPLY then
+                        count := count + 1;
+                        words (count) :=
+                          Tables.To_Word (Tables.Handle_At (proctab (pid).caps, cursor));
+                    end if;
+                end if;
+                cursor := cursor + 1;
+            end loop;
+            Spinlocks.exitCriticalSection (tableLock (pid));
+            for i in 1 .. count loop
+                Close_Saved_Reply (pid, words (i), ignore);
+            end loop;
+            exit when cursor >= high;
+        end loop;
+    end Retire_Process;
 
     procedure Release_Held (pid : ProcessID) is
         type Pending is record
@@ -394,24 +2978,19 @@ package body Process.Created_Endpoints is
             Life : EO.Generation := 0;
             Word : Unsigned_64 := Capability_ABI.No_Handle;
         end record;
-        Chunk : constant := 16;
-        found : array (1 .. Chunk) of Pending;
-        count : Natural;
+        Chunk  : constant := 16;
+        found  : array (1 .. Chunk) of Pending;
+        count  : Natural;
         cursor : Tables.Slot_Count := 0;
-        high : Tables.Slot_Count;
-        item : Caps.Capability;
+        high   : Tables.Slot_Count;
+        item   : Caps.Capability;
     begin
         if pid = NO_PROCESS then
             return;
         end if;
-        -- First, the endings its threads began and a kill cut short: they
-        -- are off CPU for good now, so each ending they recorded is
-        -- finished here: the end, if it had not happened yet (its right
-        -- is already dropped), then the drain (the endpoint's charge is
-        -- still on this process). Both do nothing for an endpoint
-        -- released or reused since.
+        -- Finish any endings cut short by a kill.
         declare
-            t : ThreadID := mainThreadOf (pid);
+            t      : ThreadID := mainThreadOf (pid);
             ignore : Boolean;
         begin
             while t /= NO_THREAD loop
@@ -427,9 +3006,6 @@ package body Process.Created_Endpoints is
             end loop;
         end;
         loop
-            -- Collect a chunk under the table lock; end each without it,
-            -- re-checked under its endpoint lock then the table's (an
-            -- endpoint lock is never taken under a table lock).
             count := 0;
             Spinlocks.enterCriticalSection (tableLock (pid));
             high := Tables.High_Water (proctab (pid).caps);
@@ -441,7 +3017,8 @@ package body Process.Created_Endpoints is
                     then
                         count := count + 1;
                         found (count) :=
-                          (Id => item.object.ref, Life => item.gen,
+                          (Id   => item.object.ref,
+                           Life => item.gen,
                            Word => Tables.To_Word (Tables.Handle_At (proctab (pid).caps, cursor)));
                     end if;
                 end if;
@@ -458,6 +3035,37 @@ package body Process.Created_Endpoints is
             exit when cursor >= high;
         end loop;
     end Release_Held;
+
+    procedure Resolve_Creator
+      (id   : Unsigned_64;
+       gen  : Unsigned_32;
+       pid  : out ProcessID;
+       life : out Capabilities.Generation;
+       ok   : out Boolean)
+    is
+        ref : constant Table.Element_Ref := slot (id);
+    begin
+        pid := NO_PROCESS;
+        life := 0;
+        ok := False;
+        if Table.Is_Absent (ref) then
+            return;
+        end if;
+        declare
+            E : Kernel_Endpoint renames ref.E.all;
+        begin
+            Spinlocks.enterCriticalSection (E.Lock);
+            if EO.Check (E.State, EO.Generation (gen)) = EO.Authorised
+              and then E.Payer.PID /= NO_PROCESS
+              and then Unsigned_32 (E.Payer.Life) = generationOf (E.Payer.PID)
+            then
+                pid := E.Payer.PID;
+                life := Unsigned_32 (E.Payer.Life);
+                ok := True;
+            end if;
+            Spinlocks.exitCriticalSection (E.Lock);
+        end;
+    end Resolve_Creator;
 
     procedure Report_Orphans (who : Charges.Payer) is
         orphan : Boolean;

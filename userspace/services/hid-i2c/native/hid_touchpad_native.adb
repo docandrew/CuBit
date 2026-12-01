@@ -4,38 +4,39 @@ with GPIO_Native_Event_Frames;
 package body HID_Touchpad_Native is
    package M renames CuBit.Messages;
    package P renames CuBit.Process_IDs;
+   package Q renames HID_Native_Queues;
    package GW renames GPIO_Control_Wire;
    package Frames renames GPIO_Native_Event_Frames;
-   use type Interfaces.Unsigned_16, Interfaces.Unsigned_64, M.IPC_Flags;
+   use type Interfaces.Unsigned_16, Interfaces.Unsigned_64, M.IPC_Flags, Q.Delivery_Kind;
    use type Live.Owner.Phase, App.Device.Interrupt_Result;
    function Drained return Boolean is (Live.Quiescent and then App.Count = 0);
-   procedure Receive_Completion (Entry_Value : M.CompletionEntry;
+   procedure Receive_Completion (Entry_Value : Q.Reply_Record;
       Now : W.Word; Clock_Available : Boolean; Result : out Completion_Report) is
-      Length : Natural := Natural (Entry_Value.msg.tag.length);
+      Length : Natural := Natural (Entry_Value.Msg.tag.length);
       GPIO_Delivery : C.Delivery_Status;
    begin
-      Result := (others => <>); if not Entry_Value.valid then return; end if;
-      Result.Frame_Valid := Length <= Entry_Value.msg.words'Length and then
-         Entry_Value.msg.tag.reserved = 0 and then Entry_Value.msg.tag.ipc = M.No_IPC_Flags;
+      Result := (others => <>); if not Entry_Value.Valid then return; end if;
+      Result.Frame_Valid := Length <= Entry_Value.Msg.words'Length and then
+         Entry_Value.Msg.tag.reserved = 0 and then Entry_Value.Msg.tag.ipc = M.No_IPC_Flags;
       if not Result.Frame_Valid then Length := 0; end if;
-      if Entry_Value.token /= 0 and then
-        (Entry_Value.token = Live.Control_Token or else Entry_Value.token = Reset.Observe.Token)
+      if Entry_Value.Token /= 0 and then
+        (Entry_Value.Token = Live.Control_Token or else Entry_Value.Token = Reset.Observe.Token)
       then
-         GPIO_Delivery := (if Entry_Value.status = M.COMPLETION_OK then C.Delivered else C.Failed);
+         GPIO_Delivery := (if Entry_Value.Status = Q.Delivered then C.Delivered else C.Failed);
          declare Words : GW.Message_Words (1 .. Length); begin
-            for Index in Words'Range loop Words (Index) := Entry_Value.msg.words (Index - 1); end loop;
-            if Entry_Value.token = Live.Control_Token then
+            for Index in Words'Range loop Words (Index) := Entry_Value.Msg.words (Index - 1); end loop;
+            if Entry_Value.Token = Live.Control_Token then
                Result.Routed_To := GPIO_Input_Control;
-               Live.Receive_Control (Entry_Value.token, P.From_Word (Entry_Value.from), GPIO_Delivery,
-                  Entry_Value.msg.tag.label, W.Word (Entry_Value.msg.tag.protocol), Words, Now, Clock_Available, Result.GPIO_Result);
+               Live.Receive_Control (Entry_Value.Token, Entry_Value.From, GPIO_Delivery,
+                  Entry_Value.Msg.tag.label, W.Word (Entry_Value.Msg.tag.protocol), Words, Now, Clock_Available, Result.GPIO_Result);
             else
                Result.Routed_To := GPIO_Reset_Control;
-               Reset.Receive (Entry_Value.token, P.From_Word (Entry_Value.from), GPIO_Delivery,
-                  Entry_Value.msg.tag.label, W.Word (Entry_Value.msg.tag.protocol), Words, Result.GPIO_Result);
+               Reset.Receive (Entry_Value.Token, Entry_Value.From, GPIO_Delivery,
+                  Entry_Value.Msg.tag.label, W.Word (Entry_Value.Msg.tag.protocol), Words, Result.GPIO_Result);
             end if;
          end;
       else
-         -- I2C answers are polled from its persistent channel by Bus.Step.
+         --  I2C answers are polled from its persistent channel by Bus.Step.
          Result.Routed_To := Unrelated_Completion;
       end if;
    end Receive_Completion;

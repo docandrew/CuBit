@@ -1,7 +1,8 @@
 with CuBit.Console_Route;
 with CuBit.Waits;
-with CuBit.Readiness;
 with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with Startup;
 with Channel_Tests;
 with Handle_Transfer_Tests;
@@ -66,6 +67,7 @@ procedure main is
    LATE_TOKEN : constant Unsigned_64 := 16#1A7E_0001#;
    RETIRE_TOKEN : constant Unsigned_64 := 16#D1ED_0003#;
    REPLY_OK          : constant Unsigned_32 := 16#F000#;
+   REPLY_ERR         : constant Unsigned_32 := 16#F001#;
 
    REQUEST_COUNT : constant Natural := 3;
    PRESSURE_COUNT : constant Natural := 16;
@@ -79,22 +81,8 @@ procedure main is
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000#;
    FPU_SENTINEL  : constant Unsigned_64 := 16#C11E_17F0_CAFE_5AFE#;
 
-   seen       : array (1 .. REQUEST_COUNT) of Boolean := (others => False);
-   pressureSeen : array (1 .. PRESSURE_COUNT) of Boolean :=
-      (others => False);
-   completed  : Natural := 0;
-   pressureCompleted : Natural := 0;
    ok         : Boolean := True;
-   submitOk   : Boolean;
-   completion : CompletionEntry;
    ret        : Unsigned_64;
-   --  KERN-013: the readiness page's completion count before the death request.
-   Death_Counted : CuBit.Readiness.Count := 0;
-   use type CuBit.Readiness.Count;
-   firstReverseValue : Unsigned_64 := 0;
-   occupiedCompleted : Natural := 0;
-   occupiedHoldSeen  : Boolean := False;
-   occupiedProbeSeen : Boolean := False;
    --  The first FP/SIMD read's verdict (fpu-initial-isolation).
    Initial_FPU_Clear : Boolean := False;
 
@@ -151,8 +139,10 @@ begin
                   protocol  => 0, ipc => <>,
                   reserved  => 0);
       msg.words (0) := 99;
-      submitOk := capSubmit (No_Capability, msg, TOKEN_BASE + 99);
-      if submitOk then
+      if CuBit.Handles.IPC."="
+           (CuBit.Handles.IPC.Send_One_Way (No_Capability, msg, Deadline => 0),
+            CuBit.Handles.IPC.Taken)
+      then
          fail ("cap-denial");
       end if;
    end;
@@ -166,358 +156,30 @@ begin
                      protocol  => 0, ipc => <>,
                      reserved  => 0);
          msg.words (0) := 77;
-         submitOk := capSubmit (IPC_Test, msg, NO_COMPLETION_TOKEN);
-         if not submitOk then
+         if CuBit.Handles.IPC."/="
+              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+               CuBit.Handles.IPC.Taken)
+         then
             fail ("oneway-submit");
          end if;
       end;
    end if;
 
    if ok then
-      ret := CuBit.Waits.Sleep_For (50);
-      completion := NULL_COMPLETION;
-      ret := Poll_Completion (completion'Address);
-      if ret /= 0 then
-         fail ("oneway-completion");
-      end if;
-   end if;
-
-   if ok then
       declare
          msg : Message := NULL_MESSAGE;
+         tag : MessageTag;
       begin
          msg.tag := (label  => OP_DOUBLE_REPLY,
                      length => 1,
                      protocol  => 0, ipc => <>,
                      reserved  => 0);
          msg.words (0) := 42;
-         submitOk := capSubmit (IPC_Test, msg, DOUBLE_TOKEN);
-         if not submitOk then
-            fail ("double-submit");
+         tag := capCall (IPC_Test, msg, Deadline_After (3_000));
+         if tag.label /= REPLY_OK or else msg.words (0) /= 42 then
+            fail ("double-reply");
          end if;
       end;
-   end if;
-
-   for attempt in 1 .. 300 loop
-      exit when not ok;
-
-      completion := NULL_COMPLETION;
-      ret := Poll_Completion (completion'Address);
-
-      if ret = 1 then
-         if completion.status /= COMPLETION_OK then
-            fail ("double-status");
-         elsif completion.token /= DOUBLE_TOKEN then
-            fail ("double-token");
-         elsif completion.msg.tag.label /= REPLY_OK then
-            fail ("double-label");
-         elsif completion.msg.words (0) /= 42 then
-            fail ("double-payload");
-         end if;
-         exit;
-      else
-         ret := CuBit.Waits.Sleep_For (10);
-      end if;
-
-      if attempt = 300 then
-         fail ("double-timeout");
-      end if;
-   end loop;
-
-   if ok then
-      declare
-         msg : Message := NULL_MESSAGE;
-      begin
-         msg.tag := (label  => OP_OCCUPIED_HOLD,
-                     length => 1,
-                     protocol  => 0, ipc => <>,
-                     reserved  => 0);
-         msg.words (0) := 501;
-         submitOk := capSubmit
-           (IPC_Test, msg, OCCUPIED_HOLD_TOKEN);
-         if not submitOk then
-            fail ("occupied-hold-submit");
-         end if;
-
-         msg.tag.label := OP_OCCUPIED_PROBE;
-         msg.words (0) := 502;
-         submitOk := capSubmit
-           (IPC_Test, msg, OCCUPIED_PROBE_TOKEN);
-         if not submitOk then
-            fail ("occupied-probe-submit");
-         end if;
-      end;
-   end if;
-
-   for attempt in 1 .. 300 loop
-      exit when occupiedCompleted = 2 or not ok;
-
-      completion := NULL_COMPLETION;
-      ret := Poll_Completion (completion'Address);
-      if ret = 1 then
-         if completion.status /= COMPLETION_OK or else
-            completion.msg.tag.label /= REPLY_OK
-         then
-            fail ("occupied-completion-status");
-         elsif completion.token = OCCUPIED_HOLD_TOKEN then
-            if occupiedHoldSeen or else completion.msg.words (0) /= 501 then
-               fail ("occupied-held-authority");
-            else
-               occupiedHoldSeen := True;
-               occupiedCompleted := occupiedCompleted + 1;
-            end if;
-         elsif completion.token = OCCUPIED_PROBE_TOKEN then
-            if occupiedProbeSeen or else completion.msg.words (0) /= 502 then
-               fail ("occupied-current-authority");
-            else
-               occupiedProbeSeen := True;
-               occupiedCompleted := occupiedCompleted + 1;
-            end if;
-         else
-            fail ("occupied-token");
-         end if;
-      else
-         ret := CuBit.Waits.Sleep_For (10);
-      end if;
-
-      if attempt = 300 then
-         fail ("occupied-timeout");
-      end if;
-   end loop;
-
-   for i in 1 .. PRESSURE_COUNT loop
-      if ok then
-         declare
-            msg : Message := NULL_MESSAGE;
-         begin
-            msg.tag := (label  => OP_PRESSURE_HOLD,
-                        length => 1,
-                        protocol  => 0, ipc => <>,
-                        reserved  => 0);
-            msg.words (0) := Unsigned_64 (i);
-
-            submitOk := capSubmit (
-               IPC_Test,
-               msg,
-               PRESSURE_TOKEN_BASE + Unsigned_64 (i));
-
-            if not submitOk then
-               fail ("pressure-submit");
-            end if;
-         end;
-      end if;
-   end loop;
-
-   if ok then
-      declare
-         msg : Message := NULL_MESSAGE;
-      begin
-         msg.tag := (label  => OP_PRESSURE_HOLD,
-                     length => 1,
-                     protocol  => 0, ipc => <>,
-                     reserved  => 0);
-         msg.words (0) := Unsigned_64 (PRESSURE_COUNT + 1);
-
-         submitOk := capSubmit (
-            IPC_Test,
-            msg,
-            PRESSURE_TOKEN_BASE + Unsigned_64 (PRESSURE_COUNT + 1));
-
-         if submitOk then
-            fail ("pressure-overflow");
-         end if;
-      end;
-   end if;
-
-   if ok then
-      declare
-         msg : Message := NULL_MESSAGE;
-      begin
-         msg.tag := (label  => OP_PRESSURE_RELEASE,
-                     length => 0,
-                     protocol  => 0, ipc => <>,
-                     reserved  => 0);
-         --  The held requests may still fill this client's credit at the
-         --  server (docs/ipc-delivery.md, step 3): then the release is
-         --  refused as busy, kept, and sent again once the server drains.
-         for attempt in 1 .. 500 loop
-            submitOk := capSubmit (
-               IPC_Test,
-               msg,
-               NO_COMPLETION_TOKEN);
-            exit when submitOk;
-            ret := CuBit.Waits.Sleep_For (1);
-         end loop;
-         if not submitOk then
-            fail ("pressure-release-submit");
-         end if;
-      end;
-   end if;
-
-   for attempt in 1 .. 500 loop
-      exit when pressureCompleted = PRESSURE_COUNT or not ok;
-
-      completion := NULL_COMPLETION;
-      ret := Poll_Completion (completion'Address);
-
-      if ret = 1 then
-         if completion.status /= COMPLETION_OK then
-            fail ("pressure-status");
-         elsif completion.msg.tag.label /= REPLY_OK then
-            fail ("pressure-label");
-         elsif completion.requestId = 0 then
-            fail ("pressure-request-id");
-         elsif completion.token <= PRESSURE_TOKEN_BASE or else
-               completion.token >
-                  PRESSURE_TOKEN_BASE + Unsigned_64 (PRESSURE_COUNT)
-         then
-            fail ("pressure-token");
-         else
-            declare
-               idx : constant Natural :=
-                  Natural (completion.token - PRESSURE_TOKEN_BASE);
-            begin
-               if completion.msg.words (0) /= Unsigned_64 (idx) then
-                  fail ("pressure-payload");
-               elsif completion.msg.words (1) /=
-                     (Unsigned_64 (idx) xor XOR_MAGIC)
-               then
-                  fail ("pressure-check");
-               elsif pressureSeen (idx) then
-                  fail ("pressure-duplicate");
-               else
-                  pressureSeen (idx) := True;
-                  pressureCompleted := pressureCompleted + 1;
-               end if;
-            end;
-         end if;
-      else
-         ret := CuBit.Waits.Sleep_For (10);
-      end if;
-   end loop;
-
-   if ok and then pressureCompleted /= PRESSURE_COUNT then
-      fail ("pressure-timeout");
-   end if;
-
-   if ok then
-      declare
-         msg : Message := NULL_MESSAGE;
-      begin
-         msg.tag := (label  => OP_ASYNC_ECHO,
-                     length => 1,
-                     protocol  => 0, ipc => <>,
-                     reserved  => 0);
-         msg.words (0) := 123;
-         submitOk := capSubmit (IPC_Test, msg, RECOVERY_TOKEN);
-         if not submitOk then
-            fail ("pressure-recovery-submit");
-         end if;
-      end;
-   end if;
-
-   for attempt in 1 .. 300 loop
-      exit when not ok;
-
-      completion := NULL_COMPLETION;
-      ret := Poll_Completion (completion'Address);
-
-      if ret = 1 then
-         if completion.status /= COMPLETION_OK then
-            fail ("pressure-recovery-status");
-         elsif completion.token /= RECOVERY_TOKEN then
-            fail ("pressure-recovery-token");
-         elsif completion.msg.tag.label /= REPLY_OK then
-            fail ("pressure-recovery-label");
-         elsif completion.msg.words (0) /= 123 then
-            fail ("pressure-recovery-payload");
-         end if;
-         exit;
-      else
-         ret := CuBit.Waits.Sleep_For (10);
-      end if;
-
-      if attempt = 300 then
-         fail ("pressure-recovery-timeout");
-      end if;
-   end loop;
-
-   for i in 1 .. REQUEST_COUNT loop
-      if ok then
-         declare
-            msg : Message := NULL_MESSAGE;
-         begin
-            msg.tag := (label  => OP_REVERSE_ECHO,
-                        length => 1,
-                        protocol  => 0, ipc => <>,
-                        reserved  => 0);
-            msg.words (0) := Unsigned_64 (i);
-            msg.words (1) := 16#1122_3344_5566_7788#;
-            msg.words (2) := 16#8877_6655_4433_2211#;
-            msg.words (3) := 16#FEDC_BA98_7654_3210#;
-
-            submitOk := capSubmit (
-               IPC_Test,
-               msg,
-               TOKEN_BASE + Unsigned_64 (i));
-
-            if not submitOk then
-               fail ("submit");
-            end if;
-         end;
-      end if;
-   end loop;
-
-   for attempt in 1 .. 300 loop
-      exit when completed = REQUEST_COUNT or not ok;
-
-      completion := NULL_COMPLETION;
-      ret := Poll_Completion (completion'Address);
-
-      if ret = 1 then
-         if completion.status /= COMPLETION_OK then
-            fail ("reply-status");
-         elsif completion.msg.tag.label /= REPLY_OK then
-            fail ("reply-label");
-         elsif completion.requestId = 0 then
-            fail ("request-id");
-         elsif completion.token <= TOKEN_BASE or else
-               completion.token > TOKEN_BASE + Unsigned_64 (REQUEST_COUNT)
-         then
-            fail ("token-range");
-         else
-            declare
-               idx : constant Natural :=
-                  Natural (completion.token - TOKEN_BASE);
-            begin
-               if completion.msg.words (0) /= Unsigned_64 (idx) then
-                  fail ("payload-id");
-               elsif completion.msg.words (1) /=
-                     (Unsigned_64 (idx) xor XOR_MAGIC)
-               then
-                  fail ("payload-check");
-               elsif seen (idx) then
-                  fail ("duplicate");
-               else
-                  seen (idx) := True;
-                  completed := completed + 1;
-                  if completed = 1 then
-                     firstReverseValue := completion.msg.words (0);
-                  end if;
-               end if;
-            end;
-         end if;
-      else
-         ret := CuBit.Waits.Sleep_For (10);
-      end if;
-   end loop;
-
-   if ok and then completed /= REQUEST_COUNT then
-      fail ("timeout");
-   end if;
-
-   if ok and then firstReverseValue /= Unsigned_64 (REQUEST_COUNT) then
-      fail ("reverse-order");
    end if;
 
    if ok then
@@ -548,32 +210,23 @@ begin
    if ok then
       declare
          msg : Message := NULL_MESSAGE;
-         seenRetirement : Boolean := False;
+         tag : MessageTag;
+         ignore : Unsigned_64;
       begin
-         msg.tag := (label => OP_RETIRE_DEPARTED, length => 1,
-                     protocol => 0, ipc => <>, reserved => 0);
-         msg.words (0) := 77;
-         if not capSubmit (IPC_Test, msg, RETIRE_TOKEN) then
-            fail ("retire-submit");
-         else
-            for attempt in 1 .. 300 loop
-               completion := NULL_COMPLETION;
-               ret := Poll_Completion (completion'Address);
-               if ret = 1 then
-                  seenRetirement := True;
-                  if completion.token /= RETIRE_TOKEN or else
-                     completion.status /= COMPLETION_OK or else
-                     completion.msg.tag.label /= REPLY_OK or else
-                     completion.msg.words (0) /= 77 or else
-                     completion.msg.words (1) /= (77 xor XOR_MAGIC)
-                  then
-                     fail ("retire-slot-reuse-completion");
-                  end if;
-                  exit;
-               end if;
-               ret := CuBit.Waits.Sleep_For (10);
-            end loop;
-            if not seenRetirement then fail ("retire-timeout"); end if;
+         for attempt in 1 .. 150 loop
+            msg := NULL_MESSAGE;
+            msg.tag := (label => OP_RETIRE_DEPARTED, length => 1,
+                        protocol => 0, ipc => <>, reserved => 0);
+            msg.words (0) := 77;
+            tag := capCall (IPC_Test, msg, Deadline_After (3_000));
+            exit when tag.label /= REPLY_ERR or else msg.words (0) /= 1;
+            ignore := CuBit.Waits.Sleep_For (20);
+         end loop;
+         if tag.label /= REPLY_OK or else
+            msg.words (0) /= 77 or else
+            msg.words (1) /= (77 xor XOR_MAGIC)
+         then
+            fail ("retire-slot-reuse");
          end if;
       end;
    end if;
@@ -612,12 +265,15 @@ begin
             fail ("deadline-forged-kernel-label");
          end if;
 
-         -- Timed out while queued (the server was busy, not receiving):
-         -- the server never sees the request.
+         --  Timed out while queued (the server was busy, not receiving):
+         --  the server never sees the request.
          msg := NULL_MESSAGE;
          msg.tag := (label => OP_DEADLINE_BUSY, length => 0,
                      protocol => 0, ipc => <>, reserved => 0);
-         if not capSubmit (IPC_Test, msg, NO_COMPLETION_TOKEN) then
+         if CuBit.Handles.IPC."/="
+              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+               CuBit.Handles.IPC.Taken)
+         then
             fail ("deadline-busy-submit");
          end if;
          -- Let the server take the busy request first.
@@ -669,29 +325,33 @@ begin
 
    --  BUG-004 (IPC-000 rule 3, "every request ends"): a server that
    --  receives again before answering ends the request it held. The call
-   --  gets REPLY_ENDED at once (not REPLY_TIMEOUT at its deadline); an
-   --  asynchronous request completes COMPLETION_CANCELLED.
+   --  gets REPLY_ENDED at once (not REPLY_TIMEOUT at its deadline).
    if ok then
       declare
          msg : Message := NULL_MESSAGE;
          tag : MessageTag;
          started, elapsed : Unsigned_64;
-         cancelled : Boolean := False;
       begin
-         -- Keep the server busy (300 ms) so that both requests below are
-         -- queued when it next receives: the call first (blocked senders
-         -- follow queued messages in the receive rotation), then the
-         -- one-way request its second receive takes.
+         --  Keep the server busy (300 ms) so that both requests below are
+         --  queued when it next receives: the call first (blocked senders
+         --  follow queued messages in the receive rotation), then the
+         --  one-way request its second receive takes.
          msg.tag := (label => OP_DEADLINE_BUSY, length => 0,
                      protocol => 0, ipc => <>, reserved => 0);
-         if not capSubmit (IPC_Test, msg, NO_COMPLETION_TOKEN) then
+         if CuBit.Handles.IPC."/="
+              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+               CuBit.Handles.IPC.Taken)
+         then
             fail ("displace-busy-submit");
          end if;
          ret := CuBit.Waits.Sleep_For (10);
          msg := NULL_MESSAGE;
          msg.tag := (label => OP_DISPLACE_SECOND, length => 0,
                      protocol => 0, ipc => <>, reserved => 0);
-         if not capSubmit (IPC_Test, msg, NO_COMPLETION_TOKEN) then
+         if CuBit.Handles.IPC."/="
+              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+               CuBit.Handles.IPC.Taken)
+         then
             fail ("displace-second-submit");
          end if;
          msg := NULL_MESSAGE;
@@ -708,7 +368,7 @@ begin
             fail ("displaced-call-ended-late");
          end if;
 
-         -- A server's own label-0 answer is that answer, not an end.
+         --  A server's own label-0 answer is that answer, not an end.
          msg := NULL_MESSAGE;
          msg.tag := (label => OP_ZERO_LABEL_REPLY, length => 0,
                      protocol => 0, ipc => <>, reserved => 0);
@@ -719,45 +379,19 @@ begin
             fail ("zero-label-reply-not-an-answer");
          end if;
 
-         -- An asynchronous request left unanswered, then two calls: in
-         -- either receive order, a later receive displaces it.
          msg := NULL_MESSAGE;
-         msg.tag := (label => OP_DISPLACE_ASYNC, length => 0,
+         msg.tag := (label => OP_DISPLACE_STATUS, length => 0,
                      protocol => 0, ipc => <>, reserved => 0);
-         if not capSubmit (IPC_Test, msg, DISPLACE_TOKEN) then
-            fail ("displace-async-submit");
+         tag := capCall (IPC_Test, msg, Deadline_After (DISPLACE_DEADLINE_MS));
+         if tag.label /= REPLY_OK then
+            fail ("displace-status");
          end if;
-         for round in 1 .. 2 loop
-            msg := NULL_MESSAGE;
-            msg.tag := (label => OP_DISPLACE_STATUS, length => 0,
-                        protocol => 0, ipc => <>, reserved => 0);
-            tag := capCall (IPC_Test, msg, Deadline_After (DISPLACE_DEADLINE_MS));
-            if tag.label /= REPLY_OK then
-               fail ("displace-status");
-            end if;
-         end loop;
          if msg.words (0) = 1 then
             debugPrint ("ipctest-client: displaced call: second request received while held" & LF);
          elsif msg.words (1) = 1 then
             debugPrint ("ipctest-client: displaced call: second request taken first, empty poll displaced" & LF);
          else
             fail ("displace-second-never-received");
-         end if;
-         for attempt in 1 .. 10 loop
-            completion := NULL_COMPLETION;
-            ret := Poll_Completion (completion'Address);
-            exit when ret /= 1;
-            if completion.token = DISPLACE_TOKEN then
-               cancelled := completion.status = COMPLETION_CANCELLED and then
-                            completion.msg = NULL_MESSAGE;
-               if not cancelled then
-                  fail ("displaced-async-status");
-               end if;
-               exit;
-            end if;
-         end loop;
-         if ok and then not cancelled then
-            fail ("displaced-async-stranded");
          end if;
          if ok then
             debugPrint ("ipctest-client: displaced reply ended PASS" & LF);
@@ -814,7 +448,10 @@ begin
                msg := NULL_MESSAGE;
                msg.tag := (label => OP_FAIR_QUEUED, length => 0,
                            protocol => 0, ipc => <>, reserved => 0);
-               if not capSubmit (IPC_Test, msg, NO_COMPLETION_TOKEN) then
+               if CuBit.Handles.IPC."/="
+                    (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+                     CuBit.Handles.IPC.Taken)
+               then
                   fail ("fairness-submit");
                end if;
                if mode = 4 then ret := CuBit.Waits.Sleep_For (50); end if;
@@ -842,12 +479,17 @@ begin
             debugPrint ("ipctest-client: activity request wake PASS" & LF);
          end if;
 
-         -- Completion-aware idle waits must wake without consuming the
-         -- completion; repeated readiness checks must preserve its identity.
+         --  Activity wait: deadline expires when idle, and a bound notification
+         --  waker wakes it immediately.
          declare
+            package N renames CuBit.Handles.Notifications;
+            use type N.ABI.Outcome;
             event : Message;
             found : Boolean;
             started : Unsigned_64;
+            waker : N.Waker := N.No_Waker;
+            ignore_b : Boolean;
+            pragma Unreferenced (ignore_b);
          begin
             loop
                found := Poll_Event (event);
@@ -856,30 +498,18 @@ begin
             if Wait_For_Activity_Until (CuBit.Monotonic.Milliseconds + 10) /=
               Deadline_Reached
             then fail ("activity-empty-deadline"); end if;
-            msg := NULL_MESSAGE;
-            msg.tag := (label => OP_ASYNC_ECHO, length => 1,
-                        protocol => 0, ipc => <>, reserved => 0);
-            msg.words (0) := 123;
-            started := CuBit.Monotonic.Milliseconds;
-            if not capSubmit (IPC_Test, msg, 16#AC71#) then
-               fail ("activity-submit");
+            if N.Mint_Thread_Waker (N.Self_Root_Badge, Grant => False, Result => waker) /= N.ABI.Ok then
+               fail ("activity-waker-mint");
+            else
+               started := CuBit.Monotonic.Milliseconds;
+               ret := N.Wake (waker);
+               if Wait_For_Activity_Until (started + 5000) /= Work_Available then
+                  fail ("activity-waker-wake");
+               elsif CuBit.Monotonic.Milliseconds - started >= 2500 then
+                  fail ("activity-waker-only-woke-at-deadline");
+               end if;
+               ignore_b := N.Close (waker);
             end if;
-            if Wait_For_Activity_Until (started + 5000) /=
-              Work_Available
-            then fail ("activity-completion-wake"); end if;
-            if CuBit.Monotonic.Milliseconds - started >= 2500 then
-               fail ("activity-completion-only-woke-at-deadline");
-            end if;
-            if Wait_For_Activity_Until (CuBit.Monotonic.Milliseconds) /=
-              Work_Available
-            then fail ("activity-ready-does-not-consume"); end if;
-            ret := Poll_Completion (completion'Address);
-            if ret /= 1 or else not completion.valid or else
-              completion.status /= COMPLETION_OK or else
-              completion.token /= 16#AC71# or else
-              completion.msg.tag.label /= REPLY_OK or else
-              completion.msg.words (0) /= 123
-            then fail ("activity-completion-identity"); end if;
             if ok then debugPrint ("ipctest-client: activity wait PASS" & LF); end if;
          end;
          --  Channels (CAP-002 step 3), before the server is told to die.
@@ -888,45 +518,24 @@ begin
          Handle_Transfer_Tests.Run (IPC_Test, ok);
          --  A call holding a moved handle, ended by the server's death.
          Handle_Transfer_Tests.Start_Death_Call (IPC_Test, ok);
-         msg.tag := (label  => OP_DIE,
-                     length => 0,
-                     protocol  => 0, ipc => <>,
-                     reserved  => 0);
-         Death_Counted := CuBit.Readiness.Produced (CuBit.Readiness.Completions);
-         submitOk := capSubmit (IPC_Test, msg, DEATH_TOKEN);
-         if not submitOk then
-            fail ("death-submit");
-         end if;
-      end;
-   end if;
-
-   if ok then
-      declare
-         started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      begin
-         if Wait_For_Activity_Until (started + 5000) /= Work_Available then
-            fail ("activity-death-wake");
-         elsif CuBit.Monotonic.Milliseconds - started >= 2500 then
-            fail ("activity-death-only-woke-at-deadline");
-         end if;
-         completion := NULL_COMPLETION;
-         ret := Poll_Completion (completion'Address);
-         if ret /= 1 then
-            fail ("death-completion-missing");
-         elsif completion.token /= DEATH_TOKEN then
-            fail ("death-token");
-         elsif completion.status /= COMPLETION_TARGET_DIED then
-            fail ("death-status");
-         elsif completion.from = 0 then
-            fail ("death-from");
-         elsif CuBit.Readiness.Produced (CuBit.Readiness.Completions) - Death_Counted /= 1 then
-            --  KERN-013: the target-died completion is counted once.
-            fail ("death-completion-not-counted");
-         end if;
+         declare
+            tag : MessageTag;
+         begin
+            msg := NULL_MESSAGE;
+            msg.tag := (label  => OP_DIE,
+                        length => 0,
+                        protocol  => 0, ipc => <>,
+                        reserved  => 0);
+            tag := capCall (IPC_Test, msg, Deadline_After (5_000));
+            if Ending_Of (tag) /= Call_Ended then
+               fail ("death-call-ending");
+            else
+               debugPrint ("ipctest-client: activity target death wake PASS" & LF);
+            end if;
+         end;
          if ok then
-            debugPrint ("ipctest-client: activity target death wake PASS" & LF);
+            Handle_Transfer_Tests.Finish_Death_Call (ok);
          end if;
-         Handle_Transfer_Tests.Finish_Death_Call (ok);
       end;
    end if;
 

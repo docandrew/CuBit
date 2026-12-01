@@ -2,7 +2,7 @@ pragma Ada_2022;
 with Desktop_Endpoints;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Desktop_Messages;
 with CuBit.Display_Protocol;
 with CuBit.Display_Plane_Protocol;
@@ -12,7 +12,6 @@ with CuBit.Newest_Wins;
 package body Desktop_Pointer_Plane is
    package PP renames CuBit.Display_Plane_Protocol;
    package DSP renames CuBit.Display_Protocol;
-   package MG renames CuBit.Memory_Grants;
    use type DPL.Plane_Count;
    use type DSP.DP.Status_Code;
 
@@ -24,11 +23,10 @@ package body Desktop_Pointer_Plane is
      DPL.Cursor_Extent_Limit * DPL.Cursor_Extent_Limit;
    Staging_Pages : constant := Staging_Pixels * PP.Bytes_Per_Pixel / Page_Bytes;
    type Pixel_Array is array (0 .. Staging_Pixels - 1) of Unsigned_32;
-   Staging : Pixel_Array := [others => 0] with Alignment => Page_Bytes;
 
-   Started, Enabled, Shaped, Granted : Boolean := False;
+   Started, Enabled, Shaped : Boolean := False;
    Max_Width, Max_Height : Natural := 0;
-   Grant : MG.Grant_Reference;
+   Staging_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Latest : PP.Report;
    Composed_Hardware_State : Boolean := False;
    Composed_Epoch : DPL.Plan_Epoch := DPL.No_Epoch;
@@ -36,7 +34,6 @@ package body Desktop_Pointer_Plane is
    package NW renames CuBit.Newest_Wins;
    --  Pointer position: newest wins, one move in flight (proved rule).
    Moves : NW.State;
-   Move_Token : Unsigned_64 := 0;
    Exact_Outputs : Boolean := True;
    --  Input mode wanted by the desktop, and the mode the live request has.
    Absolute_Wanted, Absolute_Created : Boolean := False;
@@ -92,8 +89,6 @@ package body Desktop_Pointer_Plane is
       return Result;
    end Take_Change;
 
-   function Token return Unsigned_64 is (Move_Token);
-
    procedure Announce_Mode is
    begin
       if Absolute_Created then
@@ -124,12 +119,9 @@ package body Desktop_Pointer_Plane is
       Host_Cursors := Capability.Value.Host_Pointer_Cursors;
       Max_Width := Natural (Capability.Value.Max_Width);
       Max_Height := Natural (Capability.Value.Max_Height);
-      if not Granted then
-         --  One staging grant for the life of the desktop.
-         MG.Create_Via_Capability (Desktop_Endpoints.Display_Service, Staging'Address,
-                                   Staging_Pages, False, Grant, Ok);
+      if not CuBit.Memory_Loans.Ready (Staging_Loan) then
+         CuBit.Memory_Loans.Create_Mapped (Staging_Pages, Staging_Loan, Ok);
          if not Ok then return; end if;
-         Granted := True;
       end if;
       Absolute_Created := Absolute_Wanted;
       Observe (PP.Create_Request, Call (PP.Encode
@@ -153,7 +145,6 @@ package body Desktop_Pointer_Plane is
       Composed_Hardware_State := False;
       Composed_Epoch := DPL.No_Epoch;
       Changed := True;
-      Move_Token := 0;
       NW.Completed (Moves);
       NW.Resend (Moves);
       Exact_Outputs := True;
@@ -180,57 +171,55 @@ package body Desktop_Pointer_Plane is
    --  Shape requests: the newest wanted image (copied at Set_Shape) and
    --  visibility, sent one at a time. Staging is rewritten only while no
    --  image request is in flight, since display reads it until the reply.
-   type Shape_Step is (No_Step, Image_Step, Visibility_Step);
    Wanted : Pixel_Array := [others => 0];
    Wanted_Width, Wanted_Height, Wanted_Hot_X, Wanted_Hot_Y : Natural := 0;
    Image_Wanted : Boolean := False;
    Visible_Wanted, Visible_Sent : Boolean := False;
-   Shape_Flight : Unsigned_64 := 0;
-   Flight_Step : Shape_Step := No_Step;
-
-   function Shape_Token return Unsigned_64 is (Shape_Flight);
 
    procedure Forget_Shape is
    begin
-      Shape_Flight := 0;
-      Flight_Step := No_Step;
       Visible_Wanted := False;
       Visible_Sent := False;
-      --  The newest image goes to the re-created request.
       Image_Wanted := Wanted_Width > 0;
    end Forget_Shape;
 
-   procedure Submit_Shape (Request : DSP.Wire_Message; Step : Shape_Step;
-                           Sequence : in out Unsigned_64; Sent : out Boolean) is
-      Token : Unsigned_64;
-   begin
-      Compositor_Requests.Allocate (Sequence, Token);
-      Sent := Token /= 0 and then
-        capSubmit (Desktop_Endpoints.Display_Service, CuBit.Desktop_Messages.From_Wire (Request), Token);
-      if Sent then
-         Shape_Flight := Token;
-         Flight_Step := Step;
-      end if;
-   end Submit_Shape;
-
    procedure Pump_Shape (Sequence : in out Unsigned_64) is
-      Sent : Boolean;
+      pragma Unreferenced (Sequence);
+      Was : constant Boolean := Hardware;
+      Reply : DSP.Wire_Message;
    begin
-      if Shape_Flight /= 0 or else not Enabled then return; end if;
-      if Image_Wanted then
-         for I in 0 .. Wanted_Width * Wanted_Height - 1 loop
-            Staging (I) := Wanted (I);
-         end loop;
-         Submit_Shape (PP.Encode (PP.Cursor_Image'
-           (Pointer, Grant, DPL.Cursor_Extent (Wanted_Width), DPL.Cursor_Extent (Wanted_Height),
-            DPL.Hotspot_Coordinate (Wanted_Hot_X), DPL.Hotspot_Coordinate (Wanted_Hot_Y))),
-           Image_Step, Sequence, Sent);
-         if Sent then Image_Wanted := False; end if;
-      elsif Visible_Wanted /= Visible_Sent then
-         Submit_Shape (PP.Encode (PP.Visibility'(Pointer, Visible_Wanted)),
-                       Visibility_Step, Sequence, Sent);
-         if Sent then Visible_Sent := Visible_Wanted; end if;
+      if not Enabled then return; end if;
+      if Image_Wanted and then CuBit.Memory_Loans.Ready (Staging_Loan) then
+         declare
+            Staging : Pixel_Array with Import, Address => Staging_Loan.Base;
+            Msg : Message;
+            Tag : MessageTag;
+            pragma Unreferenced (Tag);
+         begin
+            for I in 0 .. Wanted_Width * Wanted_Height - 1 loop
+               Staging (I) := Wanted (I);
+            end loop;
+            Image_Wanted := False;
+            Msg := CuBit.Desktop_Messages.From_Wire (PP.Encode (PP.Cursor_Image'
+              (Pointer, DPL.Cursor_Extent (Wanted_Width), DPL.Cursor_Extent (Wanted_Height),
+               DPL.Hotspot_Coordinate (Wanted_Hot_X), DPL.Hotspot_Coordinate (Wanted_Hot_Y))));
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (Desktop_Endpoints.Display_Service, Msg, Staging_Loan, Writable => False,
+               Deadline => Deadline_After (Call_Deadline_Ms));
+            Reply := CuBit.Desktop_Messages.To_Wire (Msg);
+         end;
+         Observe (PP.Set_Cursor_Image, Reply);
+         if Latest.Status = DSP.DP.Success then
+            Shaped := True;
+            Visible_Wanted := True;
+         end if;
       end if;
+      if Visible_Wanted /= Visible_Sent then
+         Visible_Sent := Visible_Wanted;
+         Reply := Call (PP.Encode (PP.Visibility'(Pointer, Visible_Wanted)));
+         Observe (PP.Set_Visibility, Reply);
+      end if;
+      Changed := Changed or else Hardware /= Was;
    end Pump_Shape;
 
    procedure Set_Shape
@@ -270,22 +259,18 @@ package body Desktop_Pointer_Plane is
    end Set_Shape;
 
    procedure Send (Sequence : in out Unsigned_64) is
-      Token : Unsigned_64;
+      pragma Unreferenced (Sequence);
+      Reply : DSP.Wire_Message;
    begin
       if not Enabled or else not NW.Due (Moves) then
          return;
       end if;
-      Compositor_Requests.Allocate (Sequence, Token);
-      if Token /= 0 and then capSubmit (Desktop_Endpoints.Display_Service,
-           CuBit.Desktop_Messages.From_Wire (PP.Encode (PP.Move'
-             (Pointer, DPL.Space_Coordinate (NW.Wanted (Moves).X),
-              DPL.Space_Coordinate (NW.Wanted (Moves).Y)))),
-           Token)
-      then
-         Move_Token := Token;
-         NW.Submitted (Moves);
-      end if;
-      --  A refused submission stays Due: Retry sends it on a later turn.
+      NW.Submitted (Moves);
+      Reply := Call (PP.Encode (PP.Move'
+        (Pointer, DPL.Space_Coordinate (NW.Wanted (Moves).X),
+         DPL.Space_Coordinate (NW.Wanted (Moves).Y))));
+      NW.Completed (Moves);
+      Observe (PP.Move_Request, Reply);
    end Send;
 
    --  Re-create the request in the wanted input mode once nothing is in
@@ -295,9 +280,7 @@ package body Desktop_Pointer_Plane is
    procedure Apply_Mode (Sequence : in out Unsigned_64) is
       Was : constant Boolean := Hardware;
    begin
-      if not Enabled or else Absolute_Wanted = Absolute_Created or else
-        Shape_Flight /= 0 or else Move_Token /= 0
-      then
+      if not Enabled or else Absolute_Wanted = Absolute_Created then
          return;
       end if;
       Observe (PP.Destroy_Request, Call (PP.Encode_Destroy (Pointer)));
@@ -334,39 +317,6 @@ package body Desktop_Pointer_Plane is
       NW.Want (Moves, (X, Y));
       Send (Sequence);
    end Move;
-
-   procedure Collect (Completion : CompletionEntry;
-                      Sequence : in out Unsigned_64) is
-      Was : constant Boolean := Hardware;
-   begin
-      if Completion.token = Shape_Flight then
-         Shape_Flight := 0;
-         if Completion.valid and then Completion.status = COMPLETION_OK then
-            Observe ((if Flight_Step = Image_Step then PP.Set_Cursor_Image else PP.Set_Visibility),
-                     CuBit.Desktop_Messages.To_Wire (Completion.msg));
-            if Flight_Step = Image_Step and then Latest.Status = DSP.DP.Success then
-               Shaped := True;
-               Visible_Wanted := True;
-            end if;
-         end if;
-         Flight_Step := No_Step;
-         Changed := Changed or else Hardware /= Was;
-         --  A pending mode change goes first: continuous shape or motion
-         --  traffic must not keep it waiting.
-         Apply_Mode (Sequence);
-         Pump_Shape (Sequence);
-         return;
-      end if;
-      Move_Token := 0;
-      NW.Completed (Moves);
-      if Completion.valid and then Completion.status = COMPLETION_OK then
-         Observe (PP.Move_Request, CuBit.Desktop_Messages.To_Wire (Completion.msg));
-      else
-         Observe (PP.Move_Request, (others => <>));
-      end if;
-      Apply_Mode (Sequence);
-      Send (Sequence);
-   end Collect;
 
    procedure Retry (Sequence : in out Unsigned_64) is
    begin

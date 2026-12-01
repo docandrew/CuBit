@@ -5,10 +5,10 @@
 --  CuBit.Handles.Devices - implementation
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Ada.Unchecked_Conversion;
 with System.Storage_Elements;
 with Boot_Timeline_Layout;
 with CuBit.Handles.Kernel;
+with CuBit.Messages;
 
 package body CuBit.Handles.Devices is
 
@@ -18,51 +18,131 @@ package body CuBit.Handles.Devices is
    Latency_Interactive : constant Unsigned_64 := 2;   --  kernel LATENCY_INTERACTIVE
    Latency_Realtime : constant Unsigned_64 := 3;   --  kernel LATENCY_REALTIME
 
-   function Tag_Word is new Ada.Unchecked_Conversion
-     (CuBit.Messages.MessageTag, Unsigned_64);
-
    function Map_Device
      (Region : Device_Memory; Physical, Virtual, Pages : Unsigned_64;
-      Read_Only : Boolean) return Boolean is
-     (K.Call (K.Map_Device, Physical, Virtual, Pages,
-              (if Read_Only then 1 else 0), K.Word (Region)) = 0);
+      Read_Only : Boolean) return Boolean
+   is
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Flags  : constant Unsigned_64 := (if Read_Only then 1 else 0);
+      Result : Unsigned_64;
+   begin
+      if Pages > Unsigned_64 (Unsigned_32'Last) then
+         return False;
+      end if;
+      Msg.tag.label := ABI.Map_Device_Label;
+      Msg.tag.length := 4;
+      Msg.words :=
+        [Physical, Virtual, Pages or Shift_Left (Flags, 32), 0];
+      Result := K.Call_Registers (K.Word (Region), Msg'Address);
+      return Result /= 0 and then Result /= Unsigned_64'Last
+        and then Msg.tag.label = ABI.Map_Device_Label
+        and then Msg.words (0) = 0;
+   end Map_Device;
 
    function Map_Framebuffer (Region : Device_Memory) return Unsigned_64 is
-     (K.Call (K.Map_Framebuffer, K.Word (Region)));
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := ABI.Map_Framebuffer_Label;
+      Msg.tag.length := 0;
+      Result := K.Call_Registers (K.Word (Region), Msg'Address);
+      if Result = 0 or else Result = Unsigned_64'Last
+        or else Msg.tag.label /= ABI.Map_Framebuffer_Label
+      then
+         return Unsigned_64'Last;
+      end if;
+      return Msg.words (0);
+   end Map_Framebuffer;
+
+   function Port_Call
+     (Ports : IO_Ports; Label : Unsigned_32; Port : Unsigned_16;
+      Value : Unsigned_64 := 0) return Unsigned_64;
+   function Port_Call
+     (Ports : IO_Ports; Label : Unsigned_32; Port : Unsigned_16;
+      Value : Unsigned_64 := 0) return Unsigned_64
+   is
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := Label;
+      Msg.tag.length := 2;
+      Msg.words := [Unsigned_64 (Port), Value, 0, 0];
+      Result := K.Call_Registers (K.Word (Ports), Msg'Address);
+      if Result = 0 or else Result = Unsigned_64'Last
+        or else Msg.tag.label /= Label
+      then
+         return Unsigned_64'Last;
+      end if;
+      return Msg.words (0);
+   end Port_Call;
 
    function In_8 (Ports : IO_Ports; Port : Unsigned_16) return Unsigned_64 is
-     (K.Call (K.In_8, Unsigned_64 (Port), 0, K.Word (Ports)));
+     (Port_Call (Ports, ABI.Port_In_8_Label, Port));
    function In_16 (Ports : IO_Ports; Port : Unsigned_16) return Unsigned_64 is
-     (K.Call (K.In_16, Unsigned_64 (Port), 0, K.Word (Ports)));
+     (Port_Call (Ports, ABI.Port_In_16_Label, Port));
    function In_32 (Ports : IO_Ports; Port : Unsigned_16) return Unsigned_64 is
-     (K.Call (K.In_32, Unsigned_64 (Port), 0, K.Word (Ports)));
+     (Port_Call (Ports, ABI.Port_In_32_Label, Port));
    function Out_8 (Ports : IO_Ports; Port : Unsigned_16; Value : Unsigned_8) return Boolean is
-     (K.Call (K.Out_8, Unsigned_64 (Port), Unsigned_64 (Value), K.Word (Ports)) = 0);
+     (Port_Call (Ports, ABI.Port_Out_8_Label, Port, Unsigned_64 (Value)) = 0);
    function Out_16 (Ports : IO_Ports; Port : Unsigned_16; Value : Unsigned_16) return Boolean is
-     (K.Call (K.Out_16, Unsigned_64 (Port), Unsigned_64 (Value), K.Word (Ports)) = 0);
+     (Port_Call (Ports, ABI.Port_Out_16_Label, Port, Unsigned_64 (Value)) = 0);
    function Out_32 (Ports : IO_Ports; Port : Unsigned_16; Value : Unsigned_32) return Boolean is
-     (K.Call (K.Out_32, Unsigned_64 (Port), Unsigned_64 (Value), K.Word (Ports)) = 0);
+     (Port_Call (Ports, ABI.Port_Out_32_Label, Port, Unsigned_64 (Value)) = 0);
 
    function Register (Role : Unsigned_64; Authority : Notification) return Unsigned_64 is
-     (K.Call (K.Register_Driver, Role, K.Word (Authority)));
+      package SP renames System_Publications;
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := SP.Publish_Role_Label;
+      Msg.tag.length := 1;
+      Msg.words (0) := Role;
+      Result := K.Call (K.Call_Endpoint, K.Word (Authority),
+                        Unsigned_64 (System.Storage_Elements.To_Integer (Msg'Address)),
+                        0, CuBit.Messages.Wait_Forever);
+      if Result = 0 or else Result = Unsigned_64'Last
+        or else Msg.tag.label /= SP.Publish_Role_Label
+      then
+         return Unsigned_64'Last;
+      end if;
+      return Msg.words (0);
+   end Register;
 
-   function Sending
-     (Destination : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
-      Word : Unsigned_64) return Boolean;
-   function Sending
-     (Destination : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
-      Word : Unsigned_64) return Boolean is
-     (K.Call (K.Send_Event, CuBit.Messages.To_Word (Destination), Tag_Word (Msg.tag),
-              Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3), Word) = 1);
+   function Map_Logstore (Authority : Notification) return Boolean is
+      package SP renames System_Publications;
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := SP.Map_Logstore_Label;
+      Msg.tag.length := 0;
+      Result := K.Call (K.Call_Endpoint, K.Word (Authority),
+                        Unsigned_64 (System.Storage_Elements.To_Integer (Msg'Address)),
+                        0, CuBit.Messages.Wait_Forever);
+      return Result /= 0 and then Result /= Unsigned_64'Last
+        and then Msg.tag.label = SP.Map_Logstore_Label
+        and then Msg.words (0) = 0;
+   end Map_Logstore;
 
-   function Send_Event
-     (Destination : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
-      Authority : Notification) return Boolean is
-     (Sending (Destination, Msg, K.Word (Authority)));
-   function Send_Event
-     (Destination : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
-      Authority : Endpoint) return Boolean is
-     (Sending (Destination, Msg, K.Word (Authority)));
+   function Publish
+     (Authority : Notification;
+      Value     : System_Publications.Published_Value;
+      Word      : Unsigned_64) return Boolean
+   is
+      package SP renames System_Publications;
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := SP.Publish_Label;
+      Msg.tag.length := 2;
+      Msg.words (0) := SP.Published_Value'Enum_Rep (Value);
+      Msg.words (1) := Word;
+      Result := K.Call (K.Call_Endpoint, K.Word (Authority),
+                        Unsigned_64 (System.Storage_Elements.To_Integer (Msg'Address)),
+                        0, CuBit.Messages.Wait_Forever);
+      return Result /= 0 and then Result /= Unsigned_64'Last
+        and then Msg.tag.label = SP.Publish_Label
+        and then Msg.words (0) = 0;
+   end Publish;
 
    function Reserve_Realtime
      (Period_Us, Budget_Us, Flags : Unsigned_64; Authority : Scheduling) return Unsigned_64 is

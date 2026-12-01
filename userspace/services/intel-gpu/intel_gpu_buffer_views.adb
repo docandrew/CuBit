@@ -1,12 +1,33 @@
 with System.Storage_Elements;
-with CuBit.Memory_Grants;
+with Memory_Object_ABI;
 with Intel_GPU_Buffer_Reply;
+
 package body Intel_GPU_Buffer_Views is
-   package Grants renames CuBit.Memory_Grants;
+   package MO renames CuBit.Handles.Memory_Objects;
+   package MA renames Memory_Object_ABI;
+   use type MA.Outcome;
+
    function State (Object : View) return View_State is (Object.Current);
+
    function Wire_Reference (Object : View) return Unsigned_64 is
-     (if Object.Current = Shared then
-         CuBit.Grant_References.Encode (Object.Reference) else 0);
+     (if Object.Current = Shared and then MO.Valid (Object.Mem) then
+         MO.Word_Of (Object.Mem) else 0);
+
+   function Derivation (Object : View) return CuBit.Handles.Derivation is
+      Kept : CuBit.Handles.Rights;
+   begin
+      if Object.Current /= Shared or else not MO.Valid (Object.Mem) then
+         return MO.Copy (MO.No_Memory, CuBit.Handles.Read_Only);
+      end if;
+      if Object.Presentation then
+         Kept := (Read => True, Grant => True, others => False);
+      elsif Object.Writable then
+         Kept := CuBit.Handles.Read_Write;
+      else
+         Kept := CuBit.Handles.Read_Only;
+      end if;
+      return MO.Copy (Object.Mem, Kept);
+   end Derivation;
 
    procedure Share_Backing
      (Object : in out View; Backing : Intel_GPU_Buffer_Reply.Backing;
@@ -16,7 +37,8 @@ package body Intel_GPU_Buffer_Views is
       Attempted : out Boolean;
       Presentation : Boolean := False)
    is
-      Success : Boolean;
+      Pages : Unsigned_64;
+      Result : MA.Outcome;
    begin
       Attempted := False;
       if Object.Current /= Empty then return; end if;
@@ -30,19 +52,24 @@ package body Intel_GPU_Buffer_Views is
       if Identity = 0 or else not CuBit.Handles.Valid (Recipient) then
          return;
       end if;
-      Attempted := True;
-      if Presentation then
-         Grants.Create_Forwardable_Via_Reply
-           (Recipient, System.Storage_Elements.To_Address
-              (System.Storage_Elements.Integer_Address (Backing.CPU_Address + Offset)),
-            Natural (Bytes / 4096), False, Object.Reference, Success);
-      else
-         Grants.Create_Via_Reply
-        (Recipient, System.Storage_Elements.To_Address
-           (System.Storage_Elements.Integer_Address (Backing.CPU_Address + Offset)),
-         Natural (Bytes / 4096), Writable, Object.Reference, Success);
+      Pages := Bytes / 4096;
+      if Pages = 0 or else Pages > MA.Maximum_Pages then
+         return;
       end if;
-      if Success then Object.Current := Shared; end if;
+      Attempted := True;
+      Result := MO.Wrap_Owned
+        (MO.Own_Process,
+         System.Storage_Elements.To_Address
+           (System.Storage_Elements.Integer_Address (Backing.CPU_Address + Offset)),
+         MA.Page_Count (Pages),
+         Writable => Writable,
+         Item => Object.Mem,
+         Grant => True);
+      if Result = MA.Done and then MO.Valid (Object.Mem) then
+         Object.Writable := Writable;
+         Object.Presentation := Presentation;
+         Object.Current := Shared;
+      end if;
    end Share_Backing;
 
    procedure Share_Pinned
@@ -55,7 +82,6 @@ package body Intel_GPU_Buffer_Views is
         (Buffers, Object.Backing_Reference), Recipient, Identity, Offset, Bytes,
         Writable, Attempted, Presentation);
       if not Attempted then
-         -- No kernel creation was attempted: this new pin has no readers.
          Intel_GPU_Buffer_Handles.Return_Reference
            (Buffers, Object.Backing_Reference, True, Returned);
          if Returned then
@@ -74,16 +100,12 @@ package body Intel_GPU_Buffer_Views is
       Presentation : Boolean := False) is
    begin
       if Object.Current /= Empty then return; end if;
-      -- Enforce the allocation hold here too: trusted callers may bypass the
-      -- request-level map table. No pin or kernel grant exists on rejection.
       if Writable and then Intel_GPU_Buffer_Handles.Writes_Excluded
         (Buffers, Session, ID)
       then Object.Current := Retired; return; end if;
       Intel_GPU_Buffer_Handles.Retain_Backing
         (Buffers, Session, ID, Object.Backing_Reference, Object.Pinned);
       if not Object.Pinned then Object.Current := Failed; return; end if;
-      -- Acquire the lifetime reference BEFORE exposing any grant. Creation
-      -- failure may be ambiguous: retain rather than guess that no alias lives.
       Share_Pinned (Object, Buffers, Recipient, Identity, Offset, Bytes,
                     Writable, Presentation);
    end Share;
@@ -123,11 +145,33 @@ package body Intel_GPU_Buffer_Views is
       then Retire (Object); end if;
    end Share_Completed;
 
+   function Mappings_Cleared (Object : View) return Boolean is
+      Desc : MO.Description;
+   begin
+      if not MO.Valid (Object.Mem) then
+         return True;
+      end if;
+      if MO.Describe (Object.Mem, MA.Counts_View, Desc) /= MA.Done then
+         return False;
+      end if;
+      return Shift_Right (Desc.Value, MA.Half_Bits) = 0;
+   end Mappings_Cleared;
+
+   procedure Close_Object (Object : in out View) is
+      Ignored : Boolean;
+   begin
+      if MO.Valid (Object.Mem) then
+         Ignored := MO.Close (Object.Mem);
+         Object.Mem := MO.No_Memory;
+      end if;
+   end Close_Object;
+
    procedure Poll_Retirement (Object : in out View) is
    begin
       if Object.Current = Retiring and then not Object.Pinned and then
-         Grants.Retirement_Confirmed (Object.Reference)
+         Mappings_Cleared (Object)
       then
+         Close_Object (Object);
          Object.Current := Retired;
       end if;
    end Poll_Retirement;
@@ -138,8 +182,9 @@ package body Intel_GPU_Buffer_Views is
       Accepted : Boolean;
    begin
       if Object.Current = Retiring and then Object.Pinned and then
-        Grants.Retirement_Confirmed (Object.Reference)
+        Mappings_Cleared (Object)
       then
+         Close_Object (Object);
          Intel_GPU_Buffer_Handles.Return_Reference
            (Buffers, Object.Backing_Reference, References_Retired => True,
             Accepted => Accepted);
@@ -158,21 +203,24 @@ package body Intel_GPU_Buffer_Views is
    begin
       Accepted := Object.Current = Retired and then not Object.Pinned;
       if Accepted then
+         Close_Object (Object);
+         Object.Writable := False;
+         Object.Presentation := False;
          Object.Current := Empty;
-         -- The previous reference is no longer published and Share replaces it.
       end if;
    end Recycle;
 
    procedure Retire (Object : in out View) is
-      Accepted : Boolean;
+      Result : MA.Outcome;
    begin
       if Object.Current = Shared then
-         -- Stop publishing the reference even if revocation is uncertain.
          Object.Current := Retiring;
-         Grants.Revoke (Object.Reference, Accepted);
-         if not Accepted then
-            Object.Current := Failed;
-            return;
+         if MO.Valid (Object.Mem) then
+            Result := MO.Revoke (Object.Mem);
+            if Result /= MA.Done and then Result /= MA.Ended then
+               Object.Current := Failed;
+               return;
+            end if;
          end if;
       end if;
       Poll_Retirement (Object);

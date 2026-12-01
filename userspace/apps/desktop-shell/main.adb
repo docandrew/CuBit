@@ -17,7 +17,7 @@ with Startup;
 --  is used here.
 pragma Unreferenced (Startup);
 with UI_Desktop_Service;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Desktop_Protocol;
 with CuBit.Desktop_Messages;
 with CuBit.Deadlines;
@@ -58,7 +58,7 @@ procedure main is
    bufferH   : constant Natural := 176;
    bufferPitch : constant Natural := bufferW * 4;
    bufferAddr : System.Address := System.Null_Address;
-   bufferGrant : CuBit.Memory_Grants.Grant_Reference;
+   bufferLoan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    lastEvent : Unsigned_64 := 0;
    compact   : Boolean := False;
    running   : Boolean := True;
@@ -143,40 +143,29 @@ procedure main is
    end drawPixelTest;
 
    procedure attachPixelBuffer is
-      raw : Unsigned_64;
       pages : constant Unsigned_64 :=
          (Unsigned_64 (bufferPitch * bufferH) + 4095) / 4096;
       grantOk : Boolean;
       reply : Message;
    begin
-      raw := CuBit.Process_Calls.Grow_Heap (pages * 4096 + 4096);
-      if raw = Unsigned_64'Last then
+      CuBit.Memory_Loans.Create_Mapped (pages, bufferLoan, grantOk);
+      if not grantOk then
          debugPrint ("desktop-shell: pixel buffer alloc failed" & LF);
          return;
       end if;
 
-      bufferAddr := To_Address (Integer_Address (alignUpPage (raw)));
+      bufferAddr := bufferLoan.Base;
       drawPixelTest (0);
-
-      CuBit.Memory_Grants.Create_Via_Capability
-        (slot      => UI_Desktop_Service.Endpoint,
-         localAddr => bufferAddr,
-         numPages  => Natural (pages),
-         readWrite => False,
-         reference => bufferGrant,
-         success   => grantOk);
-      if not grantOk then
-         debugPrint ("desktop-shell: pixel grant failed" & LF);
-         return;
-      end if;
 
       reply := CuBit.Desktop_Messages.From_Wire
         (CuBit.Desktop_Protocol.Encode_Attachment
            ((CuBit.Desktop_Protocol.Live_Surface_Name (windowId),
-             bufferGrant,
+             1,
              (CuBit.Desktop_Protocol.Positive_Extent (bufferW),
               CuBit.Desktop_Protocol.Positive_Extent (bufferH), bufferPitch))));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := CuBit.Memory_Loans.Call_Lending
+        (UI_Desktop_Service.Endpoint, reply, bufferLoan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       if reply.words (0) /= 0 then
          debugPrint ("desktop-shell: pixel attach failed" & LF);
       else

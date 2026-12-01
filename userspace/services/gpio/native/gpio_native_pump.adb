@@ -15,10 +15,15 @@ package body GPIO_Native_Pump is
    use type M.Protocol_Flags, M.IPC_Flags, I.Tick;
    Counts : Statistics;
    Notices : GPIO_IRQ_Notices.State;
+   Parent_IRQ : CuBit.Device_Interrupts.Receiver := CuBit.Device_Interrupts.No_Receiver;
    procedure Configure_Parent (Present : Boolean; Accepted : out Boolean) is
    begin
       GPIO_IRQ_Notices.Configure (Notices, Present, Accepted);
    end Configure_Parent;
+   procedure Bind_Parent_Interrupt (Line : CuBit.Handles.Interrupt) is
+   begin
+      Parent_IRQ := CuBit.Device_Interrupts.Open (Line);
+   end Bind_Parent_Interrupt;
    function Events_Available return Boolean is
      (GPIO_IRQ_Notices.Parent_Present (Notices));
    procedure Take_Parent_Notice (Pending : out Boolean) is
@@ -48,14 +53,19 @@ package body GPIO_Native_Pump is
       Event : M.Message;
       Publisher : M.Process_ID;
       Action : EP.Action := EP.Ignore;
-      Noted : Boolean;
+      Noted : Boolean := False;
+      IRQ_Noted : Boolean := False;
       Setup, Cleanup : I.Tick;
    begin
-      Found := M.Poll_Event (Event, Publisher); if not Found then return; end if;
+      if CuBit.Device_Interrupts.Poll (Parent_IRQ) /= 0 then
+         GPIO_IRQ_Notices.Note (Notices, M.No_Process, True, True, IRQ_Noted);
+      end if;
+      Found := M.Poll_Event (Event, Publisher);
+      if not Found then
+         Found := IRQ_Noted;
+         return;
+      end if;
       Increment (Counts.Events);
-      GPIO_IRQ_Notices.Note (Notices, Publisher, CuBit.Device_Interrupts.Is_Doorbell (Event),
-         Event.tag.protocol = 0 and then Event.tag.ipc = M.No_IPC_Flags and then Event.tag.reserved = 0, Noted);
-      if Noted then return; end if;
       if Event.tag.protocol = 0 and then Event.tag.ipc = M.No_IPC_Flags and then Event.tag.reserved = 0 then
          Action := EP.Classify (Publisher, Event.tag.label, Event.tag.length,
             Event.words (0), Event.words (1), Event.words (2));

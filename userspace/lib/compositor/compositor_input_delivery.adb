@@ -10,18 +10,18 @@ package body Compositor_Input_Delivery with SPARK_Mode is
    end Retire;
 
    procedure Deliver
-     (S : in out State; Owner : W.Identity; Grant : GR.Reference;
+     (S : in out State; Owner : W.Identity; Loan_Id : W.Word;
       Payload : W.Snapshot_Words; Result : out Outcome)
    is
       Mapping : W.Word;
       Acquired, Written : Boolean;
    begin
       if S.Held then Result := Busy; return; end if;
-      Acquire (Owner, Grant, Mapping, Acquired);
+      Acquire (Owner, Loan_Id, Mapping, Acquired);
       if not Acquired then Result := Acquisition_Failed; return; end if;
       -- Remember ownership before invoking the writer, even for an invalid
       -- null mapping returned by the boundary. Such a loan still needs return.
-      S.Loan := Grant;
+      S.Loan := Loan_Id;
       S.Held := True;
       Written := False;
       if Mapping /= 0 then Write (Mapping, Payload, Written); end if;

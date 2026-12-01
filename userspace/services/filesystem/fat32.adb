@@ -192,10 +192,11 @@ package body Fat32 is
       end if;
       Msg.tag := (label => (if Write then OP_WRITE_BLOCKS else OP_READ_BLOCKS), length => 4,
                   protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => V.Device.firstBlock + Block, 1 => V.Device.grant.slot,
-                    2 => Blocks, 3 => V.Device.grant.generation];
+      Msg.words := [0 => V.Device.firstBlock + Block, 1 => 0,
+                    2 => Blocks, 3 => 0];
       Requests_Total := Requests_Total + 1;
-      Ignore := capCall (V.Device.endpoint, Msg, CuBit.Messages.Wait_Forever);
+      Ignore := CuBit.Memory_Loans.Call_Lending
+        (V.Device.endpoint, Msg, V.Device.loan, Writable => not Write);
       OK := Msg.tag.label = REPLY_OK and then Msg.tag.length = 1 and then Msg.tag.protocol = 0
         and then Msg.tag.reserved = 0 and then Msg.words (0) = Blocks * Block_Bytes;
    end Device_Call;
@@ -2665,7 +2666,7 @@ package body Fat32 is
      (V          : out Volume;
       Endpoint   : CuBit.Handles.Endpoint;
       Key        : Unsigned_64;
-      Grant      : CuBit.Memory_Grants.Grant_Reference;
+      Loan       : CuBit.Memory_Loans.Buffer;
       Buffer     : System.Address;
       Buffer_Bytes : Unsigned_32;
       Window     : Volume_Window;
@@ -2711,7 +2712,7 @@ package body Fat32 is
          end if;
          Description.blockCount := Window.Blocks;
       end if;
-      Candidate.Device := (endpoint => Endpoint, volumeKey => Key, grant => Grant, grantBuffer => Buffer,
+      Candidate.Device := (endpoint => Endpoint, volumeKey => Key, loan => Loan, grantBuffer => Buffer,
                            grantBytes => Buffer_Bytes, firstBlock => Window.First,
                            description => Description);
       --  The boot sector, through one device block.

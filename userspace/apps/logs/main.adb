@@ -8,8 +8,9 @@ with CuBit.Log_Protocol;
 with CuBit.Log_Records;
 with CuBit.Log_Sources;
 with CuBit.Log_Sources.Texts;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Process_Observer;
 with CuBit.Desktop_Protocol;
 with CuBit.UI; use CuBit.UI;
@@ -78,19 +79,30 @@ procedure Main is
    begin
       loop
          declare
-            Loan : CuBit.Memory_Grants.Grant_Reference;
-            Lent, Revoked : Boolean;
+            package HIPC renames CuBit.Handles.IPC;
+            package MO renames CuBit.Handles.Memory_Objects;
+            use type MO.ABI.Outcome;
+            Loan_Mem : MO.Memory := MO.No_Memory;
+            Wrap_Res : MO.ABI.Outcome;
             Request : Message := NULL_MESSAGE;
+            Call_Res : HIPC.Call_Result;
             Reply_Tag : MessageTag;
+            Closed : Boolean;
+            pragma Unreferenced (Closed);
          begin
-            CuBit.Memory_Grants.Create_Via_Capability (Startup.Process_Observer, Page'Address, 1, True, Loan, Lent);
-            if not Lent then return; end if;
+            Wrap_Res := MO.Wrap_Owned
+              (MO.Own_Process, Page'Address, 1, True, Loan_Mem, Grant => True);
+            if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Loan_Mem) then return; end if;
             Request.tag := (label => PO.List_Label, length => PO.Paged_Request_Words, protocol => 0, ipc => <>,
                             reserved => 0);
-            Request.words (0) := CuBit.Grant_References.Encode (Loan);
+            Request.words (0) := 1;
             Request.words (PO.First_Record_Word) := Unsigned_64 (First);
-            Reply_Tag := capCall (Startup.Process_Observer, Request, CuBit.Messages.Wait_Forever);
-            CuBit.Memory_Grants.Revoke (Loan, Revoked);
+            Call_Res := HIPC.Call_With
+              (Startup.Process_Observer, Request, CuBit.Messages.Wait_Forever,
+               [1 => HIPC.Copied (MO.Copy (Loan_Mem, CuBit.Handles.Read_Write))], Capacity => 0);
+            Reply_Tag := Call_Res.Tag;
+            Wrap_Res := MO.Revoke (Loan_Mem);
+            Closed := MO.Close (Loan_Mem);
             if Reply_Tag.label /= Unsigned_32 (PO.Status'Enum_Rep (PO.OK)) then return; end if;
             Written := Natural (Unsigned_64'Min (Request.words (Written_Word), PO.Page_Records));
             Total := Request.words (Total_Word);

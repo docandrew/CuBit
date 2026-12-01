@@ -25,7 +25,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with System;
 with CuBit.Child_Exits;
 with CuBit.Kernel_ABI;
 
@@ -41,10 +40,16 @@ package CuBit.Process_Calls with Preelaborate is
    Success : constant Exit_Code := 0;
    Failure : constant Exit_Code := 1;
 
-   --  End this process, every thread of it, with Code. Nothing is flushed
-   --  first: a program that logs flushes its log itself.
+   --  Optional flush hook invoked once before Exit_Process terminates the
+   --  process (registered by CuBit.Console_Route so final log lines drain
+   --  before CAP_MEMORY rings are reclaimed at exit).
+   type Exit_Hook is access procedure;
+   procedure Register_Exit_Hook (Hook : Exit_Hook);
+
+   --  End this process, every thread of it, with Code. Runs the registered
+   --  exit hook (if any) once before entering the kernel.
    procedure Exit_Process (Code : Exit_Code := Success)
-   with No_Return, Inline_Always;
+   with No_Return;
 
    --  A count (failures, say) as an exit code, as the kernel reduces it.
    function Code_Of (Count : Unsigned_64) return Exit_Code is
@@ -60,26 +65,12 @@ package CuBit.Process_Calls with Preelaborate is
    --  Grow_Heap's refusal.
    Heap_Refused : constant Unsigned_64 := CuBit.Kernel_ABI.Failed;
 
-   --  Move the heap's break up by Bytes (rounded up to pages, zero-filled):
-   --  the old break, which is where the new bytes start, or Heap_Refused
-   --  (the quota, or the next region in the address space). Bytes = 0
-   --  reads the break.
-   function Grow_Heap (Bytes : Unsigned_64) return Unsigned_64
-   with Inline_Always;
+   --  Allocate a committed owned region of Bytes (rounded up to pages,
+   --  zero-filled): the page-aligned base, or Heap_Refused.
+   function Grow_Heap (Bytes : Unsigned_64) return Unsigned_64;
 
-   ---------------------------------------------------------------------------
-   --  The kernel console
-   ---------------------------------------------------------------------------
-
-   --  Write Length bytes at Text to the kernel console (the serial line
-   --  and boot log), bypassing logstore: the number written, or zero when
-   --  the kernel cannot read the range. For probes and early start-up;
-   --  programs log through CuBit.Logging.
-   function Write_Console (Text : System.Address; Length : Unsigned_64)
-     return Unsigned_64
-   with Inline_Always;
-
-   procedure Write_Console (Text : String) with Inline_Always;
+   --  SYSCALL_WRITE / Write_Console removed in S4b.3 (use CuBit.Console_Route /
+   --  CuBit.Logging, or CuBit.Handles.Control.Probe_Request on probe kernels).
 
    ---------------------------------------------------------------------------
    --  Threads

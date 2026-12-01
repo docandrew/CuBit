@@ -27,6 +27,10 @@ with W9_Kill_Inflight;
 with W9_Kill_Inflight.Broken;
 with W10_Pending_Close;
 with W10_Pending_Close.Broken;
+with W11_Sibling_Map;
+with W11_Sibling_Map.Broken;
+with W12_Kill_Mapping;
+with W12_Kill_Mapping.Broken;
 
 procedure Main is
    Failures : Natural := 0;
@@ -217,6 +221,68 @@ procedure Main is
    procedure Check_W10 is new Check ("W10 a recorded close vs kill and teardown", False, W10C);
    procedure Check_W10a is new Check ("W10 broken (a): no record (orphaned)", True, W10Ba);
    procedure Check_W10b is new Check ("W10 broken (b): the record cleared later (ended twice)", True, W10Bb);
+   package W11 renames W11_Sibling_Map;
+   function W11_Safe (S : W11.State) return Boolean is (W11.Invariant (S));
+   package W11C is new Explorer
+     (W11.State, W11.Step, W11.Initial, W11.Enabled, W11.Apply, W11_Safe, W11.Settled_Ok);
+   procedure Check_W11 is new Check ("W11 sibling Map, Unmap and a reused record", False, W11C);
+   generic
+      V : W11.Broken.Variant;
+      Name : String;
+   procedure Check_W11_Broken;
+   procedure Check_W11_Broken is
+      function On is new W11.Broken.Enabled (V);
+      procedure Go is new W11.Broken.Apply (V);
+      function Ok (S : W11.State) return Boolean is (W11.Settled_Ok (S));
+      package E is new Explorer (W11.State, W11.Step, W11.Initial, On, Go, W11.Safe, Ok);
+      procedure Run is new Check (Name, True, E);
+   begin
+      Run;
+   end Check_W11_Broken;
+   procedure Check_W11a is new Check_W11_Broken
+     (W11.Broken.Late_Clear, "W11 broken (a): the slot cleared after the Detach hold");
+   procedure Check_W11b is new Check_W11_Broken
+     (W11.Broken.Uncovered, "W11 broken (b): freed before a covering round");
+   procedure Check_W11c is new Check_W11_Broken
+     (W11.Broken.No_Life_Check, "W11 broken (c): Map_Done without the life check");
+   procedure Check_W11d is new Check_W11_Broken
+     (W11.Broken.Double_Cancel, "W11 broken (d): Unbound cancelled without a claim");
+   procedure Check_W11e is new Check_W11_Broken
+     (W11.Broken.Rollback_Reuse, "W11 broken (e): the rollback after slot reuse");
+   procedure Check_W11f is new Check_W11_Broken
+     (W11.Broken.Record_First, "W11 broken (f): the chunk recorded before its tables");
+   procedure Check_W11g is new Check_W11_Broken
+     (W11.Broken.Keep_Installing, "W11 broken (g): Detach leaves Installing");
+   package W12 renames W12_Kill_Mapping;
+   function W12_Safe (S : W12.State) return Boolean is (W12.Invariant (S));
+   package W12C is new Explorer
+     (W12.State, W12.Step, W12.Initial, W12.Enabled, W12.Apply, W12_Safe, W12.Settled_Ok);
+   procedure Check_W12 is new Check ("W12 kill at every window of a map's life, then the exit", False, W12C);
+   generic
+      V : W12.Broken.Variant;
+      Name : String;
+   procedure Check_W12_Broken;
+   procedure Check_W12_Broken is
+      function On is new W12.Broken.Enabled (V);
+      procedure Go is new W12.Broken.Apply (V);
+      function Ok (S : W12.State) return Boolean is (W12.Settled_Ok (S));
+      package E is new Explorer (W12.State, W12.Step, W12.Initial, On, Go, W12.Safe, Ok);
+      procedure Run is new Check (Name, True, E);
+   begin
+      Run;
+   end Check_W12_Broken;
+   procedure Check_W12a is new Check_W12_Broken
+     (W12.Broken.Table_Walk, "W12 broken (a): the takeover walks the handles (a killed Unmap missed)");
+   procedure Check_W12b is new Check_W12_Broken
+     (W12.Broken.Tables_First, "W12 broken (b): step 2m after page-table teardown");
+   procedure Check_W12c is new Check_W12_Broken
+     (W12.Broken.No_Claim, "W12 broken (c): the takeover leaves Unbound");
+   procedure Check_W12d is new Check_W12_Broken
+     (W12.Broken.Split_Reserve, "W12 broken (d): Reserve and its record in two stretches");
+   procedure Check_W12e is new Check_W12_Broken
+     (W12.Broken.Early_Finalize, "W12 broken (e): step 2m finalizes before its round");
+   procedure Check_W12f is new Check_W12_Broken
+     (W12.Broken.Account_First, "W12 broken (f): the account closes before step 2m");
 begin
    Check_W1;
    Check_W1B;
@@ -251,6 +317,21 @@ begin
    Check_W10;
    Check_W10a;
    Check_W10b;
+   Check_W11;
+   Check_W11a;
+   Check_W11b;
+   Check_W11c;
+   Check_W11d;
+   Check_W11e;
+   Check_W11f;
+   Check_W11g;
+   Check_W12;
+   Check_W12a;
+   Check_W12b;
+   Check_W12c;
+   Check_W12d;
+   Check_W12e;
+   Check_W12f;
    if Failures = 0 then
       Put_Line ("memory-object-windows: PASS");
    else

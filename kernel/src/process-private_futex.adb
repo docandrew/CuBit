@@ -3,7 +3,6 @@ with Notification_ABI;
 with PerCPUData;
 with Readiness_Publication;
 with User_Page_Walk;
-with Process.IPC;
 with Process.User_Memory;
 with Process.Wait_Timers;
 
@@ -113,10 +112,6 @@ package body Process.Private_Futex is
             woken := woken + Unsigned_64 (n);
             exit when n < want;
         end loop;
-        -- The word may be the process's wake word (IPC-010 option B).
-        if woken < count and then IPC.noteWakeWord (pid, address, sync => sync and then woken = 0) then
-            woken := woken + 1;
-        end if;
         return woken;
     end wake;
 

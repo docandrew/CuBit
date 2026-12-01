@@ -1,9 +1,7 @@
 with System.Storage_Elements; use System.Storage_Elements;
-with CuBit.Async_Requests;
 with CuBit.Filesystem_Queues;
 with CuBit.Filesystems;
 with CuBit.Monotonic;
-with CuBit.UI.App;
 with CuBit.UI.Clipboard;
 
 package body Text_Host_Native is
@@ -62,21 +60,12 @@ package body Text_Host_Native is
 
    procedure Arm_Wake (H : in out Host) is
       Accepted : Boolean;
+      pragma Unreferenced (Accepted);
    begin
-      if Waiting (H) and then not FS.Wake_Armed (H.Session) then
-         H.Wake_Token := (if H.Wake_Token = 0 then CuBit.UI.App.APPLICATION_TOKEN_FIRST else H.Wake_Token + 1);
-         FS.Arm_Wake (H.Session, CuBit.Async_Requests.Token (H.Wake_Token), Accepted);
+      if Waiting (H) then
+         FS.Arm_Wake (H.Session, Accepted);
       end if;
    end Arm_Wake;
-
-   procedure Complete (H : in out Host; Receipt : CuBit.Messages.CompletionEntry; Consumed : out Boolean) is
-      Woken : Boolean;
-   begin
-      Consumed := False;
-      if FS.Is_Open (H.Session) then
-         FS.Complete_Wake (H.Session, Receipt, Consumed, Woken);
-      end if;
-   end Complete;
 
    --  Copies between private memory and the shared arena (copy first;
    --  what the service wrote is only data).

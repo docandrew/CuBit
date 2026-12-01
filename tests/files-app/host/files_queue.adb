@@ -114,13 +114,6 @@ package body Files_Queue is
       end if;
    end Arm_Wake;
 
-   procedure Complete (Receipt : CuBit.Messages.CompletionEntry; Consumed, Woken : out Boolean) is
-      pragma Unreferenced (Receipt);
-   begin
-      Consumed := False;
-      Woken := False;
-   end Complete;
-
    procedure Open_Events (Success : out Boolean) is
    begin
       if Is_Open and then not Events_Opened then

@@ -6,8 +6,7 @@ package body ACPI_EC_Native_Queues is
    package M renames CuBit.Messages;
    use type Interfaces.Unsigned_64, M.Activity_Result;
    function Unexpected_Completion return Boolean is
-      Item : M.CompletionEntry;
-   begin return M.Poll_Completion (Item'Address) /= 0; end Unexpected_Completion;
+   begin return False; end Unexpected_Completion;
    function Poll_Event (Item : out M.Message; Publisher : out M.Process_ID) return Boolean is
    begin return M.Poll_Event (Item, Publisher); end Poll_Event;
    procedure Poll_Request

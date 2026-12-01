@@ -5,14 +5,14 @@ package body Compositor_Input_Protocol with SPARK_Mode is
    use type Interfaces.Unsigned_16;
    use type Interfaces.Unsigned_32;
    function Encode (Value : Request) return DP.Wire_Message is
-     (Label, 4, 0, 0, [Value.Surface, Value.After, GR.Encode (Value.Grant), Value.Identity]);
+     (Label, 4, 0, 0, [Value.Surface, Value.After, 0, Value.Identity]);
    function Decode (Wire : DP.Wire_Message) return Request_Decoding is
    begin
       if Wire.Label /= Label or else Wire.Length /= 4 or else Wire.Flags /= 0
         or else Wire.Reserved /= 0 or else Wire.Words (0) = 0
-        or else Wire.Words (3) = 0 or else not GR.Valid_Wire (Wire.Words (2))
+        or else Wire.Words (2) /= 0 or else Wire.Words (3) = 0
       then return (Accepted => False); end if;
-      return (True, (Wire.Words (0), Wire.Words (1), GR.Decode (Wire.Words (2)), Wire.Words (3)));
+      return (True, (Wire.Words (0), Wire.Words (1), Wire.Words (3)));
    end Decode;
    function Encode (Value : Receipt) return DP.Wire_Message is
      (if Value.Status = DP.Success then

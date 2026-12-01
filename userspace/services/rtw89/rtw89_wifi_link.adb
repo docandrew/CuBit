@@ -8,31 +8,31 @@ with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with Startup;
 
 package body RTW89_Wifi_Link is
    package NL renames CuBit.Net_Link;
    package WS renames CuBit.Wifi_Scan;
    package Ring renames CuBit.Wifi_Driver.Rings;
+   package HIPC renames CuBit.Handles.IPC;
+   package N renames CuBit.Handles.Notifications;
    use type System.Address;
 
    REPLY_OK : constant Unsigned_32 := 16#F000#;
-   ONE_WAY  : constant := 1;
-   --  The Command_Wait's completion token (RTW89_Link uses its own).
-   Wait_Token : constant Unsigned_64 := 16#5749_4649#;   --  "WIFI"
    --  wifi.svc answers Attach at once: a missed deadline means it is gone.
    Attach_Deadline_MS : constant Unsigned_64 := 2_000;
 
    Service    : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+   Wifi_Waker : N.Waker := N.No_Waker;
    Handle     : Unsigned_64 := 0;
    Grant_Base : System.Address := System.Null_Address;
    Scan_Generation : NL.Generation := NL.Never_Reported;
    Receiving_Out : Ring.Producer := Ring.New_Producer;    --  our frames to wifi.svc
    Sending_In    : Ring.Consumer := Ring.New_Consumer;    --  wifi.svc's frames to us
-   Parked  : Boolean := False;
-   Pending : Pending_Command;
    Counted : Statistics;
 
    function Is_Attached return Boolean is (Grant_Base /= System.Null_Address);
@@ -62,14 +62,11 @@ package body RTW89_Wifi_Link is
    end Load;
 
    procedure Ring_Doorbell is
-      Ignore : Boolean;
+      Ignore : Unsigned_64;
    begin
-      Ignore := capSubmit
-        (Service,
-         (tag => (label => D.Label (D.Receive_Doorbell), length => 1, protocol => ONE_WAY, ipc => <>,
-                  reserved => 0),
-          authorityTag => 0, words => [Handle, 0, 0, 0]),
-         NO_COMPLETION_TOKEN);
+      if N.Valid (Wifi_Waker) then
+         Ignore := N.Wake (Wifi_Waker);
+      end if;
    end Ring_Doorbell;
 
    procedure Attach (Address : NL.Hardware_Address; Status : out Attach_Status) is
@@ -77,8 +74,17 @@ package body RTW89_Wifi_Link is
         (tag => (label => D.Label (D.Attach), length => 1, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0, words => [NL.Address_Word (Address), 0, 0, 0]);
       Answer : MessageTag;
-      Grant : CuBit.Memory_Grants.Grant_Reference;
+      Own_Waker : N.Waker := N.No_Waker;
+      Waker_Out : N.ABI.Outcome;
+      Result    : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      use type N.ABI.Outcome;
+      Wifi_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      Mem_Carried : HIPC.Carried;
+      Has_Mem : Boolean := False;
       Mapped : System.Address;
+      Mapped_Bytes : Unsigned_64;
       OK : Boolean;
    begin
       if not Startup.Wifi.Present then
@@ -86,24 +92,68 @@ package body RTW89_Wifi_Link is
          return;
       end if;
       Service := Startup.Wifi.Value;
-      Answer := capCall (Service, Call, Deadline_After (Attach_Deadline_MS));
-      if Answer.label /= REPLY_OK or else Call.words (0) not in D.Handle
-        or else not CuBit.Grant_References.Valid_Wire (Call.words (1))
-      then
+      Waker_Out := N.Mint_Thread_Waker (Badge => 4, Grant => False, Result => Own_Waker);
+      if Waker_Out = N.ABI.Ok then
+         Result := HIPC.Call_With
+           (Service, Call, Deadline_After (Attach_Deadline_MS),
+            [1 => HIPC.Moved (Own_Waker)], Capacity => 2);
+         if not Result.Sent_Taken then
+            Ignore_Close := N.Close (Own_Waker);
+         end if;
+      else
+         Result := HIPC.Call_With
+           (Service, Call, Deadline_After (Attach_Deadline_MS),
+            HIPC.Sent_Handles'(1 .. 0 => <>), Capacity => 2);
+      end if;
+      Answer := (if Result.Answered then Result.Tag else NULL_TAG);
+      if Answer.label /= REPLY_OK or else Call.words (0) not in D.Handle then
+         for K in 1 .. Result.Received.Count loop
+            declare
+               Ignored : constant HIPC.Close_Result :=
+                 HIPC.Close (HIPC.Carried_At (Result.Received, K));
+               pragma Unreferenced (Ignored);
+            begin
+               null;
+            end;
+         end loop;
          Status := Refused;
          return;
       end if;
+      for K in 1 .. Result.Received.Count loop
+         declare
+            Carried : constant HIPC.Carried := HIPC.Carried_At (Result.Received, K);
+            Taken : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if Taken.OK and then not N.Valid (Wifi_Waker) then
+               Wifi_Waker := Taken.Value;
+            elsif not Has_Mem then
+               Mem_Carried := Carried;
+               Has_Mem := True;
+            else
+               declare
+                  Ignored : constant HIPC.Close_Result := HIPC.Close (Carried);
+                  pragma Unreferenced (Ignored);
+               begin
+                  null;
+               end;
+            end if;
+         end;
+      end loop;
+      if not Has_Mem then
+         Status := Grant_Refused;
+         return;
+      end if;
       Handle := Call.words (0);
-      Grant := CuBit.Grant_References.Decode (Call.words (1));
-      CuBit.Memory_Grants.Acquire_Via_Capability
-        (Service, Grant, 0, D.Grant_Bytes, CuBit.Memory_Grants.Write_Access, Mapped, OK);
+      CuBit.Memory_Loans.Map_Carried
+        (Mem_Carried, D.Grant_Bytes, Writable => True,
+         Mem => Wifi_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => OK);
       if not OK then
          Status := Grant_Refused;
          return;
       end if;
+      pragma Unreferenced (Wifi_Mem);
       Grant_Base := Mapped;
       Status := Attached;
-      Park;
    end Attach;
 
    procedure Publish (Result : WS.Scan_Result) is
@@ -196,49 +246,33 @@ package body RTW89_Wifi_Link is
       Store (D.Transmit_Header_At + D.Consumed_At, Unsigned_32 (Sending_In.Consumed));
    end Next_Frame;
 
-   function Take (Entry_Found : CompletionEntry) return Boolean is
-   begin
-      if Entry_Found.token /= Wait_Token then
-         return False;
-      end if;
-      Parked := False;
-      if Entry_Found.status = COMPLETION_OK and then D.Is_Command (Entry_Found.msg.tag.label) then
-         Pending := (Present => True, Label => Entry_Found.msg.tag.label, Words => Entry_Found.msg.words);
-      end if;
-      return True;
-   end Take;
-
-   procedure Park is
-   begin
-      if not Is_Attached or else Parked or else Pending.Present then
-         return;
-      end if;
-      Parked := capSubmit
-        (Service,
-         (tag => (label => D.Label (D.Command_Wait), length => 1, protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0, words => [Handle, 0, 0, 0]),
-         Wait_Token);
-   end Park;
-
    function Next_Command return Pending_Command is
-      C : constant Pending_Command := Pending;
+      M : Message :=
+        (tag => (label => D.Label (D.Command_Wait), length => 1, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0, words => [Handle, 0, 0, 0]);
+      Answer : MessageTag;
    begin
-      Pending := (others => <>);
-      return C;
+      if not Is_Attached then
+         return (others => <>);
+      end if;
+      Answer := capCall (Service, M, Deadline_After (Attach_Deadline_MS));
+      if D.Is_Command (Answer.label) then
+         return (Present => True, Label => Answer.label, Words => M.words);
+      end if;
+      return (others => <>);
    end Next_Command;
 
    procedure Done (Label : Unsigned_32; Result : D.Outcome) is
-      Ignore : Boolean;
+      M : Message :=
+        (tag => (label => D.Label (D.Command_Done), length => 3, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words => [Handle, Unsigned_64 (Label), Unsigned_64 (D.Outcome'Enum_Rep (Result)), 0]);
+      Ignore : MessageTag;
    begin
       if not Is_Attached then
          return;
       end if;
-      Ignore := capSubmit
-        (Service,
-         (tag => (label => D.Label (D.Command_Done), length => 3, protocol => ONE_WAY, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words => [Handle, Unsigned_64 (Label), Unsigned_64 (D.Outcome'Enum_Rep (Result)), 0]),
-         NO_COMPLETION_TOKEN);
+      Ignore := capCall (Service, M, Deadline_After (Attach_Deadline_MS));
    end Done;
 
    function Counts return Statistics is (Counted);

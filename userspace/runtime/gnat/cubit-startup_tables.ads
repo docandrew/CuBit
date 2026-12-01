@@ -106,13 +106,15 @@ package CuBit.Startup_Tables with Pure, SPARK_Mode is
    type Capability_Kind is
      (Endpoint, Notification, Framebuffer, Render, Network, Device_Memory,
       IO_Ports, Interrupt, DMA, Scheduling, Process, Resource, Firmware_Snapshot,
-      ACPI_Hardware, Publication, Platform_Power, Trace, Test_Console, VM_Create);
+      ACPI_Hardware, Publication, Platform_Power, Trace, Test_Console, VM_Create,
+      Endpoint_Recv, Memory);
    for Capability_Kind use
      (Endpoint => 1, Notification => 2, Framebuffer => 3, Render => 4,
       Network => 5, Device_Memory => 6, IO_Ports => 7, Interrupt => 8,
       DMA => 9, Scheduling => 10, Process => 11, Resource => 12,
       Firmware_Snapshot => 13, ACPI_Hardware => 14, Publication => 15,
-      Platform_Power => 16, Trace => 17, Test_Console => 18, VM_Create => 19);
+      Platform_Power => 16, Trace => 17, Test_Console => 18, VM_Create => 19,
+      Endpoint_Recv => 20, Memory => 21);
 
    --  A required capability the launcher cannot obtain fails the launch; an
    --  optional one is recorded Absent and the program runs without it.
@@ -203,9 +205,11 @@ package CuBit.Startup_Tables with Pure, SPARK_Mode is
    --  manifest may not declare them.
    Self_Text         : constant String := "self";
    Self_Process_Text : constant String := "self-process";
+   Self_Recv_Text    : constant String := "self-recv";
 
    function Reserved_Name (Item : Name) return Boolean is
-     (Item = To_Name (Self_Text) or else Item = To_Name (Self_Process_Text));
+     (Item = To_Name (Self_Text) or else Item = To_Name (Self_Process_Text)
+      or else Item = To_Name (Self_Recv_Text));
 
    ---------------------------------------------------------------------------
    --  Tables

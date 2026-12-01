@@ -6,29 +6,15 @@
 # include this file, and so do Rust programs without std. Nothing else
 # defines _start; tools/check_declarations.py refuses any other copy.
 #
-# The kernel starts the main thread at _start with RSP at the top of an
-# empty stack (no return address) and RDI = the length of its launch
-# block, mapped read-only at a fixed address (docs/process-arguments.md).
-# The block may end with the startup table and a trailer (u64 table bytes,
-# u64 magic; CuBit.Launch_Envelopes). This code keeps:
-#   __cubit_launch_block_length      the whole block's length: the startup
-#                                    table (CuBit.Launch_Block,
-#                                    cubit::startup::Table::from_start);
-#   __cubit_launch_arguments_length  its payload's (the block less the
-#                                    padded table and trailer): the launch
-#                                    arguments (Ada.Command_Line, the
-#                                    launch-configuration readers).
-# Both live in initialized data, so start code that clears BSS afterwards
-# keeps them. Dropping the length (config-storage's hand-written start,
-# CAP-003 R3) left every startup entry absent.
-#
-# Then it runs the program's startup check, __cubit_startup_check, when the
-# program defines one (weak: absent means none), and calls the language's
-# start with RDI = the initial stack pointer
-# and RSI = the payload's length, RBP = 0 (end of the frame chain), RSP
-# 16-byte aligned at the call and the direction flag clear:
-#   __cubit_language_start (initial_stack, payload_length), which never
-#   returns.
+# Boot modules (devmgr) enter with RDI = launch block length, RSI = 0
+# (mapped read-only by the kernel at CUBIT_LAUNCH_BLOCK_ADDRESS).
+# Spawned children (IPC revision 2, M3) enter with RDI = 0 and RSI =
+# child's own self-recv handle: _start receives Batch 0 (Envelope_Label,
+# 0x1321) carrying a read-only CAP_MEMORY handle for the launch envelope,
+# maps and adopts it, stores its VA in __cubit_launch_block_address and
+# its byte length in __cubit_launch_block_length, and ACKs the launcher.
+# Any pre-bootstrap one-way messages arriving before Envelope_Label are
+# queued in __cubit_bootstrap_deferred_* for CuBit.Bootstrap_Client.
 #
 # The constants below are the Ada declarations', checked to agree by
 # tools/check_declarations.py.
@@ -47,14 +33,50 @@
     # The table is padded to a word.
     .set CUBIT_WORD_BYTES, 8
 
+    # IPC revision 2 (M3) bootstrap envelope constants.
+    .set CUBIT_SYSCALL_CALL_ENDPOINT, 152
+    .set CUBIT_SYSCALL_REPLY_RECV, 155
+    .set CUBIT_ENVELOPE_LABEL, 0x1321
+    .set CUBIT_MO_MAP_LABEL, 0x1003
+    .set CUBIT_MO_ADOPT_LABEL, 0x1006
+    .set CUBIT_MO_MAP_READ, 1
+    .set CUBIT_MO_DONE, 1
+    .set CUBIT_XFER_WORDS_AT, 3224
+    .set CUBIT_FRAME_BYTES, 3744
+    .set CUBIT_MAX_DEFERRED, 8
+
     .pushsection .data.cubit_launch,"aw",@progbits
     .balign 8
+    .global __cubit_launch_block_address
+__cubit_launch_block_address:
+    .quad CUBIT_LAUNCH_BLOCK_ADDRESS
     .global __cubit_launch_block_length
 __cubit_launch_block_length:
     .quad 0
     .global __cubit_launch_arguments_length
 __cubit_launch_arguments_length:
     .quad 0
+    .global __cubit_self_recv_handle
+__cubit_self_recv_handle:
+    .quad 0
+    .global __cubit_bootstrap_deferred_count
+__cubit_bootstrap_deferred_count:
+    .quad 0
+    .global __cubit_bootstrap_deferred_from
+__cubit_bootstrap_deferred_from:
+    .zero 64
+    .global __cubit_bootstrap_deferred_msgs
+__cubit_bootstrap_deferred_msgs:
+    .zero 384
+    .global __cubit_bootstrap_resolved_state
+__cubit_bootstrap_resolved_state:
+    .quad 0
+    .global __cubit_bootstrap_resolved_count
+__cubit_bootstrap_resolved_count:
+    .quad 0
+    .global __cubit_bootstrap_resolved_words
+__cubit_bootstrap_resolved_words:
+    .zero 320
     .popsection
 
     .weak __cubit_startup_check
@@ -63,12 +85,151 @@ __cubit_launch_arguments_length:
     .global _start
     .type _start,@function
 _start:
+    mov rbx, rsp
+    xor ebp, ebp
+    and rsp, -16
+    cld
+    mov qword ptr [rip + __cubit_self_recv_handle], rsi
+    # Boot-mapped modules enter with RDI > 0; raw test spawns with RDI = 0, RSI = 0.
+    test rdi, rdi
+    jnz 1f
+    test rsi, rsi
+    jz 1f
+
+    # Spawned child with bootstrap envelope (RDI = 0, RSI = self-recv):
+    # Stack frame: [rsp+0..47] req, [rsp+48..95] ack, [rsp+96..3735] xfer_list.
+    mov r13, rsi
+    sub rsp, CUBIT_FRAME_BYTES
+0:
+    xor eax, eax
+    mov qword ptr [rsp + 96], rax
+    mov qword ptr [rsp + 104], 1
+    mov qword ptr [rsp + 112], rax
+    mov qword ptr [rsp + 120], rax
+    mov qword ptr [rsp + 128], rax
+    mov qword ptr [rsp + 136], rax
+    mov qword ptr [rsp + 144], rax
+    mov eax, CUBIT_SYSCALL_REPLY_RECV
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    mov r10, r13
+    mov r8, rsp
+    lea r9, [rsp + 96]
+    mov r12, -1
+    syscall
+    cmp rax, -5
+    jae 8f
+    mov ecx, dword ptr [rsp]
+    cmp ecx, CUBIT_ENVELOPE_LABEL
+    jne 7f
+    cmp qword ptr [rsp + 8], 0
+    jne 7f
+
+    # Matched Batch 0 (Envelope_Label): r14 = envelope length in bytes.
+    mov r14, qword ptr [rsp + 16]
+    test r14, r14
+    jz 6f
+    cmp qword ptr [rsp + 120], 1
+    jne 5f
+    mov r15, qword ptr [rsp + CUBIT_XFER_WORDS_AT]
+    # Map_Label (0x1003, length=2, Mode=Map_Read(1), Binding=0) on mem handle.
+    movabs rax, 0x0000000200001003
+    mov qword ptr [rsp + 48], rax
+    xor eax, eax
+    mov qword ptr [rsp + 56], rax
+    mov qword ptr [rsp + 64], CUBIT_MO_MAP_READ
+    mov qword ptr [rsp + 72], rax
+    mov qword ptr [rsp + 80], rax
+    mov qword ptr [rsp + 88], rax
+    mov eax, CUBIT_SYSCALL_CALL_ENDPOINT
+    mov rdi, r15
+    lea rsi, [rsp + 48]
+    xor edx, edx
+    mov r10, -1
+    syscall
+    cmp qword ptr [rsp + 64], CUBIT_MO_DONE
+    jne 5f
+    mov rax, qword ptr [rsp + 72]
+    mov qword ptr [rip + __cubit_launch_block_address], rax
+    # Best-effort Adopt_Label (0x1006, length=0) so frames charge the child.
+    mov qword ptr [rsp + 48], CUBIT_MO_ADOPT_LABEL
+    xor eax, eax
+    mov qword ptr [rsp + 56], rax
+    mov qword ptr [rsp + 64], rax
+    mov qword ptr [rsp + 72], rax
+    mov qword ptr [rsp + 80], rax
+    mov qword ptr [rsp + 88], rax
+    mov eax, CUBIT_SYSCALL_CALL_ENDPOINT
+    mov rdi, r15
+    lea rsi, [rsp + 48]
+    xor edx, edx
+    mov r10, -1
+    syscall
+    jmp 6f
+5:
+    xor r14d, r14d
+6:
+    # ACK Envelope_Label so the launcher proceeds to capability batches or returns.
+    mov qword ptr [rsp + 48], CUBIT_ENVELOPE_LABEL
+    xor eax, eax
+    mov qword ptr [rsp + 56], rax
+    mov qword ptr [rsp + 64], rax
+    mov qword ptr [rsp + 72], rax
+    mov qword ptr [rsp + 80], rax
+    mov qword ptr [rsp + 88], rax
+    mov eax, CUBIT_SYSCALL_REPLY_RECV
+    mov edi, 1
+    lea rsi, [rsp + 48]
+    xor edx, edx
+    xor r10d, r10d
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r12d, r12d
+    syscall
+    mov rdi, r14
+    jmp 9f
+
+7:
+    # Pre-bootstrap one-way message: stash for CuBit.Bootstrap_Client if room.
+    cmp qword ptr [rsp + 120], 0
+    jne 0b
+    mov rcx, qword ptr [rip + __cubit_bootstrap_deferred_count]
+    cmp rcx, CUBIT_MAX_DEFERRED
+    jae 0b
+    lea rdx, [rip + __cubit_bootstrap_deferred_from]
+    mov qword ptr [rdx + rcx * 8], rax
+    imul rdx, rcx, 48
+    lea rsi, [rip + __cubit_bootstrap_deferred_msgs]
+    add rsi, rdx
+    mov rax, qword ptr [rsp]
+    mov qword ptr [rsi], rax
+    mov rax, qword ptr [rsp + 8]
+    mov qword ptr [rsi + 8], rax
+    mov rax, qword ptr [rsp + 16]
+    mov qword ptr [rsi + 16], rax
+    mov rax, qword ptr [rsp + 24]
+    mov qword ptr [rsi + 24], rax
+    mov rax, qword ptr [rsp + 32]
+    mov qword ptr [rsi + 32], rax
+    mov rax, qword ptr [rsp + 40]
+    mov qword ptr [rsi + 40], rax
+    inc rcx
+    mov qword ptr [rip + __cubit_bootstrap_deferred_count], rcx
+    jmp 0b
+
+8:
+    xor edi, edi
+9:
+    add rsp, CUBIT_FRAME_BYTES
+
+1:
     mov qword ptr [rip + __cubit_launch_block_length], rdi
     # The payload's length: the whole block unless a valid trailer says less.
     mov rax, rdi
     cmp rdi, CUBIT_TRAILER_BYTES
     jb 2f
-    movabs rcx, CUBIT_LAUNCH_BLOCK_ADDRESS
+    mov rcx, qword ptr [rip + __cubit_launch_block_address]
     add rcx, rdi
     movabs rdx, CUBIT_ENVELOPE_MAGIC
     cmp rdx, qword ptr [rcx - CUBIT_MAGIC_AT]
@@ -85,10 +246,6 @@ _start:
     sub rax, rdx
 2:
     mov qword ptr [rip + __cubit_launch_arguments_length], rax
-    mov rbx, rsp
-    xor ebp, ebp
-    and rsp, -16
-    cld
     # The program's startup check, when its generated bindings define one
     # (Rust and C: ccl-manifest --rust-output, --c-output); Ada programs
     # check in their Startup package's elaboration instead.

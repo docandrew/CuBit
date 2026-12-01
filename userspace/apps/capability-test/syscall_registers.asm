@@ -1,8 +1,8 @@
 ; Exercise the real syscall boundary independently of compiler asm constraints.
 ; C ABI: (syscall number, first syscall argument) -> 1 if registers survived.
 ; Only use calls that ignore arguments 1..5: GETPID, unknown, denied SPAWN.
-; syscall_wait_registers_preserved: (number, arg0, arg1, arg2) for a call
-; that blocks on its first three arguments (WAIT's Timer form).
+; syscall_wait_registers_preserved: (number, arg0, arg1, arg2, arg3) for a call
+; that blocks on its first four arguments (WAIT_ONE's Timer form).
 bits 64
 section .text
 global syscall_registers_preserved
@@ -75,7 +75,7 @@ syscall_wait_registers_preserved:
     mov rdi, rsi
     mov rsi, rdx
     mov rdx, rcx
-    mov r10, 0x12345673
+    mov r10, r8
     mov r8,  0x12345674
     mov r9,  0x12345675
     mov rbx, 0x12345676
@@ -84,6 +84,7 @@ syscall_wait_registers_preserved:
     mov r13, 0x12345679
     mov r14, 0x1234567a
     mov r15, 0x1234567b
+    push r10
     push rdx
     push rsi
     push rdi
@@ -96,7 +97,8 @@ syscall_wait_registers_preserved:
     jne .failed
     cmp rdx, [rsp + 16]
     jne .failed
-    check_register r10, 0x12345673
+    cmp r10, [rsp + 24]
+    jne .failed
     check_register r8,  0x12345674
     check_register r9,  0x12345675
     check_register rbx, 0x12345676
@@ -110,7 +112,7 @@ syscall_wait_registers_preserved:
 .failed:
     xor eax, eax
 .done:
-    add rsp, 24
+    add rsp, 32
     pop r15
     pop r14
     pop r13

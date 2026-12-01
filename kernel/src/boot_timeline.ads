@@ -39,6 +39,10 @@ is
    --  False once the window has closed; then no hook records anything.
    function Recording return Boolean with Inline;
 
+   --  True when Slot still needs its Receive/Completion/Futex startup wait
+   --  timed (False once the process is Ready or the window has closed).
+   function Tracks_Startup_Wait (Slot : Natural) return Boolean with Inline;
+
    function Now return Unsigned_64 with Inline;
 
    procedure Mark_Stage (Stage : Layout.Kernel_Stage);

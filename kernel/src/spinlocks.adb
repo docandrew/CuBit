@@ -124,9 +124,12 @@ package body Spinlocks with SPARK_Mode => Off is
             end;
             S.Measure_Hold := False;
         end if;
-        if not Compare_Exchange (S, Before, After) then
-            raise SpinLockException with "Spinlock ownership changed during release";
-        end if;
+        -- x86-64 TSO: a 32-bit aligned store with a compiler memory barrier
+        -- has full release semantics; ownership was already verified above.
+        Asm ("movl %1, %0",
+             Outputs => Locks.State'Asm_Output ("=m", S.Owner),
+             Inputs  => Locks.State'Asm_Input ("r", After),
+             Clobber => "memory", Volatile => True);
         PerCPUData.popCLI;
     end exitCriticalSection;
 end Spinlocks;

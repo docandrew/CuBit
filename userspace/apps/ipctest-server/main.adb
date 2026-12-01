@@ -299,9 +299,12 @@ begin
          exit when found;
       end loop;
 
-      --  Only the modes that are a bare system call: the runtime's poll
-      --  helpers use XMM0 themselves.
-      if mode in Blocking | Timed and then readFPUProbe /= FPU_SENTINEL then
+      --  Only the modes that are a bare system call (peer message, not a
+      --  runtime-synthesized notification notice): the runtime's helpers use
+      --  XMM0 themselves.
+      if mode in Blocking | Timed and then from /= No_Process
+        and then readFPUProbe /= FPU_SENTINEL
+      then
          debugPrint ("TEST: FAIL async-ipc fpu-server-restore" & LF);
       end if;
 

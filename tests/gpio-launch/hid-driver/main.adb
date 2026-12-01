@@ -115,16 +115,20 @@ begin
          Deadline : constant Unsigned_64 := Deadline_After (Fixture_Probe.Probe_Deadline_Ms);
          Event : Message;
          Publisher : Process_ID;
+         Found : Boolean := False;
          Seen : Boolean := False;
          Waited : Activity_Result;
       begin
          while not Seen and then CuBit.Monotonic.Milliseconds < Deadline loop
-            while not Seen and then Poll_Event (Event, Publisher) loop
+            loop
+               Poll_Service_Request (Publisher, Event, Found);
+               exit when not Found;
                Seen := Event.tag.label = GPIO_Control_Wire.OP_GPIO_EVENT
                  and then Controller.Current and then Publisher = CuBit.Process_IDs.From_Word (Controller.Object);
                if Seen then
                   debugPrint ("hid-launch-check: gpio event through the admitted sink from the GPIO driver, badge " &
                               Hex (Event.authorityTag) & ASCII.LF);
+                  exit;
                end if;
             end loop;
             if not Seen then

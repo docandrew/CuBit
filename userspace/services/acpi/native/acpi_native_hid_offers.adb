@@ -3,19 +3,18 @@ with System.Storage_Elements;
 with ACPI_Fallible_Heap;
 with CuBit.Monotonic;
 with CuBit.Handles.IPC;
-with CuBit.Grant_References;
 with CuBit.Firmware_Data_Exchange;
 package body ACPI_Native_HID_Offers is
    package M renames CuBit.Messages;
    package H renames CuBit.Handles;
    package IPC renames H.IPC;
+   package MO renames H.Memory_Objects;
    package GX renames CuBit.HID_Offer_Exchange;
    package P renames HID_Offer_Payload;
-   package Grants renames CuBit.Memory_Grants;
    use type Interfaces.Unsigned_64, Interfaces.Unsigned_32, Interfaces.Unsigned_8, Interfaces.Unsigned_16;
-   use type H.ABI.Kind, GX.Disposition, System.Address, System.Storage_Elements.Integer_Address;
-   Page_Bytes : constant Interfaces.Unsigned_64 := Grants.PAGE_SIZE;
-   Page_Count : constant Positive := 1;
+   use type H.ABI.Kind, MO.ABI.Outcome, GX.Disposition, System.Address, System.Storage_Elements.Integer_Address;
+   Page_Bytes : constant Interfaces.Unsigned_64 := 4096;
+   Page_Count : constant Interfaces.Unsigned_64 := 1;
    -- GETTIME continuity is process-wide across all offer sessions.
    Last_Clock : Interfaces.Unsigned_64 := 0;
    function Observe (Run : Session) return Report is (Run.View);
@@ -34,14 +33,19 @@ package body ACPI_Native_HID_Offers is
       return True;
    end New_Deadline;
    procedure Retire_Page (Run : in out Session) is
-      Accepted : Boolean;
+      Closed : Boolean;
+      pragma Unreferenced (Closed);
    begin
       -- Keep the same immutable page live for the one explicit confirmation.
       if Run.View.State in Completion_Unknown | Invalid_Reply and then not Run.View.Confirmation_Attempted then return; end if;
       if Run.View.Grant_Pending then
-         Grants.Revoke(Run.Reference,Accepted);
-         Run.View.Revoke_Accepted := Run.View.Revoke_Accepted or Accepted;
-         if not Grants.Retirement_Confirmed(Run.Reference) then return; end if;
+         if MO.Valid (Run.Loan_Mem) then
+            if MO.Revoke (Run.Loan_Mem) = MO.ABI.Done then
+               Run.View.Revoke_Accepted := True;
+            end if;
+            Closed := MO.Close (Run.Loan_Mem);
+            Run.Loan_Mem := MO.No_Memory;
+         end if;
          Run.View.Grant_Pending := False;
       end if;
       if Run.View.Memory_Owned then
@@ -64,10 +68,13 @@ package body ACPI_Native_HID_Offers is
    end Abandon_Confirmation;
    procedure Exchange (Run : in out Session) is
       Message : M.Message := Run.Original_Message;
+      Res : constant IPC.Call_Result :=
+        IPC.Call_With (Run.Saved_Target, Message, Run.View.Deadline_Milliseconds,
+          [1 => IPC.Copied (MO.Copy (Run.Loan_Mem, H.Read_Only))], Capacity => 0);
    begin
       Run.View.Dispatched := True; Run.View.State := Completion_Unknown;
       Run.View.Calls := Run.View.Calls+1;
-      Message.tag := IPC.Call(Run.Saved_Target,Message,Run.View.Deadline_Milliseconds);
+      Message.tag := Res.Tag;
       if Message.tag.label>=M.Kernel_Reply_First then return; end if;
       if Message.tag.label/=GX.Offer_Request or else Message.tag.length/=GX.Reply_Words
         or else M.Flag_Byte(Message.tag)/=0 or else Message.tag.reserved/=0
@@ -95,7 +102,7 @@ package body ACPI_Native_HID_Offers is
    end Confirm;
    procedure Submit (Run : in out Session; Target : H.Endpoint; Data : P.Request;
       Request, Deadline : Interfaces.Unsigned_64; Result : out Report) is
-      Created : Boolean;
+      Wrap_Outcome : MO.ABI.Outcome;
       Now : Interfaces.Unsigned_64;
       procedure Attempt is
       begin
@@ -123,10 +130,13 @@ package body ACPI_Native_HID_Offers is
             Bytes : P.Byte_Array(0 .. Natural(Page_Bytes)-1) with Import, Address => Address;
          begin
             Bytes := [others=>0]; P.Encode(Data,Bytes(0 .. Length-1));
-            Grants.Create_Via_Capability(Target,Address,Page_Count,False,Run.Reference,Created);
-            if not Created then Run.View.State := Grant_Refused; return; end if;
+            Wrap_Outcome := MO.Wrap_Owned
+              (MO.Own_Process, Address, Page_Count, True, Run.Loan_Mem, Grant => True);
+            if Wrap_Outcome /= MO.ABI.Done or else not MO.Valid (Run.Loan_Mem) then
+               Run.View.State := Grant_Refused; return;
+            end if;
             Run.View.Grant_Pending := True;
-            -- Allocation/grant creation count against the same finite call
+            -- Allocation/wrapping count against the same finite call
             -- budget. No dispatch after expiry or loss of the quiet boundary.
             Now := CuBit.Monotonic.Milliseconds;
             if Now<Last_Clock or else Now>=Run.View.Deadline_Milliseconds or else not Handoff_Quiet then
@@ -136,7 +146,7 @@ package body ACPI_Native_HID_Offers is
             Run.Original_Message.tag := (label=>GX.Offer_Request,length=>GX.Request_Words,
                protocol=>0,ipc=><>,reserved=>0);
             Run.Original_Message.words := [GX.Request_Word=>Request,
-               GX.Reference_Word=>CuBit.Grant_References.Encode(Run.Reference),
+               GX.Reference_Word=>1,
                GX.Length_Word=>Interfaces.Unsigned_64(Length),others=>0];
             Exchange (Run);
          end;

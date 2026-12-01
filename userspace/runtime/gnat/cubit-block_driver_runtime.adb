@@ -8,14 +8,27 @@ with CuBit.Handles.IPC;
 
 package body CuBit.Block_Driver_Runtime is
 
+   Handles_Enabled : Boolean := False;
+
+   procedure Ensure_Handles;
+   procedure Ensure_Handles is
+   begin
+      if not Handles_Enabled then
+         CuBit.Handles.IPC.Accept_Handles (4);
+         Handles_Enabled := True;
+      end if;
+   end Ensure_Handles;
+
    procedure Next_Request
      (Sender : out Process_ID; Request : out Message; Found : out Boolean) is
    begin
+      Ensure_Handles;
       Poll_Service_Request (Sender, Request, Found);
    end Next_Request;
 
    procedure Wait_Request (Sender : out Process_ID; Request : out Message) is
    begin
+      Ensure_Handles;
       receive (Sender, Request);
    end Wait_Request;
 

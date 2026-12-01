@@ -2,10 +2,11 @@ pragma Ada_2022;
 with CuBit.Log;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Introductions;
-with CuBit.Monotonic;
+with CuBit.Threads;
+with CuBit.Waits;
 with CuBit.Power_Sources;
-with CuBit.Wake_Words;
 with Power_ACPI_Facts;
 with Power_ACPI_Sources;
 with Power_ACPI_Watch;
@@ -24,16 +25,10 @@ package body Power_Source_Service is
    ACPI_Read_Budget_Milliseconds : constant := 250;
    Microseconds_Per_Millisecond : constant := 1_000;
 
-   --  The completion tokens of power.svc's submits for the sources (main's
-   --  own are 1 .. 3).
-   Watch_Token  : constant Unsigned_64 := 16#5057_0001#;
-   Demand_Token : constant Unsigned_64 := 16#5057_0003#;
-
    --  The startup-table entry acpi.svc's observer endpoint arrives in.
    Observer_Entry : constant String := "acpi-observer";
 
-   --  Named ceiling: the watches kept at once (one per reader), and as
-   --  many Read_Now answers waiting for one demand read.
+   --  Named ceiling: the watches kept at once (one per reader).
    Maximum_Watchers : constant := 8;
 
    type Kept is record
@@ -43,14 +38,32 @@ package body Power_Source_Service is
       Id      : Unsigned_64 := 0;
    end record;
    type Kept_Array is array (1 .. Maximum_Watchers) of Kept;
-   Watchers, Waiting : Kept_Array;
+   Watchers : Kept_Array;
+
+   type Waker_Watcher is record
+      Present : Boolean := False;
+      From    : Process_ID := No_Process;
+      Waker   : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
+   end record;
+   Waker_Watchers : array (1 .. Maximum_Watchers) of Waker_Watcher;
+
+   procedure Ring_Waker_Watchers is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      for W of Waker_Watchers loop
+         if W.Present and then CuBit.Handles.Notifications.Valid (W.Waker) then
+            Ignore := CuBit.Handles.Notifications.Wake (W.Waker);
+         end if;
+      end loop;
+   end Ring_Waker_Watchers;
 
    ACPI : CuBit.Handles.Startup.Optional_Endpoint;
    --  Written by the introduction thread, then Arrived_Late set and the
-   --  main thread's activity wait woken (CuBit.Wake_Words): Advance takes
-   --  the endpoint on the main thread.
+   --  main thread woken via Wake_Main: Advance takes the endpoint on main.
    Introduced : CuBit.Handles.Endpoint with Volatile;
    Arrived_Late : Boolean := False with Atomic;
+   Wake_Main : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
 
    Age_Us : AF.Word := 0;
    Current : PS.Generation := PS.No_Generation;
@@ -58,17 +71,21 @@ package body Power_Source_Service is
    Count : PS.Source_Count := 0;
    Summary : PS.Summary;
 
-   --  The watch: one in flight at a time.
-   Watch_In_Flight, Watch_Ended : Boolean := False;
-   Watch_Id : Unsigned_64 := 0;
-   Next_Watch_Id : Unsigned_64 := 1;
-   Seen : PW.Generation := 0;
-   Retry_At : Unsigned_64 := 0;
-   Refusals : Natural := 0;
+   --  Background watch worker state (written by watcher thread, read on main).
+   Watch_Started : Boolean := False;
+   Watch_Dirty : Boolean := False with Atomic;
+   Watch_Changed_Gen : Unsigned_64 := 0 with Volatile;
+   Watch_Changed_Refusals : Natural := 0 with Volatile;
+   Watch_First_Refusal : Boolean := False with Atomic;
+   Watch_First_Why : PW.Status := PW.Status'First with Volatile;
+   Watch_Resync_Notice : Boolean := False with Atomic;
+   Watch_Lost_Flag : Boolean := False with Atomic;
+   Watch_Lost_Code : Unsigned_64 := 0 with Volatile;
+   Watch_Lost_Answered : Boolean := False with Volatile;
+   Watch_Lost_Why : PW.Status := PW.Status'First with Volatile;
    --  acpi.svc answered the watch Changed: it serves its sources.
    Serving : Boolean := False;
 
-   Demand_In_Flight : Boolean := False;
    --  Requests acpi.svc did not answer during one reading.
    Unanswered : Natural := 0;
 
@@ -184,6 +201,7 @@ package body Power_Source_Service is
          end if;
          Log_Summary (Why, Requests);
          Answer_All (Watchers);
+         Ring_Waker_Watchers;
       end if;
    end Publish;
 
@@ -209,138 +227,169 @@ package body Power_Source_Service is
    procedure Lose_Sources (Why : String) is
    begin
       Serving := False;
-      Watch_Ended := True;
       CuBit.Log.Warning ("power: acpi.svc's power-source watch ended (" & Why &
                          "); the last reading is kept, as Stale");
       Publish (PM.Aged (Sources), Count, "watch ended", 0);
-      Answer_All (Waiting);
    end Lose_Sources;
 
-   procedure Submit_Watch is
-      Msg : Message := NULL_MESSAGE;
-      Words : PW.Words;
-   begin
-      if not ACPI.Present or else Watch_In_Flight or else Watch_Ended then
-         return;
-      end if;
-      if Next_Watch_Id = Unsigned_64'Last then
-         Lose_Sources ("no watch id is left");
-         return;
-      end if;
-      Watch_Id := Next_Watch_Id;
-      Next_Watch_Id := Next_Watch_Id + 1;
-      Words := PW.Request (Watch_Id, Seen);
-      Msg.tag := (label => PW.Watch_Label, length => PW.Request_Words, protocol => 0, ipc => <>, reserved => 0);
-      for I in PW.Words'Range loop
-         Msg.words (I) := Words (I);
-      end loop;
-      Watch_In_Flight := capSubmit (ACPI.Value, Msg, Watch_Token);
-      if not Watch_In_Flight then
-         Retry_At := CuBit.Monotonic.Milliseconds + PW.Unavailable_Retry_Milliseconds;
-         CuBit.Log.Warning ("power: the power-source watch could not be submitted to acpi.svc; again in" &
-                            Unsigned_64'Image (PW.Unavailable_Retry_Milliseconds) & " ms");
-      end if;
-   end Submit_Watch;
-
-   --  The demand read (acpi.svc's battery inventory within Age_Us): its
-   --  completion starts the reading. One at a time; a reading asked for
-   --  meanwhile is the one after it.
+   --  Synchronous demand read (acpi.svc's battery inventory within Age_Us).
    procedure Demand is
       Msg : Message := NULL_MESSAGE;
       Words : constant AF.Words := AF.Inventory_Request (Age_Us);
+      Tag : MessageTag;
+      pragma Unreferenced (Tag);
    begin
-      if Demand_In_Flight then
-         return;
-      end if;
       if ACPI.Present then
          Msg.tag := (label => AF.Read_Metrics, length => AF.Request_Words, protocol => 0, ipc => <>,
                      reserved => 0);
          for I in AF.Words'Range loop
             Msg.words (I) := Words (I);
          end loop;
-         Demand_In_Flight := capSubmit (ACPI.Value, Msg, Demand_Token);
-      end if;
-      if not Demand_In_Flight then
-         Read_Sources ("read without a demand");
-         Answer_All (Waiting);
+         Tag := capCall (ACPI.Value, Msg, Deadline_After (ACPI_Read_Budget_Milliseconds));
       end if;
    end Demand;
 
-   procedure Watch_Answer (Completion : CompletionEntry; Id : Unsigned_64) is
+   procedure Wake_Main_Thread is
+      package N renames CuBit.Handles.Notifications;
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if N.Valid (Wake_Main) then
+         Ignore := N.Wake (Wake_Main);
+      end if;
+   end Wake_Main_Thread;
+
+   --  Dedicated watcher thread: synchronous capCall to acpi.svc's power-source
+   --  watch; wakes the main thread on each change so main reads and publishes.
+   procedure Source_Watcher (Argument : Unsigned_64) is
+      pragma Unreferenced (Argument);
+      Watch_Id : Unsigned_64 := 1;
+      Seen_Local : PW.Generation := 0;
+      Refusals_Local : Natural := 0;
+      Msg : Message;
+      Tag : MessageTag;
+      Words : PW.Words;
       Next : PW.Step;
       New_Seen : PW.Generation;
       Why : PW.Status;
       Answered : Boolean;
-      Reply : constant PW.Words := [for I in PW.Words'Range => Completion.msg.words (I)];
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
    begin
-      Watch_In_Flight := False;
-      if Completion.status /= COMPLETION_OK then
-         Lose_Sources ("not delivered, completion status " & Image (Completion.status));
+      loop
+         if Watch_Id = Unsigned_64'Last then
+            Watch_Lost_Answered := False;
+            Watch_Lost_Code := 0;
+            Watch_Lost_Flag := True;
+            Wake_Main_Thread;
+            return;
+         end if;
+         Words := PW.Request (Watch_Id, Seen_Local);
+         Msg := NULL_MESSAGE;
+         Msg.tag := (label => PW.Watch_Label, length => PW.Request_Words,
+                     protocol => 0, ipc => <>, reserved => 0);
+         for I in PW.Words'Range loop
+            Msg.words (I) := Words (I);
+         end loop;
+         Tag := capCall (ACPI.Value, Msg, Wait_Forever);
+         if Ending_Of (Tag) /= Call_Answered then
+            Watch_Lost_Answered := False;
+            Watch_Lost_Code := Unsigned_64 (Call_Ending'Enum_Rep (Ending_Of (Tag)));
+            Watch_Lost_Flag := True;
+            Wake_Main_Thread;
+            return;
+         end if;
+         declare
+            Reply : constant PW.Words := [for I in PW.Words'Range => Msg.words (I)];
+         begin
+            PW.Decide (Msg.tag.label, Natural (Msg.tag.length), Reply, Watch_Id, Seen_Local,
+                       Next, New_Seen, Why, Answered);
+         end;
+         Watch_Id := Watch_Id + 1;
+         case Next is
+            when PW.Read_Then_Watch =>
+               Seen_Local := New_Seen;
+               Watch_Changed_Gen := New_Seen;
+               Watch_Changed_Refusals := Refusals_Local;
+               Refusals_Local := 0;
+               Watch_Dirty := True;
+               Wake_Main_Thread;
+            when PW.Watch_Again =>
+               null;
+            when PW.Retry_Later =>
+               if Refusals_Local = 0 then
+                  Watch_First_Why := Why;
+                  Watch_First_Refusal := True;
+                  Wake_Main_Thread;
+               end if;
+               if Refusals_Local < Natural'Last then
+                  Refusals_Local := Refusals_Local + 1;
+               end if;
+               Ignore := CuBit.Waits.Sleep_For (PW.Unavailable_Retry_Milliseconds);
+            when PW.Resynchronize =>
+               Seen_Local := New_Seen;
+               Watch_Resync_Notice := True;
+               Wake_Main_Thread;
+            when PW.Give_Up =>
+               Watch_Lost_Answered := Answered;
+               Watch_Lost_Why := Why;
+               Watch_Lost_Code := Unsigned_64 (Msg.tag.label);
+               Watch_Lost_Flag := True;
+               Wake_Main_Thread;
+               return;
+         end case;
+      end loop;
+   end Source_Watcher;
+
+   procedure Start_Watcher is
+      Started : Boolean;
+   begin
+      if not ACPI.Present or else Watch_Started then
          return;
       end if;
-      PW.Decide (Completion.msg.tag.label, Natural (Completion.msg.tag.length), Reply, Id, Seen,
-                 Next, New_Seen, Why, Answered);
-      case Next is
-         when PW.Read_Then_Watch =>
-            if not Serving then
-               CuBit.Log.Info ("power: acpi.svc serves its power sources (watch generation " &
-                               Image (New_Seen) & ", after" & Natural'Image (Refusals) & " refusals)");
-            end if;
-            Serving := True;
-            Refusals := 0;
-            Seen := New_Seen;
-            Submit_Watch;
-            Demand;
-         when PW.Watch_Again =>
-            Submit_Watch;
-         when PW.Retry_Later =>
-            if Refusals = 0 then
-               CuBit.Log.Info ("power: acpi.svc does not take the power-source watch yet (" & PW.Name (Why) &
-                               "); watching again every" &
-                               Unsigned_64'Image (PW.Unavailable_Retry_Milliseconds) & " ms until it does");
-            end if;
-            if Refusals < Natural'Last then
-               Refusals := Refusals + 1;
-            end if;
-            Retry_At := CuBit.Monotonic.Milliseconds + PW.Unavailable_Retry_Milliseconds;
-         when PW.Resynchronize =>
-            CuBit.Log.Info ("power: acpi.svc's watch generation is behind the one seen (a new acpi.svc); " &
-                            "watching from its start");
-            Seen := New_Seen;
-            Submit_Watch;
-         when PW.Give_Up =>
-            Lose_Sources (if Answered then PW.Name (Why)
-                          else "an answer acpi.svc never writes, label " &
-                               Image (Unsigned_64 (Completion.msg.tag.label)));
-      end case;
-   end Watch_Answer;
-
-   procedure Collect (Completion : CompletionEntry) is
-   begin
-      if Completion.token = Watch_Token then
-         Watch_Answer (Completion, Watch_Id);
-      elsif Completion.token = Demand_Token then
-         Demand_In_Flight := False;
-         Read_Sources (if Serving then "watched" else "read");
-         Answer_All (Waiting);
+      CuBit.Threads.Start (Source_Watcher'Access, 0, Started);
+      Watch_Started := Started;
+      if not Started then
+         CuBit.Log.Warning ("power: could not start acpi.svc power-source watcher thread");
       end if;
-   end Collect;
+   end Start_Watcher;
 
-   function Handles_Completion (Token : Unsigned_64) return Boolean is
-     (Token in Watch_Token | Demand_Token);
-
-   function Next_Due return Unsigned_64 is (Retry_At);
+   function Next_Due return Unsigned_64 is (0);
 
    procedure Advance (Now : Unsigned_64) is
+      pragma Unreferenced (Now);
    begin
       if Arrived_Late and then not ACPI.Present then
          ACPI := (Present => True, Value => Introduced);
          CuBit.Log.Info ("power: introduced to acpi.svc's observer endpoint");
-         Submit_Watch;
+         Start_Watcher;
       end if;
-      if Retry_At /= 0 and then Now >= Retry_At then
-         Retry_At := 0;
-         Submit_Watch;
+      if Watch_First_Refusal then
+         Watch_First_Refusal := False;
+         CuBit.Log.Info ("power: acpi.svc does not take the power-source watch yet (" &
+                         PW.Name (Watch_First_Why) & "); watching again every" &
+                         Unsigned_64'Image (PW.Unavailable_Retry_Milliseconds) & " ms until it does");
+      end if;
+      if Watch_Resync_Notice then
+         Watch_Resync_Notice := False;
+         CuBit.Log.Info ("power: acpi.svc's watch generation is behind the one seen (a new acpi.svc); " &
+                         "watching from its start");
+      end if;
+      if Watch_Dirty then
+         Watch_Dirty := False;
+         if not Serving then
+            CuBit.Log.Info ("power: acpi.svc serves its power sources (watch generation " &
+                            Image (Watch_Changed_Gen) & ", after" &
+                            Natural'Image (Watch_Changed_Refusals) & " refusals)");
+         end if;
+         Serving := True;
+         Demand;
+         Read_Sources ("watched");
+      end if;
+      if Watch_Lost_Flag then
+         Watch_Lost_Flag := False;
+         Lose_Sources (if Watch_Lost_Answered then PW.Name (Watch_Lost_Why)
+                       else "not delivered, status " & Image (Watch_Lost_Code));
       end if;
    end Advance;
 
@@ -350,20 +399,24 @@ package body Power_Source_Service is
    begin
       Introduced := Value;
       Arrived_Late := True;
-      CuBit.Wake_Words.Wake;
+      Wake_Main_Thread;
    end Arrived;
 
    procedure Start (Observer : CuBit.Handles.Startup.Optional_Endpoint; Maximum_Age_Ms : Unsigned_64) is
+      package N renames CuBit.Handles.Notifications;
       Waits : Boolean := False;
+      Outcome : N.ABI.Outcome;
+      pragma Unreferenced (Outcome);
    begin
       ACPI := Observer;
       Age_Us := AF.Word'Min (AF.Any_Age, Maximum_Age_Ms * Microseconds_Per_Millisecond);
+      Outcome := N.Mint_Thread_Waker (N.Self_Root_Badge, Grant => False, Result => Wake_Main);
       --  The snapshot before anything is read: no sources yet.
       Current := 1;
       Summary := PM.Summarize (Sources, Count);
       if ACPI.Present then
          CuBit.Log.Info ("power: watching acpi.svc's power sources (no sources until it serves them)");
-         Submit_Watch;
+         Start_Watcher;
       else
          CuBit.Introductions.In_Background (Observer_Entry, Arrived'Access, Waits);
          CuBit.Log.Info (if Waits then "power: acpi.svc is not running yet: its power sources are watched " &
@@ -375,11 +428,50 @@ package body Power_Source_Service is
    function Handles (Label : Unsigned_32) return Boolean is
      (Label in PS.Summary_Label | PS.Source_Label);
 
-   procedure Watch (From : Process_ID; Id, Seen_By_Reader : Unsigned_64) is
+   procedure Watch (From : Process_ID; Request : Message; Id, Seen_By_Reader : Unsigned_64) is
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
       Free : Natural := 0;
       Ignore : Unsigned_64;
       Ignore_Answer : Boolean;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
    begin
+      if HIPC.Offers (Request) then
+         declare
+            Taken : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 1);
+            Accepted : HIPC.Accepted_Waker;
+            Ignore_C : HIPC.Close_Result;
+            pragma Unreferenced (Ignore_C);
+         begin
+            if Taken.Count = 1 then
+               Accepted := HIPC.Accept_Waker (HIPC.Carried_At (Taken, 1));
+               if Accepted.OK then
+                  for I in Waker_Watchers'Range loop
+                     if Waker_Watchers (I).Present and then Waker_Watchers (I).From = From then
+                        if N.Valid (Waker_Watchers (I).Waker) then
+                           Ignore_Close := N.Close (Waker_Watchers (I).Waker);
+                        end if;
+                        Waker_Watchers (I).Waker := Accepted.Value;
+                        Free := I;
+                        exit;
+                     elsif not Waker_Watchers (I).Present and then Free = 0 then
+                        Free := I;
+                     end if;
+                  end loop;
+                  if Free /= 0 and then not Waker_Watchers (Free).Present then
+                     Waker_Watchers (Free) := (Present => True, From => From, Waker => Accepted.Value);
+                  elsif Free = 0 then
+                     Ignore_Close := N.Close (Accepted.Value);
+                  end if;
+               else
+                  Ignore_C := HIPC.Close (HIPC.Carried_At (Taken, 1));
+               end if;
+            end if;
+         end;
+         Ignore := reply (From, Summary_Answer (Id));
+         return;
+      end if;
       for I in Watchers'Range loop
          if Watchers (I).Present and then Watchers (I).From = From then
             --  One watch per reader: the newer one takes its place.
@@ -409,31 +501,14 @@ package body Power_Source_Service is
       end;
    end Watch;
 
-   --  Read_Now: while acpi.svc serves its sources, answered after one
-   --  demand read and reading; otherwise (or with no room to keep the
-   --  answer) at once, with the snapshot as it is.
+   --  Read_Now: while acpi.svc serves its sources, perform one synchronous
+   --  demand read and snapshot refresh, then reply immediately.
    procedure Read_Now (From : Process_ID; Id : Unsigned_64) is
-      Free : Natural := 0;
       Ignore : Unsigned_64;
    begin
       if Serving and then ACPI.Present then
-         for I in Waiting'Range loop
-            if not Waiting (I).Present then
-               Free := I;
-               exit;
-            end if;
-         end loop;
-         if Free /= 0 then
-            declare
-               Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
-            begin
-               if Saved.Saved then
-                  Waiting (Free) := (Present => True, Handle => Saved.Handle, From => From, Id => Id);
-                  Demand;
-                  return;
-               end if;
-            end;
-         end if;
+         Demand;
+         Read_Sources ("read");
       end if;
       Ignore := reply (From, Summary_Answer (Id));
    end Read_Now;
@@ -455,7 +530,7 @@ package body Power_Source_Service is
          elsif PS.To_Mode (Request.words (PS.Mode_Word)) = PS.Read_Now then
             Read_Now (From, Id);
          else
-            Watch (From, Id, Request.words (PS.Seen_Word));
+            Watch (From, Request, Id, Request.words (PS.Seen_Word));
          end if;
          return;
       end if;

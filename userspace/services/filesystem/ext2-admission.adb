@@ -360,7 +360,7 @@ package body Ext2.Admission is
      (fs         : out Filesystem;
       endpoint   : CuBit.Handles.Endpoint;
       volume     : Unsigned_64;
-      grant      : CuBit.Memory_Grants.Grant_Reference;
+      loan       : CuBit.Memory_Loans.Buffer;
       grantBuf   : System.Address;
       grantBytes : Unsigned_32;
       window     : Volume_Window;
@@ -438,7 +438,7 @@ package body Ext2.Admission is
       tmpFs.device :=
         (endpoint     => endpoint,
          volumeKey    => volume,
-         grant        => grant,
+         loan         => loan,
          grantBuffer  => grantBuf,
          grantBytes   => grantBytes,
          firstBlock   => window.First,

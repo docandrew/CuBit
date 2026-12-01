@@ -47,7 +47,7 @@ with DMA_Remapping;
 with Device_Memory_Authority;
 with Device_Memory_Admission;
 with Physical_Ranges;
-with Service_Registry;
+with System_Publications;
 with Spinlocks;
 with TLB_Shootdown;
 with Boot_Module_Lifetime;
@@ -611,10 +611,9 @@ package body Modules with SPARK_Mode => Off is
     ---------------------------------------------------------------------------
     -- The device manager's typed launch configuration (Launch_Configuration):
     -- the boot image's size, the boot framebuffer's pages, its named handles
-    -- and one handle per root, as many as the classification has. Installed
-    -- as a launch block, exactly as SYSCALL_INSTALL_LAUNCH_ARGUMENTS would,
-    -- before its first instruction: Open_Configuration maps the pages the
-    -- block needs and writes the prefix, Put_Root_Word each root's handle,
+    -- and one handle per root, as many as the classification has. Mapped
+    -- read-only as a launch block before its first instruction:
+    -- Open_Configuration maps the pages the block needs and writes the prefix,
     -- Close_Configuration starts it with RDI = the block's length.
     ---------------------------------------------------------------------------
     Config_Page_Bytes : constant := Process_Launch.Page_Bytes;
@@ -889,14 +888,15 @@ package body Modules with SPARK_Mode => Off is
                             Unsigned_64 (Multiboot.Framebuffer.Map_First));
             end if;
             handles.Self := Process.proctab(devmgrPID).selfHandle;
+            handles.Self_Recv := Process.proctab(devmgrPID).selfRecvHandle;
             handles.Self_Process := Process.proctab(devmgrPID).selfProcessHandle;
             -- An untagged endpoint to itself: the children's "ready" and
             -- broker endpoints are badged copies of it.
             place ((capType      => Capabilities.CAP_ENDPOINT,
                     rights       => RW_GRANT,
                     authorityTag => Capabilities.NO_AUTHORITY_TAG,
-                    object       => (ref => Unsigned_64 (devmgrPID), param => 0),
-                    gen          => Process.generationOf (devmgrPID)),
+                    object       => (ref => Process.proctab(devmgrPID).ownEndpointId, param => 0),
+                    gen          => Process.proctab(devmgrPID).ownEndpointLife),
                    handles.Self_Grantable);
             -- Spawn and process control over every process (not capability
             -- construction): the next CSPACE-style narrowing candidate.
@@ -909,7 +909,7 @@ package body Modules with SPARK_Mode => Off is
                          PCI_CONFIG_PORT, PCI_CONFIG_PORTS), handles.PCI_Ports);
             place (root (Capabilities.CAP_NOTIFICATION,
                          (Capabilities.RIGHT_WRITE => True, others => False),
-                         Unsigned_64 (Service_Registry.DRIVER_DEVMGR), 1),
+                         Unsigned_64 (System_Publications.Role_Devmgr), 1),
                    handles.Registration);
             -- Device vector authority (docs/msi-interrupts.md): a CAP_IRQ
             -- naming the whole device range. GRANT allocates and releases
@@ -924,7 +924,7 @@ package body Modules with SPARK_Mode => Off is
                          LAST_LEGACY_LINE - FIRST_LEGACY_LINE + 1),
                    handles.Legacy_Interrupts);
             place (root (Capabilities.CAP_NOTIFICATION, RW_GRANT, FIRST_ROLE,
-                         Unsigned_64 (Service_Registry.DriverID'Last) - FIRST_ROLE + 1),
+                         Unsigned_64 (System_Publications.Maximum_Role) - FIRST_ROLE + 1),
                    handles.Notifications);
             place (root (Capabilities.CAP_SCHEDULING, GRANT_ONLY,
                          SCHEDULING_ROOT_BUDGET_US, SCHEDULING_ROOT_PERIOD_US),

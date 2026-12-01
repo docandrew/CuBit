@@ -26,7 +26,6 @@
 --  made. Every limit is the caller's.
 ------------------------------------------------------------------------------
 with Interfaces;
-with CuBit.Messages;
 with Git_Clone_Reports; use Git_Clone_Reports;
 
 package Git_Clone_Engine is
@@ -53,6 +52,6 @@ package Git_Clone_Engine is
    --  the next deadline (Unsigned_64'Last: none running).
    procedure Pump (Now_Ms : Unsigned_64; Next_Due : out Unsigned_64);
 
-   --  A completion this package submitted? Then it is taken (Consumed).
-   procedure Deliver (Receipt : CuBit.Messages.CompletionEntry; Consumed : out Boolean);
+   --  Advance any active clones; Progress is True when any made progress.
+   procedure Poll_All (Progress : out Boolean);
 end Git_Clone_Engine;

@@ -134,9 +134,8 @@ package body Fs_Server.Access_Control is
 
       if entryCount > 0 then
          acquireClientMemory
-           (sender, msg.words (2), msg.words (3),
-            Unsigned_64 (entryCount * CuBit.File_Access.Wire_Entry_Bytes),
-            CuBit.Memory_Grants.Read_Access, grantAddr, grantOk);
+           (sender, Unsigned_64 (entryCount * CuBit.File_Access.Wire_Entry_Bytes),
+            False, grantAddr, grantOk);
          if not grantOk then
             sendReply (sender, REPLY_ACCESS_DENIED, 0);
             return;
@@ -154,8 +153,7 @@ package body Fs_Server.Access_Control is
          begin
             CuBit.File_Access.Decode (snapshot, candidate, decoded);
          end;
-         returnClientMemory
-           (msg.words (2), msg.words (3), returned);
+         returnClientMemory (returned);
          if not returned or else not decoded then
             sendReply (sender, REPLY_ERR, 0);
             return;

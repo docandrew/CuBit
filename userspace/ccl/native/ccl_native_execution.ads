@@ -1,7 +1,5 @@
-with Interfaces;
 with CCL.Catalog;
 with CCL.VM;
-with CuBit.Messages;
 
 package CCL_Native_Execution is
    procedure Install
@@ -18,7 +16,4 @@ package CCL_Native_Execution is
    function Snapshot return CCL.VM.Machine_Snapshot;
    procedure Inspect (Result : out CCL.VM.Inspection_Snapshot);
    procedure Take_Changed (Changed : out Boolean);
-   procedure Deliver (Receipt : CuBit.Messages.CompletionEntry; Consumed : out Boolean);
-   function Next_Token return Interfaces.Unsigned_64;
-   -- Shared process-wide counter for Config and desktop input waits.
 end CCL_Native_Execution;

@@ -1,14 +1,14 @@
 with Interfaces;
 with CuBit.Handles;
 with CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Llm_Protocol;
 with CuBit.Secrets_Protocol;
 with CCL_Native_Bindings;
 
 --  secrets.* on CuBit: each call lends secrets.svc one page holding the
---  name (and, for a store, the value typed at the console), then revokes
---  the loan and wipes the page.
+--  name (and, for a store, the value typed at the console), then wipes
+--  and closes the page.
 package body CCL_Secrets is
    use Interfaces;
    use type CuBit.Messages.MessageTag;
@@ -29,21 +29,26 @@ package body CCL_Secrets is
      (Label : Unsigned_32; Name_Length, Value_Length : Natural;
       Tag : out CuBit.Messages.MessageTag; Answer : out CuBit.Messages.MessageWords; Lent : out Boolean)
    is
-      Loan : CuBit.Memory_Grants.Grant_Reference;
-      Revoked : Boolean;
+      Buf : CuBit.Memory_Loans.Buffer;
       M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
    begin
       Answer := [others => 0];
       Tag := (label => 0, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      CuBit.Memory_Grants.Create_Via_Capability
-        (CCL_Native_Bindings.Secrets, Page'Address, 1, True, Loan, Lent);
+      CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
       if Lent then
-         M.tag := (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0);
-         M.words := [Loan.slot, Loan.generation, Unsigned_64 (Name_Length), Unsigned_64 (Value_Length)];
-         Tag := CuBit.Messages.capCall
-           (CCL_Native_Bindings.Secrets, M, CuBit.Messages.Deadline_After (Call_Deadline_MS));
-         Answer := M.words;
-         CuBit.Memory_Grants.Revoke (Loan, Revoked);
+         declare
+            Loan_Page : String (1 .. Page_Bytes) with Import, Address => Buf.Base;
+         begin
+            Loan_Page := Page;
+            M.tag := (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            M.words := [0, 0, Unsigned_64 (Name_Length), Unsigned_64 (Value_Length)];
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (CCL_Native_Bindings.Secrets, M, Buf, Writable => True,
+               Deadline => CuBit.Messages.Deadline_After (Call_Deadline_MS));
+            Answer := M.words;
+            Loan_Page := [others => ' '];
+         end;
+         CuBit.Memory_Loans.Close (Buf);
       end if;
       Page := [others => ' '];
    end Call;

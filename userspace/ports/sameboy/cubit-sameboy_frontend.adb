@@ -8,8 +8,10 @@ with CuBit.Audio;
 with CuBit.Desktop_Messages;
 with CuBit.Desktop_Protocol;
 with CuBit.Keys;
-with CuBit.Memory_Grants;
 with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 with CuBit.Libc_Startup;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.SameBoy_Batches;
@@ -401,10 +403,14 @@ package body CuBit.SameBoy_Frontend is
    end Shutdown;
 
    function Open_Window return Boolean is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package HIPC renames CuBit.Handles.IPC;
+      use type Memory_Object_ABI.Outcome;
       Created : D.Creation_Result;
       Limits : D.Limits_Result;
-      Grant : CuBit.Memory_Grants.Grant_Reference;
-      Lent : Boolean;
+      View_Mem : MO.Memory := MO.No_Memory;
+      Msg : Message;
+      Res : HIPC.Call_Result;
       Size : constant D.Window_Bounds :=
         (Minimum_Width | Maximum_Width => Window_Width,
          Minimum_Height | Maximum_Height => Window_Height);
@@ -429,13 +435,20 @@ package body CuBit.SameBoy_Frontend is
       if Limits.Status /= D.Success then
          return False;
       end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Desktop, View'Address, View_Pages, False, Grant, Lent);
-      if not Lent or else D.Decode_Status (Send (D.Encode_Attachment
-           ((Surface => Created.Surface, Grant => Grant,
-             Layout  => (View_Width, View_Height,
-                         View_Width * Pixel_Bytes)))),
-           D.Attach_Buffer) /= D.Success
+      if MO.Wrap_Owned (MO.Own_Process, View'Address, View_Pages,
+                        Writable => True, Item => View_Mem, Grant => True) /= Memory_Object_ABI.Done
+      then
+         return False;
+      end if;
+      Msg := CuBit.Desktop_Messages.From_Wire (D.Encode_Attachment
+        ((Surface => Created.Surface, Buffer_Id => 1,
+          Layout  => (View_Width, View_Height, View_Width * Pixel_Bytes))));
+      Res := HIPC.Call_With
+        (Desktop, Msg, CuBit.Messages.Wait_Forever,
+         [1 => HIPC.Copied (MO.Copy (View_Mem, CuBit.Handles.Read_Only))], Capacity => 0);
+      Msg.tag := Res.Tag;
+      if not Res.Answered or else
+        D.Decode_Status (CuBit.Desktop_Messages.To_Wire (Msg), D.Attach_Buffer) /= D.Success
       then
          return False;
       end if;

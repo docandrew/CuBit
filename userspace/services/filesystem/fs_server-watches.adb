@@ -87,7 +87,10 @@ package body Fs_Server.Watches is
    --  Answer q's held wake: records wait.
    procedure eventsPosted (q : Client_Queue_Index) is
       wakeHeld : Boolean;
+      Sig : CuBit.Channels.Signal_Result;
+      pragma Unreferenced (Sig);
    begin
+      CuBit.Channels.Signal (clientQueues (q).queueLink, Sync => False, Result => Sig);
       Queue_Wakes.Posted (clientQueues (q).wake, wakeHeld);
       if wakeHeld then
          answerWake (q, REPLY_OK);

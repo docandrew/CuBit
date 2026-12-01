@@ -13,14 +13,13 @@
 with Interfaces; use Interfaces;
 with CuBit.Debug;
 with CuBit.Debug_Target;
-with CuBit.Grant_References;
 with CuBit.Handles;
 with CuBit.Handles.Debug;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Services;
 with CuBit.Kernel_ABI;
 with CuBit.Launch_Handles;
-with CuBit.Memory_Grants;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Observer;
 with Debug_ABI;
@@ -670,22 +669,36 @@ package body Debugger_Source is
       S.Process_Total := 0;
       loop
          declare
-            Loan : CuBit.Memory_Grants.Grant_Reference;
-            Lent, Revoked : Boolean;
+            package MO renames CuBit.Handles.Memory_Objects;
+            use type MO.ABI.Outcome;
+            Loan_Mem : MO.Memory := MO.No_Memory;
+            Wrap_Res : MO.ABI.Outcome;
             Request : Message := NULL_MESSAGE;
+            Call_Res : IPC.Call_Result;
             Reply_Tag : MessageTag;
+            Closed : Boolean;
+            pragma Unreferenced (Closed);
          begin
-            CuBit.Memory_Grants.Create_Via_Capability (Observer, Listing'Address, 1, True, Loan, Lent);
-            if not Lent then
+            if not CuBit.Handles.Valid (Observer) then
+               Note (S, "processes", D.Refused);
+               return;
+            end if;
+            Wrap_Res := MO.Wrap_Owned
+              (MO.Own_Process, Listing'Address, 1, True, Loan_Mem, Grant => True);
+            if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Loan_Mem) then
                Note (S, "processes", D.Refused);
                return;
             end if;
             Request.tag := (label => PO.List_Label, length => PO.Paged_Request_Words, protocol => 0,
                             ipc => <>, reserved => 0);
-            Request.words (0) := CuBit.Grant_References.Encode (Loan);
+            Request.words (0) := 1;
             Request.words (PO.First_Record_Word) := Unsigned_64 (First);
-            Reply_Tag := capCall (Observer, Request, Deadline_After (LIST_MS));
-            CuBit.Memory_Grants.Revoke (Loan, Revoked);
+            Call_Res := IPC.Call_With
+              (Observer, Request, Deadline_After (LIST_MS),
+               [1 => IPC.Copied (MO.Copy (Loan_Mem, CuBit.Handles.Read_Write))], Capacity => 0);
+            Reply_Tag := Call_Res.Tag;
+            Wrap_Res := MO.Revoke (Loan_Mem);
+            Closed := MO.Close (Loan_Mem);
             exit when Reply_Tag.label /= Unsigned_32 (PO.Status'Enum_Rep (PO.OK));
             Total := Natural (Unsigned_64'Min (Request.words (2), Unsigned_64 (Natural'Last)));
             Written := Natural (Unsigned_64'Min (Request.words (1), PO.Page_Records));

@@ -209,4 +209,29 @@ mutant memory-keeps-revoke $D "        (Kind in CAP_ENDPOINT | CAP_MEMORY);" "  
 mutant write-execute-word $DB "            return (Accepted => False, Why => ABI.Write_With_Execute);" \
     "            return (Accepted => False, Why => ABI.Would_Amplify);" $DB
 
+# Path 2 rev c (F9): an Unmap or Close during the install must make it
+# Retiring, or Map_Done makes it Live with a pass set.
+mutant detach-leaves-installing $A "            M.Phase := Retiring;
+            M.Detached := M.Detached or else Closed;" "            if M.Phase = Live_Mapping then
+                M.Phase := Retiring;
+            end if;
+            M.Detached := M.Detached or else Closed;"
+
+# MO-9: creator-exit deferred accounting invariant.
+mutant mo9-forgets-async-reaper $A "        if Creator_Matches (Creator, Exiting)
+          and then (Mode = Async_Reaper or else not O.Released)
+        then" "        if Creator_Matches (Creator, Exiting)
+          and then (not O.Released)
+        then"
+mutant mo9-forgets-unreleased $A "        if Creator_Matches (Creator, Exiting)
+          and then (Mode = Async_Reaper or else not O.Released)
+        then" "        if Creator_Matches (Creator, Exiting)
+          and then (Mode = Async_Reaper)
+        then"
+mutant mo9-wrong-creator-check $A "        if Creator_Matches (Creator, Exiting)
+          and then (Mode = Async_Reaper or else not O.Released)
+        then" "        if False
+          and then (Mode = Async_Reaper or else not O.Released)
+        then"
+
 if [[ $fail -eq 0 ]]; then echo "memory-objects mutations: PASS"; else echo "memory-objects mutations: FAIL"; exit 1; fi

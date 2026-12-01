@@ -78,14 +78,8 @@ package Capability_ABI with Pure, SPARK_Mode is
                             --  together: only a code object's root has
                             --  both, and it never leaves its holder (W^X;
                             --  IPC revision 2, S3a)
-      Adoption_Not_Accepted,  --  a message adopts more pages than the
+      Adoption_Not_Accepted); --  a message adopts more pages than the
                               --  receive declared (Take_Adopted_Pages; S3a)
-      Busy,                 --  transient: the receive right is in use (a
-                            --  thread of its holder is receiving on it), so
-                            --  it cannot move now; try again (S2b)
-      Receive_Rights_Not_Accepted);  --  a message moves more receive rights
-                                     --  than the receive declared
-                                     --  (Take_Receive_Rights; S2b)
    for Refusal use
      (Invalid_Handle      => 1,
       Stale_Handle        => 2,
@@ -107,9 +101,9 @@ package Capability_ABI with Pure, SPARK_Mode is
       --  now (IPC revision 2, S2), so none travels. Never reused.
       Bound_To_Holder     => 18,
       Write_With_Execute  => 19,
-      Adoption_Not_Accepted => 20,
-      Busy                => 21,
-      Receive_Rights_Not_Accepted => 22);
+      Adoption_Not_Accepted => 20);
+      --  21 and 22 were Busy and Receive_Rights_Not_Accepted (removed in E0:
+      --  endpoint receive rights do not move). Never reused.
 
    function Refusal_Word (Why : Refusal) return Unsigned_64 is
      (Unsigned_64 (Refusal'Enum_Rep (Why)));
@@ -128,7 +122,7 @@ package Capability_ABI with Pure, SPARK_Mode is
    ---------------------------------------------------------------------------
    type Kind is
      (No_Capability, Endpoint, Notification, Memory, IO_Ports, Interrupt,
-      Process, Device_Memory, Reply, Resource, Cspace, Scheduling,
+      Process, Device_Memory, Reply, Resource, Scheduling,
       Hardware_Group, Hardware_Register, Firmware_Snapshot, Platform_Power, Trace,
       Process_List, Test_Console, Debug_Observe, Debug_Pause, Debug_Modify,
       Debug_Instrument, VM_Create, VM, VCPU, Notification_Object, Endpoint_Recv);
@@ -143,26 +137,23 @@ package Capability_ABI with Pure, SPARK_Mode is
       Device_Memory     => 7,
       Reply             => 8,
       Resource          => 9,
-      Cspace            => 10,
-      Scheduling        => 11,
-      Hardware_Group    => 12,
-      Hardware_Register => 13,
-      Firmware_Snapshot => 14,
-      Platform_Power    => 15,
-      Trace             => 16,
-      Process_List      => 17,
-      Test_Console      => 18,
-      Debug_Observe     => 19,
-      Debug_Pause       => 20,
-      Debug_Modify      => 21,
-      Debug_Instrument  => 22,
-      VM_Create         => 23,
-      VM                => 24,
-      VCPU              => 25,
-      Notification_Object => 26,
-      --  An endpoint's receive right (IPC revision 2, S2b): one per
-      --  endpoint, move-only. Nothing issues it yet.
-      Endpoint_Recv     => 27);
+      Scheduling        => 10,
+      Hardware_Group    => 11,
+      Hardware_Register => 12,
+      Firmware_Snapshot => 13,
+      Platform_Power    => 14,
+      Trace             => 15,
+      Process_List      => 16,
+      Test_Console      => 17,
+      Debug_Observe     => 18,
+      Debug_Pause       => 19,
+      Debug_Modify      => 20,
+      Debug_Instrument  => 21,
+      VM_Create         => 22,
+      VM                => 23,
+      VCPU              => 24,
+      Notification_Object => 25,
+      Endpoint_Recv     => 26);
 
    ---------------------------------------------------------------------------
    --  Rights, as a mask of these bits.
@@ -270,10 +261,8 @@ package Capability_ABI with Pure, SPARK_Mode is
    --    message carries (at most Max_Message_Handles); Take_Capacity, the
    --    most handles the caller takes back (a call's reply, or a take);
    --    Take_Adopted_Pages, the most adopted memory-object pages it takes
-   --    with them (IPC revision 2, S3a), and Take_Receive_Rights, the most
-   --    endpoint receive rights (S2b): each must be 0 until its step
-   --    lands (Takes_Unsupported; a list with either set is refused
-   --    Invalid_Argument);
+   --    with them (IPC revision 2, S3a): must be 0 until S3a lands
+   --    (Takes_Unsupported; a list with it set is refused Invalid_Argument);
    --    Received_Count (written by the kernel), how many arrived;
    --    Refused_Entry (written by the kernel), the 1-based entry a refusal is
    --    about, or 0 when it is about none; Refusal_Code (written by the
@@ -317,15 +306,14 @@ package Capability_ABI with Pure, SPARK_Mode is
    for Call_Outcome use (Not_Answered => 0, Answered => 1);
 
    type Transfer_Header_Field is
-     (Sent_Count, Take_Capacity, Take_Adopted_Pages, Take_Receive_Rights,
+     (Sent_Count, Take_Capacity, Take_Adopted_Pages,
       Received_Count, Refused_Entry, Refusal_Code, Outcome);
    type Transfer_Header is array (Transfer_Header_Field) of Unsigned_64;
 
    --  The header asks for something no kernel step takes yet: adopted
-   --  pages (S3a) or receive rights (S2b). Each step drops its own word
-   --  from here when it lands.
+   --  pages (S3a).
    function Takes_Unsupported (Header : Transfer_Header) return Boolean is
-     (Header (Take_Adopted_Pages) /= 0 or else Header (Take_Receive_Rights) /= 0);
+     (Header (Take_Adopted_Pages) /= 0);
    Word_Bytes              : constant := 8;
    Transfer_Header_Bytes   : constant :=
      (Transfer_Header_Field'Pos (Transfer_Header_Field'Last) + 1) * Word_Bytes;
@@ -357,12 +345,12 @@ package Capability_ABI with Pure, SPARK_Mode is
    type Spawn_Request is array (Spawn_Request_Field) of Unsigned_64;
    Spawn_Request_Bytes : constant := 6 * 8;
 
-   --  Child: the new process's identity. Process, Endpoint, Cspace: the
-   --  spawner's new handles for it (control, an untagged endpoint, and
-   --  installation until it first runs). Child_Self, Child_Self_Process:
-   --  the child's own handles, for its startup table.
+   --  Child: the new process's identity. Process, Endpoint: the spawner's
+   --  new handles for it (control and an untagged endpoint). Child_Self,
+   --  Child_Self_Process, Child_Self_Recv: the child's own handles, for its
+   --  startup table.
    type Spawn_Result_Field is
-     (Child, Process, Endpoint, Cspace, Child_Self, Child_Self_Process);
+     (Child, Process, Endpoint, Child_Self, Child_Self_Process, Child_Self_Recv);
    type Spawn_Result is array (Spawn_Result_Field) of Unsigned_64;
    Spawn_Result_Bytes : constant := 6 * 8;
 
@@ -375,9 +363,59 @@ package Capability_ABI with Pure, SPARK_Mode is
    Vector_Allocation_Bytes : constant := 2 * 8;
 
    ---------------------------------------------------------------------------
-   --  INSPECT_CAPABILITY (84): arg0 = handle, arg1 = address of an
-   --  Inspection. Object is a process identity for process-naming kinds.
+   --  Capability admin Calls on own CAP_PROCESS (IPC revision 2, E8;
+   --  replaces retired INSPECT_CAPABILITY 84 and DERIVE_CAPABILITY 143):
+   --    Inspect_Label: words(0) = handle word, words(1) = address of
+   --      Inspection. Reply words(0) = 0 or a Refusal_Word.
+   --    Derive_Label:  words(0) = address of Derivation. Reply words(0) =
+   --      placed handle word or a Refusal_Word.
    ---------------------------------------------------------------------------
+   Inspect_Label : constant Unsigned_32 := 16#1310#;
+   Derive_Label  : constant Unsigned_32 := 16#1311#;
+
+   ---------------------------------------------------------------------------
+   --  Hardware & process lifecycle Calls (IPC revision 2, S4b.1):
+   --    CAP_IOPORT: Port_In_{8,16,32}_Label (words(0)=port -> words(0)=val),
+   --                Port_Out_{8,16,32}_Label (words(0)=port, words(1)=val -> words(0)=0|-1)
+   --    CAP_DEVICE_MEM: Map_Framebuffer_Label (0 words -> words(0)=addr|-1)
+   --    CAP_PROCESS: Kill_Process_Label (words(0)=target_id -> words(0)=0|-1)
+   --                 Resume_Process_Label (words(0)=target_id, words(1)=max_frames,
+   --                   words(2)=cpu_quota, words(3)=publications | Resume_Envelope_Bit)
+   ---------------------------------------------------------------------------
+   Port_In_8_Label       : constant Unsigned_32 := 16#1401#;
+   Port_Out_8_Label      : constant Unsigned_32 := 16#1402#;
+   Port_In_16_Label      : constant Unsigned_32 := 16#1403#;
+   Port_Out_16_Label     : constant Unsigned_32 := 16#1404#;
+   Port_In_32_Label      : constant Unsigned_32 := 16#1405#;
+   Port_Out_32_Label     : constant Unsigned_32 := 16#1406#;
+   Map_Framebuffer_Label : constant Unsigned_32 := 16#1407#;
+   Kill_Process_Label    : constant Unsigned_32 := 16#1408#;
+   Resume_Process_Label  : constant Unsigned_32 := 16#1409#;
+   Resume_Envelope_Bit   : constant Unsigned_64 := 16#8000_0000_0000_0000#;
+   --  Probe-kernel-only diagnostic hook (S4b.3; unknown on normal kernels):
+   --    CAP_PROCESS: words(0)=text_addr, words(1)=text_len (<= 256).
+   Probe_Request_Label   : constant Unsigned_32 := 16#140A#;
+   --  Process creation & hardware memory Calls (S4b.4):
+   --    CAP_PROCESS: Spawn_Process_Label (words(0)=Spawn_Request, words(1)=Spawn_Result)
+   --    CAP_DEVICE_MEM: Map_Device_Label (words(0)=phys, words(1)=virt,
+   --      words(2)=pages | (flags << 32), words(3)=refusal_addr)
+   --    CAP_PROCESS: Allocate_DMA_Label (words(0)=DMA_Request -> words(0)=phys|-1)
+   --    CAP_PROCESS: Map_Into_Label (words(0)=Map_Into_Request -> words(0)=0|-1)
+   Spawn_Process_Label   : constant Unsigned_32 := 16#140B#;
+   Map_Device_Label      : constant Unsigned_32 := 16#140C#;
+   Allocate_DMA_Label    : constant Unsigned_32 := 16#140D#;
+   Map_Into_Label        : constant Unsigned_32 := 16#140E#;
+
+   type DMA_Request_Field is
+     (DMA_Target, DMA_Order, DMA_Virtual, DMA_Mode, DMA_Ceiling, DMA_Config_Ports);
+   type DMA_Request is array (DMA_Request_Field) of Unsigned_64;
+   DMA_Request_Bytes : constant := 6 * 8;
+
+   type Map_Into_Field is
+     (Map_Target, Map_Source, Map_Virtual, Map_Pages, Map_Kind, Map_Device_Mem);
+   type Map_Into_Request is array (Map_Into_Field) of Unsigned_64;
+   Map_Into_Request_Bytes : constant := 6 * 8;
+
    type Inspection_Field is
      (Capability_Kind, Rights_Mask, Authority_Tag, Object, Parameter,
       Generation);

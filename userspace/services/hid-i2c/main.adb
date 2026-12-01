@@ -77,7 +77,7 @@ procedure Main is
      (GPIO.Controls, GPIO_Identity, HID_GPIO_Input.Window (Raw.timing.control),
       HID_GPIO_Input.Window (Raw.timing.read), HID_GPIO_Input.Window (Raw.timing.cleanup));
    package Native is new HID_Touchpad_Native (Reset, App, Live, GPIO_Badge);
-   package Publication is new HID_Touchpad_Native_Publication (App, Startup.Mouse_Events, Output_Burst);
+   package Publication is new HID_Touchpad_Native_Publication (App, Startup.Ready, Output_Burst);
    procedure Grant_Notice (Item : CuBit.Control_Events.Event) is
    begin Memory.Grant_Notice (Item); Log.Grant_Notice (Item); end Grant_Notice;
    package Events is new HID_Native_System_Events (Grant_Notice);

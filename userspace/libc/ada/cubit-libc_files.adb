@@ -5,6 +5,9 @@
 pragma Ada_2022;
 with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with Capability_ABI;
+with Memory_Object_ABI;
+with Notification_ABI;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
@@ -94,7 +97,6 @@ package body CuBit.Libc_Files is
    Arena_Region_Pages : constant := 1 + FQ.Transfer_Pages;
    Dirty_Region_Pages : constant := 1 + FQ.Dirty_Arena_Pages;
    Control_Bytes : constant := CuBit.Channel_Protocol.CONTROL_BYTES;
-   Grant_Read_Write : constant := 1;
    --  Waiting for an answer: spin (the service answers within
    --  microseconds on another CPU), then yield between looks (it may need
    --  ours), then block in WAIT.
@@ -195,35 +197,7 @@ package body CuBit.Libc_Files is
       CuBit.Libc_Imports.Unlock (FS_Lock'Access);
    end Unlock;
 
-   --  A grant of Pages at Area to the filesystem service, in wire form; 0
-   --  on failure.
-   function Lend (Area : Unsigned_64; Pages : Unsigned_64) return Unsigned_64;
-   function Lend (Area : Unsigned_64; Pages : Unsigned_64) return Unsigned_64 is
-      Slot : constant Unsigned_64 := Kernel
-        (K.Create_Shared_Memory_Grant_Via_Capability, Filesystem_Handle, Area, Pages,
-         Grant_Read_Write);
-      Generation : Unsigned_64;
-      Ignore : Unsigned_64;
-   begin
-      if Slot = K.Failed then
-         return 0;
-      end if;
-      Generation := Kernel (K.Get_Owned_Shared_Memory_Grant_Generation, Slot);
-      if Generation = K.Failed or else Generation = 0 then
-         Ignore := Kernel (K.Revoke_Shared_Memory_Grant, Slot);
-         return 0;
-      end if;
-      return Shift_Left (Generation, K.Generation_Shift) or Slot;
-   end Lend;
-
-   procedure Revoke (Reference : Unsigned_64);
-   procedure Revoke (Reference : Unsigned_64) is
-      Ignore : Unsigned_64;
-   begin
-      if Reference /= 0 then
-         Ignore := Kernel (K.Revoke_Shared_Memory_Grant, Reference and 16#FFFF_FFFF#);
-      end if;
-   end Revoke;
+   function Make_Mem (Pages : Unsigned_64; Handle, Mapped : out Unsigned_64) return Boolean;
 
    --  One message to the service: its reply label, and word 0.
    function Call (Label : Unsigned_32; Length : Unsigned_8; W0, W1, W2, W3 : Unsigned_64;
@@ -270,33 +244,68 @@ package body CuBit.Libc_Files is
         when others                  => Error (EIO));
 
    ---------------------------------------------------------------------------
-   --  The bounce buffer: one grant for message requests (no queue).
+   --  The bounce buffer: one CAP_MEMORY object for message requests (no queue).
    ---------------------------------------------------------------------------
    Bounce : Unsigned_64 := 0;
-   Bounce_Grant : Unsigned_64 := 0;     --  wire form
+   Bounce_Mem : Unsigned_64 := 0;
 
    function Lend_Bounce return long;
    function Lend_Bounce return long is
-      Area : Unsigned_64;
    begin
       if Bounce /= 0 then
          return 0;
       end if;
-      Area := Map_Pages (Bounce_Bytes);
-      if Area = 0 then
+      if not Make_Mem (Bounce_Pages, Bounce_Mem, Bounce) then
          return Error (ENOMEM);
       end if;
-      Bounce_Grant := Lend (Area, Bounce_Pages);
-      if Bounce_Grant = 0 then
-         Unmap (Area, Bounce_Bytes);
-         return Error (EACCES);
-      end if;
-      Bounce := Area;
       return 0;
    end Lend_Bounce;
 
-   function Grant_Slot return Unsigned_64 is (Bounce_Grant and 16#FFFF_FFFF#);
-   function Grant_Generation return Unsigned_64 is (Shift_Right (Bounce_Grant, 32));
+   function Call_Lending (Label : Unsigned_32; Length : Unsigned_8;
+                          W0, W1, W2, W3 : Unsigned_64; Writable : Boolean;
+                          Reply : out Unsigned_64) return Unsigned_32;
+   function Call_Lending (Label : Unsigned_32; Length : Unsigned_8;
+                          W0, W1, W2, W3 : Unsigned_64; Writable : Boolean;
+                          Reply : out Unsigned_64) return Unsigned_32
+   is
+      M : aliased K.Message :=
+        (Label => Label, Length => Length, Words => [W0, W1, W2, W3], others => <>);
+      Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64 :=
+        [others => 0];
+      Header : Capability_ABI.Transfer_Header with Import, Address => Raw_List'Address;
+      Entries : array (1 .. Capability_ABI.Max_Message_Handles) of Capability_ABI.Derivation
+        with Import,
+             Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Entries_Offset);
+      Tag : Unsigned_64;
+   begin
+      Header (Capability_ABI.Sent_Count) := 1;
+      Header (Capability_ABI.Take_Capacity) := 0;
+      Entries (1) :=
+        [Capability_ABI.Source => Bounce_Mem,
+         Capability_ABI.Rights => Capability_ABI.Right_Read
+           + (if Writable then Capability_ABI.Right_Write else 0),
+         Capability_ABI.Flags  => Capability_ABI.Copy_Handle,
+         Capability_ABI.Tag    => 0,
+         Capability_ABI.Base   => 0,
+         Capability_ABI.Length => 0];
+      Tag := Kernel
+        (K.Call_Endpoint, Filesystem_Handle, Value_Of (M'Address),
+         Value_Of (Raw_List'Address), CuBit.Kernel_ABI.Forever);
+      Reply := M.Words (0);
+      return Unsigned_32 (Tag and 16#FFFF_FFFF#);
+   end Call_Lending;
+
+   function Call_Lending (Label : Unsigned_32; Length : Unsigned_8;
+                          W0, W1, W2, W3 : Unsigned_64; Writable : Boolean)
+     return Unsigned_32;
+   function Call_Lending (Label : Unsigned_32; Length : Unsigned_8;
+                          W0, W1, W2, W3 : Unsigned_64; Writable : Boolean)
+     return Unsigned_32
+   is
+      Ignore : Unsigned_64;
+   begin
+      return Call_Lending (Label, Length, W0, W1, W2, W3, Writable, Ignore);
+   end Call_Lending;
 
    ---------------------------------------------------------------------------
    --  The request queue.
@@ -305,6 +314,7 @@ package body CuBit.Libc_Files is
    --  first buffers, and the queue pair's channel number at the service.
    Queue, Server, Arena, Dirty : Unsigned_64 := 0;
    Queue_Number : Unsigned_64 := 0;
+   Queue_Waker : Unsigned_64 := 0;
    Queue_Refused : Boolean := False;
    Client : Q.Client :=
      (Requests => (Produced => 0, Fill => 0),
@@ -341,70 +351,173 @@ package body CuBit.Libc_Files is
       return Word;
    end Server_Word;
 
-   --  The service's wake word showed it asleep: the channel protocol's
-   --  one-way kick on the queue's channel.
+   --  The service's wake word showed it asleep: ring the queue channel's waker.
    procedure Kick;
    procedure Kick is
-      Ignore : constant Unsigned_64 := CuBit.Kernel_Calls.Submit
-        (Filesystem_Handle, CuBit.Channel_Protocol.OP_KICK, 1, Queue_Number, 0, 0, 0,
-         CuBit.Kernel_Calls.No_Completion_Token);
+      Ignore : Unsigned_64;
    begin
-      null;
+      if Queue_Waker /= 0 then
+         Ignore := Kernel (K.Wake, Notification_ABI.Notification, Queue_Waker, Notification_ABI.Wake_Default);
+      end if;
    end Kick;
 
+   --  Create & map a grantable RW CAP_MEMORY object (zero-filled by the kernel).
+   function Make_Mem (Pages : Unsigned_64; Handle, Mapped : out Unsigned_64) return Boolean is
+      Self_Proc : constant Unsigned_64 := CuBit.Libc_Startup.Granted
+        (CuBit.Startup_Tables.Self_Process_Text, CuBit.Startup_Tables.Process);
+      M : aliased K.Message := (others => <>);
+      Tag : Unsigned_64;
+      Ignore : Unsigned_64;
+   begin
+      Handle := 0;
+      Mapped := 0;
+      if Self_Proc = 0 then
+         return False;
+      end if;
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Create_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Create_Words),
+            Words => [Pages,
+                      Memory_Object_ABI.Right_Read + Memory_Object_ABI.Right_Write
+                      + Memory_Object_ABI.Right_Grant, 0, 0],
+            others => <>);
+      Tag := Kernel (K.Call_Endpoint, Self_Proc, Value_Of (M'Address), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
+         return False;
+      end if;
+      Handle := M.Words (Memory_Object_ABI.Value_Word);
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Map_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Map_Words),
+            Words => [Memory_Object_ABI.Map_Read_Write, 0, 0, 0],
+            others => <>);
+      Tag := Kernel (K.Call_Endpoint, Handle, Value_Of (M'Address), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
+         Ignore := Kernel (K.Close_Handle, Handle);
+         Handle := 0;
+         return False;
+      end if;
+      Mapped := M.Words (Memory_Object_ABI.Value_Word);
+      return Mapped /= 0;
+   end Make_Mem;
+
+   function Map_Peer_Mem (Handle : Unsigned_64; Writable : Boolean; Mapped : out Unsigned_64) return Boolean;
+   function Map_Peer_Mem (Handle : Unsigned_64; Writable : Boolean; Mapped : out Unsigned_64) return Boolean is
+      M : aliased K.Message :=
+        (Label => Unsigned_32 (Memory_Object_ABI.Map_Label),
+         Length => Unsigned_8 (Memory_Object_ABI.Map_Words),
+         Words => [(if Writable then Memory_Object_ABI.Map_Read_Write
+                    else Memory_Object_ABI.Map_Read), 0, 0, 0],
+         others => <>);
+      Tag : Unsigned_64;
+   begin
+      Mapped := 0;
+      if Handle = 0 then
+         return False;
+      end if;
+      Tag := Kernel (K.Call_Endpoint, Handle, Value_Of (M'Address), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
+         return False;
+      end if;
+      Mapped := M.Words (Memory_Object_ABI.Value_Word);
+      return Mapped /= 0;
+   end Map_Peer_Mem;
+
+   procedure Close_Mem (Handle : in out Unsigned_64);
+   procedure Close_Mem (Handle : in out Unsigned_64) is
+      Ignore : Unsigned_64;
+   begin
+      if Handle /= 0 then
+         Ignore := Kernel (K.Close_Handle, Handle);
+         Handle := 0;
+      end if;
+   end Close_Mem;
+
    --  Open one channel on the filesystem endpoint (CuBit.Channel_Protocol),
-   --  lending Area (Pages pages): its number there, and the service's
-   --  region when it grants one back (Peer_Bytes of it), or False.
+   --  creating and lending a CAP_MEMORY object of Pages pages.
    function Open_Channel
      (Connector : Unsigned_16; Item : CuBit.Channel_Contracts.Contract;
-      Area : Unsigned_64; Pages : Unsigned_64; Peer_Bytes : Unsigned_64;
-      Number, Peer : out Unsigned_64; Own_Grant : out Unsigned_64) return Boolean;
+      Pages : Unsigned_64; Peer_Bytes : Unsigned_64;
+      Area, Number, Peer, Waker, Own_Mem : out Unsigned_64) return Boolean;
    function Open_Channel
      (Connector : Unsigned_16; Item : CuBit.Channel_Contracts.Contract;
-      Area : Unsigned_64; Pages : Unsigned_64; Peer_Bytes : Unsigned_64;
-      Number, Peer : out Unsigned_64; Own_Grant : out Unsigned_64) return Boolean
+      Pages : Unsigned_64; Peer_Bytes : Unsigned_64;
+      Area, Number, Peer, Waker, Own_Mem : out Unsigned_64) return Boolean
    is
       use type CuBit.Channel_Contracts.Channel_Kind;
       Words : constant CuBit.Channel_Contracts.Words := CuBit.Channel_Contracts.Encode (Item);
-      Flags : constant Unsigned_64 :=
-        (if Item.Kind = CuBit.Channel_Contracts.Arena then Grant_Read_Write else 0) + K.Grant_Notify;
-      Slot, Generation, Tag, Mapped : Unsigned_64;
+      Is_Writable : constant Boolean := Item.Kind = CuBit.Channel_Contracts.Arena;
+      Tag, Mapped, Peer_Mem : Unsigned_64 := 0;
       M : aliased K.Message;
+      Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64 := [others => 0];
+      Header : Capability_ABI.Transfer_Header with Import, Address => Raw_List'Address;
+      Entries : array (1 .. Capability_ABI.Max_Message_Handles) of Capability_ABI.Derivation
+        with Import, Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Entries_Offset);
+      Words_Out : array (1 .. Capability_ABI.Max_Message_Handles) of Unsigned_64
+        with Import, Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Words_Offset);
+      Ignore : Unsigned_64;
    begin
+      Area := 0;
       Number := 0;
       Peer := 0;
-      Own_Grant := 0;
-      Slot := Kernel (K.Create_Shared_Memory_Grant_Via_Capability, Filesystem_Handle, Area, Pages, Flags);
-      if Slot = K.Failed then
+      Waker := 0;
+      Own_Mem := 0;
+      if not Make_Mem (Pages, Own_Mem, Area) then
          return False;
       end if;
-      Generation := Kernel (K.Get_Owned_Shared_Memory_Grant_Generation, Slot);
-      if Generation = K.Failed or else Generation = 0 then
-         Revoke (Slot);
-         return False;
-      end if;
-      Own_Grant := Shift_Left (Generation, K.Generation_Shift) or Slot;
       M := (Label => CuBit.Channel_Protocol.OP_OPEN_PRODUCING,
             Length => CuBit.Channel_Protocol.Open_Words, Reserved => Connector,
-            Words => [Words (0), Words (1), Words (2), Own_Grant], others => <>);
-      Tag := Kernel (K.Call_Endpoint, Filesystem_Handle, Value_Of (M'Address), 0, CuBit.Kernel_ABI.Forever);
+            Words => [Words (0), Words (1), Words (2), 0], others => <>);
+      Header (Capability_ABI.Sent_Count) := 1;
+      Header (Capability_ABI.Take_Capacity) := (if Peer_Bytes > 0 then 2 else 1);
+      Entries (1) :=
+        [Capability_ABI.Source => Own_Mem,
+         Capability_ABI.Rights => Capability_ABI.Right_Read
+           + (if Is_Writable then Capability_ABI.Right_Write else 0),
+         Capability_ABI.Flags  => Capability_ABI.Copy_Handle,
+         Capability_ABI.Tag    => 0,
+         Capability_ABI.Base   => 0,
+         Capability_ABI.Length => 0];
+      Tag := Kernel
+        (K.Call_Endpoint, Filesystem_Handle, Value_Of (M'Address),
+         Value_Of (Raw_List'Address), CuBit.Kernel_ABI.Forever);
       if Unsigned_32 (Tag and 16#FFFF_FFFF#) /= K.Reply_OK then
-         Revoke (Own_Grant);
-         Own_Grant := 0;
+         Close_Mem (Own_Mem);
+         Area := 0;
          return False;
       end if;
       Number := M.Words (0);
+      if Header (Capability_ABI.Received_Count) >= 2 then
+         Waker := Words_Out (1);
+         Peer_Mem := Words_Out (2);
+      elsif Header (Capability_ABI.Received_Count) = 1 then
+         if Peer_Bytes > 0 then
+            Peer_Mem := Words_Out (1);
+         else
+            Waker := Words_Out (1);
+         end if;
+      end if;
       if Peer_Bytes > 0 then
-         Mapped := Kernel
-           (K.Acquire_Shared_Memory_Grant_Via_Capability, Filesystem_Handle,
-            M.Words (1) and 16#FFFF_FFFF#, Shift_Right (M.Words (1), K.Generation_Shift),
-            0, Peer_Bytes, 0);
-         if Mapped = K.Failed or else Mapped = 0 then
-            Revoke (Own_Grant);
-            Own_Grant := 0;
+         if not Map_Peer_Mem (Peer_Mem, Is_Writable, Mapped) then
+            if Waker /= 0 then
+               Ignore := Kernel (K.Close_Handle, Waker);
+               Waker := 0;
+            end if;
+            Close_Mem (Peer_Mem);
+            Close_Mem (Own_Mem);
+            Area := 0;
             return False;
          end if;
          Peer := Mapped;
+      elsif Peer_Mem /= 0 then
+         Close_Mem (Peer_Mem);
       end if;
       return True;
    end Open_Channel;
@@ -414,9 +527,9 @@ package body CuBit.Libc_Files is
    --  Whether the queue is usable.
    function Queue_Ready return Boolean;
    function Queue_Ready return Boolean is
-      Q_Area, A_Area, D_Area : Unsigned_64;
-      Q_Ref, A_Ref, D_Ref : Unsigned_64 := 0;
-      Ignore_Number, Ignore_Peer, Server_Region : Unsigned_64;
+      Q_Area, A_Area, D_Area : Unsigned_64 := 0;
+      Q_Mem, A_Mem, D_Mem : Unsigned_64 := 0;
+      Ignore_Number, Ignore_Peer, Ignore_Waker, Server_Region : Unsigned_64;
       Dirty_Opened : Boolean := False;
    begin
       if Queue /= 0 then
@@ -425,42 +538,29 @@ package body CuBit.Libc_Files is
          return False;
       end if;
       Queue_Refused := True;
-      Q_Area := Map_Pages (Queue_Region_Pages * Page_Bytes);
-      A_Area := Map_Pages (Arena_Region_Pages * Page_Bytes);
-      D_Area := Map_Pages (Dirty_Region_Pages * Page_Bytes);
-      if Q_Area /= 0 and then A_Area /= 0
-        and then Open_Channel (FQ.Transfer_Connector, FQ.TRANSFER_CONTRACT, A_Area,
-                               Arena_Region_Pages, 0, Ignore_Number, Ignore_Peer, A_Ref)
+      if Open_Channel (FQ.Transfer_Connector, FQ.TRANSFER_CONTRACT, Arena_Region_Pages, 0,
+                       A_Area, Ignore_Number, Ignore_Peer, Ignore_Waker, A_Mem)
       then
-         Dirty_Opened := D_Area /= 0
-           and then Open_Channel (FQ.Dirty_Connector, FQ.DIRTY_CONTRACT, D_Area,
-                                  Dirty_Region_Pages, 0, Ignore_Number, Ignore_Peer, D_Ref);
-         Zero (Q_Area, Queue_Region_Pages * Page_Bytes);
-         if Open_Channel (FQ.Queue_Connector, FQ.QUEUE_CONTRACT, Q_Area, Queue_Region_Pages,
-                          FQ.Server_Pages * Page_Bytes, Queue_Number, Server_Region, Q_Ref)
+         Dirty_Opened := Open_Channel
+           (FQ.Dirty_Connector, FQ.DIRTY_CONTRACT, Dirty_Region_Pages, 0,
+            D_Area, Ignore_Number, Ignore_Peer, Ignore_Waker, D_Mem);
+         if Open_Channel (FQ.Queue_Connector, FQ.QUEUE_CONTRACT, Queue_Region_Pages,
+                          FQ.Server_Pages * Page_Bytes,
+                          Q_Area, Queue_Number, Server_Region, Queue_Waker, Q_Mem)
          then
             Queue := Q_Area;
             Server := Server_Region;
             Arena := A_Area + Control_Bytes;
-            --  Touched once now, so no read or write later takes a
-            --  first-touch fault on them.
-            Zero (Arena, Arena_Bytes);
             if Dirty_Opened then
                Dirty := D_Area + Control_Bytes;
-               Zero (Dirty, FQ.Dirty_Arena_Bytes);
-            else
-               Unmap (D_Area, Dirty_Region_Pages * Page_Bytes);
             end if;
             Queue_Refused := False;
             return True;
          end if;
       end if;
-      Revoke (D_Ref);
-      Revoke (A_Ref);
-      Revoke (Q_Ref);
-      Unmap (D_Area, Dirty_Region_Pages * Page_Bytes);
-      Unmap (A_Area, Arena_Region_Pages * Page_Bytes);
-      Unmap (Q_Area, Queue_Region_Pages * Page_Bytes);
+      Close_Mem (D_Mem);
+      Close_Mem (A_Mem);
+      Close_Mem (Q_Mem);
       return False;
    end Queue_Ready;
 
@@ -1463,10 +1563,10 @@ package body CuBit.Libc_Files is
             end if;
             Copy (Bounce, Value_Of (Name'Address), Natural (Length));
             Label := (if Directory /= 0
-                      then Call (OP_OPEN_DIRECTORY, 3, Grant_Slot, Unsigned_64 (Length),
-                                 Grant_Generation, 0, H)
-                      else Call (OP_OPEN, 4, Grant_Slot, Unsigned_64 (Length), Options,
-                                 Grant_Generation, H));
+                      then Call_Lending (OP_OPEN_DIRECTORY, 3, 0, Unsigned_64 (Length),
+                                         0, 0, False, H)
+                      else Call_Lending (OP_OPEN, 4, 0, Unsigned_64 (Length), Options,
+                                         0, False, H));
             if Label /= K.Reply_OK then
                Unlock;
                if Label = REPLY_ACCESS_DENIED then
@@ -1588,7 +1688,7 @@ package body CuBit.Libc_Files is
             Want : constant Unsigned_64 := Unsigned_64'Min (Wanted - Done, Bounce_Bytes);
             Got : Unsigned_64;
             Label : constant Unsigned_32 :=
-              Call (OP_READ_AT, 4, Handle, Bounce_Grant, Want, Offset + Done, Got);
+              Call_Lending (OP_READ_AT, 4, Handle, 0, Want, Offset + Done, True, Got);
          begin
             if Label /= K.Reply_OK then
                if Got > 0 and then Got <= Want then
@@ -1663,7 +1763,7 @@ package body CuBit.Libc_Files is
             Label : Unsigned_32;
          begin
             Copy (Bounce, Source + Done, Natural (Want));
-            Label := Call (OP_WRITE_AT, 4, Handle, Bounce_Grant, Want, Offset + Done, Put);
+            Label := Call_Lending (OP_WRITE_AT, 4, Handle, 0, Want, Offset + Done, False, Put);
             Put := Unsigned_64'Min (Put, Want);
             Done := Done + Put;
             if Label /= K.Reply_OK then
@@ -1878,7 +1978,7 @@ package body CuBit.Libc_Files is
             return R;
          end if;
          Copy (Bounce, Value_Of (Name'Address), Natural (Length));
-         Label := Call (Message_Op, 4, Grant_Slot, Unsigned_64 (Length), 0, Grant_Generation);
+         Label := Call_Lending (Message_Op, 4, 0, Unsigned_64 (Length), 0, 0, False);
       end if;
       Unlock;
       return (if Label = K.Reply_OK then 0 else To_Errno (Label));
@@ -1927,8 +2027,8 @@ package body CuBit.Libc_Files is
       end if;
       Copy (Bounce, Value_Of (Old_Name'Address), Natural (Old_Length));
       Copy (Bounce + Unsigned_64 (Old_Length), Value_Of (New_Name'Address), Natural (New_Length));
-      Label := Call (OP_RENAME, 4, Grant_Slot, Unsigned_64 (Old_Length),
-                     Unsigned_64 (New_Length), Grant_Generation);
+      Label := Call_Lending (OP_RENAME, 4, 0, Unsigned_64 (Old_Length),
+                             Unsigned_64 (New_Length), 0, False);
       Unlock;
       return (if Label = K.Reply_OK then 0 else To_Errno (Label));
    end Path_Rename;
@@ -1977,8 +2077,7 @@ package body CuBit.Libc_Files is
          Unlock;
          return R;
       end if;
-      Label := Call (OP_READ_DIRECTORY_PAGE, 4, Handle, Grant_Slot, PROTOCOL_VERSION,
-                     Grant_Generation);
+      Label := Call_Lending (OP_READ_DIRECTORY_PAGE, 4, Handle, 0, PROTOCOL_VERSION, 0, True);
       if Label = K.Reply_OK then
          declare
             Source : constant Directory_Page with Import, Address => To_Address (Bounce);

@@ -72,7 +72,7 @@
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Handles;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Block_Devices;
 with CuBit.Directory_Pages;
 with Volume_Admission;
@@ -123,7 +123,7 @@ package Fat32 is
      (V          : out Volume;
       Endpoint   : CuBit.Handles.Endpoint;
       Key        : Unsigned_64;
-      Grant      : CuBit.Memory_Grants.Grant_Reference;
+      Loan       : CuBit.Memory_Loans.Buffer;
       Buffer     : System.Address;
       Buffer_Bytes : Unsigned_32;
       Window     : Volume_Window;

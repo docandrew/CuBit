@@ -28,6 +28,7 @@ with CuBit.Published_Clock;
 with CuBit.Kernel_ABI;
 with CuBit.Waits;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Handles.Control;
 with CuBit.Process_Calls;
 
 procedure Main is
@@ -82,7 +83,7 @@ procedure Main is
    --  Returns once CPU 0 is skipping its clock work.
    procedure Stall_CPU_0 is
    begin
-      CuBit.Process_Calls.Write_Console (Stall_Request);
+      CuBit.Handles.Control.Probe_Request (Stall_Request);
       Spin_Until (Now + Settle_Ms);
    end Stall_CPU_0;
 

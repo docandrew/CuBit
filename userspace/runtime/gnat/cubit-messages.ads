@@ -18,8 +18,7 @@ package CuBit.Messages is
    --  Syscall Numbers
 
    SYSCALL_EXIT            : constant Unsigned_64 := 0;
-   SYSCALL_SBRK            : constant Unsigned_64 := 8;
-   SYSCALL_WRITE           : constant Unsigned_64 := 12;
+   --  8 (SYSCALL_SBRK) removed in S4b.2; 12 (SYSCALL_WRITE) removed in S4b.3.
    --  Owned memory, one region API (kernel Process.Owned_Memory, ABI-002);
    --  CuBit.Owned_Reservations wraps these. Reserve: arg0 page-aligned
    --  bytes (up to 2 GiB), arg1 alignment (0: a page); the base, or zero.
@@ -33,27 +32,12 @@ package CuBit.Messages is
    SYSCALL_RELEASE_OWNED_REGION : constant Unsigned_64 := 148;
    --  Give the CPU to any other ready thread and run again when next picked.
    SYSCALL_YIELD           : constant Unsigned_64 := 118;
-   --  Waiting (receive, poll, sleep, futex, completions) is the one WAIT
-   --  call (ABI-002 slice 2): CuBit.Waits, and the wrappers below.
-   SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID :
-      constant Unsigned_64 := 102;
-   SYSCALL_REVOKE_SHARED_MEMORY_GRANT : constant Unsigned_64 := 103;
 
    --  Every system call that takes or returns a capability handle is
    --  reached through CuBit.Handles and its children (CAP-002): their
    --  numbers are not here, so no program can pass a number for a handle.
 
    SYSCALL_SET_LATENCY_CONTRACT : constant Unsigned_64 := 81;
-
-   --  Returns zero for an owned inactive slot; Last for invalid/foreign slots.
-   --  Nonzero generation includes pending revocation, not just available use.
-   SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION :
-      constant Unsigned_64 := 108;
-   SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT : constant Unsigned_64 := 109;
-   SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE :
-      constant Unsigned_64 := 110;
-   SYSCALL_RETURN_SHARED_MEMORY_GRANT_ACQUISITION :
-      constant Unsigned_64 := 111;
 
    type Activity_Result is (Work_Available, Deadline_Reached, Unavailable);
    --  Readiness hint only: drain typed queues separately.
@@ -69,8 +53,8 @@ package CuBit.Messages is
 
    STDOUT : constant Unsigned_64 := 1;
 
-   --  Service roles of the kernel's service registry (kernel
-   --  Service_Registry; read with Registered_Driver).
+   --  Service roles published on the kernel's Registry_Page (read with
+   --  Registered_Driver).
    DRIVER_KEYBOARD : constant Unsigned_64 := 1;
    DRIVER_ATA      : constant Unsigned_64 := 2;
    DRIVER_NETSTACK : constant Unsigned_64 := 3;
@@ -231,47 +215,6 @@ package CuBit.Messages is
    --  Anything else returns at once.
    procedure Answer_Stop (Msg : Message; From : Process_ID);
 
-   --  Async completion queue types (matching kernel process.ads)
-
-   NO_COMPLETION_TOKEN : constant Unsigned_64 := Unsigned_64'Last;
-   COMPLETION_OK              : constant Unsigned_64 := 0;
-   COMPLETION_TARGET_DIED     : constant Unsigned_64 := 1;
-   COMPLETION_CANCELLED       : constant Unsigned_64 := 2;
-   COMPLETION_QUEUE_OVERFLOW  : constant Unsigned_64 := 3;
-
-   type CompletionEntry is record
-      requestId : Unsigned_64;
-      token : Unsigned_64;
-      msg   : Message;
-      from  : Unsigned_64;
-      status : Unsigned_64 := COMPLETION_OK;
-      valid : Boolean := False;
-   end record;
-   --  Wire layout shared with kernel Process.CompletionEntry. The kernel
-   --  explicitly zeroes reserved tail bytes 81..87 before exporting them.
-   for CompletionEntry use record
-      requestId at 0 range 0 .. 63;
-      token at 8 range 0 .. 63;
-      msg at 16 range 0 .. 383;
-      from at 64 range 0 .. 63;
-      status at 72 range 0 .. 63;
-      valid at 80 range 0 .. 7;
-   end record;
-   for CompletionEntry'Size use 88 * 8;
-   for CompletionEntry'Alignment use 8;
-
-   NULL_COMPLETION : constant CompletionEntry :=
-     (requestId => 0,
-      token     => 0,
-      msg       => NULL_MESSAGE,
-      from      => 0,
-      status    => COMPLETION_OK,
-      valid     => False);
-
-   COMPLETION_QUEUE_SIZE : constant := 64;
-   subtype CompletionIndex is Natural range 0 .. COMPLETION_QUEUE_SIZE - 1;
-   type CompletionRing is array (CompletionIndex) of CompletionEntry;
-
    --  Raw syscall wrapper
 
    function syscall
@@ -338,31 +281,11 @@ package CuBit.Messages is
    --
    --  Use this only when implementing a central dispatcher that deliberately
    --  handles all IPC classes itself. Most services should call
-   --  Poll_Service_Request, Poll_Event, and Poll_Completion separately.
+   --  Poll_Service_Request and Poll_Event separately.
    procedure Poll_Any_Ipc
      (from  : out Process_ID;
       msg   : out Message;
       found : out Boolean);
-
-   --  Async completion queue wrappers
-
-   --  Block until at least minWait completions available, return up to max.
-   --  entries must point to a CompletionRing (or large enough buffer).
-   --  Returns the number of completions actually drained.
-   function waitCompletion
-     (entries : System.Address;
-      max     : Unsigned_64;
-      min     : Unsigned_64) return Unsigned_64;
-
-   --  Poll_Completion
-   --
-   --  Non-blocking completion receive for work this process initiated with
-   --  capSubmit. Completions are not incoming client requests; they are
-   --  the answers to this process' own async operations.
-   --
-   --  result must point to a CompletionEntry. Returns 1 if found, 0 if empty.
-   function Poll_Completion
-     (result : System.Address) return Unsigned_64;
 
    --  Capability-aware IPC wrappers
 
@@ -415,30 +338,6 @@ package CuBit.Messages is
      (target : CuBit.Handles.Endpoint; msg : in out Message; Deadline : Unsigned_64)
       return MessageTag;
 
-   --  Cap-aware async submit: resolve cap, stamp authority tag, submit.
-   function capSubmit
-     (target : CuBit.Handles.Endpoint;
-      msg    : Message;
-      token  : Unsigned_64) return Boolean;
-
-   --  Send an async event (non-blocking, intended for interrupt contexts)
-   --  through the capability that authorizes it: a notification covering a
-   --  role dest is registered for, or an endpoint to dest.
-   procedure sendEvent
-     (dest : Process_ID; msg : Message; authority : CuBit.Handles.Notification);
-   procedure sendEvent
-     (dest : Process_ID; msg : Message; authority : CuBit.Handles.Endpoint);
-
-   --  Send an async event and report bounded-queue backpressure. The kernel
-   --  replaces msg.authorityTag with the tag of the authorizing capability;
-   --  caller-supplied authority tags are never trusted.
-   function trySendEvent
-     (dest : Process_ID; msg : Message; authority : CuBit.Handles.Notification)
-      return Boolean;
-   function trySendEvent
-     (dest : Process_ID; msg : Message; authority : CuBit.Handles.Endpoint)
-      return Boolean;
-
    --  Poll_Event
    --
    --  Non-blocking event receive. Returns True if an event was available and
@@ -454,9 +353,6 @@ package CuBit.Messages is
    --  success, -1 on error.
    function killProcess
      (pid : Process_ID; authority : CuBit.Handles.Process) return Unsigned_64;
-
-   --  Revoke a shared memory grant.
-   procedure revokeGrant (id : Unsigned_64);
 
    --  Port I/O for userspace drivers, through a CAP_IOPORT handle covering
    --  the port. Reads return the value, writes 0; -1 when refused.
@@ -515,10 +411,10 @@ package CuBit.Messages is
    function registerDriver
      (driver : Unsigned_64; authority : CuBit.Handles.Notification) return Unsigned_64;
 
-   --  Debug text. A program that routes it (CuBit.Console_Route, ABI-002)
-   --  has it published as Debug records in its logstore ring; one that
-   --  does not yet still writes it to the kernel console (SYSCALL_WRITE),
-   --  until every program routes and WRITE is deleted.
+   --  Debug text. Published as Debug records through CuBit.Console_Route once
+   --  routed (discarded if unrouted; SYSCALL_WRITE is retired). New code
+   --  should use a typed CuBit.Console_Route.Console token or
+   --  CuBit.Logging.Publisher bound to Startup.Logstore (CAP-003).
    procedure debugPrint (str : String);
 
    --  debugPrint for the Rust and C code an Ada program links (the font

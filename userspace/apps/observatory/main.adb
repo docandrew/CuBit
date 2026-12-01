@@ -66,7 +66,6 @@ procedure Main is
    OK, Found, Consumed, Healthy : Boolean;
    Repair : UI.Rect;
    Event : A.Input_Event;
-   Receipt : aliased CompletionEntry;
    Activity : Activity_Result;
    function Add (Value, Delta_Time : Unsigned_64) return Unsigned_64 is
      (if Value > Unsigned_64'Last - Delta_Time then Unsigned_64'Last
@@ -310,15 +309,12 @@ begin
    debugPrint ("observatory: native window ready" & ASCII.LF);
    while Running and A.Is_Open (Win) loop
       Now := CuBit.Monotonic.Milliseconds;
-      -- Drain at most 16 receipts, handling input before evaluation/painting.
+      -- Drain at most 16 events, handling input before evaluation/painting.
       for Drain in 1 .. 16 loop
-         exit when Poll_Completion (Receipt'Address) = 0;
-         A.Complete_Input_Wait (Win, Receipt, Event, Found, Consumed, Healthy);
-         if Consumed then
-            if not Healthy then Running := False;
-            elsif Found then Handle; end if;
-         elsif O.Matches (Receipt.token) then O.Collect (Receipt);
-         else Disable; end if;
+         A.Poll_Input (Win, Event, Found);
+         exit when not Found;
+         Handle;
+         exit when not Running;
       end loop;
       exit when not Running;
       O.Tick (Micros (Now));
@@ -336,19 +332,20 @@ begin
             A.Present (Win, Repair); Dirty := False;
          end if;
       end if;
-      if not A.Input_Wait_Pending (Win) then
-         Compositor_Requests.Allocate (Sequence, Token);
-         if Token = 0 then exit; end if;
-         A.Submit_Input_Wait (Win, Token, OK);
-         if not OK then exit; end if;
-      end if;
       -- Only outstanding grant/frame work uses a short retry deadline. Idle
       -- and paused windows sleep until input or the next refresh, not frames.
-      Activity := Wait_For_Activity_Until
-        ((if F.Active (Formatting) then Now
-          elsif Dirty or Busy or O.Cleanup_Pending or A.Frame_Pending (Win) then Add (Now, 10)
-          elsif Paused or Faulted then Unsigned_64'Last else Next_Refresh));
-      exit when Activity = Unavailable;
+      if not F.Active (Formatting) then
+         declare
+            Wake_At : constant Unsigned_64 :=
+              (if Dirty or Busy or O.Cleanup_Pending or A.Frame_Pending (Win) then Add (Now, 10)
+               elsif Paused or Faulted then 0 else Next_Refresh);
+         begin
+            A.Wait_Input_Until (Win, Wake_At, Event, Found);
+            if Found then
+               Handle;
+            end if;
+         end;
+      end if;
    end loop;
    O.Close; V.Clear (View); F.Cancel (Formatting); A.Close (Win);
    debugPrint ("observatory: closed" & ASCII.LF);

@@ -1,30 +1,31 @@
 pragma Ada_2022;
 
-with CuBit.Grant_References;
 with CuBit.Kernel_ABI;
-with CuBit.Memory_Grants;
+with CuBit.Messages;
 with CuBit.Process_IDs.Text;
 with CuBit.Handles.IPC;
 
 package body CuBit.Child_Starts is
    use CuBit.Messages;
    package LA renames CuBit.Launch_Arguments;
-   use type CS.Refusal;
+   package MO renames CuBit.Handles.Memory_Objects;
+   use type CS.Refusal, MO.ABI.Outcome;
 
    Page_Bytes : constant := 4096;
    Request_Pages : constant := (CS.Maximum_Spec_Bytes + Page_Bytes - 1) / Page_Bytes;
    type Request_Area is array (1 .. Request_Pages * Page_Bytes) of Unsigned_8;
-   --  Lent to procmgr read-only on first use.
+   --  Wrapped as a CAP_MEMORY object on first use and lent RO per call.
    Request : Request_Area with Alignment => Page_Bytes;
    Lent : Boolean := False;
-   Lent_Reference : CuBit.Memory_Grants.Grant_Reference;
+   Request_Mem : MO.Memory := MO.No_Memory;
+
+   function Request_Memory return MO.Memory is (Request_Mem);
 
    procedure Put_Field (Into : out CS.Field_Text; Text : String);
    procedure Prepare (Through : Starter; Spec : CS.Spec; Msg : out Message; Ready : out Boolean);
    function Decode_Reply (Label : Unsigned_32; Words : Message) return Receipt;
    function Release_Message
      (Child : CuBit.Process_IDs.Process_ID; Decision : CS.Release_Decision) return Message;
-   function Sink_Of (Reply_Message : Message) return CuBit.Handles.Endpoint;
    function Release_Answer (Label : Unsigned_32; Reply_Message : Message) return Release_Receipt;
 
    procedure Put_Field (Into : out CS.Field_Text; Text : String) is
@@ -110,7 +111,7 @@ package body CuBit.Child_Starts is
    procedure Prepare (Through : Starter; Spec : CS.Spec; Msg : out Message; Ready : out Boolean) is
       Bytes : CS.Byte_Array (1 .. CS.Maximum_Spec_Bytes);
       Length : CS.Spec_Length;
-      Success : Boolean;
+      Wrap_Res : MO.ABI.Outcome;
    begin
       Msg := NULL_MESSAGE;
       Ready := False;
@@ -118,9 +119,9 @@ package body CuBit.Child_Starts is
          return;
       end if;
       if not Lent then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Through.Service, Request'Address, Request_Pages, False, Lent_Reference, Success);
-         if not Success then
+         Wrap_Res := MO.Wrap_Owned
+           (MO.Own_Process, Request'Address, Request_Pages, True, Request_Mem, Grant => True);
+         if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Request_Mem) then
             return;
          end if;
          Lent := True;
@@ -131,7 +132,7 @@ package body CuBit.Child_Starts is
       end loop;
       Msg.tag := (label => CS.Start_Operation, length => CS.Request_Words,
                   protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => CuBit.Grant_References.Encode (Lent_Reference),
+      Msg.words := [0 => 1,
                     1 => Unsigned_64 (Length), others => 0];
       Ready := True;
    end Prepare;
@@ -157,85 +158,89 @@ package body CuBit.Child_Starts is
       return Result;
    end Decode_Reply;
 
-   --  The sink a started receipt carries, if any (anything else is closed).
-   function Sink_Of (Reply_Message : Message) return CuBit.Handles.Endpoint is
-      Received : constant CuBit.Handles.IPC.Carried := CuBit.Handles.IPC.Carried_By (Reply_Message);
-      Taken : constant CuBit.Handles.IPC.Accepted_Endpoint := CuBit.Handles.IPC.Accept_Endpoint (Received);
-      Ignore : CuBit.Handles.IPC.Close_Result;
-   begin
-      if Taken.OK then
-         return Taken.Value;
-      end if;
-      Ignore := CuBit.Handles.IPC.Close (Received);
-      return CuBit.Handles.No_Endpoint;
-   end Sink_Of;
-
    procedure Start (Through : Starter; Spec : CS.Spec; Deadline : Unsigned_64; Result : out Receipt) is
       use type CS.Sink_Kind;
       Msg : Message;
       Ready : Boolean;
-      Tag : MessageTag;
-      Received : CuBit.Handles.IPC.Carried;
+      Call_Res : CuBit.Handles.IPC.Call_Result;
+      Ignore_Close : CuBit.Handles.IPC.Close_Result;
+      pragma Unreferenced (Ignore_Close);
    begin
       Result := (others => <>);
       Prepare (Through, Spec, Msg, Ready);
       if not Ready then
          return;
       end if;
-      if Spec.Sink = CS.Write_Only_Sink then
-         Tag := CuBit.Handles.IPC.Call_Accepting (Through.Service, Msg, Deadline, Received);
-      else
-         Tag := capCall (Through.Service, Msg, Deadline);
-      end if;
-      Result := Decode_Reply (Tag.label, Msg);
-      if Spec.Sink = CS.Write_Only_Sink and then Result.Kind = Started then
-         Result.Sink := Sink_Of (Msg);
+      Call_Res := CuBit.Handles.IPC.Call_With
+        (Through.Service, Msg, Deadline,
+         [1 => CuBit.Handles.IPC.Copied (MO.Copy (Request_Mem, CuBit.Handles.Read_Only))],
+         Capacity => (if Spec.Sink = CS.Write_Only_Sink then 1 else 0));
+      Result := Decode_Reply (Call_Res.Tag.label, Msg);
+      if Spec.Sink = CS.Write_Only_Sink and then Result.Kind = Started
+        and then Call_Res.Received.Count > 0
+      then
+         declare
+            Taken : constant CuBit.Handles.IPC.Accepted_Endpoint :=
+              CuBit.Handles.IPC.Accept_Endpoint (CuBit.Handles.IPC.Carried_At (Call_Res.Received, 1));
+         begin
+            if Taken.OK then
+               Result.Sink := Taken.Value;
+            else
+               Ignore_Close := CuBit.Handles.IPC.Close
+                 (CuBit.Handles.IPC.Carried_At (Call_Res.Received, 1));
+            end if;
+         end;
+      elsif Call_Res.Received.Count > 0 then
+         for K in 1 .. Call_Res.Received.Count loop
+            Ignore_Close := CuBit.Handles.IPC.Close
+              (CuBit.Handles.IPC.Carried_At (Call_Res.Received, K));
+         end loop;
       end if;
    end Start;
 
-   procedure Submit (Through : Starter; Spec : CS.Spec; Token : Unsigned_64; Sent : out Boolean) is
-      use type CS.Sink_Kind;
+   procedure Encode_Request
+     (Through    : Starter;
+      Spec       : CS.Spec;
+      Grant_Word : out Unsigned_64;
+      Length     : out Unsigned_64;
+      Ready      : out Boolean)
+   is
       Msg : Message;
-      Ready : Boolean;
    begin
       Prepare (Through, Spec, Msg, Ready);
-      Sent := Ready and then
-        (if Spec.Sink = CS.Write_Only_Sink
-         then CuBit.Handles.IPC.Submit_Accepting (Through.Service, Msg, Token)
-         else capSubmit (Through.Service, Msg, Token));
-   end Submit;
+      if Ready then
+         Grant_Word := Msg.words (0);
+         Length := Msg.words (1);
+      else
+         Grant_Word := 0;
+         Length := 0;
+      end if;
+   end Encode_Request;
 
-   function Receipt_Of (Completion : CuBit.Messages.CompletionEntry) return Receipt is
+   function Decode_Receipt
+     (Label : Unsigned_32;
+      Word0 : Unsigned_64;
+      Word1 : Unsigned_64;
+      Sink  : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint) return Receipt
+   is
+      Msg : Message := NULL_MESSAGE;
       Result : Receipt;
    begin
-      if Completion.status /= COMPLETION_OK then
-         return (Kind => No_Answer, others => <>);
-      end if;
-      Result := Decode_Reply (Completion.msg.tag.label, Completion.msg);
+      Msg.words (0) := Word0;
+      Msg.words (1) := Word1;
+      Result := Decode_Reply (Label, Msg);
       if Result.Kind = Started then
-         Result.Sink := Sink_Of (Completion.msg);
-      else
+         Result.Sink := Sink;
+      elsif CuBit.Handles.Valid (Sink) then
          declare
-            Ignore : constant CuBit.Handles.IPC.Close_Result :=
-              CuBit.Handles.IPC.Close (CuBit.Handles.IPC.Carried_By (Completion.msg));
+            Ignore : constant CuBit.Handles.IPC.Close_Result := CuBit.Handles.IPC.Close (Sink);
+            pragma Unreferenced (Ignore);
          begin
             null;
          end;
       end if;
       return Result;
-   end Receipt_Of;
-
-   procedure Submit_Release
-     (Through : Starter; Child : CuBit.Process_IDs.Process_ID; Decision : CS.Release_Decision;
-      Token : Unsigned_64; Sent : out Boolean)
-   is
-   begin
-      Sent := False;
-      if not CuBit.Handles.Valid (Through.Service) or else not CuBit.Process_IDs.Is_Process (Child) then
-         return;
-      end if;
-      Sent := capSubmit (Through.Service, Release_Message (Child, Decision), Token);
-   end Submit_Release;
+   end Decode_Receipt;
 
    function Release_Message
      (Child : CuBit.Process_IDs.Process_ID; Decision : CS.Release_Decision) return Message
@@ -271,13 +276,12 @@ package body CuBit.Child_Starts is
       Result := Release_Answer (Tag.label, Msg);
    end Release;
 
-   function Release_Receipt_Of (Completion : CuBit.Messages.CompletionEntry) return Release_Receipt is
+   function Decode_Release_Receipt (Label : Unsigned_32; Word0 : Unsigned_64) return Release_Receipt is
+      Msg : Message := NULL_MESSAGE;
    begin
-      if Completion.status /= COMPLETION_OK then
-         return (Kind => Release_No_Answer, others => <>);
-      end if;
-      return Release_Answer (Completion.msg.tag.label, Completion.msg);
-   end Release_Receipt_Of;
+      Msg.words (0) := Word0;
+      return Release_Answer (Label, Msg);
+   end Decode_Release_Receipt;
 
    function Image (Item : Release_Receipt) return String is
      (case Item.Kind is

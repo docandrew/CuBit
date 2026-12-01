@@ -25,12 +25,14 @@ package body Desktop_Launch_Request with SPARK_Mode is
          return Unreadable;
       elsif Label = CuBit.Kernel_ABI.Reply_OK then
          return
-           (if Length = LH.Launched_Reply_Words
-              and then CuBit.Process_IDs.Is_Process (CuBit.Process_IDs.From_Word (Words (0)))
-              and then LH.Valid_Rights_Word (Words (1))
-              and then LH.Is_Outcome_Word (Words (2))
-              and then Words (3) = 0
-            then Started else Unreadable);
+           (if (Length = LH.Launched_Reply_Words and then Words (3) = 0)
+              or else Length = 4
+            then
+              (if CuBit.Process_IDs.Is_Process (CuBit.Process_IDs.From_Word (Words (0)))
+                 and then LH.Valid_Rights_Word (Words (1))
+                 and then LH.Is_Outcome_Word (Words (2))
+               then Started else Unreadable)
+            else Unreadable);
       elsif Label = CuBit.Kernel_ABI.Reply_Error then
          --  One word, the reason; or Request_Withheld and its label.
          return

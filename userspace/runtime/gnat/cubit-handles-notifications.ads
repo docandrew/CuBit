@@ -39,8 +39,21 @@ package CuBit.Handles.Notifications is
    Now     : constant Unsigned_64 := ABI.Now;
    Forever : constant Unsigned_64 := ABI.Forever;
 
+   --  Standard badge bits on the calling thread's bound root notification
+   --  (Thread_Root). Subsystems needing a dedicated pollable waitable (IRQs,
+   --  launch notices, exit reports) bind a leaf via Bind_Leaf_To_Thread;
+   --  doorbell/channel wakes mint a Waker directly from Thread_Root.
+   IRQ_Root_Badge     : constant Unsigned_64 := 2 ** 0;
+   Control_Root_Badge : constant Unsigned_64 := 2 ** 1;
+   Reports_Root_Badge : constant Unsigned_64 := 2 ** 2;
+   Notice_Root_Badge  : constant Unsigned_64 := 2 ** 3;
+   Channel_Root_Badge : constant Unsigned_64 := 2 ** 4;
+   Self_Root_Badge    : constant Unsigned_64 := 2 ** 5;
+
    --  This process's own process handle (the launcher's "self-process"),
-   --  the authority Create takes.
+   --  the authority Create takes. Boot services without Startup_Tables
+   --  register their self-process handle once via Use_Self_Process.
+   procedure Use_Self_Process (Authority : Process);
    function Own_Process return Process;
 
    --  A new notification charged to this process (Own_Process names it).
@@ -51,17 +64,39 @@ package CuBit.Handles.Notifications is
    function Mint_Waker (Item : Waitable; Badge : Unsigned_64; Grant : Boolean;
                         Result : out Waker) return ABI.Outcome;
 
+   --  Mint a Wake handle targeting the calling thread's bound root
+   --  notification (lazily creating and binding that root via Bind_Thread).
+   function Mint_Thread_Waker
+     (Badge  : Unsigned_64;
+      Grant  : Boolean := False;
+      Result : out Waker) return ABI.Outcome;
+
+   --  Bind Leaf to the calling thread's bound root notification with Badge
+   --  (lazily creating and binding that root if needed).
+   function Bind_Leaf_To_Thread
+     (Leaf  : Waitable;
+      Badge : Unsigned_64) return ABI.Outcome;
+
    --  The bits pending (cleared now), waiting until the deadline for some:
    --  0 when none came, else ABI.Busy, ABI.Ended, ABI.Revoked or ABI.Refused.
    function Wait (Item : Waitable; Deadline : Unsigned_64) return Unsigned_64;
 
    --  Signal: ABI.Signalled, ABI.Ended, ABI.Revoked or ABI.Refused.
-   function Wake (Item : Waker) return Unsigned_64;
+   --  Urgent: input wake urgency lending (SCHED-001).
+   function Wake (Item : Waker; Urgent : Boolean := False) return Unsigned_64;
 
    function Bind_Leaf (Leaf : Waitable; Root : Waker) return ABI.Outcome;
    function Unbind_Leaf (Leaf : Waitable) return ABI.Outcome;
    function Bind_Thread (Root : Waitable) return ABI.Outcome;
    function Unbind_Thread (Root : Waitable) return ABI.Outcome;
+
+   --  Bind (or unbind when Target = No_Waker) a badged Wake capability to one
+   --  vector of an Interrupt handle (Offset = 0 for a legacy line or single-
+   --  vector MSI; 0 .. Count - 1 for an MSI-X block).
+   function Bind_Interrupt
+     (Source : Interrupt;
+      Offset : Natural;
+      Target : Waker) return Boolean;
 
    --  Revoke (the Wait handle has Right_Revoke): the notification's
    --  generation advances, so every Waker of it answers Revoked and a thread

@@ -14,6 +14,8 @@ with CuBit.Handles;
 with CuBit.Handles.Control;
 with CuBit.Process_IDs;
 with CuBit.Waits;
+with Startup;
+pragma Unreferenced (Startup);
 procedure Lock_Mutual is
    package H renames CuBit.Handles;
    Rounds : constant := 4_000;

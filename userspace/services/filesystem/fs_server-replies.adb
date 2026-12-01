@@ -1,7 +1,10 @@
 with System.Machine_Code;
-with CuBit.Filesystems; use CuBit.Filesystems;
+with CuBit.Handles.Memory_Objects;
 
 package body Fs_Server.Replies is
+
+   package MO renames CuBit.Handles.Memory_Objects;
+   curLoan : MO.Memory := MO.No_Memory;
 
    function queueOf (owner : Process_ID) return Client_Queue_Count is
    begin
@@ -71,6 +74,12 @@ package body Fs_Server.Replies is
          --  The answer is written before the count that hands it over.
          System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
          produced := Unsigned_32 (clientQueues (q).server.Answers.Produced);
+         declare
+            Sig : CuBit.Channels.Signal_Result;
+            pragma Unreferenced (Sig);
+         begin
+            CuBit.Channels.Signal (clientQueues (q).queueLink, Sync => False, Result => Sig);
+         end;
          Queue_Wakes.Posted (clientQueues (q).wake, wakeHeld);
          if wakeHeld then
             answerWake (q, REPLY_OK);
@@ -79,14 +88,13 @@ package body Fs_Server.Replies is
    end answerEntry;
 
    procedure acquireClientMemory
-     (sender        : Process_ID;
-      rawSlot       : Unsigned_64;
-      rawGeneration : Unsigned_64;
-      byteLength    : Unsigned_64;
-      requiredAccess : CuBit.Memory_Grants.Required_Access;
-      address       : out System.Address;
-      success       : out Boolean)
+     (sender     : Process_ID;
+      byteLength : Unsigned_64;
+      writable   : Boolean;
+      address    : out System.Address;
+      success    : out Boolean)
    is
+      mappedBytes : Unsigned_64;
    begin
       --  A queue entry's data is in the arena range already checked.
       if curRoute.queue /= No_Client_Queue then
@@ -97,42 +105,21 @@ package body Fs_Server.Replies is
       end if;
       address := System.Null_Address;
       success := False;
-      if rawSlot > CuBit.Memory_Grants.MAXIMUM_GLOBAL_SLOT or else
-         rawGeneration = 0 or else
-         rawGeneration > CuBit.Memory_Grants.MAXIMUM_GENERATION or else
-         byteLength = 0
-      then
+      if byteLength = 0 then
          return;
       end if;
-
-      CuBit.Memory_Grants.Acquire
-        (reference      =>
-           (slot => CuBit.Memory_Grants.Global_Grant_Slot (rawSlot),
-            generation =>
-              CuBit.Memory_Grants.Grant_Generation (rawGeneration)),
-         expectedOwner => sender,
-         byteOffset     => 0,
-         byteLength     => byteLength,
-         requiredAccess => requiredAccess,
-         mappedAddress  => address,
-         success        => success);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, byteLength, writable, curLoan, address, mappedBytes, success);
    end acquireClientMemory;
 
-   procedure returnClientMemory
-     (rawSlot       : Unsigned_64;
-      rawGeneration : Unsigned_64;
-      success       : out Boolean)
-   is
+   procedure returnClientMemory (success : out Boolean) is
    begin
       if curRoute.queue /= No_Client_Queue then
          success := True;   --  the arena stays mapped
          return;
       end if;
-      CuBit.Memory_Grants.Return_Acquisition
-        ((slot => CuBit.Memory_Grants.Global_Grant_Slot (rawSlot),
-          generation =>
-            CuBit.Memory_Grants.Grant_Generation (rawGeneration)),
-         success);
+      CuBit.Memory_Loans.Close_Mapped (curLoan);
+      success := True;
    end returnClientMemory;
 
    --  Send a reply with the given label and word0 value

@@ -4,6 +4,11 @@ package Intel_GPU_Render_Control with SPARK_Mode is
    -- Supervisor-only control protocol. Bind once from trusted bootstrap;
    -- Sender and Stamped_Tag must come from the kernel receive envelope.
    Label : constant Unsigned_32 := 16#0A21#;
+   --  Inverted pull (IPC rev 2): intel-gpu registers a waker with devmgr,
+   --  takes queued 16#0A21# control commands, and posts their 4-word answers.
+   Watch_Control_Label  : constant Unsigned_32 := 16#0A25#;
+   Take_Control_Label   : constant Unsigned_32 := 16#0A26#;
+   Answer_Control_Label : constant Unsigned_32 := 16#0A27#;
    Close_Own_Label : constant Unsigned_32 := 16#0A2C#;
    Retirement_Label : constant Unsigned_32 := 16#0A2D#;
    Status_Label : constant Unsigned_32 := 16#0A2F#;

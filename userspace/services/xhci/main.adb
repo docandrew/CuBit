@@ -12,6 +12,7 @@ with CuBit.Waits;
 with Interfaces; use Interfaces;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Handles.IPC;
 with CuBit.Input; use CuBit.Input;
 with CuBit.Devices;
 with CuBit.Device_Interrupts;
@@ -208,9 +209,12 @@ procedure main is
                    (XHCI.Runtime_Interrupt_Mode'Enum_Rep (interruptMode)),
                  48),
             3 => 0]);
-      --  Input diagnostics must never wait for devmgr. A full destination
-      --  ring merely loses this replaceable snapshot; the next one follows.
-      if not capSubmit (Startup.Ready, publish, NO_COMPLETION_TOKEN) then
+      --  Input diagnostics must never wait for devmgr. A non-blocking one-way
+      --  send merely loses this replaceable snapshot; the next one follows.
+      if CuBit.Handles.IPC."/="
+        (CuBit.Handles.IPC.Send_One_Way (Startup.Ready, publish, Deadline => 0),
+         CuBit.Handles.IPC.Taken)
+      then
          null;
       end if;
    end Maybe_Print_Diagnostics;
@@ -251,70 +255,48 @@ procedure main is
 
    function Earliest (A, B : Unsigned_64) return Unsigned_64 is (Unsigned_64'Min (A, B));
 
-   --  FS-034: devmgr learns of each disk that came or went by a report
-   --  submitted to its endpoint, never by a call (devmgr calls us; the
-   --  synchronous graph stays a DAG). One report is in flight at a time,
-   --  and it counts as delivered only when devmgr answers it REPLY_OK (its
-   --  completion): one the kernel did not take (devmgr's queue full), or
-   --  that devmgr's startup received without answering (REPLY_ENDED), stays
-   --  owed and is offered again after Report_Retry_Ms. Nothing is dropped
-   --  (XHCI.Next_Report).
+   --  FS-034: devmgr learns of each disk that came or went by a synchronous
+   --  report call down the IPC DAG (devmgr only calls us once during boot
+   --  configuration). A report counts as delivered only when devmgr answers
+   --  REPLY_OK; otherwise it stays owed and is offered again after a backoff.
    Report_Retry_Ms : constant Unsigned_64 := 10;
    --  devmgr refused it (it does not take reports from this process yet).
    Report_Refused_Retry_Ms : constant Unsigned_64 := 1_000;
-   Report_Token : constant Unsigned_64 := 16#D15C_0000_0001#;
    reportRetryAt : Unsigned_64 := 0;
-   reportInFlight : Boolean := False;
-   reportItem : CuBit.Disk_Presence.Report;
 
    procedure Send_Disk_Reports (Progressed : out Boolean) is
       package DP renames CuBit.Disk_Presence;
       Due : Boolean;
+      Item : DP.Report;
       Words : DP.Words;
-      Done : CompletionEntry;
+      Msg : Message;
+      Tag : MessageTag;
    begin
       Progressed := False;
-      if reportInFlight then
-         if Poll_Completion (Done'Address) = 0 then
-            return;
-         end if;
-         Progressed := True;
-         if Done.token /= Report_Token then
-            return;   --  no other completions here
-         end if;
-         reportInFlight := False;
-         if Done.status = COMPLETION_OK and then Done.msg.tag.label = REPLY_OK then
-            XHCI.Report_Sent;
-            Boot_Log.Line ("xhci: " & Location & " disk unit" & reportItem.Unit'Image & " reported " &
-                           (case reportItem.State is when DP.Present => "present", when DP.Gone => "gone"));
-         else
-            reportRetryAt := CuBit.Monotonic.Milliseconds +
-              (if Done.status = COMPLETION_OK and then Done.msg.tag.label = REPLY_ERR
-               then Report_Refused_Retry_Ms else Report_Retry_Ms);
-         end if;
-         return;
-      end if;
       if reportRetryAt /= 0 and then CuBit.Monotonic.Milliseconds < reportRetryAt then
          return;
       end if;
       reportRetryAt := 0;
-      XHCI.Next_Report (Due, reportItem);
-      if not Due or else not DP.Well_Formed (reportItem) then
+      XHCI.Next_Report (Due, Item);
+      if not Due or else not DP.Well_Formed (Item) then
          return;
       end if;
-      Words := DP.Encode (reportItem);
-      if capSubmit
-        (Startup.Ready,
-         (tag => (label => DP.Report_Label, length => DP.Report_Words,
-                  protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words => [0 => Words (DP.Unit_Word), 1 => Words (DP.State_Word), others => 0]),
-         Report_Token)
-      then
-         reportInFlight := True;
-         Progressed := True;
+      Words := DP.Encode (Item);
+      Msg :=
+        (tag => (label => DP.Report_Label, length => DP.Report_Words,
+                 protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words => [0 => Words (DP.Unit_Word), 1 => Words (DP.State_Word), others => 0]);
+      Tag := capCall (Startup.Ready, Msg, Deadline_After (1_000));
+      Progressed := True;
+      if Tag /= NULL_TAG and then Tag.label = REPLY_OK then
+         XHCI.Report_Sent;
+         Boot_Log.Line ("xhci: " & Location & " disk unit" & Item.Unit'Image & " reported " &
+                        (case Item.State is when DP.Present => "present", when DP.Gone => "gone"));
       else
-         reportRetryAt := CuBit.Monotonic.Milliseconds + Report_Retry_Ms;
+         reportRetryAt := CuBit.Monotonic.Milliseconds +
+           (if Tag /= NULL_TAG and then Tag.label = REPLY_ERR
+            then Report_Refused_Retry_Ms else Report_Retry_Ms);
       end if;
    end Send_Disk_Reports;
 
@@ -377,13 +359,23 @@ begin
    --  this driver's report (XHCI_Bring_Up_Report).
    Reply_With (REPLY_OK);
 
-   if interruptMode in XHCI.INTERRUPT_MSI | XHCI.INTERRUPT_MSIX and then
-     not CuBit.Device_Interrupts.Block_Of (Startup.Events).Valid
-   then
-      Boot_Log.Line ("xhci: " & Location & " stage configure fail no interrupt capability; polling", True);
-      interruptMode := XHCI.INTERRUPT_POLLING;
-   end if;
-   XHCI.Set_Identity (Location, CI.Identity_Of (msg.words (3)), interruptMode);
+   declare
+      irqReceiver : CuBit.Device_Interrupts.Receiver :=
+        CuBit.Device_Interrupts.No_Receiver;
+   begin
+      if interruptMode in XHCI.INTERRUPT_MSI | XHCI.INTERRUPT_MSIX then
+         if not CuBit.Device_Interrupts.Block_Of (Startup.Events).Valid then
+            Boot_Log.Line ("xhci: " & Location & " stage configure fail no interrupt capability; polling", True);
+            interruptMode := XHCI.INTERRUPT_POLLING;
+         else
+            irqReceiver := CuBit.Device_Interrupts.Open (Startup.Events);
+            if not CuBit.Device_Interrupts.Is_Open (irqReceiver) then
+               Boot_Log.Line ("xhci: " & Location & " stage configure fail interrupt notification bind; polling", True);
+               interruptMode := XHCI.INTERRUPT_POLLING;
+            end if;
+         end if;
+      end if;
+      XHCI.Set_Identity (Location, CI.Identity_Of (msg.words (3)), interruptMode);
 
    XHCI.Initialize
      (barPhys  => msg.words (0),
@@ -430,14 +422,15 @@ begin
         (Keyboard => XHCI.Has_Keyboard, Mouse => XHCI.Has_Mouse, Storage => XHCI.Has_Storage));
    keyboardPresent := XHCI.Has_Keyboard;
 
+   CuBit.Handles.IPC.Accept_Handles (4);
    loop
-      --  The interrupt doorbell first: acknowledge, then drain (Service).
-      irqAvailable := Poll_Event (msg);
-      if irqAvailable and then CuBit.Device_Interrupts.Is_Doorbell (msg) then
-         XHCI.Acknowledge_Runtime_Interrupt;
-      elsif irqAvailable then
-         --  A source ring's end, or Desktop waking a source for room.
+      --  The bound interrupt notification first: acknowledge, then drain (Service).
+      while Poll_Event (msg) loop
          Note_Source_Event (msg);
+      end loop;
+      irqAvailable := CuBit.Device_Interrupts.Poll (irqReceiver) /= 0;
+      if irqAvailable then
+         XHCI.Acknowledge_Runtime_Interrupt;
       end if;
       XHCI.Service (serviceProgress);
       Storage_Requests.Poll (storageProgress);
@@ -529,4 +522,5 @@ begin
          end;
       end if;
    end loop;
+   end;
 end main;

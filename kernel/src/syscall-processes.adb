@@ -161,7 +161,7 @@ package body Syscall.Processes is
             gen : constant Capabilities.Generation := Process.generationOf (newPID);
             ref : constant Unsigned_64 := Unsigned_64 (newPID);
             mailbox : constant Boolean := Spawn_Admission.Gives_Mailbox (found.Cap);
-            words : array (1 .. 3) of Unsigned_64 := [others => ABI.No_Handle];
+            words : array (1 .. 2) of Unsigned_64 := [others => ABI.No_Handle];
         begin
             Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
             Process_Capabilities.Insert
@@ -177,19 +177,11 @@ package body Syscall.Processes is
                    (capType => Capabilities.CAP_ENDPOINT,
                     rights  => Spawn_Admission.Endpoint_Rights (found.Cap),
                     authorityTag => Capabilities.NO_AUTHORITY_TAG,
-                    object  => (ref => ref, param => 0),
-                    gen     => gen), words (2));
-                Process_Capabilities.Insert
-                  (Process.proctab(callerPID).caps,
-                   (capType => Capabilities.CAP_CSPACE,
-                    rights  => Spawn_Admission.Cspace_Rights,
-                    authorityTag => Capabilities.NO_AUTHORITY_TAG,
-                    object  => (ref => ref, param => 0),
-                    gen     => gen), words (3));
+                    object  => (ref => Process.proctab(newPID).ownEndpointId, param => 0),
+                    gen     => Process.proctab(newPID).ownEndpointLife), words (2));
             end if;
             if not ABI.Is_Handle_Word (words (1)) or else
-               (mailbox and then
-                not (ABI.Is_Handle_Word (words (2)) and then ABI.Is_Handle_Word (words (3))))
+               (mailbox and then not ABI.Is_Handle_Word (words (2)))
             then
                 -- The spawner's table is full: undo, and discard the child.
                 for W of words loop
@@ -221,8 +213,8 @@ package body Syscall.Processes is
               [ABI.Child              => Process_Identities.To_Word (Process.identityOf (newPID)),
                ABI.Process            => words (1),
                ABI.Endpoint           => words (2),
-               ABI.Cspace             => words (3),
                ABI.Child_Self         => Process.proctab(newPID).selfHandle,
+               ABI.Child_Self_Recv    => Process.proctab(newPID).selfRecvHandle,
                ABI.Child_Self_Process => Process.proctab(newPID).selfProcessHandle];
         end;
 

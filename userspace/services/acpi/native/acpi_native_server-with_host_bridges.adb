@@ -86,8 +86,4 @@ package body ACPI_Native_Server.With_Host_Bridges is
    end Maintain;
    function Diagnostics_Quiet (Server : ACPI_Requests.State) return Boolean is
      (not Bridges.Blocks_AML and then Diagnostics_Normal (Server));
-   procedure Handle_Completion (Server : in out ACPI_Requests.State;
-      Item : CuBit.Messages.CompletionEntry; Handled : out Boolean) is
-      pragma Unreferenced (Server);
-   begin Bridges.Complete_Open (Item, Handled); end Handle_Completion;
 end ACPI_Native_Server.With_Host_Bridges;

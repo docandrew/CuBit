@@ -15,3 +15,43 @@ SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY       129 S2  Send_Via_Endpoint_Capability 
 SYSCALL_REPLY_WITH_HANDLES                 139 S2  SYSCALL_REPLY_WITH_CAPABILITY Reply_With_Capability
 SYSCALL_CALL_WITH_HANDLES                  140 S2  SYSCALL_CALL_OFFERING_CAPABILITY Call_Offering_Capability
 SYSCALL_REPLY_SAVED_WITH_CAPABILITY        142 H1  Reply_Saved_With_Capability
+SYSCALL_SEND_CONTROL                       127 E3  Kernel_ABI.Send_Control K.Send_Control
+SYSCALL_SEND_EVENT                         19  E4  Kernel_ABI.Send_Event K.Send_Event
+SYSCALL_FUTEX_WAKE                         93  E5  Kernel_ABI.Futex_Wake
+SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY     42  E6  Submit_Via_Endpoint_Capability Submit_Via_Endpoint Kernel_Calls.Submit
+SYSCALL_REPLY_RECV_LEGACY                  154 E7b
+SYSCALL_INSPECT_CAPABILITY                 84  E8  K.Inspect
+SYSCALL_PUBLISH                            135 E8  Kernel_ABI.Publish
+SYSCALL_DERIVE_CAPABILITY                  143 E8  K.Derive_Capability
+SYSCALL_REGISTER_DRIVER                    2000 E8 K.Register_Driver
+SYSCALL_WAIT                               149 E9  Kernel_ABI.Wait K.Wait
+SYSCALL_INSTALL_CAPABILITY                 138 E9  K.Install_Capability
+SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID  102 M2  Kernel_ABI.Create_Shared_Memory_Grant_For_Process_Id
+SYSCALL_REVOKE_SHARED_MEMORY_GRANT                 103 M2  Kernel_ABI.Revoke_Shared_Memory_Grant
+SYSCALL_CREATE_SHARED_MEMORY_GRANT_VIA_CAPABILITY  106 M2  Kernel_ABI.Create_Shared_Memory_Grant_Via_Capability K.Create_Grant_Via_Capability
+SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION   108 M2  Kernel_ABI.Get_Owned_Shared_Memory_Grant_Generation
+SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT                109 M2  Kernel_ABI.Acquire_Shared_Memory_Grant
+SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE       110 M2  Kernel_ABI.Revoke_Shared_Memory_Grant_Reference
+SYSCALL_RETURN_SHARED_MEMORY_GRANT_ACQUISITION     111 M2  Kernel_ABI.Return_Shared_Memory_Grant_Acquisition
+SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT_VIA_CAPABILITY 112 M2  Kernel_ABI.Acquire_Shared_Memory_Grant_Via_Capability K.Acquire_Grant_Via_Capability
+SYSCALL_DERIVE_SHARED_MEMORY_GRANT_VIA_CAPABILITY  122 M2  K.Derive_Grant_Via_Capability
+SYSCALL_INSTALL_LAUNCH_ARGUMENTS                   126 M3  K.Install_Launch_Arguments Install_Launch_Block
+SYSCALL_KILL                                       7   S4b K.Kill
+SYSCALL_MAPFB                                      29  S4b K.Map_Framebuffer
+SYSCALL_INP8                                       30  S4b K.In_8
+SYSCALL_OUTP8                                      31  S4b K.Out_8
+SYSCALL_INP16                                      32  S4b K.In_16
+SYSCALL_OUTP16                                     33  S4b K.Out_16
+SYSCALL_INP32                                      36  S4b K.In_32
+SYSCALL_OUTP32                                     37  S4b K.Out_32
+SYSCALL_RESUME                                     73  S4b K.Resume
+SYSCALL_ENABLE_IRQ                                 75  S4b K.Enable_IRQ
+SYSCALL_ALLOCATE_DEVICE_VECTORS                    130 S4b K.Allocate_Device_Vectors
+SYSCALL_RELEASE_DEVICE_VECTORS                     131 S4b K.Release_Device_Vectors
+SYSCALL_READ_DEVICE_VECTOR                         132 S4b K.Read_Device_Vector
+SYSCALL_SBRK                                         8 S4b.2 K.Grow_Heap SYS_SBRK
+SYSCALL_WRITE                                       12 S4b.3 K.Write SYS_WRITE
+SYSCALL_SPAWN                                       60 S4b.4 K.Spawn
+SYSCALL_MAP_DEVICE                                  70 S4b.4 K.Map_Device
+SYSCALL_ALLOC_DMA                                   74 S4b.4 K.Allocate_DMA
+SYSCALL_MAP_INTO                                    76 S4b.4 K.Map_Into

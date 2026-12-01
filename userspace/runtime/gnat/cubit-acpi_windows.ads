@@ -84,7 +84,7 @@ package CuBit.ACPI_Windows with SPARK_Mode is
    --  already routed to this program (level-triggered as the firmware
    --  says). Line names exactly that one line, read right, no grant; Vector
    --  is what the kernel says it names. Interrupts arrive as the IRQ
-   --  doorbell event (CuBit.Device_Interrupts.Is_Doorbell); after clearing
+   --  notification (CuBit.Device_Interrupts.Open); after clearing
    --  the GPE / PM1 status it handled, the program must call
    --  CuBit.Handles.Lines.Acknowledge (Line, Vector), which unmasks the line
    --  (CuBit.Handles.Lines states the protocol). Not Present: the launcher

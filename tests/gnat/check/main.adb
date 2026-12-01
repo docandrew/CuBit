@@ -10,7 +10,7 @@
 --  Results go to the kernel console.
 pragma Ada_2022;
 with CuBit.Console_Route;
-with Wait_ABI;
+with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Child_Exits;
 with CuBit.Launch_Arguments;
@@ -145,11 +145,9 @@ procedure Main is
 
    procedure Sleep_Milliseconds (Milliseconds : Natural) is
       Microseconds_Per_Millisecond : constant := 1_000;
-      Ignore : Unsigned_64;
    begin
-      Ignore := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
-         CuBit.Monotonic.Microseconds
+      CuBit.Waits.Sleep_Until
+        (CuBit.Monotonic.Microseconds
            + Unsigned_64 (Milliseconds) * Microseconds_Per_Millisecond);
    end Sleep_Milliseconds;
 

@@ -17,8 +17,9 @@ with CuBit.Console_Route;
 with CuBit.Debug; use CuBit.Debug;
 with CuBit.Debug_Protocol;
 with CuBit.Debug_Target;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Calls;
 with CuBit.Waits;
@@ -307,14 +308,21 @@ begin
    --  Security: what the stub shares is read-only.
    declare
       package P renames CuBit.Debug_Protocol;
-      package MG renames CuBit.Memory_Grants;
+      package HIPC renames CuBit.Handles.IPC;
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      use type MA.Outcome;
       Share_Ms : constant := 500;
       Gs : Ref_List;
       Page : Unsigned_64 := 0;
       M : Message := NULL_MESSAGE;
       Tag : MessageTag;
+      Carried : HIPC.Carried;
       Where : System.Address;
       Written, Read_Only : Boolean := False;
+      Ignore_Close : Boolean;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_Close, Ignore_C);
    begin
       Globals (S, "", Gs, R);
       for X of Gs.Items (1 .. Gs.Count) loop
@@ -325,15 +333,18 @@ begin
       M.tag := (label => P.Op_Share, length => 2, protocol => 0, ipc => <>, reserved => 0);
       M.words (0) := Page;
       M.words (1) := 1;
-      Tag := capCall (Startup.Target, M, Deadline_After (Share_Ms));
-      if Ending_Of (Tag) = Call_Answered and then M.tag.label = P.Reply_Ok
-        and then CuBit.Grant_References.Valid_Wire (M.words (0))
-      then
-         MG.Acquire_Via_Capability (Startup.Target, CuBit.Grant_References.Decode (M.words (0)), 0,
-                                    P.Page_Bytes, MG.Write_Access, Where, Written);
-         MG.Acquire_Via_Capability (Startup.Target, CuBit.Grant_References.Decode (M.words (0)), 0,
-                                    P.Page_Bytes, MG.Read_Access, Where, Read_Only);
-      end if;
+      Tag := HIPC.Call_Accepting (Startup.Target, M, Deadline_After (Share_Ms), Carried);
+      declare
+         AM : constant HIPC.Accepted_Memory := HIPC.Accept_Memory (Carried);
+      begin
+         if Ending_Of (Tag) = Call_Answered and then M.tag.label = P.Reply_Ok and then AM.OK then
+            Written := MO.Map (AM.Value, Writable => True, Address => Where) = MA.Done;
+            Read_Only := MO.Map (AM.Value, Writable => False, Address => Where) = MA.Done;
+            Ignore_Close := MO.Close (AM.Value);
+         else
+            Ignore_C := HIPC.Close (Carried);
+         end if;
+      end;
       Check ("the Rust stub's pages cannot be acquired for writing", Page /= 0 and then not Written);
       Check ("the Rust stub's pages can be acquired for reading", Read_Only);
    end;

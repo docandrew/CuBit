@@ -18,10 +18,11 @@ package Syscall.Calls with
     SPARK_Mode => Off
 is
 
-    -- CALL: arg0 the handle, arg1 the Message, arg2 a Transfer_List or 0,
-    -- arg3 the deadline (Endpoint_ABI).
+    -- CALL: arg0 the handle, arg1 the Message (or tag in register mode),
+    -- arg2 a Transfer_List, 0, or Endpoint_ABI.Call_In_Registers (1),
+    -- arg3 the deadline (or words(0) in register mode; arg4..arg6 words(1..3)).
     procedure handleCall (callerPID : Process.ProcessID;
-                          arg0, arg1, arg2, arg3 : Unsigned_64;
+                          arg0, arg1, arg2, arg3, arg4, arg5, arg6 : Unsigned_64;
                           retval : out Unsigned_64);
 
     -- SEND: the same registers, one way.
@@ -29,18 +30,13 @@ is
                           arg0, arg1, arg2, arg3 : Unsigned_64;
                           retval : out Unsigned_64);
 
-    -- REPLY_RECV: arg0 whom the reply answers, arg1 the reply, arg2 its
-    -- Transfer_List or 0, arg3 where the next request goes or 0, arg4 the
-    -- receive's Transfer_List or 0, arg5 the deadline, arg6 the Flags.
+    -- REPLY_RECV (155): arg0 reply target (No_Reply, Reply_Current,
+    -- Save_Current, or saved CAP_REPLY handle), arg1 reply msg or 0,
+    -- arg2 reply Transfer_List or 0, arg3 receive CAP_ENDPOINT_RECV handle
+    -- or 0, arg4 receive msg or 0, arg5 receive Transfer_List or 0,
+    -- arg6 deadline (Now, Forever, or absolute monotonic microseconds).
     procedure handleReplyRecv (callerPID : Process.ProcessID;
                                arg0, arg1, arg2, arg3, arg4, arg5, arg6 : Unsigned_64;
                                retval : out Unsigned_64);
-
-    -- A deadline of Endpoint_ABI's (microseconds on the user monotonic
-    -- clock, whose epoch is msTicks') on the kernel's millisecond clock
-    -- (Time.msTicks, which call and receive deadlines expire on): rounded
-    -- up, so a wait never ends before its deadline; Now is 0 and Forever
-    -- Unsigned_64'Last.
-    function msDeadline (deadlineUs : Unsigned_64) return Unsigned_64;
 
 end Syscall.Calls;

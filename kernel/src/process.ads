@@ -39,7 +39,6 @@ with Capability_ABI;
 with Process_Capabilities;
 with Config;
 with Descriptors;
-with Device_Vector_ABI;
 with Execution_Accounting;
 with Process_Launch;
 with Process_Layout;
@@ -47,14 +46,9 @@ with Owned_Memory_Layout;
 with Clock_Publication;
 with Launch_Configuration;
 with Process_Identities;
-with Kernel_Controls;
-with Kernel_Credits;
-with Futex_Keys;
 with Private_Futexes;
-with IPC_Request_Ids;
 with LinkedLists;
-with Memory_Grants;
-with Grant_Windows;
+with Memory_Object_Windows;
 with Object_Table;
 with Object_Charges;
 with Retained_Record_Blocks;
@@ -118,14 +112,14 @@ package Process is
     -- it (checked in Process_Layout). MAP_FB maps the boot framebuffer at
     -- the arena's base only for a program that asks for it.
     pragma Compile_Time_Error
-      (Memory_Grants.Received_Region_Limit > Process_Layout.Device_Mapping_First,
-       "received grants must lie below the device-mapping arena (Process_Layout)");
+      (Memory_Object_Windows.Range_Limit > Process_Layout.Device_Mapping_First,
+       "memory-object windows must lie below the device-mapping arena (Process_Layout)");
     pragma Compile_Time_Error
       (Owned_Memory_Layout.Limit > Process_Layout.Device_Mapping_First,
        "owned memory must lie below the device-mapping arena (Process_Layout)");
     pragma Compile_Time_Error
-      (Owned_Memory_Layout.Limit > Memory_Grants.Received_Region_First,
-       "owned memory must lie below the received grants");
+      (Owned_Memory_Layout.Limit > Memory_Object_Windows.Range_First,
+       "owned memory must lie below the memory-object windows");
     pragma Compile_Time_Error
       (Clock_Publication.Page_Address + Clock_Publication.Page_Bytes >
          Process_Layout.Device_Mapping_First,
@@ -181,13 +175,12 @@ package Process is
         RUNNING,                    -- Active process
         SLEEPING,                   -- Waiting for time to elapse
         WAITING,                    -- Waiting on resource @TODO replace this
-        WAITINGFOREVENT,            -- Waiting on an event
         SENDING,                    -- Queued for message delivery
         RECEIVING,                  -- Queued for message receipt
+        MEETING,                    -- Claimed off an endpoint for a meeting
         WAITINGFORREPLY,            -- Receiver got message, sender waiting for reply
-        WAITINGFORCOMPLETION,       -- Blocked in waitCompletion()
         SUSPENDED,                  -- Suspended until a resume call.
-        FUTEXWAITING,               -- Blocked in FUTEX_WAIT (Process.Futex)
+        FUTEXWAITING,               -- Blocked in WAIT_ONE (Notifications / Private_Futex)
         VMHALTED                    -- A vCPU's guest halted (VM_Objects, VMM-001)
     );
 
@@ -195,11 +188,18 @@ package Process is
     -- waiting on.
     --@TODO replace this with IPC primitives
 
-    -- One-object Wait (IPC revision 2, S1; Process.Wait_Timers): what a
-    -- thread waits on, and how its wait ended.
+    -- One-object Wait (IPC revision 2, S1; Process.Wait_Timers) and endpoint
+    -- Call/Receive deadlines (E7b): what a thread waits on, and how its wait
+    -- ended.
     type One_Wait_Kind is
-      (No_One_Wait, Notification_Wait, Private_Word_Wait, Shared_Word_Wait, Sleep_Wait);
+      (No_One_Wait, Notification_Wait, Private_Word_Wait, Sleep_Wait,
+       Call_Wait, Recv_Wait);
     type One_Wait_Status is (Wait_Pending, Wait_Woken, Wait_Timed_Out, Wait_Ended, Wait_Revoked);
+
+    -- How a thread's receive on a created endpoint completed.
+    type Recv_Outcome is
+      (Recv_Pending, Recv_Message, Recv_Notification, Recv_Timed_Out,
+       Recv_Ended, Recv_Refused);
 
     type ProcessMode is (KERNEL, USER);
     type Readiness_Origin is (Rescheduled, Awakened);
@@ -381,12 +381,6 @@ package Process is
 
     type MessageWords is array (0..3) of Unsigned_64;
 
-    -- A process's pending device vectors, as its IRQ doorbell event carries
-    -- them (Device_Vector_ABI: bit B of word W is vector First_Vector +
-    -- 64 * W + B).
-    type Device_Vector_Words is
-      array (Device_Vector_ABI.Pending_Word_Index) of Unsigned_64;
-
     type Message is record
         tag      : MessageTag;
         authorityTag : Unsigned_64 := 0;  -- Kernel-stamped 64-bit authority tag
@@ -400,93 +394,6 @@ package Process is
         tag      => NULL_TAG,
         authorityTag => 0,
         words    => (others => 0));
-
-    ---------------------------------------------------------------------------
-    -- Async I/O Completion Queue Types
-    --
-    -- Completion queues allow clients to submit async IPC requests and
-    -- harvest completions later. Each process has a completion queue that
-    -- reply() enqueues into when the sender used submit() instead of send().
-    ---------------------------------------------------------------------------
-    COMPLETION_QUEUE_SIZE  : constant := 64;
-    MAX_PENDING_ASYNC      : constant := 16;
-    NO_COMPLETION_TOKEN    : constant Unsigned_64 := Unsigned_64'Last;
-    NO_REQUEST_ID          : constant Unsigned_64 := 0;
-
-    COMPLETION_OK              : constant Unsigned_64 := 0;
-    COMPLETION_TARGET_DIED     : constant Unsigned_64 := 1;
-    COMPLETION_CANCELLED       : constant Unsigned_64 := 2;
-    COMPLETION_QUEUE_OVERFLOW  : constant Unsigned_64 := 3;
-
-    subtype CompletionIndex is Natural range 0 .. COMPLETION_QUEUE_SIZE - 1;
-
-    type CompletionPadding is array (0 .. 6) of Unsigned_8
-        with Component_Size => 8, Size => 56;
-
-    type CompletionEntry is record
-        requestId : Unsigned_64;        -- Kernel-generated request identity
-        token : Unsigned_64;        -- Client-chosen opaque ID (like io_uring user_data)
-        msg   : Message;            -- Reply from server
-        from  : Unsigned_64;        -- Wire PID, not the internal PID subtype
-        status : Unsigned_64 := COMPLETION_OK;
-        valid : Boolean := False;
-        reserved : CompletionPadding := (others => 0);
-    end record;
-    for CompletionEntry use record
-        requestId at 0 range 0 .. 63;
-        token at 8 range 0 .. 63;
-        msg at 16 range 0 .. 383;
-        from at 64 range 0 .. 63;
-        status at 72 range 0 .. 63;
-        valid at 80 range 0 .. 7;
-        reserved at 81 range 0 .. 55;
-    end record;
-    for CompletionEntry'Size use 88 * 8;
-    for CompletionEntry'Alignment use 8;
-
-    type CompletionRing is array (CompletionIndex) of CompletionEntry;
-
-    NULL_COMPLETION : constant CompletionEntry := (
-        requestId => NO_REQUEST_ID,
-        token => 0,
-        msg   => NULL_MESSAGE,
-        from  => Unsigned_64 (NO_PROCESS),
-        status => COMPLETION_OK,
-        valid => False,
-        reserved => (others => 0)
-    );
-
-    type CompletionOwners is array (CompletionIndex) of ThreadID;
-
-    -- The entries (5.8 KiB): allocated when the process first reserves a
-    -- completion (an async submit), kept with its slot from then on.
-    type CompletionSlots is record
-        ring   : CompletionRing;
-        -- Kernel-only: the thread each entry belongs to (the submitter).
-        -- A thread's wait or poll returns only its own completions.
-        owners : CompletionOwners;
-    end record;
-    type CompletionSlotsAccess is access all CompletionSlots;
-
-    type CompletionQueue is record
-        -- null until the first async submit; count = 0 while null.
-        slots : CompletionSlotsAccess := null;
-        head  : CompletionIndex := 0;   -- Consumer reads here
-        tail  : CompletionIndex := 0;   -- Producer writes here
-        count : Natural := 0;
-    end record;
-
-    -- Tracks outstanding async requests so reply() can find the token
-    type PendingRequest is record
-        dest      : ProcessID   := NO_PROCESS;
-        requestId : Unsigned_64 := NO_REQUEST_ID;
-        token     : Unsigned_64 := 0;
-        thread    : ThreadID    := NO_THREAD;   -- the submitting thread
-    end record;
-
-    NO_PENDING : constant PendingRequest := (NO_PROCESS, NO_REQUEST_ID, 0, NO_THREAD);
-
-    type PendingArray is array (0 .. MAX_PENDING_ASYNC - 1) of PendingRequest;
 
     ---------------------------------------------------------------------------
     -- DMA Allocation Tracking
@@ -509,186 +416,6 @@ package Process is
         cpuPeriodUs     : Unsigned_32  := 0;  -- period length in us
         cpuUsedTicks    : Natural      := 0;  -- ticks consumed this period
         periodStartTick : Unsigned_64  := 0;  -- msTicks at period start
-    end record;
-
-    ---------------------------------------------------------------------------
-    -- Shared Memory Grant Types
-    --
-    -- Grants map physical pages from the granter's address space into the
-    -- grantee's address space, enabling zero-copy I/O between client and
-    -- server processes.
-    ---------------------------------------------------------------------------
-    --  Grants one process may own at once (KERN-003 step 2: a quota, not a
-    --  namespace; the table is global, Memory_Grants.Maximum_Grants).
-    OWNER_GRANT_QUOTA : constant := Memory_Grants.Owner_Grant_Quota;
-    --  The grantee's whole received-window space (Memory_Grants): a 4K
-    --  scanout buffer is 33 MB. Owner memory quotas bound real grants.
-    --  Grant records and page tables are backed only as needed.
-    MAX_GRANT_PAGES        : constant := Memory_Grants.Maximum_Page_Count;
-
-    subtype StoredGrantPageCount is Natural range 0 .. MAX_GRANT_PAGES;
-
-    type GrantPermission is (GRANT_READ, GRANT_READWRITE);
-
-    type Grant is record
-        globalSlot   : Memory_Grants.Global_Slot := 0;
-        lifecycle    : Memory_Grants.Lifecycle :=
-          Memory_Grants.Inactive_Lifecycle;
-        reusable     : Boolean         := True;
-        generation   : Memory_Grants.Live_Grant_Generation :=
-          Memory_Grants.Initial_Generation;
-        granterPID   : ProcessID       := NO_PROCESS;
-        granteePID   : ProcessID       := NO_PROCESS;
-        -- Links in the owner's list of grants it owns (live, or retired
-        -- with an unread notice) and the grantee's list of grants it
-        -- receives (live): teardown and notices walk only these. A free
-        -- slot is on the free list through ownerNext.
-        ownerPrev, ownerNext     : Memory_Grants.Global_Slot := Memory_Grants.No_Slot;
-        granteePrev, granteeNext : Memory_Grants.Global_Slot := Memory_Grants.No_Slot;
-        -- Both parties' identities (KERN-003), taken when the grant is made,
-        -- so a notice read after either has ended names that life and not
-        -- a later occupant of its slot.
-        granterIdentity : Process_Identities.Identity := Process_Identities.No_Identity;
-        granteeIdentity : Process_Identities.Identity := Process_Identities.No_Identity;
-        -- Granter's virtual address range
-        granterAddr  : System.Address  := System.Null_Address;
-        -- Where it was mapped in grantee's space: the grantee's window
-        -- (Grant_Windows), held from creation until its pages are unmapped
-        -- and every CPU has flushed them.
-        granteeAddr  : System.Address  := System.Null_Address;
-        granteeWindow : Grant_Windows.Window := Grant_Windows.Window'First;
-        windowCount   : Grant_Windows.Run_Length := 1;
-        windowHeld    : Boolean := False;
-        -- Installed receiver pages. Zero after receiver death even if a
-        -- kernel forwarding hold retains the grant identity/resources.
-        numPages     : StoredGrantPageCount := 0;
-        permission   : GrantPermission := GRANT_READ;
-        -- Set only by the owner when creating this grant from owned pages.
-        -- A derived child must always clear this; ordinary acquisition does
-        -- not grant delegation authority.
-        forwardable  : Boolean := False;
-        -- Tell both parties when this grant ends (docs/ipc-delivery.md):
-        -- set by the owner at creation, inherited by derived children.
-        notify       : Boolean := False;
-        -- The grantee has not yet read that the owner revoked this grant
-        -- (set only while it holds an acquisition; cleared when it reads
-        -- the notice or returns the grant).
-        granteeNotice : Boolean := False;
-        -- On a retired record: the owner has not yet read that it ended.
-        -- The record keeps its slot until then; noticeGeneration and
-        -- noticePeer are the ended grant's generation and grantee identity.
-        ownerNotice      : Boolean := False;
-        noticeGeneration : Memory_Grants.Grant_Generation := 0;
-        noticePeer       : Process_Identities.Identity := Process_Identities.No_Identity;
-        -- This life ended (revoked, given back, retired, or a party died):
-        -- its shared-futex waiters are swept as Revoked (IPC-010) and no
-        -- wait or wake through it is accepted.
-        lifeEnded        : Boolean := False;
-    end record;
-
-
-    -- Grant virtual address region in lower-half user space
-    GRANT_REGION_BASE : constant Integer_Address :=
-        Integer_Address (Memory_Grants.Received_Region_First);
-    GRANT_REGION_END  : constant Integer_Address :=
-        Integer_Address (Memory_Grants.Received_Region_Limit);
-
-    ---------------------------------------------------------------------------
-    -- A receiver's queue (IPC-002 step 3, docs/ipc-delivery.md): requests
-    -- and published events, each a ring per sending process (Kernel_Credits),
-    -- so a flooding sender fills only its own ring. Each entry carries its
-    -- kind so receive paths can avoid consuming unrelated traffic.
-    ---------------------------------------------------------------------------
-    type RingEntryKind is (
-        RING_EMPTY,
-        RING_SYNC,
-        RING_ASYNC_REQUEST,
-        RING_ONEWAY,
-        RING_EVENT
-    );
-
-    type RingEntry is record
-        msg       : Message   := NULL_MESSAGE;
-        sender    : ProcessID := NO_PROCESS;
-        kind      : RingEntryKind := RING_EMPTY;
-        requestId : Unsigned_64 := NO_REQUEST_ID;
-        -- The sending thread of a RING_SYNC entry: the one blocked for the
-        -- reply. Servers see only sender; the kernel routes the reply.
-        senderThread : ThreadID := NO_THREAD;
-        -- Whose credit the entry uses: the sender, or a published event's
-        -- publisher (an event's visible sender is NO_PROCESS).
-        publisher : ProcessID := NO_PROCESS;
-        -- A RING_SYNC entry's call: the sender thread's call sequence when
-        -- it made it. Its reply is delivered only to that call (a caller
-        -- that timed out has moved on; docs/ipc-fastpath.md).
-        callSequence : Unsigned_64 := 0;
-    end record;
-
-    NULL_RING_ENTRY : constant RingEntry :=
-        (msg       => NULL_MESSAGE,
-         sender    => NO_PROCESS,
-         kind      => RING_EMPTY,
-         requestId => NO_REQUEST_ID,
-         senderThread => NO_THREAD,
-         publisher => NO_PROCESS,
-         callSequence => 0);
-
-    -- Each sender's credit per class, and how many senders' rings share one
-    -- allocated chunk of entries.
-    QUEUE_CREDIT      : constant := 16;
-    SENDERS_PER_CHUNK : constant := 8;
-    type Queue_Class is (Request_Class, Event_Class);
-    CHUNK_COUNT : constant :=
-        Kernel_Credits.Maximum_Senders / SENDERS_PER_CHUNK + 1;
-    type Chunk_Directory is array (0 .. CHUNK_COUNT - 1) of System.Address;
-    -- One class of a receiver's queue: its Kernel_Credits.Receiver_State
-    -- and its entry chunks, allocated when first needed (null until then).
-    type Class_Queue is record
-        state  : System.Address := System.Null_Address;
-        chunks : Chunk_Directory := (others => System.Null_Address);
-    end record;
-    type Class_Queues is array (Queue_Class) of Class_Queue;
-
-    ---------------------------------------------------------------------------
-    -- Process mailboxes for low-level IPC
-    -- @field recvQueue       - List of the blocked receivers waiting
-    --                          to receive a message destined for this mailbox
-    -- @field queues          - Requests and published events, a ring per sender
-    ---------------------------------------------------------------------------
-    type Receive_Lane is (Queued_Messages, Waiting_Senders, IRQ_Doorbell, Kernel_Notices);
-
-    type Mailbox is record
-        -- The default endpoint's lock (traced as the endpoint lock class).
-        lock        : aliased Spinlocks.spinlock :=
-          Spinlocks.Unowned_Endpoint_Lock;
-        closed      : Boolean := True;
-
-        -- Requests and published events, a ring per sender (step 3)
-        queues      : Class_Queues;
-        -- Which class mixed receive takes from first.
-        nextClass   : Queue_Class := Request_Class;
-        -- Protected by lock, shared by all receivers and receive variants.
-        -- Persistent round-robin prevents a hot synchronous caller from
-        -- starving queued async requests, one-way presents, or device work.
-        nextReceiveLane : Receive_Lane := Queued_Messages;
-
-        -- Blocked callers wait at the process's default endpoint
-        -- (Endpoints, IPC revision 2 S2), whose lock this mailbox lock is
-        -- until the mailbox goes (S3).
-        -- Only threads that receive: the head is always a valid target, so
-        -- a wake is O(1) (S2 review).
-        recvQueue   : ProcQueue;
-        -- Threads waiting for activity here (waitForActivityUntil): they
-        -- take nothing themselves, and every one is woken.
-        activityQueue : ProcQueue;
-        -- Requests taken here that could not be written to the receiver
-        -- (endUndelivered): every one counted, and logged within the
-        -- console bound (Undelivered_Reports).
-        undelivered : Unsigned_64 := 0;
-        undeliveredLines : Undelivered_Reports.Limiter := Undelivered_Reports.Closed;
-        -- Threads of this mailbox's process blocked in WAITINGFOREVENT or
-        -- WAITINGFORCOMPLETION. Publishers wake all of them; each rechecks.
-        notifyQueue : ProcQueue;
     end record;
 
     ---------------------------------------------------------------------------
@@ -742,6 +469,10 @@ package Process is
     record
         next                : ThreadID := NO_THREAD;
         prev                : ThreadID := NO_THREAD;
+        -- Dedicated intrusive links for a created endpoint's receiver list
+        -- (never shared with scheduler next/prev links; E1 CRITICAL-1).
+        recvNext            : ThreadID := NO_THREAD;
+        recvPrev            : ThreadID := NO_THREAD;
 
         queueKey            : Integer;
         state               : ProcessState := INVALID;
@@ -761,21 +492,10 @@ package Process is
         kernelStackTop      : System.Address;
         replyMsg            : Message := NULL_MESSAGE;
         sendMsg             : Message := NULL_MESSAGE;
-        -- IPC fast path (IPC-003, docs/ipc-fastpath.md): a call handed
-        -- straight to this thread while it waited in receive with nothing
-        -- else pending. Taken before anything queued when it wakes.
-        handoffValid        : Boolean := False;
-        handoffItem         : RingEntry := NULL_RING_ENTRY;
-        -- Synchronous calls (docs/ipc-fastpath.md, "Call deadlines"): the
-        -- sequence of this thread's current or last call, and when it gives
-        -- up waiting (callDeadlineActive; Unsigned_64'Last is never).
+        -- Synchronous calls: the sequence of this thread's current or last
+        -- call, and whether it is currently awaiting a meeting or reply.
         callSequence        : Unsigned_64 := 0;
-        callDeadlineMs      : Unsigned_64 := 0;
-        callDeadlineActive  : Boolean := False with Atomic;
-        -- Where this thread's call stands among its process's queued
-        -- requests at the server (Kernel_Credits.Mark_Now when it started
-        -- waiting): only those before it are taken before it (S2 review N1).
-        callMark            : Unsigned_64 := 0;
+        callWaiting         : Boolean := False;
         -- The server of the current or last call and when it began
         -- (Time.msTicks), for the on-screen stuck-call report only.
         callTarget          : ProcessID := NO_PROCESS;
@@ -830,15 +550,17 @@ package Process is
         -- Hypothetical demand ledger, not an admitted scheduling reservation.
         shadow              : Scheduling_Shadow.Reservation;
 
-        --  A timed IPC receive remains on exactly one mailbox receive queue;
-        --  its deadline is separate metadata rather than a second intrusive
-        --  queue membership.  This permits an event or request to wake it
-        --  immediately while the timer provides a bounded deadline wake.
-        receiveDeadlineActive   : Boolean := False with Atomic;
-        -- Protected by the owning mailbox; activity waits do not dequeue.
-        waitsForIPCActivity     : Boolean := False;
-        receiveDeadlineMs       : Unsigned_64 := 0;
-        receiveDeadlineReceiver : ProcessID := NO_PROCESS;
+        -- Created-endpoint receive state (E7b). waitEndpoint is the created
+        -- endpoint whose receiver list currently links this thread (0: none),
+        -- protected by that endpoint's lock; boundPending and recvOutcome
+        -- are protected by Process.lock; recvMsg/recvExpectedFrom are written
+        -- by the meeting sender while this thread is in MEETING state.
+        waitEndpoint            : Unsigned_64 := 0;
+        waitActivityOnly        : Boolean := False;
+        boundPending            : Boolean := False;
+        recvOutcome             : Recv_Outcome := Recv_Pending;
+        recvMsg                 : Message := NULL_MESSAGE;
+        recvExpectedFrom        : ProcessID := NO_PROCESS;
 
         -- Scheduler latency contract. This is intentionally advisory for
         -- now; future scheduler policies can use it for admission control,
@@ -885,15 +607,6 @@ package Process is
         -- User word cleared and futex-woken at thread exit (join); 0: none.
         clearTidAddress     : Unsigned_64 := 0;
 
-        -- Futex wait state (Process.Futex), protected by the bucket lock.
-        futexWaiting        : Boolean := False with Atomic;
-        futexBucket         : Futex_Keys.Bucket_Index := 0;
-        futexSlot           : Natural := 0;
-        futexInOverflow     : Boolean := False;
-        futexTimedOut       : Boolean := False;
-        -- The shared futex's grant life ended while waiting (IPC-010).
-        futexRevoked        : Boolean := False;
-
         -- One-object Wait (Process.Wait_Timers): the object (a notification
         -- and its generation, or this thread's private futex slot), how the
         -- wait ended and the bits it took, written under the object's lock;
@@ -926,9 +639,9 @@ package Process is
         callTransfer        : System.Address := System.Null_Address;
         -- The page holding that call's decoded handle list (a
         -- Syscall.Handle_Lists.List) while the system call runs: released
-        -- by the call when it returns, or by retireMailboxes when the
+        -- by the call when it returns, or by Clean_Thread when the
         -- process ends with this thread still in the call (review MC-2).
-        -- Protected by the process's mailbox lock.
+        -- Protected by ipcLocks (tid).
         callList            : System.Address := System.Null_Address;
         -- The handles the call carries (IPC revision 2, S2): callCount
         -- entries of a Capability_Transfer.Entry_Array in that page. They
@@ -950,22 +663,22 @@ package Process is
         -- under the endpoint's lock, before the caller is woken.
         callRefusal         : Unsigned_64 := 0;
         callRefusedAt       : Natural range 0 .. 64 := 0;
+        -- The page holding a reply's decoded handle list while replyListed
+        -- runs, freed on teardown if killed mid-reply (E1 MEDIUM-1).
+        -- Protected by ipcLocks (tid).
+        replyBundlePage     : System.Address := System.Null_Address;
         -- The receive this thread is in (ReplyRecv): how many handles it
         -- takes with a request (its receive capacity), the page they are
         -- recorded in (a Transfer_Bundles.Reply_Page charged to its
         -- process; Null with capacity 0), and how many came. Protected by
-        -- its process's mailbox lock (the default endpoint's lock).
+        -- ipcLocks (tid).
         recvCapacity        : Natural range 0 .. 64 := 0;
         recvPage            : System.Address := System.Null_Address;
         recvCount           : Natural range 0 .. 64 := 0;
         -- Slots this thread holds reserved in its process's capability
         -- table (Capability_Tables.Reserve, review N4) for the handles a
-        -- request or a reply brings it: set to the capacity its receive or
-        -- call declares (when that declares any), used up by the meetings
-        -- that bring handles, kept between receives so a server's steady
-        -- receive costs no table work, and given back when it exits.
-        -- Protected by its process's mailbox lock, changed with its table
-        -- lock held too.
+        -- request or a reply brings it. Protected by ipcLocks (tid),
+        -- changed with its table lock held too.
         heldSlots           : Natural range 0 .. 64 := 0;
     end record;
 
@@ -1001,12 +714,6 @@ package Process is
         iend                : System.Address := To_Address (0);
         istart              : System.Address := To_Address (16#FFFF_FFFF_FFFF_FFFF#);
 
-        -- Async I/O: pending requests and grants
-        pendingRequests     : PendingArray :=
-                                  (others => NO_PENDING);
-        numPending          : Natural := 0;
-        requestSequence     : IPC_Request_Ids.Sequence :=
-                                IPC_Request_Ids.Initial_Sequence;
         -- Process teardown retains the PID while an acquired grant still
         -- names this owner.  The final return completes PID retirement.
         grantTeardownPending : Boolean := False;
@@ -1015,20 +722,18 @@ package Process is
 
         -- The process's capability handles (CAP-002): kernel-placed
         -- entries named by slot and generation, charged to memoryAccount,
-        -- edited only under mailtab (pid).lock. Configured at create;
+        -- edited only under tableLock (pid). Configured at create;
         -- released (every page) before the account closes. A saved reply is
         -- an ordinary CAP_REPLY entry here.
         caps                : Process_Capabilities.Tables.Table;
-        -- Its own endpoint and process handles, placed first at create, for
-        -- the spawner's startup table (SPAWN's result).
+        -- Its own endpoint send/recv and process handles, placed first at
+        -- create, for the spawner's startup table (SPAWN's result).
         selfHandle          : Unsigned_64 := 0;
+        selfRecvHandle      : Unsigned_64 := 0;
         selfProcessHandle   : Unsigned_64 := 0;
+        ownEndpointId       : Unsigned_64 := 0;
+        ownEndpointLife     : Unsigned_32 := 0;
 
-        -- Device IRQ delivery is a persistent doorbell, not a counted event.
-        -- Multiple interrupts may coalesce while the driver is runnable; the
-        -- bit is cleared only when the driver observes it and then drains its
-        -- authoritative device/controller state.
-        irqNotificationPending : Boolean := False;
         -- The readiness page (KERN-013, Readiness_Pages): the kernel's
         -- frame, mapped read-only at Readiness_Publication.Page_Address.
         -- It also counts the events published to this process that were
@@ -1043,32 +748,16 @@ package Process is
           Readiness_Pages.No_Count_Frames;
         threadSlots : Thread_Slots.Slot_Set := [others => False];
 
-        -- Which of the process's message-signaled device vectors fired
-        -- since it last took the doorbell (Device_Vector_ABI layout). Set
-        -- with irqNotificationPending under the mailbox lock and handed
-        -- over with it, so a multi-vector driver knows which queues to
-        -- drain. Legacy lines set only the doorbell.
-        irqPendingVectors : Device_Vector_Words := (others => 0);
-
-        -- The kernel has notices for this process (grant ends, exit and
-        -- fault reports; docs/ipc-delivery.md). A doorbell under the
-        -- mailbox lock: the notices themselves are kept on their objects
-        -- until read, so this may be stale but never misses one.
-        kernelNoticePending : Boolean := False;
-
-        -- Its wake word (IPC-010 option B): the futex word its Ready wait
-        -- names (0: none). A futex wake of that word, by the process or by
-        -- a party of a grant of its page, wakes its Ready wait and its
-        -- receive like a doorbell: wakeWordPending, under the mailbox lock,
-        -- set by such a wake and cleared when the wait or a receive takes
-        -- it (one Channel_Wake_ABI notice).
-        wakeWord        : Unsigned_64 := 0;
-        wakeWordPending : Boolean := False;
-
-        -- Control messages kept for this process until it reads them, a
-        -- slot per sender (Kernel_Controls; Process.IPC.controlLock). All
-        -- zero is closed and empty.
-        controls : Kernel_Controls.Target_State;
+        -- Process-level event wakeup flag (Process.Reports / grant notices
+        -- when no notification is bound yet), protected by Process.lock.
+        eventWakePending    : Boolean := False;
+        -- Interim Wait_Activity wake flag for sibling threads pumping a shared
+        -- channel when the bound thread is blocked elsewhere (deleted in E9).
+        activityWakePending : Boolean := False;
+        -- Requests taken here that could not be written to the receiver
+        -- (endUndelivered): counted and logged within Undelivered_Reports.
+        undelivered      : Unsigned_64 := 0;
+        undeliveredLines : Undelivered_Reports.Limiter := Undelivered_Reports.Closed;
 
         -- Its private futex table (IPC revision 2, S1; Process.Private_Futex)
         -- and the lock that serializes it.
@@ -1124,6 +813,10 @@ package Process is
 
     grantLockName : aliased String := "grants";
     grantLock : Spinlocks.Spinlock;
+
+    -- Per-thread IPC state locks (level 3b, static — initialized once in
+    -- Process.setup and NEVER zeroed on thread reuse; E1 CRITICAL-2).
+    ipcLocks : array (ThreadID) of Spinlocks.Spinlock;
 
     ---------------------------------------------------------------------------
     -- Proctab. Array of Process entries and master list of active processes in
@@ -1236,7 +929,7 @@ package Process is
     -- its IPC is waking, an urgent turn of Urgent_Turn_Microseconds paid
     -- from that budget. Call before readying or switching to wakee, in the
     -- waker's system call, with Process.lock held. input: an input wake (an
-    -- event publication, or a channel wake marked Futex_ABI.Urgent_Hint);
+    -- event publication, or a channel wake marked Notification_ABI.Wake_Urgent);
     -- a holder whose contract says Latency_Contract_ABI.Input_Wakes_Only
     -- lends on those alone.
     procedure lendUrgency (wakee : ThreadID; input : Boolean := False);
@@ -1263,35 +956,18 @@ package Process is
     -- page another CPU may still hold in CR3 is never freed under it. Each
     -- life resets what it uses, as the static arrays did.
     --
-    -- addrtab, mailtab and completionTab keep the old array syntax. A slot
-    -- never allocated reads a shared record whose mailbox is closed; nothing
-    -- may write it except its lock.
-    ---------------------------------------------------------------------------
-    -- Grant bookkeeping for one process (Process.IPC, under grantLock):
-    -- its owned grants (live, or retired with an unread notice) and
-    -- received grants (live), linked through the grant records; its
-    -- received-grant windows; whether this life is told of grant ends and
-    -- its unread notice counts; and its link on the list of processes to
-    -- ring once grantLock is free.
-    type Grant_State is record
-        ownedHead, receivedHead   : Memory_Grants.Global_Slot := Memory_Grants.No_Slot;
-        ownedCount                : Natural := 0;
-        windows                   : Grant_Windows.Window_Set := Grant_Windows.Empty;
-        noticesOpen               : Boolean := False;
-        ownerNotices              : Natural := 0;
-        granteeNotices            : Natural := 0;
-        wakeQueued                : Boolean := False;
-        wakeNext                  : ProcessID := NO_PROCESS;
-    end record;
-
+    -- addrtab keeps the old array syntax. A slot
+    -- never allocated reads a shared empty record; nothing
+    -- may write it except its locks.
     type Process_State is record
         rootTable   : aliased Virtmem.P4;
-        inbox       : aliased Mailbox;
-        -- The capability table's lock (tableLock).
+        -- Admission lock (level 3c): serializes publish/kill/reclaim against
+        -- remote administrative operations (ALLOC_DMA, ENABLE_IRQ).
+        -- Retained per PID slot and never zeroed on PID reuse.
+        admission   : aliased Spinlocks.spinlock;
+        -- The capability table's lock (tableLock, level 4).
         tables      : aliased Spinlocks.spinlock :=
           Spinlocks.Unowned_Table_Lock;
-        completions : aliased CompletionQueue;
-        grants      : aliased Grant_State;
     end record;
 
     function allocateStateBlock
@@ -1306,29 +982,16 @@ package Process is
 
     type P4_Ref (P : not null access Virtmem.P4) is null record
       with Implicit_Dereference => P;
-    type Mailbox_Ref (M : not null access Mailbox) is null record
-      with Implicit_Dereference => M;
-    type Completion_Ref (C : not null access CompletionQueue) is null record
-      with Implicit_Dereference => C;
 
     function addrtab (pid : ProcessID) return P4_Ref with Inline;
-    function mailtab (pid : ProcessID) return Mailbox_Ref with Inline;
-    -- The lock that serializes every edit of pid's capability table
-    -- (Capability_Tables' callers serialize each table): its own lock (IPC
-    -- revision 2, S2; S0 had it be the mailbox lock). Order: mailbox
-    -- locks (ascending PID), then table locks (ascending PID), then
-    -- Process.lock, then queue locks. Nothing holding a table lock takes a
-    -- mailbox lock. A holder that also needs pid's admission, stop or
-    -- mailbox-closed state stable (publish, killProcess and teardown change
-    -- those under the mailbox lock) takes pid's mailbox lock first. The
-    -- reaper's Release_All holds it too, after the mailbox closed.
+    -- The locks that serialize pid's admission state (admissionLock, level 3c)
+    -- and capability table (tableLock, level 4). Order: endpoint lock (3) ->
+    -- ipcLocks(tid) (3b) -> admissionLock (3c, ascending PID) -> tableLock
+    -- (4, ascending PID) -> Process.lock (6) -> listSlotLock / queue locks (7).
     type Lock_Ref (L : not null access Spinlocks.spinlock) is null record
       with Implicit_Dereference => L;
+    function admissionLock (pid : ProcessID) return Lock_Ref with Inline;
     function tableLock (pid : ProcessID) return Lock_Ref with Inline;
-    function completionTab (pid : ProcessID) return Completion_Ref with Inline;
-    type Grant_State_Ref (G : not null access Grant_State) is null record
-      with Implicit_Dereference => G;
-    function grantsOf (pid : ProcessID) return Grant_State_Ref with Inline;
     -- The physical address of pid's root page table, for CR3. Roots live
     -- in the direct map (allocated state); the never-allocated sentinel is
     -- in the kernel image.
@@ -1464,6 +1127,17 @@ package Process is
     -- shortest path for "wake, then sleep" (the end of a server's turn).
     -- Call without Process.lock.
     procedure yieldToSyncWakee;
+
+    -- Same as yieldToSyncWakee, when the caller already holds ONLY Process.lock
+    -- (numCLI = 1). Returns with Process.lock still held.
+    procedure yieldToSyncWakeeLocked;
+
+    -- Caller holds ONLY Process.lock (numCLI = 1) with me.state /= RUNNING and
+    -- wakee exclusively claimed (not yet on any ready list). Hands this CPU
+    -- directly to wakee via directSwitch if eligible, skipping ready-list
+    -- enqueue/detach; otherwise calls ready(wakee) and Scheduler.enter.
+    -- Returns with Process.lock still held.
+    procedure handoffDirectLocked (wakee : ThreadID);
 
     ---------------------------------------------------------------------------
     -- setLatencyContract

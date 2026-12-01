@@ -26,9 +26,9 @@
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with System;
-with CuBit.Grant_References;
 
 with CuBit.Handles;
+with CuBit.Handles.Memory_Objects;
 package CuBit.Audio is
 
    --  The mixer endpoint every following call uses (the program's
@@ -202,8 +202,8 @@ private
    type StreamRecord is record
       active     : Boolean := False;
       streamId   : Unsigned_64 := 0;
-      ringAddr   : Unsigned_64 := 0;  --  Grant base in our address space
-      ring       : CuBit.Grant_References.Reference;  --  Acquired from mixer
+      ringAddr   : Unsigned_64 := 0;  --  CAP_MEMORY base in our address space
+      ring       : CuBit.Handles.Memory_Objects.Memory;
       bufferSize : Unsigned_32 := 0;  --  Ring data area size
       hdrSize    : Unsigned_32 := 0;  --  Header size (offset to data)
       channels   : Unsigned_16 := 2;

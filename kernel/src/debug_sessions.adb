@@ -314,8 +314,7 @@ package body Debug_Sessions is
             when Process.RUNNING => Running,
             when Process.READY => Ready,
             when Process.SENDING | Process.WAITINGFORREPLY => In_Call,
-            when Process.RECEIVING | Process.WAITINGFOREVENT => Receiving,
-            when Process.WAITINGFORCOMPLETION => Completion_Wait,
+            when Process.RECEIVING | Process.MEETING => Receiving,
             when Process.FUTEXWAITING => Futex,
             when Process.SLEEPING => Sleeping,
             when Process.SUSPENDED => Not_Started,
@@ -339,11 +338,7 @@ package body Debug_Sessions is
          Since      => (if In_Call_Now then Thr.callStartMs else 0),
          Deadline   =>
            (case Reason is
-               when In_Call   =>
-                 (if Thr.callDeadlineActive then Thr.callDeadlineMs else No_Deadline),
-               when Receiving =>
-                 (if Thr.receiveDeadlineActive then Thr.receiveDeadlineMs else No_Deadline),
-               when Futex     =>
+               when In_Call | Receiving | Futex =>
                  (if Thr.oneWaitTimed then Thr.oneWaitDeadlineMs else No_Deadline),
                when others    => No_Deadline),
          Sampled    => Thr.sampledRIP);

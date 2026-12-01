@@ -33,13 +33,14 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Handles;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
 with CuBit.Channel_Rings;
 with CuBit.Control_Events;
-with CuBit.Memory_Grants;
 with CuBit.Messages;
 
 package CuBit.Channels is
@@ -68,18 +69,15 @@ package CuBit.Channels is
       --  OP_CLOSE carry it).
       Peer_Number : Unsigned_64 := 0;
       --  This side's region (the data region, or the index page) and its
-      --  grant; the peer's, as mapped here.
+      --  CAP_MEMORY handle; the peer's, as mapped here.
       Own_Base    : Unsigned_64 := 0;
       Own_Bytes   : Unsigned_64 := 0;
-      Own_Grant   : CuBit.Memory_Grants.Grant_Reference := (slot => 0, generation => 1);
+      Own_Mem     : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
       Has_Own     : Boolean := False;
-      --  Preserve one closed region identity through failed-open cleanup.
-      --  Prepare_Open resets this history for a new attempt. This is neither
-      --  an address nor proof of retirement; the owner must query the kernel.
-      Closed_Own_Present : Boolean := False;
-      Closed_Own_Grant : CuBit.Memory_Grants.Grant_Reference := (slot => 0, generation => 1);
       Peer_Base   : Unsigned_64 := 0;
-      Peer_Grant  : CuBit.Memory_Grants.Grant_Reference := (slot => 0, generation => 1);
+      Peer_Mem    : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
       Has_Peer    : Boolean := False;
       Writer      : CuBit.Channel_Rings.Producer;
       Reader      : CuBit.Channel_Rings.Consumer;
@@ -87,6 +85,11 @@ package CuBit.Channels is
       --  This side's region belongs to something else (a broadcast
       --  outlet's ring, Accept_Shared): closing revokes only the grant.
       Shares_Region : Boolean := False;
+      --  The peer's notification waker (IPC revision 2, E5), exchanged in
+      --  Open/Reply_Open and closed in Close. Signalled by Signal via
+      --  SYSCALL_WAKE.
+      Peer_Waker    : CuBit.Handles.Notifications.Waker :=
+        CuBit.Handles.Notifications.No_Waker;
    end record;
 
    type Open_Result is (Opened, Refused, Failed);
@@ -104,18 +107,6 @@ package CuBit.Channels is
       Connector : Unsigned_16 := 0;
       Deadline : Unsigned_64 := CuBit.Messages.Wait_Forever)
    with Pre => CC.Valid (Item);
-
-   --  The same without waiting: the request goes out as a submission whose
-   --  completion carries Token; pass the completion's message to
-   --  Finish_Open. Submitted False: nothing was sent (C is inactive).
-   procedure Begin_Open
-     (Endpoint : CuBit.Handles.Endpoint; Item : CC.Contract; This_Side : Side;
-      Token : Unsigned_64; C : out Channel; Submitted : out Boolean;
-      Connector : Unsigned_16 := 0)
-   with Pre => CC.Valid (Item);
-   procedure Finish_Open
-     (C : in out Channel; Reply : CuBit.Messages.Message;
-      Result : out Open_Result; Refusal : out CP.Open_Refusal);
 
    --  Ask Broker for an endpoint to the peer that serves Item, then Open
    --  there (OP_INTRODUCE). Introduced: Peer is that endpoint (the caller
@@ -153,14 +144,20 @@ package CuBit.Channels is
      (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
       Number : Unsigned_64; C : out Channel; Reply : out CuBit.Messages.Message);
 
-   --  Answer a consuming open (Drop_Oldest) by granting a region this
-   --  process already produces into: a broadcast outlet's control page and
-   --  ring of Pages, at Base. Every reader gets its own grant of the same
-   --  pages; closing C revokes that grant only.
+   --  Answer a consuming open (Drop_Oldest) by sharing a CAP_MEMORY region
+   --  this process already produces into: a broadcast outlet's control page
+   --  and ring of Pages, backed by Shared_Mem at Base.
    procedure Accept_Shared
      (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
-      Number : Unsigned_64; Base : Unsigned_64; Pages : CC.Ring_Pages;
+      Number : Unsigned_64; Shared_Mem : CuBit.Handles.Memory_Objects.Memory;
+      Base : Unsigned_64; Pages : CC.Ring_Pages;
       C : out Channel; Reply : out CuBit.Messages.Message);
+
+   --  Send the Reply produced by Accept_Open / Accept_Shared, carrying this
+   --  thread's channel waker when Reply is REPLY_OK.
+   function Reply_Open
+     (From : CuBit.Messages.Process_ID; Reply : CuBit.Messages.Message)
+      return Unsigned_64;
 
    --  The refusal reply to an open request this service will not take.
    function Refusal_Reply (Why : CP.Open_Refusal) return CuBit.Messages.Message;
@@ -198,15 +195,14 @@ package CuBit.Channels is
    --  Replaced by Signal; deleted when its last user moves (CAP-002 step 3).
    procedure Kick (C : Channel);
 
-   --  Wake the peer: a futex wake of its wake word (IPC-010 option B,
-   --  CuBit.Wake_Words) through the grant of this side's own region (the
-   --  peer is its grantee), coalesced by the kernel. Either side may
-   --  signal; callers signal only when the peer armed its waiting word, so
-   --  bulk traffic wakes once per batch. No_Region: this side owns no region
-   --  (a drop-oldest reader); Ended: the channel's grant has ended.
+   --  Wake the peer via its exchanged notification waker (SYSCALL_WAKE).
+   --  Either side may signal; callers signal only when the peer armed its
+   --  waiting word, so bulk traffic wakes once per batch. No_Region: this
+   --  side owns no region (a drop-oldest reader); Ended: the peer's waker
+   --  is absent, ended, or revoked.
    type Signal_Result is (Signalled, No_Region, Ended);
-   --  Sync: this thread is about to block (the woken thread runs here).
-   --  Urgent: the signal carries input (CuBit.Waits.Wake_Peer).
+   --  Sync: retained for call sites (no-op on notifications).
+   --  Urgent: the signal carries input (Notification_ABI.Wake_Urgent).
    procedure Signal
      (C : Channel; Sync : Boolean; Result : out Signal_Result; Urgent : Boolean := False);
 
@@ -249,6 +245,9 @@ package CuBit.Channels is
    --  its grant or died, or took back what this side granted. The kernel
    --  tells both sides, always (docs/ipc-delivery.md).
    function Ended (C : Channel; Event : CuBit.Control_Events.Event) return Boolean;
+
+   --  Whether C's peer has closed or exited (checked against Peer_Mem / Own_Mem).
+   function Peer_Gone (C : Channel) return Boolean;
 
    --  End C from this side: the peer's mapping is returned, this side's
    --  grant revoked (the kernel tells the peer), and an opener tells the

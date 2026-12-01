@@ -1,4 +1,3 @@
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with Storage_Channel;
 with CuBit.Handles.Startup;
@@ -7,9 +6,7 @@ package body Native_Storage is
    use type System.Address;
    use type Storage_Channel.Operation;
    use type Storage_Channel.Submission;
-   use type Storage_Channel.Completion_Result;
    Object : Storage_Channel.Channel;
-   Next_Token : Unsigned_64 := 1;
 
    function Transfer_Capacity return Unsigned_64 is
      (Storage_Channel.Transfer_Bytes);
@@ -30,29 +27,13 @@ package body Native_Storage is
      (Submitted : Storage_Channel.Submission; Output : in out String;
       Value : not null access Unsigned_64) return Unsigned_32
    is
-      Finished : Storage_Channel.Completion_Result;
-      Completion : aliased CompletionEntry;
-      Count : Unsigned_64;
       Code : Unsigned_32;
       Taken : Boolean;
    begin
-      Next_Token := Next_Token + 1;
       if Submitted /= Storage_Channel.Submitted then
          return (if Submitted = Storage_Channel.Invalid_Request then REPLY_ERR
                  else REPLY_RECOVERY_REQUIRED);
       end if;
-      -- Dedicated single-owner worker only: park, never poll. Config's outer
-      -- dispatcher must route completions rather than call this wrapper.
-      loop
-         Completion := NULL_COMPLETION;
-         Count := waitCompletion (Completion'Address, 1, 1);
-         if Count /= 1 then
-            Storage_Channel.Retire (Object, Taken);
-            return REPLY_RECOVERY_REQUIRED;
-         end if;
-         Storage_Channel.Complete (Object, Completion, Finished);
-         exit when Finished = Storage_Channel.Completed;
-      end loop;
       Storage_Channel.Take_Result (Object, Output, Code, Value.all, Taken);
       if not Taken then return REPLY_RECOVERY_REQUIRED; end if;
       return Code;
@@ -79,7 +60,6 @@ package body Native_Storage is
          end if;
       elsif Length /= 0 then return REPLY_ERR;
       end if;
-      if Next_Token = NO_COMPLETION_TOKEN then return REPLY_RECOVERY_REQUIRED; end if;
       if Op in Storage_Channel.Open_Existing | Storage_Channel.Open_Create |
         Storage_Channel.Write_Data
       then
@@ -87,13 +67,13 @@ package body Native_Storage is
             Input : String (1 .. Natural (Length)) with Import, Address => Data;
          begin
             Storage_Channel.Submit
-              (Object, Op, Handle, Position, Input, 0, Next_Token, Submitted);
+              (Object, Op, Handle, Position, Input, 0, Submitted);
          end;
       else
          Storage_Channel.Submit
            (Object, Op, Handle, Position, "",
             (if Op = Storage_Channel.Read_Data then Natural (Length) else 0),
-            Next_Token, Submitted);
+            Submitted);
       end if;
       if Op = Storage_Channel.Read_Data then
          declare
@@ -124,7 +104,6 @@ package body Native_Storage is
       if Parts = System.Null_Address or Count = 0 or Count > Storage_Channel.Transfer_Bytes then
          return REPLY_ERR;
       end if;
-      if Next_Token = NO_COMPLETION_TOKEN then return REPLY_RECOVERY_REQUIRED; end if;
       declare
          Borrowed : Part_Array (1 .. Natural (Count)) with Import, Address => Parts;
          Descriptors : constant Part_Array := Borrowed;
@@ -151,7 +130,7 @@ package body Native_Storage is
             Total := Total + Natural (Segment.Length);
          end loop;
          if Position > Unsigned_64'Last - Unsigned_64 (Total) then return REPLY_ERR; end if;
-         Send (Object, Storage_Channel.Write_Data, Handle, Position, Total, 0, Next_Token, Submitted);
+         Send (Object, Storage_Channel.Write_Data, Handle, Position, Total, 0, Submitted);
       end;
       return Finish (Submitted, Empty, Value);
    end Write_Vector;

@@ -34,7 +34,6 @@ package ACPI_Bootstrap.Host_Bridge_Publication is
    -- the original Core/Device, without new AML, even when admission is closed.
    procedure Cancel (Item : in out Run; Session : in out State; Allowed : out Admission)
       with Pre => Valid (Session);
-   procedure Complete_Open (Item : in out Run; Completion : CuBit.Messages.CompletionEntry; Handled : out Boolean);
    procedure Advance (Item : in out Run; Now : G.W.Word; Submitted : out Boolean);
    procedure Prepare_Wait (Item : in out Run; Armed : out Boolean);
    procedure Disarm (Item : in out Run);

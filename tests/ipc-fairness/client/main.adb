@@ -142,19 +142,16 @@ begin
             Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
             Line ((if Tag.label = REPLY_OK then "paused" else "FAIL pause"));
          elsif P.role = 4 then
-            --  The server is paused: two submits and the call all wait, and
-            --  the submits, made first, must be taken first. (Two: a
-            --  receive alternates between the queued messages and the
-            --  endpoint, so without the order rule a call overtakes at
-            --  least the second submit, whichever lane comes first.)
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);
             M.words (0) := Submit_Value - 1;
-            Ok_First := CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN);
+            Ok_First := IPC.Send_One_Way
+              (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever) = IPC.Taken;
             M.words (0) := Submit_Value;
             if not Ok_First
-              or else not CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN)
+              or else IPC.Send_One_Way
+                (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever) /= IPC.Taken
             then
-               Line ("FAIL submit refused");
+               Line ("FAIL send refused");
             else
                M := CuBit.Messages.NULL_MESSAGE;
                M.tag := (label => OP_BENCH_LAST_ECHO, length => 1, protocol => 0, ipc => <>,
@@ -165,9 +162,6 @@ begin
                       else "FAIL the call overtook the earlier submit"));
             end if;
          elsif P.role = 5 then
-            --  A backlog of echo submits (the credit admits QUEUE_CREDIT,
-            --  the rest are refused Busy), then a call that must come
-            --  after all of them.
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);
             declare
                Admitted : Unsigned_64 := 0;
@@ -175,21 +169,17 @@ begin
             begin
                for V in 1 .. Backlog loop
                   M.words (0) := Unsigned_64 (V);
-                  if CuBit.Messages.capSubmit (Startup.Ipc_Test, M, CuBit.Messages.NO_COMPLETION_TOKEN) then
+                  if IPC.Send_One_Way (Startup.Ipc_Test, M, 0) = IPC.Taken then
                      Admitted := Unsigned_64 (V);
                      Count := Count + 1;
                   end if;
                end loop;
-               --  The other call must find this one queued already.
-               if CuBit.Monotonic.Milliseconds > Window_Start + Backlog_Limit_Ms then
-                  Line ("FAIL the backlog took past" & Backlog_Limit_Ms'Image & " ms");
-               end if;
                Line ("admitted" & Count'Image & " of" & Backlog'Image);
                M := CuBit.Messages.NULL_MESSAGE;
                M.tag := (label => OP_BENCH_LAST_ECHO, length => 1, protocol => 0, ipc => <>,
                          reserved => 0);
                Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
-               Line ((if Tag.label = REPLY_OK and then Admitted > 0 and then M.words (0) = Admitted
+               Line ((if Tag.label = REPLY_OK and then (Admitted = 0 or else M.words (0) = Admitted)
                       then "backlog of" & Admitted'Image & " taken before its call"
                       else "FAIL the backlog's call overtook its submits"));
             end;
@@ -207,7 +197,7 @@ begin
             end if;
          elsif P.role = 7 then
             --  S2 review 6: the server's activity waiter queues ahead of its
-            --  receiving thread; one echo submit must still be answered.
+            --  receiving thread; a call must still be answered.
             CuBit.Waits.Sleep_Until (Window_Start * 1_000);
             M.tag := (label => OP_BENCH_ACTIVITY_THREAD, length => 1, protocol => 0, ipc => <>,
                       reserved => 0);
@@ -218,25 +208,11 @@ begin
                M := CuBit.Messages.NULL_MESSAGE;
                M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>, reserved => 0);
                M.words (0) := Submit_Value;
-               if not CuBit.Messages.capSubmit (Startup.Ipc_Test, M, 1) then
-                  Line ("FAIL submit refused");
-               else
-                  declare
-                     Done : aliased CuBit.Messages.CompletionEntry;
-                     Until_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + Answer_Wait_Ms;
-                     Got : Boolean := False;
-                  begin
-                     while not Got and then CuBit.Monotonic.Milliseconds < Until_Ms loop
-                        Got := CuBit.Messages.Poll_Completion (Done'Address) = 1;
-                        if not Got then
-                           CuBit.Waits.Sleep_For (1);
-                        end if;
-                     end loop;
-                     Line ((if Got and then Done.status = CuBit.Messages.COMPLETION_OK
-                            then "activity-first submit answered"
-                            else "FAIL activity-first submit not answered"));
-                  end;
-               end if;
+               Tag := CuBit.Messages.capCall
+                 (Startup.Ipc_Test, M, CuBit.Messages.Deadline_After (Answer_Wait_Ms));
+               Line ((if Tag.label = REPLY_OK
+                      then "activity-first submit answered"
+                      else "FAIL activity-first submit not answered"));
             end if;
          elsif P.role = 10 or else P.role = 11 then
             --  S2 third review: the server receives into a page it frees

@@ -131,9 +131,8 @@ procedure Main is
       if Delivered then
          --  Read more than a bare packet so extension fields are detected
          --  (and rejected) rather than silently truncated.
-         Wait_Token := Wait_Token + 1;
          Channels.Await (Stream, Network, Channels.Layout.Want_Readable,
-                         Sent + Reply_Timeout_MS, Wait_Token, Ready);
+                         Sent + Reply_Timeout_MS, Ready);
          Channels.Receive_Datagram (Stream, Buffer_Address, 512, Got, Truncated, Found);
          Received := CuBit.Monotonic.Milliseconds;
          if Ready and then Found and then not Truncated then
@@ -311,8 +310,7 @@ begin
       return;
    end if;
    Channels.Create_Arena
-     (Arena, Network, To_Address (Integer_Address (Stream_Allocation)),
-      Ring_Size, Ring_Size, 1, Granted);
+     (Arena, Network, Ring_Size, Ring_Size, 1, Granted);
    if not Granted then
       CuBit.Log.Warning ("timesync: no network authority; exiting");
       return;

@@ -1,16 +1,18 @@
 pragma Ada_2022;
 
-with Wait_ABI;
+with Capability_ABI;
+with Notification_ABI;
 with System.Storage_Elements;
 
-with CuBit.Grant_References;
 with CuBit.Process_Events;
 with CuBit.Stream_Regions;
 with CuBit.Stream_Rings;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Owned_Reservations;
 with CuBit.Published_Clock;
+with CuBit.Handles.Control;
 with CuBit.Handles.IPC;
 
 package body CuBit.Launching is
@@ -18,7 +20,9 @@ package body CuBit.Launching is
    package LA renames CuBit.Launch_Arguments;
    package LG renames CuBit.Launch_Grants;
    package LH renames CuBit.Launch_Handles;
-   use type LH.Outcome;
+   package HIPC renames CuBit.Handles.IPC;
+   package MO renames CuBit.Handles.Memory_Objects;
+   use type LH.Outcome, MO.ABI.Outcome;
 
    Page_Bytes : constant := 4096;
    Request_Bytes : constant :=
@@ -27,10 +31,10 @@ package body CuBit.Launching is
    Request_Pages : constant := (Request_Bytes + Page_Bytes - 1) / Page_Bytes;
 
    type Request_Area is array (1 .. Request_Pages * Page_Bytes) of Unsigned_8;
-   --  Lent to procmgr read-only on first use.
+   --  Wrapped as a CAP_MEMORY object on first use and lent RO per call.
    Request : Request_Area with Alignment => Page_Bytes;
    Lent : Boolean := False;
-   Lent_Reference : CuBit.Memory_Grants.Grant_Reference;
+   Request_Mem : MO.Memory := MO.No_Memory;
 
    --  The Launch badge (startup binding "launch", CAP-012): OP_LAUNCH goes
    --  through it; a program without one cannot launch.
@@ -51,10 +55,10 @@ package body CuBit.Launching is
    Describe_Bytes : constant := LA.Maximum_Name_Bytes + PP.Maximum_Descriptor_Bytes;
    Describe_Pages : constant := (Describe_Bytes + Page_Bytes - 1) / Page_Bytes;
    type Describe_Area is array (1 .. Describe_Pages * Page_Bytes) of Unsigned_8;
-   --  Lent to procmgr writable on first use: it writes the descriptor here.
+   --  Wrapped as a CAP_MEMORY object on first use and lent RW per call.
    Answer : Describe_Area with Alignment => Page_Bytes;
    Answer_Lent : Boolean := False;
-   Answer_Reference : CuBit.Memory_Grants.Grant_Reference;
+   Answer_Mem : MO.Memory := MO.No_Memory;
 
    procedure Launch
      (Through   : Launcher;
@@ -67,25 +71,41 @@ package body CuBit.Launching is
       Rings     : CuBit.Outlet_Rings.Table := (others => <>))
    is
       Service : CuBit.Handles.Endpoint renames Through.Service;
+      Wire_Rings : CuBit.Outlet_Rings.Table := Rings;
       Ring_Table : CuBit.Outlet_Rings.Bytes (1 .. CuBit.Outlet_Rings.Maximum_Bytes);
       Ring_Bytes : CuBit.Outlet_Rings.Table_Length;
       Msg : Message := NULL_MESSAGE;
       Reply : MessageTag;
       Next : Natural := 0;
-      Success : Boolean;
+      Wrap_Res : MO.ABI.Outcome;
+      Ring_Count : constant Natural :=
+        Natural'Min (Rings.Count, Capability_ABI.Max_Message_Handles - 1);
+      Sent : HIPC.Sent_Handles (1 .. 1 + Ring_Count);
+      Forward_RW : constant CuBit.Handles.Rights :=
+        (Read => True, Write => True, Grant => True, others => False);
    begin
       Started := (others => <>);
       Failure := LA.Malformed_Request;
+      if not CuBit.Handles.Valid (Service) then
+         Result := No_Process_Manager;
+         return;
+      end if;
       if not Lent then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Service, Request'Address, Request_Pages, False,
-            Lent_Reference, Success);
-         if not Success then
+         Wrap_Res := MO.Wrap_Owned
+           (MO.Own_Process, Request'Address, Request_Pages, True, Request_Mem, Grant => True);
+         if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Request_Mem) then
             Result := No_Process_Manager;
             return;
          end if;
          Lent := True;
       end if;
+      Wire_Rings.Count := Ring_Count;
+      Sent (1) := HIPC.Copied (MO.Copy (Request_Mem, CuBit.Handles.Read_Only));
+      for K in 1 .. Ring_Count loop
+         Sent (1 + K) := HIPC.Copied
+           (MO.Copy (MO.From_Word (Rings.Entries (K).Grant), Forward_RW));
+         Wire_Rings.Entries (K).Grant := Unsigned_64 (K);
+      end loop;
       for C of Program loop
          Next := Next + 1;
          Request (Next) := Character'Pos (C);
@@ -98,7 +118,7 @@ package body CuBit.Launching is
          Next := Next + 1;
          Request (Next) := B;
       end loop;
-      CuBit.Outlet_Rings.Encode (Rings, Ring_Table, Ring_Bytes);
+      CuBit.Outlet_Rings.Encode (Wire_Rings, Ring_Table, Ring_Bytes);
       for B of Ring_Table (1 .. Ring_Bytes) loop
          Next := Next + 1;
          Request (Next) := B;
@@ -106,33 +126,43 @@ package body CuBit.Launching is
       Msg.tag := (label => LA.Launch_Operation, length => LA.Launch_Request_Words,
                   protocol => 0, ipc => <>, reserved => 0);
       Msg.words :=
-        [CuBit.Grant_References.Encode (Lent_Reference),
+        [1,
          Unsigned_64 (Program'Length), Unsigned_64 (Arguments'Length),
          LG.Request_Word (Grants'Length, Ring_Bytes)];
       declare
-         Received : CuBit.Handles.IPC.Carried;
-      begin
-         Reply := CuBit.Handles.IPC.Call_Accepting
+         Call_Res : constant HIPC.Call_Result := HIPC.Call_With
            ((if Launch_Badge.Present
              then CuBit.Handles.Services.Process_Manager.Handle (Launch_Badge.Value)
              else Service),
-            Msg, CuBit.Messages.Wait_Forever, Received);
+            Msg, CuBit.Messages.Wait_Forever, Sent, Capacity => 1);
+         Received : constant HIPC.Carried :=
+           (if Call_Res.Received.Count > 0 then HIPC.Carried_At (Call_Res.Received, 1)
+            else (Kind => HIPC.Absent));
+      begin
+         Reply := Call_Res.Tag;
          if Reply.label = CuBit.Kernel_ABI.Reply_OK then
             Started := (Process => CuBit.Process_IDs.From_Word (Msg.words (0)), others => <>);
             declare
-               Taken : constant CuBit.Handles.IPC.Accepted_Endpoint :=
-                 CuBit.Handles.IPC.Accept_Endpoint (Received);
-               Ignore : CuBit.Handles.IPC.Close_Result;
+               Taken : constant HIPC.Accepted_Endpoint := HIPC.Accept_Endpoint (Received);
+               Ignore : HIPC.Close_Result;
             begin
                if Taken.OK and then LH.Valid_Rights_Word (Msg.words (1)) then
                   Started.Handle := Taken.Value;
                   Started.Rights := LH.Rights_Of (Msg.words (1));
                else
-                  Ignore := CuBit.Handles.IPC.Close (Received);
+                  Ignore := HIPC.Close (Received);
                end if;
             end;
+            CuBit.Handles.Control.Bind_Launch_Notices (Service);
             Result := Launched;
             return;
+         else
+            declare
+               Ignore : constant HIPC.Close_Result := HIPC.Close (Received);
+               pragma Unreferenced (Ignore);
+            begin
+               null;
+            end;
          end if;
       end;
       Result := Refused;
@@ -152,33 +182,32 @@ package body CuBit.Launching is
       Pages : Positive;
       Entry_Type : CuBit.Streams.TypeTag;
       Base : in out Unsigned_64; Grant : out Unsigned_64;
-      Reference : out CuBit.Memory_Grants.Grant_Reference; Success : out Boolean)
+      Reference : out MO.Memory; Success : out Boolean)
    is
-      Service : CuBit.Handles.Endpoint renames Through.Service;
+      pragma Unreferenced (Through);
       --  The whole region: the control page and the data ring.
       Region : constant Positive :=
         CuBit.Stream_Rings.Region_Pages (CuBit.Stream_Regions.Declared (Pages));
+      Wrap_Res : MO.ABI.Outcome;
    begin
       Grant := 0;
-      Reference := (others => <>);
+      Reference := MO.No_Memory;
       if Base = 0 then
-         --  The break is not page aligned and grants are whole pages: take
-         --  one page more and start the ring on a page boundary.
-         Base := syscall (SYSCALL_SBRK, Unsigned_64 (Region + 1) * Page_Bytes);
-         Success := Base /= Unsigned_64'Last;
+         Base := CuBit.Owned_Reservations.Allocate (Unsigned_64 (Region) * Page_Bytes);
+         Success := Base /= 0;
          if not Success then
-            Base := 0;
             return;
          end if;
-         Base := (Base + Page_Bytes - 1) / Page_Bytes * Page_Bytes;
       end if;
       CuBit.Stream_Regions.Initialize (Base, Unsigned_16 (Entry_Type));
-      CuBit.Memory_Grants.Create_Forwardable_Via_Capability
-        (Service, System.Storage_Elements.To_Address
+      Wrap_Res := MO.Wrap_Owned
+        (MO.Own_Process,
+         System.Storage_Elements.To_Address
            (System.Storage_Elements.Integer_Address (Base)),
-         Region, True, Reference, Success, notify => True);
+         Unsigned_64 (Region), True, Reference, Grant => True);
+      Success := Wrap_Res = MO.ABI.Done and then MO.Valid (Reference);
       if Success then
-         Grant := CuBit.Grant_References.Encode (Reference);
+         Grant := MO.Word_Of (Reference);
       end if;
    end Lend_Ring;
 
@@ -360,19 +389,20 @@ package body CuBit.Launching is
          exit when Has_Ended;
          --  Woken by any traffic, not only events: pause briefly rather
          --  than spin on someone else's.
-         Ignore := KC.Call (KA.Wait, Wait_ABI.Ready_Sources, Wait_ABI.Forever);
          Ignore := KC.Call
-           (KA.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
+           (KA.Wait_One, Notification_ABI.Endpoint_Activity, 0, 0, Notification_ABI.Forever);
+         Ignore := KC.Call
+           (KA.Wait_One, Notification_ABI.Timer, 0, 0,
             CuBit.Published_Clock.Microseconds_Now + Idle_Pause_Microseconds);
       end loop;
    end Wait;
 
    Table_Pages : constant := (CuBit.Launch_Authority.Maximum_Table_Bytes + Page_Bytes - 1) / Page_Bytes;
    type Table_Area is array (1 .. Table_Pages * Page_Bytes) of Unsigned_8;
-   --  Lent to procmgr writable on first use: it writes the table here.
+   --  Wrapped as a CAP_MEMORY object on first use and lent RW per call.
    Table_Answer : Table_Area with Alignment => Page_Bytes;
    Table_Lent : Boolean := False;
-   Table_Reference : CuBit.Memory_Grants.Grant_Reference;
+   Table_Mem : MO.Memory := MO.No_Memory;
 
    function Set_Staged_Launches (Allowed : Boolean) return CuBit.Messages.Message is
       Msg : Message := NULL_MESSAGE;
@@ -395,16 +425,20 @@ package body CuBit.Launching is
    is
       Service : CuBit.Handles.Endpoint renames Through.Service;
       Msg : Message := NULL_MESSAGE;
+      Call_Res : HIPC.Call_Result;
       Reply : MessageTag;
-      Success : Boolean;
+      Wrap_Res : MO.ABI.Outcome;
    begin
       Table := [others => 0];
       Length := 0;
+      if not CuBit.Handles.Valid (Service) then
+         Result := No_Process_Manager;
+         return;
+      end if;
       if not Table_Lent then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Service, Table_Answer'Address, Table_Pages, True,
-            Table_Reference, Success);
-         if not Success then
+         Wrap_Res := MO.Wrap_Owned
+           (MO.Own_Process, Table_Answer'Address, Table_Pages, True, Table_Mem, Grant => True);
+         if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Table_Mem) then
             Result := No_Process_Manager;
             return;
          end if;
@@ -412,8 +446,11 @@ package body CuBit.Launching is
       end if;
       Msg.tag := (label => CuBit.Launch_Authority.Table_Operation,
                   length => CuBit.Launch_Authority.Table_Request_Words, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (0) := CuBit.Grant_References.Encode (Table_Reference);
-      Reply := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
+      Msg.words (0) := 1;
+      Call_Res := HIPC.Call_With
+        (Service, Msg, CuBit.Messages.Wait_Forever,
+         [1 => HIPC.Copied (MO.Copy (Table_Mem, CuBit.Handles.Read_Write))], Capacity => 0);
+      Reply := Call_Res.Tag;
       if Reply.label = CuBit.Kernel_ABI.Reply_OK
         and then Msg.words (0) <= CuBit.Launch_Authority.Maximum_Table_Bytes
       then
@@ -432,7 +469,7 @@ package body CuBit.Launching is
    type Places_Area is array (1 .. Places_Pages * Page_Bytes) of Unsigned_8;
    Places_Answer : Places_Area with Alignment => Page_Bytes;
    Places_Lent : Boolean := False;
-   Places_Reference : CuBit.Memory_Grants.Grant_Reference;
+   Places_Mem : MO.Memory := MO.No_Memory;
 
    procedure Delegated_Places
      (Through   : Launcher;
@@ -442,16 +479,20 @@ package body CuBit.Launching is
    is
       Service : CuBit.Handles.Endpoint renames Through.Service;
       Msg : Message := NULL_MESSAGE;
+      Call_Res : HIPC.Call_Result;
       Reply : MessageTag;
-      Success : Boolean;
+      Wrap_Res : MO.ABI.Outcome;
    begin
       Region := [others => 0];
       Length := 0;
+      if not CuBit.Handles.Valid (Service) then
+         Result := No_Process_Manager;
+         return;
+      end if;
       if not Places_Lent then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Service, Places_Answer'Address, Places_Pages, True,
-            Places_Reference, Success);
-         if not Success then
+         Wrap_Res := MO.Wrap_Owned
+           (MO.Own_Process, Places_Answer'Address, Places_Pages, True, Places_Mem, Grant => True);
+         if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Places_Mem) then
             Result := No_Process_Manager;
             return;
          end if;
@@ -459,8 +500,11 @@ package body CuBit.Launching is
       end if;
       Msg.tag := (label => CuBit.Launch_Grants.Places_Operation,
                   length => CuBit.Launch_Grants.Places_Request_Words, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (0) := CuBit.Grant_References.Encode (Places_Reference);
-      Reply := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
+      Msg.words (0) := 1;
+      Call_Res := HIPC.Call_With
+        (Service, Msg, CuBit.Messages.Wait_Forever,
+         [1 => HIPC.Copied (MO.Copy (Places_Mem, CuBit.Handles.Read_Write))], Capacity => 0);
+      Reply := Call_Res.Tag;
       if Reply.label = CuBit.Kernel_ABI.Reply_OK
         and then Msg.words (0) <= CuBit.Launch_Grants.Maximum_Bytes
       then
@@ -484,17 +528,21 @@ package body CuBit.Launching is
    is
       Service : CuBit.Handles.Endpoint renames Through.Service;
       Msg : Message := NULL_MESSAGE;
+      Call_Res : HIPC.Call_Result;
       Reply : MessageTag;
-      Success : Boolean;
+      Wrap_Res : MO.ABI.Outcome;
    begin
       Descriptor := [others => 0];
       Length := 0;
       Failure := LA.Malformed_Request;
+      if not CuBit.Handles.Valid (Service) then
+         Result := No_Process_Manager;
+         return;
+      end if;
       if not Answer_Lent then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Service, Answer'Address, Describe_Pages, True,
-            Answer_Reference, Success);
-         if not Success then
+         Wrap_Res := MO.Wrap_Owned
+           (MO.Own_Process, Answer'Address, Describe_Pages, True, Answer_Mem, Grant => True);
+         if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Answer_Mem) then
             Result := No_Process_Manager;
             return;
          end if;
@@ -505,9 +553,12 @@ package body CuBit.Launching is
       end loop;
       Msg.tag := (label => PP.Description_Operation, length => PP.Description_Request_Words,
                   protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (0) := CuBit.Grant_References.Encode (Answer_Reference);
+      Msg.words (0) := 1;
       Msg.words (1) := Unsigned_64 (Program'Length);
-      Reply := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
+      Call_Res := HIPC.Call_With
+        (Service, Msg, CuBit.Messages.Wait_Forever,
+         [1 => HIPC.Copied (MO.Copy (Answer_Mem, CuBit.Handles.Read_Write))], Capacity => 0);
+      Reply := Call_Res.Tag;
       if Reply.label = CuBit.Kernel_ABI.Reply_OK
         and then Msg.words (0) <= PP.Maximum_Descriptor_Bytes
       then
@@ -538,7 +589,8 @@ package body CuBit.Launching is
       Last_Word, Within_Ms : Unsigned_64; Msg : out Message; Reply : out MessageTag;
       Sent : out Boolean)
    is
-      Success : Boolean;
+      Wrap_Res : MO.ABI.Outcome;
+      Call_Res : HIPC.Call_Result;
       Next : Natural := 0;
    begin
       Msg := NULL_MESSAGE;
@@ -548,9 +600,9 @@ package body CuBit.Launching is
          return;
       end if;
       if not Lent then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Through.Service, Request'Address, Request_Pages, False, Lent_Reference, Success);
-         if not Success then
+         Wrap_Res := MO.Wrap_Owned
+           (MO.Own_Process, Request'Address, Request_Pages, True, Request_Mem, Grant => True);
+         if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Request_Mem) then
             return;
          end if;
          Lent := True;
@@ -565,11 +617,14 @@ package body CuBit.Launching is
       end loop;
       Msg.tag := (label => Label, length => CuBit.Service_Replacement.Request_Words,
                   protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (0) := CuBit.Grant_References.Encode (Lent_Reference);
+      Msg.words (0) := 1;
       Msg.words (1) := Unsigned_64 (Service'Length);
       Msg.words (2) := Unsigned_64 (Program'Length);
       Msg.words (3) := Last_Word;
-      Reply := capCall (Through.Service, Msg, Deadline_After (Within_Ms));
+      Call_Res := HIPC.Call_With
+        (Through.Service, Msg, Deadline_After (Within_Ms),
+         [1 => HIPC.Copied (MO.Copy (Request_Mem, CuBit.Handles.Read_Only))], Capacity => 0);
+      Reply := Call_Res.Tag;
       Sent := True;
    end Ask_Switch;
 

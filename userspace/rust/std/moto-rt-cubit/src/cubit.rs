@@ -38,6 +38,11 @@ unsafe extern "C" {
     // the thread's heap is drained and left for the next thread to adopt.
     #[linkage = "extern_weak"]
     static cualloc_thread_exit: Option<unsafe extern "C" fn()>;
+    // Logstore-routed diagnostic sinks (libc or Ada runtime).
+    #[linkage = "extern_weak"]
+    static cubit_debug_write: Option<unsafe extern "C" fn(*const u8, usize)>;
+    #[linkage = "extern_weak"]
+    static cubit_console_put: Option<unsafe extern "C" fn(*const u8, u64)>;
 }
 
 fn hooked_allocator() -> Option<(unsafe extern "C" fn(usize, usize) -> *mut u8,
@@ -83,10 +88,12 @@ pub extern "C" fn cubit_rust_runtime_start() {
 // --- syscalls ---------------------------------------------------------------
 
 const SYS_EXIT: u64 = 0;
-const SYS_SBRK: u64 = 8;
-const SYS_WRITE: u64 = 12;
 const SYS_THREAD_CREATE: u64 = 90;
 const SYS_THREAD_EXIT: u64 = 91;
+const SYS_RESERVE_OWNED_REGION: u64 = 146;
+const SYS_CHANGE_OWNED_RANGE: u64 = 147;
+const SYS_RELEASE_OWNED_REGION: u64 = 148;
+const OWNED_OP_COMMIT: u64 = 0;
 // IPC revision 2 (shared/capabilities/notification_abi.ads): Wait on one
 // object and Wake it; futexes are words of the process's own memory, in its
 // private table (Private_Word), with microsecond deadlines.
@@ -111,7 +118,16 @@ unsafe fn syscall(n: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
 }
 
 fn debug_write(bytes: &[u8]) {
-    unsafe { syscall(SYS_WRITE, 1, bytes.as_ptr() as u64, bytes.len() as u64, 0, 0) };
+    if bytes.is_empty() {
+        return;
+    }
+    unsafe {
+        if let Some(f) = cubit_debug_write {
+            f(bytes.as_ptr(), bytes.len());
+        } else if let Some(f) = cubit_console_put {
+            f(bytes.as_ptr(), bytes.len() as u64);
+        }
+    }
 }
 
 // The kernel's millisecond clock (msTicks), which WAIT deadlines use: one
@@ -187,31 +203,53 @@ impl Lock {
     }
 }
 
-// --- memory: dlmalloc over sbrk ---------------------------------------------
+// --- memory: dlmalloc over owned regions ------------------------------------
 
-struct Sbrk;
+struct OwnedRegion;
 
-unsafe impl dlmalloc::Allocator for Sbrk {
+unsafe impl dlmalloc::Allocator for OwnedRegion {
     fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
         let size = (size + 0xFFFF) & !0xFFFF;
-        let base = unsafe { syscall(SYS_SBRK, size as u64, 0, 0, 0, 0) };
-        if base == u64::MAX || base == 0 {
-            (core::ptr::null_mut(), 0, 0)
-        } else {
-            (base as *mut u8, size, 0)
+        if size == 0 {
+            return (core::ptr::null_mut(), 0, 0);
         }
+        let base = unsafe { syscall(SYS_RESERVE_OWNED_REGION, size as u64, 0, 0, 0, 0) };
+        if base <= 4095 {
+            return (core::ptr::null_mut(), 0, 0);
+        }
+        if unsafe { syscall(SYS_CHANGE_OWNED_RANGE, base, size as u64, OWNED_OP_COMMIT, 0, 0) } != 0 {
+            unsafe { syscall(SYS_RELEASE_OWNED_REGION, base, size as u64, 0, 0, 0) };
+            return (core::ptr::null_mut(), 0, 0);
+        }
+        (base as *mut u8, size, 0)
     }
     fn remap(&self, _: *mut u8, _: usize, _: usize, _: bool) -> *mut u8 {
         core::ptr::null_mut()
     }
-    fn free_part(&self, _: *mut u8, _: usize, _: usize) -> bool {
-        false
+    fn free_part(&self, ptr: *mut u8, _oldsize: usize, newsize: usize) -> bool {
+        let old = _oldsize;
+        if newsize >= old || (newsize & 0xFFF) != 0 || ((old - newsize) & 0xFFF) != 0 {
+            return false;
+        }
+        unsafe {
+            syscall(
+                SYS_RELEASE_OWNED_REGION,
+                (ptr as u64) + (newsize as u64),
+                (old - newsize) as u64,
+                0,
+                0,
+                0,
+            ) == 0
+        }
     }
-    fn free(&self, _: *mut u8, _: usize) -> bool {
-        false
+    fn free(&self, ptr: *mut u8, size: usize) -> bool {
+        if ptr.is_null() || size == 0 || (size & 0xFFF) != 0 {
+            return false;
+        }
+        unsafe { syscall(SYS_RELEASE_OWNED_REGION, ptr as u64, size as u64, 0, 0, 0) == 0 }
     }
     fn can_release_part(&self, _: u32) -> bool {
-        false
+        true
     }
     fn allocates_zeros(&self) -> bool {
         true
@@ -222,10 +260,11 @@ unsafe impl dlmalloc::Allocator for Sbrk {
 }
 
 static HEAP_LOCK: Lock = Lock::new();
-static mut HEAP: dlmalloc::Dlmalloc<Sbrk> = dlmalloc::Dlmalloc::new_with_allocator(Sbrk);
+static mut HEAP: dlmalloc::Dlmalloc<OwnedRegion> =
+    dlmalloc::Dlmalloc::new_with_allocator(OwnedRegion);
 
 #[allow(static_mut_refs)]
-fn with_heap<R>(f: impl FnOnce(&mut dlmalloc::Dlmalloc<Sbrk>) -> R) -> R {
+fn with_heap<R>(f: impl FnOnce(&mut dlmalloc::Dlmalloc<OwnedRegion>) -> R) -> R {
     HEAP_LOCK.lock();
     // SAFETY: serialized by HEAP_LOCK.
     let r = f(unsafe { &mut HEAP });

@@ -22,6 +22,7 @@ with System; use System;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Control_Events;
+with CuBit.Device_Interrupts;
 with CuBit.Handles;
 with Input_Urgency;
 with Startup;
@@ -292,6 +293,8 @@ procedure main is
    status : Unsigned_8;
    code   : Unsigned_8;
    ignore : Unsigned_64;
+   irqReceiver : CuBit.Device_Interrupts.Receiver;
+   irqBound    : Boolean;
 
    --  An IRQ notification means "controller work may be pending", not
    --  "consume exactly one byte". Work is drained in bounded decode batches;
@@ -339,6 +342,11 @@ begin
 
    --  Initialize PS/2 mouse
    initMouse;
+
+   --  Bind keyboard and mouse legacy IRQ lines to a thread-bound notification.
+   irqReceiver := CuBit.Device_Interrupts.Open (Startup.Keyboard_Line);
+   irqBound := CuBit.Device_Interrupts.Attach (irqReceiver, Startup.Mouse_Line, Badge => 2);
+   pragma Unreferenced (irqBound);
 
    --  Signal devmgr that we are ready
    declare
@@ -389,6 +397,7 @@ begin
             exit when not Poll_Event (event);
             noteEvent (event);
          end loop;
+         ignore := CuBit.Device_Interrupts.Poll (irqReceiver);
       end;
 
       serviceSources;

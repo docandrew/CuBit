@@ -21,7 +21,6 @@ capability-policy       | kernel   | kernel | make prove-capability-policy
 capability-derive       | kernel   | kernel | make prove-capability-derive
 memory-grants           | kernel   | kernel | make prove-memory-grants
 grant-loans             | kernel   | kernel | make prove-grant-loans
-ipc-request-ids         | kernel   | kernel | make prove-ipc-request-ids
 boot-panel              | boot     | kernel | make prove-boot-panel
 boot-framebuffer        | boot     | kernel | make prove-boot-framebuffer
 deadline-ownership      | sched    | kernel | make prove-deadline-ownership
@@ -96,7 +95,6 @@ launch-configuration    | kernel   | . | bash tests/launch-configuration/run.sh 
 files-app               | desktop  | . | bash tests/files-app/run.sh --prove
 grant-windows           | kernel   | . | bash tests/grant-windows/run.sh --prove
 kernel-controls         | kernel   | . | bash tests/kernel-controls/run.sh --prove
-kernel-credits          | kernel   | . | bash tests/kernel-credits/run.sh --prove
 kernel-reports          | kernel   | . | bash tests/kernel-reports/run.sh --prove
 launch-arguments        | process  | . | bash tests/launch-arguments/run.sh --prove
 startup-tables          | process  | kernel | make prove-startup-tables

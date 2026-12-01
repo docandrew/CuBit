@@ -305,17 +305,11 @@ procedure Main is
    --  command that came with them; each command is reported with Done.
    ---------------------------------------------------------------------------
    procedure Service is
-      Entry_Found : CuBit.Messages.CompletionEntry;
       Sender : CuBit.Messages.Process_ID;
       Request : CuBit.Messages.Message;
       Found : Boolean;
       Ignore : Unsigned_64;
    begin
-      while CuBit.Messages.Poll_Completion (Entry_Found'Address) = 1 loop
-         if not RTW89_Wifi_Link.Take (Entry_Found) then
-            Found := RTW89_Link.Take (Entry_Found);
-         end if;
-      end loop;
       --  Kernel notices (a Stop among them) are read, not left to wake
       --  Pause's wait again at once.
       CuBit.Process_Events.Serve_Defaults;
@@ -348,7 +342,6 @@ procedure Main is
             RTW89_Station.Send_Queued (DMA);
          end;
       end loop;
-      RTW89_Wifi_Link.Park;
       RTW89_Link.Park;
    end Service;
 

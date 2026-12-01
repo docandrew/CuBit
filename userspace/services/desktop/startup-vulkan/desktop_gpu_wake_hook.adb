@@ -1,10 +1,11 @@
+with Interfaces;
 with System;
 --  Thin binding to the glue's exported C symbols; nothing to prove here.
 package body Desktop_GPU_Wake_Hook is
    use type Interfaces.Unsigned_32;
-   function Wake_Arm (Token : Interfaces.Unsigned_64) return Interfaces.Unsigned_32
+   function Wake_Arm return Interfaces.Unsigned_32
      with Import, Convention => C, External_Name => "cubit_gpu_wake_arm";
-   function Wake_Collect (Receipt : System.Address) return Interfaces.Unsigned_32
+   function Wake_Collect return Interfaces.Unsigned_32
      with Import, Convention => C, External_Name => "cubit_gpu_wake_collect";
    function Report (Buffer : System.Address; Capacity : Interfaces.Unsigned_32)
      return Interfaces.Unsigned_32
@@ -22,14 +23,13 @@ package body Desktop_GPU_Wake_Hook is
    Armed_Code : constant := 0;
    Idle_Code  : constant := 1;
 
-   function Arm (Token : Interfaces.Unsigned_64) return Arm_Result is
-      Code : constant Interfaces.Unsigned_32 := Wake_Arm (Token);
+   function Arm return Arm_Result is
+      Code : constant Interfaces.Unsigned_32 := Wake_Arm;
    begin
       return (if Code = Armed_Code then Armed elsif Code = Idle_Code then Idle else Unavailable);
    end Arm;
 
-   function Collect (Receipt : CuBit.Messages.CompletionEntry) return Boolean is
-     (Wake_Collect (Receipt'Address) = 1);
+   function Collect return Boolean is (Wake_Collect = 1);
 
    procedure Blocking_Report (Text : out String; Last : out Natural) is
       Length : Interfaces.Unsigned_32;

@@ -63,10 +63,12 @@ def gpio_launch(text):
     held, admitted, released, ran = held[0], admitted[0], released[0], ran[0]
     need(int(held.group(1)) == int(released.group(1)) == int(admitted.group(2), 16),
          "held/released child and admitted sink owner disagree")
-    need(held.start() < admitted.start() < ran.start(), "HID ran before its sink admission")
-    # procmgr queues its release diagnostic before resume, but its routed
-    # log can be mirrored after the child's direct output. Both must follow
-    # sink admission; their printed order is not the operation order.
+    # procmgr routes both its held and release diagnostics through logstore;
+    # either line can reach serial after direct-serial output from the GPIO
+    # driver or resumed child. Order procmgr's own pair (held < released)
+    # and the direct-serial pair (admitted < ran).
+    need(held.start() < released.start(), "release was reported before hold")
+    need(admitted.start() < ran.start(), "HID ran before its sink admission")
     need(admitted.start() < released.start(), "release was reported before sink admission")
     return "held HID child owns its admitted GPIO sink before its first output; release confirmed"
 

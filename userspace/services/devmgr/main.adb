@@ -26,7 +26,11 @@ with CuBit.Channels;
 with CuBit.Process_Events;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Control;
+with CuBit.Handles.Devices;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
+with System_Publications;
 with CuBit.Service_Exchange;
 with CuBit.ACPI_Window_Exchange;
 with CuBit.ACPI_Memory_Classes;
@@ -48,7 +52,6 @@ with CuBit.Child_Specs;
 with CuBit.Child_Starts;
 with GPIO_Admin_Wire;
 with GPIO_Control_Wire;
-with CuBit.Grant_References;
 with GPIO_Bootstrap_Payload;
 with Platform_Quirks.GPIO_Bootstrap_Admission;
 with CuBit.Handles.Platform_Pools;
@@ -116,7 +119,6 @@ with PCI_Message_Functions;
 with PCI_Capabilities;
 with PCI_BAR_Extents;
 with CuBit.Filesystems;
-with CuBit.Memory_Grants;
 with CuBit.File_Access;
 with Cpio;
 with Deferred_Warnings;
@@ -156,7 +158,9 @@ with Intel_GPU_MSI_Enable;
 with Intel_GPU_PCI_IRQ_Disable;
 with Intel_GPU_GGTT_Access;
 with Intel_GPU_Broker_Request;
+with Intel_Render_Admission;
 with Intel_Render_Broker;
+with CuBit.Handles.Notifications;
 with CuBit.System_Stops;
 with Devmgr_Driver_Stops;
 with CuBit.Monotonic;
@@ -361,10 +365,43 @@ procedure main is
    package GPU_Launch is new Intel_Render_Broker
      (Intel_Driver, Intel_Driver_PID, Intel_Render_Source, 16#4750_1000#, 16#4750_1FFF#);
    GPU_Launches : GPU_Launch.Broker;
-   Launch_Receipt : aliased CompletionEntry;
-   Request_Found, Receipt_Consumed : Boolean;
+   Request_Found : Boolean;
    Launch_Now : Unsigned_64;
    Launch_Activity : Activity_Result;
+   --  IPC rev 2 inverted pull wakers and pending slots:
+   --  devmgr never calls or submits to procmgr or intel-gpu.
+   Procmgr_Action_Waker : CuBit.Handles.Notifications.Waker :=
+     CuBit.Handles.Notifications.No_Waker;
+   Pending_HID_Kind  : Unsigned_64 := 0;
+   Pending_HID_Word1 : Unsigned_64 := 0;
+   Pending_HID_Word2 : Unsigned_64 := 0;
+   Pending_HID_Token : Unsigned_64 := 0;
+   Pending_HID_Taken : Boolean := False;
+
+   Intel_Control_Waker : CuBit.Handles.Notifications.Waker :=
+     CuBit.Handles.Notifications.No_Waker;
+   Intel_Control_Slot_Count : constant Protocol_Flags := 15;
+   Intel_Control_Tokens : array (Protocol_Flags range 1 .. Intel_Control_Slot_Count) of Unsigned_64 :=
+     [others => 0];
+   Intel_Control_Cursor : Protocol_Flags := 1;
+
+   procedure Ring_Procmgr_Actions is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if CuBit.Handles.Notifications.Valid (Procmgr_Action_Waker) then
+         Ignore := CuBit.Handles.Notifications.Wake (Procmgr_Action_Waker);
+      end if;
+   end Ring_Procmgr_Actions;
+
+   procedure Ring_Intel_Control is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if CuBit.Handles.Notifications.Valid (Intel_Control_Waker) then
+         Ignore := CuBit.Handles.Notifications.Wake (Intel_Control_Waker);
+      end if;
+   end Ring_Intel_Control;
    GPU_Viewer_PID : Process_ID := No_Process;
    GPU_Viewer_Child : DL.Child := DL.No_Child;
    GPU_Viewer_Ready, GPU_Viewer_Desktop_Bound : Boolean := False;
@@ -1417,7 +1454,7 @@ procedure main is
    XHCI_Bring_Up_Wait_Ms : constant := 10_000;
 
    Boot_Buffer : System.Address := System.Null_Address;
-   Boot_Grant : CuBit.Memory_Grants.Grant_Reference;
+   Boot_Loan : CuBit.Memory_Loans.Buffer;
    Boot_Granted : Boolean := False;
    Boot_Read_Policy : Boolean := False;
    Boot_Buffer_Bytes : constant Unsigned_64 := 8 * 1024 * 1024;
@@ -1429,22 +1466,16 @@ procedure main is
    function Read_Boot_Image (Name : String) return Unsigned_64 is
       Request : Message;
       Tag : MessageTag;
-      Raw, Size, Read_Bytes : Unsigned_64;
+      Size, Read_Bytes : Unsigned_64;
       Handle : CuBit.Filesystems.File_Handle;
    begin
       if not Optical_Storage_Ready or else Name'Length not in 1 .. 256 then
          return 0;
       end if;
-      if Boot_Buffer = System.Null_Address then
-         Raw := syscall (SYSCALL_SBRK, Boot_Buffer_Bytes + 4096);
-         if Raw = reterr then return 0; end if;
-         Boot_Buffer := To_Address (Integer_Address ((Raw + 4095) and not 4095));
-      end if;
       if not Boot_Granted then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Filesystem_Endpoint, Boot_Buffer, Natural (Boot_Buffer_Bytes / 4096), True,
-            Boot_Grant, Boot_Granted);
+         CuBit.Memory_Loans.Create_Mapped (Boot_Buffer_Bytes / 4096, Boot_Loan, Boot_Granted);
          if not Boot_Granted then return 0; end if;
+         Boot_Buffer := Boot_Loan.Base;
       end if;
       if not Boot_Read_Policy then
          declare
@@ -1458,10 +1489,10 @@ procedure main is
            (tag => (label => CuBit.Filesystems.OP_SET_ACL,
                     length => 4, protocol => 0, ipc => <>, reserved => 0),
             authorityTag => 0,
-            words => [To_Word (Registered_Driver (DRIVER_DEVMGR)), 1,
-                      Unsigned_64 (Boot_Grant.slot),
-                      Unsigned_64 (Boot_Grant.generation)]);
-         Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+            words => [To_Word (Registered_Driver (DRIVER_DEVMGR)), 1, 0, 0]);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
          if Tag.label /= REPLY_OK then return 0; end if;
          Boot_Read_Policy := True;
       end if;
@@ -1471,15 +1502,19 @@ procedure main is
          Path := Name;
       end;
       Request := CuBit.Filesystems.Open_Request
-        (Boot_Grant, CuBit.Filesystems.Nonempty_Path_Byte_Count (Name'Length));
-      Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+        (CuBit.Filesystems.Nonempty_Path_Byte_Count (Name'Length));
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       if Tag.label /= REPLY_OK or else Tag.length /= 2 then return 0; end if;
       Handle := CuBit.Filesystems.File_Handle (Request.words (0));
       Size := Request.words (1);
       Read_Bytes := 0;
       if Size in 1 .. Boot_Buffer_Bytes then
-         Request := CuBit.Filesystems.Read_Request (Handle, Boot_Grant, Size);
-         Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+         Request := CuBit.Filesystems.Read_Request (Handle, Size);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Filesystem_Endpoint, Request, Boot_Loan, Writable => True,
+            Deadline => CuBit.Messages.Wait_Forever);
          if Tag.label = REPLY_OK and then Tag.length >= 1 and then
            Request.words (0) = Size
          then Read_Bytes := Size; end if;
@@ -2144,9 +2179,10 @@ procedure main is
       end;
       Request.tag := (label => CuBit.Filesystems.OP_SET_ACL, length => 4,
                       protocol => 0, ipc => <>, reserved => 0);
-      Request.words := [To_Word (Child), 1, Unsigned_64 (Boot_Grant.slot),
-                        Unsigned_64 (Boot_Grant.generation)];
-      Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+      Request.words := [To_Word (Child), 1, 0, 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       if Tag = (label => CuBit.Filesystems.REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0) and then
         Request.words = [0, 0, 0, 0]
       then
@@ -2211,40 +2247,43 @@ procedure main is
 
    procedure sendDeclaredConfigScopes (Item : DL.Child; Name : String) is
       Count : constant Natural := DL.Config_Total (Item);
-      Grant : CuBit.Memory_Grants.Grant_Reference;
-      Lent, Revoked : Boolean;
+      Buf : CuBit.Memory_Loans.Buffer;
+      Lent : Boolean;
       aclMsg : Message := NULL_MESSAGE;
       Tag : MessageTag;
    begin
       if configPID = No_Process or else Count = 0 then
          return;
       end if;
-      ACL_Buffer := [others => 0];
-      for I in 1 .. Count loop
-         declare
-            Scope : constant Driver_Manifests.Config_Scope := DL.Config_Scope (Item, I);
-            Base : constant Natural := (I - 1) * ACL_ENTRY_BYTES;
-         begin
-            ACL_Buffer (Base + ACL_RIGHTS_BYTE) := Scope.Rights;
-            ACL_Buffer (Base + ACL_LENGTH_BYTE) := Unsigned_8 (Scope.Length);
-            for J in 1 .. Scope.Length loop
-               ACL_Buffer (Base + ACL_PREFIX_FIRST + J - 1) := Scope.Prefix (J);
-            end loop;
-         end;
-      end loop;
-      CuBit.Memory_Grants.Create_Via_Capability (Config_Endpoint, ACL_Buffer'Address, 1, False, Grant, Lent);
+      CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
       if not Lent then
          debugPrint ("devmgr: config scopes not installed (no grant): " & Name & LF);
          return;
       end if;
+      declare
+         Shared : ACL_Page with Import, Address => Buf.Base;
+      begin
+         Shared := [others => 0];
+         for I in 1 .. Count loop
+            declare
+               Scope : constant Driver_Manifests.Config_Scope := DL.Config_Scope (Item, I);
+               Base : constant Natural := (I - 1) * ACL_ENTRY_BYTES;
+            begin
+               Shared (Base + ACL_RIGHTS_BYTE) := Scope.Rights;
+               Shared (Base + ACL_LENGTH_BYTE) := Unsigned_8 (Scope.Length);
+               for J in 1 .. Scope.Length loop
+                  Shared (Base + ACL_PREFIX_FIRST + J - 1) := Scope.Prefix (J);
+               end loop;
+            end;
+         end loop;
+      end;
       aclMsg.tag := (label => OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      aclMsg.words := [0 => To_Word (DL.PID (Item)), 1 => Unsigned_64 (Count),
-                       2 => Grant.slot, 3 => Grant.generation];
-      Tag := capCall (Config_Endpoint, aclMsg, CuBit.Messages.Wait_Forever);
+      aclMsg.words := [0 => To_Word (DL.PID (Item)), 1 => Unsigned_64 (Count), 2 => 0, 3 => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending (Config_Endpoint, aclMsg, Buf, Writable => False);
       if Tag.label /= REPLY_OK then
          debugPrint ("devmgr: config.svc refused the declared config scopes of " & Name & LF);
       end if;
-      CuBit.Memory_Grants.Revoke (Grant, Revoked);
+      CuBit.Memory_Loans.Close (Buf);
    end sendDeclaredConfigScopes;
 
    ---------------------------------------------------------------------------
@@ -2647,7 +2686,7 @@ procedure main is
                else
                   nextTableWindow := nextTableWindow + 1;
                   F.Vectors := CuBit.Device_Interrupts.Allocate
-                    (DL.PID (owner), DL.Space (owner), count, cpu, Root.Vector_Authority);
+                    (DL.PID (owner), DL.Control (owner), count, cpu, Root.Vector_Authority);
                   if not F.Vectors.Valid then
                      refused := True;
                      why := F.Vectors.Why;
@@ -2668,7 +2707,7 @@ procedure main is
 
       if F.Mode = Polled and then msi /= 0 then
          F.Vectors := CuBit.Device_Interrupts.Allocate
-           (DL.PID (owner), DL.Space (owner), 1, cpu, Root.Vector_Authority);
+           (DL.PID (owner), DL.Control (owner), 1, cpu, Root.Vector_Authority);
          if not F.Vectors.Valid then
             refused := True;
             why := F.Vectors.Why;
@@ -3836,8 +3875,8 @@ procedure main is
       --  The boot-adapter handoff precedes starting its native driver: the
       --  kernel retires its firmware renderer now, and display.svc reads
       --  the handoff from the system facts publication.
-      if gpuIsPrimary and then not CuBit.System_Facts.Publish
-        (CuBit.System_Facts.SP.Boot_Display_Native, 1)
+      if gpuIsPrimary and then not CuBit.Handles.Devices.Publish
+        (Root.Registration, System_Publications.Boot_Display_Native, 1)
       then
          debugPrint ("devmgr: boot display handoff refused" & LF);
       end if;
@@ -6163,6 +6202,15 @@ procedure main is
       function History_Note (Item : GP.Request) return String is
         (" initializers=" & Unsigned_32'Image (Item.Initializer_Invocations) &
          " history=" & Hex (Item.Initializer_Ordered_Digest));
+      procedure Discard_Offered is
+         Rec : constant IPC.Received_Handles := IPC.Take_Offered (From, 4);
+         Ignore : IPC.Close_Result;
+         pragma Unreferenced (Ignore);
+      begin
+         for K in 1 .. Rec.Count loop
+            Ignore := IPC.Close (IPC.Carried_At (Rec, K));
+         end loop;
+      end Discard_Offered;
    begin
       --  A repeated request id: the original answer, never a second admission.
       for K in 1 .. Bootstrap_Answer_Store.Length (Bootstrap_Answers) loop
@@ -6170,22 +6218,24 @@ procedure main is
             Before : constant Bootstrap_Answer := Bootstrap_Answer_Store.Element_At (Bootstrap_Answers, K);
          begin
             if Before.Owner = Owner and then Before.Request = Request then
+               Discard_Offered;
                Answer (Before);
                return;
             end if;
          end;
       end loop;
       if Msg.authorityTag /= FDX.Authority_Tag then
+         Discard_Offered;
          A.Answer := GX.Not_Approved;
          Settle (A, Gate_Line (A) & " (no acpi-firmware-data approval)");
          return;
-      elsif Request = 0 or else not CuBit.Grant_References.Valid_Wire (Ref_Word)
-        or else Length = 0
-      then
+      elsif Request = 0 or else Length = 0 or else not Msg.tag.ipc.Capability_Offered then
+         Discard_Offered;
          A.Answer := GX.Malformed;
          Settle (A, Gate_Line (A) & " (request words)");
          return;
       elsif Length > GP.Max_Payload_Bytes then
+         Discard_Offered;
          A.Answer := GX.Capacity;
          A.Detail := Length;
          Settle (A, Gate_Line (A) & " (payload over Max_Payload_Bytes)");
@@ -6193,19 +6243,21 @@ procedure main is
       end if;
       declare
          Bytes : GP.Byte_Array (0 .. Natural (Length) - 1) := [others => 0];
-         Grant : constant CuBit.Grant_References.Reference := CuBit.Grant_References.Decode (Ref_Word);
+         Loan_Mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
          Address : System.Address;
-         Acquired, Returned : Boolean;
+         Mapped_Bytes : Unsigned_64;
+         Acquired : Boolean;
          R : GP.Request;
          Decoded : GP.Decode_Result;
          D : GA.Decision;
       begin
          --  Copy before validate: the requester's pages are read once.
-         CuBit.Memory_Grants.Acquire
-           (Grant, From, 0, Length, CuBit.Memory_Grants.Read_Access, Address, Acquired);
+         CuBit.Memory_Loans.Map_Offered
+           (From, Length, Writable => False,
+            Mem => Loan_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
          if not Acquired then
             A.Answer := GX.Copy_Failed;
-            Settle (A, Gate_Line (A) & " (grant not acquired)");
+            Settle (A, Gate_Line (A) & " (memory loan not mapped)");
             return;
          end if;
          declare
@@ -6216,12 +6268,7 @@ procedure main is
                Bytes (K) := Shared (K);
             end loop;
          end;
-         CuBit.Memory_Grants.Return_Acquisition (Grant, Returned);
-         if not Returned then
-            A.Answer := GX.Copy_Failed;
-            Settle (A, Gate_Line (A) & " (acquisition not returned)");
-            return;
-         end if;
+         CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
          GP.Decode (Bytes, R, Decoded);
          if Decoded.Status /= GP.Decoded then
             A.Answer := GX.Malformed;
@@ -7051,33 +7098,47 @@ procedure main is
          end loop;
          return Result;
       end Frame_Words;
+      procedure Discard_Offered is
+         Rec : constant IPC.Received_Handles := IPC.Take_Offered (From, 4);
+         Ignore : IPC.Close_Result;
+         pragma Unreferenced (Ignore);
+      begin
+         for K in 1 .. Rec.Count loop
+            Ignore := IPC.Close (IPC.Carried_At (Rec, K));
+         end loop;
+      end Discard_Offered;
    begin
       --  The frame first, before any receipt lookup or approval.
       if not HO.Canonical
-        (Natural (Msg.tag.length), Unsigned_8 (Msg.tag.protocol), Msg.tag.ipc = No_IPC_Flags,
+        (Natural (Msg.tag.length), Unsigned_8 (Msg.tag.protocol),
+         Msg.tag.ipc = (Capability_Offered => True, others => False),
          Msg.tag.reserved, Frame_Words)
       then
+         Discard_Offered;
          Refuse (HX.Malformed, 0, " (frame: length" & Natural'Image (Natural (Msg.tag.length)) &
-                 (if Msg.tag.ipc.Capability_Offered then ", a capability offered" else "") & ")");
+                 (if not Msg.tag.ipc.Capability_Offered then ", no capability offered" else "") & ")");
          return;
       elsif Msg.authorityTag /= FDX.Authority_Tag then
+         Discard_Offered;
          Refuse (HX.Not_Approved, 0, " (no acpi-firmware-data approval)");
          return;
       end if;
       declare
          Words : constant HO.Words_Verdict :=
-           HO.Check_Words (Request, CuBit.Grant_References.Valid_Wire (Ref_Word), Length);
+           HO.Check_Words (Request, Msg.tag.ipc.Capability_Offered, Length);
       begin
          if not Words.Valid then
+            Discard_Offered;
             Refuse (HX.Malformed, Words.Detail, " (request words: length" & Unsigned_64'Image (Length) & ")");
             return;
          end if;
       end;
       declare
          Bytes : HP.Byte_Array (0 .. Natural (Length) - 1) := [others => 0];
-         Grant : constant CuBit.Grant_References.Reference := CuBit.Grant_References.Decode (Ref_Word);
+         Loan_Mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
          Address : System.Address;
-         Acquired, Returned : Boolean;
+         Mapped_Bytes : Unsigned_64;
+         Acquired : Boolean;
          R : HP.Request;
          Decoded : HP.Decode_Result;
          Before : Natural;
@@ -7085,10 +7146,11 @@ procedure main is
          A : HO.Receipt;
       begin
          --  Copy before validate: the sender's page is read once.
-         CuBit.Memory_Grants.Acquire
-           (Grant, From, 0, Length, CuBit.Memory_Grants.Read_Access, Address, Acquired);
+         CuBit.Memory_Loans.Map_Offered
+           (From, Length, Writable => False,
+            Mem => Loan_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
          if not Acquired then
-            Refuse (HX.Copy_Failed, 0, " (grant not acquired)");
+            Refuse (HX.Copy_Failed, 0, " (memory loan not mapped)");
             return;
          end if;
          declare
@@ -7099,11 +7161,7 @@ procedure main is
                Bytes (K) := Shared (K);
             end loop;
          end;
-         CuBit.Memory_Grants.Return_Acquisition (Grant, Returned);
-         if not Returned then
-            Refuse (HX.Copy_Failed, 0, " (acquisition not returned)");
-            return;
-         end if;
+         CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
          HP.Decode (Bytes, R, Decoded);
          if Decoded.Status /= HP.Decoded then
             Refuse (HX.Malformed, Unsigned_64 (Decoded.At_Byte), " (payload byte" &
@@ -7423,9 +7481,22 @@ procedure main is
       CST.Hold (Spec);
       CST.Want_Sink (Spec, Item.GPIO_Badge);
       Item.Token := HID_Start_Token_Base + Unsigned_64 (K);
-      if H.Valid (Procmgr_Endpoint) then
-         CST.Submit (CST.Using_Endpoint (Procmgr_Endpoint), Spec, Item.Token, Sent);
-      end if;
+      declare
+         Grant_Word, Spec_Bytes : Unsigned_64 := 0;
+      begin
+         if H.Valid (Procmgr_Endpoint) and then Pending_HID_Kind = 0 then
+            CST.Encode_Request
+              (CST.Using_Endpoint (Procmgr_Endpoint), Spec, Grant_Word, Spec_Bytes, Sent);
+         end if;
+         if Sent then
+            Pending_HID_Kind := CuBit.Child_Specs.Action_Start;
+            Pending_HID_Word1 := Grant_Word;
+            Pending_HID_Word2 := Spec_Bytes;
+            Pending_HID_Token := Item.Token;
+            Pending_HID_Taken := False;
+            Ring_Procmgr_Actions;
+         end if;
+      end;
       if Sent then
          Item.State := Offer_Starting;
          HID_Start_Outstanding := True;
@@ -7492,23 +7563,35 @@ procedure main is
       end;
    end Admit_GPIO_Sink;
 
-   --  procmgr's receipt for a HID start or release, if Completion is one.
-   function HID_Start_Receipt (Completion : CompletionEntry) return Boolean is
+   --  procmgr's receipt for a HID start or release (delivered via inverted pull).
+   procedure HID_Start_Receipt
+     (Token : Unsigned_64; Label : Unsigned_32; Word0, Word1 : Unsigned_64;
+      Sink : H.Endpoint)
+   is
       package CST renames CuBit.Child_Starts;
+      procedure Drop_Sink is
+         Ignore : IPC.Close_Result;
+         pragma Unreferenced (Ignore);
+      begin
+         if H.Valid (Sink) then
+            Ignore := IPC.Close (Sink);
+         end if;
+      end Drop_Sink;
    begin
-      if Completion.token > HID_Release_Token_Base
-        and then Completion.token - HID_Release_Token_Base <= Unsigned_64 (HID_Offer_Store.Length (HID_Offers))
+      if Token > HID_Release_Token_Base
+        and then Token - HID_Release_Token_Base <= Unsigned_64 (HID_Offer_Store.Length (HID_Offers))
       then
+         Drop_Sink;
          declare
-            K : constant Positive := Positive (Completion.token - HID_Release_Token_Base);
+            K : constant Positive := Positive (Token - HID_Release_Token_Base);
             Item : HID_Offer := HID_Offer_Store.Element_At (HID_Offers, K);
-            Answer : constant CST.Release_Receipt := CST.Release_Receipt_Of (Completion);
+            Answer : constant CST.Release_Receipt := CST.Decode_Release_Receipt (Label, Word0);
             Who : constant String := "devmgr: hid offer " & Canonical_Path_Text (Item.Offer.Device_Path) &
                                      " (request" & Unsigned_64'Image (Item.Request) & ")";
             use type CST.Release_Kind;
          begin
             if Item.State /= Offer_Releasing then
-               return True;   --  ours, but stale
+               return;   --  ours, but stale
             end if;
             HID_Start_Outstanding := False;
             if Answer.Kind = CST.Released and then Item.Admitted then
@@ -7523,32 +7606,34 @@ procedure main is
                                else " withdrawn (" & CST.Image (Answer) & ")"));
             end if;
             HID_Offer_Store.Set_At (HID_Offers, K, Item);
-            return True;
+            return;
          end;
       end if;
-      if Completion.token <= HID_Start_Token_Base
-        or else Completion.token - HID_Start_Token_Base > Unsigned_64 (HID_Offer_Store.Length (HID_Offers))
+      if Token <= HID_Start_Token_Base
+        or else Token - HID_Start_Token_Base > Unsigned_64 (HID_Offer_Store.Length (HID_Offers))
       then
-         return False;
+         Drop_Sink;
+         return;
       end if;
       declare
-         K : constant Positive := Positive (Completion.token - HID_Start_Token_Base);
+         K : constant Positive := Positive (Token - HID_Start_Token_Base);
          Item : HID_Offer := HID_Offer_Store.Element_At (HID_Offers, K);
-         Answer : constant CST.Receipt := CST.Receipt_Of (Completion);
+         Answer : constant CST.Receipt := CST.Decode_Receipt (Label, Word0, Word1, Sink);
          Who : constant String := "devmgr: hid offer " & Canonical_Path_Text (Item.Offer.Device_Path) &
                                   " (request" & Unsigned_64'Image (Item.Request) & ")";
          B : DI.Binding;
          use type CST.Receipt_Kind;
       begin
-         if Item.State /= Offer_Starting or else Item.Token /= Completion.token then
+         if Item.State /= Offer_Starting or else Item.Token /= Token then
             if H.Valid (Answer.Sink) then
                declare
                   Ignore : constant IPC.Close_Result := IPC.Close (Answer.Sink);
+                  pragma Unreferenced (Ignore);
                begin
                   null;
                end;
             end if;
-            return True;   --  ours, but stale: nothing waits for it
+            return;   --  ours, but stale: nothing waits for it
          end if;
          Devmgr_Bindings.Bind_ACPI (HID_Offer_Payload.Compatible_ID, B);
          declare
@@ -7568,15 +7653,20 @@ procedure main is
                if H.Valid (Answer.Sink) then
                   declare
                      Ignore : constant IPC.Close_Result := IPC.Close (Answer.Sink);
+                     pragma Unreferenced (Ignore);
                   begin
                      null;
                   end;
                end if;
-               if H.Valid (Procmgr_Endpoint) then
-                  CST.Submit_Release
-                    (CST.Using_Endpoint (Procmgr_Endpoint), Answer.Child,
-                     (if Item.Admitted then CuBit.Child_Specs.Run else CuBit.Child_Specs.Withdraw),
-                     HID_Release_Token_Base + Unsigned_64 (K), Sent);
+               if H.Valid (Procmgr_Endpoint) and then Pending_HID_Kind = 0 then
+                  Pending_HID_Kind := CuBit.Child_Specs.Action_Release;
+                  Pending_HID_Word1 := To_Word (Answer.Child);
+                  Pending_HID_Word2 := CuBit.Child_Specs.Release_Decision'Enum_Rep
+                    (if Item.Admitted then CuBit.Child_Specs.Run else CuBit.Child_Specs.Withdraw);
+                  Pending_HID_Token := HID_Release_Token_Base + Unsigned_64 (K);
+                  Pending_HID_Taken := False;
+                  Ring_Procmgr_Actions;
+                  Sent := True;
                end if;
                if Sent then
                   Item.State := Offer_Releasing;
@@ -7597,7 +7687,6 @@ procedure main is
          HID_Early_Reporter := No_Process;
          HID_Early_Ready := False;
          HID_Offer_Store.Set_At (HID_Offers, K, Item);
-         return True;
       end;
    end HID_Start_Receipt;
 
@@ -7722,7 +7811,7 @@ procedure main is
 begin
    --  A request may bring handles (IPC revision 2, S2): they arrive at
    --  the meeting, within what the receive takes (Take_Offered names them).
-   CuBit.Handles.IPC.Accept_Handles (1);
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: this process's debug text goes into its logstore ring, never
    --  the kernel console. It starts before logstore: the lines wait in the
    --  route's queue until logstore is known (Warnings binds it), and the
@@ -7739,6 +7828,8 @@ begin
       return;
    end if;
    Root := Devmgr_Authority.Roots;
+   HC.Use_Self_Process (Root.Self_Process);
+   CuBit.Handles.IPC.Use_Own_Endpoint (Root.Self_Recv);
    declare
       Report : Ledgers.Capacity_Report;
    begin
@@ -8256,7 +8347,6 @@ begin
             cfgRawAddr : Unsigned_64;
             cfgAligned : Unsigned_64;
             cfgBufAddr : System.Address;
-            Config_Grant : CuBit.Memory_Grants.Grant_Reference;
             cfgOk      : Boolean;
             cfgMsg     : Message;
          begin
@@ -8301,15 +8391,11 @@ begin
                   end if;
                end loop;
 
-               --  Allocate 3 pages for a 2-page aligned payload buffer.
-               cfgRawAddr := syscall (SYSCALL_SBRK, 3 * 4096);
-               if cfgRawAddr /= Unsigned_64'Last then
-                  cfgAligned := (cfgRawAddr + 4095) and
-                    not Unsigned_64 (4095);
-                  cfgBufAddr := To_Address (Integer_Address (cfgAligned));
-
-                  CuBit.Memory_Grants.Create_Via_Capability
-                    (Config_Endpoint, cfgBufAddr, 2, True, Config_Grant, cfgOk);
+               --  Allocate a 2-page CAP_MEMORY buffer to seed config.
+               declare
+                  Seed_Buf : CuBit.Memory_Loans.Buffer;
+               begin
+                  CuBit.Memory_Loans.Create_Mapped (2, Seed_Buf, cfgOk);
 
                   if cfgOk then
                      --  Only checked, owned entries reach the IPC adapter.
@@ -8318,7 +8404,7 @@ begin
                            Key_Length : constant Natural := Item.Key.Length;
                            Value_Length : constant Natural := Item.Value.Length;
                            Buffer : String (1 .. Key_Length + Value_Length)
-                             with Import, Address => cfgBufAddr;
+                             with Import, Address => Seed_Buf.Base;
                         begin
                            Buffer (1 .. Key_Length) := Item.Key.Data (1 .. Key_Length);
                            Buffer (Key_Length + 1 .. Buffer'Last) :=
@@ -8327,11 +8413,12 @@ begin
                              (tag => (label => OP_CONFIG_SET, length => 4,
                                       protocol => 0, ipc => <>, reserved => 0),
                               authorityTag => 0,
-                              words => [0 => Config_Grant.slot,
-                                        1 => Config_Grant.generation,
+                              words => [0 => 0,
+                                        1 => 0,
                                         2 => Unsigned_64 (Key_Length),
                                         3 => Unsigned_64 (Value_Length)]);
-                           cfgMsg.tag := capCall (Config_Endpoint, cfgMsg, CuBit.Messages.Wait_Forever);
+                           cfgMsg.tag := CuBit.Memory_Loans.Call_Lending
+                             (Config_Endpoint, cfgMsg, Seed_Buf, Writable => False);
                            if cfgMsg.tag.label /= CONFIG_REPLY_OK then
                               debugPrint ("devmgr: config seed failed; boot denied" & LF);
                               ret := syscall (SYSCALL_EXIT);
@@ -8367,14 +8454,15 @@ begin
                            Value : constant String :=
                              (if Valid then UTC'Image & Mono'Image else "unavailable");
                            Buffer : String (1 .. Key'Length + Value'Length)
-                             with Import, Address => cfgBufAddr;
+                             with Import, Address => Seed_Buf.Base;
                         begin
                            Buffer := Key & Value;
                            cfgMsg :=
                              (tag => (label => OP_CONFIG_SET, length => 4,
                                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                              words => [Config_Grant.slot, Config_Grant.generation, Key'Length, Value'Length]);
-                           cfgMsg.tag := capCall (Config_Endpoint, cfgMsg, CuBit.Messages.Wait_Forever);
+                              words => [0, 0, Key'Length, Value'Length]);
+                           cfgMsg.tag := CuBit.Memory_Loans.Call_Lending
+                             (Config_Endpoint, cfgMsg, Seed_Buf, Writable => False);
                            if cfgMsg.tag.label /= CONFIG_REPLY_OK then
                               debugPrint ("devmgr: clock seed rejected; boot denied" & LF);
                               ret := syscall (SYSCALL_EXIT);
@@ -8383,17 +8471,13 @@ begin
                            debugPrint ("devmgr: RTC seed " & Value & LF);
                         end;
                      end;
-                     CuBit.Memory_Grants.Revoke (Config_Grant, cfgOk);
+                     CuBit.Memory_Loans.Close (Seed_Buf);
                   else
                      debugPrint ("devmgr: config seed grant failed; boot denied" & LF);
                      ret := syscall (SYSCALL_EXIT);
                      return;
                   end if;
-               else
-                  debugPrint ("devmgr: config seed allocation failed; boot denied" & LF);
-                  ret := syscall (SYSCALL_EXIT);
-                  return;
-               end if;
+               end;
             else
                debugPrint (
                  "devmgr: system.ccl not found in CPIO; boot denied" & LF);
@@ -8713,7 +8797,7 @@ begin
                   Enable_MSI => False);
                Intel_Config_Frozen := True;
                if DL.Start (Intel_Child) then
-                  Submitted := capSubmit (Intel_Broker, Request, NO_COMPLETION_TOKEN);
+                  Submitted := IPC."=" (IPC.Send_One_Way (Intel_Broker, Request, Deadline_After (5_000)), IPC.Taken);
                else
                   Submitted := False;
                   Intel_Inspection_PID := No_Process;
@@ -8855,6 +8939,7 @@ begin
          Handles : constant LC.Process_Manager_Handles :=
            (Self           => HC.Table_Word (DL.Child_Self (C)),
             Self_Process   => HC.Table_Word (DL.Child_Self_Process (C)),
+            Self_Recv      => HC.Table_Word (DL.Child_Self_Recv (C)),
             Self_Grantable => DL.Place (C, H.Copy (DL.Mailbox (C), Read_Write_Grant)),
             Process_Root   => DL.Place (C, H.Copy (Root.Process_Root,
                                 (Read | Write | Execute | Grant => True, others => False))),
@@ -8996,16 +9081,10 @@ begin
          --  the offer's request.
          Launch_Pending_HID;
       end if;
-      if Poll_Completion (Launch_Receipt'Address) = 1 and then not HID_Start_Receipt (Launch_Receipt) then
-         GPU_Launch.Complete
-           (GPU_Launches, Launch_Receipt, Launch_Now, Receipt_Consumed);
-         if not Receipt_Consumed then
-            -- This is currently devmgr's only completion-token owner;
-            -- hardware bootstrap submits with NO_COMPLETION_TOKEN.
-            debugPrint ("devmgr: unexpected async completion" & LF);
-         end if;
-      end if;
       GPU_Launch.Step (GPU_Launches, Launch_Now);
+      if GPU_Launch.Has_Pending_Command (GPU_Launches) then
+         Ring_Intel_Control;
+      end if;
       Pump_USB_Disks (Launch_Now);
       Intel_Allocation_Growth.Step (Intel_Allocations);
       declare
@@ -9044,6 +9123,232 @@ begin
          null;
       elsif HID_Report (from, msg) then
          null;
+      elsif msg.tag.label = CuBit.Child_Specs.Watch_Actions_Operation
+        and then procmgrPID /= No_Process and then from = procmgrPID
+        and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
+      then
+         declare
+            package N renames CuBit.Handles.Notifications;
+            Taken : constant IPC.Received_Handles := IPC.Take_Offered (from, 1);
+            Accepted : IPC.Accepted_Waker;
+            Ignore_Close : Boolean;
+            Ignore_C : IPC.Close_Result;
+            pragma Unreferenced (Ignore_Close, Ignore_C);
+         begin
+            if Taken.Count = 1 then
+               Accepted := IPC.Accept_Waker (IPC.Carried_At (Taken, 1));
+               if Accepted.OK then
+                  if N.Valid (Procmgr_Action_Waker) then
+                     Ignore_Close := N.Close (Procmgr_Action_Waker);
+                  end if;
+                  Procmgr_Action_Waker := Accepted.Value;
+                  ret := reply (from, (tag => (label => REPLY_OK, length => 0,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0, words => [others => 0]));
+                  if Pending_HID_Kind /= 0 and then not Pending_HID_Taken then
+                     Ring_Procmgr_Actions;
+                  end if;
+               else
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, 1));
+                  ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0, words => [others => 0]));
+               end if;
+            else
+               for J in 1 .. Taken.Count loop
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, J));
+               end loop;
+               ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
+      elsif msg.tag.label = CuBit.Child_Specs.Take_Action_Operation
+        and then procmgrPID /= No_Process and then from = procmgrPID
+        and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
+      then
+         if Pending_HID_Kind /= 0 and then not Pending_HID_Taken then
+            Pending_HID_Taken := True;
+            declare
+               Rep : constant Message :=
+                 (tag => (label => REPLY_OK, length => 4,
+                          protocol => 0, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [Pending_HID_Kind, Pending_HID_Word1,
+                            Pending_HID_Word2, Pending_HID_Token]);
+               Saved : IPC.Saved_Reply;
+            begin
+               if Pending_HID_Kind = CuBit.Child_Specs.Action_Start
+                 and then CuBit.Handles.Memory_Objects.Valid (CuBit.Child_Starts.Request_Memory)
+               then
+                  Saved := IPC.Save_Reply;
+                  if Saved.Saved then
+                     declare
+                        Rep_Res : constant IPC.Reply_Result := IPC.Reply_Saved_With
+                          (Saved.Handle, Rep,
+                           [1 => IPC.Copied
+                             (CuBit.Handles.Memory_Objects.Copy
+                                (CuBit.Child_Starts.Request_Memory, H.Read_Only))]);
+                        pragma Unreferenced (Rep_Res);
+                     begin
+                        null;
+                     end;
+                  else
+                     ret := reply (from, Rep);
+                  end if;
+               else
+                  ret := reply (from, Rep);
+               end if;
+            end;
+         else
+            ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                         protocol => 0, ipc => <>, reserved => 0),
+                                 authorityTag => 0, words => [others => 0]));
+         end if;
+      elsif msg.tag.label = CuBit.Child_Specs.Action_Receipt_Operation
+        and then procmgrPID /= No_Process and then from = procmgrPID
+        and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
+      then
+         declare
+            Taken : constant IPC.Received_Handles := IPC.Take_Offered (from, 1);
+            Sink : H.Endpoint := H.No_Endpoint;
+            Ignore_C : IPC.Close_Result;
+            pragma Unreferenced (Ignore_C);
+         begin
+            if Taken.Count = 1 then
+               declare
+                  Accepted : constant IPC.Accepted_Endpoint :=
+                    IPC.Accept_Endpoint (IPC.Carried_At (Taken, 1));
+               begin
+                  if Accepted.OK then
+                     Sink := Accepted.Value;
+                  else
+                     Ignore_C := IPC.Close (IPC.Carried_At (Taken, 1));
+                  end if;
+               end;
+            else
+               for J in 1 .. Taken.Count loop
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, J));
+               end loop;
+            end if;
+            Pending_HID_Kind := 0;
+            Pending_HID_Taken := False;
+            HID_Start_Receipt
+              (Token => msg.words (0),
+               Label => Unsigned_32 (msg.words (1) and 16#FFFF_FFFF#),
+               Word0 => msg.words (2),
+               Word1 => msg.words (3),
+               Sink  => Sink);
+            ret := reply (from, (tag => (label => REPLY_OK, length => 0,
+                                         protocol => 0, ipc => <>, reserved => 0),
+                                 authorityTag => 0, words => [others => 0]));
+         end;
+      elsif msg.tag.label = Intel_GPU_Broker_Request.Watch_Control_Label
+        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
+        and then msg.authorityTag = Intel_Ready_Tag
+      then
+         declare
+            package N renames CuBit.Handles.Notifications;
+            Taken : constant IPC.Received_Handles := IPC.Take_Offered (from, 1);
+            Accepted : IPC.Accepted_Waker;
+            Ignore_Close : Boolean;
+            Ignore_C : IPC.Close_Result;
+            pragma Unreferenced (Ignore_Close, Ignore_C);
+         begin
+            if Taken.Count = 1 then
+               Accepted := IPC.Accept_Waker (IPC.Carried_At (Taken, 1));
+               if Accepted.OK then
+                  if N.Valid (Intel_Control_Waker) then
+                     Ignore_Close := N.Close (Intel_Control_Waker);
+                  end if;
+                  Intel_Control_Waker := Accepted.Value;
+                  ret := reply (from, (tag => (label => REPLY_OK, length => 0,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0, words => [others => 0]));
+                  if GPU_Launch.Has_Pending_Command (GPU_Launches) then
+                     Ring_Intel_Control;
+                  end if;
+               else
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, 1));
+                  ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0, words => [others => 0]));
+               end if;
+            else
+               for J in 1 .. Taken.Count loop
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, J));
+               end loop;
+               ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
+      elsif msg.tag.label = Intel_GPU_Broker_Request.Take_Control_Label
+        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
+        and then msg.authorityTag = Intel_Ready_Tag
+      then
+         declare
+            Cmd_Token : Unsigned_64 := 0;
+            Cmd_Words : Intel_Render_Admission.Words := [others => 0];
+            Found : Boolean := False;
+            Slot : Protocol_Flags := 0;
+         begin
+            for Attempt in Natural range 0 .. Natural (Intel_Control_Slot_Count) - 1 loop
+               declare
+                  Candidate : constant Protocol_Flags :=
+                    Protocol_Flags (((Natural (Intel_Control_Cursor) - 1 + Attempt)
+                      mod Natural (Intel_Control_Slot_Count)) + 1);
+               begin
+                  if Intel_Control_Tokens (Candidate) = 0 then
+                     Slot := Candidate;
+                     Intel_Control_Cursor :=
+                       Protocol_Flags ((Natural (Candidate) mod Natural (Intel_Control_Slot_Count)) + 1);
+                     exit;
+                  end if;
+               end;
+            end loop;
+            if Slot /= 0 then
+               GPU_Launch.Take_Command (GPU_Launches, Cmd_Token, Cmd_Words, Found);
+            end if;
+            if Found and then Slot /= 0 then
+               Intel_Control_Tokens (Slot) := Cmd_Token;
+               ret := reply (from,
+                 (tag => (label => Intel_GPU_Broker_Request.Control_Label, length => 4,
+                          protocol => Slot, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [Cmd_Words (0), Cmd_Words (1), Cmd_Words (2), Cmd_Words (3)]));
+            else
+               ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
+      elsif msg.tag.label = Intel_GPU_Broker_Request.Answer_Control_Label
+        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
+        and then msg.authorityTag = Intel_Ready_Tag
+      then
+         declare
+            Slot : constant Protocol_Flags := msg.tag.protocol;
+            Tok : Unsigned_64 := 0;
+            Consumed : Boolean := False;
+         begin
+            if Slot in Intel_Control_Tokens'Range and then Intel_Control_Tokens (Slot) /= 0 then
+               Tok := Intel_Control_Tokens (Slot);
+               Intel_Control_Tokens (Slot) := 0;
+               GPU_Launch.Complete
+                 (GPU_Launches, Tok, To_Word (from), True,
+                  [msg.words (0), msg.words (1), msg.words (2), msg.words (3)],
+                  CuBit.Monotonic.Milliseconds, Consumed);
+               pragma Unreferenced (Consumed);
+               ret := reply (from, (tag => (label => REPLY_OK, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            else
+               ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Label then
          declare
             ID : GPU_Launch.Ticket;
@@ -9283,7 +9588,7 @@ begin
             if not Is_Open then
                Answer := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Not_Admitted);
             end if;
-            ret := reply (from, Answer);
+            ret := CuBit.Channels.Reply_Open (from, Answer);
          end;
       elsif msg.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
          declare

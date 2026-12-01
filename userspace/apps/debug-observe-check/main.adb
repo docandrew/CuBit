@@ -34,7 +34,6 @@ with CuBit.Handles.Debug;
 with CuBit.Handles.IPC;
 with CuBit.Messages;
 with CuBit.Handles.Test_Consoles;
-with CuBit.Process_Calls;
 with CuBit.Process_IDs;
 with CuBit.Startup_Tables;
 with CuBit.Waits;
@@ -302,7 +301,6 @@ begin
               Address => To_Address (Integer_Address (Slice + Marker_Offset));
             Probe_Text : String (1 .. 8) with Import,
               Address => To_Address (Integer_Address (Slice + Marker_Offset));
-            Written : Unsigned_64;
          begin
             R := HD.Map_View (S, Load_Address, Slice, 1);
             Check (HD.Outcome_Is (R, D.Done) and then R.W1 = 1,
@@ -327,10 +325,17 @@ begin
                          "a session with a view is bound to this process: its move is refused");
                end;
                --  The kernel never reaches the aperture: as a source (a
-               --  console write of the view's bytes) or a destination.
-               Written := CuBit.Process_Calls.Write_Console
-                 (To_Address (Integer_Address (Slice + Marker_Offset)), Probe_Text'Length);
-               Check (Written = 0, "the kernel refuses to read the aperture");
+               --  test-console write of the view's bytes) or a destination.
+               declare
+                  use type CuBit.Handles.Test_Consoles.ABI.Outcome;
+                  Read_Try : constant CuBit.Handles.Test_Consoles.Outcome :=
+                    CuBit.Handles.Test_Consoles.Write
+                      (Roots.Test_Console_Object, Probe_Text);
+               begin
+                  Check (Read_Try.Answered
+                         and then Read_Try.Result = CuBit.Handles.Test_Consoles.ABI.Unreadable,
+                         "the kernel refuses to read the aperture");
+               end;
                R := HD.Threads (S, To_Address (Integer_Address (Slice)), 64);
                Check (HD.Outcome_Is (R, D.Destination_Unwritable),
                       "the kernel refuses to write the aperture");

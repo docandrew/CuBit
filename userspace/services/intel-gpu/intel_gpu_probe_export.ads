@@ -20,6 +20,7 @@ package Intel_GPU_Probe_Export is
       Label : Unsigned_32; Length, Flags : Unsigned_8; Reserved : Unsigned_16;
       Request : Native_GPU_Probe_Protocol.Words;
       Response : out Native_GPU_Probe_Protocol.Words);
+   function View_Derivation (Object : Export_State) return CuBit.Handles.Derivation;
    procedure Reject_Delivery (Object : in out Export_State);
    -- Serialized service owner only. Retain immutable backing throughout;
    -- this object never releases allocations or authorizes render submission.

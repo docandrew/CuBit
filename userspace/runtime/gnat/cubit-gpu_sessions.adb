@@ -1,7 +1,9 @@
 pragma Ada_2022;
+with CuBit.Handles.IPC;
 with CuBit.Waits;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Channel_Protocol;
+with CuBit.Messages;
 with CuBit.Monotonic;
 
 package body CuBit.GPU_Sessions is
@@ -117,10 +119,15 @@ package body CuBit.GPU_Sessions is
       return GQ.No_Queue;
    end Decode;
 
-   function Wake_Armed (S : Session) return Boolean is
-     (not CuBit.Async_Requests.Drained (S.Wake));
+   function Wake_Armed (S : Session) return Boolean is (S.Armed);
+
+   procedure Clear_Wake (S : in out Session) is
+   begin
+      S.Armed := False;
+   end Clear_Wake;
 
    procedure Hint_Boost (S : Session; Sent : out Boolean) is
+      use type CuBit.Handles.IPC.Send_Outcome;
       M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
    begin
       Sent := False;
@@ -128,10 +135,11 @@ package body CuBit.GPU_Sessions is
          return;
       end if;
       M.tag := (label => GQ.OP_GPU_BOOST, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Sent := CuBit.Messages.capSubmit (S.Endpoint, M, CuBit.Messages.NO_COMPLETION_TOKEN);
+      Sent := CuBit.Handles.IPC.Send_One_Way (S.Endpoint, M, Deadline => 0) = CuBit.Handles.IPC.Taken;
    end Hint_Boost;
 
    procedure Set_Boost_Policy (S : Session; On : Boolean; Sent : out Boolean) is
+      use type CuBit.Handles.IPC.Send_Outcome;
       M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
    begin
       Sent := False;
@@ -140,43 +148,30 @@ package body CuBit.GPU_Sessions is
       end if;
       M.tag := (label => GQ.OP_GPU_BOOST, length => 1, protocol => 0, ipc => <>, reserved => 0);
       M.words (0) := (if On then GQ.Boost_Policy_On else GQ.Boost_Policy_Off);
-      Sent := CuBit.Messages.capSubmit (S.Endpoint, M, CuBit.Messages.NO_COMPLETION_TOKEN);
+      Sent := CuBit.Handles.IPC.Send_One_Way (S.Endpoint, M, Deadline => 0) = CuBit.Handles.IPC.Taken;
    end Set_Boost_Policy;
 
    procedure Arm_Wake
      (S : in out Session; Context : GQ.Context_Index; Target : GQ.Timeline_Value;
-      Wake_Token : CuBit.Async_Requests.Token; Accepted : out Boolean)
+      Accepted : out Boolean)
    is
+      Request : CuBit.Messages.Message := Wake_Request (Context, Target);
+      Reply   : CuBit.Messages.MessageTag;
    begin
       Accepted := False;
-      if not S.Opened or else not CuBit.Async_Requests.Can_Reserve (S.Wake, Wake_Token) then
+      if not S.Opened or else S.Armed then
          return;
       end if;
-      CuBit.Async_Requests.Reserve (S.Wake, Wake_Token, Accepted);
-      if not Accepted then
-         return;
+      --  Notify mode (length = 3, words(2) = 1): driver replies at once and
+      --  rings this channel's waker when Target is reached.
+      Request.tag.length := 3;
+      Request.words (2) := 1;
+      Reply := CuBit.Messages.capCall (S.Endpoint, Request, CuBit.Messages.Deadline_After (200));
+      if Reply.label = GQ.OP_GPU_WAKE and then Decode (Request.words (GQ.Wake_Result_Word)) = GQ.Woken then
+         S.Armed := True;
+         Accepted := True;
       end if;
-      Accepted := CuBit.Messages.capSubmit (S.Endpoint, Wake_Request (Context, Target), Wake_Token);
-      CuBit.Async_Requests.Submitted (S.Wake, Accepted);
    end Arm_Wake;
-
-   procedure Complete_Wake
-     (S : in out Session; Receipt : CuBit.Messages.CompletionEntry;
-      Consumed : out Boolean; Result : out GQ.Wake_Result)
-   is
-   begin
-      Result := GQ.No_Queue;
-      CuBit.Async_Requests.Capture (S.Wake, Receipt.token, Receipt.valid, Consumed);
-      if not Consumed then
-         return;
-      end if;
-      CuBit.Async_Requests.Release (S.Wake);
-      if Receipt.status = CuBit.Messages.COMPLETION_OK and then
-        Receipt.msg.tag.label = GQ.OP_GPU_WAKE
-      then
-         Result := Decode (Receipt.msg.words (GQ.Wake_Result_Word));
-      end if;
-   end Complete_Wake;
 
    --  Reached_Target or Context_Failed when Context has settled.
    function Settled

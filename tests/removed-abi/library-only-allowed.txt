@@ -42,15 +42,12 @@ tests/acpi-register-transport/fixtures/api/cubit-messages.ads
 tests/acpi-runtime-delays/models/cubit-kernel_calls.adb
 tests/acpi-startup-diagnostics/fixtures/cubit-messages.adb
 tests/acpi-startup-diagnostics/fixtures/cubit-messages.ads
-tests/ccl-build-native/check/main.adb
 tests/compositor/refresh-fixture/cubit-messages.adb
 tests/compositor/refresh-fixture/cubit-messages.ads
 tests/compositor/startup-denial/native_log_observer.adb
 tests/compositor/trace-native/archive/main.adb
 tests/config-turso/examples/bench.rs
-tests/control-events/check/main.adb
 tests/control-events/child/main.adb
-tests/control-events/producer/main.adb
 tests/desktop-protocol/attach_c.c
 tests/filesystem-interop/fixture/cubit-messages.adb
 tests/filesystem-interop/fixture/cubit-messages.ads
@@ -60,9 +57,6 @@ tests/filesystem-ops-bench/fixture/cubit-messages.adb
 tests/filesystem-ops-bench/fixture/cubit-messages.ads
 tests/filesystem-truncate/fixture/cubit-messages.adb
 tests/filesystem-truncate/fixture/cubit-messages.ads
-tests/gcc/check/main.adb
-tests/gnat/check/main.adb
-tests/gpio-launch/requester/main.adb
 tests/gpio-native/models/main/cubit-messages.adb
 tests/gpio-native/models/main/cubit-messages.ads
 tests/gpio-native/models/main/cubit-monotonic.adb
@@ -85,7 +79,6 @@ tests/i2c-msi-entry/host/cubit-messages.adb
 tests/i2c-msi-entry/host/cubit-messages.ads
 tests/i2c-msi-entry/host/cubit-monotonic.adb
 tests/i2c-msi-entry/host/cubit-waits.adb
-tests/image-shares/native/check/main.adb
 tests/input-pending/driver-fixture/cubit-messages.adb
 tests/input-pending/driver-fixture/cubit-messages.ads
 tests/intel-gpu/buffer-memory-fixture/cubit-messages.adb
@@ -104,8 +97,6 @@ tests/intel-gpu/phy-fixture/cubit-messages.ads
 tests/kern014-bench/kern014-bench.c
 tests/keyboard-pending/fixture/cubit-messages.adb
 tests/keyboard-pending/fixture/cubit-messages.ads
-tests/ladybird/check/main.adb
-tests/ladybird/test262/main.adb
 tests/mesa-anv/futex-adapter-test.c
 tests/mesa-anv/memory-fixture/messages_mock.adb
 tests/mesa-anv/memory-fixture/messages_mock.ads
@@ -114,7 +105,6 @@ tests/mesa-software/native-mesa-window.c
 tests/mesa-software/native-opengl.c
 tests/sched-latency/sched-latency.c
 tests/servo/audio-output/abi.h
-tests/stdin-inlet/check/main.adb
 tests/ui-repair-hit-map/native-menu/main.adb
 tests/userspace-allocator/cubit/cualloc-bench.c
 userspace/allocator/process/cualloc_native.adb
@@ -130,7 +120,6 @@ userspace/apps/firmware-undeclared/main.adb
 userspace/apps/futex-check/futex_check_support.ads
 userspace/apps/futex-check/main.adb
 userspace/apps/ipctest-server/main.adb
-userspace/apps/launch-gate-check/main.adb
 userspace/apps/mov-ss-check/main.adb
 userspace/apps/platform-pool-check/main.adb
 userspace/apps/storage-check/main.adb

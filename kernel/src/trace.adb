@@ -243,9 +243,7 @@ is
         println ("TRACE: summary begin");
         for event in EventKind loop
             if totals(event) /= 0 then
-                print ("TRACE: event=");
-                print (EventName (event));
-                print (" count=");
+                print ("TRACE: event=" & EventName (event) & " count=");
                 printdln (totals(event));
                 totalEvents := totalEvents + totals(event);
             end if;

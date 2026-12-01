@@ -21,7 +21,7 @@
 -- interrupts off) is at most Chunk lookups, and a larger wake releases
 -- the lock between batches. The kernel checks the word and enqueues under
 -- that same lock, and wakes under it, which is the discipline of the
--- proved protocol in tests/futex-queues (Futex_Protocol: no lost wake when
+-- proved protocol in tests/private-futexes (Word_Protocol: no lost wake when
 -- every changing store is followed by a wake). tests/private-futexes
 -- proves this unit (level 2) and the batch bound.
 -------------------------------------------------------------------------------

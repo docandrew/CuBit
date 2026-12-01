@@ -11,9 +11,8 @@
 --  Every call names the authority it relies on. Process authority is a
 --  Process handle naming the target (SPAWN gives the spawner one per child)
 --  or the device manager's wildcard root (and procmgr's copy of it).
---  Installing into another process's table needs its Cspace, which only
---  SPAWN creates (one per child) and which works only until the child first
---  runs.
+--  Startup capabilities are materialized in the launcher's table and moved
+--  into the child in its initial Bootstrap_ABI meeting after Resume.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System;
@@ -32,10 +31,10 @@ package CuBit.Handles.Control is
       Child              : Process_ID := CuBit.Process_IDs.No_Process;
       Control            : Process := No_Process;     --  all rights
       Mailbox            : Endpoint := No_Endpoint;   --  untagged, may badge
-      Space              : Cspace := No_Cspace;       --  until it first runs
       --  The child's own handles, for its startup table.
       Child_Self         : Foreign_Handle;
       Child_Self_Process : Foreign_Handle;
+      Child_Self_Recv    : Foreign_Handle;
    end record;
 
    type Spawn_Result (Spawned : Boolean := False) is record
@@ -56,9 +55,47 @@ package CuBit.Handles.Control is
       Parent    : Process_ID;
       Limit     : CuBit.Startup_Tables.Handle_Limit) return Spawn_Result;
 
-   --  Place a copy of one of this process's capabilities in a child's
-   --  table, before the child first runs.
-   function Install (Space : Cspace; Copy : Derivation) return Install_Result;
+   --  Derive a narrowed/badged copy of one of this process's capabilities into
+   --  this process's own table (returning its raw handle word or the exact
+   --  kernel refusal). Launchers use this to materialize capabilities for a
+   --  child before moving them in the bootstrap meeting.
+   type Derive_Result (Derived : Boolean := False) is record
+      case Derived is
+         when True  => Word : Unsigned_64 := ABI.No_Handle;
+         when False => Why  : Refusal := ABI.Invalid_Argument;
+      end case;
+   end record;
+   function Derive_Handle (Copy : Derivation) return Derive_Result;
+
+   --  Build a read-only-shareable CAP_MEMORY object containing Bytes copied
+   --  from Block (0 bytes => returns No_Handle with OK = True).
+   procedure Make_Envelope_Memory
+     (Block    : System.Address;
+      Bytes    : Unsigned_64;
+      Mem_Word : out Unsigned_64;
+      OK       : out Boolean);
+   procedure Close_Envelope_Memory (Mem_Word : in out Unsigned_64);
+
+   --  Deliver Batch 0 (Envelope_Label carrying Envelope_Mem / Envelope_Bytes,
+   --  when Expect_Envelope is True) followed by queued bootstrap handle words
+   --  to a newly resumed child over its endpoint (Bootstrap_ABI), moving each
+   --  queued handle out of this process's table into the child's. Any unmoved
+   --  words are closed on failure.
+   type Bootstrap_Words is array (Positive range <>) of Unsigned_64;
+   function Deliver_Bootstrap
+     (Target          : Endpoint;
+      Words           : in out Bootstrap_Words;
+      Count           : Natural;
+      Deadline_Ms     : Unsigned_64;
+      Max_Batch       : Positive := ABI.Max_Message_Handles;
+      Envelope_Mem    : Unsigned_64 := ABI.No_Handle;
+      Envelope_Bytes  : Unsigned_64 := 0;
+      Expect_Envelope : Boolean := False) return Boolean;
+   procedure Close_Bootstrap (Words : in out Bootstrap_Words; Count : Natural);
+
+   --  Raw handle word of an allocated interrupt capability (to enqueue for
+   --  move into a child during bootstrap).
+   function Interrupt_Word (Item : Interrupt) return Unsigned_64;
 
    --  A copy of one of this process's own capabilities in its own table
    --  (DERIVE_CAPABILITY): a badged endpoint to keep, a narrower range to
@@ -81,21 +118,58 @@ package CuBit.Handles.Control is
    ---------------------------------------------------------------------------
    --  Start a suspended child. Max_Frames 0 is unlimited; CPU_Quota is the
    --  quota in µs (low 32 bits) and its period (high 32 bits), 0 unlimited.
+   --  Publications names optional kernel publication pages granted to Target
+   --  (System_Publications bits). When Expect_Envelope is True, the kernel
+   --  passes the child's self-recv handle in RSI so _start receives Batch 0.
    function Resume
-     (Target : Process_ID; Authority : Process;
-      Max_Frames, CPU_Quota : Unsigned_64) return Boolean;
+     (Target          : Process_ID;
+      Authority       : Process;
+      Max_Frames, CPU_Quota : Unsigned_64;
+      Publications    : Unsigned_64 := System_Publications.No_Publications;
+      Expect_Envelope : Boolean := False) return Boolean;
    function Kill (Target : Process_ID; Authority : Process) return Boolean;
-   --  Publications: the kernel publication pages granted to Target (a set
-   --  of System_Publications.Granted_Publication bits), mapped with it.
-   function Install_Launch_Block
-     (Target : Process_ID; Authority : Process;
-      Block : System.Address; Bytes : Unsigned_64;
-      Publications : Unsigned_64 := System_Publications.No_Publications) return Boolean;
-   --  SEND_CONTROL: 0 accepted, Busy_Word busy, else refused. Authority
+   --  Process control & lifecycle Calls on CAP_PROCESS (IPC revision 2, E3;
+   --  Process_Event_ABI): 0 accepted, Busy_Word busy, else refused. Authority
    --  may be No_Process for the target's own launcher.
    Busy_Word : constant Unsigned_64 := Unsigned_64'Last - 1;
+   procedure Use_Self_Process (Authority : Process);
    function Send_Control
      (Target : Process_ID; Kind : Unsigned_64; Authority : Process) return Unsigned_64;
+
+   --  Non-blocking pop of one pending control message (Kind, Sender) for this
+   --  process via Call on Self_Process.
+   procedure Take_Control
+     (Kind   : out Unsigned_64;
+      Sender : out Process_ID;
+      Found  : out Boolean);
+
+   --  Non-blocking pop of the next unread exit or fault report for this
+   --  process via Call on Self_Process (or Process_Root).
+   procedure Take_Next_Report
+     (Label          : out Unsigned_32;
+      Length         : out Unsigned_8;
+      W0, W1, W2, W3 : out Unsigned_64;
+      Found          : out Boolean);
+
+   --  Bind a badged notification Wake handle word (0 to unbind) to receive
+   --  wakes when controls or exit/fault reports arrive for this process.
+   function Bind_Control_Notification (Waker_Word : Unsigned_64) return Boolean;
+   function Bind_Reports_Notification (Waker_Word : Unsigned_64) return Boolean;
+
+   --  Register procmgr's endpoint for session-child exit notices (IPC
+   --  revision 2, E4). When With_Wake is True, also bind a thread-bound
+   --  notification with procmgr so blocking waits wake immediately on exit.
+   procedure Bind_Launch_Notices (Service : Endpoint; With_Wake : Boolean := False);
+   function Has_Launch_Notices return Boolean;
+
+   --  Non-blocking pop of one queued session-child exit notice from procmgr
+   --  via Call (CuBit.Launch_Handles.Take_Exit_Notice_Op).
+   procedure Take_Exit_Notice
+     (Label      : out Unsigned_32;
+      Length     : out Unsigned_8;
+      Tag        : out Unsigned_64;
+      W0, W1, W2 : out Unsigned_64;
+      Found      : out Boolean);
 
    --  Contiguous DMA pages mapped into Target at Virtual (see the kernel's
    --  ALLOC_DMA): the physical address, or Unsigned_64'Last.
@@ -134,20 +208,23 @@ package CuBit.Handles.Control is
    type Vector_Block (Allocated : Boolean := False) is record
       case Allocated is
          when True =>
-            Allocation : Unsigned_64;      --  Device_Vector_ABI word
-            Owner      : Foreign_Handle;   --  the owner's CAP_IRQ handle
+            Allocation : Unsigned_64; --  Device_Vector_ABI word
+            Owner      : Interrupt;   --  CAP_IRQ in caller's table (moved to owner)
          when False =>
             Why        : Refusal := ABI.Invalid_Argument;
       end case;
    end record;
 
    function Allocate_Vectors
-     (Owner : Process_ID; Space : Cspace; Count, CPU : Unsigned_64;
+     (Owner : Process_ID; Control : Process; Count, CPU : Unsigned_64;
       Authority : Interrupt) return Vector_Block;
    function Release_Vectors (First : Unsigned_64; Authority : Interrupt) return Boolean;
    --  A Device_Vector_ABI field, or Unsigned_64'Last.
    function Read_Vector (Vector, Field : Unsigned_64; Authority : Interrupt)
      return Unsigned_64;
+
+   --  Probe-kernel-only request (S4b.3; unknown on normal kernels).
+   procedure Probe_Request (Text : String);
 
    --  Legacy interrupt lines: CuBit.Handles.Lines.
 

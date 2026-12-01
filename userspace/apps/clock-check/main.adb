@@ -14,7 +14,7 @@
 --  kernel maps it read-only.
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
-with Wait_ABI;
+with Notification_ABI;
 with Interfaces; use Interfaces;
 with System.Storage_Elements;
 with Clock_Publication;
@@ -173,7 +173,7 @@ begin
       Ignore : Unsigned_64;
    begin
       CuBit.Published_Clock.Microseconds (Start, Ok);
-      Ignore := Kernel (K.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
+      Ignore := Kernel (K.Wait_One, Notification_ABI.Timer, 0, 0,
                         Start + Sleep_Microseconds);
       CuBit.Published_Clock.Microseconds (Woke, Ok);
       Check (Woke >= Start + Sleep_Microseconds,

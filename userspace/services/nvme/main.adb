@@ -209,8 +209,21 @@ begin
    NVMe.identifyController;
    NVMe.identifyNamespace;
 
-   --  4. Create I/O queues (interrupting through MSI-X if configured),
-   --  then answer devmgr, which unmasks the function on success.
+   --  4. Bind the completion notification, create I/O queues (interrupting
+   --  through MSI-X if configured), then answer devmgr, which unmasks the
+   --  function on success.
+   if useInterrupts then
+      declare
+         R : constant CuBit.Device_Interrupts.Receiver :=
+           CuBit.Device_Interrupts.Open (Startup.Completion, Bind_To_Thread => False);
+      begin
+         if CuBit.Device_Interrupts.Is_Open (R) then
+            NVMe.setInterruptReceiver (R);
+         else
+            useInterrupts := False;
+         end if;
+      end;
+   end if;
    NVMe.createIOQueues (useInterrupts, queuesOk);
    if not queuesOk and then useInterrupts then
       useInterrupts := False;

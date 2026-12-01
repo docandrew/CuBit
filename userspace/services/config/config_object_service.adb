@@ -13,16 +13,14 @@ package body Config_Object_Service is
    use type Interfaces.Unsigned_32;
    use type Config_Objects.Outcome;
    use type Channel.Submission;
-   use type Channel.Completion_Result;
    use type Channel.Phase;
    use type Config_Collections.Result;
    use type CCL.Objects.Schema_Key;
-   --  Package/process lifetime, NOT reset when a retired service State is
-   --  replaced. Never share this completion queue with an independent token
-   --  allocator. Other async roles would need this same allocator/domain.
    Last_Token : Interfaces.Unsigned_64 := 0;
    function Status (Object : State) return Worker_Status is (Object.Current);
    function Waiting (Object : State) return Boolean is (Receiver.Waiting (Object.Requests));
+
+   procedure Finish_Worker (Object : in out State; Authority : Config_Authority.Authority_State);
 
    procedure Attach
      (Object : in out State; Endpoint : CuBit.Handles.Endpoint;
@@ -78,23 +76,29 @@ package body Config_Object_Service is
       Schema_Token, Request_Token : Interfaces.Unsigned_64;
       Request : P.Frame;
       Contract : CCL.Objects.Binding;
-      Available, Retired : Boolean;
-      Submitted : Channel.Submission;
+      Available, Retired, Valid, Taken, Submitted : Boolean;
+      Provisioned : Channel.Submission;
    begin
       Result := Config_Objects.Needs_Recovery;
       if Object.Current /= Online then return; end if;
       if Object.Metadata_Pending then Result := Config_Objects.Busy; return; end if;
-      --  The provisioning token precedes the retained load's token. Sharing
-      --  one channel cannot reorder its monotonic request identity sequence.
       Token (Schema_Token);
       Token (Request_Token);
       Store.Restore (Object.Store, ID, Object.Session, Request_Token, Result);
       if Result = Config_Objects.Accepted then
          Store.Pending (Object.Store, Request, Contract, Available);
-         Submitted := Channel.Unavailable;
-         if Available then Channel.Provision (Object.Worker, Contract, Schema_Token, Submitted); end if;
-         if Submitted = Channel.Submitted then
-            Object.Provisioning := True;
+         Provisioned := Channel.Unavailable;
+         if Available then Channel.Provision (Object.Worker, Contract, Schema_Token, Provisioned); end if;
+         if Provisioned = Channel.Submitted then
+            Channel.Take_Provision_Result (Object.Worker, Valid, Taken);
+            if Taken and then Valid and then Channel.Status (Object.Worker) = Channel.Ready then
+               Submit (Object, Submitted);
+               if not Submitted then
+                  Result := Config_Objects.Needs_Recovery;
+               end if;
+            else
+               Retire (Object, Retired); Result := Config_Objects.Needs_Recovery;
+            end if;
          else
             Retire (Object, Retired); Result := Config_Objects.Needs_Recovery;
          end if;
@@ -128,8 +132,12 @@ package body Config_Object_Service is
                Control.Name (1 .. Natural (Control.Name_Length)), "machine", Contract, Definition, Valid);
             Sent := Channel.Invalid_Request;
             if Valid then Channel.Submit_Type (Object.Worker, Definition, Sent); end if;
-            if Sent = Channel.Submitted then Object.Metadata_Pending := True;
-            else Retire (Object, Retired); end if;
+            if Sent = Channel.Submitted then
+               Object.Metadata_Pending := True;
+               Finish_Worker (Object, Authority);
+            else
+               Retire (Object, Retired);
+            end if;
          end if;
          if Receiver.Needs_Recovery (Object.Requests) then Retire (Object, Retired); end if;
          return;
@@ -138,17 +146,20 @@ package body Config_Object_Service is
          Token (Request_Token);
       end if;
       Receiver.Handle (Object.Requests, Object.Store, Authority, Sender, Request, Request_Token, Staged);
-      if Staged then Submit (Object, Submitted); end if;
+      if Staged then
+         Submit (Object, Submitted);
+         if Submitted then
+            Finish_Worker (Object, Authority);
+         end if;
+      end if;
       if Receiver.Needs_Recovery (Object.Requests) then Retire (Object, Retired); end if;
    end Handle;
 
-   procedure Complete
-     (Object : in out State; Authority : Config_Authority.Authority_State;
-      Completion : CuBit.Messages.CompletionEntry)
+   procedure Finish_Worker
+     (Object : in out State; Authority : Config_Authority.Authority_State)
    is
-      Result : Channel.Completion_Result;
       Response : P.Frame;
-      Valid, Taken, Retired, Submitted : Boolean;
+      Valid, Taken, Retired : Boolean;
       Type_Response : T.Frame;
       Control : W.Open_Descriptor;
       Contract : CCL.Objects.Binding;
@@ -157,8 +168,6 @@ package body Config_Object_Service is
       Restored : Config_Objects.Outcome;
    begin
       if Object.Current /= Online then return; end if;
-      Channel.Complete (Object.Worker, Completion, Result);
-      if Result /= Channel.Completed then return; end if;
       if Object.Metadata_Pending then
          Channel.Take_Type_Result (Object.Worker, Type_Response, Valid, Taken);
          Object.Metadata_Pending := False;
@@ -201,18 +210,12 @@ package body Config_Object_Service is
             Receiver.Finish_Definition (Object.Requests, Object.Store, Authority, W.Success); return;
          end if;
          Restore (Object, ID, Restored);
-         if Restored /= Config_Objects.Accepted then Retire (Object, Retired); end if;
-         return;
-      end if;
-      if Object.Provisioning then
-         Channel.Take_Provision_Result (Object.Worker, Valid, Taken);
-         Object.Provisioning := False;
-         if Taken and then Valid and then Channel.Status (Object.Worker) = Channel.Ready then
-            Submit (Object, Submitted);
-         else
+         if Restored /= Config_Objects.Accepted then
             Retire (Object, Retired);
+            return;
          end if;
-         return;
+         --  Restore synchronously provisioned & submitted the data load:
+         --  fall through to take its result right now.
       end if;
       Channel.Take_Result (Object.Worker, Response, Valid, Taken);
       if Taken and then Valid then
@@ -230,7 +233,7 @@ package body Config_Object_Service is
       if not Taken or else not Valid or else Channel.Status (Object.Worker) /= Channel.Ready then
          Retire (Object, Retired);
       end if;
-   end Complete;
+   end Finish_Worker;
 
    procedure Revoke_Subject (Object : in out State; Subject : Config_Authority.Subject_ID) is
    begin

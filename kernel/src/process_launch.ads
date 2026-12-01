@@ -6,11 +6,11 @@
 -- Launch arguments and termination reports (docs/process-arguments.md).
 --
 -- @description
--- The spawner (procmgr) installs a validated launch-argument block into a
--- suspended, never-started child with SYSCALL_INSTALL_LAUNCH_ARGUMENTS. The
--- kernel maps it read-only and non-executable at Arguments_Base and starts
--- the main thread with RDI = its length (zero: no block). The kernel does not
--- interpret the bytes; procmgr and the child validate them
+-- The spawner (procmgr or devmgr) delivers a validated launch-argument block
+-- to a newly resumed child in bootstrap Batch 0 (Envelope_Label) as a
+-- read-only CAP_MEMORY handle; devmgr itself (the first boot process) gets
+-- its block mapped read-only at Arguments_Base with RDI = its length.
+-- The kernel does not interpret the bytes; procmgr and the child validate them
 -- (userspace/runtime/gnat/cubit-launch_arguments.ads, which mirrors these
 -- constants).
 --

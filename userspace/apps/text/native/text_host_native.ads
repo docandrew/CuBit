@@ -27,10 +27,8 @@ package Text_Host_Native is
    --  A file name offered for Open (the granted ones the app knows).
    procedure Offer (H : in out Host; Name : String);
 
-   --  The event loop's part: with requests out, arm the wake so the loop
-   --  sleeps until answers wait; hand completion entries to Complete.
+   --  The event loop's part: answers wake the loop via the channel waker.
    procedure Arm_Wake (H : in out Host);
-   procedure Complete (H : in out Host; Receipt : CuBit.Messages.CompletionEntry; Consumed : out Boolean);
    function Waiting (H : Host) return Boolean;
    --  The last reply label of a failed request (for the serial marker).
    function Last_Reply (H : Host) return Unsigned_32;

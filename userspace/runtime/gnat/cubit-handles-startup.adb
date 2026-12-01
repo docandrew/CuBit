@@ -136,4 +136,7 @@ package body CuBit.Handles.Startup with SPARK_Mode => Off is
      (Label : String; Kind : ST.Capability_Kind := ST.VM_Create) return VM_Create is
      (K.To_VM_Create (CuBit.Startup_State.Granted (Label, Kind)));
 
+   function Own_Endpoint_Word return Unsigned_64 is
+     (CuBit.Startup_State.Granted (ST.Self_Recv_Text, ST.Endpoint_Recv));
+
 end CuBit.Handles.Startup;

@@ -55,4 +55,39 @@ package body Departing_Calls is
       end loop;
       return True;
    end Start;
+   OP_HOLD_REPLY : constant Unsigned_32 := 16#090B#;
+   Hold_Entered  : Flag := False;
+   Hold_Done     : aliased Test_Threads.Exit_Word := 0;
+
+   procedure Hold_Caller (Argument : Unsigned_64) with Convention => C, No_Return;
+   procedure Hold_Caller (Argument : Unsigned_64) is
+      pragma Unreferenced (Argument);
+      Msg : Message :=
+        (tag => (label => OP_HOLD_REPLY, length => 0, protocol => 0,
+                 ipc => <>, reserved => 0),
+         authorityTag => 0, words => [others => 0]);
+      Ignore : MessageTag;
+   begin
+      Hold_Entered := True;
+      Ignore := capCall (Target, Msg, Deadline_After (CALL_MS));
+      pragma Unreferenced (Ignore);
+      Test_Threads.Finish;
+   end Hold_Caller;
+
+   function Start_Hold (Server : CuBit.Handles.Endpoint) return Boolean is
+      Ignore : Unsigned_64;
+   begin
+      Target := Server;
+      Hold_Entered := False;
+      if not Test_Threads.Start
+               (Hold_Caller'Access, 0, Test_Threads.New_Stack, Hold_Done'Access)
+      then
+         return False;
+      end if;
+      while not Boolean (Hold_Entered) loop
+         Ignore := CuBit.Waits.Sleep_For (POLL_MS);
+      end loop;
+      Ignore := CuBit.Waits.Sleep_For (20);
+      return True;
+   end Start_Hold;
 end Departing_Calls;

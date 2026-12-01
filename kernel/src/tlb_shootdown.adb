@@ -16,6 +16,12 @@ package body TLB_Shootdown is
     Online : Online_Array := (others => False);
     Round : State := Initial_State;
     Round_Lock : Spinlocks.Spinlock;
+    -- The round counters (the spec). Written only under Round_Lock.
+    Begun_Count : Unsigned_64 := 0 with Atomic;
+    Completed_Count : Unsigned_64 := 0 with Atomic;
+
+    function Rounds_Begun return Unsigned_64 is (Begun_Count);
+    function Rounds_Completed return Unsigned_64 is (Completed_Count);
     Shootdown_Failure : exception;
 
     procedure Register_CPU (CPU : CPU_Index) is
@@ -62,6 +68,9 @@ package body TLB_Shootdown is
         if not OK then
             raise Shootdown_Failure with "TLB epoch exhausted or round still active";
         end if;
+        -- Before any CPU can see this round's request (an Atomic store is
+        -- ordered before the later stores on x86).
+        Begun_Count := Begun_Count + 1;
         for CPU in CPU_Index loop
             if Targets (CPU) then
                 Requested (CPU) := Ticket (Round);
@@ -78,6 +87,11 @@ package body TLB_Shootdown is
             end loop;
             Observe (Round, Seen);
             Take_Completion (Round, OK);
+            if OK then
+                -- Every target acknowledged: this round (number Begun_Count)
+                -- is complete. Atomic stores are release on x86.
+                Completed_Count := Begun_Count;
+            end if;
             exit when OK;
             if x86.rdtsc - Started > Timeout_Ticks then
                 -- Do not release pins, reuse slots, or free backing storage.

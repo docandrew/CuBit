@@ -3,7 +3,7 @@ package body CuBit.Startup_Builder with SPARK_Mode is
 
    procedure Build
      (Into : in out Context; Declared : Table;
-      Self_Handle, Self_Process_Handle : Unsigned_64;
+      Self_Handle, Self_Process_Handle, Self_Recv_Handle : Unsigned_64;
       Built : out Table; Result : out Build_Result)
    is
       Work : Table := Empty_Table;
@@ -11,6 +11,7 @@ package body CuBit.Startup_Builder with SPARK_Mode is
       Outcome : Mint_Outcome;
       Self_Name : constant Name := To_Name (Self_Text);
       Self_Process_Name : constant Name := To_Name (Self_Process_Text);
+      Self_Recv_Name : constant Name := To_Name (Self_Recv_Text);
    begin
       Built := Empty_Table;
       Result := (Status => Not_A_Declaration, Index => 0, Why => Granted);
@@ -22,15 +23,21 @@ package body CuBit.Startup_Builder with SPARK_Mode is
          Result.Status := Too_Many_Entries;
          return;
       end if;
-      if Find (Declared, Self_Name) /= 0 or else Find (Declared, Self_Process_Name) /= 0 then
+      if Find (Declared, Self_Name) /= 0
+        or else Find (Declared, Self_Process_Name) /= 0
+        or else Find (Declared, Self_Recv_Name) /= 0
+      then
          Result.Status := Reserved_Name_Declared;
          return;
       end if;
-      if Self_Handle = No_Handle or else Self_Process_Handle = No_Handle then
+      if Self_Handle = No_Handle or else Self_Process_Handle = No_Handle
+        or else Self_Recv_Handle = No_Handle
+      then
          Result.Status := Bad_Self_Handle;
          return;
       end if;
-      pragma Assert (Valid_Name (Self_Name) and then Valid_Name (Self_Process_Name));
+      pragma Assert (Valid_Name (Self_Name) and then Valid_Name (Self_Process_Name)
+                     and then Valid_Name (Self_Recv_Name));
 
       Work.Limit := Declared.Limit;
       for I in 1 .. Declared.Count loop
@@ -72,14 +79,21 @@ package body CuBit.Startup_Builder with SPARK_Mode is
       Work.Entries (Declared.Count + 2) :=
         (Label => Self_Process_Name, Kind => Process, Requirement => Required, State => Granted,
          Handle => Self_Process_Handle);
+      Work.Entries (Declared.Count + 3) :=
+        (Label => Self_Recv_Name, Kind => Endpoint_Recv, Requirement => Required, State => Granted,
+         Handle => Self_Recv_Handle);
       Work.Count := Declared.Count + Self_Entries;
 
-      --  Names stay distinct: the declared ones are, and neither self name
+      --  Names stay distinct: the declared ones are, and none of the self names
       --  is among them.
       pragma Assert
         (for all K in 1 .. Declared.Count =>
-           Work.Entries (K).Label /= Self_Name and then Work.Entries (K).Label /= Self_Process_Name);
-      pragma Assert (Self_Name /= Self_Process_Name);
+           Work.Entries (K).Label /= Self_Name
+           and then Work.Entries (K).Label /= Self_Process_Name
+           and then Work.Entries (K).Label /= Self_Recv_Name);
+      pragma Assert (Self_Name /= Self_Process_Name
+                     and then Self_Name /= Self_Recv_Name
+                     and then Self_Process_Name /= Self_Recv_Name);
       pragma Assert (Distinct_Names (Work));
 
       Built := Work;

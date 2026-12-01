@@ -11,9 +11,10 @@ with System.Storage_Elements; use System.Storage_Elements;
 with System.Address_To_Access_Conversions;
 with Thread_ABI;
 with CuBit.Debug_Protocol;
-with CuBit.Grant_References;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Kernel_ABI;
-with CuBit.Memory_Grants;
+with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Owned_Reservations;
 with CuBit.Process_Calls;
@@ -23,9 +24,12 @@ with CuBit.Waits;
 
 package body CuBit.Debug_Stub is
    package P renames CuBit.Debug_Protocol;
-   package GR renames CuBit.Grant_References;
+   package HIPC renames CuBit.Handles.IPC;
+   package MO renames CuBit.Handles.Memory_Objects;
+   package MA renames Memory_Object_ABI;
    package ABI renames CuBit.Kernel_ABI;
    package W renames CuBit.Waits;
+   use type MA.Outcome;
 
    Stack_Bytes : constant := 256 * 1024;
    Server_Stack_Bytes : constant := 64 * 1024;
@@ -164,41 +168,48 @@ package body CuBit.Debug_Stub is
    end Publish_Build_Id;
 
    ---------------------------------------------------------------------------
-   --  Grants made, per debugger, so Detach can revoke them.
+   --  Memory objects wrapped per debugger, so Detach can revoke and close them.
    ---------------------------------------------------------------------------
    subtype Grant_Count is Natural range 0 .. P.Grants_Per_Debugger_Ceiling;
    type Grant_Entry is record
       Holder : Unsigned_64 := 0;
-      Ref : GR.Reference := (slot => 0, generation => 1);
+      Mem    : MO.Memory := MO.No_Memory;
    end record;
    Made : array (1 .. P.Grants_Per_Debugger_Ceiling) of Grant_Entry;
    Made_Count : Grant_Count := 0;
 
-   procedure Grant_To
+   procedure Wrap_For
      (Holder : Process_ID; Base : Unsigned_64; Pages : Positive;
-      Ref : out GR.Reference; Ok : out Boolean) is
+      Mem : out MO.Memory; Ok : out Boolean) is
    begin
       Ok := False;
-      Ref := (slot => 0, generation => 1);
-      if Made_Count = Grant_Count'Last then
+      Mem := MO.No_Memory;
+      if Made_Count = Grant_Count'Last or else Unsigned_64 (Pages) not in MA.Page_Count then
          return;
       end if;
-      --  READ-ONLY, to the caller being answered (current-reply rule).
-      CuBit.Memory_Grants.Create_For_Process
-        (Holder, To_Address (Integer_Address (Base)), Pages, False, Ref, Ok);
-      if Ok then
+      if MO.Wrap_Owned
+        (MO.Own_Process, To_Address (Integer_Address (Base)),
+         MA.Page_Count (Pages), Writable => False, Item => Mem, Grant => True) = MA.Done
+        and then MO.Valid (Mem)
+      then
          Made_Count := Made_Count + 1;
-         Made (Made_Count) := (Holder => To_Word (Holder), Ref => Ref);
+         Made (Made_Count) := (Holder => To_Word (Holder), Mem => Mem);
+         Ok := True;
       end if;
-   end Grant_To;
+   end Wrap_For;
 
    procedure Revoke_All (Holder : Process_ID) is
       Kept : Grant_Count := 0;
-      Ignore : Boolean;
+      Ignore_Rev : MA.Outcome;
+      Ignore_Cls : Boolean;
+      pragma Unreferenced (Ignore_Rev, Ignore_Cls);
    begin
       for I in 1 .. Made_Count loop
          if Made (I).Holder = To_Word (Holder) then
-            CuBit.Memory_Grants.Revoke (Made (I).Ref, Ignore);
+            if MO.Valid (Made (I).Mem) then
+               Ignore_Rev := MO.Revoke (Made (I).Mem);
+               Ignore_Cls := MO.Close (Made (I).Mem);
+            end if;
          else
             Kept := Kept + 1;
             Made (Kept) := Made (I);
@@ -229,28 +240,43 @@ package body CuBit.Debug_Stub is
       return True;
    end All_Parked;
 
-   function Handle (From : Process_ID; Msg : Message) return Message is
+   procedure Handle
+     (From : Process_ID; Msg : Message;
+      Reply_Msg : out Message; Carry_Mem : out MO.Memory)
+   is
       Label : constant Unsigned_32 := Msg.tag.label;
-      Ref : GR.Reference;
+      Mem : MO.Memory := MO.No_Memory;
       Ok : Boolean;
    begin
+      Carry_Mem := MO.No_Memory;
       if Label = P.Op_Attach then
-         --  A debugger attaching again starts afresh: its earlier grants go.
+         --  A debugger attaching again starts afresh: its earlier wraps go.
          Revoke_All (From);
-         Grant_To (From, State_Base, 1, Ref, Ok);
-         return (if Ok then Answer (P.Reply_Ok, GR.Encode (Ref), Own_Process_Word)
-                 else Answer (P.Reply_Refused));
+         Wrap_For (From, State_Base, 1, Mem, Ok);
+         if Ok then
+            Reply_Msg := Answer (P.Reply_Ok, 0, Own_Process_Word);
+            Carry_Mem := Mem;
+         else
+            Reply_Msg := Answer (P.Reply_Refused);
+         end if;
+         return;
       elsif Label = P.Op_Share then
          declare
             Base : constant Unsigned_64 := Msg.words (0);
             Pages : constant Unsigned_64 := Msg.words (1);
          begin
             if Base mod P.Page_Bytes /= 0 or else Pages not in 1 .. P.Share_Pages_Ceiling then
-               return Answer (P.Reply_Refused);
+               Reply_Msg := Answer (P.Reply_Refused);
+               return;
             end if;
-            Grant_To (From, Base, Positive (Pages), Ref, Ok);
-            return (if Ok then Answer (P.Reply_Ok, GR.Encode (Ref), Pages)
-                    else Answer (P.Reply_Refused));
+            Wrap_For (From, Base, Positive (Pages), Mem, Ok);
+            if Ok then
+               Reply_Msg := Answer (P.Reply_Ok, 0, Pages);
+               Carry_Mem := Mem;
+            else
+               Reply_Msg := Answer (P.Reply_Refused);
+            end if;
+            return;
          end;
       elsif Label = P.Op_Pause then
          declare
@@ -263,12 +289,14 @@ package body CuBit.Debug_Stub is
                if All_Parked then
                   Put64 (P.Stop_Epoch_At, Get64 (P.Stop_Epoch_At) + 1);
                   Put32 (P.Parked_Count_At, Unsigned_32 (Registered));
-                  return Answer (P.Reply_Ok, Get64 (P.Stop_Epoch_At));
+                  Reply_Msg := Answer (P.Reply_Ok, Get64 (P.Stop_Epoch_At));
+                  return;
                end if;
                exit when Deadline_After (0) >= Until_Time;
                W.Sleep_For (Pause_Poll_Ms);
             end loop;
-            return Answer (P.Reply_Not_Yet);
+            Reply_Msg := Answer (P.Reply_Not_Yet);
+            return;
          end;
       elsif Label = P.Op_Resume then
          Put32 (P.Pause_Requested_At, 0);
@@ -280,12 +308,14 @@ package body CuBit.Debug_Stub is
          begin
             null;
          end;
-         return Answer (P.Reply_Ok);
+         Reply_Msg := Answer (P.Reply_Ok);
+         return;
       elsif Label = P.Op_Detach then
          Revoke_All (From);
-         return Answer (P.Reply_Ok);
+         Reply_Msg := Answer (P.Reply_Ok);
+         return;
       end if;
-      return Answer (P.Reply_Refused);
+      Reply_Msg := Answer (P.Reply_Refused);
    end Handle;
 
    procedure Server (Argument : Unsigned_64; Slot : CuBit.System_Facts.SP.Thread_Slot)
@@ -293,12 +323,22 @@ package body CuBit.Debug_Stub is
    procedure Server (Argument : Unsigned_64; Slot : CuBit.System_Facts.SP.Thread_Slot) is
       pragma Unreferenced (Argument);
       From : Process_ID;
-      Msg : Message;
+      Msg, Reply_Msg : Message;
+      Carry_Mem : MO.Memory;
+      Ignore_Rep : HIPC.Reply_Result;
+      Ignore_U64 : Unsigned_64;
+      pragma Unreferenced (Ignore_Rep, Ignore_U64);
    begin
       CuBit.System_Facts.Enter_Thread (Slot);
-      receive (From, Msg);
       loop
-         replyWait (From, Handle (From, Msg), From, Msg);
+         receive (From, Msg);
+         Handle (From, Msg, Reply_Msg, Carry_Mem);
+         if MO.Valid (Carry_Mem) then
+            Ignore_Rep := HIPC.Reply_With
+              (From, Reply_Msg, [1 => HIPC.Copied (MO.Copy (Carry_Mem, CuBit.Handles.Read_Only))]);
+         else
+            Ignore_U64 := reply (From, Reply_Msg);
+         end if;
       end loop;
    end Server;
 

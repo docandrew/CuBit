@@ -10,8 +10,9 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Handles.Control;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Directory_Pages;
 with CuBit.Filesystem_Queues;
@@ -41,10 +42,25 @@ procedure main is
    CREATE_PATH : constant String := "@nvme:0/cubit-new.dat";
    PAYLOAD : constant String := "CuBit storage ready";
 
-   raw      : Unsigned_64;
+   Non_Owned_Buf : array (1 .. 2 * PAGE_SIZE) of Unsigned_8 with Alignment => PAGE_SIZE;
    aligned  : Unsigned_64;
-   grantRef : CuBit.Memory_Grants.Grant_Reference;
+   fsLoan   : CuBit.Memory_Loans.Buffer;
    grantOk  : Boolean;
+
+   function FS_Call (M : in out Message) return MessageTag is
+   begin
+      case M.tag.label is
+         when OP_READ | OP_READ_AT | OP_READ_DIRECTORY_PAGE =>
+            return CuBit.Memory_Loans.Call_Lending
+              (FS_Service, M, fsLoan, Writable => True, Deadline => CuBit.Messages.Wait_Forever);
+         when OP_OPEN | OP_WRITE | OP_WRITE_AT | OP_OPEN_DIRECTORY
+            | OP_OPEN_CHILD_DIRECTORY | OP_RENAME | OP_UNLINK | OP_MKDIR | OP_RMDIR =>
+            return CuBit.Memory_Loans.Call_Lending
+              (FS_Service, M, fsLoan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
+         when others =>
+            return capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      end case;
+   end FS_Call;
 
    package Owned renames CuBit.Owned_Reservations;
 
@@ -111,15 +127,18 @@ procedure main is
    --  of a region, of unknown operations and of double release. A grant
    --  of a decommitted page keeps the receiver's view (its pin).
    function exerciseOwnedRegions return Boolean is
-      use CuBit.Memory_Grants;
+      package MO renames CuBit.Handles.Memory_Objects;
+      use type MO.ABI.Outcome;
+      PAGE_SIZE : constant := 4096;
       Pages : constant := 64;
       Region_Bytes : constant Unsigned_64 := Pages * PAGE_SIZE;
       R : Unsigned_64;
       Failures : Natural := 0;
-      PID : constant Process_ID := From_Word (Own_Process_Word);
-      Reference : Grant_Reference;
-      Alias_Address : System.Address;
-      OK : Boolean;
+      Loan_Mem : MO.Memory := MO.No_Memory;
+      Res : MO.ABI.Outcome;
+      Alias_Address : System.Address := System.Null_Address;
+      OK, Ign : Boolean;
+      pragma Unreferenced (Ign);
       function P (Index : Unsigned_64) return Unsigned_64 is (R + Index * PAGE_SIZE);
       function N (Count : Unsigned_64) return Unsigned_64 is (Count * PAGE_SIZE);
       function Owned_Bytes return Unsigned_64 is (CuBit.System_Facts.Owned_Bytes);
@@ -212,14 +231,16 @@ procedure main is
       Expect (Holds (P (1), 16#C0DE_0001#), "first pages intact");
       Expect (Owned.Change (P (48), N (8), Owned.Decommit), "decommit unbacked");
 
-      --  A granted page outlives its decommit at the receiver (the pin).
+      --  A CAP_MEMORY-wrapped page outlives its decommit at the alias (the pin).
       Expect (Owned.Change (P (32), PAGE_SIZE, Owned.Commit), "commit for a grant");
       Fill (P (32), 16#A7A7#);
-      Create_Via_Capability (Self_Endpoint, To_Address (Integer_Address (P (32))), 1,
-                             False, Reference, OK);
+      Res := MO.Wrap_Owned
+        (MO.Own_Process, To_Address (Integer_Address (P (32))), 1, True, Loan_Mem, Grant => True);
+      OK := Res = MO.ABI.Done and then MO.Valid (Loan_Mem);
       Expect (OK, "grant");
       if OK then
-         Acquire (Reference, PID, 0, 4096, Read_Access, Alias_Address, OK);
+         Res := MO.Map (Loan_Mem, Writable => False, Address => Alias_Address);
+         OK := Res = MO.ABI.Done and then Alias_Address /= System.Null_Address;
          Expect (OK, "acquire");
          Expect (Owned.Change (P (32), PAGE_SIZE, Owned.Decommit), "decommit granted page");
          Expect (Owned.Change (P (32), PAGE_SIZE, Owned.Commit), "recommit granted page");
@@ -227,9 +248,9 @@ procedure main is
          if OK then
             Expect (Holds (Unsigned_64 (To_Integer (Alias_Address)), 16#A7A7#),
                     "receiver keeps the old page");
-            Revoke (Reference, OK);
-            Return_Acquisition (Reference, OK);
+            Res := MO.Unmap (Loan_Mem);
          end if;
+         Ign := MO.Close (Loan_Mem);
       end if;
 
       --  Release (munmap semantics, MEM-007): all but the last page, then
@@ -244,10 +265,11 @@ procedure main is
    end exerciseOwnedRegions;
 
    function exerciseOwnedGrantRetention return Boolean is
-      use CuBit.Memory_Grants;
-      PID : constant Process_ID := From_Word (Own_Process_Word);
+      package MO renames CuBit.Handles.Memory_Objects;
+      use type MO.ABI.Outcome;
       Base, Replacement : Unsigned_64;
-      Reference : Grant_Reference;
+      Loan_Mem : MO.Memory := MO.No_Memory;
+      Res : MO.ABI.Outcome;
       Alias_Address : System.Address;
       OK : Boolean;
       type Page is array (1 .. 4096) of Unsigned_8;
@@ -269,26 +291,37 @@ procedure main is
          Base := Owned.Allocate (4096);
          if Base = 0 then return False; end if;
          Fill (To_Address (Integer_Address (Base)), 16#A7#);
-         --  A grant to itself, named by its own endpoint.
-         Create_Via_Capability (Self_Endpoint, To_Address (Integer_Address (Base)), 1,
-                                False, Reference, OK);
-         if not OK then return False; end if;
-         Acquire (Reference, PID, 0, 4096, Read_Access, Alias_Address, OK);
-         if not OK or else Alias_Address = System.Null_Address then return False; end if;
-         if not Owned.Free (Base, 4096) then return False; end if;
+         Res := MO.Wrap_Owned
+           (MO.Own_Process, To_Address (Integer_Address (Base)), 1, True, Loan_Mem, Grant => True);
+         if Res /= MO.ABI.Done or else not MO.Valid (Loan_Mem) then return False; end if;
+         Res := MO.Map (Loan_Mem, Writable => False, Address => Alias_Address);
+         if Res /= MO.ABI.Done or else Alias_Address = System.Null_Address then
+            OK := MO.Close (Loan_Mem);
+            return False;
+         end if;
+         if not Owned.Free (Base, 4096) then
+            Res := MO.Unmap (Loan_Mem);
+            OK := MO.Close (Loan_Mem);
+            return False;
+         end if;
          Replacement := Owned.Allocate (4096);
          if Replacement /= Base or else
            not Matches (To_Address (Integer_Address (Replacement)), 0)
-         then return False; end if;
+         then
+            Res := MO.Unmap (Loan_Mem);
+            OK := MO.Close (Loan_Mem);
+            return False;
+         end if;
          Fill (To_Address (Integer_Address (Replacement)), 16#3C#);
          -- The new allocation at the same VA must not recycle pinned backing.
-         if not Matches (Alias_Address, 16#A7#) then return False; end if;
-         Revoke (Reference, OK);
-         if not OK or else Retirement_Confirmed (Reference) or else
-           not Matches (Alias_Address, 16#A7#)
-         then return False; end if;
-         Return_Acquisition (Reference, OK);
-         if not OK or else not Retirement_Confirmed (Reference) or else
+         if not Matches (Alias_Address, 16#A7#) then
+            Res := MO.Unmap (Loan_Mem);
+            OK := MO.Close (Loan_Mem);
+            return False;
+         end if;
+         Res := MO.Unmap (Loan_Mem);
+         OK := MO.Close (Loan_Mem);
+         if Res /= MO.ABI.Done or else not OK or else
            not Matches (To_Address (Integer_Address (Replacement)), 16#3C#) or else
            not Owned.Free (Replacement, 4096)
          then return False; end if;
@@ -308,8 +341,8 @@ procedure main is
       begin
          for Flags of Options loop
             Buffer (1 .. Name'Length) := Name;
-            M := Open_Request (grantRef, Name'Length, Flags);
-            M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+            M := Open_Request (Name'Length, Flags);
+            M.tag := FS_Call (M);
             if M.tag.label /= Expected or else M.words (0) /= 0 then
                debugPrint ("LINK-POLICY-CHECK: unexpected open result " & Name & LF);
                return False;
@@ -324,14 +357,14 @@ procedure main is
          M : Message;
       begin
          Buffer (1 .. Name'Length) := Name;
-         M := Open_Request (grantRef, Name'Length, OPEN_READ_ONLY);
-         M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+         M := Open_Request (Name'Length, OPEN_READ_ONLY);
+         M.tag := FS_Call (M);
          if M.tag.label /= REPLY_OK then
             debugPrint ("LINK-POLICY-CHECK: hard-linked file refused " & Name & LF);
             return False;
          end if;
          M := Close_Request (File_Handle (M.words (0)));
-         M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+         M.tag := FS_Call (M);
          return M.tag.label = REPLY_OK;
       end Admitted;
    begin
@@ -352,8 +385,8 @@ procedure main is
       function Open_File (Options : Open_Options) return Boolean is
       begin
          Buffer (1 .. Name'Length) := Name;
-         M := Open_Request (grantRef, Name'Length, Options);
-         M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+         M := Open_Request (Name'Length, Options);
+         M.tag := FS_Call (M);
          Handle := File_Handle (M.words (0));
          return M.tag.label = REPLY_OK;
       end Open_File;
@@ -363,24 +396,24 @@ procedure main is
       end if;
       --  Cross a device-sector boundary and grow through a sparse prefix.
       Buffer (1 .. PAYLOAD'Length) := PAYLOAD;
-      M := Write_At_Request (Handle, grantRef, PAYLOAD'Length, 509);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M := Write_At_Request (Handle, PAYLOAD'Length, 509);
+      M.tag := FS_Call (M);
       if M.tag.label /= REPLY_OK or else M.words (0) /= PAYLOAD'Length then
          return False;
       end if;
       M := Flush_Request (Handle);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M.tag := FS_Call (M);
       if M.tag.label /= REPLY_DURABILITY_UNSUPPORTED then
          return False;
       end if;
       M := Close_Request (Handle);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M.tag := FS_Call (M);
       if M.tag.label /= REPLY_OK or else not Open_File (OPEN_READ_ONLY) then
          return False;
       end if;
       Buffer := [others => '?'];
-      M := Read_At_Request (Handle, grantRef, 509 + PAYLOAD'Length, 0);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M := Read_At_Request (Handle, 509 + PAYLOAD'Length, 0);
+      M.tag := FS_Call (M);
       if M.tag.label /= REPLY_OK or else
         M.words (0) /= 509 + PAYLOAD'Length or else
         Buffer (1 .. 509) /= [1 .. 509 => Character'Val (0)] or else
@@ -389,19 +422,19 @@ procedure main is
          return False;
       end if;
       M := Close_Request (Handle);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M.tag := FS_Call (M);
       if M.tag.label /= REPLY_OK or else
         not Open_File (OPEN_READ_WRITE or OPEN_TRUNCATE)
       then
          return False;
       end if;
-      M := Read_Request (Handle, grantRef, 1);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M := Read_Request (Handle, 1);
+      M.tag := FS_Call (M);
       if M.tag.label /= REPLY_OK or else M.words (0) /= 0 then
          return False;
       end if;
       M := Close_Request (Handle);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M.tag := FS_Call (M);
       return M.tag.label = REPLY_OK;
    end exerciseRAMVolume;
 
@@ -419,8 +452,8 @@ procedure main is
       is
       begin
          Buffer (1 .. Name'Length) := Name;
-         M := Open_Request (grantRef, Name'Length, Options);
-         M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+         M := Open_Request (Name'Length, Options);
+         M.tag := FS_Call (M);
          Handle := File_Handle (M.words (0));
          return M.tag.label = REPLY_OK;
       end Open_File;
@@ -428,16 +461,16 @@ procedure main is
       function Write_File (Handle : File_Handle; Value : String) return Boolean is
       begin
          Buffer (1 .. Value'Length) := Value;
-         M := Write_At_Request (Handle, grantRef, Value'Length, 0);
-         M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+         M := Write_At_Request (Handle, Value'Length, 0);
+         M.tag := FS_Call (M);
          return M.tag.label = REPLY_OK and then M.words (0) = Value'Length;
       end Write_File;
 
       function Read_File (Handle : File_Handle; Value : String) return Boolean is
       begin
          Buffer := [others => '?'];
-         M := Read_At_Request (Handle, grantRef, 16, 0);
-         M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+         M := Read_At_Request (Handle, 16, 0);
+         M.tag := FS_Call (M);
          return M.tag.label = REPLY_OK and then M.words (0) >= Value'Length
            and then Buffer (1 .. Value'Length) = Value;
       end Read_File;
@@ -453,8 +486,8 @@ procedure main is
          return False;
       end if;
       --  Truncating a RAM alias must update RAM's other handle, not disk state.
-      M := Read_At_Request (RAM, grantRef, 1, 0);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M := Read_At_Request (RAM, 1, 0);
+      M.tag := FS_Call (M);
       if M.tag.label /= REPLY_OK or else M.words (0) /= 0 or else
         not Read_File (Disk, "DISK")
       then
@@ -462,7 +495,7 @@ procedure main is
       end if;
       for Handle of File_Handle_Array'[RAM, Disk, Alias] loop
          M := Close_Request (Handle);
-         M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+         M.tag := FS_Call (M);
          if M.tag.label /= REPLY_OK then
             return False;
          end if;
@@ -471,153 +504,55 @@ procedure main is
    end exerciseVolumeIsolation;
 
    function exerciseGrantReferences return Boolean is
-      use CuBit.Memory_Grants;
-      use type CuBit.Memory_Grants.Grant_Reference;
-      pid         : constant Process_ID := From_Word (Own_Process_Word);
-      --  Another process: the neighbouring identity.
-      wrongOwner  : constant Process_ID := From_Word (To_Word (pid) xor 1);
-      firstRef    : Grant_Reference;
-      secondRef   : Grant_Reference;
-      mapped      : System.Address;
-      ok          : Boolean;
+      package MO renames CuBit.Handles.Memory_Objects;
+      use type MO.ABI.Outcome;
+      Root, Peer : MO.Memory := MO.No_Memory;
+      Res : MO.ABI.Outcome;
+      Mapped : System.Address := System.Null_Address;
+      OK, Ign : Boolean;
+      pragma Unreferenced (Ign);
    begin
-      Create_Via_Capability
-        (slot      => Self_Endpoint,
-         localAddr => To_Address (Integer_Address (aligned)),
-         numPages  => 1,
-         readWrite => False,
-         reference => firstRef,
-         success   => ok);
-      if not ok then
+      Res := MO.Wrap_Owned
+        (MO.Own_Process, To_Address (Integer_Address (aligned)), 1, True, Root, Grant => True);
+      if Res /= MO.ABI.Done or else not MO.Valid (Root) then return False; end if;
+      declare
+         Derived : constant CuBit.Handles.Control.Derive_Result :=
+           CuBit.Handles.Control.Derive_Handle (MO.Copy (Root, CuBit.Handles.Read_Only));
+      begin
+         if not Derived.Derived then
+            Ign := MO.Close (Root);
+            return False;
+         end if;
+         Peer := MO.From_Word (Derived.Word);
+      end;
+      --  Read-only copy refuses writable map, accepts read-only map.
+      if MO.Map (Peer, Writable => True, Address => Mapped) = MO.ABI.Done then
+         Ign := MO.Close (Peer);
+         Ign := MO.Close (Root);
          return False;
       end if;
-
-      Acquire
-        (firstRef, pid, 0, 16, Read_Access, mapped, ok);
-      if not ok or else mapped = System.Null_Address then
+      Res := MO.Map (Peer, Writable => False, Address => Mapped);
+      if Res /= MO.ABI.Done or else Mapped = System.Null_Address then
+         Ign := MO.Close (Peer);
+         Ign := MO.Close (Root);
          return False;
       end if;
-
-      --  Multiple accepted uses share one mapping-owned pin but retain distinct
-      --  return obligations.
-      Acquire
-        (firstRef, pid, 8, 8, Read_Access, mapped, ok);
-      if not ok or else mapped = System.Null_Address then
+      --  Revoke invalidates Peer immediately; unmap and close clean up.
+      Res := MO.Revoke (Root);
+      if Res /= MO.ABI.Done then
+         Ign := MO.Close (Peer);
+         Ign := MO.Close (Root);
          return False;
       end if;
-
-      Acquire
-        (firstRef, pid, 0, 16, Write_Access, mapped, ok);
-      if ok then
+      Res := MO.Unmap (Peer);
+      if MO.Map (Peer, Writable => False, Address => Mapped) = MO.ABI.Done then
+         Ign := MO.Close (Peer);
+         Ign := MO.Close (Root);
          return False;
       end if;
-
-      Acquire
-        (firstRef, pid, PAGE_SIZE - 4, 8, Read_Access, mapped, ok);
-      if ok then
-         return False;
-      end if;
-
-      Acquire
-        (firstRef, wrongOwner, 0, 16, Read_Access, mapped, ok);
-      if ok then
-         return False;
-      end if;
-
-      Revoke (firstRef, ok);
-      if not ok or else Retirement_Confirmed (firstRef) then
-         return False;
-      end if;
-
-      -- Revocation is accepted while acquired, but becomes pending: no new
-      -- borrower can enter and the existing mapping remains pinned.
-      Acquire
-        (firstRef, pid, 0, 16, Read_Access, mapped, ok);
-      if ok then
-         return False;
-      end if;
-
-      Return_Acquisition (firstRef, ok);
-      if not ok then
-         return False;
-      end if;
-
-      --  One borrower remains, so revocation is still pending.
-      if Retirement_Confirmed (firstRef) then
-         return False;
-      end if;
-      Acquire
-        (firstRef, pid, 0, 16, Read_Access, mapped, ok);
-      if ok then
-         return False;
-      end if;
-
-      Return_Acquisition (firstRef, ok);
-      if not ok then
-         return False;
-      end if;
-
-      --  The final return completes revocation and retires this generation.
-      if not Retirement_Confirmed (firstRef) or else
-        Retirement_Confirmed ((slot => 0, generation => 1))
-      then
-         return False;
-      end if;
-      Acquire
-        (firstRef, pid, 0, 16, Read_Access, mapped, ok);
-      if ok then
-         return False;
-      end if;
-
-      Create_Via_Capability
-        (slot      => Self_Endpoint,
-         localAddr => To_Address (Integer_Address (aligned)),
-         numPages  => 1,
-         readWrite => False,
-         reference => secondRef,
-         success   => ok);
-      --  The table is global (KERN-003 step 2a), so another process may take
-      --  the freed slot first. Either way the new reference is not the old
-      --  one: a reused slot carries a later generation.
-      if not ok or else secondRef = firstRef then
-         return False;
-      end if;
-
-      if not Retirement_Confirmed (firstRef) or else
-        Retirement_Confirmed (secondRef)
-      then
-         return False;
-      end if;
-      Acquire
-        (firstRef, pid, 0, 16, Read_Access, mapped, ok);
-      if ok then
-         return False;
-      end if;
-
-      Acquire
-        (secondRef, pid, 0, 16, Read_Access, mapped, ok);
-      if not ok then
-         return False;
-      end if;
-
-      Return_Acquisition (secondRef, ok);
-      if not ok then
-         return False;
-      end if;
-
-      Acquire_Via_Capability
-        (Self_Endpoint, secondRef, 0, 16, Read_Access, mapped, ok);
-      if not ok then
-         return False;
-      end if;
-
-      Return_Acquisition (secondRef, ok);
-      if not ok then
-         return False;
-      end if;
-
-      Revoke (secondRef, ok);
-      return ok;
+      Ign := MO.Close (Peer);
+      OK := MO.Close (Root);
+      return OK;
    end exerciseGrantReferences;
 
    function exerciseDoubleOverwrite return Boolean is
@@ -631,22 +566,22 @@ procedure main is
       function Check (Request : Message; Count : Unsigned_64) return Boolean is
       begin
          M := Request;
-         M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+         M.tag := FS_Call (M);
          return M.tag.label = REPLY_OK and then M.words (0) = Count;
       end Check;
    begin
       Buffer (Name'Range) := Name;
-      M := Open_Request (grantRef, Name'Length, OPEN_READ_WRITE);
-      M.tag := capCall (FS_Service, M, CuBit.Messages.Wait_Forever);
+      M := Open_Request (Name'Length, OPEN_READ_WRITE);
+      M.tag := FS_Call (M);
       if M.tag.label /= REPLY_OK then
          return False;
       end if;
       Handle := File_Handle (M.words (0));
       Buffer (Text'Range) := Text;
-      if not Check (Write_At_Request (Handle, grantRef, Text'Length, Offset + 11), Text'Length)
+      if not Check (Write_At_Request (Handle, Text'Length, Offset + 11), Text'Length)
       then return False; end if;
       Buffer := [others => '?'];
-      if not Check (Read_At_Request (Handle, grantRef, 11 + Text'Length + 11, Offset),
+      if not Check (Read_At_Request (Handle, 11 + Text'Length + 11, Offset),
                     11 + Text'Length + 11) or else
         Buffer (1 .. 11) /= [1 .. 11 => 'D'] or else
         Buffer (12 .. 11 + Text'Length) /= Text or else
@@ -672,7 +607,7 @@ procedure main is
                       Count : Unsigned_64 := Unsigned_64'Last) return Boolean is
       begin
          Response := Request;
-         Response.tag := capCall (FS_Service, Response, CuBit.Messages.Wait_Forever);
+         Response.tag := FS_Call (Response);
          if Response.tag.label /= Label or else
            (Count /= Unsigned_64'Last and then Response.words (0) /= Count)
          then
@@ -686,7 +621,7 @@ procedure main is
                      Label : Unsigned_32 := REPLY_OK) return Boolean is
       begin
          Buffer (Name'Range) := Name;
-         if not Check (Open_Request (grantRef, Name'Length, Options), Label) then
+         if not Check (Open_Request (Name'Length, Options), Label) then
             Handle := INVALID_FILE_HANDLE;
             return False;
          end if;
@@ -708,15 +643,15 @@ procedure main is
         not Open (OPEN_READ_WRITE or OPEN_DENY_SHARING, A)
       then return False; end if;
       Buffer (Text'Range) := Text;
-      if not Check (Write_At_Request (A, grantRef, Text'Length, 0), REPLY_OK, Text'Length)
+      if not Check (Write_At_Request (A, Text'Length, 0), REPLY_OK, Text'Length)
       then return False; end if;
       for Options of Conflicts loop
          if not Open (Options, B, REPLY_SHARING_VIOLATION) then return False; end if;
       end loop;
       Buffer (1 .. Name'Length + Renamed'Length) := Name & Renamed;
-      if not Check (Rename_Request (grantRef, Name'Length, Renamed'Length),
+      if not Check (Rename_Request (Name'Length, Renamed'Length),
                     REPLY_SHARING_VIOLATION) or else
-        not Check (Read_At_Request (A, grantRef, Text'Length, 0), REPLY_OK, Text'Length)
+        not Check (Read_At_Request (A, Text'Length, 0), REPLY_OK, Text'Length)
         or else Buffer (Text'Range) /= Text or else
         not Check (Flush_Request (A))
       then return False; end if;
@@ -745,7 +680,7 @@ procedure main is
          Label : Unsigned_32 := REPLY_OK) return Boolean is
       begin
          Response := Request;
-         Response.tag := capCall (FS_Service, Response, CuBit.Messages.Wait_Forever);
+         Response.tag := FS_Call (Response);
          if Response.tag.label /= Label or else
            (Count /= Unsigned_64'Last and then Response.words (0) /= Count)
          then
@@ -761,7 +696,7 @@ procedure main is
         return Boolean is
       begin
          Buffer (Name'Range) := Name;
-         if not Check (Open_Request (grantRef, Name'Length, Options)) then
+         if not Check (Open_Request (Name'Length, Options)) then
             Handle := INVALID_FILE_HANDLE;
             return False;
          end if;
@@ -773,37 +708,37 @@ procedure main is
         not Open (OPEN_READ_WRITE, B)
       then return False; end if;
       Buffer (Text'Range) := Text;
-      if not Check (Write_At_Request (A, grantRef, Text'Length, 0), Text'Length)
+      if not Check (Write_At_Request (A, Text'Length, 0), Text'Length)
       then return False; end if;
       Buffer := [others => '?'];
       --  B was opened before A grew the file: size and block mapping must be live.
-      if not Check (Read_At_Request (B, grantRef, Text'Length, 0), Text'Length)
+      if not Check (Read_At_Request (B, Text'Length, 0), Text'Length)
         or else Buffer (Text'Range) /= Text
       then return False; end if;
       if not Check (Seek_Request (A, 3, From_Start), 3) or else
         not Check (Seek_Request (B, 5, From_Start), 5)
       then return False; end if;
       Buffer (Text'Range) := Text;
-      if not Check (Write_At_Request (B, grantRef, Text'Length, PAGE_SIZE),
+      if not Check (Write_At_Request (B, Text'Length, PAGE_SIZE),
                     Text'Length) or else
         not Check (Seek_Request (A, 0, From_Current), 3) or else
         not Check (Seek_Request (B, 0, From_Current), 5)
       then return False; end if;
       Buffer := [others => '?'];
-      if not Check (Read_At_Request (A, grantRef, Text'Length, PAGE_SIZE),
+      if not Check (Read_At_Request (A, Text'Length, PAGE_SIZE),
                     Text'Length) or else Buffer (Text'Range) /= Text or else
-        not Check (Read_At_Request (A, grantRef, Text'Length, 0), Text'Length)
+        not Check (Read_At_Request (A, Text'Length, 0), Text'Length)
         or else Buffer (Text'Range) /= Text
       then return False; end if;
       --  A rejected zero-progress write must not synthesize a larger file.
       --  256 TiB lies beyond the triple-indirect extent of every block size.
-      if not Check (Write_At_Request (A, grantRef, 1, 16#1_0000_0000_0000#),
+      if not Check (Write_At_Request (A, 1, 16#1_0000_0000_0000#),
                     0, REPLY_FILE_RANGE_UNSUPPORTED) or else
         not Check (Seek_Request (B, 0, From_End), PAGE_SIZE + Text'Length) or else
         not Check (Seek_Request (A, 0, From_End), PAGE_SIZE + Text'Length)
       then return False; end if;
       if not Open (OPEN_READ_ONLY, C) or else
-        not Check (Write_At_Request (C, grantRef, 1, 0), 0, REPLY_ACCESS_DENIED)
+        not Check (Write_At_Request (C, 1, 0), 0, REPLY_ACCESS_DENIED)
         or else not Check (Resize_Request (C, 7), 0, REPLY_ACCESS_DENIED)
         or else not Check (Close_Request (C))
       then return False; end if;
@@ -814,13 +749,13 @@ procedure main is
         not Check (Resize_Request (A, 7), 0) or else
         not Check (Seek_Request (A, 0, From_Current), 3) or else
         not Check (Seek_Request (B, 0, From_Current), 5) or else
-        not Check (Read_At_Request (B, grantRef, 1, 7), 0) or else
+        not Check (Read_At_Request (B, 1, 7), 0) or else
         not Check (Resize_Request (B, 1025), 0) or else
         not Check (Seek_Request (A, 0, From_Current), 3) or else
         not Check (Seek_Request (B, 0, From_Current), 5)
       then return False; end if;
       Buffer := [others => '?'];
-      if not Check (Read_At_Request (A, grantRef, 1025, 0), 1025) or else
+      if not Check (Read_At_Request (A, 1025, 0), 1025) or else
         Buffer (1 .. 7) /= Text (1 .. 7)
       then return False; end if;
       for I in 8 .. 1025 loop
@@ -845,16 +780,16 @@ procedure main is
          Double_Offset : constant Unsigned_64 := 16#0100_0000#;
       begin
          Buffer (Text'Range) := Text;
-         if not Check (Write_At_Request (A, grantRef, Text'Length, Double_Offset),
+         if not Check (Write_At_Request (A, Text'Length, Double_Offset),
                        Text'Length) or else
-           not Check (Read_At_Request (B, grantRef, Text'Length, Double_Offset),
+           not Check (Read_At_Request (B, Text'Length, Double_Offset),
                        Text'Length) or else Buffer (Text'Range) /= Text or else
            not Check (Resize_Request (B, Double_Offset + 7), 0) or else
            not Check (Seek_Request (A, 0, From_End), Double_Offset + 7) or else
            not Check (Resize_Request (A, Double_Offset + 1025), 0)
          then return False; end if;
          Buffer := [others => '?'];
-         if not Check (Read_At_Request (B, grantRef, 1025, Double_Offset), 1025)
+         if not Check (Read_At_Request (B, 1025, Double_Offset), 1025)
            or else Buffer (1 .. 7) /= Text (1 .. 7)
          then return False; end if;
          for I in 8 .. 1025 loop
@@ -872,16 +807,16 @@ procedure main is
          Previous_Size : constant Unsigned_64 := 16#0100_0000# + 1025;
       begin
          Buffer (Text'Range) := Text;
-         if not Check (Write_At_Request (A, grantRef, Text'Length, Triple_Offset),
+         if not Check (Write_At_Request (A, Text'Length, Triple_Offset),
                        Text'Length) or else
-           not Check (Read_At_Request (B, grantRef, Text'Length, Triple_Offset),
+           not Check (Read_At_Request (B, Text'Length, Triple_Offset),
                        Text'Length) or else Buffer (Text'Range) /= Text or else
            not Check (Resize_Request (B, Triple_Offset + 7), 0) or else
            not Check (Seek_Request (A, 0, From_End), Triple_Offset + 7) or else
            not Check (Resize_Request (A, Triple_Offset + 1025), 0)
          then return False; end if;
          Buffer := [others => '?'];
-         if not Check (Read_At_Request (B, grantRef, 1025, Triple_Offset), 1025)
+         if not Check (Read_At_Request (B, 1025, Triple_Offset), 1025)
            or else Buffer (1 .. 7) /= Text (1 .. 7)
          then return False; end if;
          for I in 8 .. 1025 loop
@@ -889,27 +824,27 @@ procedure main is
          end loop;
          if not Check (Resize_Request (B, Previous_Size), 0) or else
            not Check (Seek_Request (A, 0, From_End), Previous_Size) or else
-           not Check (Read_At_Request (A, grantRef, 1, Triple_Offset), 0) or else
+           not Check (Read_At_Request (A, 1, Triple_Offset), 0) or else
            not Check (Flush_Request (A), 0)
          then return False; end if;
          debugPrint ("FILE-TRIPLE-RESIZE-CHECK: PASS" & LF);
       end;
       --  Truncation through a third handle invalidates every old block mapping.
       if not Open (OPEN_READ_WRITE or OPEN_TRUNCATE, C) or else
-        not Check (Read_At_Request (A, grantRef, 1, 0), 0) or else
+        not Check (Read_At_Request (A, 1, 0), 0) or else
         not Check (Seek_Request (B, 0, From_End), 0) or else
         not Check (Close_Request (A))
       then return False; end if;
       Buffer (Text'Range) := Text;
-      if not Check (Write_At_Request (B, grantRef, Text'Length, 0), Text'Length)
+      if not Check (Write_At_Request (B, Text'Length, 0), Text'Length)
       then return False; end if;
       Buffer := [others => '?'];
-      if not Check (Read_At_Request (C, grantRef, Text'Length, 0), Text'Length)
+      if not Check (Read_At_Request (C, Text'Length, 0), Text'Length)
         or else Buffer (Text'Range) /= Text or else
         not Check (Close_Request (B)) or else not Check (Close_Request (C))
       then return False; end if;
       if not Open (OPEN_READ_ONLY, A) or else
-        not Check (Read_At_Request (A, grantRef, Text'Length, 0), Text'Length)
+        not Check (Read_At_Request (A, Text'Length, 0), Text'Length)
         or else Buffer (Text'Range) /= Text or else not Check (Close_Request (A))
       then return False; end if;
       debugPrint ("FILE-COHERENCE-CHECK: PASS" & LF);
@@ -924,7 +859,6 @@ procedure main is
       Handle : File_Handle;
       Response : Message;
       Bad : Message;
-      Stale : CuBit.Memory_Grants.Grant_Reference := grantRef;
 
       function Check
         (Request : Message; Label : Unsigned_32 := REPLY_OK;
@@ -932,7 +866,7 @@ procedure main is
       is
       begin
          Response := Request;
-         Response.tag := capCall (FS_Service, Response, CuBit.Messages.Wait_Forever);
+         Response.tag := FS_Call (Response);
          if Response.tag.label /= Label or else
            (Count /= Unsigned_64'Last and then Response.words (0) /= Count)
          then
@@ -945,27 +879,35 @@ procedure main is
          return True;
       end Check;
 
+      function Check_Raw
+        (Request : Message; Label : Unsigned_32; Count : Unsigned_64) return Boolean is
+      begin
+         Response := Request;
+         Response.tag := capCall (FS_Service, Response, CuBit.Messages.Wait_Forever);
+         return Response.tag.label = Label and then Response.words (0) = Count;
+      end Check_Raw;
+
       function Cursor_Unchanged return Boolean is
         (Check (Seek_Request (Handle, 0, From_Current), REPLY_OK, 3));
    begin
       Buffer (Test_Path'Range) := Test_Path;
       if not Check (Open_Request
-        (grantRef, Test_Path'Length,
+        (Test_Path'Length,
          OPEN_READ_WRITE or OPEN_CREATE or OPEN_EXCLUSIVE))
       then return False; end if;
       Handle := File_Handle (Response.words (0));
       Buffer (PAYLOAD'Range) := PAYLOAD;
-      if not Check (Write_Request (Handle, grantRef, PAYLOAD'Length),
+      if not Check (Write_Request (Handle, PAYLOAD'Length),
                     REPLY_OK, PAYLOAD'Length) or else
         not Check (Seek_Request (Handle, 3, From_Start), REPLY_OK, 3)
       then return False; end if;
 
       Buffer (Second'Range) := Second;
-      if not Check (Write_At_Request (Handle, grantRef, Second'Length, 64),
+      if not Check (Write_At_Request (Handle, Second'Length, 64),
                     REPLY_OK, Second'Length) or else not Cursor_Unchanged
       then return False; end if;
       Buffer := [others => '?'];
-      if not Check (Read_At_Request (Handle, grantRef, Second'Length, 64),
+      if not Check (Read_At_Request (Handle, Second'Length, 64),
                     REPLY_OK, Second'Length) or else
         Buffer (Second'Range) /= Second or else not Cursor_Unchanged
       then return False; end if;
@@ -974,55 +916,50 @@ procedure main is
       --  untouched buffer tail, and no modification of the seek cursor.
       Buffer := [others => '?'];
       if not Check (Read_At_Request
-        (Handle, grantRef, 10, 64 + Second'Length - 2), REPLY_OK, 2) or else
+        (Handle, 10, 64 + Second'Length - 2), REPLY_OK, 2) or else
         Buffer (1 .. 2) /= Second (Second'Last - 1 .. Second'Last) or else
         Buffer (3 .. 10) /= "????????" or else not Cursor_Unchanged or else
         not Check (Read_At_Request
-          (Handle, grantRef, 1, 64 + Second'Length), REPLY_OK, 0)
+          (Handle, 1, 64 + Second'Length), REPLY_OK, 0)
       then return False; end if;
 
       --  Repeated acquisitions must be returned; payload contains no header.
       for I in 1 .. 128 loop
          Buffer := [others => '?'];
-         if not Check (Read_At_Request (Handle, grantRef, PAYLOAD'Length, 0),
+         if not Check (Read_At_Request (Handle, PAYLOAD'Length, 0),
                        REPLY_OK, PAYLOAD'Length) or else
            Buffer (PAYLOAD'Range) /= PAYLOAD
          then return False; end if;
       end loop;
       if not Cursor_Unchanged or else
-        not Check (Read_Request (Handle, grantRef, 3), REPLY_OK, 3) or else
+        not Check (Read_Request (Handle, 3), REPLY_OK, 3) or else
         Buffer (1 .. 3) /= PAYLOAD (4 .. 6) or else
         not Check (Seek_Request (Handle, 3, From_Start), REPLY_OK, 3)
       then return False; end if;
 
-      Stale.generation := (if Stale.generation = 1 then 2
-                           else Stale.generation - 1);
-      if not Check (Read_At_Request (Handle, Stale, 1, 0),
-                    REPLY_ACCESS_DENIED, 0) or else
-        not Check (Write_At_Request (Handle, Stale, 1, 0),
+      if not Check_Raw (Read_At_Request (Handle, 1, 0),
+                        REPLY_ACCESS_DENIED, 0) or else
+        not Check_Raw (Write_At_Request (Handle, 1, 0),
+                       REPLY_ACCESS_DENIED, 0) or else
+        not Check (Read_At_Request (Handle, PAGE_SIZE + 1, 0),
                    REPLY_ACCESS_DENIED, 0) or else
-        not Check (Read_At_Request (Handle, grantRef, PAGE_SIZE + 1, 0),
-                   REPLY_ACCESS_DENIED, 0) or else
-        not Check (Write_At_Request (Handle, grantRef, PAGE_SIZE + 1, 0),
+        not Check (Write_At_Request (Handle, PAGE_SIZE + 1, 0),
                    REPLY_ACCESS_DENIED, 0)
       then return False; end if;
       if not Check (Read_At_Request
-          (Handle, grantRef, 1, Unsigned_64'Last), REPLY_OUT_OF_RANGE, 0) or else
+          (Handle, 1, Unsigned_64'Last), REPLY_OUT_OF_RANGE, 0) or else
         not Check (Write_At_Request
-          (Handle, grantRef, 1, Unsigned_64'Last), REPLY_OUT_OF_RANGE, 0) or else
+          (Handle, 1, Unsigned_64'Last), REPLY_OUT_OF_RANGE, 0) or else
         not Check (Read_At_Request
-          (Handle, grantRef, 0, Unsigned_64'Last), REPLY_OK, 0) or else
+          (Handle, 0, Unsigned_64'Last), REPLY_OK, 0) or else
         not Check (Write_At_Request
-          (Handle, grantRef, 0, Unsigned_64'Last), REPLY_OK, 0)
+          (Handle, 0, Unsigned_64'Last), REPLY_OK, 0)
       then return False; end if;
 
-      Bad := Read_At_Request (Handle, grantRef, 1, 0);
-      Bad.words (1) := 0; -- generation zero
+      Bad := Read_At_Request (Handle, 1, 0);
+      Bad.words (1) := 1;
       if not Check (Bad, REPLY_ERR, 0) then return False; end if;
-      Bad.words (1) := CuBit.Grant_References.Wire_Field_Base +
-        CuBit.Grant_References.Maximum_Slot + 1;
-      if not Check (Bad, REPLY_ERR, 0) then return False; end if;
-      Bad := Write_At_Request (Handle, grantRef, 1, 0);
+      Bad := Write_At_Request (Handle, 1, 0);
       Bad.tag.length := 3;
       if not Check (Bad, REPLY_ERR, 0) then return False; end if;
       Bad.tag.length := 4;
@@ -1033,69 +970,55 @@ procedure main is
       if not Check (Bad, REPLY_ERR, 0) or else not Cursor_Unchanged
       then return False; end if;
 
+      --  Reading a file writes the destination loan; writing a file only
+      --  reads the source loan. Offering a read-only handle to Read_At must
+      --  fail, while Write_At succeeds.
       declare
-         Read_Only_Loan : CuBit.Memory_Grants.Grant_Reference;
-         Granted, Released : Boolean;
-         Correct : Boolean;
+         M_Read : Message := Read_At_Request (Handle, 1, 0);
+         M_Write : Message := Write_At_Request (Handle, PAYLOAD'Length, 0);
+         T_Read, T_Write : MessageTag;
       begin
-         CuBit.Memory_Grants.Create_Via_Capability
-           (FS_Service, To_Address (Integer_Address (aligned)), 1, False,
-            Read_Only_Loan, Granted);
-         if not Granted then return False; end if;
          Buffer (PAYLOAD'Range) := PAYLOAD;
-         --  Reading a file writes the destination grant; writing a file only
-         --  reads the source grant. The new wire encoding must preserve this.
-         Correct := Check (Read_At_Request (Handle, Read_Only_Loan, 1, 0),
-                           REPLY_ACCESS_DENIED, 0) and then
-           Check (Write_At_Request (Handle, Read_Only_Loan, PAYLOAD'Length, 0),
-                  REPLY_OK, PAYLOAD'Length);
-         CuBit.Memory_Grants.Revoke (Read_Only_Loan, Released);
-         if not Correct or else not Released then return False; end if;
+         T_Read := CuBit.Memory_Loans.Call_Lending
+           (FS_Service, M_Read, fsLoan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
+         T_Write := CuBit.Memory_Loans.Call_Lending
+           (FS_Service, M_Write, fsLoan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
+         if T_Read.label /= REPLY_ACCESS_DENIED or else M_Read.words (0) /= 0 or else
+           T_Write.label /= REPLY_OK or else M_Write.words (0) /= PAYLOAD'Length
+         then return False; end if;
       end;
 
-      declare
-         Completion : aliased CompletionEntry := NULL_COMPLETION;
-         Token : constant Unsigned_64 := 16#504F_5349#;
-      begin
-         Buffer := [others => '?'];
-         if not capSubmit
-           (FS_Service,
-            Read_At_Request (Handle, grantRef, Second'Length, 64), Token)
-         then return False; end if;
-         --  Do not touch the accepted request's buffer until completion.
-         if waitCompletion (Completion'Address, 1, 1) /= 1 or else
-           Completion.status /= COMPLETION_OK or else Completion.token /= Token or else
-           Completion.msg.tag.label /= REPLY_OK or else
-           Completion.msg.words (0) /= Second'Length or else
-           Buffer (Second'Range) /= Second or else not Cursor_Unchanged
-         then return False; end if;
-      end;
+      Buffer := [others => '?'];
+      if not Check (Read_At_Request (Handle, Second'Length, 64),
+                    REPLY_OK, Second'Length) or else
+        Buffer (Second'Range) /= Second or else not Cursor_Unchanged
+      then return False; end if;
 
       --  Rejected writes must not have changed the original data.
-      if not Check (Read_At_Request (Handle, grantRef, PAYLOAD'Length, 0),
+      if not Check (Read_At_Request (Handle, PAYLOAD'Length, 0),
                     REPLY_OK, PAYLOAD'Length) or else
         Buffer (PAYLOAD'Range) /= PAYLOAD or else
         not Check (Close_Request (Handle)) or else
-        not Check (Read_At_Request (Handle, grantRef, 1, 0), REPLY_ERR, 0) or else
-        not Check (Write_At_Request (Handle, grantRef, 1, 0), REPLY_ERR, 0)
+        not Check (Read_At_Request (Handle, 1, 0), REPLY_ERR, 0) or else
+        not Check (Write_At_Request (Handle, 1, 0), REPLY_ERR, 0)
       then return False; end if;
 
       Buffer (Test_Path'Range) := Test_Path;
-      if not Check (Open_Request (grantRef, Test_Path'Length, OPEN_READ_ONLY))
+      if not Check (Open_Request (Test_Path'Length, OPEN_READ_ONLY))
       then return False; end if;
       Handle := File_Handle (Response.words (0));
-      if not Check (Write_At_Request (Handle, grantRef, 0, 0),
+      if not Check (Write_At_Request (Handle, 0, 0),
                     REPLY_ACCESS_DENIED, 0) or else
-        not Check (Write_At_Request (Handle, grantRef, 1, 0),
+        not Check (Write_At_Request (Handle, 1, 0),
                    REPLY_ACCESS_DENIED, 0) or else not Check (Close_Request (Handle))
       then return False; end if;
       Buffer (Test_Path'Range) := Test_Path;
-      if not Check (Open_Request (grantRef, Test_Path'Length, OPEN_WRITE_ONLY))
+      if not Check (Open_Request (Test_Path'Length, OPEN_WRITE_ONLY))
       then return False; end if;
       Handle := File_Handle (Response.words (0));
-      if not Check (Read_At_Request (Handle, grantRef, 0, 0),
+      if not Check (Read_At_Request (Handle, 0, 0),
                     REPLY_ACCESS_DENIED, 0) or else
-        not Check (Read_At_Request (Handle, grantRef, 1, 0),
+        not Check (Read_At_Request (Handle, 1, 0),
                    REPLY_ACCESS_DENIED, 0) or else not Check (Close_Request (Handle))
       then return False; end if;
       debugPrint ("POSITIONED-IO-CHECK: PASS" & LF);
@@ -1106,13 +1029,6 @@ procedure main is
       msg       : Message := NULL_MESSAGE;
       handle    : File_Handle;
       staleTag  : MessageTag;
-      staleGeneration : constant Unsigned_64 :=
-        (if grantRef.generation > 1 then grantRef.generation - 1
-         else grantRef.generation + 1);
-      staleRef : constant CuBit.Memory_Grants.Grant_Reference :=
-        (slot       => grantRef.slot,
-         generation =>
-           CuBit.Memory_Grants.Grant_Generation (staleGeneration));
 
       function directoryContainsExpectedFiles return Boolean is
          directoryPath : constant String := "@nvme:0/";
@@ -1145,16 +1061,16 @@ procedure main is
             pathBuffer := directoryPath;
          end;
 
-         msg := Open_Request (grantRef, directoryPath'Length);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Open_Request (directoryPath'Length);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_WRONG_OBJECT_TYPE then
             debugPrint
               ("STORAGE-CHECK: directory accepted as file handle" & LF);
             return False;
          end if;
 
-         msg := Open_Directory_Request (grantRef, directoryPath'Length);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Open_Directory_Request (directoryPath'Length);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK then
             debugPrint ("STORAGE-CHECK: directory open failed" & LF);
             return False;
@@ -1162,8 +1078,8 @@ procedure main is
          directory := Directory_Handle (msg.words (0));
 
          loop
-            msg := Read_Directory_Page_Request (directory, grantRef);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg := Read_Directory_Page_Request (directory);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_OK then
                debugPrint ("STORAGE-CHECK: directory page failed" & LF);
                return False;
@@ -1208,7 +1124,7 @@ procedure main is
          end loop;
 
          msg := Close_Directory_Request (directory);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg.tag := FS_Call (msg);
          return msg.tag.label = REPLY_OK and foundConfig and foundCreated;
       end directoryContainsExpectedFiles;
 
@@ -1233,37 +1149,36 @@ procedure main is
          is
          begin
             Put_Name (name);
-            return Open_Child_Directory_Request
-              (parent, grantRef, name'Length);
+            return Open_Child_Directory_Request (parent, name'Length);
          end Child_Request;
 
          function Reject_Name (name : String) return Boolean is
          begin
             msg := Child_Request (root, name);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := FS_Call (msg);
             return msg.tag.label /= REPLY_OK;
          end Reject_Name;
       begin
          Put_Name ("@nvme:0/");
-         msg := Open_Directory_Request (grantRef, 8);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Open_Directory_Request (8);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK then
             return False;
          end if;
          root := Directory_Handle (msg.words (0));
-         msg := Read_Directory_Page_Request (root, grantRef);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Read_Directory_Page_Request (root);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK then
             return False;
          end if;
          firstResume := resumeToken;
          msg := Rewind_Directory_Request (root);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK then
             return False;
          end if;
-         msg := Read_Directory_Page_Request (root, grantRef);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Read_Directory_Page_Request (root);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK or else resumeToken /= firstResume then
             return False;
          end if;
@@ -1281,24 +1196,23 @@ procedure main is
          end if;
          msg := Child_Request (root, "lost+found");
          msg.words (1) := 0;
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_ERR then
             return False;
          end if;
          msg := Child_Request (root, "lost+found");
          msg.words (1) := 256;
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_ERR then
             return False;
          end if;
          msg := Child_Request (root, "lost+found");
-         msg.words (3) := staleGeneration;
          msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
          if msg.tag.label /= REPLY_ACCESS_DENIED then
             return False;
          end if;
-         msg := Read_Request (File_Handle (root), grantRef, 1);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Read_Request (File_Handle (root), 1);
+         msg.tag := FS_Call (msg);
          if msg.tag.label = REPLY_OK then
             return False;
          end if;
@@ -1306,23 +1220,23 @@ procedure main is
          --  Repeated visits must release slots and reject stale generations.
          for visit in 1 .. 64 loop
             msg := Child_Request (root, "lost+found");
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_OK then
                return False;
             end if;
             child := Directory_Handle (msg.words (0));
-            msg := Read_Directory_Page_Request (child, grantRef);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg := Read_Directory_Page_Request (child);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_OK then
                return False;
             end if;
             msg := Close_Directory_Request (child);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_OK then
                return False;
             end if;
             msg := Child_Request (root, "lost+found");
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_OK then
                return False;
             end if;
@@ -1331,23 +1245,23 @@ procedure main is
                return False;
             end if;
             msg := Rewind_Directory_Request (child);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_WRONG_OBJECT_TYPE then
                return False;
             end if;
             msg := Child_Request (child, "lost+found");
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_WRONG_OBJECT_TYPE then
                return False;
             end if;
             msg := Close_Directory_Request (reopened);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_OK then
                return False;
             end if;
          end loop;
          msg := Close_Directory_Request (root);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK then
             return False;
          end if;
@@ -1367,8 +1281,8 @@ procedure main is
             pathBuffer := corruptPath;
          end;
 
-         msg := Open_Directory_Request (grantRef, corruptPath'Length);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Open_Directory_Request (corruptPath'Length);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK then
             --  The adversarial fixture is installed only by the focused
             --  headless test. Its absence is not a storage failure.
@@ -1382,17 +1296,17 @@ procedure main is
          begin
             nameBuffer := "child";
          end;
-         msg := Open_Child_Directory_Request (directory, grantRef, 5);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Open_Child_Directory_Request (directory, 5);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_MALFORMED_FILESYSTEM then
             debugPrint ("STORAGE-CHECK: malformed child lookup misreported" & LF);
             return False;
          end if;
 
-         msg := Read_Directory_Page_Request (directory, grantRef);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Read_Directory_Page_Request (directory);
+         msg.tag := FS_Call (msg);
          closeMessage := Close_Directory_Request (directory);
-         closeMessage.tag := capCall (FS_Service, closeMessage, CuBit.Messages.Wait_Forever);
+         closeMessage.tag := FS_Call (closeMessage);
          if msg.tag.label /= REPLY_MALFORMED_FILESYSTEM or else
            closeMessage.tag.label /= REPLY_OK
          then
@@ -1409,8 +1323,8 @@ procedure main is
                  with Import, Address => To_Address (Integer_Address (aligned));
             begin
                view := oldPath & newPath;
-               msg := Rename_Request (grantRef, oldPath'Length, newPath'Length);
-               msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+               msg := Rename_Request (oldPath'Length, newPath'Length);
+               msg.tag := FS_Call (msg);
                if msg.tag.label /= expected then
                   debugPrint ("STORAGE-CHECK: metadata rename " & parent &
                     " expected" & expected'Image & " got" & msg.tag.label'Image & LF);
@@ -1457,8 +1371,8 @@ procedure main is
            (before, after : String; expected : Unsigned_32) return Boolean is
          begin
             Put (before & after);
-            msg := Rename_Request (grantRef, before'Length, after'Length);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg := Rename_Request (before'Length, after'Length);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= expected then
                debugPrint ("RENAME-CHECK: unexpected reply for " & before &
                  " -> " & after & ":" & Unsigned_32'Image (msg.tag.label) & LF);
@@ -1474,25 +1388,25 @@ procedure main is
               with Import, Address => To_Address (Integer_Address (aligned));
          begin
             Put (name);
-            msg := Open_Request (grantRef, name'Length);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg := Open_Request (name'Length);
+            msg.tag := FS_Call (msg);
             if msg.tag.label /= REPLY_OK then
                return False;
             end if;
             file := File_Handle (msg.words (0));
-            msg := Read_Request (file, grantRef, PAYLOAD'Length);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg := Read_Request (file, PAYLOAD'Length);
+            msg.tag := FS_Call (msg);
             good := msg.tag.label = REPLY_OK and then
               msg.words (0) = PAYLOAD'Length and then bytes = PAYLOAD;
             msg := Close_Request (file);
-            msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := FS_Call (msg);
             return good and then msg.tag.label = REPLY_OK;
          end Has_Payload;
       begin
          Put (CREATE_PATH);
          msg := Open_Request
-           (grantRef, CREATE_PATH'Length, OPEN_READ_WRITE or OPEN_CREATE or OPEN_EXCLUSIVE);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+           (CREATE_PATH'Length, OPEN_READ_WRITE or OPEN_CREATE or OPEN_EXCLUSIVE);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_ALREADY_EXISTS or else not Has_Payload (CREATE_PATH) then
             debugPrint ("STORAGE-CHECK: exclusive create reused existing file" & LF);
             return False;
@@ -1523,27 +1437,27 @@ procedure main is
          --  the entire relative path as a root directory entry name.
          Put (nested);
          msg := Open_Request
-           (grantRef, nested'Length, OPEN_READ_WRITE or OPEN_CREATE or OPEN_EXCLUSIVE);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+           (nested'Length, OPEN_READ_WRITE or OPEN_CREATE or OPEN_EXCLUSIVE);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK then
             return False;
          end if;
          handle := File_Handle (msg.words (0));
          Put (PAYLOAD);
-         msg := Write_Request (handle, grantRef, PAYLOAD'Length);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Write_Request (handle, PAYLOAD'Length);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK or else
            not Rename_Is (nested, nestedAfter, REPLY_OK)
          then
             return False;
          end if;
          msg := Seek_Request (handle, 0, From_Start);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK then
             return False;
          end if;
-         msg := Read_Request (handle, grantRef, PAYLOAD'Length);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg := Read_Request (handle, PAYLOAD'Length);
+         msg.tag := FS_Call (msg);
          declare
             bytes : String (PAYLOAD'Range)
               with Import, Address => To_Address (Integer_Address (aligned));
@@ -1553,7 +1467,7 @@ procedure main is
             end if;
          end;
          msg := Close_Request (handle);
-         msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+         msg.tag := FS_Call (msg);
          if msg.tag.label /= REPLY_OK or else not Has_Payload (nestedAfter) then
             return False;
          end if;
@@ -1582,19 +1496,19 @@ procedure main is
          pathBuffer := PATH;
       end;
 
-      --  The filesystem must independently reject a stale, nonzero
-      --  generation even when the slot and path bytes are otherwise valid.
-      msg := Open_Request (staleRef, PATH'Length);
+      --  The filesystem must independently reject an OP_OPEN without a lent
+      --  CAP_MEMORY handle.
+      msg := Open_Request (PATH'Length);
       staleTag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
       if staleTag.label = REPLY_OK then
-         debugPrint ("STORAGE-CHECK: stale grant accepted by FS" & LF);
+         debugPrint ("STORAGE-CHECK: missing loan accepted by FS" & LF);
          return False;
       end if;
 
       --  Unknown flags must not silently alter the authority installed on a
       --  returned handle.
-      msg := Open_Request (grantRef, PATH'Length, Open_Options (4));
-      staleTag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Open_Request (PATH'Length, Open_Options (4));
+      staleTag := FS_Call (msg);
       if staleTag.label = REPLY_OK then
          debugPrint ("STORAGE-CHECK: invalid open options accepted" & LF);
          return False;
@@ -1603,9 +1517,8 @@ procedure main is
       --  Exercise the distinct read-write mode against a sparse scratch file.
       --  Its first write must allocate outside a full block group in the
       --  headless fixture.
-      msg := Open_Request
-        (grantRef, PATH'Length, OPEN_READ_WRITE);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Open_Request (PATH'Length, OPEN_READ_WRITE);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          debugPrint ("STORAGE-CHECK: read-write open failed" & LF);
          return False;
@@ -1619,8 +1532,8 @@ procedure main is
          payloadBuffer := PAYLOAD;
       end;
 
-      msg := Write_Request (handle, grantRef, PAYLOAD'Length);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Write_Request (handle, PAYLOAD'Length);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK or else msg.words (0) /= PAYLOAD'Length then
          debugPrint
            ("STORAGE-CHECK: write failed label=" &
@@ -1631,7 +1544,7 @@ procedure main is
 
       --  A flush must acknowledge the real NVMe barrier, not close() or RAM.
       msg := Flush_Request (handle);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK or else msg.tag.length /= 1 or else
         msg.words (0) /= 0
       then
@@ -1640,7 +1553,7 @@ procedure main is
       end if;
       msg := Flush_Request (handle);
       msg.tag.length := 0;
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_ERR then
          debugPrint ("STORAGE-FLUSH-CHECK: malformed request accepted" & LF);
          return False;
@@ -1650,14 +1563,14 @@ procedure main is
       --  A range the writer cannot represent must be reported as such,
       --  never as a successful zero-byte write.
       msg := Seek_Request (handle, 16#1_0000_0000_0000#, From_Start);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          debugPrint ("STORAGE-CHECK: large seek failed" & LF);
          return False;
       end if;
 
-      msg := Write_Request (handle, grantRef, 1);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Write_Request (handle, 1);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_FILE_RANGE_UNSUPPORTED or else
          msg.words (0) /= 0
       then
@@ -1667,14 +1580,14 @@ procedure main is
       end if;
 
       msg := Seek_Request (handle, 0, From_Start);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          debugPrint ("STORAGE-CHECK: read-write seek failed" & LF);
          return False;
       end if;
 
-      msg := Read_Request (handle, grantRef, PAYLOAD'Length);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Read_Request (handle, PAYLOAD'Length);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK or else msg.words (0) /= PAYLOAD'Length then
          debugPrint ("STORAGE-CHECK: read-write handle lost read access" & LF);
          return False;
@@ -1691,14 +1604,14 @@ procedure main is
       end;
 
       msg := Close_Request (handle);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          debugPrint ("STORAGE-CHECK: close failed" & LF);
          return False;
       end if;
 
       msg := Flush_Request (handle);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_ERR then
          debugPrint ("STORAGE-FLUSH-CHECK: stale handle accepted" & LF);
          return False;
@@ -1706,8 +1619,8 @@ procedure main is
 
       --  The just-closed handle must remain invalid even though the next open
       --  is likely to reuse the same table slot.
-      msg := Read_Request (handle, grantRef, 1);
-      staleTag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Read_Request (handle, 1);
+      staleTag := FS_Call (msg);
       if staleTag.label = REPLY_OK then
          debugPrint ("STORAGE-CHECK: stale handle accepted" & LF);
          return False;
@@ -1720,8 +1633,8 @@ procedure main is
          pathBuffer := PATH;
       end;
 
-      msg := Open_Request (grantRef, PATH'Length);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Open_Request (PATH'Length);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          debugPrint ("STORAGE-CHECK: reopen failed" & LF);
          return False;
@@ -1731,24 +1644,24 @@ procedure main is
       --  A read-only handle may flush (fsync of an O_RDONLY descriptor, as
       --  Linux): a flush writes back and commits, it changes no data.
       msg := Flush_Request (handle);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          debugPrint ("STORAGE-FLUSH-CHECK: read-only handle refused" & LF);
          return False;
       end if;
       debugPrint ("STORAGE-FLUSH-CHECK: PASS" & LF);
 
-      --  One page was granted.  The service must not trust the protocol's
-      --  requested count as if the entire 16 MiB aperture slot were mapped.
-      msg := Read_Request (handle, grantRef, PAGE_SIZE + 1);
-      staleTag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      --  One page was lent.  The service must not trust the protocol's
+      --  requested count beyond the offered CAP_MEMORY object size.
+      msg := Read_Request (handle, PAGE_SIZE + 1);
+      staleTag := FS_Call (msg);
       if staleTag.label = REPLY_OK then
          debugPrint ("STORAGE-CHECK: oversized grant range accepted" & LF);
          return False;
       end if;
 
-      msg := Read_Request (handle, grantRef, PAYLOAD'Length);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Read_Request (handle, PAYLOAD'Length);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK or else msg.words (0) /= PAYLOAD'Length then
          debugPrint ("STORAGE-CHECK: read failed" & LF);
          return False;
@@ -1765,7 +1678,7 @@ procedure main is
       end;
 
       msg := Close_Request (handle);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          return False;
       end if;
@@ -1780,9 +1693,9 @@ procedure main is
       end;
 
       msg := Open_Request
-        (grantRef, CREATE_PATH'Length,
+        (CREATE_PATH'Length,
          OPEN_READ_WRITE or OPEN_CREATE);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          debugPrint ("STORAGE-CHECK: create failed" & LF);
          return False;
@@ -1796,21 +1709,21 @@ procedure main is
          payloadBuffer := PAYLOAD;
       end;
 
-      msg := Write_Request (handle, grantRef, PAYLOAD'Length);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Write_Request (handle, PAYLOAD'Length);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK or else msg.words (0) /= PAYLOAD'Length then
          debugPrint ("STORAGE-CHECK: created-file write failed" & LF);
          return False;
       end if;
 
       msg := Seek_Request (handle, 0, From_Start);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          return False;
       end if;
 
-      msg := Read_Request (handle, grantRef, PAYLOAD'Length);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg := Read_Request (handle, PAYLOAD'Length);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK or else msg.words (0) /= PAYLOAD'Length then
          debugPrint ("STORAGE-CHECK: created-file read failed" & LF);
          return False;
@@ -1827,7 +1740,7 @@ procedure main is
       end;
 
       msg := Close_Request (handle);
-      msg.tag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
+      msg.tag := FS_Call (msg);
       if msg.tag.label /= REPLY_OK then
          return False;
       end if;
@@ -1894,32 +1807,28 @@ procedure main is
       function Arm return Boolean is
          Accepted : Boolean;
       begin
-         Next_Wake_Token := Next_Wake_Token + 1;
-         FS.Arm_Wake (Session, Next_Wake_Token, Accepted);
+         FS.Arm_Wake (Session, Accepted);
          return Accepted;
       end Arm;
 
-      --  Wait in "the event loop" until the wake completes or Milliseconds
-      --  pass; Woken says how it completed.
+      --  Wait in "the event loop" until an answer arrives via the channel
+      --  notification waker or Milliseconds pass; Woken says answers wait.
       function Wake_Completes (Milliseconds : Unsigned_64; Woken : out Boolean) return Boolean is
          Deadline : constant Unsigned_64 := Deadline_After (Milliseconds);
-         Receipt : aliased CompletionEntry;
-         Consumed : Boolean;
       begin
          Woken := False;
          loop
-            while Poll_Completion (Receipt'Address) /= 0 loop
-               FS.Complete_Wake (Session, Receipt, Consumed, Woken);
-               if Consumed then
-                  return True;
-               end if;
-               debugPrint ("QUEUE-WAKE-CHECK: foreign completion" & LF);
-            end loop;
-            --  Other activity (a kernel notice) also wakes the wait: the
-            --  deadline is checked here too.
+            if FS.Answers_Waiting (Session) then
+               Woken := True;
+               return True;
+            end if;
             exit when Wait_For_Activity_Until (Deadline) /= Work_Available or else
               CuBit.Monotonic.Milliseconds >= Deadline;
          end loop;
+         if FS.Answers_Waiting (Session) then
+            Woken := True;
+            return True;
+         end if;
          return False;
       end Wake_Completes;
 
@@ -1931,12 +1840,12 @@ procedure main is
          Directory : Unsigned_64;
          Waited : FS.Wait_Result;
       begin
-         --  Nothing outstanding: the wake is held, not answered.
+         --  Nothing outstanding: activity wait reaches deadline without spurious answers.
          if not Arm or else Wake_Completes (SHORT_MS, Woken) then
             debugPrint ("QUEUE-WAKE-CHECK: idle wake answered" & LF);
             return False;
          end if;
-         --  An answer posted wakes it, without a call blocking anywhere.
+         --  An answer posted wakes the thread via the channel waker.
          Put ("@nvme:0/");
          FS.Submit (Session, (Operation => FQ.Queue_Open_Directory, Length => 8, others => <>), Tag);
          if Tag = 0 or else not Wake_Completes (PROMPT_MS, Woken) or else not Woken then
@@ -1949,7 +1858,7 @@ procedure main is
             return False;
          end if;
          Directory := Answer.Answer.Value;
-         --  Answers already waiting: a wake is answered at once.
+         --  Answers already waiting are seen immediately.
          FS.Submit (Session, (Operation => FQ.Queue_Close_Directory, Handle => Directory, others => <>), Tag);
          FS.Wait_Answer (Session, Deadline_After (PROMPT_MS), Waited);
          if Waited /= FS.Answer_Waiting or else not Arm or else
@@ -1962,14 +1871,10 @@ procedure main is
          if not Got or else Answer.Answer.Status /= REPLY_OK then
             return False;
          end if;
-         --  A blocking wait supersedes a held wake (answered), and its own
-         --  timeout leaves nothing that answers the next wake early.
-         if not Arm then
-            return False;
-         end if;
+         --  A blocking wait that times out leaves nothing waiting.
          FS.Wait_Answer (Session, Deadline_After (SHORT_MS), Waited);
-         if Waited /= FS.Deadline_Reached or else not Wake_Completes (PROMPT_MS, Woken) then
-            debugPrint ("QUEUE-WAKE-CHECK: supersede" & LF);
+         if Waited /= FS.Deadline_Reached then
+            debugPrint ("QUEUE-WAKE-CHECK: idle blocking wait" & LF);
             return False;
          end if;
          if not Arm or else Wake_Completes (SHORT_MS, Woken) then
@@ -2972,13 +2877,7 @@ procedure main is
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
-   raw := syscall (SYSCALL_SBRK, 2 * PAGE_SIZE);
-   if raw = Unsigned_64'Last then
-      debugPrint ("STORAGE-CHECK: buffer allocation failed" & LF);
-      return;
-   end if;
-
-   aligned := (raw + PAGE_SIZE - 1) and not (PAGE_SIZE - 1);
+   aligned := Unsigned_64 (To_Integer (Non_Owned_Buf'Address));
 
    if exerciseOwnedMemory then
       debugPrint ("OWNED-MEMORY-CHECK: PASS" & LF);
@@ -3019,18 +2918,13 @@ begin
    end loop;
    debugPrint ("GRANT-RECLAMATION-CHECK: PASS" & LF);
 
-   CuBit.Memory_Grants.Create_Via_Capability
-     (slot      => FS_Service,
-      localAddr => To_Address (Integer_Address (aligned)),
-      numPages  => 1,
-      readWrite => True,
-      reference => grantRef,
-      success   => grantOk);
+   CuBit.Memory_Loans.Create_Mapped (1, fsLoan, grantOk);
 
    if not grantOk then
       debugPrint ("STORAGE-CHECK: grant failed" & LF);
       return;
    end if;
+   aligned := Unsigned_64 (To_Integer (fsLoan.Base));
 
    if exerciseRAMVolume then
       debugPrint ("RAM-VOLUME-CHECK: PASS" & LF);
@@ -3066,7 +2960,7 @@ begin
       debugPrint ("STORAGE-CHECK: FAIL" & LF);
    end if;
 
-   CuBit.Memory_Grants.Revoke (grantRef, grantOk);
+   CuBit.Memory_Loans.Close (fsLoan);
    -- Exercise reaper cleanup rather than explicit release. These allocations
    -- have no outstanding grants; a separate test covers retained grant pins.
    declare

@@ -43,9 +43,9 @@ procedure Main is
    --  Independent reference: the layout read straight from the bytes with
    --  plain integer arithmetic, written from the format comment.
    ---------------------------------------------------------------------------
-   --  The last capability kind code the format defines (VM_Create, VMM-001),
+   --  The last capability kind code the format defines (Endpoint_Recv, IPC rev 2 E7),
    --  written down here, not read from CuBit.Startup_Tables.
-   Last_Kind_Code : constant := 19;
+   Last_Kind_Code : constant := 20;
    function Reference_Valid (Raw : Bytes) return Boolean is
       function U (Offset, Width : Natural) return Long_Long_Integer is
          Value : Long_Long_Integer := 0;
@@ -459,6 +459,7 @@ procedure Main is
 
    Self_Word         : constant Unsigned_64 := 16#1_0000_0000#;
    Self_Process_Word : constant Unsigned_64 := 16#1_0000_0001#;
+   Self_Recv_Word    : constant Unsigned_64 := 16#1_0000_0002#;
 
    --  The fixture manifest's declaration (its .cubit.startup section).
    function Fixture_Declaration return Table is
@@ -482,16 +483,17 @@ procedure Main is
       declare
          Source : Scripted;
       begin
-         Build_Startup (Source, Declared, Self_Word, Self_Process_Word, Built, Result);
+         Build_Startup (Source, Declared, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
          Check (Result = (Status => Ready, Index => 0, Why => Granted), "all granted");
-         Check (Built.Count = 7 and then Complete (Built) and then Follows (Declared, Built), "built table");
+         Check (Built.Count = 8 and then Complete (Built) and then Follows (Declared, Built), "built table");
          Check (Source.Minted = 5 and then Source.Reports = 5, "one mint and one report each");
          Check (Find (Built, To_Name (Self_Text)) = 6 and then Built.Entries (6).Handle = Self_Word,
                 "self entry");
          Check (Built.Entries (7).Handle = Self_Process_Word, "self-process entry");
+         Check (Built.Entries (8).Handle = Self_Recv_Word, "self-recv entry");
          Check (Built.Entries (4).State = Granted, "optional granted");
          Check (Built.Limit = (Kind => At_Most, Count => 512), "limit kept");
-         Check (Encoded (Built)'Length = Header_Bytes + 7 * Entry_Bytes, "built table encodes");
+         Check (Encoded (Built)'Length = Header_Bytes + 8 * Entry_Bytes, "built table encodes");
       end;
       --  The optional entry refused: Absent, launch goes on.
       for Why in Mint_Refusal loop
@@ -499,7 +501,7 @@ procedure Main is
             Source : Scripted;
          begin
             Source.Answers (4) := Why;
-            Build_Startup (Source, Declared, Self_Word, Self_Process_Word, Built, Result);
+            Build_Startup (Source, Declared, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
             Check (Result.Status = Ready, "optional refused is not fatal: " & Mint_Outcome'Image (Why));
             Check (Built.Entries (4).State = Absent and then Built.Entries (4).Handle = No_Handle,
                    "optional refused is absent");
@@ -514,7 +516,7 @@ procedure Main is
                Source : Scripted;
             begin
                Source.Answers (At_Index) := Why;
-               Build_Startup (Source, Declared, Self_Word, Self_Process_Word, Built, Result);
+               Build_Startup (Source, Declared, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
                Check (Result = (Status => Required_Refused, Index => At_Index, Why => Why),
                       "required refused at" & At_Index'Image & " " & Mint_Outcome'Image (Why));
                Check (Built = Empty_Table, "no table on refusal");
@@ -529,7 +531,7 @@ procedure Main is
          Source : Scripted;
       begin
          Source.Zero_At := 2;
-         Build_Startup (Source, Declared, Self_Word, Self_Process_Word, Built, Result);
+         Build_Startup (Source, Declared, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
          Check (Result.Status = Minter_Fault and then Result.Index = 2, "zero handle is a fault");
          Check (Built = Empty_Table, "no table on fault");
       end;
@@ -540,25 +542,27 @@ procedure Main is
       begin
          Bad.Entries (1).State := Granted;
          Bad.Entries (1).Handle := 7;
-         Build_Startup (Source, Bad, Self_Word, Self_Process_Word, Built, Result);
+         Build_Startup (Source, Bad, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
          Check (Result.Status = Not_A_Declaration and then Source.Minted = 0, "not a declaration");
-         Build_Startup (Source, Declared, No_Handle, Self_Process_Word, Built, Result);
+         Build_Startup (Source, Declared, No_Handle, Self_Process_Word, Self_Recv_Word, Built, Result);
          Check (Result.Status = Bad_Self_Handle and then Source.Minted = 0, "zero self handle");
-         Build_Startup (Source, Declared, Self_Word, No_Handle, Built, Result);
+         Build_Startup (Source, Declared, Self_Word, No_Handle, Self_Recv_Word, Built, Result);
          Check (Result.Status = Bad_Self_Handle and then Source.Minted = 0, "zero self-process handle");
+         Build_Startup (Source, Declared, Self_Word, Self_Process_Word, No_Handle, Built, Result);
+         Check (Result.Status = Bad_Self_Handle and then Source.Minted = 0, "zero self-recv handle");
          Bad := Declared;
          Bad.Entries (2).Label := To_Name (Self_Process_Text);
-         Build_Startup (Source, Bad, Self_Word, Self_Process_Word, Built, Result);
+         Build_Startup (Source, Bad, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
          Check (Result.Status = Reserved_Name_Declared and then Source.Minted = 0, "reserved name");
          Bad := Empty_Table;
-         Bad.Count := Maximum_Entries - 1;
+         Bad.Count := Maximum_Entries - Self_Entries + 1;
          for I in 1 .. Bad.Count loop
             Bad.Entries (I) := Entry_Of ("e" & Ada.Strings.Fixed.Trim (I'Image, Ada.Strings.Left));
          end loop;
-         Build_Startup (Source, Bad, Self_Word, Self_Process_Word, Built, Result);
+         Build_Startup (Source, Bad, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
          Check (Result.Status = Too_Many_Entries and then Source.Minted = 0, "too many entries");
-         Bad.Count := Maximum_Entries - 2;
-         Build_Startup (Source, Bad, Self_Word, Self_Process_Word, Built, Result);
+         Bad.Count := Maximum_Entries - Self_Entries;
+         Build_Startup (Source, Bad, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
          Check (Result.Status = Ready and then Built.Count = Maximum_Entries, "full table builds");
       end;
       --  Random declarations and answers; Build's postcondition is checked
@@ -569,7 +573,7 @@ procedure Main is
             T : Table := Empty_Table;
             Refused_Required : Entry_Count := 0;
          begin
-            T.Count := Draw (0, Maximum_Entries - 2);
+            T.Count := Draw (0, Maximum_Entries - Self_Entries);
             for I in 1 .. T.Count loop
                T.Entries (I) := Entry_Of ("c" & Ada.Strings.Fixed.Trim (I'Image, Ada.Strings.Left),
                                           Process, (if Draw (0, 1) = 0 then Required else Optional));
@@ -580,7 +584,7 @@ procedure Main is
                   Refused_Required := I;
                end if;
             end loop;
-            Build_Startup (Source, T, Self_Word, Self_Process_Word, Built, Result);
+            Build_Startup (Source, T, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
             if Refused_Required = 0 then
                Check (Result.Status = Ready and then Follows (T, Built), "random build");
                declare
@@ -639,7 +643,7 @@ procedure Main is
             Result : Build_Result;
          begin
             Source.Answers (4) := Not_Available;
-            Build_Startup (Source, Fixture_Declaration, Self_Word, Self_Process_Word, Built, Result);
+            Build_Startup (Source, Fixture_Declaration, Self_Word, Self_Process_Word, Self_Recv_Word, Built, Result);
             Check (Result.Status = Ready, "builder ready");
             Load (Built, SS.Loaded);
             Check (SS.Verify (Startup.Expected) = (Status => SS.Ready, Index => 0), "builder output verifies");

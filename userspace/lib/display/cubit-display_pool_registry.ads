@@ -1,9 +1,9 @@
+with Interfaces; use Interfaces;
 with CuBit.Display_Pool_Protocol;
-with CuBit.Grant_References;
 package CuBit.Display_Pool_Registry with Pure, SPARK_Mode is
    package P renames CuBit.Display_Pool_Protocol;
    package D renames P.D;
-   use type CuBit.Grant_References.Reference, D.Buffer_Layout, D.Attachment_Request;
+   use type D.Buffer_Layout, D.Attachment_Request;
    type State is private;
    function Count (S : State) return Natural;
    function Active (S : State) return Boolean;
@@ -29,7 +29,7 @@ package CuBit.Display_Pool_Registry with Pure, SPARK_Mode is
 private
    type Entry_Info is record
       Present : Boolean := False;
-      Source : D.Attachment_Request := (Grant => <>, Layout => (1, 1, 4));
+      Source : D.Attachment_Request := (Buffer_Id => 0, Layout => (1, 1, 4));
    end record;
    type Entries is array (P.Buffer_Slot) of Entry_Info;
    type State is record
@@ -47,5 +47,6 @@ private
      (not S.Live and not S.Failed and not Registered (S, A.Buffer) and
       D.DP.Valid_Layout (A.Source.Layout) and
       (for all B in P.Buffer_Slot => (if Registered (S, B) then
-         Item (S, B).Layout = A.Source.Layout and Item (S, B).Grant /= A.Source.Grant)));
+         Item (S, B).Layout = A.Source.Layout and
+         (A.Source.Buffer_Id = 0 or else Item (S, B).Buffer_Id /= A.Source.Buffer_Id))));
 end CuBit.Display_Pool_Registry;

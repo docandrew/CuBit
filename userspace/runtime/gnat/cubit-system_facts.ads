@@ -119,9 +119,4 @@ package CuBit.System_Facts is
    function Thread_System_Calls return Unsigned_64;
    procedure Enter_Thread (Slot : SP.Thread_Slot);
 
-   --  Publish Word as Value through the kernel. Only the value's publisher
-   --  may (the registered clock service, or the registered device manager).
-   function Publish
-     (Value : SP.Published_Value; Word : Unsigned_64) return Boolean;
-
 end CuBit.System_Facts;

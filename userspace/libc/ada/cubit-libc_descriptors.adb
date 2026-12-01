@@ -16,13 +16,15 @@ with CuBit.Kernel_Calls;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
 with CuBit.Libc_Imports;
 with CuBit.Libc_Rings; use CuBit.Libc_Rings;
+with CuBit.Libc_Startup;
 with CuBit.Libc_Directory_Entries;
 with CuBit.Libc_Descriptor_Rules; use CuBit.Libc_Descriptor_Rules;
 with CuBit.Libc_Time;
 with CuBit.Path_Names_C;
 with CuBit.Program_Descriptions;
+with CuBit.Bootstrap_Client;
 with CuBit.Outlet_Rings;
-with CuBit.Grant_References;
+with Memory_Object_ABI;
 with CuBit.Stream_Regions;
 with CuBit.Stream_Rings;
 with CuBit.Inlet_Rings;
@@ -101,8 +103,6 @@ package body CuBit.Libc_Descriptors is
    procedure Stream_Adopt (Stream : Unsigned_16; Pages : Interfaces.C.unsigned;
                            Base : System.Address)
    with Import, Convention => C, External_Name => "cubit_stream_adopt";
-   --  SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT's write access.
-   Grant_Write : constant := 1;
    function Stream_Write (Stream : Unsigned_16; Data : System.Address;
                           Length : Unsigned_32; Type_Tag : Unsigned_16) return Unsigned_32
    with Import, Convention => C, External_Name => "cubit_stream_write";
@@ -350,58 +350,70 @@ package body CuBit.Libc_Descriptors is
          end if;
       end loop;
       --  Rings the launcher lent: produce into them (Stream_Create then
-      --  finds them and makes none).
+      --  finds them and makes none). Each ring handle arrived via the
+      --  bootstrap meeting and was cached by CuBit.Bootstrap_Client.
       if Rings_Valid then
-         for E of Rings.Entries (1 .. Rings.Count) loop
-            if E.Outlet < S.Connector_Total and then S.Connectors (E.Outlet).Direction = PD.Inlet
-              and then CuBit.Grant_References.Valid_Wire (E.Grant)
-            then
-               --  An inlet's ring: this program reads it (and moves its
-               --  cursor in the control page, so the grant is writable).
-               declare
-                  Pages : constant Unsigned_64 := Unsigned_64 (S.Connectors (E.Outlet).Pages);
-                  Reference : constant CuBit.Grant_References.Reference :=
-                    CuBit.Grant_References.Decode (E.Grant);
-                  Mapped : constant Unsigned_64 := CuBit.Kernel_Calls.Call
-                    (K.Acquire_Shared_Memory_Grant, Reference.slot, Reference.generation,
-                     Rings.Owner, 0, CuBit.Stream_Regions.Region_Bytes (Natural (Pages)),
-                     Grant_Write);
-               begin
-                  if Mapped /= K.Failed then
-                     for P of Ports loop
-                        if P.Ring = PD.Ring_Id (E.Outlet) and then P.Inlet /= 0 then
-                           Inlets (P.Inlet).Base := Mapped;
-                        end if;
-                     end loop;
-                  end if;
-               end;
-            elsif E.Outlet < S.Connector_Total and then S.Connectors (E.Outlet).Direction = PD.Outlet then
-               declare
-                  Pages : constant Unsigned_64 := Unsigned_64 (S.Connectors (E.Outlet).Pages);
-                  Reference : constant CuBit.Grant_References.Reference :=
-                    (if CuBit.Grant_References.Valid_Wire (E.Grant)
-                     then CuBit.Grant_References.Decode (E.Grant) else (others => <>));
-                  Mapped : constant Unsigned_64 :=
-                    (if CuBit.Grant_References.Valid_Wire (E.Grant)
-                     then CuBit.Kernel_Calls.Call
-                       (K.Acquire_Shared_Memory_Grant, Reference.slot, Reference.generation,
-                        Rings.Owner, 0, CuBit.Stream_Regions.Region_Bytes (Natural (Pages)),
-                        Grant_Write)
-                     else K.Failed);
-               begin
-                  if Mapped /= K.Failed then
-                     Stream_Adopt (PD.Ring_Id (E.Outlet), Interfaces.C.unsigned (Pages),
-                                   To_Address (Integer_Address (Mapped)));
-                     --  The launcher reads it: not the log channel.
-                     for P of Ports loop
-                        if P.Ring = PD.Ring_Id (E.Outlet) then
-                           P.Logged := False;
-                        end if;
-                     end loop;
-                  end if;
-               end;
-            end if;
-         end loop;
+         declare
+            function Map_Ring (Pending : Unsigned_64) return Unsigned_64 is
+               Handle : constant Unsigned_64 :=
+                 CuBit.Bootstrap_Client.Resolved_Handle (Pending);
+               M : aliased K.Message :=
+                 (Label  => Unsigned_32 (Memory_Object_ABI.Map_Label),
+                  Length => Unsigned_8 (Memory_Object_ABI.Map_Words),
+                  Words  => [Memory_Object_ABI.Map_Read_Write, 0, 0, 0],
+                  others => <>);
+               Tag : Unsigned_64;
+            begin
+               if Handle = 0 then
+                  return K.Failed;
+               end if;
+               Tag := CuBit.Kernel_Calls.Call
+                 (K.Call_Endpoint, Handle, Unsigned_64 (To_Integer (M'Address)), 0, K.Forever);
+               if Tag = 0 or else Tag = K.Failed
+                 or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+                 or else M.Words (Memory_Object_ABI.Outcome_Word)
+                         /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+                 or else M.Words (Memory_Object_ABI.Value_Word) = 0
+               then
+                  return K.Failed;
+               end if;
+               return M.Words (Memory_Object_ABI.Value_Word);
+            end Map_Ring;
+         begin
+            for E of Rings.Entries (1 .. Rings.Count) loop
+               if E.Outlet < S.Connector_Total and then S.Connectors (E.Outlet).Direction = PD.Inlet then
+                  --  An inlet's ring: this program reads it (and moves its
+                  --  cursor in the control page, so the mapping is writable).
+                  declare
+                     Mapped : constant Unsigned_64 := Map_Ring (E.Grant);
+                  begin
+                     if Mapped /= K.Failed then
+                        for P of Ports loop
+                           if P.Ring = PD.Ring_Id (E.Outlet) and then P.Inlet /= 0 then
+                              Inlets (P.Inlet).Base := Mapped;
+                           end if;
+                        end loop;
+                     end if;
+                  end;
+               elsif E.Outlet < S.Connector_Total and then S.Connectors (E.Outlet).Direction = PD.Outlet then
+                  declare
+                     Pages : constant Unsigned_64 := Unsigned_64 (S.Connectors (E.Outlet).Pages);
+                     Mapped : constant Unsigned_64 := Map_Ring (E.Grant);
+                  begin
+                     if Mapped /= K.Failed then
+                        Stream_Adopt (PD.Ring_Id (E.Outlet), Interfaces.C.unsigned (Pages),
+                                      To_Address (Integer_Address (Mapped)));
+                        --  The launcher reads it: not the log channel.
+                        for P of Ports loop
+                           if P.Ring = PD.Ring_Id (E.Outlet) then
+                              P.Logged := False;
+                           end if;
+                        end loop;
+                     end if;
+                  end;
+               end if;
+            end loop;
+         end;
       end if;
    end Adopt_Ports;
 
@@ -544,7 +556,9 @@ package body CuBit.Libc_Descriptors is
       loop
          M := (others => <>);
          From := CuBit.Kernel_Calls.Call
-           (K.Reply_Recv, 0, 0, 0, Value_Of (M'Address), 0, Endpoint_ABI.Forever, 0);
+           (K.Reply_Recv, Endpoint_ABI.No_Reply, 0, 0,
+            CuBit.Libc_Startup.Own_Recv_Handle, Value_Of (M'Address),
+            0, Endpoint_ABI.Forever);
          --  Nothing (the receive ended without a request: the process is
          --  ending) and Refused are not senders: nothing to handle or answer
          --  (S2 review).
@@ -572,8 +586,8 @@ package body CuBit.Libc_Descriptors is
                   Refused : aliased K.Message := (Label => K.Reply_Error, others => <>);
                begin
                   Ignore_Refused := CuBit.Kernel_Calls.Call
-                    (K.Reply_Recv, From, Value_Of (Refused'Address), 0, 0, 0,
-                     Endpoint_ABI.Now, 0);
+                    (K.Reply_Recv, Endpoint_ABI.Reply_Current, Value_Of (Refused'Address),
+                     0, 0, 0, 0, Endpoint_ABI.Now);
                end;
             end if;
          end if;

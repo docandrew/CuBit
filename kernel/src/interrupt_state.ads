@@ -13,7 +13,7 @@ package Interrupt_State with SPARK_Mode => On is
     function Restores_Interrupts (C : Context) return Boolean;
 
     procedure Enter (S : in out State; Hardware_IF : Boolean; Status : out Result)
-      with Global => null,
+      with Inline, Global => null,
       Post =>
         (if Depth (S'Old) > 0 and Hardware_IF then
             Status = Interrupts_Enabled_While_Nested and S = S'Old
@@ -27,7 +27,7 @@ package Interrupt_State with SPARK_Mode => On is
 
     procedure Leave (S : in out State; Hardware_IF : Boolean;
                      Enable_Interrupts : out Boolean; Status : out Result)
-      with Global => null,
+      with Inline, Global => null,
       Post =>
         (if Hardware_IF then
             Status = Interrupts_Enabled_While_Nested and S = S'Old and

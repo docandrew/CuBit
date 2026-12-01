@@ -1,4 +1,5 @@
 with ACPI_CMOS_Handover_Protocol;
+with Bootstrap_ABI;
 with ACPI_CMOS_Manifest_Windows;
 with CCL.Resource_Sections;
 with CCL.Setting_Codecs.ACPI_Firmware_Profile;
@@ -20,6 +21,7 @@ with CCL.Setting_Codecs.ACPI_Firmware_Profile;
 --  its launch block before it first runs.
 ------------------------------------------------------------------------------
 with CuBit.Waits;
+with CuBit.Memory_Loans;
 with CuBit.Introduction_Ledgers;
 with CuBit.Late_Introduction;
 with Deferred_Warnings;
@@ -41,6 +43,7 @@ with System_Generation_Records.Reading;
 with Storehouse.Hashing;
 with CuBit.Service_Replacement;
 with CuBit.Kernel_ABI;
+with CuBit.Owned_Reservations;
 with CuBit.Kernel_Calls;
 with CCL.Declarations;
 with System; use System;
@@ -51,6 +54,7 @@ with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Control;
 with CuBit.Handles.Devices;
+with CuBit.Handles.Notifications;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Lines;
 with CuBit.ACPI_SCI_Route;
@@ -74,12 +78,11 @@ with CuBit.Authority_Policy;
 with CuBit.Log_Protocol;
 with CuBit.Metric_Protocol;
 with CuBit.Authority; use CuBit.Authority;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Process_Observer;
 with CuBit.App_Names;
 with CuBit.Boot_Milestone_Codes;
 with CuBit.Boot_Milestones;
-with CuBit.Grant_References;
 with CuBit.Launch_Arguments;
 with CuBit.Launch_Failure_Text;
 with CuBit.Launch_Grants;
@@ -123,7 +126,11 @@ with CuBit.Identity_Tables;
 with CuBit.Process_List;
 with Intel_GPU_Broker_Request;
 with Intel_Render_Launch_Client;
+with CuBit.Channel_Contracts;
+with CuBit.Channel_Protocol;
+with CuBit.Channels;
 with CuBit.Input;
+with CuBit.Input_Rings;
 with CuBit.Refusal_Notes;
 with CuBit.Startup_Wait_Test;
 with CuBit.Net_Manager_Control;
@@ -179,7 +186,7 @@ procedure main is
    Next_Metric_Issuance : Unsigned_32 := 1;
    package GPU_Grants renames CuBit.Capability_Grants;
    package H renames CuBit.Handles;
-   use all type H.Endpoint, H.Process, H.Cspace, H.Device_Memory, H.Notification, H.Firmware_Snapshot,
+   use all type H.Endpoint, H.Process, H.Device_Memory, H.Notification, H.Firmware_Snapshot,
                 H.Platform_Power, H.Trace, H.Test_Console, H.VM_Create,
                 H.Rights, H.Derivation;
    package HIPC renames CuBit.Handles.IPC;
@@ -258,8 +265,9 @@ procedure main is
    REPLY_ERR    : constant Unsigned_32 := 16#F001#;
    OP_SET_ACL   : constant Unsigned_32 := 16#0080#;
 
-   --  ELF buffer — starts small, grows dynamically via sbrk when needed.
+   --  ELF buffer — reserved once as an owned region and committed as needed.
    INITIAL_BUF_PAGES : constant := 16;  --  64 KB starting size
+   MAX_ELF_BUF_PAGES : constant := 65_536;  --  256 MiB virtual reservation
    PAGE_SIZE         : constant := 4096;
    bufPages    : Natural := INITIAL_BUF_PAGES;
    bufCapacity : Natural := INITIAL_BUF_PAGES * PAGE_SIZE;
@@ -320,26 +328,26 @@ procedure main is
    EXCHANGE_BYTES : constant := INITIAL_BUF_PAGES * PAGE_SIZE;
    function imageBuf return System.Address is (elfBuf + Storage_Offset (EXCHANGE_BYTES));
 
-   --  Grant to FS server covering elfBuf
-   fsGrant : CuBit.Memory_Grants.Grant_Reference;
-   --  A failed retirement quarantines the entire buffer until restart.
-   --  Never overwrite pages which might still be lent to a failed peer.
+   --  CAP_MEMORY exchange and read-window buffers for the filesystem server.
+   FS_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   FS_Window_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   FS_Window_Ready : Boolean := False;
    fileBufferUsable : Boolean := True;
 
-   --  Grant to config service covering elfBuf
-   Config_Grant : CuBit.Memory_Grants.Grant_Reference;
-   Config_Grant_Ready : Boolean := False;
+   --  Shared memory buffer for config service policy and setting queries.
+   Config_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Config_Buf_Ready : Boolean := False;
 
    --  procmgr's own policy endpoint to tls.svc (a copy badged Policy_Tag)
-   --  and a loan of elfBuf for scope lists, made once tls.svc has registered.
+   --  and a shared memory buffer for scope lists, made once tls.svc has registered.
    TLS_Policy : CuBit.Handles.Endpoint := H.No_Endpoint;
    TLS_Policy_PID : Process_ID := No_Process;
-   TLS_Grant : CuBit.Memory_Grants.Grant_Reference;
+   TLS_Scope_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    TLS_Policy_Ready : Boolean := False;
    --  The same for metrics.svc's read scopes (MET-002).
    Metrics_Policy : CuBit.Handles.Endpoint := H.No_Endpoint;
    Metrics_Policy_PID : Process_ID := No_Process;
-   Metrics_Grant : CuBit.Memory_Grants.Grant_Reference;
+   Metrics_Scope_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Metrics_Policy_Ready : Boolean := False;
 
    --  OP_LAUNCH: the validated launch block of the request being served
@@ -371,9 +379,25 @@ procedure main is
      [others => 0];
    pendingGrantBytes : CuBit.Launch_Grants.Byte_Count := 0;
    --  The rings the launcher lends the child for its output ports
-   --  (CuBit.Outlet_Rings, its grants to procmgr), validated; none when
-   --  pendingRings.Count is 0.
+   --  (CuBit.Outlet_Rings, carried as CAP_MEMORY handles in OP_LAUNCH),
+   --  validated; none when pendingRings.Count is 0.
+   package MO renames CuBit.Handles.Memory_Objects;
+   type Pending_Ring_Mem_Array is array (1 .. 3) of MO.Memory;
    pendingRings : CuBit.Outlet_Rings.Table;
+   pendingRingMems : Pending_Ring_Mem_Array := [others => MO.No_Memory];
+   pendingRingMemCount : Natural range 0 .. 3 := 0;
+
+   procedure closePendingRingMems is
+      Ignore : Boolean;
+   begin
+      for K in 1 .. pendingRingMemCount loop
+         if MO.Valid (pendingRingMems (K)) then
+            Ignore := MO.Close (pendingRingMems (K));
+            pendingRingMems (K) := MO.No_Memory;
+         end if;
+      end loop;
+      pendingRingMemCount := 0;
+   end closePendingRingMems;
 
    --  Launch authority (CuBit.Launch_Authority), per process: the programs it
    --  may start (its .cubit.launch table; none without one) and what it was
@@ -397,8 +421,6 @@ procedure main is
    --  may be given within (at most this many are tracked; more never pass on).
    MAXIMUM_HELD_NETWORK : constant := 4;
    type Held_Network_Array is array (1 .. MAXIMUM_HELD_NETWORK) of CuBit.Network_Authority.Scope;
-   type Ring_Parent_Array is array (1 .. CuBit.Outlet_Rings.Maximum_Entries)
-     of CuBit.Memory_Grants.Grant_Reference;
    type Launch_State is record
       Table        : LAuth.Table_Bytes (1 .. LAuth.Maximum_Table_Bytes) :=
                        [others => 0];
@@ -411,10 +433,6 @@ procedure main is
       Network_Count : Natural range 0 .. MAXIMUM_HELD_NETWORK := 0;
       Scope_Count  : Natural range 0 .. CuBit.File_Access.Maximum_Entries := 0;
       Scopes       : Held_Scope_Array;
-      --  The launcher's ring grants procmgr acquired to derive this
-      --  process's port rings; returned when it ends.
-      Ring_Parents : Ring_Parent_Array := [others => (others => <>)];
-      Ring_Parent_Count : Natural range 0 .. CuBit.Outlet_Rings.Maximum_Entries := 0;
       --  It holds an offerable self endpoint (CuBit.Self_Offers): a child
       --  it launches may declare one too.
       Offerable_Self : Boolean := False;
@@ -472,25 +490,7 @@ procedure main is
    --  everything but not resumed; its supervisor releases it.
    pendingHold : Boolean := False;
 
-   --  Return the ring grants procmgr acquired to derive pid's port rings.
-   procedure releaseRings (pid : Process_ID) is
-      Returned : Boolean;
-      I : constant Launches.Index := Launches.Find (pid);
-   begin
-      if I /= 0 then
-         declare
-            State : Launch_State renames Launches.Values (I);
-         begin
-            for P of State.Ring_Parents (1 .. State.Ring_Parent_Count) loop
-               CuBit.Memory_Grants.Return_Acquisition (P, Returned);
-            end loop;
-            State.Ring_Parent_Count := 0;
-         end;
-      end if;
-   end releaseRings;
-
-   --  pid starts afresh: no launch table, services or scopes yet. Its ring
-   --  parents stay until it ends (releaseRings).
+   --  pid starts afresh: no launch table, services or scopes yet.
    procedure resetLaunchState (pid : Process_ID) is
       I : constant Launches.Index := Launches.Find (pid);
    begin
@@ -700,6 +700,8 @@ procedure main is
       --  kernel parent and tells its requester when it ends (launch
       --  handles); the debug envelope counts it a session member.
       Session_Child : Boolean := False;
+      --  Declared stream bitmask (returned in OP_LAUNCH reply word 3).
+      Stream_Mask : Unsigned_64 := 0;
    end record;
    Empty_Process_Record : constant Process_Record := (others => <>);
    package Records is new CuBit.Identity_Tables
@@ -728,6 +730,106 @@ procedure main is
       end if;
    end closeChildHandles;
 
+   --  Held launches (SUP-001) keep their materialized startup handles until
+   --  their supervisor releases (CS.Run -> deliver) or withdraws (close) them.
+   Max_Held_Bootstraps : constant := 8;
+   type Held_Bootstrap is record
+      Used           : Boolean := False;
+      Child          : Process_ID := No_Process;
+      Count          : Natural range 0 .. ST.Maximum_Entries := 0;
+      Max_Batch      : Positive := H.ABI.Max_Message_Handles;
+      Words          : HC.Bootstrap_Words (1 .. ST.Maximum_Entries) := [others => 0];
+      Envelope_Mem   : Unsigned_64 := H.ABI.No_Handle;
+      Envelope_Bytes : Unsigned_64 := 0;
+      Publications   : Unsigned_64 := System_Publications.No_Publications;
+   end record;
+   Held_Bootstraps : array (1 .. Max_Held_Bootstraps) of Held_Bootstrap;
+
+   function Store_Held_Bootstrap
+     (Child          : Process_ID;
+      Words          : in out HC.Bootstrap_Words;
+      Count          : in out Natural;
+      Max_Batch      : Positive;
+      Envelope_Mem   : in out Unsigned_64;
+      Envelope_Bytes : Unsigned_64;
+      Publications   : Unsigned_64) return Boolean
+   is
+   begin
+      for Slot of Held_Bootstraps loop
+         if not Slot.Used then
+            Slot.Used           := True;
+            Slot.Child          := Child;
+            Slot.Count          := Count;
+            Slot.Max_Batch      := Max_Batch;
+            Slot.Envelope_Mem   := Envelope_Mem;
+            Slot.Envelope_Bytes := Envelope_Bytes;
+            Slot.Publications   := Publications;
+            Envelope_Mem        := H.ABI.No_Handle;
+            for I in 1 .. Count loop
+               Slot.Words (I) := Words (Words'First + I - 1);
+               Words (Words'First + I - 1) := H.ABI.No_Handle;
+            end loop;
+            Count := 0;
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Store_Held_Bootstrap;
+
+   function Held_Bootstrap_Publications (Child : Process_ID) return Unsigned_64 is
+   begin
+      for Slot of Held_Bootstraps loop
+         if Slot.Used and then Slot.Child = Child then
+            return Slot.Publications;
+         end if;
+      end loop;
+      return System_Publications.No_Publications;
+   end Held_Bootstrap_Publications;
+
+   procedure Discard_Held_Bootstrap (Child : Process_ID) is
+   begin
+      for Slot of Held_Bootstraps loop
+         if Slot.Used and then Slot.Child = Child then
+            HC.Close_Bootstrap (Slot.Words, Slot.Count);
+            HC.Close_Envelope_Memory (Slot.Envelope_Mem);
+            Slot.Envelope_Bytes := 0;
+            Slot.Publications   := System_Publications.No_Publications;
+            Slot.Count := 0;
+            Slot.Child := No_Process;
+            Slot.Used  := False;
+            return;
+         end if;
+      end loop;
+   end Discard_Held_Bootstrap;
+
+   function Deliver_Held_Bootstrap
+     (Child : Process_ID; Target : H.Endpoint) return Boolean
+   is
+      OK : Boolean;
+   begin
+      for Slot of Held_Bootstraps loop
+         if Slot.Used and then Slot.Child = Child then
+            OK := HC.Deliver_Bootstrap
+              (Target          => Target,
+               Words           => Slot.Words,
+               Count           => Slot.Count,
+               Deadline_Ms     => Deadline_After (5_000),
+               Max_Batch       => Slot.Max_Batch,
+               Envelope_Mem    => Slot.Envelope_Mem,
+               Envelope_Bytes  => Slot.Envelope_Bytes,
+               Expect_Envelope => True);
+            HC.Close_Envelope_Memory (Slot.Envelope_Mem);
+            Slot.Envelope_Bytes := 0;
+            Slot.Publications   := System_Publications.No_Publications;
+            Slot.Count := 0;
+            Slot.Child := No_Process;
+            Slot.Used  := False;
+            return OK;
+         end if;
+      end loop;
+      return True;
+   end Deliver_Held_Bootstrap;
+
    procedure noteProcess
      (pid, launcher : Process_ID; identity, appName : String;
       Control : CuBit.Handles.Process; Mailbox : CuBit.Handles.Endpoint)
@@ -744,7 +846,7 @@ procedure main is
                              Control => Control, Mailbox => Mailbox, Resumed => False, Held => False,
                              Stop_Grace => 0, Sequence => Next_Launch_Sequence,
                              Stage => CuBit.Child_Specs.Apps, Metric_Outlet => False,
-                             Session_Child => False);
+                             Session_Child => False, Stream_Mask => 0);
       if Next_Launch_Sequence < Unsigned_64'Last then
          Next_Launch_Sequence := Next_Launch_Sequence + 1;
       end if;
@@ -773,9 +875,10 @@ procedure main is
    --  page the caller lends, from the process at First on (PO.List_Label's
    --  paging). Only a holder of the observer tag may ask.
    procedure handleProcessList (sender : Process_ID; msg : Message) is
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Loan : MO.Memory := MO.No_Memory;
       Mapped : System.Address;
-      Ok, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Ok : Boolean;
       Count, Written, Total : Natural := 0;
       First : constant Natural :=
         (if msg.tag.length >= PO.Paged_Request_Words
@@ -795,13 +898,12 @@ procedure main is
          Answer (PO.Denied);
          return;
       end if;
-      if msg.tag.length < 1 or else not CuBit.Grant_References.Valid_Wire (msg.words (0)) then
+      if msg.tag.length < 1 then
          Answer (PO.Invalid_Request);
          return;
       end if;
-      Reference := CuBit.Grant_References.Decode (msg.words (0));
-      CuBit.Memory_Grants.Acquire
-        (Reference, sender, 0, PO.Page_Bytes, CuBit.Memory_Grants.Write_Access, Mapped, Ok);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, PO.Page_Bytes, True, Loan, Mapped, Mapped_Bytes, Ok);
       if not Ok then
          Answer (PO.Invalid_Request);
          return;
@@ -867,7 +969,7 @@ procedure main is
             end;
          end loop;
       end;
-      CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+      CuBit.Memory_Loans.Close_Mapped (Loan);
       Answer ((if Count = 0 then PO.Unavailable else PO.OK));
    end handleProcessList;
 
@@ -877,9 +979,10 @@ procedure main is
    --  apps on its task buttons, and nothing else needs to learn what runs.
    procedure handleAppDescribe (sender : Process_ID; msg : Message) is
       package AN renames CuBit.App_Names;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Loan : MO.Memory := MO.No_Memory;
       Mapped : System.Address;
-      Ok, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Ok : Boolean;
       Known_Index : Records.Index;
       replyMsg : Message := NULL_MESSAGE;
       ignore : Unsigned_64;
@@ -895,9 +998,7 @@ procedure main is
          Answer (AN.Denied);
          return;
       end if;
-      if msg.tag.length /= AN.Request_Words
-        or else not CuBit.Grant_References.Valid_Wire (msg.words (AN.Grant_Word))
-      then
+      if msg.tag.length /= AN.Request_Words then
          Answer (AN.Invalid_Request);
          return;
       end if;
@@ -906,9 +1007,8 @@ procedure main is
          Answer (AN.Unknown);
          return;
       end if;
-      Reference := CuBit.Grant_References.Decode (msg.words (AN.Grant_Word));
-      CuBit.Memory_Grants.Acquire
-        (Reference, sender, 0, AN.Record_Bytes, CuBit.Memory_Grants.Write_Access, Mapped, Ok);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, AN.Record_Bytes, True, Loan, Mapped, Mapped_Bytes, Ok);
       if not Ok then
          Answer (AN.Invalid_Request);
          return;
@@ -929,7 +1029,7 @@ procedure main is
             Page (AN.Identity_Offset + J - 1) := Character'Pos (Known.Identity (J));
          end loop;
       end;
-      CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+      CuBit.Memory_Loans.Close_Mapped (Loan);
       Answer (AN.OK);
    end handleAppDescribe;
 
@@ -970,10 +1070,14 @@ procedure main is
       debugPrint (" pages" & LF);
 
       if extra > 0 then
-         ret := syscall (SYSCALL_SBRK, Unsigned_64 (extra) *
-                         Unsigned_64 (PAGE_SIZE));
-         if ret = Unsigned_64'Last then
-            debugPrint ("procmgr: sbrk grow failed" & LF);
+         if newPages > MAX_ELF_BUF_PAGES or else
+           not CuBit.Owned_Reservations.Change
+             (Unsigned_64 (To_Integer (elfBuf)) +
+              Unsigned_64 (bufPages) * Unsigned_64 (PAGE_SIZE),
+              Unsigned_64 (extra) * Unsigned_64 (PAGE_SIZE),
+              CuBit.Owned_Reservations.Commit)
+         then
+            debugPrint ("procmgr: elf buffer commit failed" & LF);
             return False;
          end if;
 
@@ -1019,35 +1123,37 @@ procedure main is
         (Offset : Natural; Count : Positive;
          Transferred : out Natural; Success : out Boolean)
       is
-         Loan : CuBit.Memory_Grants.Grant_Reference;
          Ok : Boolean;
       begin
          Transferred := 0;
          Success := False;
-         CuBit.Memory_Grants.Create_Via_Capability
-           (slot => PH.Filesystem,
-            localAddr => imageBuf + Storage_Offset (Offset),
-            numPages => (Count + PAGE_SIZE - 1) / PAGE_SIZE,
-            readWrite => True, reference => Loan, success => Ok);
-         if not Ok then
-            debugPrint ("procmgr: file window grant failed" & LF);
-            return;
+         if not FS_Window_Ready then
+            CuBit.Memory_Loans.Create_Mapped (256, FS_Window_Buf, FS_Window_Ready);
+            if not FS_Window_Ready then
+               debugPrint ("procmgr: file window buffer failed" & LF);
+               return;
+            end if;
          end if;
-         msg := CuBit.Filesystems.Read_Request (handle, Loan, Unsigned_64 (Count));
-         tag := capCall (PH.Filesystem, msg, Deadline_After (Within_Ms));
+         msg := CuBit.Filesystems.Read_Request (handle, Unsigned_64 (Count));
+         tag := CuBit.Memory_Loans.Call_Lending
+           (PH.Filesystem, msg, FS_Window_Buf, Writable => True,
+            Deadline => Deadline_After (Within_Ms));
          Last_Read_Timed_Out := Last_Read_Timed_Out or else tag.label = REPLY_TIMEOUT;
-         CuBit.Memory_Grants.Revoke (Loan, Ok);
-         if not Ok or else not CuBit.Memory_Grants.Retirement_Confirmed (Loan) then
-            fileBufferUsable := False;
-            debugPrint ("procmgr: file window retirement failed; buffer quarantined" & LF);
-            return;
-         end if;
+         CuBit.Memory_Loans.Revoke_Peers (FS_Window_Buf);
          if tag.label /= REPLY_OK or else msg.words (0) /= Unsigned_64 (Count) then
             debugPrint ("procmgr: incomplete file window, refusing image" & LF);
             return;
          end if;
+         declare
+            subtype Chunk_Bytes is Storage_Array (1 .. Storage_Offset (Count));
+            Src : constant Chunk_Bytes with Import, Address => FS_Window_Buf.Base;
+            Dst : Chunk_Bytes with Import, Address => imageBuf + Storage_Offset (Offset);
+         begin
+            Dst := Src;
+         end;
+         Ok := True;
          Transferred := Count;
-         Success := True;
+         Success := Ok;
       end Transfer;
       package Reader is new Windowed_Reads (1024 * 1024, Transfer);
    begin
@@ -1062,10 +1168,10 @@ procedure main is
          return 0;
       end if;
 
-      --  Write filename into elfBuf (grant buffer); overwritten by OP_READ
+      --  Write filename into FS_Buf.Base for OP_OPEN.
       declare
          grantBuf : array (0 .. name'Length - 1) of Unsigned_8 with
-            Import, Address => elfBuf;
+            Import, Address => FS_Buf.Base;
       begin
          for i in 0 .. name'Length - 1 loop
             grantBuf (i) := Unsigned_8 (
@@ -1074,8 +1180,10 @@ procedure main is
       end;
 
       msg := CuBit.Filesystems.Open_Request
-        (fsGrant, CuBit.Filesystems.Nonempty_Path_Byte_Count (name'Length));
-      tag := capCall (PH.Filesystem, msg, Deadline_After (Within_Ms));
+        (CuBit.Filesystems.Nonempty_Path_Byte_Count (name'Length));
+      tag := CuBit.Memory_Loans.Call_Lending
+        (PH.Filesystem, msg, FS_Buf, Writable => False,
+         Deadline => Deadline_After (Within_Ms));
       Last_Read_Timed_Out := tag.label = REPLY_TIMEOUT;
 
       if tag.label /= REPLY_OK then
@@ -2615,13 +2723,15 @@ procedure main is
          debugPrint ("procmgr: tls policy endpoint unavailable" & LF);
          return False;
       end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (TLS_Policy, elfBuf, INITIAL_BUF_PAGES, True,
-         TLS_Grant, TLS_Policy_Ready);
+      if not CuBit.Memory_Loans.Ready (TLS_Scope_Buf) then
+         CuBit.Memory_Loans.Create_Mapped (1, TLS_Scope_Buf, TLS_Policy_Ready);
+      else
+         TLS_Policy_Ready := True;
+      end if;
       if TLS_Policy_Ready then
          TLS_Policy_PID := TLS_PID;
       else
-         debugPrint ("procmgr: tls policy grant failed" & LF);
+         debugPrint ("procmgr: tls policy buffer failed" & LF);
       end if;
       return TLS_Policy_Ready;
    end ensureTLSPolicy;
@@ -2650,12 +2760,15 @@ procedure main is
          debugPrint ("procmgr: metrics policy endpoint unavailable" & LF);
          return False;
       end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Metrics_Policy, elfBuf, INITIAL_BUF_PAGES, False, Metrics_Grant, Metrics_Policy_Ready);
+      if not CuBit.Memory_Loans.Ready (Metrics_Scope_Buf) then
+         CuBit.Memory_Loans.Create_Mapped (1, Metrics_Scope_Buf, Metrics_Policy_Ready);
+      else
+         Metrics_Policy_Ready := True;
+      end if;
       if Metrics_Policy_Ready then
          Metrics_Policy_PID := Metrics_PID;
       else
-         debugPrint ("procmgr: metrics policy grant failed" & LF);
+         debugPrint ("procmgr: metrics policy buffer allocation failed" & LF);
       end if;
       return Metrics_Policy_Ready;
    end ensureMetricsPolicy;
@@ -3045,13 +3158,13 @@ procedure main is
                         end loop;
 
                         --  Pass 1: Write FS entries (the manifest's, then any
-                        --  the launcher delegates) to elfBuf and send
+                        --  the launcher delegates) to FS_Buf and send
                         if fsCount + delegatedCount > 0 then
                            declare
                               fsTotal : constant Natural := fsCount + delegatedCount;
                               grantBuf : array (0 .. fsTotal * FS_ENTRY_BYTES - 1)
                                  of Unsigned_8 with
-                                 Import, Address => elfBuf;
+                                 Import, Address => FS_Buf.Base;
                               base : Natural;
                               idx  : Natural := 0;
                               placed : Boolean;
@@ -3077,7 +3190,7 @@ procedure main is
                                     idx := idx + 1;
                                  end if;
                               end loop;
-                              placeDelegated (childPID, elfBuf, fsTotal, idx, placed);
+                              placeDelegated (childPID, FS_Buf.Base, fsTotal, idx, placed);
                               if not placed then
                                  policyReady := False;
                                  return;
@@ -3094,10 +3207,11 @@ procedure main is
                                              reserved  => 0);
                               aclMsg.words := [0 => To_Word (childPID),
                                                1 => Unsigned_64 (fsCount + delegatedCount),
-                                               2 => fsGrant.slot,
-                                               3 => fsGrant.generation];
-                              aclTag := capCall (
-                                 PH.Filesystem, aclMsg, CuBit.Messages.Wait_Forever);
+                                               2 => 0,
+                                               3 => 0];
+                              aclTag := CuBit.Memory_Loans.Call_Lending
+                                (PH.Filesystem, aclMsg, FS_Buf, Writable => False,
+                                 Deadline => CuBit.Messages.Wait_Forever);
                               if aclTag.label /= REPLY_OK or else aclTag.length /= 1 or else
                                 aclTag.protocol /= 0 or else aclTag.reserved /= 0
                               then
@@ -3110,8 +3224,8 @@ procedure main is
 
                         --  Pass 2: Write CONFIG entries and send
                         if configCount > 0 then
-                           if not Config_Grant_Ready then
-                              debugPrint ("procmgr: config policy grant unavailable" & LF);
+                           if not Config_Buf_Ready then
+                              debugPrint ("procmgr: config policy buffer unavailable" & LF);
                               policyReady := False;
                               return;
                            end if;
@@ -3119,7 +3233,7 @@ procedure main is
                               grantBuf : array
                                  (0 .. configCount * 72 - 1)
                                  of Unsigned_8 with
-                                 Import, Address => elfBuf;
+                                 Import, Address => Config_Buf.Base;
                               base : Natural;
                               idx  : Natural := 0;
                            begin
@@ -3148,7 +3262,8 @@ procedure main is
 
                            declare
                               aclMsg : Message := NULL_MESSAGE;
-                              aclTag : MessageTag;
+                              aclRep : Message := NULL_MESSAGE;
+                              Sent   : Boolean;
                            begin
                               aclMsg.tag := (label  => OP_SET_ACL,
                                              length => 4,
@@ -3157,12 +3272,15 @@ procedure main is
                               aclMsg.words := [
                                  0 => To_Word (childPID),
                                  1 => Unsigned_64 (configCount),
-                                 2 => Config_Grant.slot,
-                                 3 => Config_Grant.generation];
-                              aclTag := capCall (
-                                 PH.Config, aclMsg, CuBit.Messages.Wait_Forever);
-                              if aclTag.label /= REPLY_OK or else aclTag.length /= 1 or else
-                                aclTag.protocol /= 0 or else aclTag.reserved /= 0
+                                 2 => 0,
+                                 3 => 0];
+                              CuBit.Memory_Loans.Call_Lending
+                                (PH.Config, Config_Buf, Writable => False,
+                                 Request => aclMsg, Reply => aclRep, OK => Sent);
+                              if not Sent or else aclRep.tag.label /= REPLY_OK
+                                or else aclRep.tag.length /= 1
+                                or else aclRep.tag.protocol /= 0
+                                or else aclRep.tag.reserved /= 0
                               then
                                  debugPrint ("procmgr: config scope installation failed" & LF);
                                  policyReady := False;
@@ -3185,7 +3303,7 @@ procedure main is
                                     (0 .. tlsCount *
                                        CuBit.TLS_Protocol.Scope_Entry_Bytes - 1)
                                     of Unsigned_8 with
-                                    Import, Address => elfBuf;
+                                    Import, Address => TLS_Scope_Buf.Base;
                                  base : Natural;
                                  idx  : Natural := 0;
                                  tlsMsg : Message := NULL_MESSAGE;
@@ -3212,8 +3330,10 @@ procedure main is
                                     length => 4, protocol => 0, ipc => <>, reserved => 0);
                                  tlsMsg.words :=
                                    [To_Word (childPID), Unsigned_64 (tlsCount),
-                                    TLS_Grant.slot, TLS_Grant.generation];
-                                 tlsTag := capCall (TLS_Policy, tlsMsg, CuBit.Messages.Wait_Forever);
+                                    0, 0];
+                                 tlsTag := CuBit.Memory_Loans.Call_Lending
+                                   (TLS_Policy, tlsMsg, TLS_Scope_Buf, Writable => False,
+                                    Deadline => CuBit.Messages.Wait_Forever);
                                  if tlsTag.label /= REPLY_OK then
                                     debugPrint ("procmgr: tls scopes rejected" & LF);
                                  end if;
@@ -3234,7 +3354,7 @@ procedure main is
                                     (0 .. metricsCount *
                                        CuBit.Metric_Protocol.Scope_Entry_Bytes - 1)
                                     of Unsigned_8 with
-                                    Import, Address => elfBuf;
+                                    Import, Address => Metrics_Scope_Buf.Base;
                                  base : Natural;
                                  idx  : Natural := 0;
                                  scopeMsg : Message := NULL_MESSAGE;
@@ -3259,9 +3379,10 @@ procedure main is
                                     length => CuBit.Metric_Protocol.Message_Words,
                                     protocol => 0, ipc => <>, reserved => 0);
                                  scopeMsg.words :=
-                                   [To_Word (childPID), Unsigned_64 (metricsCount),
-                                    Metrics_Grant.slot, Metrics_Grant.generation];
-                                 scopeTag := capCall (Metrics_Policy, scopeMsg, CuBit.Messages.Wait_Forever);
+                                   [To_Word (childPID), Unsigned_64 (metricsCount), 0, 0];
+                                 scopeTag := CuBit.Memory_Loans.Call_Lending
+                                   (Metrics_Policy, scopeMsg, Metrics_Scope_Buf,
+                                    Writable => False);
                                  if scopeTag.label /= REPLY_OK then
                                     debugPrint ("procmgr: metrics scopes rejected" & LF);
                                  end if;
@@ -3286,20 +3407,21 @@ procedure main is
             idx : Natural := 0;
             placed : Boolean;
             batch : array (0 .. delegatedCount * FS_ENTRY_BYTES - 1) of Unsigned_8
-              with Import, Address => elfBuf;
+              with Import, Address => FS_Buf.Base;
             aclMsg : Message := NULL_MESSAGE;
             aclTag : MessageTag;
          begin
             batch := [others => 0];
-            placeDelegated (childPID, elfBuf, delegatedCount, idx, placed);
+            placeDelegated (childPID, FS_Buf.Base, delegatedCount, idx, placed);
             if not placed then
                policyReady := False;
                return;
             end if;
             aclMsg.tag := (label => OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
-            aclMsg.words := [0 => To_Word (childPID), 1 => Unsigned_64 (delegatedCount),
-                             2 => fsGrant.slot, 3 => fsGrant.generation];
-            aclTag := capCall (PH.Filesystem, aclMsg, CuBit.Messages.Wait_Forever);
+            aclMsg.words := [0 => To_Word (childPID), 1 => Unsigned_64 (delegatedCount), 2 => 0, 3 => 0];
+            aclTag := CuBit.Memory_Loans.Call_Lending
+              (PH.Filesystem, aclMsg, FS_Buf, Writable => False,
+               Deadline => CuBit.Messages.Wait_Forever);
             if aclTag.label /= REPLY_OK or else aclTag.length /= 1 or else
               aclTag.protocol /= 0 or else aclTag.reserved /= 0
             then
@@ -3391,14 +3513,14 @@ procedure main is
       begin
          result := 0;
 
-         if not Config_Grant_Ready or totalLen > 128 then
+         if not Config_Buf_Ready or totalLen > 128 then
             return;
          end if;
 
-         --  Write key to elfBuf (grant buffer for config)
+         --  Write key to Config_Buf
          declare
             keyBuf : array (0 .. totalLen - 1) of Unsigned_8 with
-               Import, Address => elfBuf;
+               Import, Address => Config_Buf.Base;
             pos : Natural := 0;
          begin
             for c in prefix'Range loop
@@ -3420,23 +3542,29 @@ procedure main is
             end loop;
          end;
 
-         cfgMsg := NULL_MESSAGE;
-         cfgMsg.tag := (label  => OP_CONFIG_GET,
-                        length => 4,
-                        protocol  => 0, ipc => <>,
-                        reserved  => 0);
-         cfgMsg.words (0) := Config_Grant.slot;
-         cfgMsg.words (1) := Config_Grant.generation;
-         cfgMsg.words (2) := Unsigned_64 (totalLen);
-         cfgMsg.tag := capCall (PH.Config, cfgMsg, CuBit.Messages.Wait_Forever);
+         declare
+            cfgRep : Message := NULL_MESSAGE;
+            Sent   : Boolean;
+         begin
+            cfgMsg := NULL_MESSAGE;
+            cfgMsg.tag := (label  => OP_CONFIG_GET,
+                           length => 4,
+                           protocol  => 0, ipc => <>,
+                           reserved  => 0);
+            cfgMsg.words := [0, 0, Unsigned_64 (totalLen), 0];
+            CuBit.Memory_Loans.Call_Lending
+              (PH.Config, Config_Buf, Writable => True,
+               Request => cfgMsg, Reply => cfgRep, OK => Sent);
+            if not Sent or else cfgRep.tag.label /= REPLY_OK
+              or else cfgRep.tag.length /= 1
+              or else cfgRep.words (0) > PAGE_SIZE
+            then
+               return;
+            end if;
+            cfgMsg := cfgRep;
+         end;
 
-         if cfgMsg.tag.label /= REPLY_OK or else cfgMsg.tag.length /= 1 or else
-           cfgMsg.words (0) > PAGE_SIZE
-         then
-            return;
-         end if;
-
-         --  Parse decimal value from grant buffer
+         --  Parse decimal value from buffer
          declare
             valLen : constant Natural :=
                Natural (cfgMsg.words (0));
@@ -3444,7 +3572,7 @@ procedure main is
             if valLen > 0 and valLen <= PAGE_SIZE then
                declare
                   valBuf : array (0 .. valLen - 1) of Unsigned_8
-                     with Import, Address => elfBuf;
+                     with Import, Address => Config_Buf.Base;
                   acc : Unsigned_32 := 0;
                   ch  : Unsigned_8;
                begin
@@ -3525,101 +3653,6 @@ procedure main is
          end;
       end loop;
    end loadLaunchTable;
-
-   ---------------------------------------------------------------------------
-   --  deriveRings
-   --  The rings the OP_LAUNCH launcher lends the child (pendingRings): for
-   --  each, acquire the launcher's grant, derive one for the child (named by
-   --  procmgr's endpoint to it) over the port's declared pages, and list it
-   --  for the child's launch block with the launcher as owner. A ring that
-   --  cannot be derived is left out: the child then makes its own.
-   --  Recipient is procmgr's endpoint to the child (SPAWN's Mailbox).
-   ---------------------------------------------------------------------------
-   function deriveRings
-     (childPID : Process_ID; Description : CuBit.Launch_Arguments.Block;
-      Recipient : CuBit.Handles.Endpoint)
-      return CuBit.Outlet_Rings.Table
-   is
-      package PD renames CuBit.Program_Descriptions;
-      use type PD.Connector_Direction;
-      Result : CuBit.Outlet_Rings.Table;
-      S : PD.Signature;
-      Decoded : Boolean;
-      Copy : PD.Bytes (1 .. Description'Length);
-   begin
-      if pendingRings.Count = 0 or else attenuateFor = No_Process
-        or else launchIndex (childPID) = 0
-        or else Description'Length > PD.Maximum_Descriptor_Bytes
-      then
-         if attenuateFor /= No_Process then
-            debugPrint ("procmgr: port rings lent" & Natural'Image (pendingRings.Count) & LF);
-         end if;
-         return Result;
-      end if;
-      for K in Copy'Range loop
-         Copy (K) := Description (Description'First + K - 1);
-      end loop;
-      PD.Decode (Copy, S, Decoded);
-      if not Decoded then
-         return Result;
-      end if;
-      if not Valid (Recipient) then
-         debugPrint ("procmgr: port rings: no endpoint to the child" & LF);
-         return Result;
-      end if;
-      --  Derived grants live in procmgr's grant namespace: the child names
-      --  procmgr as their owner when it acquires them.
-      Result.Owner := Own_Process_Word;
-      for E of pendingRings.Entries (1 .. pendingRings.Count) loop
-         --  An outlet's ring (the child produces into it) or an inlet's
-         --  (the child reads it, CuBit.Inlet_Rings): either way the child
-         --  maps the whole region writable.
-         if E.Outlet < S.Connector_Total
-           and then S.Connectors (E.Outlet).Direction in PD.Inlet | PD.Outlet
-           and then CuBit.Grant_References.Valid_Wire (E.Grant)
-         then
-            declare
-               Parent : constant CuBit.Memory_Grants.Grant_Reference :=
-                 CuBit.Grant_References.Decode (E.Grant);
-               --  The whole region the launcher lent (control page and
-               --  ring), as the child will map it.
-               Pages : constant Positive :=
-                 CuBit.Stream_Rings.Region_Pages
-                   (CuBit.Stream_Regions.Declared (S.Connectors (E.Outlet).Pages));
-               Mapped : System.Address;
-               Child : CuBit.Memory_Grants.Grant_Reference;
-               Ok : Boolean;
-               State : Launch_State renames Launches.Values (launchIndex (childPID));
-            begin
-               CuBit.Memory_Grants.Acquire
-                 (Parent, attenuateFor, 0, Unsigned_64 (Pages) * PAGE_SIZE,
-                  CuBit.Memory_Grants.Write_Access, Mapped, Ok);
-               if not Ok then
-                  debugPrint ("procmgr: port ring not acquired from the launcher" & LF);
-               end if;
-               if Ok then
-                  CuBit.Memory_Grants.Derive_Via_Capability
-                    (Recipient, Parent, 0, Pages, True, Child, Ok);
-                  if not Ok then
-                     debugPrint ("procmgr: port ring not derived for the child" & LF);
-                  end if;
-                  if Ok and then State.Ring_Parent_Count < State.Ring_Parents'Last then
-                     State.Ring_Parent_Count := State.Ring_Parent_Count + 1;
-                     State.Ring_Parents (State.Ring_Parent_Count) := Parent;
-                     Result.Count := Result.Count + 1;
-                     Result.Entries (Result.Count) :=
-                       (Outlet => E.Outlet, Grant => CuBit.Grant_References.Encode (Child));
-                  else
-                     CuBit.Memory_Grants.Return_Acquisition (Parent, Ok);
-                  end if;
-               end if;
-            end;
-         end if;
-      end loop;
-      debugPrint ("procmgr: port rings lent" & Natural'Image (pendingRings.Count) &
-                  ", derived" & Natural'Image (Result.Count) & LF);
-      return Result;
-   end deriveRings;
 
    function Spawn_Attempt
      (Force_Software : Boolean;
@@ -3730,13 +3763,21 @@ procedure main is
       use type CuBit.Render_Startup.Requirement, CuBit.Render_Startup.Attempt;
       use type CCL.Configurations.Startup_Role;
 
+      Bootstrap_Words : HC.Bootstrap_Words (1 .. ST.Maximum_Entries) := [others => 0];
+      Bootstrap_Count : Natural range 0 .. ST.Maximum_Entries := 0;
+      Envelope_Mem    : Unsigned_64 := H.ABI.No_Handle;
+      Envelope_Bytes  : Unsigned_64 := 0;
+      Ring_Startup_Words : array (1 .. 3) of Unsigned_64 := [others => ST.No_Handle];
+      Ring_Startup_Count : Natural range 0 .. 3 := 0;
+
       procedure Close_Launch_Handles is
-         Ignore : HIPC.Close_Result;
       begin
-         if Valid (Child.Space) then
-            Ignore := HIPC.Close (Child.Space);
-            Child.Space := H.No_Cspace;
+         if Bootstrap_Count > 0 then
+            HC.Close_Bootstrap (Bootstrap_Words, Bootstrap_Count);
+            Bootstrap_Count := 0;
          end if;
+         HC.Close_Envelope_Memory (Envelope_Mem);
+         Envelope_Bytes := 0;
          if Render_Ticket /= 0 then
             Render_Launch.Forget (Render_Launcher, Render_Ticket);
             Render_Ticket := 0;
@@ -3770,7 +3811,7 @@ procedure main is
          --  Revoke before releasing the PID. capCall overwrites its message
          --  with a reply: construct a fresh request for EACH policy service.
          for Service in Policy_Service loop
-            if Service = Files or (Service = Configuration and Config_Grant_Ready) then
+            if Service = Files or (Service = Configuration and Config_Buf_Ready) then
                declare
                   Cleanup : Message := NULL_MESSAGE;
                   Tag : MessageTag;
@@ -3804,21 +3845,107 @@ procedure main is
       procedure Install
         (Copy_Of : H.Derivation; Handle : out Unsigned_64; Outcome : out SB.Mint_Outcome)
       is
-         Placed : constant H.Install_Result := HC.Install (Child.Space, Copy_Of);
+         use type ST.Limit_Kind;
          use type H.ABI.Refusal;
       begin
          Handle := ST.No_Handle;
-         if Placed.Installed then
-            Handle := HC.Table_Word (Placed.Placed);
-            Outcome := SB.Granted;
-         elsif Placed.Why = H.ABI.Limit_Reached then
-            Outcome := SB.Limit_Reached;
-         elsif Placed.Why in H.ABI.Out_Of_Memory | H.ABI.Table_Full then
+         if Bootstrap_Count >= ST.Maximum_Entries then
             Outcome := SB.Out_Of_Memory;
-         else
-            Outcome := SB.Refused_By_Policy;
+            return;
          end if;
+         if View.Declared.Limit.Kind = ST.At_Most
+           and then Unsigned_32 (3 + Bootstrap_Count) >= ST.Effective_Limit (View.Declared.Limit)
+         then
+            Outcome := SB.Limit_Reached;
+            return;
+         end if;
+         declare
+            Derived : constant HC.Derive_Result := HC.Derive_Handle (Copy_Of);
+         begin
+            if Derived.Derived then
+               Bootstrap_Count := Bootstrap_Count + 1;
+               Bootstrap_Words (Bootstrap_Count) := Derived.Word;
+               Handle := Bootstrap_ABI.Pending_Word (Unsigned_64 (Bootstrap_Count));
+               Outcome := SB.Granted;
+            elsif Derived.Why = H.ABI.Limit_Reached then
+               Outcome := SB.Limit_Reached;
+            elsif Derived.Why in H.ABI.Out_Of_Memory | H.ABI.Table_Full then
+               Outcome := SB.Out_Of_Memory;
+            else
+               Outcome := SB.Refused_By_Policy;
+            end if;
+         end;
       end Install;
+
+      --  Derive CAP_MEMORY handles for launcher-lent port rings into the
+      --  child's bootstrap meeting. Each entry in the returned table carries
+      --  its Bootstrap_ABI.Pending_Word; the matching ST.Memory entries are
+      --  appended to Built so Bootstrap_Client resolves them on startup.
+      function deriveRings
+        (Description : CuBit.Launch_Arguments.Block)
+         return CuBit.Outlet_Rings.Table
+      is
+         package PD renames CuBit.Program_Descriptions;
+         use type PD.Connector_Direction;
+         use type SB.Mint_Outcome;
+         Result : CuBit.Outlet_Rings.Table;
+         S : PD.Signature;
+         Decoded : Boolean;
+         Copy : PD.Bytes (1 .. Description'Length);
+      begin
+         if pendingRings.Count = 0 or else attenuateFor = No_Process
+           or else pendingRingMemCount = 0
+           or else Description'Length > PD.Maximum_Descriptor_Bytes
+         then
+            if attenuateFor /= No_Process then
+               debugPrint ("procmgr: port rings lent" & Natural'Image (pendingRings.Count) & LF);
+            end if;
+            return Result;
+         end if;
+         for K in Copy'Range loop
+            Copy (K) := Description (Description'First + K - 1);
+         end loop;
+         PD.Decode (Copy, S, Decoded);
+         if not Decoded then
+            return Result;
+         end if;
+         Result.Owner := Own_Process_Word;
+         for E of pendingRings.Entries (1 .. pendingRings.Count) loop
+            if E.Outlet < S.Connector_Total
+              and then S.Connectors (E.Outlet).Direction in PD.Inlet | PD.Outlet
+              and then E.Grant in 1 .. Unsigned_64 (pendingRingMemCount)
+              and then Ring_Startup_Count < Ring_Startup_Words'Last
+            then
+               declare
+                  Ring_Index : constant Positive := Positive (E.Grant);
+                  Ring_Mem : MO.Memory renames pendingRingMems (Ring_Index);
+                  Pages : constant Positive :=
+                    CuBit.Stream_Rings.Region_Pages
+                      (CuBit.Stream_Regions.Declared (S.Connectors (E.Outlet).Pages));
+                  Pending_Word : Unsigned_64;
+                  Outcome : SB.Mint_Outcome;
+               begin
+                  if MO.Valid (Ring_Mem) and then MO.Page_Count_Of (Ring_Mem) >= Unsigned_64 (Pages) then
+                     Install (MO.Copy (Ring_Mem, H.Read_Write), Pending_Word, Outcome);
+                     if Outcome = SB.Granted then
+                        Ring_Startup_Count := Ring_Startup_Count + 1;
+                        Ring_Startup_Words (Ring_Startup_Count) := Pending_Word;
+                        Result.Count := Result.Count + 1;
+                        Result.Entries (Result.Count) :=
+                          (Outlet => E.Outlet, Grant => Pending_Word);
+                     else
+                        debugPrint ("procmgr: port ring not derived for the child" & LF);
+                     end if;
+                  else
+                     debugPrint ("procmgr: port ring handle invalid or too small" & LF);
+                  end if;
+               end;
+            end if;
+         end loop;
+         debugPrint ("procmgr: port rings lent" & Natural'Image (pendingRings.Count) &
+                     ", derived" & Natural'Image (Result.Count) & LF);
+         return Result;
+      end deriveRings;
 
       --  Whether a service request for Role (with manifest Rights) is for a
       --  startup-only authority this launch is not approved for: startup
@@ -5312,7 +5439,7 @@ procedure main is
                   Source : constant LA.Block (1 .. Description_Length)
                     with Import, Address => imageBuf + Storage_Offset (Description_At);
                   Rings : constant CuBit.Outlet_Rings.Table :=
-                    (if Description_Length > 0 then deriveRings (newPID, Source, Child.Mailbox)
+                    (if Description_Length > 0 then deriveRings (Source)
                      else (others => <>));
                   Ring_Table : CuBit.Outlet_Rings.Bytes (1 .. CuBit.Outlet_Rings.Maximum_Bytes);
                   Ring_Length : CuBit.Outlet_Rings.Table_Length;
@@ -5579,11 +5706,9 @@ procedure main is
       if Render.Requested then
          declare
             use type Render_Launch.Phase, CuBit.Render_Startup.Decision;
-            Receipt : aliased CompletionEntry;
-            Consumed, Accepted : Boolean := False;
-            Now : Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            Accepted : Boolean := False;
+            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
             Deadline : Unsigned_64 := Now;
-            Activity : Activity_Result;
             Mode : constant CuBit.Render_Startup.Attempt :=
               (if Force_Software then CuBit.Render_Startup.Software_Only else
                CuBit.Render_Startup.Initial_Attempt
@@ -5608,26 +5733,7 @@ procedure main is
             then
                Deadline := Now + 6_000;
                Render_Launch.Start
-                 (Render_Launcher, True, Captured_Child, Render_Ticket);
-               if Render_Launch.State (Render_Launcher, Render_Ticket) = Render_Launch.Pending then
-                  debugPrint ("procmgr: render admission submitted; child suspended" & LF);
-               end if;
-               -- Startup already executes sequential policy handshakes. Do
-               -- not resume this child while its render admission is pending.
-               -- This is the sole completion-token owner in procmgr today.
-               while Render_Launch.State (Render_Launcher, Render_Ticket) = Render_Launch.Pending loop
-                  Now := CuBit.Monotonic.Milliseconds;
-                  exit when Now >= Deadline;
-                  if Poll_Completion (Receipt'Address) = 1 then
-                     Render_Launch.Complete (Render_Launcher, Receipt, Consumed);
-                     if not Consumed then
-                        debugPrint ("procmgr: unexpected render completion" & LF);
-                     end if;
-                  else
-                     Activity := Wait_For_Activity_Until (Deadline);
-                     exit when Activity = Unavailable;
-                  end if;
-               end loop;
+                 (Render_Launcher, True, Captured_Child, Deadline, Render_Ticket);
                Accepted := Render_Launch.State (Render_Launcher, Render_Ticket) =
                  Render_Launch.Admitted;
                if Accepted then
@@ -5716,6 +5822,7 @@ procedure main is
       begin
          Build (Context, View.Declared,
                 HC.Table_Word (Child.Child_Self), HC.Table_Word (Child.Child_Self_Process),
+                HC.Table_Word (Child.Child_Self_Recv),
                 Built, Result);
          if Result.Status /= SB.Ready then
             Warnings.Warn
@@ -5850,27 +5957,48 @@ procedure main is
                         State => ST.Absent, Handle => ST.No_Handle));
             end;
          end if;
+         for K in 1 .. Ring_Startup_Count loop
+            declare
+               Label : constant ST.Name :=
+                 ST.To_Name ("cubit-ring-" & Character'Val (Character'Pos ('0') + K));
+            begin
+               if Built.Count < ST.Maximum_Entries and then ST.Find (Built, Label) = 0 then
+                  Built.Count := Built.Count + 1;
+                  Built.Entries (Built.Count) :=
+                    (Label => Label, Kind => ST.Memory, Requirement => ST.Optional,
+                     State => ST.Granted, Handle => Ring_Startup_Words (K));
+               end if;
+            end;
+         end loop;
          ST.Encode (Built, Encoded, Encoded_Length);
          for K in 1 .. Block_Length loop
             launchEnvelope (K) := launchBlock (K);
          end loop;
          LE.Append (launchEnvelope, Envelope_Length, Encoded (1 .. Encoded_Length), Fits);
-         if not Fits or else not HC.Install_Launch_Block
-           (newPID, Child.Control, launchEnvelope'Address, Unsigned_64 (Envelope_Length),
-            Granted_Publications)
-         then
-            debugPrint ("procmgr: launch block not installed" & LF);
+         if not Fits then
+            debugPrint ("procmgr: launch envelope overflow" & LF);
             Discard_Authorized_Child;
             return No_Process;
+         end if;
+         if Envelope_Length > 0 then
+            declare
+               Made : Boolean := False;
+            begin
+               HC.Make_Envelope_Memory
+                 (launchEnvelope'Address, Unsigned_64 (Envelope_Length), Envelope_Mem, Made);
+               if not Made then
+                  debugPrint ("procmgr: launch envelope memory allocation failed" & LF);
+                  Discard_Authorized_Child;
+                  return No_Process;
+               end if;
+               Envelope_Bytes := Unsigned_64 (Envelope_Length);
+            end;
          end if;
       end;
       t1 := CuBit.Monotonic.Milliseconds;
       debugPrint ("procmgr: startup table took ");
       printDec (Unsigned_32 (t1 - t0));
       debugPrint ("ms" & LF);
-      --  The CSPACE works only until the child runs; procmgr's copy of the
-      --  render session is the child's now.
-      Close_Launch_Handles;
 
       --  Resource quotas from the config store (overwrites elfBuf), given
       --  to the kernel as the child starts.
@@ -5893,17 +6021,42 @@ procedure main is
             debugPrint ("procmgr: config resource quota applied" & LF);
          end if;
          --  A held Start_Child (SUP-001) waits for its supervisor's
-         --  Release (releaseChild), which applies the same quotas.
+         --  Release (releaseChild), which applies the same quotas and
+         --  delivers the child's bootstrap handles.
          if pendingHold then
+            if not Store_Held_Bootstrap
+              (newPID, Bootstrap_Words, Bootstrap_Count,
+               Bootstrap_ABI.Max_Batch_Handles
+                 (Unsigned_64 (ST.Effective_Limit (View.Declared.Limit))),
+               Envelope_Mem, Envelope_Bytes, Granted_Publications)
+            then
+               debugPrint ("procmgr: held bootstrap slots exhausted" & LF);
+               Discard_Authorized_Child;
+               return No_Process;
+            end if;
             debugPrint ("procmgr: held PID " & Image (newPID) & " for its supervisor" & LF);
          elsif not HC.Resume
            (newPID, Child.Control, Unsigned_64 (maxFrames),
-            Unsigned_64 (cpuQuotaUs) or Shift_Left (Unsigned_64 (cpuPeriodUs), 32))
+            Unsigned_64 (cpuQuotaUs) or Shift_Left (Unsigned_64 (cpuPeriodUs), 32),
+            Publications    => Granted_Publications,
+            Expect_Envelope => True)
+           or else not HC.Deliver_Bootstrap
+             (Target          => Child.Mailbox,
+              Words           => Bootstrap_Words,
+              Count           => Bootstrap_Count,
+              Deadline_Ms     => Deadline_After (5_000),
+              Max_Batch       => Bootstrap_ABI.Max_Batch_Handles
+                (Unsigned_64 (ST.Effective_Limit (View.Declared.Limit))),
+              Envelope_Mem    => Envelope_Mem,
+              Envelope_Bytes  => Envelope_Bytes,
+              Expect_Envelope => True)
          then
-            debugPrint ("procmgr: child resume rejected" & LF);
+            debugPrint ("procmgr: child resume or bootstrap delivery rejected" & LF);
             Discard_Authorized_Child;
             return No_Process;
          end if;
+         Bootstrap_Count := 0;
+         Close_Launch_Handles;
       end;
       declare
          Known : constant Records.Index := Records.Find (newPID);
@@ -5944,20 +6097,13 @@ procedure main is
          end if;
       end loop;
 
-      --  Notify requester about declared streams (after resume).
-      if streamBitmask /= 0 and then requester /= No_Process then
+      --  Record declared stream bitmask for the launch reply (word 3).
+      if streamBitmask /= 0 then
          declare
-            evMsg : Message := NULL_MESSAGE;
-            Requester_Endpoint : constant CuBit.Handles.Endpoint := mailboxOf (requester);
+            Known : constant Records.Index := Records.Find (newPID);
          begin
-            evMsg.tag := (label => OP_STREAM_AVAILABLE, length => 2, protocol => 0, ipc => <>, reserved => 0);
-            evMsg.words (0) := To_Word (newPID);
-            evMsg.words (1) := streamBitmask;
-            if Valid (Requester_Endpoint) then
-               sendEvent (requester, evMsg, Requester_Endpoint);
-               debugPrint ("procmgr: sent stream available" & LF);
-            else
-               debugPrint ("procmgr: stream available not sent (requester not procmgr's)" & LF);
+            if Known /= 0 then
+               Records.Values (Known).Stream_Mask := streamBitmask;
             end if;
          end;
       end if;
@@ -6041,9 +6187,13 @@ procedure main is
       Name         : String (1 .. Name_Length);
       --  Plan_Launch: its plan entry.
       Entry_Number : CCL.Configurations.Launch_Number := 0;
-      --  Requests: the requester, its request and its saved reply.
+      --  Requests: the requester, its request, carried CAP_MEMORY handles,
+      --  and its saved reply.
       Sender       : Process_ID := No_Process;
       Request      : Message := NULL_MESSAGE;
+      Request_Mem  : MO.Memory := MO.No_Memory;
+      Ring_Mems    : Pending_Ring_Mem_Array := [others => MO.No_Memory];
+      Ring_Count   : Natural range 0 .. 3 := 0;
       Answer       : H.Reply := H.No_Reply;
       Waits        : Awaited_Access;
       Next         : Parked_Access;
@@ -6064,6 +6214,9 @@ procedure main is
    --  A request served again once its waits end: answered through the reply
    --  saved when it was parked, and never parked again.
    Deferred_Answer : H.Reply := H.No_Reply;
+   Deferred_Request_Mem : MO.Memory := MO.No_Memory;
+   Deferred_Ring_Mems : Pending_Ring_Mem_Array := [others => MO.No_Memory];
+   Deferred_Ring_Count : Natural range 0 .. 3 := 0;
    function servingDeferred return Boolean is (H.Valid (Deferred_Answer));
 
    --  Answer the OP_LAUNCH request being served.
@@ -6087,11 +6240,15 @@ procedure main is
       end if;
    end answerRequest;
 
-   --  Park the request being served until its Waits end, keeping its reply;
-   --  False (Waits freed) when the reply cannot be kept.
+   --  Park the request being served until its Waits end, keeping its reply
+   --  and carried CAP_MEMORY handles; False (Waits freed) when the reply
+   --  cannot be kept.
    function parkRequest
      (Kind : Parked_Kind; sender : Process_ID; msg : Message; Name : String;
-      Waits : in out Awaited_Access) return Boolean
+      Waits : in out Awaited_Access;
+      Request_Mem : in out MO.Memory;
+      Ring_Mems : in out Pending_Ring_Mem_Array;
+      Ring_Count : in out Natural) return Boolean
    is
       Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
    begin
@@ -6102,8 +6259,12 @@ procedure main is
       end if;
       park (new Parked_Launch'
               (Name_Length => Name'Length, Kind => Kind, Name => Name, Entry_Number => 0,
-               Sender => sender, Request => msg, Answer => Saved.Handle, Waits => Waits,
-               Next => null));
+               Sender => sender, Request => msg, Request_Mem => Request_Mem,
+               Ring_Mems => Ring_Mems, Ring_Count => Ring_Count,
+               Answer => Saved.Handle, Waits => Waits, Next => null));
+      Request_Mem := MO.No_Memory;
+      Ring_Mems := [others => MO.No_Memory];
+      Ring_Count := 0;
       Waits := null;
       return True;
    end parkRequest;
@@ -6754,14 +6915,11 @@ procedure main is
    end handleDebugRecords;
 
    ---------------------------------------------------------------------------
-   --  Exit notices: a child launched into the session has procmgr as its
-   --  kernel parent, so procmgr tells its requester it ended
-   --  (LH.Exit_Notice_Label through procmgr's Notice_Tag badge on the
-   --  requester's mailbox). An event the requester's lane cannot take yet
-   --  waits here and is sent again every Notice_Retry_Ms while the
-   --  requester lives: none is dropped (docs/ipc-delivery.md).
+   --  Exit notices (IPC revision 2, E4): a child launched into the session has
+   --  procmgr as its kernel parent, so procmgr queues its exit report for the
+   --  requester, rings any registered notification waker (nonblocking), and
+   --  answers Take_Exit_Notice_Op Calls in FIFO order.
    ---------------------------------------------------------------------------
-   Notice_Retry_Ms : constant := 20;
    type Pending_Notice;
    type Pending_Notice_Access is access Pending_Notice;
    type Pending_Notice is record
@@ -6771,32 +6929,41 @@ procedure main is
    end record;
    procedure Free is new Ada.Unchecked_Deallocation (Pending_Notice, Pending_Notice_Access);
    Notices_First : Pending_Notice_Access := null;
-   Notices_Due : Unsigned_64 := 0;
 
-   --  True when sent, or when there is no one to tell any more.
-   function sendNotice (Requester : Process_ID; Report : CuBit.Child_Exits.Report) return Boolean is
-      Mailbox : constant CuBit.Handles.Endpoint := mailboxOf (Requester);
-      Badge : CuBit.Handles.Endpoint;
-      Notice : Message := NULL_MESSAGE;
-      Sent : Boolean;
-      Ignore : HIPC.Close_Result;
+   type Notice_Waker_Slot is record
+      Used      : Boolean := False;
+      Requester : Process_ID := No_Process;
+      Waker     : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
+   end record;
+   Notice_Wakers : array (1 .. 64) of Notice_Waker_Slot;
+
+   procedure wakeNoticeRequester (Requester : Process_ID) is
+      package N renames CuBit.Handles.Notifications;
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
    begin
-      if not Valid (Mailbox) then
-         return True;
-      end if;
-      Badge := HC.Derive (Badged (Mailbox, H.Read_Write, LH.Notice_Tag));
-      if not Valid (Badge) then
-         return False;
-      end if;
-      Notice.tag := (label => LH.Exit_Notice_Label, length => CuBit.Child_Exits.Event_Words,
-                     protocol => 0, ipc => <>, reserved => 0);
-      Notice.words := [To_Word (Report.Process),
-                       Unsigned_64 (CuBit.Child_Exits.Termination_Kind'Enum_Rep (Report.Kind)),
-                       Report.Code, 0];
-      Sent := trySendEvent (Requester, Notice, Badge);
-      Ignore := HIPC.Close (Badge);
-      return Sent;
-   end sendNotice;
+      for Slot of Notice_Wakers loop
+         if Slot.Used and then Slot.Requester = Requester and then N.Valid (Slot.Waker) then
+            Ignore := N.Wake (Slot.Waker);
+            return;
+         end if;
+      end loop;
+   end wakeNoticeRequester;
+
+   procedure dropNoticeWaker (Requester : Process_ID) is
+      package N renames CuBit.Handles.Notifications;
+      Ignore : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      for Slot of Notice_Wakers loop
+         if Slot.Used and then Slot.Requester = Requester then
+            if N.Valid (Slot.Waker) then
+               Ignore := N.Close (Slot.Waker);
+            end if;
+            Slot := (others => <>);
+         end if;
+      end loop;
+   end dropNoticeWaker;
 
    procedure queueNotice (Requester : Process_ID; Report : CuBit.Child_Exits.Report) is
       Last : Pending_Notice_Access := Notices_First;
@@ -6811,61 +6978,76 @@ procedure main is
          end loop;
          Last.Next := Item;
       end if;
-      Notices_Due := CuBit.Monotonic.Milliseconds + Notice_Retry_Ms;
+      wakeNoticeRequester (Requester);
    end queueNotice;
 
-   --  Send the waiting notices again, oldest first, each requester's in
-   --  order: one that still cannot go holds its requester's later ones.
-   procedure retryNotices is
-      Item : Pending_Notice_Access := Notices_First;
-      Prior : Pending_Notice_Access := null;
-      Next : Pending_Notice_Access;
-
-      --  An older notice to the same requester is still waiting.
-      function Held_Back (Requester : Process_ID) return Boolean is
+   procedure handleBindNoticeWake (From : Process_ID) is
+      package N renames CuBit.Handles.Notifications;
+      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 1);
+      Taken   : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (HIPC.Carried_At (Offered, 1));
+      Placed  : Boolean := False;
+      Ignore  : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      if not Taken.OK then
+         sendReply (From, REPLY_ERR, 0);
+         return;
+      end if;
+      dropNoticeWaker (From);
+      for Slot of Notice_Wakers loop
+         if not Slot.Used then
+            Slot := (Used => True, Requester => From, Waker => Taken.Value);
+            Placed := True;
+            exit;
+         end if;
+      end loop;
+      if not Placed then
+         Ignore := N.Close (Taken.Value);
+         sendReply (From, REPLY_ERR, 0);
+         return;
+      end if;
+      sendReply (From, REPLY_OK, 0);
+      declare
          Scan : Pending_Notice_Access := Notices_First;
       begin
-         while Scan /= null and then Scan /= Item loop
-            if Scan.Requester = Requester then
-               return True;
+         while Scan /= null loop
+            if Scan.Requester = From then
+               wakeNoticeRequester (From);
+               exit;
             end if;
             Scan := Scan.Next;
          end loop;
-         return False;
-      end Held_Back;
-   begin
-      if Notices_First = null or else CuBit.Monotonic.Milliseconds < Notices_Due then
-         return;
-      end if;
-      while Item /= null loop
-         Next := Item.Next;
-         if not Held_Back (Item.Requester) and then sendNotice (Item.Requester, Item.Report) then
-            if Prior = null then
-               Notices_First := Next;
-            else
-               Prior.Next := Next;
-            end if;
-            Free (Item);
-         else
-            Prior := Item;
-         end if;
-         Item := Next;
-      end loop;
-      Notices_Due := (if Notices_First = null then 0
-                      else CuBit.Monotonic.Milliseconds + Notice_Retry_Ms);
-   end retryNotices;
+      end;
+   end handleBindNoticeWake;
 
-   function noticeWaiting (Requester : Process_ID) return Boolean is
-      Item : Pending_Notice_Access := Notices_First;
+   procedure handleTakeExitNotice (From : Process_ID) is
+      Item   : Pending_Notice_Access := Notices_First;
+      Prior  : Pending_Notice_Access := null;
+      Answer : Message := NULL_MESSAGE;
+      Ignore : Unsigned_64;
    begin
+      Answer.tag := (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0);
       while Item /= null loop
-         if Item.Requester = Requester then
-            return True;
+         if Item.Requester = From then
+            if Prior = null then
+               Notices_First := Item.Next;
+            else
+               Prior.Next := Item.Next;
+            end if;
+            Answer.words :=
+              [1,
+               To_Word (Item.Report.Process),
+               Unsigned_64 (CuBit.Child_Exits.Termination_Kind'Enum_Rep (Item.Report.Kind)),
+               Item.Report.Code];
+            Free (Item);
+            Ignore := reply (From, Answer);
+            return;
          end if;
+         Prior := Item;
          Item := Item.Next;
       end loop;
-      return False;
-   end noticeWaiting;
+      Ignore := reply (From, Answer);
+   end handleTakeExitNotice;
 
    --  A process ended: its launch handles answer its exit from now on, its
    --  requester hears of it, and what it held or was told goes.
@@ -6877,14 +7059,9 @@ procedure main is
         and then Records.Values (Known).Session_Child
         and then Records.Values (Known).Launcher /= No_Process
       then
-         declare
-            Requester : constant Process_ID := Records.Values (Known).Launcher;
-         begin
-            if noticeWaiting (Requester) or else not sendNotice (Requester, Report) then
-               queueNotice (Requester, Report);
-            end if;
-         end;
+         queueNotice (Records.Values (Known).Launcher, Report);
       end if;
+      dropNoticeWaker (Exited);
       --  Notices for it as a requester have no one to go to.
       Item := Notices_First;
       Prior := null;
@@ -6953,10 +7130,11 @@ procedure main is
          Records.Values (Known).Session_Child := True;
       end if;
       issue (Child, dest, Rights, 0, HA.Live, (others => <>), Serial);
-      Answer.tag := (label => REPLY_OK, length => LH.Launched_Reply_Words, protocol => 0, ipc => <>,
+      Answer.tag := (label => REPLY_OK, length => 4, protocol => 0, ipc => <>,
                      reserved => 0);
       Answer.words := [To_Word (Child), LH.Word_Of (Rights),
-                       LH.Outcome_Word (if Serial = 0 then LH.Capacity else LH.Done), 0];
+                       LH.Outcome_Word (if Serial = 0 then LH.Capacity else LH.Done),
+                       (if Known /= 0 then Records.Values (Known).Stream_Mask else 0)];
       if Serial = 0 then
          Warnings.Warn ("procmgr: launch handle for pid" & Image (Child) &
                         " not issued: the handle table is at its ceiling");
@@ -7004,31 +7182,85 @@ procedure main is
    procedure handleLaunch (sender : Process_ID; msg : Message) is
       package LA renames CuBit.Launch_Arguments;
       use type LA.Validation;
+      use type MO.ABI.Outcome;
       Name_Bytes     : constant Unsigned_64 := msg.words (1);
       Argument_Bytes : constant Unsigned_64 := msg.words (2);
       Grant_Bytes    : constant Unsigned_64 :=
         CuBit.Launch_Grants.Request_Grant_Bytes (msg.words (3));
       Ring_Bytes     : constant Unsigned_64 :=
         CuBit.Launch_Grants.Request_Ring_Bytes (msg.words (3));
-      Reference : CuBit.Memory_Grants.Grant_Reference;
-      Mapped    : System.Address;
-      Ok, Returned : Boolean;
+      Request_Mem : MO.Memory := MO.No_Memory;
+      Mapped    : System.Address := System.Null_Address;
+      Need_Bytes : constant Unsigned_64 :=
+        Name_Bytes + Argument_Bytes + Grant_Bytes + Ring_Bytes;
       newPID    : Process_ID;
       Failure   : LA.Launch_Failure := LA.Spawn_Failed;
       Waits     : Awaited_Access;
       use type Session_Launch.Badge;
 
+      procedure Release_Carried is
+         Ignore : Boolean;
+      begin
+         if MO.Valid (Request_Mem) then
+            Ignore := MO.Close (Request_Mem);
+            Request_Mem := MO.No_Memory;
+         end if;
+         closePendingRingMems;
+      end Release_Carried;
+
       procedure Fail (Reason : LA.Launch_Failure) is
       begin
+         Release_Carried;
          answerRequest (sender, REPLY_ERR, LA.Launch_Failure'Enum_Rep (Reason));
       end Fail;
    begin
+      if servingDeferred then
+         Request_Mem := Deferred_Request_Mem;
+         Deferred_Request_Mem := MO.No_Memory;
+         pendingRingMems := Deferred_Ring_Mems;
+         Deferred_Ring_Mems := [others => MO.No_Memory];
+         pendingRingMemCount := Deferred_Ring_Count;
+         Deferred_Ring_Count := 0;
+      else
+         declare
+            Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (sender, 4);
+            Ignore_Close : HIPC.Close_Result;
+         begin
+            if Offered.Count >= 1 then
+               declare
+                  Acc : constant HIPC.Accepted_Memory :=
+                    HIPC.Accept_Memory (HIPC.Carried_At (Offered, 1));
+               begin
+                  if Acc.OK then
+                     Request_Mem := Acc.Value;
+                  else
+                     Ignore_Close := HIPC.Close (HIPC.Carried_At (Offered, 1));
+                  end if;
+               end;
+            end if;
+            pendingRingMemCount := 0;
+            for K in 2 .. Offered.Count loop
+               declare
+                  Acc : constant HIPC.Accepted_Memory :=
+                    HIPC.Accept_Memory (HIPC.Carried_At (Offered, K));
+               begin
+                  if Acc.OK and then pendingRingMemCount < pendingRingMems'Last then
+                     pendingRingMemCount := pendingRingMemCount + 1;
+                     pendingRingMems (pendingRingMemCount) := Acc.Value;
+                  else
+                     Ignore_Close := HIPC.Close (HIPC.Carried_At (Offered, K));
+                  end if;
+               end;
+            end loop;
+            pragma Unreferenced (Ignore_Close);
+         end;
+      end if;
+
       if msg.tag.length /= LA.Launch_Request_Words
         or else not LA.Request_Valid (Name_Bytes, Argument_Bytes)
         or else not CuBit.Launch_Grants.Request_Reserved_Clear (msg.words (3))
         or else not CuBit.Launch_Grants.Grant_Bytes_Valid (Grant_Bytes)
         or else Ring_Bytes > CuBit.Outlet_Rings.Maximum_Bytes
-        or else not CuBit.Grant_References.Valid_Wire (msg.words (0))
       then
          Fail (LA.Malformed_Request);
          return;
@@ -7049,12 +7281,11 @@ procedure main is
          Fail (LA.Not_Granted);
          return;
       end if;
-      Reference := CuBit.Grant_References.Decode (msg.words (0));
-      CuBit.Memory_Grants.Acquire
-        (Reference, sender, 0,
-         Name_Bytes + Argument_Bytes + Grant_Bytes + Ring_Bytes,
-         CuBit.Memory_Grants.Read_Access, Mapped, Ok);
-      if not Ok then
+      if not MO.Valid (Request_Mem)
+        or else MO.Page_Count_Of (Request_Mem) * PAGE_SIZE < Need_Bytes
+        or else MO.Map (Request_Mem, Writable => False, Address => Mapped) /= MO.ABI.Done
+        or else Mapped = System.Null_Address
+      then
          Fail (LA.Grant_Unavailable);
          return;
       end if;
@@ -7066,6 +7297,7 @@ procedure main is
          Source_Name : constant String (1 .. Name_Length)
            with Import, Address => Mapped;
          Name : constant String (1 .. Name_Length) := Source_Name;
+         Ignore_Unmap : MO.ABI.Outcome;
       begin
          if Arguments_Length > 0 then
             declare
@@ -7101,17 +7333,15 @@ procedure main is
             begin
                CuBit.Outlet_Rings.Decode (Copy, pendingRings, Rings_Valid);
                if not Rings_Valid then
-                  CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+                  Ignore_Unmap := MO.Unmap (Request_Mem);
                   debugPrint ("procmgr: port rings rejected" & LF);
                   Fail (LA.Arguments_Rejected);
                   return;
                end if;
             end;
          end if;
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
-         if not Returned then
-            debugPrint ("procmgr: launch grant return failed" & LF);
-         end if;
+         Ignore_Unmap := MO.Unmap (Request_Mem);
+         pragma Unreferenced (Ignore_Unmap);
          if Grant_Bytes > 0 then
             if not CuBit.Launch_Grants.Valid
               (pendingGrants (1 .. Natural (Grant_Bytes)))
@@ -7187,11 +7417,14 @@ procedure main is
          --  Waiting for a starting provider: served again from this
          --  request once it registers (resumeParked).
          if Waits /= null then
-            if parkRequest (Launch_Request, sender, msg, Name, Waits) then
+            if parkRequest (Launch_Request, sender, msg, Name, Waits,
+                            Request_Mem, pendingRingMems, pendingRingMemCount)
+            then
                return;
             end if;
             Failure := LA.Service_Unavailable;
          end if;
+         Release_Carried;
       end;
 
       if newPID = No_Process and then directoryRefused then
@@ -7243,25 +7476,23 @@ procedure main is
    ---------------------------------------------------------------------------
    --  handleLaunchTable
    --  OP_LAUNCH_TABLE (CuBit.Launch_Authority): the requester's own launch
-   --  table, written into the grant it lends.
+   --  table, written into the CAP_MEMORY buffer it lends.
    ---------------------------------------------------------------------------
    procedure handleLaunchTable (sender : Process_ID; msg : Message) is
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Loan : MO.Memory := MO.No_Memory;
       Mapped    : System.Address;
-      Ok, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Ok : Boolean;
    begin
       if msg.tag.length /= LAuth.Table_Request_Words
-        or else not CuBit.Grant_References.Valid_Wire (msg.words (0))
         or else launchIndex (sender) = 0
       then
          sendReply (sender, REPLY_ERR, CuBit.Launch_Arguments.Launch_Failure'Enum_Rep
                       (CuBit.Launch_Arguments.Malformed_Request));
          return;
       end if;
-      Reference := CuBit.Grant_References.Decode (msg.words (0));
-      CuBit.Memory_Grants.Acquire
-        (Reference, sender, 0, LAuth.Maximum_Table_Bytes,
-         CuBit.Memory_Grants.Write_Access, Mapped, Ok);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, LAuth.Maximum_Table_Bytes, True, Loan, Mapped, Mapped_Bytes, Ok);
       if not Ok then
          sendReply (sender, REPLY_ERR, CuBit.Launch_Arguments.Launch_Failure'Enum_Rep
                       (CuBit.Launch_Arguments.Grant_Unavailable));
@@ -7273,7 +7504,7 @@ procedure main is
            with Import, Address => Mapped;
       begin
          Target (1 .. Launcher.Table_Length) := Launcher.Table (1 .. Launcher.Table_Length);
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+         CuBit.Memory_Loans.Close_Mapped (Loan);
          sendReply (sender, REPLY_OK, Unsigned_64 (Launcher.Table_Length));
       end;
    end handleLaunchTable;
@@ -7281,19 +7512,19 @@ procedure main is
    ---------------------------------------------------------------------------
    --  handleDelegatedPlaces
    --  OP_DELEGATED_PLACES (CuBit.Launch_Grants): the places the requester's
-   --  launcher delegated to it, as a region written into the grant it lends.
+   --  launcher delegated to it, as a region written into the CAP_MEMORY it lends.
    ---------------------------------------------------------------------------
    procedure handleDelegatedPlaces (sender : Process_ID; msg : Message) is
       package LG renames CuBit.Launch_Grants;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Loan : MO.Memory := MO.No_Memory;
       Mapped    : System.Address;
-      Ok, Returned, Added : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Ok, Added : Boolean;
       Places : LG.Builder;
       Region : LG.Bytes (1 .. LG.Maximum_Bytes);
       Length : LG.Byte_Count;
    begin
       if msg.tag.length /= LG.Places_Request_Words
-        or else not CuBit.Grant_References.Valid_Wire (msg.words (0))
         or else launchIndex (sender) = 0
       then
          sendReply (sender, REPLY_ERR, CuBit.Launch_Arguments.Launch_Failure'Enum_Rep
@@ -7314,10 +7545,8 @@ procedure main is
          end loop;
       end;
       LG.Finish (Places, Region, Length);
-      Reference := CuBit.Grant_References.Decode (msg.words (0));
-      CuBit.Memory_Grants.Acquire
-        (Reference, sender, 0, LG.Maximum_Bytes,
-         CuBit.Memory_Grants.Write_Access, Mapped, Ok);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, LG.Maximum_Bytes, True, Loan, Mapped, Mapped_Bytes, Ok);
       if not Ok then
          sendReply (sender, REPLY_ERR, CuBit.Launch_Arguments.Launch_Failure'Enum_Rep
                       (CuBit.Launch_Arguments.Grant_Unavailable));
@@ -7328,7 +7557,7 @@ procedure main is
       begin
          Target (1 .. Length) := Region (1 .. Length);
       end;
-      CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+      CuBit.Memory_Loans.Close_Mapped (Loan);
       sendReply (sender, REPLY_OK, Unsigned_64 (Length));
    end handleDelegatedPlaces;
 
@@ -7342,9 +7571,10 @@ procedure main is
       package LA renames CuBit.Launch_Arguments;
       package PP renames CuBit.Program_Descriptions;
       Name_Bytes : constant Unsigned_64 := msg.words (1);
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Loan : MO.Memory := MO.No_Memory;
       Mapped    : System.Address;
-      Ok, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Ok : Boolean;
       elfSize   : Unsigned_64;
       Found_Length : PP.Descriptor_Length := 0;
       Found_At  : Unsigned_64 := 0;
@@ -7358,17 +7588,13 @@ procedure main is
    begin
       if msg.tag.length /= PP.Description_Request_Words
         or else Name_Bytes not in 1 .. LA.Maximum_Name_Bytes
-        or else not CuBit.Grant_References.Valid_Wire (msg.words (0))
         or else launchIndex (sender) = 0
       then
          Fail (LA.Malformed_Request);
          return;
       end if;
-      Reference := CuBit.Grant_References.Decode (msg.words (0));
-      CuBit.Memory_Grants.Acquire
-        (Reference, sender, 0,
-         Name_Bytes + PP.Maximum_Descriptor_Bytes,
-         CuBit.Memory_Grants.Write_Access, Mapped, Ok);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, Name_Bytes + PP.Maximum_Descriptor_Bytes, True, Loan, Mapped, Mapped_Bytes, Ok);
       if not Ok then
          Fail (LA.Grant_Unavailable);
          return;
@@ -7411,10 +7637,7 @@ procedure main is
                Target := Source;
             end;
          end if;
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
-         if not Returned then
-            debugPrint ("procmgr: description grant return failed" & LF);
-         end if;
+         CuBit.Memory_Loans.Close_Mapped (Loan);
          if Answered then
             sendReply (sender, REPLY_OK, Unsigned_64 (Found_Length));
          else
@@ -7441,31 +7664,37 @@ procedure main is
          when Render_Declared => return True;
          when Render_By_Setting => null;
       end case;
-      if not Config_Grant_Ready or else Key'Length > PAGE_SIZE then
+      if not Config_Buf_Ready or else Key'Length > PAGE_SIZE then
          Warnings.Warn ("procmgr: stage render-grant fail " & Name & " setting=" & Key & " unreadable");
          return False;
       end if;
       declare
-         Buffer : String (1 .. Key'Length) with Import, Address => elfBuf;
+         Buffer : String (1 .. Key'Length) with Import, Address => Config_Buf.Base;
       begin
          Buffer := Key;
       end;
-      cfgMsg.tag := (label => OP_CONFIG_GET, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      cfgMsg.words (0) := Config_Grant.slot;
-      cfgMsg.words (1) := Config_Grant.generation;
-      cfgMsg.words (2) := Unsigned_64 (Key'Length);
-      cfgMsg.tag := capCall (PH.Config, cfgMsg, CuBit.Messages.Wait_Forever);
-      if cfgMsg.tag.label /= REPLY_OK or else cfgMsg.tag.length /= 1 then
-         Warnings.Inform ("procmgr: stage render-grant ok " & Name & " setting=" & Key &
-                          " absent, default enabled");
-         return GPU_Rendering_Settings.Default_Enabled;
-      end if;
+      declare
+         cfgRep : Message := NULL_MESSAGE;
+         Sent   : Boolean;
+      begin
+         cfgMsg.tag := (label => OP_CONFIG_GET, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         cfgMsg.words := [0, 0, Unsigned_64 (Key'Length), 0];
+         CuBit.Memory_Loans.Call_Lending
+           (PH.Config, Config_Buf, Writable => True,
+            Request => cfgMsg, Reply => cfgRep, OK => Sent);
+         if not Sent or else cfgRep.tag.label /= REPLY_OK or else cfgRep.tag.length /= 1 then
+            Warnings.Inform ("procmgr: stage render-grant ok " & Name & " setting=" & Key &
+                             " absent, default enabled");
+            return GPU_Rendering_Settings.Default_Enabled;
+         end if;
+         cfgMsg := cfgRep;
+      end;
       if cfgMsg.words (0) not in 1 .. PAGE_SIZE then
          Warnings.Warn ("procmgr: stage render-grant fail " & Name & " setting=" & Key & " empty");
          return False;
       end if;
       declare
-         Value : String (1 .. Natural (cfgMsg.words (0))) with Import, Address => elfBuf;
+         Value : String (1 .. Natural (cfgMsg.words (0))) with Import, Address => Config_Buf.Base;
       begin
          GPU_Rendering_Settings.Decode (Value, Enabled, Decoded);
       end;
@@ -7622,7 +7851,11 @@ procedure main is
                        (Name_Length => Item.Executable.Length, Kind => Plan_Launch,
                         Name => Item.Executable.Data (1 .. Item.Executable.Length),
                         Entry_Number => Plan_Done + 1, Sender => No_Process,
-                        Request => NULL_MESSAGE, Answer => H.No_Reply, Waits => Waits,
+                        Request => NULL_MESSAGE,
+                        Request_Mem => MO.No_Memory,
+                        Ring_Mems => [others => MO.No_Memory],
+                        Ring_Count => 0,
+                        Answer => H.No_Reply, Waits => Waits,
                         Next => null));
             end;
             return;
@@ -8019,9 +8252,10 @@ procedure main is
             when SS.Nothing => null;
             when SS.Ask_Stop =>
                declare
-                  Answer : constant Unsigned_64 := CuBit.Kernel_Calls.Call
-                    (CuBit.Kernel_ABI.Send_Control, Switch.Old_Process,
-                     CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop));
+                  Answer : constant Unsigned_64 := HC.Send_Control
+                    (From_Word (Switch.Old_Process),
+                     CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
+                     PH.Process_Root);
                begin
                   Warnings.Inform ("procmgr: switch " & Entry_Name & ": Stop sent to pid" &
                                    Image (From_Word (Switch.Old_Process)) &
@@ -8035,9 +8269,10 @@ procedure main is
                Next := SS.Nothing;
             when SS.Ask_Stop_New =>
                declare
-                  Answer : constant Unsigned_64 := CuBit.Kernel_Calls.Call
-                    (CuBit.Kernel_ABI.Send_Control, Switch.New_Process,
-                     CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop));
+                  Answer : constant Unsigned_64 := HC.Send_Control
+                    (From_Word (Switch.New_Process),
+                     CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
+                     PH.Process_Root);
                begin
                   Warnings.Warn ("procmgr: switch " & Entry_Name & ": " & Failure_Text (Switch.Failure) &
                                  "; Stop sent to pid" & Image (From_Word (Switch.New_Process)) &
@@ -8161,9 +8396,10 @@ procedure main is
       Program_Bytes : constant Unsigned_64 := msg.words (2);
       Grace : constant Unsigned_64 := SR.Grace_Of (msg.words (3));
       Health : constant Unsigned_64 := SR.Health_Window_Of (msg.words (3));
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Loan : MO.Memory := MO.No_Memory;
       Mapped : System.Address;
-      Ok, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Ok : Boolean;
 
       procedure Refuse (Why : SR.Refusal; Detail : String := "") is
       begin
@@ -8175,16 +8411,13 @@ procedure main is
       if msg.tag.length /= SR.Request_Words
         or else (if Stage then not SR.Stage_Request_Valid (Service_Bytes, Program_Bytes, msg.words (3))
                  else not SR.Request_Valid (Service_Bytes, Program_Bytes, Grace, Health))
-        or else not CuBit.Grant_References.Valid_Wire (msg.words (0))
         or else launchIndex (sender) = 0
       then
          Refuse (SR.Malformed);
          return;
       end if;
-      Reference := CuBit.Grant_References.Decode (msg.words (0));
-      CuBit.Memory_Grants.Acquire
-        (Reference, sender, 0, Service_Bytes + Program_Bytes,
-         CuBit.Memory_Grants.Read_Access, Mapped, Ok);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, Service_Bytes + Program_Bytes, False, Loan, Mapped, Mapped_Bytes, Ok);
       if not Ok then
          Refuse (SR.Grant_Unavailable);
          return;
@@ -8200,7 +8433,7 @@ procedure main is
          Verdict : SR.Decision;
          Launcher : Launch_State renames Launches.Values (launchIndex (sender));
       begin
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+         CuBit.Memory_Loans.Close_Mapped (Loan);
          for N in 1 .. Startup_Plan.Plan.Launch_Count loop
             declare
                E : CCL.Configurations.Executable_Text renames Startup_Plan.Plan.Launches (N).Executable;
@@ -8523,7 +8756,19 @@ procedure main is
    end edgeRoom;
 
 
-   procedure handleStartChild (sender : Process_ID; msg : Message) is
+   procedure executeStartChild
+     (sender       : Process_ID;
+      msg          : Message;
+      Spec_Carried : HIPC.Carried;
+      Send_Direct  : Boolean;
+      Reply_Label  : out Unsigned_32;
+      Reply_Word0  : out Unsigned_64;
+      Reply_Word1  : out Unsigned_64;
+      Carry_Sink   : out Boolean;
+      Sink_Mailbox : out H.Endpoint;
+      Sink_Badge   : out Unsigned_64;
+      Started_PID  : out Process_ID)
+   is
       package LA renames CuBit.Launch_Arguments;
       Spec_Bytes : constant Unsigned_64 := msg.words (1);
       Spec : CS.Spec;
@@ -8535,9 +8780,14 @@ procedure main is
          Reply_Message : Message := NULL_MESSAGE;
          Ignore : Unsigned_64;
       begin
-         Reply_Message.tag := (label => Label, length => CS.Reply_Words, protocol => 0, ipc => <>, reserved => 0);
-         Reply_Message.words := [0 => Word0, 1 => Word1, others => 0];
-         Ignore := reply (sender, Reply_Message);
+         Reply_Label := Label;
+         Reply_Word0 := Word0;
+         Reply_Word1 := Word1;
+         if Send_Direct then
+            Reply_Message.tag := (label => Label, length => CS.Reply_Words, protocol => 0, ipc => <>, reserved => 0);
+            Reply_Message.words := [0 => Word0, 1 => Word1, others => 0];
+            Ignore := reply (sender, Reply_Message);
+         end if;
       end Answer;
 
       procedure Refuse (Why : CS.Refusal; Detail : Unsigned_64 := 0; Text : String := "") is
@@ -8549,25 +8799,37 @@ procedure main is
          Answer (REPLY_ERR, CS.Refusal'Enum_Rep (Why), Detail);
       end Refuse;
    begin
+      Reply_Label := REPLY_ERR;
+      Reply_Word0 := CS.Refusal'Enum_Rep (CS.Malformed_Request);
+      Reply_Word1 := 0;
+      Carry_Sink := False;
+      Sink_Mailbox := H.No_Endpoint;
+      Sink_Badge := 0;
+      Started_PID := No_Process;
       if msg.tag.length /= CS.Request_Words
         or else Spec_Bytes not in 1 .. CS.Maximum_Spec_Bytes
-        or else not CuBit.Grant_References.Valid_Wire (msg.words (0))
         or else launchIndex (sender) = 0
       then
+         declare
+            Ignore_Close : constant HIPC.Close_Result := HIPC.Close (Spec_Carried);
+            pragma Unreferenced (Ignore_Close);
+         begin
+            null;
+         end;
          Refuse (CS.Malformed_Request);
          return;
       end if;
 
-      --  The spec, copied out of the caller's grant before it is decoded.
+      --  The spec, copied out of the caller's carried CAP_MEMORY before it is decoded.
       declare
-         Reference : constant CuBit.Memory_Grants.Grant_Reference :=
-           CuBit.Grant_References.Decode (msg.words (0));
+         Loan : MO.Memory := MO.No_Memory;
          Mapped : System.Address;
-         Ok, Returned : Boolean;
+         Mapped_Bytes : Unsigned_64;
+         Ok : Boolean;
          Copy : CS.Byte_Array (1 .. Natural (Spec_Bytes));
       begin
-         CuBit.Memory_Grants.Acquire
-           (Reference, sender, 0, Spec_Bytes, CuBit.Memory_Grants.Read_Access, Mapped, Ok);
+         CuBit.Memory_Loans.Map_Carried
+           (Spec_Carried, Spec_Bytes, False, Loan, Mapped, Mapped_Bytes, Ok);
          if not Ok then
             Refuse (CS.Grant_Unavailable);
             return;
@@ -8577,7 +8839,7 @@ procedure main is
          begin
             Copy := Source;
          end;
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+         CuBit.Memory_Loans.Close_Mapped (Loan);
          CS.Decode (Copy, Spec, Status);
       end;
       if Status /= CS.Decoded then
@@ -8797,6 +9059,23 @@ procedure main is
             Given : HIPC.Reply_Result;
             Ignore : Unsigned_64;
          begin
+            if not Send_Direct then
+               if Known = 0 or else not Valid (Records.Values (Known).Mailbox) then
+                  if Known /= 0 and then Valid (Records.Values (Known).Control) then
+                     Ignore := killProcess (newPID, Records.Values (Known).Control);
+                  end if;
+                  Refuse (CS.Sink_Not_Granted, 0, "its sink could not be given");
+               else
+                  Reply_Label := REPLY_OK;
+                  Reply_Word0 := To_Word (newPID);
+                  Reply_Word1 := 0;
+                  Carry_Sink := True;
+                  Sink_Mailbox := Records.Values (Known).Mailbox;
+                  Sink_Badge := Spec.Sink_Badge;
+                  Started_PID := newPID;
+               end if;
+               return;
+            end if;
             Reply_Message.tag := (label => REPLY_OK, length => CS.Reply_Words, protocol => 0, ipc => <>, reserved => 0);
             Reply_Message.words := [0 => To_Word (newPID), others => 0];
             if Known /= 0 and then Valid (Records.Values (Known).Mailbox) then
@@ -8821,6 +9100,20 @@ procedure main is
             end if;
          end;
       end;
+   end executeStartChild;
+
+   procedure handleStartChild (sender : Process_ID; msg : Message) is
+      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (sender, 1);
+      Spec_Carried : constant HIPC.Carried :=
+        (if Offered.Count >= 1 then HIPC.Carried_At (Offered, 1) else (Kind => HIPC.Absent));
+      RLabel : Unsigned_32;
+      RW0, RW1, SBadge : Unsigned_64;
+      CSink : Boolean;
+      SMail : H.Endpoint;
+      SPID : Process_ID;
+      pragma Unreferenced (RLabel, RW0, RW1, SBadge, CSink, SMail, SPID);
+   begin
+      executeStartChild (sender, msg, Spec_Carried, True, RLabel, RW0, RW1, CSink, SMail, SBadge, SPID);
    end handleStartChild;
 
    ---------------------------------------------------------------------------
@@ -8828,7 +9121,13 @@ procedure main is
    --  starts it (Run, with the quotas any launch gets) or ends it unrun
    --  (Withdraw), once. Answered at once.
    ---------------------------------------------------------------------------
-   procedure releaseChild (sender : Process_ID; msg : Message) is
+   procedure executeReleaseChild
+     (sender      : Process_ID;
+      msg         : Message;
+      Send_Direct : Boolean;
+      Reply_Label : out Unsigned_32;
+      Reply_Word0 : out Unsigned_64)
+   is
       Child_Word : constant Unsigned_64 := msg.words (0);
       Child : constant Process_ID := From_Word (Child_Word);
 
@@ -8836,9 +9135,13 @@ procedure main is
          Reply_Message : Message := NULL_MESSAGE;
          Ignore : Unsigned_64;
       begin
-         Reply_Message.tag := (label => Label, length => 1, protocol => 0, ipc => <>, reserved => 0);
-         Reply_Message.words := [0 => Word0, others => 0];
-         Ignore := reply (sender, Reply_Message);
+         Reply_Label := Label;
+         Reply_Word0 := Word0;
+         if Send_Direct then
+            Reply_Message.tag := (label => Label, length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Reply_Message.words := [0 => Word0, others => 0];
+            Ignore := reply (sender, Reply_Message);
+         end if;
       end Answer;
 
       procedure Refuse (Why : CS.Release_Refusal) is
@@ -8851,6 +9154,8 @@ procedure main is
       At_Edge : Natural;
       Known : Records.Index;
    begin
+      Reply_Label := REPLY_ERR;
+      Reply_Word0 := CS.Release_Refusal'Enum_Rep (CS.Malformed_Release);
       if msg.tag.length /= CS.Release_Words or else not CS.Is_Decision (msg.words (1))
         or else not CuBit.Process_IDs.Is_Process (Child)
       then
@@ -8872,6 +9177,7 @@ procedure main is
       Records.Values (Known).Held := False;
       case CS.Decision_Of (msg.words (1)) is
          when CS.Withdraw =>
+            Discard_Held_Bootstrap (Child);
             declare
                Ignore : Unsigned_64;
             begin
@@ -8893,8 +9199,12 @@ procedure main is
                Warnings.Inform ("procmgr: held pid" & Image (Child) & " released by " & processName (sender));
                if not HC.Resume
                  (Child, Records.Values (Known).Control, Unsigned_64 (maxFrames),
-                  Unsigned_64 (cpuQuotaUs) or Shift_Left (Unsigned_64 (cpuPeriodUs), 32))
+                  Unsigned_64 (cpuQuotaUs) or Shift_Left (Unsigned_64 (cpuPeriodUs), 32),
+                  Publications    => Held_Bootstrap_Publications (Child),
+                  Expect_Envelope => True)
+                 or else not Deliver_Held_Bootstrap (Child, Records.Values (Known).Mailbox)
                then
+                  Discard_Held_Bootstrap (Child);
                   Ignore := killProcess (Child, Records.Values (Known).Control);
                   Refuse (CS.Resume_Failed);
                   return;
@@ -8903,7 +9213,101 @@ procedure main is
                Answer (REPLY_OK, Child_Word);
             end;
       end case;
+   end executeReleaseChild;
+
+   procedure releaseChild (sender : Process_ID; msg : Message) is
+      RLabel : Unsigned_32;
+      RW0 : Unsigned_64;
+      pragma Unreferenced (RLabel, RW0);
+   begin
+      executeReleaseChild (sender, msg, True, RLabel, RW0);
    end releaseChild;
+
+   --  IPC rev 2: pull devmgr's queued HID Start/Release child actions and post
+   --  back their receipts (devmgr never calls or submits to procmgr).
+   procedure drainDevmgrChildActions is
+      Devmgr_PID : constant Process_ID := Registered_Driver (DRIVER_DEVMGR);
+   begin
+      if Devmgr_PID = No_Process or else not Valid (PH.Device_Manager) then
+         return;
+      end if;
+      for Step in 1 .. 16 loop
+         declare
+            Take_Msg : Message := NULL_MESSAGE;
+            Tag : MessageTag;
+            Spec_Carried : HIPC.Carried := (Kind => HIPC.Absent);
+            Ignore_Close : HIPC.Close_Result;
+            pragma Unreferenced (Ignore_Close);
+         begin
+            Take_Msg.tag := (label => CS.Take_Action_Operation, length => 0,
+                             protocol => 0, ipc => <>, reserved => 0);
+            Tag := HIPC.Call_Accepting
+              (PH.Device_Manager, Take_Msg, Deadline_After (1_000), Spec_Carried);
+            if Tag.label /= REPLY_OK or else Tag.length /= 4 then
+               Ignore_Close := HIPC.Close (Spec_Carried);
+               exit;
+            end if;
+            declare
+               Kind : constant Unsigned_64 := Take_Msg.words (0);
+               W1   : constant Unsigned_64 := Take_Msg.words (1);
+               W2   : constant Unsigned_64 := Take_Msg.words (2);
+               Tok  : constant Unsigned_64 := Take_Msg.words (3);
+               Sub_Msg : Message := NULL_MESSAGE;
+               RLabel  : Unsigned_32 := REPLY_ERR;
+               RW0, RW1 : Unsigned_64 := 0;
+               Carry_Sink : Boolean := False;
+               Sink_Mailbox : H.Endpoint := H.No_Endpoint;
+               Sink_Badge : Unsigned_64 := 0;
+               Started_PID : Process_ID := No_Process;
+               Receipt_Msg : Message := NULL_MESSAGE;
+               Res : HIPC.Call_Result;
+               Ignore : Unsigned_64;
+            begin
+               if Kind = CS.Action_Start then
+                  Sub_Msg.tag := (label => CS.Start_Operation, length => CS.Request_Words,
+                                  protocol => 0, ipc => <>, reserved => 0);
+                  Sub_Msg.words := [0 => W1, 1 => W2, others => 0];
+                  executeStartChild
+                    (Devmgr_PID, Sub_Msg, Spec_Carried, False, RLabel, RW0, RW1,
+                     Carry_Sink, Sink_Mailbox, Sink_Badge, Started_PID);
+               elsif Kind = CS.Action_Release then
+                  Ignore_Close := HIPC.Close (Spec_Carried);
+                  Sub_Msg.tag := (label => CS.Release_Operation, length => CS.Release_Words,
+                                  protocol => 0, ipc => <>, reserved => 0);
+                  Sub_Msg.words := [0 => W1, 1 => W2, others => 0];
+                  executeReleaseChild (Devmgr_PID, Sub_Msg, False, RLabel, RW0);
+               else
+                  Ignore_Close := HIPC.Close (Spec_Carried);
+               end if;
+               Receipt_Msg.tag := (label => CS.Action_Receipt_Operation, length => 4,
+                                   protocol => 0, ipc => <>, reserved => 0);
+               Receipt_Msg.words := [Tok, Unsigned_64 (RLabel), RW0, RW1];
+               if Carry_Sink and then Valid (Sink_Mailbox) then
+                  Res := HIPC.Call_With
+                    (PH.Device_Manager, Receipt_Msg, Deadline_After (5_000),
+                     (1 => HIPC.Copied
+                             (Badged (Sink_Mailbox,
+                                      H.Rights'(Write | Grant => True, others => False),
+                                      Sink_Badge))), 0);
+                  if not Res.Answered or else not Res.Sent_Taken then
+                     declare
+                        Known : constant Records.Index := Records.Find (Started_PID);
+                     begin
+                        if Known /= 0 and then Valid (Records.Values (Known).Control) then
+                           Ignore := killProcess (Started_PID, Records.Values (Known).Control);
+                        end if;
+                     end;
+                  end if;
+               else
+                  Res := HIPC.Call_With
+                    (PH.Device_Manager, Receipt_Msg, Deadline_After (5_000),
+                     HIPC.Sent_Handles'(1 .. 0 => <>), 0);
+               end if;
+               pragma Unreferenced (Res);
+            end;
+         end;
+      end loop;
+   end drainDevmgrChildActions;
 
    ---------------------------------------------------------------------------
    --  A process ended (procmgr's EVENT_CHILD_EXIT): its own supervision
@@ -9543,10 +9947,29 @@ procedure main is
                when Launch_Request =>
                   Deferred_Answer := Item.Answer;
                   if Refused_At /= 0 then
+                     declare
+                        Ignore_Close : Boolean;
+                        pragma Unreferenced (Ignore_Close);
+                     begin
+                        if MO.Valid (Item.Request_Mem) then
+                           Ignore_Close := MO.Close (Item.Request_Mem);
+                        end if;
+                        for K in 1 .. Item.Ring_Count loop
+                           if MO.Valid (Item.Ring_Mems (K)) then
+                              Ignore_Close := MO.Close (Item.Ring_Mems (K));
+                           end if;
+                        end loop;
+                     end;
                      answerRequest
                        (Item.Sender, REPLY_ERR, CuBit.Launch_Arguments.Launch_Failure'Enum_Rep
                           (CuBit.Launch_Arguments.Service_Unavailable));
                   else
+                     Deferred_Request_Mem := Item.Request_Mem;
+                     Deferred_Ring_Mems := Item.Ring_Mems;
+                     Deferred_Ring_Count := Item.Ring_Count;
+                     Item.Request_Mem := MO.No_Memory;
+                     Item.Ring_Mems := [others => MO.No_Memory];
+                     Item.Ring_Count := 0;
                      handleLaunch (Item.Sender, Item.Request);
                   end if;
                   --  Every path answers; never leave the requester waiting.
@@ -9576,6 +9999,8 @@ procedure main is
    Route : Handle_Admission.Route;
    Awaiting_Logstore : Boolean := False;
    msg    : Message;
+   Exits_Notification : CuBit.Handles.Notifications.Waitable :=
+     CuBit.Handles.Notifications.No_Waitable;
 
 begin
    --  ABI-002: this process's debug text goes into its logstore ring, never
@@ -9595,6 +10020,8 @@ begin
       end;
       return;
    end if;
+   HC.Use_Self_Process (PH.Self_Process);
+   HIPC.Use_Own_Endpoint (PH.Self_Recv);
    setFixedProviders;
 
    --  Register as DRIVER_PROCMGR
@@ -9602,6 +10029,26 @@ begin
       ignore : Unsigned_64;
    begin
       ignore := registerDriver (DRIVER_PROCMGR, PH.Registration);
+   end;
+
+   --  IPC revision 2, E3: create procmgr's exits/faults notification, bind it
+   --  to this thread, and register a Wake handle via Call on Self_Process so
+   --  child retirements wake procmgr cleanly.
+   HIPC.Accept_Handles (4);
+   declare
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
+      Waker : N.Waker;
+      OK    : Boolean;
+   begin
+      if N.Create (PH.Self_Process, Exits_Notification) = N.ABI.Ok
+        and then N.Bind_Leaf_To_Thread (Exits_Notification, N.Reports_Root_Badge) = N.ABI.Ok
+        and then N.Mint_Waker (Exits_Notification, 1, Grant => False, Result => Waker) = N.ABI.Ok
+      then
+         OK := HC.Bind_Reports_Notification (N.Word_Of (Waker));
+         pragma Unreferenced (OK);
+         OK := N.Close (Waker);
+      end if;
    end;
 
    -- Cache CMOS at the bootstrap rendezvous, before OP_READY/startPlan.
@@ -9659,16 +10106,19 @@ begin
 
    debugPrint ("procmgr: registered as driver" & LF);
 
-   --  Allocate initial ELF buffer via sbrk (grows dynamically as needed)
+   --  Reserve ELF buffer owned region and commit initial pages
    debugPrint ("procmgr: bootstrap 1/4 allocating launch buffer" & LF);
    declare
       ret : Unsigned_64;
    begin
-      ret := syscall (SYSCALL_SBRK,
-                      Unsigned_64 (INITIAL_BUF_PAGES) *
-                      Unsigned_64 (PAGE_SIZE));
-      if ret = Unsigned_64'Last then
-         debugPrint ("procmgr: sbrk failed" & LF);
+      ret := CuBit.Owned_Reservations.Reserve
+        (Unsigned_64 (MAX_ELF_BUF_PAGES) * Unsigned_64 (PAGE_SIZE));
+      if ret = 0 or else
+        not CuBit.Owned_Reservations.Change
+          (ret, Unsigned_64 (INITIAL_BUF_PAGES) * Unsigned_64 (PAGE_SIZE),
+           CuBit.Owned_Reservations.Commit)
+      then
+         debugPrint ("procmgr: launch buffer reserve/commit failed" & LF);
          declare
             ignore : Unsigned_64;
          begin
@@ -9680,22 +10130,14 @@ begin
    end;
    debugPrint ("procmgr: bootstrap 1/4 launch buffer ready" & LF);
 
-   --  Grant elfBuf directly to FS server for zero-copy reads, through our
-   --  FS endpoint capability rather than the FS server's process ID.
-   debugPrint ("procmgr: bootstrap 2/4 creating filesystem grant" & LF);
+   --  CAP_MEMORY exchange buffer for filesystem path and scope calls.
+   debugPrint ("procmgr: bootstrap 2/4 creating filesystem buffer" & LF);
    declare
       ok : Boolean;
    begin
-      CuBit.Memory_Grants.Create_Via_Capability (
-         slot      => PH.Filesystem,
-         localAddr => elfBuf,
-         numPages  => INITIAL_BUF_PAGES,
-         readWrite => True,
-         reference => fsGrant,
-         success   => ok);
-
+      CuBit.Memory_Loans.Create_Mapped (INITIAL_BUF_PAGES, FS_Buf, ok);
       if not ok then
-         debugPrint ("procmgr: createGrantViaCap to FS failed" & LF);
+         debugPrint ("procmgr: FS buffer creation failed" & LF);
          declare
             ignore : Unsigned_64;
          begin
@@ -9704,17 +10146,15 @@ begin
          return;
       end if;
    end;
-   debugPrint ("procmgr: bootstrap 2/4 filesystem grant ready" & LF);
+   debugPrint ("procmgr: bootstrap 2/4 filesystem buffer ready" & LF);
 
-   -- Generation-bearing Config loan. All callers supply owner-checked metadata.
-   debugPrint ("procmgr: bootstrap 3/4 creating config grant" & LF);
-   CuBit.Memory_Grants.Create_Via_Capability
-     (PH.Config, elfBuf, INITIAL_BUF_PAGES, True,
-      Config_Grant, Config_Grant_Ready);
-   if not Config_Grant_Ready then
-      debugPrint ("procmgr: config grant unavailable" & LF);
+   --  CAP_MEMORY exchange buffer for Config policy and setting queries.
+   debugPrint ("procmgr: bootstrap 3/4 creating config buffer" & LF);
+   CuBit.Memory_Loans.Create_Mapped (INITIAL_BUF_PAGES, Config_Buf, Config_Buf_Ready);
+   if not Config_Buf_Ready then
+      debugPrint ("procmgr: config buffer unavailable" & LF);
    else
-      debugPrint ("procmgr: bootstrap 3/4 config grant ready" & LF);
+      debugPrint ("procmgr: bootstrap 3/4 config buffer ready" & LF);
    end if;
 
    --  Process init.ccl to spawn Stage 2 programs
@@ -9732,6 +10172,34 @@ begin
 
    debugPrint ("procmgr: ready, entering receive loop" & LF);
 
+   --  IPC rev 2: register a waker on Exits_Notification (badge 2) with devmgr
+   --  so devmgr can wake procmgr when a HID Start/Release child action is queued.
+   if CuBit.Handles.Notifications.Valid (Exits_Notification)
+     and then Valid (PH.Device_Manager)
+   then
+      declare
+         package N renames CuBit.Handles.Notifications;
+         use type N.ABI.Outcome;
+         Devmgr_Waker : N.Waker := N.No_Waker;
+         Watch_Msg : Message := NULL_MESSAGE;
+         Watch_Res : HIPC.Call_Result;
+         Ignore_Close : Boolean;
+         pragma Unreferenced (Ignore_Close);
+      begin
+         if N.Mint_Waker (Exits_Notification, 2, Grant => False, Result => Devmgr_Waker) = N.ABI.Ok then
+            Watch_Msg.tag := (label => CS.Watch_Actions_Operation, length => 0,
+                              protocol => 0, ipc => <>, reserved => 0);
+            Watch_Res := HIPC.Call_With
+              (PH.Device_Manager, Watch_Msg, Deadline_After (1_000),
+               (1 => HIPC.Moved (Devmgr_Waker)), 0);
+            if not Watch_Res.Sent_Taken then
+               Ignore_Close := N.Close (Devmgr_Waker);
+            end if;
+         end if;
+      end;
+      drainDevmgrChildActions;
+   end if;
+
    --  Main service loop. While launches are parked it also wakes every
    --  Registration_Poll_Ms to look at their providers (resumeParked).
    loop
@@ -9740,16 +10208,17 @@ begin
       --  Registration_Poll_Ms, so they are bound as soon as it registers.
       Awaiting_Logstore :=
         (Warnings.Pending and then Registrants (DRIVER_LOGSTORE) /= No_Process) or else introductionsDue;
-      if Parked_First = null and then nextRestart = 0 and then not Service_Switches.Active (Switch)
-        and then SQ.Wake_At (Stop_Sequence) = 0 and then not Awaiting_Logstore
-        and then Notices_Due = 0
-      then
-         receive (sender, msg);
+      Poll_Service_Request (sender, msg, received);
+      if not received and then Poll_Event (msg) then
+         sender := No_Process;
          received := True;
-      else
+      end if;
+      if not received then
          declare
             Deadline : Unsigned_64 := Unsigned_64'Last;
             Restart_At : constant Unsigned_64 := nextRestart;
+            Activity : Activity_Result;
+            pragma Unreferenced (Activity);
          begin
             if Parked_First /= null or else Awaiting_Logstore then
                Deadline := CuBit.Monotonic.Milliseconds + Registration_Poll_Ms;
@@ -9757,21 +10226,30 @@ begin
             if Restart_At /= 0 then
                Deadline := Unsigned_64'Min (Deadline, Restart_At);
             end if;
-            --  A switch looks at its deadline and its instance's
-            --  registration every Registration_Poll_Ms.
             if Service_Switches.Active (Switch) then
                Deadline := Unsigned_64'Min
                  (Deadline, CuBit.Monotonic.Milliseconds + Registration_Poll_Ms);
             end if;
-            --  The root stop's next grace or poll (PWR-003).
             if SQ.Wake_At (Stop_Sequence) /= 0 then
                Deadline := Unsigned_64'Min (Deadline, SQ.Wake_At (Stop_Sequence));
             end if;
-            --  Exit notices a requester's lane could not take yet.
-            if Notices_Due /= 0 then
-               Deadline := Unsigned_64'Min (Deadline, Notices_Due);
+            Activity := Wait_For_Activity_Until (Deadline);
+            Poll_Service_Request (sender, msg, received);
+            if not received and then Poll_Event (msg) then
+               sender := No_Process;
+               received := True;
             end if;
-            receiveUntil (Deadline, sender, msg, received);
+         end;
+      end if;
+      if CuBit.Handles.Notifications.Valid (Exits_Notification) then
+         declare
+            Bits : constant Unsigned_64 :=
+              CuBit.Handles.Notifications.Wait
+                (Exits_Notification, CuBit.Handles.Notifications.Now);
+         begin
+            if (Bits and 2) /= 0 then
+               drainDevmgrChildActions;
+            end if;
          end;
       end if;
       Warnings.Pump;
@@ -9801,6 +10279,49 @@ begin
                handleStagedSwitch (sender, msg);
             when LH.Debug_Records_Operation =>
                handleDebugRecords (sender, msg);
+            when LH.Bind_Notice_Wake_Op =>
+               handleBindNoticeWake (sender);
+            when LH.Take_Exit_Notice_Op =>
+               handleTakeExitNotice (sender);
+            when CuBit.Channel_Protocol.OP_INTRODUCE =>
+               declare
+                  use type CuBit.Channel_Contracts.Contract;
+                  Is_Intro, Valid_Intro : Boolean;
+                  Wanted : CuBit.Channel_Contracts.Contract;
+                  Ignore_Conn : Unsigned_16;
+                  Known : constant Records.Index := Records.Find (sender);
+                  Allowed : constant Boolean :=
+                    Known /= 0 and then Records.Values (Known).Valid
+                    and then (Records.Values (Known).Identity
+                                (1 .. Records.Values (Known).Identity_Length) = "com.cubit.bench-input"
+                              or else Records.Values (Known).Identity
+                                (1 .. Records.Values (Known).Identity_Length) = "com.cubit.input-stress");
+                  Desktop_Ep : constant CuBit.Handles.Endpoint :=
+                    (if Registrants (DRIVER_DESKTOP) /= No_Process
+                     then mailboxOf (Registrants (DRIVER_DESKTOP))
+                     else H.No_Endpoint);
+                  Replied : Boolean := False;
+                  Ignore_Ret : Unsigned_64;
+               begin
+                  CuBit.Channels.Decode_Introduce (msg, Is_Intro, Valid_Intro, Wanted, Ignore_Conn);
+                  if Valid_Intro and then Wanted = CuBit.Input_Rings.Contract
+                    and then msg.tag.ipc.Accepts_Capability and then Allowed and then Valid (Desktop_Ep)
+                  then
+                     declare
+                        Res : constant HIPC.Reply_Result := HIPC.Reply_With
+                          (sender, CuBit.Channels.Introduction_Reply,
+                           [HIPC.Copied (Badged (Desktop_Ep, Read_Write_Grant,
+                                                 CuBit.Input.Source_Ring_Tag))]);
+                     begin
+                        Replied := Res.Outcome /= HIPC.Refused;
+                     end;
+                  end if;
+                  if not Replied then
+                     Ignore_Ret := reply (sender, CuBit.Channels.Refusal_Reply
+                       (if not Allowed then CuBit.Channel_Protocol.Not_Admitted
+                        else CuBit.Channel_Protocol.No_Room));
+                  end if;
+               end;
             when CuBit.Child_Specs.Start_Operation =>
                handleStartChild (sender, msg);
             when CuBit.Child_Specs.Release_Operation =>
@@ -9900,8 +10421,8 @@ begin
                            Registrant := No_Process;
                         end if;
                      end loop;
-                     releaseRings (Exited);
                      forgetLaunchState (Exited);
+                     Discard_Held_Bootstrap (Exited);
                      if Known /= 0 and then Records.Values (Known).Valid then
                         closeChildHandles
                           (Records.Values (Known).Control, Records.Values (Known).Mailbox);
@@ -9931,12 +10452,6 @@ begin
                        (Exited, Report.Kind /= CuBit.Child_Exits.Stopped and then Report.Code = 0);
                   end;
                end if;
-            when CuBit.Control_Events.Grant_Revoked_Label
-               | CuBit.Control_Events.Grant_Returned_Label =>
-               --  A launcher revoked a ring procmgr holds for a child: the
-               --  child's derived grant goes with it, and procmgr returns its
-               --  own hold when the child ends (releaseRings). Not a request.
-               null;
             when others =>
                sendReply (sender, REPLY_ERR, 0);
          end case;
@@ -9957,6 +10472,5 @@ begin
       restartDue;
       switchTick;
       shutdownTick;
-      retryNotices;
    end loop;
 end main;

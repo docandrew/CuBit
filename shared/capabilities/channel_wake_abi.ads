@@ -3,23 +3,14 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  Channel wakes (IPC-010 option B), shared by the kernel and the runtime:
---  the notice a process's wake word raises. No system call of its own.
+--  Interim notification doorbell notice (deleted with the mailbox in E7b).
 --
 --  @description
---  Each process has one wake word: a futex word in a page it owns
---  (CuBit.Wake_Words), which its Ready wait names (Wait_ABI's Ready_Word
---  form). Every channel peer holds a read-only grant of that page and wakes
---  the process with a futex wake of the word (FUTEX_WAKE, shared space): it
---  needs no request credit, never overflows and is never lost. The waker
---  must be a party of a live grant of the page; nobody can send the notice
---  (SEND_EVENT with Wake_Label is refused).
---
---  The kernel coalesces wakes until one is taken: a Ready_Word wait returns
---  Ready_Word, and any other receive or event poll takes one event: label
---  Wake_Label, sender NO_PROCESS, Notice_Words word(s), word 0
---  Wake_Word_Notice. The notice names no channel: the process looks at the
---  channels it serves.
+--  Until E7b replaces the mailbox receive with ReplyRecv (155), a bound
+--  notification signalled with no waiter raises one coalesced Wake_Label
+--  notice (sender NO_PROCESS, Notice_Words word(s), word 0 Wake_Word_Notice).
+--  The notice names no channel: the process looks at its channels and bound
+--  notifications.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;

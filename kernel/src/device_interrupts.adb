@@ -10,7 +10,6 @@ with CPU_Topology;
 with CPU_Topology.Boot;
 with Device_Vectors;
 with PerCPUData;
-with Process.IPC;
 with Process_Identities;
 with Spinlocks;
 
@@ -23,6 +22,9 @@ is
     use type Device_Vectors.Vector_State;
 
     table : Device_Vectors.Vector_Table := Device_Vectors.EMPTY_TABLE;
+    targets : array (Vector) of Process.Notifications.Target :=
+      (others => Process.Notifications.Unbound_Target);
+    pending : array (Vector) of Boolean := (others => False);
 
     lock : Spinlocks.Spinlock;
 
@@ -72,6 +74,12 @@ is
 
         enter;
         Device_Vectors.Allocate (table, keyOf (owner), count, head, status);
+        if status = Device_Vectors.Allocated then
+            for offset in 0 .. count - 1 loop
+                targets (head + offset) := Process.Notifications.Unbound_Target;
+                pending (head + offset) := False;
+            end loop;
+        end if;
         leave;
 
         outcome := (if status = Device_Vectors.Allocated then Allocated
@@ -92,6 +100,12 @@ is
         count := table (head).Count;
         owner := Unsigned_64 (table (head).Owner);
         Device_Vectors.Release (table, head, status);
+        if status = Device_Vectors.Released then
+            for offset in 0 .. count - 1 loop
+                targets (head + offset) := Process.Notifications.Unbound_Target;
+                pending (head + offset) := False;
+            end loop;
+        end if;
         leave;
         released := status = Device_Vectors.Released;
         if not released then
@@ -110,31 +124,69 @@ is
             return;
         end if;
         enter;
+        for v in Vector loop
+            if table (v).Owner = key then
+                targets (v) := Process.Notifications.Unbound_Target;
+                pending (v) := False;
+            end if;
+        end loop;
         Device_Vectors.Retire (table, key);
         leave;
     end retireProcess;
+
+    ---------------------------------------------------------------------------
+    -- bindNotification
+    ---------------------------------------------------------------------------
+    procedure bindNotification
+      (v          : Vector;
+       owner      : Process.ProcessID;
+       target     : Process.Notifications.Target;
+       accepted   : out Boolean;
+       wasPending : out Boolean)
+    is
+        key : constant Device_Vectors.Owner_Key := keyOf (owner);
+    begin
+        accepted := False;
+        wasPending := False;
+        if key = Device_Vectors.NO_OWNER then
+            return;
+        end if;
+        enter;
+        if Device_Vectors.Recipient (table, v) = key then
+            targets (v) := target;
+            wasPending := pending (v) and then target.Bound;
+            pending (v) := False;
+            accepted := True;
+        end if;
+        leave;
+    end bindNotification;
 
     ---------------------------------------------------------------------------
     -- deliver
     ---------------------------------------------------------------------------
     procedure deliver (v : Vector) is
         cpu : constant Natural := PerCPUData.getCPUNumber;
-        key : constant Device_Vectors.Owner_Key :=
-          Device_Vectors.Recipient (table, v);
-        dest : Process.ProcessID := Process.NO_PROCESS;
+        key : Device_Vectors.Owner_Key;
+        toSignal : Process.Notifications.Target := Process.Notifications.Unbound_Target;
     begin
+        enter;
+        key := Device_Vectors.Recipient (table, v);
         if key /= Device_Vectors.NO_OWNER then
-            dest := Process.processOfIdentity
-              (Process_Identities.From_Word (Unsigned_64 (key)));
+            if targets (v).Bound then
+                toSignal := targets (v);
+            else
+                pending (v) := True;
+            end if;
         end if;
+        leave;
         if cpu in Counting_CPU then
             counts (cpu)(v) := counts (cpu)(v) + 1;
-            if dest = Process.NO_PROCESS then
+            if key = Device_Vectors.NO_OWNER then
                 strays (cpu) := strays (cpu) + 1;
             end if;
         end if;
-        if dest /= Process.NO_PROCESS then
-            Process.IPC.notifyDeviceVector (dest, v);
+        if toSignal.Bound then
+            Process.Notifications.Signal_Kernel (toSignal, From_IRQ => True);
         end if;
     end deliver;
 

@@ -19,9 +19,8 @@
 -- the kind the call needs, with the rights it needs. There is no search by
 -- kind: a call that needs authority is given the handle for it.
 --
--- The generic table and Capability_Install.Placement are proved for this
--- geometry in tests/capability-tables and tests/capability-install; this
--- unit only instantiates them and converts results to ABI words.
+-- The generic table is proved for this geometry in tests/capability-tables;
+-- this unit only instantiates it and converts results to ABI words.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 pragma Unevaluated_Use_Of_Old (Allow);
@@ -33,7 +32,6 @@ with Capabilities; use Capabilities;
 with Capability_ABI;
 with Capability_Derivation;
 with Capability_Tables;
-with Capability_Install.Placement;
 with Capability_Transfer.Moves;
 
 package Process_Capabilities with SPARK_Mode => Off is
@@ -56,7 +54,6 @@ package Process_Capabilities with SPARK_Mode => Off is
        Release_Page         => Release_Page,
        May_Replace          => Capability_Derivation.Replaceable);
 
-    package Placement is new Capability_Install.Placement (Tables);
     -- Handles in messages (IPC-013 H1): staged, installed, transferred.
     package Transfers is new Capability_Transfer.Moves (Tables);
 
@@ -136,11 +133,5 @@ package Process_Capabilities with SPARK_Mode => Off is
     -- interrupt line Vector (a line routed to the holder: only it may
     -- acknowledge the line, so the handle stays with it).
     procedure Bind_Line (T : in out Tables.Table; Vector : Unsigned_64);
-
-    -- The handle word of a placement, or its refusal code.
-    function Result_Word (R : Placement.Place_Result) return Unsigned_64 is
-        (case R.Status is
-            when Placement.Placed  => Tables.To_Word (R.Handle),
-            when Placement.Refused => ABI.Refusal_Word (R.Why));
 
 end Process_Capabilities;

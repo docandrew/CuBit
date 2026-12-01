@@ -558,7 +558,8 @@ package body Process.Loader is
                 -- Validate every segment before reserving a PID or allocating
                 -- a stack. Use subtraction-based range checks on raw integers.
                 imageLimit := Unsigned_64 (Integer_Address'Min
-                  (GRANT_REGION_BASE, To_Integer (PROCESS_STACK_TOP_VIRT) -
+                  (Integer_Address (Memory_Object_Windows.Range_First),
+                   To_Integer (PROCESS_STACK_TOP_VIRT) -
                    Integer_Address (requestedStackSize)));
                 for segment of segments loop
                     if segment.p_type = ELF.SegmentType'Enum_Rep (ELF.PT_LOAD) then

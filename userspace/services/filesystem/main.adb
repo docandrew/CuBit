@@ -41,7 +41,7 @@ procedure main is
 begin
    --  A request may bring handles (IPC revision 2, S2): they arrive at
    --  the meeting, within what the receive takes (Take_Offered names them).
-   CuBit.Handles.IPC.Accept_Handles (1);
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: debug text into its logstore ring, never the kernel console;
    --  queued until devmgr introduces logstore.
    CuBit.Console_Route.Route_Named ("logstore");

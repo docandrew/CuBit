@@ -1,5 +1,4 @@
 with CuBit.Filesystems; use CuBit.Filesystems;
-with CuBit.Grant_References;
 with Ext2_Support;
 with ISO9660;
 with Fs_Path_Checks;
@@ -58,9 +57,7 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      acquireClientMemory
-        (sender, msg.words (0), msg.words (3), pathLen,
-         CuBit.Memory_Grants.Read_Access, grantAddr, grantOk);
+      acquireClientMemory (sender, pathLen, False, grantAddr, grantOk);
       if not grantOk then
          sendReply (sender, REPLY_ACCESS_DENIED, Unsigned_64'Last);
          return;
@@ -72,7 +69,7 @@ package body Fs_Server.File_Requests is
       begin
          pathBuffer (1 .. Natural (pathLen)) := grantedPath;
       end;
-      returnClientMemory (msg.words (0), msg.words (3), returned);
+      returnClientMemory (returned);
       if not returned then
          sendReply (sender, REPLY_ERR, Unsigned_64'Last);
          return;
@@ -534,9 +531,7 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      acquireClientMemory
-        (sender, msg.words (1), msg.words (3), count,
-         CuBit.Memory_Grants.Write_Access, grantAddr, grantOk);
+      acquireClientMemory (sender, count, True, grantAddr, grantOk);
       if not grantOk then
          debugPrint ("FS: read grant acquisition denied" & LF);
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
@@ -583,7 +578,7 @@ package body Fs_Server.File_Requests is
          files (handle).offset := transferOffset + bytesRead;
       end if;
 
-      returnClientMemory (msg.words (1), msg.words (3), returned);
+      returnClientMemory (returned);
       if not returned then
          debugPrint ("FS: read grant return failed" & LF);
          sendReply (sender, REPLY_ERR, 0);
@@ -647,9 +642,7 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      acquireClientMemory
-        (sender, msg.words (1), msg.words (3), count,
-         CuBit.Memory_Grants.Read_Access, grantAddr, grantOk);
+      acquireClientMemory (sender, count, False, grantAddr, grantOk);
       if not grantOk then
          debugPrint ("FS: write grant acquisition denied" & LF);
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
@@ -709,7 +702,7 @@ package body Fs_Server.File_Requests is
                end if;
             end loop;
          end;
-         returnClientMemory (msg.words (1), msg.words (3), returned);
+         returnClientMemory (returned);
          sendReply (sender, REPLY_RECOVERY_REQUIRED, 0);
          return;
       end if;
@@ -723,7 +716,7 @@ package body Fs_Server.File_Requests is
          files (handle).offset := transferOffset + bytesWritten;
       end if;
 
-      returnClientMemory (msg.words (1), msg.words (3), returned);
+      returnClientMemory (returned);
       if not returned then
          debugPrint ("FS: write grant return failed" & LF);
          sendReply (sender, REPLY_ERR, 0);
@@ -733,27 +726,21 @@ package body Fs_Server.File_Requests is
       sendReply (sender, Labels.Write_Label (writeStatus), bytesWritten);
    end handleWrite;
 
-   --  Decode transport metadata once, then use the identical authorization,
-   --  grant acquisition, filesystemKind I/O and return path as cursor-based requests.
+   --  Validate positioned transfer envelope, then use the identical
+   --  authorization, memory-loan mapping and I/O path as cursor-based requests.
    procedure handlePositioned (sender : Process_ID; msg : Message) is
-      request : Message := msg;
-      loan : CuBit.Grant_References.Reference;
    begin
       if msg.tag.length /= 4 or else msg.tag.protocol /= 0 or else
-        msg.tag.reserved /= 0 or else
-        not CuBit.Grant_References.Valid_Wire (msg.words (1))
+        msg.tag.reserved /= 0 or else msg.words (1) /= 0
       then
          sendReply (sender, REPLY_ERR, 0);
          return;
       end if;
-      loan := CuBit.Grant_References.Decode (msg.words (1));
-      request.words (1) := loan.slot;
-      request.words (3) := loan.generation;
       case msg.tag.label is
          when OP_READ_AT =>
-            handleRead (sender, request, Explicit_Offset, msg.words (3));
+            handleRead (sender, msg, Explicit_Offset, msg.words (3));
          when OP_WRITE_AT =>
-            handleWrite (sender, request, Explicit_Offset, msg.words (3));
+            handleWrite (sender, msg, Explicit_Offset, msg.words (3));
          when others =>
             sendReply (sender, REPLY_ERR, 0);
       end case;

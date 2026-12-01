@@ -1,3 +1,5 @@
+with Interfaces;
+with CuBit.Messages;
 with CCL_Application;
 with CCL.Binding_Blocks;
 with CCL_Config_IO;
@@ -71,11 +73,6 @@ package body CCL_Native_Execution is
       -- The service still enforces the manifest's narrow name scope on every
       -- open/read/write. Catalog installation cannot bypass that enforcement.
    end Install;
-   function Next_Token return Interfaces.Unsigned_64 is
-   begin
-      if Tokens >= Interfaces.Unsigned_64'Last - 1 then return 0; end if;
-      Tokens := Tokens + 1; return Tokens;
-   end Next_Token;
    function Can_Replace return Boolean is (H.Can_Replace (Host));
    function Waiting_For_IO return Boolean is (H.Waiting_For_IO (Host));
    function Cleanup_Needs_Retry return Boolean is
@@ -91,7 +88,7 @@ package body CCL_Native_Execution is
    begin
       H.Advance (Host, Instructions, Tokens, Result);
       if not Reported and then Result.Status = CCL.VM.Completed then
-         -- Diagnostic status only: never log source text or Config payloads.
+         --  Diagnostic status only: never log source text or Config payloads.
          CuBit.Messages.debugPrint (CCL_Application.Name & ": bytecode completed" & ASCII.LF);
          Reported := True;
       end if;
@@ -104,9 +101,4 @@ package body CCL_Native_Execution is
    begin H.Inspect (Host, Result); end Inspect;
    procedure Take_Changed (Changed : out Boolean) is
    begin Changed := Dirty; Dirty := False; end Take_Changed;
-   procedure Deliver (Receipt : CuBit.Messages.CompletionEntry; Consumed : out Boolean) is
-   begin
-      H.Complete (Host, Receipt, Tokens, Consumed);
-      Dirty := Dirty or Consumed;
-   end Deliver;
 end CCL_Native_Execution;

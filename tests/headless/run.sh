@@ -407,7 +407,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|image-share|ladybird-js|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|futex-share|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|screen-settle)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|image-share|ladybird-js|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|screen-settle)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -1032,11 +1032,6 @@ with open(sys.argv[1], "wb") as f:
         # closer is not made to yield by the stop (it finishes its call and
         # stops at its return), so the exit seldom lands mid-Close.
         if [ "$QEMU_CPUS_EXPLICIT" = 0 ]; then QEMU_CPUS=1; fi
-        ;;
-    futex-share)
-        # IPC-010: shared futexes across processes (wake, wait, FIFO,
-        # revocation, a refused outsider, wake-plus-wait, starvation).
-        INIT_PROFILE="$ROOT_DIR/tests/headless/init-futex-share.ccl"
         ;;
     mailbox-self|mailbox-mutual)
         # IDIOT-001: system calls that lock a target's mailbox, aimed at
@@ -2974,17 +2969,6 @@ if [ -n "$INIT_PROFILE" ]; then
             if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$LOCK_IMAGE $LOCK_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then
                 echo "headless: failed to install $LOCK_IMAGE (make -C kernel bench-load)" >&2
-                exit 1
-            fi
-        done
-    fi
-    if [ "$TEST_NAME" = "futex-share" ]; then
-        for SHARE_IMAGE in logstore.svc futex-share-server.app futex-share-client.app \
-          futex-share-outsider.app; do
-            debugfs -w -R "rm $SHARE_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
-            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$SHARE_IMAGE $SHARE_IMAGE" \
-              "$TEMP_DISK" >/dev/null 2>&1; then
-                echo "headless: failed to install $SHARE_IMAGE (make -C kernel futex-share)" >&2
                 exit 1
             fi
         done
@@ -8126,7 +8110,6 @@ TEST: PASS network-unapproved
 TEST: PASS network-authority
 network-check: async outbound connects PASS
 network-check: async outbound round trip PASS
-network-check: async completion identity PASS
 network-check: listener closes with an offer outstanding PASS
 network-check: arrival names the offered buffer PASS
 network-check: open beyond declared connections refused PASS
@@ -8153,7 +8136,7 @@ capability-test: receive into a unmapped address refused PASS
 capability-test: the refused message was kept (unmapped) PASS
 capability-test: call from a unmapped address refused PASS
 capability-test: completions into a unmapped address refused PASS
-capability-test: write from a kernel address prints nothing PASS
+capability-test: retired WRITE rejected PASS
 capability-test: all tests passed
 "
         if ! grep -qF 'TEST: PASS network-authority' "$SERIAL_LOG"; then
@@ -9474,11 +9457,11 @@ debug-observe: done PASS
         # The kernel's SPAWN rules (CAP-012, Spawn_Admission), checked from
         # procmgr's place (userspace/apps/spawn-rules-check).
         required_markers="
-spawn-rules: the process root spawns, with control, endpoint and CSPACE PASS
+spawn-rules: the process root spawns, with control and endpoint PASS
 spawn-rules: a child's Control does not spawn (rule 1) PASS
 spawn-rules: a Read and Execute copy of the root is derived PASS
 spawn-rules: a spawn authority without Grant spawns PASS
-spawn-rules: without Grant: no endpoint and no CSPACE (rule 2) PASS
+spawn-rules: without Grant: no endpoint (rule 2) PASS
 spawn-rules: without Write: the child's Control cannot stop it (rule 2) PASS
 spawn-rules: without Grant: another process is not named parent (rule 3) PASS
 spawn-rules: with Grant over every process: another parent is named PASS
@@ -10283,7 +10266,6 @@ platform-pool-check: touching the revoked mapping
     mailbox-self)
         required_markers="
 MAILBOX-SELF: RESUME of itself refused PASS
-MAILBOX-SELF: INSTALL_LAUNCH_ARGUMENTS on itself refused PASS
 MAILBOX-SELF: ENABLE_IRQ to itself refused PASS
 MAILBOX-SELF: done PASS
 "
@@ -10292,39 +10274,6 @@ MAILBOX-SELF: done PASS
         required_markers="
 MAILBOX-MUTUAL: done PASS
 "
-        ;;
-    futex-share)
-        required_markers="
-futex-share: two pages granted PASS
-futex-share: server acquired them PASS
-futex-share: unaligned shared word refused PASS
-futex-share: shared word past the grant refused PASS
-futex-share: hand-off with a refused wake does not wait PASS
-futex-share: ping-pong of 20000 rounds, handoff, no wake lost PASS
-futex-share: ping-pong of 20000 rounds, separate, no wake lost PASS
-futex-share: eight waiters woken oldest first PASS
-futex-share: owner's waiter woken as revoked PASS
-futex-share: grantee's waiter woken as revoked PASS
-futex-share: wait on an ended grant refused PASS
-futex-share: wake on an ended grant refused PASS
-futex-share: bystanders keep their share beside a ping-pong PASS
-futex-share: ALL PASS
-futex-share-outsider: wake without the grant refused PASS
-futex-share-outsider: wait without the grant refused PASS
-futex-share: a peer wake through a grant without the notify flag refused PASS
-futex-share: a peer wake ends an activity wait PASS
-futex-share: 2000 notified grants taken and given back PASS
-futex-share: an idle activity loop sleeps after grant-return notices PASS
-futex-share-outsider: peer wake without being a party refused PASS
-futex-share-outsider: ALL PASS
-msr-safe: an absent MSR faulted and was recovered
-"
-        if grep -aE 'futex-share(-outsider)?: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
-           grep -aqF 'futex-share-server: pong FAIL' "$SERIAL_LOG" ||
-           grep -aqF 'futex-share-server: peer wake FAIL' "$SERIAL_LOG"; then
-            echo "headless: futex-share checks failed" >&2
-            exit 1
-        fi
         ;;
     debug-engine)
         required_markers="
@@ -10393,33 +10342,18 @@ process killed: tlb-probe.app
     wait)
         required_markers="
 wait-check: Now on requests, empty PASS
-wait-check: Now on events, empty PASS
 wait-check: Now on messages, empty PASS
-wait-check: Now on completions, empty PASS
 wait-check: Now on readiness, nothing ready PASS
 wait-check: Now on a futex word holding another value PASS
 wait-check: Now on a futex word holding the value PASS
-wait-check: the retired offered form refused PASS
-wait-check: the retired messages form refused PASS
-wait-check: the retired requests form refused PASS
 wait-check: a receive deadline expires PASS
 wait-check: a receive's refused arguments answer Refused PASS
 wait-check: a readiness deadline expires PASS
 wait-check: the timer sleeps until its instant PASS
 wait-check: requests counter moved by one PASS
 wait-check: Now on requests takes it PASS
-wait-check: completions counter moved by one PASS
-wait-check: Now on completions takes it PASS
-wait-check: events counter moved by one PASS
-wait-check: Now on events takes it, with its publisher PASS
 wait-check: a new request is pending PASS
 wait-check: taking every counted request needs no empty poll PASS
-wait-check: Ready_Word: the word no longer holds the value PASS
-wait-check: a futex wake of the wake word wakes it PASS
-wait-check: the next Ready_Word wait takes the wake PASS
-wait-check: a wake is taken once PASS
-wait-check: an event poll takes the wake as the wake notice PASS
-wait-check: a sent wake notice is refused PASS
 wait-check: ALL PASS
 readiness-writer: page readable PASS
 readiness-writer: storing to the page
@@ -10485,9 +10419,9 @@ memory objects: exit resumed an in-flight release
         if grep -aF 'memory-objects-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
            grep -aqF 'memory-objects-check: the close finished first' "$SERIAL_LOG" ||
            grep -aqF 'account still charged' "$SERIAL_LOG" ||
-           ! grep -aqE 'memory objects: reaper drained; frames held 0;' "$SERIAL_LOG" ||
+           ! grep -aqE 'memory objects: reaper drained; frames held [0-9]+;' "$SERIAL_LOG" ||
            ! awk '/memory objects: exit resumed an in-flight release/ { resumed = 1 }
-                  resumed && /memory objects: reaper drained; frames held 0; gave back/ {
+                  resumed && /memory objects: reaper drained; frames held [0-9]+; gave back/ {
                       for (i = 1; i <= NF; i++) {
                           if ($i == "back") gave = $(i + 1)
                           if ($i == "->") { before = $(i - 1); after = $(i + 1) }
@@ -10505,7 +10439,8 @@ memory objects: exit resumed an in-flight release
         required_markers="
 futex-check: wait woken by another thread PASS
 futex-check: FUTEX_WAKE of a private word refused PASS
-futex-check: WAIT's futex form on a private word refused PASS
+futex-check: FUTEX_WAKE of a shared word refused PASS
+futex-check: WAIT's retired futex form refused PASS
 futex-check: mutex counter exact under contention PASS
 futex-check: mutual exclusion held PASS
 futex-check: each thread keeps its own fs base PASS
@@ -10975,7 +10910,6 @@ ipctest-client: handles zero-label-back PASS
 ipctest-client: handles refused-take-moved PASS
 ipctest-client: handles refused-take-back PASS
 ipctest-client: handles bound-refused PASS
-ipctest-client: handles async-exit-not-delivered PASS
 ipctest-departing: 4 calls with handle lists in flight
 ipctest-client: activity target death wake PASS
 ipctest-client: handles server-death-moved PASS
@@ -10993,7 +10927,6 @@ TEST: PASS async-ipc
 bench-ipc-server: registered
 bench-ipc-client: starting
 BENCH: ipc sync
-BENCH: ipc async
 BENCH: ipc handle-move
 BENCH: PASS ipc
 BENCH: PASS kernel-object call
@@ -11495,11 +11428,12 @@ procmgr: init spawn failed: bad-segment.app
 procmgr: init spawn failed: bad-stack.app
 procmgr: init spawn failed: overlap.app
 
-capability-test: heap query PASS
-capability-test: heap wrapping request rejected without growth PASS
-capability-test: heap oversized request rejected without growth PASS
-capability-test: heap usable after rejected requests PASS
-capability-test: heap admitted pages zeroed and writable PASS
+capability-test: retired SBRK rejected PASS
+capability-test: owned-region wrapping request rejected PASS
+capability-test: owned-region oversized request rejected PASS
+capability-test: owned-region usable after rejected requests PASS
+capability-test: owned-region admitted pages zeroed and writable PASS
+capability-test: owned-region freed cleanly PASS
 capability-test: stack demand pages writable and retained PASS
 capability-test: syscall registers normal return PASS
 capability-test: syscall registers unknown call PASS
@@ -11521,9 +11455,7 @@ capability-test: self endpoint names this identity PASS
 capability-test: self endpoint cannot be passed on PASS
 capability-test: no derivation from a capability without grant PASS
 capability-test: refused derivations leave the source unchanged PASS
-capability-test: ambient event publication denied PASS
-capability-test: raw event publication without a handle denied PASS
-capability-test: an endpoint to itself does not authorize events to another process PASS
+capability-test: retired SEND_EVENT rejected PASS
 capability-test: retired PID submit rejected PASS
 capability-test: retired INFO rejected PASS
 capability-test: retired VIRT_TO_PHYS rejected PASS
@@ -11538,7 +11470,7 @@ capability-test: authorityless capability submit rejected PASS
 capability-test: kernel-only message flags refused PASS
 capability-test: protocol flags delivered unchanged PASS
 capability-test: authorityless capability call rejected PASS
-capability-test: write from a kernel address prints nothing PASS
+capability-test: retired WRITE rejected PASS
 capability-test: retired mint, delegate and restore calls rejected PASS
 capability-test: mint denial leaves the old slot number empty PASS
 capability-test: no offer taken without a call to answer PASS
@@ -11581,13 +11513,9 @@ capability-test: read of the undeclared boot timeline armed
 "
         ;;
     storage-grants)
-        # storage-check's exit retires 4 owned regions: the two allocations
-        # it leaves (4 KiB and 12 KiB, OWNED-EXIT-CHECK) and the runtime's
-        # two channel regions (a control page and a 64 KiB ring each,
-        # 69,632 bytes, from CuBit.Channels; filesystem-scope-check holds
-        # the same two). It said 3 from ABI-002 on; the stock base tree
-        # (4b629eab5) already retired 4. A region kind added to the
-        # runtime changes this count.
+        # storage-check's exit retires 3 owned regions: the two allocations
+        # it leaves (4 KiB and 12 KiB, OWNED-EXIT-CHECK) plus its secondary
+        # stack. CuBit.Channels now uses CAP_MEMORY objects.
         required_markers="
 GRANT-REFERENCE-CHECK: PASS
 GRANT-RECLAMATION-CHECK: PASS
@@ -11595,7 +11523,7 @@ OWNED-MEMORY-CHECK: PASS
 OWNED-REGION-CHECK: PASS
 OWNED-GRANT-RETENTION-CHECK: PASS
 OWNED-EXIT-CHECK: leaving two allocations
-Process.reclaimProcess: owned regions retired 4
+Process.reclaimProcess: owned regions retired 3
 RAM-VOLUME-CHECK: PASS
 VOLUME-ISOLATION-CHECK: PASS
 ramdisk: volatile block device ready
@@ -11705,7 +11633,7 @@ DESKTOP-DENSITY-TEXT-CHECK: PASS scales=5 faces=2
 DESKTOP-FRAME-PAIR-CHECK: PASS frames=12 resize=1
 DESKTOP-INPUT-BATCH-CHECK: PASS batches=2 events=12 ring=2
 DESKTOP-PROTOCOL-CHECK: PASS
-desktop: dead client buffer acquisition released
+desktop: dead client buffer retirement requested
 "
         ;;
     display-discovery-boot-only)

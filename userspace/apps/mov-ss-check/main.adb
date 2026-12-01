@@ -2,6 +2,8 @@ with Interfaces; use Interfaces;
 with System; use System;
 with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Console_Route;
+with CuBit.Handles.Control;
 with CuBit.Messages; use CuBit.Messages;
 
 --  MOV SS / POP SS debug-exception check (DBG-001, docs/debugging.md 3.3;
@@ -39,13 +41,8 @@ procedure Main is
       return Result;
    end Hex;
 
-   --  Straight to the kernel's console write: the probe kernel reads it.
-   procedure Request (Text : String) is
-      Ignore : constant Unsigned_64 := syscall
-        (SYSCALL_WRITE, STDOUT, Unsigned_64 (To_Integer (Text'Address)), Text'Length);
-   begin
-      null;
-   end Request;
+   --  Straight to the probe kernel via Probe_Request_Label on CAP_PROCESS.
+   procedure Request (Text : String) renames CuBit.Handles.Control.Probe_Request;
 
    function Address_Hex (A : System.Address) return String is
      (Hex (Unsigned_64 (To_Integer (A))));
@@ -59,6 +56,7 @@ procedure Main is
    Before, After : Unsigned_64;
    Current_SS : Unsigned_16;
 begin
+   CuBit.Console_Route.Route_Named ("logstore");
    Asm ("movw %%ss, %0",
         Outputs  => Unsigned_16'Asm_Output ("=r", Current_SS),
         Volatile => True);

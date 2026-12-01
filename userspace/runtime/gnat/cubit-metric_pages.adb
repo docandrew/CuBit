@@ -1,4 +1,5 @@
 pragma Ada_2022;
+with CuBit.Messages;
 package body CuBit.Metric_Pages is
 
    procedure Bind (Item : in out Publisher; Target : CuBit.Handles.Endpoint) is
@@ -13,7 +14,7 @@ package body CuBit.Metric_Pages is
    use CuBit.Messages;
    use type Protocol.Status;
    package Batches renames CuBit.Metric_Batches;
-   package Grants renames CuBit.Memory_Grants;
+   package Loans renames CuBit.Memory_Loans;
 
    One_Page : constant := 1;
 
@@ -79,14 +80,18 @@ package body CuBit.Metric_Pages is
    end Put_Group;
 
    procedure Flush
-     (Item : in out Publisher; Token : Unsigned_64; Submitted : out Boolean)
+     (Item : in out Publisher; Submitted : out Boolean;
+      Accepted_Count : out Unsigned_64)
    is
       Sealed, Created : Boolean;
       Page : Batches.Page_Id;
       Bytes : Unsigned_64;
       Msg : Message := Request (Protocol.Publish_Batch);
+      Tag : MessageTag;
+      Result : Protocol.Status;
    begin
       Submitted := False;
+      Accepted_Count := 0;
       if Item.Off then
          return;
       end if;
@@ -94,81 +99,57 @@ package body CuBit.Metric_Pages is
       if not Sealed then
          return;
       end if;
-      if not Item.Has_Grant (Page) then
-         Grants.Create_Via_Capability
-           (Item.Slot, Item.Pages (Page)'Address, One_Page, False,
-            Item.Grants (Page), Created);
-         Item.Has_Grant (Page) := Created;
-      end if;
-      if Item.Has_Grant (Page) then
-         Msg.words := [Item.Grants (Page).slot, Item.Grants (Page).generation,
-                       Bytes, 0];
-         Submitted := capSubmit (Item.Slot, Msg, Token);
-      end if;
-      if Submitted then
-         Item.Tokens (Page) := Token;
-      else
-         --  Never submitted: the page is ours again, but stop publishing.
-         Item.Refused := Add (Item.Refused,
-           Unsigned_64 (Batches.Used (Item.State, Page)));
-         Batches.Complete (Item.State, Page);
-         Item.Off := True;
-      end if;
-   end Flush;
-
-   procedure Complete
-     (Item : in out Publisher; Completion : CompletionEntry;
-      Handled : out Boolean)
-   is
-      Result : Protocol.Status;
-   begin
-      Handled := False;
-      for Page in Batches.Page_Id loop
-         if Batches.In_Flight (Item.State, Page) and then
-           Item.Tokens (Page) = Completion.token
-         then
-            Handled := True;
-            Result := Reply_Status (Completion.msg);
-            if Completion.status /= COMPLETION_OK or else
-              Result = Protocol.Unavailable
-            then
-               --  Ambiguous: the page may still be acquired. Never reuse it.
-               Item.Off := True;
-               return;
-            end if;
-            if Result = Protocol.OK then
-               Item.Refused := Add (Item.Refused, Completion.msg.words (1));
-            else
-               --  Definite refusal; the service returned any acquisition
-               --  before replying.
-               Item.Refused := Add (Item.Refused,
-                 Unsigned_64 (Batches.Used (Item.State, Page)));
-               if Result = Protocol.Denied then
-                  Item.Off := True;
-               end if;
-            end if;
+      if not Loans.Ready (Item.Bufs (Page)) then
+         Loans.Create_Mapped (One_Page, Item.Bufs (Page), Created);
+         if not Created then
+            Item.Refused := Add (Item.Refused,
+              Unsigned_64 (Batches.Used (Item.State, Page)));
             Batches.Complete (Item.State, Page);
+            Item.Off := True;
             return;
          end if;
-      end loop;
-   end Complete;
+      end if;
+      declare
+         Shared : Records.Page_Words with Import, Address => Item.Bufs (Page).Base;
+      begin
+         Shared := Item.Pages (Page);
+      end;
+      Msg.words := [0, 0, Bytes, 0];
+      Tag := Loans.Call_Lending
+        (Item.Slot, Msg, Item.Bufs (Page), Writable => False,
+         Deadline => CuBit.Messages.Deadline_After (2_000));
+      if Ending_Of (Tag) /= Call_Answered then
+         Item.Off := True;
+         return;
+      end if;
+      Result := Reply_Status (Msg);
+      if Result = Protocol.Unavailable then
+         Item.Off := True;
+         return;
+      end if;
+      if Result = Protocol.OK then
+         Accepted_Count := Msg.words (0);
+         Item.Refused := Add (Item.Refused, Msg.words (1));
+         Submitted := True;
+      else
+         Item.Refused := Add (Item.Refused,
+           Unsigned_64 (Batches.Used (Item.State, Page)));
+         if Result = Protocol.Denied then
+            Item.Off := True;
+         end if;
+      end if;
+      Batches.Complete (Item.State, Page);
+   end Flush;
 
    procedure Disconnect (Item : in out Publisher; Done : out Boolean) is
-      Accepted : Boolean;
    begin
       Item.Off := True;
       for Page in Batches.Page_Id loop
-         if Item.Has_Grant (Page) then
-            Grants.Revoke (Item.Grants (Page), Accepted);
-            if Grants.Retirement_Confirmed (Item.Grants (Page)) then
-               Item.Has_Grant (Page) := False;
-            end if;
-         end if;
+         Loans.Close (Item.Bufs (Page));
       end loop;
       Done := True;
       for Page in Batches.Page_Id loop
-         if Item.Has_Grant (Page) or else Batches.In_Flight (Item.State, Page)
-         then
+         if Batches.In_Flight (Item.State, Page) then
             Done := False;
          end if;
       end loop;
@@ -181,22 +162,20 @@ package body CuBit.Metric_Pages is
    is
       Msg : Message := Request (Protocol.Query_Summaries);
       Tag : MessageTag;
+      Created : Boolean;
    begin
       Rows := [others => [others => 0]];
       Written := 0;
       Next := Cursor;
       Result := Protocol.Unavailable;
-      if not Item.Has_Grant then
-         Grants.Create_Via_Capability
-           (Item.Slot, Item.Page'Address, One_Page, True, Item.Grant,
-            Item.Has_Grant);
-         if not Item.Has_Grant then
+      if not Loans.Ready (Item.Buf) then
+         Loans.Create_Mapped (One_Page, Item.Buf, Created);
+         if not Created then
             return;
          end if;
       end if;
-      Msg.words := [Cursor, Item.Grant.slot, Item.Grant.generation,
-                    Records.Page_Bytes];
-      Tag := capCall (Item.Slot, Msg, CuBit.Messages.Wait_Forever);
+      Msg.words := [Cursor, 0, 0, Records.Page_Bytes];
+      Tag := Loans.Call_Lending (Item.Slot, Msg, Item.Buf, Writable => True);
       Result := (if Ending_Of (Tag) /= Call_Answered then Protocol.Unavailable
                  else Reply_Status (Msg));
       if Result /= Protocol.OK then
@@ -210,6 +189,10 @@ package body CuBit.Metric_Pages is
       end if;
       Written := Protocol.Row_Count (Msg.words (0));
       Next := Msg.words (1);
-      Rows := Protocol.Summary_Page (Item.Page);
+      declare
+         Shared : Protocol.Summary_Page with Import, Address => Item.Buf.Base;
+      begin
+         Rows := Shared;
+      end;
    end Query;
 end CuBit.Metric_Pages;

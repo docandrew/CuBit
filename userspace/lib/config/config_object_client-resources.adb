@@ -114,16 +114,6 @@ package body Config_Object_Client.Resources is
       Finish_Submission (Object, Owner, Result);
    end Close;
 
-   procedure Complete
-     (Object : in out Collection; Owner : R.Registry;
-      Completion : CuBit.Messages.CompletionEntry; Result : out Completion_Result) is
-   begin
-      Result := Ignored;
-      if Belongs (Object, Owner) and then R.Valid_Ticket (Owner, Object.Call) then
-         Config_Object_Client.Complete (Object.Backend, Completion, Result);
-      end if;
-   end Complete;
-
    procedure Take_Result
      (Object : in out Collection; Owner : in out R.Registry;
       Item : out Response; Taken : out Boolean)
@@ -174,7 +164,7 @@ package body Config_Object_Client.Resources is
       Result := Invalid_Owner;
       if not Belongs (Object, Owner) then return; end if;
       Retire (Object, Owner);
-      if Object.Backend.Current in Waiting | Result_Ready then Result := Completion_Pending; return; end if;
+      if Object.Backend.Current = Result_Ready then Result := Completion_Pending; return; end if;
       if Object.Unknown_Resource then
          Config_Object_Client.Retire (Object.Backend, Confirmed);
          Object.Current := Quarantined; Result := Quarantine_Required; return;
@@ -201,7 +191,6 @@ package body Config_Object_Client.Resources is
       -- The only rearm path: no remote handle, no outstanding call, confirmed
       -- grant retirement, and old registry lease reclaimed. Preserve Last_Token.
       Object.Backend.Current := Fresh;
-      Object.Backend.Revocation_Requested := False;
       Object.Backend.Poisoned := False;
       Object.Lease := R.No_Ticket; Object.Call := R.No_Ticket;
       Object.Reference := R.No_Reference; Object.Kind := T.Invalid_Type;

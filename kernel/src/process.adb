@@ -5,7 +5,10 @@
 -- CuBitOS Processes
 --
 -- Lock ordering (acquire in this order, never reverse):
---   1. mailtab(pid).lock    (per-mailbox, also protects completionTab(pid))
+--   1. Created_Endpoints E.Lock (per-endpoint)
+--   2. Process.ipcLocks(tid)    (per-thread IPC state)
+--   3. Process.admissionLock    (process admission / teardown)
+--   4. Process.tableLock        (capability tables)
 --   2. Process.lock         (global process table)
 --   3. cpuReadyLists.lock   (per-CPU scheduler)
 -- A CPU's deadline heap lock (Process.Wait_Timers) comes before any object
@@ -53,7 +56,6 @@ with Mem_mgr;
 with Page_Admission;
 with User_Page_Walk;
 with PerCPUData;
-with Process.Futex;
 with Process.Charges;
 with Process.Notifications;
 with Process.Created_Endpoints;
@@ -62,8 +64,6 @@ with Process.Private_Futex;
 with Process.Wait_Timers;
 with VM_Objects;
 with Process.DMA;
-with Process.IPC;
-with Endpoints;
 with Process.Reports;
 with Process.Teardown;
 with Process.Owned_Memory;
@@ -79,7 +79,6 @@ with Scheduling_Budgets;
 with Realtime_Admission;
 with Segment;
 with Spinlocks;
-with Service_Registry;
 with TextIO; use TextIO;
 with x86;
 with CPUID;
@@ -88,9 +87,7 @@ with CPUID;
 -- Only separately annotated SPARK policy/state routines carry proof obligations.
 package body Process is
 
-    -- A default endpoint is never revoked: its send generation is one
-    -- constant for every life (its callers' stamps; Endpoints).
-    Default_Endpoint_Generation : constant Endpoints.Generation := 1;
+    ipcLockName : aliased String := "thread-ipc";
 
     -- Each PID's page tables load under their own tag (PID + 1); tag 0 is
     -- the kernel's.
@@ -306,7 +303,10 @@ package body Process is
         CPU_Number : constant Natural := PerCPUData.getCPUNumber;
         CPU : CPU_Accounting_Record renames cpuAccounting (CPU_Number);
         C : Accounting.Charge;
-        Now : constant Unsigned_64 := x86.readOrderedTSC;
+        -- Direct IPC handoffs run under Process.lock after XSAVEOPT/CR3/XRSTOR
+        -- (already serialized); skip the double LFENCE around RDTSC.
+        Now : constant Unsigned_64 :=
+          (if Boundary = IPC_Handoff then x86.rdtsc else x86.readOrderedTSC);
         -- Idle threads have the reserved idle PIDs' numbers.
         function Idle_Thread (PID : ThreadID) return Boolean is
           (Natural (PID) in Config.IDLE_PID_BASE .. Config.IDLE_PID_BASE + Config.MAX_SMP_CPUS - 1);
@@ -549,16 +549,12 @@ package body Process is
 
     procedure publish (pid : ProcessID) is
     begin
-        Spinlocks.enterCriticalSection (mailtab(pid).lock);
+        Spinlocks.enterCriticalSection (admissionLock (pid));
         Spinlocks.enterCriticalSection (lock);
         proctab(pid).admitted := True;
-        mailtab(pid).closed := False;
-        -- Its default endpoint opens with it (the previous life's was
-        -- drained when that life retired its mailbox).
-        Endpoints.Reopen (Endpoints.Endpoint (pid), Default_Endpoint_Generation);
-        IPC.openNotices (pid);
+        Reports.openReports (pid);
         Spinlocks.exitCriticalSection (lock);
-        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        Spinlocks.exitCriticalSection (admissionLock (pid));
     end publish;
 
     -- KERN-006: the process's charge for its shared image pages (before its
@@ -619,6 +615,9 @@ package body Process is
         threadOf (pid).kernelStackTop := System.Null_Address;
         threadOf (pid).context := System.Null_Address;
         threadOf (pid).fpu := System.Null_Address;
+        -- Before the table and account go: end its own created endpoint (if
+        -- create reached that step) so its charge comes back.
+        Created_Endpoints.Release_Held (pid);
         -- Before the account closes: the refund goes to it.
         Spinlocks.enterCriticalSection (tableLock (pid));
         Process_Capabilities.Tables.Release_All (proctab(pid).caps);
@@ -745,6 +744,9 @@ package body Process is
         Spinlocks.Initialize (grantLock, grantLockName'Access);
         Spinlocks.Initialize (processTableLock, processTableLockName'Access);
         Spinlocks.Initialize (threadTableLock, threadTableLockName'Access);
+        for t in ThreadID loop
+            Spinlocks.Initialize (ipcLocks (t), ipcLockName'Access);
+        end loop;
         Process_Table.Initialize;
         Thread_Table.Initialize;
         Charges.Setup;
@@ -1088,12 +1090,6 @@ package body Process is
             return NO_PROCESS;
         end if;
 
-        if not IPC.grantListsEmpty (pid) then
-            -- Retain the reserved identity on an inconsistent lifetime instead
-            -- of erasing records or recycling backing still held by readers.
-            return NO_PROCESS;
-        end if;
-
         -- Clear the proctab entry before populating fields. The entry may
         -- contain stale data from a previously killed process. Preserve the
         -- capability generation counter so recycled PIDs don't reset to
@@ -1112,7 +1108,6 @@ package body Process is
                 resetThreadRecord (threadOf(pid).E.all);
                 threadOf(pid).process := pid;
             end;
-            proctab(pid).requestSequence := IPC_Request_Ids.Initial_Sequence;
             threadOf (pid).lifetime := Process_Lifetime.Initial_State;
             threadOf (pid).execution := (others => <>);
             threadOf (pid).savedTurn := Scheduling_Turns.Empty;
@@ -1174,54 +1169,19 @@ package body Process is
         initializeUserEntry (mainThreadOf (pid), procStart,
                              proctab(pid).stackTop, 0);
 
-        -- Set up the send/recv queues and the address space.
+        -- Set up the address space and handle table.
         proctab(pid).pgTable := pid;
-
-        mailtab(pid).recvQueue := (
-            lock => <>,
-            head => NO_THREAD,
-            tail => NO_THREAD
-        );
-
-        mailtab(pid).activityQueue := (
-            lock => <>,
-            head => NO_THREAD,
-            tail => NO_THREAD
-        );
-
-        mailtab(pid).notifyQueue := (
-            lock => <>,
-            head => NO_THREAD,
-            tail => NO_THREAD
-        );
-
-        Spinlocks.enterCriticalSection (mailtab(pid).lock);
-        mailtab(pid).closed := True;
-        -- The previous life's queue storage was freed when it retired.
-        mailtab(pid).queues := (others => <>);
-        mailtab(pid).nextClass := Request_Class;
-        mailtab(pid).nextReceiveLane := Queued_Messages;
-        -- A new life's losses are its own.
-        mailtab(pid).undelivered := 0;
-        mailtab(pid).undeliveredLines := Undelivered_Reports.Closed;
-        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        proctab(pid).eventWakePending := False;
+        proctab(pid).activityWakePending := False;
+        proctab(pid).undelivered := 0;
+        proctab(pid).undeliveredLines := Undelivered_Reports.Closed;
 
         -- The handle table (CAP-002): charged to this process's account,
         -- with the limit its spawner asked for. It starts with the process's
-        -- own endpoint and process capabilities only; everything else is
-        -- installed by its spawner (a CSPACE, before it first runs) or given
-        -- in replies it asked for.
+        -- own created endpoint (receive right + self-send) and process
+        -- capability only; everything else is installed by its spawner
+        -- (a CSPACE, before it first runs) or given in replies it asked for.
         declare
-            selfEndpoint : constant Capabilities.Capability :=
-              (capType  => Capabilities.CAP_ENDPOINT,
-               -- Grant/revoke rights are intentionally absent: this handle
-               -- cannot pass on or construct authority.
-               rights   => Capabilities.READ_WRITE,
-               -- The default sender tag is the holder's identity
-               -- (KERN-003), the same word a receiver gets as the sender.
-               authorityTag => Process_Identities.To_Word (identityOf (pid)),
-               object   => (ref => Unsigned_64 (pid), param => 0),
-               gen      => generationOf (pid));
             -- Self inspection/termination only: EXECUTE, GRANT and REVOKE
             -- are absent, so a process cannot spawn or construct authority
             -- merely because it can control its own lifecycle.
@@ -1231,17 +1191,18 @@ package body Process is
                authorityTag => Capabilities.NO_AUTHORITY_TAG,
                object   => (ref => Unsigned_64 (pid), param => 0),
                gen      => generationOf (pid));
+            epOk : Boolean;
         begin
             Process_Capabilities.Tables.Configure
               (proctab(pid).caps, proctab(pid).memoryAccount, handleLimit);
-            Process_Capabilities.Insert
-              (proctab(pid).caps, selfEndpoint, proctab(pid).selfHandle);
+            Created_Endpoints.Create_Own_Endpoint (pid, epOk);
+            if not epOk then
+                discardUnpublished (pid);
+                return NO_PROCESS;
+            end if;
             Process_Capabilities.Insert
               (proctab(pid).caps, selfProcess, proctab(pid).selfProcessHandle);
-            if not Capability_ABI.Is_Handle_Word (proctab(pid).selfHandle)
-              or else not Capability_ABI.Is_Handle_Word (proctab(pid).selfProcessHandle)
-            then
-                -- A limit below two, or no page for the table.
+            if not Capability_ABI.Is_Handle_Word (proctab(pid).selfProcessHandle) then
                 discardUnpublished (pid);
                 return NO_PROCESS;
             end if;
@@ -1500,10 +1461,15 @@ package body Process is
             return;
         end if;
         accountRealtime (tid, Running => False);
-        threadtab (tid).readyTSC := x86.rdtsc;
-        threadtab (tid).queuedTSC := threadtab (tid).readyTSC;
+        if Trace.IsEnabled then
+            threadtab (tid).readyTSC := x86.rdtsc;
+            threadtab (tid).queuedTSC := threadtab (tid).readyTSC;
+            Trace.Emit (Trace.EVENT_READY, Unsigned_64(tid), Unsigned_64(here));
+        else
+            threadtab (tid).readyTSC := 0;
+            threadtab (tid).queuedTSC := 0;
+        end if;
         threadtab (tid).readiness := Awakened;
-        Trace.Emit (Trace.EVENT_READY, Unsigned_64(tid), Unsigned_64(here));
         threadtab (tid).state := READY;
         -- Queued only: no preemption, no reschedule interrupt and no slice
         -- alarm. The waker blocks next and hands this CPU over
@@ -1513,13 +1479,12 @@ package body Process is
         threadtab (PerCPUData.getCurrentThread).syncWakee := tid;
     end readySync;
 
-    procedure yieldToSyncWakee is
+    procedure yieldToSyncWakeeLocked is
         me : constant ThreadID := PerCPUData.getCurrentThread;
         here : constant Natural := PerCPUData.getCPUNumber;
         wakee : constant ThreadID := threadtab (me).syncWakee;
     begin
         threadtab (me).syncWakee := NO_THREAD;
-        Spinlocks.enterCriticalSection (lock);
         if wakee /= NO_THREAD and then wakee /= me and then
            threadtab (wakee).state = READY and then threadtab (wakee).cpu = here and then
            not Process_Lifetime.Closing (threadtab (wakee).lifetime) and then
@@ -1530,6 +1495,39 @@ package body Process is
         else
             Scheduler.enter;
         end if;
+    end yieldToSyncWakeeLocked;
+
+    procedure handoffDirectLocked (wakee : ThreadID) is
+        me   : constant ThreadID := PerCPUData.getCurrentThread;
+        here : constant Natural := PerCPUData.getCPUNumber;
+    begin
+        threadtab (me).syncWakee := NO_THREAD;
+        if wakee /= NO_THREAD and then wakee /= me and then
+           not threadtab (wakee).pinned and then not threadtab (wakee).idle and then
+           not Process_Lifetime.Executing (threadtab (wakee).lifetime) and then
+           not Process_Lifetime.Closing (threadtab (wakee).lifetime) and then
+           cpuOnline (here) and then
+           threadtab (me).state /= RUNNING
+        then
+            accountRealtime (wakee, Running => False);
+            if Trace.IsEnabled then
+                threadtab (wakee).readyTSC := x86.rdtsc;
+                Trace.Emit (Trace.EVENT_READY, Unsigned_64 (wakee), Unsigned_64 (here));
+            else
+                threadtab (wakee).readyTSC := 0;
+            end if;
+            threadtab (wakee).cpu := here;
+            directSwitch (me, wakee);
+        else
+            ready (wakee);
+            Scheduler.enter;
+        end if;
+    end handoffDirectLocked;
+
+    procedure yieldToSyncWakee is
+    begin
+        Spinlocks.enterCriticalSection (lock);
+        yieldToSyncWakeeLocked;
         Spinlocks.exitCriticalSection (lock);
     end yieldToSyncWakee;
 
@@ -1642,14 +1640,10 @@ package body Process is
 
     function addrtab (pid : ProcessID) return P4_Ref is
       (P => stateOf (pid).rootTable'Access);
-    function mailtab (pid : ProcessID) return Mailbox_Ref is
-      (M => stateOf (pid).inbox'Access);
+    function admissionLock (pid : ProcessID) return Lock_Ref is
+      (L => stateOf (pid).admission'Access);
     function tableLock (pid : ProcessID) return Lock_Ref is
       (L => stateOf (pid).tables'Access);
-    function completionTab (pid : ProcessID) return Completion_Ref is
-      (C => stateOf (pid).completions'Access);
-    function grantsOf (pid : ProcessID) return Grant_State_Ref is
-      (G => stateOf (pid).grants'Access);
     function rootPhysical (pid : ProcessID) return Virtmem.PhysAddress is
         root : constant System.Address := stateOf (pid).rootTable'Address;
     begin
@@ -1684,7 +1678,6 @@ package body Process is
         -- ends are No_Link). A reset record holds no table page: Release_All
         -- ran when its process ended.
         Process_Capabilities.Tables.Clear (P.caps);
-        P.requestSequence := IPC_Request_Ids.Initial_Sequence;
         P.admitted := False;
         P.mainThread := NO_THREAD;
         -- A zeroed lock would read as held by CPU 0.
@@ -1900,9 +1893,7 @@ package body Process is
             Spinlocks.exitCriticalSection (lock);
             return;
         end if;
-        if threadtab (tid).state = WAITINGFOREVENT or else
-           threadtab (tid).state = WAITINGFORREPLY or else
-           threadtab (tid).state = WAITINGFORCOMPLETION or else
+        if threadtab (tid).state = WAITINGFORREPLY or else
            threadtab (tid).state = RECEIVING
         then
             ready (tid);
@@ -2085,26 +2076,21 @@ package body Process is
         accepted : Boolean := False;
     begin
         if pid = NO_PROCESS then return False; end if;
-        -- Close admission and request stop in the same mailbox/process order
-        -- used by producers. No resources are reclaimed by this caller.
-        Spinlocks.enterCriticalSection (mailtab(pid).lock);
+        -- Close admission and request stop in admissionLock -> Process.lock
+        -- order. No resources are reclaimed by this caller.
+        Spinlocks.enterCriticalSection (admissionLock (pid));
         Spinlocks.enterCriticalSection (lock);
         if proctab(pid).admitted and then threadOf (pid).mode = USER and then
            threadOf (pid).state /= INVALID and then
            (expectedGeneration = 0 or else
             expectedGeneration = generationOf (pid))
         then
-            mailtab(pid).closed := True;
-            -- No caller waits at its endpoint from now on; retireMailboxes
-            -- wakes the ones waiting, Ended.
-            Endpoints.Close (Endpoints.Endpoint (pid));
             -- A fault in any thread ends the process: stop every thread.
             declare
                 t : ThreadID := mainThreadOf (pid);
             begin
                 while t /= NO_THREAD loop
                     Process_Lifetime.Request_Stop (threadtab (t).lifetime);
-                    threadtab (t).receiveDeadlineActive := False;
                     t := threadtab (t).nextSibling;
                 end loop;
             end;
@@ -2113,7 +2099,7 @@ package body Process is
             accepted := True;
         end if;
         Spinlocks.exitCriticalSection (lock);
-        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        Spinlocks.exitCriticalSection (admissionLock (pid));
         return accepted;
     end killProcess;
 
@@ -2157,7 +2143,6 @@ package body Process is
     procedure reclaimThread (t : ThreadID) is
         finished : Boolean;
     begin
-        Futex.cancelWait (t);
         Wait_Timers.Cancel (t);
         freeGuardedKernelStack (t);
         Spinlocks.enterCriticalSection (lock);
@@ -2281,7 +2266,7 @@ package body Process is
         lifeGeneration : constant Capabilities.Generation := generationOf (pid);
         exitMsg : Message := NULL_MESSAGE;
         manager : ProcessID := NO_PROCESS;
-        ringParent, ringManager : Boolean;
+        exitWakes : Reports.Exit_Wakes;
         -- Kept for the residue check below (the record's field is cleared
         -- when the account closes).
         account : constant Memory_Accounting.Identity := proctab(pid).memoryAccount;
@@ -2305,12 +2290,15 @@ package body Process is
         end setExitReport;
     begin
         println ("Process.reclaimProcess: stopped PID" & Integer'Image (Integer (pid)));
+        -- Barrier against any remote administrative operation (ALLOC_DMA,
+        -- INSTALL_CAPABILITY, ENABLE_IRQ) that passed Closing under
+        -- admissionLock before killProcess set Request_Stop (E1 HIGH-2).
+        Spinlocks.enterCriticalSection (admissionLock (pid));
+        Spinlocks.exitCriticalSection (admissionLock (pid));
         -- Worker owns its own stack and runs on kernel page tables. The
         -- victim's execution presence is zero; cleanup holds no global lock.
-        IPC.retireMailboxes (pid);
-        IPC.closeNotices (pid);
-        IPC.revokeAllGrants (pid);
-        IPC.revokeAllGrantsTo (pid);
+        Created_Endpoints.Retire_Process (pid);
+        Reports.closeReports (pid);
         -- Its debug sessions (DBG-001), as target or viewer: views go while
         -- its page tables still exist, and their pins with them.
         Debug_Sessions.Process_Ended (pid);
@@ -2332,7 +2320,8 @@ package body Process is
         -- Its platform-pool claims (its devices are unbound) and its pool
         -- mapping records (its address space goes next) (ACPI-POOL-001).
         Platform_Pool.Release_Process (pid);
-        Service_Registry.Unregister_Process (pid);
+        Publication_Pages.Clear_Identity (Process_Identities.To_Word (identityOf (pid)));
+        Reports.Clear_Manager (pid);
 
         -- Bump the generation counter to invalidate caps held by others.  A
         -- PID whose generation space is exhausted must never be reused: doing
@@ -2458,7 +2447,6 @@ package body Process is
             t : ThreadID := mainThreadOf (pid);
         begin
             while t /= NO_THREAD loop
-                Futex.cancelWait (t);
                 Wait_Timers.Cancel (t);
                 freeGuardedKernelStack (t);
                 t := threadtab (t).nextSibling;
@@ -2488,10 +2476,10 @@ package body Process is
         -- retirement, whoever launched the process: it releases what
         -- services hold for it (netstack's channels and scopes).
         setExitReport;
-        manager := Service_Registry.Registered (Service_Registry.DRIVER_PROCMGR);
-        Reports.reportExit
+        manager := Reports.Manager;
+        Reports.recordExit
           (pid, exitMsg, parent, (if parent = NO_PROCESS then 0 else parentGen),
-           manager, generationOf (manager), ringParent, ringManager);
+           manager, generationOf (manager), exitWakes);
 
         -- Retire before either immediate or grant-deferred PID publication.
         -- No access to proctab(pid) is allowed after publishing the PID free.
@@ -2528,12 +2516,7 @@ package body Process is
             Teardown.finishGrantProtectedTeardown (pid);
         end if;
 
-        if ringParent then
-            IPC.ringReport (parent);
-        end if;
-        if ringManager then
-            IPC.ringReport (manager);
-        end if;
+        Reports.wakeExit (exitWakes);
     end reclaimProcess;
 
     ---------------------------------------------------------------------------
@@ -2722,7 +2705,7 @@ package body Process is
             end if;
         end if;
         Notifications.Unbind_Thread_Of (me);
-        IPC.retireThread (me);
+        Created_Endpoints.Clean_Thread (me);
 
         Spinlocks.enterCriticalSection (lock);
         threadtab (me).exiting := True;
@@ -2941,11 +2924,8 @@ package body Process is
         pid : constant ProcessID := PerCPUData.getCurrentPID;
         perCPUAddr : constant System.Address := PerCPUData.getPerCPUDataAddr;
     begin
-        -- Clear CR0.TS before eager FXRSTOR64. CR4.OSFXSR and
-        -- CR4.OSXMMEXCPT are set globally in boot.asm. CLTS avoids a full
-        -- CR0 read/modify/write sequence on every userspace transition.
-        x86.clearTaskSwitched;
-
+        -- CR0.TS is cleared once per CPU during boot (kmain) and never set
+        -- under eager FPU switching, avoiding a serializing CLTS on every switch.
         -- Record which eagerly-restored state is live for diagnostics.
         setOwner : declare
             cpuData : PerCPUData.PerCPUData with
@@ -2972,7 +2952,12 @@ package body Process is
             -- The IPC fast path bypasses Scheduler.enter, so it must perform
             -- the same eager state transition explicitly.
             if threadtab (fromT).mode = USER then
-                saveUserCPUState (fromT);
+                case saveWith is
+                    when Use_XSAVEOPT => x86.xsaveopt (threadtab (fromT).fpu);
+                    when Use_XSAVE    => x86.xsave (threadtab (fromT).fpu);
+                    when Use_FXSAVE   => x86.fxsave (threadtab (fromT).fpu);
+                end case;
+                threadtab (fromT).fsBase := x86.rdfsbase;
             end if;
 
             -- Update per-CPU state (what scheduler normally does)
@@ -2981,14 +2966,36 @@ package body Process is
             cpuData.savedKernelRSP := threadtab (toT).kernelStackTop;
             cpuData.tss.rsp0       := threadtab (toT).kernelStackTop;
 
-            -- Switch address space if target is user process
+            -- Switch address space and eagerly restore FPU/FS/GS if user
             if threadtab (toT).mode = USER then
-                switchAddressSpace (processOf (toT));
-                restoreUserCPUState (toT);
+                declare
+                    toPID : constant ProcessID := processOf (toT);
+                begin
+                    switchAddressSpace (toPID);
+                    cpuData.fpuOwner := toPID;
+                    if saveWith = Use_FXSAVE then
+                        x86.fxrstor (threadtab (toT).fpu);
+                    else
+                        x86.xrstor (threadtab (toT).fpu);
+                    end if;
+                    x86.wrfsbase (threadtab (toT).fsBase);
+                    x86.clearUserGSBase;
+                end;
+            else
+                cpuData.fpuOwner := NO_PROCESS;
             end if;
 
             threadtab (toT).state := RUNNING;
             threadtab (toT).readiness := Rescheduled;
+
+            if threadtab (toT).readyTSC /= 0 then
+                if Trace.IsEnabled then
+                    Trace.ObserveDuration
+                        (Trace.EVENT_READY_LATENCY,
+                         x86.rdtsc - threadtab (toT).readyTSC);
+                end if;
+                threadtab (toT).readyTSC := 0;
+            end if;
 
             -- The lock is transferred with the stack. No reaper can observe
             -- Leave_CPU until asm_switch_to has stopped using fromT's stack.
@@ -3045,9 +3052,10 @@ package body Process is
             end if;
             x86.wrfsbase (threadtab (tid).fsBase);
             -- KERNEL_GS_BASE is swapped in as the user GS base on return to
-            -- ring 3. User GS is not supported; zero it so a value written by
-            -- the previous process (WRGSBASE) cannot leak into this one.
-            x86.wrmsr (x86.MSRs.KERNEL_GS_BASE, 0);
+            -- ring 3. User GS is not supported; zero it via FSGSBASE (IF = 0
+            -- under Process.lock, NMI/#DB/#DF save MSR_GS_BASE in istCommon)
+            -- so a value written by the previous process cannot leak.
+            x86.clearUserGSBase;
         end if;
     end restoreUserCPUState;
 

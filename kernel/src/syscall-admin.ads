@@ -7,75 +7,63 @@
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 
+with Capabilities;
 with Process;
 
 package Syscall.Admin with
     SPARK_Mode => Off
 is
 
-    -- REGISTER_DRIVER: arg0 = the role, arg1 = a notification handle with
-    -- RIGHT_WRITE covering it.
-    procedure handleRegisterDriver (callerPID : Process.ProcessID;
-                                    arg0, arg1 : Unsigned_64;
-                                    retval    : out Unsigned_64);
-
-    -- Port I/O: arg0 = port, arg1 = value (OUTP), arg2 = the CAP_IOPORT
-    -- handle covering the access.
-    procedure handlePortIO (callerPID  : Process.ProcessID;
-                            syscallNum : SyscallNumber;
-                            arg0, arg1, arg2 : Unsigned_64;
-                            retval     : out Unsigned_64);
+    -- Port I/O Call on CAP_IOPORT (S4b.1): opLabel is Port_In/Out_{8,16,32}_Label,
+    -- arg0 = port, arg1 = value (Out), cap = caller's CAP_IOPORT capability.
+    procedure handlePortIO (callerPID : Process.ProcessID;
+                            cap       : Capabilities.Capability;
+                            opLabel   : Unsigned_32;
+                            arg0, arg1 : Unsigned_64;
+                            retval    : out Unsigned_64);
 
 
-    procedure handleCapSubmit (arg0, arg1, arg2, arg3,
-                               arg4, arg5, arg6 : Unsigned_64;
-                               retval     : out Unsigned_64);
+    -- Capability inspection Call on own CAP_PROCESS (E8, Capability_ABI.Inspect_Label):
+    -- handle = handle in caller's table, outAddr = address of Capability_ABI.Inspection.
+    procedure inspectCap (callerPID : Process.ProcessID;
+                          handle, outAddr : Unsigned_64;
+                          retval    : out Unsigned_64);
 
+    -- Capability derivation Call on own CAP_PROCESS (E8, Capability_ABI.Derive_Label):
+    -- derivAddr = address of Capability_ABI.Derivation.
+    procedure deriveCap (callerPID : Process.ProcessID;
+                         derivAddr : Unsigned_64;
+                         retval    : out Unsigned_64);
 
-    -- INSPECT_CAPABILITY: arg0 = a handle in the caller's table, arg1 =
-    -- address of a Capability_ABI.Inspection. 0, or a refusal code.
-    procedure handleInspectCap (callerPID  : Process.ProcessID;
-                                arg0, arg1 : Unsigned_64;
-                                retval     : out Unsigned_64);
+    -- Platform-pool declaration / member insertion Call on CAP_DEVICE_MEM with
+    -- PLATFORM_POOL_TAG (E8, Platform_Pool_ABI.Pool_Call_Label).
+    procedure callPlatformPool (callerPID : Process.ProcessID;
+                                pool      : Capabilities.Capability;
+                                derivAddr : Unsigned_64;
+                                retval    : out Unsigned_64);
 
-    -- INSTALL_CAPABILITY (CAP-002): arg0 = a CSPACE handle, arg1 = address
-    -- of a Capability_ABI.Derivation. Returns the handle word in the
-    -- CSPACE's process, or a refusal code.
-    procedure handleInstallCap (callerPID : Process.ProcessID;
-                                arg0, arg1 : Unsigned_64;
-                                retval : out Unsigned_64);
-
-    -- DERIVE_CAPABILITY (CAP-002): arg0 = address of a
-    -- Capability_ABI.Derivation of one of the caller's own capabilities.
-    -- Places the (never wider) copy in the caller's own table: a badged or
-    -- narrowed handle to keep or pass on. The handle word, or a refusal.
-    procedure handleDeriveCap (callerPID : Process.ProcessID;
-                               arg0      : Unsigned_64;
-                               retval    : out Unsigned_64);
+    -- Role-authority Calls on CAP_NOTIFICATION (E8, System_Publications):
+    -- Publish_Label, Map_Logstore_Label, Publish_Role_Label.
+    procedure callRoleAuthority (callerPID : Process.ProcessID;
+                                 handle    : Unsigned_64;
+                                 authority : Capabilities.Capability;
+                                 request   : Process.Message;
+                                 reply     : out Process.Message;
+                                 handled   : out Boolean);
 
     -- CLOSE_HANDLE: arg0 = a handle in the caller's table. 0, or a refusal.
     procedure handleCloseHandle (callerPID : Process.ProcessID;
                                  arg0      : Unsigned_64;
                                  retval    : out Unsigned_64);
 
-    -- Device vectors (docs/msi-interrupts.md). Each names the caller's
-    -- vector authority by handle: a CAP_IRQ naming the whole device range
-    -- (Device_Vector_ABI), RIGHT_GRANT to allocate or release, RIGHT_READ
-    -- to read.
-    --
-    -- SYSCALL_ALLOCATE_DEVICE_VECTORS: arg0 = owner identity, arg1 = count,
-    -- arg2 = the caller's CSPACE handle for the owner (which must not have
-    -- started), arg3 = the CPU that receives them, arg4 = the vector
-    -- authority handle, arg5 = address of a Capability_ABI.Vector_Allocation
-    -- (the Device_Vector_ABI allocation word and the owner's new CAP_IRQ
-    -- handle). Returns 0, or a refusal code.
-    --
-    -- RELEASE_DEVICE_VECTORS: arg1 = the vector authority handle; the
-    -- owner's CAP_IRQ for the block is revoked. READ_DEVICE_VECTOR: arg2.
+    -- Device vectors (docs/msi-interrupts.md), invoked as Calls on CAP_IRQ
+    -- (S4b.1, Interrupt_Binding_ABI):
     procedure handleAllocateDeviceVectors
-      (callerPID : Process.ProcessID;
-       arg0, arg1, arg2, arg3, arg4, arg5 : Unsigned_64;
-       retval    : out Unsigned_64);
+      (callerPID      : Process.ProcessID;
+       arg0, arg1, arg2, arg3, arg4 : Unsigned_64;
+       allocationWord : out Unsigned_64;
+       ownerHandle    : out Unsigned_64;
+       retval         : out Unsigned_64);
 
     -- SYSCALL_RELEASE_DEVICE_VECTORS: arg0 = a block's first vector, after
     -- the caller has masked it at the device. Withdraws the owner's CAP_IRQ
@@ -94,27 +82,13 @@ is
 
     -- RESUME: arg0 = target identity, arg1 = a process handle with
     -- RIGHT_EXECUTE for it, arg2 = most frames (0: unlimited), arg3 = CPU
-    -- quota (low 32 bits, µs) and period (high 32 bits; 0: unlimited).
+    -- quota (low 32 bits, µs) and period (high 32 bits; 0: unlimited),
+    -- arg4 = granted System_Publications mask (0: none), arg5 = 1 to pass
+    -- the child's own self-recv handle in RSI for CAP_MEMORY launch-envelope
+    -- bootstrap (IPC rev 2, M3; 0: raw resume with RSI = 0).
     procedure handleResume (callerPID : Process.ProcessID;
-                            arg0, arg1, arg2, arg3 : Unsigned_64;
+                            arg0, arg1, arg2, arg3, arg4, arg5 : Unsigned_64;
                             retval    : out Unsigned_64);
-
-    -- SYSCALL_INSTALL_LAUNCH_ARGUMENTS (docs/process-arguments.md):
-    -- arg0 = target PID, arg1 = source address in the caller, arg2 = length.
-    -- The caller needs CAP_PROCESS with RIGHT_EXECUTE for the target, which
-    -- must be suspended and never resumed, without arguments yet. Copies the
-    -- bytes into fresh pages mapped read-only/NX in the target at
-    -- Process_Launch.Arguments_Base and starts its main thread with RDI =
-    -- length. Returns 0, or -1 with nothing installed except pages that stay
-    -- owned by the target (procmgr then discards the child).
-    -- arg3 = a process handle with RIGHT_EXECUTE for the target.
-    -- arg4 = the publications granted to the target (a set of
-    -- System_Publications.Granted_Publication bits; other bits refuse the
-    -- call): each page is mapped read-only/NX into it with the arguments.
-    procedure handleInstallLaunchArguments
-       (callerPID        : Process.ProcessID;
-        arg0, arg1, arg2, arg3, arg4 : Unsigned_64;
-        retval           : out Unsigned_64);
 
     -- SYSCALL_ENABLE_IRQ: a legacy I/O APIC/PIC line (Interrupt_Line_ABI.
     -- Line_Vector) only; message-signaled devices take allocated device
@@ -133,27 +107,10 @@ is
                                arg0, arg1, arg2, arg3, arg4 : Unsigned_64;
                                retval     : out Unsigned_64);
 
-    procedure handlePublish (callerPID  : Process.ProcessID;
-                             arg0, arg1 : Unsigned_64;
-                             retval     : out Unsigned_64);
-
     -- KILL: arg0 = target identity, arg1 = a process handle with
     -- RIGHT_WRITE for it.
     procedure handleKill (callerPID : Process.ProcessID;
                           arg0, arg1 : Unsigned_64;
                           retval    : out Unsigned_64);
-
-    -- A control message (docs/data-plane.md): arg0 = the target's identity
-    -- (as OP_LAUNCH and EVENT_CHILD_EXIT report it), arg1 = its kind
-    -- (IPC_Labels.Control_Kind). The caller must be the target's parent (the
-    -- process that launched it, the same incarnation), or hold the process
-    -- capability kill needs (RIGHT_WRITE, named by arg2). The target gets EVENT_CONTROL
-    -- (kind, sender identity); retval 0, Busy, or an error when the kind is
-    -- unknown, the target absent or stale, or the caller unauthorized.
-    -- arg2: a process handle with RIGHT_WRITE (unless the caller is the
-    -- target's launcher).
-    procedure handleSendControl (callerPID : Process.ProcessID;
-                                 arg0, arg1, arg2 : Unsigned_64;
-                                 retval     : out Unsigned_64);
 
 end Syscall.Admin;

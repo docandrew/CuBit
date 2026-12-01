@@ -21,7 +21,7 @@
 --  kernel console, ending with CCL-BUILD-NATIVE: PASS or FAIL.
 pragma Ada_2022;
 with CuBit.Console_Route;
-with Wait_ABI;
+with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Child_Exits;
 with CuBit.Control_Events;
@@ -241,11 +241,9 @@ procedure Main is
      (CuBit.Monotonic.Microseconds / Microseconds_Per_Millisecond);
 
    procedure Sleep_Milliseconds (Milliseconds : Natural) is
-      Ignore : Unsigned_64;
    begin
-      Ignore := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
-         CuBit.Monotonic.Microseconds
+      CuBit.Waits.Sleep_Until
+        (CuBit.Monotonic.Microseconds
            + Unsigned_64 (Milliseconds) * Microseconds_Per_Millisecond);
    end Sleep_Milliseconds;
 

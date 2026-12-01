@@ -1,23 +1,31 @@
 with Ada.Unchecked_Conversion;
+with Interfaces;
 with System;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with CuBit.Process_IDs;
 
 package body Desktop_Input_Transfer with SPARK_Mode => Off is
-   package MG renames CuBit.Memory_Grants;
+   package MO renames CuBit.Handles.Memory_Objects;
    use type W.Word;
    function To_Word is new Ada.Unchecked_Conversion (System.Address, W.Word);
    function To_Address is new Ada.Unchecked_Conversion (W.Word, System.Address);
 
+   Active_Mem : MO.Memory := MO.No_Memory;
+
    procedure Acquire
-     (Owner : W.Identity; Grant : GR.Reference;
+     (Owner : W.Identity; Loan_Id : W.Word;
       Mapping : out W.Word; Acquired : out Boolean)
    is
+      pragma Unreferenced (Loan_Id);
       Address : System.Address;
+      Mapped_Bytes : Interfaces.Unsigned_64;
    begin
-      MG.Acquire (Grant, CuBit.Process_IDs.From_Word (Owner), 0, W.Byte_Count, MG.Write_Access,
-                  Address, Acquired);
-      Mapping := To_Word (Address);
+      CuBit.Memory_Loans.Map_Offered
+        (From => CuBit.Process_IDs.From_Word (Owner),
+         Min_Bytes => W.Byte_Count, Writable => True,
+         Mem => Active_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
+      Mapping := (if Acquired then To_Word (Address) else 0);
    end Acquire;
 
    procedure Write
@@ -41,8 +49,10 @@ package body Desktop_Input_Transfer with SPARK_Mode => Off is
       Written := True;
    end Write;
 
-   procedure Return_Loan (Grant : GR.Reference; Confirmed : out Boolean) is
+   procedure Return_Loan (Loan_Id : W.Word; Confirmed : out Boolean) is
+      pragma Unreferenced (Loan_Id);
    begin
-      MG.Return_Acquisition (Grant, Confirmed);
+      CuBit.Memory_Loans.Close_Mapped (Active_Mem);
+      Confirmed := True;
    end Return_Loan;
 end Desktop_Input_Transfer;

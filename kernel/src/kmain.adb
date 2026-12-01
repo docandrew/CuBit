@@ -251,6 +251,8 @@ begin
     Mem_mgr.setup (bootMemoryAreas (1 .. memAreaCount));
     -- On the kernel's tables now (untagged): CPUs may tag address spaces.
     TLB_Context.Setup_This_CPU (Boot_CPU => True);
+    -- Clear CR0.TS once on this CPU (eager FPU switching never sets TS).
+    x86.clearTaskSwitched;
     earlyCheckpoint ("buddy allocator");
     BuddyAllocator.setup (bootAllocationMap (1 .. memAreaCount));
     -- The buddy allocator owns every frame now: nothing may use the boot
@@ -698,6 +700,8 @@ begin
     -- switch to the kernel's primary page tables.
     Mem_mgr.switchAddressSpace;
     TLB_Context.Setup_This_CPU (Boot_CPU => False);
+    -- Clear CR0.TS once on this AP (eager FPU switching never sets TS).
+    x86.clearTaskSwitched;
     AP_Startup_Stage := 3;
 
     -- Diagnostic rendering needs both CPU-local lock bookkeeping and the

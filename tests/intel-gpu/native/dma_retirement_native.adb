@@ -1,4 +1,3 @@
-with Wait_ABI;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System;
@@ -74,15 +73,15 @@ procedure DMA_Retirement_Native is
    function Resume (Max_Frames : Unsigned_64) return Boolean is
      (HC.Resume (Child.Child, Child.Control, Max_Frames, 0));
    procedure Drain_Events is
+      L : Unsigned_32;
+      Len : Unsigned_8;
+      W0, W1, W2, W3 : Unsigned_64;
+      Found : Boolean;
+      pragma Unreferenced (L, Len, W0, W1, W2, W3);
    begin
-      -- This disposable supervisor is the sole reader of its event lane.
-      -- All children and grants are owned by this fixture; after explicit
-      -- loan return these reports need no cached runtime consumer. Poll alone
-      -- would fill Process_Events' 32-entry exit cache and hold later PIDs.
       for Work in 1 .. 64 loop
-         exit when CuBit.Kernel_Calls.Call
-           (CuBit.Kernel_ABI.Wait, Wait_ABI.Events_Sources, Wait_ABI.Now,
-            Unsigned_64 (To_Integer (Msg'Address))) /= CuBit.Kernel_ABI.Event_Received;
+         HC.Take_Next_Report (L, Len, W0, W1, W2, W3, Found);
+         exit when not Found;
       end loop;
    end Drain_Events;
    procedure Check (Value : Boolean; Detail : String) is
@@ -151,14 +150,20 @@ begin
    Check (OK, "borrow DMA");
    Check (Kill, "kill");
    for Attempt in 1 .. 2000 loop
-      if CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Events_Sources, Wait_ABI.Now,
-         Unsigned_64 (To_Integer (Msg'Address))) = CuBit.Kernel_ABI.Event_Received
-      then
-         Exit_Seen := Msg.tag.label = 16#0103# and then Msg.tag.length = 4
-           and then Msg.words (0) = CuBit.Process_IDs.To_Word (Child.Child);
-         exit when Exit_Seen;
-      end if;
+      declare
+         L : Unsigned_32;
+         Len : Unsigned_8;
+         W0, W1, W2, W3 : Unsigned_64;
+         Found : Boolean;
+         pragma Unreferenced (W1, W2, W3);
+      begin
+         HC.Take_Next_Report (L, Len, W0, W1, W2, W3, Found);
+         if Found then
+            Exit_Seen := L = 16#0103# and then Len = 4
+              and then W0 = CuBit.Process_IDs.To_Word (Child.Child);
+            exit when Exit_Seen;
+         end if;
+      end;
       Ignored := CuBit.Waits.Sleep_For (1);
    end loop;
    Check (Exit_Seen, "owner retirement report");

@@ -14,7 +14,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with Endpoint_ABI;
-with Wait_ABI;
 with Notification_ABI;
 
 package CuBit.Kernel_ABI with Pure, SPARK_Mode is
@@ -22,40 +21,24 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
    subtype System_Call is Unsigned_64;
 
    Exit_Process                 : constant System_Call := 0;
-   Grow_Heap                    : constant System_Call := 8;
-   Write                        : constant System_Call := 12;
-   --  SEND_EVENT: also the channel wake (Channel_Wake_ABI).
-   Send_Event                   : constant System_Call := 19;
+   --  8 (SYSCALL_SBRK) removed in S4b.2; 12 (SYSCALL_WRITE) removed in S4b.3.
    --  The meetings at an endpoint (IPC revision 2, S2; Endpoint_ABI). CALL:
    --  arg0 the handle, arg1 the Message, arg2 a Transfer_List or 0, arg3
    --  the deadline (microseconds on CuBit.Monotonic's clock; Forever,
    --  spelled out, for none). REPLY_RECV: answer and receive.
    Call_Endpoint                : constant System_Call := Endpoint_ABI.Call_Number;
    Reply_Recv                   : constant System_Call := Endpoint_ABI.Reply_Recv_Number;
-   Submit_Via_Endpoint_Capability : constant System_Call := 42;
-   Create_Shared_Memory_Grant_For_Process_Id : constant System_Call := 102;
-   Revoke_Shared_Memory_Grant   : constant System_Call := 103;
-   Revoke_Shared_Memory_Grant_Reference : constant System_Call := 110;
-   Create_Shared_Memory_Grant_Via_Capability : constant System_Call := 106;
-   Get_Owned_Shared_Memory_Grant_Generation  : constant System_Call := 108;
-   Acquire_Shared_Memory_Grant  : constant System_Call := 109;
-   --  The same, the owner named by an endpoint capability (slot, grant
-   --  slot, generation, offset, length, access).
-   Acquire_Shared_Memory_Grant_Via_Capability : constant System_Call := 112;
+   --  42 (Submit_Via_Endpoint_Capability) retired in E6;
+   --  102, 103, 106, 108..112, 122 (shared-memory grants) retired in M2.
    --  Entry, stack pointer, argument (RDI), FS base, exit word.
    Thread_Create                : constant System_Call := 90;
    Thread_Exit                  : constant System_Call := 91;
-   Futex_Wake                   : constant System_Call := 93;
-   --  The one wait (ABI-002 slice 2): its sources, deadline and results
-   --  are Wait_ABI's. It replaced RECEIVE, the polls, WAIT_COMPLETION,
-   --  the activity wait, SLEEP, SLEEP_UNTIL, FUTEX_WAIT and
-   --  ACCEPT_OFFERED_CAPABILITY.
-   Wait                         : constant System_Call := Wait_ABI.System_Call_Number;
-   --  IPC revision 2 (Notification_ABI): Wait on one object (a
-   --  notification or a private futex word, deadline in microseconds) and
-   --  Wake it.
+   --  93 (FUTEX_WAKE) retired in E5; 149 (WAIT) retired in E9.
+   --  IPC revision 2 (Notification_ABI): Wait on one object (notification,
+   --  private futex word, timer, or endpoint activity) and Wake it.
    Wait_One                     : constant System_Call := Notification_ABI.Wait_System_Call;
    Wake                         : constant System_Call := Notification_ABI.Wake_System_Call;
+   Close_Handle                 : constant System_Call := 137;
 
    Yield                        : constant System_Call := 118;
    --  Owned memory, one region API (kernel Process.Owned_Memory, ABI-002;
@@ -68,12 +51,6 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
    Reserve_Owned_Region         : constant System_Call := 146;
    Change_Owned_Range           : constant System_Call := 147;
    Release_Owned_Region         : constant System_Call := 148;
-   --  A control message to a child, or to a process this one holds the
-   --  process capability for (CuBit.Control_Events).
-   Send_Control                 : constant System_Call := 127;
-   --  This process's statistics and free memory (System_Publications).
-   --  A value published through the kernel (System_Publications).
-   Publish                      : constant System_Call := 135;
    --  CHANGE_OWNED_RANGE's operation; the wire value is the position
    --  (kernel Owned_Reservation_Policy.Range_Operation). Commit: fresh zero
    --  pages, read/write, over a range with no committed page. Decommit:
@@ -90,16 +67,13 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
    --  Not accepted now, but may be later; the caller keeps its request
    --  (SEND_CONTROL when the target's sender slots are full).
    Busy : constant Unsigned_64 := Unsigned_64'Last - 1;
-   --  WAIT for an event: one was copied out (Wait_ABI.Taken).
-   Event_Received : constant Unsigned_64 := Wait_ABI.Taken;
    --  The deadline that never comes.
    Forever : constant Unsigned_64 := Unsigned_64'Last;
 
-   --  WAIT on a futex word: its results (Wait_ABI, kernel Process.Futex).
-   Futex_Woken     : constant Unsigned_64 := Wait_ABI.Futex_Woken;
-   Futex_Retry     : constant Unsigned_64 := Wait_ABI.Futex_Retry;
-   Futex_Timed_Out : constant Unsigned_64 := Wait_ABI.Futex_Timed_Out;
-   Futex_Revoked   : constant Unsigned_64 := Wait_ABI.Futex_Revoked;
+   --  Private futex results (Notification_ABI).
+   Futex_Woken     : constant Unsigned_64 := Notification_ABI.Woken;
+   Futex_Retry     : constant Unsigned_64 := Notification_ABI.Retry;
+   Futex_Timed_Out : constant Unsigned_64 := Notification_ABI.Timed_Out;
 
    --  The service role netstack registers (CuBit.Messages.DRIVER_NETSTACK).
    Driver_Netstack   : constant := 3;
@@ -146,7 +120,6 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
    --  backs any range, and a request the kernel cannot meet is refused with
    --  a typed reason (Owned_Memory_ABI; BUG-009 was a limit compiled in).
 
-   --  SYSCALL_WRITE's console device.
-   Console : constant := 1;
+   --  Console (SYSCALL_WRITE) removed in S4b.3.
 
 end CuBit.Kernel_ABI;

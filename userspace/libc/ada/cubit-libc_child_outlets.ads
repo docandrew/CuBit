@@ -22,6 +22,7 @@
 --  All calls are made under the libc's child lock (CuBit.Libc_Process).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Interfaces;
 with Interfaces.C;
 with CuBit.Outlet_Rings;
 
@@ -38,6 +39,10 @@ package CuBit.Libc_Child_Outlets is
    --  table for OP_LAUNCH (no entries when Slot is No_Slot).
    procedure Prepare (Program : String; Rings : out CuBit.Outlet_Rings.Table;
                       Slot : out Slot_Choice);
+
+   --  The CAP_MEMORY handle backing Slot's lent ring (0 when Slot is No_Slot),
+   --  carried in OP_LAUNCH's transfer list.
+   function Ring_Handle (Slot : Slot_Choice) return Interfaces.Unsigned_64;
 
    --  The launch succeeded (Process) or failed: the ring is then watched,
    --  or given back.

@@ -71,6 +71,13 @@ package body Process_Capabilities with SPARK_Mode => Off is
         return (OK => True, Cap => L.Item, Handle => Tables.From_Word (Word));
     end Find;
 
+    function Insert_Refusal (Status : Tables.Insert_Status) return ABI.Refusal is
+        (case Status is
+            when Tables.Opened        => ABI.Invalid_Argument,
+            when Tables.Limit_Reached => ABI.Limit_Reached,
+            when Tables.Table_Full    => ABI.Table_Full,
+            when Tables.Out_Of_Memory => ABI.Out_Of_Memory);
+
     procedure Insert (T : in out Tables.Table; Cap : Capability; Result : out Unsigned_64) is
         use type Tables.Insert_Status;
         Inserted : Tables.Insert_Result;
@@ -79,7 +86,7 @@ package body Process_Capabilities with SPARK_Mode => Off is
         if Inserted.Status = Tables.Opened then
             Result := Tables.To_Word (Inserted.Opened_Handle);
         else
-            Result := ABI.Refusal_Word (Placement.Refusal_Of (Inserted.Status));
+            Result := ABI.Refusal_Word (Insert_Refusal (Inserted.Status));
         end if;
     end Insert;
 

@@ -20,7 +20,6 @@ with CuBit.Timing_Histograms;
 with CuBit.Waits;
 with CuBit.Monotonic;
 with Channel_Wake_ABI;
-with Futex_ABI;
 with Notify_Check_Support; use Notify_Check_Support;
 
 procedure Main is
@@ -255,7 +254,7 @@ begin
    Check (N.Private_Wake (System.Storage_Elements.To_Address (3), 1) = NA.Bad_Argument,
           "a private wake of an unaligned word is refused");
    Check (CuBit.Waits.Futex_Wake (CuBit.Waits.Private_Word (System.Storage_Elements.To_Address (3)), 1)
-            = Futex_ABI.Wake_Refused,
+            = CuBit.Waits.Wake_Refused,
           "the library answers it Wake_Refused, not a count");
 
    --  The per-process limit, then every one given back.
@@ -294,7 +293,9 @@ begin
          exit when EP.Create (Self, Rights (K)) /= EP.ABI.Ok;
          Made := Made + 1;
       end loop;
-      Check (Made = EP.ABI.Per_Process_Endpoints, "endpoint create up to the per-process limit");
+      --  One endpoint is held already (this process's own self-recv).
+      Check (Made = EP.ABI.Per_Process_Endpoints - 1,
+             "endpoint create up to the per-process limit");
       Check (EP.Create (Self, Extra) = EP.ABI.Limit_Reached and then not EP.Valid (Extra),
              "one more endpoint is refused Limit_Reached, nothing made");
       Closed_Word := EP.Word_Of (Rights (1));
@@ -302,7 +303,7 @@ begin
              "a closed receive right names nothing");
       Check (EP.Create (Self, Rights (1)) = EP.ABI.Ok and then EP.Word_Of (Rights (1)) /= Closed_Word,
              "closing an endpoint gives its charge back");
-      for K in Rights'Range loop
+      for K in 1 .. Made loop
          All_Closed := EP.Close (Rights (K)) and then All_Closed;
       end loop;
       Check (All_Closed and then EP.Create (Self, Extra) = EP.ABI.Ok and then EP.Close (Extra),

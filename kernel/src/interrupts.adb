@@ -27,7 +27,6 @@ with Debug_Exceptions;
 with Pic;
 with PerCpuData;
 with Process;
-with Process.IPC;
 with Process.Reports;
 with Serial;
 with Scheduler_Alarm;
@@ -131,19 +130,11 @@ is
     procedure lineInterrupt (vector : Interrupt_Lines.Line_Vector) with
         SPARK_Mode => On
     is
-        recipients : Interrupt_Lines.Recipient_List;
-        dest : Interfaces.Unsigned_64;
+        targets : Interrupt_Lines.Target_List;
     begin
-        Interrupt_Lines.Deliver (vector, recipients);
+        Interrupt_Lines.Deliver (vector, targets);
         eoi (vector);
-        for index in recipients'Range loop
-            dest := recipients (index);
-            if dest > 0 and then
-               dest <= Interfaces.Unsigned_64 (Process.ProcessID'Last)
-            then
-                Process.IPC.notifyIRQ (Process.ProcessID (dest));
-            end if;
-        end loop;
+        Interrupt_Lines.Signal (targets);
     end lineInterrupt;
 
     ---------------------------------------------------------------------------

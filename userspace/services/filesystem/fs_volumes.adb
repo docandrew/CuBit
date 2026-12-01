@@ -102,14 +102,14 @@ package body Fs_Volumes is
 
    procedure initBlockDevice
      (fs : out Store; endpoint : CuBit.Handles.Endpoint; volume : Unsigned_64;
-      grant : CuBit.Memory_Grants.Grant_Reference; grantBuf : System.Address; grantBytes : Unsigned_32;
+      loan : CuBit.Memory_Loans.Buffer; grantBuf : System.Address; grantBytes : Unsigned_32;
       window : Ext2.Volume_Window; result : out Volume_Admission.Admission_Result) is
    begin
       fs.Format := Ext_Format;
-      Ext2.initBlockDevice (fs.Ext, endpoint, volume, grant, grantBuf, grantBytes, window, result);
+      Ext2.initBlockDevice (fs.Ext, endpoint, volume, loan, grantBuf, grantBytes, window, result);
       if result = Unsupported_Filesystem then
          --  Not ext2's: a FAT32 volume, or nothing this service reads.
-         Fat32.Mount (fs.Fat, endpoint, volume, grant, grantBuf, grantBytes,
+         Fat32.Mount (fs.Fat, endpoint, volume, loan, grantBuf, grantBytes,
                       (First => window.First, Blocks => window.Blocks), result);
          if result = Admitted then
             fs.Format := Fat32_Format;

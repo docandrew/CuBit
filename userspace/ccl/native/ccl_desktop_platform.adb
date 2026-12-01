@@ -541,35 +541,24 @@ package body CCL_Desktop_Platform is
          After (Dirty, Keep_Running);
       end On_Deadline;
 
-      --  The CCL engine's own completions: llm pulls, net.fetch's and
-      --  git.clone's tls.svc calls, and host calls.
-      procedure On_Completion
-        (Win : in out CuBit.UI.App.Window; Receipt : CompletionEntry;
-         Consumed : out Boolean; Dirty : in out CuBit.UI.Rect; Keep_Running : in out Boolean)
+      procedure On_Activity
+        (Win : in out CuBit.UI.App.Window; Dirty : in out CuBit.UI.Rect; Keep_Running : in out Boolean)
       is
          pragma Unreferenced (Win);
+         Llm_Moved, Fetch_Moved, Git_Moved : Boolean;
       begin
-         CCL_Llm_Link.Deliver (Receipt, Consumed);
-         if not Consumed then
-            CCL_Fetch_Engine.Deliver (Receipt, Consumed);
-         end if;
-         if not Consumed then
-            Git_Clone_Engine.Deliver (Receipt, Consumed);
-         end if;
-         if not Consumed then
-            CCL_Native_Execution.Deliver (Receipt, Consumed);
-         end if;
-         if Consumed then
+         CCL_Llm_Link.Poll_All (Llm_Moved);
+         CCL_Fetch_Engine.Poll_All (Fetch_Moved);
+         Git_Clone_Engine.Poll_All (Git_Moved);
+         if Llm_Moved or else Fetch_Moved or else Git_Moved then
             After (Dirty, Keep_Running);
-         else
-            debugPrint (Name & ": unclaimed IPC completion" & ASCII.LF);
          end if;
-      end On_Completion;
+      end On_Activity;
 
       procedure Toolkit_Loop is new CuBit.UI.App.Run
         (UI, Controls, Render => Render, Handle_Event => Handle_Event,
          Next_Deadline => Next_Deadline, On_Deadline => On_Deadline,
-         Activity_Wait => True, On_Completion => On_Completion);
+         Activity_Wait => True, On_Activity => On_Activity);
    begin
       if not Native_Open then return; end if;
       Toolkit_Loop (Native_Window);

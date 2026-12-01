@@ -35,12 +35,6 @@ package Config_Object_Client.Resources.Runs is
    procedure Advance
      (Host : in out Runner; Instructions : Natural; Tokens : in out Number;
       Result : out CCL.VM.Execution_Result);
-   procedure Complete
-     (Host : in out Runner; Receipt : CuBit.Messages.CompletionEntry;
-      Tokens : in out Number; Accepted : out Boolean);
-   -- Receipt must come from the authenticated kernel completion queue.
-   -- Does not poll, wait or resume another runner. Foreign/duplicate receipts
-   -- return Accepted=False for dispatch to another registered client.
    procedure Maintain (Host : in out Runner; Tokens : in out Number);
    -- Retry only cleanup/grant retirement; never replay a data operation.
    procedure Stop (Host : in out Runner; Tokens : in out Number);

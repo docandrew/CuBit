@@ -14,7 +14,7 @@ package Compositor_Lease_Request with SPARK_Mode, Pure is
          (Status (S'Old) = Ready and New_Token > Token (S'Old) and New_Token < ID'Last)
          and (if Prepared then Status (S) = Submitting and Token (S) = New_Token
               else S = S'Old);
-   -- False is trusted kernel evidence that capSubmit published no request.
+   -- False is trusted evidence that no request was published.
    -- It permits another bounded attempt, never buffer reclamation.
    procedure Submitted (S : in out State; Accepted : Boolean)
      with Pre => Valid (S) and Status (S) = Submitting,

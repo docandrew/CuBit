@@ -4,6 +4,5 @@
   (version "1.0.0")
   # ABI-002: its debug text (CuBit.Console_Route).
   (request-service-optional logstore read-write logstore)
-  # Test-only publishers for input regression coverage.
-  (request-notification keyboard publish keyboard)
-  (request-notification mouse publish mouse))
+  # Test-only input publisher via procmgr's Input_Rings introduction.
+  (request-service process-manager read-write procmgr))

@@ -19,10 +19,11 @@ with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with CuBit.Block_Devices;
 with CuBit.Device_Identities;
-with CuBit.Grant_References;
 with CuBit.Installer_Protocol; use CuBit.Installer_Protocol;
 with CuBit.Logging;
 with CuBit.Log_Records;
@@ -57,37 +58,27 @@ procedure Main is
                             authorityTag => 0, words => Words));
    end Answer;
 
-   --  The client's page, acquired for the request. Valid False: refused.
+   --  The client's lent CAP_MEMORY page, mapped for the request.
    procedure Borrow
-     (From : Process_ID; Slot, Generation : Unsigned_64; Writable : Boolean;
+     (From : Process_ID; Writable : Boolean;
       Where : out System.Address; Valid : out Boolean;
-      Reference : out CuBit.Memory_Grants.Grant_Reference) is
+      Mem : out CuBit.Handles.Memory_Objects.Memory) is
+      Mapped_Bytes : Unsigned_64;
    begin
-      Where := System.Null_Address;
-      Reference := (slot => 0, generation => 1);
-      Valid := Slot <= CuBit.Grant_References.Maximum_Slot and then Generation /= 0
-        and then Generation <= CuBit.Grant_References.Maximum_Generation;
-      if not Valid then
-         return;
-      end if;
-      Reference := (slot => Slot, generation => Generation);
-      CuBit.Memory_Grants.Acquire
-        (Reference, From, 0, Page_Bytes,
-         (if Writable then CuBit.Memory_Grants.Write_Access else CuBit.Memory_Grants.Read_Access),
-         Where, Valid);
+      CuBit.Memory_Loans.Map_Offered
+        (From, Page_Bytes, Writable, Mem, Where, Mapped_Bytes, Valid);
    end Borrow;
 
-   procedure Give_Back (Reference : CuBit.Memory_Grants.Grant_Reference) is
-      Ignore : Boolean;
+   procedure Give_Back (Mem : in out CuBit.Handles.Memory_Objects.Memory) is
    begin
-      CuBit.Memory_Grants.Return_Acquisition (Reference, Ignore);
+      CuBit.Memory_Loans.Close_Mapped (Mem);
    end Give_Back;
 
    procedure Handle_Disk_Info (From : Process_ID; Request : Message) is
       Number : constant Unsigned_64 := Request.words (0);
       Where : System.Address;
       Valid, Found, Known : Boolean;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Mem : CuBit.Handles.Memory_Objects.Memory;
       Description : CuBit.Block_Devices.Device_Description;
       Identity : CuBit.Device_Identities.Identity;
    begin
@@ -100,7 +91,7 @@ procedure Main is
          Answer (From, Reply_No_Device, [0, 0, 0, 0], 1);
          return;
       end if;
-      Borrow (From, Request.words (1), Request.words (2), True, Where, Valid, Reference);
+      Borrow (From, True, Where, Valid, Mem);
       if not Valid then
          Answer (From, Reply_Error, [0, 0, 0, 0], 1);
          return;
@@ -113,27 +104,28 @@ procedure Main is
              Block_Size => Description.logicalBlockSize,
              Identity => Identity));
       end;
-      Give_Back (Reference);
+      Give_Back (Mem);
       Answer (From, Reply_OK, [Number, 0, 0, 0], 1);
    end Handle_Disk_Info;
 
    --  Install answers at once (Start_Result), then installs; the outcome
    --  is Install_Status's to tell.
    procedure Handle_Install (From : Process_ID; Request : Message) is
+      pragma Unreferenced (Request);
       Where : System.Address;
       Valid : Boolean;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Mem : CuBit.Handles.Memory_Objects.Memory;
       Item : Install_Request;
       Outcome : Install_Outcome := Bad_Request;
       Proof : Identity_Proof := Serial_Number;
    begin
-      Borrow (From, Request.words (0), Request.words (1), False, Where, Valid, Reference);
+      Borrow (From, False, Where, Valid, Mem);
       if Valid then
          declare
             Source : constant Page with Import, Address => Where;
             Copy : constant Page := Source;   --  copied, then checked
          begin
-            Give_Back (Reference);
+            Give_Back (Mem);
             Decode_Install (Copy, Item, Valid);
          end;
       end if;
@@ -199,6 +191,7 @@ procedure Main is
    Ignore : Unsigned_64;
    Ignored_Activity : Activity_Result;
 begin
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    Installs.Initialize

@@ -29,11 +29,11 @@ with CuBit.Program_Descriptions;
 with CuBit.Service_Replacement;
 with CuBit.Outlet_Rings;
 with CuBit.Streams;
-with CuBit.Memory_Grants;
 with CuBit.Messages;
 
 with CuBit.Handles;
 with CuBit.Handles.Debug;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Services;
 with CuBit.Launch_Handles;
 package CuBit.Launching is
@@ -110,7 +110,7 @@ package CuBit.Launching is
       Pages : Positive;
       Entry_Type : CuBit.Streams.TypeTag;
       Base : in out Unsigned_64; Grant : out Unsigned_64;
-      Reference : out CuBit.Memory_Grants.Grant_Reference; Success : out Boolean);
+      Reference : out CuBit.Handles.Memory_Objects.Memory; Success : out Boolean);
 
    --  Block until Started ends; Ended is its exit report (procmgr's exit
    --  notice: CuBit.Child_Exits.Is_Exit). Other events that arrive
@@ -166,10 +166,8 @@ package CuBit.Launching is
 
    --  The Desktop's "Allow app replacement" switch, told to procmgr
    --  (CuBit.Launch_Authority.Staged_Switch_Operation): the request, which
-   --  the Desktop submits to procmgr without waiting (capSubmit; its event
-   --  loop never blocks on a peer), and whether procmgr's reply (the
-   --  completion's message) confirms it. procmgr refuses every caller but
-   --  the registered Desktop.
+   --  the Desktop sends to procmgr, and whether procmgr's reply confirms it.
+   --  procmgr refuses every caller but the registered Desktop.
    function Set_Staged_Launches (Allowed : Boolean) return CuBit.Messages.Message;
    function Staged_Launches_Set (Reply : CuBit.Messages.Message) return Boolean;
 

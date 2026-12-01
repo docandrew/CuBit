@@ -5,7 +5,7 @@ package body HID_Touchpad_Pump is
       Now : W.Word;
       Available, Completion_Found, Event_Found, Request_Found : Boolean;
       Publisher : CuBit.Process_IDs.Process_ID;
-      Completion : CuBit.Messages.CompletionEntry;
+      Completion : HID_Native_Queues.Reply_Record;
       Event : CuBit.Messages.Message;
       Routed : Native.Completion_Report;
       Event_Result : Native.Event_Result;
@@ -39,6 +39,13 @@ package body HID_Touchpad_Pump is
          if Request_Found then Result.Requests := Result.Requests + 1; end if;
          if Stopping then Native.Live.Request_Stop (Now, Available); end if;
          Native.Step (Now, Available);
+         if not Completion_Found then
+            Poll_Completion (Completion, Completion_Found);
+            if Completion_Found then
+               Result.Completions := Result.Completions + 1;
+               Native.Receive_Completion (Completion, Now, Available, Routed);
+            end if;
+         end if;
          if Native.Live.Observe.Stopping or else Native.App.Observe.At_Phase in
            Native.App.Device.Draining | Native.App.Device.Faulted | Native.App.Device.Stopped
          then Stopping := True; end if;

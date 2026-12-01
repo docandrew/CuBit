@@ -35,10 +35,6 @@ package Config_Object_Service is
      (Object : in out State; Authority : Config_Authority.Authority_State;
       Sender : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message);
    --  Same owning thread and current reply-cap requirements as Receiver.Handle.
-   procedure Complete
-     (Object : in out State; Authority : Config_Authority.Authority_State;
-      Completion : CuBit.Messages.CompletionEntry);
-   --  Kernel completion queue ONLY; never route ordinary IPC/events here.
    procedure Revoke_Subject (Object : in out State; Subject : Config_Authority.Subject_ID);
    procedure Retire (Object : in out State; Confirmed : out Boolean);
    --  Stops worker submissions, resolves a saved reply as Unavailable and

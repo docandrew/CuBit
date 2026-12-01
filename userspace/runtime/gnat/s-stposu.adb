@@ -35,8 +35,6 @@
 
 with Ada.Exceptions; use Ada.Exceptions;
 
-with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
 with Interfaces;
 with System.Address_Image;
 with System.OS_Locks;         use System.OS_Locks;
@@ -532,12 +530,12 @@ package body System.Storage_Pools.Subpools is
    ---------
 
    procedure Put (S : String) is
-      Ignore : constant Interfaces.Unsigned_64 :=
-        CuBit.Kernel_Calls.Call
-          (CuBit.Kernel_ABI.Write, CuBit.Kernel_ABI.Console,
-           Interfaces.Unsigned_64 (To_Integer (S'Address)), S'Length);
+      procedure Console_Put (Text : System.Address; Length : Interfaces.Unsigned_64)
+      with Import, Convention => C, External_Name => "cubit_console_put";
    begin
-      null;
+      if S'Length > 0 then
+         Console_Put (S'Address, Interfaces.Unsigned_64 (S'Length));
+      end if;
    end Put;
 
    --------------

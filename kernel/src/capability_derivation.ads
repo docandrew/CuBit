@@ -14,10 +14,8 @@
 -- in seL4). The source must carry RIGHT_GRANT. Reply and CSPACE
 -- capabilities are never copied.
 --
--- Every path that copies a capability into another table uses these rules
--- (Capability_Install's CSPACE install and reply-with-capability today).
--- Moved out of Capability_Install unchanged (IPC revision 2, S0), so the
--- rules outlive the CSPACE install path.
+-- Every path that copies a capability uses these rules (Capability_Transfer
+-- and CAP_PROCESS Derive_Label).
 --
 -- Memory objects (IPC revision 2, S3a): a memory copy names the same
 -- object with its kernel-written parameter cleared (never adopted, never
@@ -169,8 +167,8 @@ package Capability_Derivation with SPARK_Mode is
                            Unsigned_64 (Device_Vector_ABI.First_Vector)))
     with Pre => Item.param = 0 or else Item.param - 1 <= Unsigned_64'Last - Item.ref;
 
-    -- Source's kind may leave its table, moved or copied: a transferable
-    -- kind, and not a device-vector capability.
+    -- Source's kind may leave its table when copied: a transferable kind,
+    -- and never a device-vector capability.
     function Kind_Travels (Source : Capability) return Boolean is
         (Transferable (Source.capType)
          and then (if Source.capType = CAP_IRQ then
@@ -178,6 +176,16 @@ package Capability_Derivation with SPARK_Mode is
                       and then Source.object.param - 1 <=
                                Unsigned_64'Last - Source.object.ref
                       and then not Names_Device_Vectors (Source.object)));
+
+    -- A read-only (non-grant) allocated device-vector block may be moved once
+    -- from devmgr to its driver during bootstrap; the root vector authority
+    -- carries RIGHT_GRANT and never moves or copies.
+    function Movable_Device_Vectors (Source : Capability) return Boolean is
+        (Source.capType = CAP_IRQ
+         and then Source.object.param > 0
+         and then Source.object.param - 1 <= Unsigned_64'Last - Source.object.ref
+         and then Names_Device_Vectors (Source.object)
+         and then not Source.rights (RIGHT_GRANT));
 
     -- A memory capability with both write and execute rights: a code
     -- object's root, which never leaves its holder (CD-X 3, S3A-DESIGN.md
@@ -187,9 +195,11 @@ package Capability_Derivation with SPARK_Mode is
          and then Source.rights (RIGHT_WRITE) and then Source.rights (RIGHT_EXECUTE));
 
     -- Source itself may leave its table (a move, Capability_Transfer): its
-    -- kind travels, and it is not a write-and-execute memory capability.
+    -- kind travels (or it is a read-only allocated device-vector block), and
+    -- it is not a write-and-execute memory capability.
     function Travels (Source : Capability) return Boolean is
-        (Kind_Travels (Source) and then not Write_And_Execute (Source));
+        ((Kind_Travels (Source) or else Movable_Device_Vectors (Source))
+         and then not Write_And_Execute (Source));
 
     -- Source may be copied: its kind travels and it carries RIGHT_GRANT
     -- (the right to pass it on). A write-and-execute root may be copied:

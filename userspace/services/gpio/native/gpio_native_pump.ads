@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with Interfaces;
+with CuBit.Handles;
 with GPIO_Native_Driver;
 with GPIO_Service_Pump;
 generic
@@ -13,6 +14,7 @@ package GPIO_Native_Pump is
    end record;
    function Observe return Statistics;
    procedure Configure_Parent (Present : Boolean; Accepted : out Boolean);
+   procedure Bind_Parent_Interrupt (Line : CuBit.Handles.Interrupt);
    function Events_Available return Boolean;
    procedure Take_Parent_Notice (Pending : out Boolean);
    procedure Hold_Requests (Held : Boolean);

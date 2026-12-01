@@ -48,47 +48,16 @@ package body Intel_GPU_ADS_Buffer is
       if Success then Initialized_Address := GPU_Start; end if;
    end Initialize;
    function Prepare return String is
-      Token : constant Unsigned_64 := 16#4947_0006#;
       Msg : Message := NULL_MESSAGE;
-      Receipt : aliased CompletionEntry;
-      Start : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Last_Time : Unsigned_64 := Start;
-      Now : Unsigned_64;
-      Received : Boolean := False;
-      Activity : Activity_Result;
-      pragma Unreferenced (Activity);
    begin
       if Attempted then return "already-attempted"; end if;
       Attempted := True;
-      if Start = Unsigned_64'Last then return "clock-unavailable"; end if;
       Msg.tag := (label => Request_Label, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      if not Intel_GPU_Supervisor.Submit (Msg, Token) then return "submit-failed"; end if;
-      for Poll in 1 .. 30_000 loop
-         Now := CuBit.Monotonic.Milliseconds;
-         if Now = Unsigned_64'Last or else Now < Last_Time or else Now - Start >= 30_000 then
-            return "timeout-or-invalid-clock";
-         end if;
-         Last_Time := Now;
-         if CuBit.Messages.Poll_Completion (Receipt'Address) /= 0 and then Receipt.token = Token then
-            if Receipt.status = COMPLETION_OK and then
-              Intel_GPU_Supervisor.Reply_Tag (Receipt) = (label => 16#F002#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
-              Receipt.msg.words = [0, 0, 0, 0]
-            then
-               if not Intel_GPU_Supervisor.Submit (Msg, Token) then return "retry-failed"; end if;
-            else
-               if Receipt.status /= COMPLETION_OK or else
-                 Intel_GPU_Supervisor.Reply_Tag (Receipt) /= (label => 16#F000#, length => 3, protocol => 0, ipc => <>, reserved => 0) or else
-                 Receipt.msg.words (1 .. 3) /= [CPU_Address, Capacity, 0] or else
-                 not Valid_Physical (Receipt.msg.words (0))
-               then return "allocation-denied"; end if;
-               Received := True;
-               exit;
-            end if;
-         end if;
-         Intel_GPU_Wait_Report.Pulse (Intel_GPU_Wait_Report.Devmgr_Grant);
-         Activity := Wait_For_Activity_Until (Now + 1);
-      end loop;
-      if not Received then return "completion-poll-exhausted"; end if;
+      if not Intel_GPU_Supervisor.Call (Msg, 30_000) then return "call-failed"; end if;
+      if Msg.tag /= (label => 16#F000#, length => 3, protocol => 0, ipc => <>, reserved => 0) or else
+        Msg.words (1 .. 3) /= [CPU_Address, Capacity, 0] or else
+        not Valid_Physical (Msg.words (0))
+      then return "allocation-denied"; end if;
       declare
          type Storage is array (Unsigned_64 range 0 .. Capacity / 8 - 1) of Unsigned_64;
          Buffer : Storage with Import, Volatile,
@@ -99,7 +68,7 @@ package body Intel_GPU_ADS_Buffer is
             if Buffer (I) /= 0 then return "readback-failed (retained)"; end if;
          end loop;
       end;
-      View := (True, Receipt.msg.words (0), CPU_Address, Capacity);
+      View := (True, Msg.words (0), CPU_Address, Capacity);
       return "16MiB zeroed-retained (NOT initialized ADS; NOT GPU-published)";
    end Prepare;
 end Intel_GPU_ADS_Buffer;

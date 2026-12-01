@@ -5,23 +5,22 @@ with ACPI_Fallible_Heap;
 with CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Handles.IPC;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Firmware_Data_Exchange;
 package body ACPI_Native_GPIO_Admission is
    package M renames CuBit.Messages;
    package H renames CuBit.Handles;
    package IPC renames H.IPC;
+   package MO renames H.Memory_Objects;
    package GX renames CuBit.GPIO_Bootstrap_Exchange;
    package P renames GPIO_Bootstrap_Payload;
-   package Grants renames CuBit.Memory_Grants;
    use type Interfaces.Unsigned_64, Interfaces.Unsigned_32, Interfaces.Unsigned_8, Interfaces.Unsigned_16;
-   use type H.ABI.Kind, GX.Disposition, System.Address, System.Storage_Elements.Integer_Address;
-   Page_Bytes : constant Interfaces.Unsigned_64 := Grants.PAGE_SIZE;
-   Page_Count : constant Positive := 1;
+   use type H.ABI.Kind, MO.ABI.Outcome, GX.Disposition, System.Address, System.Storage_Elements.Integer_Address;
+   Page_Bytes : constant Interfaces.Unsigned_64 := 4096;
+   Page_Count : constant Interfaces.Unsigned_64 := 1;
    View : Report;
    Buffer_Address : System.Address := System.Null_Address;
-   Reference : Grants.Grant_Reference;
+   Loan_Mem : MO.Memory := MO.No_Memory;
    Saved_Target : H.Endpoint := H.No_Endpoint;
    Original_Message : M.Message := M.NULL_MESSAGE;
    Expected_Spans, Last_Clock : Interfaces.Unsigned_64 := 0;
@@ -40,14 +39,19 @@ package body ACPI_Native_GPIO_Admission is
       return True;
    end New_Deadline;
    procedure Retire_Page is
-      Accepted : Boolean;
+      Closed : Boolean;
+      pragma Unreferenced (Closed);
    begin
       -- Keep the same immutable page live for the one explicit confirmation.
       if View.State in Completion_Unknown | Invalid_Reply and then not View.Confirmation_Attempted then return; end if;
       if View.Grant_Pending then
-         Grants.Revoke(Reference,Accepted);
-         View.Revoke_Accepted := View.Revoke_Accepted or Accepted;
-         if not Grants.Retirement_Confirmed(Reference) then return; end if;
+         if MO.Valid (Loan_Mem) then
+            if MO.Revoke (Loan_Mem) = MO.ABI.Done then
+               View.Revoke_Accepted := True;
+            end if;
+            Closed := MO.Close (Loan_Mem);
+            Loan_Mem := MO.No_Memory;
+         end if;
          View.Grant_Pending := False;
       end if;
       if View.Memory_Owned then
@@ -70,10 +74,13 @@ package body ACPI_Native_GPIO_Admission is
    end Abandon_Confirmation;
    procedure Exchange is
       Message : M.Message := Original_Message;
+      Res : constant IPC.Call_Result :=
+        IPC.Call_With (Saved_Target, Message, View.Deadline_Milliseconds,
+          [1 => IPC.Copied (MO.Copy (Loan_Mem, H.Read_Only))], Capacity => 0);
    begin
       View.Dispatched := True; View.State := Completion_Unknown;
       View.Calls := View.Calls+1;
-      Message.tag := IPC.Call(Saved_Target,Message,View.Deadline_Milliseconds);
+      Message.tag := Res.Tag;
       if Message.tag.label>=M.Kernel_Reply_First then return; end if;
       if Message.tag.label/=GX.Admission_Request or else Message.tag.length/=GX.Reply_Words
         or else M.Flag_Byte(Message.tag)/=0 or else Message.tag.reserved/=0
@@ -100,7 +107,7 @@ package body ACPI_Native_GPIO_Admission is
    end Confirm;
    procedure Submit (Target : H.Endpoint; Data : P.Request;
       Request : Interfaces.Unsigned_64; Result : out Report) is
-      Created : Boolean;
+      Wrap_Outcome : MO.ABI.Outcome;
       Now : Interfaces.Unsigned_64;
       procedure Attempt is
       begin
@@ -127,10 +134,13 @@ package body ACPI_Native_GPIO_Admission is
             Bytes : P.Byte_Array(0 .. Natural(Page_Bytes)-1) with Import, Address => Address;
          begin
             Bytes := [others=>0]; P.Encode(Data,Bytes(0 .. Length-1));
-            Grants.Create_Via_Capability(Target,Address,Page_Count,False,Reference,Created);
-            if not Created then View.State := Grant_Refused; return; end if;
+            Wrap_Outcome := MO.Wrap_Owned
+              (MO.Own_Process, Address, Page_Count, True, Loan_Mem, Grant => True);
+            if Wrap_Outcome /= MO.ABI.Done or else not MO.Valid (Loan_Mem) then
+               View.State := Grant_Refused; return;
+            end if;
             View.Grant_Pending := True;
-            -- Allocation/grant creation count against the same finite call
+            -- Allocation/wrapping count against the same finite call
             -- budget. No dispatch after expiry or loss of the quiet boundary.
             Now := CuBit.Monotonic.Milliseconds;
             if Now<Last_Clock or else Now>=View.Deadline_Milliseconds or else not Startup_Quiet then
@@ -140,7 +150,7 @@ package body ACPI_Native_GPIO_Admission is
             Original_Message.tag := (label=>GX.Admission_Request,length=>GX.Request_Words,
                protocol=>0,ipc=><>,reserved=>0);
             Original_Message.words := [GX.Request_Word=>Request,
-               GX.Reference_Word=>CuBit.Grant_References.Encode(Reference),
+               GX.Reference_Word=>1,
                GX.Length_Word=>Interfaces.Unsigned_64(Length),others=>0];
             Exchange;
          end;

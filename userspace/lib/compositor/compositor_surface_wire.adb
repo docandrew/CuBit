@@ -21,7 +21,7 @@ package body Compositor_Surface_Wire with SPARK_Mode is
             Wire.A := Pack (Item.Area);
             Wire.B := Item.Input_After;
             Wire.C := Item.Epoch;
-            Wire.D := GR.Encode (Item.Grant);
+            Wire.D := Item.Buffer_Id;
          when Await_Retirement =>
             Wire.A := Item.Retiring_Epoch;
             Wire.B := Item.Ticket;
@@ -49,12 +49,12 @@ package body Compositor_Surface_Wire with SPARK_Mode is
          return (True, (Kind => Present, Surface => Surface, Area => Area, Input_After => Wire.B));
       elsif Wire.Kind = Kind_Word (Publish) then
          if not DP.Valid_Damage (Area) or else not Is_Identity (Wire.C)
-           or else not GR.Valid_Wire (Wire.D)
+           or else not Is_Identity (Wire.D)
          then
             return (Valid => False);
          end if;
          return (True, (Kind => Publish, Surface => Surface, Area => Area, Input_After => Wire.B,
-                        Epoch => Wire.C, Grant => GR.Decode (Wire.D)));
+                        Epoch => Wire.C, Buffer_Id => Wire.D));
       elsif Wire.Kind = Kind_Word (Await_Retirement) then
          if not Is_Identity (Wire.A) or else not Is_Identity (Wire.B)
            or else Wire.C /= 0 or else Wire.D /= 0

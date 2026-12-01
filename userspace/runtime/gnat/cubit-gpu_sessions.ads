@@ -23,11 +23,9 @@
 pragma Ada_2022;
 with CuBit.Handles;
 with Interfaces; use Interfaces;
-with CuBit.Async_Requests;
 with CuBit.Channels;
 with CuBit.GPU_Queue_Clients;
 with CuBit.GPU_Queues;
-with CuBit.Messages;
 
 package CuBit.GPU_Sessions is
 
@@ -70,18 +68,14 @@ package CuBit.GPU_Sessions is
    --  OP_GPU_BOOST [policy], one way: the driver's waitboost on or off.
    procedure Set_Boost_Policy (S : Session; On : Boolean; Sent : out Boolean);
 
-   --  The wake: OP_GPU_WAKE for Context and Target submitted with Wake_Token
-   --  (process-wide unique, increasing). Accepted False: not sent (one is
-   --  armed already, the token is not fresh, or the kernel refused it).
+   --  Arm a notification wake for Context reaching Target (IPC revision 2,
+   --  E6): the driver replies at once and rings this channel's waker when
+   --  the target is reached (or the context fails).
    function Wake_Armed (S : Session) return Boolean;
    procedure Arm_Wake
      (S : in out Session; Context : GQ.Context_Index; Target : GQ.Timeline_Value;
-      Wake_Token : CuBit.Async_Requests.Token; Accepted : out Boolean);
-   --  A completion-queue entry: Consumed when it answers the armed wake;
-   --  Result says what the driver answered (Woken: look at the status line).
-   procedure Complete_Wake
-     (S : in out Session; Receipt : CuBit.Messages.CompletionEntry;
-      Consumed : out Boolean; Result : out GQ.Wake_Result);
+      Accepted : out Boolean);
+   procedure Clear_Wake (S : in out Session);
 
    --  Block until Context reaches Target, the context fails, or Deadline
    --  (an absolute monotonic millisecond, or CuBit.Messages.Wait_Forever).
@@ -106,6 +100,6 @@ private
       Queue    : CuBit.Channels.Channel;
       Opened   : Boolean := False;
       Client   : Clients.Client;
-      Wake     : CuBit.Async_Requests.Tracker;
+      Armed    : Boolean := False;
    end record;
 end CuBit.GPU_Sessions;

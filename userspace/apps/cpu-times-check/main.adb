@@ -17,7 +17,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
-with Wait_ABI;
+with Notification_ABI;
 with Interfaces; use Interfaces;
 with System.Storage_Elements;
 with CPU_Times_Publication;
@@ -80,7 +80,7 @@ procedure Main is
       Ignore : Unsigned_64;
    begin
       Ignore := CuBit.Kernel_Calls.Call
-        (K.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever, Now_Us + Microseconds);
+        (K.Wait_One, Notification_ABI.Timer, 0, 0, Now_Us + Microseconds);
    end Sleep;
 
    --  Every CPU accounted in both snapshots, and its counters advanced.

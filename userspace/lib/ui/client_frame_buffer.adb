@@ -1,23 +1,39 @@
 with Interfaces; use Interfaces;
-with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Owned_Reservations;
 with CuBit.Desktop_Messages;
 with UI_Desktop_Service;
 package body Client_Frame_Buffer is
    package P renames Client_Frame_State;
-   package MG renames CuBit.Memory_Grants;
+   package MO renames CuBit.Handles.Memory_Objects;
+   package MA renames Memory_Object_ABI;
+   use type MA.Outcome;
    use type P.Phase;
    use type DP.Status_Code;
+   use type DP.Surface_Name;
    use type DP.Wire_Message;
    use type Pub.Receipt;
+
+   Next_Buffer_Id : Pub.Identity := 1;
+
    function Call (Request : DP.Wire_Message) return DP.Wire_Message is
       Message_Value : Message := CuBit.Desktop_Messages.From_Wire (Request);
    begin
-      -- capCall authenticates the reply through the endpoint invocation.
       Message_Value.tag := capCall (UI_Desktop_Service.Endpoint, Message_Value, CuBit.Messages.Wait_Forever);
       return CuBit.Desktop_Messages.To_Wire (Message_Value);
    end Call;
+
+   function Call_Lending
+     (Request : DP.Wire_Message; Loan : CuBit.Memory_Loans.Buffer) return DP.Wire_Message is
+      Message_Value : Message := CuBit.Desktop_Messages.From_Wire (Request);
+   begin
+      Message_Value.tag := CuBit.Memory_Loans.Call_Lending
+        (UI_Desktop_Service.Endpoint, Message_Value, Loan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
+      return CuBit.Desktop_Messages.To_Wire (Message_Value);
+   end Call_Lending;
+
    procedure Receipt
      (Request : DP.Wire_Message; Label : Pub.Receipt_Label;
       Result : out Pub.Receipt; Canonical : out Boolean)
@@ -27,36 +43,47 @@ package body Client_Frame_Buffer is
       Result := Pub.Decode_Receipt (Wire, Label);
       Canonical := Wire = Pub.Encode_Receipt (Result, Label);
    end Receipt;
+
+   procedure Receipt_Lending
+     (Request : DP.Wire_Message; Loan : CuBit.Memory_Loans.Buffer;
+      Label : Pub.Receipt_Label; Result : out Pub.Receipt; Canonical : out Boolean)
+   is
+      Wire : constant DP.Wire_Message := Call_Lending (Request, Loan);
+   begin
+      Result := Pub.Decode_Receipt (Wire, Label);
+      Canonical := Wire = Pub.Encode_Receipt (Result, Label);
+   end Receipt_Lending;
+
    function Writable_Address (B : Buffer) return System.Address is
-     (if B.Policy.Mode = P.Writable then To_Address (Integer_Address (B.Base))
-      else System.Null_Address);
+     (if B.Policy.Mode = P.Writable and then CuBit.Memory_Loans.Ready (B.Loan)
+      then B.Loan.Base else System.Null_Address);
    function Readable_Address (B : Buffer) return System.Address is
-     (if B.Bytes > 0 then To_Address (Integer_Address (B.Base)) else System.Null_Address);
+     (if B.Bytes > 0 and then CuBit.Memory_Loans.Ready (B.Loan)
+      then B.Loan.Base else System.Null_Address);
    function Capacity (B : Buffer) return Natural is (B.Bytes);
+
    procedure Allocate (B : in out Buffer; Bytes : Natural; OK : out Boolean) is
-      Cleaned : Boolean;
+      Pages : Unsigned_64;
    begin
       OK := False;
-      --  The kernel refuses an allocation beyond this process's memory quota.
       if B.Policy.Mode /= P.Empty or else Bytes = 0 then
          return;
       end if;
-      B.Base := CuBit.Owned_Reservations.Allocate (Unsigned_64 (Bytes));
-      if B.Base = 0 then return; end if;
-      B.Bytes := ((Bytes - 1) / 4096 + 1) * 4096;
-      P.Allocate (B.Policy);
-      MG.Create_Via_Capability
-        (UI_Desktop_Service.Endpoint, To_Address (Integer_Address (B.Base)), B.Bytes / 4096,
-         False, B.Grant, B.Has_Grant);
-      if not B.Has_Grant then
-         Release (B, Cleaned);
-         return;
+      Pages := Unsigned_64 ((Bytes - 1) / 4096 + 1);
+      CuBit.Memory_Loans.Create_Mapped (Pages, B.Loan, OK);
+      if not OK then return; end if;
+      B.Bytes := Natural (Pages) * 4096;
+      B.Buffer_Id := Next_Buffer_Id;
+      if Next_Buffer_Id < Pub.Identity'Last then
+         Next_Buffer_Id := Next_Buffer_Id + 1;
       end if;
-      OK := True;
+      B.Registered_Surface := 0;
+      P.Allocate (B.Policy);
    end Allocate;
+
    procedure Prepare_Write (B : in out Buffer; Ready : out Boolean) is
       Result : Pub.Receipt;
-      Canonical, Protection_OK : Boolean;
+      Canonical : Boolean;
    begin
       Ready := False;
       if B.Policy.Mode = P.Held then
@@ -70,33 +97,29 @@ package body Client_Frame_Buffer is
          P.Retire (B.Policy, P.Identity (Result.Epoch), P.Identity (Result.Ticket), True);
       end if;
       if B.Policy.Mode = P.Sealed then
-         Protection_OK := CuBit.Owned_Reservations.Change
-           (B.Base, Unsigned_64 (B.Bytes), CuBit.Owned_Reservations.Make_Read_Write);
-         P.Reopen (B.Policy, Protection_OK);
+         P.Reopen (B.Policy, True);
       end if;
       Ready := B.Policy.Mode = P.Writable;
    end Prepare_Write;
+
    procedure Present
      (B : in out Buffer; Surface : DP.Live_Surface_Name; Epoch : Pub.Identity;
       Area : DP.Rectangle; Accepted : out Boolean;
       Input_After : Interfaces.Unsigned_64 := 0)
    is
-      Protection_OK, Canonical : Boolean;
+      Canonical : Boolean;
       Staged, Published : Pub.Receipt;
    begin
       Accepted := False;
       if B.Policy.Mode /= P.Writable or else not DP.Valid_Damage (Area) then return; end if;
-      Protection_OK := CuBit.Owned_Reservations.Change
-        (B.Base, Unsigned_64 (B.Bytes), CuBit.Owned_Reservations.Make_Read_Only);
-      P.Seal (B.Policy, Protection_OK);
-      if not Protection_OK then return; end if;
-      Receipt (Pub.Encode_Stage ((Surface, Epoch, B.Grant)), Pub.Stage_Label, Staged, Canonical);
+      P.Seal (B.Policy, True);
+      Receipt_Lending (Pub.Encode_Stage ((Surface, Epoch, B.Buffer_Id)), B.Loan,
+                       Pub.Stage_Label, Staged, Canonical);
       if not Canonical then P.Quarantine (B.Policy); return; end if;
-      -- A canonical stage refusal admitted no loan. Keep the allocation
-      -- sealed; a later Prepare_Write may restore access for a fresh frame.
       if Staged.Status /= DP.Success then return; end if;
       if Staged.Epoch /= Epoch then P.Quarantine (B.Policy); return; end if;
       B.Surface := Surface;
+      B.Registered_Surface := Surface;
       P.Borrow (B.Policy, P.Identity (Staged.Epoch), P.Identity (Staged.Ticket));
       Receipt (Pub.Encode_Publish ((Surface, Epoch, Staged.Ticket, Area, Input_After)),
                Pub.Publish_Label, Published, Canonical);
@@ -106,6 +129,7 @@ package body Client_Frame_Buffer is
       end if;
       Accepted := Published = Staged;
    end Present;
+
    ---------------------------------------------------------------------------
    --  The surface ring path.
    ---------------------------------------------------------------------------
@@ -141,7 +165,6 @@ package body Client_Frame_Buffer is
          return;
       end if;
       if B.Policy.Mode = P.Sealed and then B.Publish_Tag = 0 then
-         --  Unprotected on this path: reopening needs no call.
          P.Reopen (B.Policy, True);
       end if;
       Ready := B.Policy.Mode = P.Writable;
@@ -156,15 +179,27 @@ package body Client_Frame_Buffer is
       Result : Client_Surface_Ring.Submit_Result;
    begin
       Accepted := False;
-      if B.Policy.Mode /= P.Writable or else not DP.Valid_Damage (Area) or else Awaiting (B)
-        or else not Client_Surface_Ring.Can_Submit (Ring, Wire.Publish)
-      then
+      if B.Policy.Mode /= P.Writable or else not DP.Valid_Damage (Area) or else Awaiting (B) then
+         return;
+      end if;
+      --  First frame of a newly allocated buffer on this surface: hand Desktop
+      --  the CAP_MEMORY handle once via Stage_Label + Publish_Label; when this
+      --  frame retires Desktop parks the mapping by Buffer_Id, and every
+      --  subsequent frame runs zero-syscall through the surface ring.
+      if B.Registered_Surface /= Surface then
+         Present (B, Surface, Epoch, Area, Accepted, Input_After);
+         if Accepted then
+            Request_Retirement (B, Ring);
+         end if;
+         return;
+      end if;
+      if not Client_Surface_Ring.Can_Submit (Ring, Wire.Publish) then
          return;
       end if;
       P.Seal (B.Policy, True);
       Client_Surface_Ring.Submit
         (Ring, (Kind => Wire.Publish, Surface => Surface, Area => Area, Input_After => Input_After,
-                Epoch => Epoch, Grant => B.Grant),
+                Epoch => Epoch, Buffer_Id => B.Buffer_Id),
          B.Publish_Tag, Result);
       if Result /= Client_Surface_Ring.Queued then
          B.Publish_Tag := 0;
@@ -193,14 +228,11 @@ package body Client_Frame_Buffer is
            and then B.Policy.Mode = P.Sealed
          then
             P.Borrow (B.Policy, P.Identity (Answer.Epoch), P.Identity (Answer.Ticket));
-            --  Ask now: the answer comes as soon as the next frame replaces
-            --  this one and Desktop lets go of it.
             Request_Retirement (B, Ring);
          elsif Answer.Status = DP.Success then
-            --  Accepted with an epoch it was not asked for.
             P.Quarantine (B.Policy);
          else
-            --  Refused: no loan; the frame was not shown.
+            B.Registered_Surface := 0;
             Refused := True;
          end if;
       elsif Tag = B.Await_Tag and then Answer.Kind = Wire.Await_Retirement then
@@ -215,32 +247,39 @@ package body Client_Frame_Buffer is
                P.Quarantine (B.Policy);
             end if;
          elsif Answer.Status in DP.Bad_Object | DP.Denied | DP.Invalid_Request then
-            --  The surface is gone: the loan ends with it (Release).
             P.Quarantine (B.Policy);
          end if;
-         --  Otherwise (no room): asked again at the next Prepare_Write.
       end if;
    end Note_Answer;
 
    procedure Release (B : in out Buffer; Released : out Boolean) is
-      Revoked, Retired : Boolean := True;
-      pragma Unreferenced (Revoked);
+      Retired : Boolean := True;
+      Desc : MO.Description;
    begin
       Released := B.Policy.Mode = P.Empty;
       if Released then return; end if;
-      if B.Has_Grant then
-         MG.Revoke (B.Grant, Revoked);
-         -- Revoke may already have been accepted on an earlier call. Only
-         -- exact kernel retirement confirmation permits backing reclamation.
-         Retired := MG.Retirement_Confirmed (B.Grant);
-         if Retired then B.Has_Grant := False; end if;
+      if CuBit.Memory_Loans.Ready (B.Loan) then
+         if B.Policy.Mode = P.Writable then
+            --  Retired or never-lent buffer: drop any parked Desktop mapping
+            --  before checking whether any active reader still holds it.
+            CuBit.Memory_Loans.Revoke_Peers (B.Loan);
+         end if;
+         if MO.Describe (B.Loan.Mem, MA.Counts_View, Desc) = MA.Done
+           and then (Desc.Value and (2 ** MA.Half_Bits - 1)) > 1
+         then
+            Retired := False;
+         end if;
       end if;
       if Retired then
-         Released := CuBit.Owned_Reservations.Free (B.Base, Unsigned_64 (B.Bytes));
+         CuBit.Memory_Loans.Close (B.Loan);
+         Released := True;
+      else
+         Released := False;
       end if;
       P.Release (B.Policy, Retired, Released);
       if Released then
-         B.Base := 0; B.Bytes := 0;
+         B.Bytes := 0;
+         B.Registered_Surface := 0;
          B.Publish_Tag := 0; B.Await_Tag := 0;
       end if;
    end Release;

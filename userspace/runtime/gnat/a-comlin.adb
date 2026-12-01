@@ -14,6 +14,9 @@ package body Ada.Command_Line is
    Launch_Length : Unsigned_64
    with Import, Convention => C,
         External_Name => "__cubit_launch_arguments_length";
+   Mapped_Address : Unsigned_64
+   with Import, Convention => C,
+        External_Name => "__cubit_launch_block_address";
 
    --  The status the program exits with when its main subprogram returns
    --  (LIVE-002): the binder's main returns it (System.Exit_Status_Supported)
@@ -39,7 +42,7 @@ package body Ada.Command_Line is
       if Launch_Length in Header_Bytes .. Maximum_Block_Bytes then
          declare
             Item : constant Block (1 .. Natural (Launch_Length))
-            with Import, Address => System'To_Address (Block_Address);
+            with Import, Address => System'To_Address (Mapped_Address);
          begin
             if Validate (Item) = Valid then
                Usable := True;
@@ -52,7 +55,7 @@ package body Ada.Command_Line is
    --  Argument string Index (1: the program name).
    function Text (Index : Positive) return String is
       Item : constant Block (1 .. Natural (Launch_Length))
-      with Import, Address => System'To_Address (Block_Address);
+      with Import, Address => System'To_Address (Mapped_Address);
       First : Positive;
       Last : Natural;
       Found : Boolean;

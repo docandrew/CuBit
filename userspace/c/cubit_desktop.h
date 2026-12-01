@@ -86,36 +86,38 @@ static inline int cubit_desktop_input_reply_valid(
 
 /* Native fixed-BGRA8888 attachment; mirrors CuBit.Desktop_Protocol.
  * desktop is this process's endpoint to Desktop (a handle, CAP-002).
- * grant_slot is a global grant slot (CuBit.Grant_References), not an
- * address and not a capability. The server acquires the generation-bearing
- * grant. Successful replacement releases the previous server acquisition.
+ * memory_handle is a CAP_MEMORY handle word with Read and Grant rights;
+ * a terminal read-only copy is transferred in the Call meeting.
+ * Successful replacement releases the previous server mapping.
  */
 static inline int cubit_desktop_attach_buffer(cubit_endpoint desktop,
-                                             uint64_t surface, uint64_t grant_slot,
+                                             uint64_t surface, uint64_t memory_handle,
                                              uint32_t width, uint32_t height,
                                              uint32_t pitch)
 {
     cubit_async_message_t message = {0};
-    long generation;
-    /* Global namespace, matching CuBit.Grant_References.Maximum_Slot:
-     * 256 process owners with 4096 local slots each. Kernel ownership and
-     * generation checks remain authoritative; do not mask to a local slot. */
+    struct {
+        uint64_t header[7];
+        uint64_t entries[64][6];
+        uint64_t received[64];
+    } transfer = {0};
     if (!cubit_endpoint_present(desktop) ||
-        !surface || grant_slot > 256u * 4096u - 1u || !width || !height ||
+        !surface || (memory_handle >> 32) == 0 || !width || !height ||
         width > 65535 || height > 65535 || pitch < width * 4 ||
         pitch > (16u * 1024u * 1024u) / height)
         return -1;
-    generation = syscall1(SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION, grant_slot);
-    if (generation <= 0 || (uint64_t)generation > 0xffffffffu)
-        return -1;
+    transfer.header[0] = 1; /* Sent_Count */
+    transfer.entries[0][0] = memory_handle;
+    transfer.entries[0][1] = 1u; /* Right_Read */
+    transfer.entries[0][2] = 4u; /* Copy_Handle */
     message.tag.label = 0x0814;
     message.tag.length = 4;
     message.words[0] = surface;
-    message.words[1] = grant_slot;
-    message.words[2] = (uint64_t)generation;
+    message.words[1] = 1u; /* Buffer_Id */
+    message.words[2] = 0u;
     message.words[3] = (uint64_t)width | ((uint64_t)height << 16) |
                        ((uint64_t)pitch << 32);
-    if (syscall4(SYSCALL_CALL, desktop.opaque, &message, 0,
+    if (syscall4(SYSCALL_CALL, desktop.opaque, &message, &transfer,
                  CUBIT_WAIT_FOREVER) == -1 || message.tag.label != 0x0814 ||
         message.tag.length != 1 || message.words[0] != 0)
         return -1;

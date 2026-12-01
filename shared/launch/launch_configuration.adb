@@ -155,21 +155,22 @@ package body Launch_Configuration with SPARK_Mode is
                    Handles        =>
                      (Self              => Words (First_Handle_Word),
                       Self_Process      => Words (First_Handle_Word + 1),
-                      Self_Grantable    => Words (First_Handle_Word + 2),
-                      Process_Root      => Words (First_Handle_Word + 3),
-                      PCI_Ports         => Words (First_Handle_Word + 4),
-                      Registration      => Words (First_Handle_Word + 5),
-                      Vector_Authority  => Words (First_Handle_Word + 6),
-                      IO_Ports          => Words (First_Handle_Word + 7),
-                      Legacy_Interrupts => Words (First_Handle_Word + 8),
-                      Notifications     => Words (First_Handle_Word + 9),
-                      Scheduling        => Words (First_Handle_Word + 10),
-                      Firmware_Snapshot => Words (First_Handle_Word + 11),
-                      Platform_Power    => Words (First_Handle_Word + 12),
-                      Trace             => Words (First_Handle_Word + 13),
-                      Process_List      => Words (First_Handle_Word + 14),
-                      Test_Console      => Words (First_Handle_Word + 15),
-                      VM_Create         => Words (First_Handle_Word + 16)));
+                      Self_Recv         => Words (First_Handle_Word + 2),
+                      Self_Grantable    => Words (First_Handle_Word + 3),
+                      Process_Root      => Words (First_Handle_Word + 4),
+                      PCI_Ports         => Words (First_Handle_Word + 5),
+                      Registration      => Words (First_Handle_Word + 6),
+                      Vector_Authority  => Words (First_Handle_Word + 7),
+                      IO_Ports          => Words (First_Handle_Word + 8),
+                      Legacy_Interrupts => Words (First_Handle_Word + 9),
+                      Notifications     => Words (First_Handle_Word + 10),
+                      Scheduling        => Words (First_Handle_Word + 11),
+                      Firmware_Snapshot => Words (First_Handle_Word + 12),
+                      Platform_Power    => Words (First_Handle_Word + 13),
+                      Trace             => Words (First_Handle_Word + 14),
+                      Process_List      => Words (First_Handle_Word + 15),
+                      Test_Console      => Words (First_Handle_Word + 16),
+                      VM_Create         => Words (First_Handle_Word + 17)));
       end if;
    end Decode;
 
@@ -184,17 +185,17 @@ package body Launch_Configuration with SPARK_Mode is
          return;
       end if;
       Value.Handles :=
-        (Self => Words (6), Self_Process => Words (7),
-         Self_Grantable => Words (8), Process_Root => Words (9),
-         Registration => Words (10), Notifications => Words (11),
-         Filesystem => Words (12), Config => Words (13),
-         Netstack => Words (14), Network_Policy => Words (15),
-         Mixer => Words (16), Device_Manager => Words (17),
-         Ready => Words (18), Framebuffer => Words (19),
-         Device_Inspection => Words (20), Firmware_Snapshot => Words (21),
-         Platform_Power => Words (22), Trace => Words (23),
-         Process_List => Words (24), Test_Console => Words (25),
-         VM_Create => Words (26), Scheduling => Words (27));
+        (Self => Words (6), Self_Process => Words (7), Self_Recv => Words (8),
+         Self_Grantable => Words (9), Process_Root => Words (10),
+         Registration => Words (11), Notifications => Words (12),
+         Filesystem => Words (13), Config => Words (14),
+         Netstack => Words (15), Network_Policy => Words (16),
+         Mixer => Words (17), Device_Manager => Words (18),
+         Ready => Words (19), Framebuffer => Words (20),
+         Device_Inspection => Words (21), Firmware_Snapshot => Words (22),
+         Platform_Power => Words (23), Trace => Words (24),
+         Process_List => Words (25), Test_Console => Words (26),
+         VM_Create => Words (27), Scheduling => Words (28));
       Valid := Process_Handles_Well_Formed (Value.Handles);
       if Valid then
          Value.Framebuffer := (First => Words (4), Bytes => Words (5));

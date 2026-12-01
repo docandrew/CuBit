@@ -75,7 +75,6 @@ package ACPI_Host_Bridge_Publications is
          Open_Token, Data_Token, Deadline : W.Word; Submitted : out Boolean);
       -- Only a still-pending query is cancelled; failed releases are not retried.
       procedure Cancel (Run : in out Session; Service : aliased in out Core.State);
-      procedure Complete_Open (Run : in out Session; Item : CuBit.Messages.CompletionEntry; Handled : out Boolean);
       procedure Advance (Run : in out Session; Now : W.Word; Submitted : out Boolean);
       procedure Prepare_Wait (Run : in out Session; Armed : out Boolean);
       procedure Disarm (Run : in out Session);

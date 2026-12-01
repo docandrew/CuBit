@@ -41,6 +41,14 @@ with CuBit.Monotonic;
 
 package body NVMe is
 
+   irqReceiver : CuBit.Device_Interrupts.Receiver :=
+     CuBit.Device_Interrupts.No_Receiver;
+
+   procedure setInterruptReceiver (R : CuBit.Device_Interrupts.Receiver) is
+   begin
+      irqReceiver := R;
+   end setInterruptReceiver;
+
    --  An I/O completion is awaited in three stages: spinning (most
    --  commands finish within tens of microseconds), then yielding the CPU
    --  between looks (a busy host), then sleeping until the completion
@@ -614,44 +622,28 @@ package body NVMe is
             CuBit.Process_Calls.Yield;
          end if;
       end loop;
-      if not found and then interruptsEnabled then
-         --  Sleep until the completion interrupt. The kernel keeps a latched
-         --  notification, so one arriving between the check and the wait
-         --  is not lost. A request queued meanwhile also ends the wait; then
-         --  poll at the millisecond.
+      if not found and then interruptsEnabled and then
+        CuBit.Device_Interrupts.Is_Open (irqReceiver)
+      then
+         --  Sleep directly on the bound completion notification: unrelated
+         --  IPC requests never wake this wait, and a completion arriving
+         --  between ioPosted and Wait stays latched in the notification word.
          declare
-            event : Message;
-            sawEvent : Boolean;
-            activity : Activity_Result;
+            bits : Unsigned_64;
          begin
             loop
-               sawEvent := False;
-               while Poll_Event (event) loop
-                  sawEvent := True;
-                  interruptsSeen := interruptsSeen + 1;
-               end loop;
                if ioPosted then
                   found := True;
                   exit;
                end if;
                exit when not live;
-               if sawEvent then
-                  null;   --  a shared vector's other device: look again
+               bits := CuBit.Device_Interrupts.Wait
+                 (irqReceiver,
+                  CuBit.Monotonic.Microseconds + IO_WAIT_SLICE_MILLISECONDS * 1_000);
+               if bits /= 0 then
+                  interruptsSeen := interruptsSeen + 1;
                else
-                  activity := Wait_For_Activity_Until
-                    (CuBit.Monotonic.Milliseconds + IO_WAIT_SLICE_MILLISECONDS);
-                  if activity = Deadline_Reached then
-                     sliceTimeouts := sliceTimeouts + 1;
-                  end if;
-                  if activity = Unavailable then
-                     ignore := CuBit.Waits.Sleep_For (POLL_SLEEP_MILLISECONDS);
-                  elsif activity = Work_Available and then not ioPosted then
-                     --  Pending IPC (not ours to take here) or an event:
-                     --  drain events next time; never spin on requests.
-                     if not Poll_Event (event) then
-                        ignore := CuBit.Waits.Sleep_For (POLL_SLEEP_MILLISECONDS);
-                     end if;
-                  end if;
+                  sliceTimeouts := sliceTimeouts + 1;
                end if;
             end loop;
          end;

@@ -14,33 +14,18 @@ package body Control_Transport is
    Listener : Channels.Stream;     --  the listener: arena buffer 0, wait bit 0
    Arena : Channels.Arena;
    Granted, Connected, Listening, Offered : Boolean := False;
-   Wait_Token : Unsigned_64 := 16#CC10_0000_0000_0000#;
-   function Next_Wait return Unsigned_64 is
-   begin
-      Wait_Token := Wait_Token + 1;
-      return Wait_Token;
-   end Next_Wait;
    procedure Listen (Network_Process : out Unsigned_64; Success : out Boolean) is
-      Raw : Unsigned_64;
-      Reply : Message;
-      Submitted, Answered : Boolean;
-      Token : constant Unsigned_64 := Next_Wait;
    begin
       Success := False;
       Network_Process := To_Word (Registered_Driver (DRIVER_NETSTACK));
       if Network_Process = 0 or Network_Process = Unsigned_64'Last then return; end if;
-      Raw := CuBit.Process_Calls.Grow_Heap (2 * Buffer_Bytes);
-      if Raw = Unsigned_64'Last then return; end if;
       Channels.Create_Arena
-        (Arena, CCL_Native_Bindings.Network, To_Address (Integer_Address (Raw)), Ring_Size, Ring_Size, 2,
-         Granted);
+        (Arena, CCL_Native_Bindings.Network, Ring_Size, Ring_Size, 2, Granted);
       if not Granted then return; end if;
       Channels.Prepare (Listener, Arena, 0, 0, CCL_Native_Bindings.Network);
-      Channels.Submit_Open
-        (Listener, CCL_Native_Bindings.Network, "@net:tcp-listen:10.0.2.15:8080", Token, Submitted);
-      if not Submitted then return; end if;
-      Channels.Wait_For (Token, Reply, Answered);
-      Listening := Answered and then Channels.Opened (Listener, Reply);
+      Channels.Open
+        (Listener, CCL_Native_Bindings.Network, "@net:tcp-listen:10.0.2.15:8080",
+         CuBit.Messages.Wait_Forever, Listening);
       Success := Listening;
    end Listen;
    --  One connection at a time: buffer 1 is offered for it, and stays
@@ -66,7 +51,7 @@ package body Control_Transport is
             return;
          end if;
          Channels.Await
-           (Listener, CCL_Native_Bindings.Network, Channels.Layout.Want_Readable, Deadline, Next_Wait, Ready);
+           (Listener, CCL_Native_Bindings.Network, Channels.Layout.Want_Readable, Deadline, Ready);
          if not Ready or else Channels.Failed (Listener) then return; end if;
       end loop;
    end Accept_Connection;
@@ -78,7 +63,7 @@ package body Control_Transport is
       Data := [others => Character'Val (0)]; Count := 0; Success := False;
       if not Connected or Data'Length = 0 then return; end if;
       Channels.Await
-        (Stream, CCL_Native_Bindings.Network, Channels.Layout.Want_Readable, Deadline, Next_Wait, Ready);
+        (Stream, CCL_Native_Bindings.Network, Channels.Layout.Want_Readable, Deadline, Ready);
       Channels.Read (Stream, Data'Address, Data'Length, Count);
       Success := Ready and then Count > 0;
    end Read_Some;
@@ -97,7 +82,7 @@ package body Control_Transport is
             if Channels.Failed (Stream) then return; end if;
             Channels.Await
               (Stream, CCL_Native_Bindings.Network, Channels.Layout.Want_Writable,
-               CuBit.Monotonic.Milliseconds + 30_000, Next_Wait, Ready);
+               CuBit.Monotonic.Milliseconds + 30_000, Ready);
             if not Ready then return; end if;
          end if;
       end loop;

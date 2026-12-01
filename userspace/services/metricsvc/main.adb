@@ -3,13 +3,14 @@ with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with CuBit.Metric_Records;
 with CuBit.Metric_Protocol; use CuBit.Metric_Protocol;
 with CuBit.Metric_Query_Pages;
 with CuBit.Channel_Protocol;
 with CuBit.Channels;
+with CuBit.Handles.IPC;
 with CuBit.Control_Events;
 with CuBit.Process_Events;
 with CuBit.Process_IDs.Text;
@@ -39,7 +40,8 @@ with Metric_Subscriptions;
 with Startup;
 with CuBit.Monotonic;
 procedure Main is
-   package Grants renames CuBit.Memory_Grants;
+   package Loans renames CuBit.Memory_Loans;
+   package MO renames CuBit.Handles.Memory_Objects;
    package Records renames CuBit.Metric_Records;
    package Pages renames CuBit.Metric_Query_Pages;
    package Channels renames CuBit.Channels;
@@ -57,11 +59,11 @@ procedure Main is
    Fanout : Metric_Subscriptions.Table;
    From : Process_ID;
    Request, Response : Message;
-   Received, Known, Acquired, Returned, Pending, Have_Event : Boolean;
-   Now_Ms, Ignore : Unsigned_64;
+   Received, Known, Acquired, Pending, Have_Event : Boolean;
+   Now_Ms, Ignore, Mapped_Bytes : Unsigned_64;
    Op : Operation := Publish_Batch;
    Result : Status;
-   Ref : Grants.Grant_Reference;
+   Loan_Mem : MO.Memory := MO.No_Memory;
    Address : System.Address;
    Batch : Records.Page_Words;
    Outcome : Metric_Store.Ingest_Outcome;
@@ -79,9 +81,6 @@ procedure Main is
    --  A ring still held elements after the last pass: look again at once.
    Backlog : Boolean := False;
 
-   function Valid_Grant (Slot, Generation : Unsigned_64) return Boolean is
-     (Slot <= Grants.MAXIMUM_GLOBAL_SLOT and Generation /= 0 and
-      Generation <= Grants.MAXIMUM_GENERATION);
    function Valid_Batch_Length (Bytes : Unsigned_64) return Boolean is
      (Bytes mod Records.Slot_Bytes = 0 and then
       Bytes in Records.Batch_Bytes (Records.Batch_Record_Count'First) ..
@@ -103,32 +102,32 @@ procedure Main is
          "process " & Who & " " & What & ": outside the read scopes its manifest declares (metrics-scope)");
    end Report_Refusal;
 
-   --  The reader's page, privately: acquire, copy in, answer, copy out,
-   --  return. Done False when the grant could not be used.
+   --  The reader's page, privately: map offered CAP_MEMORY, copy in, answer,
+   --  copy out, close. Done False when no valid page was offered.
    generic
       with procedure Answer (Item : in out Pages.Page);
-   procedure With_Page (Word : Unsigned_64; Reader : Process_ID; Done : out Boolean);
-   procedure With_Page (Word : Unsigned_64; Reader : Process_ID; Done : out Boolean) is
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+   procedure With_Page (Reader : Process_ID; Done : out Boolean);
+   procedure With_Page (Reader : Process_ID; Done : out Boolean) is
+      Mem : MO.Memory;
+      Base : System.Address;
+      Bytes : Unsigned_64;
+      OK : Boolean;
    begin
       Done := False;
-      if not CuBit.Grant_References.Valid_Wire (Word) then
-         return;
-      end if;
-      Reference := CuBit.Grant_References.Decode (Word);
-      Grants.Acquire (Reference, Reader, 0, Pages.Page_Bytes, Grants.Write_Access, Address, Acquired);
-      if not Acquired then
+      Loans.Map_Offered (Reader, Pages.Page_Bytes, Writable => True,
+                         Mem => Mem, Base => Base, Mapped_Bytes => Bytes, OK => OK);
+      if not OK then
          return;
       end if;
       declare
-         Shared : Pages.Page with Import, Address => Address;
+         Shared : Pages.Page with Import, Address => Base;
       begin
          Query := Shared;
          Answer (Query);
          Shared := Query;
       end;
-      Grants.Return_Acquisition (Reference, Returned);
-      Done := Returned;
+      Loans.Close_Mapped (Mem);
+      Done := True;
    end With_Page;
 
    procedure List_Answer (Item : in out Pages.Page);
@@ -161,13 +160,17 @@ procedure Main is
    procedure Window_Page is new With_Page (Window_Answer);
 
    --  procmgr's scope list for one process (Set_Scopes).
-   procedure Install_Scopes (Process, Count, Slot, Generation : Unsigned_64; Done : out Boolean);
-   procedure Install_Scopes (Process, Count, Slot, Generation : Unsigned_64; Done : out Boolean) is
+   procedure Install_Scopes (Process, Count : Unsigned_64; Done : out Boolean);
+   procedure Install_Scopes (Process, Count : Unsigned_64; Done : out Boolean) is
       Prefixes : Metric_Scopes.Prefix_List (1 .. Natural (Unsigned_64'Min (Count, Maximum_Scopes)));
       Accepted : Boolean := True;
+      Mem : MO.Memory;
+      Base : System.Address;
+      Bytes : Unsigned_64;
+      OK : Boolean;
    begin
       Done := False;
-      if Count > Maximum_Scopes or else Process = 0 or else not Valid_Grant (Slot, Generation) then
+      if Count > Maximum_Scopes or else Process = 0 then
          return;
       end if;
       if Count = 0 then
@@ -175,33 +178,33 @@ procedure Main is
          Done := True;
          return;
       end if;
-      Ref := (Slot, Generation);
-      Grants.Acquire (Ref, From, 0, Count * Scope_Entry_Bytes, Grants.Read_Access, Address, Acquired);
-      if not Acquired then
+      Loans.Map_Offered (From, Count * Scope_Entry_Bytes, Writable => False,
+                         Mem => Mem, Base => Base, Mapped_Bytes => Bytes, OK => OK);
+      if not OK then
          return;
       end if;
       declare
          Shared : constant array (0 .. Natural (Count) * Scope_Entry_Bytes - 1) of Unsigned_8
-           with Import, Address => Address;
+           with Import, Address => Base;
       begin
          for I in Prefixes'Range loop
             declare
-               Base : constant Natural := (I - 1) * Scope_Entry_Bytes;
-               Length : constant Natural := Natural (Shared (Base + 1));
+               Base_Off : constant Natural := (I - 1) * Scope_Entry_Bytes;
+               Length : constant Natural := Natural (Shared (Base_Off + 1));
             begin
-               if Shared (Base) /= Read_Right or else Length > Metric_Scopes.Maximum_Prefix then
+               if Shared (Base_Off) /= Read_Right or else Length > Metric_Scopes.Maximum_Prefix then
                   Accepted := False;
                else
                   Prefixes (I).Length := Length;
                   for C in 1 .. Length loop
-                     Prefixes (I).Text (C) := Character'Val (Shared (Base + Scope_Prefix_At + C - 1));
+                     Prefixes (I).Text (C) := Character'Val (Shared (Base_Off + Scope_Prefix_At + C - 1));
                   end loop;
                end if;
             end;
          end loop;
       end;
-      Grants.Return_Acquisition (Ref, Returned);
-      if Accepted and then Returned then
+      Loans.Close_Mapped (Mem);
+      if Accepted then
          Metric_Scopes.Set (Scopes, Process, Prefixes, Done);
       end if;
    end Install_Scopes;
@@ -233,9 +236,9 @@ procedure Main is
       Reply_Words := [others => 0];
       Result := Unavailable;
       case Op is
-         when List_Series => List_Page (Request.words (0), From, Done);
-         when Read_Range => Range_Page (Request.words (0), From, Done);
-         when others => Window_Page (Request.words (0), From, Done);
+         when List_Series => List_Page (From, Done);
+         when Read_Range => Range_Page (From, Done);
+         when others => Window_Page (From, Done);
       end case;
       if not Done then
          Result := Invalid_Request;
@@ -246,6 +249,7 @@ procedure Main is
       end if;
    end Serve_Store_Read;
 begin
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    Ignore := registerDriver (Publisher_Service_Role, Startup.Registration);
@@ -285,7 +289,7 @@ begin
          else
             Response := Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported);
          end if;
-         Ignore := reply (From, Response);
+         Ignore := Channels.Reply_Open (From, Response);
       elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
          --  A reader's push subscription channel (its observer badge).
          if From /= No_Process and then Is_Observer (Request.authorityTag) then
@@ -293,7 +297,7 @@ begin
          else
             Response := Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported);
          end if;
-         Ignore := reply (From, Response);
+         Ignore := Channels.Reply_Open (From, Response);
       elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
          if Metric_Sources.Owns (Channels.Number_Of (Request)) then
             Metric_Sources.Close (Sources, From, Request);
@@ -325,12 +329,11 @@ begin
                case Op is
                   when Publish_Batch =>
                      if Request.words (3) = 0 and then
-                       Valid_Batch_Length (Request.words (2)) and then
-                       Valid_Grant (Request.words (0), Request.words (1))
+                       Valid_Batch_Length (Request.words (2))
                      then
-                        Ref := (Request.words (0), Request.words (1));
-                        Grants.Acquire (Ref, From, 0, Request.words (2),
-                          Grants.Read_Access, Address, Acquired);
+                        Loans.Map_Offered (From, Request.words (2), Writable => False,
+                                           Mem => Loan_Mem, Base => Address,
+                                           Mapped_Bytes => Mapped_Bytes, OK => Acquired);
                         if Acquired then
                            Batch := [others => 0];
                            declare
@@ -343,32 +346,26 @@ begin
                               --  Validate only a private snapshot.
                               Batch (0 .. Used) := Shared (0 .. Used);
                            end;
-                           Grants.Return_Acquisition (Ref, Returned);
-                           if Returned then
-                              Metric_Store.Ingest
-                                (Store, To_Word (From),
-                                 Request.authorityTag, Batch,
-                                 Request.words (2), Outcome);
-                              Result := Outcome.Result;
-                              if Result = OK then
-                                 Response.words :=
-                                   [Unsigned_64 (Outcome.Accepted),
-                                    Unsigned_64 (Outcome.Rejected), 0, 0];
-                              end if;
-                           else
-                              Result := Unavailable;
+                           Loans.Close_Mapped (Loan_Mem);
+                           Metric_Store.Ingest
+                             (Store, To_Word (From),
+                              Request.authorityTag, Batch,
+                              Request.words (2), Outcome);
+                           Result := Outcome.Result;
+                           if Result = OK then
+                              Response.words :=
+                                [Unsigned_64 (Outcome.Accepted),
+                                 Unsigned_64 (Outcome.Rejected), 0, 0];
                            end if;
                         end if;
                      end if;
                   when Query_Summaries =>
                      if Request.words (0) <= Metric_Store.Series_Slots
                        and then Request.words (3) = Records.Page_Bytes
-                       and then
-                       Valid_Grant (Request.words (1), Request.words (2))
                      then
-                        Ref := (Request.words (1), Request.words (2));
-                        Grants.Acquire (Ref, From, 0, Request.words (3),
-                          Grants.Write_Access, Address, Acquired);
+                        Loans.Map_Offered (From, Records.Page_Bytes, Writable => True,
+                                           Mem => Loan_Mem, Base => Address,
+                                           Mapped_Bytes => Mapped_Bytes, OK => Acquired);
                         if Acquired then
                            Metric_Store.Fill_Summaries
                              (Store,
@@ -380,26 +377,21 @@ begin
                            begin
                               Shared := Rows;
                            end;
-                           Grants.Return_Acquisition (Ref, Returned);
-                           if Returned then
-                              Result := OK;
-                              Response.words :=
-                                [Unsigned_64 (Written), Unsigned_64 (Next),
-                                 Metric_Store.Series_Slots, 0];
-                           else
-                              Result := Unavailable;
-                           end if;
+                           Loans.Close_Mapped (Loan_Mem);
+                           Result := OK;
+                           Response.words :=
+                             [Unsigned_64 (Written), Unsigned_64 (Next),
+                              Metric_Store.Series_Slots, 0];
                         end if;
                      end if;
                   when Query_Raw =>
                      if Request.words (0) /= 0 and then
                        Request.words (0) <= Metric_Store.History_Next (Store) and then
-                       Request.words (3) = Records.Page_Bytes and then
-                       Valid_Grant (Request.words (1), Request.words (2))
+                       Request.words (3) = Records.Page_Bytes
                      then
-                        Ref := (Request.words (1), Request.words (2));
-                        Grants.Acquire (Ref, From, 0, Records.Page_Bytes,
-                          Grants.Write_Access, Address, Acquired);
+                        Loans.Map_Offered (From, Records.Page_Bytes, Writable => True,
+                                           Mem => Loan_Mem, Base => Address,
+                                           Mapped_Bytes => Mapped_Bytes, OK => Acquired);
                         if Acquired then
                            Metric_Raw_Query.Fill (Store, Request.words (0),
                              Raw_Rows, Raw_Written, Raw_Next, Raw_Gap, Raw_Valid);
@@ -410,8 +402,8 @@ begin
                                  Shared := Raw_Rows;
                               end;
                            end if;
-                           Grants.Return_Acquisition (Ref, Returned);
-                           if Returned and Raw_Valid then
+                           Loans.Close_Mapped (Loan_Mem);
+                           if Raw_Valid then
                               Result := OK;
                               Response.words := [Unsigned_64 (Raw_Written),
                                 Raw_Next, Raw_Gap, Metric_Store.History_Dropped (Store)];
@@ -427,7 +419,7 @@ begin
                         Done : Boolean;
                      begin
                         Result := Unavailable;
-                        Subscribe_Page (Request.words (0), From, Done);
+                        Subscribe_Page (From, Done);
                         if not Done then
                            Result := Invalid_Request;
                         elsif Result = Out_Of_Scope then
@@ -438,8 +430,7 @@ begin
                      declare
                         Done : Boolean;
                      begin
-                        Install_Scopes (Request.words (0), Request.words (1), Request.words (2),
-                                        Request.words (3), Done);
+                        Install_Scopes (Request.words (0), Request.words (1), Done);
                         Result := (if Done then OK else Invalid_Request);
                      end;
                   when Revoke_Scopes =>

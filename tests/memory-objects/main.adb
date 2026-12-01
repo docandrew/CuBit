@@ -13,6 +13,9 @@ with Capability_Derivation;
 with Memory_Objects; use Memory_Objects;
 with Test_Memory_Tables; use Test_Memory_Tables;
 with Test_In_Place; use Test_In_Place;
+with Grant_Windows;
+with Memory_Object_Windows;
+with Memory_Object_ABI;
 
 procedure Main is
    Checks, Failures : Natural := 0;
@@ -233,6 +236,21 @@ procedure Main is
       Rv : Revoke_Result;
       Ended_Now, Now : Boolean;
    begin
+      --  Unmap during the install (path 2 rev c, F9): Detach makes an
+      --  Installing mapping Retiring, and Map_Done leaves it so (never Live
+      --  with a pass set).
+      Map_Begin (O, 1, RW, Map_Read_Write, A, M, Map);
+      Check (Map = Mapped and then M.Phase = Installing, "an install begins");
+      Detach (M, Closed => False);
+      Check (M.Phase = Retiring, "unmap during install makes it Retiring");
+      Map_Done (M);
+      Check (M.Phase = Retiring, "Map_Done keeps it Retiring");
+      Deliver_Unmap (P);
+      Retire_Chunk (P, 512, 1, First, Count);
+      Finalize (O, M, P, 2, Fin, Release);
+      Check (Fin = Gone_Now and then not O.Mapped_By (A), "and it finalizes gone");
+      P := (Pages => 1000, others => <>);
+
       Install_Chunk (P, 512, First, Count, Stopped);
       Check (not Stopped and then First = 0 and then Count = 512, "the first chunk");
       Deliver_Mark (P);
@@ -375,6 +393,102 @@ procedure Main is
              and then Tables.Check (T, H) = Tables.Current, "in place: unadopted, the same handle");
       Tables.Release_All (T);
    end Test_In_Place;
+
+   procedure Test_Windows is
+      package MW renames Memory_Object_Windows;
+      function Count (Base : Unsigned_64; Pages : MW.Page_Count; Span : Unsigned_64)
+        return Unsigned_64 is
+         Last : constant Unsigned_64 := Base + Unsigned_64 (Pages) * MW.Page_Bytes - 1;
+      begin
+         return Last / Span - Base / Span + 1;
+      end Count;
+      Sizes : constant array (Positive range <>) of MW.Page_Count :=
+        [1, 2, 511, 512, 513, 4095, 4096, 4097, 65_536, MW.Maximum_Pages];
+      Starts : constant array (Positive range <>) of Grant_Windows.Window :=
+        [0, 1, 63, 64, 65, 127, 128, Grant_Windows.Window'Last - 64, Grant_Windows.Window'Last];
+      Short, Wrong : Natural := 0;
+   begin
+      for First of Starts loop
+         for Pages of Sizes loop
+            if MW.Fits (First, Pages) then
+               declare
+                  Base : constant Unsigned_64 := MW.Window_Address (First);
+                  Exact : constant Unsigned_64 :=
+                    Count (Base, Pages, MW.P1_Span) + Count (Base, Pages, MW.P2_Span)
+                    + Count (Base, Pages, MW.P3_Span) + MW.Roster_Pages;
+               begin
+                  if MW.Need (First, Pages) < Exact then
+                     Short := Short + 1;
+                  elsif MW.Need (First, Pages) /= Exact then
+                     Wrong := Wrong + 1;
+                  end if;
+               end;
+            end if;
+         end loop;
+      end loop;
+      Check (Short = 0, "windows: Need is never short");
+      Check (Wrong = 0, "windows: Need is exact (P1 + P2 + P3 regions + roster)");
+      Check (MW.Window_Address (0) = 16#0000_4800_0000_0000#
+             and then MW.Window_Address (Grant_Windows.Window'Last) + MW.Window_Bytes = MW.Range_Limit,
+             "windows: the range is [72 TiB, 72 TiB + 256 GiB)");
+   end Test_Windows;
+
+   procedure Test_Deferred_Accounting is
+      O : Object;
+      AR : Adopt_Result;
+      Began, Release : Boolean;
+      Def : Boolean;
+   begin
+      -- 1. Peer holds adopted object when creator exits: stays not Released -> Deferred = True.
+      O := Fresh;
+      Adopt (O, Gen => 1, Already => False, Reserved => True, Result => AR);
+      Creator_Exit (O, Began);
+      Def := False;
+      Note_Exit_Accounting (O, Creator => 7, Exiting => 7, Mode => Not_Freeing, Deferred => Def);
+      Check (not Began and then not O.Released and then Def,
+             "MO-9: creator exit with peer adopter stays not Released -> Deferred");
+
+      -- 2. Non-creator exiting does not set Deferred for someone else's object.
+      Def := False;
+      Note_Exit_Accounting (O, Creator => 7, Exiting => 9, Mode => Not_Freeing, Deferred => Def);
+      Check (not Def, "MO-9: peer holder exiting does not defer on creator's object");
+
+      -- 3. Released object handed to Async_Reaper -> Deferred = True; Sync_Freeing -> False.
+      O := Fresh;
+      Creator_Exit (O, Began);
+      Finish_Ending (O);
+      Release_Ended (O, Release);
+      Check (Began and then Release and then O.Released, "MO-9: unheld creator exit releases");
+      Def := False;
+      Note_Exit_Accounting (O, Creator => 7, Exiting => 7, Mode => Async_Reaper, Deferred => Def);
+      Check (Def, "MO-9: released object handed to Async_Reaper -> Deferred");
+      Def := False;
+      Note_Exit_Accounting (O, Creator => 7, Exiting => 7, Mode => Sync_Freeing, Deferred => Def);
+      Check (not Def, "MO-9: released object freed synchronously -> not Deferred");
+   end Test_Deferred_Accounting;
+
+   procedure Test_ABI is
+      package MA renames Memory_Object_ABI;
+      use type MA.Outcome;
+   begin
+      Check (MA.Is_Label (MA.Map_Label) and then MA.Is_Label (MA.Unmap_Label)
+             and then MA.Is_Label (MA.Revoke_Label)
+             and then MA.Is_Label (MA.Adopt_Label)
+             and then MA.Is_Label (MA.Unadopt_Label)
+             and then MA.Is_Label (MA.Wrap_Owned_Label)
+             and then not MA.Is_Label (MA.Wrap_Owned_Label + 1)
+             and then not MA.Is_Label (MA.Create_Label - 1),
+             "ABI: the label block is Create .. Wrap_Owned");
+      Check (MA.Is_Outcome_Word (MA.Outcome_Word_Of (MA.Epoch_Exhausted))
+             and then MA.Outcome_Word_Of (MA.Not_Mapped) = 11
+             and then MA.Outcome_Word_Of (MA.Already_Mapped) = 12
+             and then MA.Outcome_Word_Of (MA.Not_Creator) = 13
+             and then MA.Outcome_Word_Of (MA.Already_Adopted) = 14
+             and then MA.Outcome_Word_Of (MA.Not_Adopted) = 15
+             and then MA.Outcome_Word_Of (MA.Epoch_Exhausted) = 16
+             and then not MA.Is_Outcome_Word (17) and then not MA.Is_Outcome_Word (0),
+             "ABI: outcomes 11 .. 16 appended, distinct, and in the outcome words");
+   end Test_ABI;
 begin
    Test_Life;
    Test_Adoption;
@@ -384,6 +498,9 @@ begin
    Test_Quarantine;
    Test_Capabilities;
    Test_In_Place;
+   Test_Windows;
+   Test_Deferred_Accounting;
+   Test_ABI;
    if Failures = 0 then
       Put_Line ("memory-objects: PASS (" & Checks'Image & " checks)");
    else

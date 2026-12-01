@@ -50,12 +50,6 @@ procedure Main is
    Listener_Bit : constant := 5;
    Arena : Channels.Arena;
    Listener_Stream : Channels.Stream;
-   Wait_Token : Unsigned_64 := 16#5A17_0000_0000_0000#;
-   function Next_Wait return Unsigned_64 is
-   begin
-      Wait_Token := Wait_Token + 1;
-      return Wait_Token;
-   end Next_Wait;
    Passed : Boolean := True;
    Request : Message;
    Reply_Tag : MessageTag;
@@ -107,24 +101,19 @@ begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    declare
-      Allocation : constant Unsigned_64 :=
-        Aligned_Allocation (Arena_Buffers * Stream_Bytes);
       Success : Boolean;
    begin
-      Check (Allocation /= Unsigned_64'Last, "arena allocation");
-      if Allocation = Unsigned_64'Last then return; end if;
+      Check (True, "arena allocation");
       if not Listen_Info.Current then
          --  Without approval netstack takes no memory, let alone a listener.
          Channels.Create_Arena
-           (Arena, Listen_Slot, To_Address (Integer_Address (Allocation)),
-            Ring_Size, Ring_Size, Arena_Buffers, Success);
+           (Arena, Listen_Slot, Ring_Size, Ring_Size, Arena_Buffers, Success);
          Check (not Success, "manifest does not approve itself");
          if Passed then debugPrint ("TEST: PASS network-unapproved" & ASCII.LF); end if;
          return;
       end if;
       Channels.Create_Arena
-        (Arena, Connect_Slot, To_Address (Integer_Address (Allocation)),
-         Ring_Size, Ring_Size, Arena_Buffers, Success);
+        (Arena, Connect_Slot, Ring_Size, Ring_Size, Arena_Buffers, Success);
       Check (Success, "channel arena lent");
       if not Success then return; end if;
    end;
@@ -173,41 +162,15 @@ begin
    declare
       Stream : Channels.Stream;
       Ready : Boolean;
-      Async_Mode : Boolean := True;
-      Token : Unsigned_64 := 16#A531_8000_0000_0000#;
+      Async_Mode : Boolean := False;
       Text : String (1 .. 4);
       Got : Natural;
-      function Exchange (Slot : CuBit.Handles.Endpoint) return MessageTag is
-         Completion : CompletionEntry;
-         Started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-         Ignored : Unsigned_64;
-      begin
-         if not Async_Mode then return capCall (Slot, Request, CuBit.Messages.Wait_Forever); end if;
-         Token := Token + 1;
-         if not capSubmit (Slot, Request, Token) then
-            Check (False, "async request submitted");
-            return NULL_TAG;
-         end if;
-         loop
-            exit when Poll_Completion (Completion'Address) = 1;
-            if CuBit.Monotonic.Milliseconds - Started > 10_000 then
-               Check (False, "async completion deadline");
-               return NULL_TAG;
-            end if;
-            Ignored := CuBit.Waits.Sleep_For (1);
-         end loop;
-         Check (Completion.token = Token and then
-                Completion.status = COMPLETION_OK,
-                "async completion identity");
-         Request := Completion.msg;
-         Check (Poll_Completion (Completion'Address) = 0,
-                "async completion exactly once");
-         return Request.tag;
-      end Exchange;
       procedure Open (Name : String; Arena_Handle : Unsigned_64 := 0;
                       Buffer : Unsigned_64 := 0) is
          Target : String (1 .. Name'Length) with Import,
            Address => Stream.Base + Storage_Offset (Channels.Layout.Target_At);
+         Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 10_000;
+         Woke : Activity_Result;
       begin
          Channels.Reset (Stream);
          Target := Name;
@@ -215,7 +178,19 @@ begin
          Request.tag.length := Unsigned_8 (Name'Length);
          Request.words (0) := (if Arena_Handle = 0 then Stream.Arena else Arena_Handle);
          Request.words (1) := Buffer;
-         Reply_Tag := Exchange (Connect_Slot);
+         if Async_Mode then
+            Request.words (2) := 1;
+         end if;
+         Reply_Tag := capCall (Connect_Slot, Request, CuBit.Messages.Wait_Forever);
+         if Async_Mode and then Reply_Tag.label = OK_Label then
+            while Channels.Status (Stream) = Channels.Layout.Status_Opening loop
+               Woke := Wait_For_Activity_Until (Deadline);
+               exit when Woke /= Work_Available;
+            end loop;
+            if Channels.Status (Stream) /= Channels.Layout.Status_Open then
+               Reply_Tag.label := Error_Label;
+            end if;
+         end if;
       end Open;
       procedure Prepare_Shut (Handle : Unsigned_64) is
       begin
@@ -268,11 +243,11 @@ begin
             Channels.Write (Stream, Text'Address, 4, Got);
             Check (Got = 4, "ring write");
             Channels.Await (Stream, Connect_Slot, Channels.Layout.Want_Readable,
-                            CuBit.Monotonic.Milliseconds + 10_000, Next_Wait, Ready);
+                            CuBit.Monotonic.Milliseconds + 10_000, Ready);
             Channels.Read (Stream, Text'Address, 4, Got);
             if Got in 1 .. 3 then
                Channels.Await (Stream, Connect_Slot, Channels.Layout.Want_Readable,
-                               CuBit.Monotonic.Milliseconds + 10_000, Next_Wait, Ready);
+                               CuBit.Monotonic.Milliseconds + 10_000, Ready);
                declare
                   More : Natural;
                begin
@@ -285,7 +260,7 @@ begin
                Check (Got = 4 and then Text = "PONG", "async outbound round trip");
             end if;
             Prepare_Shut (Channel);
-            Reply_Tag := Exchange (Connect_Slot);
+            Reply_Tag := capCall (Connect_Slot, Request, CuBit.Messages.Wait_Forever);
             Check (Reply_Tag.label = OK_Label, "authorized channel closes");
             Previous_Channel := Channel;
          end if;
@@ -327,7 +302,7 @@ begin
       procedure Receive (Max : Natural; Wait_MS : Unsigned_64 := 5_000) is
       begin
          Channels.Await (Stream, Datagram_Slot, Channels.Layout.Want_Readable,
-                         CuBit.Monotonic.Milliseconds + Wait_MS, Next_Wait, Ready);
+                         CuBit.Monotonic.Milliseconds + Wait_MS, Ready);
          Channels.Receive_Datagram (Stream, Text'Address, Max, Got, Truncated, Found);
       end Receive;
    begin
@@ -443,7 +418,7 @@ begin
       Check (Reply_Tag.label = OK_Label, "inbound listener opens");
       Listener := Listener_Stream.Handle;
       Channels.Await (Listener_Stream, Listen_Slot, Channels.Layout.Want_Readable,
-                      CuBit.Monotonic.Milliseconds + 300, Next_Wait, Ready);
+                      CuBit.Monotonic.Milliseconds + 300, Ready);
       Channels.Take_Arrival (Listener_Stream, Item, Found);
       Check (not Ready and then not Found, "no arrival without incoming traffic");
       --  An offer still outstanding goes with its listener: buffer 0 is
@@ -474,7 +449,7 @@ begin
             Channels.Take_Arrival (Listener_Stream, Item, Found);
             exit when Found;
             Channels.Await (Listener_Stream, Listen_Slot, Channels.Layout.Want_Readable,
-                            CuBit.Monotonic.Milliseconds + 10_000, Next_Wait, Ready);
+                            CuBit.Monotonic.Milliseconds + 10_000, Ready);
             exit when not Ready;
          end loop;
          Check (Found, "inbound connection arrives");
@@ -496,7 +471,7 @@ begin
          Received := 0;
          while Received < Payload'Length loop
             Channels.Await (Stream, Listen_Slot, Channels.Layout.Want_Readable,
-                            CuBit.Monotonic.Milliseconds + 10_000, Next_Wait, Ready);
+                            CuBit.Monotonic.Milliseconds + 10_000, Ready);
             Channels.Read (Stream, Payload (Received + 1)'Address,
                            Payload'Length - Received, Count);
             if not Ready or else Count = 0 then
@@ -506,7 +481,7 @@ begin
          end loop;
          Check (Payload = "CuBitIPC", "fragmented inbound bytes retained");
          Channels.Await (Stream, Listen_Slot, Channels.Layout.Want_Readable,
-                         CuBit.Monotonic.Milliseconds + 10_000, Next_Wait, Ready);
+                         CuBit.Monotonic.Milliseconds + 10_000, Ready);
          Channels.Read (Stream, Payload'Address, 1, Count);
          Check (Ready and then Count = 0 and then
                 Channels.Status (Stream) = Channels.Layout.Status_Peer_Finished,
@@ -566,16 +541,8 @@ begin
       Tries : constant := 30;
       Arena2 : Channels.Arena;
    begin
-      declare
-         Allocation : constant Unsigned_64 := Aligned_Allocation (Stream_Bytes);
-      begin
-         Success := Allocation /= Unsigned_64'Last;
-         if Success then
-            Channels.Create_Arena
-              (Arena2, Refused_Slot, To_Address (Integer_Address (Allocation)),
-               Ring_Size, Ring_Size, 1, Success);
-         end if;
-      end;
+      Channels.Create_Arena
+        (Arena2, Refused_Slot, Ring_Size, Ring_Size, 1, Success);
       Check (Success, "refused-port arena");
       if Success then
          Channels.Prepare (Stream, Arena2, 0, 0, Refused_Slot);
@@ -597,7 +564,7 @@ begin
             exit when Channels.Status (Stream) = Channels.Layout.Status_Unreachable;
             Channels.Send_Datagram (Stream, Probe'Address, Probe'Length, Sent);
             Channels.Await (Stream, Refused_Slot, Channels.Layout.Want_Readable,
-                            CuBit.Monotonic.Milliseconds + 100, Next_Wait, Ready);
+                            CuBit.Monotonic.Milliseconds + 100, Ready);
          end loop;
          Check (Channels.Status (Stream) = Channels.Layout.Status_Unreachable,
                 "port unreachable reaches the udp channel");

@@ -17,7 +17,7 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Process_Calls;
 with CuBit.TLS_Protocol;
 with CuBit.Streams;
@@ -41,7 +41,7 @@ procedure main is
    TLS_Service : constant CuBit.Handles.Endpoint := Startup.Tls;
 
    dataBuf     : System.Address := System.Null_Address;
-   transfer    : CuBit.Memory_Grants.Grant_Reference;
+   transfer    : CuBit.Memory_Loans.Buffer;
 
    ---------------------------------------------------------------------------
    --  printDec - print a small unsigned number in decimal
@@ -115,45 +115,22 @@ begin
    CuBit.Streams.streamPrint (
       Progress, "wget: connecting..." & LF);
 
-   --  2. Allocate data buffer via sbrk
-   declare
-      ret : Unsigned_64;
-   begin
-      ret := CuBit.Process_Calls.Grow_Heap (Unsigned_64 (DATA_BUF_SIZE));
-      if ret = Unsigned_64'Last then
-         debugPrint ("wget: sbrk failed" & LF);
-         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
-      end if;
-      dataBuf := To_Address (Integer_Address (ret));
-   end;
-
-   --  Zero the buffer
-   declare
-      buf : array (0 .. DATA_BUF_SIZE - 1) of Unsigned_8 with
-         Import, Address => dataBuf;
-   begin
-      for i in buf'Range loop
-         buf (i) := 0;
-      end loop;
-   end;
-
-   --  3. Lend our data buffer to tls.svc
+   --  2. Allocate shared transfer buffer for tls.svc
    declare
       ok : Boolean;
    begin
-      CuBit.Memory_Grants.Create_Via_Capability
-        (TLS_Service, dataBuf, DATA_BUF_PAGES, True, transfer, ok);
-
+      CuBit.Memory_Loans.Create_Mapped (DATA_BUF_PAGES, transfer, ok);
       if not ok then
-         debugPrint ("wget: transfer grant to tls.svc failed" & LF);
+         debugPrint ("wget: transfer buffer creation failed" & LF);
          CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
+      dataBuf := transfer.Base;
    end;
 
    debugPrint ("wget: grant created" & LF);
 
 
-   --  4. Write scheme string into grant buffer, then OP_NET_OPEN
+   --  4. Write scheme string into transfer buffer, then OP_NET_OPEN
    --  (DNS resolve + TCP connect in one deferred call)
    debugPrint ("wget: opening " & SCHEME & "..." & LF);
    CuBit.Streams.streamPrint (
@@ -173,10 +150,12 @@ begin
                length => Unsigned_8 (SCHEME'Length),
                protocol  => 0, ipc => <>,
                reserved  => 0);
-   msg.words (0) := transfer.slot;
+   msg.words (0) := 0;
    msg.words (1) := Unsigned_64 (DATA_BUF_SIZE);
-   msg.words (3) := transfer.generation;
-   tag := capCall (TLS_Service, msg, CuBit.Messages.Wait_Forever);
+   msg.words (3) := 0;
+   tag := CuBit.Memory_Loans.Call_Lending
+     (TLS_Service, msg, transfer, Writable => True,
+      Deadline => CuBit.Messages.Wait_Forever);
 
    if tag.label /= REPLY_OK then
       declare

@@ -1,7 +1,7 @@
 pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_IDs;
 with CuBit.Process_List;
@@ -10,6 +10,9 @@ with CuBit.Process_Observer;
 package body CuBit.Process_Observer_Lists is
    package PO renames CuBit.Process_Observer;
    package PL renames CuBit.Process_List;
+   package HIPC renames CuBit.Handles.IPC;
+   package MO renames CuBit.Handles.Memory_Objects;
+   use type MO.ABI.Outcome;
 
    --  The page procmgr fills (one at a time).
    Page : array (0 .. PO.Page_Bytes - 1) of Unsigned_8 := [others => 0]
@@ -40,21 +43,29 @@ package body CuBit.Process_Observer_Lists is
    begin
       loop
          declare
-            Loan : CuBit.Memory_Grants.Grant_Reference;
-            Lent, Revoked : Boolean;
+            Loan_Mem : MO.Memory := MO.No_Memory;
+            Wrap_Res : MO.ABI.Outcome;
             Request : Message := NULL_MESSAGE;
+            Call_Res : HIPC.Call_Result;
             Reply_Tag : MessageTag;
+            Closed : Boolean;
+            pragma Unreferenced (Closed);
          begin
-            CuBit.Memory_Grants.Create_Via_Capability (Observer, Page'Address, 1, True, Loan, Lent);
-            if not Lent then
+            Wrap_Res := MO.Wrap_Owned
+              (MO.Own_Process, Page'Address, 1, True, Loan_Mem, Grant => True);
+            if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Loan_Mem) then
                return Unsigned_64'Last;
             end if;
             Request.tag := (label => PO.List_Label, length => PO.Paged_Request_Words,
                             protocol => 0, ipc => <>, reserved => 0);
-            Request.words (0) := CuBit.Grant_References.Encode (Loan);
+            Request.words (0) := 1;
             Request.words (PO.First_Record_Word) := Count;
-            Reply_Tag := capCall (Observer, Request, Wait_Forever);
-            CuBit.Memory_Grants.Revoke (Loan, Revoked);
+            Call_Res := HIPC.Call_With
+              (Observer, Request, Wait_Forever,
+               [1 => HIPC.Copied (MO.Copy (Loan_Mem, CuBit.Handles.Read_Write))], Capacity => 0);
+            Reply_Tag := Call_Res.Tag;
+            Wrap_Res := MO.Revoke (Loan_Mem);
+            Closed := MO.Close (Loan_Mem);
             if Reply_Tag.label /= Unsigned_32 (PO.Status'Enum_Rep (PO.OK)) then
                return (if Count = 0 then Unsigned_64'Last else Count);
             end if;

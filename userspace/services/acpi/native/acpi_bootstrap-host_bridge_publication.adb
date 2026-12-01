@@ -46,8 +46,6 @@ package body ACPI_Bootstrap.Host_Bridge_Publication is
       Allowed := Admitted;
       Publisher.Cancel (Item.Work, Session.Core);
    end Cancel;
-   procedure Complete_Open (Item : in out Run; Completion : CuBit.Messages.CompletionEntry; Handled : out Boolean) is
-   begin Publisher.Complete_Open (Item.Work, Completion, Handled); end Complete_Open;
    procedure Advance (Item : in out Run; Now : G.W.Word; Submitted : out Boolean) is
    begin Publisher.Advance (Item.Work, Now, Submitted); end Advance;
    procedure Prepare_Wait (Item : in out Run; Armed : out Boolean) is

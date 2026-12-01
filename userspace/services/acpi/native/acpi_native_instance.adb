@@ -7,7 +7,6 @@ with ACPI_Host_Bridge_Owners;
 with ACPI_Native_Host_Bridge_Windows;
 with CuBit.Host_Bridge_Windows;
 with CuBit.Control_Events;
-with CuBit.Device_Interrupts;
 with ACPI_Native_Events;
 with ACPI_Native_Field_Profile;
 with ACPI_Native_Passive_Queries;
@@ -532,7 +531,17 @@ package body ACPI_Native_Instance is
    end Runtime_Dispatch;
    procedure Runtime_Advance (Server : in out ACPI_Requests.State; Result : out ACPI_Native_Server.Owner_Outcome) is
       View : HB.Report;
+      Ack  : ACPI_SCI_Quiesce.Acknowledgement;
    begin
+      if ACPI_SCI_Events.Poll_Doorbell then
+         if Bridges.Blocks_AML then
+            SCI.Defer_Doorbell (Ack);
+         elsif ACPI_Native_Power_Entry.Blocks_Runtime then
+            ACPI_SCI_Events.Acknowledge_Only (CuBit.Process_IDs.No_Process, CuBit.Messages.NULL_MESSAGE, Ack);
+         else
+            SCI.Handle_Doorbell;
+         end if;
+      end if;
       Bridge_Loop.Advance (Server, Result); View := Bridges.Observe;
       if View.Attempted and then View.Stage in HB.Holding | HB.Finished | HB.Retained
         and then (not Bridge_Report_Noted or else (View.Stage = HB.Retained and then not Bridge_Retention_Noted)) then
@@ -559,8 +568,8 @@ package body ACPI_Native_Instance is
          Bridges.Note_Event (CuBit.Control_Events.Decode (Item.tag.label, Item.tag.length,
            Item.words (0), Item.words (1), Item.words (2)), Ends);
       end if;
-      if Bridges.Blocks_AML and then CuBit.Device_Interrupts.Is_Doorbell (Item) then
-         SCI.Defer_Event (Publisher, Item, Ack); Stop := False; Handled := True;
+      if Bridges.Blocks_AML and then ACPI_SCI_Events.Poll_Doorbell then
+         SCI.Defer_Doorbell (Ack); Stop := False; Handled := True;
          if Ack = ACPI_SCI_Quiesce.Acknowledge_Refused and then not Bridge_SCI_Ack_Noted then
             Bridge_SCI_Ack_Noted := True;
             ACPI_Native_Diagnostic_Output.Write ("acpi: stage sci fail ACK_REFUSED deferred=1", False);
@@ -576,8 +585,7 @@ package body ACPI_Native_Instance is
    package Serving is new ACPI_Native_Server.With_Dispatch
      (Runtime_Dispatch, Handle_Event => Serving_Event,
       Advance_Owner => Runtime_Advance, Maintain_Owner => Bridge_Loop.Maintain,
-      Diagnostics_Quiet => Bridge_Loop.Diagnostics_Quiet, Reply_Now => ACPI_Native_Endpoint.Reply_Now,
-      Handle_Completion => Bridge_Loop.Handle_Completion);
+      Diagnostics_Quiet => Bridge_Loop.Diagnostics_Quiet, Reply_Now => ACPI_Native_Endpoint.Reply_Now);
    package Observer_Serving is new ACPI_Native_Server.With_Dispatch
      (ACPI_Native_Endpoint.Dispatch,Advance_Owner=>Observer_Query_Loop.Advance,
       Maintain_Owner=>Observer_Query_Loop.Maintain,Reply_Now=>ACPI_Native_Endpoint.Reply_Now);
@@ -1136,8 +1144,7 @@ package body ACPI_Native_Instance is
          begin return False; end Never_Diagnose;
          package Publication_Loop is new ACPI_Native_Server.With_Dispatch
            (Publication_Dispatch, Serving_Event, Advance_Publication,
-            Maintain_Publication, Never_Diagnose, ACPI_Native_Endpoint.Reply_Now,
-            Bridge_Loop.Handle_Completion);
+            Maintain_Publication, Never_Diagnose, ACPI_Native_Endpoint.Reply_Now);
       begin
          Completed := False;
          ACPI_Native_Event_Domain.Prepare_Consumers (Owner.all, Routes_Ready);
@@ -1222,7 +1229,7 @@ package body ACPI_Native_Instance is
          package Preserved_Loop is new ACPI_Native_Server.With_Dispatch
            (Preserved_Dispatch, Preserved_Event, Preserved_Power.Advance,
             Preserved_Power.Maintain, Never_Diagnose,
-            ACPI_Native_Endpoint.Reply_Now, Bridge_Loop.Handle_Completion);
+            ACPI_Native_Endpoint.Reply_Now);
       begin
          ACPI_Native_Diagnostic_Output.Write
            ("acpi: stage event-quarantine fail CACHED_ONLY acknowledged=" &
@@ -1265,7 +1272,7 @@ package body ACPI_Native_Instance is
          begin return False; end Never_Diagnose;
          package Drain_Loop is new ACPI_Native_Server.With_Dispatch
            (Drain_Dispatch, Drain_Event, Advance_Drain, Maintain_Drain, Never_Diagnose,
-            ACPI_Native_Endpoint.Reply_Now, Bridge_Loop.Handle_Completion);
+            ACPI_Native_Endpoint.Reply_Now);
       begin
          Bridges.Request_Stop;
          if Bridges.Retired then return; end if;

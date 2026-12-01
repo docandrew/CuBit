@@ -407,21 +407,9 @@ procedure Main is
       end if;
    end Tick;
 
-   procedure Completed
-     (Win : in out CuBit.UI.App.Window; Receipt : CompletionEntry; Consumed : out Boolean; Dirty : in out Rect;
-      Running : in out Boolean)
-   is
-      pragma Unreferenced (Win, Running);
-   begin
-      Text_Host_Native.Complete (Host, Receipt, Consumed);
-      if Consumed then
-         Pump_Shell (Dirty);
-      end if;
-   end Completed;
-
    procedure Run is new CuBit.UI.App.Run
      (UI, Controls, Render => Render, Handle_Event => Handle_Event, Next_Deadline => Deadline,
-      On_Deadline => Tick, Activity_Wait => True, On_Completion => Completed,
+      On_Deadline => Tick, Activity_Wait => True, On_Activity => Tick,
       Save_Recovery => Save_Recovery);
 
    Queue_Ready : Boolean;

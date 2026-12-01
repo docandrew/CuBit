@@ -32,8 +32,11 @@ package Intel_GPU_Replies is
    -- (also when Item is empty). The saved reply is used up either way.
    function Answer (Item : in out Owed; Msg : Message) return Unsigned_64;
 
-   -- The saved reply, to grant memory to the process it answers
-   -- (CuBit.Memory_Grants.Create_Via_Reply); No_Reply when empty.
+   -- Answer the reply Item holds while carrying one derived handle.
+   function Answer_With_Derivation
+     (Item : in out Owed; Msg : Message; Deriv : CuBit.Handles.Derivation) return Unsigned_64;
+
+   -- The saved reply of the set-aside request, or No_Reply when empty.
    function Grantee (Item : Owed) return CuBit.Handles.Reply;
 
    -- Dispatch a set-aside request: the reply Item holds becomes the one
@@ -42,6 +45,10 @@ package Intel_GPU_Replies is
 
    -- Answer the request being dispatched: 1 when delivered.
    function Respond (From : Process_ID; Msg : Message) return Unsigned_64;
+
+   -- Answer the request being dispatched while carrying one derived handle.
+   function Respond_With_Derivation
+     (From : Process_ID; Msg : Message; Item : CuBit.Handles.Derivation) return Unsigned_64;
 
    -- After dispatching a set-aside request: if its handler neither answered
    -- nor kept the reply, answer it with Msg (a failure), never drop it.

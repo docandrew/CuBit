@@ -46,9 +46,9 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Events;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
-with CuBit.Owned_Reservations;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
+with Memory_Object_ABI;
 with CuBit.Net_Address;
 with CuBit.Console_Route;
 with CuBit.Log;
@@ -58,6 +58,7 @@ with CuBit.Settings;
 with CuBit.Settings.Readable;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Net_Manager_Control;
 with CuBit.Net_Manager_Report;
 with DHCP_Client;
@@ -70,7 +71,8 @@ procedure main is
    use ASCII;
    package KA renames CuBit.Kernel_ABI;
    package KC renames CuBit.Kernel_Calls;
-   package MG renames CuBit.Memory_Grants;
+   package MO renames CuBit.Handles.Memory_Objects;
+   package MA renames Memory_Object_ABI;
    package NL renames CuBit.Net_Link;
    package NM renames CuBit.Net_Management;
    package NS renames Net_Interface_Settings;
@@ -88,9 +90,6 @@ procedure main is
    Call_Deadline_MS : constant Unsigned_64 := 2_000;
    Page_Bytes : constant := NM.DHCP_Page_Bytes;
    Page_Count : constant := 1;
-   --  The Watch's completion token; an Await's is its interface's handle
-   --  word, whose epoch is never zero, so the two never collide.
-   Watch_Token : constant Unsigned_64 := 1;
    --  The metric of a DHCP lease's routes: above a static setting's
    --  default (100), so a statically configured link is preferred.
    Automatic_Metric : constant NM.Route_Metric := 200;
@@ -136,9 +135,8 @@ procedure main is
       Client    : D.Client;
       --  The DHCP page lent to netstack (Automatic only).
       Page      : Unsigned_64 := 0;
-      Grant     : MG.Grant_Reference;
+      DHCP_Buf  : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Opened    : Boolean := False;
-      Awaiting  : Boolean := False;   --  a DHCP_Await is parked
       --  The configuration netstack last accepted (what a watcher sees),
       --  and how many settings a client applied to it.
       Applied   : NM.Configuration;
@@ -338,43 +336,27 @@ procedure main is
 
    --  Lend netstack the interface's DHCP page.
    procedure Open_DHCP (R : in out Interface_Record) is
-      Base : constant Unsigned_64 := CuBit.Owned_Reservations.Allocate (Page_Bytes);
       Created : Boolean;
    begin
-      if Base = 0 then
+      CuBit.Memory_Loans.Create_Mapped (Page_Count, R.DHCP_Buf, Created);
+      if not Created then
          Say ("netmgr: " & Name_Of (R) & ": no memory for DHCP");
          return;
       end if;
-      MG.Create_Via_Capability (Netstack, To_Address (Integer_Address (Base)), Page_Count, True,
-                                R.Grant, Created);
-      if not Created then
-         declare
-            Ignore : constant Boolean := CuBit.Owned_Reservations.Free (Base, Page_Bytes);
-         begin
-            Say ("netmgr: " & Name_Of (R) & ": DHCP page not lent");
-            return;
-         end;
-      end if;
-      R.Page := Base;
+      R.Page := Unsigned_64 (To_Integer (R.DHCP_Buf.Base));
       declare
-         M : Message := Request
-           (NM.DHCP_Open, [NL.Handle_Word (R.Handle), CuBit.Grant_References.Encode (R.Grant), 0, 0]);
+         M : Message := Request (NM.DHCP_Open, [NL.Handle_Word (R.Handle), 0, 0, 0]);
+         Tag : constant MessageTag :=
+           CuBit.Memory_Loans.Call_Lending
+             (Netstack, M, R.DHCP_Buf, Writable => True,
+              Deadline => CuBit.Messages.Wait_Forever);
       begin
-         R.Opened := Call (M);
+         R.Opened := Tag.label = KA.Reply_OK;
          if not R.Opened then
             Say ("netmgr: " & Name_Of (R) & ": DHCP channel refused");
          end if;
       end;
    end Open_DHCP;
-
-   procedure Park_Await (R : in out Interface_Record) is
-   begin
-      if R.Opened and then not R.Awaiting then
-         R.Awaiting := capSubmit
-           (Netstack, Request (NM.DHCP_Await, [NL.Handle_Word (R.Handle), 0, 0, 0]),
-            NL.Handle_Word (R.Handle));
-      end if;
-   end Park_Await;
 
    --  Carry out what the client asked for.
    procedure Act (R : in out Interface_Record; A : D.Action) is
@@ -413,7 +395,6 @@ procedure main is
             end if;
          end;
       end if;
-      Park_Await (R);
    end Act;
 
    ---------------------------------------------------------------------------
@@ -611,14 +592,10 @@ procedure main is
          Say ("netmgr: " & Name_Of (R) & " detached");
          Advance;
          Network_Context.Changed ((Name => R.Name, Handle => R.Handle, Condition => NL.Down));
-         if R.Page /= 0 then
-            --  The page is netstack's to map until the kernel confirms the
-            --  grant retired; then it is released (Retire_Pages).
-            MG.Revoke (R.Grant, Ignore);
-            R.State := Retiring;
-         else
-            R.State := Free;
+         if CuBit.Memory_Loans.Ready (R.DHCP_Buf) then
+            CuBit.Memory_Loans.Close (R.DHCP_Buf);
          end if;
+         R := (others => <>);
       end;
    end Detached;
 
@@ -626,13 +603,36 @@ procedure main is
    --  Clients (CuBit.Net_Manager_Control)
    ---------------------------------------------------------------------------
    type Watcher is record
-      Present : Boolean := False;
-      Handle  : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
-      Client  : Process_ID := No_Process;
-      Page    : MG.Grant_Reference;
-      Seen    : Unsigned_32 := 0;
+      Present  : Boolean := False;
+      Handle   : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+      Client   : Process_ID := No_Process;
+      Page_Mem : MO.Memory := MO.No_Memory;
+      Seen     : Unsigned_32 := 0;
    end record;
    Watchers : array (1 .. NMC.Maximum_Watchers) of Watcher;
+
+   type Waker_Watcher is record
+      Present : Boolean := False;
+      Client  : Process_ID := No_Process;
+      Waker   : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
+   end record;
+   Waker_Watchers : array (1 .. NMC.Maximum_Watchers) of Waker_Watcher;
+   Last_Rung_Generation : Unsigned_32 := 0;
+
+   procedure Ring_Waker_Watchers is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if Last_Rung_Generation = Report_Generation then
+         return;
+      end if;
+      Last_Rung_Generation := Report_Generation;
+      for W of Waker_Watchers loop
+         if W.Present and then CuBit.Handles.Notifications.Valid (W.Waker) then
+            Ignore := CuBit.Handles.Notifications.Wake (W.Waker);
+         end if;
+      end loop;
+   end Ring_Waker_Watchers;
 
    function Phase_Of (R : Interface_Record) return NMR.DHCP_Phase is
      (if R.Setting.Kind /= NS.Automatic then NMR.Not_Used
@@ -692,25 +692,30 @@ procedure main is
                Have := True;
             end if;
             declare
-               Address : System.Address;
-               Acquired, Returned : Boolean;
+               use type MA.Outcome, System.Address;
+               Address : System.Address := System.Null_Address;
+               Acquired : Boolean := False;
                Ignore : Unsigned_64;
                M : Message := NULL_MESSAGE;
             begin
-               MG.Acquire (W.Page, W.Client, 0, NMC.Page_Bytes, MG.Write_Access, Address, Acquired);
+               if MO.Valid (W.Page_Mem)
+                 and then MO.Page_Count_Of (W.Page_Mem) * Page_Bytes >= NMC.Page_Bytes
+                 and then MO.Map (W.Page_Mem, Writable => True, Address => Address) = MA.Done
+                 and then Address /= System.Null_Address
+               then
+                  Acquired := True;
+               end if;
                if Acquired and then NMR.Normal (R) then
                   declare
                      Page : NMR.Words with Import, Volatile, Address => Address;
                   begin
                      Page := NMR.Encode (R);
                   end;
-                  MG.Return_Acquisition (W.Page, Returned);
+                  CuBit.Memory_Loans.Close_Mapped (W.Page_Mem);
                   M.tag := (label => KA.Reply_OK, length => 1, protocol => 0, ipc => <>, reserved => 0);
                   M.words (0) := Unsigned_64 (Report_Generation);
                else
-                  if Acquired then
-                     MG.Return_Acquisition (W.Page, Returned);
-                  end if;
+                  CuBit.Memory_Loans.Close_Mapped (W.Page_Mem);
                   M.tag := (label => KA.Reply_Error, length => 1, protocol => 0, ipc => <>, reserved => 0);
                   M.words (0) := Unsigned_64 (NMC.Refusal'Enum_Rep (NMC.Malformed));
                end if;
@@ -719,6 +724,7 @@ procedure main is
             end;
          end if;
       end loop;
+      Ring_Waker_Watchers;
    end Answer_Watchers;
 
    procedure Answer_Client (To : Process_ID; OK : Boolean; Why : NMC.Refusal := NMC.Malformed) is
@@ -731,31 +737,127 @@ procedure main is
    end Answer_Client;
 
    procedure Park_Watch (From : Process_ID; Msg : Message) is
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
+      Taken : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 2);
+      Has_Waker : Boolean := False;
+      Mem_Carried : HIPC.Carried;
+      Has_Mem : Boolean := False;
+      Ignore_Close : Boolean;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_Close, Ignore_C);
    begin
-      if not CuBit.Grant_References.Valid_Wire (Msg.words (0))
-        or else Msg.words (1) > Unsigned_64 (Unsigned_32'Last)
-      then
+      for K in 1 .. Taken.Count loop
+         declare
+            Carried : constant HIPC.Carried := HIPC.Carried_At (Taken, K);
+            Accepted : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if Accepted.OK and then not Has_Waker then
+               Has_Waker := True;
+               declare
+                  Free : Natural := 0;
+               begin
+                  for I in Waker_Watchers'Range loop
+                     if Waker_Watchers (I).Present and then Waker_Watchers (I).Client = From then
+                        if N.Valid (Waker_Watchers (I).Waker) then
+                           Ignore_Close := N.Close (Waker_Watchers (I).Waker);
+                        end if;
+                        Waker_Watchers (I).Waker := Accepted.Value;
+                        Free := I;
+                        exit;
+                     elsif not Waker_Watchers (I).Present and then Free = 0 then
+                        Free := I;
+                     end if;
+                  end loop;
+                  if Free /= 0 and then not Waker_Watchers (Free).Present then
+                     Waker_Watchers (Free) := (Present => True, Client => From, Waker => Accepted.Value);
+                  elsif Free = 0 then
+                     Ignore_Close := N.Close (Accepted.Value);
+                  end if;
+               end;
+            elsif not Has_Mem then
+               Mem_Carried := Carried;
+               Has_Mem := True;
+            else
+               Ignore_C := HIPC.Close (Carried);
+            end if;
+         end;
+      end loop;
+      if Msg.words (1) > Unsigned_64 (Unsigned_32'Last) or else not Has_Mem then
+         if Has_Mem then
+            Ignore_C := HIPC.Close (Mem_Carried);
+         end if;
          Answer_Client (From, False, NMC.Malformed);
          return;
       end if;
-      for W of Watchers loop
-         if not W.Present then
-            declare
-               Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
-            begin
-               if not Saved.Saved then
-                  Answer_Client (From, False, NMC.Busy);
-                  return;
-               end if;
-               W := (Present => True, Handle => Saved.Handle, Client => From,
-                     Page => CuBit.Grant_References.Decode (Msg.words (0)),
-                     Seen => Unsigned_32 (Msg.words (1)));
-            end;
-            Answer_Watchers;
+      if Has_Waker then
+         declare
+            Seen : constant Unsigned_32 := Unsigned_32 (Msg.words (1));
+            Page_Mem : MO.Memory := MO.No_Memory;
+            Address : System.Address;
+            Mapped_Bytes : Unsigned_64;
+            Acquired : Boolean;
+            R : NMR.Report;
+            M : Message := NULL_MESSAGE;
+            Ignore : Unsigned_64;
+         begin
+            if Seen = Report_Generation then
+               Ignore_C := HIPC.Close (Mem_Carried);
+               M.tag := (label => KA.Reply_OK, length => 1, protocol => 0, ipc => <>, reserved => 0);
+               M.words (0) := Unsigned_64 (Report_Generation);
+               Ignore := reply (From, M);
+               return;
+            end if;
+            R := Current_Report;
+            CuBit.Memory_Loans.Map_Carried
+              (Mem_Carried, NMC.Page_Bytes, Writable => True, Mem => Page_Mem,
+               Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
+            if Acquired and then NMR.Normal (R) then
+               declare
+                  Page : NMR.Words with Import, Volatile, Address => Address;
+               begin
+                  Page := NMR.Encode (R);
+               end;
+               CuBit.Memory_Loans.Close_Mapped (Page_Mem);
+               M.tag := (label => KA.Reply_OK, length => 1, protocol => 0, ipc => <>, reserved => 0);
+               M.words (0) := Unsigned_64 (Report_Generation);
+               Ignore := reply (From, M);
+            else
+               CuBit.Memory_Loans.Close_Mapped (Page_Mem);
+               Answer_Client (From, False, NMC.Malformed);
+            end if;
+         end;
+         return;
+      end if;
+      declare
+         AM : constant HIPC.Accepted_Memory := HIPC.Accept_Memory (Mem_Carried);
+      begin
+         if not AM.OK then
+            Ignore_C := HIPC.Close (Mem_Carried);
+            Answer_Client (From, False, NMC.Malformed);
             return;
          end if;
-      end loop;
-      Answer_Client (From, False, NMC.Busy);
+         for W of Watchers loop
+            if not W.Present then
+               declare
+                  Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
+               begin
+                  if not Saved.Saved then
+                     Ignore_Close := MO.Close (AM.Value);
+                     Answer_Client (From, False, NMC.Busy);
+                     return;
+                  end if;
+                  W := (Present => True, Handle => Saved.Handle, Client => From,
+                        Page_Mem => AM.Value,
+                        Seen => Unsigned_32 (Msg.words (1)));
+               end;
+               Answer_Watchers;
+               return;
+            end if;
+         end loop;
+         Ignore_Close := MO.Close (AM.Value);
+         Answer_Client (From, False, NMC.Busy);
+      end;
    end Park_Watch;
 
    --  Put Setting in force on R: the old policy's configuration (and DHCP
@@ -805,16 +907,18 @@ procedure main is
 
    procedure Apply_Request (From : Process_ID; Msg : Message) is
       Lengths : constant NMC.Decoded_Lengths := NMC.Decode_Lengths (Msg.words (1));
-      Reference : MG.Grant_Reference;
+      Page_Mem : MO.Memory := MO.No_Memory;
       Address : System.Address;
-      Acquired, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Acquired : Boolean;
    begin
-      if not Lengths.Valid or else not CuBit.Grant_References.Valid_Wire (Msg.words (0)) then
+      if not Lengths.Valid then
          Answer_Client (From, False, NMC.Malformed);
          return;
       end if;
-      Reference := CuBit.Grant_References.Decode (Msg.words (0));
-      MG.Acquire (Reference, From, 0, NMC.Page_Bytes, MG.Read_Access, Address, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (From, NMC.Page_Bytes, Writable => False, Mem => Page_Mem,
+         Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then
          Answer_Client (From, False, NMC.Malformed);
          return;
@@ -827,7 +931,7 @@ procedure main is
          Decoded : Boolean;
          Index : Natural := 0;
       begin
-         MG.Return_Acquisition (Reference, Returned);
+         CuBit.Memory_Loans.Close_Mapped (Page_Mem);
          for I in 1 .. Capacity loop
             if Item (I).State = Live and then Name_Of (Item (I).all) = Name then
                Index := I;
@@ -890,83 +994,106 @@ procedure main is
 
    procedure Retire_Pages is
    begin
-      for I in 1 .. Capacity loop
-         if Item (I).State = Retiring and then MG.Retirement_Confirmed (Item (I).Grant) then
-            declare
-               Ignore : constant Boolean := CuBit.Owned_Reservations.Free (Item (I).Page, Page_Bytes);
-            begin
-               Item (I).all := (others => <>);
-            end;
-         end if;
-      end loop;
+      null;
    end Retire_Pages;
 
    ---------------------------------------------------------------------------
    --  The event loop
    ---------------------------------------------------------------------------
    Seen : Unsigned_32 := 0;
-   Watching : Boolean := False;
+   Watch_Waker_Sent : Boolean := False;
    --  netstack refused the watch (or went away): asking again would only
    --  be refused again.
    Watch_Ended : Boolean := False;
 
-   procedure Watch is
+   procedure Drain_Watch is
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
    begin
-      if not Watching and then not Watch_Ended and then Startup.Netstack.Present then
-         Watching := capSubmit (Netstack, Request (NM.Watch, [Unsigned_64 (Seen), 0, 0, 0]), Watch_Token);
+      if Watch_Ended or else not Startup.Netstack.Present then
+         return;
       end if;
-   end Watch;
-
-   procedure Completed (C : CompletionEntry) is
-      W : constant NM.Words4 := (C.msg.words (0), C.msg.words (1), C.msg.words (2), C.msg.words (3));
-   begin
-      if C.token = Watch_Token then
-         Watching := False;
-         if C.status /= COMPLETION_OK or else C.msg.tag.label /= KA.Reply_OK then
-            Say ("netmgr: interface watch refused");
-            Watch_Ended := True;
-            return;
-         end if;
+      loop
          declare
-            E : constant NM.Decoded_Event := NM.Decode_Event (W);
+            M : Message := Request (NM.Watch, [Unsigned_64 (Seen), 1, 0, 0]);
+            Tag : MessageTag;
          begin
-            if not E.Valid then
+            if not Watch_Waker_Sent then
+               declare
+                  Waker : N.Waker := N.No_Waker;
+                  Out_Status : constant N.ABI.Outcome :=
+                    N.Mint_Thread_Waker (Badge => 1, Grant => False, Result => Waker);
+                  Result : HIPC.Call_Result;
+                  Ignore_Close : Boolean;
+               begin
+                  if Out_Status = N.ABI.Ok then
+                     Result := HIPC.Call_With
+                       (Netstack, M, Deadline_After (Call_Deadline_MS),
+                        [1 => HIPC.Moved (Waker)], Capacity => 0);
+                     if not Result.Sent_Taken then
+                        Ignore_Close := N.Close (Waker);
+                     end if;
+                     if Result.Answered then
+                        Tag := Result.Tag;
+                        Watch_Waker_Sent := True;
+                     else
+                        Tag := NULL_TAG;
+                     end if;
+                  else
+                     Tag := capCall (Netstack, M, Deadline_After (Call_Deadline_MS));
+                  end if;
+               end;
+            else
+               Tag := capCall (Netstack, M, Deadline_After (Call_Deadline_MS));
+            end if;
+            if Tag.label /= KA.Reply_OK then
+               Say ("netmgr: interface watch refused");
+               Watch_Ended := True;
                return;
             end if;
-            case E.Item.Event is
-               when NM.Attached | NM.Changed =>
-                  Reported (E.Item.Handle, E.Item.Condition, E.Item.Ups, Ups_Known => True,
-                            Reason => E.Item.Reason, Generation => E.Item.Generation);
-               when NM.Detached =>
-                  Detached (E.Item.Handle);
-            end case;
-            Seen := E.Item.Sequence;
-         end;
-      elsif NL.Valid_Handle_Word (C.token) then
-         declare
-            Index : constant Natural := Find (NL.Handle_Of (C.token));
-         begin
-            if Index = 0 then
-               return;
-            end if;
+            exit when Tag.length = 0;
             declare
-               R : Interface_Record renames Item (Index).all;
+               W : constant NM.Words4 := (M.words (0), M.words (1), M.words (2), M.words (3));
+               E : constant NM.Decoded_Event := NM.Decode_Event (W);
+            begin
+               if not E.Valid then
+                  return;
+               end if;
+               case E.Item.Event is
+                  when NM.Attached | NM.Changed =>
+                     Reported (E.Item.Handle, E.Item.Condition, E.Item.Ups, Ups_Known => True,
+                               Reason => E.Item.Reason, Generation => E.Item.Generation);
+                  when NM.Detached =>
+                     Detached (E.Item.Handle);
+               end case;
+               Seen := E.Item.Sequence;
+            end;
+         end;
+      end loop;
+   end Drain_Watch;
+
+   procedure Drain_DHCP is
+      use type D.Phase;
+   begin
+      if not Startup.Netstack.Present then
+         return;
+      end if;
+      for I in 1 .. Capacity loop
+         if Item (I).State = Live and then Item (I).Opened then
+            declare
+               R : Interface_Record renames Item (I).all;
+               M : Message := Request (NM.DHCP_Await, [NL.Handle_Word (R.Handle), 1, 0, 0]);
                A : D.Action;
                In_Bytes : D.Bytes with Import, Address => Incoming (R);
                Out_Bytes : D.Bytes with Import, Address => Outgoing (R);
-               use type D.Phase;
             begin
-               R.Awaiting := False;
-               if C.status = COMPLETION_OK and then C.msg.tag.label = KA.Reply_OK and then
-                 C.msg.words (0) <= Unsigned_64 (NM.Maximum_Message)
-               then
+               if Call (M) and then M.words (0) in 1 .. Unsigned_64 (NM.Maximum_Message) then
                   declare
                      Before : constant D.Phase := R.Client.Current;
                   begin
-                     D.Receive (R.Client, CuBit.Monotonic.Milliseconds, In_Bytes, Natural (C.msg.words (0)),
+                     D.Receive (R.Client, CuBit.Monotonic.Milliseconds, In_Bytes, Natural (M.words (0)),
                                 Out_Bytes, A);
-                     --  Only a NAK sends a client that was asking back to
-                     --  DISCOVER from a received message.
                      if Before in D.Requesting | D.Rebooting | D.Renewing | D.Rebinding
                        and then R.Client.Current = D.Selecting
                      then
@@ -974,13 +1101,11 @@ procedure main is
                      end if;
                   end;
                   Act (R, A);
-               elsif C.status = COMPLETION_OK and then R.Condition = NL.Up then
-                  Park_Await (R);
                end if;
             end;
-         end;
-      end if;
-   end Completed;
+         end if;
+      end loop;
+   end Drain_DHCP;
 
 
    --  The earliest DHCP timer.
@@ -1075,6 +1200,7 @@ begin
    --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
    --  the process when a receive returns it (CuBit.Messages).
    CuBit.Messages.Exit_On_Stop;
+   CuBit.Handles.IPC.Accept_Handles (4);
    Say ("netmgr: starting");
    Ignore := registerDriver (DRIVER_NETMGR, Startup.Registration);
 
@@ -1092,7 +1218,8 @@ begin
    if Startup.Netstack.Present then
       Apply_DNS;
       Enumerate;
-      Watch;
+      Drain_Watch;
+      Drain_DHCP;
    else
       Say ("netmgr: no netstack");
    end if;
@@ -1100,7 +1227,6 @@ begin
    loop
       declare
          Activity : constant Activity_Result := Wait_For_Activity_Until (Next_Deadline);
-         Entry_Found : CompletionEntry;
          Sender : Process_ID;
          Request_Message : Message;
          Found : Boolean;
@@ -1109,9 +1235,8 @@ begin
          --  Kernel notices (a Stop among them) are read, not left to wake
          --  the wait again at once.
          CuBit.Process_Events.Serve_Defaults;
-         while Poll_Completion (Entry_Found'Address) = 1 loop
-            Completed (Entry_Found);
-         end loop;
+         Drain_Watch;
+         Drain_DHCP;
          loop
             Poll_Service_Request (Sender, Request_Message, Found);
             exit when not Found;
@@ -1119,7 +1244,6 @@ begin
          end loop;
          Run_Timers;
          Retire_Pages;
-         Watch;
          Answer_Watchers;
       end;
    end loop;

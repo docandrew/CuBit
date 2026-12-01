@@ -16,6 +16,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Handles;
 with CuBit.Handles.Debug;
+with CuBit.Handles.Memory_Objects;
 
 package CuBit.Debug_Target is
 
@@ -141,6 +142,7 @@ private
       Base   : Unsigned_64 := 0;    --  in the target
       Pages  : Unsigned_64 := 0;
       Mapped : Unsigned_64 := 0;    --  here
+      Mem    : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
    end record;
    type Region_Array is array (1 .. Region_Ceiling) of Region;
    type Refused_Array is array (1 .. Refused_Ceiling) of Unsigned_64;
@@ -160,6 +162,7 @@ private
       View_Next   : Positive range 1 .. View_Cache_Ceiling := 1;
       Handle      : Process_Handle;
       State_At    : Unsigned_64 := 0;     --  the state page's mapping here
+      State_Mem   : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
       Regions     : Region_Array;
       Region_Count : Natural range 0 .. Region_Ceiling := 0;
       Refused     : Refused_Array := [others => Unsigned_64'Last];

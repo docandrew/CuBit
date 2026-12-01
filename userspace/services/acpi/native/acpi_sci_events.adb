@@ -49,6 +49,7 @@ package body ACPI_SCI_Events is
       Disarmed : Boolean := False;
       Layout : R.Layout;
       SCI : CuBit.ACPI_Windows.SCI_Line;
+      IRQ : CuBit.Device_Interrupts.Receiver := CuBit.Device_Interrupts.No_Receiver;
       Event_Status, Event_Enable : PM1_Handles;
       GPE_Status, GPE_Enable : GPE_Handles;
       Control : Port_Handle;
@@ -75,6 +76,9 @@ package body ACPI_SCI_Events is
    end GPE_Available;
    function Fixed_Power_Button_Available return Boolean is
      (S.Armed and then not S.Disarmed and then S.Layout.Fixed_Hardware (R.Power_Button));
+
+   function Poll_Doorbell return Boolean is
+     (S.Line_Held and then CuBit.Device_Interrupts.Poll (S.IRQ) /= 0);
 
    function Hex (Value : Word) return String is
       Hex_Digits : constant String := "0123456789ABCDEF";
@@ -341,6 +345,7 @@ package body ACPI_SCI_Events is
       end if;
       S.SCI := Grant.SCI;
       S.Line_Held := True;
+      S.IRQ := CuBit.Device_Interrupts.Open (S.SCI.Line);
       Read_FADT (Tables, Decoded, Readable);
       if not Readable then
          Outcome := FADT_Unreadable; return;
@@ -530,9 +535,11 @@ package body ACPI_SCI_Events is
      (Publisher : CuBit.Process_IDs.Process_ID; Item : CuBit.Messages.Message;
       Result : out ACPI_SCI_Quiesce.Acknowledgement)
    is
+      pragma Unreferenced (Item);
       package Q renames ACPI_SCI_Quiesce;
+      Doorbell : constant Boolean := Poll_Doorbell;
    begin
-      case Q.Classify (CuBit.Device_Interrupts.Is_Doorbell (Item),
+      case Q.Classify (Doorbell,
                        Publisher = CuBit.Process_IDs.No_Process, S.Line_Held) is
          when Q.Foreign => Result := Q.Not_SCI_Doorbell;
          when Q.No_Line => Result := Q.No_SCI_Line;
@@ -662,38 +669,44 @@ package body ACPI_SCI_Events is
             (if GPE_Total > GPE_Listed then " +" & Image (GPE_Total - GPE_Listed) else "") & "]");
       end Service;
 
+      procedure Defer_Doorbell (Result : out ACPI_SCI_Quiesce.Acknowledgement) is
+      begin
+         if not S.Line_Held then
+            Result := ACPI_SCI_Quiesce.No_SCI_Line;
+            return;
+         end if;
+         if S.Armed then
+            Pending_SCI := True;
+         end if;
+         Result := (if CuBit.Handles.Lines.Acknowledge (S.SCI.Line, S.SCI.Vector).Accepted
+                    then ACPI_SCI_Quiesce.Acknowledged
+                    else ACPI_SCI_Quiesce.Acknowledge_Refused);
+      end Defer_Doorbell;
+
       procedure Defer_Event
         (Publisher : CuBit.Process_IDs.Process_ID; Item : CuBit.Messages.Message;
-         Result : out ACPI_SCI_Quiesce.Acknowledgement) is
+         Result : out ACPI_SCI_Quiesce.Acknowledgement)
+      is
+         pragma Unreferenced (Item);
       begin
-         if S.Armed and then ACPI_SCI_Quiesce.Classify
-           (CuBit.Device_Interrupts.Is_Doorbell (Item), Publisher = CuBit.Process_IDs.No_Process, S.Line_Held)
-             = ACPI_SCI_Quiesce.SCI_Doorbell
-         then Pending_SCI := True; end if;
-         Acknowledge_Only (Publisher, Item, Result);
+         if Publisher = CuBit.Process_IDs.No_Process and then Poll_Doorbell then
+            Defer_Doorbell (Result);
+         else
+            Result := ACPI_SCI_Quiesce.Not_SCI_Doorbell;
+         end if;
       end Defer_Event;
+
       procedure Service_Deferred is
       begin
          if not Pending_SCI then return; end if;
          Pending_SCI := False;
          if S.Armed then Service; end if;
       end Service_Deferred;
-      procedure Handle_Event
-        (Publisher : CuBit.Process_IDs.Process_ID; Item : CuBit.Messages.Message;
-         Stop : out Boolean; Handled : out Boolean)
-      is
+
+      procedure Handle_Doorbell is
          Answer : CuBit.Handles.Lines.Acknowledgement;
       begin
-         if not CuBit.Device_Interrupts.Is_Doorbell (Item) then
-            ACPI_Native_Events.Handle (Publisher, Item, Stop, Handled);
-            return;
-         end if;
-         Stop := False; Handled := True;
-         -- Only the kernel rings the doorbell; this service owns no other
-         -- line. No line held: nothing to acknowledge.
-         if ACPI_SCI_Quiesce.Classify (True, Publisher = CuBit.Process_IDs.No_Process,
-                                       S.Line_Held) /= ACPI_SCI_Quiesce.SCI_Doorbell
-         then
+         if not S.Line_Held then
             return;
          end if;
          -- Unarmed (refused, or disarmed): acknowledge only, so this owner
@@ -711,6 +724,21 @@ package body ACPI_SCI_Events is
             S.Stats.Acknowledge_Refusals := S.Stats.Acknowledge_Refusals + 1;
             ACPI_Native_Log.Critical ("acpi: SCI acknowledgement refused: " &
               LA.Route_Outcome'Image (Answer.Why) & " (the line stays masked)");
+         end if;
+      end Handle_Doorbell;
+
+      procedure Handle_Event
+        (Publisher : CuBit.Process_IDs.Process_ID; Item : CuBit.Messages.Message;
+         Stop : out Boolean; Handled : out Boolean)
+      is
+         SCI_Fired : constant Boolean := Poll_Doorbell;
+      begin
+         if SCI_Fired then
+            Handle_Doorbell;
+         end if;
+         ACPI_Native_Events.Handle (Publisher, Item, Stop, Handled);
+         if SCI_Fired then
+            Handled := True;
          end if;
       end Handle_Event;
    end With_Consumer;

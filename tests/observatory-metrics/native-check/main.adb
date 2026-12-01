@@ -38,7 +38,6 @@ procedure Main is
    Next : Observatory_Metric_Queries.Cursor;
    Sequence, First_Count, Queries, Pulses, Ignore : Unsigned_64 := 0;
    Submitted, Success, Found : Boolean;
-   C : aliased CompletionEntry;
    Stages_Seen : array (3 .. 6) of Boolean := [others => False];
    Expected : constant String := "desktop.out0.submit_release";
    function Now return Unsigned_64 is
@@ -91,11 +90,6 @@ begin
       for Turn in 1 .. 300 loop
          -- Stand-in for other event-loop work; adapter calls never wait.
          Pulses := Pulses + 1;
-         for Drain in 1 .. 16 loop
-            exit when Poll_Completion (C'Address) = 0;
-            if not O.Matches (C.token) then Fail ("unrouted token"); end if;
-            O.Collect (C);
-         end loop;
          O.Tick (Now);
          if O.Disabled then Fail ("query disabled or timed out"); end if;
          if O.Ready then

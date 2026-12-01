@@ -4,8 +4,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System;
-with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
 with Readiness_Publication;
 with System_Publications;
 
@@ -114,10 +112,5 @@ package body CuBit.System_Facts is
    begin
       Own_Slot := Slot;
    end Enter_Thread;
-
-   function Publish
-     (Value : SP.Published_Value; Word : Unsigned_64) return Boolean is
-     (CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Publish, SP.Published_Value'Enum_Rep (Value), Word) = 0);
 
 end CuBit.System_Facts;

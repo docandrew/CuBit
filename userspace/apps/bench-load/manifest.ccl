@@ -7,4 +7,7 @@
 (Executable_Manifest
   identity => "com.cubit.bench.load"
   version => "0.1.0"
-  requests => [(Request.Kernel_Object (Kernel_Object_Request Kernel_Object.Trace "trace"))])
+  requests => [
+    (Request.Kernel_Object (Kernel_Object_Request Kernel_Object.Trace "trace"))
+    (service "logstore" "logstore")]
+  optional => ["logstore"])

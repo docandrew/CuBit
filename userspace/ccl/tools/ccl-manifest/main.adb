@@ -477,7 +477,7 @@ procedure Main is
          when ST.Trace         => "Trace",
          when ST.Test_Console  => "Test_Console",
          when ST.VM_Create     => "VM_Create",
-         when ST.DMA | ST.Resource | ST.Publication => "");
+         when ST.Endpoint_Recv | ST.Memory | ST.DMA | ST.Resource | ST.Publication => "");
 
    --  An enumeration literal's image in Ada's mixed case (IO, DMA, ACPI
    --  and VM stay upper case, as declared).
@@ -597,7 +597,9 @@ procedure Main is
          when ST.Platform_Power => "PlatformPower",
          when ST.Trace         => "Trace",
          when ST.Test_Console  => "TestConsole",
-         when ST.VM_Create     => "VmCreate");
+         when ST.VM_Create     => "VmCreate",
+         when ST.Endpoint_Recv => "EndpointRecv",
+         when ST.Memory        => "Memory");
 
    --  The Rust startup accessors (CAP-003): module startup, one function
    --  per endpoint binding, taking the program's startup table

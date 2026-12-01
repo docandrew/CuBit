@@ -488,8 +488,7 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
       Layout : Buffer_Layout;
    begin
       if not Header (Wire, Attach_Buffer) or else Wire.Words (0) = 0 or else
-        Wire.Words (1) > Grant_References.Maximum_Slot or else
-        Wire.Words (2) not in 1 .. Grant_References.Maximum_Generation or else
+        Wire.Words (1) = 0 or else Wire.Words (2) /= 0 or else
         Width = 0 or else Height = 0 or else Pitch > Unsigned_64 (Buffer_Pitch'Last)
       then
          return (Valid => False);
@@ -500,14 +499,13 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
          return (Valid => False);
       end if;
       return (True, (Live_Surface_Name (Wire.Words (0)),
-                     (Wire.Words (1), Wire.Words (2)), Layout));
+                     Wire.Words (1), Layout));
    end Decode_Attachment;
 
    function Encode_Attachment (Item : Attachment_Request) return Wire_Message
    is
      (Label => Code (Attach_Buffer), Length => 4,
-      Words => [Unsigned_64 (Item.Surface), Item.Grant.slot,
-                Item.Grant.generation,
+      Words => [Unsigned_64 (Item.Surface), Item.Buffer_Id, 0,
                 Unsigned_64 (Item.Layout.Width) +
                   Unsigned_64 (Item.Layout.Height) * 2 ** 16 +
                   Unsigned_64 (Item.Layout.Pitch) * Word_Radix], others => <>);

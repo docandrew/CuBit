@@ -55,7 +55,7 @@ assert d['.cubit.caps'] == (
 kernel = (ROOT / 'kernel/src/syscall.ads').read_text()
 runtime = (ROOT / 'userspace/rust/cubit/src/lib.rs').read_text()
 for rust, ada in [('Exit', 'SYSCALL_EXIT'),
-                  ('GrowHeap', 'SYSCALL_SBRK')]:
+                  ('ReserveOwnedRegion', 'SYSCALL_RESERVE_OWNED_REGION')]:
     expected = re.search(r'\b' + ada + r'\s*=>\s*(\d+)', kernel).group(1)
     actual = re.search(r'\b' + rust + r'\s*=\s*(\d+)', runtime).group(1)
     assert actual == expected, f'{rust} syscall ABI drift'

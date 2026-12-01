@@ -55,10 +55,11 @@ done
 compile_ada "$root/userspace/lib/input/cubit-keys.adb"
 # The runtime units the platform layer needs that libc.a does not hold
 # (it holds the startup table, clock and system facts units).
-for unit in audio messages waits monotonic readiness channel_bells wake_words process_ids memory_grants desktop_protocol desktop_messages \
-    handles-kernel handles-ipc handles-grants handles-control handles-devices; do
+for unit in audio messages waits monotonic readiness channel_bells process_ids desktop_protocol desktop_messages \
+    handles-kernel handles-ipc handles-memory_objects handles-notifications handles-control handles-devices; do
     compile_ada "$runtime/cubit-$unit.adb"
 done
+compile_ada "$root/userspace/ports/libc-bridge/cubit-startup_state.adb"
 
 "$root/userspace/ccl/build/manifest/ccl-manifest" \
     "$root/userspace/ccl/catalogs/native-runtime-services.ccl" "$here/manifest.ccl" \

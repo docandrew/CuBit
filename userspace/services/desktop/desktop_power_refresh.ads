@@ -19,7 +19,6 @@
 --  (power.svc is gone) until an answer comes again.
 ------------------------------------------------------------------------------
 with Interfaces;
-with CuBit.Messages;
 with CuBit.Power_Sources;
 
 package Desktop_Power_Refresh is
@@ -27,16 +26,12 @@ package Desktop_Power_Refresh is
 
    function Granted return Boolean;
 
-   --  Keep the first read and the watch submitted (a failed watch again
-   --  once Next_Due has passed). Now: monotonic milliseconds.
+   --  Arm the waker watch and poll whenever the leaf notification fires
+   --  (or Next_Due retry expires). Now: monotonic milliseconds.
    procedure Start (Now : Interfaces.Unsigned_64; Sequence : in out Interfaces.Unsigned_64);
 
    --  The panel opened: read the sources again.
    procedure Read_Now (Sequence : in out Interfaces.Unsigned_64);
-
-   function Matches (Token : Interfaces.Unsigned_64) return Boolean;
-   procedure Collect (C_Entry : CuBit.Messages.CompletionEntry; Now : Interfaces.Unsigned_64;
-                      Sequence : in out Interfaces.Unsigned_64);
 
    --  The newest summary. Have: one was decoded and power.svc still
    --  answers; Fresh is cleared by Take.

@@ -88,7 +88,7 @@ package body Fs_Server.Client_Queues is
             then
                CuBit.Channels.Accept_Open
                  (sender, msg, channelNumber (q, connector), clientQueues (q).eventLink, answer);
-               ignore := reply (sender, answer);
+               ignore := CuBit.Channels.Reply_Open (sender, answer);
             else
                refuse (CuBit.Channel_Protocol.No_Room);     --  one queue per process
             end if;
@@ -129,7 +129,7 @@ package body Fs_Server.Client_Queues is
             if p.transferLink.Active then
                p.owner := sender;
             end if;
-            ignore := reply (sender, answer);
+            ignore := CuBit.Channels.Reply_Open (sender, answer);
          elsif connector = FQ.Dirty_Connector and then offered = FQ.DIRTY_CONTRACT
            and then not p.dirtyLink.Active
          then
@@ -138,7 +138,7 @@ package body Fs_Server.Client_Queues is
             if p.dirtyLink.Active then
                p.owner := sender;
             end if;
-            ignore := reply (sender, answer);
+            ignore := CuBit.Channels.Reply_Open (sender, answer);
          elsif connector = FQ.Queue_Connector and then offered = FQ.QUEUE_CONTRACT
            and then p.transferLink.Active and then clientQueues (pending).owner = No_Process
          then
@@ -165,7 +165,7 @@ package body Fs_Server.Client_Queues is
                   p := (others => <>);
                   publishNamespace (pending);
                end if;
-               ignore := reply (sender, answer);
+               ignore := CuBit.Channels.Reply_Open (sender, answer);
             end;
          else
             refuse (CuBit.Channel_Protocol.Unknown_Type);
@@ -529,16 +529,19 @@ package body Fs_Server.Client_Queues is
 
 
    function queuesPending return Boolean is
+      use type FQueues.Submissions.Count;
    begin
       for q in clientQueues'Range loop
          if clientQueues (q).owner /= No_Process then
             declare
                produced : Unsigned_32 with Volatile, Import,
                  Address => clientWord (q, FQ.Client_Submitted_At);
+               pending : constant FQueues.Submissions.Count :=
+                 FQueues.Submissions.Distance
+                   (clientQueues (q).server.Requests.Consumed,
+                    FQueues.Submissions.Index (produced));
             begin
-               if FQueues.Submissions.Index (produced) /=
-                 clientQueues (q).server.Requests.Consumed
-               then
+               if pending in 1 .. FQueues.Submissions.Count (FQueues.Submissions.Slots) then
                   return True;
                end if;
             end;
@@ -576,6 +579,7 @@ package body Fs_Server.Client_Queues is
    --  About to block: arm each queue's wake word so its client kicks, then
    --  look once more. True if requests wait: do not block.
    function armClientQueues return Boolean is
+      use type FQueues.Submissions.Count;
       found : Boolean := False;
    begin
       clientQueueEpoch :=
@@ -587,12 +591,14 @@ package body Fs_Server.Client_Queues is
                  Address => clientWord (q, FQ.Client_Submitted_At);
                wake : Unsigned_32 with Volatile, Import,
                  Address => serverWord (q, FQ.Server_Wake_At);
+               pending : FQueues.Submissions.Count;
             begin
                wake := clientQueueEpoch;
                System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
-               if FQueues.Submissions.Index (produced) /=
-                 clientQueues (q).server.Requests.Consumed
-               then
+               pending := FQueues.Submissions.Distance
+                 (clientQueues (q).server.Requests.Consumed,
+                  FQueues.Submissions.Index (produced));
+               if pending in 1 .. FQueues.Submissions.Count (FQueues.Submissions.Slots) then
                   found := True;
                end if;
             end;

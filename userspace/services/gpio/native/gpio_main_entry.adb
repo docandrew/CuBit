@@ -244,7 +244,9 @@ procedure GPIO_Main_Entry is
       if Selected = Readiness.No_Report then return; end if;
       if not Available then
          Message.tag.label := CuBit.Driver_Readiness.Not_Present_Label;
-         Queued := M.capSubmit (Startup.Ready, Message, M.NO_COMPLETION_TOKEN);
+         Queued := CuBit.Handles.IPC."="
+           (CuBit.Handles.IPC.Send_One_Way (Startup.Ready, Message, Deadline => 0),
+            CuBit.Handles.IPC.Taken);
          Log.Stage (Log.Readiness, False, (if Queued then "decline-queued-no-clock" else "decline-refused-no-clock"));
          return;
       end if;
@@ -282,6 +284,7 @@ procedure GPIO_Main_Entry is
       Native.Configure_Parent (Parent_Present, Configured);
       if not Configured then Ready := False; Why ("configuration-repeated"); end if;
       if Parent_Present and Configured then
+         Native.Bind_Parent_Interrupt (Parent_Authority.Value);
          -- Release any parent delivery that preceded registration. Startup
          -- parking and the sealed registry establish the initial quiet source.
          IRQ.Note (IRQ_State, True);
@@ -315,7 +318,7 @@ procedure GPIO_Main_Entry is
 begin
    --  A request may bring handles (IPC revision 2, S2): they arrive at
    --  the meeting, within what the receive takes (Take_Offered names them).
-   CuBit.Handles.IPC.Accept_Handles (1);
+   CuBit.Handles.IPC.Accept_Handles (4);
    declare Launcher : constant CuBit.Handles.IPC.Description := CuBit.Handles.IPC.Describe (Startup.Ready); begin
       if not Launcher.Current or else Launcher.Kind /= CuBit.Handles.ABI.Endpoint or else
          not Launcher.Held.Read or else not PID.Is_Process (PID.From_Word (Launcher.Object)) then

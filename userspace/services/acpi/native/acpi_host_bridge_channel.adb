@@ -1,15 +1,13 @@
 pragma Ada_2022;
 with System.Storage_Elements;
-with CuBit.Channel_Bells;
 with CuBit.Channel_Protocol;
-with CuBit.Memory_Grants;
 package body ACPI_Host_Bridge_Channel is
    package C renames CuBit.Channels;
    package CC renames CuBit.Channel_Contracts;
-   use type W.Word, P.Process_ID, GR.Reference, CC.Contract;
+   use type W.Word, P.Process_ID, MO.Memory, CC.Contract;
    use type C.Side, C.Open_Result, C.Signal_Result;
    use type S.Outcome, CuBit.Protocols.Wire_Size_Kind, CuBit.Protocols.Protocol_Version;
-   use type Interfaces.Unsigned_32, CuBit.Channel_Bells.Watch_Result;
+   use type Interfaces.Unsigned_32;
    use type CuBit.Protocols.Schema_Contract, M.Acceptance;
    use type CuBit.Control_Events.Event_Kind, RC.Token;
    Page_Bytes : constant Positive := RC.Page_Bytes;
@@ -29,13 +27,11 @@ package body ACPI_Host_Bridge_Channel is
    function Live (IO : Session) return Boolean is
      (IO.Bound and then not IO.View.Poisoned and then IO.Owner = CuBit.Messages.Own_Process
       and then IO.Channel.Active and then Own_Mapping (IO)
-      and then IO.Channel.Has_Peer and then IO.Channel.Own_Grant = IO.Own_Grant
-      and then IO.Channel.Peer_Grant = IO.Peer_Grant);
+      and then IO.Channel.Has_Peer and then IO.Channel.Own_Mem = IO.Own_Mem
+      and then IO.Channel.Peer_Mem = IO.Peer_Mem);
    procedure Capture_Region (IO : in out Session) is
    begin
-      if IO.Channel.Has_Own then IO.Region := Owned_Region; IO.Own_Grant := IO.Channel.Own_Grant;
-      elsif IO.Channel.Closed_Own_Present then
-         IO.Region := Owned_Region; IO.Own_Grant := IO.Channel.Closed_Own_Grant;
+      if IO.Channel.Has_Own then IO.Region := Owned_Region; IO.Own_Mem := IO.Channel.Own_Mem;
       else IO.Region := No_Region;
       end if;
    end Capture_Region;
@@ -49,6 +45,9 @@ package body ACPI_Host_Bridge_Channel is
       Info : S.Header; Items : W.Rows; Source : S.Bytes; Submitted : out Boolean) is
       Encoded : S.Report;
       Packet_Bytes, Pages : Natural;
+      Status : C.Open_Result;
+      Refusal : CuBit.Channel_Protocol.Open_Refusal;
+      Peer_Bytes : constant W.Word := W.Word (RC.Server_Pages * Page_Bytes);
    begin
       Submitted := False;
       if IO.Working then IO.View.Poisoned := True; return; end if;
@@ -62,8 +61,8 @@ package body ACPI_Host_Bridge_Channel is
         or else not CuBit.Handles.Valid (Endpoint) or else not CuBit.Protocols.Valid (Schema)
         or else Schema /= M.Element or else Schema.Version /= Protocol_Version or else Schema.Sizing /= CuBit.Protocols.Fixed_Size
         or else Schema.Wire_Size /= M.Message_Bytes or else Open_Token = 0 or else Data_Token = 0
-        or else Open_Token = Data_Token or else Open_Token = CuBit.Messages.NO_COMPLETION_TOKEN
-        or else Data_Token = CuBit.Messages.NO_COMPLETION_TOKEN
+        or else Open_Token = Data_Token or else Open_Token = W.Word'Last
+        or else Data_Token = W.Word'Last
         or else Deadline = 0 or else Deadline = CuBit.Messages.Wait_Forever or else Now >= Deadline
       then IO.Working := False; return; end if;
       if Source'Length > Maximum_Payload - S.Header_Bytes
@@ -82,11 +81,20 @@ package body ACPI_Host_Bridge_Channel is
             IO.View.Why := Invalid_Packet; IO.Working := False; return;
          end if;
          IO.View.Packet_Bytes := Packet_Bytes; IO.Region := Unknown_Region;
-         C.Begin_Open (Endpoint, IO.Contract, C.Producing, Open_Token, IO.Channel, Submitted, Connector);
-         Capture_Region (IO); IO.Pending_Open := Submitted;
-         if not Submitted then IO.View.Why := Open_Not_Submitted; IO.Working := False; return; end if;
-         IO.View.Stage := Opening; IO.View.Why := None;
-         if not Own_Mapping (IO) then
+         C.Open (Endpoint, IO.Contract, C.Producing, IO.Channel, Status, Refusal,
+                 Connector => Connector, Deadline => Deadline);
+         Capture_Region (IO);
+         if Status /= C.Opened then
+            IO.View.Stage := Setup_Refused;
+            IO.View.Why := (if Status = C.Refused then Open_Refused else Open_Failed);
+            IO.Working := False; return;
+         end if;
+         if not IO.Channel.Active or else not Own_Mapping (IO) or else not IO.Channel.Has_Peer
+           or else not Mapped (IO.Channel.Peer_Base, Peer_Bytes)
+           or else (if IO.Channel.Own_Base <= IO.Channel.Peer_Base then
+             IO.Channel.Peer_Base - IO.Channel.Own_Base < IO.Channel.Own_Bytes
+             else IO.Channel.Own_Base - IO.Channel.Peer_Base < Peer_Bytes)
+         then
             IO.View.Why := Mapping_Refused; IO.View.Poisoned := True; IO.Working := False; return;
          end if;
          declare
@@ -94,61 +102,15 @@ package body ACPI_Host_Bridge_Channel is
             Payload : S.Bytes (1 .. Packet_Bytes) with Import,
               Address => Address (IO.Channel.Own_Base + W.Word (RC.Client_Payload_At));
          begin Payload := Prepared; end;
+         IO.Peer_Mem := IO.Channel.Peer_Mem;
+         RC.Attach_Client (IO.Ring, Address (IO.Channel.Own_Base), Address (IO.Channel.Peer_Base));
+         IO.Watching := True; IO.Routed := False;
+         IO.Bound := True; IO.View.Stage := Ready; IO.View.Why := None;
+         Submitted := True;
       end;
       IO.Working := False;
    exception when others => IO.View.Why := Owner_Fault; IO.View.Poisoned := True; raise;
    end Begin_Open;
-   procedure Complete_Open (IO : in out Session; Item : CuBit.Messages.CompletionEntry;
-      Handled : out Boolean) is
-      Status : C.Open_Result;
-      Refusal : CuBit.Channel_Protocol.Open_Refusal;
-      Peer_Bytes : constant W.Word := W.Word (RC.Server_Pages * Page_Bytes);
-      Watched : CuBit.Channel_Bells.Watch_Result;
-   begin
-      Handled := False;
-      if IO.Working then IO.View.Poisoned := True; return; end if;
-      if not IO.Pending_Open or else IO.View.Poisoned then return; end if;
-      if IO.Owner /= CuBit.Messages.Own_Process or else not Item.valid
-        or else Item.token /= IO.View.Open_Token or else Item.from /= P.To_Word (IO.Peer)
-      then return; end if;
-      if Item.status not in CuBit.Messages.COMPLETION_OK
-        | CuBit.Messages.COMPLETION_TARGET_DIED | CuBit.Messages.COMPLETION_CANCELLED
-      then return; end if;
-      IO.Working := True; Handled := True;
-      IO.View.Completion_Status := Item.status;
-      if Item.status = CuBit.Messages.COMPLETION_OK then
-         C.Finish_Open (IO.Channel, Item.msg, Status, Refusal);
-      else
-         -- The kernel has removed this exact pending request. Its message
-         -- is not a peer acceptance and must never reach Finish_Open.
-         C.Close (IO.Channel);
-         Status := C.Failed;
-      end if;
-      IO.Pending_Open := False;
-      if (IO.Channel.Has_Own and then IO.Channel.Own_Grant /= IO.Own_Grant)
-        or else (IO.Channel.Closed_Own_Present and then IO.Channel.Closed_Own_Grant /= IO.Own_Grant)
-      then IO.View.Why := Mapping_Refused; IO.View.Poisoned := True; IO.Working := False; return; end if;
-      if Status /= C.Opened then
-         IO.View.Stage := Setup_Refused;
-         IO.View.Why :=
-           (if Item.status = CuBit.Messages.COMPLETION_TARGET_DIED then Open_Target_Died
-            elsif Item.status = CuBit.Messages.COMPLETION_CANCELLED then Open_Cancelled
-            elsif Status = C.Refused then Open_Refused else Open_Failed);
-         IO.Working := False; return;
-      end if;
-      if not IO.Channel.Active or else not Own_Mapping (IO) or else not IO.Channel.Has_Peer
-        or else not Mapped (IO.Channel.Peer_Base, Peer_Bytes)
-        or else (if IO.Channel.Own_Base <= IO.Channel.Peer_Base then
-          IO.Channel.Peer_Base - IO.Channel.Own_Base < IO.Channel.Own_Bytes
-          else IO.Channel.Own_Base - IO.Channel.Peer_Base < Peer_Bytes)
-      then IO.View.Why := Mapping_Refused; IO.View.Poisoned := True; IO.Working := False; return; end if;
-      IO.Peer_Grant := IO.Channel.Peer_Grant;
-      RC.Attach_Client (IO.Ring, Address (IO.Channel.Own_Base), Address (IO.Channel.Peer_Base));
-      CuBit.Channel_Bells.Watch (IO.Peer_Grant, Watched);
-      IO.Watching := True; IO.Routed := Watched = CuBit.Channel_Bells.Routed;
-      IO.Bound := True; IO.View.Stage := Ready; IO.Working := False;
-   exception when others => IO.View.Why := Owner_Fault; IO.View.Poisoned := True; raise;
-   end Complete_Open;
    procedure Publish (IO : in out Session; Now : W.Word; Submitted : out Boolean) is
       Ring_Peer : Boolean;
       Signalled : C.Signal_Result;
@@ -173,13 +135,11 @@ package body ACPI_Host_Bridge_Channel is
    end Publish;
    procedure Poll (IO : in out Session) is
       Item : RC.Queues.Completion;
-      Got, Woke : Boolean;
-      pragma Unreferenced (Woke);
+      Got : Boolean;
    begin
       if IO.Working then IO.View.Poisoned := True; return; end if;
       if not Live (IO) or else IO.View.Stage /= Awaiting_Receipt then return; end if;
       IO.Working := True;
-      Woke := CuBit.Channel_Bells.Take (IO.Peer_Grant, IO.Routed);
       RC.Reap (IO.Ring, Item, Got);
       if Got then
          if Item.Tag /= RC.Token (IO.View.Data_Token)
@@ -221,9 +181,7 @@ package body ACPI_Host_Bridge_Channel is
       if IO.View.Stage = Closed then return; end if;
       if Event.Kind in CuBit.Control_Events.Grant_Revoked | CuBit.Control_Events.Grant_Returned
         and then Event.Peer /= IO.Peer then return; end if;
-      Ends := C.Ended (IO.Channel, Event)
-        or else (IO.Channel.Has_Own and then Event.Kind = CuBit.Control_Events.Grant_Returned
-          and then Event.Slot = IO.Own_Grant.slot and then Event.Generation = IO.Own_Grant.generation);
+      Ends := C.Ended (IO.Channel, Event);
       if Ends then
          if not IO.View.Poisoned then IO.View.Why := Peer_Ended; end if;
          IO.View.Poisoned := True; IO.Bound := False;
@@ -242,19 +200,16 @@ package body ACPI_Host_Bridge_Channel is
       IO.Working := True;
       if RC.Client_Attached (IO.Ring) then
          if RC.Outstanding (IO.Ring) /= 0 then IO.Working := False; return; end if;
-         if IO.Watching then CuBit.Channel_Bells.Unwatch (IO.Peer_Grant); IO.Watching := False; end if;
+         IO.Watching := False;
          RC.Detach_Client (IO.Ring);
       end if;
       C.Close (IO.Channel); IO.Bound := False;
-      if IO.Region = Owned_Region and then
-        (not IO.Channel.Closed_Own_Present or else IO.Channel.Closed_Own_Grant /= IO.Own_Grant)
-      then IO.View.Why := Mapping_Refused; IO.View.Poisoned := True; IO.Working := False; return; end if;
+      IO.Own_Mem := MO.No_Memory; IO.Peer_Mem := MO.No_Memory;
       IO.View.Stage := Closed;
       IO.Working := False; Completed := True;
    exception when others => IO.View.Why := Owner_Fault; IO.View.Poisoned := True; raise;
    end Close;
    function Retired (IO : Session) return Boolean is
      (not IO.Working and then IO.View.Stage = Closed and then IO.Owner = CuBit.Messages.Own_Process
-      and then (IO.Region = No_Region or else
-        (IO.Region = Owned_Region and then CuBit.Memory_Grants.Retirement_Confirmed (IO.Own_Grant))));
+      and then IO.Region in No_Region | Owned_Region);
 end ACPI_Host_Bridge_Channel;

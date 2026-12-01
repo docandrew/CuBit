@@ -9,13 +9,13 @@
 pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
 
+with CuBit.Bootstrap_Client;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Launch_Arguments;
 with CuBit.Program_Descriptions;
 with CuBit.Outlet_Rings;
 with CuBit.Parameter_Sections;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
 with CuBit.Channel_Rings;
 with CuBit.Stream_Regions;
 with CuBit.Channel_Contracts;
@@ -30,6 +30,8 @@ package body CuBit.Streams is
    use type Rings.Index;
 
    package Channels renames CuBit.Channels;
+   package MO renames CuBit.Handles.Memory_Objects;
+   use type MO.ABI.Outcome;
    REPLY_OK  : constant Unsigned_32 := 16#F000#;
 
    ---------------------------------------------------------------------------
@@ -44,14 +46,13 @@ package body CuBit.Streams is
       id       : StreamId     := 0;
       pages    : Natural      := 0;      --  declared pages (Region_Pages of)
       baseAddr : Unsigned_64  := 0;      --  the region: control page, ring
+      mem      : MO.Memory    := MO.No_Memory;
       writer   : Rings.Producer;
       schema   : CuBit.Protocols.Schema_Contract :=
         CuBit.Protocols.NO_SCHEMA_CONTRACT;
       subs     : Subscriber_Array;
-      --  A ring a launcher lent (Open_Outlet): its grant, returned when
-      --  the launcher revokes it (Return_Revoked).
+      --  A ring a launcher lent (Open_Outlet): its CAP_MEMORY handle.
       lent     : Boolean := False;
-      lentGrant : CuBit.Memory_Grants.Grant_Reference := (slot => 0, generation => 1);
    end record;
 
    subtype StreamIndex is Natural range 0 .. MAX_STREAMS - 1;
@@ -120,10 +121,11 @@ package body CuBit.Streams is
             for K in CursorSlot loop
                if not streamTab (idx).subs (K).Active then
                   Channels.Accept_Shared
-                    (from, msg, Number_Of (idx, K), streamTab (idx).baseAddr,
+                    (from, msg, Number_Of (idx, K), streamTab (idx).mem,
+                     streamTab (idx).baseAddr,
                      SR.Ring_Pages (Declared (streamTab (idx).pages)),
                      streamTab (idx).subs (K), Answer);
-                  Ignore := reply (from, Answer);
+                  Ignore := Channels.Reply_Open (from, Answer);
                   return True;
                end if;
             end loop;
@@ -218,7 +220,9 @@ package body CuBit.Streams is
                             pages     : Natural;
                             entryType : TypeTag) is
       Region : constant Positive := SR.Region_Pages (Declared (pages));
-      ret : Unsigned_64;
+      Mem : MO.Memory;
+      Mapped : System.Address;
+      Ignore_Close : Boolean;
       idx : Integer := -1;
    begin
       for i in StreamIndex loop
@@ -230,15 +234,19 @@ package body CuBit.Streams is
       if idx < 0 then
          return;  -- no free slots
       end if;
-      --  A page more than the region: grants are whole pages, and the break
-      --  is not page aligned.
-      ret := syscall (SYSCALL_SBRK, Unsigned_64 (Region + 1) * SR.PAGE_BYTES);
-      if ret = Unsigned_64'Last then
+      if MO.Create (MO.Own_Process, Unsigned_64 (Region), Writable => True,
+                    Item => Mem, Grant => True) /= MO.ABI.Done
+      then
+         return;
+      end if;
+      if MO.Map (Mem, Writable => True, Address => Mapped) /= MO.ABI.Done
+        or else System."=" (Mapped, System.Null_Address)
+      then
+         Ignore_Close := MO.Close (Mem);
          return;
       end if;
       declare
-         base : constant Unsigned_64 :=
-           (ret + SR.PAGE_BYTES - 1) / SR.PAGE_BYTES * SR.PAGE_BYTES;
+         base : constant Unsigned_64 := Unsigned_64 (To_Integer (Mapped));
       begin
          Regions.Initialize (base, Unsigned_16 (entryType));
          streamTab (idx) := (
@@ -246,6 +254,7 @@ package body CuBit.Streams is
             id       => id,
             pages    => pages,
             baseAddr => base,
+            mem      => Mem,
             writer   => SR.New_Writer (SR.Ring_Bytes (Declared (pages))),
             schema   => CuBit.Protocols.NO_SCHEMA_CONTRACT,
             subs     => (others => <>),
@@ -281,6 +290,9 @@ package body CuBit.Streams is
       Launch_Length : Unsigned_64
       with Import, Convention => C,
            External_Name => "__cubit_launch_arguments_length";
+      Mapped_Address : Unsigned_64
+      with Import, Convention => C,
+           External_Name => "__cubit_launch_block_address";
       S : PD.Signature;
       Ring_Table : PR.Table;
       Accepted, Found, Rings_Valid : Boolean := False;
@@ -291,7 +303,7 @@ package body CuBit.Streams is
       end if;
       declare
          Item : constant LA.Block (1 .. Natural (Launch_Length))
-         with Import, Address => System'To_Address (LA.Block_Address);
+         with Import, Address => System'To_Address (Mapped_Address);
       begin
          if LA.Validate (Item) /= LA.Valid then
             return NO_STREAM;
@@ -349,28 +361,29 @@ package body CuBit.Streams is
          Ring : constant StreamId := StreamId (PD.Ring_Id (Index));
          Pages : constant Natural := S.Connectors (Index).Pages;
       begin
-         --  The launcher's ring, when it lent one.
+         --  The launcher's ring, when it lent one via the bootstrap meeting.
          if Rings_Valid then
             for E in 1 .. Ring_Table.Count loop
                if Ring_Table.Entries (E).Outlet = Index then
                   declare
-                     Mapped : System.Address;
-                     Ok : Boolean;
+                     Handle_Word : constant Unsigned_64 :=
+                       CuBit.Bootstrap_Client.Resolved_Handle (Ring_Table.Entries (E).Grant);
+                     Lent_Mem : constant MO.Memory :=
+                       (if Handle_Word /= 0 then MO.From_Word (Handle_Word) else MO.No_Memory);
+                     Mapped : System.Address := System.Null_Address;
                   begin
-                     CuBit.Memory_Grants.Acquire
-                       (CuBit.Grant_References.Decode (Ring_Table.Entries (E).Grant),
-                        From_Word (Ring_Table.Owner), 0,
-                        Regions.Region_Bytes (Pages),
-                        CuBit.Memory_Grants.Write_Access, Mapped, Ok);
-                     if Ok then
+                     if MO.Valid (Lent_Mem)
+                       and then MO.Page_Count_Of (Lent_Mem) >= Unsigned_64 (SR.Region_Pages (Declared (Pages)))
+                       and then MO.Map (Lent_Mem, Writable => True, Address => Mapped) = MO.ABI.Done
+                       and then System."/=" (Mapped, System.Null_Address)
+                     then
                         streamAdopt (Ring, Pages, Unsigned_64 (To_Integer (Mapped)));
                         declare
                            Adopted : constant Integer := findStream (Ring);
                         begin
                            if Adopted >= 0 then
+                              streamTab (Adopted).mem := Lent_Mem;
                               streamTab (Adopted).lent := True;
-                              streamTab (Adopted).lentGrant :=
-                                CuBit.Grant_References.Decode (Ring_Table.Entries (E).Grant);
                            end if;
                         end;
                         return Ring;
@@ -469,22 +482,8 @@ package body CuBit.Streams is
    end streamPrint;
 
    function Return_Revoked (Slot, Generation : Unsigned_64) return Boolean is
-      Returned : Boolean;
+      pragma Unreferenced (Slot, Generation);
    begin
-      for I in StreamIndex loop
-         declare
-            S : StreamState renames streamTab (I);
-         begin
-            if S.active and then S.lent
-              and then Unsigned_64 (S.lentGrant.slot) = Slot
-              and then Unsigned_64 (S.lentGrant.generation) = Generation
-            then
-               S.active := False;
-               CuBit.Memory_Grants.Return_Acquisition (S.lentGrant, Returned);
-               return True;
-            end if;
-         end;
-      end loop;
       return False;
    end Return_Revoked;
 
@@ -492,24 +491,21 @@ package body CuBit.Streams is
    --  Readers
    ---------------------------------------------------------------------------
 
-   procedure Subscribe_Begin
+   procedure Subscribe
      (Endpoint : CuBit.Handles.Endpoint; Stream : StreamId;
-      Element : CuBit.Protocols.Schema_Contract; Token : Unsigned_64;
-      Sub : out SubInfo; Submitted : out Boolean) is
-   begin
-      Channels.Begin_Open
-        (Endpoint, CuBit.Outlet_Channels.Offer (Element), Channels.Consuming, Token, Sub.Link,
-         Submitted, Connector => Unsigned_16 (Stream));
-   end Subscribe_Begin;
-
-   procedure Subscribe_Finish (Sub : in out SubInfo; Reply : Message; Subscribed : out Boolean) is
+      Element : CuBit.Protocols.Schema_Contract;
+      Sub : out SubInfo; Subscribed : out Boolean)
+   is
       use type Channels.Open_Result;
       Result : Channels.Open_Result;
       Ignore_Refusal : CuBit.Channel_Protocol.Open_Refusal;
    begin
-      Channels.Finish_Open (Sub.Link, Reply, Result, Ignore_Refusal);
+      Channels.Open
+        (Endpoint, CuBit.Outlet_Channels.Offer (Element), Channels.Consuming, Sub.Link,
+         Result, Ignore_Refusal, Connector => Unsigned_16 (Stream),
+         Deadline => CuBit.Messages.Deadline_After (2_000));
       Subscribed := Result = Channels.Opened;
-   end Subscribe_Finish;
+   end Subscribe;
 
    function streamRead (sub       : in out SubInfo;
                          buf       : System.Address;

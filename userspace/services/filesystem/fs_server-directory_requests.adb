@@ -40,9 +40,7 @@ package body Fs_Server.Directory_Requests is
       end if;
 
       if pathLen > 0 then
-         acquireClientMemory
-           (sender, msg.words (0), msg.words (2), pathLen,
-            CuBit.Memory_Grants.Read_Access, grantAddr, grantOk);
+         acquireClientMemory (sender, pathLen, False, grantAddr, grantOk);
          if not grantOk then
             sendReply (sender, REPLY_ACCESS_DENIED, 0);
             return;
@@ -53,7 +51,7 @@ package body Fs_Server.Directory_Requests is
          begin
             pathBuffer (1 .. Natural (pathLen)) := grantedPath;
          end;
-         returnClientMemory (msg.words (0), msg.words (2), returned);
+         returnClientMemory (returned);
          if not returned then
             sendReply (sender, REPLY_ERR, 0);
             return;
@@ -239,9 +237,7 @@ package body Fs_Server.Directory_Requests is
          return;
       end if;
 
-      acquireClientMemory
-        (sender, msg.words (2), msg.words (3), nameLength,
-         CuBit.Memory_Grants.Read_Access, address, ok);
+      acquireClientMemory (sender, nameLength, False, address, ok);
       if not ok then
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
@@ -252,7 +248,7 @@ package body Fs_Server.Directory_Requests is
       begin
          nameBuffer (name'Range) := name;
       end;
-      returnClientMemory (msg.words (2), msg.words (3), ok);
+      returnClientMemory (ok);
       if not ok then
          sendReply (sender, REPLY_ERR, 0);
          return;
@@ -525,14 +521,13 @@ package body Fs_Server.Directory_Requests is
          return;
       end if;
       acquireClientMemory
-        (sender, msg.words (1), msg.words (3), Unsigned_64 (DIRECTORY_PAGE_BYTES),
-         CuBit.Memory_Grants.Write_Access, grantAddr, grantOk);
+        (sender, Unsigned_64 (DIRECTORY_PAGE_BYTES), True, grantAddr, grantOk);
       if not grantOk then
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
       end if;
       readDirectoryInto (handle, grantAddr, True, label, listed, ended);
-      returnClientMemory (msg.words (1), msg.words (3), returned);
+      returnClientMemory (returned);
       if not returned then
          sendReply (sender, REPLY_ERR, 0);
          return;

@@ -1,4 +1,5 @@
 pragma Ada_2022;
+with CuBit.Handles.IPC;
 with CuBit.Messages;
 with CuBit.Driver_Readiness;
 package body HID_Native_Readiness is
@@ -18,6 +19,8 @@ package body HID_Native_Readiness is
       Message : M.Message := M.NULL_MESSAGE;
    begin
       Message.tag.label := CuBit.Driver_Readiness.Not_Present_Label;
-      Queued := M.capSubmit (Target, Message, M.NO_COMPLETION_TOKEN);
+      Queued := CuBit.Handles.IPC."="
+        (CuBit.Handles.IPC.Send_One_Way (Target, Message, Deadline => 0),
+         CuBit.Handles.IPC.Taken);
    end Decline_Without_Clock;
 end HID_Native_Readiness;

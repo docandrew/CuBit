@@ -2,7 +2,7 @@
 -- CuBit OS
 -- Copyright (C) 2026 Jon Andrew
 --
--- CALL, SEND and REPLY_RECV (IPC revision 2, S2).
+-- CALL (152), SEND (153) and REPLY_RECV (155) (IPC revision 2, E7b).
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -18,7 +18,7 @@ with Endpoint_ABI;
 with IPC_Labels;
 with Kernel_Object_Calls;
 with PerCPUData;
-with Process.IPC;
+with Process.Created_Endpoints;
 with Process.User_Memory;
 with Process_Capabilities;
 with Process_Identities;
@@ -30,35 +30,94 @@ with Transfer_Bundles;
 
 package body Syscall.Calls is
     use type System.Address;
+    use type Process.ProcessID;
     use type Process.MessageTag;
     use type Capabilities.CapabilityType;
+    use type Process.Recv_Outcome;
 
     package ABI renames Capability_ABI;
     package EP renames Endpoint_ABI;
+    package CE renames Process.Created_Endpoints;
 
     reterr : constant Unsigned_64 := Unsigned_64'Last;
 
     function tagToU64 is new Ada.Unchecked_Conversion
         (Process.MessageTag, Unsigned_64);
+    function u64ToTag is new Ada.Unchecked_Conversion
+        (Unsigned_64, Process.MessageTag);
 
-    function msDeadline (deadlineUs : Unsigned_64) return Unsigned_64 is
+    ---------------------------------------------------------------------------
+    -- Register-only Forever Call fastpath (OPT.2: zero user-memory access)
+    ---------------------------------------------------------------------------
+    procedure callRegisters (callerPID : Process.ProcessID;
+                             handle, tagWord, w0, w1, w2, w3 : Unsigned_64;
+                             retval : out Unsigned_64)
+    is
+        me       : constant Process.ThreadID := PerCPUData.getCurrentThread;
+        localMsg : constant Process.Message :=
+          (tag => u64ToTag (tagWord), authorityTag => 0, words => [w0, w1, w2, w3]);
+        replyMsg : Process.Message;
     begin
-        if deadlineUs = EP.Forever then
-            return Unsigned_64'Last;
-        elsif deadlineUs = EP.Now then
-            return 0;
+        if Boot_Timeline.Recording then
+            declare
+                Started : constant Unsigned_64 := Boot_Timeline.Now;
+                Target  : Unsigned_64 := Boot_Timeline_Layout.No_Identity;
+            begin
+                CE.Call_Plain_Fast (handle, localMsg, replyMsg);
+                if replyMsg.tag = Process.NULL_TAG
+                  and then Process.threadtab (me).callRefusal = 0
+                then
+                    declare
+                        Outcome : Kernel_Object_Calls.Outcome;
+                        use type Kernel_Object_Calls.Outcome;
+                    begin
+                        Kernel_Object_Calls.Call (callerPID, handle, localMsg, replyMsg, Outcome);
+                        if Outcome /= Kernel_Object_Calls.Answered then
+                            replyMsg := Process.NULL_MESSAGE;
+                        end if;
+                    end;
+                end if;
+                if Process.threadtab (me).callTarget /= Process.NO_PROCESS then
+                    Target := Process_Identities.To_Word
+                      (Process.identityOf (Process.threadtab (me).callTarget));
+                end if;
+                Boot_Timeline.Note_Wait
+                  (Slot    => Natural (callerPID),
+                   Waiter  => Process_Identities.To_Word (Process.identityOf (callerPID)),
+                   Kind    => Boot_Timeline_Layout.Call,
+                   Label   => localMsg.tag.label,
+                   Target  => Target,
+                   Started => Started);
+            end;
+        else
+            CE.Call_Plain_Fast (handle, localMsg, replyMsg);
+            if replyMsg.tag = Process.NULL_TAG
+              and then Process.threadtab (me).callRefusal = 0
+            then
+                declare
+                    Outcome : Kernel_Object_Calls.Outcome;
+                    use type Kernel_Object_Calls.Outcome;
+                begin
+                    Kernel_Object_Calls.Call (callerPID, handle, localMsg, replyMsg, Outcome);
+                    if Outcome /= Kernel_Object_Calls.Answered then
+                        replyMsg := Process.NULL_MESSAGE;
+                    end if;
+                end;
+            end if;
         end if;
-        -- The user monotonic clock is on msTicks' epoch (Time.Read_User_
-        -- Monotonic, CuBit.Monotonic): a microsecond U is millisecond U /
-        -- 1000, rounded up so a wait never ends before its deadline.
-        return deadlineUs / 1_000 + (if deadlineUs mod 1_000 = 0 then 0 else 1);
-    end msDeadline;
+        Process.threadtab (me).kernelStack.interruptFrame.rdi := replyMsg.authorityTag;
+        Process.threadtab (me).kernelStack.interruptFrame.rsi := replyMsg.words (0);
+        Process.threadtab (me).kernelStack.interruptFrame.rdx := replyMsg.words (1);
+        Process.threadtab (me).kernelStack.interruptFrame.r8  := replyMsg.words (2);
+        Process.threadtab (me).kernelStack.interruptFrame.r9  := replyMsg.words (3);
+        retval := tagToU64 (replyMsg.tag);
+    end callRegisters;
 
     ---------------------------------------------------------------------------
     -- A call without handles (the IPC fast path)
     ---------------------------------------------------------------------------
     procedure callPlain (callerPID : Process.ProcessID;
-                         arg0, arg1, deadlineMs : Unsigned_64;
+                         arg0, arg1, deadlineUs : Unsigned_64;
                          oneWay : Boolean;
                          retval : out Unsigned_64)
     is
@@ -67,9 +126,6 @@ package body Syscall.Calls is
         ok       : Boolean;
         me       : constant Process.ThreadID := PerCPUData.getCurrentThread;
     begin
-        -- arg1 is a user pointer: read and written through
-        -- Process.User_Memory, never dereferenced; the reply's destination
-        -- is checked before the call is made.
         if not Process.User_Memory.Message_Writable (callerPID, arg1) then
             retval := reterr;
             return;
@@ -83,23 +139,12 @@ package body Syscall.Calls is
             Recording : constant Boolean := Boot_Timeline.Recording;
             Started   : constant Unsigned_64 :=
               (if Recording then Boot_Timeline.Now else 0);
-            -- The callee as the capability named it when the call began.
-            Named     : constant Process_Capabilities.Found :=
-              (if Recording
-               then Syscall.Lookups.findOwn
-                      (callerPID, arg0, Capabilities.CAP_ENDPOINT, Capabilities.NO_RIGHTS)
-               else (OK => False, Why => ABI.Invalid_Handle));
-            Callee    : constant Unsigned_64 :=
-              (if Named.OK then Named.Cap.object.ref else 0);
-            Target    : constant Unsigned_64 :=
-              (if Recording and then Callee in 1 .. Unsigned_64 (Process.ProctabRange'Last)
-               then Process_Identities.To_Word (Process.identityOf (Process.ProcessID (Callee)))
-               else Boot_Timeline_Layout.No_Identity);
+            Target    : Unsigned_64 := Boot_Timeline_Layout.No_Identity;
         begin
-            replyTag := Process.IPC.capCall
-              (handle => arg0, msg => localMsg, deadlineMs => deadlineMs, oneWay => oneWay);
+            replyTag := CE.Call_Plain
+              (handle => arg0, msg => localMsg, deadlineUs => deadlineUs, oneWay => oneWay);
             -- The endpoint path refuses every handle that is not a live
-            -- endpoint, with no effect. Only then is it resolved as a
+            -- CAP_ENDPOINT, with no effect. Only then is it resolved as a
             -- kernel object (ABI-002): the endpoint fast path is unchanged.
             if replyTag = Process.NULL_TAG and then not oneWay
               and then Process.threadtab (me).callRefusal = 0
@@ -118,6 +163,10 @@ package body Syscall.Calls is
                 end;
             end if;
             if Recording then
+                if Process.threadtab (me).callTarget /= Process.NO_PROCESS then
+                    Target := Process_Identities.To_Word
+                      (Process.identityOf (Process.threadtab (me).callTarget));
+                end if;
                 Boot_Timeline.Note_Wait
                   (Slot    => Natural (callerPID),
                    Waiter  => Process_Identities.To_Word (Process.identityOf (callerPID)),
@@ -128,15 +177,17 @@ package body Syscall.Calls is
             end if;
         end;
         if oneWay then
-            Process.threadtab (me).replyMsg := Process.NULL_MESSAGE;
             retval := (if Unsigned_64 (replyTag.label) = EP.Taken then EP.Taken
                        elsif replyTag.label = IPC_Labels.REPLY_TIMEOUT then EP.Send_Timed_Out
                        else EP.Not_Delivered);
             return;
         end if;
-        Process.User_Memory.Write_Message
-          (callerPID, arg1, Process.threadtab (me).replyMsg, ok);
-        Process.threadtab (me).replyMsg := Process.NULL_MESSAGE;
+        if replyTag = Process.NULL_TAG then
+            Process.User_Memory.Write_Message (callerPID, arg1, Process.NULL_MESSAGE, ok);
+        else
+            Process.User_Memory.Write_Message
+              (callerPID, arg1, Process.threadtab (me).replyMsg, ok);
+        end if;
         retval := (if ok then tagToU64 (replyTag) else reterr);
     end callPlain;
 
@@ -144,7 +195,7 @@ package body Syscall.Calls is
     -- A call or Send carrying a Transfer_List (IPC-013 H1)
     ---------------------------------------------------------------------------
     procedure callListed_In (callerPID : Process.ProcessID;
-                             arg0, arg1, arg2, deadlineMs : Unsigned_64;
+                             arg0, arg1, arg2, deadlineUs : Unsigned_64;
                              oneWay : Boolean;
                              list   : in out Syscall.Handle_Lists.List;
                              retval : out Unsigned_64)
@@ -185,12 +236,22 @@ package body Syscall.Calls is
             callee : constant Process_Capabilities.Found :=
               Syscall.Lookups.findOwn
                 (callerPID, arg0, Capabilities.CAP_ENDPOINT, Capabilities.NO_RIGHTS);
+            claimTarget : Process.ProcessID := Process.NO_PROCESS;
         begin
-            -- No room for the claim: the call is not made (CAPACITY).
-            if callee.OK
-              and then callee.Cap.object.ref in 1 .. Unsigned_64 (Process.ProctabRange'Last)
-              and then not Syscall.Handle_Lists.Claim
-                             (callerPID, Process.ProcessID (callee.Cap.object.ref), list)
+            if callee.OK and then callee.Cap.object.ref /= 0 then
+                declare
+                    ownerGen : Capabilities.Generation;
+                    found    : Boolean;
+                begin
+                    CE.Resolve_Creator
+                      (callee.Cap.object.ref, callee.Cap.gen, claimTarget, ownerGen, found);
+                    if not found then
+                        claimTarget := Process.NO_PROCESS;
+                    end if;
+                end;
+            end if;
+            if claimTarget /= Process.NO_PROCESS
+              and then not Syscall.Handle_Lists.Claim (callerPID, claimTarget, list)
             then
                 Syscall.Handle_Lists.Write_Results
                   (callerPID, arg2, 0, [others => 0], 0,
@@ -198,10 +259,10 @@ package body Syscall.Calls is
                 return;
             end if;
         end;
-        replyTag := Process.IPC.capCallWithHandles
+        replyTag := CE.Call_Listed
           (handle     => arg0,
            msg        => localMsg,
-           deadlineMs => deadlineMs,
+           deadlineUs => deadlineUs,
            oneWay     => oneWay,
            entries    => list.Entries'Address,
            count      => list.Count,
@@ -225,23 +286,16 @@ package body Syscall.Calls is
             return;
         end if;
         if refusal /= 0 then
-            -- Refused before or at the meeting: every handle is where it
-            -- was.
             Syscall.Handle_Lists.Write_Results
               (callerPID, arg2, 0, words, refused, refusal, ABI.Not_Answered, written);
             return;
         end if;
         if not answered then
-            -- Not delivered: nothing moved, nothing arrived (review MC-3).
             Syscall.Handle_Lists.Write_Results
               (callerPID, arg2, 0, words, 0,
                ABI.Refusal_Word (ABI.Target_Gone), ABI.Not_Answered, written);
             return;
         end if;
-        -- Delivered: Refusal_Code says Not_Accepted when the call never met
-        -- its receiver (its deadline passed while it waited: its handles are
-        -- the caller's, under their words), 0 when they went or there were
-        -- none.
         Syscall.Handle_Lists.Write_Results
           (callerPID, arg2, replyCount, words, 0,
            (if met or else list.Count = 0 then 0
@@ -254,42 +308,42 @@ package body Syscall.Calls is
     end callListed_In;
 
     procedure callListed (callerPID : Process.ProcessID;
-                          arg0, arg1, arg2, deadlineMs : Unsigned_64;
+                          arg0, arg1, arg2, deadlineUs : Unsigned_64;
                           oneWay : Boolean;
                           retval : out Unsigned_64)
     is
         me   : constant Process.ThreadID := PerCPUData.getCurrentThread;
         page : System.Address;
     begin
-        Transfer_Bundles.Allocate (Process.proctab(callerPID).memoryAccount, page);
+        Transfer_Bundles.Allocate (Process.proctab (callerPID).memoryAccount, page);
         if page = System.Null_Address then
             retval := (if oneWay then EP.Not_Delivered else tagToU64 (Process.NULL_TAG));
             return;
         end if;
-        -- The thread holds the page while it is in the call: if its process
-        -- ends meanwhile, retireMailboxes returns it (review MC-2).
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.enterCriticalSection (Process.ipcLocks (me));
         Process.threadtab (me).callList := page;
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.exitCriticalSection (Process.ipcLocks (me));
         declare
             list : Syscall.Handle_Lists.List with Import, Address => page;
         begin
-            callListed_In (callerPID, arg0, arg1, arg2, deadlineMs, oneWay, list, retval);
+            callListed_In (callerPID, arg0, arg1, arg2, deadlineUs, oneWay, list, retval);
         end;
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.enterCriticalSection (Process.ipcLocks (me));
         Process.threadtab (me).callList := System.Null_Address;
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.exitCriticalSection (Process.ipcLocks (me));
         Transfer_Bundles.Release (page);
     end callListed;
 
     procedure handleCall (callerPID : Process.ProcessID;
-                          arg0, arg1, arg2, arg3 : Unsigned_64;
+                          arg0, arg1, arg2, arg3, arg4, arg5, arg6 : Unsigned_64;
                           retval : out Unsigned_64) is
     begin
-        if arg2 = 0 then
-            callPlain (callerPID, arg0, arg1, msDeadline (arg3), False, retval);
+        if arg2 = EP.Call_In_Registers then
+            callRegisters (callerPID, arg0, arg1, arg3, arg4, arg5, arg6, retval);
+        elsif arg2 = 0 then
+            callPlain (callerPID, arg0, arg1, arg3, False, retval);
         else
-            callListed (callerPID, arg0, arg1, arg2, msDeadline (arg3), False, retval);
+            callListed (callerPID, arg0, arg1, arg2, arg3, False, retval);
         end if;
     end handleCall;
 
@@ -298,52 +352,33 @@ package body Syscall.Calls is
                           retval : out Unsigned_64) is
     begin
         if arg2 = 0 then
-            callPlain (callerPID, arg0, arg1, msDeadline (arg3), True, retval);
+            callPlain (callerPID, arg0, arg1, arg3, True, retval);
         else
-            callListed (callerPID, arg0, arg1, arg2, msDeadline (arg3), True, retval);
+            callListed (callerPID, arg0, arg1, arg2, arg3, True, retval);
         end if;
     end handleSend;
 
     ---------------------------------------------------------------------------
-    -- REPLY_RECV
+    -- REPLY_RECV (155)
     ---------------------------------------------------------------------------
     function identityWord (pid : Process.ProcessID) return Unsigned_64 is
       (if pid = Process.NO_PROCESS then 0
        else Process_Identities.To_Word (Process.identityOf (pid)));
 
-    -- The current reply authority set aside as a handle (Save_Current).
-    -- The thread's reply slot is its process's mailbox lock's; the table
-    -- its table lock's.
-    procedure saveCurrent (callerPID : Process.ProcessID; retval : out Unsigned_64) is
-        me : constant Process.ThreadID := PerCPUData.getCurrentThread;
-    begin
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
-        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
-        if Process.threadtab (me).replyCap.capType /= Capabilities.CAP_REPLY then
-            retval := ABI.Refusal_Word (ABI.Invalid_Argument);
-        else
-            Process_Capabilities.Insert
-              (Process.proctab(callerPID).caps, Process.threadtab (me).replyCap, retval);
-            if ABI.Is_Handle_Word (retval) then
-                Process.threadtab (me).replyCap := Capabilities.NULL_CAPABILITY;
-            end if;
-        end if;
-        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
-    end saveCurrent;
-
-    -- A reply carrying a Transfer_List (in a page: a list is kilobytes).
+    -- A reply carrying a Transfer_List (in a page tracked by replyBundlePage,
+    -- E1 MEDIUM-1, so a kill mid-copy releases the page cleanly).
     procedure replyListed_In (callerPID : Process.ProcessID;
                               target, replyAt, listAt : Unsigned_64;
-                              saved  : Boolean;
+                              saved, sync : Boolean;
                               list   : in out Syscall.Handle_Lists.List;
                               retval : out Unsigned_64)
     is
+        me        : constant Process.ThreadID := PerCPUData.getCurrentThread;
         replyMsg  : Process.Message;
         refusal   : Unsigned_64;
-        refused   : Capability_Transfer.Handle_Count;
-        targetPID : Process.ProcessID;
-        targetTID : Process.ThreadID;
+        refused   : Capability_Transfer.Handle_Count := 0;
+        targetPID : Process.ProcessID := Process.NO_PROCESS;
+        targetTID : Process.ThreadID := Process.NO_THREAD;
         ok        : Boolean;
         written   : Boolean;
         found     : Process_Capabilities.Found;
@@ -364,32 +399,34 @@ package body Syscall.Calls is
             retval := refusal;
             return;
         end if;
-        -- Device memory given in the reply is a claim on the platform pool,
-        -- recorded before the handles move (Platform_Pool).
+        -- Device memory given in the reply is a claim on the platform pool.
         if saved then
             Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
-            found := Process_Capabilities.Find_Any (Process.proctab(callerPID).caps, target);
+            found := Process_Capabilities.Find_Any (Process.proctab (callerPID).caps, target);
             Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
-            Process.IPC.replyTargetOf
-              ((if found.OK then found.Cap else Capabilities.NULL_CAPABILITY),
-               targetPID, targetTID);
+            if found.OK then
+                CE.Reply_Target_Of (found.Cap, targetPID, targetTID);
+            end if;
         else
-            targetPID := Process.processOfIdentity (Process_Identities.From_Word (target));
+            Spinlocks.enterCriticalSection (Process.ipcLocks (me));
+            CE.Reply_Target_Of (Process.threadtab (me).replyCap, targetPID, targetTID);
+            Spinlocks.exitCriticalSection (Process.ipcLocks (me));
         end if;
-        if not Syscall.Handle_Lists.Claim (callerPID, targetPID, list) then
+        if targetPID /= Process.NO_PROCESS
+          and then not Syscall.Handle_Lists.Claim (callerPID, targetPID, list)
+        then
             retval := ABI.Refusal_Word (ABI.Table_Full);
             Syscall.Handle_Lists.Write_Results
               (callerPID, listAt, 0, [others => 0], 0, retval, ABI.Not_Answered, written);
             return;
         end if;
-        -- The kernel stamps the reply's authority tag (the first handle).
         replyMsg.authorityTag := 0;
         if saved then
-            retval := Process.IPC.replySavedWithHandles
-              (target, replyMsg, list.Entries, list.Count, refused);
+            CE.Reply_Saved_With_Handles
+              (callerPID, target, replyMsg, list.Entries, list.Count, sync, refused, retval);
         else
-            retval := Process.IPC.replyWithHandles
-              (targetPID, replyMsg, list.Entries, list.Count, refused);
+            CE.Reply_Current_With_Handles
+              (callerPID, replyMsg, list.Entries, list.Count, sync, refused, retval);
         end if;
         Syscall.Handle_Lists.Write_Results
           (callerPID, listAt, 0, [others => 0], refused,
@@ -399,48 +436,47 @@ package body Syscall.Calls is
 
     procedure replyListed (callerPID : Process.ProcessID;
                            target, replyAt, listAt : Unsigned_64;
-                           saved  : Boolean;
+                           saved, sync : Boolean;
                            retval : out Unsigned_64)
     is
+        me   : constant Process.ThreadID := PerCPUData.getCurrentThread;
         page : System.Address;
     begin
-        Transfer_Bundles.Allocate (Process.proctab(callerPID).memoryAccount, page);
+        Transfer_Bundles.Allocate (Process.proctab (callerPID).memoryAccount, page);
         if page = System.Null_Address then
             retval := ABI.Refusal_Word (ABI.Out_Of_Memory);
             return;
         end if;
+        Spinlocks.enterCriticalSection (Process.ipcLocks (me));
+        Process.threadtab (me).replyBundlePage := page;
+        Spinlocks.exitCriticalSection (Process.ipcLocks (me));
         declare
             list : Syscall.Handle_Lists.List with Import, Address => page;
         begin
-            replyListed_In (callerPID, target, replyAt, listAt, saved, list, retval);
+            replyListed_In (callerPID, target, replyAt, listAt, saved, sync, list, retval);
         end;
+        Spinlocks.enterCriticalSection (Process.ipcLocks (me));
+        Process.threadtab (me).replyBundlePage := System.Null_Address;
+        Spinlocks.exitCriticalSection (Process.ipcLocks (me));
         Transfer_Bundles.Release (page);
     end replyListed;
 
-    -- A receive that declares no capacity gives back what the thread holds
-    -- reserved (S2 review): a reservation is the thread's only while its
-    -- receives declare one. No lock when it holds none. (A call that takes
-    -- nothing back leaves it: a server that also calls down keeps the
-    -- reservation its receives use.)
     procedure releaseHeld is
         held : Boolean;
         why  : Unsigned_64;
     begin
         if Process.threadtab (PerCPUData.getCurrentThread).heldSlots > 0 then
-            Process.IPC.holdSlots (0, held, why);
+            CE.Hold_Slots (0, held, why);
         end if;
     end releaseHeld;
 
-    -- The receive's capacity: its list's Take_Capacity (0 without a list),
-    -- and the thread's receive page, allocated on its first receive that
-    -- takes handles and kept (charged to its process) until it exits.
     procedure receiveCapacity (callerPID : Process.ProcessID; listAt : Unsigned_64;
                                capacity : out Capability_Transfer.Handle_Count;
                                ok : out Boolean)
     is
-        me : constant Process.ThreadID := PerCPUData.getCurrentThread;
+        me     : constant Process.ThreadID := PerCPUData.getCurrentThread;
         header : aliased ABI.Transfer_Header := [others => 0];
-        page : System.Address;
+        page   : System.Address;
     begin
         capacity := 0;
         ok := True;
@@ -448,8 +484,6 @@ package body Syscall.Calls is
             releaseHeld;
             return;
         end if;
-        -- Only the header is read now; the results and words are written
-        -- through the checked copier when handles came (writeReceived).
         Process.User_Memory.Copy
           (callerPID, listAt, header'Address, ABI.Transfer_Header_Bytes, ok);
         if not ok or else header (ABI.Take_Capacity) > ABI.Max_Message_Handles
@@ -465,72 +499,53 @@ package body Syscall.Calls is
             return;
         end if;
         if Process.threadtab (me).recvPage = System.Null_Address then
-            Transfer_Bundles.Allocate (Process.proctab(callerPID).memoryAccount, page);
+            Transfer_Bundles.Allocate (Process.proctab (callerPID).memoryAccount, page);
             if page = System.Null_Address then
                 ok := False;
                 return;
             end if;
-            Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+            Spinlocks.enterCriticalSection (Process.ipcLocks (me));
             Process.threadtab (me).recvPage := page;
-            Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+            Spinlocks.exitCriticalSection (Process.ipcLocks (me));
         end if;
-        -- The slots its handles go into, set aside before it blocks (review
-        -- N4); nothing to do on a steady receive that declares the same.
-        -- When its table cannot set that many aside (its limit, its memory)
-        -- the receive still happens, taking what the thread already holds:
-        -- a call bringing more is refused to its sender (Not_Accepted), as
-        -- one past the declared capacity is, so a server short of room
-        -- keeps serving calls without handles.
         if capacity > 0 then
             declare
                 held : Boolean;
                 why  : Unsigned_64;
             begin
-                Process.IPC.holdSlots (capacity, held, why);
+                CE.Hold_Slots (capacity, held, why);
                 if not held then
-                    -- Stable: only meetings with this thread's receive
-                    -- change it, and it is not receiving yet.
                     capacity := Process.threadtab (me).heldSlots;
                 end if;
             end;
         end if;
     end receiveCapacity;
 
-    -- The handles a receive took: their words into its list (nothing is
-    -- written when none came: the caller zeroes Received_Count, and the
-    -- common receive costs no copy).
     procedure writeReceived (callerPID : Process.ProcessID; listAt : Unsigned_64;
                              count : Capability_Transfer.Handle_Count;
                              written : out Boolean) is
-        me : constant Process.ThreadID := PerCPUData.getCurrentThread;
+        me    : constant Process.ThreadID := PerCPUData.getCurrentThread;
         words : Capability_Transfer.Word_Array := [others => 0];
     begin
         written := True;
         if listAt = 0 or else count = 0 then
             return;
         end if;
-        if count > 0 then
-            declare
-                R : Transfer_Bundles.Reply_Page
-                  with Import, Address => Process.threadtab (me).recvPage;
-            begin
-                for K in 1 .. count loop
-                    words (K) := Process_Capabilities.Tables.To_Word (R.Handles (K));
-                end loop;
-            end;
-        end if;
+        declare
+            R : Transfer_Bundles.Reply_Page
+              with Import, Address => Process.threadtab (me).recvPage;
+        begin
+            for K in 1 .. count loop
+                words (K) := Process_Capabilities.Tables.To_Word (R.Handles (K));
+            end loop;
+        end;
         Syscall.Handle_Lists.Write_Results
           (callerPID, listAt, count, words, 0, 0, ABI.Not_Answered, written);
     end writeReceived;
 
-    -- A request was taken but could not be written to the receiver (its
-    -- message or its list; another thread unmapped the buffer after the
-    -- receive's check): the handles it brought are closed in the receiver's
-    -- table, so none is stranded there, and the sender is answered or the
-    -- loss recorded (Process.IPC.endUndelivered). S2 reviews.
     procedure undelivered (callerPID : Process.ProcessID; from : Process.ProcessID;
                            count : Capability_Transfer.Handle_Count) is
-        me : constant Process.ThreadID := PerCPUData.getCurrentThread;
+        me           : constant Process.ThreadID := PerCPUData.getCurrentThread;
         closedResult : Unsigned_64;
     begin
         if count > 0 then
@@ -544,123 +559,191 @@ package body Syscall.Calls is
                 end loop;
             end;
         end if;
-        Process.IPC.endUndelivered (from, Natural (count));
+        CE.End_Undelivered (from, Natural (count));
     end undelivered;
 
+    -- REPLY_RECV (155):
+    --   arg0: No_Reply (0) | Reply_Current (1) | Save_Current (2) | saved CAP_REPLY handle
+    --   arg1: reply message address (or 0)
+    --   arg2: reply Transfer_List address (or 0)
+    --   arg3: receive CAP_ENDPOINT_RECV handle word (or 0: no receive)
+    --   arg4: receive message address (or 0)
+    --   arg5: receive Transfer_List address (or 0)
+    --   arg6: deadline (Now, Forever, or absolute user monotonic microseconds)
     procedure handleReplyRecv (callerPID : Process.ProcessID;
                                arg0, arg1, arg2, arg3, arg4, arg5, arg6 : Unsigned_64;
                                retval : out Unsigned_64)
     is
-        me          : constant Process.ThreadID := PerCPUData.getCurrentThread;
-        listed      : Boolean;
-        saved       : constant Boolean := (arg6 and EP.Saved_Reply) /= 0;
-        serviceOnly : constant Boolean := (arg6 and EP.Requests_Only) /= 0;
-        deadlineMs  : constant Unsigned_64 := msDeadline (arg5);
-        receiving   : constant Boolean := arg3 /= 0;
-        replying    : constant Boolean := arg0 /= 0;
-        replyMsg    : Process.Message;
-        msg         : Process.Message;
-        from        : Process.ProcessID;
-        received    : Boolean;
-        count       : Capability_Transfer.Handle_Count := 0;
-        capacity    : Capability_Transfer.Handle_Count;
-        ok          : Boolean;
+        me         : constant Process.ThreadID := PerCPUData.getCurrentThread;
+        receiving  : constant Boolean := arg3 /= 0;
+        isSave     : constant Boolean := arg0 = EP.Save_Current;
+        isCurrent  : constant Boolean := arg0 = EP.Reply_Current;
+        isSaved    : constant Boolean := ABI.Is_Handle_Word (arg0);
+        replying   : constant Boolean := isCurrent or else isSaved;
+        listed     : Boolean;
+        replyMsg   : Process.Message;
+        msg        : Process.Message;
+        from       : Process.ProcessID;
+        outcome    : Process.Recv_Outcome;
+        count      : Capability_Transfer.Handle_Count := 0;
+        capacity   : Capability_Transfer.Handle_Count;
+        ok         : Boolean;
+        wakee      : Process.ThreadID := Process.NO_THREAD;
+        wakeeGen   : Capabilities.Generation := 0;
     begin
-        retval := Endpoint_ABI.Nothing;
-        if (arg6 and not Unsigned_64 (EP.Known_Flags)) /= 0
-          or else (serviceOnly and then arg5 /= EP.Now)
-        then
+        retval := EP.Nothing;
+        -- Register-only fastpath (OPT.2: zero user-memory access):
+        --   arg0 = Reply_Current_In_Registers (3) or No_Reply_In_Registers (4)
+        --   arg1 = recvHandle, arg2 = replyTag, arg3..arg6 = reply words(0..3)
+        if arg0 = EP.Reply_Current_In_Registers or else arg0 = EP.No_Reply_In_Registers then
+            if arg1 = 0 then
+                if arg0 = EP.Reply_Current_In_Registers then
+                    replyMsg :=
+                      (tag => u64ToTag (arg2), authorityTag => 0,
+                       words => [arg3, arg4, arg5, arg6]);
+                    CE.Reply_Current (callerPID, replyMsg, sync => False, retval => retval);
+                else
+                    retval := EP.Refused;
+                end if;
+                return;
+            end if;
+            if Process.threadtab (me).heldSlots > 0 then
+                releaseHeld;
+            end if;
+            if arg0 = EP.Reply_Current_In_Registers then
+                replyMsg :=
+                  (tag => u64ToTag (arg2), authorityTag => 0,
+                   words => [arg3, arg4, arg5, arg6]);
+                CE.Prepare_Reply_Current (callerPID, replyMsg, wakee, wakeeGen, retval);
+            end if;
+            CE.Receive_On_Endpoint
+              (recvHandle     => arg1,
+               deadlineUs     => EP.Forever,
+               capacity       => 0,
+               page           => System.Null_Address,
+               from           => from,
+               msg            => msg,
+               count          => count,
+               outcome        => outcome,
+               directWakee    => wakee,
+               directWakeeGen => wakeeGen);
+            case outcome is
+                when Process.Recv_Message =>
+                    Process.threadtab (me).kernelStack.interruptFrame.rdi := tagToU64 (msg.tag);
+                    Process.threadtab (me).kernelStack.interruptFrame.rsi := msg.authorityTag;
+                    Process.threadtab (me).kernelStack.interruptFrame.rdx := msg.words (0);
+                    Process.threadtab (me).kernelStack.interruptFrame.r8  := msg.words (1);
+                    Process.threadtab (me).kernelStack.interruptFrame.r9  := msg.words (2);
+                    Process.threadtab (me).kernelStack.interruptFrame.r10 := msg.words (3);
+                    retval := identityWord (from);
+                when Process.Recv_Notification =>
+                    retval := EP.Notification_Woken;
+                when Process.Recv_Timed_Out =>
+                    retval := EP.Nothing;
+                when Process.Recv_Ended =>
+                    retval := EP.Endpoint_Ended;
+                when Process.Recv_Refused | Process.Recv_Pending =>
+                    retval := EP.Refused;
+            end case;
+            return;
+        end if;
+
+        -- Validate arg0: must be 0 (No_Reply), 1 (Reply_Current), 2 (Save_Current),
+        -- or a valid handle word (top 32 generation bits nonzero).
+        if arg0 /= EP.No_Reply and then not isSave and then not replying then
             retval := EP.Refused;
             return;
         end if;
-        if (arg6 and EP.Save_Current) /= 0 then
-            if replying or else receiving then
+        if isSave then
+            if receiving then
                 retval := EP.Refused;
             else
-                saveCurrent (callerPID, retval);
+                CE.Save_Current (callerPID, retval);
             end if;
             return;
         end if;
-        -- Everything a receive writes is checked before anything is
-        -- consumed: a request is taken only when it can be delivered.
+
+        -- Validate receive destination BEFORE consuming anything or replying.
         if receiving then
-            if not Process.User_Memory.Message_Writable (callerPID, arg3) then
+            if not Process.User_Memory.Message_Writable (callerPID, arg4) then
                 retval := EP.Refused;
                 return;
             end if;
-            receiveCapacity (callerPID, arg4, capacity, ok);
-            if not ok then
-                retval := EP.Refused;
-                return;
+            if arg5 = 0 and then Process.threadtab (me).heldSlots = 0 then
+                capacity := 0;
+            else
+                receiveCapacity (callerPID, arg5, capacity, ok);
+                if not ok then
+                    retval := EP.Refused;
+                    return;
+                end if;
             end if;
         else
             capacity := 0;
         end if;
 
-        -- The reply.
+        -- Phase 1: Reply (if requested). Passing sync => receiving enables
+        -- zero-scan directSwitch via yieldToSyncWakee when entering receive!
         if replying then
             if arg2 /= 0 then
-                replyListed (callerPID, arg0, arg1, arg2, saved, retval);
+                replyListed (callerPID, arg0, arg1, arg2,
+                             saved => isSaved, sync => receiving, retval => retval);
             else
                 Process.User_Memory.Read_Message (callerPID, arg1, replyMsg, ok);
                 if not ok then
                     retval := EP.Refused;
                     return;
                 end if;
-                if saved then
-                    retval := Process.IPC.replyCap (handle => arg0, msg => replyMsg);
-                elsif receiving and then not serviceOnly and then deadlineMs = Unsigned_64'Last
-                then
-                    -- The fused reply and receive (IPC-003's direct switch).
-                    Process.IPC.replyWait
-                      (replyTo  => Process.processOfIdentity (Process_Identities.From_Word (arg0)),
-                       replyMsg => replyMsg, capacity => capacity,
-                       page     => Process.threadtab (me).recvPage,
-                       from => from, msg => msg, count => count, received => received);
-                    Process.User_Memory.Write_Message (callerPID, arg3, msg, ok);
-                    if received then
-                        writeReceived (callerPID, arg4, count, listed);
-                        ok := ok and then listed;
-                        if not ok then
-                            undelivered (callerPID, from, count);
-                        end if;
-                    end if;
-                    retval := (if not received then Endpoint_ABI.Nothing
-                               elsif ok then identityWord (from) else EP.Refused);
-                    return;
+                if isSaved then
+                    CE.Reply_Saved (callerPID, arg0, replyMsg,
+                                    sync => receiving, retval => retval);
+                elsif receiving then
+                    CE.Prepare_Reply_Current
+                      (callerPID, replyMsg, wakee, wakeeGen, retval);
                 else
-                    retval := Process.IPC.reply
-                      (replyTo => Process.processOfIdentity (Process_Identities.From_Word (arg0)),
-                       msg     => replyMsg);
+                    CE.Reply_Current (callerPID, replyMsg,
+                                      sync => False, retval => retval);
                 end if;
             end if;
         end if;
+
         if not receiving then
             return;
         end if;
 
-        -- The receive.
-        Process.IPC.receiveRequest
-          (serviceOnly => serviceOnly, deadlineMs => deadlineMs, capacity => capacity,
-           page => Process.threadtab (me).recvPage,
-           from => from, msg => msg, received => received, count => count);
-        if received then
-            Process.User_Memory.Write_Message (callerPID, arg3, msg, ok);
-            writeReceived (callerPID, arg4, count, listed);
-            ok := ok and then listed;
-            if not ok then
-                -- Taken, but the buffer (message or list) went after the
-                -- check above: nothing stranded, nothing silent (S2 reviews).
-                undelivered (callerPID, from, count);
-            end if;
-            retval := (if ok then identityWord (from) else EP.Refused);
-        else
-            -- Nothing came: the request is the null message (the runtime
-            -- does not clear it first, so a receive stays a bare call).
-            Process.User_Memory.Write_Message (callerPID, arg3, Process.NULL_MESSAGE, ok);
-            writeReceived (callerPID, arg4, 0, listed);
-            retval := Endpoint_ABI.Nothing;
-        end if;
+        -- Phase 2: Receive on CAP_ENDPOINT_RECV handle arg3.
+        CE.Receive_On_Endpoint
+          (recvHandle     => arg3,
+           deadlineUs     => arg6,
+           capacity       => capacity,
+           page           => Process.threadtab (me).recvPage,
+           from           => from,
+           msg            => msg,
+           count          => count,
+           outcome        => outcome,
+           directWakee    => wakee,
+           directWakeeGen => wakeeGen);
+
+        case outcome is
+            when Process.Recv_Message =>
+                Process.User_Memory.Write_Message (callerPID, arg4, msg, ok);
+                writeReceived (callerPID, arg5, count, listed);
+                ok := ok and then listed;
+                if not ok then
+                    undelivered (callerPID, from, count);
+                end if;
+                retval := (if ok then identityWord (from) else EP.Refused);
+            when Process.Recv_Notification =>
+                retval := EP.Notification_Woken;
+            when Process.Recv_Timed_Out =>
+                Process.User_Memory.Write_Message (callerPID, arg4, Process.NULL_MESSAGE, ok);
+                writeReceived (callerPID, arg5, 0, listed);
+                retval := EP.Nothing;
+            when Process.Recv_Ended =>
+                retval := EP.Endpoint_Ended;
+            when Process.Recv_Refused | Process.Recv_Pending =>
+                retval := EP.Refused;
+        end case;
     end handleReplyRecv;
 
 end Syscall.Calls;

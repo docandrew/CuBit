@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Desktop_Protocol;
-with CuBit.Grant_References;
 with CuBit.Present_Timing;
 
 --  Compositor -> scanout service. Reuse the desktop's bounded BGRA layout
@@ -56,8 +55,8 @@ package CuBit.Display_Protocol with SPARK_Mode, Pure is
    function Valid_Open_Session (Wire : Wire_Message) return Boolean is
      (Wire = Encode_Open_Session);
    type Attachment_Request is record
-      Grant : CuBit.Grant_References.Reference;
-      Layout : Buffer_Layout;
+      Buffer_Id : Unsigned_64 := 0;
+      Layout    : Buffer_Layout;
    end record;
    type Attachment_Decoding (Valid : Boolean := False) is record
       case Valid is

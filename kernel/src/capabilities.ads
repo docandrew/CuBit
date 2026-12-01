@@ -12,8 +12,8 @@
 --
 -- This is a spec-only package; all operations are expression functions. A
 -- process's table of capabilities is Process_Capabilities (CAP-002: handles
--- with kernel-chosen slots and generations); what may be copied between
--- tables is Capability_Install.
+-- with kernel-chosen slots and generations); what may be derived or moved
+-- is Capability_Derivation and Capability_Transfer.
 --
 -- No dependency on Process — Process will `with Capabilities`, not the
 -- reverse.
@@ -40,7 +40,6 @@ is
         CAP_DEVICE_MEM,     -- Device memory (framebuffer, MMIO)
         CAP_REPLY,          -- One-use reply capability (kernel-minted)
         CAP_RESOURCE,       -- Resource quota (memory/CPU limits)
-        CAP_CSPACE,         -- Capability-table administration
         CAP_SCHEDULING,     -- May reserve real-time CPU (docs/scheduler.md)
         CAP_HARDWARE_GROUP, -- Kernel catalog group; no raw-address authority
         CAP_HARDWARE_REGISTER, -- Kernel catalog member; fixed admitted operation
@@ -123,7 +122,7 @@ is
     -- FACS page, PCI segment 0 bus 0's ECAM slice (read-only, uncached), or
     -- table-named firmware data (read-write, uncached). Set only on the
     -- kernel's firmware-memory roots, never by a derivation
-    -- (Capability_Install tags only untagged endpoints and notifications).
+    -- (Capability_Derivation tags only untagged endpoints and notifications).
     FIRMWARE_NVS_TAG        : constant Authority_Tag := 16#4657_4D45_4D00_0001#;
     FIRMWARE_CONTROL_TAG    : constant Authority_Tag := 16#4657_4D45_4D00_0002#;
     FIRMWARE_PCI_CONFIG_TAG : constant Authority_Tag := 16#4657_4D45_4D00_0004#;

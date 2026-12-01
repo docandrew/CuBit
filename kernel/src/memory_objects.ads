@@ -289,6 +289,49 @@ package Memory_Objects with SPARK_Mode is
                              O = (O'Old with delta Creator_Live => False));
 
     ---------------------------------------------------------------------------
+    -- Creator-exit deferred-accounting invariant (MO-9)
+    ---------------------------------------------------------------------------
+    -- Distinct role types prevent mixing up an object's billed Creator, an
+    -- exiting process whose deferred flag is being computed, and a mapping's
+    -- Holder_Id.
+    type Creator_Id is range 0 .. 255;
+    type Exiting_Id is range 0 .. 255;
+    No_Creator_Id : constant Creator_Id := 0;
+    No_Exiting_Id : constant Exiting_Id := 0;
+    subtype Valid_Exiting_Id is Exiting_Id range 1 .. Exiting_Id'Last;
+
+    type Freeing_Mode is (Not_Freeing, Sync_Freeing, Async_Reaper);
+
+    function Creator_Matches (Creator : Creator_Id; Exiting : Valid_Exiting_Id) return Boolean is
+      (Creator /= No_Creator_Id and then Natural (Creator) = Natural (Exiting));
+
+    -- MO-9: an object billed to Exiting keeps Exiting's memory account charged
+    -- past Release_Held whenever it transitions to Freeing asynchronously
+    -- (Async_Reaper) OR stays not Released.
+    function Accounting_Deferred
+      (O       : Object;
+       Creator : Creator_Id;
+       Exiting : Valid_Exiting_Id;
+       Mode    : Freeing_Mode) return Boolean is
+      (Creator_Matches (Creator, Exiting)
+       and then (Mode = Async_Reaper or else not O.Released));
+
+    procedure Note_Exit_Accounting
+      (O        : Object;
+       Creator  : Creator_Id;
+       Exiting  : Valid_Exiting_Id;
+       Mode     : Freeing_Mode;
+       Deferred : in out Boolean)
+    with Pre  => Valid (O)
+                 and then (if Mode = Sync_Freeing then O.Released),
+         Post => Deferred =
+                   (Deferred'Old
+                    or else Accounting_Deferred (O, Creator, Exiting, Mode))
+                 and then (if Creator_Matches (Creator, Exiting)
+                             and then (Mode = Async_Reaper or else not O.Released)
+                           then Deferred);
+
+    ---------------------------------------------------------------------------
     -- Revoke and Seal
     ---------------------------------------------------------------------------
     type Revoke_Result is (Revoked, Stale, Rights_Refused, Epoch_Exhausted);
@@ -403,8 +446,11 @@ package Memory_Objects with SPARK_Mode is
     function Attached (M : Mapping) return Boolean is
       (M.Phase in Installing | Live_Mapping | Retiring);
 
+    -- An Installing or Live mapping has had no Unmap and no Close: those
+    -- make it Retiring (Detach), so it is never Live with a pass set.
     function Mapping_Valid (M : Mapping) return Boolean is
-      ((if M.Marked then Attached (M)) and then (if M.Detached then M.Phase /= Swapped));
+      ((if M.Marked then Attached (M)) and then (if M.Detached then M.Phase /= Swapped)
+       and then (if M.Detached then M.Phase not in Installing | Live_Mapping));
 
     type Map_Result is
       (Mapped, Stale, Rights_Refused, Sealed_Refused, Not_Sealed, Already_Mapped);
@@ -480,16 +526,18 @@ package Memory_Objects with SPARK_Mode is
          Post => Mapping_Valid (M) and then M = (M'Old with delta Gen => O.Gen);
 
     -- Unmap, or a Close of the mapped capability: the mapping retires (an
-    -- unmap pass); a closed one is Detached and its closer runs the pass.
+    -- unmap pass), Installing or Live alike, so Map_Done never makes it Live
+    -- again (S3A-PATH2.md revision c, F9); a closed one is Detached and its
+    -- closer runs the pass.
     procedure Detach (M : in out Mapping; Closed : Boolean)
     with Pre  => Mapping_Valid (M),
          Post => Mapping_Valid (M)
                  and then (if Attached (M'Old) then
                              M = (M'Old with delta
-                                    Phase => (if M'Old.Phase = Live_Mapping then Retiring
-                                              else M'Old.Phase),
+                                    Phase => Retiring,
                                     Detached => M'Old.Detached or else Closed)
-                           else M = M'Old);
+                           else M = M'Old)
+                 and then M.Phase not in Installing | Live_Mapping;
 
     ---------------------------------------------------------------------------
     -- Mappings: the address-space view (the holder's address-space lock)

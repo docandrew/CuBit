@@ -190,7 +190,11 @@ package CuBit.Launch_Handles with Pure, SPARK_Mode is
 
    --  procmgr's notice to the requester that a child it launched ended:
    --  words as CuBit.Child_Exits (identity, kind, code), tag Notice_Tag.
-   Exit_Notice_Label : constant Unsigned_32 := CuBit.Child_Exits.Notice_Label;
+   --  IPC revision 2, E4: delivered by waking the requester's registered
+   --  notification (Bind_Notice_Wake_Op) and popping via Take_Exit_Notice_Op.
+   Exit_Notice_Label   : constant Unsigned_32 := CuBit.Child_Exits.Notice_Label;
+   Bind_Notice_Wake_Op : constant Unsigned_32 := 16#011F#;
+   Take_Exit_Notice_Op : constant Unsigned_32 := 16#0120#;
 
    ---------------------------------------------------------------------------
    --  Replies

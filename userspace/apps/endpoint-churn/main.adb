@@ -28,9 +28,10 @@ procedure Main is
    --  More creates than the id space holds (Endpoint_ABI.Max_Endpoint_Id),
    --  so a leaked id would show as a refused create.
    Cycles : constant := 5_000;
-   --  Rights held at the end, and closing threads: together the quota.
+   --  Rights held at the end, closing threads, plus 1 own endpoint from SPAWN:
+   --  together the per-process quota (16).
    Churners : constant := 3;
-   Held_At_End : constant := EP.ABI.Per_Process_Endpoints - Churners;
+   Held_At_End : constant := EP.ABI.Per_Process_Endpoints - 1 - Churners;
    --  How long the closing threads run before the process ends.
    Churn_Ms : constant := 200;
 

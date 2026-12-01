@@ -88,7 +88,9 @@ package body Fair_Threads is
          Msg.tag := (label => OP_BENCH_SLOW_ECHO, length => 1, protocol => 0, ipc => <>,
                      reserved => 0);
          Msg.words (0) := Value;
-         if capSubmit (Startup.Ipc_Test, Msg, NO_COMPLETION_TOKEN) then
+         if CuBit.Handles.IPC.Send_One_Way (Startup.Ipc_Test, Msg, Deadline => 0) =
+           CuBit.Handles.IPC.Taken
+         then
             Streamed := Streamed + 1;
          end if;
       end loop;

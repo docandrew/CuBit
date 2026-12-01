@@ -10,6 +10,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 with Startup;
 
@@ -57,6 +58,7 @@ procedure Main is
 
    First : Message := NULL_MESSAGE;
 begin
+   CuBit.Console_Route.Route_To (Startup.Logstore);
    debugPrint ("acpi-metrics-check: starting" & LF);
    for Attempt in 1 .. Attempts loop
       First := Read;

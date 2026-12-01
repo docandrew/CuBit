@@ -7,8 +7,8 @@
 --  CuBit.Handles hierarchy sees handle words or these call numbers.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with System;
 with Endpoint_ABI;
-with Wait_ABI;
 with Notification_ABI;
 
 private package CuBit.Handles.Kernel is
@@ -16,38 +16,9 @@ private package CuBit.Handles.Kernel is
    --  Call numbers of every system call that takes or returns a handle
    --  (kernel Syscall.SyscallNumber). Nothing outside this hierarchy names
    --  them: a program reaches them only through typed handles.
-   Kill                        : constant Unsigned_64 := 7;
-   Send_Event                  : constant Unsigned_64 := 19;
-   Map_Framebuffer             : constant Unsigned_64 := 29;
-   In_8                        : constant Unsigned_64 := 30;
-   Out_8                       : constant Unsigned_64 := 31;
-   In_16                       : constant Unsigned_64 := 32;
-   Out_16                      : constant Unsigned_64 := 33;
-   In_32                       : constant Unsigned_64 := 36;
-   Out_32                      : constant Unsigned_64 := 37;
-   Submit_Via_Endpoint         : constant Unsigned_64 := 42;
-   Spawn                       : constant Unsigned_64 := 60;
-   Map_Device                  : constant Unsigned_64 := 70;
-   Resume                      : constant Unsigned_64 := 73;
-   Allocate_DMA                : constant Unsigned_64 := 74;
-   Enable_IRQ                  : constant Unsigned_64 := 75;
-   Map_Into                    : constant Unsigned_64 := 76;
+   --  60 (Spawn), 70 (Map_Device), 74 (Allocate_DMA), 76 (Map_Into) removed in S4b.4.
    Set_Latency_Contract        : constant Unsigned_64 := 81;
-   Inspect                     : constant Unsigned_64 := 84;
-   Create_Grant_Via_Capability : constant Unsigned_64 := 106;
-   Acquire_Grant_Via_Capability : constant Unsigned_64 := 112;
-   Derive_Grant_Via_Capability : constant Unsigned_64 := 122;
-   Install_Launch_Arguments    : constant Unsigned_64 := 126;
-   Send_Control                : constant Unsigned_64 := 127;
-   Allocate_Device_Vectors     : constant Unsigned_64 := 130;
-   Release_Device_Vectors      : constant Unsigned_64 := 131;
-   Read_Device_Vector          : constant Unsigned_64 := 132;
    Close_Handle                : constant Unsigned_64 := 137;
-   Install_Capability          : constant Unsigned_64 := 138;
-   --  Handles in messages (IPC-013 H1, Capability_ABI.Transfer_List).
-   --  The one wait (Wait_ABI): taking a call's handles is its Offered form.
-   Wait                        : constant Unsigned_64 := Wait_ABI.System_Call_Number;
-   Derive_Capability           : constant Unsigned_64 := 143;
    --  IPC revision 2 (Notification_ABI): Wait on one object, Wake it.
    Wait_One                    : constant Unsigned_64 := Notification_ABI.Wait_System_Call;
    Wake                        : constant Unsigned_64 := Notification_ABI.Wake_System_Call;
@@ -55,7 +26,6 @@ private package CuBit.Handles.Kernel is
    Call_Endpoint               : constant Unsigned_64 := Endpoint_ABI.Call_Number;
    Send_Endpoint               : constant Unsigned_64 := Endpoint_ABI.Send_Number;
    Reply_Recv                  : constant Unsigned_64 := Endpoint_ABI.Reply_Recv_Number;
-   Register_Driver             : constant Unsigned_64 := 2000;
 
    --  One system call with up to seven arguments (the seventh in R12, as
    --  the kernel's entry takes it).
@@ -63,11 +33,22 @@ private package CuBit.Handles.Kernel is
      (Number : Unsigned_64;
       A0, A1, A2, A3, A4, A5, A6 : Unsigned_64 := 0) return Unsigned_64;
 
+   --  Register-only Forever Call fastpath (OPT.2: zero kernel user-memory
+   --  access, pure GP moves so caller XMM registers are untouched).
+   function Call_Registers
+     (Handle   : Unsigned_64;
+      Msg_Addr : System.Address) return Unsigned_64;
+
+   --  Register-only Forever ReplyRecv fastpath (OPT.2: pure GP moves so
+   --  caller XMM registers are untouched).
+   function Reply_Recv_Registers
+     (Mode, Recv_EP     : Unsigned_64;
+      Answer_At, Msg_At : System.Address) return Unsigned_64;
+
    --  Handle words (the parent's private part, for the glue).
    function Word (Item : Endpoint) return Unsigned_64 is (Item.Word);
    function Word (Item : Reply) return Unsigned_64 is (Item.Word);
    function Word (Item : Process) return Unsigned_64 is (Item.Word);
-   function Word (Item : Cspace) return Unsigned_64 is (Item.Word);
    function Word (Item : Device_Memory) return Unsigned_64 is (Item.Word);
    function Word (Item : IO_Ports) return Unsigned_64 is (Item.Word);
    function Word (Item : Interrupt) return Unsigned_64 is (Item.Word);
@@ -86,7 +67,6 @@ private package CuBit.Handles.Kernel is
    function To_Endpoint (W : Unsigned_64) return Endpoint is ((Word => W));
    function To_Reply (W : Unsigned_64) return Reply is ((Word => W));
    function To_Process (W : Unsigned_64) return Process is ((Word => W));
-   function To_Cspace (W : Unsigned_64) return Cspace is ((Word => W));
    function To_Device_Memory (W : Unsigned_64) return Device_Memory is ((Word => W));
    function To_IO_Ports (W : Unsigned_64) return IO_Ports is ((Word => W));
    function To_Interrupt (W : Unsigned_64) return Interrupt is ((Word => W));

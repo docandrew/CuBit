@@ -12,7 +12,9 @@ project Objects is
       "memory_objects.ads", "memory_objects.adb",
       "memory_objects-in_place.ads", "memory_objects-in_place.adb",
       "capability_tables.ads", "capability_tables.adb", "fake_pages.ads", "fake_pages.adb",
-      "test_memory_tables.ads", "test_in_place.ads");
+      "test_memory_tables.ads", "test_in_place.ads",
+      "memory_object_windows.ads", "grant_windows.ads", "grant_windows.adb",
+      "memory_object_abi.ads");
    for Object_Dir use external ("OBJECTS_OBJ", "build");
    for Exec_Dir use external ("OBJECTS_OBJ", "build");
    for Main use ("main.adb");

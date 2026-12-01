@@ -51,40 +51,14 @@ typedef long                ssize_t;
  * Syscall Numbers
  *---------------------------------------------------------------------------*/
 #define SYSCALL_EXIT            0
-#define SYSCALL_KILL            7
-#define SYSCALL_SBRK            8
-#define SYSCALL_WRITE           12
+/* SYSCALL_SBRK (8) removed in S4b.2; SYSCALL_WRITE (12) removed in S4b.3. */
 
-/* Events (until IPC revision 2's S3) */
-#define SYSCALL_SEND_EVENT      19
-
-/* Waiting: the one WAIT call (ABI-002 slice 2, shared/capabilities/
- * wait_abi.ads): the event poll, completions, sleep, futex wait and the
- * readiness wait. Its Sources bits, forms and results are Wait_ABI's.
- * Requests are received with REPLY_RECV (below). */
-#define SYSCALL_WAIT            149
-#define CUBIT_WAIT_REQUESTS     (1u << 0)
-#define CUBIT_WAIT_EVENTS       (1u << 1)
-#define CUBIT_WAIT_COMPLETIONS  (1u << 2)
-#define CUBIT_WAIT_FUTEX_WORD   (1u << 3)
-#define CUBIT_WAIT_TIMER        (1u << 5)
-#define CUBIT_WAIT_READINESS_ONLY (1u << 8)
+/* Waiting: WAIT_ONE (150) / WAKE (151) (Notification_ABI). */
 #define CUBIT_WAIT_NOW          0u
 #define CUBIT_WAIT_NOTHING      UINT64_MAX
 
 /* Time */
 #define SYSCALL_YIELD           118
-
-/* Framebuffer */
-#define SYSCALL_MAPFB           29
-
-/* Port I/O (for userspace drivers) */
-#define SYSCALL_INP8            30
-#define SYSCALL_OUTP8           31
-#define SYSCALL_INP16           32
-#define SYSCALL_OUTP16          33
-#define SYSCALL_INP32           36
-#define SYSCALL_OUTP32          37
 
 /* The meetings at an endpoint (IPC revision 2, S2; shared/capabilities/
  * endpoint_abi.ads). CALL: a0 the handle, a1 the message, a2 a
@@ -94,10 +68,10 @@ typedef long                ssize_t;
  * the flags (CUBIT_REPLY_RECV_*). */
 #define SYSCALL_CALL            152
 #define SYSCALL_SEND            153
-#define SYSCALL_REPLY_RECV      154
-#define CUBIT_REPLY_RECV_SAVED_REPLY   (1u << 0)
-#define CUBIT_REPLY_RECV_REQUESTS_ONLY (1u << 1)
-#define CUBIT_REPLY_RECV_SAVE_CURRENT  (1u << 2)
+#define SYSCALL_REPLY_RECV      155
+#define CUBIT_REPLY_RECV_NO_REPLY      0u
+#define CUBIT_REPLY_RECV_REPLY_CURRENT 1u
+#define CUBIT_REPLY_RECV_SAVE_CURRENT  2u
 /* Deadlines are absolute microseconds on the monotonic clock (whose epoch is
  * the millisecond clock's), 0 to look once, or this, spelled out: there is
  * no default (docs/ipc-fastpath.md, "Call deadlines"). */
@@ -107,19 +81,7 @@ typedef long                ssize_t;
 #define CUBIT_REPLY_TIMEOUT      0xFFFF0001u
 #define CUBIT_REPLY_ENDED        0xFFFF0002u
 #define CUBIT_REPLY_REVOKED      0xFFFF0003u
-#define SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY 42
 
-
-/* Shared-memory grants */
-#define SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID      102
-#define SYSCALL_REVOKE_SHARED_MEMORY_GRANT                     103
-#define SYSCALL_CREATE_SHARED_MEMORY_GRANT_VIA_CAPABILITY      106
-/* Owned inactive slot => 0; active/revoking => generation; error => -1. */
-#define SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION       108
-#define SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT                    109
-#define SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE           110
-#define SYSCALL_RETURN_SHARED_MEMORY_GRANT_ACQUISITION         111
-#define SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT_VIA_CAPABILITY     112
 
 /* Scheduler latency contracts */
 #define SYSCALL_SET_LATENCY_CONTRACT 81
@@ -128,12 +90,7 @@ typedef long                ssize_t;
 #define LATENCY_INTERACTIVE     2
 #define LATENCY_REALTIME        3
 
-/* Asynchronous capability IPC. Message layout matches CuBit.Messages. */
-#define CUBIT_NO_COMPLETION_TOKEN (~(uint64_t)0)
-#define CUBIT_COMPLETION_OK             0
-#define CUBIT_COMPLETION_TARGET_DIED    1
-#define CUBIT_COMPLETION_CANCELLED      2
-#define CUBIT_COMPLETION_QUEUE_OVERFLOW 3
+/* IPC message layout matching CuBit.Messages. */
 
 typedef struct {
     uint32_t label;
@@ -158,16 +115,6 @@ typedef struct {
     uint64_t words[4];
 } cubit_async_message_t;
 
-typedef struct {
-    uint64_t request_id;
-    uint64_t token;
-    cubit_async_message_t message;
-    uint64_t from;
-    uint64_t status;
-    uint8_t valid;
-    uint8_t reserved[7];
-} cubit_completion_t;
-
 typedef char cubit_async_tag_size_must_be_8[
     sizeof(cubit_async_message_tag_t) == 8 ? 1 : -1];
 typedef char cubit_async_message_size_must_be_48[
@@ -178,8 +125,6 @@ typedef char cubit_authority_tag_offset_must_be_8[
     __builtin_offsetof(cubit_async_message_t, authority_tag) == 8 ? 1 : -1];
 typedef char cubit_message_words_offset_must_be_16[
     __builtin_offsetof(cubit_async_message_t, words) == 16 ? 1 : -1];
-typedef char cubit_completion_size_must_be_88[
-    sizeof(cubit_completion_t) == 88 ? 1 : -1];
 
 
 /* Service roles of the kernel's service registry (read from its

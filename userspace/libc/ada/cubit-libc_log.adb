@@ -19,7 +19,9 @@ with CuBit.Libc_Startup;
 with CuBit.Log_Publish_Rings;
 with CuBit.Published_Clock;
 with CuBit.Startup_Tables;
-with Wait_ABI;
+with Capability_ABI;
+with Memory_Object_ABI;
+with Notification_ABI;
 
 package body CuBit.Libc_Log is
    package CC renames CuBit.Channel_Contracts;
@@ -59,7 +61,7 @@ package body CuBit.Libc_Log is
    Endpoint : Unsigned_64 := 0;
    Region : Unsigned_64 := 0;        --  this side's pages: control page, ring
    Peer : Unsigned_64 := 0;          --  logstore's index page, mapped read-only
-   Peer_Number : Unsigned_64 := 0;   --  the channel's number at logstore
+   Peer_Waker : Unsigned_64 := 0;    --  logstore's wake notification handle
    Writer : Rings.Producer := (Size => Ring_Bytes, Produced => 0, Fill => 0);
    --  Zero-filled (.bss): no line yet (a framer reads only what it holds).
    Console_Framer, Stderr_Framer : Lines.Framer;
@@ -108,86 +110,127 @@ package body CuBit.Libc_Log is
    function Logstore_Handle return Unsigned_64 is
      (CuBit.Libc_Startup.Granted (Logstore_Entry, CuBit.Startup_Tables.Endpoint));
 
-   procedure Revoke (Wire : Unsigned_64);
-   procedure Revoke (Wire : Unsigned_64) is
-      Ignore : Unsigned_64;
-   begin
-      if Wire /= 0 then
-         Ignore := CuBit.Kernel_Calls.Call (K.Revoke_Shared_Memory_Grant, Wire and 16#FFFF_FFFF#);
-      end if;
-   end Revoke;
-
    --  Under Guard: open the channel once (CuBit.Channel_Protocol, the
    --  opener producing), as CuBit.Channels.Open does for an Ada program.
    procedure Open_Channel;
    procedure Open_Channel is
       Words : constant CC.Words := CC.Encode (Contract);
-      Area : System.Address;
-      Slot, Generation, Own_Grant, Tag, Mapped : Unsigned_64;
-      M : aliased K.Message;
-      Ignore : Interfaces.C.int;
+      Self_Proc : constant Unsigned_64 := CuBit.Libc_Startup.Granted
+        (CuBit.Startup_Tables.Self_Process_Text, CuBit.Startup_Tables.Process);
+      Own_Mem, Peer_Mem, Tag, Mapped, Ignore : Unsigned_64 := 0;
+      M : aliased K.Message := (others => <>);
+      Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64 := [others => 0];
+      Header : Capability_ABI.Transfer_Header with Import, Address => Raw_List'Address;
+      Entries : array (1 .. Capability_ABI.Max_Message_Handles) of Capability_ABI.Derivation
+        with Import, Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Entries_Offset);
+      Words_Out : array (1 .. Capability_ABI.Max_Message_Handles) of Unsigned_64
+        with Import, Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Words_Offset);
 
       procedure Give_Up;
       procedure Give_Up is
       begin
-         Revoke (Own_Grant);
-         Ignore := CuBit.Libc_Imports.munmap (Area, Interfaces.C.size_t (Region_Bytes));
+         if Peer_Mem /= 0 then
+            Ignore := CuBit.Kernel_Calls.Call (K.Close_Handle, Peer_Mem);
+            Peer_Mem := 0;
+         end if;
+         if Peer_Waker /= 0 then
+            Ignore := CuBit.Kernel_Calls.Call (K.Close_Handle, Peer_Waker);
+            Peer_Waker := 0;
+         end if;
+         if Own_Mem /= 0 then
+            Ignore := CuBit.Kernel_Calls.Call (K.Close_Handle, Own_Mem);
+            Own_Mem := 0;
+         end if;
          Region := 0;
       end Give_Up;
    begin
       State := Refused;
       Endpoint := Logstore_Handle;
-      if Endpoint = 0 then
+      if Endpoint = 0 or else Self_Proc = 0 then
          return;
       end if;
-      Area := CuBit.Libc_Imports.mmap
-        (System.Null_Address, Interfaces.C.size_t (Region_Bytes),
-         Interfaces.C.int (PROT_READ + PROT_WRITE),
-         Interfaces.C.int (MAP_PRIVATE + MAP_ANONYMOUS), -1, 0);
-      if Area = CuBit.Libc_Imports.MAP_FAILED then
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Create_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Create_Words),
+            Words => [Unsigned_64 (Region_Pages),
+                      Memory_Object_ABI.Right_Read + Memory_Object_ABI.Right_Write
+                      + Memory_Object_ABI.Right_Grant, 0, 0],
+            others => <>);
+      Tag := CuBit.Kernel_Calls.Call
+        (K.Call_Endpoint, Self_Proc, Unsigned_64 (To_Integer (M'Address)), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed
+        or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
          return;
       end if;
-      Region := Unsigned_64 (To_Integer (Area));
-      --  Anonymous pages are zero: only the element's identity is set.
+      Own_Mem := M.Words (Memory_Object_ABI.Value_Word);
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Map_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Map_Words),
+            Words => [Memory_Object_ABI.Map_Read_Write, 0, 0, 0],
+            others => <>);
+      Tag := CuBit.Kernel_Calls.Call
+        (K.Call_Endpoint, Own_Mem, Unsigned_64 (To_Integer (M'Address)), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed
+        or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
+         Give_Up;
+         return;
+      end if;
+      Region := M.Words (Memory_Object_ABI.Value_Word);
       Set_Word (Region, CP.ELEMENT_OFFSET, Unsigned_64 (Contract.Element.Identity) and 16#FFFF#);
-      Own_Grant := 0;
-      Slot := CuBit.Kernel_Calls.Call
-        (K.Create_Shared_Memory_Grant_Via_Capability, Endpoint, Region,
-         Unsigned_64 (Region_Pages), K.Grant_Notify);
-      if Slot = K.Failed then
-         Give_Up;
-         return;
-      end if;
-      Generation := CuBit.Kernel_Calls.Call (K.Get_Owned_Shared_Memory_Grant_Generation, Slot);
-      if Generation = K.Failed or else Generation = 0 then
-         Revoke (Slot);
-         Give_Up;
-         return;
-      end if;
-      Own_Grant := Shift_Left (Generation, K.Generation_Shift) or Slot;
       M := (Label => CP.OP_OPEN_PRODUCING, Length => CP.Open_Words, Reserved => 0,
-            Words => [Words (0), Words (1), Words (2), Own_Grant], others => <>);
+            Words => [Words (0), Words (1), Words (2), 0], others => <>);
+      Header (Capability_ABI.Sent_Count) := 1;
+      Header (Capability_ABI.Take_Capacity) := 2;
+      Entries (1) :=
+        [Capability_ABI.Source => Own_Mem,
+         Capability_ABI.Rights => Capability_ABI.Right_Read,
+         Capability_ABI.Flags  => Capability_ABI.Copy_Handle,
+         Capability_ABI.Tag    => 0,
+         Capability_ABI.Base   => 0,
+         Capability_ABI.Length => 0];
       Tag := CuBit.Kernel_Calls.Call
         (K.Call_Endpoint, Endpoint,
-         Unsigned_64 (To_Integer (M'Address)), 0, K.Forever);
-      --  logstore accepts the ring as offered (a producer's pages are its
-      --  own) and grants back its index page.
+         Unsigned_64 (To_Integer (M'Address)),
+         Unsigned_64 (To_Integer (Raw_List'Address)), K.Forever);
       if Unsigned_32 (Tag and 16#FFFF_FFFF#) /= K.Reply_OK
         or else (M.Words (2) /= 0 and then M.Words (2) /= Unsigned_64 (Contract.Pages))
       then
          Give_Up;
          return;
       end if;
-      Mapped := CuBit.Kernel_Calls.Call
-        (K.Acquire_Shared_Memory_Grant_Via_Capability, Endpoint,
-         M.Words (1) and 16#FFFF_FFFF#, Shift_Right (M.Words (1), K.Generation_Shift),
-         0, CP.INDEX_BYTES, 0);
-      if Mapped = K.Failed or else Mapped = 0 then
+      if Header (Capability_ABI.Received_Count) >= 2 then
+         Peer_Waker := Words_Out (1);
+         Peer_Mem := Words_Out (2);
+      elsif Header (Capability_ABI.Received_Count) = 1 then
+         Peer_Mem := Words_Out (1);
+      else
+         Give_Up;
+         return;
+      end if;
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Map_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Map_Words),
+            Words => [Memory_Object_ABI.Map_Read, 0, 0, 0],
+            others => <>);
+      Tag := CuBit.Kernel_Calls.Call
+        (K.Call_Endpoint, Peer_Mem, Unsigned_64 (To_Integer (M'Address)), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed
+        or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
+         Give_Up;
+         return;
+      end if;
+      Mapped := M.Words (Memory_Object_ABI.Value_Word);
+      if Mapped = 0 then
          Give_Up;
          return;
       end if;
       Peer := Mapped;
-      Peer_Number := M.Words (0);
       State := Open;
    end Open_Channel;
 
@@ -213,10 +256,12 @@ package body CuBit.Libc_Log is
 
    procedure Kick;
    procedure Kick is
-      Ignore : constant Unsigned_64 := CuBit.Kernel_Calls.Submit
-        (Endpoint, CP.OP_KICK, 1, Peer_Number, 0, 0, 0, CuBit.Kernel_Calls.No_Completion_Token);
+      Ignore : Unsigned_64;
    begin
-      null;
+      if Peer_Waker /= 0 then
+         Ignore := CuBit.Kernel_Calls.Call
+           (K.Wake, Notification_ABI.Notification, Peer_Waker, Notification_ABI.Wake_Default);
+      end if;
    end Kick;
 
    --  Under Guard, the channel open: Value into the ring (shed, counted,
@@ -389,7 +434,7 @@ package body CuBit.Libc_Log is
             Kick;
          end if;
          Ignore := CuBit.Kernel_Calls.Call
-           (K.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
+           (K.Wait_One, Notification_ABI.Timer, 0, 0,
             CuBit.Published_Clock.Microseconds_Now + Retry_Microseconds);
          Waited := Waited + 1;
       end loop;

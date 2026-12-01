@@ -8,7 +8,7 @@
 --  real-time reservations and boot-timeline milestones.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Messages;
+with System_Publications;
 
 package CuBit.Handles.Devices is
 
@@ -31,19 +31,20 @@ package CuBit.Handles.Devices is
    function Out_16 (Ports : IO_Ports; Port : Unsigned_16; Value : Unsigned_16) return Boolean;
    function Out_32 (Ports : IO_Ports; Port : Unsigned_16; Value : Unsigned_32) return Boolean;
 
-   --  Register this process for a service role; Authority (Write) covers it.
-   --  This process's identity word, or Unsigned_64'Last.
+   --  Publish this process's identity for a service role; Authority (Write)
+   --  covers it. This process's identity word, or Unsigned_64'Last.
    function Register (Role : Unsigned_64; Authority : Notification) return Unsigned_64;
 
-   --  Publish an event to Destination: through a notification (Read)
-   --  covering a role Destination is registered for, or an endpoint (Write)
-   --  to it. False when its queue is full or the authority does not reach it.
-   function Send_Event
-     (Destination : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
-      Authority : Notification) return Boolean;
-   function Send_Event
-     (Destination : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
-      Authority : Endpoint) return Boolean;
+   --  Map the kernel log ring and device-memory diagnostics page into the
+   --  logstore process; Authority (Write) must cover Role_Logstore.
+   function Map_Logstore (Authority : Notification) return Boolean;
+
+   --  Publish Word as Value through the kernel; Authority (Write) must cover
+   --  the value's publisher role (Role_Clock or Role_Devmgr).
+   function Publish
+     (Authority : Notification;
+      Value     : System_Publications.Published_Value;
+      Word      : Unsigned_64) return Boolean;
 
    --  SET_LATENCY_CONTRACT for the real-time class: the reservation Authority
    --  covers. 0, or Unsigned_64'Last.

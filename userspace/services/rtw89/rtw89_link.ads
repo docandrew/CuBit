@@ -20,7 +20,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces;
-with CuBit.Messages;
 with CuBit.Frame_Rings;
 with CuBit.Net_Link;
 with CuBit.Wifi_Scan;
@@ -63,9 +62,8 @@ package RTW89_Link is
    subtype Ethernet_Buffer is Frame_Bytes (0 .. CuBit.Frame_Rings.Maximum_Frame - 1);
    procedure Next_Frame (Frame : out Ethernet_Buffer; Length : out Natural; Found : out Boolean);
 
-   --  The parked Transmit_Wait: Take is true for its completion; Park
-   --  submits the next one after publishing a wake epoch.
-   function Take (Entry_Found : CuBit.Messages.CompletionEntry) return Boolean;
+   --  Publish a fresh wake epoch before sleeping so netstack wakes us when
+   --  it queues frames.
    procedure Park;
 
    type Statistics is record

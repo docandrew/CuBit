@@ -22,6 +22,7 @@ with CuBit.Process_Events;
 with CuBit.Busy_Poll;
 with CuBit.Driver_Readiness;
 with CuBit.Handles.Devices;
+with CuBit.Handles.IPC;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with Startup;
@@ -267,6 +268,7 @@ begin
       UFS_Log.Summary (", nothing served");
    end if;
 
+   CuBit.Handles.IPC.Accept_Handles (4);
    loop
       UFS_Service.Poll (Progressed);
       declare

@@ -52,7 +52,7 @@ package Process.Notifications is
 
     -- The system calls (Notification_ABI results).
     function wait (handle, deadlineUs : Unsigned_64) return Unsigned_64;
-    function wake (handle : Unsigned_64) return Unsigned_64;
+    function wake (handle : Unsigned_64; urgent : Boolean := False) return Unsigned_64;
 
     -- Kernel_Object_Calls: a Call on a CAP_NOTIFICATION_OBJECT handle.
     procedure Call (caller : ProcessID; handle : Unsigned_64; cap : Capabilities.Capability;
@@ -87,5 +87,26 @@ package Process.Notifications is
 
     -- t exits or is reaped: its bound notification, if any, is unbound.
     procedure Unbind_Thread_Of (t : ThreadID);
+
+    -- Kernel-internal target resolved from a CAP_NOTIFICATION_OBJECT Wake
+    -- handle (IPC revision 2, E2): checked against the notification slot's
+    -- live generation at signal time, safe to invoke from IRQ context with
+    -- no lock held.
+    type Target is record
+        Bound : Boolean     := False;
+        Id    : Unsigned_32 := 0;
+        Gen   : Unsigned_32 := 0;
+        Badge : Unsigned_64 := 0;
+    end record;
+    Unbound_Target : constant Target := (others => <>);
+
+    -- Resolve a Wake handle (RIGHT_WRITE) in pid's table. Returns
+    -- Unbound_Target when the handle is absent, wrong kind, or lacks
+    -- RIGHT_WRITE / a non-zero badge.
+    function Resolve_Wake (pid : ProcessID; handle : Unsigned_64) return Target;
+
+    -- Signal T from kernel or IRQ context (non-blocking, no allocation).
+    -- No-op when T is unbound or its notification has been revoked or ended.
+    procedure Signal_Kernel (T : Target; From_IRQ : Boolean := False);
 
 end Process.Notifications;

@@ -279,192 +279,21 @@ procedure main is
       debugPrint ("BENCH: PASS kernel-object call" & LF);
    end runKernelObject;
 
-   procedure runAsync is
-      completions : CompletionRing;
-      ret        : Unsigned_64;
-      submitOk   : Boolean;
-      submitted  : Natural := 0;
-      completed  : Natural := 0;
-      inFlight   : Natural := 0;
-      t0         : Unsigned_64;
-      t1         : Unsigned_64;
-      seen       : array (1 .. ASYNC_COUNT) of Boolean := (others => False);
-      Started : array (1 .. ASYNC_COUNT) of Unsigned_64 := (others => 0);
-      Samples : Timing.Histogram;
-      Finished : Unsigned_64;
-   begin
-      completions := (others => NULL_COMPLETION);
-      for I in 1 .. WARMUP_COUNT loop
-         submitOk := capSubmit
-           (Bench, echoMsg (Unsigned_64 (I)), Unsigned_64 (I));
-         if not submitOk then fail ("async-warmup-submit"); return; end if;
-         ret := waitCompletion (completions'Address, 1, 1);
-         if ret /= 1 or else completions (0).status /= COMPLETION_OK then
-            fail ("async-warmup-completion"); return;
-         end if;
-         verifyReply (completions (0).msg, Unsigned_64 (I));
-         if not ok then return; end if;
-      end loop;
-      t0 := nowMs;
-
-      while completed < ASYNC_COUNT and then ok loop
-         --  Keep the kernel completion queue busy without turning this into a
-         --  queue-depth test. Current async capacity is small, so refill as
-         --  completions arrive and measure sustained throughput.
-         while submitted < ASYNC_COUNT and then inFlight < 16 loop
-            Started (submitted + 1) := Clock.Read_Counter;
-            submitOk := capSubmit
-              (Bench,
-               echoMsg (Unsigned_64 (submitted + 1)),
-               TOKEN_BASE + Unsigned_64 (submitted + 1));
-
-            exit when not submitOk;
-            submitted := submitted + 1;
-            inFlight := inFlight + 1;
-         end loop;
-
-         if inFlight = 0 and then submitted < ASYNC_COUNT then
-            fail ("async-submit");
-            exit;
-         end if;
-
-         ret := waitCompletion (completions'Address, 16, 1);
-
-         if ret = 0 then
-            fail ("async-wait");
-            exit;
-         end if;
-
-         for slot in CompletionIndex loop
-            exit when slot >= Natural (ret);
-
-            if completions (slot).status /= COMPLETION_OK then
-               fail ("async-status");
-            elsif completions (slot).token <= TOKEN_BASE or else
-                  completions (slot).token >
-                     TOKEN_BASE + Unsigned_64 (ASYNC_COUNT)
-            then
-               fail ("async-token");
-            else
-               declare
-                  idx : constant Natural :=
-                     Natural (completions (slot).token - TOKEN_BASE);
-               begin
-                  if seen (idx) then
-                     fail ("async-duplicate");
-                  else
-                     Finished := Clock.Read_Counter;
-                     if Finished < Started (idx) then
-                        fail ("counter-went-backwards");
-                        exit;
-                     end if;
-                     Timing.Add (Samples, Finished - Started (idx));
-                     verifyReply (completions (slot).msg,
-                                  Unsigned_64 (idx));
-                     seen (idx) := True;
-                     completed := completed + 1;
-                     if inFlight > 0 then
-                        inFlight := inFlight - 1;
-                     end if;
-                  end if;
-               end;
-            end if;
-
-            exit when not ok;
-         end loop;
-      end loop;
-      t1 := nowMs;
-
-      if not ok then
-         return;
-      end if;
-
-      debugPrint ("BENCH: ipc async submitted=");
-      printDec (Unsigned_64 (submitted));
-      debugPrint (" completed=");
-      printDec (Unsigned_64 (completed));
-      debugPrint (" total_ms=");
-      printDec (t1 - t0);
-      debugPrint (LF & "");
-      Clock.Report ("ipc-async-observed-completion", Samples);
-   end runAsync;
-
    procedure runRetirement is
       msg : Message;
-      entryResult : aliased CompletionEntry;
-      ignored : Unsigned_64;
       tag : MessageTag;
-      held : Natural := 0;
-      seen : array (1 .. 64) of Boolean := (others => False);
-      deadline : Unsigned_64;
-      --  KERN-013: every completion below, the target-died and cancelled
-      --  ones too, moves the readiness page's completion count by one.
-      Counted_Before : constant CuBit.Readiness.Count :=
-        CuBit.Readiness.Produced (CuBit.Readiness.Completions);
-      use type CuBit.Readiness.Count;
    begin
-      -- Leave completed results unread, filling 63 of the 64 reservations.
-      for i in 1 .. 63 loop
-         msg := echoMsg (Unsigned_64(i));
-         deadline := nowMs + 2_000;
-         while not capSubmit (Bench, msg, Unsigned_64(i)) loop
-            if nowMs >= deadline then fail ("saturation-submit"); return; end if;
-            ignored := CuBit.Waits.Sleep_For (1);
-         end loop;
-         ignored := CuBit.Waits.Sleep_For (1);
-      end loop;
-      msg := NULL_MESSAGE;
-      msg.tag.label := OP_BENCH_HOLD;
-      if not capSubmit (Bench, msg, 64) then
-         fail ("last-completion-reservation"); return;
-      end if;
-      msg := echoMsg (65);
-      if capSubmit (Bench, msg, 65) then
-         fail ("completion-overcommit"); return;
-      end if;
-      -- Exit with both a blocked synchronous caller and an abandoned async
-      -- request. Both must complete; the held request's result occupies the
-      -- last slot.
+      --  Exit with a blocked synchronous caller: the kernel ends the call
+      --  immediately with REPLY_ENDED, and any subsequent call to the retired
+      --  endpoint fails.
       msg := NULL_MESSAGE;
       msg.tag.label := OP_BENCH_DIE;
       tag := capCall (Bench, msg, CuBit.Messages.Wait_Forever);
-      --  The kernel ends the held call: REPLY_ENDED, not a server label.
       if Ending_Of (tag) /= Call_Ended then fail ("sync-target-exit"); return; end if;
-      deadline := nowMs + 2_000;
-      for i in 1 .. 64 loop
-         loop
-            exit when Poll_Completion (entryResult'Address) = 1;
-            if nowMs >= deadline then fail ("lost-exit-completion"); return; end if;
-            ignored := CuBit.Waits.Sleep_For (1);
-         end loop;
-         if entryResult.token not in 1 .. 64 then
-            fail ("completion-token-range"); return;
-         end if;
-         if seen(Natural(entryResult.token)) then
-            fail ("duplicate-completion"); return;
-         end if;
-         seen(Natural(entryResult.token)) := True;
-         if entryResult.token = 64 then
-            --  Which ending depends on what the server receives first. If it
-            --  took the held request, its next receive displaced the reply
-            --  authority and the kernel cancelled it then (BUG-004); if the
-            --  synchronous DIE overtook it, the request was still queued at
-            --  exit and the target died. Either way it ended, never lost.
-            if entryResult.status /= COMPLETION_CANCELLED
-              and then entryResult.status /= COMPLETION_TARGET_DIED
-            then
-               fail ("held-request-not-ended"); return;
-            end if;
-            held := held + 1;
-         elsif entryResult.status /= COMPLETION_OK then
-            fail ("lost-completed-reply"); return;
-         end if;
-      end loop;
-      if held /= 1 or else capSubmit (Bench, msg, 65) then
+      msg := echoMsg (65);
+      tag := capCall (Bench, msg, Deadline_After (100));
+      if Ending_Of (tag) = Call_Answered then
          fail ("retired-endpoint-admission"); return;
-      end if;
-      if CuBit.Readiness.Produced (CuBit.Readiness.Completions) - Counted_Before /= 64 then
-         fail ("readiness-completion-count"); return;
       end if;
       debugPrint ("IPC-RETIREMENT-CHECK: PASS" & LF);
    end runRetirement;
@@ -491,16 +320,15 @@ begin
       end loop;
       Clock.Report ("counter-read-pair", Overhead);
    end;
-   debugPrint ("BENCH: phase=untraced async_depth=16" & LF);
+   debugPrint ("BENCH: phase=untraced" & LF);
    runSync;
-   if ok then runAsync; end if;
    if ok then runKernelObject; end if;
    --  Zero-handle calls into a receive that takes one (capacity 1).
    if ok then setServerTakes (OP_BENCH_ACCEPT); end if;
    if ok then runSync ("ipc-sync-round-trip-server-takes-1"); end if;
    if ok then runHandleMove; end if;
    if ok then setServerTakes (OP_BENCH_DECLINE); end if;
-   debugPrint ("BENCH: phase=traced async_depth=16" & LF);
+   debugPrint ("BENCH: phase=traced" & LF);
    --  The kernel trace object (Trace_ABI): reset before the traced phase.
    if not CuBit.Handles.Tracing.Done
             (CuBit.Handles.Tracing.Perform (Startup.Trace, CuBit.Handles.Tracing.ABI.Reset))
@@ -510,9 +338,6 @@ begin
    end if;
 
    runSync;
-   if ok then
-      runAsync;
-   end if;
 
    if ok then
       debugPrint ("BENCH: PASS ipc" & LF);

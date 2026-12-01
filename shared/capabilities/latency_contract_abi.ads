@@ -8,7 +8,7 @@
 --
 --  Input_Wakes_Only: an INTERACTIVE holder lends urgent turns only on its
 --  input wakes: the events it publishes (SEND_EVENT) and the channel wakes
---  it marks Futex_ABI.Urgent_Hint (an input source ring's signal to
+--  it marks Notification_ABI.Wake_Urgent (an input source ring's signal to
 --  Desktop). Its other wakes (replies, calls, unmarked channel and futex
 --  wakes) are ordinary. For a driver that serves more than input (xhci.drv
 --  and its USB disks, hid-i2c.drv and its I2C bus transactions): only the

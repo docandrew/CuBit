@@ -22,6 +22,31 @@ package body Intel_Render_Admission_Dispatch is
       return False;
    end Runnable;
 
+   function Has_Pending_Command (Object : Dispatcher) return Boolean is
+   begin
+      for I in 1 .. Object.Used loop
+         if Native.Has_Pending_Command (Object.Entries (I).Request) then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Pending_Command;
+
+   procedure Take_Command
+     (Object  : in out Dispatcher;
+      Token   : out Unsigned_64;
+      Payload : out Core.Words;
+      Found   : out Boolean) is
+   begin
+      Token := 0;
+      Payload := [others => 0];
+      Found := False;
+      for I in 1 .. Object.Used loop
+         Native.Take_Command (Object.Entries (I).Request, Token, Payload, Found);
+         exit when Found;
+      end loop;
+   end Take_Command;
+
    function Next_Deadline (Object : Dispatcher) return Unsigned_64 is
       Earliest : Unsigned_64 := Unsigned_64'Last;
    begin
@@ -111,13 +136,18 @@ package body Intel_Render_Admission_Dispatch is
    end Step;
 
    procedure Complete
-     (Object : in out Dispatcher; Receipt : CuBit.Messages.CompletionEntry;
-      Now : Unsigned_64; Consumed : out Boolean) is
+     (Object   : in out Dispatcher;
+      Token    : Unsigned_64;
+      From     : Unsigned_64;
+      OK       : Boolean;
+      Payload  : Core.Words;
+      Now      : Unsigned_64;
+      Consumed : out Boolean) is
    begin
       Observe_Time (Object, Now);
       Consumed := False;
       for I in 1 .. Object.Used loop
-         Native.Complete (Object.Entries (I).Request, Receipt, Consumed);
+         Native.Complete (Object.Entries (I).Request, Token, From, OK, Payload, Consumed);
          exit when Consumed;
       end loop;
    end Complete;

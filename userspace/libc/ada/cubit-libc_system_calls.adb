@@ -3,7 +3,7 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Wait_ABI;
+with Notification_ABI;
 with Notification_ABI;
 with Interfaces; use Interfaces;
 with Ada.Unchecked_Conversion;
@@ -333,16 +333,13 @@ package body CuBit.Libc_System_Calls is
    ---------------------------------------------------------------------------
    --  Memory.
    ---------------------------------------------------------------------------
+   --  SYSCALL_SBRK removed in S4b.2; musl falls back to mmap (owned regions)
+   --  and CuAlloc supplies malloc.
    function Grow_Break (Wanted : Unsigned_64) return long;
    function Grow_Break (Wanted : Unsigned_64) return long is
-      Current : constant Unsigned_64 := Kernel (K.Grow_Heap, 0);
+      pragma Unreferenced (Wanted);
    begin
-      if Wanted <= Current then
-         return To_Long (Current);              --  CuBit's heap only grows
-      elsif Kernel (K.Grow_Heap, Wanted - Current) = K.Failed then
-         return To_Long (Current);
-      end if;
-      return To_Long (Wanted);
+      return 0;
    end Grow_Break;
 
    --  mmap's memory is one owned region (kernel Process.Owned_Memory,
@@ -662,7 +659,7 @@ package body CuBit.Libc_System_Calls is
       Ignore : Unsigned_64;
    begin
       while Now_Microseconds < Deadline loop
-         Ignore := Kernel (K.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever, Deadline);
+         Ignore := Kernel (K.Wait_One, Notification_ABI.Timer, 0, 0, Deadline);
       end loop;
       return 0;
    end Sleep_Until;

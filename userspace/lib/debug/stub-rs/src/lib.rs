@@ -74,25 +74,31 @@ mod protocol {
 }
 use protocol as p;
 
-/// CuBit system calls (CuBit.Kernel_ABI, CuBit.Handles.Kernel, Wait_ABI,
-/// Futex_ABI, CuBit.Messages): the numbers and forms the Ada stub uses.
+/// CuBit system calls (CuBit.Kernel_ABI, CuBit.Handles.Kernel, Notification_ABI,
+/// Notification_ABI, CuBit.Messages): the numbers and forms the Ada stub uses.
 mod sys {
     use core::arch::asm;
     pub const EXIT: u64 = 0;
     /// IPC revision 2 (Notification_ABI): Wait on one object and Wake it.
     pub const WAIT_ONE: u64 = 150;
     pub const WAKE: u64 = 151;
-    /// Endpoint_ABI.Reply_Recv_Number: answer, then receive the next
-    /// request (IPC revision 2, S2).
-    pub const REPLY_RECV: u64 = 154;
-    pub const CREATE_GRANT_FOR_PROCESS: u64 = 102;
-    pub const OWNED_GRANT_GENERATION: u64 = 108;
-    pub const REVOKE_GRANT_REFERENCE: u64 = 110;
+    /// Endpoint_ABI.Call_Number and Reply_Recv_Number (IPC revision 2, E7b).
+    pub const CALL: u64 = 152;
+    pub const REPLY_RECV: u64 = 155;
+    pub const CLOSE_HANDLE: u64 = 64;
+    pub const NO_REPLY: u64 = 0;
+    pub const REPLY_CURRENT: u64 = 1;
+    /// Memory_Object_ABI labels and rights.
+    pub const MO_WRAP_OWNED_LABEL: u32 = 0x1008;
+    pub const MO_REVOKE_LABEL: u32 = 0x1005;
+    pub const MO_DONE: u64 = 1;
+    pub const RIGHT_READ: u64 = 1;
+    pub const RIGHT_GRANT: u64 = 8;
+    pub const COPY_HANDLE: u64 = 4;
     pub const WAIT: u64 = 149;
-    pub const REGISTER_DRIVER: u64 = 2000;
+    pub const PUBLISH_ROLE_LABEL: u32 = 0x1315;
     pub const PRIVATE_WORD: u64 = 2; // Notification_ABI.Private_Word
     pub const FOREVER: u64 = u64::MAX;
-    pub const GRANT_READ_ONLY: u64 = 0;
     /// What other calls answer when they fail (all ones).
     pub const FAILED: u64 = u64::MAX;
     /// Endpoint_ABI.Refused: the receive's arguments were refused (and
@@ -103,15 +109,34 @@ mod sys {
     /// longer held.
     pub const ENDPOINT_ENDED: u64 = u64::MAX - 2;
     pub const RIGHT_MOVED: u64 = u64::MAX - 3;
+    pub const NOTIFICATION_WOKEN: u64 = u64::MAX - 4;
     /// Endpoint_ABI.Received: the result names what came (a sender, or 0
-    /// for the kernel); Nothing, Refused, Endpoint_Ended and Right_Moved
-    /// are never senders.
+    /// for the kernel); Nothing, Refused, Endpoint_Ended, Right_Moved and
+    /// Notification_Woken are never senders.
     pub const fn received(result: u64) -> bool {
-        result < RIGHT_MOVED
+        result < NOTIFICATION_WOKEN
     }
-    pub const MAXIMUM_GLOBAL_SLOT: u64 = 256 * 4096 - 1;
-    pub const MAXIMUM_GENERATION: u64 = u32::MAX as u64;
-    pub const WIRE_FIELD_BASE: u64 = 1 << 32;
+    /// Capability_ABI.Transfer_List for sending up to 64 handles (only 1 used).
+    #[repr(C)]
+    pub struct TransferList {
+        pub header: [u64; 7],
+        pub entries: [[u64; 6]; 64],
+        pub received: [u64; 64],
+    }
+    impl TransferList {
+        pub fn copy_one_read_only(handle: u64) -> Self {
+            let mut list = Self {
+                header: [0; 7],
+                entries: [[0; 6]; 64],
+                received: [0; 64],
+            };
+            list.header[0] = 1; // Sent_Count
+            list.entries[0][0] = handle; // Source
+            list.entries[0][1] = RIGHT_READ; // Rights
+            list.entries[0][2] = COPY_HANDLE; // Flags
+            list
+        }
+    }
     /// The kernel's Stop notice (CuBit.Messages.Is_Kernel_Stop).
     pub const CONTROL_EVENT_LABEL: u32 = 0x010E;
     pub const CONTROL_EVENT_LENGTH: u8 = 2;
@@ -256,9 +281,20 @@ pub fn start(program: &str) -> bool {
     let Some(registration) = cubit::startup::Table::from_start().and_then(|t| t.notification("registration")) else {
         return false;
     };
-    // SAFETY: two words, no pointers.
-    let registered = unsafe { sys::call(sys::REGISTER_DRIVER, p::SERVICE_ROLE, registration, 0, 0, 0) };
-    if registered == sys::FAILED {
+    let mut reg_msg = Message {
+        tag: (sys::PUBLISH_ROLE_LABEL as u64) | (1u64 << 32),
+        authority: 0,
+        words: [p::SERVICE_ROLE, 0, 0, 0],
+    };
+    // SAFETY: reg_msg lives for the duration of the synchronous Call.
+    let registered = unsafe {
+        sys::call(sys::CALL, registration, &raw mut reg_msg as u64, 0, sys::FOREVER, 0)
+    };
+    if registered == 0
+        || registered == sys::FAILED
+        || (reg_msg.tag as u32) != sys::PUBLISH_ROLE_LABEL
+        || reg_msg.words[0] == sys::FAILED
+    {
         return false;
     }
     std::thread::Builder::new().name("debug-stub".into()).spawn(server).is_ok()
@@ -352,39 +388,46 @@ pub fn checkpoint() {
     state.store(p::THREAD_RUNNING, Ordering::Release);
 }
 
-/// Grants made, per debugger, so a detach can revoke them.
+/// Memory objects wrapped per debugger, so a detach can revoke and close them.
 struct Made {
     holder: u64,
-    slot: u64,
-    generation: u64,
+    handle: u64,
 }
 
-fn grant_to(made: &mut Vec<Made>, holder: u64, base: u64, pages: u64) -> Option<u64> {
-    if made.len() >= p::GRANTS_PER_DEBUGGER_CEILING {
+fn wrap_for(made: &mut Vec<Made>, self_process: u64, holder: u64, base: u64, pages: u64) -> Option<u64> {
+    if made.len() >= p::GRANTS_PER_DEBUGGER_CEILING || self_process == 0 {
         return None;
     }
-    // READ-ONLY, to the caller being answered (the current-reply rule).
-    // SAFETY: the kernel checks that the pages are this process's own.
-    let slot = unsafe { sys::call(sys::CREATE_GRANT_FOR_PROCESS, holder, base, pages, sys::GRANT_READ_ONLY, 0) };
-    if slot == sys::FAILED || slot > sys::MAXIMUM_GLOBAL_SLOT {
+    let mut msg = Message {
+        tag: (sys::MO_WRAP_OWNED_LABEL as u64) | (3u64 << 32),
+        authority: 0,
+        words: [pages, sys::RIGHT_READ | sys::RIGHT_GRANT, base, 0],
+    };
+    // SAFETY: kernel validates self_process handle and RAM range [base, base + pages*4096).
+    let status = unsafe {
+        sys::call(sys::CALL, self_process, &raw mut msg as u64, 0, sys::FOREVER, 0)
+    };
+    if status == 0 || status == sys::FAILED || msg.words[0] != sys::MO_DONE || (msg.words[1] >> 32) == 0 {
         return None;
     }
-    // SAFETY: one word.
-    let generation = unsafe { sys::call(sys::OWNED_GRANT_GENERATION, slot, 0, 0, 0, 0) };
-    if generation == 0 || generation > sys::MAXIMUM_GENERATION {
-        // SAFETY: revoking this process's own new grant.
-        unsafe { sys::call(sys::REVOKE_GRANT_REFERENCE, slot, generation, 0, 0, 0) };
-        return None;
-    }
-    made.push(Made { holder, slot, generation });
-    Some(generation * sys::WIRE_FIELD_BASE + slot)
+    let handle = msg.words[1];
+    made.push(Made { holder, handle });
+    Some(handle)
 }
 
 fn revoke_all(made: &mut Vec<Made>, holder: u64) {
     made.retain(|m| {
         if m.holder == holder {
-            // SAFETY: this process's own grant.
-            unsafe { sys::call(sys::REVOKE_GRANT_REFERENCE, m.slot, m.generation, 0, 0, 0) };
+            let mut msg = Message {
+                tag: sys::MO_REVOKE_LABEL as u64,
+                authority: 0,
+                words: [0; 4],
+            };
+            // SAFETY: revoking and closing this process's own CAP_MEMORY root handle.
+            unsafe {
+                sys::call(sys::CALL, m.handle, &raw mut msg as u64, 0, sys::FOREVER, 0);
+                sys::call(sys::CLOSE_HANDLE, m.handle, 0, 0, 0, 0);
+            }
             false
         } else {
             true
@@ -397,15 +440,17 @@ fn all_parked() -> bool {
         .all(|i| word32(record_at(i) + p::T_STATE_AT).load(Ordering::Acquire) != p::THREAD_RUNNING)
 }
 
-fn handle(made: &mut Vec<Made>, from: u64, message: &Message) -> Message {
-    let refused = Message::answer(p::REPLY_REFUSED, 0, 0);
+fn handle(made: &mut Vec<Made>, self_process: u64, from: u64, message: &Message) -> (Message, Option<u64>) {
+    let refused = (Message::answer(p::REPLY_REFUSED, 0, 0), None);
     match message.label() {
         p::OP_ATTACH => {
             // A debugger attaching again starts afresh.
             revoke_all(made, from);
-            match grant_to(made, from, STATE.0.get() as u64, 1) {
-                Some(reference) => Message::answer(p::REPLY_OK, reference,
-                                                   word64(p::PROCESS_AT).load(Ordering::Relaxed)),
+            match wrap_for(made, self_process, from, STATE.0.get() as u64, 1) {
+                Some(mem) => (
+                    Message::answer(p::REPLY_OK, 0, word64(p::PROCESS_AT).load(Ordering::Relaxed)),
+                    Some(mem),
+                ),
                 None => refused,
             }
         }
@@ -414,8 +459,8 @@ fn handle(made: &mut Vec<Made>, from: u64, message: &Message) -> Message {
             if base % p::PAGE_BYTES as u64 != 0 || !(1..=p::SHARE_PAGES_CEILING).contains(&pages) {
                 return refused;
             }
-            match grant_to(made, from, base, pages) {
-                Some(reference) => Message::answer(p::REPLY_OK, reference, pages),
+            match wrap_for(made, self_process, from, base, pages) {
+                Some(mem) => (Message::answer(p::REPLY_OK, 0, pages), Some(mem)),
                 None => refused,
             }
         }
@@ -427,10 +472,10 @@ fn handle(made: &mut Vec<Made>, from: u64, message: &Message) -> Message {
                 if all_parked() {
                     let epoch = word64(p::STOP_EPOCH_AT).fetch_add(1, Ordering::AcqRel) + 1;
                     word32(p::PARKED_COUNT_AT).store(REGISTERED.load(Ordering::Acquire) as u32, Ordering::Release);
-                    return Message::answer(p::REPLY_OK, epoch, 0);
+                    return (Message::answer(p::REPLY_OK, epoch, 0), None);
                 }
                 if Instant::now() >= until {
-                    return Message::answer(p::REPLY_NOT_YET, 0, 0);
+                    return (Message::answer(p::REPLY_NOT_YET, 0, 0), None);
                 }
                 std::thread::sleep(PAUSE_POLL);
             }
@@ -444,11 +489,11 @@ fn handle(made: &mut Vec<Made>, from: u64, message: &Message) -> Message {
                 sys::call(sys::WAKE, sys::PRIVATE_WORD, RESUME_WORD.as_ptr() as u64,
                           p::THREAD_CEILING as u64, 0, 0);
             }
-            Message::answer(p::REPLY_OK, 0, 0)
+            (Message::answer(p::REPLY_OK, 0, 0), None)
         }
         p::OP_DETACH => {
             revoke_all(made, from);
-            Message::answer(p::REPLY_OK, 0, 0)
+            (Message::answer(p::REPLY_OK, 0, 0), None)
         }
         _ => refused,
     }
@@ -460,29 +505,38 @@ fn is_kernel_stop(from: u64, message: &Message) -> bool {
 }
 
 fn server() {
+    let table = cubit::startup::Table::from_start();
+    let self_process = table.as_ref().and_then(|t| t.process("self-process")).unwrap_or(0);
+    let self_recv = table.as_ref().and_then(|t| t.endpoint_recv("self-recv")).unwrap_or(0);
     let mut made: Vec<Made> = Vec::with_capacity(p::GRANTS_PER_DEBUGGER_CEILING);
     let mut message = Message::default();
     // SAFETY: the kernel writes one 48-byte message into `message`.
     let mut from = unsafe {
-        sys::call7(sys::REPLY_RECV, 0, 0, 0, &raw mut message as u64, 0, sys::FOREVER, 0)
+        sys::call7(sys::REPLY_RECV, sys::NO_REPLY, 0, 0, self_recv, &raw mut message as u64, 0, sys::FOREVER)
     };
     loop {
         if is_kernel_stop(from, &message) {
             // SAFETY: ends the process.
             unsafe { sys::call(sys::EXIT, sys::STOPPED_EXIT_CODE, 0, 0, 0, 0) };
         }
-        message = if !sys::received(from) || from == 0 {
-            Message::default()
+        let (reply_msg, carry) = if !sys::received(from) || from == 0 {
+            (Message::default(), None)
         } else {
-            handle(&mut made, from, &message)
+            handle(&mut made, self_process, from, &message)
         };
-        let reply_to = if sys::received(from) { from } else { 0 };
-        // SAFETY: the kernel reads the answer from `message` and writes the
-        // next request into it.
-        let answer = if reply_to == 0 { 0 } else { &raw const message as u64 };
+        message = reply_msg;
+        let reply_to = if sys::received(from) && from != 0 { sys::REPLY_CURRENT } else { sys::NO_REPLY };
+        let answer = if reply_to == sys::NO_REPLY { 0 } else { &raw const message as u64 };
+        let mut transfer = carry.map(sys::TransferList::copy_one_read_only);
+        let transfer_ptr = match transfer.as_mut() {
+            Some(list) if reply_to != sys::NO_REPLY => list as *mut sys::TransferList as u64,
+            _ => 0,
+        };
+        // SAFETY: the kernel reads the answer (and optional transfer list) and writes the
+        // next request into `message`.
         from = unsafe {
-            sys::call7(sys::REPLY_RECV, reply_to, answer, 0, &raw mut message as u64, 0,
-                       sys::FOREVER, 0)
+            sys::call7(sys::REPLY_RECV, reply_to, answer, transfer_ptr, self_recv,
+                       &raw mut message as u64, 0, sys::FOREVER)
         };
     }
 }

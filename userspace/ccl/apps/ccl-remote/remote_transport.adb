@@ -44,13 +44,6 @@ package body Remote_Transport is
    --  The connected peer, as netstack reported its arrival.
    Peer_Address : CuBit.Net_Address.Address := CuBit.Net_Address.Unspecified;
 
-   Wait_Token : Unsigned_64 := 16#CC20_0000_0000_0000#;
-   function Next_Wait return Unsigned_64 is
-   begin
-      Wait_Token := Wait_Token + 1;
-      return Wait_Token;
-   end Next_Wait;
-
    function Listener_Buffer (I : Listener_Index) return Natural is (2 * (I - 1));
    function Connection_Buffer (I : Listener_Index) return Natural is (2 * (I - 1) + 1);
 
@@ -66,20 +59,13 @@ package body Remote_Transport is
       Decimal (Shift_Right (Word, 16) and 16#FF#) & "." & Decimal (Shift_Right (Word, 24) and 16#FF#));
 
    procedure Initialize (Success : out Boolean) is
-      Raw : Unsigned_64;
-      Memory : Unsigned_64;
    begin
       Success := False;
       if not CuBit.Handles.Valid (CCL_Native_Bindings.Network) then
          return;
       end if;
-      Raw := CuBit.Process_Calls.Grow_Heap (Arena_Buffers * Buffer_Bytes + Page_Bytes);
-      if Raw = Unsigned_64'Last then
-         return;
-      end if;
-      Memory := (Raw + Page_Bytes - 1) and not Unsigned_64 (Page_Bytes - 1);
       Channels.Create_Arena
-        (Arena, CCL_Native_Bindings.Network, To_Address (Integer_Address (Memory)), Ring_Size, Ring_Size,
+        (Arena, CCL_Native_Bindings.Network, Ring_Size, Ring_Size,
          Arena_Buffers, Granted);
       Success := Granted;
    end Initialize;
@@ -144,19 +130,13 @@ package body Remote_Transport is
 
    procedure Open_Listener (I : Listener_Index; Word : NM.IPv4_Word; Port : Unsigned_16; Opened : out Boolean) is
       Target : constant String := "@net:tcp-listen:" & Dotted (Word) & ":" & Decimal (Unsigned_32 (Port));
-      Token : constant Unsigned_64 := Next_Wait;
-      Reply : Message;
-      Submitted, Answered : Boolean;
    begin
       Opened := False;
       Channels.Prepare (Listeners (I).Stream, Arena, Listener_Buffer (I), Listener_Buffer (I),
                         CCL_Native_Bindings.Network);
-      Channels.Submit_Open (Listeners (I).Stream, CCL_Native_Bindings.Network, Target, Token, Submitted);
-      if not Submitted then
-         return;
-      end if;
-      Channels.Wait_For (Token, Reply, Answered);
-      Opened := Answered and then Channels.Opened (Listeners (I).Stream, Reply);
+      Channels.Open
+        (Listeners (I).Stream, CCL_Native_Bindings.Network, Target,
+         CuBit.Messages.Wait_Forever, Opened);
       if Opened then
          Listeners (I).Open := True;
          Listeners (I).Word := Word;
@@ -247,17 +227,14 @@ package body Remote_Transport is
 
    procedure Accept_Connection (Deadline : Unsigned_64; Success : out Boolean) is
       Item : Channels.Arrival;
-      Found, Submitted, Answered : Boolean;
-      Interest : Unsigned_64;
-      Reply : Message;
-      Token : Unsigned_64;
+      Found : Boolean;
+      Woke : Activity_Result;
    begin
       Success := False;
       if Connected then
          return;
       end if;
       loop
-         Interest := 0;
          for I in Listener_Index loop
             if Listeners (I).Open then
                if not Listeners (I).Offered then
@@ -277,22 +254,12 @@ package body Remote_Transport is
                      return;
                   end if;
                   Channels.Want (Listeners (I).Stream, Layout.Want_Readable);
-                  Interest := Interest or Channels.Mask (Listeners (I).Stream);
                end if;
             end if;
          end loop;
          exit when CuBit.Published_Clock.Milliseconds >= Deadline;
-         if Interest = 0 then
-            --  Nothing to wait on: sleep until Deadline (or a wake).
-            Token := Next_Wait;
-            Channels.Submit_Wait (CCL_Native_Bindings.Network, 0, 0, Deadline, Token, Submitted);
-         else
-            Token := Next_Wait;
-            Channels.Submit_Wait (CCL_Native_Bindings.Network, 0, Interest, Deadline, Token, Submitted);
-         end if;
-         exit when not Submitted;
-         Channels.Wait_For (Token, Reply, Answered);
-         exit when not Answered;
+         Woke := Wait_For_Activity_Until (Deadline);
+         exit when Woke /= Work_Available;
       end loop;
    end Accept_Connection;
 
@@ -314,7 +281,7 @@ package body Remote_Transport is
                return;   --  the peer finished early, or the channel failed
             end if;
             Channels.Await
-              (Listeners (Connection_Owner).Connection, CCL_Native_Bindings.Network, Layout.Want_Readable, Deadline, Next_Wait, Ready);
+              (Listeners (Connection_Owner).Connection, CCL_Native_Bindings.Network, Layout.Want_Readable, Deadline, Ready);
             if not Ready then
                return;
             end if;
@@ -341,7 +308,7 @@ package body Remote_Transport is
                return;
             end if;
             Channels.Await
-              (Listeners (Connection_Owner).Connection, CCL_Native_Bindings.Network, Layout.Want_Writable, Deadline, Next_Wait, Ready);
+              (Listeners (Connection_Owner).Connection, CCL_Native_Bindings.Network, Layout.Want_Writable, Deadline, Ready);
             if not Ready then
                return;
             end if;

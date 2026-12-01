@@ -145,6 +145,7 @@ begin
    if not Roots.Valid then
       Idle;
    end if;
+   HC.Use_Self_Process (Roots.Self_Process);
    Say ("starting");
    Make_Image;
 
@@ -153,8 +154,8 @@ begin
       First : constant HC.Spawn_Result := Spawn (Roots.Process_Root);
    begin
       Check (First.Spawned and then Valid (First.Value.Control)
-             and then Valid (First.Value.Mailbox) and then Valid (First.Value.Space),
-             "the process root spawns, with control, endpoint and CSPACE");
+             and then Valid (First.Value.Mailbox),
+             "the process root spawns, with control and endpoint");
       if not First.Spawned then
          Say ("done FAIL");
          Idle;
@@ -180,8 +181,8 @@ begin
          begin
             Check (Second.Spawned, "a spawn authority without Grant spawns");
             if Second.Spawned then
-               Check (not Valid (Second.Value.Mailbox) and then not Valid (Second.Value.Space),
-                      "without Grant: no endpoint and no CSPACE (rule 2)");
+               Check (not Valid (Second.Value.Mailbox),
+                      "without Grant: no endpoint (rule 2)");
                Check (not HC.Kill (Second.Value.Child, Second.Value.Control),
                       "without Write: the child's Control cannot stop it (rule 2)");
             end if;

@@ -1,5 +1,6 @@
 with CuBit.Desktop_Protocol;
 with CuBit.Keys;
+with CuBit.Console_Route;
 with CuBit.Logging;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.UI; use CuBit.UI;
@@ -118,6 +119,7 @@ package body Dictionary_App is
       Opened, Announced : Boolean;
       Name : constant String := "dictionary";
    begin
+      CuBit.Console_Route.Route_To (Startup.Logstore);
       debugPrint (Name & ": starting" & ASCII.LF);
       CuBit.Logging.Announce (Name & ": started", Announced, Startup.Logstore);
       Views.Initialize (View, Views.Dictionary_Mode);

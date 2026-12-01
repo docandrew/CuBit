@@ -66,10 +66,9 @@ is
       Unit      : Unsigned_64)
      with Global => (In_Out => Records);
 
-   -- The registered log service reads the page (SYSCALL_REGISTER_DRIVER
-   -- for the logstore role). Mapped is False only if the page could not be
-   -- mapped; the registration is then refused, so a registered log
-   -- service can always read it.
+   -- The registered log service reads the page (Map_Logstore_Label Call
+   -- with the logstore authority). Mapped is False only if the page could not be
+   -- mapped; the call is then refused, so the log service can always read it.
    procedure Map_Into (Reader : Process.ProcessID; Mapped : out Boolean)
      with Global => (In_Out => Records);
 

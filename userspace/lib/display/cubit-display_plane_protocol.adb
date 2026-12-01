@@ -112,8 +112,7 @@ package body CuBit.Display_Plane_Protocol with SPARK_Mode is
    --  Width | Height << 16 | Hot_X << 32 | Hot_Y << 48.
    function Encode (Item : Cursor_Image) return D.Wire_Message is
      (Label => Code (Set_Cursor_Image), Length => Payload_Words,
-      Words => [Unsigned_64 (Item.Request), Item.Grant.slot,
-                Item.Grant.generation,
+      Words => [Unsigned_64 (Item.Request), 0, 0,
                 Unsigned_64 (Item.Width) +
                 Unsigned_64 (Item.Height) * Field_Limit +
                 Unsigned_64 (Item.Hot_X) * Field_Limit ** 2 +
@@ -130,8 +129,8 @@ package body CuBit.Display_Plane_Protocol with SPARK_Mode is
    begin
       if not Header_Valid (Wire, Set_Cursor_Image) or else
         not Request_Word (Wire.Words (0)) or else
-        Wire.Words (1) > CuBit.Grant_References.Maximum_Slot or else
-        Wire.Words (2) not in CuBit.Grant_References.Generation or else
+        Wire.Words (1) /= 0 or else
+        Wire.Words (2) /= 0 or else
         Width not in 1 .. DPL.Cursor_Extent_Limit or else
         Height not in 1 .. DPL.Cursor_Extent_Limit or else
         Hot_X >= Width or else Hot_Y >= Height
@@ -139,7 +138,6 @@ package body CuBit.Display_Plane_Protocol with SPARK_Mode is
          return (Valid => False);
       end if;
       Result := (Request => DPL.Request_Id (Wire.Words (0)),
-                 Grant => (Wire.Words (1), Wire.Words (2)),
                  Width => DPL.Cursor_Extent (Width),
                  Height => DPL.Cursor_Extent (Height),
                  Hot_X => DPL.Hotspot_Coordinate (Hot_X),

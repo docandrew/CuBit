@@ -89,12 +89,13 @@ package body Ext2.Device_IO is
                         reserved  => 0);
             msg.authorityTag := 0;
             msg.words := [0 => fs.device.firstBlock + lba,
-                          1 => fs.device.grant.slot,
+                          1 => 0,
                           2 => sectorsNeeded,
-                          3 => fs.device.grant.generation];
+                          3 => 0];
 
             deviceCalls := deviceCalls + 1;
-            ignore := capCall (fs.device.endpoint, msg, CuBit.Messages.Wait_Forever);
+            ignore := CuBit.Memory_Loans.Call_Lending
+              (fs.device.endpoint, msg, fs.device.loan, Writable => True);
 
             if msg.tag.label /= REPLY_OK or else
                msg.tag.length /= 1 or else
@@ -202,11 +203,12 @@ package body Ext2.Device_IO is
                               reserved  => 0);
                   msg.authorityTag := 0;
                   msg.words := [0 => fs.device.firstBlock + lba,
-                                1 => fs.device.grant.slot,
+                                1 => 0,
                                 2 => 1,
-                                3 => fs.device.grant.generation];
+                                3 => 0];
             deviceCalls := deviceCalls + 1;
-            ignore := capCall (fs.device.endpoint, msg, CuBit.Messages.Wait_Forever);
+            ignore := CuBit.Memory_Loans.Call_Lending
+              (fs.device.endpoint, msg, fs.device.loan, Writable => True);
 
                   if msg.tag.label /= REPLY_OK or else
                      msg.tag.length /= 1 or else
@@ -239,11 +241,12 @@ package body Ext2.Device_IO is
                            reserved  => 0);
                msg.authorityTag := 0;
                msg.words := [0 => fs.device.firstBlock + lba,
-                             1 => fs.device.grant.slot,
+                             1 => 0,
                              2 => 1,
-                             3 => fs.device.grant.generation];
+                             3 => 0];
             deviceCalls := deviceCalls + 1;
-            ignore := capCall (fs.device.endpoint, msg, CuBit.Messages.Wait_Forever);
+            ignore := CuBit.Memory_Loans.Call_Lending
+              (fs.device.endpoint, msg, fs.device.loan, Writable => False);
 
                if msg.tag.label /= REPLY_OK or else
                   msg.tag.length /= 1 or else
@@ -298,11 +301,12 @@ package body Ext2.Device_IO is
                               reserved  => 0);
                   msg.authorityTag := 0;
                   msg.words := [0 => fs.device.firstBlock + lba,
-                                1 => fs.device.grant.slot,
+                                1 => 0,
                                 2 => sectorsNeeded,
-                                3 => fs.device.grant.generation];
+                                3 => 0];
             deviceCalls := deviceCalls + 1;
-            ignore := capCall (fs.device.endpoint, msg, CuBit.Messages.Wait_Forever);
+            ignore := CuBit.Memory_Loans.Call_Lending
+              (fs.device.endpoint, msg, fs.device.loan, Writable => False);
 
                   if msg.tag.label /= REPLY_OK or else
                      msg.tag.length /= 1 or else

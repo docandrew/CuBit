@@ -2,8 +2,15 @@ with CuBit.Console_Route;
 with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
+with System;
+with System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Channel_Protocol;
+with CuBit.Channels;
+with CuBit.Handles;
+with CuBit.Handles.Services;
 with CuBit.Input;
+with CuBit.Input_Rings;
 with CuBit.Desktop_Protocol; use CuBit.Desktop_Protocol;
 with CuBit.Desktop_Messages; use CuBit.Desktop_Messages;
 with CuBit.Benchmark_Clock;
@@ -14,15 +21,20 @@ with CuBit.Handles.Devices;
 with CuBit.Monotonic;
 
 --  Closed-loop diagnostic, NOT an interrupt-to-app or open-loop SLA test.
---  The same process publishes a normalized key and receives the focused
---  surface event through the production desktop protocol. No timing fields
---  or test bypasses are added to either protocol. One outstanding transition
---  makes timeout, resync, wrong key, duplicate and loss fatal, not censored.
+--  The same process publishes a normalized key through an input source ring
+--  and receives the focused surface event through the production desktop
+--  protocol. No timing fields or test bypasses are added to either protocol.
 procedure Main is
    package Clock renames CuBit.Benchmark_Clock;
    package Timing renames CuBit.Timing_Histograms;
    package Input renames CuBit.Input;
+   package IR renames CuBit.Input_Rings;
    Consumer : Process_ID := No_Process;
+   Desktop_Input : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+   Input_Channel : CuBit.Channels.Channel;
+   Input_Ring    : IR.Channels.Producer;
+   function Address_Of (Base : Unsigned_64) return System.Address is
+     (System.Storage_Elements.To_Address (System.Storage_Elements.Integer_Address (Base)));
    Surface : Live_Surface_Name := 1;
    Serial, Sequence, Rate, Ignored : Unsigned_64 := 0;
    Passed : Boolean := True;
@@ -101,9 +113,21 @@ procedure Main is
          Request := Input.Encode (Report);
          Deadline := CuBit.Monotonic.Milliseconds + 1_000;
          Started := Clock.Read_Counter;
-         if not trySendEvent (Consumer, Request, Startup.Keyboard) then
-            Fail ("publication rejected"); return;
-         end if;
+         declare
+            Words : constant Input.Report_Words :=
+              (Sequence => Request.words (0), Header => Request.words (1),
+               Payload  => Request.words (2), Snapshot => Request.words (3));
+            Pushed, Need_Ring : Boolean := False;
+            Sig_Res : CuBit.Channels.Signal_Result;
+         begin
+            IR.Channels.Push (Input_Ring, Words, Pushed, Need_Ring);
+            if not Pushed then
+               Fail ("publication rejected"); return;
+            end if;
+            if Need_Ring then
+               CuBit.Channels.Signal (Input_Channel, Sync => False, Result => Sig_Res, Urgent => True);
+            end if;
+         end;
          Published := Clock.Read_Counter;
          Response := Send (Encode_Input_Request
            ((Wait_Input, Surface, Serial, Deadline)));
@@ -169,6 +193,28 @@ procedure Main is
       if Consumer = No_Process or else Consumer /=
         Registered_Driver (DRIVER_DESKTOP)
       then Fail ("desktop unavailable"); return; end if;
+      declare
+         use type CuBit.Channels.Introduction_Result, CuBit.Channels.Open_Result;
+         Introduced : CuBit.Channels.Introduction_Result;
+         Opened     : CuBit.Channels.Open_Result;
+         Refusal    : CuBit.Channel_Protocol.Open_Refusal;
+      begin
+         CuBit.Channels.Introduce
+           (CuBit.Handles.Services.Process_Manager.Handle (Startup.Procmgr),
+            IR.Contract, Desktop_Input, Introduced, Refusal,
+            Deadline => Deadline_After (5_000));
+         if Introduced /= CuBit.Channels.Introduced then
+            Fail ("input introduction"); return;
+         end if;
+         CuBit.Channels.Open
+           (Desktop_Input, IR.Contract, CuBit.Channels.Producing, Input_Channel, Opened, Refusal,
+            Deadline => Deadline_After (5_000));
+         if Opened /= CuBit.Channels.Opened then
+            Fail ("input ring open"); return;
+         end if;
+         IR.Channels.Attach_Producer
+           (Input_Ring, Address_Of (Input_Channel.Own_Base), Address_Of (Input_Channel.Peer_Base));
+      end;
       Created := Decode_Creation_Result
         (Send (Encode_Create ((320, 200, Window_Surface, Desktop_Sized))));
       if Created.Status /= Success then Fail ("create"); return; end if;

@@ -68,25 +68,25 @@ package body Desktop_Frame_Ring is
       end if;
    end Submit;
 
-   procedure Reap (Completion : out CuBit.Messages.CompletionEntry; Got : out Boolean) is
+   procedure Reap (Result : out Answer; Got : out Boolean) is
       Item : Display_Frame_Client.Reaped;
       Failed_Token : Unsigned_64;
    begin
-      Completion := CuBit.Messages.NULL_COMPLETION;
+      Result := (others => <>);
       Display_Frame_Client.Reap (Client, Item, Got);
       if Got then
-         Completion.token := Item.Token;
-         Completion.msg := CuBit.Desktop_Messages.From_Wire (Item.Result);
-         Completion.status := CuBit.Messages.COMPLETION_OK;
-         Completion.valid := True;
+         Result.Token := Item.Token;
+         Result.Msg := CuBit.Desktop_Messages.From_Wire (Item.Result);
+         Result.OK := True;
+         Result.Valid := True;
          return;
       end if;
       --  The ring ended: each present it held fails, once.
       Display_Frame_Client.Fail_Next (Client, Failed_Token, Got);
       if Got then
-         Completion.token := Failed_Token;
-         Completion.status := CuBit.Messages.COMPLETION_TARGET_DIED;
-         Completion.valid := True;
+         Result.Token := Failed_Token;
+         Result.OK := False;
+         Result.Valid := True;
       end if;
    end Reap;
 

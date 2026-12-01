@@ -1214,7 +1214,7 @@ package body VM_Objects with SPARK_Mode => Off is
         VCPUs (X).Halted := Me;
         VCPUs (X).Halt_Deadline := Deadline;
         -- Published before Table_Lock is released: a waker, which needs
-        -- that lock, always finds this state (as Process.Futex does).
+        -- that lock, always finds this state (as Process.Private_Futex does).
         Process.threadtab (Me).state := Process.VMHALTED;
         Spinlocks.exitCriticalSection (Table_Lock);
         Process.yield;

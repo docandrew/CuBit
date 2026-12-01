@@ -35,8 +35,7 @@ package body Fs_Server.Namespace_Requests is
       end if;
 
       acquireClientMemory
-        (sender, msg.words (0), msg.words (3), oldPathLen + newPathLen,
-         CuBit.Memory_Grants.Read_Access, grantAddr, grantOk);
+        (sender, oldPathLen + newPathLen, False, grantAddr, grantOk);
       if not grantOk then
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
@@ -49,7 +48,7 @@ package body Fs_Server.Namespace_Requests is
       begin
          pathBuffer (1 .. totalLen) := grantedPaths;
       end;
-      returnClientMemory (msg.words (0), msg.words (3), returned);
+      returnClientMemory (returned);
       if not returned then
          sendReply (sender, REPLY_ERR, 0);
          return;
@@ -235,9 +234,7 @@ package body Fs_Server.Namespace_Requests is
          sendReply (sender, REPLY_ERR, 0);
          return;
       end if;
-      acquireClientMemory
-        (sender, msg.words (0), msg.words (3), rawLength,
-         CuBit.Memory_Grants.Read_Access, grantAddr, grantOk);
+      acquireClientMemory (sender, rawLength, False, grantAddr, grantOk);
       if not grantOk then
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
@@ -248,7 +245,7 @@ package body Fs_Server.Namespace_Requests is
       begin
          pathBuffer (pathBuffer'First .. pathBuffer'First + pathLen - 1) := granted;
       end;
-      returnClientMemory (msg.words (0), msg.words (3), returned);
+      returnClientMemory (returned);
       if not returned then
          sendReply (sender, REPLY_ERR, 0);
          return;

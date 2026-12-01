@@ -1,15 +1,10 @@
-with Interfaces;
-with CuBit.Messages;
 --  The GPU completion event and blocking-call evidence of the Mesa glue
 --  (Native_GPU_Queue, anv_cubit_sync.c), for Desktop's event loop
 --  (Desktop_GPU_Wake). startup-software has the same spec without a GPU.
 package Desktop_GPU_Wake_Hook is
    type Arm_Result is (Armed, Idle, Unavailable);
-   --  Armed: a completion with Token arrives when the GPU work submitted so
-   --  far completes. Idle: it has. Unavailable: no event (use a timer).
-   function Arm (Token : Interfaces.Unsigned_64) return Arm_Result;
-   --  True: Receipt answered the armed wake (now disarmed).
-   function Collect (Receipt : CuBit.Messages.CompletionEntry) return Boolean;
+   function Arm return Arm_Result;
+   function Collect return Boolean;
    --  Input arrived: one coalesced, one-way OP_GPU_BOOST hint (never waits).
    --  True when a hint went out (false: coalesced or no GPU queue).
    function Boost_Hint return Boolean;

@@ -2,7 +2,6 @@ with System;
 with CCL.Objects;
 with Interfaces;
 with CuBit.Messages;
-with CuBit.Memory_Grants;
 with Config_Authority;
 with Config_Typed_Store;
 with Config_Object_Dispatch;
@@ -15,14 +14,18 @@ with Config_Object_Messages;
 generic
    --  A reply set aside to answer later (natively CuBit.Handles.Reply).
    type Reply_Handle is private;
-   with procedure Acquire
-     (Reference : CuBit.Memory_Grants.Grant_Reference;
-      Expected_Owner : CuBit.Messages.Process_ID;
-      Byte_Offset, Byte_Length : Interfaces.Unsigned_64;
-      Required_Access : CuBit.Memory_Grants.Required_Access;
-      Mapped_Address : out System.Address; Success : out Boolean);
-   with procedure Return_Acquisition
-     (Reference : CuBit.Memory_Grants.Grant_Reference; Success : out Boolean);
+   --  A mapped client memory loan (natively CuBit.Handles.Memory_Objects.Memory).
+   type Loan_Handle is private;
+   with procedure Take_Loan
+     (Sender : CuBit.Messages.Process_ID;
+      Min_Bytes : Interfaces.Unsigned_64;
+      Writable : Boolean;
+      Loan : out Loan_Handle;
+      Base : out System.Address;
+      Success : out Boolean);
+   with procedure Release_Loan
+     (Loan : in out Loan_Handle;
+      Success : out Boolean);
    --  Set the current request's reply authority aside (Saved False: it
    --  stays with the request and can still be answered now).
    with procedure Save_Reply (Handle : out Reply_Handle; Saved : out Boolean);

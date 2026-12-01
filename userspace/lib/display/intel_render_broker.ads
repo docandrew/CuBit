@@ -2,6 +2,7 @@ with Interfaces; use Interfaces;
 with CuBit.Handles;
 with CuBit.Messages;
 with Intel_GPU_Broker_Launches;
+with Intel_Render_Admission;
 with Intel_Render_Admission_Dispatch;
 
 -- Single-owner service-loop adapter for procmgr's render admissions
@@ -31,9 +32,20 @@ package Intel_Render_Broker is
    -- ID=0: no reply was saved and caller retains immediate rejection duty.
    -- ID/=0: adapter owns the one-shot reply, including admission rejection.
    procedure Step (Object : in out Broker; Now : Unsigned_64);
+   function Has_Pending_Command (Object : Broker) return Boolean;
+   procedure Take_Command
+     (Object  : in out Broker;
+      Token   : out Unsigned_64;
+      Payload : out Intel_Render_Admission.Words;
+      Found   : out Boolean);
    procedure Complete
-     (Object : in out Broker; Receipt : CuBit.Messages.CompletionEntry;
-      Now : Unsigned_64; Consumed : out Boolean);
+     (Object   : in out Broker;
+      Token    : Unsigned_64;
+      From     : Unsigned_64;
+      OK       : Boolean;
+      Payload  : Intel_Render_Admission.Words;
+      Now      : Unsigned_64;
+      Consumed : out Boolean);
    procedure Cancel (Object : in out Broker; ID : Ticket);
    function Runnable (Object : Broker) return Boolean;
    function Next_Deadline (Object : Broker) return Unsigned_64;

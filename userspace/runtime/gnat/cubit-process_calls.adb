@@ -3,16 +3,31 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Storage_Elements;
 with CuBit.Kernel_Calls;
+with CuBit.Owned_Reservations;
 
 package body CuBit.Process_Calls is
 
    package ABI renames CuBit.Kernel_ABI;
 
+   Hook_Proc : Exit_Hook := null;
+   Exiting   : Boolean := False with Atomic;
+
+   procedure Register_Exit_Hook (Hook : Exit_Hook) is
+   begin
+      Hook_Proc := Hook;
+   end Register_Exit_Hook;
+
    procedure Exit_Process (Code : Exit_Code := Success) is
       Ignore : Unsigned_64;
+      H      : constant Exit_Hook := Hook_Proc;
    begin
+      if not Exiting then
+         Exiting := True;
+         if H /= null then
+            H.all;
+         end if;
+      end if;
       --  The kernel never returns from it.
       loop
          Ignore := CuBit.Kernel_Calls.Call (ABI.Exit_Process, Code);
@@ -26,19 +41,10 @@ package body CuBit.Process_Calls is
    end Yield;
 
    function Grow_Heap (Bytes : Unsigned_64) return Unsigned_64 is
-     (CuBit.Kernel_Calls.Call (ABI.Grow_Heap, Bytes));
-
-   function Write_Console (Text : System.Address; Length : Unsigned_64)
-     return Unsigned_64
-   is (CuBit.Kernel_Calls.Call
-         (ABI.Write, ABI.Console,
-          Unsigned_64 (System.Storage_Elements.To_Integer (Text)), Length));
-
-   procedure Write_Console (Text : String) is
-      Ignore : Unsigned_64;
+      Base : constant Unsigned_64 := CuBit.Owned_Reservations.Allocate (Bytes);
    begin
-      Ignore := Write_Console (Text'Address, Text'Length);
-   end Write_Console;
+      return (if Base = 0 then Heap_Refused else Base);
+   end Grow_Heap;
 
    function Create_Thread
      (Start, Stack, Argument, Thread_Pointer, Exit_Word : Unsigned_64)

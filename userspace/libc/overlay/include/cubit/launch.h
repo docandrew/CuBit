@@ -15,7 +15,8 @@
 extern "C" {
 #endif
 
-#define CUBIT_LAUNCH_ARGUMENTS_ADDRESS 0x00005A0000000000UL
+extern unsigned long __cubit_launch_block_address;
+#define CUBIT_LAUNCH_ARGUMENTS_ADDRESS (__cubit_launch_block_address)
 #define CUBIT_LAUNCH_FORMAT_VERSION 4
 #define CUBIT_LAUNCH_HEADER_BYTES 16
 #define CUBIT_LAUNCH_MAXIMUM_BYTES (64 * 1024)

@@ -15,7 +15,6 @@ with Interfaces; use Interfaces;
 with System;
 with CuBit.Messages;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
-with CuBit.Grant_References;
 
 package CuBit.Block_Requests
   with SPARK_Mode, Abstract_State => Kernel_Grants
@@ -86,7 +85,6 @@ is
       First_Block : Block_Address := 0;
       Count       : Block_Count := 1;
       Block_Bytes : Logical_Block_Size := Logical_Block_Size'First;
-      Grant       : CuBit.Grant_References.Reference;
       --  Write only, and only when the device offers FEATURE_FUA.
       Force_Unit_Access : Boolean := False;
    end record;
@@ -153,8 +151,8 @@ is
             and then Request.tag.reserved = 0
             and then Decode'Result.Data.First_Block = Request.words (0)
             and then Decode'Result.Data.Count = Request.words (2)
-            and then Decode'Result.Data.Grant.slot = Request.words (1)
-            and then Decode'Result.Data.Grant.generation = Request.words (3)
+            and then Request.words (1) = 0
+            and then Request.words (3) = 0
             and then
               (if Request.tag.label = OP_READ_BLOCKS then
                  Decode'Result.Data.Direction = Device_Read
@@ -164,8 +162,7 @@ is
           when Rejected => True);
 
    --  OP_IDENTIFY_DEVICE, for drivers that report an identity: a one-block
-   --  read of block 0 into the caller's grant, which the driver fills with
-   --  the identity record instead of the block's data. Decode rejects it.
+   --  read of block 0 into the caller's offered CAP_MEMORY buffer.
    type Identify_Request (Valid : Boolean := False) is record
       case Valid is
          when True  => Data : Transfer_Request;
@@ -183,8 +180,8 @@ is
           and then Decode_Identify'Result.Data.Direction = Device_Read
           and then Decode_Identify'Result.Data.First_Block = 0
           and then Decode_Identify'Result.Data.Count = 1
-          and then Decode_Identify'Result.Data.Grant.slot = Request.words (1)
-          and then Decode_Identify'Result.Data.Grant.generation = Request.words (3));
+          and then Request.words (1) = 0
+          and then Request.words (3) = 0);
 
    --  Every reply is one word except a successful Describe (four).
    function Status_Reply (Success : Boolean; Moved : Unsigned_64)
@@ -224,10 +221,11 @@ is
        and then Transfer_Reply'Result.words (0) =
          (if Returned then Moved else 0);
 
-   --  A transfer whose caller's grant is held: Buffer maps Bytes (Item).
+   --  A transfer whose caller's CAP_MEMORY loan is held: Buffer maps Bytes (Item).
    type Loan is record
-      Item   : Transfer_Request;
-      Buffer : System.Address := System.Null_Address;
+      Item     : Transfer_Request;
+      Buffer   : System.Address := System.Null_Address;
+      Mem_Word : Unsigned_64 := 0;
    end record;
 
    --  Acquires the caller's grant for the transfer: a device read needs

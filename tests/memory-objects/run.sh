@@ -8,7 +8,7 @@ cd "$here/../../kernel"
 alr exec -- gprbuild -p -q -P "$here/objects.gpr"
 "${OBJECTS_OBJ:-$here/build}/main"
 if [[ ${1:-} == --prove ]]; then
-    alr exec -- gnatprove -P "$here/objects.gpr" -u memory_objects.adb -u test_in_place.ads \
+    alr exec -- gnatprove -P "$here/objects.gpr" -u memory_objects.adb -u test_in_place.ads -u memory_object_windows.ads \
         --level=2 -j2 --checks-as-errors=on --report=fail
     sed -n '1,30p' "${OBJECTS_OBJ:-$here/build}/gnatprove/gnatprove.out"
 fi

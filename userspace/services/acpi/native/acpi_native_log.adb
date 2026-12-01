@@ -1,6 +1,5 @@
 with CuBit.Logging;
 with CuBit.Log_Records;
-with CuBit.Messages;
 with Startup;
 with ACPI_Log_Lifetime;
 with CuBit.Handles.IPC;
@@ -37,7 +36,6 @@ package body ACPI_Native_Log is
         CuBit.Log_Records.Make (Text, Level);
       Submitted : Boolean;
    begin
-      CuBit.Messages.debugPrint (Text & ASCII.LF);
       if not Allow_Open and then not Publisher_Started then
          if Is_Copy then Drop_Copy; end if;
          return;

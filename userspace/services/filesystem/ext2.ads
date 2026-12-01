@@ -10,7 +10,7 @@ with Interfaces; use Interfaces;
 with System;
 with CuBit.Block_Devices;
 with CuBit.Directory_Pages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with Volume_Admission;
 with Ext2_Inodes;
 with Jbd2_Format;
@@ -295,7 +295,7 @@ package Ext2 is
      (fs         : out Filesystem;
       endpoint   : CuBit.Handles.Endpoint;
       volume     : Unsigned_64;
-      grant      : CuBit.Memory_Grants.Grant_Reference;
+      loan       : CuBit.Memory_Loans.Buffer;
       grantBuf   : System.Address;
       grantBytes : Unsigned_32;
       result     : out Volume_Admission.Admission_Result);
@@ -304,7 +304,7 @@ package Ext2 is
      (fs         : out Filesystem;
       endpoint   : CuBit.Handles.Endpoint;
       volume     : Unsigned_64;
-      grant      : CuBit.Memory_Grants.Grant_Reference;
+      loan       : CuBit.Memory_Loans.Buffer;
       grantBuf   : System.Address;
       grantBytes : Unsigned_32;
       window     : Volume_Window;

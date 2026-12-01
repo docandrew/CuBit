@@ -7,7 +7,6 @@
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 
-with CuBit.Memory_Grants;
 with CuBit.Messages;
 with CuBit.Directory_Paths;
 with CuBit.Directory_Pages;
@@ -216,8 +215,7 @@ is
      (From_Start => 0, From_Current => 1, From_End => 2);
 
    function Open_Request
-     (loan       : CuBit.Memory_Grants.Grant_Reference;
-      pathLength : Nonempty_Path_Byte_Count;
+     (pathLength : Nonempty_Path_Byte_Count;
       options    : Open_Options := OPEN_READ_ONLY)
       return CuBit.Messages.Message;
 
@@ -242,33 +240,26 @@ is
 
    function Read_Request
      (handle : File_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference;
       count  : Unsigned_64) return CuBit.Messages.Message;
 
    function Write_Request
      (handle : File_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference;
       count  : Unsigned_64) return CuBit.Messages.Message;
 
    --  Positioned transfers never read or modify the handle's seek cursor.
-   --  words = [handle, canonical packed grant reference, count, file offset].
-   --  Payload starts at grant byte zero, with no header or new authority.
+   --  words = [handle, 0, count, file offset] with a lent CAP_MEMORY handle.
+   --  Payload starts at byte zero, with no header or new authority.
    --  A wrapping offset+count is OUT_OF_RANGE before any I/O. Empty transfers
-   --  still validate handle, rights and wire reference, but borrow no memory.
+   --  still validate handle and rights, but map no memory.
    --  EOF reads may be short; errors report any completed prefix in words(0).
-   --  Completion returns the acquisition; callers must not reuse the buffer
-   --  while a request is in flight. Revocation is neither completion nor
-   --  cancellation.
    --  Write success does not imply flush.
    function Read_At_Request
      (handle : File_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference;
       count  : Unsigned_64;
       offset : Unsigned_64) return CuBit.Messages.Message;
 
    function Write_At_Request
      (handle : File_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference;
       count  : Unsigned_64;
       offset : Unsigned_64) return CuBit.Messages.Message;
 
@@ -278,12 +269,10 @@ is
       origin : Seek_Origin) return CuBit.Messages.Message;
 
    function Open_Directory_Request
-     (loan       : CuBit.Memory_Grants.Grant_Reference;
-      pathLength : Path_Byte_Count) return CuBit.Messages.Message;
+     (pathLength : Path_Byte_Count) return CuBit.Messages.Message;
 
    function Read_Directory_Page_Request
-     (handle : Directory_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference)
+     (handle : Directory_Handle)
       return CuBit.Messages.Message;
 
    function Close_Directory_Request
@@ -295,7 +284,6 @@ is
    --  The current access profile must also authorize the child policy path.
    function Open_Child_Directory_Request
      (parent : Directory_Handle;
-      loan : CuBit.Memory_Grants.Grant_Reference;
       nameLength : Nonempty_Path_Byte_Count) return CuBit.Messages.Message;
 
    --  Restart enumeration on the same object; does not reopen a path or
@@ -314,8 +302,7 @@ is
    --  RECOVERY_REQUIRED means restoration also failed; the volume rejects
    --  further writes. Success is not a power-loss durability guarantee.
    function Rename_Request
-     (loan          : CuBit.Memory_Grants.Grant_Reference;
-      oldPathLength : Nonempty_Path_Byte_Count;
+     (oldPathLength : Nonempty_Path_Byte_Count;
       newPathLength : Nonempty_Path_Byte_Count)
       return CuBit.Messages.Message;
 end CuBit.Filesystems;

@@ -24,10 +24,9 @@ if [[ ${1:-} == --tighten ]]; then tighten=1; shift; fi
 (( $# > 0 )) || { echo "usage: check.sh [--tighten] SERIAL_LOG..." >&2; exit 2; }
 Margin_Percent=15
 host=${CUBIT_BENCH_HOST:-$(hostname -s)}
-Metrics=(sync_total_ms async_total_ms sync_min_ticks)
+Metrics=(sync_total_ms sync_min_ticks)
 declare -A pattern=(
     [sync_total_ms]='BENCH: ipc sync count=[0-9]+ total_ms=[0-9]+'
-    [async_total_ms]='BENCH: ipc async submitted=[0-9]+ completed=[0-9]+ total_ms=[0-9]+'
     [sync_min_ticks]='TIMING: ipc-sync-round-trip count= [0-9]+ min_ticks= [0-9]+'
 )
 declare -A median slowest

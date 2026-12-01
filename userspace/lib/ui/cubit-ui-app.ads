@@ -7,9 +7,7 @@
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with System;
-with CuBit.Grant_References;
-with CuBit.Messages;
-with CuBit.Async_Requests;
+with CuBit.Memory_Loans;
 with Client_Frame_Pair;
 with Client_Input_Provenance;
 with Client_Surface_Ring;
@@ -177,20 +175,6 @@ package CuBit.UI.App is
        event : out Input_Event;
        found : out Boolean);
 
-   procedure Submit_Input_Wait
-     (win : in out Window; token : Unsigned_64; accepted : out Boolean;
-      deadline : Unsigned_64 := 0);
-   function Input_Wait_Pending (win : Window) return Boolean;
-   procedure Complete_Input_Wait
-     (win : in out Window; receipt : CuBit.Messages.CompletionEntry;
-      event : out Input_Event; found, consumed, healthy : out Boolean);
-   -- Completion-queue alternative for loops that drive the completion queue
-   -- themselves. Tokens are process-wide and never reused. Deliver authenticated
-   -- completion-queue entries; foreign entries remain unconsumed. Do not mix
-   -- with Poll_Input/Wait_Input/Run (the ring's input): whichever starts first
-   -- owns the window's input. Closing the process retires the outstanding
-   -- request; there is no borrowed buffer.
-
    --  True only when the compositor explicitly reported another queued event
    --  with the last input reply. It is a drain hint, never authority or an
    --  assertion that a later event cannot arrive.
@@ -258,13 +242,6 @@ package CuBit.UI.App is
 
    --  Defaults for Run's optional timed-work hooks: no deadline.
    function No_Deadline return Interfaces.Unsigned_64 is (0);
-   --  Default for Run's completion hook: no other asynchronous work.
-   procedure No_Completion
-      (win : in out Window;
-       receipt : CuBit.Messages.CompletionEntry;
-       consumed : out Boolean;
-       dirty : in out CuBit.UI.Rect;
-       running : in out Boolean);
    procedure No_Deadline_Work
       (win : in out Window;
        dirty : in out CuBit.UI.Rect;
@@ -301,19 +278,13 @@ package CuBit.UI.App is
          is No_Deadline_Work;
       --  Run never blocks in a call: input and frames go through the
       --  window's surface ring, and it sleeps once per wake for the ring's
-      --  answers, the program's completions and its deadline.
-      --  Activity_Wait: the program has completions of its own (a
-      --  filesystem wake: CuBit.Filesystem_Sessions); after each wake every
-      --  completion goes to On_Completion, which says whether it was its
-      --  own. Program tokens start at APPLICATION_TOKEN_FIRST.
+      --  answers, activity notifications, and its deadline.
       Activity_Wait : Boolean := False;
-      with procedure On_Completion
+      with procedure On_Activity
          (win : in out Window;
-          receipt : CuBit.Messages.CompletionEntry;
-          consumed : out Boolean;
           dirty : in out CuBit.UI.Rect;
           running : in out Boolean)
-         is No_Completion;
+         is No_Deadline_Work;
       --  Closing (PWR-003): procmgr's Stop (the kernel's control event)
       --  reaches every app as an INPUT_CLOSE_REQUEST whose reason is
       --  System_Shutdown (CuBit.UI.Input.Close_Reason_Of), with no
@@ -358,7 +329,7 @@ private
       -- The maximum surface size the window's limits allow (0: none).
       maximumW, maximumH : Unsigned_64 := 0;
       bufferAddr : System.Address := System.Null_Address;
-      bufferGrant : CuBit.Grant_References.Reference;
+      bufferLoan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       bufferPages : Unsigned_64 := 0;
       width : Natural := 0;
       height : Natural := 0;
@@ -389,7 +360,6 @@ private
       --  Protected frames: query the configuration again before painting
       --  (opened, configured or resynchronized, or a publication refused).
       configStale : Boolean := True;
-      inputRequest : CuBit.Async_Requests.Tracker;
       sentBye : Boolean := False;
    end record;
 end CuBit.UI.App;

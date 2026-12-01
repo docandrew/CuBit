@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with Process_Capabilities;
 with Process.Created_Endpoints;
-with Process.IPC;
 with Process.Memory_Objects;
 with Process.Notifications;
 
@@ -31,7 +30,7 @@ package body Process.Object_Closes is
             when Capabilities.CAP_NOTIFICATION_OBJECT =>
                 Notifications.Close_Handle (holder, word, result);
             when Capabilities.CAP_REPLY =>
-                IPC.closeReplyHandle (holder, word, result);
+                Created_Endpoints.Close_Saved_Reply (holder, word, result);
             when others =>
                 -- A memory handle is counted out in the drop's hold (and
                 -- any other kind just goes); a release's frames are freed
@@ -39,7 +38,7 @@ package body Process.Object_Closes is
                 Spinlocks.enterCriticalSection (tableLock (holder));
                 Process_Capabilities.Close (proctab (holder).caps, word, removed, result);
                 if result = 0 and then removed.capType = Capabilities.CAP_MEMORY then
-                    Memory_Objects.Closed_Locked (holder, removed);
+                    Memory_Objects.Closed_Locked (holder, word, removed);
                 end if;
                 Spinlocks.exitCriticalSection (tableLock (holder));
                 if result = 0 and then removed.capType = Capabilities.CAP_MEMORY then
@@ -48,11 +47,12 @@ package body Process.Object_Closes is
         end case;
     end Close_Handle;
 
-    procedure Closed_Locked (pid : ProcessID; cap : Capabilities.Capability;
+    procedure Closed_Locked (pid : ProcessID; word : Unsigned_64;
+                             cap : Capabilities.Capability;
                              F : in out Followup) is
     begin
         if cap.capType = Capabilities.CAP_MEMORY then
-            Memory_Objects.Closed_Locked (pid, cap);
+            Memory_Objects.Closed_Locked (pid, word, cap);
             F := (Pid => pid, Drain => True);
         end if;
     end Closed_Locked;

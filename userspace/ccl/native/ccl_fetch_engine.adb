@@ -9,7 +9,10 @@
 with Ada.Unchecked_Deallocation;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Handles;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
+with CuBit.Messages;
+with CuBit.Memory_Loans;
 with CuBit.TLS_Protocol;
 with SPARKNaCl;
 with SPARKTLSCrypto.Hashing.SHA256;
@@ -46,18 +49,13 @@ package body CCL_Fetch_Engine is
    OK_STATUS : constant := 200;
    TEMPORARY_SUFFIX : constant String := ".partial";
 
-   function Allocate_Zeroed (Bytes, Alignment : Unsigned_64) return Unsigned_64
-     with Import, Convention => C, External_Name => "cualloc_allocate_zeroed";
-   procedure Heap_Free (Item : Unsigned_64)
-     with Import, Convention => C, External_Name => "cualloc_free";
-
    type Text_Access is access String;
    procedure Free is new Ada.Unchecked_Deallocation (String, Text_Access);
    type Reader_Access is access R.Reader;
    procedure Free is new Ada.Unchecked_Deallocation (R.Reader, Reader_Access);
 
-   --  What the outstanding submitted call is.
-   type Call_Kind is (No_Call, Open_Call, Write_Call, Read_Call, Shut_Call);
+   --  Where a running fetch is in its TLS exchange.
+   type Phase_Kind is (Opening, Writing, Reading);
 
    type Slot_Index is range 0 .. CCL_Fetch.MAXIMUM_FETCHES - 1;
 
@@ -65,8 +63,7 @@ package body CCL_Fetch_Engine is
       Used : Boolean := False;
       Id : Unsigned_64 := 0;
       Ended_As : Outcome := CCL_Fetch.Running;
-      Pending : Call_Kind := No_Call;
-      Sequence : Unsigned_64 := 0;
+      Phase : Phase_Kind := Opening;
       Url : Fetch_Urls.Url;
       Redirects, Max_Redirects : Natural := 0;
       Max_Bytes : Unsigned_64 := 0;
@@ -78,34 +75,22 @@ package body CCL_Fetch_Engine is
       File : Files.File;
       Reader : Reader_Access;
       Hash : SHA.Context;
-      Window : Unsigned_64 := 0;
-      Loan : CuBit.Memory_Grants.Grant_Reference;
-      Lent : Boolean := False;
+      Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Channel : Unsigned_64 := 0;
       Channel_Open : Boolean := False;
       --  The request's bytes not yet accepted by WRITE.
       Request_Sent, Request_Length : Natural := 0;
-      --  A redirect waits for the old channel's SHUT.
+      --  A redirect restarts on a new channel.
       Redirecting : Boolean := False;
-      --  The binding let it go: released once nothing is out.
       Forgotten : Boolean := False;
       Report : CCL_Fetch.Report;
    end record;
    Slots : array (Slot_Index) of Slot;
    Next_Id : Unsigned_64 := 0;
-
-   --  "NFE" in the top three bytes; the slot takes the next byte.
-   TOKEN_MARKER : constant Unsigned_64 := 16#4E46_4500_0000_0000#;
-   MARKER_MASK : constant Unsigned_64 := 16#FFFF_FF00_0000_0000#;
-   SLOT_SHIFT : constant := 32;
-   SLOT_MASK : constant Unsigned_64 := 16#FF#;
-   SEQUENCE_MASK : constant Unsigned_64 := 16#FFFF_FFFF#;
-
-   function Token_Of (K : Slot_Index) return Unsigned_64 is
-     (TOKEN_MARKER or Shift_Left (Unsigned_64 (K), SLOT_SHIFT) or (Slots (K).Sequence and SEQUENCE_MASK));
+   Call_Deadline_MS : constant := 2_000;
 
    function Window_Address (K : Slot_Index; Offset : Natural := 0) return System.Address is
-     (To_Address (Integer_Address (Slots (K).Window + Unsigned_64 (Offset))));
+     (Slots (K).Loan.Base + Storage_Offset (Offset));
 
    function Hex_Digit (Value : Unsigned_8) return Character is
      (if Value < 10 then Character'Val (Character'Pos ('0') + Natural (Value))
@@ -122,25 +107,17 @@ package body CCL_Fetch_Engine is
       Slots (K).Report.Detail := CCL_Fetch.Short (Text);
    end Say;
 
-   procedure Submit (K : Slot_Index; Kind : Call_Kind; M : Message) is
-      S : Slot renames Slots (K);
-   begin
-      S.Sequence := S.Sequence + 1;
-      if capSubmit (CCL_Native_Bindings.Tls, M, Token_Of (K)) then
-         S.Pending := Kind;
-      else
-         S.Pending := No_Call;
-      end if;
-   end Submit;
-
-   procedure Submit_Shut (K : Slot_Index) is
+   procedure Shut_Channel (K : Slot_Index) is
       M : Message := NULL_MESSAGE;
+      Ignore : MessageTag;
    begin
-      M.tag := (label => P.Shut_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
-      M.words (0) := Slots (K).Channel;
-      Slots (K).Channel_Open := False;
-      Submit (K, Shut_Call, M);
-   end Submit_Shut;
+      if Slots (K).Channel_Open then
+         M.tag := (label => P.Shut_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         M.words (0) := Slots (K).Channel;
+         Slots (K).Channel_Open := False;
+         Ignore := capCall (CCL_Native_Bindings.Tls, M, Deadline_After (Call_Deadline_MS));
+      end if;
+   end Shut_Channel;
 
    --  The end of a fetch: the channel shut, the file closed, the
    --  temporary file removed unless it became the target.
@@ -160,9 +137,7 @@ package body CCL_Fetch_Engine is
       if As /= CCL_Fetch.Stored and then S.Temporary_Path /= null then
          Files.Remove_File (S.Temporary_Path.all, Ignored);
       end if;
-      if S.Channel_Open and then S.Pending = No_Call then
-         Submit_Shut (K);
-      end if;
+      Shut_Channel (K);
    end Finish;
 
    function Failure_Outcome (Code : Unsigned_64) return Outcome is
@@ -180,45 +155,50 @@ package body CCL_Fetch_Engine is
       else P.Name (P.Failure'Enum_Val (Code)));
 
    procedure Open_Channel (K : Slot_Index) is
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
       S : Slot renames Slots (K);
       Authority : constant String := Fetch_Urls.Authority (S.Url);
       M : Message := NULL_MESSAGE;
+      Waker : N.Waker := N.No_Waker;
+      Waker_Out : constant N.ABI.Outcome :=
+        N.Mint_Thread_Waker (Badge => 2, Grant => False, Result => Waker);
+      Res : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      use type N.ABI.Outcome;
    begin
       Put_Window (K, Authority);
       M.tag := (label => P.Open_Operation, length => Unsigned_8 (Authority'Length), protocol => 0, ipc => <>,
                 reserved => 0);
-      M.words (0) := S.Loan.slot;
+      M.words (0) := 0;
       M.words (1) := WINDOW_BYTES;
-      M.words (3) := S.Loan.generation;
+      M.words (3) := 0;
       R.Start (S.Reader.all, R.Body_Count (Unsigned_64'Min (S.Max_Bytes, Unsigned_64 (R.Body_Count'Last))));
-      Submit (K, Open_Call, M);
-      if S.Pending = No_Call then
-         Finish (K, CCL_Fetch.Connect_Failed, "tls.svc refused the request queue");
+      if Waker_Out /= N.ABI.Ok then
+         Finish (K, CCL_Fetch.Connect_Failed, "could not mint wake notification");
+         return;
+      end if;
+      Res := HIPC.Call_With
+        (CCL_Native_Bindings.Tls, M, Deadline_After (Call_Deadline_MS),
+         [1 => HIPC.Moved (Waker), 2 => CuBit.Memory_Loans.Lend (S.Loan, Writable => True)],
+         Capacity => 0);
+      if not Res.Sent_Taken then
+         Ignore_Close := N.Close (Waker);
+      end if;
+      if not Res.Answered then
+         Finish (K, CCL_Fetch.Connect_Failed, "tls.svc did not answer");
+         return;
+      end if;
+      if Res.Tag.label = P.Reply_OK then
+         S.Channel := M.words (0);
+         S.Channel_Open := True;
+         S.Phase := Opening;
+      else
+         Finish (K, (if Res.Tag.label = P.Reply_Error then Failure_Outcome (M.words (0)) else CCL_Fetch.Connect_Failed),
+                 "connecting to " & Authority & ": " &
+                 (if Res.Tag.label = P.Reply_Error then Failure_Name (M.words (0)) else "no answer"));
       end if;
    end Open_Channel;
-
-   procedure Write_Request (K : Slot_Index) is
-      S : Slot renames Slots (K);
-      M : Message := NULL_MESSAGE;
-   begin
-      M.tag := (label => P.Write_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
-      M.words (0) := S.Channel;
-      M.words (1) := Unsigned_64 (S.Request_Sent);
-      M.words (2) := Unsigned_64 (S.Request_Length - S.Request_Sent);
-      Submit (K, Write_Call, M);
-   end Write_Request;
-
-   procedure Read_More (K : Slot_Index) is
-      S : Slot renames Slots (K);
-      M : Message := NULL_MESSAGE;
-   begin
-      M.tag := (label => P.Read_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      M.words (0) := S.Channel;
-      M.words (1) := 0;
-      M.words (2) := WINDOW_BYTES;
-      M.words (3) := S.Deadline;
-      Submit (K, Read_Call, M);
-   end Read_More;
 
    --  A body run of the window: hashed and written.
    procedure Take_Body (K : Slot_Index; First, Last : Positive) is
@@ -345,76 +325,92 @@ package body CCL_Fetch_Engine is
       end loop;
    end Take_Bytes;
 
-   procedure Received (K : Slot_Index; Receipt : CompletionEntry) is
+   procedure Drive_Slot (K : Slot_Index; Progress : in out Boolean) is
       S : Slot renames Slots (K);
-      Kind : constant Call_Kind := S.Pending;
-      Label : constant Unsigned_32 := (if Receipt.valid then Receipt.msg.tag.label else P.Reply_Error);
-      Word : constant Unsigned_64 := Receipt.msg.words (0);
+      M : Message;
+      Tag : MessageTag;
    begin
-      S.Pending := No_Call;
-      case Kind is
-         when No_Call =>
-            null;
-         when Open_Call =>
-            if Label = P.Reply_OK then
-               S.Channel := Word;
-               S.Channel_Open := True;
-            end if;
-            if S.Ended_As /= CCL_Fetch.Running then
-               --  Ended (cancelled, deadline) while connecting.
-               if S.Channel_Open then
-                  Submit_Shut (K);
-               end if;
-            elsif Label /= P.Reply_OK then
-               Finish (K, (if Label = P.Reply_Error then Failure_Outcome (Word) else CCL_Fetch.Connect_Failed),
-                       "connecting to " & Fetch_Urls.Authority (S.Url) & ": " &
-                       (if Label = P.Reply_Error then Failure_Name (Word) else "no answer"));
-            else
-               declare
-                  Request : constant String := Fetch_Urls.Request (S.Url);
-               begin
-                  Put_Window (K, Request);
-                  S.Request_Sent := 0;
-                  S.Request_Length := Request'Length;
-                  Write_Request (K);
-               end;
-            end if;
-         when Write_Call =>
-            if S.Ended_As /= CCL_Fetch.Running then
-               Submit_Shut (K);
-            elsif Label /= P.Reply_OK or else Word = 0
-              or else Word > Unsigned_64 (S.Request_Length - S.Request_Sent)
+      if not S.Used or else S.Ended_As /= CCL_Fetch.Running or else not S.Channel_Open then
+         return;
+      end if;
+      if S.Phase = Opening then
+         M := NULL_MESSAGE;
+         M.tag := (label => P.Info_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         M.words (0) := S.Channel;
+         Tag := capCall (CCL_Native_Bindings.Tls, M, Deadline_After (Call_Deadline_MS));
+         if Tag.label = P.Reply_OK then
+            Progress := True;
+            declare
+               Request : constant String := Fetch_Urls.Request (S.Url);
+            begin
+               Put_Window (K, Request);
+               S.Request_Sent := 0;
+               S.Request_Length := Request'Length;
+               S.Phase := Writing;
+            end;
+         elsif Tag.label = P.Reply_Error
+           and then M.words (0) = Unsigned_64 (P.Failure'Enum_Rep (P.Busy))
+         then
+            return;
+         else
+            Progress := True;
+            Finish (K, (if Tag.label = P.Reply_Error then Failure_Outcome (M.words (0)) else CCL_Fetch.Connect_Failed),
+                    "connecting to " & Fetch_Urls.Authority (S.Url) & ": " &
+                    (if Tag.label = P.Reply_Error then Failure_Name (M.words (0)) else "no answer"));
+            return;
+         end if;
+      end if;
+      if S.Phase = Writing then
+         while S.Request_Sent < S.Request_Length loop
+            M := NULL_MESSAGE;
+            M.tag := (label => P.Write_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
+            M.words (0) := S.Channel;
+            M.words (1) := Unsigned_64 (S.Request_Sent);
+            M.words (2) := Unsigned_64 (S.Request_Length - S.Request_Sent);
+            Tag := capCall (CCL_Native_Bindings.Tls, M, Deadline_After (Call_Deadline_MS));
+            if Tag.label = P.Reply_Error
+              and then M.words (0) = Unsigned_64 (P.Failure'Enum_Rep (P.Busy))
             then
+               return;
+            elsif Tag.label /= P.Reply_OK or else M.words (0) = 0
+              or else M.words (0) > Unsigned_64 (S.Request_Length - S.Request_Sent)
+            then
+               Progress := True;
                Finish (K, CCL_Fetch.Connect_Failed, "sending the request failed");
+               return;
             else
-               S.Request_Sent := S.Request_Sent + Natural (Word);
-               if S.Request_Sent < S.Request_Length then
-                  Write_Request (K);
-               else
-                  Read_More (K);
-               end if;
+               Progress := True;
+               S.Request_Sent := S.Request_Sent + Natural (M.words (0));
             end if;
-         when Read_Call =>
-            if S.Ended_As /= CCL_Fetch.Running then
-               Submit_Shut (K);
-            elsif Label = P.Reply_OK and then Word in 1 .. WINDOW_BYTES then
-               Take_Bytes (K, Natural (Word));
-               if S.Ended_As = CCL_Fetch.Running then
-                  if S.Redirecting then
-                     Submit_Shut (K);
-                  else
-                     Read_More (K);
-                  end if;
+         end loop;
+         S.Phase := Reading;
+      end if;
+      if S.Phase = Reading then
+         while S.Ended_As = CCL_Fetch.Running and then S.Channel_Open loop
+            M := NULL_MESSAGE;
+            M.tag := (label => P.Read_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            M.words (0) := S.Channel;
+            M.words (1) := 0;
+            M.words (2) := WINDOW_BYTES;
+            M.words (3) := 0;
+            Tag := capCall (CCL_Native_Bindings.Tls, M, Deadline_After (Call_Deadline_MS));
+            if Tag.label = P.Reply_OK and then M.words (0) = 0 then
+               exit;
+            elsif Tag.label = P.Reply_OK and then M.words (0) in 1 .. WINDOW_BYTES then
+               Progress := True;
+               Take_Bytes (K, Natural (M.words (0)));
+               if S.Ended_As = CCL_Fetch.Running and then S.Redirecting then
+                  S.Redirecting := False;
+                  Shut_Channel (K);
+                  Open_Channel (K);
+                  exit;
                end if;
-            elsif Label = P.Reply_OK and then Word = 0 then
-               Read_More (K);
-            elsif Label = P.Reply_EOF then
-               --  close_notify: the end the server meant.
+            elsif Tag.label = P.Reply_EOF then
+               Progress := True;
                declare
                   E : R.Event;
                begin
                   R.Input_Ended (S.Reader.all, E);
-                  S.Channel_Open := False;
                   if E.Kind = R.Complete and then R.Status (S.Reader.all) = OK_STATUS then
                      Complete (K);
                   elsif E.Kind = R.Refused then
@@ -422,38 +418,32 @@ package body CCL_Fetch_Engine is
                   else
                      Finish (K, CCL_Fetch.Bad_Response, "the connection closed after a redirect's head");
                   end if;
-                  Submit_Shut (K);
+                  Shut_Channel (K);
                end;
+               exit;
+            elsif Tag.label = P.Reply_Error
+              and then M.words (0) = Unsigned_64 (P.Failure'Enum_Rep (P.Busy))
+            then
+               exit;
             else
-               Finish (K, (if Label = P.Reply_Error then Failure_Outcome (Word) else CCL_Fetch.Bad_Response),
-                       "reading: " & (if Label = P.Reply_Error then Failure_Name (Word)
-                                      elsif Label = P.Reply_OK then "tls.svc reported more than the window"
+               Progress := True;
+               Finish (K, (if Tag.label = P.Reply_Error then Failure_Outcome (M.words (0)) else CCL_Fetch.Bad_Response),
+                       "reading: " & (if Tag.label = P.Reply_Error then Failure_Name (M.words (0))
+                                      elsif Tag.label = P.Reply_OK then "tls.svc reported more than the window"
                                       else "no answer"));
+               exit;
             end if;
-         when Shut_Call =>
-            if S.Redirecting and then S.Ended_As = CCL_Fetch.Running then
-               S.Redirecting := False;
-               Open_Channel (K);
-            end if;
-      end case;
-   end Received;
-
-   procedure Deliver (Receipt : CompletionEntry; Consumed : out Boolean) is
-      Slot_Word : constant Unsigned_64 := Shift_Right (Receipt.token, SLOT_SHIFT) and SLOT_MASK;
-   begin
-      Consumed := False;
-      if (Receipt.token and MARKER_MASK) /= TOKEN_MARKER or else Slot_Word > Unsigned_64 (Slot_Index'Last) then
-         return;
+         end loop;
       end if;
-      Consumed := True;
-      declare
-         K : constant Slot_Index := Slot_Index (Slot_Word);
-      begin
-         if Slots (K).Used and then Slots (K).Pending /= No_Call and then Receipt.token = Token_Of (K) then
-            Received (K, Receipt);
-         end if;
-      end;
-   end Deliver;
+   end Drive_Slot;
+
+   procedure Poll_All (Progress : out Boolean) is
+   begin
+      Progress := False;
+      for K in Slot_Index loop
+         Drive_Slot (K, Progress);
+      end loop;
+   end Poll_All;
 
    function Find (Id : Unsigned_64) return Integer is
    begin
@@ -465,21 +455,17 @@ package body CCL_Fetch_Engine is
       return -1;
    end Find;
 
-   --  Let go of slot K's memory: the loan revoked, the window wiped.
+   --  Let go of slot K's memory: the window wiped and closed.
    procedure Release (K : Slot_Index) is
       S : Slot renames Slots (K);
-      Revoked : Boolean;
    begin
-      if S.Lent then
-         CuBit.Memory_Grants.Revoke (S.Loan, Revoked);
-      end if;
-      if S.Window /= 0 then
+      if CuBit.Memory_Loans.Ready (S.Loan) then
          declare
             Area : String (1 .. WINDOW_BYTES) with Import, Address => Window_Address (K);
          begin
             Area := [others => ASCII.NUL];
          end;
-         Heap_Free (S.Window);
+         CuBit.Memory_Loans.Close (S.Loan);
       end if;
       Free (S.Final_Path);
       Free (S.Temporary_Path);
@@ -561,23 +547,23 @@ package body CCL_Fetch_Engine is
             Files.Close (S.File);
             return;
          end if;
-         S.Window := Allocate_Zeroed (WINDOW_BYTES, PAGE_BYTES);
-         if S.Window /= 0 then
-            CuBit.Memory_Grants.Create_Via_Capability
-              (CCL_Native_Bindings.Tls, Window_Address (Slot_Index (K)), WINDOW_PAGES, True, S.Loan, S.Lent);
-         end if;
-         if S.Window = 0 or else not S.Lent then
-            declare
-               Ignored : Files.Result_Kind;
-            begin
-               Files.Close (S.File);
-               Files.Remove_File (Temporary, Ignored);
-            end;
-            Release (Slot_Index (K));
-            Result := CCL_Fetch.Unavailable;
-            Why := CCL_Fetch.Short ("no memory, or no loan, for the fetch's window");
-            return;
-         end if;
+         declare
+            Lent : Boolean;
+         begin
+            CuBit.Memory_Loans.Create_Mapped (WINDOW_PAGES, S.Loan, Lent);
+            if not Lent then
+               declare
+                  Ignored : Files.Result_Kind;
+               begin
+                  Files.Close (S.File);
+                  Files.Remove_File (Temporary, Ignored);
+               end;
+               Release (Slot_Index (K));
+               Result := CCL_Fetch.Unavailable;
+               Why := CCL_Fetch.Short ("no memory, or no loan, for the fetch's window");
+               return;
+            end if;
+         end;
          Next_Id := Next_Id + 1;
          S.Used := True;
          S.Id := Next_Id;
@@ -627,13 +613,10 @@ package body CCL_Fetch_Engine is
    procedure Forget (Id : Unsigned_64) is
       K : constant Integer := Find (Id);
    begin
-      --  A slot whose call is still out stays until its completion (the
-      --  window is lent until then).
       if K >= 0 and then Slots (Slot_Index (K)).Ended_As /= CCL_Fetch.Running then
          Slots (Slot_Index (K)).Forgotten := True;
-         if Slots (Slot_Index (K)).Pending = No_Call and then not Slots (Slot_Index (K)).Channel_Open then
-            Release (Slot_Index (K));
-         end if;
+         Shut_Channel (Slot_Index (K));
+         Release (Slot_Index (K));
       end if;
    end Forget;
 
@@ -650,9 +633,9 @@ package body CCL_Fetch_Engine is
             else
                Next_Due := Unsigned_64'Min (Next_Due, Slots (K).Deadline - Now_Ms);
             end if;
-         elsif Slots (K).Used and then Slots (K).Pending = No_Call and then Slots (K).Channel_Open then
-            Submit_Shut (K);
-         elsif Slots (K).Used and then Slots (K).Forgotten and then Slots (K).Pending = No_Call then
+         elsif Slots (K).Used and then Slots (K).Channel_Open then
+            Shut_Channel (K);
+         elsif Slots (K).Used and then Slots (K).Forgotten then
             Release (K);
          end if;
       end loop;

@@ -9,16 +9,8 @@
 BITS 64
 
 startInit:
-mov rdi, STDOUT         ; fd
-mov rsi, hello          ; buf
-mov rdx, helloLen       ; count
-mov rax, SYSCALL_WRITE
-syscall
-
 exit:
+    mov rdi, 0
     mov rax, SYSCALL_EXIT
     syscall
     jmp exit
-
-hello: db 'Hello from Userland!',10,0
-helloLen: equ $-hello

@@ -66,6 +66,9 @@ package ACPI_SCI_Events is
    -- Successful SCI admission plus FADT fixed-hardware declaration; no probe.
    function Fixed_Power_Button_Available return Boolean;
 
+   --  Non-blocking check: True if the bound SCI notification has fired.
+   function Poll_Doorbell return Boolean;
+
    ---------------------------------------------------------------------------
    -- Disarm: Arm's counterpart, for live replacement and clean shutdown.
    -- Stops dispatching; disables every PM1 fixed event and masks every GPE,
@@ -123,6 +126,8 @@ package ACPI_SCI_Events is
       procedure Defer_Event
         (Publisher : CuBit.Process_IDs.Process_ID; Item : CuBit.Messages.Message;
          Result : out ACPI_SCI_Quiesce.Acknowledgement);
+      procedure Defer_Doorbell (Result : out ACPI_SCI_Quiesce.Acknowledgement);
+      procedure Handle_Doorbell;
       function Deferred return Boolean;
       procedure Service_Deferred;
       -- The IRQ doorbell is the SCI; every other event goes on to

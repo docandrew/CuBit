@@ -25,6 +25,4 @@ package ACPI_Native_Server.With_Host_Bridges is
    procedure Drain (Server : in out ACPI_Requests.State; Result : out Owner_Outcome);
    procedure Maintain (Deadline : out Interfaces.Unsigned_64; May_Continue : out Boolean);
    function Diagnostics_Quiet (Server : ACPI_Requests.State) return Boolean;
-   procedure Handle_Completion (Server : in out ACPI_Requests.State;
-      Item : CuBit.Messages.CompletionEntry; Handled : out Boolean);
 end ACPI_Native_Server.With_Host_Bridges;

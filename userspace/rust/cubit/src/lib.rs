@@ -22,12 +22,15 @@ pub mod thread;
 #[repr(u64)]
 enum Syscall {
     Exit = 0,
-    GrowHeap = 8,
     /// Endpoint_ABI.Call_Number (IPC revision 2, S2): meet the endpoint's
     /// receiver, wait for the reply.
     Call = 152,
     ThreadCreate = 90,
     ThreadExit = 91,
+    /// Owned memory (Process.Owned_Memory, ABI-002).
+    ReserveOwnedRegion = 146,
+    ChangeOwnedRange = 147,
+    ReleaseOwnedRegion = 148,
     /// IPC revision 2 (shared/capabilities/notification_abi.ads): Wait on
     /// one object, Wake it.
     WaitOne = 150,
@@ -228,19 +231,29 @@ pub fn exit(code: u64) -> ! {
     }
 }
 
-/// Query (zero) or grow the process heap; returns the old break. Failure leaves
-/// the old break, data mappings and allocations intact. Growth is zero-filled.
+/// Allocate a page-rounded committed owned region (zero-filled, read/write).
+/// Failure leaves no reservation or mapping behind.
 ///
 /// # Safety
-/// Serialize all process-heap users, including other runtimes. Successful
-/// growth transfers the new byte range to the caller; do not create overlapping
-/// ownership from a query or hand out bytes beyond the requested range.
+/// The caller owns the returned byte range (`bytes` rounded up to 4096) and
+/// must not alias or use bytes beyond it.
 pub unsafe fn grow_heap(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
-    let result = unsafe { syscall2(Syscall::GrowHeap, bytes as u64, 0) };
-    if result == u64::MAX {
+    const PAGE: u64 = 4096;
+    const OP_COMMIT: u64 = 0;
+    const REFUSAL_LAST: u64 = 4095;
+    if bytes == 0 {
         return None;
     }
-    core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(result as usize))
+    let size = (bytes as u64).checked_add(PAGE - 1)? & !(PAGE - 1);
+    let base = unsafe { syscall2(Syscall::ReserveOwnedRegion, size, 0) };
+    if base <= REFUSAL_LAST {
+        return None;
+    }
+    if unsafe { syscall3(Syscall::ChangeOwnedRange, base, size, OP_COMMIT) } != 0 {
+        unsafe { syscall2(Syscall::ReleaseOwnedRegion, base, size) };
+        return None;
+    }
+    core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(base as usize))
 }
 
 #[cfg(test)]

@@ -137,11 +137,9 @@ package body Process.Stuck_Calls is
              when RUNNING              => Stuck_Watch_Text.Running,
              when SLEEPING             => Stuck_Watch_Text.Sleeping,
              when WAITING              => Stuck_Watch_Text.Waiting,
-             when WAITINGFOREVENT      => Stuck_Watch_Text.Waiting_For_Event,
              when SENDING              => Stuck_Watch_Text.Queued_In_Call,
-             when RECEIVING            => Stuck_Watch_Text.Idle_Receive,
+             when RECEIVING | MEETING  => Stuck_Watch_Text.Idle_Receive,
              when WAITINGFORREPLY      => Stuck_Watch_Text.Waiting_For_Reply,
-             when WAITINGFORCOMPLETION => Stuck_Watch_Text.Waiting_For_Completion,
              when SUSPENDED            => Stuck_Watch_Text.Suspended,
              when FUTEXWAITING         => Stuck_Watch_Text.Futex_Waiting,
              when VMHALTED             => Stuck_Watch_Text.Guest_Halted);
@@ -269,7 +267,7 @@ package body Process.Stuck_Calls is
                         w.firedHot := w.hotReports >= Watch_Hot_Reports;
                         w.firedQuiet :=
                           tid = mainThreadOf (t.process) and then
-                          t.state in FUTEXWAITING | WAITINGFORCOMPLETION | WAITING and then
+                          t.state in FUTEXWAITING | WAITING and then
                           nowMs - w.quietSince >= Stuck_Call_Ms;
                         why.Hot_Thread := why.Hot_Thread or else w.firedHot;
                         why.Quiet_Main := why.Quiet_Main or else w.firedQuiet;

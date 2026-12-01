@@ -4,8 +4,7 @@ with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
-with CuBit.Process_Calls;
+with CuBit.Memory_Loans;
 with CuBit.TLS_Protocol; use CuBit.TLS_Protocol;
 with CuBit.Handles;
 with Startup;
@@ -17,10 +16,7 @@ with CuBit.Monotonic;
 procedure Main is
    Slot : constant CuBit.Handles.Endpoint := Startup.Tls;
    Size : constant := 4_096;
-   Allocation : constant Unsigned_64 := CuBit.Process_Calls.Grow_Heap (Size);
-   Buffer : String (1 .. Size) with Import,
-     Address => To_Address (Integer_Address (Allocation));
-   Reference : CuBit.Memory_Grants.Grant_Reference;
+   Transfer : CuBit.Memory_Loans.Buffer;
    Granted : Boolean;
    Passed : Boolean := True;
    Reply : Message;
@@ -43,10 +39,16 @@ procedure Main is
    end Call;
 
    procedure Open (Target : String) is
+      Buffer : String (1 .. Size) with Import, Address => Transfer.Base;
    begin
       Buffer (1 .. Target'Length) := Target;
-      Call (Open_Operation, Unsigned_8 (Target'Length), Reference.slot, Size, 0,
-            Reference.generation);
+      Reply := NULL_MESSAGE;
+      Reply.tag.label := Open_Operation;
+      Reply.tag.length := Unsigned_8 (Target'Length);
+      Reply.words := [0, Size, 0, 0];
+      Reply.tag := CuBit.Memory_Loans.Call_Lending
+        (Slot, Reply, Transfer, Writable => True,
+         Deadline => CuBit.Messages.Wait_Forever);
    end Open;
 
    function Failed_With (Code : Failure) return Boolean is
@@ -68,12 +70,10 @@ procedure Main is
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
-   Check (Allocation /= Unsigned_64'Last, "transfer allocation");
-   if Allocation = Unsigned_64'Last then return; end if;
-   CuBit.Memory_Grants.Create_Via_Capability
-     (Slot, Buffer'Address, 1, True, Reference, Granted);
-   Check (Granted, "transfer grant");
+   CuBit.Memory_Loans.Create_Mapped (1, Transfer, Granted);
+   Check (Granted, "transfer allocation");
    if not Granted then return; end if;
+   Check (Granted, "transfer grant");
 
    --  Without network approval at launch, procmgr installs no TLS scopes,
    --  so even the manifest's own name is denied. The harness starts this app
@@ -97,7 +97,7 @@ begin
    Check (Failed_With (Malformed_Request), "IP literal refused");
    Open ("x.tls-test.cubit.internal:18460");
    Check (Failed_With (Scope_Denied), "subdomain of exact scope denied");
-   Call (Set_Scopes_Operation, 4, 1, 1, Reference.slot, Reference.generation);
+   Call (Set_Scopes_Operation, 4, 1, 1, 0, 0);
    Check (Reply.tag.label /= Reply_OK, "client cannot install scopes");
 
    --  A verified exchange through the service.
@@ -105,19 +105,23 @@ begin
    Report_Failure ("valid certificate");
    Check (Reply.tag.label = Reply_OK, "valid certificate: verified channel opens");
    if Reply.tag.label = Reply_OK then
-      Channel := Reply.words (0);
-      Call (Info_Operation, 1, Channel);
-      Check (Reply.tag.label = Reply_OK and then Reply.words (0) = 1,
-             "channel reports TLS 1.3");
-      Buffer (1 .. 4) := "PING";
-      Call (Write_Operation, 3, Channel, 0, 4);
-      Check (Reply.tag.label = Reply_OK and then Reply.words (0) = 4,
-             "plaintext written");
-      Call (Read_Operation, 4, Channel, 0, 64, CuBit.Monotonic.Milliseconds + 15_000);
-      Check (Reply.tag.label = Reply_OK and then Reply.words (0) = 4 and then
-             Buffer (1 .. 4) = "PONG", "plaintext reply received");
-      Call (Read_Operation, 3, Channel + 1, 0, 64);
-      Check (Failed_With (Unknown_Channel), "unknown channel refused");
+      declare
+         Buffer : String (1 .. Size) with Import, Address => Transfer.Base;
+      begin
+         Channel := Reply.words (0);
+         Call (Info_Operation, 1, Channel);
+         Check (Reply.tag.label = Reply_OK and then Reply.words (0) = 1,
+                "channel reports TLS 1.3");
+         Buffer (1 .. 4) := "PING";
+         Call (Write_Operation, 3, Channel, 0, 4);
+         Check (Reply.tag.label = Reply_OK and then Reply.words (0) = 4,
+                "plaintext written");
+         Call (Read_Operation, 4, Channel, 0, 64, CuBit.Monotonic.Milliseconds + 15_000);
+         Check (Reply.tag.label = Reply_OK and then Reply.words (0) = 4 and then
+                Buffer (1 .. 4) = "PONG", "plaintext reply received");
+         Call (Read_Operation, 3, Channel + 1, 0, 64);
+         Check (Failed_With (Unknown_Channel), "unknown channel refused");
+      end;
       Call (Shut_Operation, 1, Channel);
       Check (Reply.tag.label = Reply_OK, "channel closes");
       Call (Write_Operation, 3, Channel, 0, 4);

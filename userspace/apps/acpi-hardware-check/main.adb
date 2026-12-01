@@ -40,6 +40,7 @@
 --  with no line handle, or for another line, it is refused.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Console_Route;
 with CuBit.Waits;
 with System;
 with Interfaces; use Interfaces;
@@ -58,6 +59,7 @@ with CuBit.Firmware_Snapshot.Whole_Tables;
 with CuBit.ACPI_SCI_Route;
 with CuBit.Device_Interrupts;
 with CuBit.Handles.Lines;
+with CuBit.Monotonic;
 with Interrupt_Line_ABI;
 with Startup;
 
@@ -152,6 +154,7 @@ procedure Main is
    Expected : AF.Window_List;
    G : CuBit.ACPI_Windows.Grant renames Grant_Value;
 begin
+   CuBit.Console_Route.Route_Named ("logstore");
    debugPrint ("acpi-hardware-check: starting" & LF);
    Check (G.IO_Used > 0, "grant has I/O windows");
    Check (G.Memory_Used > 0, "grant has memory windows");
@@ -349,25 +352,16 @@ begin
          end;
       end Whole;
 
-      --  Whether the IRQ doorbell rings before Milliseconds pass (other
-      --  messages are ignored).
-      function Doorbell_Within (Milliseconds : Unsigned_64) return Boolean is
-         Deadline : constant Unsigned_64 := Deadline_After (Milliseconds);
-         From : Process_ID;
-         Msg : Message;
-         Received : Boolean;
-      begin
-         loop
-            receiveUntil (Deadline, From, Msg, Received);
-            if not Received then
-               return False;
-            elsif CuBit.Device_Interrupts.Is_Doorbell (Msg) then
-               return True;
-            end if;
-         end loop;
-      end Doorbell_Within;
-
       SCI : constant CuBit.ACPI_Windows.SCI_Line := G.SCI;
+      SCI_IRQ : CuBit.Device_Interrupts.Receiver :=
+        (if SCI.Present then CuBit.Device_Interrupts.Open (SCI.Line, Bind_To_Thread => False)
+         else CuBit.Device_Interrupts.No_Receiver);
+
+      --  Whether the bound SCI notification fires before Milliseconds pass.
+      function Doorbell_Within (Milliseconds : Unsigned_64) return Boolean is
+        (CuBit.Device_Interrupts.Wait
+           (SCI_IRQ, CuBit.Monotonic.Microseconds + Milliseconds * 1_000) /= 0);
+
       Own_FADT : constant SR.Byte_Array := Whole (SR.FADT_Signature);
       Own_MADT : constant SR.Byte_Array := Whole (SR.MADT_Signature);
       Expected_Route : constant SR.Resolution := SR.Resolve_SCI (Own_FADT, Own_MADT);

@@ -45,7 +45,7 @@ begin
       --  Handle words: generation in the high half, slot in the low half.
       function H (Slot : Unsigned_64) return Unsigned_64 is (2 ** 32 + Slot);
       Handles : constant Device_Manager_Handles :=
-        (Self => H (0), Self_Process => H (1), Self_Grantable => H (2),
+        (Self => H (0), Self_Process => H (1), Self_Recv => H (21), Self_Grantable => H (2),
          Process_Root => H (3), PCI_Ports => H (4), Registration => H (5),
          Vector_Authority => H (6), IO_Ports => H (7), Legacy_Interrupts => H (8),
          Notifications => H (9), Scheduling => H (10), Firmware_Snapshot => H (14),
@@ -162,7 +162,8 @@ begin
       function H (Slot : Unsigned_64) return Unsigned_64 is (2 ** 32 + Slot);
       V : Process_Manager_Configuration :=
         (Framebuffer => (16#FD00_0000#, 16#30_0000#),
-         Handles => (Self => H (0), Self_Process => H (1), Self_Grantable => H (2),
+         Handles => (Self => H (0), Self_Process => H (1), Self_Recv => H (21),
+                     Self_Grantable => H (2),
                      Process_Root => H (3), Registration => H (4),
                      Notifications => H (5), Filesystem => H (6), Config => H (7),
                      Netstack => H (8), Network_Policy => H (9), Mixer => 0,
@@ -183,22 +184,22 @@ begin
       declare
          W : Word_Array := E.Words (1 .. E.Length);
       begin
-         W (9) := 7;   --  process root without a generation
+         W (10) := 7;   --  process root without a generation
          Decode (W, D, OK);
          Check (not OK, "process manager refuses a non-handle root");
          W := E.Words (1 .. E.Length);
-         W (21) := 0;  --  no firmware snapshot reader
+         W (22) := 0;  --  no firmware snapshot reader
          Decode (W, D, OK);
          Check (not OK, "process manager refuses a missing firmware snapshot reader");
          W := E.Words (1 .. E.Length);
-         Check (W (26) = H (19), "process manager's VM creation authority is word 26");
-         W (26) := 0;  --  no VM creation authority (VMM-001)
+         Check (W (27) = H (19), "process manager's VM creation authority is word 27");
+         W (27) := 0;  --  no VM creation authority (VMM-001)
          Decode (W, D, OK);
          Check (not OK, "process manager refuses a missing VM creation authority");
          W := E.Words (1 .. E.Length);
-         Check (W'Last = 27 and then W (27) = H (20),
-                "process manager's scheduling authority is word 27, the last");
-         W (27) := 0;  --  no scheduling authority (SCHED-001, app audio threads)
+         Check (W'Last = 28 and then W (28) = H (20),
+                "process manager's scheduling authority is word 28, the last");
+         W (28) := 0;  --  no scheduling authority (SCHED-001, app audio threads)
          Decode (W, D, OK);
          Check (not OK, "process manager refuses a missing scheduling authority");
       end;
@@ -461,8 +462,8 @@ begin
    --  Layout facts the kernel and runtimes rely on.
    Check (System_Publications.Facts_Page'Size = 152 * 8, "facts page size");
    Check (System_Publications.Registry_Page'Size = (1 + 128) * 64, "registry size");
-   --  The readiness page's statistics and the thread-count lines (layout 3).
-   Check (Readiness_Publication.Readiness_Page'Size = 64 * 8, "readiness page size");
+   --  The readiness page's statistics and the thread-count lines (layout 4).
+   Check (Readiness_Publication.Readiness_Page'Size = 72 * 8, "readiness page size");
    Check (Readiness_Publication.Thread_Line'Size = 64 * 8
           and then Readiness_Publication.Line_Address (127) + 64 =
                    Readiness_Publication.Thread_Counts_Address

@@ -16,7 +16,7 @@ pragma Ada_2022;
 with CuBit.Handles.Services;
 with CuBit.Console_Route;
 with CuBit.Monotonic;
-with Wait_ABI;
+with Notification_ABI;
 with CuBit.Waits;
 with Ada.Unchecked_Conversion;
 with Interfaces; use Interfaces;
@@ -27,10 +27,12 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.System_Facts;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Handles.Endpoint_Objects;
 with CuBit.Handles.Control;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Startup;
+with CuBit.Owned_Reservations;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with Endpoint_ABI;
@@ -39,6 +41,7 @@ with CuBit.Startup_State;
 with CuBit.Startup_Tables;
 with System_Publications;
 with Startup;
+with Capability_Test_Helper;
 
 procedure Main is
    use ASCII;
@@ -56,23 +59,30 @@ procedure Main is
    --  the kernel's syscall table; CuBit.Handles.Kernel is the runtime's).
    Raw_Send_Event : constant Unsigned_64 := 19;
    Raw_Spawn      : constant Unsigned_64 := 60;
-   Raw_Inspect    : constant Unsigned_64 := 84;
    --  Retired: POLICY_MINT (72), MINT_FOR_INCARNATION (120),
    --  DELEGATE_ENDPOINT (121), RESTORE_REPLY (136).
    Retired_Policy_Mint       : constant Unsigned_64 := 72;
    Retired_Mint_Incarnation  : constant Unsigned_64 := 120;
    Retired_Delegate_Endpoint : constant Unsigned_64 := 121;
    Retired_Restore_Reply     : constant Unsigned_64 := 136;
-   --  The synchronous calls IPC revision 2 S2 removed
-   --  (tests/removed-abi/removed-calls.txt): unknown numbers now.
+   Retired_Wait              : constant Unsigned_64 := 149;
+   --  The calls IPC revision 2 removed (tests/removed-abi/removed-calls.txt):
+   --  unknown numbers now.
    type Removed_Call_List is array (Positive range <>) of Unsigned_64;
-   Removed_Sync_Calls : constant Removed_Call_List := [18, 48, 51, 52, 128, 129, 139, 140];
+   Removed_Sync_Calls : constant Removed_Call_List :=
+     [7, 8, 12, 18, 29, 30, 31, 32, 33, 36, 37, 48, 51, 52, 60, 70,
+      73, 74, 75, 76, 84, 102, 103, 106, 108, 109, 110, 111, 112, 122,
+      126, 128, 129, 130, 131, 132, 135, 138, 139, 140, 143, 149, 154,
+      2000];
    --  Every number a slot was once written as (the old 64-entry table).
    Old_Slot_Count : constant := 64;
    --  The manifest's handle limit (Handle_Limit.At_Most 8).
    Handle_Limit   : constant := 8;
-   --  The launcher's two self entries count against it.
-   Self_Entries   : constant := 2;
+   --  The launcher's three self entries (self, self-recv, self-process) in the
+   --  startup table, plus the read-only launch envelope CAP_MEMORY handle (M3)
+   --  in the handle table.
+   Self_Entries     : constant := 3;
+   Envelope_Entries : constant := 1;
    --  Its logstore entry (ABI-002), when the launch granted it, counts too.
    Logstore : constant CuBit.Handles.Startup.Optional_Endpoint :=
      CuBit.Handles.Startup.Optional_Endpoint_Named ("logstore");
@@ -114,7 +124,7 @@ procedure Main is
           External_Name => "syscall_registers_preserved";
    Blocking_Wait_Us : constant := 10_000;
    function Syscall_Wait_Registers_Preserved
-     (Number, Sources, Deadline, A : Unsigned_64) return Unsigned_64
+     (Number, A0, A1, A2, A3 : Unsigned_64) return Unsigned_64
      with Import, Convention => C,
           External_Name => "syscall_wait_registers_preserved";
 
@@ -133,13 +143,25 @@ procedure Main is
       end if;
    end Check;
 
-   --  INSPECT through the raw ABI: 0, or a refusal code. The kernel writes
-   --  the record only for a live entry, whose generation is never 0; the
-   --  buffer is cleared first, so a refusal must also leave it untouched.
+   --  Inspect_Label Call on own CAP_PROCESS: 0, or a refusal code. The kernel
+   --  writes the record only for a live entry, whose generation is never 0;
+   --  the buffer is cleared first, so a refusal must also leave it untouched.
    function Raw_Inspect_Word (Word : Unsigned_64) return Unsigned_64 is
+      Self_Proc : constant Unsigned_64 := CuBit.Startup_State.Self_Process;
+      Msg       : aliased Message := NULL_MESSAGE;
+      Tag       : Unsigned_64;
    begin
       Inspection := [others => 0];
-      return syscall (Raw_Inspect, Word, Address_Number (Inspection'Address));
+      Msg.tag.label := ABI.Inspect_Label;
+      Msg.tag.length := 2;
+      Msg.words := [Word, Address_Number (Inspection'Address), 0, 0];
+      Tag := CuBit.Kernel_Calls.Call
+        (CuBit.Kernel_ABI.Call_Endpoint, Self_Proc, Address_Number (Msg'Address),
+         0, Endpoint_ABI.Forever);
+      if Tag = 0 or else Tag = ERROR_RESULT or else Msg.tag.label /= ABI.Inspect_Label then
+         return ABI.Refusal_Word (ABI.Stale_Handle);
+      end if;
+      return Msg.words (0);
    end Raw_Inspect_Word;
 
    --  Whether Word names a live entry of this process's table.
@@ -190,26 +212,21 @@ procedure Main is
    end Check_Endpoint_Creation;
 
    procedure Check_Heap_Admission is
-      Before : constant Unsigned_64 := syscall (SYSCALL_SBRK, 0);
+      Retired_Sbrk : constant Unsigned_64 := 8;
       Allocation : Unsigned_64;
       Zeroed : Boolean := True;
       type Page_Bytes is array (Natural range 0 .. 8191) of Unsigned_8;
    begin
-      Check (Before /= ERROR_RESULT, "heap query");
-      Allocation := syscall (SYSCALL_SBRK, Unsigned_64'Last);
-      Check (Allocation = ERROR_RESULT and then syscall (SYSCALL_SBRK, 0) = Before,
-             "heap wrapping request rejected without growth");
-      -- Address-space overflow must reject before allocation. A normal large
-      -- request is no longer rejected merely by an old fixed tracking budget.
+      Check (syscall (Retired_Sbrk, 0) = ABI.No_Such_Call, "retired SBRK rejected");
+      Check (CuBit.Owned_Reservations.Reserve (Unsigned_64'Last) = 0,
+             "owned-region wrapping request rejected");
       for Attempt in 1 .. 2 loop
-         Allocation := syscall (SYSCALL_SBRK, 16#0000_8000_0000_0000#);
-         Check (Allocation = ERROR_RESULT and then syscall (SYSCALL_SBRK, 0) = Before,
-                "heap oversized request rejected without growth");
+         Check (CuBit.Owned_Reservations.Reserve (16#0000_8000_0000_0000#) = 0,
+                "owned-region oversized request rejected");
       end loop;
-      Allocation := syscall (SYSCALL_SBRK, 8192);
-      Check (Allocation = Before and then syscall (SYSCALL_SBRK, 0) = Before + 8192,
-             "heap usable after rejected requests");
-      if Allocation /= ERROR_RESULT then
+      Allocation := CuBit.Owned_Reservations.Allocate (8192);
+      Check (Allocation /= 0, "owned-region usable after rejected requests");
+      if Allocation /= 0 then
          declare
             Bytes : Page_Bytes with Import, Address => Number_Address (Allocation);
          begin
@@ -218,8 +235,10 @@ procedure Main is
                Bytes (I) := Unsigned_8 (I mod 251);
             end loop;
             Check (Zeroed and then Bytes (8191) = Unsigned_8 (8191 mod 251),
-                   "heap admitted pages zeroed and writable");
+                   "owned-region admitted pages zeroed and writable");
          end;
+         Check (CuBit.Owned_Reservations.Free (Allocation, 8192),
+                "owned-region freed cleanly");
       end if;
    end Check_Heap_Admission;
 
@@ -273,9 +292,9 @@ begin
           "syscall registers unknown call");
    Check (Syscall_Registers_Preserved (Raw_Spawn, 0) = 1,
           "syscall registers denied call");
-   --  A blocking call: WAIT's Timer form, Blocking_Wait_Us from now.
+   --  A blocking call: WAIT_ONE's Timer form, Blocking_Wait_Us from now.
    Check (Syscall_Wait_Registers_Preserved
-            (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
+            (CuBit.Kernel_ABI.Wait_One, Notification_ABI.Timer, 0, 0,
              CuBit.Monotonic.Microseconds + Blocking_Wait_Us) = 1,
           "syscall registers blocking return");
 
@@ -390,23 +409,21 @@ begin
              "refused derivations leave the source unchanged");
    end;
 
-   --  An endpoint/notification grant, not hardware IRQ ownership or a
-   --  caller-spelled PID, is required to publish an unsolicited event.
+   --  IPC revision 2, E4: event publication syscall (19) is retired outright
+   --  and must answer No_Such_Call.
    Process_Manager := Registered_Driver (DRIVER_PROCMGR);
-   Check (not CuBit.Handles.Devices.Send_Event (Process_Manager, NULL_MESSAGE, No_Notification),
-          "ambient event publication denied");
    Check (syscall (Raw_Send_Event, To_Word (Process_Manager), 0, 0, 0, 0, 0)
-            = ERROR_RESULT,
-          "raw event publication without a handle denied");
-   Check (not CuBit.Handles.Devices.Send_Event (Process_Manager, NULL_MESSAGE, Self),
-          "an endpoint to itself does not authorize events to another process");
+            = ABI.No_Such_Call,
+          "retired SEND_EVENT rejected");
 
    --  Deliberately invoke the retired ABI number, not a runtime alias.
    --  Unknown syscalls answer No_Such_Call; the old unchecked submit
    --  returned one.
-   Result := syscall (23, To_Word (Process_Manager), 0, 0, 0, 0,  -- capability-check: forged on purpose
-                      NO_COMPLETION_TOKEN);
+   Result := syscall (23, To_Word (Process_Manager), 0, 0, 0, 0, 0);  -- capability-check: forged on purpose
    Check (Result = ABI.No_Such_Call, "retired PID submit rejected");
+   --  IPC revision 2, E6: SUBMIT_VIA_ENDPOINT_CAPABILITY (42) is retired.
+   Check (syscall (42, Self_Word, 0, 0, 0, 0, 0) = ABI.No_Such_Call,  -- capability-check: forged on purpose
+          "retired capability submit rejected");
    --  The retired INFO (15), RECEIVE_EVENT (20), VIRT_TO_PHYS (50),
    --  SET_SYSINFO (77) and SET_WELL_KNOWN (107) are unknown now
    --  (docs/syscall-retirement.md); each used to answer something nonzero
@@ -464,14 +481,14 @@ begin
              CuBit.System_Facts.Free_Memory_Bytes > 0 and then
              CuBit.System_Facts.Free_Memory_Bytes < CuBit.System_Facts.Memory_Bytes,
              "own statistics read");
-      Check (not CuBit.System_Facts.Publish
-               (CuBit.System_Facts.SP.Wall_Clock_Offset, 1),
+      Check (not CuBit.Handles.Devices.Publish
+               (CuBit.Handles.No_Notification, System_Publications.Wall_Clock_Offset, 1),
              "only the clock service publishes the wall clock");
-      Check (not CuBit.System_Facts.Publish
-               (CuBit.System_Facts.SP.Boot_Display_Native, 1),
+      Check (not CuBit.Handles.Devices.Publish
+               (CuBit.Handles.No_Notification, System_Publications.Boot_Display_Native, 1),
              "only devmgr publishes the boot display handoff");
    end;
-   Check (not capSubmit (No_Endpoint, NULL_MESSAGE, NO_COMPLETION_TOKEN),
+   Check (IPC."/=" (IPC.Send_One_Way (No_Endpoint, NULL_MESSAGE, Deadline => 0), IPC.Taken),
           "authorityless capability submit rejected");
    --  The flags only the kernel sets are refused on what a process sends,
    --  never silently cleared (a valid handle, so only the flag refuses).
@@ -488,7 +505,7 @@ begin
    begin
       for Claim of Kernel_Only loop
          Forged.tag.ipc := Claim;
-         Refused := Refused and then not capSubmit (Self, Forged, NO_COMPLETION_TOKEN);
+         Refused := Refused and then IPC."/=" (IPC.Send_One_Way (Self, Forged, Deadline => 0), IPC.Taken);
       end loop;
       Check (Refused, "kernel-only message flags refused");
       for Value in Protocol_Flags loop
@@ -499,8 +516,9 @@ begin
             Sent.tag.label := Probe_Label;
             Sent.tag.protocol := Value;
             Delivered := Delivered
-              and then capSubmit (Self, Sent, NO_COMPLETION_TOKEN)
+              and then Capability_Test_Helper.Start_Send (Self, Sent)
               and then From_Sender (CuBit.Handles.IPC.Receive_Request (Kept, 0))
+              and then Capability_Test_Helper.Finish_Send
               and then Kept.tag.label = Probe_Label
               and then Kept.tag.protocol = Value
               and then Kept.tag.ipc = No_IPC_Flags;
@@ -542,18 +560,20 @@ begin
             Queued : Boolean;
          begin
             Pending.tag.label := Probe_Label;
-            Queued := capSubmit (Self, Pending, NO_COMPLETION_TOKEN);
+            Queued := Capability_Test_Helper.Start_Send (Self, Pending);
             Check (Queued, "probe queued to itself (" & Name (P) & ")");
          end;
          --  Refused, not Nothing: an argument error is not "nothing came".
          Check (CuBit.Kernel_Calls.Call
-                  (CuBit.Kernel_ABI.Reply_Recv, 0, 0, 0, Pointers (P), 0, Endpoint_ABI.Now, 0)
+                  (CuBit.Kernel_ABI.Reply_Recv, Endpoint_ABI.No_Reply, 0, 0,
+                   CuBit.Handles.Startup.Own_Endpoint_Word, Pointers (P), 0, Endpoint_ABI.Now)
                   = Endpoint_ABI.Refused,
                 "receive into a " & Name (P) & " address refused");
          declare
             Kept : aliased Message := NULL_MESSAGE;
          begin
             Check (From_Sender (CuBit.Handles.IPC.Receive_Request (Kept, 0))
+                   and then Capability_Test_Helper.Finish_Send
                    and then Kept.tag.label = Probe_Label,
                    "the refused message was kept (" & Name (P) & ")");
          end;
@@ -561,12 +581,16 @@ begin
          Check (syscall (CuBit.Kernel_ABI.Call_Endpoint,
                          Self_Word, Pointers (P), 0, Wait_Forever) = Error,
                 "call from a " & Name (P) & " address refused");
-         Check (CuBit.Waits.Wait (Wait_ABI.Completions_Sources, Wait_ABI.Forever, Pointers (P), 1, 0)
-                  = Wait_ABI.Unsupported_Form,
+         Check (syscall (Retired_Wait, 2 ** 2, Notification_ABI.Forever, Pointers (P), 1, 0)
+                  = ABI.No_Such_Call,
                 "completions into a " & Name (P) & " address refused");
       end loop;
-      Check (syscall (SYSCALL_WRITE, 1, Kernel_Address, 64) = 0,
-             "write from a kernel address prints nothing");
+      declare
+         Retired_Write : constant Unsigned_64 := 12;
+      begin
+         Check (syscall (Retired_Write, 1, Kernel_Address, 64) = ABI.No_Such_Call,
+                "retired WRITE rejected");
+      end;
    end;
 
    --  The retired minting calls are unknown: no authority from nothing,
@@ -661,58 +685,20 @@ begin
    --  request it submits to itself carries a reply authority, which
    --  Save_Reply places in its table (kernel-chosen, generation-checked).
    declare
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
       type Saved_Index is range 1 .. Handle_Limit;
-      Saved : array (Saved_Index) of CuBit.Handles.Reply := [others => No_Reply];
+      Note : N.Waitable := N.No_Waitable;
+      Saved : array (Saved_Index) of N.Waker := [others => N.No_Waker];
       Count : Natural := 0;
-      Last_Refusal : ABI.Refusal := ABI.Invalid_Argument;
-      Token : Unsigned_64 := Self_Token_First;
+      Last_Outcome : N.ABI.Outcome := N.ABI.Outcome'First;
       Refused_At_Limit : Boolean := False;
-
-      --  Ask itself once and save the reply authority of that request.
-      procedure Save_One (Into : out CuBit.Handles.Reply; Why : out ABI.Refusal; OK : out Boolean) is
-         Request : Message := NULL_MESSAGE;
-         From : Process_ID;
-         Got : Message;
-         Found : Boolean;
-      begin
-         Into := No_Reply;
-         Why := ABI.Invalid_Argument;
-         OK := False;
-         Request.tag.label := Probe_Label;
-         Token := Token + 1;
-         if not capSubmit (Self, Request, Token) then
-            return;
-         end if;
-         Poll_Service_Request (From, Got, Found);
-         if not Found or else Got.tag.label /= Probe_Label then
-            return;
-         end if;
-         declare
-            Result : constant IPC.Saved_Reply := IPC.Save_Reply;
-         begin
-            if Result.Saved then
-               Into := Result.Handle;
-               OK := True;
-            else
-               Why := Result.Why;
-               --  Not saved: answer it now, so its completion is not lost.
-               Found := CuBit.Messages.reply (From, NULL_MESSAGE) /= ERROR_RESULT;
-            end if;
-         end;
-      end Save_One;
-
-      procedure Drain_Completions is
-         Completion : aliased CompletionEntry;
-      begin
-         while Poll_Completion (Completion'Address) /= 0 loop
-            null;
-         end loop;
-      end Drain_Completions;
+      Note_Created : Boolean := False;
 
       OK : Boolean;
-      Old : CuBit.Handles.Reply;
-      Fresh : CuBit.Handles.Reply;
-      Why : ABI.Refusal;
+      Old : N.Waker;
+      Fresh : N.Waker;
+      Outcome : N.ABI.Outcome;
       Look : Message;
       Looked : Unsigned_64;
    begin
@@ -728,51 +714,56 @@ begin
       Check (not Endpoint_ABI.Received (Looked), "a look that takes none finds nothing waiting");
       --  The handle limit: placements stop at the declared limit with
       --  Limit_Reached, never by overwriting.
-      for Attempt in Saved_Index loop
-         Save_One (Saved (Attempt), Why, OK);
-         if OK then
-            Count := Count + 1;
-         else
-            Last_Refusal := Why;
-            Refused_At_Limit := Why = ABI.Limit_Reached;
-            exit;
-         end if;
-      end loop;
-      Check (Count = Handle_Limit - Self_Entries - Logstore_Entries and then Refused_At_Limit,
+      Note_Created := N.Create (Self_Process, Note) = N.ABI.Ok;
+      if Note_Created then
+         for Attempt in Saved_Index loop
+            Outcome := N.Mint_Waker (Note, 1, Grant => False, Result => Saved (Attempt));
+            if Outcome = N.ABI.Ok then
+               Count := Count + 1;
+            else
+               Last_Outcome := Outcome;
+               Refused_At_Limit := Outcome = N.ABI.Limit_Reached;
+               exit;
+            end if;
+         end loop;
+      end if;
+      Check (Note_Created and then
+             Count + 1 = Handle_Limit - Self_Entries - Envelope_Entries - Logstore_Entries
+             and then Refused_At_Limit,
              "handle limit reached (Limit_Reached)" &
-             (if Refused_At_Limit then "" else " got " & ABI.Refusal'Image (Last_Refusal)));
+             (if Refused_At_Limit then "" else " got " & N.ABI.Outcome'Image (Last_Outcome)));
       Check (IPC.Describe (Self).Current, "the self entries survive the limit");
 
       if Count >= 1 then
          --  A closed handle is refused; closing frees one place.
          Old := Saved (1);
-         Check (IPC.Close (Old).Closed, "close a saved reply");
-         declare
-            Again : constant IPC.Close_Result := IPC.Close (Old);
-         begin
-            Check (not Again.Closed and then Again.Why = ABI.Stale_Handle,
-                   "a closed handle is refused (Stale)");
-         end;
-         Check (not IPC.Answer (Old, NULL_MESSAGE), "a closed reply cannot answer");
-         Save_One (Fresh, Why, OK);
+         Check (N.Close (Old), "close a saved reply");
+         Check (not N.Close (Old), "a closed handle is refused (Stale)");
+         Check (N.Wake (Old) = N.ABI.Refused, "a closed reply cannot answer");
+         OK := N.Mint_Waker (Note, 1, Grant => False, Result => Fresh) = N.ABI.Ok;
          Check (OK, "closing frees a place under the limit");
          --  A stale handle never reaches what was placed after it, even in
          --  the slot it named.
          if OK then
-            declare
-               Stale : constant IPC.Close_Result := IPC.Close (Old);
-            begin
-               Check (not Stale.Closed and then Stale.Why = ABI.Stale_Handle,
-                      "a stale handle is refused after its slot is reused");
-            end;
-            Check (IPC.Close (Fresh).Closed,
+            Check (not N.Close (Old),
+                   "a stale handle is refused after its slot is reused");
+            Check (N.Close (Fresh),
                    "the new entry was untouched by the stale handle");
          end if;
          for Index in Saved_Index range 2 .. Saved_Index (Count) loop
-            Check (IPC.Close (Saved (Index)).Closed, "close the remaining saved replies");
+            Check (N.Close (Saved (Index)), "close the remaining saved replies");
          end loop;
       end if;
-      Drain_Completions;
+      if Note_Created then
+         OK := N.Close (Note);
+      end if;
+
+      --  The handle-table limit checks are done: attach the route's channel
+      --  while Self_Process is still open so CAP_MEMORY allocation succeeds
+      --  within Handle_Limit (8); what it queued until here goes out.
+      if Logstore.Present then
+         CuBit.Console_Route.Attach (CuBit.Handles.Services.Logstore.Granted (Logstore.Value));
+      end if;
 
       --  Closing its own self entry: later use is refused, and the raw word
       --  is stale too.
@@ -784,12 +775,6 @@ begin
                 "a closed process handle is refused (Stale)");
       end;
    end;
-
-   --  The handle-table checks are done: the route's channel (handles of its
-   --  own) may open now; what it queued until here goes out.
-   if Logstore.Present then
-      CuBit.Console_Route.Attach (CuBit.Handles.Services.Logstore.Granted (Logstore.Value));
-   end if;
 
    --  This program's manifest declares no boot-timeline publication: the
    --  startup table holds none, and (last, below) the page is not mapped.

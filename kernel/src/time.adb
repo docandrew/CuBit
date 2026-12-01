@@ -11,7 +11,6 @@ with CPUID;
 with Boot_Timer_Diagnostics;
 with PerCPUData;
 with Process;
-with Process.IPC;
 with Process.Stuck_Calls;
 with Process.Wait_Timers;
 with VM_Objects;
@@ -335,7 +334,6 @@ is
                   " timer irqs, last " & threadText (bootCPULastThread));
             end if;
             Clock_Page.Note_Milliseconds (Time.msTicks);
-            Process.IPC.expireReceiveDeadlines (Time.msTicks);
             if Time.msTicks / Process.Stuck_Calls.Stuck_Report_Period_Ms /=
                previousMs / Process.Stuck_Calls.Stuck_Report_Period_Ms
             then

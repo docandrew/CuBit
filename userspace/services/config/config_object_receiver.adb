@@ -1,5 +1,5 @@
+with System.Storage_Elements;
 with CCL.Objects;
-with CuBit.Grant_References;
 with Config_Object_Messages;
 with CCL.Objects.Schemas;
 with Config_Collections;
@@ -7,7 +7,7 @@ with Config_Collections;
 package body Config_Object_Receiver is
    package Wire renames Config_Object_Messages;
    package D renames Config_Object_Dispatch;
-   package Grants renames CuBit.Memory_Grants;
+   use type System.Storage_Elements.Storage_Offset;
    use type Interfaces.Unsigned_32;
    use type Interfaces.Unsigned_64;
    use type Wire.Operation;
@@ -61,7 +61,7 @@ package body Config_Object_Receiver is
       Control : Wire.Open_Descriptor;
       Metadata : CCL.Objects.Schemas.Image;
       Contract : CCL.Objects.Binding;
-      Reference : Grants.Grant_Reference;
+      Loan : Loan_Handle;
       Address : System.Address;
       Good, Returned : Boolean;
       ID : Config_Collections.Collection_ID;
@@ -80,15 +80,25 @@ package body Config_Object_Receiver is
       if not A.Has_Profile (Authority, Sender) then
          Deliver (Object, Current_Request, Wire.Reply (Wire.Denied)); return;
       end if;
-      Reference := CuBit.Grant_References.Decode (Request.words (0));
-      Acquire (Reference, Sender, 0, Wire.Control_Bytes, Grants.Read_Access, Address, Good);
+      Take_Loan (Sender,
+                 (if Action = Wire.Create_Collection then Wire.Creation_Bytes else Wire.Control_Bytes),
+                 Writable => False, Loan => Loan, Base => Address, Success => Good);
       if not Good then Deliver (Object, Current_Request, Wire.Reply (Wire.Unavailable)); return; end if;
       declare
          Shared : Wire.Open_Descriptor with Import, Volatile, Address => Address;
       begin
          Control := Shared;
       end;
-      Return_Acquisition (Reference, Returned);
+      if Action = Wire.Create_Collection then
+         declare
+            Shared_Meta : CCL.Objects.Schemas.Image
+              with Import, Volatile,
+                   Address => System.Storage_Elements."+" (Address, System.Storage_Elements.Storage_Offset (Wire.Control_Bytes));
+         begin
+            Metadata := Shared_Meta;
+         end;
+      end if;
+      Release_Loan (Loan, Returned);
       if not Returned then
          Object.Failed_Transfer := True;
          Deliver (Object, Current_Request, Wire.Reply (Wire.Unavailable)); return;
@@ -124,20 +134,6 @@ package body Config_Object_Receiver is
          Deliver (Object, Current_Request, Wire.Reply (if Waiting (Object) then Wire.Busy else Wire.Unavailable)); return;
       end if;
       if Action = Wire.Create_Collection then
-         -- Type metadata is borrowed only AFTER namespace/rights admission.
-         Acquire (Reference, Sender, Wire.Control_Bytes, CCL.Objects.Schemas.Native_Schema_Bytes,
-           Grants.Read_Access, Address, Good);
-         if not Good then Deliver (Object, Current_Request, Wire.Reply (Wire.Unavailable)); return; end if;
-         declare
-            Shared : CCL.Objects.Schemas.Image with Import, Volatile, Address => Address;
-         begin
-            Metadata := Shared;
-         end;
-         Return_Acquisition (Reference, Returned);
-         if not Returned then
-            Object.Failed_Transfer := True;
-            Deliver (Object, Current_Request, Wire.Reply (Wire.Unavailable)); return;
-         end if;
          CCL.Objects.Schemas.Read (Metadata, Contract, Good);
          if not Good or else CCL.Objects.Identity (Contract) /= Control.Schema then
             Deliver (Object, Current_Request, Wire.Reply (Wire.Schema_Mismatch)); return;
@@ -220,7 +216,7 @@ package body Config_Object_Receiver is
    is
       Action : Wire.Operation := Wire.Open_Collection;
       Known : Boolean := False;
-      Reference : Grants.Grant_Reference;
+      Loan : Loan_Handle;
       Address : System.Address;
       Acquired, Returned, Reserved : Boolean := False;
       Input : Wire.Frame;
@@ -258,15 +254,10 @@ package body Config_Object_Receiver is
             Deliver (Object, Current_Request, Wire.Reply (Wire.Busy)); return;
          end if;
       end if;
-      if Action /= Wire.Close_Collection then
-         Reference := CuBit.Grant_References.Decode
-           (Request.words (if Action = Wire.Open_Collection then 0 else 1));
-      end if;
       if Action in Wire.Open_Collection | Wire.Set_Object then
-         Acquire (Reference, Sender,
-           (if Action = Wire.Open_Collection then 0 else Wire.Value_Offset),
-           (if Action = Wire.Open_Collection then Wire.Control_Bytes else CCL.Objects.Native_Image_Bytes),
-           Grants.Read_Access, Address, Acquired);
+         Take_Loan (Sender,
+                    (if Action = Wire.Open_Collection then Wire.Control_Bytes else Wire.Frame_Bytes),
+                    Writable => False, Loan => Loan, Base => Address, Success => Acquired);
          if not Acquired then
             Deliver (Object, Current_Request, Wire.Reply (Wire.Unavailable)); return;
          end if;
@@ -278,12 +269,14 @@ package body Config_Object_Receiver is
             end;
          else
             declare
-               Shared : CCL.Objects.Image with Import, Volatile, Address => Address;
+               Shared : CCL.Objects.Image
+                 with Import, Volatile,
+                      Address => System.Storage_Elements."+" (Address, System.Storage_Elements.Storage_Offset (Wire.Value_Offset));
             begin
                Input.Value := Shared;
             end;
          end if;
-         Return_Acquisition (Reference, Returned);
+         Release_Loan (Loan, Returned);
          if not Returned then
             Object.Failed_Transfer := True;
             Deliver (Object, Current_Request, Wire.Reply (Wire.Unavailable)); return;
@@ -299,18 +292,20 @@ package body Config_Object_Receiver is
       if Action = Wire.Get_Object and then
         Reply.tag.label in Wire.Status'Enum_Rep (Wire.Success) | Wire.Status'Enum_Rep (Wire.Stale)
       then
-         --  Only authorized, validated cache output reaches a caller's grant.
-         Acquire (Reference, Sender, Wire.Value_Offset, CCL.Objects.Native_Image_Bytes,
-                  Grants.Write_Access, Address, Acquired);
+         --  Only authorized, validated cache output reaches a caller's loan.
+         Take_Loan (Sender, Wire.Frame_Bytes, Writable => True,
+                    Loan => Loan, Base => Address, Success => Acquired);
          if not Acquired then
             Reply := Wire.Reply (Wire.Unavailable);
          else
             declare
-               Shared : CCL.Objects.Image with Import, Volatile, Address => Address;
+               Shared : CCL.Objects.Image
+                 with Import, Volatile,
+                      Address => System.Storage_Elements."+" (Address, System.Storage_Elements.Storage_Offset (Wire.Value_Offset));
             begin
                Shared := Value;
             end;
-            Return_Acquisition (Reference, Returned);
+            Release_Loan (Loan, Returned);
             if not Returned then
                Object.Failed_Transfer := True;
                Reply := Wire.Reply (Wire.Unavailable);

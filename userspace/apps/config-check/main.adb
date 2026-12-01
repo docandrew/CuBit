@@ -7,7 +7,7 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Config_Inspection;
 with CuBit.Settings.Inspection;
 with CuBit.Handles.Services;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Config_Protocol;
 with Config_Worker_Startup;
 with Startup;
@@ -42,9 +42,10 @@ procedure Main is
    Fixture : constant String := "inspector-native-ok";
    Oversized : constant String (1 .. 1025) := [others => 'x'];
    Msg : Message := NULL_MESSAGE;
-   Buffer : String (1 .. 8192) := [others => ' '] with Alignment => 4096;
-   Grant : CuBit.Memory_Grants.Grant_Reference;
-   Created : Boolean;
+   Reply_Msg : Message := NULL_MESSAGE;
+   Loan_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Small_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Created, Sent : Boolean;
    Catalog : CCL.Catalog.Interface_Catalog;
    Grants : CCL.Catalog.Granted_Bindings;
    Installed : Boolean;
@@ -138,60 +139,59 @@ procedure Main is
             Check (Write_Status = Settings.Done, "native listing cleanup");
          end;
       end loop;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Service, Buffer'Address, 1, True, Grant, Created);
+      CuBit.Memory_Loans.Create_Mapped (2, Loan_Buf, Created);
       Check (Created, "data malformed fixture");
-      Buffer (1 .. 17) := "test.config.value";
+      declare
+         Shared : String (1 .. 17) with Import, Address => Loan_Buf.Base;
+      begin
+         Shared := "test.config.value";
+      end;
       for Op in CuBit.Config_Protocol.Operation loop
          Msg := NULL_MESSAGE;
          Msg.tag := (label => CuBit.Config_Protocol.Operation'Enum_Rep (Op), length => 4,
                      protocol => 0, ipc => <>, reserved => 0);
-         Msg.words := [Grant.slot, Grant.generation, Unsigned_64'Last, 0];
-         Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-         Check (Msg.tag.label = 16#F001#, "oversized wire key");
+         Msg.words := [0, 0, Unsigned_64'Last, 0];
+         CuBit.Memory_Loans.Call_Lending
+           (Service, Loan_Buf, Writable => True, Request => Msg, Reply => Reply_Msg, OK => Sent);
+         Check (Sent and then Reply_Msg.tag.label = 16#F001#, "oversized wire key");
          Msg.tag := (label => CuBit.Config_Protocol.Operation'Enum_Rep (Op), length => 4,
                      protocol => 0, ipc => <>, reserved => 0);
-         Msg.words := [Unsigned_64'Last, Grant.generation, 17, 0];
+         Msg.words := [0, 0, 17, 0];
          Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-         Check (Msg.tag.label = 16#F001#, "invalid data slot");
+         Check (Msg.tag.label = 16#F001#, "missing memory handle rejected");
          Msg.tag := (label => CuBit.Config_Protocol.Operation'Enum_Rep (Op), length => 2,
                      protocol => 0, ipc => <>, reserved => 0);
-         Msg.words := [Grant.slot, 17, 0, 0];
+         Msg.words := [0, 17, 0, 0];
          Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
          Check (Msg.tag.label = 16#F001#, "legacy raw-slot frame rejected");
       end loop;
+      CuBit.Memory_Loans.Create_Mapped (1, Small_Buf, Created);
+      Check (Created, "short mapping fixture");
+      Msg := NULL_MESSAGE;
       Msg.tag := (label => CuBit.Config_Protocol.Operation'Enum_Rep (Set_Value), length => 4,
                   protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [Grant.slot, Grant.generation, 17, 4096];
-      Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-      Check (Msg.tag.label = 16#F001#, "short mapping rejected");
-      CuBit.Memory_Grants.Revoke (Grant, Created);
-      Check (Created, "data fixture revoked");
+      Msg.words := [0, 0, 17, 4096];
+      CuBit.Memory_Loans.Call_Lending
+        (Service, Small_Buf, Writable => False, Request => Msg, Reply => Reply_Msg, OK => Sent);
+      Check (Sent and then Reply_Msg.tag.label = 16#F001#, "short mapping rejected");
+      CuBit.Memory_Loans.Close (Small_Buf);
       for Op in CuBit.Config_Protocol.Operation loop
+         declare
+            Shared : String (1 .. 17) with Import, Address => Loan_Buf.Base;
+         begin
+            Shared := "test.config.value";
+         end;
+         Msg := NULL_MESSAGE;
          Msg.tag := (label => CuBit.Config_Protocol.Operation'Enum_Rep (Op), length => 4,
                      protocol => 0, ipc => <>, reserved => 0);
-         Msg.words := [Grant.slot, Grant.generation, 17, 0];
-         Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-         Check (Msg.tag.label = 16#F001#, "stale data grant rejected");
-      end loop;
-      Check (CuBit.Memory_Grants.Retirement_Confirmed (Grant),
-             "data service returned every acquisition");
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Service, Buffer'Address, 1, False, Grant, Created);
-      Check (Created, "read-only data fixture");
-      for Op in CuBit.Config_Protocol.Operation loop
-         Buffer (1 .. 17) := "test.config.value";
-         Msg.tag := (label => CuBit.Config_Protocol.Operation'Enum_Rep (Op), length => 4,
-                     protocol => 0, ipc => <>, reserved => 0);
-         Msg.words := [Grant.slot, Grant.generation, 17, 0];
-         Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-         Check (Msg.tag.label =
+         Msg.words := [0, 0, 17, 0];
+         CuBit.Memory_Loans.Call_Lending
+           (Service, Loan_Buf, Writable => False, Request => Msg, Reply => Reply_Msg, OK => Sent);
+         Check (Sent and then Reply_Msg.tag.label =
                   (if Op in Set_Value | Delete_Value then 16#F000# else 16#F001#),
-                "read-only grant permits input but forbids output");
+                "read-only memory handle permits input but forbids output");
       end loop;
-      CuBit.Memory_Grants.Revoke (Grant, Created);
-      Check (Created and then CuBit.Memory_Grants.Retirement_Confirmed (Grant),
-             "read-only fixture retired without outstanding acquisitions");
+      CuBit.Memory_Loans.Close (Loan_Buf);
    end Check_Data_Protocol;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
@@ -227,37 +227,32 @@ begin
    Check (Write_Status = Settings.Done, "oversized fixture");
    Query (Read_Value, "test.config.large", Value, Result);
    Check (Result = Too_Large and Value.Length = 0, "no truncated value");
-   -- Invalid lengths and stale grant generations must be rejected before reads.
+   -- Invalid lengths, missing handles, and read-only handles must be rejected.
+   Msg := NULL_MESSAGE;
    Msg.tag := (label => Operation'Enum_Rep (Read_Value), length => 4,
                protocol => 0, ipc => <>, reserved => 0);
-   Msg.words := [0 => Unsigned_64'Last, 1 => 1, 2 => 1, 3 => 0];
+   Msg.words := [0 => 0, 1 => 0, 2 => 1, 3 => 0];
    Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-   Check (Msg.tag.label = Status'Enum_Rep (Invalid_Request), "invalid grant");
-   CuBit.Memory_Grants.Create_Via_Capability
-     (Service, Buffer'Address, 1, True, Grant, Created);
-   Check (Created, "stale grant fixture");
-   CuBit.Memory_Grants.Revoke (Grant, Created);
-   Check (Created, "retire fixture");
+   Check (Msg.tag.label = Status'Enum_Rep (Invalid_Request), "missing handle");
+   CuBit.Memory_Loans.Create_Mapped (1, Loan_Buf, Created);
+   Check (Created, "readonly fixture");
+   Msg := NULL_MESSAGE;
    Msg.tag := (label => Operation'Enum_Rep (Read_Value), length => 4,
                protocol => 0, ipc => <>, reserved => 0);
-   Msg.words := [0 => Grant.slot, 1 => Grant.generation, 2 => 1, 3 => 0];
-   Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-   Check (Msg.tag.label = Status'Enum_Rep (Invalid_Request), "stale grant");
-   CuBit.Memory_Grants.Create_Via_Capability
-     (Service, Buffer'Address, 1, False, Grant, Created);
-   Check (Created, "readonly grant fixture");
+   Msg.words := [0 => 0, 1 => 0, 2 => 1, 3 => 0];
+   CuBit.Memory_Loans.Call_Lending
+     (Service, Loan_Buf, Writable => False, Request => Msg, Reply => Reply_Msg, OK => Sent);
+   Check (Sent and then Reply_Msg.tag.label = Status'Enum_Rep (Invalid_Request),
+          "readonly memory handle rejected");
+   Msg := NULL_MESSAGE;
    Msg.tag := (label => Operation'Enum_Rep (Read_Value), length => 4,
                protocol => 0, ipc => <>, reserved => 0);
-   Msg.words := [0 => Grant.slot, 1 => Grant.generation, 2 => 1, 3 => 0];
-   Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-   Check (Msg.tag.label = Status'Enum_Rep (Invalid_Request), "readonly grant rejected");
-   Msg.tag := (label => Operation'Enum_Rep (Read_Value), length => 4,
-               protocol => 0, ipc => <>, reserved => 0);
-   Msg.words (2) := Unsigned_64'Last;
-   Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
-   Check (Msg.tag.label = Status'Enum_Rep (Invalid_Request), "oversized request length");
-   CuBit.Memory_Grants.Revoke (Grant, Created);
-   Check (Created, "readonly fixture retired");
+   Msg.words := [0 => 0, 1 => 0, 2 => Unsigned_64'Last, 3 => 0];
+   CuBit.Memory_Loans.Call_Lending
+     (Service, Loan_Buf, Writable => True, Request => Msg, Reply => Reply_Msg, OK => Sent);
+   Check (Sent and then Reply_Msg.tag.label = Status'Enum_Rep (Invalid_Request),
+          "oversized request length");
+   CuBit.Memory_Loans.Close (Loan_Buf);
    for I in 0 .. 19 loop
       declare
          Key : constant String := "test.config.list." & Character'Val (Character'Pos ('a') + I) &

@@ -12,14 +12,12 @@
 --    driver and later frees it, after masking the device;
 --  * retireProcess: a dying owner's vectors stop delivering at once but
 --    stay reserved until released;
---  * deliver: an interrupt on a device vector sets the owner's pending
---    vector bit and IRQ doorbell (Process.IPC.notifyDeviceVector). The
---    doorbell is level-like: it stays set until the driver takes it, and the
---    driver then drains its device, so an edge-triggered message that
---    arrives at any point is never lost.
+--  * deliver: an interrupt on a device vector signals the owner's bound
+--    notification (Process.Notifications.Signal_Kernel) from IRQ context
+--    after dropping the vector lock (or latches pending until bound).
 -- Per-CPU, per-vector interrupt counts make delivery visible.
 --
--- Lock order: a mailbox lock (Process.mailtab) may be held when taking the
+-- Lock order: vector lock is a leaf; never taken under Process.lock.
 -- vector lock, never the reverse. deliver takes no vector lock: it reads one
 -- entry (bound and retired transitions happen only while the device is
 -- masked or its owner is gone).
@@ -28,6 +26,7 @@ with Interfaces; use Interfaces;
 
 with Device_Vector_ABI;
 with Process;
+with Process.Notifications;
 
 package Device_Interrupts with
     SPARK_Mode => Off  -- glue: the live table, its lock, per-CPU counters
@@ -64,6 +63,17 @@ is
 
     -- A process is being reclaimed: no more interrupts reach it.
     procedure retireProcess (pid : Process.ProcessID);
+
+    -- Bind (or unbind when target.Bound is False) a badged notification to
+    -- vector v owned by owner. Accepted is False when owner does not own v.
+    -- wasPending is True when an interrupt arrived before binding and
+    -- target.Bound is True (caller signals target after this call returns).
+    procedure bindNotification
+      (v          : Vector;
+       owner      : Process.ProcessID;
+       target     : Process.Notifications.Target;
+       accepted   : out Boolean;
+       wasPending : out Boolean);
 
     -- Interrupt context, after EOI.
     procedure deliver (v : Vector);

@@ -29,10 +29,12 @@
 --  driver's lines.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Wait_ABI;
+with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Startup;
 with CuBit.Firmware_Data_Exchange;
 with CuBit.GPIO_Bootstrap_Exchange;
@@ -40,8 +42,6 @@ with CuBit.Consumer_Initialization_Exchange;
 with CuBit.HID_Offer_Exchange;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
 with CuBit.Deadlines.Clock;
 with GPIO_Bootstrap_Payload;
 with HID_Offer_Payload;
@@ -49,7 +49,10 @@ with CuBit.Monotonic;
 
 procedure Main is
    use ASCII;
+   package H renames CuBit.Handles;
    package IPC renames CuBit.Handles.IPC;
+   package MO renames CuBit.Handles.Memory_Objects;
+   use type MO.ABI.Outcome;
    package HS renames CuBit.Handles.Startup;
    package FDX renames CuBit.Firmware_Data_Exchange;
    package GX renames CuBit.GPIO_Bootstrap_Exchange;
@@ -96,21 +99,27 @@ procedure Main is
    with Alignment => Page_Bytes;
    R : GP.Request;
    Length : constant Natural := GP.Encoded_Length (Span_Count);
-   Grant : CuBit.Memory_Grants.Grant_Reference;
-   Lent, Revoked : Boolean;
+   Loan_Mem : MO.Memory := MO.No_Memory;
+   Wrap_Res : MO.ABI.Outcome;
+   Lent, Ign : Boolean;
+   pragma Unreferenced (Ign);
 
    procedure Ask (Request : Unsigned_64; Answer : GX.Disposition; Detail : Unsigned_64;
                   Name : String) is
       Msg : Message := NULL_MESSAGE;
+      Call_Res : IPC.Call_Result;
       Tag : MessageTag;
    begin
       Msg.tag := (label => GX.Admission_Request, length => GX.Request_Words,
                   protocol => 0, ipc => <>, reserved => 0);
       Msg.words (GX.Request_Word) := Request;
-      Msg.words (GX.Reference_Word) := CuBit.Grant_References.Encode (Grant);
+      Msg.words (GX.Reference_Word) := 1;
       Msg.words (GX.Length_Word) := Unsigned_64 (Length);
-      Tag := IPC.Call (Data_Endpoint.Value, Msg,
-                       CuBit.Deadlines.Clock.Now + GX.Admission_Budget_Milliseconds);
+      Call_Res := IPC.Call_With
+        (Data_Endpoint.Value, Msg,
+         CuBit.Deadlines.Clock.Now + GX.Admission_Budget_Milliseconds,
+         [1 => IPC.Copied (MO.Copy (Loan_Mem, H.Read_Only))], Capacity => 0);
+      Tag := Call_Res.Tag;
       debugPrint ("gpio-bootstrap-check: request" & Unsigned_64'Image (Request) &
                   " disposition" & Unsigned_64'Image (Msg.words (GX.Disposition_Word)) &
                   " detail" & Unsigned_64'Image (Msg.words (GX.Detail_Word)) & LF);
@@ -157,10 +166,8 @@ procedure Main is
    procedure Pause is
       Now_Us : constant Unsigned_64 :=
         CuBit.Monotonic.Microseconds;
-      Ignore : Unsigned_64;
    begin
-      Ignore := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever, Now_Us + Initialization_Pause_Us);
+      CuBit.Waits.Sleep_Until (Now_Us + Initialization_Pause_Us);
    end Pause;
    ---------------------------------------------------------------------------
    --  HID offers (CuBit.HID_Offer_Exchange, 16#0252#): acpi.svc's offer of
@@ -177,9 +184,7 @@ procedure Main is
    Touchpad_Pin     : constant := 16#4C#;
    Descriptor_Register : constant := 16#20#;
    Bad_Version : constant := 2;
-   No_Grant : constant Unsigned_64 :=
-     CuBit.Grant_References.Encode ((slot => CuBit.Grant_References.Maximum_Slot,
-                                     generation => CuBit.Grant_References.Maximum_Generation));
+   No_Grant : constant Unsigned_64 := 16#FFFF_FFFF#;
    Offer_Page : HP.Byte_Array (0 .. Page_Bytes - 1) := [others => 0]
    with Alignment => Page_Bytes;
 
@@ -233,10 +238,12 @@ procedure Main is
       Stray : constant := 7;
       Size : constant Natural := HP.Encoded_Length (Item);
       Msg : Message := NULL_MESSAGE;
+      Call_Res : IPC.Call_Result;
       Tag : MessageTag;
-      Offer_Grant : CuBit.Memory_Grants.Grant_Reference;
-      Lent_Offer, Gone : Boolean;
-      Ignore : IPC.Carried;
+      Offer_Mem : MO.Memory := MO.No_Memory;
+      Offer_Wrap : MO.ABI.Outcome;
+      Lent_Offer, Closed : Boolean;
+      pragma Unreferenced (Closed);
    begin
       Offer_Page := [others => 0];
       HP.Encode (Item, Offer_Page (0 .. Size - 1));
@@ -246,8 +253,8 @@ procedure Main is
          when Length_Field => Offer_Page (HP.Length_Offset) := Offer_Page (HP.Length_Offset) + 1;
          when Compatible => Offer_Page (HP.Compatible_Offset) := Character'Pos ('X');
       end case;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Data_Endpoint.Value, Offer_Page'Address, 1, False, Offer_Grant, Lent_Offer);
+      Offer_Wrap := MO.Wrap_Owned (MO.Own_Process, Offer_Page'Address, 1, True, Offer_Mem, Grant => True);
+      Lent_Offer := Offer_Wrap = MO.ABI.Done and then MO.Valid (Offer_Mem);
       if not Lent_Offer then
          Check (False, Name & " (the offer page is lent)");
          return;
@@ -256,19 +263,29 @@ procedure Main is
                   length => (if Defect = Long then HX.Request_Words + 1 else HX.Request_Words),
                   protocol => 0, ipc => <>, reserved => (if Defect = Reserved_Bits then 1 else 0));
       Msg.words (HX.Request_Word) := Request;
-      Msg.words (HX.Reference_Word) :=
-        (if Reference /= 0 then Reference else CuBit.Grant_References.Encode (Offer_Grant));
+      Msg.words (HX.Reference_Word) := (if Reference /= 0 then Reference else 1);
       Msg.words (HX.Length_Word) := Unsigned_64 (Size);
       if Defect = Stray_Word then
          Msg.words (HX.Request_Words) := Stray;
       end if;
-      if Defect = Accepting then
-         Tag := IPC.Call_Accepting (Data_Endpoint.Value, Msg,
-                                    CuBit.Deadlines.Clock.Now + HX.Offer_Budget_Milliseconds, Ignore);
+      if Reference /= 0 then
+         --  Send a CAP_MEMORY copy stripped of Read rights so the frame is
+         --  canonical (Capability_Offered = True) while devmgr's map fails.
+         Call_Res := IPC.Call_With
+           (Data_Endpoint.Value, Msg,
+            CuBit.Deadlines.Clock.Now + HX.Offer_Budget_Milliseconds,
+            [1 => IPC.Copied (MO.Copy (Offer_Mem, (others => False)))],
+            Capacity => (if Defect = Accepting then 1 else 0));
       else
-         Tag := IPC.Call (Data_Endpoint.Value, Msg, CuBit.Deadlines.Clock.Now + HX.Offer_Budget_Milliseconds);
+         Call_Res := IPC.Call_With
+           (Data_Endpoint.Value, Msg,
+            CuBit.Deadlines.Clock.Now + HX.Offer_Budget_Milliseconds,
+            [1 => IPC.Copied (MO.Copy (Offer_Mem, H.Read_Only))],
+            Capacity => (if Defect = Accepting then 1 else 0));
       end if;
-      CuBit.Memory_Grants.Revoke (Offer_Grant, Gone);
+      Tag := Call_Res.Tag;
+      Offer_Wrap := MO.Revoke (Offer_Mem);
+      Closed := MO.Close (Offer_Mem);
       debugPrint ("gpio-bootstrap-check: offer" & Unsigned_64'Image (Request) &
                   " disposition" & Unsigned_64'Image (Msg.words (HX.Disposition_Word)) &
                   " detail" & Unsigned_64'Image (Msg.words (HX.Detail_Word)) &
@@ -349,14 +366,15 @@ begin
    R.Items (1) := (Base => First_Base, Length => Span_Bytes, From => GP.Memory32_Fixed, Writable => True);
    R.Items (2) := (Base => Second_Base, Length => Span_Bytes, From => GP.Memory32_Fixed, Writable => True);
    GP.Encode (R, Page (0 .. Length - 1));
-   CuBit.Memory_Grants.Create_Via_Capability
-     (Data_Endpoint.Value, Page'Address, 1, False, Grant, Lent);
+   Wrap_Res := MO.Wrap_Owned (MO.Own_Process, Page'Address, 1, True, Loan_Mem, Grant => True);
+   Lent := Wrap_Res = MO.ABI.Done and then MO.Valid (Loan_Mem);
    Check (Lent, "the bootstrap payload is lent read-only");
    if Lent then
       Ask (1, GX.Admitted, Span_Count, "devmgr admits the test controller's two spans");
       Ask (1, GX.Admitted, Span_Count, "the same request id gets the same answer");
       Ask (2, GX.Already_Admitted, 0, "a second admission is ALREADY_ADMITTED");
-      CuBit.Memory_Grants.Revoke (Grant, Revoked);
+      Wrap_Res := MO.Revoke (Loan_Mem);
+      Ign := MO.Close (Loan_Mem);
    end if;
    --  "Device _INI" runs; the controller's driver must not start.
    Pause;

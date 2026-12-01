@@ -39,6 +39,8 @@ with Interfaces; use Interfaces;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Handles.Startup;
 with CuBit.Handles.Services;
 with CuBit.Power_Requests;
@@ -46,6 +48,7 @@ with CuBit.Power_Event_Exchange;
 with CuBit.System_Stops;
 with Power_Decisions;
 with Power_Source_Service;
+with Power_Workers;
 with Parameters;
 with Startup;
 with CuBit.Monotonic;
@@ -65,12 +68,7 @@ procedure Main is
         when Parameters.Halt      => PD.Halt,
         when Parameters.Ignore    => PD.Ignore);
 
-   --  Completion tokens of power.svc's own submits.
-   Watch_Token     : constant Unsigned_64 := 1;
-   Stop_Apps_Token : constant Unsigned_64 := 2;
-   Stop_Token      : constant Unsigned_64 := 3;
    --  Request ids are per kind, from 1.
-   Next_Watch_Id : Unsigned_64 := 1;
    Stop_Apps_Id  : constant Unsigned_64 := 1;
    Stop_Id       : constant Unsigned_64 := 2;
    Prepare_Id    : constant Unsigned_64 := 1;
@@ -80,14 +78,10 @@ procedure Main is
      CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager);
    Firmware : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Acpi;
 
+   Main_Waker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
+
    State : PD.Phase := PD.Idle;
    Registered : Boolean := False;
-   Watching : Boolean := False;
-   Seen : Unsigned_64 := 0;
-   --  When a watch answered Watch_Unavailable is submitted again (0: none);
-   --  how many times in a row it was.
-   Watch_Retry_At : Unsigned_64 := 0;
-   Watch_Retries : Unsigned_64 := 0;
    Asked : PR.Action := PR.Power_Off;
    Asked_By : PR.Requester := PR.Unknown;
 
@@ -112,28 +106,22 @@ procedure Main is
    end Halt;
 
    procedure Watch is
-      Request : Message := NULL_MESSAGE;
+      Started : Boolean;
    begin
-      if not Firmware.Present or else Watching or else State /= PD.Idle then
+      if not Firmware.Present then
          return;
       end if;
-      Request.tag := (label => PE.Button_Watch, length => PE.Watch_Request_Words,
-                      protocol => 0, ipc => <>, reserved => 0);
-      Request.words (PE.Request_Word) := Next_Watch_Id;
-      Request.words (PE.Seen_Word) := Seen;
-      Next_Watch_Id := Next_Watch_Id + 1;
-      Watching := capSubmit (Firmware.Value, Request, Watch_Token);
-      if not Watching then
-         CuBit.Log.Warning ("power: the power-button watch could not be submitted to acpi.svc");
+      Power_Workers.Start_Button_Watch (Started);
+      if not Started then
+         CuBit.Log.Warning ("power: the power-button watcher thread could not be started");
       end if;
    end Watch;
 
-   --  The root stop, asked of procmgr without waiting (its answer is a
-   --  completion): power.svc keeps answering requests meanwhile.
-   --  One of procmgr's stops (Label: Stop_Apps_Operation or Stop_Operation),
-   --  submitted; False: it could not be.
-   function Submit_Stop (Label : Unsigned_32; Id, Token : Unsigned_64) return Boolean is
+   --  Ask procmgr for one stop step on a background thread so power.svc keeps
+   --  answering (Busy) while it runs.
+   function Submit_Stop (Label : Unsigned_32; Id : Unsigned_64; Apps : Boolean) return Boolean is
       Request : Message := NULL_MESSAGE;
+      Started : Boolean;
    begin
       Request.tag := (label => Label, length => STP.Stop_Request_Words,
                       protocol => 0, ipc => <>, reserved => 0);
@@ -143,7 +131,8 @@ procedure Main is
       Request.words (STP.Grace_Word) := STP.Grace_Word_Of
         (STP.Grace_Ms (P.undeclared_grace_ms), STP.Grace_Ms (P.storage_deadline_ms));
       Request.words (STP.Driver_Word) := Unsigned_64 (P.driver_grace_ms);
-      return capSubmit (Process_Manager, Request, Token);
+      Power_Workers.Start_Stop (Request, Apps, Started);
+      return Started;
    end Submit_Stop;
 
    procedure Begin_Stop (Action : PR.Action; By : PR.Requester) is
@@ -158,7 +147,7 @@ procedure Main is
                       Unsigned_64'Image (Unsigned_64 (P.driver_grace_ms)) & " ms)");
       --  The apps first: acpi.svc prepares to sleep before any service or
       --  driver its AML may use is stopped.
-      if not Submit_Stop (STP.Stop_Apps_Operation, Stop_Apps_Id, Stop_Apps_Token) then
+      if not Submit_Stop (STP.Stop_Apps_Operation, Stop_Apps_Id, Apps => True) then
          --  Nothing was stopped: power.svc cannot do the stop itself.
          State := PD.Idle;
          CuBit.Log.Error ("power: the stop could not be submitted to procmgr; nothing was stopped");
@@ -239,65 +228,61 @@ procedure Main is
       end if;
    end Final_Step;
 
-   procedure Watch_Answer (Completion : CompletionEntry) is
-      Again, Pressed : Boolean;
-      Status : PE.Watch_Status;
+   procedure Handle_Button_Events is
+      package PW renames Power_Workers;
    begin
-      Watching := False;
-      if Completion.status /= COMPLETION_OK or else Completion.msg.tag.label /= PE.Button_Watch
-        or else not PE.Valid_Watch_Status (Completion.msg.words (PE.Watch_Status_Word))
-      then
-         --  acpi.svc does not serve the watch (not yet implemented there,
-         --  or it ended): no button until it is offered again.
+      if PW.Button_Failed_Flag then
+         PW.Button_Failed_Flag := False;
          CuBit.Log.Warning ("power: acpi.svc did not take the power-button watch (label " &
-                            Image (Unsigned_64 (Completion.msg.tag.label)) & ", completion status " &
-                            Image (Completion.status) & "); the button is not watched");
-         return;
+                            Image (PW.Button_Failed_Label) & ", status " &
+                            Image (PW.Button_Failed_Code) & "); the button is not watched");
       end if;
-      Status := PE.To_Watch_Status (Completion.msg.words (PE.Watch_Status_Word));
-      if PD.Retry_Later (Status) then
-         Watch_Retries := Watch_Retries + 1;
-         Watch_Retry_At := CuBit.Monotonic.Milliseconds + PE.Watch_Retry_Milliseconds;
+      if PW.Button_Retry_Flag then
+         PW.Button_Retry_Flag := False;
          CuBit.Log.Warning ("power: acpi.svc could not keep the power-button watch (WATCH_UNAVAILABLE," &
-                            Unsigned_64'Image (Watch_Retries) & " in a row); watching again in" &
+                            Unsigned_64'Image (PW.Button_Retry_Count) & " in a row); watching again in" &
                             Unsigned_64'Image (PE.Watch_Retry_Milliseconds) & " ms");
-         return;
       end if;
-      Watch_Retries := 0;
-      PD.After_Watch (Status, Completion.msg.words (PE.Count_Word), Seen, Again, Pressed);
-      if Pressed then
+      if PW.Button_Status_Flag then
+         PW.Button_Status_Flag := False;
+         CuBit.Log.Info ("power: button watch " & PE.Name (PW.Button_Status_Value));
+      end if;
+      if PW.Button_Pressed_Flag then
+         PW.Button_Pressed_Flag := False;
          CuBit.Log.Info
            ("power: power button pressed (" &
-            (if PE.Valid_Source (Completion.msg.words (PE.Source_Word))
-             then PE.Name (PE.To_Source (Completion.msg.words (PE.Source_Word))) else "UNKNOWN") &
-            ", count " & Image (Seen) & ")");
+            (if PE.Valid_Source (PW.Button_Event_Source)
+             then PE.Name (PE.To_Source (PW.Button_Event_Source)) else "UNKNOWN") &
+            ", count " & Image (PW.Button_Event_Count) & ")");
          if PD.Press_Starts (State, Policy) then
             Begin_Stop (PD.Press_Action (Policy), PR.Power_Button);
          elsif Policy = PD.Ignore then
             CuBit.Log.Info ("power: the button policy is Ignore");
          end if;
-      elsif Status /= PE.Pressed then
-         CuBit.Log.Info ("power: button watch " & PE.Name (Status));
       end if;
-      if Again then
-         Watch;
-      end if;
-   end Watch_Answer;
+   end Handle_Button_Events;
 
-   procedure Stop_Answer (Completion : CompletionEntry; Apps : Boolean) is
-      M : Message renames Completion.msg;
+   procedure Handle_Stop_Result is
+      package PW renames Power_Workers;
+      M : constant Message := PW.Stop_Result_Msg;
+      Apps : constant Boolean := PW.Stop_Result_Apps;
+      OK : constant Boolean := PW.Stop_Result_OK;
       Label : constant Unsigned_32 := (if Apps then STP.Stop_Apps_Operation else STP.Stop_Operation);
    begin
-      if Completion.status = COMPLETION_OK and then M.tag.label = Label
+      if not PW.Stop_Result_Pending then
+         return;
+      end if;
+      PW.Stop_Result_Pending := False;
+      if OK and then M.tag.label = Label
         and then M.words (STP.Result_Word) = STP.Stop_Result'Enum_Rep (STP.Stopped)
         and then Apps
       then
          CuBit.Log.Info ("power: procmgr stopped the apps");
          Prepare;
-         if not Submit_Stop (STP.Stop_Operation, Stop_Id, Stop_Token) then
+         if not Submit_Stop (STP.Stop_Operation, Stop_Id, Apps => False) then
             Halt ("the rest of the stop could not be submitted to procmgr");
          end if;
-      elsif Completion.status = COMPLETION_OK and then M.tag.label = Label
+      elsif OK and then M.tag.label = Label
         and then M.words (STP.Result_Word) = STP.Stop_Result'Enum_Rep (STP.Stopped)
       then
          CuBit.Log.Info
@@ -307,7 +292,7 @@ procedure Main is
             Natural'Image (STP.Field_Of (M.words (STP.Processes_Word), 2)) & " forced," &
             Natural'Image (STP.Field_Of (M.words (STP.Processes_Word), 3)) & " not ended");
          Final_Step;
-      elsif Completion.status = COMPLETION_OK and then M.tag.label = Label and then Apps
+      elsif OK and then M.tag.label = Label and then Apps
         and then M.words (STP.Result_Word) in STP.Stop_Result'Enum_Rep (STP.Not_Approved)
                                             .. STP.Stop_Result'Enum_Rep (STP.Unanswerable)
       then
@@ -320,9 +305,9 @@ procedure Main is
          --  Ended unanswered: procmgr may have stopped some of the system.
          --  Never power off on an unknown stop.
          Halt ("procmgr did not report the stop (result " & Image (M.words (STP.Result_Word)) &
-               ", completion status " & Image (Completion.status) & ")");
+               ", status " & Image (PW.Stop_Result_Ending) & ")");
       end if;
-   end Stop_Answer;
+   end Handle_Stop_Result;
 
    procedure Serve (From : Process_ID; Request : Message) is
       Answer : Message := NULL_MESSAGE;
@@ -348,14 +333,22 @@ procedure Main is
       end if;
    end Serve;
 
-   Completion : CompletionEntry;
    From : Process_ID;
    Request : Message;
    Found : Boolean;
    Activity : Activity_Result;
+   Waker_Outcome : CuBit.Handles.Notifications.ABI.Outcome;
+   pragma Unreferenced (Waker_Outcome);
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Handles.IPC.Accept_Handles (4);
+   Waker_Outcome := CuBit.Handles.Notifications.Mint_Thread_Waker
+     (CuBit.Handles.Notifications.Self_Root_Badge, Grant => False, Result => Main_Waker);
+   Power_Workers.Configure
+     (Process_Manager,
+      (if Firmware.Present then Firmware.Value else CuBit.Handles.No_Endpoint),
+      Main_Waker);
    CuBit.Log.Info ("power: starting (button " &
                    (case Policy is when PD.Power_Off => "POWER_OFF", when PD.Halt => "HALT",
                                    when PD.Ignore => "IGNORE") &
@@ -366,29 +359,16 @@ begin
       CuBit.Log.Error ("power: registration failed; procmgr will refuse its stops");
    end if;
    Watch;
-   --  The sources: acpi.svc's power-source watch, submitted now (or when
+   --  The sources: acpi.svc's power-source watch, started now (or when
    --  procmgr introduces acpi.svc); read when it answers.
    Power_Source_Service.Start (Startup.Acpi_Observer, Unsigned_64 (P.reading_age_ms));
    CuBit.Log.Info ("power: ready");
    loop
-      Activity := Wait_For_Activity_Until (Earliest (Watch_Retry_At, Power_Source_Service.Next_Due));
+      Activity := Wait_For_Activity_Until (Earliest (0, Power_Source_Service.Next_Due));
       exit when Activity = Unavailable;
-      if Watch_Retry_At /= 0 and then CuBit.Monotonic.Milliseconds >= Watch_Retry_At then
-         Watch_Retry_At := 0;
-         Watch;
-      end if;
       Power_Source_Service.Advance (CuBit.Monotonic.Milliseconds);
-      while Poll_Completion (Completion'Address) = 1 loop
-         if Power_Source_Service.Handles_Completion (Completion.token) then
-            Power_Source_Service.Collect (Completion);
-         elsif Completion.token = Watch_Token then
-            Watch_Answer (Completion);
-         elsif Completion.token = Stop_Apps_Token then
-            Stop_Answer (Completion, Apps => True);
-         elsif Completion.token = Stop_Token then
-            Stop_Answer (Completion, Apps => False);
-         end if;
-      end loop;
+      Handle_Button_Events;
+      Handle_Stop_Result;
       loop
          Poll_Service_Request (From, Request, Found);
          exit when not Found;

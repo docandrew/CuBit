@@ -10,15 +10,15 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Calls;
+with CuBit.Owned_Reservations;
 with CuBit.Waits;
 procedure Sbrk_Load is
    Settle_Ms  : constant := 500;
    Step_Bytes : constant := 4 * 1024 * 1024;
    Rounds     : constant := 16;
    Page_Bytes : constant := 4_096;
-   Failed : constant Unsigned_64 := Unsigned_64'Last;
    Ignored : Unsigned_64;
    First_Base, Base : Unsigned_64 := 0;
    Mark : Unsigned_64;
@@ -39,31 +39,28 @@ procedure Sbrk_Load is
       W := Value;
    end Set_Word;
 begin
+   CuBit.Console_Route.Route_Named ("logstore");
    Ignored := CuBit.Waits.Sleep_For (Settle_Ms);
    Mark := Own_Process_Word;
    debugPrint ("SBRK-LOAD: START step_bytes=" & Unsigned_64'Image (Step_Bytes) &
                " rounds=" & Natural'Image (Rounds) & " pid=" & Mark'Image & ASCII.LF);
-   for Round in 1 .. Rounds loop
-      --  SBRK answers the old break: the step's first byte.
-      Base := CuBit.Process_Calls.Grow_Heap (Step_Bytes);
-      exit when Base = Failed or else Base = 0;
-      if First_Base = 0 then
-         First_Base := Base;
-      elsif Base /= First_Base + Unsigned_64 (Round - 1) * Step_Bytes then
-         --  The break moved by other than this process's own steps.
-         Misplaced := Misplaced + 1;
-         exit;
-      end if;
-      Grown := Round;
-      for Page in 0 .. Unsigned_64 (Step_Bytes / Page_Bytes) - 1 loop
-         Set_Word (Base + Page * Page_Bytes, Mark);
+   First_Base := CuBit.Owned_Reservations.Reserve (Unsigned_64 (Rounds) * Step_Bytes);
+   if First_Base /= 0 then
+      for Round in 1 .. Rounds loop
+         Base := First_Base + Unsigned_64 (Round - 1) * Step_Bytes;
+         exit when not CuBit.Owned_Reservations.Change
+           (Base, Step_Bytes, CuBit.Owned_Reservations.Commit);
+         Grown := Round;
+         for Page in 0 .. Unsigned_64 (Step_Bytes / Page_Bytes) - 1 loop
+            Set_Word (Base + Page * Page_Bytes, Mark);
+         end loop;
+         for Page in 0 .. Unsigned_64 (Round) * Unsigned_64 (Step_Bytes / Page_Bytes) - 1 loop
+            if Word_At (First_Base + Page * Page_Bytes) /= Mark then
+               Bad_Pages := Bad_Pages + 1;
+            end if;
+         end loop;
       end loop;
-      for Page in 0 .. Unsigned_64 (Round) * Unsigned_64 (Step_Bytes / Page_Bytes) - 1 loop
-         if Word_At (First_Base + Page * Page_Bytes) /= Mark then
-            Bad_Pages := Bad_Pages + 1;
-         end if;
-      end loop;
-   end loop;
+   end if;
    debugPrint ("SBRK-LOAD: COMPLETE rounds=" & Natural'Image (Grown) &
                " bad_pages=" & Bad_Pages'Image &
                " misplaced=" & Misplaced'Image & " pid=" & Mark'Image & ASCII.LF);

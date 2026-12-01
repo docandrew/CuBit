@@ -1,6 +1,5 @@
 with Intel_GPU_Buffer_Backing;
 with Intel_GPU_Buffer_Reply;
-with CuBit.Messages;
 with Interfaces;
 with Intel_GPU_Extent_Replies;
 with Intel_GPU_Physical_Extents;
@@ -46,15 +45,6 @@ package Intel_GPU_Buffer_Memory is
    procedure Start
      (Object : in out Pool; Index : Intel_GPU_Buffer_Backing.Slot;
       Pages : Intel_GPU_Buffer_Backing.Page_Count; Started : out Boolean);
-   procedure Complete
-     (Object : in out Pool; Receipt : CuBit.Messages.CompletionEntry;
-      Consumed : out Boolean);
-   -- Trusted serialized coordinator only, never an app-supplied assertion.
-   -- Requires closed admission and confirmed GPU/TLB/CPU grant retirement.
-   -- Success here means request submitted, not retirement completed. Only
-   -- Retirement_Confirmed for this exact slot/generation certifies the ack;
-   -- Last_Stage is diagnostic only and must not authorize reuse.
-   -- Unknown outcome quarantines the pool; retirement requests are not retried.
    procedure Retire
      (Object : in out Pool; Index : Intel_GPU_Buffer_Backing.Slot;
       Generation : Interfaces.Unsigned_32; All_References_Retired : Boolean;

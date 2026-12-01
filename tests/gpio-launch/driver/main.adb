@@ -209,9 +209,15 @@ procedure Main is
             for K in Event_Words'Range loop
                Event.words (K) := Event_Words (K);
             end loop;
-            Line ("gpio-launch-check: event through the sink " &
-                  (if trySendEvent (Owner, Event, Sink) then "sent" else "refused"),
-                  CuBit.Log_Records.Information);
+            declare
+               use type CuBit.Handles.IPC.Send_Outcome;
+            begin
+               Line ("gpio-launch-check: event through the sink " &
+                     (if CuBit.Handles.IPC.Send_One_Way (Sink, Event, Deadline_After (1_000)) =
+                        CuBit.Handles.IPC.Taken
+                      then "sent" else "refused"),
+                     CuBit.Log_Records.Information);
+            end;
          end;
       end if;
    end Admit;

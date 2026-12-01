@@ -6,11 +6,15 @@ pragma Ada_2022;
 with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Datagram_Rings;
+with CuBit.Handles.IPC;
+with CuBit.Messages; use CuBit.Messages;
 with CuBit.Published_Clock;
 
 package body CuBit.Net_Channels is
 
-   use type System.Address;
+   package HIPC renames CuBit.Handles.IPC;
+   package N renames CuBit.Handles.Notifications;
+   use type System.Address, N.ABI.Outcome;
 
    OP_NET_OPEN   : constant Unsigned_32 := 16#0420#;
    OP_NET_SHUT   : constant Unsigned_32 := 16#0423#;
@@ -56,19 +60,20 @@ package body CuBit.Net_Channels is
    function Receive_Ring (S : Stream) return System.Address is
      (Send_Ring (S) + Storage_Offset (S.Tx.Size));
 
-   procedure Kick (S : Stream; Slot : CuBit.Handles.Endpoint) is
-      Msg : Message := NULL_MESSAGE;
-      Ignore : Boolean;
-   begin
-      Msg.tag := (label => Layout.OP_NET_KICK, length => 2, protocol => 0, ipc => <>,
-                  reserved => 0);
-      Msg.words (0) := Shift_Left (Unsigned_64'(1), S.Bit);
-      Ignore := capSubmit (Slot, Msg, NO_COMPLETION_TOKEN);
-   end Kick;
-
-   --  Kicks go to the endpoint the channel was opened through.
+   --  Kicks wake netstack's notification waker directly (IPC revision 2, E6).
    Kick_Slot : array (Wait_Bit) of CuBit.Handles.Endpoint :=
      [others => CuBit.Handles.No_Endpoint];
+   Kick_Waker : array (Wait_Bit) of N.Waker := [others => N.No_Waker];
+
+   procedure Kick (S : Stream; Slot : CuBit.Handles.Endpoint) is
+      pragma Unreferenced (Slot);
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if N.Valid (Kick_Waker (S.Bit)) then
+         Ignore := N.Wake (Kick_Waker (S.Bit));
+      end if;
+   end Kick;
 
    procedure Reset (S : in out Stream) is
       Header : array (0 .. Layout.Header_Bytes / 4 - 1) of Unsigned_32
@@ -89,31 +94,68 @@ package body CuBit.Net_Channels is
    procedure Create_Arena
      (A       : out Arena;
       Slot    : CuBit.Handles.Endpoint;
-      Memory  : System.Address;
       Tx_Size : Rings.Ring_Size;
       Rx_Size : Rings.Ring_Size;
       Count   : Positive;
       OK      : out Boolean)
    is
-      Msg : Message := NULL_MESSAGE;
-      Revoked : Boolean;
+      Msg       : Message := NULL_MESSAGE;
+      Own_Waker : N.Waker := N.No_Waker;
+      Res       : HIPC.Call_Result;
+      Ignore_B  : Boolean;
+      Ignore_C  : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_B, Ignore_C);
    begin
-      A := (Base => Memory, Grant => <>, Handle => 0, Tx_Size => Tx_Size,
-            Rx_Size => Rx_Size, Count => 0);
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Slot, Memory, Count * Buffer_Bytes (Tx_Size, Rx_Size) / Page_Bytes,
-         True, A.Grant, OK);
+      A := (Base => System.Null_Address, Loan => CuBit.Memory_Loans.Empty_Buffer,
+            Handle => 0, Tx_Size => Tx_Size,
+            Rx_Size => Rx_Size, Count => 0, Waker => N.No_Waker);
+      CuBit.Memory_Loans.Create_Mapped
+        (Unsigned_64 (Count * Buffer_Bytes (Tx_Size, Rx_Size) / Page_Bytes),
+         A.Loan, OK);
       if not OK then
          return;
       end if;
+      A.Base := A.Loan.Base;
       Msg.tag := (label => Layout.OP_NET_ARENA, length => 4, protocol => 0, ipc => <>,
                   reserved => 0);
       Msg.words :=
-        [A.Grant.slot, A.Grant.generation,
+        [0, 0,
          Unsigned_64 (Tx_Size) or Shift_Left (Unsigned_64 (Rx_Size), 32),
          Unsigned_64 (Count)];
-      if capCall (Slot, Msg, CuBit.Messages.Wait_Forever).label /= REPLY_OK then
-         CuBit.Memory_Grants.Revoke (A.Grant, Revoked);
+      if N.Mint_Thread_Waker (N.Channel_Root_Badge, Grant => False, Result => Own_Waker) = N.ABI.Ok then
+         Res := HIPC.Call_With
+           (Slot, Msg, CuBit.Messages.Wait_Forever,
+            [1 => HIPC.Moved (Own_Waker),
+             2 => CuBit.Memory_Loans.Lend (A.Loan, Writable => True)],
+            Capacity => 1);
+         if not Res.Sent_Taken then
+            Ignore_B := N.Close (Own_Waker);
+         end if;
+      else
+         Res := HIPC.Call_With
+           (Slot, Msg, CuBit.Messages.Wait_Forever,
+            [1 => CuBit.Memory_Loans.Lend (A.Loan, Writable => True)],
+            Capacity => 1);
+      end if;
+      if Res.Received.Count >= 1 then
+         declare
+            Carried  : constant HIPC.Carried := HIPC.Carried_At (Res.Received, 1);
+            Accepted : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if Accepted.OK then
+               A.Waker := Accepted.Value;
+            else
+               Ignore_C := HIPC.Close (Carried);
+            end if;
+         end;
+      end if;
+      if Res.Tag.label /= REPLY_OK then
+         if N.Valid (A.Waker) then
+            Ignore_B := N.Close (A.Waker);
+            A.Waker := N.No_Waker;
+         end if;
+         CuBit.Memory_Loans.Close (A.Loan);
+         A.Base := System.Null_Address;
          OK := False;
          return;
       end if;
@@ -125,13 +167,20 @@ package body CuBit.Net_Channels is
      (A : in out Arena; Slot : CuBit.Handles.Endpoint; OK : out Boolean)
    is
       Msg : Message := NULL_MESSAGE;
+      Ignore_B : Boolean;
+      pragma Unreferenced (Ignore_B);
    begin
       Msg.tag := (label => Layout.OP_NET_ARENA_RELEASE, length => 1,
                   protocol => 0, ipc => <>, reserved => 0);
       Msg.words (0) := A.Handle;
       OK := capCall (Slot, Msg, CuBit.Messages.Wait_Forever).label = REPLY_OK;
       if OK then
-         CuBit.Memory_Grants.Revoke (A.Grant, OK);
+         if N.Valid (A.Waker) then
+            Ignore_B := N.Close (A.Waker);
+            A.Waker := N.No_Waker;
+         end if;
+         CuBit.Memory_Loans.Close (A.Loan);
+         A.Base := System.Null_Address;
          A.Handle := 0;
          A.Count := 0;
       end if;
@@ -154,32 +203,52 @@ package body CuBit.Net_Channels is
       S.Bit := Bit;
       Reset (S);
       Kick_Slot (Bit) := Slot;
+      Kick_Waker (Bit) := A.Waker;
    end Prepare;
 
-   procedure Submit_Open
+   procedure Open
      (S : in out Stream; Slot : CuBit.Handles.Endpoint; Target : String;
-      Token : Unsigned_64; Submitted : out Boolean)
+      Deadline : Unsigned_64; Opened : out Boolean)
    is
       Text : String (1 .. Target'Length) with Import,
         Address => S.Base + Storage_Offset (Layout.Target_At);
       Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
    begin
       Text := Target;
       Msg.tag := (label => OP_NET_OPEN, length => Unsigned_8 (Target'Length),
                   protocol => 0, ipc => <>, reserved => 0);
       Msg.words := [S.Arena, Unsigned_64 (S.Buffer), 0, 0];
       Kick_Slot (S.Bit) := Slot;
-      Submitted := capSubmit (Slot, Msg, Token);
-   end Submit_Open;
-
-   function Opened (S : in out Stream; Reply : Message) return Boolean is
-   begin
-      if Reply.tag.label /= REPLY_OK then
-         return False;
+      Tag := capCall (Slot, Msg, Deadline);
+      Opened := Tag.label = REPLY_OK;
+      if Opened then
+         S.Handle := Msg.words (0);
       end if;
-      S.Handle := Reply.words (0);
-      return True;
-   end Opened;
+   end Open;
+
+   procedure Start_Open
+     (S : in out Stream; Slot : CuBit.Handles.Endpoint; Target : String;
+      Started : out Boolean)
+   is
+      Text : String (1 .. Target'Length) with Import,
+        Address => S.Base + Storage_Offset (Layout.Target_At);
+      Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      Text := Target;
+      Msg.tag := (label => OP_NET_OPEN, length => Unsigned_8 (Target'Length),
+                  protocol => 0, ipc => <>, reserved => 0);
+      --  words(2) = 1: non-blocking open; netstack returns the handle at once
+      --  and rings our arena waker when Status_At leaves Status_Opening.
+      Msg.words := [S.Arena, Unsigned_64 (S.Buffer), 1, 0];
+      Kick_Slot (S.Bit) := Slot;
+      Tag := capCall (Slot, Msg, Deadline_After (2_000));
+      Started := Tag.label = REPLY_OK;
+      if Started then
+         S.Handle := Msg.words (0);
+      end if;
+   end Start_Open;
 
    function Status (S : Stream) return Unsigned_32 is
      (if S.Broken then Layout.Status_Protocol_Error
@@ -471,18 +540,6 @@ package body CuBit.Net_Channels is
       end if;
    end Close;
 
-   procedure Submit_Wait
-     (Slot : CuBit.Handles.Endpoint; Kicks, Interest : Unsigned_64;
-      Deadline : Unsigned_64; Token : Unsigned_64; Submitted : out Boolean)
-   is
-      Msg : Message := NULL_MESSAGE;
-   begin
-      Msg.tag := (label => Layout.OP_NET_WAIT, length => 3, protocol => 0, ipc => <>,
-                  reserved => 0);
-      Msg.words := [Kicks, Deadline, Interest, 0];
-      Submitted := capSubmit (Slot, Msg, Token);
-   end Submit_Wait;
-
    function Has_Input (S : in out Stream) return Boolean is
      (Accept_Receive (S) and then
       (S.Rx.Available > 0 or else Final (S)));
@@ -493,15 +550,15 @@ package body CuBit.Net_Channels is
 
    procedure Await
      (S : in out Stream; Slot : CuBit.Handles.Endpoint; Flags : Unsigned_32;
-      Deadline : Unsigned_64; Token : Unsigned_64; Ready : out Boolean)
+      Deadline : Unsigned_64; Ready : out Boolean)
    is
+      pragma Unreferenced (Slot);
       function Now_Ready return Boolean is
         (S.Broken or else
          ((Flags and Layout.Want_Readable) /= 0 and then Has_Input (S))
          or else
          ((Flags and Layout.Want_Writable) /= 0 and then Has_Room (S)));
-      Submitted, OK : Boolean;
-      Reply : Message;
+      Woke : Activity_Result;
    begin
       loop
          Ready := Now_Ready;
@@ -509,27 +566,12 @@ package body CuBit.Net_Channels is
          Want (S, Flags);
          Ready := Now_Ready;
          exit when Ready;
-         Submit_Wait (Slot, 0, Mask (S), Deadline, Token, Submitted);
-         exit when not Submitted;
-         Wait_For (Token, Reply, OK);
-         exit when not OK;
+         Woke := Wait_For_Activity_Until (Deadline);
+         exit when Woke /= Work_Available;
       end loop;
+      if not Ready then
+         Ready := Now_Ready;
+      end if;
    end Await;
-
-   procedure Wait_For (Token : Unsigned_64; Reply : out Message;
-                       OK : out Boolean)
-   is
-      Entry_Buffer : CompletionEntry;
-      Count : Unsigned_64;
-   begin
-      loop
-         Count := waitCompletion (Entry_Buffer'Address, 1, 1);
-         if Count = 1 and then Entry_Buffer.token = Token then
-            Reply := Entry_Buffer.msg;
-            OK := Entry_Buffer.status = COMPLETION_OK;
-            return;
-         end if;
-      end loop;
-   end Wait_For;
 
 end CuBit.Net_Channels;

@@ -1,4 +1,5 @@
 with Interfaces; use Interfaces;
+with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Settings;
 with CCL.Objects.Persistence;
@@ -97,6 +98,8 @@ package body Worker_Host is
          Request, Response : Message;
          Ignore : Unsigned_64;
       begin
+         CuBit.Console_Route.Route_To (Startup.Logstore);
+         CuBit.Handles.IPC.Accept_Handles (4);
          debugPrint ("CONFIG-STORAGE: ready" & ASCII.LF);
          loop
             receive (Sender, Request);

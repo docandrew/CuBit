@@ -438,22 +438,9 @@ procedure Main is
       end if;
    end Tick;
 
-   procedure Completed
-     (Win : in out CuBit.UI.App.Window; Receipt : CompletionEntry; Consumed : out Boolean; Dirty : in out Rect;
-      Running : in out Boolean)
-   is
-      pragma Unreferenced (Win, Running);
-      Woken : Boolean;
-   begin
-      Files_Queue.Complete (Receipt, Consumed, Woken);
-      if Consumed then
-         Pump_View (Dirty);
-      end if;
-   end Completed;
-
    procedure Run is new CuBit.UI.App.Run
      (UI, Controls, Render => Render, Handle_Event => Handle_Event, Next_Deadline => Deadline,
-      On_Deadline => Tick, Activity_Wait => True, On_Completion => Completed);
+      On_Deadline => Tick, Activity_Wait => True, On_Activity => Tick);
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");

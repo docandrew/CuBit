@@ -50,9 +50,8 @@ package body Fs_Server.Storage is
    procedure ensureVolume (Volume : Volume_Index; Result : out Admission_Result) is
       Device : constant Device_Binding := Binding (Volumes, Volume);
       Context : Volume_Context renames Contexts (Volume);
-      Grant_OK, Revoked : Boolean;
+      Loan_OK : Boolean;
       Provider : Process_ID;
-      Raw : Unsigned_64;
    begin
       Result := Context.Status;
       if Context.Status /= Provider_Not_Ready then
@@ -67,22 +66,14 @@ package body Fs_Server.Storage is
             return; -- not supplied yet; no session or identity was replaced
          end if;
       end if;
-      if Context.Buffer = System.Null_Address then
-         Raw := syscall
-           (SYSCALL_SBRK, Unsigned_64 (Device.Transfer_Pages + 1) * FS_PAGE_SIZE);
-         if Raw = 0 or else Raw = Unsigned_64'Last then
+      if not CuBit.Memory_Loans.Ready (Context.Loan) then
+         CuBit.Memory_Loans.Create_Mapped
+           (Unsigned_64 (Device.Transfer_Pages), Context.Loan, Loan_OK);
+         if not Loan_OK then
             Result := Insufficient_Resources;
             return;
          end if;
-         Context.Buffer := toAddr
-           ((Raw + FS_PAGE_SIZE - 1) and not (FS_PAGE_SIZE - 1));
-      end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Device.Endpoint, Context.Buffer, Device.Transfer_Pages, True,
-         Context.Grant, Grant_OK);
-      if not Grant_OK then
-         Result := Grant_Rejected;
-         return;
+         Context.Buffer := Context.Loan.Base;
       end if;
       --  A GPT disk's volume is its Linux filesystem partition.
       declare
@@ -91,11 +82,11 @@ package body Fs_Server.Storage is
          use type Fs_Partitions.Window_Result;
       begin
          Fs_Partitions.Find_Root
-           (Device.Endpoint, Context.Grant, Context.Buffer,
+           (Device.Endpoint, Context.Loan, Context.Buffer,
             Unsigned_32 (Device.Transfer_Pages) * FS_PAGE_SIZE, Window, Found);
          if Found in Fs_Partitions.Whole_Device | Fs_Partitions.Partition then
             Fs_Volumes.initBlockDevice
-              (Context.Fs, Device.Endpoint, Unsigned_64 (Volume), Context.Grant, Context.Buffer,
+              (Context.Fs, Device.Endpoint, Unsigned_64 (Volume), Context.Loan, Context.Buffer,
                Unsigned_32 (Device.Transfer_Pages) * FS_PAGE_SIZE, Window, Result);
          else
             Result := (if Found = Fs_Partitions.Device_Error then Device_Error
@@ -107,9 +98,8 @@ package body Fs_Server.Storage is
       if Result = Admitted then
          debugPrint ("FS Server: volume " & Volume_List.Name (Volumes, Volume) & " ready." & LF);
       else
-         CuBit.Memory_Grants.Revoke (Context.Grant, Revoked);
-         --  No rebinding/retry after admission uncertainty. A pending revoked
-         --  grant must not be overwritten with a new reference.
+         CuBit.Memory_Loans.Close (Context.Loan);
+         Context.Buffer := System.Null_Address;
          debugPrint ("FS Server: volume " & Volume_List.Name (Volumes, Volume) &
                      " rejected: " & Description (Result) & LF);
       end if;
@@ -312,7 +302,7 @@ package body Fs_Server.Storage is
    procedure forgetVolume (Volume : Volume_Index; Reason : Volume_Gone_Reason) is
       Context : Volume_Context renames Contexts (Volume);
       Old : CuBit.Handles.Endpoint;
-      Detached, Revoked : Boolean;
+      Detached : Boolean;
       Closed : Natural := 0;
    begin
       --  A held unlinked file is not reclaimed on a disk that is gone
@@ -335,10 +325,10 @@ package body Fs_Server.Storage is
       forgetVolumeVersions (Volume);
       if Context.Status = Admitted then
          Fs_Volumes.Retire (Context.Fs);
-         CuBit.Memory_Grants.Revoke (Context.Grant, Revoked);
       end if;
-      --  A fresh transfer buffer for the next disk: the old grant's
-      --  revocation may still be pending, and its pages are not reused.
+      if CuBit.Memory_Loans.Ready (Context.Loan) then
+         CuBit.Memory_Loans.Close (Context.Loan);
+      end if;
       Context := (Status => Provider_Not_Ready, Buffer => System.Null_Address, others => <>);
       Volume_List.Detach (Volumes, Volume, Old, Detached);
       if Detached and then CuBit.Handles.Valid (Old) then

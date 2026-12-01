@@ -9,11 +9,9 @@
 --
 --  @description
 --  devmgr calls its drivers; a driver never calls devmgr back for this
---  (the synchronous IPC graph stays a DAG). So the report goes up
---  asynchronously: the driver submits it (capSubmit, no completion) to
---  devmgr's endpoint and keeps it until the kernel takes it into
---  devmgr's queue; a full queue only delays it, nothing is dropped
---  (xhci's Disk_Reports keeps the order per device). The kernel-stamped
+--  (the synchronous IPC graph stays a DAG). So the report goes up with a
+--  bounded call to devmgr's endpoint (xhci's Disk_Reports keeps the order
+--  per device). The kernel-stamped
 --  sender says which driver instance reports; devmgr takes the report
 --  only from a driver it launched for disks of this kind.
 --

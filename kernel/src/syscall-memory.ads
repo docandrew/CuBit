@@ -2,7 +2,7 @@
 -- CuBitOS
 -- Copyright (C) 2020 Jon Andrew
 --
--- Syscall memory handlers: MAP_DEVICE, ALLOC_DMA, MAP_INTO, SBRK, MAPFB.
+-- Syscall memory handlers: MAP_DEVICE, ALLOC_DMA, MAP_INTO, MAPFB.
 -------------------------------------------------------------------------------
 with Process;
 
@@ -36,10 +36,6 @@ is
                              arg0, arg1, arg2, arg3,
                              arg4, arg5, arg6 : Unsigned_64;
                              retval    : out Unsigned_64);
-
-    procedure handleSbrk (callerPID : Process.ProcessID;
-                          arg0      : Unsigned_64;
-                          retval    : out Unsigned_64);
 
     -- MAPFB: arg0 = the CAP_DEVICE_MEM handle covering the framebuffer.
     procedure handleMapFB (callerPID : Process.ProcessID;

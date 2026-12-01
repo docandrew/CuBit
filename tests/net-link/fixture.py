@@ -152,10 +152,12 @@ try:
     if not re.search(line.format(re.escape(name), "Up", "Down"), text[up - 1:]):
         failures.append("the Up line lacks the bring-up fields")
     mline = r"netmgr: {0} link {1} reason=\S+ was={2} kind=Ethernet mac=([0-9a-f]{{2}}:){{5}}[0-9a-f]{{2}} gen=\d+"
+    mdown = text.find(f"netmgr: {name} link Down", start)
+    msearch = mdown if mdown >= 0 else start
     if not re.search(mline.format(re.escape(name), "Down", "Up"), text) or \
-       not re.search(mline.format(re.escape(name), "Up", "Down"), text[up - 1:]):
+       not re.search(mline.format(re.escape(name), "Up", "Down"), text[msearch:]):
         failures.append("netmgr's transition lines lack the bring-up fields")
-    if count(rf"netmgr: {re.escape(name)} applied method=static address=\S+ gateway=\S+ metric=\d+ routes=", up) < 1:
+    if count(rf"netmgr: {re.escape(name)} applied method=static address=\S+ gateway=\S+ metric=\d+ routes=", msearch) < 1:
         failures.append("netmgr did not log what it applied after Up")
     if "TEST: PASS net-link" not in text:
         failures.append("the guest's checks failed")

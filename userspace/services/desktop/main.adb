@@ -209,10 +209,12 @@ with CuBit.UI.Boxes;
 with CuBit.UI.Theme_CCL;
 with CuBit.UI.Theme_Data;
 with CuBit.Desktop_Protocol;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
+with CuBit.Memory_Loans;
+with CuBit.Channels;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Control;
 with CuBit.Handles.Startup;
@@ -241,7 +243,6 @@ procedure main is
    use type DG.Pixel_Edge;
    use type DG.Logical_Coordinate;
    use type Desktop_Settings.Page;
-   package MG renames CuBit.Memory_Grants;
    package GM renames CuBit.Graphics_Metrics;
    stagingCopies : GM.Counter;
    stagingReporter : CuBit.Graphics_Metrics_IO.Reporter;
@@ -274,7 +275,6 @@ procedure main is
    OP_SURFACE_SET_POINTER_CURSOR : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Pointer_Cursor);
    OP_WINDOW_SET_LIMITS : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Window_Limits);
    OP_WINDOW_SET_TITLE  : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Window_Title);
-   OP_STREAM_AVAILABLE  : constant Unsigned_32 := 16#0706#;
    OP_INPUT_POLL       : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Poll_Input);
    OP_INPUT_WAIT       : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Wait_Input);
    INPUT_REPLY_MORE_PENDING : constant Protocol_Flags := 1;
@@ -376,8 +376,7 @@ procedure main is
    dragBaseReady : Boolean := False;
    dragCacheAnnounced : Boolean := False;
    compositionExcludedSurface : Unsigned_64 := 0;
-   spawnGrantAddr : System.Address := System.Null_Address;
-   spawnGrant     : CuBit.Memory_Grants.Grant_Reference;
+   spawnLoan      : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    spawnGrantReady : Boolean := False;
    launchRequest : CR.State;
    launchName : String (1 .. 255) := (others => ' ');
@@ -491,15 +490,14 @@ procedure main is
    --  DESKTOP-FIRST-SCENE was printed for the output.
    firstSceneReported : array (Output_Index) of Boolean := [others => False];
    type Target_Storage is record
-      Allocation : PS.Ticket := PS.No_Ticket;
+      Slot_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Address : System.Address := System.Null_Address;
-      Grant : MG.Grant_Reference;
       Granted : Boolean := False;
-      --  UI-020: Address is the backend's scanout buffer, lent (Loan, an
-      --  acquisition returned at close); Allocation and Grant are only the
-      --  slot's one-page damage record.
+      --  UI-020: Address is the backend's scanout buffer, lent (Loan_Mem,
+      --  closed at output close); Slot_Loan is the client's own slot buffer.
       Lent : Boolean := False;
-      Loan : MG.Grant_Reference;
+      Loan_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
    end record;
    type Target_Array is array (BP.Live_Slot) of Target_Storage;
    type Output_Presentation is record
@@ -555,7 +553,9 @@ procedure main is
      Desktop_Settings.Monitor_Mode_List, Desktop_Settings.Mode_Status;
    MODE_CALL_DEADLINE_MS : constant := 15_000;
    outputRevisionSeen : OM.Revision := 1;
-   outputWatchToken : Unsigned_64 := 0;
+   outputWatchNotif : CuBit.Handles.Notifications.Waitable :=
+     CuBit.Handles.Notifications.No_Waitable;
+   outputWatchArmed : Boolean := False;
    --  The first pass runs at startup: an Intel output's best admitted mode
    --  is in Display's catalog from discovery, before this watch exists, so
    --  no change would ever announce it.
@@ -723,13 +723,14 @@ procedure main is
    --  publication's acquisition is parked for the same buffer's next stage
    --  instead of being returned and acquired again (two system calls a
    --  frame). At most this many per window; the client double-buffers.
-   PARKED_LOANS_PER_SURFACE : constant := 2;
+   PARKED_LOANS_PER_SURFACE : constant := 3;
    LOANS_PER_SURFACE : constant := Surface_Policy.Slot'Last + 1 + PARKED_LOANS_PER_SURFACE;
    package Source_Loans renames Compositor_Source_Loans;
+   package MO renames CuBit.Handles.Memory_Objects;
    use type Source_Loans.Phase;
    use type Source_Loans.Ticket;
    type Source_Loan is record
-      Grant : MG.Grant_Reference;
+      Mem : MO.Memory := MO.No_Memory;
       Address : System.Address := System.Null_Address;
    end record;
    type Source_Loan_Table is array (Source_Loans.Slot range <>) of Source_Loan;
@@ -740,21 +741,20 @@ procedure main is
    package Loan_Heap is new Desktop_Heap_Objects (Loan_Store);
    loans : Loan_Heap.Reference;
    use type Surface_Policy.Phase;
-   use type MG.Grant_Reference;
    type Publication_Buffer is record
       Acquired : Boolean := False;
       Loan : Source_Loans.Ticket := Source_Loans.No_Ticket;
-      Grant : MG.Grant_Reference;
+      Buffer_Id : Unsigned_64 := 0;
       Address : System.Address := System.Null_Address;
       Configuration : Publication.Configuration;
       Retired : Publication.Receipt;
    end record;
    type Publication_Buffers is array (Surface_Policy.Slot) of Publication_Buffer;
-   --  A parked acquisition: still mapped read-only, renderer references gone.
+   --  A parked mapping: still mapped read-only, renderer references gone.
    type Parked_Loan is record
       Used : Boolean := False;
       Loan : Source_Loans.Ticket := Source_Loans.No_Ticket;
-      Grant : MG.Grant_Reference;
+      Buffer_Id : Unsigned_64 := 0;
       Address : System.Address := System.Null_Address;
       Bytes : Unsigned_64 := 0;
    end record;
@@ -800,7 +800,7 @@ procedure main is
       publicationConfiguration : Publication.Configuration_Result;
       bufferAttached : Boolean := False;
       bufferLoan : Source_Loans.Ticket := Source_Loans.No_Ticket;
-      bufferGrant    : MG.Grant_Reference;
+      bufferId       : Unsigned_64 := 0;
       bufferAddr     : System.Address := System.Null_Address;
       bufferLogicalW : Natural := 0;
       bufferLogicalH : Natural := 0;
@@ -3401,8 +3401,8 @@ procedure main is
          return True;
       end if;
 
-      raw := syscall (SYSCALL_SBRK, PS_BUF_SIZE);
-      if raw = Unsigned_64'Last then
+      raw := CuBit.Owned_Reservations.Allocate (PS_BUF_SIZE);
+      if raw = 0 then
          debugPrint ("desktop: ps buffer alloc failed" & LF);
          return False;
       end if;
@@ -3820,7 +3820,7 @@ procedure main is
          LQ.Remember (launchStale, Token);
       end if;
       if spawnGrantReady then
-         MG.Revoke (spawnGrant, Revoked);
+         CuBit.Memory_Loans.Close (spawnLoan);
          spawnGrantReady := False;
       end if;
       launchRequest := Fresh;
@@ -3847,23 +3847,24 @@ procedure main is
       end if;
    end checkLaunchDeadline;
 
-   procedure collectLaunch (C : CompletionEntry) is
+   procedure rememberStreams (pid : Process_ID; mask : Unsigned_64);
+   procedure scheduleRedrawRect (dirty : Rect);
+
+   procedure collectLaunch (Token : Unsigned_64; Delivered : Boolean; M : Message) is
       package LQ renames Desktop_Launch_Request;
-      M : Message renames C.msg;
       use type LQ.Reply_Kind;
       Kind : constant LQ.Reply_Kind :=
         LQ.Classify
-          (Delivered => C.valid and C.status = COMPLETION_OK and
-                        M.tag.protocol = 0 and M.tag.reserved = 0,
+          (Delivered => Delivered and then
+                        M.tag.protocol = 0 and then M.tag.reserved = 0,
            Label => M.tag.label, Length => M.tag.length,
            Words => [M.words (0), M.words (1), M.words (2), M.words (3)]);
       Released : Boolean;
    begin
-      CR.Complete (launchRequest, C.token, Kind /= LQ.Unreadable);
+      CR.Complete (launchRequest, Token, Kind /= LQ.Unreadable);
       if Kind = LQ.Unreadable then
          --  It may have started; nothing of this request is reused.
-         debugPrint ("desktop: launch reply unreadable token=" & Decimal (C.token) &
-           " status=" & Decimal (C.status) &
+         debugPrint ("desktop: launch reply unreadable token=" & Decimal (Token) &
            " label=" & Decimal (Unsigned_64 (M.tag.label)) &
            " length=" & Decimal (Unsigned_64 (M.tag.length)) & LF);
          abandonLaunch (Answerable => False, Released => Released);
@@ -3872,8 +3873,6 @@ procedure main is
       end if;
       launchSubmittedMs := 0;
       if Kind = LQ.Started then
-         -- Menu refresh may reorder entries while the request is pending.
-         -- Match the captured program name, not the old menu index.
          for I in 1 .. launchMenu.Count loop
             if Desktop_Launch.Program_Of (launchMenu.Entries (I)) = launchName (1 .. launchNameLength) then
                launchPids (I) := From_Word (M.words (0));
@@ -3882,10 +3881,14 @@ procedure main is
          if launchName (1 .. launchNameLength) = "doom.elf" then doomPid := From_Word (M.words (0)); end if;
          Desktop_Launch_Notice.Watch
            (launchWatch, From_Word (M.words (0)), launchLabel (1 .. launchLabelLength));
-         debugPrint ("desktop: launch complete token=" & Decimal (C.token) &
+         if M.words (3) /= 0 then
+            rememberStreams (From_Word (M.words (0)), M.words (3));
+            scheduleRedrawRect ((x => 0, y => 0, w => fbWidth, h => fbHeight));
+         end if;
+         debugPrint ("desktop: launch complete token=" & Decimal (Token) &
            " pid=" & Decimal (M.words (0)) & LF);
       else
-         debugPrint ("desktop: launch rejected token=" & Decimal (C.token) & LF);
+         debugPrint ("desktop: launch rejected token=" & Decimal (Token) & LF);
          declare
             Refusal : Desktop_Launch_Notice.Notice;
          begin
@@ -3897,110 +3900,31 @@ procedure main is
       end if;
    end collectLaunch;
 
-   --  The answer to a launch Desktop stopped waiting for: dropped.
-   procedure collectStaleLaunch (C : CompletionEntry) is
-   begin
-      Desktop_Launch_Request.Forget (launchStale, C.token);
-      debugPrint ("desktop: late answer to a released launch token=" & Decimal (C.token) &
-        " label=" & Decimal (Unsigned_64 (C.msg.tag.label)) & " dropped" & LF);
-   end collectStaleLaunch;
-
    procedure collectPresentations is
-      completion : CompletionEntry;
-      count : Unsigned_64;
+      answer : Desktop_Frame_Ring.Answer;
       Started : constant Unsigned_64 := dispatchNow;
       Batch : DB.Completion_Batch := DB.New_Completions (Started);
       Non_Metric_Work : Boolean := False;
-      Seen : CuBit.Readiness.Count;
       use type DSP.Frame_Outcome, DSP.Buffer_Disposition;
 
-      --  One completion: a kernel one, or Display's answer from the frame
-      --  ring (the same entry, its token the presentation's).
-      procedure dispatch (completion : CompletionEntry) is
+      procedure dispatch (completion : Desktop_Frame_Ring.Answer) is
          matched : Boolean;
       begin
-      if CR.Token (launchRequest) /= 0 and then completion.token = CR.Token (launchRequest) then
-         collectLaunch (completion);
-      elsif Desktop_Launch_Request.Contains (launchStale, completion.token) then
-         collectStaleLaunch (completion);
-      elsif Desktop_Launch_Refresh.Token /= 0 and then
-        completion.token = Desktop_Launch_Refresh.Token
-      then
-         Desktop_Launch_Refresh.Collect (completion);
-      elsif Desktop_App_Describe.Token /= 0 and then
-        completion.token = Desktop_App_Describe.Token
-      then
-         declare
-            Answer : Desktop_App_Describe.Answer;
-         begin
-            Desktop_App_Describe.Collect (completion, Answer);
-            applyDescribe (Answer);
-         end;
-      elsif Desktop_Pointer_Plane.Matches (completion.token) then
-         Desktop_Pointer_Plane.Collect (completion, requestSequence);
-      elsif Desktop_Status_Refresh.Matches (completion.token) then
-         Desktop_Status_Refresh.Collect (completion, requestSequence);
-      elsif Desktop_Network_Refresh.Matches (completion.token) then
-         Desktop_Network_Refresh.Collect (completion, requestSequence);
-      elsif Desktop_Power_Refresh.Matches (completion.token) then
-         Desktop_Power_Refresh.Collect (completion, nowMs, requestSequence);
-      elsif Desktop_GPU_Wake.Matches (completion.token) then
-         Desktop_GPU_Wake.Collect (completion, nowMs);
-      elsif outputWatchToken /= 0 and then completion.token = outputWatchToken then
-         --  Handled in the main loop (handleOutputChange), never here:
-         --  re-layout releases outputs, which this dispatcher serves.
-         outputWatchToken := 0;
-         declare
-            Answer : constant OM.Revision_Decoding :=
-              (if completion.valid and then completion.status = COMPLETION_OK
-               then OM.Decode_Watch (CuBit.Output_Discovery.Display_Broker,
-                                     CuBit.Desktop_Messages.To_Wire (completion.msg))
-               else (Valid => False));
-         begin
-            if Answer.Valid then
-               outputChangeNoticed := True;
-            else
-               outputWatchUsable := False;
-               debugPrint ("desktop: output mode watch unavailable" & LF);
-            end if;
-         end;
-      elsif completion.token > retiredThrough then
+      if completion.Token > retiredThrough then
          matched := False;
-         for Output in Output_Index loop
-            if LR.Token (outputLeaseRequests (Output)) /= 0 and then
-              completion.token = LR.Token (outputLeaseRequests (Output))
-            then
-               matched := True;
-               LR.Complete (outputLeaseRequests (Output), completion.token,
-                 completion.valid and then completion.status = COMPLETION_OK and then
-                 completion.msg.tag.label = OP_DISPLAY_RELEASE and then
-                 completion.msg.tag.length = 1 and then completion.msg.tag.protocol = 0 and then
-                 completion.msg.tag.reserved = 0 and then
-                 (for all Word of completion.msg.words => Word = 0));
-               if LR.Status (outputLeaseRequests (Output)) /= LR.Released then
-                  debugPrint ("desktop: output lease completion uncertain" & LF);
-                  quarantinePresentations;
-               end if;
-               exit;
-            end if;
-         end loop;
-         if not matched then
          for P of presentations loop
-            if P.Enabled and then completion.token = CP.Token (P.Transfer) then
+            if P.Enabled and then completion.Token = CP.Token (P.Transfer) then
                matched := True;
-               -- Continue validating completions while draining. Display
-               -- rejects lease release until its active frame retires;
-               -- the drain guard still prohibits new rendering/submission.
                declare
                   GPU_Frame : constant BP.Ticket := BP.Displayed (P.Pool);
                   result : constant PW.Completion_Decoding :=
                     PW.Decode_Completion
-                      (CuBit.Desktop_Messages.To_Wire (completion.msg));
+                      (CuBit.Desktop_Messages.To_Wire (completion.Msg));
                   Reply : constant CP.Completion :=
-                    (Kernel_Valid => completion.valid,
-                     Kernel_OK => completion.status = COMPLETION_OK,
+                    (Kernel_Valid => completion.Valid,
+                     Kernel_OK => completion.OK,
                      Payload_Valid => result.Valid and then result.Value.Buffer = BP.Displayed (P.Pool).Buffer,
-                     Kernel_Token => completion.token,
+                     Kernel_Token => completion.Token,
                      Payload_Session => (if result.Valid then result.Value.Result.Session else 0),
                      Payload_Frame => (if result.Valid then result.Value.Result.Frame else 0),
                      Published => result.Valid and then result.Value.Result.Outcome = DSP.Published,
@@ -4008,13 +3932,7 @@ procedure main is
                   Expected_Token : constant Unsigned_64 := CP.Token (P.Transfer);
                   Dropped : constant Boolean := CP.Drops (P.Transfer, Reply);
                begin
-                  -- The non-reused kernel completion token selects the
-                  -- output. Payload session/frame values only validate it.
                   if Dropped then
-                     --  Display returned the buffer without showing the
-                     --  frame (the GPU refused it with certainty): reuse
-                     --  the buffer and redraw everything, a bounded
-                     --  number of times in a row.
                      CP.Complete_Dropped (P.Transfer, Reply);
                      if P.Dropped_In_Row < Natural'Last then P.Dropped_In_Row := P.Dropped_In_Row + 1; end if;
                      if droppedFrames < Unsigned_64'Last then droppedFrames := droppedFrames + 1; end if;
@@ -4030,7 +3948,6 @@ procedure main is
                   else
                      CP.Complete (P.Transfer, Reply);
                      if CP.Writable (P.Transfer) then P.Dropped_In_Row := 0; end if;
-                     --  LAT-002: the backend's timing of this frame's latch.
                      declare
                         Seen : constant Unsigned_64 := CuBit.Monotonic.Microseconds;
                         Timing : constant CuBit.Present_Timing.Timing :=
@@ -4042,16 +3959,12 @@ procedure main is
                      begin
                         Compositor_Latency.Completed
                           (latencyLedger, latencyStats, Expected_Token, Timing, Seen);
-                        --  A refresh latched it: the grid and the cost to
-                        --  arm that pace the next composition.
                         if Timing.Source = CuBit.Present_Timing.Hardware_Latch then
                            Compositor_Pacing.Latched (P.Pacing, Timing.Latched_Us, Timing.Period);
                            Compositor_Pacing.Frame_Cost (P.Pacing, P.Compose_Start_Us, Timing.Armed_Us);
                         end if;
                      end;
                   end if;
-                  --  A lent frame stays on screen, held as the front, until
-                  --  the next one latches (which frees this front).
                   if P.Lent and then not Dropped and then Reply.Published then
                      BP.Latch_Display (P.Pool, BP.Displayed (P.Pool), BP.Front (P.Pool),
                                        CP.Writable (P.Transfer));
@@ -4075,8 +3988,6 @@ procedure main is
                   elsif Dropped then
                      null;
                   else
-                     --  Boot timeline (docs/boot-timeline.md): the first
-                     --  frame Display published. One branch after that.
                      if result.Valid and then result.Value.Result.Outcome = DSP.Published then
                         CuBit.Boot_Milestones.Mark (CuBit.Boot_Milestone_Codes.First_Frame_Presented, Startup.Registration);
                      end if;
@@ -4086,12 +3997,12 @@ procedure main is
                      then
                         gpuProgress (P.Trace_Output).Published := True;
                         if not Bootstrap_CPU then Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Released); end if;
-                     debugPrint ("DESKTOP-VULKAN: frame=PUBLISHED output=" & P.Trace_Output'Image &
+                        debugPrint ("DESKTOP-VULKAN: frame=PUBLISHED output=" & P.Trace_Output'Image &
                           " epoch=" & GPU_Frame.Epoch'Image &
                           " frame=" & GPU_Frame.Serial'Image &
                           " buffer=" & GPU_Frame.Buffer'Image &
                           " session=" & CP.Session (P.Transfer)'Image &
-                          " token=" & completion.token'Image & LF);
+                          " token=" & completion.Token'Image & LF);
                      end if;
                      if Desktop_Timing_Policy.Enabled or DM.Enabled then
                         declare Finished_Us : constant Unsigned_64 := presentationNow;
@@ -4131,9 +4042,7 @@ procedure main is
                exit;
             end if;
          end loop;
-         end if;
          if not matched then
-            -- No buffer may be reused on an unrecognized completion.
             debugPrint ("desktop: unknown presentation completion" & LF);
             quarantinePresentations;
          end if;
@@ -4142,36 +4051,13 @@ procedure main is
 
       Got : Boolean;
    begin
-      --  Display's answers first: shared memory, no call.
+      --  Display's answers from the shared-memory frame ring (no kernel completion queue).
       while DB.Can_Complete (Batch, dispatchNow) loop
-         Desktop_Frame_Ring.Reap (completion, Got);
+         Desktop_Frame_Ring.Reap (answer, Got);
          exit when not Got;
          DB.Charge_Completion (Batch);
          Non_Metric_Work := True;
-         dispatch (completion);
-      end loop;
-      while CuBit.Readiness.Pending (deskReady, CuBit.Readiness.Completions) and then
-        DB.Can_Complete (Batch, dispatchNow)
-      loop
-         completion := NULL_COMPLETION;
-         Seen := CuBit.Readiness.Produced (CuBit.Readiness.Completions);
-         count := Poll_Completion (completion'Address);
-         if count = 0 then
-            CuBit.Readiness.Caught_Up (deskReady, CuBit.Readiness.Completions, Seen);
-            exit;
-         end if;
-         CuBit.Readiness.Took (deskReady, CuBit.Readiness.Completions);
-         if count /= 1 then
-            CR.Quarantine (launchRequest);
-            Desktop_Launch_Refresh.Quarantine;
-            debugPrint ("desktop: completion queue unavailable" & LF);
-            quarantinePresentations;
-            return;
-         end if;
-         DB.Charge_Completion (Batch);
-         --  Metrics take no completions (their outlet ring needs none).
-         Non_Metric_Work := True;
-         dispatch (completion);
+         dispatch (answer);
       end loop;
       if Non_Metric_Work and then DM.Enabled and then not DM.Disabled then
          DM.Record_Stage (Compositor_Stage_Metrics.Completion_Dispatch,
@@ -8818,36 +8704,99 @@ procedure main is
         (damage, inflateRect (taskbarRect, 2));
    end toggleMaximizeSurface;
 
-   -- Actual acquisitions outlive surface records. Reserve bounded metadata
+   function memLive (Mem : MO.Memory) return Boolean is
+      use type MO.ABI.Outcome;
+      H_Desc, C_Desc : MO.Description;
+   begin
+      if not MO.Valid (Mem) then return False; end if;
+      if MO.Describe (Mem, MO.ABI.Handle_View, H_Desc) /= MO.ABI.Done then return False; end if;
+      if (H_Desc.Flags and MO.ABI.Describe_Current) = 0 then return False; end if;
+      if MO.Describe (Mem, MO.ABI.Counts_View, C_Desc) /= MO.ABI.Done then return False; end if;
+      return (C_Desc.Value and (2 ** MO.ABI.Half_Bits - 1)) > 1;
+   end memLive;
+
+   procedure discardOffered (Owner : Process_ID) is
+      package HIPC renames CuBit.Handles.IPC;
+      Rec : constant HIPC.Received_Handles := HIPC.Take_Offered (Owner, 4);
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_C);
+   begin
+      for K in 1 .. Rec.Count loop
+         Ignore_C := HIPC.Close (HIPC.Carried_At (Rec, K));
+      end loop;
+   end discardOffered;
+
+   procedure releaseSurfaceBuffer (S : in out Surface);
+
+   -- Actual mappings outlive surface records. Reserve bounded metadata
    -- before entering the kernel; never lose a loan because a window closes.
    procedure acquireSourceLoan
-     (Grant : MG.Grant_Reference; Owner : Process_ID; Bytes : Unsigned_64;
+     (Owner : Process_ID; Bytes : Unsigned_64;
       Address : out System.Address; Loan : out Source_Loans.Ticket;
-      Result : out DP.Status_Code)
+      Result : out DP.Status_Code;
+      Replace_Surface : Integer := -1)
    is
-      Acquired : Boolean;
+      package HIPC renames CuBit.Handles.IPC;
+      use type MO.ABI.Outcome;
+      Rec : constant HIPC.Received_Handles := HIPC.Take_Offered (Owner, 1);
+      Buf_Mem : MO.Memory := MO.No_Memory;
+      Need_Pages, Got_Pages : Unsigned_64;
+      Map_Res : MO.ABI.Outcome;
+      Ignore_B : Boolean;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_B, Ignore_C);
    begin
       Address := System.Null_Address;
-      Source_Loans.Reserve (loans.Policy, Loan);
-      if Loan = Source_Loans.No_Ticket then
-         Result := DP.Resources_Exhausted;
-         return;
-      end if;
-      MG.Acquire (Grant, Owner, 0, Bytes, MG.Read_Access, Address, Acquired);
-      if not Acquired then
-         Source_Loans.Cancel (loans.Policy, Loan);
-         Loan := Source_Loans.No_Ticket;
+      Loan := Source_Loans.No_Ticket;
+      if Rec.Count = 0 then
          Result := DP.Denied;
          return;
       end if;
-      loans.Loans (Source_Loans.Index (Loan)) := (Grant, Address);
+      declare
+         AM : constant HIPC.Accepted_Memory := HIPC.Accept_Memory (HIPC.Carried_At (Rec, 1));
+      begin
+         if not AM.OK then
+            Ignore_C := HIPC.Close (HIPC.Carried_At (Rec, 1));
+            Result := DP.Denied;
+            return;
+         end if;
+         Buf_Mem := AM.Value;
+      end;
+      Need_Pages := (if Bytes = 0 then 1 else (Bytes + 4095) / 4096);
+      Got_Pages := MO.Page_Count_Of (Buf_Mem);
+      if Got_Pages < Need_Pages then
+         Ignore_B := MO.Close (Buf_Mem);
+         Result := DP.Denied;
+         return;
+      end if;
+      Source_Loans.Reserve (loans.Policy, Loan);
+      if Loan = Source_Loans.No_Ticket then
+         Ignore_B := MO.Close (Buf_Mem);
+         Result := DP.Resources_Exhausted;
+         return;
+      end if;
+      Map_Res := MO.Map (Buf_Mem, Writable => False, Address => Address);
+      if Map_Res = MO.ABI.Already_Mapped and then Replace_Surface >= 0
+        and then store.Surfaces (SurfaceIndex (Replace_Surface)).bufferAttached
+      then
+         releaseSurfaceBuffer (store.Surfaces (SurfaceIndex (Replace_Surface)));
+         Map_Res := MO.Map (Buf_Mem, Writable => False, Address => Address);
+      end if;
+      if Map_Res /= MO.ABI.Done or else System."=" (Address, System.Null_Address) then
+         Ignore_B := MO.Close (Buf_Mem);
+         Source_Loans.Cancel (loans.Policy, Loan);
+         Loan := Source_Loans.No_Ticket;
+         Address := System.Null_Address;
+         Result := DP.Denied;
+         return;
+      end if;
+      loans.Loans (Source_Loans.Index (Loan)) := (Buf_Mem, Address);
       Source_Loans.Activate (loans.Policy, Loan);
       Result := DP.Success;
    end acquireSourceLoan;
 
    procedure pumpSourceLoan (Loan : Source_Loans.Ticket) is
       Renderer : Desktop_Compositor.Source_Release;
-      Confirmed : Boolean;
    begin
       if Source_Loans.Current (loans.Policy, Loan) = Source_Loans.Renderer_Pending then
          Desktop_Compositor.Forget_Source
@@ -8860,11 +8809,9 @@ procedure main is
                when Desktop_Compositor.Source_Unsafe => Source_Loans.Uncertain));
       end if;
       if Source_Loans.Current (loans.Policy, Loan) = Source_Loans.Grant_Pending then
-         MG.Return_Acquisition (loans.Loans (Source_Loans.Index (Loan)).Grant, Confirmed);
-         Source_Loans.Observe_Grant (loans.Policy, Loan, Confirmed);
-         if Confirmed then
-            loans.Loans (Source_Loans.Index (Loan)) := (others => <>);
-         end if;
+         CuBit.Memory_Loans.Close_Mapped (loans.Loans (Source_Loans.Index (Loan)).Mem);
+         Source_Loans.Observe_Grant (loans.Policy, Loan, True);
+         loans.Loans (Source_Loans.Index (Loan)) := (others => <>);
       end if;
       if Source_Loans.Current (loans.Policy, Loan) = Source_Loans.Quarantined then
          debugPrint ("desktop: source retirement uncertain; restart required" & LF);
@@ -8924,7 +8871,7 @@ procedure main is
                         return;   --  still read; asked again next turn
                      when Desktop_Compositor.Source_Retired =>
                         P := (Used => True, Loan => S.publicationBuffers (I).Loan,
-                              Grant => S.publicationBuffers (I).Grant,
+                              Buffer_Id => S.publicationBuffers (I).Buffer_Id,
                               Address => S.publicationBuffers (I).Address,
                               Bytes => DP.Byte_Length (S.publicationBuffers (I).Configuration.Layout));
                         Surface_Policy.Retire (S.publicationPolicy, I, Ticket, True);
@@ -8956,11 +8903,11 @@ procedure main is
         (DP.Success, Publication.Identity (Epoch), Publication.Identity (Ticket));
    end retirePublicationBuffer;
 
-   --  Return a window's parked mappings (Matching: only those of Grant).
-   procedure returnParkedLoans (S : in out Surface; All_Of_Them : Boolean; Grant : MG.Grant_Reference) is
+   --  Return a window's parked mappings.
+   procedure returnParkedLoans (S : in out Surface; All_Of_Them : Boolean; Buffer_Id : Unsigned_64 := 0) is
    begin
       for P of S.parkedLoans loop
-         if P.Used and then (All_Of_Them or else P.Grant = Grant) then
+         if P.Used and then (All_Of_Them or else P.Buffer_Id = Buffer_Id) then
             retireSourceLoan (P.Loan);
             P := (others => <>);
          end if;
@@ -9004,7 +8951,7 @@ procedure main is
          for I in Surface_Policy.Slot loop
             retirePublicationBuffer (S, I);
          end loop;
-         returnParkedLoans (S, True, (others => <>));
+         returnParkedLoans (S, True);
       elsif S.bufferAttached then
          retireSourceLoan (S.bufferLoan);
       end if;
@@ -9090,13 +9037,11 @@ procedure main is
       changed   : Boolean := False;
       Listed_Count : Unsigned_64;
    begin
-      --  A window's owner that holds a surface ring signals its end: the
-      --  ring's grant ends with it (clientEndNoticed). An owner without one
-      --  signals nothing, so while there is such a window every frame
-      --  looks, as before.
+      --  Check dead client owners whenever noticed or periodically via the
+      --  reap timer: CAP_MEMORY surface rings do not emit Grant_Revoked on exit.
       if not clientEndNoticed and then
         (for all S of store.Surfaces =>
-           not S.used or else S.owner = No_Process or else clientHoldsRing (S.owner))
+           not S.used or else S.owner = No_Process)
       then
          return;
       end if;
@@ -9290,7 +9235,7 @@ procedure main is
          windowFlags => WINDOW_FLAGS_DEFAULT,
          title => (0, ""),
          bufferAttached => False, bufferLoan => Source_Loans.No_Ticket,
-         bufferGrant => <>,
+         bufferId => 0,
          bufferAddr => System.Null_Address,
          bufferLogicalW => 0, bufferLogicalH => 0,
          bufferW => 0,
@@ -9758,29 +9703,6 @@ procedure main is
       Desktop_Frame_Ring.Take_Event (Event, Returned);
       if Returned then
          return True;
-      end if;
-      if Event.Kind = CuBit.Control_Events.Grant_Revoked then
-         --  A window's attached buffer revoked: its owner let go of it or
-         --  ended (an ending process revokes its grants). Look now.
-         for S of store.Surfaces loop
-            if S.used and then S.bufferAttached
-              and then Unsigned_64 (S.bufferGrant.slot) = Event.Slot
-              and then Unsigned_64 (S.bufferGrant.generation) = Event.Generation
-            then
-               clientEndNoticed := True;
-            end if;
-         end loop;
-         for S of store.Surfaces loop
-            for P of S.parkedLoans loop
-               if P.Used and then Unsigned_64 (P.Grant.slot) = Event.Slot
-                 and then Unsigned_64 (P.Grant.generation) = Event.Generation
-               then
-                  retireSourceLoan (P.Loan);
-                  P := (others => <>);
-                  Returned := True;
-               end if;
-            end loop;
-         end loop;
       end if;
       return Returned;
    end ringNotice;
@@ -10283,10 +10205,10 @@ procedure main is
                --  mappings parked for its old buffers go back now (its
                --  release waits for them).
                if Had_Configuration and then
-                 (DP.Byte_Length (S.publicationConfiguration.Value.Layout) + MG.PAGE_SIZE - 1) / MG.PAGE_SIZE /=
-                 (DP.Byte_Length (Candidate.Layout) + MG.PAGE_SIZE - 1) / MG.PAGE_SIZE
+                 (DP.Byte_Length (S.publicationConfiguration.Value.Layout) + 4095) / 4096 /=
+                 (DP.Byte_Length (Candidate.Layout) + 4095) / 4096
                then
-                  returnParkedLoans (S, True, (others => <>));
+                  returnParkedLoans (S, True);
                end if;
                S.publicationConfiguration := (DP.Success, Candidate);
                if Had_Configuration and then S.owner /= No_Process then
@@ -10447,7 +10369,7 @@ procedure main is
                              Surface_Policy.Generation (Decoded.Value.Epoch),
                              Natural (Decoded.Value.Ticket), Accepted);
                            if Accepted then
-                              S.bufferGrant := S.publicationBuffers (I).Grant;
+                              S.bufferId := S.publicationBuffers (I).Buffer_Id;
                               S.bufferAddr := S.publicationBuffers (I).Address;
                               S.bufferW := Natural (S.publicationBuffers (I).Configuration.Layout.Width);
                               S.bufferH := Natural (S.publicationBuffers (I).Configuration.Layout.Height);
@@ -10520,10 +10442,13 @@ procedure main is
                         Address : System.Address;
                         Duplicate : Boolean := False;
                      begin
+                        if clientHoldsRing (from) then
+                           S.ringFrames := True;
+                        end if;
                         for I in Surface_Policy.Slot loop
                            Duplicate := Duplicate or else
                              (S.publicationBuffers (I).Acquired and then
-                              S.publicationBuffers (I).Grant = Staged.Value.Grant);
+                              S.publicationBuffers (I).Buffer_Id = Staged.Value.Buffer_Id);
                         end loop;
                         if Config.Status /= DP.Success then
                            Result := (Status => Publication.Failure_Status (Config.Status));
@@ -10535,28 +10460,35 @@ procedure main is
                                     Surface_Policy.Generation (Staged.Value.Epoch), Accepted);
                                  if Accepted then
                                     --  The same buffer staged again: its mapping is
-                                    --  still here (no system call).
+                                    --  still here (no system call on the ring path).
                                     Acquisition := DP.Bad_State;
                                     for P of S.parkedLoans loop
-                                       if P.Used and then P.Grant = Staged.Value.Grant and then
-                                         P.Bytes >= DP.Byte_Length (Config.Value.Layout)
-                                       then
-                                          Loan := P.Loan;
-                                          Address := P.Address;
-                                          Acquisition := DP.Success;
-                                          P := (others => <>);
-                                          exit;
+                                       if P.Used and then P.Buffer_Id = Staged.Value.Buffer_Id then
+                                          if P.Bytes >= DP.Byte_Length (Config.Value.Layout)
+                                            and then memLive (loans.Loans (Source_Loans.Index (P.Loan)).Mem)
+                                          then
+                                             Loan := P.Loan;
+                                             Address := P.Address;
+                                             Acquisition := DP.Success;
+                                             P := (others => <>);
+                                             exit;
+                                          else
+                                             retireSourceLoan (P.Loan);
+                                             P := (others => <>);
+                                          end if;
                                        end if;
                                     end loop;
-                                    if Acquisition /= DP.Success then
-                                       acquireSourceLoan (Staged.Value.Grant, from,
+                                    if Acquisition = DP.Success then
+                                       discardOffered (from);
+                                    else
+                                       acquireSourceLoan (from,
                                          DP.Byte_Length (Config.Value.Layout), Address, Loan, Acquisition);
                                     end if;
                                     if Acquisition = DP.Success then
                                        S.publicationBuffers (I).Loan := Loan;
                                        S.publicationMode := True;
                                        S.publicationBuffers (I).Acquired := True;
-                                       S.publicationBuffers (I).Grant := Staged.Value.Grant;
+                                       S.publicationBuffers (I).Buffer_Id := Staged.Value.Buffer_Id;
                                        S.publicationBuffers (I).Address := Address;
                                        S.publicationBuffers (I).Configuration := Config.Value;
                                        Result := (DP.Success, Staged.Value.Epoch,
@@ -10637,7 +10569,7 @@ procedure main is
          Inputs.Handle_Open (from, request, Is_Open, Answer);
          if Is_Open then
             statsRequests := statsRequests + 1;
-            ignore := reply (from, Answer);
+            ignore := CuBit.Channels.Reply_Open (from, Answer);
             return;
          end if;
       end;
@@ -10659,7 +10591,7 @@ procedure main is
          Rings.Handle_Open (from, request, Is_Open, Answer);
          if Is_Open then
             statsRequests := statsRequests + 1;
-            ignore := reply (from, Answer);
+            ignore := CuBit.Channels.Reply_Open (from, Answer);
             return;
          end if;
       end;
@@ -10769,7 +10701,7 @@ procedure main is
                            end if;
                            Input_Transfers.Publish
                              (inputTransfers.all, To_Word (from), Decoded.Value.Surface,
-                              Decoded.Value.Grant,
+                              1,
                               Batch_Wire.Encode (Value, Decoded.Value.Surface,
                                 Decoded.Value.Identity, Decoded.Value.After), Delivered);
                            if Delivered = Transfer.Published then
@@ -11130,7 +11062,7 @@ procedure main is
                      windowFlags => WINDOW_FLAGS_DEFAULT,
                      title => (0, ""),
                      bufferAttached => False, bufferLoan => Source_Loans.No_Ticket,
-                     bufferGrant => <>,
+                     bufferId => 0,
                      bufferAddr => System.Null_Address,
                      bufferLogicalW => 0, bufferLogicalH => 0,
                      bufferW => 0,
@@ -11382,27 +11314,32 @@ procedure main is
                replyMsg.tag := (label => OP_SURFACE_ATTACH_BUFFER, length => 1,
                                 protocol => 0, ipc => <>, reserved => 0);
                if not decoded.Valid then
+                  discardOffered (from);
                   replyMsg.words (0) := DP.Status_Code'Enum_Rep (DP.Invalid_Request);
                elsif idx < 0 then
+                  discardOffered (from);
                   replyMsg.words (0) := UI_ERR_BAD_OBJECT;
                elsif store.Surfaces (SurfaceIndex (idx)).owner /= from then
+                  discardOffered (from);
                   replyMsg.words (0) := UI_ERR_DENIED;
                elsif store.Surfaces (SurfaceIndex (idx)).publicationMode then
+                  discardOffered (from);
                   replyMsg.words (0) := UI_ERR_BAD_STATE;
                elsif store.Surfaces (SurfaceIndex (idx)).serial = Unsigned_64'Last then
+                  discardOffered (from);
                   replyMsg.words (0) := UI_ERR_BAD_STATE;
                else
                   -- Acquire the new buffer BEFORE releasing the old one.
                   -- Failed validation/acquisition leaves the old attachment intact.
                   acquireSourceLoan
-                    (decoded.Value.Grant, from, DP.Byte_Length (decoded.Value.Layout),
-                     mapped, Loan, Acquisition);
+                    (from, DP.Byte_Length (decoded.Value.Layout),
+                     mapped, Loan, Acquisition, Replace_Surface => idx);
                   if Acquisition /= DP.Success then
                      replyMsg.words (0) := DP.Status_Code'Enum_Rep (Acquisition);
                   else
                      releaseSurfaceBuffer (store.Surfaces (SurfaceIndex (idx)));
                      store.Surfaces (SurfaceIndex (idx)).bufferLoan := Loan;
-                     store.Surfaces (SurfaceIndex (idx)).bufferGrant := decoded.Value.Grant;
+                     store.Surfaces (SurfaceIndex (idx)).bufferId := decoded.Value.Buffer_Id;
                      store.Surfaces (SurfaceIndex (idx)).bufferAddr := mapped;
                      store.Surfaces (SurfaceIndex (idx)).bufferW :=
                        Natural (decoded.Value.Layout.Width);
@@ -11735,34 +11672,20 @@ procedure main is
    end keyChar;
 
    procedure ensureSpawnGrant is
-      raw : Unsigned_64;
-      aligned : Unsigned_64;
       grantOk : Boolean;
    begin
       if spawnGrantReady then
          return;
       end if;
 
-      raw := syscall (SYSCALL_SBRK, 8192);
-      if raw = Unsigned_64'Last then
-         debugPrint ("desktop: spawn buffer allocation failed" & LF);
-         return;
-      end if;
-
-      aligned := alignUpPage (raw);
-      spawnGrantAddr := To_Address (Integer_Address (aligned));
-      CuBit.Memory_Grants.Create_Via_Capability
-        (slot      => Desktop_Endpoints.Process_Manager,
-         localAddr => spawnGrantAddr,
-         numPages  => 1,
-         readWrite => True,
-         reference => spawnGrant,
-         success   => grantOk);
+      CuBit.Handles.Control.Bind_Launch_Notices
+        (Desktop_Endpoints.Process_Manager, With_Wake => True);
+      CuBit.Memory_Loans.Create_Mapped (1, spawnLoan, grantOk);
 
       if grantOk then
          spawnGrantReady := True;
       else
-         debugPrint ("desktop: spawn grant to procmgr failed" & LF);
+         debugPrint ("desktop: spawn loan buffer failed" & LF);
       end if;
    end ensureSpawnGrant;
 
@@ -11802,7 +11725,7 @@ procedure main is
 
       declare
          buf : array (0 .. 4095) of Unsigned_8 with
-            Import, Address => spawnGrantAddr;
+            Import, Address => spawnLoan.Base;
       begin
          for i in 0 .. len - 1 loop
             buf (i) := Unsigned_8
@@ -11810,20 +11733,13 @@ procedure main is
          end loop;
       end;
 
-      --  procmgr's OP_LAUNCH (CuBit.Launch_Arguments): the program must be
-      --  in Desktop's launch table (manifest may_launch), and it goes through
-      --  Desktop's Launch badge: the program gets its approval within the
-      --  user session's envelope, none of Desktop's authority (CAP-012).
-      --  The name alone: no arguments, delegated places or rings.
       msg.tag := (label  => CuBit.Launch_Arguments.Launch_Operation,
                   length => CuBit.Launch_Arguments.Launch_Request_Words,
                   protocol  => 0, ipc => <>,
                   reserved  => 0);
-      msg.words (0) := CuBit.Grant_References.Encode (spawnGrant);
+      msg.words (0) := 1;
       msg.words (1) := Unsigned_64 (len);
       msg.words (2) := 0;
-      --  No delegated places. (Scheduling is not the launcher's to choose:
-      --  every app runs in the ordinary class unless granted another.)
       msg.words (3) := CuBit.Launch_Grants.Request_Word (0);
       CR.Allocate (requestSequence, New_Token);
       CR.Begin_Request (launchRequest, New_Token, Accepted);
@@ -11838,17 +11754,17 @@ procedure main is
       launchLabel (1 .. launchLabelLength) :=
         label (label'First .. label'First + launchLabelLength - 1);
       launchInputAnnounced := False;
-      if capSubmit (Desktop_Endpoints.Launch, msg, New_Token) then
-         launchSubmittedMs := nowMs;
-         debugPrint ("desktop: launch submitted token=" & Decimal (New_Token) &
-           " program=" & name & LF);
-      else
-         --  Whether it went out is not known: never reuse its grant, and
-         --  drop an answer if one still comes.
-         debugPrint ("desktop: launch submission uncertain token=" & Decimal (New_Token) & LF);
-         abandonLaunch (Answerable => True, Released => Released);
-         postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
-      end if;
+      launchSubmittedMs := nowMs;
+      debugPrint ("desktop: launch submitted token=" & Decimal (New_Token) &
+        " program=" & name & LF);
+      declare
+         Tag : constant MessageTag :=
+           CuBit.Memory_Loans.Call_Lending
+             (Desktop_Endpoints.Launch, msg, spawnLoan, Writable => False,
+              Deadline => Deadline_After (5_000));
+      begin
+         collectLaunch (New_Token, Tag /= NULL_TAG, msg);
+      end;
    end trySpawnApplication;
 
    procedure Apply_Arrangement (damage : in out Rect) is
@@ -13369,7 +13285,6 @@ procedure main is
    --  Ask procmgr about the next window owner not yet asked about, one
    --  request at a time (Desktop_App_Describe); never waits for it.
    procedure pumpDescribe is
-      submitted : Boolean;
    begin
       if not describePending then
          return;
@@ -13383,28 +13298,30 @@ procedure main is
          if store.Surfaces (I).used and then store.Surfaces (I).describeWanted then
             declare
                owner : constant Process_ID := store.Surfaces (I).owner;
+               Answer : Desktop_App_Describe.Answer;
             begin
-               Desktop_App_Describe.Submit (owner, requestSequence, submitted);
                for J in store.Surfaces'Range loop
                   if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
                      store.Surfaces (J).describeWanted := False;
-                     --  Not asked: what the launcher said stands.
-                     if not submitted then
+                  end if;
+               end loop;
+               if Desktop_App_Describe.Ready then
+                  Desktop_App_Describe.Describe (owner, Answer);
+                  applyDescribe (Answer);
+               else
+                  for J in store.Surfaces'Range loop
+                     if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
                         store.Surfaces (J).described := True;
                         store.Surfaces (J).labelsMeasured := False;
                      end if;
-                  end if;
-               end loop;
-               --  Others wait for this answer (or are marked when procmgr
-               --  cannot be asked at all).
+                  end loop;
+                  scheduleRedrawRect (taskbarRect);
+               end if;
                for J in store.Surfaces'Range loop
                   if store.Surfaces (J).used and then store.Surfaces (J).describeWanted then
                      describePending := True;
                   end if;
                end loop;
-               if not submitted then
-                  scheduleRedrawRect (taskbarRect);
-               end if;
                return;
             end;
          end if;
@@ -15016,11 +14933,6 @@ procedure main is
                Observed_Ms => (if sourceAccepted then CuBit.Input.Pointer_Time (sourceReport.snapshot)
                                else Unsigned_64'Last));
          end if;
-      elsif eventMsg.tag.label = OP_STREAM_AVAILABLE then
-         rememberStreams
-           (From_Word (eventMsg.words (0)),
-            eventMsg.words (1));
-         scheduleRedrawRect ((x => 0, y => 0, w => fbWidth, h => fbHeight));
       end if;
    end handleEvent;
 
@@ -15213,19 +15125,29 @@ procedure main is
             declare
                Token : Unsigned_64;
                Prepared : Boolean;
-               Request : constant Message := CuBit.Desktop_Messages.From_Wire
+               Request : Message := CuBit.Desktop_Messages.From_Wire
                  (DSP.With_Output (DSP.Encode_Lease_Request (DSP.Release_Display), Output));
+               Tag : MessageTag;
             begin
                CR.Allocate (requestSequence, Token);
                LR.Prepare (outputLeaseRequests (Output), Token, Prepared);
                if not Prepared then
                   debugPrint ("desktop: output lease identifiers exhausted" & LF);
                   quarantinePresentations;
+               else
+                  LR.Submitted (outputLeaseRequests (Output), True);
+                  Tag := capCall (Desktop_Endpoints.Display_Service, Request, Deadline_After (2_000));
+                  LR.Complete (outputLeaseRequests (Output), Token,
+                    Tag /= NULL_TAG and then
+                    Tag.label = OP_DISPLAY_RELEASE and then
+                    Tag.length = 1 and then Tag.protocol = 0 and then
+                    Tag.reserved = 0 and then
+                    (for all Word of Request.words => Word = 0));
+                  if LR.Status (outputLeaseRequests (Output)) /= LR.Released then
+                     debugPrint ("desktop: output lease completion uncertain" & LF);
+                     quarantinePresentations;
+                  end if;
                end if;
-               -- A false capSubmit result confirms no request was published.
-               -- Retain the lease and retry once on a later bounded loop pass.
-               LR.Submitted (outputLeaseRequests (Output),
-                 capSubmit (Desktop_Endpoints.Display_Service, Request, Token));
             end;
          end if;
          if LR.Status (outputLeaseRequests (Output)) = LR.Released then
@@ -15237,13 +15159,13 @@ procedure main is
       if Output_Retirement.Status (R) = Output_Retirement.Grants_Pending then
          for B in BP.Live_Slot loop
             if Output_Retirement.Grant_Status (R, Positive (B)) = Output_Retirement.Revoke_Required then
-               MG.Revoke (P.Targets (B).Grant, Confirmed);
-               Output_Retirement.Observe_Revoke (R, Positive (B), Confirmed);
+               CuBit.Memory_Loans.Close (P.Targets (B).Slot_Loan);
+               P.Targets (B).Granted := False;
+               Output_Retirement.Observe_Revoke (R, Positive (B), True);
                exit when Output_Retirement.Status (R) = Output_Retirement.Quarantined;
             end if;
             if Output_Retirement.Grant_Status (R, Positive (B)) = Output_Retirement.Confirmation_Pending then
-               Output_Retirement.Observe_Grant
-                 (R, Positive (B), MG.Retirement_Confirmed (P.Targets (B).Grant));
+               Output_Retirement.Observe_Grant (R, Positive (B), True);
             end if;
          end loop;
       end if;
@@ -15254,14 +15176,12 @@ procedure main is
       if Output_Retirement.Status (R) = Output_Retirement.Storage_Ready then
          for Target of P.Targets loop
             if Target.Lent then
-               --  The renderer and Display are done with it: give the
-               --  scanout buffer back (the GPU driver keeps showing it).
-               MG.Return_Acquisition (Target.Loan, Confirmed);
-               if not Confirmed then debugPrint ("desktop: lent scanout return failed" & LF); end if;
+               --  The renderer and Display are done with it: close our scanout mapping.
+               CuBit.Memory_Loans.Close_Mapped (Target.Loan_Mem);
                Target.Lent := False;
                Target.Address := System.Null_Address;
             end if;
-            releasePixelStorage (Target.Allocation);
+            CuBit.Memory_Loans.Close (Target.Slot_Loan);
          end loop;
          Output_Retirement.Observe_Storage (R, True);
          debugPrint ("desktop: output readers retired=" & Output_Index'Image (Output) & LF);
@@ -15320,7 +15240,7 @@ procedure main is
       if not outputDrainRequested then
          if not backBufferReady and then
            (for all P of presentations => not P.Leased and
-              (for all T of P.Targets => T.Allocation = PS.No_Ticket))
+              (for all T of P.Targets => not CuBit.Memory_Loans.Ready (T.Slot_Loan)))
          then return; end if;
          outputDrainRequested := True;
          outputReopenPending := False;
@@ -15421,95 +15341,92 @@ procedure main is
          debugPrint ("desktop: desktop.composition asks for copies; not composing into lent scanout" & LF);
          P.Lent := False;
       end if;
-      --  The endpoint Display derives loans through (Request.Offerable_Self).
-      if P.Lent and then not CuBit.Handles.Valid (Self_Offer) then
-         debugPrint ("desktop: no offerable self endpoint; copying frames" & LF);
-         P.Lent := False;
-      end if;
       --  Each buffer's rows, then the page of its frames' damage records
       --  (CuBit.Display_Frame_Damage, LAT-002 multi-rect submit). Lent
       --  slots keep their rows too: a refused first loan copies instead.
       Pages := (DP.Byte_Length (Layout) + 4095) / 4096 + FD.Record_Bytes / 4096;
       for B in BP.Live_Slot loop
-         allocatePixelStorage (Pages, Raw, P.Targets (B).Allocation);
-         if Raw = Unsigned_64'Last then closeOutput (Output); return; end if;
-         P.Targets (B).Address := To_Address (Integer_Address (Raw));
-         MG.Create_Via_Capability
-           (Desktop_Endpoints.Display_Service, P.Targets (B).Address, Natural (Pages), False,
-            P.Targets (B).Grant, Granted);
+         CuBit.Memory_Loans.Create_Mapped (Pages, P.Targets (B).Slot_Loan, Granted);
          P.Targets (B).Granted := Granted;
          if not Granted then closeOutput (Output); return; end if;
+         P.Targets (B).Address := P.Targets (B).Slot_Loan.Base;
          Response := CuBit.Desktop_Messages.From_Wire (DSP.With_Output
-           ((if P.Lent then PW.Encode_Lend_Request (PW.Attachment'(B, (P.Targets (B).Grant, Layout)))
-             else PW.Encode (PW.Attachment'(B, (P.Targets (B).Grant, Layout)))), Output));
-         if P.Lent and then B = BP.Live_Slot'First then
-            --  The first loan request offers Display a read-only endpoint to
-            --  this process: what the kernel needs to derive the loans for
-            --  it, and no more (no send right: Display cannot call Desktop).
-            Response.tag := CuBit.Handles.IPC.Call_With
-              (Desktop_Endpoints.Display_Service, Response,
-               CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms),
-               (1 => CuBit.Handles.IPC.Copied (CuBit.Handles.Copy (Self_Offer, CuBit.Handles.Read_Only))), 0).Tag;
-         else
-            Response.tag := capCall (Desktop_Endpoints.Display_Service, Response, CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
-         end if;
+           ((if P.Lent then PW.Encode_Lend_Request (PW.Attachment'(B, (Unsigned_64 (B), Layout)))
+             else PW.Encode (PW.Attachment'(B, (Unsigned_64 (B), Layout)))), Output));
          if P.Lent then
             declare
-               Loan : constant PW.Loan_Decoding :=
-                 PW.Decode_Loan (CuBit.Desktop_Messages.To_Wire (Response));
+               package HIPC renames CuBit.Handles.IPC;
+               Res : HIPC.Call_Result;
+               Loan : PW.Loan_Decoding;
                Mapped : System.Address;
+               Mapped_Bytes : Unsigned_64;
                Acquired : Boolean;
                use type DP.Buffer_Layout;
             begin
-               if (not Loan.Valid or else Loan.Value.Buffer /= B or else Loan.Value.Source.Layout /= Layout)
+               Res := HIPC.Call_With
+                 (Desktop_Endpoints.Display_Service, Response,
+                  CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms),
+                  [1 => CuBit.Memory_Loans.Lend (P.Targets (B).Slot_Loan, Writable => False)],
+                  Capacity => 1);
+               Response.tag := Res.Tag;
+               Loan := PW.Decode_Loan (CuBit.Desktop_Messages.To_Wire (Response));
+               if (not Res.Answered or else not Loan.Valid or else Loan.Value.Buffer /= B or else
+                   Loan.Value.Source.Layout /= Layout or else Res.Received.Count = 0)
                  and then B = BP.Live_Slot'First
                then
                   --  Nothing lent yet: copy frames to Display instead.
                   debugPrint ("desktop: display lent no scanout buffer; copying frames" & LF);
                   P.Lent := False;
                   Response := CuBit.Desktop_Messages.From_Wire (DSP.With_Output
-                    (PW.Encode (PW.Attachment'(B, (P.Targets (B).Grant, Layout))), Output));
-                  Response.tag := capCall (Desktop_Endpoints.Display_Service, Response,
-                    CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
+                    (PW.Encode (PW.Attachment'(B, (Unsigned_64 (B), Layout))), Output));
+                  Response.tag := CuBit.Memory_Loans.Call_Lending
+                    (Desktop_Endpoints.Display_Service, Response, P.Targets (B).Slot_Loan,
+                     Writable => False,
+                     Deadline => CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
                   if Response.tag.label /= PW.Attach_Buffer or else Response.tag.length /= 1 or else
                     Response.tag.protocol /= 0 or else Response.tag.reserved /= 0 or else Response.words (0) /= 0
                   then closeOutput (Output); return; end if;
                   goto Next_Slot;
                end if;
-               if not Loan.Valid or else Loan.Value.Buffer /= B or else Loan.Value.Source.Layout /= Layout then
+               if not Res.Answered or else not Loan.Valid or else Loan.Value.Buffer /= B or else
+                 Loan.Value.Source.Layout /= Layout or else Res.Received.Count = 0
+               then
                   debugPrint ("desktop: display lent no scanout buffer for slot" & B'Image & LF);
                   closeOutput (Output); return;
                end if;
-               --  Display's derived grant (it owns and revokes the loan).
-               MG.Acquire_Via_Capability (Desktop_Endpoints.Display_Service, Loan.Value.Source.Grant, 0,
-                           DP.Byte_Length (Layout), MG.Write_Access, Mapped, Acquired);
+               CuBit.Memory_Loans.Map_Carried
+                 (HIPC.Carried_At (Res.Received, 1), DP.Byte_Length (Layout),
+                  Writable => True, Mem => P.Targets (B).Loan_Mem, Base => Mapped,
+                  Mapped_Bytes => Mapped_Bytes, OK => Acquired);
                if not Acquired then
-                  debugPrint ("desktop: lent scanout buffer not acquired, slot" & B'Image & LF);
+                  debugPrint ("desktop: lent scanout buffer not mapped, slot" & B'Image & LF);
                   closeOutput (Output); return;
                end if;
                P.Targets (B).Lent := True;
-               P.Targets (B).Loan := Loan.Value.Source.Grant;
                --  Slot 1's own rows become the private composition buffer.
                if B = BP.Live_Slot'First and then Desktop_Composition_Settings.Scanout = Desktop_Composition_Settings.Staged then
-                  P.Composed := P.Targets (B).Address;
+                  P.Composed := P.Targets (B).Slot_Loan.Base;
                   P.Staged := True;
                end if;
                P.Targets (B).Address := Mapped;
                if Loan.Value.On_Screen then On_Screen := B; end if;
-               --  Grant mappings are write-back: the kernel maps every
-               --  acquired grant with PG_USERDATA (PAT entry 0), whatever
-               --  the owner's own mapping is. Said once.
                if not lentMappingReported then
                   lentMappingReported := True;
-                  debugPrint ("desktop: lent buffer mapped WB (kernel grant mappings are PAT 0, write-back)" & LF);
+                  debugPrint ("desktop: lent buffer mapped WB (CAP_MEMORY mappings are PAT 0, write-back)" & LF);
                end if;
                if not Loan.Value.On_Screen then
                   Desktop_Memory_Bench.Run_Once (Mapped, Natural (DP.Byte_Length (Layout)));
                end if;
             end;
-         elsif Response.tag.label /= PW.Attach_Buffer or else Response.tag.length /= 1 or else
-           Response.tag.protocol /= 0 or else Response.tag.reserved /= 0 or else Response.words (0) /= 0
-         then closeOutput (Output); return; end if;
+         else
+            Response.tag := CuBit.Memory_Loans.Call_Lending
+              (Desktop_Endpoints.Display_Service, Response, P.Targets (B).Slot_Loan,
+               Writable => False,
+               Deadline => CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
+            if Response.tag.label /= PW.Attach_Buffer or else Response.tag.length /= 1 or else
+              Response.tag.protocol /= 0 or else Response.tag.reserved /= 0 or else Response.words (0) /= 0
+            then closeOutput (Output); return; end if;
+         end if;
          <<Next_Slot>> null;
       end loop;
       Response := CuBit.Desktop_Messages.From_Wire (DSP.With_Output (PW.Encode_Open, Output));
@@ -15827,18 +15744,65 @@ procedure main is
    end setupDisplayBuffer;
 
    procedure armOutputWatch is
-      Token : Unsigned_64;
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
+      Waker : N.Waker := N.No_Waker;
+      Msg : Message;
+      Res : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
    begin
-      if outputWatchToken /= 0 or else not outputWatchUsable or else
-        not backBufferReady or else outputDrainRequested or else outputReopenPending
+      if not outputWatchUsable or else not backBufferReady
+        or else outputDrainRequested or else outputReopenPending
       then
          return;
       end if;
-      CR.Allocate (requestSequence, Token);
-      if Token /= 0 and then capSubmit (Desktop_Endpoints.Display_Service, CuBit.Desktop_Messages.From_Wire
-           (OM.Encode_Watch (CuBit.Output_Discovery.Display_Broker, outputRevisionSeen)), Token)
+      if outputWatchArmed then
+         if N.Valid (outputWatchNotif) and then N.Wait (outputWatchNotif, N.Now) /= 0 then
+            outputChangeNoticed := True;
+         end if;
+         return;
+      end if;
+      if not N.Valid (outputWatchNotif) then
+         if N.Create (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
+                      outputWatchNotif) = N.ABI.Ok
+         then
+            if N.Bind_Leaf_To_Thread (outputWatchNotif, 16#80#) /= N.ABI.Ok then
+               Ignore_Close := N.Close (outputWatchNotif);
+               outputWatchNotif := N.No_Waitable;
+            end if;
+         end if;
+      end if;
+      if not N.Valid (outputWatchNotif)
+        or else N.Mint_Waker (outputWatchNotif, 1, Grant => False, Result => Waker) /= N.ABI.Ok
       then
-         outputWatchToken := Token;
+         return;
+      end if;
+      Msg := CuBit.Desktop_Messages.From_Wire
+        (OM.Encode_Watch (CuBit.Output_Discovery.Display_Broker, outputRevisionSeen));
+      Res := HIPC.Call_With
+        (Desktop_Endpoints.Display_Service, Msg, Deadline_After (1_000),
+         [1 => HIPC.Moved (Waker)], 0);
+      if not Res.Sent_Taken then
+         Ignore_Close := N.Close (Waker);
+      end if;
+      if Res.Answered then
+         declare
+            Answer : constant OM.Revision_Decoding :=
+              OM.Decode_Watch (CuBit.Output_Discovery.Display_Broker,
+                               CuBit.Desktop_Messages.To_Wire (Msg));
+         begin
+            if Answer.Valid then
+               outputWatchArmed := True;
+               if Answer.Value /= outputRevisionSeen then
+                  outputChangeNoticed := True;
+               end if;
+            else
+               outputWatchUsable := False;
+               debugPrint ("desktop: output mode watch unavailable" & LF);
+            end if;
+         end;
       end if;
    end armOutputWatch;
 
@@ -16645,6 +16609,7 @@ procedure main is
    running  : Boolean := True;
    displayInfoOk : Boolean := False;
 begin
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: Desktop's debug text (every debugPrint, this program's
    --  and the runtime's) goes into its logstore ring from here on, never
    --  to the kernel console; Desktop_Logs' records share that ring.
@@ -16906,9 +16871,9 @@ begin
                end if;
             end;
          end if;
-         --  The next look for windows nothing would signal the end of.
+         --  Periodic dead-client check while any client-owned surface exists.
          if (for some S of store.Surfaces =>
-               S.used and then S.owner /= No_Process and then not clientHoldsRing (S.owner))
+               S.used and then S.owner /= No_Process)
          then
             if ringlessReapDueMs = 0 or else nowMs >= ringlessReapDueMs then
                ringlessReapDueMs := nowMs + Ringless_Reap_Interval_Ms;

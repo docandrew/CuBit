@@ -211,6 +211,16 @@ package body Intel_GPU_Buffer_Requests.Sharing is
       Views.Retire (Element (Table, Index).View, Object.Handles);
       State := Views.State (Element (Table, Index).View);
    end Retire;
+   function View_Derivation (Table : Mapping_Table; Mapping : Mapping_ID)
+      return CuBit.Handles.Derivation is
+      Index : constant Natural := Find (Table, Mapping);
+      Empty_View : Views.View;
+   begin
+      if Index = 0 then
+         return Views.Derivation (Empty_View);
+      end if;
+      return Views.Derivation (Element (Table, Index).View);
+   end View_Derivation;
    procedure Reject_Delivery (Object : in out Service; Table : in out Mapping_Table; Mapping : Mapping_ID) is
       Index : constant Natural := Find (Table, Mapping);
    begin

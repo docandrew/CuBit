@@ -5,9 +5,9 @@ with PerCPUData;
 with Scheduler_Alarm;
 with Wait_Deadlines;
 with x86;
+with Process.Created_Endpoints;
 with Process.Notifications;
 with Process.Private_Futex;
-with Process.Futex;
 with Scheduler;
 
 package body Process.Wait_Timers is
@@ -185,7 +185,8 @@ package body Process.Wait_Timers is
         case threadtab (t).oneWaitKind is
             when Notification_Wait => Notifications.Time_Out (t);
             when Private_Word_Wait => Private_Futex.Time_Out (t);
-            when Shared_Word_Wait  => Futex.Time_Out (t);
+            when Call_Wait         => Created_Endpoints.Time_Out_Call (t);
+            when Recv_Wait         => Created_Endpoints.Time_Out_Recv (t);
             when Sleep_Wait        =>
                 declare
                     ignore : Boolean;
@@ -260,8 +261,7 @@ package body Process.Wait_Timers is
         case threadtab (t).oneWaitKind is
             when Notification_Wait => Notifications.Cancel (t);
             when Private_Word_Wait => Private_Futex.Cancel (t);
-            -- The reaper's Futex.cancelWait has withdrawn a shared wait.
-            when Shared_Word_Wait | Sleep_Wait | No_One_Wait => null;
+            when Call_Wait | Recv_Wait | Sleep_Wait | No_One_Wait => null;
         end case;
         Notifications.Unbind_Thread_Of (t);
     end Cancel;

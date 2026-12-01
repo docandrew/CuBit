@@ -5,8 +5,7 @@ with CuBit.Channel_Protocol;
 with CuBit.Published_Clock;
 with CuBit.Log_Publish_Rings;
 with CuBit.Log_Streams;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Last_Words;
 package body CuBit.Logging is
    use type CuBit.Messages.Call_Ending;
@@ -272,15 +271,15 @@ package body CuBit.Logging is
       Result : Channels.Put_Result;
    begin
       Submitted := False;
+      if Item.Pending or else Item.Disconnecting or else Item.State = Disabled then
+         Drop (Item);
+         return;
+      end if;
       if Delegated (Item) then
          Routed_Emit (Value, Submitted);
          if not Submitted then
             Drop (Item);
          end if;
-         return;
-      end if;
-      if Item.Pending or else Item.Disconnecting or else Item.State = Disabled then
-         Drop (Item);
          return;
       end if;
       if Item.State = Uninitialized then
@@ -301,11 +300,15 @@ package body CuBit.Logging is
 
    procedure Open (Item : in out Publisher; Opened : out Boolean) is
    begin
+      if Item.Pending or else Item.Disconnecting or else Item.State = Disabled then
+         Opened := False;
+         return;
+      end if;
       if Delegated (Item) then
          Opened := True;
          return;
       end if;
-      if not Item.Pending and then not Item.Disconnecting and then Item.State = Uninitialized then
+      if Item.State = Uninitialized then
          Open_Channel (Item);
          --  Refused (no memory for the ring, logstore busy): a later Open
          --  or Emit tries again, rather than dropping everything after.
@@ -361,11 +364,9 @@ package body CuBit.Logging is
       Result : out Status)
    is
       package LS renames CuBit.Log_Sources;
-      type Lent_Page is array (0 .. LS.Page_Bytes - 1) of Unsigned_8
-        with Alignment => LS.Page_Bytes;
-      Lent : aliased Lent_Page := [others => 0];
-      Loan : CuBit.Memory_Grants.Grant_Reference;
-      Granted, Revoked, Accepted : Boolean;
+      type Lent_Page is array (0 .. LS.Page_Bytes - 1) of Unsigned_8;
+      Buf : CuBit.Memory_Loans.Buffer;
+      Granted, Accepted : Boolean;
       Msg : Message := Request (CuBit.Log_Protocol.List_Sources);
       Tag : MessageTag;
       Bytes : LS.Entry_Buffer;
@@ -377,34 +378,41 @@ package body CuBit.Logging is
       if not CuBit.Handles.Valid (Item.Slot) then
          return;
       end if;
-      CuBit.Memory_Grants.Create_Via_Capability (Item.Slot, Lent'Address, 1, True, Loan, Granted);
+      CuBit.Memory_Loans.Create_Mapped (1, Buf, Granted);
       if not Granted then
          return;
       end if;
-      Msg.words := [CuBit.Grant_References.Encode (Loan), Unsigned_64 (Skip), 0, 0];
-      Tag := capCall (Item.Slot, Msg, CuBit.Messages.Wait_Forever);
-      CuBit.Memory_Grants.Revoke (Loan, Revoked);
+      Msg.words := [0, Unsigned_64 (Skip), 0, 0];
+      Tag := CuBit.Memory_Loans.Call_Lending (Item.Slot, Msg, Buf, Writable => True);
       Result := (if CuBit.Messages.Ending_Of (Tag) /= CuBit.Messages.Call_Answered
                  then Unavailable else Reply_Status (Msg));
       if Result /= OK then
+         CuBit.Memory_Loans.Close (Buf);
          return;
       end if;
       if Msg.words (0) > LS.Page_Entries or else Msg.words (2 .. 3) /= [0, 0] then
+         CuBit.Memory_Loans.Close (Buf);
          Result := Invalid_Request;
          return;
       end if;
       Total := Natural (Unsigned_64'Min (Msg.words (1), Unsigned_64 (Natural'Last)));
-      for Position in 1 .. Natural (Msg.words (0)) loop
-         for I in Bytes'Range loop
-            Bytes (I) := Lent (LS.Entry_Offset (Position) + I);
+      declare
+         Lent : Lent_Page with Import, Address => Buf.Base;
+      begin
+         for Position in 1 .. Natural (Msg.words (0)) loop
+            for I in Bytes'Range loop
+               Bytes (I) := Lent (LS.Entry_Offset (Position) + I);
+            end loop;
+            LS.Decode (Bytes, Page (Position), Accepted);
+            if not Accepted then
+               CuBit.Memory_Loans.Close (Buf);
+               Result := Invalid_Request;
+               return;
+            end if;
+            Written := Position;
          end loop;
-         LS.Decode (Bytes, Page (Position), Accepted);
-         if not Accepted then
-            Result := Invalid_Request;
-            return;
-         end if;
-         Written := Position;
-      end loop;
+      end;
+      CuBit.Memory_Loans.Close (Buf);
    end List_Sources;
 
    procedure Find_Sources

@@ -8,18 +8,18 @@
 --  Full multi-word IPC wrappers matching kernel Process.IPC.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Ada.Unchecked_Conversion;
 with System;
 with System.Storage_Elements;
 with System.Machine_Code; use System.Machine_Code;
 with CuBit.Call_Census;
 with CuBit.Published_Clock;
+with CuBit.Bootstrap_Client;
 with CuBit.Waits;
-with CuBit.Wake_Words;
 with CuBit.Readiness;
 with CuBit.Channel_Bells;
 with Endpoint_ABI;
-with Wait_ABI;
+with Channel_Wake_ABI;
+with Notification_ABI;
 with Readiness_Publication;
 with CuBit.System_Facts;
 with CuBit.Handles.Control;
@@ -74,22 +74,20 @@ package body CuBit.Messages is
       return ret;
    end syscall;
 
-   --  The kernel's results (Process.IPC.Activity_*).
-   Activity_Deadline : constant Unsigned_64 := Wait_ABI.Ready_Deadline;
-   Activity_Work     : constant Unsigned_64 := Wait_ABI.Ready_Work;
-   Activity_Event    : constant Unsigned_64 := Wait_ABI.Ready_Event;
-   Activity_Word     : constant Unsigned_64 := Wait_ABI.Ready_Word;
+   --  The kernel's results (Notification_ABI.Activity_*).
+   Activity_Deadline : constant Unsigned_64 := Notification_ABI.Activity_Deadline;
+   Activity_Work     : constant Unsigned_64 := Notification_ABI.Activity_Work;
+   Activity_Event    : constant Unsigned_64 := Notification_ABI.Activity_Event;
 
-   --  A wait took an entry for this process (a notice, a wake of the wake
-   --  word): every readiness tracker counts it consumed, and a wake tells
-   --  the channels to look (IPC-010 option B).
+   --  A wait took an entry for this process (a notice or doorbell wake):
+   --  every readiness tracker counts it consumed, and a wake tells the
+   --  channels to look.
    procedure Took_By_Wait (Word : Unsigned_64);
    procedure Took_By_Wait (Word : Unsigned_64) is
    begin
-      if Word = Activity_Event or else Word = Activity_Word then
+      if Word = Activity_Event then
          CuBit.Readiness.Note_Taken (CuBit.Readiness.Events);
-      end if;
-      if Word = Activity_Word then
+      elsif Word = Activity_Work then
          CuBit.Channel_Bells.Note_Wake;
       end if;
    end Took_By_Wait;
@@ -130,16 +128,86 @@ package body CuBit.Messages is
       Ignore := syscall (SYSCALL_EXIT, Stopped_Exit_Code);
    end Answer_Stop;
 
+   --  IPC revision 2, E3: controls and exit/fault reports are fetched via
+   --  CAP_PROCESS Calls after a Wake_Label doorbell (or bound notification).
+   Drain_Process_Events : Boolean := False;
+   Last_Events_Produced : CuBit.Readiness.Count := 0;
+
+   procedure Refresh_Process_Events;
+   procedure Refresh_Process_Events is
+      use type CuBit.Readiness.Count;
+      Now_Produced : constant CuBit.Readiness.Count :=
+        CuBit.Readiness.Produced (CuBit.Readiness.Events);
+   begin
+      if Now_Produced /= Last_Events_Produced then
+         Last_Events_Produced := Now_Produced;
+         Drain_Process_Events := True;
+      elsif CuBit.Handles.Control.Has_Launch_Notices then
+         Drain_Process_Events := True;
+      end if;
+   end Refresh_Process_Events;
+
+   procedure Take_Process_Event (Msg : out Message; Found : out Boolean);
+   procedure Take_Process_Event (Msg : out Message; Found : out Boolean) is
+      Kind   : Unsigned_64;
+      Sender : Process_ID;
+      Label  : Unsigned_32;
+      Length : Unsigned_8;
+      Tag    : Unsigned_64;
+      W0, W1, W2, W3 : Unsigned_64;
+   begin
+      Msg := NULL_MESSAGE;
+      CuBit.Handles.Control.Take_Control (Kind, Sender, Found);
+      if Found then
+         Msg.tag := (label => Control_Event_Label, length => Control_Event_Length,
+                     protocol => 0, ipc => No_IPC_Flags, reserved => 0);
+         Msg.words := [Kind, To_Word (Sender), 0, 0];
+         return;
+      end if;
+      CuBit.Handles.Control.Take_Next_Report (Label, Length, W0, W1, W2, W3, Found);
+      if Found then
+         Msg.tag := (label => Label, length => Length,
+                     protocol => 0, ipc => No_IPC_Flags, reserved => 0);
+         Msg.words := [W0, W1, W2, W3];
+         return;
+      end if;
+      CuBit.Handles.Control.Take_Exit_Notice (Label, Length, Tag, W0, W1, W2, Found);
+      if Found then
+         Msg.tag := (label => Label, length => Length,
+                     protocol => 0, ipc => No_IPC_Flags, reserved => 0);
+         Msg.authorityTag := Tag;
+         Msg.words := [W0, W1, W2, 0];
+         return;
+      end if;
+      Drain_Process_Events := False;
+   end Take_Process_Event;
+
+   procedure Promote_Wake_Event (Msg : in out Message; From : in out Process_ID);
+   procedure Promote_Wake_Event (Msg : in out Message; From : in out Process_ID) is
+      PE_Msg   : Message;
+      PE_Found : Boolean;
+   begin
+      if From = No_Process and then Msg.tag.label = Channel_Wake_ABI.Wake_Label then
+         Drain_Process_Events := True;
+         Take_Process_Event (PE_Msg, PE_Found);
+         if PE_Found then
+            Msg := PE_Msg;
+         end if;
+      end if;
+   end Promote_Wake_Event;
+
    function Wait_For_Activity_Until (Deadline : Unsigned_64)
       return Activity_Result
    is
-      Result : constant Unsigned_64 :=
-        CuBit.Waits.Wait (Wait_ABI.Ready_Word_Sources, Deadline, 0,
-                          CuBit.Wake_Words.Address, CuBit.Wake_Words.Value);
+      Result : Unsigned_64;
    begin
+      if CuBit.Bootstrap_Client.Has_Deferred then
+         return Work_Available;
+      end if;
+      Result := CuBit.Waits.Wait_Activity (Deadline);
       Took_By_Wait (Result);
       case Result is
-         when Activity_Work | Activity_Word => return Work_Available;
+         when Activity_Work => return Work_Available;
          when Activity_Deadline => return Deadline_Reached;
          when others => return Unavailable;
       end case;
@@ -151,25 +219,28 @@ package body CuBit.Messages is
       Word : Unsigned_64;
    begin
       Event := NULL_MESSAGE;
-      Word := CuBit.Waits.Wait
-        (Wait_ABI.Ready_Word_Sources, Deadline,
-         Unsigned_64 (System.Storage_Elements.To_Integer (Event'Address)),
-         CuBit.Wake_Words.Address, CuBit.Wake_Words.Value);
+      Word := CuBit.Waits.Wait_Activity
+        (Deadline, Unsigned_64 (System.Storage_Elements.To_Integer (Event'Address)));
       Took_By_Wait (Word);
       Result := (case Word is
                    when Activity_Event    => Event_Taken,
-                   when Activity_Work | Activity_Word => Work_Available,
+                   when Activity_Work     => Work_Available,
                    when Activity_Deadline => Deadline_Reached,
                    when others            => Unavailable);
       if Result = Event_Taken then
-         Answer_Stop (Event, No_Process);   --  only kernel notices are taken
+         declare
+            From : Process_ID := No_Process;
+         begin
+            Promote_Wake_Event (Event, From);
+         end;
+         if Event.tag.label = Channel_Wake_ABI.Wake_Label then
+            Event := NULL_MESSAGE;
+            Result := Work_Available;
+         else
+            Answer_Stop (Event, No_Process);   --  only kernel notices are taken
+         end if;
       end if;
    end Wait_For_Activity_Or_Event;
-
-   --  Conversion helpers
-
-   function toNum is new Ada.Unchecked_Conversion
-      (System.Address, Unsigned_64);
 
    --  The receive family is REPLY_RECV (Endpoint_ABI), through
    --  CuBit.Handles.IPC: callers waiting at this process's endpoint are
@@ -183,14 +254,44 @@ package body CuBit.Messages is
      (if Endpoint_ABI.Received (Result) then From_Word (Result) else No_Process);
 
    procedure receive (from : out Process_ID; msg : out Message) is
-      result : constant Unsigned_64 := CuBit.Handles.IPC.Receive_Request (msg, Wait_Forever);
+      Found : Boolean;
    begin
-      from := Sender_Of (result);
-      if Endpoint_ABI.Received (result) then
-         Answer_Stop (msg, from);
-      else
-         msg := NULL_MESSAGE;
+      if Drain_Process_Events then
+         Take_Process_Event (msg, Found);
+         if Found then
+            from := No_Process;
+            Answer_Stop (msg, No_Process);
+            return;
+         end if;
       end if;
+      declare
+         result : constant Unsigned_64 := CuBit.Handles.IPC.Receive_Request (msg, Wait_Forever);
+      begin
+         if result = Endpoint_ABI.Notification_Woken then
+            from := No_Process;
+            Refresh_Process_Events;
+            if Drain_Process_Events then
+               Take_Process_Event (msg, Found);
+               if Found then
+                  Answer_Stop (msg, No_Process);
+                  return;
+               end if;
+            end if;
+            msg := NULL_MESSAGE;
+            msg.tag := (label => Channel_Wake_ABI.Wake_Label,
+                        length => Channel_Wake_ABI.Notice_Words, protocol => 0,
+                        ipc => No_IPC_Flags, reserved => 0);
+            msg.words (0) := Channel_Wake_ABI.Wake_Word_Notice;
+            return;
+         end if;
+         from := Sender_Of (result);
+         if Endpoint_ABI.Received (result) then
+            Promote_Wake_Event (msg, from);
+            Answer_Stop (msg, from);
+         else
+            msg := NULL_MESSAGE;
+         end if;
+      end;
    end receive;
 
    procedure receiveUntil
@@ -199,17 +300,47 @@ package body CuBit.Messages is
       msg        : out Message;
       received   : out Boolean)
    is
-      result : constant Unsigned_64 :=
-        CuBit.Handles.IPC.Receive_Request (msg, deadlineMs);
+      Found : Boolean;
    begin
-      if not Endpoint_ABI.Received (result) then
-         from := No_Process;
-         received := False;
-      else
-         from := From_Word (result);
-         received := True;
-         Answer_Stop (msg, from);
+      if Drain_Process_Events then
+         Take_Process_Event (msg, Found);
+         if Found then
+            from := No_Process;
+            received := True;
+            Answer_Stop (msg, No_Process);
+            return;
+         end if;
       end if;
+      declare
+         result : constant Unsigned_64 :=
+           CuBit.Handles.IPC.Receive_Request (msg, deadlineMs);
+      begin
+         if result = Endpoint_ABI.Notification_Woken then
+            from := No_Process;
+            received := True;
+            Refresh_Process_Events;
+            if Drain_Process_Events then
+               Take_Process_Event (msg, Found);
+               if Found then
+                  Answer_Stop (msg, No_Process);
+                  return;
+               end if;
+            end if;
+            msg := NULL_MESSAGE;
+            msg.tag := (label => Channel_Wake_ABI.Wake_Label,
+                        length => Channel_Wake_ABI.Notice_Words, protocol => 0,
+                        ipc => No_IPC_Flags, reserved => 0);
+            msg.words (0) := Channel_Wake_ABI.Wake_Word_Notice;
+         elsif not Endpoint_ABI.Received (result) then
+            from := No_Process;
+            received := False;
+         else
+            from := From_Word (result);
+            received := True;
+            Promote_Wake_Event (msg, from);
+            Answer_Stop (msg, from);
+         end if;
+      end;
    end receiveUntil;
 
    function reply
@@ -228,9 +359,28 @@ package body CuBit.Messages is
    is
       result : constant Unsigned_64 :=
         CuBit.Handles.IPC.Reply_And_Receive (replyTo, replyMsg, msg);
+      Found : Boolean;
    begin
+      if result = Endpoint_ABI.Notification_Woken then
+         from := No_Process;
+         Refresh_Process_Events;
+         if Drain_Process_Events then
+            Take_Process_Event (msg, Found);
+            if Found then
+               Answer_Stop (msg, No_Process);
+               return;
+            end if;
+         end if;
+         msg := NULL_MESSAGE;
+         msg.tag := (label => Channel_Wake_ABI.Wake_Label,
+                     length => Channel_Wake_ABI.Notice_Words, protocol => 0,
+                     ipc => No_IPC_Flags, reserved => 0);
+         msg.words (0) := Channel_Wake_ABI.Wake_Word_Notice;
+         return;
+      end if;
       from := Sender_Of (result);
       if Endpoint_ABI.Received (result) then
+         Promote_Wake_Event (msg, from);
          Answer_Stop (msg, from);
       else
          msg := NULL_MESSAGE;
@@ -271,35 +421,6 @@ package body CuBit.Messages is
       end if;
    end Poll_Any_Ipc;
 
-   --  waitCompletion
-   --  WAIT_COMPLETION: RDI=pointer to buffer, RSI=maxEntries, RDX=minWait
-   --  Returns: RAX=numReturned
-
-   function waitCompletion
-     (entries : System.Address;
-      max     : Unsigned_64;
-      min     : Unsigned_64) return Unsigned_64
-   is
-      Result : constant Unsigned_64 := CuBit.Waits.Wait
-        (Wait_ABI.Completions_Sources, Wait_ABI.Forever, toNum (entries), max, min);
-   begin
-      --  A malformed request (max 0, an unwritable range) is Last, as before.
-      return (if Result = Wait_ABI.Unsupported_Form then Unsigned_64'Last else Result);
-   end waitCompletion;
-
-   --  Poll_Completion
-   --  POLL_COMPLETION: RDI=pointer to CompletionEntry
-   --  Returns: RAX=1 if found, 0 if empty
-
-   function Poll_Completion
-     (result : System.Address) return Unsigned_64
-   is
-      Taken : constant Unsigned_64 := CuBit.Waits.Wait
-        (Wait_ABI.Completions_Sources, Wait_ABI.Now, toNum (result), 1, 0);
-   begin
-      return (if Taken = 1 then 1 else 0);
-   end Poll_Completion;
-
    --  capSend
    --  CAP_SEND: RDI=cap_slot, RSI=tag, RDX=w0, R10=w1, R8=w2, R9=w3
    --  Returns: reply tag in RAX
@@ -325,82 +446,40 @@ package body CuBit.Messages is
       return CuBit.Handles.IPC.Call (target, msg, Deadline);
    end capCall;
 
-   --  capSubmit
-   --  CAP_SUBMIT: RDI=slot, RSI=tag, RDX=w0, R10=w1, R8=w2, R9=w3,
-   --  R12=completion token. All four payload words reach the receiver.
-
-   function capSubmit
-     (target : CuBit.Handles.Endpoint;
-      msg    : Message;
-      token  : Unsigned_64) return Boolean is
-     (CuBit.Handles.IPC.Submit (target, msg, token));
-
-   --  sendEvent
-   --  SEND_EVENT: RDI=dest, RSI=tag, RDX=w0, R10=w1, R8=w2, R9=w3
-
-   procedure sendEvent
-     (dest : Process_ID; msg : Message; authority : CuBit.Handles.Notification)
-   is
-      ignore : constant Boolean := CuBit.Handles.Devices.Send_Event (dest, msg, authority);
-   begin
-      null;
-   end sendEvent;
-
-   procedure sendEvent
-     (dest : Process_ID; msg : Message; authority : CuBit.Handles.Endpoint)
-   is
-      ignore : constant Boolean := CuBit.Handles.Devices.Send_Event (dest, msg, authority);
-   begin
-      null;
-   end sendEvent;
-
-   function trySendEvent
-     (dest : Process_ID; msg : Message; authority : CuBit.Handles.Notification)
-      return Boolean is (CuBit.Handles.Devices.Send_Event (dest, msg, authority));
-
-   function trySendEvent
-     (dest : Process_ID; msg : Message; authority : CuBit.Handles.Endpoint)
-      return Boolean is (CuBit.Handles.Devices.Send_Event (dest, msg, authority));
-
    --  Poll_Event
    --  POLL_EVENT: RDI=pointer to Message struct
    --  Returns: RAX=1 if event found, 0 if not
 
    function Poll_Event (msg : out Message) return Boolean is
-      ret : Unsigned_64;
+      Found : Boolean;
    begin
-      msg := NULL_MESSAGE;
-      ret := CuBit.Waits.Wait (Wait_ABI.Events_Sources, Wait_ABI.Now, toNum (msg'Address));
-      if ret = Wait_ABI.Taken then
-         --  An event lane entry: the kernel's, or one a process published
-         --  (never with the control label, which the kernel refuses).
-         Answer_Stop (msg, No_Process);
+      Refresh_Process_Events;
+      if Drain_Process_Events then
+         Take_Process_Event (msg, Found);
+         if Found then
+            Answer_Stop (msg, No_Process);
+            return True;
+         end if;
       end if;
-      return ret = Wait_ABI.Taken;
+      msg := NULL_MESSAGE;
+      return False;
    end Poll_Event;
 
    function Poll_Event (msg : out Message; publisher : out Process_ID) return Boolean is
-      ret : Unsigned_64;
-      identity : aliased Unsigned_64 := 0;
+      Found : Boolean;
    begin
-      msg := NULL_MESSAGE;
-      ret := CuBit.Waits.Wait
-        (Wait_ABI.Events_Sources, Wait_ABI.Now, toNum (msg'Address), toNum (identity'Address));
-      publisher := (if ret = Wait_ABI.Taken then From_Word (identity) else No_Process);
-      if ret = Wait_ABI.Taken then
-         Answer_Stop (msg, publisher);
+      publisher := No_Process;
+      Refresh_Process_Events;
+      if Drain_Process_Events then
+         Take_Process_Event (msg, Found);
+         if Found then
+            Answer_Stop (msg, No_Process);
+            return True;
+         end if;
       end if;
-      return ret = Wait_ABI.Taken;
+      msg := NULL_MESSAGE;
+      return False;
    end Poll_Event;
-
-   --  revokeGrant
-   --  REVOKE: RDI=grant_id
-
-   procedure revokeGrant (id : Unsigned_64) is
-      ignore : Unsigned_64;
-   begin
-      ignore := syscall (SYSCALL_REVOKE_SHARED_MEMORY_GRANT, id);
-   end revokeGrant;
 
    function Registered_Driver (Driver : Unsigned_64) return Process_ID is
      (From_Word (CuBit.System_Facts.Registered (Driver)));
@@ -432,13 +511,9 @@ package body CuBit.Messages is
    function Console_Routed return Boolean is (Sink /= null);
 
    procedure debugPrint (str : String) is
-      ignore : Unsigned_64;
    begin
       if Sink /= null then
          Sink (str);
-      else
-         ignore :=
-            syscall (SYSCALL_WRITE, STDOUT, toNum (str'Address), str'Length);
       end if;
    end debugPrint;
 

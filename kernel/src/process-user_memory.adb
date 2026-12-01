@@ -56,14 +56,14 @@ package body Process.User_Memory is
       return True;
    end Caller_Ready;
 
-   -- Outside the received-grant aperture and the debug-view aperture
+   -- Outside the memory-object aperture and the debug-view aperture
    -- (Debug_ABI, DBG-001): another process's frames mapped here are never
    -- the caller's own memory, so the kernel never reaches them, even
    -- through the caller's mapping.
    function Admitted (Address : Unsigned_64; Bytes : Storage_Count) return Boolean is
      (User_Access_Ranges.Admitted
         (Address, Unsigned_64 (Bytes),
-         Unsigned_64 (GRANT_REGION_BASE), Unsigned_64 (GRANT_REGION_END))
+         Memory_Object_Windows.Range_First, Memory_Object_Windows.Range_Limit)
       and then User_Access_Ranges.Admitted
         (Address, Unsigned_64 (Bytes),
          Debug_ABI.Aperture_First, Debug_ABI.Aperture_Limit));
@@ -165,47 +165,6 @@ package body Process.User_Memory is
       Value := Word;
    end Load_Word32;
 
-   procedure Load_Shared_Word32
-     (Caller : ProcessID; Owner : ProcessID; Address : Unsigned_64;
-      Value : out Unsigned_32; Success : out Boolean)
-   is
-      function Readable is new User_Page_Walk.Readable_Frame (Read_Table_Entry);
-      Frame : Unsigned_64;
-      Pinned, Released : Boolean;
-      Word : aliased Unsigned_32 := 0;
-   begin
-      Value := 0;
-      Success := False;
-      -- The word may lie in the grant aperture (the caller is the grantee).
-      if Owner = NO_PROCESS or else Address mod 4 /= 0 or else
-        not Caller_Ready (Caller) or else
-        not User_Access_Ranges.Within_User (Address, 4) or else
-        not User_Access_Ranges.Admitted
-          (Address, 4, Debug_ABI.Aperture_First, Debug_ABI.Aperture_Limit)
-      then
-         return;
-      end if;
-      Frame := Readable
-        (Unsigned_64 (rootPhysical (proctab(Caller).pgTable)),
-         Address, Unsigned_64 (Virtmem.MAX_PHYS_USABLE));
-      if Frame = 0 then
-         return;
-      end if;
-      -- The grant owner's frame, never MMIO or a third party's page; the
-      -- word itself is read through the caller's mapping.
-      BuddyAllocator.pinOwnedFrame
-        (Virtmem.PhysAddress (Frame), BuddyAllocator.Frame_Owner (Owner), Pinned);
-      if not Pinned then
-         return;
-      end if;
-      Success := User_Load32 (To_Address (Integer_Address (Address)), Word'Address) = 0;
-      Value := Word;
-      BuddyAllocator.unpinFrame (Virtmem.PhysAddress (Frame), Released);
-      if not Released then
-         raise ProcessException with "User-word frame pin lost";
-      end if;
-   end Load_Shared_Word32;
-
    procedure Store_Word32
      (Caller : ProcessID; Address : Unsigned_64; Value : Unsigned_32;
       Success : out Boolean) is
@@ -219,7 +178,7 @@ package body Process.User_Memory is
    procedure Read_Message
      (Caller : ProcessID; Source : Unsigned_64; Value : out Message; Success : out Boolean)
    is
-      Local : aliased Message := NULL_MESSAGE;
+      Local : aliased Message;
    begin
       Copy (Caller, Source, Local'Address, Message_Bytes, Success);
       Value := (if Success then Local else NULL_MESSAGE);
@@ -235,16 +194,6 @@ package body Process.User_Memory is
 
    function Message_Writable (Caller : ProcessID; Destination : Unsigned_64) return Boolean is
      (Writable_Range (Caller, Destination, Message_Bytes));
-
-   procedure Write_Completion
-     (Caller : ProcessID; Destination : Unsigned_64; Value : CompletionEntry;
-      Success : out Boolean)
-   is
-      Local : aliased constant CompletionEntry := Value;
-   begin
-      Copy_To_User (Caller, Destination, Local'Address,
-                    CompletionEntry'Max_Size_In_Storage_Elements, Success);
-   end Write_Completion;
 
    procedure Copy_Name
      (Caller : ProcessID; Source : Unsigned_64; Name : out ProcessName;

@@ -49,14 +49,8 @@ package Power_Source_Service is
    --  be and still be Fresh (Power_Parameters.reading_age_ms).
    procedure Start (Observer : CuBit.Handles.Startup.Optional_Endpoint; Maximum_Age_Ms : Unsigned_64);
 
-   --  The completions of power.svc's own submits to acpi.svc for the
-   --  sources (the watch, the demand read).
-   function Handles_Completion (Token : Unsigned_64) return Boolean;
-   procedure Collect (Completion : CuBit.Messages.CompletionEntry);
-
-   --  When Advance must run (monotonic milliseconds; 0: never): a watch
-   --  answered Unavailable is submitted again then. Advance also takes an
-   --  endpoint procmgr introduced late (on every wake of the main loop).
+   --  When Advance must run (monotonic milliseconds; 0: never). Advance takes
+   --  an endpoint procmgr introduced late and drains watcher events.
    function Next_Due return Unsigned_64;
    procedure Advance (Now : Unsigned_64);
 

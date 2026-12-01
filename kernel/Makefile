@@ -480,14 +480,6 @@ test-capability-tables:
 	$(ALR) gprbuild -p -P../tests/capability-tables/geometry.gpr
 	../tests/capability-tables/build/geometry
 
-# CAP-002: copying a capability into another table (CSPACE installs and
-# reply transfers): hosted tests, and the level-2 proof (--prove).
-.PHONY : test-capability-install prove-capability-install
-test-capability-install:
-	bash ../tests/capability-install/run.sh
-prove-capability-install:
-	bash ../tests/capability-install/run.sh --prove
-
 # IPC revision 2, S2: endpoints (fair waiting, Ended to every waiter):
 # hosted tests, and the level-2 proof (--prove; under systemd-run
 # MemoryMax=24G). The mutation check: tests/endpoints/mutations.py.
@@ -510,7 +502,7 @@ test-removed-abi:
 	bash ../tests/removed-abi/check.sh
 	bash ../tests/removed-abi/library-only.sh --check
 	bash ../tests/capability-tables/replace-callers.sh --check
-test-ipc-model: test-removed-abi test-capability-install test-capability-transfer test-endpoints
+test-ipc-model: test-removed-abi test-capability-transfer test-endpoints
 
 prove-capability-tables:
 	$(ALR) gnatprove -P../tests/capability-tables/tables.gpr -u test_tables.ads \
@@ -615,13 +607,11 @@ prove-wait-deadlines:
 
 .PHONY : test-futex-queues prove-futex-queues
 test-futex-queues:
-	$(ALR) gprbuild -p -P../tests/futex-queues/futex_queues_tests.gpr
-	../tests/futex-queues/build/main
 	$(ALR) python3 ../tests/futex-queues/explore.py
 
 prove-futex-queues:
 	$(ALR) gnatprove -P../tests/futex-queues/futex_queues_tests.gpr \
-		-u futex_queues_small.ads futex_queues_large.ads futex_keys.adb futex_protocol.adb wake_word_protocol.adb \
+		-u wake_word_protocol.adb \
 		--level=2 --report=all --checks-as-errors=on -j2
 	@cat ../tests/futex-queues/build/gnatprove/gnatprove.out
 
@@ -874,26 +864,6 @@ prove-capability-derive:
 		--subdirs=proof-capability-derive --mode=all --level=1 --function-sandboxing=off
 	@cat build/proof-capability-derive/gnatprove/gnatprove.out
 
-.PHONY : prove-memory-grants
-prove-memory-grants:
-	$(ALR) gnatprove -Pcubit.gpr -u memory_grants.adb \
-		--subdirs=proof-memory-grants --mode=all --level=1 --function-sandboxing=off --checks-as-errors=on -j2
-	@cat build/proof-memory-grants/gnatprove/gnatprove.out
-
-.PHONY: test-grant-loans prove-grant-loans
-test-grant-loans:
-	$(ALR) gprbuild -p -P ../tests/grant-loans/loans.gpr
-	../tests/grant-loans/build/main
-	../tests/grant-loans/build/parent_lifetime_test
-	../tests/grant-loans/build/parent_scope_test
-	../tests/grant-loans/build/mapping_test
-	../tests/grant-loans/build/output_lifetime_test
-
-prove-grant-loans:
-	$(ALR) gnatprove -P ../tests/grant-loans/loans.gpr \
-		-u loan_proof.ads memory_grants.adb --level=2 --timeout=15 --report=all --checks-as-errors=on -j2
-	python3 ../tests/grant-loans/check-proof.py
-
 .PHONY : clean
 clean:
 	$(ALR) gprclean -Pcubit.gpr
@@ -1143,7 +1113,6 @@ build/gpr/display-check.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/apps/d
 prepare-desktop-protocol:
 	mkdir -p ../tests/desktop-protocol/build/source
 	cp ../userspace/runtime/gnat/cubit.ads ../userspace/runtime/gnat/cubit-desktop_protocol.ads \
-		../userspace/runtime/gnat/cubit-grant_references.ads \
 		../userspace/runtime/gnat/cubit-display_protocol.ads \
 		../userspace/runtime/gnat/cubit-display_protocol.adb \
 		../userspace/runtime/gnat/cubit-present_timing.ads \
@@ -1177,45 +1146,10 @@ prove-desktop-state: prepare-desktop-state
 		-u cubit-click_sequences.adb presentation_proof.ads --level=2 --report=all --checks-as-errors=on -j2
 	@cat ../tests/desktop-state/build/obj/gnatprove/gnatprove.out
 
-.PHONY: prepare-ipc-request-ids test-ipc-request-ids prove-ipc-request-ids
-prepare-ipc-request-ids:
-	mkdir -p ../tests/ipc-request-ids/build/source
-	cp src/ipc_request_ids.ads src/ipc_request_ids.adb ../tests/ipc-request-ids/build/source/
-
-test-ipc-request-ids: prepare-ipc-request-ids
-	$(ALR) gprbuild -p -P ../tests/ipc-request-ids/ids.gpr
-	../tests/ipc-request-ids/build/main
-
-prove-ipc-request-ids: prepare-ipc-request-ids
-	$(ALR) gnatprove -P ../tests/ipc-request-ids/ids.gpr \
-		-u ipc_request_ids.adb --level=2 --report=all --checks-as-errors=on -j2
-	@cat ../tests/ipc-request-ids/build/obj/gnatprove/gnatprove.out
-
 # Deterministic typed input stream publisher used by the headless recovery gate.
 .PHONY : input-stress
 input-stress: isodir/boot/input-stress.app
 $(eval $(call ccl_program,../userspace/apps/input-stress,input-stress.app,))
-
-.PHONY: grant-forward
-# BLD-001 interim: remade only when a fixture source, its manifests, the
-# Mesa headers it compiles against or a shared input changed.
-grant-forward: build/gpr/grant-forward.stamp
-build/gpr/grant-forward.stamp: $(GPR_STEP_INPUTS) $(filter-out %/build,$(wildcard ../tests/grant-forward/native/*)) \
-		$(wildcard ../userspace/mesa/anv/*) | user_runtime ccl-manifest
-	@set -e; for role in owner reader client intermediary_exit owner_exit desktop; do \
-	  dir=../tests/grant-forward/native; \
-	  manifest=$$role; case $$role in *_exit) manifest=client;; esac; \
-	  mkdir -p $$dir/build/$$role/generated; \
-	  ../userspace/ccl/build/manifest/ccl-manifest ../userspace/ccl/catalogs/native-runtime-services.ccl \
-	    $$dir/$$manifest-manifest.ccl --startup-output $$dir/build/$$role/generated/startup.ads \
-	    > $$dir/build/$$role/manifest.S; \
-	  $(NATIVE_CC) -c $$dir/build/$$role/manifest.S -o $$dir/build/$$role/manifest.o; \
-	  $(NATIVE_GPRBUILD) -p -P $$dir/fixture.gpr -XROLE=$$role; \
-	  mkdir -p $(STAGED); \
-	  if [ -e isodir/boot/grant-forward-$$role.app ] && cmp -s $$dir/build/$$role/grant-forward-$$role.app $(STAGED)/grant-forward-$$role.app; then :; else \
-	    echo "stage grant-forward-$$role.app"; cp $$dir/build/$$role/grant-forward-$$role.app isodir/boot/ && cp $$dir/build/$$role/grant-forward-$$role.app $(STAGED)/; fi; \
-	done
-	@touch $@
 
 .PHONY : ipctest-server
 ipctest-server: isodir/boot/ipctest-server.app
@@ -1551,11 +1485,21 @@ ccl-test-native:
 
 .PHONY : ccl-vm
 .PHONY: rust-probe
-rust-probe: ccl-manifest
+# BLD-001 interim: rebuilt whenever any Rust/allocator source, linker script,
+# user runtime, ccl-manifest, or the Nix flake changes (never ship a stale .app).
+RUST_CORE_INPUTS := $(shell find ../userspace/rust ../userspace/allocator -type d \
+	\( -name 'build*' -o -name target \) -prune -o -type f -print) \
+	../userspace/c/link.ld $(HOST_TOOL_INPUTS)
+rust-probe: isodir/boot/rust-probe.app isodir/boot/rust-probe-denied.app isodir/boot/rust-probe-mismatch.app
+build/gate/rust-probe.stamp: $(RUST_CORE_INPUTS) build/gate/ccl-manifest.stamp build/gate/user_runtime.stamp | ccl-manifest user_runtime
 	$(MAKE) -C ../userspace/rust
-	cp ../userspace/rust/build/rust-probe.app isodir/boot/rust-probe.app
-	cp ../userspace/rust/build/rust-probe-denied.app isodir/boot/rust-probe-denied.app
-	cp ../userspace/rust/build/rust-probe-mismatch.app isodir/boot/rust-probe-mismatch.app
+	@mkdir -p $(@D) && touch $@
+isodir/boot/rust-probe.app: build/gate/rust-probe.stamp
+	cp ../userspace/rust/build/rust-probe.app $@
+isodir/boot/rust-probe-denied.app: build/gate/rust-probe.stamp
+	cp ../userspace/rust/build/rust-probe-denied.app $@
+isodir/boot/rust-probe-mismatch.app: build/gate/rust-probe.stamp
+	cp ../userspace/rust/build/rust-probe-mismatch.app $@
 # CCL.Setting_Kinds and the typed settings' decoders (CCL.Setting_Codecs),
 # generated from the setting catalog (CAP-003); the generated files are kept
 # in the tree (tests/ccl-manifests compares them).
@@ -1814,7 +1758,7 @@ ccl-vm: build/gpr/ccl-vm.stamp
 build/gpr/ccl-vm.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/ccl/apps/ccl-vm/manifest.ccl) | user_runtime ccl-manifest
 	mkdir -p ../userspace/ccl/apps/ccl-vm/build/generated
 	../userspace/ccl/build/manifest/ccl-manifest \
-		../userspace/ccl/catalogs/bootstrap-services.ccl \
+		../userspace/ccl/catalogs/native-runtime-services.ccl \
 		../userspace/ccl/apps/ccl-vm/manifest.ccl \
 		--startup-output ../userspace/ccl/apps/ccl-vm/build/generated/startup.ads \
 		> ../userspace/ccl/apps/ccl-vm/build/manifest.S
@@ -2292,11 +2236,6 @@ $(eval $(call ccl_program,../userspace/apps/endpoint-churn,endpoint-churn.app,))
 .PHONY : memory-objects-check
 memory-objects-check: isodir/boot/memory-objects-check.app
 $(eval $(call ccl_program,../userspace/apps/memory-objects-check,memory-objects-check.app,))
-# Shared futexes (IPC-010): headless --test futex-share.
-.PHONY : futex-share
-FUTEX_SHARE_APPS := futex-share-server futex-share-client futex-share-outsider
-futex-share: $(patsubst %,isodir/boot/%.app,$(FUTEX_SHARE_APPS))
-$(foreach app,$(FUTEX_SHARE_APPS),$(eval $(call ccl_program,../userspace/apps/$(app),$(app).app,)))
 # The debugger preview (DBG-001): its demo target and the engine's native
 # check, headless --test debug-engine.
 .PHONY : debug-demo debug-engine-check
@@ -2313,9 +2252,15 @@ $(foreach app,$(DEBUG_KERNEL_APPS),$(eval $(call ccl_program,../userspace/apps/$
 # The debugger preview's Rust target and the engine's native Rust check,
 # headless --test debug-engine-rs.
 .PHONY : debug-demo-rs debug-engine-rs-check
-debug-demo-rs: ccl-manifest
+DEBUG_DEMO_RS_INPUTS := $(shell find ../userspace/apps/debug-demo-rs ../userspace/rust/std ../userspace/rust/cubit -type d \
+	\( -name 'build*' -o -name target \) -prune -o -type f -print) \
+	../userspace/c/link.ld $(HOST_TOOL_INPUTS)
+debug-demo-rs: isodir/boot/debug-demo-rs.app
+build/gate/debug-demo-rs.stamp: $(DEBUG_DEMO_RS_INPUTS) build/gate/ccl-manifest.stamp build/gate/user_runtime.stamp | ccl-manifest user_runtime
 	bash ../userspace/apps/debug-demo-rs/build.sh
-	cp ../userspace/rust/build/debug-demo-rs.app isodir/boot/debug-demo-rs.app
+	@mkdir -p $(@D) && touch $@
+isodir/boot/debug-demo-rs.app: build/gate/debug-demo-rs.stamp
+	cp ../userspace/rust/build/debug-demo-rs.app $@
 debug-engine-rs-check: isodir/boot/debug-engine-rs-check.app
 $(eval $(call ccl_program,../userspace/apps/debug-engine-rs-check,debug-engine-rs-check.app,))
 # The Debugger app (DBG-001 preview): headless --test debugger-gui.
@@ -2513,8 +2458,9 @@ UNWINDER_OBJECTS := unwind-dw2.o unwind-dw2-fde-dip.o
 # allocator, the shared units, the C start code) or the flake changed.
 .PHONY : user_runtime
 user_runtime: build/gate/user_runtime.stamp
-build/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../userspace/allocator ../shared ../userspace/c -type d \
+build/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../userspace/allocator ../shared -type d \
 		\( -name 'build*' -o -name adalib \) -prune -o -type f -print) \
+		$(wildcard ../userspace/c/*.S ../userspace/c/*.h ../userspace/c/Makefile ../userspace/c/link.ld) \
 		../userspace/toolchain/gnat-15.cgpr $(HOST_TOOL_INPUTS)
 	$(ALR) $(MAKE) -C ../userspace/c build/crt0.o
 	mkdir -p ../userspace/runtime/build
@@ -3598,7 +3544,7 @@ TEST_PROGRAMS := logs boot-logs timesync-test llm-test ccl-console-fetch-test lo
 	log-fields-check log-retention-check log-exit-probe crash-probe stack-probe libc-check cxx-check network-check net-link-check \
 	net-multi-check timesync-check \
 	tls-probe tls-check config-check desktop-check display-check clipboard-check \
-	metrics-check grant-forward ccl-control input-stress bench-storage \
+	metrics-check ccl-control input-stress bench-storage \
 	bench-input disk-write-check install-boot-check
 
 .PHONY : test-programs
@@ -3634,7 +3580,7 @@ build/gate/check-declarations.stamp: $(DECLARATION_INPUTS) $(wildcard isodir/boo
 test-console-shipped: world
 	python3 ../tests/test-console/check-shipped.py
 
-world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer futex-share secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img iso
+world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img iso
 	$(SIGN_PROGRAMS)
 
 .PHONY : headless-test

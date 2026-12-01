@@ -4,7 +4,7 @@ with CuBit.Messages;
 with CuBit.Metric_Raw_Validation;
 package body CuBit.Metric_Raw_Observer with SPARK_Mode => Off is
    use CuBit.Messages;
-   package G renames CuBit.Memory_Grants;
+   package Loans renames CuBit.Memory_Loans;
    package C renames CuBit.Capability_Grants;
    procedure Bind (Item : in out Observer; Target : CuBit.Handles.Endpoint) is
    begin
@@ -17,8 +17,9 @@ package body CuBit.Metric_Raw_Observer with SPARK_Mode => Off is
       Next, Gap, Dropped : out Unsigned_64; Result : out P.Status) is
       Msg : Message := NULL_MESSAGE;
       Tag : MessageTag;
+      Created : Boolean;
    begin
-      Page := (others => (others => 0));
+      Page := [others => [others => 0]];
       Written := 0;
       Next := Cursor;
       Gap := 0;
@@ -38,17 +39,16 @@ package body CuBit.Metric_Raw_Observer with SPARK_Mode => Off is
          Item.Off := True;
          return;
       end if;
-      if not Item.Has_Grant then
-         G.Create_Via_Capability (Item.Slot, Item.Page'Address, 1, True,
-           Item.Grant, Item.Has_Grant);
-         if not Item.Has_Grant then
+      if not Loans.Ready (Item.Buf) then
+         Loans.Create_Mapped (1, Item.Buf, Created);
+         if not Created then
             return;
          end if;
       end if;
       Msg.tag := (label => P.Operation'Enum_Rep (P.Query_Raw),
                   length => P.Message_Words, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [Cursor, Item.Grant.slot, Item.Grant.generation, 4096];
-      Tag := capCall (Item.Slot, Msg, Wait_Forever);
+      Msg.words := [Cursor, 0, 0, 4096];
+      Tag := Loans.Call_Lending (Item.Slot, Msg, Item.Buf, Writable => True);
       if not C.Endpoint_Matches (Item.Slot, Item.Identity) or else
         Tag.label /= P.Status'Enum_Rep (P.OK) or else
         Tag.length /= P.Message_Words or else Tag.protocol /= 0 or else
@@ -57,9 +57,12 @@ package body CuBit.Metric_Raw_Observer with SPARK_Mode => Off is
          Item.Off := True;
          return;
       end if;
-      --  metrics.svc keeps the page mapped writable: validate a copy taken
-      --  once and return that copy, never the page itself (SEC-025).
-      Page := P.Raw_Page (Item.Page);
+      --  Validate a private copy taken once from the shared page (SEC-025).
+      declare
+         Shared : P.Raw_Page with Import, Address => Item.Buf.Base;
+      begin
+         Page := Shared;
+      end;
       if not CuBit.Metric_Raw_Validation.Valid (Page,
         Cursor, Msg.words (0), Msg.words (1), Msg.words (2))
       then
@@ -74,18 +77,9 @@ package body CuBit.Metric_Raw_Observer with SPARK_Mode => Off is
       Result := P.OK;
    end Query;
    procedure Disconnect (Item : in out Observer; Done : out Boolean) is
-      Requested : Boolean;
    begin
-      Done := False;
       Item.Off := True;
-      if Item.Has_Grant then
-         G.Revoke (Item.Grant, Requested);
-         if G.Retirement_Confirmed (Item.Grant) then
-            Item.Has_Grant := False;
-         elsif not Requested then
-            return;
-         end if;
-      end if;
-      Done := not Item.Has_Grant;
+      Loans.Close (Item.Buf);
+      Done := True;
    end Disconnect;
 end CuBit.Metric_Raw_Observer;

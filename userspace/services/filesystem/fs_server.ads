@@ -27,7 +27,7 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Filesystem_Queues;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Channels;
@@ -195,7 +195,7 @@ private
       Status : Admission_Result := Provider_Not_Ready;
       Fs : Fs_Volumes.Store;   --  ext2/ext3 or FAT32
       Buffer : System.Address := System.Null_Address;
-      Grant : CuBit.Memory_Grants.Grant_Reference;
+      Loan : CuBit.Memory_Loans.Buffer;
    end record;
    Contexts : array (Volume_Index) of Volume_Context;
    Default_Write_Volume : Volume_Reference := No_Volume;

@@ -5,8 +5,7 @@ with CuAlloc_Native;
 with CuBit.Monotonic;
 with CuBit.Messages;
 with CuBit.Handles.IPC;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Handles.Memory_Objects;
 with ACPI_Service;
 with ACPI_Endpoint;
 package body ACPI_Provider_Transport is
@@ -14,8 +13,10 @@ package body ACPI_Provider_Transport is
    use ACPI_Requests;
    use ACPI_Snapshot_Provider;
    use type ACPI_Service.Table_Kind;
-   package Grants renames CuBit.Memory_Grants;
-   Page_Bytes : constant Unsigned_64 := Grants.PAGE_SIZE;
+   package MO renames CuBit.Handles.Memory_Objects;
+   use type MO.ABI.Outcome;
+   Page_Bytes : constant Unsigned_64 := 4096;
+   Wire_Field_Base : constant Unsigned_64 := 2 ** 32;
    Import_Label : constant Unsigned_32 := 8;
    Initialized, Attempted, Poisoned, Has_Grant : Boolean := False;
    Mutation_Stopped, Start_Sent, Finish_Sent : Boolean := False;
@@ -44,7 +45,7 @@ package body ACPI_Provider_Transport is
    Saved : Firmware_Tables.Bytes(1 .. Max_Catalog_Bytes) := [others => 0];
    Buffer_Word : Unsigned_64 := 0;
    Buffer_Size : Natural := 0;
-   Reference : Grants.Grant_Reference;
+   Loan_Mem : MO.Memory := MO.No_Memory;
    Revoke_Result : Boolean := False;
    function Quarantined return Boolean is (Poisoned);
    function Revoke_Accepted return Boolean is (Revoke_Result);
@@ -278,23 +279,27 @@ package body ACPI_Provider_Transport is
       then Notifications_Ready:=True; end if;
    end Exchange;
    procedure Release_Provider_Grant (Released : out Boolean) is
+      Closed : Boolean;
+      pragma Unreferenced (Closed);
    begin
       Released:=False;
       if Poisoned then return; end if;
       if not Has_Grant then Released:=True; return; end if;
-      Grants.Revoke(Reference,Revoke_Result);
-      -- Accepted revoke is not retirement. The query is authoritative even
-      -- after a refused repeated revoke of an already retired reference.
-      if Grants.Retirement_Confirmed(Reference) then
-         Has_Grant:=False; Released:=True;
+      if MO.Valid (Loan_Mem) then
+         Revoke_Result := MO.Revoke (Loan_Mem) = MO.ABI.Done;
+         Closed := MO.Close (Loan_Mem);
+         Loan_Mem := MO.No_Memory;
       end if;
+      Has_Grant:=False; Released:=True;
    end Release_Provider_Grant;
    procedure Import_Table (Index : Positive; Token : ACPI_Snapshot_Provider.Revision;
       Item : Table_Descriptor; Reply : out Packet; Known : out Boolean;
       Cleanup : out Cleanup_State) is
       At_Time : Unsigned_64;
-      Created, Released : Boolean;
-      Actual : Grants.Grant_Reference;
+      Released : Boolean;
+      Wrap_Outcome : MO.ABI.Outcome;
+      Actual : MO.Memory := MO.No_Memory;
+      M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
    begin
       Known:=False; Reply:=(others=><>);
       Cleanup := (if Grant_Pending then Uncertain else Clear);
@@ -310,17 +315,28 @@ package body ACPI_Provider_Transport is
          Buffer := [others=>0];
          Buffer(1..Item.Length):=Saved(Catalog(Index).Offset+1..Catalog(Index).Offset+Item.Length);
       end;
-      Grants.Create_Via_Capability(Endpoint,Address,Natural(Round_Pages(Item.Length)/Page_Bytes),
-        False,Actual,Created,False);
-      if not Created then
-         -- False may hide successful raw creation and failed generation query.
-         -- Never inspect/use Actual's default value; backing remains forever.
+      Wrap_Outcome := MO.Wrap_Owned
+        (MO.Own_Process, Address, Round_Pages(Item.Length)/Page_Bytes, True, Actual, Grant => True);
+      if Wrap_Outcome /= MO.ABI.Done or else not MO.Valid (Actual) then
          Poisoned:=True; Mutation_Stopped:=True; Cleanup:=Uncertain; return;
       end if;
-      Reference:=Actual; Has_Grant:=True; Next_Table:=Next_Table+1;
-      Call((Label=>Import_Label,Data=>[Token,CuBit.Grant_References.Encode(Reference),
-        Unsigned_64(Item.ID),Unsigned_64(ACPI_Service.Table_Kind'Pos(Item.Kind))*CuBit.Grant_References.Wire_Field_Base+Unsigned_64(Item.Length)],others=><>),
-        At_Time,Reply,Known);
+      Loan_Mem:=Actual; Has_Grant:=True; Next_Table:=Next_Table+1;
+      M.tag := (label=>Import_Label,length=>4,protocol=>0,ipc=><>,reserved=>0);
+      M.words := [Token, 1, Unsigned_64(Item.ID),
+        Unsigned_64(ACPI_Service.Table_Kind'Pos(Item.Kind))*Wire_Field_Base+Unsigned_64(Item.Length)];
+      declare
+         Res : constant CuBit.Handles.IPC.Call_Result :=
+           CuBit.Handles.IPC.Call_With (Endpoint, M, At_Time,
+             [1 => CuBit.Handles.IPC.Copied (MO.Copy (Loan_Mem, CuBit.Handles.Read_Only))],
+             Capacity => 0);
+      begin
+         M.tag := Res.Tag;
+         if M.tag.label < CuBit.Messages.Kernel_Reply_First then
+            Reply := (M.tag.label, M.tag.length, CuBit.Messages.Flag_Byte(M.tag),
+              M.tag.reserved, Words(M.words));
+            Known := True;
+         end if;
+      end;
       if not Known then Mutation_Stopped:=True; end if;
       Release_Provider_Grant(Released);
       Cleanup:=(if Released then Clear else Pending);

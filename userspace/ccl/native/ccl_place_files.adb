@@ -9,7 +9,7 @@
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Filesystems; use CuBit.Filesystems;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Handles;
 with CCL_Native_Bindings;
 
@@ -19,12 +19,8 @@ package body CCL_Place_Files is
    pragma Compile_Time_Error
      (BUFFER_BYTES < 2 * MAXIMUM_PATH_BYTES, "a rename's two paths must fit the buffer");
 
-   --  CuAlloc, page-aligned (the loan's pages), kept for the program's life.
-   function Allocate_Zeroed (Bytes, Alignment : Unsigned_64) return Unsigned_64
-     with Import, Convention => C, External_Name => "cualloc_allocate_zeroed";
-
-   Loan : CuBit.Memory_Grants.Grant_Reference;
-   Buffer : Unsigned_64 := 0;
+   Loan : CuBit.Memory_Loans.Buffer;
+   Buffer : System.Address := System.Null_Address;
    Ready, Tried : Boolean := False;
 
    function Initialize return Boolean is
@@ -36,12 +32,10 @@ package body CCL_Place_Files is
       if not CuBit.Handles.Valid (CCL_Native_Bindings.Filesystem) then
          return False;
       end if;
-      Buffer := Allocate_Zeroed (BUFFER_BYTES, PAGE_BYTES);
-      if Buffer = 0 then
-         return False;
+      CuBit.Memory_Loans.Create_Mapped (BUFFER_PAGES, Loan, Ready);
+      if Ready then
+         Buffer := Loan.Base;
       end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (CCL_Native_Bindings.Filesystem, To_Address (Integer_Address (Buffer)), BUFFER_PAGES, True, Loan, Ready);
       return Ready;
    end Initialize;
 
@@ -59,7 +53,7 @@ package body CCL_Place_Files is
 
    procedure Put_Text (At_Offset : Natural; Text : String) is
       Bytes : String (1 .. Text'Length)
-        with Import, Address => To_Address (Integer_Address (Buffer + Unsigned_64 (At_Offset)));
+        with Import, Address => Buffer + Storage_Offset (At_Offset);
    begin
       Bytes := Text;
    end Put_Text;
@@ -70,11 +64,19 @@ package body CCL_Place_Files is
       return Outcome (Request.tag.label);
    end Call;
 
+   function Call_Lent (Request : in out Message; Writable : Boolean) return Result_Kind is
+   begin
+      Request.tag := CuBit.Memory_Loans.Call_Lending
+        (CCL_Native_Bindings.Filesystem, Request, Loan, Writable => Writable,
+         Deadline => CuBit.Messages.Wait_Forever);
+      return Outcome (Request.tag.label);
+   end Call_Lent;
+
    --  OPEN's word layout: UNLINK, MKDIR and RMDIR use it.
    function Path_Request (Label : Unsigned_32; Length : Natural) return Message is
      (tag => (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0),
       authorityTag => 0,
-      words => [0 => Loan.slot, 1 => Unsigned_64 (Length), 2 => 0, 3 => Loan.generation]);
+      words => [0 => 0, 1 => Unsigned_64 (Length), 2 => 0, 3 => 0]);
 
    function Usable (Path : String) return Boolean is
      (Path'Length in 1 .. MAXIMUM_PATH_BYTES and then Initialize);
@@ -88,8 +90,8 @@ package body CCL_Place_Files is
          return;
       end if;
       Put_Text (0, Path);
-      Request := Open_Request (Loan, Path'Length, Options);
-      Result := Call (Request);
+      Request := Open_Request (Path'Length, Options);
+      Result := Call_Lent (Request, Writable => False);
       if Result = Done then
          Item := (Handle => Request.words (0), Open => True);
       end if;
@@ -120,8 +122,8 @@ package body CCL_Place_Files is
          begin
             Put_Text (0, Source);
             Request := Write_At_Request
-              (File_Handle (Item.Handle), Loan, Unsigned_64 (N), Offset + Unsigned_64 (Done_Bytes));
-            Result := Call (Request);
+              (File_Handle (Item.Handle), Unsigned_64 (N), Offset + Unsigned_64 (Done_Bytes));
+            Result := Call_Lent (Request, Writable => False);
             if Result = Done and then Request.words (0) /= Unsigned_64 (N) then
                Result := No_Space;
             end if;
@@ -143,16 +145,16 @@ package body CCL_Place_Files is
             Wanted : constant Natural := Natural'Min (BUFFER_BYTES, Count - Got);
             N : Natural;
          begin
-            Request := Read_At_Request (File_Handle (Item.Handle), Loan, Unsigned_64 (Wanted),
+            Request := Read_At_Request (File_Handle (Item.Handle), Unsigned_64 (Wanted),
                                         Offset + Unsigned_64 (Got));
-            Result := Call (Request);
+            Result := Call_Lent (Request, Writable => True);
             exit when Result /= Done;
             N := Natural (Unsigned_64'Min (Request.words (0), Unsigned_64 (Wanted)));
             exit when N = 0;
             declare
                Target : String (1 .. N) with Import, Address => Data + Storage_Offset (Got);
                Source : constant String (1 .. N)
-                 with Import, Address => To_Address (Integer_Address (Buffer));
+                 with Import, Address => Buffer;
             begin
                Target := Source;
             end;
@@ -182,7 +184,7 @@ package body CCL_Place_Files is
       end if;
       Put_Text (0, Path);
       Request := Path_Request (Label, Path'Length);
-      Result := Call (Request);
+      Result := Call_Lent (Request, Writable => False);
    end Path_Call;
 
    procedure Make_Directory (Path : String; Result : out Result_Kind) is
@@ -209,8 +211,8 @@ package body CCL_Place_Files is
       end if;
       Put_Text (0, From);
       Put_Text (From'Length, To);
-      Request := Rename_Request (Loan, From'Length, To'Length);
-      Result := Call (Request);
+      Request := Rename_Request (From'Length, To'Length);
+      Result := Call_Lent (Request, Writable => False);
    end Rename;
 
    function Exists (Path : String) return Boolean is
@@ -229,8 +231,8 @@ package body CCL_Place_Files is
       end if;
       --  A directory: opened as one, then closed.
       Put_Text (0, Path);
-      Request := Open_Directory_Request (Loan, Path'Length);
-      Result := Call (Request);
+      Request := Open_Directory_Request (Path'Length);
+      Result := Call_Lent (Request, Writable => False);
       if Result = Done then
          Request := Close_Directory_Request (Directory_Handle (Request.words (0)));
          Result := Call (Request);

@@ -83,8 +83,16 @@ package Notification_ABI with Pure, SPARK_Mode is
    Wake_System_Call : constant := 151;
 
    --  Wait's and Wake's Kind (arg0).
-   Notification : constant Unsigned_64 := 1;
-   Private_Word : constant Unsigned_64 := 2;
+   Notification      : constant Unsigned_64 := 1;
+   Private_Word      : constant Unsigned_64 := 2;
+   Timer             : constant Unsigned_64 := 3;
+   Endpoint_Activity : constant Unsigned_64 := 4;
+
+   --  Endpoint_Activity Wait results.
+   Activity_Deadline : constant Unsigned_64 := 0;
+   Activity_Work     : constant Unsigned_64 := 1;
+   Activity_Event    : constant Unsigned_64 := 2;
+   Activity_Closed   : constant Unsigned_64 := Unsigned_64'Last;
 
    --  Deadlines.
    Now     : constant Unsigned_64 := 0;
@@ -108,6 +116,10 @@ package Notification_ABI with Pure, SPARK_Mode is
    Woken     : constant Unsigned_64 := 0;
    Retry     : constant Unsigned_64 := 1;
    Timed_Out : constant Unsigned_64 := 2;
+   --  Notification Wake flags (arg2).
+   Wake_Default : constant Unsigned_64 := 0;
+   Wake_Urgent  : constant Unsigned_64 := 1;
+
    --  Notification Wake.
    Signalled : constant Unsigned_64 := 1;
 

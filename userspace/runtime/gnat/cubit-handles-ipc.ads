@@ -16,6 +16,8 @@
 --  then checks the kind of what arrived.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
 with CuBit.Messages;
 
 package CuBit.Handles.IPC is
@@ -28,6 +30,16 @@ package CuBit.Handles.IPC is
    --  CuBit.Messages.Wait_Forever, spelled out; it covers the meeting and
    --  the reply.
    ---------------------------------------------------------------------------
+   --  Register this process's own created-endpoint receive right (used by
+   --  devmgr and procmgr, whose handle arrives in Boot_Roots rather than a
+   --  startup table). All other programs load "self-recv" lazily from Startup.
+   procedure Use_Own_Endpoint (Handle_Word : Unsigned_64);
+
+   --  Register this process's own CAP_PROCESS handle (used by devmgr and
+   --  procmgr via CuBit.Handles.Control.Use_Self_Process; all other programs
+   --  load "self-process" lazily from Startup_State).
+   procedure Use_Self_Process (Handle_Word : Unsigned_64);
+
    --  A call whose reply's tag is all that is wanted.
    function Send (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
      return MessageTag;
@@ -40,8 +52,6 @@ package CuBit.Handles.IPC is
    type Send_Outcome is (Taken, Not_Delivered, Timed_Out);
    function Send_One_Way (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
      return Send_Outcome;
-   function Submit (Target : Endpoint; Msg : Message; Token : Unsigned_64)
-     return Boolean;
 
    ---------------------------------------------------------------------------
    --  Receiving (REPLY_RECV). Each receive takes the next request (a call,
@@ -110,12 +120,12 @@ package CuBit.Handles.IPC is
    function Close (Item : Endpoint) return Close_Result;
    function Close (Item : Reply) return Close_Result;
    function Close (Item : Process) return Close_Result;
-   function Close (Item : Cspace) return Close_Result;
    function Close (Item : Device_Memory) return Close_Result;
    function Close (Item : IO_Ports) return Close_Result;
    function Close (Item : Interrupt) return Close_Result;
    function Close (Item : Notification) return Close_Result;
    function Close (Item : Scheduling) return Close_Result;
+   function Close_Word (Word : Unsigned_64) return Close_Result;
 
    ---------------------------------------------------------------------------
    --  What a handle names (INSPECT_CAPABILITY on this process's table).
@@ -181,11 +191,6 @@ package CuBit.Handles.IPC is
       Deadline : Unsigned_64;
       Received : out Carried) return MessageTag;
 
-   --  The same for an asynchronous request: the completion's message says
-   --  (Carried_By) what came with the answer.
-   function Submit_Accepting (Target : Endpoint; Msg : Message; Token : Unsigned_64)
-     return Boolean;
-
    --  Typed acceptance: the carried handle, if it is of this kind (checked
    --  with the kernel); otherwise the null handle, and Why says.
    type Accepted_Endpoint (OK : Boolean := False) is record
@@ -218,11 +223,25 @@ package CuBit.Handles.IPC is
          when False => Why   : Refusal := ABI.Wrong_Kind;
       end case;
    end record;
+   type Accepted_Waker (OK : Boolean := False) is record
+      case OK is
+         when True  => Value : Notifications.Waker;
+         when False => Why   : Refusal := ABI.Wrong_Kind;
+      end case;
+   end record;
+   type Accepted_Memory (OK : Boolean := False) is record
+      case OK is
+         when True  => Value : Memory_Objects.Memory;
+         when False => Why   : Refusal := ABI.Wrong_Kind;
+      end case;
+   end record;
    function Accept_Endpoint (Item : Carried) return Accepted_Endpoint;
    function Accept_Device_Memory (Item : Carried) return Accepted_Device_Memory;
    function Accept_IO_Ports (Item : Carried) return Accepted_IO_Ports;
    function Accept_Interrupt (Item : Carried) return Accepted_Interrupt;
    function Accept_Notification (Item : Carried) return Accepted_Notification;
+   function Accept_Waker (Item : Carried) return Accepted_Waker;
+   function Accept_Memory (Item : Carried) return Accepted_Memory;
 
    ---------------------------------------------------------------------------
    --  Handles in messages (IPC-013 H1, IPC revision 2 S2). A call or a
@@ -249,11 +268,14 @@ package CuBit.Handles.IPC is
    function Moved (Item : IO_Ports) return Sent_Handle;
    function Moved (Item : Interrupt) return Sent_Handle;
    function Moved (Item : Notification) return Sent_Handle;
+   function Moved (Item : Notifications.Waker) return Sent_Handle;
+   function Moved (Item : Memory_Objects.Memory) return Sent_Handle;
    function Moved (Item : Scheduling) return Sent_Handle;
    --  Whatever a message brought, passed on as it is (a broker forwarding a
    --  handle it never uses).
    function Moved (Item : Carried) return Sent_Handle
    with Pre => Item.Kind = Present;
+   function Moved_Word (Word : Unsigned_64) return Sent_Handle;
    function Copied (Copy : Derivation) return Sent_Handle;
    type Sent_Handles is array (Positive range <>) of Sent_Handle;
 

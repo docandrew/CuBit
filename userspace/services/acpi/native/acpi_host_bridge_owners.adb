@@ -296,8 +296,8 @@ package body ACPI_Host_Bridge_Owners is
                   if not Available or else Head.Root_ID = 0 or else Head.Sequence = 0
                     or else Head.Open_Token = 0 or else Head.Data_Token = 0
                     or else Head.Open_Token = Head.Data_Token
-                    or else Head.Open_Token = CuBit.Messages.NO_COMPLETION_TOKEN
-                    or else Head.Data_Token = CuBit.Messages.NO_COMPLETION_TOKEN
+                    or else Head.Open_Token = Interfaces.Unsigned_64'Last
+                    or else Head.Data_Token = Interfaces.Unsigned_64'Last
                   then Fail (Correlation_Refused);
                   else
                      Begin_Window (Owner.all, View.Deadline_Microseconds, Window);
@@ -390,12 +390,6 @@ package body ACPI_Host_Bridge_Owners is
          View.Working := False;
       exception when others => Fail (Unexpected_Fault, True); raise;
       end Advance;
-      procedure Complete_Open (Item : CuBit.Messages.CompletionEntry; Handled : out Boolean) is
-      begin
-         Handled := False;
-         if View.Working then Fail (Reentered, True); return; end if;
-         if Head /= null and then Head.Query_Started then A.Complete_Open (Head.Work, Item, Handled); end if;
-      end Complete_Open;
       procedure Note_Event (Item : CuBit.Control_Events.Event; Ends : out Boolean) is
          Node : Work_Access := Held;
          Ended : Boolean;

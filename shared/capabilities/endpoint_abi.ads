@@ -63,41 +63,62 @@ package Endpoint_ABI with Pure, SPARK_Mode is
 
    Call_Number       : constant := 152;
    Send_Number       : constant := 153;
-   Reply_Recv_Number : constant := 154;
+   --  154 (old PID-based ReplyRecv) retired in IPC revision 2, E7b.
+   Reply_Recv_Number : constant := 155;
 
    Now     : constant Unsigned_64 := 0;
    Forever : constant Unsigned_64 := Unsigned_64'Last;
 
-   --  REPLY_RECV's Flags (arg6).
-   Saved_Reply   : constant := 2 ** 0;   --  arg0 is a saved reply's handle
-   Requests_Only : constant := 2 ** 1;   --  take requests, never events
-   Save_Current  : constant := 2 ** 2;   --  set the current reply aside
-   Known_Flags   : constant := Saved_Reply + Requests_Only + Save_Current;
+   --  REPLY_RECV (155) arg0 values (disjoint from valid handle words, whose
+   --  top 32 generation bits are always nonzero):
+   --    No_Reply      (0): receive only on arg3 (no reply)
+   --    Reply_Current (1): answer the thread's current replyCap, then recv
+   --    Save_Current  (2): save the thread's current replyCap into its table
+   --                       (arg3 must be 0; returns handle word or refusal)
+   --    handle word      : answer a saved CAP_REPLY handle, then recv
+   No_Reply      : constant Unsigned_64 := 0;
+   Reply_Current : constant Unsigned_64 := 1;
+   Save_Current  : constant Unsigned_64 := 2;
+
+   --  Register-only IPC fastpath markers (OPT.2: seL4-style zero-memory-copy
+   --  synchronous IPC for plain 0-handle Forever Call and ReplyRecv):
+   --    SYSCALL_CALL (152) with arg2 = Call_In_Registers (disjoint from any
+   --    aligned user Transfer_List address >= 4096):
+   --      in:  rdi=handle, rsi=tag, rdx=1, r10=w0, r8=w1, r9=w2, r12=w3
+   --      out: rax=replyTag, rdi=authority, rsi=w0, rdx=w1, r8=w2, r9=w3
+   --    SYSCALL_REPLY_RECV (155) with arg0 = Reply_Current_In_Registers or
+   --    No_Reply_In_Registers (disjoint from valid handle words):
+   --      in:  rdi=3|4, rsi=recvHandle, rdx=replyTag, r10=w0, r8=w1, r9=w2, r12=w3
+   --      out: rax=sender|status, rdi=tag, rsi=authority, rdx=w0, r8=w1, r9=w2, r10=w3
+   Call_In_Registers          : constant Unsigned_64 := 1;
+   Reply_Current_In_Registers : constant Unsigned_64 := 3;
+   No_Reply_In_Registers      : constant Unsigned_64 := 4;
 
    --  REPLY_RECV with a receive: nothing came before the deadline (or
    --  the receiving process is ending). A Forever receive returns only
-   --  with something received.
+   --  with something received or a bound notification wake.
    Nothing : constant Unsigned_64 := Unsigned_64'Last;
-   --  REPLY_RECV refused its arguments (unknown flags, an address the
-   --  caller may not write, a malformed list, Save_Current with a reply
-   --  or a receive): nothing was answered or received.
+   --  REPLY_RECV refused its arguments (an address the caller may not write,
+   --  a malformed list, Save_Current with a receive, invalid arg0): nothing
+   --  was answered or received.
    Refused : constant Unsigned_64 := Unsigned_64'Last - 1;
 
-   --  REPLY_RECV on an endpoint's receive right (IPC revision 2, S2b; not
-   --  answered yet): the endpoint has ended (its right closed, its holder
-   --  gone), or the handle no longer names the receive right (moved or
-   --  closed). Nothing was received.
+   --  REPLY_RECV on an endpoint's receive right (IPC revision 2, E7b):
+   --  the endpoint has ended (its right closed, its holder gone), or the
+   --  handle no longer names a live receive right. Nothing was received.
    Endpoint_Ended : constant Unsigned_64 := Unsigned_64'Last - 2;
    Right_Moved    : constant Unsigned_64 := Unsigned_64'Last - 3;
+   --  The thread's bound notification woke the receive: the notification's
+   --  taken bits are written to msg.words(0) (0 if a process-event wake).
+   Notification_Woken : constant Unsigned_64 := Unsigned_64'Last - 4;
 
    --  A receive's result names something received: a sender's identity
-   --  word, or 0 (the kernel's notice or event). Nothing, Refused,
-   --  Endpoint_Ended and Right_Moved name no sender: an identity word has a
-   --  32-bit generation above a 24-bit slot (Process_Identities), so none
-   --  reaches Right_Moved. Every consumer tests this, never the words one
-   --  by one.
+   --  word, or 0. Nothing, Refused, Endpoint_Ended, Right_Moved, and
+   --  Notification_Woken name no sender: an identity word has a 32-bit
+   --  generation above a 24-bit slot (Process_Identities), so none reaches
+   --  Notification_Woken. Every consumer tests this, never the words one by one.
    function Received (Result : Unsigned_64) return Boolean is
-     (Result < Right_Moved);
+     (Result < Notification_Woken);
 
    --  SEND's results.
    Not_Delivered  : constant Unsigned_64 := 0;
@@ -118,20 +139,23 @@ package Endpoint_ABI with Pure, SPARK_Mode is
    --  A process holds at most Per_Process_Endpoints receive rights, so
    --  every process may hold its whole limit at once in the id space.
    ---------------------------------------------------------------------------
-   --  Endpoint ids: 1 .. Default_Endpoints are processes' own endpoints
-   --  (id = PID, never revocable); created ones come after.
-   Default_Endpoints : constant := 255;
-   Max_Endpoint_Id   : constant := 4096;
-   Per_Process_Endpoints : constant := 15;
+   --  Endpoint ids: 1 .. Max_Endpoint_Id are all created endpoints (IPC rev 2,
+   --  E7b; Default_Endpoints = 0, no default mailboxes). Each process holds 1
+   --  own endpoint from creation plus up to 15 via Create (255 * 16 = 4080 <= 4096).
+   Default_Endpoints     : constant := 0;
+   Max_Endpoint_Id       : constant := 4096;
+   Per_Process_Endpoints : constant := 16;
    pragma Compile_Time_Error
-     ((Max_Endpoint_Id - Default_Endpoints) / Default_Endpoints < Per_Process_Endpoints,
+     (255 * Per_Process_Endpoints > Max_Endpoint_Id,
       "every process must be able to hold its whole endpoint limit at once");
 
    --  Labels (one block, after Memory_Object_ABI's 16#10xx#).
-   Create_Label : constant := 16#1101#;
+   Create_Label    : constant := 16#1101#;
+   Mint_Send_Label : constant := 16#1102#;
+   Revoke_Label    : constant := 16#1103#;
 
    function Is_Label (Label : Unsigned_64) return Boolean is
-     (Label = Create_Label);
+     (Label in Create_Label | Mint_Send_Label | Revoke_Label);
 
    --  Limit_Reached: the caller holds Per_Process_Endpoints already.
    --  Handle_Refused: the caller's table refused the receive right; (1) =

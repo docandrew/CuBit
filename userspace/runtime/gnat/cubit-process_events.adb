@@ -4,11 +4,8 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Readiness;
-with Wait_ABI;
 with Interfaces; use Interfaces;
-with System.Storage_Elements;
-with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
+with CuBit.Handles.Control;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Streams;
 with CuBit.Channel_Bells;
@@ -17,7 +14,6 @@ package body CuBit.Process_Events is
 
    package CE renames CuBit.Child_Exits;
    package CV renames CuBit.Control_Events;
-   package KA renames CuBit.Kernel_ABI;
    use type CV.Event_Kind;
 
    --  CuBit.Messages recognises Stop by itself (it cannot name this
@@ -105,28 +101,65 @@ package body CuBit.Process_Events is
       end if;
    end File;
 
-   --  KERN-013: this one reader's consumed events, against the kernel's
-   --  readiness page. A look is a system call only when events were queued
-   --  since the last drain that emptied the lane.
-   Events_Read : CuBit.Readiness.Tracker;
+   --  KERN-013: drain CAP_PROCESS controls, reports, and grant notices only
+   --  when the readiness page's Events counter moved since the last empty drain.
+   Last_Produced : CuBit.Readiness.Count := 0;
+   Drain_PE      : Boolean := False;
 
-   procedure Poll is
-      M : aliased Message;
-      Seen : CuBit.Readiness.Count;
+   procedure Drain_Process_Calls;
+   procedure Drain_Process_Calls is
+      Kind   : Unsigned_64;
+      Sender : CuBit.Process_IDs.Process_ID;
+      Label  : Unsigned_32;
+      Length : Unsigned_8;
+      Tag    : Unsigned_64;
+      W0, W1, W2, W3 : Unsigned_64;
+      Found  : Boolean;
+      M      : Message;
    begin
-      while Has_Room and then CuBit.Readiness.Pending (Events_Read, CuBit.Readiness.Events) loop
-         Seen := CuBit.Readiness.Produced (CuBit.Readiness.Events);
-         if CuBit.Kernel_Calls.Call
-              (KA.Wait, Wait_ABI.Events_Sources, Wait_ABI.Now,
-               Unsigned_64 (System.Storage_Elements.To_Integer (M'Address)))
-            /= KA.Event_Received
-         then
-            CuBit.Readiness.Caught_Up (Events_Read, CuBit.Readiness.Events, Seen);
-            exit;
+      while Has_Room and then Drain_PE loop
+         CuBit.Handles.Control.Take_Control (Kind, Sender, Found);
+         if Found then
+            M := NULL_MESSAGE;
+            M.tag := (label => CV.Control_Label, length => CV.Control_Words,
+                      protocol => 0, ipc => No_IPC_Flags, reserved => 0);
+            M.words := [Kind, CuBit.Process_IDs.To_Word (Sender), 0, 0];
+            File (M);
+         else
+            CuBit.Handles.Control.Take_Next_Report (Label, Length, W0, W1, W2, W3, Found);
+            if Found then
+               M := NULL_MESSAGE;
+               M.tag := (label => Label, length => Length,
+                         protocol => 0, ipc => No_IPC_Flags, reserved => 0);
+               M.words := [W0, W1, W2, W3];
+               File (M);
+            else
+               Drain_PE := False;
+            end if;
          end if;
-         CuBit.Readiness.Took (Events_Read, CuBit.Readiness.Events);
+      end loop;
+      while Has_Room and then CuBit.Handles.Control.Has_Launch_Notices loop
+         CuBit.Handles.Control.Take_Exit_Notice (Label, Length, Tag, W0, W1, W2, Found);
+         exit when not Found;
+         M := NULL_MESSAGE;
+         M.tag := (label => Label, length => Length,
+                   protocol => 0, ipc => No_IPC_Flags, reserved => 0);
+         M.authorityTag := Tag;
+         M.words := [W0, W1, W2, 0];
          File (M);
       end loop;
+   end Drain_Process_Calls;
+
+   procedure Poll is
+      use type CuBit.Readiness.Count;
+      Now_Produced : constant CuBit.Readiness.Count :=
+        CuBit.Readiness.Produced (CuBit.Readiness.Events);
+   begin
+      if Now_Produced /= Last_Produced then
+         Last_Produced := Now_Produced;
+         Drain_PE := True;
+      end if;
+      Drain_Process_Calls;
    end Poll;
 
    procedure Serve_Defaults is

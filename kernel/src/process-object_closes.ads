@@ -55,8 +55,9 @@ package Process.Object_Closes is
     type Followup is private;
     Nothing : constant Followup;
 
-    -- cap was just removed from pid's table, in this hold of tableLock (pid).
-    procedure Closed_Locked (pid : ProcessID; cap : Capabilities.Capability;
+    -- cap (at word) was just removed from pid's table, in this hold of tableLock (pid).
+    procedure Closed_Locked (pid : ProcessID; word : Unsigned_64;
+                             cap : Capabilities.Capability;
                              F : in out Followup);
 
     -- No lock held.

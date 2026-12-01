@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with CuBit.Audio_Playback;
 ------------------------------------------------------------------------------
 --  CuBit
@@ -9,7 +10,8 @@ with CuBit.Audio_Playback;
 with Ada.Unchecked_Conversion;
 with System.Storage_Elements; use System.Storage_Elements;
 
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.String;
 
@@ -45,7 +47,7 @@ package body CuBit.Audio is
    --  elaboration code and the unit also links into libc (docs/c-removal.md).
    streamTable : array (StreamIndex) of StreamRecord :=
      (others => (active => False, streamId => 0, ringAddr => 0,
-                 ring => (slot => 0, generation => 1),
+                 ring => CuBit.Handles.Memory_Objects.No_Memory,
                  bufferSize => 0, hdrSize => 0, channels => 2));
 
    ---------------------------------------------------------------------------
@@ -113,32 +115,48 @@ package body CuBit.Audio is
                              Shift_Left (direction, 32),
                         others => 0));
 
-      msg.tag := capCall (Service, msg, CuBit.Messages.Wait_Forever);
-
-      if msg.tag.label /= REPLY_OK then
-         return NULL_STREAM;
-      end if;
-
-      --  msg.words(0) = stream index (from mixer)
-      --  msg.words(1) = ring grant reference; the kernel checks the mixer
-      --                 owns it and says where it is mapped
-      --  msg.words(2) = header size
-      --  msg.words(3) = ring data size
-      if not CuBit.Grant_References.Valid_Wire (msg.words (1)) or else
-        msg.words (2) > Unsigned_64 (Unsigned_32'Last) or else
-        msg.words (3) > Unsigned_64 (Unsigned_32'Last)
-      then
-         return NULL_STREAM;
-      end if;
       declare
-         ring   : constant CuBit.Grant_References.Reference :=
-           CuBit.Grant_References.Decode (msg.words (1));
-         mapped : System.Address;
-         ok     : Boolean;
+         package HIPC renames CuBit.Handles.IPC;
+         package MO renames CuBit.Handles.Memory_Objects;
+         package MA renames Memory_Object_ABI;
+         use type MA.Outcome;
+         callRes  : constant HIPC.Call_Result :=
+           HIPC.Call_With (Service, msg, CuBit.Messages.Wait_Forever,
+                           [], Capacity => 1);
+         accepted : HIPC.Accepted_Memory;
+         mapped   : System.Address := System.Null_Address;
+         ok       : Boolean := False;
+         needPgs  : Unsigned_64;
+         ignoreC  : HIPC.Close_Result;
+         ignoreB  : Boolean;
+         pragma Unreferenced (ignoreC, ignoreB);
       begin
-         CuBit.Memory_Grants.Acquire_Via_Capability
-           (Service, ring, 0, msg.words (2) + msg.words (3),
-            CuBit.Memory_Grants.Write_Access, mapped, ok);
+         if not callRes.Answered or else msg.tag.label /= REPLY_OK
+           or else callRes.Received.Count /= 1
+           or else msg.words (2) > Unsigned_64 (Unsigned_32'Last)
+           or else msg.words (3) > Unsigned_64 (Unsigned_32'Last)
+         then
+            if callRes.Received.Count > 0 then
+               ignoreC := HIPC.Close (HIPC.Carried_At (callRes.Received, 1));
+            end if;
+            return NULL_STREAM;
+         end if;
+
+         accepted := HIPC.Accept_Memory (HIPC.Carried_At (callRes.Received, 1));
+         if not accepted.OK then
+            ignoreC := HIPC.Close (HIPC.Carried_At (callRes.Received, 1));
+         else
+            needPgs := (msg.words (2) + msg.words (3) + MA.Page_Bytes - 1) / MA.Page_Bytes;
+            if MO.Page_Count_Of (accepted.Value) >= needPgs
+              and then MO.Map (accepted.Value, Writable => True, Address => mapped) = MA.Done
+              and then System."/=" (mapped, System.Null_Address)
+            then
+               ok := True;
+            else
+               ignoreB := MO.Close (accepted.Value);
+            end if;
+         end if;
+
          if not ok then
             --  Unusable: let the mixer close the stream it opened.
             msg := (tag => (label  => OP_AUDIO_CLOSE,
@@ -154,7 +172,7 @@ package body CuBit.Audio is
            (active     => True,
             streamId   => msg.words (0),
             ringAddr   => Unsigned_64 (To_Integer (mapped)),
-            ring       => ring,
+            ring       => accepted.Value,
             hdrSize    => Unsigned_32 (msg.words (2)),
             bufferSize => Unsigned_32 (msg.words (3)),
             channels   => channels);
@@ -494,8 +512,9 @@ package body CuBit.Audio is
               authorityTag => 0,
               words => (0 => s.streamId, others => 0));
 
-      --  Give the ring back first, so the mixer's revocation completes.
-      CuBit.Memory_Grants.Return_Acquisition (s.ring, returned);
+      --  Close our CAP_MEMORY ring handle before closing the stream in mixer.
+      returned := CuBit.Handles.Memory_Objects.Close (s.ring);
+      s.ring := CuBit.Handles.Memory_Objects.No_Memory;
       ignore := capCall (Service, msg, CuBit.Messages.Wait_Forever);
 
       s.active := False;
@@ -564,13 +583,10 @@ package body CuBit.Audio is
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => (others => 0));
-      submitted : Boolean;
+      Outcome : CuBit.Handles.IPC.Send_Outcome;
+      pragma Unreferenced (Outcome);
    begin
-      submitted := capSubmit
-        (Service, msg, NO_COMPLETION_TOKEN);
-      if not submitted then
-         return;
-      end if;
+      Outcome := CuBit.Handles.IPC.Send_One_Way (Service, msg, Deadline => 0);
    end notify;
 
 end CuBit.Audio;

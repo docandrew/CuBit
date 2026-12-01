@@ -34,14 +34,9 @@ package Files_Queue is
      with Pre => Ready and then Can_Submit;
    procedure Flush;
    procedure Reap (Item : out Answer; Got : out Boolean);
-   --  With requests out, ask the service to wake the event loop when
-   --  their answers wait (OP_FS_WAKE); the loop then sleeps until input,
-   --  that wake or its own deadline, instead of polling.
+   --  With requests out, ensure the queue wakes the event loop when answers
+   --  or events arrive via the channel's notification waker.
    procedure Arm_Wake;
-   --  A completion-queue entry from the platform's event loop: Consumed when
-   --  it answered the armed wake (Woken: answers wait). Hosted, the mock
-   --  wakes the loop itself and nothing is consumed.
-   procedure Complete (Receipt : CuBit.Messages.CompletionEntry; Consumed, Woken : out Boolean);
    --  Change watches (Queue_Watch): the event ring, opened once after Open,
    --  and its records, copied and then checked; Malformed is a record the
    --  service got wrong, never skipped silently. The wake (Arm_Wake) also

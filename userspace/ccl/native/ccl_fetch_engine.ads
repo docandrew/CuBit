@@ -21,14 +21,13 @@
 --  temporary file.
 ------------------------------------------------------------------------------
 with Interfaces;
-with CuBit.Messages;
 with CCL_Fetch;
 
 package CCL_Fetch_Engine is
    use Interfaces;
 
-   --  A completion this package submitted? Then it is taken (Consumed).
-   procedure Deliver (Receipt : CuBit.Messages.CompletionEntry; Consumed : out Boolean);
+   --  Advance any active fetches; Progress is True when any made progress.
+   procedure Poll_All (Progress : out Boolean);
 
    procedure Start
      (Url, Root, Path, Name : String; Pinned : Boolean; Pin_Hex : String;

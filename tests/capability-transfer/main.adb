@@ -112,7 +112,12 @@ procedure Main is
       No_Grant : constant Capability := Cap (CAP_ENDPOINT, READ_WRITE, 9);
       Granting : constant Capability := Cap (CAP_ENDPOINT, GRANT_RW, 9);
       Reply    : constant Capability := Cap (CAP_REPLY, GRANT_RW, 9);
-      Cspace   : constant Capability := Cap (CAP_CSPACE, GRANT_RW, 9);
+      Vec_Root : constant Capability :=
+        (capType => CAP_IRQ, rights => GRANT_RW, authorityTag => NO_AUTHORITY_TAG,
+         object => (ref => 16#10_0000#, param => 0), gen => 1);
+      Vec_RO   : constant Capability :=
+        (capType => CAP_IRQ, rights => READ_ONLY, authorityTag => NO_AUTHORITY_TAG,
+         object => (ref => 16#10_0000#, param => 4), gen => 1);
       O        : Outcome;
    begin
       O := Decide (No_Grant, Move (1));
@@ -220,8 +225,17 @@ procedure Main is
       Check (not O.Accepted and then O.Why = ABI.Not_Transferable, "a reply never moves");
       O := Decide (Reply, Copy (1, ABI.Right_Read));
       Check (not O.Accepted and then O.Why = ABI.Not_Transferable, "a reply is never copied");
-      O := Decide (Cspace, Move (1));
-      Check (not O.Accepted and then O.Why = ABI.Not_Transferable, "a CSPACE never moves");
+      O := Decide (Vec_Root, Move (1));
+      Check (not O.Accepted and then O.Why = ABI.Not_Transferable,
+             "a root device-vector authority never moves");
+      O := Decide (Vec_RO, Move (1));
+      Check (O.Accepted and then O.Sent = Vec_RO,
+             "an allocated read-only device-vector capability may move once");
+      O := Decide (Vec_Root, Copy (1, ABI.Right_Read));
+      Check (not O.Accepted and then O.Why = ABI.Not_Transferable,
+             "a root device-vector capability is never copied");
+      O := Decide (Vec_RO, Copy (1, ABI.Right_Read));
+      Check (not O.Accepted, "an allocated device-vector capability is never copied");
    end Test_Decisions;
 
    ---------------------------------------------------------------------------
