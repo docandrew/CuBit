@@ -378,6 +378,9 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     package PV renames ACPI_Cached_Power_Values;
     package BV renames ACPI_Cached_Battery_Values;
 
+    use type PV.Microseconds;
+    use type PV.Availability;
+
     type Owner is null record;
 
     Server_State : constant Owner := (null record);
