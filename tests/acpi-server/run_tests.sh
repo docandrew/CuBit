@@ -38,6 +38,7 @@ compile init_order
 compile routes
 compile ec_startup
 compile ec_orphan
+compile devices
 
 ec_expected='loaded: AE_OK
 \TBYT: AE_OK INTEGER_KIND 0x0000000000005AA5
@@ -102,6 +103,24 @@ check "ec_orphan: method _HID, Fixed IO, the EC device's own _REG" 'EC0 orphan _
 loaded: AE_OK
 \TECR: AE_OK INTEGER_KIND 0x0000000000000024
 firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 1' --startup "$out/ec_orphan.aml" '\TECR'
+
+devices_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+              timeout 60 "$here/bin/server_smoke" --startup --devices "$out/devices.aml" 2>&1 | grep '^device')
+devices_expected='device CPU0 PROCESSOR_KIND hid=ACPI0007 uid= sta= 0x000000000000000F
+device _SB_ DEVICE_KIND hid= uid= sta= 0x000000000000000F
+device PCI0 DEVICE_KIND hid=PNP0A08 cid=PNP0A03 uid=0 sta= 0x000000000000000F
+device GFX0 DEVICE_KIND hid= uid= adr= 0x0000000000020000 sta= 0x000000000000000F
+device BAT0 DEVICE_KIND hid=PNP0C0A uid=BAT-1 sta= 0x000000000000001F
+device TPD0 DEVICE_KIND hid=ELAN0001 cid=PNP0C50 cid=ACPI0C50 uid=42 sta= 0x000000000000000F
+device MHID DEVICE_KIND hid=CUBT0001 uid= sta= 0x0000000000000000
+device _SI_ DEVICE_KIND hid= uid= sta= 0x000000000000000F
+device _TZ_ DEVICE_KIND hid= uid= sta= 0x000000000000000F
+device TZ00 THERMAL_ZONE_KIND hid= uid=7 sta= 0x000000000000000F'
+if [ "$devices_got" = "$devices_expected" ]; then
+    echo "PASS devices: the table, each kind of ID"
+else
+    echo "FAIL devices"; diff <(echo "$devices_expected") <(echo "$devices_got") | sed 's/^/    /'; fail=1
+fi
 
 # Startup order. The oracle is acpiexec's own device initialization (its
 # Debug lines between "Initializing Device" and "Executed"), less _REG:

@@ -356,6 +356,16 @@ _DSM, _SEG/_BBN, and the power objects.
 
 4. **Devices** (ACPI_Devices): the device table (path, _HID/_CID/_UID/_ADR,
    _STA, decoded _CRS), refreshed on Bus/Device Check.
+   *Landed (2026-12-01), hosted:* ACPI_Server.Devices (proved, level 2):
+   every Device, Processor and Thermal zone with _HID, up to four _CIDs,
+   _UID, _ADR and _STA, IDs as text as ACPICA gives them (EISA integers as
+   "PNP0C09", integer _UIDs in decimal, strings as they are, cut and
+   marked past 16), data objects read in place, methods run as
+   executions; Rebuild for a Bus Check. The namespace reading shared by
+   the walks is ACPI_Server.Walks. Test: fixtures/devices.asl (each ID
+   form, _STA absent/method/failing). *Not yet:* the _CRS and _DSM reads
+   the protocol serves (step 6), refresh on Notify (step 5).
+
 5. **Events**: SCI dispatch (GPE _Lxx/_Exx, EC _Qxx through the stepped
    engine, fixed events incl. GBL_STS and power button), Notify routing to
    subscribers' rings; power models (battery, AC, lid, buttons, sleep).

@@ -8,6 +8,7 @@
 pragma Ada_2022;
 
 with AML.Exceptions;
+with ACPI_Server.Walks;
 
 package body ACPI_Server.Startup
     with SPARK_Mode,
@@ -106,75 +107,9 @@ is
     EC_Ports_Set : Boolean := False;
     EC_Crs_Asked : Boolean := False;
 
-    ---------------------------------------------------------------------------
-    --  The namespace, read.
-    ---------------------------------------------------------------------------
-
-    function Live (Node : Core.Node_Index) return Boolean is
-        (Node /= Core.No_Node and then Names.Is_Live (Executions.Data.Space, Node))
-        with Global => (Input => Executions.Data);
-
-    function Is_Device (Node : Core.Node_Id) return Boolean is
-        (Machine.Kind_Of (Executions.Data, Node) in AML.Device_Kind | AML.Processor_Kind | AML.Thermal_Zone_Kind)
-        with Global => (Input => Executions.Data);
-
-    function Child (Node : Core.Node_Id; Name : AML.Name_Segment) return Core.Node_Index is
-        (Names.Child (Executions.Data.Space, Node, Name))
-        with Global => (Input => Executions.Data);
-
-    function Child_Of (Node : Core.Node_Index; Name : AML.Name_Segment) return Core.Node_Index is
-        (if Live (Node) then Child (Node, Name) else Core.No_Node)
-        with Global => (Input => Executions.Data);
-
-    --  The node after Node depth first: its first child (when Descend),
-    --  else the next sibling of it or of its nearest ancestor that has one;
-    --  No_Node at the end.
-    function Following (Node : Core.Node_Id; Descend : Boolean) return Core.Node_Index
-        with Global => (Input => Executions.Data)
-    is
-        At_Node : Core.Node_Index := Node;
-    begin
-        if Descend and then Names.First_Child (Executions.Data.Space, Node) /= Core.No_Node then
-            return Names.First_Child (Executions.Data.Space, Node);
-        end if;
-
-        for Climb in Core.Node_Id loop
-            pragma Unreferenced (Climb);
-            exit when At_Node = Core.No_Node or else At_Node = Names.Root;
-
-            if Names.Next_Sibling (Executions.Data.Space, At_Node) /= Core.No_Node then
-                return Names.Next_Sibling (Executions.Data.Space, At_Node);
-            end if;
-
-            At_Node := Names.Parent_Of (Executions.Data.Space, At_Node);
-        end loop;
-
-        return Core.No_Node;
-    end Following;
-
-    --  As Following, but within Top's subtree: No_Node past its end.
-    function Following_Within (Node : Core.Node_Id; Top : Core.Node_Index) return Core.Node_Index
-        with Global => (Input => Executions.Data)
-    is
-        At_Node : Core.Node_Index := Node;
-    begin
-        if Names.First_Child (Executions.Data.Space, Node) /= Core.No_Node then
-            return Names.First_Child (Executions.Data.Space, Node);
-        end if;
-
-        for Climb in Core.Node_Id loop
-            pragma Unreferenced (Climb);
-            exit when At_Node = Core.No_Node or else At_Node = Top or else At_Node = Names.Root;
-
-            if Names.Next_Sibling (Executions.Data.Space, At_Node) /= Core.No_Node then
-                return Names.Next_Sibling (Executions.Data.Space, At_Node);
-            end if;
-
-            At_Node := Names.Parent_Of (Executions.Data.Space, At_Node);
-        end loop;
-
-        return Core.No_Node;
-    end Following_Within;
+    function Live (Node : Core.Node_Index) return Boolean renames Walks.Live;
+    function Is_Device (Node : Core.Node_Index) return Boolean renames Walks.Is_Device;
+    function Child (Node : Core.Node_Index; Name : AML.Name_Segment) return Core.Node_Index renames Walks.Child;
 
     procedure Move_To (Node : Core.Node_Index)
         with Global => (Input => Executions.Data, Output => (Cursor, Cursor_Generation))
@@ -214,7 +149,7 @@ is
                 end if;
             end if;
 
-            Node := Following (Node, Descend => True);
+            Node := Walks.Following (Node, Descend => True);
         end loop;
     end Mark_Subtrees;
 
@@ -349,12 +284,12 @@ is
                         return;
                     end if;
 
-                    Move_To (Following (Cursor, Descend => True));
+                    Move_To (Walks.Following (Cursor, Descend => True));
                     return;
                 end if;
             end if;
 
-            Move_To (Following (Cursor, Descend => True));
+            Move_To (Walks.Following (Cursor, Descend => True));
         end loop;
     end Connect_Next;
 
@@ -390,9 +325,9 @@ is
             case Device_Step is
                 when Visit =>
                     if not Is_Device (Cursor) then
-                        Move_To (Following (Cursor, Descend => True));
+                        Move_To (Walks.Following (Cursor, Descend => True));
                     elsif not Has_Ini (Cursor) then
-                        Move_To (Following (Cursor, Descend => False));
+                        Move_To (Walks.Following (Cursor, Descend => False));
                     else
                         Method := Child (Cursor, Sta_Name);
 
@@ -415,16 +350,16 @@ is
                     if not Sta_Known then
                         --  _STA failed: the children are walked, no _INI.
                         Device_Step := Visit;
-                        Move_To (Following (Cursor, Descend => True));
+                        Move_To (Walks.Following (Cursor, Descend => True));
                     elsif (Sta_Flags and Present_Bit) = 0 then
                         Device_Step := Visit;
-                        Move_To (Following (Cursor, Descend => (Sta_Flags and Functioning_Bit) /= 0));
+                        Move_To (Walks.Following (Cursor, Descend => (Sta_Flags and Functioning_Bit) /= 0));
                     elsif Names.Name_Of (Executions.Data.Space, Cursor) = Bus_Name
                       and then Names.Parent_Of (Executions.Data.Space, Cursor) = Names.Root
                     then
                         --  \_SB's own _INI ran before the walk.
                         Device_Step := Visit;
-                        Move_To (Following (Cursor, Descend => True));
+                        Move_To (Walks.Following (Cursor, Descend => True));
                     else
                         Method := Child (Cursor, Ini_Name);
 
@@ -439,12 +374,12 @@ is
                         end if;
 
                         Device_Step := Visit;
-                        Move_To (Following (Cursor, Descend => True));
+                        Move_To (Walks.Following (Cursor, Descend => True));
                     end if;
 
                 when Awaiting_Init =>
                     Device_Step := Visit;
-                    Move_To (Following (Cursor, Descend => True));
+                    Move_To (Walks.Following (Cursor, Descend => True));
             end case;
         end loop;
     end Device_Next;
@@ -503,7 +438,7 @@ is
                 end if;
             end if;
 
-            Move_To (Following (Cursor, Descend => True));
+            Move_To (Walks.Following (Cursor, Descend => True));
         end loop;
     end EC_Find_Next;
 
@@ -515,7 +450,7 @@ is
              Pre    => Executions.Consistent,
              Post   => Executions.Consistent
     is
-        Crs : constant Core.Node_Index := Child_Of (EC_Device, Crs_Name);
+        Crs : constant Core.Node_Index := Child (EC_Device, Crs_Name);
     begin
         Started := False;
 
@@ -552,7 +487,7 @@ is
             end if;
 
             if Machine.Region_Space_Of (Executions.Data, Cursor) = EC_Space then
-                Reg := Child_Of (Names.Parent_Of (Executions.Data.Space, Cursor), Reg_Name);
+                Reg := Child (Names.Parent_Of (Executions.Data.Space, Cursor), Reg_Name);
 
                 if Live (Reg) then
                     Start (Reg, Connect_Args (EC_Space), 2, Region_Connect, Started);
@@ -561,12 +496,12 @@ is
                         return;
                     end if;
 
-                    Move_To (Following_Within (Cursor, EC_Device));
+                    Move_To (Walks.Following (Cursor, Descend => True, Within => EC_Device));
                     return;
                 end if;
             end if;
 
-            Move_To (Following_Within (Cursor, EC_Device));
+            Move_To (Walks.Following (Cursor, Descend => True, Within => EC_Device));
         end loop;
     end EC_Regions_Next;
 
@@ -577,7 +512,7 @@ is
              Pre    => Executions.Consistent,
              Post   => Executions.Consistent
     is
-        Reg  : constant Core.Node_Index := Child_Of (EC_Device, Reg_Name);
+        Reg  : constant Core.Node_Index := Child (EC_Device, Reg_Name);
         Kid  : Core.Node_Index := (if Live (EC_Device) then Names.First_Child (Executions.Data.Space, EC_Device)
                                    else Core.No_Node);
     begin

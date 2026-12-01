@@ -15,18 +15,21 @@
 -- --together: every path is submitted first, then all run interleaved (as
 -- the service runs its executions), results in submission order;
 -- --startup: the table is loaded and the namespace initialized by the
--- startup walk (ACPI_Server.Startup) instead of a plain load.
+-- startup walk (ACPI_Server.Startup) instead of a plain load; --devices:
+-- then the device table is built and printed.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
 with Ada.Command_Line;
 with Ada.Streams.Stream_IO;
+with Ada.Strings.Unbounded;
 with Ada.Text_IO;
 with Interfaces;
 with AML;
 with AML.Exceptions;
 with ACPI_Server;
 with ACPI_Server.Executions;
+with ACPI_Server.Devices;
 with ACPI_Server.Routes;
 with ACPI_Server.Startup;
 with ACPI_Server_Platform;
@@ -119,6 +122,11 @@ procedure Server_Smoke is
         X.Take (X.Slot (Taken), Result, Outcome);
     end Run;
 
+    function Segment_Text (Name : AML.Name_Segment) return String is
+        (Character'Val (Natural (Name mod Byte_Range)) & Character'Val (Natural (Name / Byte_Range mod Byte_Range))
+         & Character'Val (Natural (Name / Byte_Range ** 2 mod Byte_Range))
+         & Character'Val (Natural (Name / Byte_Range ** 3 mod Byte_Range)));
+
     --  A path such as \_SB.PCI0._HID as name segments.
     function Segments (Path : String) return Machine.Segment_List is
         Count : constant Natural := (Path'Length - 1 + 1) / 5;
@@ -147,6 +155,8 @@ procedure Server_Smoke is
     Together : Boolean := False;
     Startup  : Boolean := False;
 
+    Show_Devices : Boolean := False;
+
     --  A turn's length when running together: short, so turns interleave.
     Small_Fuel : constant := 50;
 
@@ -163,6 +173,9 @@ begin
             First := First + 2;
         elsif Ada.Command_Line.Argument (First) = "--startup" then
             Startup := True;
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--devices" then
+            Show_Devices := True;
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--together" then
             Together := True;
@@ -221,6 +234,50 @@ begin
         Run ((Kind => X.Setup_Work, Does => X.Load_Code, Table => Handle, others => <>), Result, Status);
         Ada.Text_IO.Put_Line ("loaded: " & AML.Exceptions.Name (Status));
         X.Release (Result);
+    end if;
+
+    if Show_Devices then
+        declare
+            package D renames ACPI_Server.Devices;
+            Finished : Boolean := False;
+            Ran      : Boolean;
+        begin
+            D.Rebuild;
+
+            while not Finished loop
+                D.Advance (Finished);
+                X.Step (Fuel, Ran);
+
+                if not Ran then
+                    ACPI_Server_Platform.Poll;
+                    ACPI_Server.Routes.Advance;
+                end if;
+            end loop;
+
+            for I in 1 .. D.Count loop
+                declare
+                    Item : constant D.Device := D.Get (I);
+                    Line : Ada.Strings.Unbounded.Unbounded_String :=
+                        Ada.Strings.Unbounded.To_Unbounded_String
+                            ("device " & Segment_Text (Machine.Names.Name_Of (X.Data.Space, Item.Node)) & " "
+                             & AML.Value_Kind'Image (Item.Kind) & " hid=" & D.Image (Item.Hid));
+                    use Ada.Strings.Unbounded;
+                begin
+                    for C in 1 .. Item.Cid_Total loop
+                        Append (Line, " cid=" & D.Image (Item.Cids (C)));
+                    end loop;
+
+                    Append (Line, " uid=" & D.Image (Item.Uid));
+
+                    if Item.Has_Adr then
+                        Append (Line, " adr=" & Hex (Item.Adr));
+                    end if;
+
+                    Append (Line, " sta=" & Hex (Item.Status));
+                    Ada.Text_IO.Put_Line (To_String (Line));
+                end;
+            end loop;
+        end;
     end if;
 
     if Together then

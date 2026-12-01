@@ -8,6 +8,7 @@
 pragma Ada_2022;
 
 with AML.Exceptions;
+with ACPI_Server.Walks;
 
 package body ACPI_Server.Routes
     with SPARK_Mode,
@@ -102,17 +103,9 @@ is
 
     ---------------------------------------------------------------------------
 
-    function Live (Node : Core.Node_Index) return Boolean is
-        (Node /= Core.No_Node and then Names.Is_Live (Executions.Data.Space, Node))
-        with Global => (Input => Executions.Data);
-
-    function Child (Node : Core.Node_Index; Name : AML.Name_Segment) return Core.Node_Index is
-        (if Live (Node) then Names.Child (Executions.Data.Space, Node, Name) else Core.No_Node)
-        with Global => (Input => Executions.Data);
-
-    function Parent (Node : Core.Node_Index) return Core.Node_Index is
-        (if Live (Node) then Names.Parent_Of (Executions.Data.Space, Node) else Core.No_Node)
-        with Global => (Input => Executions.Data);
+    function Live (Node : Core.Node_Index) return Boolean renames Walks.Live;
+    function Child (Node : Core.Node_Index; Name : AML.Name_Segment) return Core.Node_Index renames Walks.Child;
+    function Parent (Node : Core.Node_Index) return Core.Node_Index renames Walks.Parent;
 
     function Region_Holds return Boolean is
         (Live (Region) and then AML.Word (Names.Generation_Of (Executions.Data.Space, Region)) = Region_Generation)
