@@ -3278,7 +3278,7 @@ if [ -n "$INIT_PROFILE" ]; then
         done
     fi
     if [ "$TEST_NAME" = "acpi-one-service" ] || [ "$TEST_NAME" = "acpi-sci" ] || [ "$TEST_NAME" = "acpi-shutdown" ]; then
-        ACPI_FILES="acpi-metrics-check.app:acpi-metrics-check.app ../../../userspace/services/acpi/native/build/acpi.svc:acpi.svc"
+        ACPI_FILES="acpi-metrics-check.app:acpi-metrics-check.app ../../../userspace/services/acpi/server/native/build/acpi.svc:acpi.svc"
         for ACPI_PAIR in logstore.svc:logstore.svc $ACPI_FILES; do
             ACPI_SOURCE="$KERNEL_DIR/isodir/boot/${ACPI_PAIR%%:*}"
             ACPI_TARGET="${ACPI_PAIR##*:}"
@@ -3297,7 +3297,7 @@ if [ -n "$INIT_PROFILE" ]; then
     if [ "$TEST_NAME" = "acpi-live-replace" ]; then
         # The one acpi.svc and the remote session, as built now.
         for SWITCH_PAIR in logstore.svc:logstore.svc clock.svc:clock.svc ccl-remote.app:ccl-remote.app \
-            ../../../userspace/services/acpi/native/build/acpi.svc:acpi.svc; do
+            ../../../userspace/services/acpi/server/native/build/acpi.svc:acpi.svc; do
             SWITCH_SOURCE="$KERNEL_DIR/isodir/boot/${SWITCH_PAIR%%:*}"
             SWITCH_TARGET="${SWITCH_PAIR##*:}"
             if [ ! -f "$SWITCH_SOURCE" ]; then
@@ -7549,7 +7549,7 @@ if [ "$TEST_NAME" = "acpi-live-replace" ]; then
     QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
     python3 "$ROOT_DIR/tests/acpi-live-replace/acpi_live_replace.py" \
         "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "$ACPI_LIVE_REPLACE_PORT" \
-        "$ROOT_DIR/userspace/services/acpi/native/build/acpi.svc" &
+        "$ROOT_DIR/userspace/services/acpi/server/native/build/acpi.svc" &
     INPUT_INJECTOR_PID=$!
 fi
 if [ "$TEST_NAME" = "desktop-live-replace" ]; then
@@ -9820,7 +9820,8 @@ TEST: PASS acpi-metrics
         required_markers="
 devmgr: ACPI SCI is line 41, GSI 9 level/active-high (MADT override)
 procmgr: ACPI SCI line 41 (GSI 9, level/active-high, MADT override) routed to acpi.svc
-acpi: bring-up reached registration (4/4) hardware=LOCAL
+acpi: stage registration ok
+acpi: stage aml-startup ok
 acpi: SCI armed line=41 pm1a=0x600 gpe0=0x620+8
  acpi_mode=ON acpi_mode_switch=
  fixed=[POWER_BUTTON]

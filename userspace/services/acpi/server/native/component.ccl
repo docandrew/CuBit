@@ -1,0 +1,22 @@
+(Component name => "acpi" kind => (Kind.Service Launcher.Process_Manager)
+  source => (Source.Ada (Ada_Source
+    language => Ada_Language.Ada_2022
+    # The service core (server/, aml/) is proved; this native glue and the
+    # runtime it calls are not yet, so checks stay on until they are.
+    checks => Checks.Enabled
+    main => (Main.File "acpi_server_main.adb")
+    sources => ["userspace/services/acpi/server/native"
+                "userspace/services/acpi/server"
+                "userspace/services/acpi/aml"
+                "userspace/services/acpi/ec"
+                "userspace/services/acpi/lib"
+                "shared/platform"
+                "shared/hardware"
+                "shared/firmware"
+                "shared/acpi"]
+    link_extra => [(Link_Argument.Text "-Wl,-z,stack-size=67108864")])))
+(type ACPI_Profile (enum Neutral Known_Windows))
+(type CMOS_Profile (enum No_CMOS PC_AT_64 Intel_128 Intel_256))
+(type ACPI_Firmware_Profile (record (kind ACPI_Profile)
+  (cmos_profile CMOS_Profile CMOS_Profile.No_CMOS)
+  (cmos_known Boolean false) (cmos_nmi_disabled Boolean false)))

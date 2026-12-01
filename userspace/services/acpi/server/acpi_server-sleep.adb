@@ -181,4 +181,10 @@ is
         Platform.Enter_Sleep (Target, Type_A, Type_B, Entered);
     end Enter;
 
+    function Type_A_Of return AML.Word is (Type_A)
+        with Refined_Global => (Input => Type_A);
+
+    function Type_B_Of return AML.Word is (Type_B)
+        with Refined_Global => (Input => Type_B);
+
 end ACPI_Server.Sleep;

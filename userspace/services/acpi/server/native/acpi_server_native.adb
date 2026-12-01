@@ -1,0 +1,642 @@
+-------------------------------------------------------------------------------
+-- CuBitOS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary
+-- acpi.svc natively (see the spec).
+--
+-- @description
+-- Glue between the proved service core (ACPI_Server.*) and the runtime's
+-- IPC, snapshot and interrupt operations, whose specs are not in SPARK:
+-- not SPARK yet (SERVICE-DESIGN.md, 6b).
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+
+with Ada.Strings.Unbounded;
+with Interfaces;
+with AML;
+with AML.Exceptions;
+with ACPI_FADT;
+with ACPI_FADT.Registers;
+with Firmware_Tables;
+with ACPI_Server;
+with ACPI_Server.Devices;
+with ACPI_Server.Events;
+with ACPI_Server.Executions;
+with ACPI_Server.Routes;
+with ACPI_Server.Sleep;
+with ACPI_Server.Startup;
+with ACPI_Server_Log;
+with ACPI_Server_Platform;
+with ACPI_System_Events;
+with CuBit.ACPI_Windows;
+with CuBit.Device_Interrupts;
+with CuBit.Firmware_Snapshot;
+with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Lines;
+with CuBit.Messages;
+with CuBit.Monotonic;
+with CuBit.Power_Event_Exchange;
+with CuBit.Process_IDs;
+with Startup;
+
+package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see the description)
+
+    use Interfaces;
+    use type AML.Exceptions.Exception_Kind;
+    use type AML.Value_Kind;
+    use type ACPI_Server.Core.Node_Index;
+    use type ACPI_FADT.Registers.Status;
+    use type ACPI_FADT.Registers.Space_Kind;
+    use type CuBit.Firmware_Snapshot.Outcome;
+    use type CuBit.Firmware_Snapshot.Byte_Count;
+    use type ACPI_Server.Events.Event_Kind;
+    use type ACPI_Server.Sleep.Preparation;
+    use type ACPI_System_Events.Action;
+
+    package X renames ACPI_Server.Executions;
+    package Platform renames ACPI_Server_Platform;
+    package Snap renames CuBit.Firmware_Snapshot;
+    package PE renames CuBit.Power_Event_Exchange;
+    package M renames CuBit.Messages;
+    package Log renames ACPI_Server_Log;
+
+    Fuel : constant := 20_000;   --  machine steps a turn
+
+    Hex_Digits : constant String := "0123456789ABCDEF";
+
+    function Hex (Item : Unsigned_64) return String is
+        Text : String (1 .. 16);
+        Rest : Unsigned_64 := Item;
+        First : Positive := Text'Last;
+    begin
+        for I in reverse Text'Range loop
+            Text (I) := Hex_Digits (Natural (Rest mod 16) + 1);
+            Rest := Rest / 16;
+            First := I;
+            exit when Rest = 0;
+        end loop;
+
+        return "0x" & Text (First .. Text'Last);
+    end Hex;
+
+    function Image (Item : Natural) return String is
+        Text : constant String := Item'Image;
+    begin
+        return Text (Text'First + 1 .. Text'Last);
+    end Image;
+
+    ---------------------------------------------------------------------------
+    --  Tables.
+    ---------------------------------------------------------------------------
+
+    Max_Table : constant := 4 * 1024 * 1024;
+
+    Table_Bytes : ACPI_Server.Machine.Text.Byte_String (1 .. Max_Table);
+
+    --  Copies table ID (Length bytes) into Table_Bytes (Done: all of it).
+    procedure Read_Table (ID : Snap.Table_ID; Length : Natural; Done : out Boolean) is
+        Chunk  : Snap.Byte_Array (1 .. Snap.Chunk_Max);
+        Copied : Snap.Byte_Count;
+        Status : Snap.Outcome;
+        At_Byte : Natural := 0;
+    begin
+        Done := Length <= Max_Table;
+
+        while Done and then At_Byte < Length loop
+            Snap.Copy_Part
+                (Startup.Tables, ID, Snap.Byte_Count (At_Byte),
+                 Chunk (1 .. Natural'Min (Snap.Chunk_Max, Length - At_Byte)), Copied, Status);
+            Done := Status = Snap.Ok and then Copied > 0;
+
+            if Done then
+                for I in 1 .. Natural (Copied) loop
+                    Table_Bytes (At_Byte + I) := AML.Byte (Chunk (I));
+                end loop;
+
+                At_Byte := At_Byte + Natural (Copied);
+            end if;
+        end loop;
+    end Read_Table;
+
+    FADT       : ACPI_FADT.Description;
+    Have_FADT  : Boolean := False;
+    Table_Load : Natural := 0;
+
+    --  The DSDT first, then the SSDTs in the snapshot's order; and the FADT.
+    procedure Load_Tables is
+        Catalog : Snap.Catalog_Info;
+        Status  : Snap.Outcome;
+        Item    : Snap.Table_Description;
+        Done    : Boolean;
+        Handle  : ACPI_Server.Core.Object_Index;
+        Added   : X.Status;
+        Taken   : Boolean;
+
+        function Signature return String is
+            ([for I in Snap.Signature_Index => Character'Val (Item.Signature (I))]);
+    begin
+        Snap.Info (Startup.Tables, Catalog, Status);
+
+        if Status /= Snap.Ok then
+            Log.Warning ("acpi: stage snapshot fail " & Status'Image);
+            return;
+        end if;
+
+        for Pass in 1 .. 3 loop   --  1: FADT; 2: DSDT; 3: SSDTs
+            for ID in 1 .. Snap.Table_ID (Catalog.Table_Count) loop
+                Snap.Describe (Startup.Tables, ID, Item, Status);
+
+                if Status = Snap.Ok
+                  and then ((Pass = 1 and then Signature = "FACP") or else (Pass = 2 and then Signature = "DSDT")
+                            or else (Pass = 3 and then Signature = "SSDT"))
+                then
+                    Read_Table (ID, Natural (Item.Extent), Done);
+
+                    if not Done then
+                        Log.Warning ("acpi: table " & Signature & " could not be read");
+                    elsif Pass = 1 then
+                        declare
+                            Bytes  : Firmware_Tables.Bytes (1 .. Natural (Item.Extent));
+                            Result : ACPI_FADT.Result (Valid => True);
+                        begin
+                            for I in Bytes'Range loop
+                                Bytes (I) := Firmware_Tables.Byte (Table_Bytes (I));
+                            end loop;
+
+                            declare
+                                Decoded : constant ACPI_FADT.Result := ACPI_FADT.Decode (Bytes);
+                            begin
+                                if Decoded.Valid then
+                                    Result := Decoded;
+                                    FADT := Result.Value;
+                                    Have_FADT := True;
+                                else
+                                    Log.Warning ("acpi: the FADT is malformed");
+                                end if;
+                            end;
+                        end;
+                    else
+                        X.Add_Table (Table_Bytes (1 .. Natural (Item.Extent)), Handle, Added);
+
+                        if Added = AML.Exceptions.Ok then
+                            ACPI_Server.Startup.Add_Table (Handle, Taken);
+                            Table_Load := Table_Load + (if Taken then 1 else 0);
+                        else
+                            Log.Warning ("acpi: table " & Signature & " refused: " & AML.Exceptions.Name (Added));
+                        end if;
+                    end if;
+                end if;
+            end loop;
+        end loop;
+
+        Log.Info ("acpi: stage snapshot ok tables=" & Image (Natural (Catalog.Table_Count)) & " aml="
+                  & Image (Table_Load));
+    end Load_Tables;
+
+    ---------------------------------------------------------------------------
+    --  The FADT's fixed hardware.
+    ---------------------------------------------------------------------------
+
+    PWR_BUTTON_Flag : constant := 16#10#;
+    SLP_BUTTON_Flag : constant := 16#20#;
+
+    --  Where the FADT puts a fixed block (0: absent).
+    function Block_Base (Kind : ACPI_FADT.Block_Kind) return Unsigned_64 is
+    begin
+        if Have_FADT then
+            declare
+                Described : constant ACPI_FADT.Registers.Block_Result :=
+                    ACPI_FADT.Registers.Describe (FADT, Kind, Unsigned_64'Last);
+            begin
+                if Described.Code = ACPI_FADT.Registers.Described then
+                    return Described.Base;
+                end if;
+            end;
+        end if;
+
+        return 0;
+    end Block_Base;
+
+    procedure Configure_Fixed is
+        type Pair is record
+            Kind  : ACPI_FADT.Block_Kind;
+            Block : Platform.Event_Block;
+        end record;
+
+        Pairs : constant array (1 .. 6) of Pair :=
+            [(ACPI_FADT.PM1A_Event, Platform.PM1A), (ACPI_FADT.PM1B_Event, Platform.PM1B),
+             (ACPI_FADT.GPE0, Platform.GPE0_Block), (ACPI_FADT.GPE1, Platform.GPE1_Block),
+             (ACPI_FADT.PM1A_Control, Platform.PM1A_Control), (ACPI_FADT.PM1B_Control, Platform.PM1B_Control)];
+        FACS : Unsigned_64;
+    begin
+        if not Have_FADT then
+            return;
+        end if;
+
+        for P of Pairs loop
+            declare
+                Described : constant ACPI_FADT.Registers.Block_Result :=
+                    ACPI_FADT.Registers.Describe (FADT, P.Kind, Unsigned_64'Last);
+            begin
+                if Described.Code = ACPI_FADT.Registers.Described then
+                    Platform.Set_Event_Block
+                        (P.Block, Described.Space = ACPI_FADT.Registers.System_IO, Described.Base, Described.Length);
+                end if;
+            end;
+        end loop;
+
+        Platform.Set_SMI (Unsigned_64 (FADT.SMI_Command), FADT.Enable);
+        FACS := ACPI_FADT.Select_Pointer (FADT.FACS, FADT.X_FACS, Unsigned_64'Last);
+        Platform.Set_FACS (FACS);
+        ACPI_Server.Events.Configure
+            (Natural (FADT.GPE1_Base),
+             Power_Button => (FADT.Flags and PWR_BUTTON_Flag) = 0,
+             Sleep_Button => (FADT.Flags and SLP_BUTTON_Flag) = 0,
+             Global_Lock  => FACS /= 0);
+    end Configure_Fixed;
+
+    ---------------------------------------------------------------------------
+    --  power.svc's exchange.
+    ---------------------------------------------------------------------------
+
+    Presses      : Unsigned_64 := 0;
+    Last_Source  : PE.Press_Source := PE.No_Press;
+    Has_Button   : Boolean := False;
+
+    Watch_Kept   : Boolean := False;
+    Watch_Reply  : CuBit.Handles.Reply;
+    Watch_Id     : Unsigned_64 := 0;
+
+    Prepare_Kept  : Boolean := False;
+    Prepare_Reply : CuBit.Handles.Reply;
+    Prepare_Id    : Unsigned_64 := 0;
+    Prepared      : Boolean := False;
+
+    Ready : Boolean := False;   --  the namespace is up (startup done)
+
+    function Reply_Message (Label : Unsigned_32; Length : Natural; Words : M.MessageWords) return M.Message is
+        ((tag          => (label => Label, length => Unsigned_8 (Length), reserved => 0, others => <>),
+          authorityTag => 0,
+          words        => Words));
+
+    function Watch_Answer (Id : Unsigned_64; Status : PE.Watch_Status) return M.Message is
+        Words : M.MessageWords := [others => 0];
+    begin
+        Words (PE.Reply_Request_Word) := Id;
+        Words (PE.Watch_Status_Word) := Unsigned_64 (PE.Watch_Status'Enum_Rep (Status));
+        Words (PE.Count_Word) := Presses;
+        Words (PE.Source_Word) := Unsigned_64 (PE.Press_Source'Enum_Rep (Last_Source));
+        return Reply_Message (PE.Button_Watch, PE.Watch_Reply_Words, Words);
+    end Watch_Answer;
+
+    procedure Answer_Kept (Reply : CuBit.Handles.Reply; Answer : M.Message) is
+        Ignore : constant Boolean := CuBit.Handles.IPC.Answer (Reply, Answer);
+    begin
+        null;
+    end Answer_Kept;
+
+    --  Keeps the current request's reply (False: the kernel would not).
+    function Keep (Into : out CuBit.Handles.Reply) return Boolean is
+        Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
+    begin
+        if Saved.Saved then
+            Into := Saved.Handle;
+            return True;
+        end if;
+
+        return False;
+    end Keep;
+
+    procedure Note_Press (Source : PE.Press_Source) is
+    begin
+        if Presses < Unsigned_64'Last then
+            Presses := Presses + 1;
+        end if;
+
+        Last_Source := Source;
+        Log.Info ("acpi: power-button presses= " & Image (Natural (Presses)) & " source=" & Source'Image);
+
+        if Watch_Kept then
+            Answer_Kept (Watch_Reply, Watch_Answer (Watch_Id, PE.Pressed));
+            Watch_Kept := False;
+        end if;
+    end Note_Press;
+
+    --  A request: answered now (Answer, Now True) or kept.
+    procedure Serve (Request : M.Message; Answer : out M.Message; Now : out Boolean) is
+        Words  : M.MessageWords := [others => 0];
+        Id     : constant Unsigned_64 := Request.words (PE.Request_Word);
+        Label  : constant Unsigned_32 := Request.tag.label;
+    begin
+        Now := True;
+        Answer := Reply_Message (Label, 0, Words);
+
+        if Label = PE.Button_Watch then
+            if Request.authorityTag /= PE.Authority_Tag then
+                Answer := Watch_Answer (Id, PE.Not_Approved);
+            elsif Id = 0 or else Natural (Request.tag.length) /= PE.Watch_Request_Words then
+                Answer := Watch_Answer (Id, PE.Malformed);
+            elsif Ready and then not Has_Button then
+                Answer := Watch_Answer (Id, PE.No_Power_Button);
+            elsif Presses > Request.words (PE.Seen_Word) then
+                Answer := Watch_Answer (Id, PE.Pressed);
+            elsif Presses < Request.words (PE.Seen_Word) then
+                Answer := Watch_Answer (Id, PE.Counter_Reset);
+            else
+                if Watch_Kept then
+                    Answer_Kept (Watch_Reply, Watch_Answer (Watch_Id, PE.Superseded));
+                    Watch_Kept := False;
+                end if;
+
+                if Keep (Watch_Reply) then
+                    Watch_Kept := True;
+                    Watch_Id := Id;
+                    Now := False;
+                else
+                    Answer := Watch_Answer (Id, PE.Watch_Unavailable);
+                end if;
+            end if;
+
+        elsif Label in PE.Prepare_To_Sleep | PE.Enter_Sleep_State then
+            Words (PE.Reply_Request_Word) := Id;
+
+            if Request.authorityTag /= PE.Authority_Tag then
+                Words (1) := (if Label = PE.Prepare_To_Sleep then Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Not_Approved))
+                              else Unsigned_64 (PE.Enter_Status'Enum_Rep (PE.Enter_Not_Approved)));
+            elsif Id = 0 or else Natural (Request.tag.length) /= PE.Sleep_Request_Words
+              or else Request.words (PE.State_Word) /= Unsigned_64 (PE.Sleep_State'Enum_Rep (PE.S5))
+              or else Request.words (PE.Confirm_Word) /= PE.Sleep_Confirmation
+            then
+                Words (1) := (if Label = PE.Prepare_To_Sleep then Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Malformed))
+                              else Unsigned_64 (PE.Enter_Status'Enum_Rep (PE.Enter_Malformed)));
+            elsif Label = PE.Prepare_To_Sleep and then not Ready then
+                Words (1) := Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Not_Ready));
+            elsif Label = PE.Prepare_To_Sleep then
+                if Keep (Prepare_Reply) then
+                    Prepare_Kept := True;
+                    Prepare_Id := Id;
+                    Prepared := False;
+                    ACPI_Server.Sleep.Begin_Prepare (5);
+                    Now := False;
+                    return;
+                end if;
+
+                Words (1) := Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Not_Ready));
+            elsif not Prepared then
+                Words (1) := Unsigned_64 (PE.Enter_Status'Enum_Rep (PE.Not_Prepared));
+            else
+                declare
+                    Entered : Boolean;
+                begin
+                    Log.Info ("acpi: entering S5");
+                    ACPI_Server.Sleep.Enter (Entered);
+                    Words (1) := Unsigned_64 (PE.Enter_Status'Enum_Rep (PE.Write_Refused));
+                end;
+            end if;
+
+            Answer := Reply_Message
+                (Label, (if Label = PE.Prepare_To_Sleep then PE.Prepare_Reply_Words else PE.Enter_Reply_Words), Words);
+        end if;
+    end Serve;
+
+    --  The preparation, once its methods ran.
+    procedure Finish_Prepare (Result : ACPI_Server.Sleep.Preparation) is
+        Words : M.MessageWords := [others => 0];
+    begin
+        Prepared := Result = ACPI_Server.Sleep.Ready;
+        Words (PE.Reply_Request_Word) := Prepare_Id;
+        Words (PE.Prepare_Status_Word) := Unsigned_64
+            (PE.Prepare_Status'Enum_Rep (if Prepared then PE.Prepared else PE.No_Sleep_Package));
+        Words (PE.Sleep_Types_Word) :=
+            (if Prepared then ACPI_Server.Sleep.Type_A_Of + ACPI_Server.Sleep.Type_B_Of * 256 else 0);
+        Log.Info ("acpi: prepare S5 " & Result'Image & " types=" & Hex (Words (PE.Sleep_Types_Word)));
+        Answer_Kept (Prepare_Reply, Reply_Message (PE.Prepare_To_Sleep, PE.Prepare_Reply_Words, Words));
+        Prepare_Kept := False;
+    end Finish_Prepare;
+
+    ---------------------------------------------------------------------------
+    --  Events.
+    ---------------------------------------------------------------------------
+
+    --  The device table's entry for a node with ID (a Notify's source).
+    function Is_Device (Node : ACPI_Server.Core.Node_Index; Id : String) return Boolean is
+    begin
+        for I in 1 .. ACPI_Server.Devices.Count loop
+            if ACPI_Server.Devices.Get (I).Node = Node then
+                return ACPI_Server.Devices.Has (ACPI_Server.Devices.Get (I), Id);
+            end if;
+        end loop;
+
+        return False;
+    end Is_Device;
+
+    Button_Notify : constant := 16#80#;
+    Intel_Power   : constant := 16#CE#;
+
+    --  Takes the events' records (Fixed: the fixed events among them, for
+    --  the SCI's line).
+    procedure Drain_Events (Fixed : in out Ada.Strings.Unbounded.Unbounded_String) is
+        Item  : ACPI_Server.Events.Event;
+        Found : Boolean;
+        use Ada.Strings.Unbounded;
+    begin
+        loop
+            ACPI_Server.Events.Take_Event (Item, Found);
+            exit when not Found;
+
+            case Item.Kind is
+                when ACPI_Server.Events.Power_Button =>
+                    Append (Fixed, "PWRBTN ");
+                    Note_Press (PE.Fixed_Event);
+                when ACPI_Server.Events.Sleep_Button =>
+                    Append (Fixed, "SLPBTN ");
+                when ACPI_Server.Events.Notify =>
+                    if Item.Value = Button_Notify and then Is_Device (Item.Node, "PNP0C0C") then
+                        Note_Press (PE.Control_Method);
+                    elsif Item.Value = Intel_Power and then Is_Device (Item.Node, "INTC1070") then
+                        Note_Press (PE.Intel_HID);
+                    end if;
+            end case;
+        end loop;
+    end Drain_Events;
+
+    ---------------------------------------------------------------------------
+    --  The loop.
+    ---------------------------------------------------------------------------
+
+    type Phase is (Starting, Building, Arming, Serving);
+
+    procedure Run (Stopped : out Boolean) is
+        Now_Phase   : Phase := Starting;
+        Status      : X.Status;
+        Finished    : Boolean;
+        Ran         : Boolean;
+        Grant       : constant CuBit.ACPI_Windows.Grant := Startup.Hardware;
+        SCI         : CuBit.Device_Interrupts.Receiver := CuBit.Device_Interrupts.No_Receiver;
+        Interrupts  : Natural := 0;
+        Event       : M.Message;
+        Publisher   : CuBit.Process_IDs.Process_ID;
+        Request     : M.Message;
+        From        : M.Process_ID;
+        Found       : Boolean;
+        Answer      : M.Message;
+        Answer_Now  : Boolean;
+        Ignore      : Unsigned_64;
+        Enabled     : Boolean;
+        Preparation : ACPI_Server.Sleep.Preparation;
+        Rebuild     : Boolean;
+        Registered  : Unsigned_64;
+    begin
+        Stopped := False;
+        Log.Info ("acpi: stage service-start ok new-core");
+        X.Initialize (Status);
+        Load_Tables;
+        Configure_Fixed;
+        Platform.Enable_ACPI (Tries => 1_000, Enabled => Enabled);
+        Log.Info ("acpi: stage acpi-mode " & (if Enabled then "ok" else "fail"));
+        Registered := M.registerDriver (M.DRIVER_ACPI, Startup.Registration);
+        Log.Info ("acpi: stage registration " & (if Registered /= Unsigned_64'Last then "ok" else "fail"));
+
+        loop
+            --  A kernel notice: a Stop ends the service.
+            if M.Poll_Event (Event, Publisher)
+              and then ACPI_System_Events.Classify (Publisher, Event) = ACPI_System_Events.Stop_Requested
+            then
+                if Watch_Kept then
+                    Answer_Kept (Watch_Reply, Watch_Answer (Watch_Id, PE.Stopping));
+                end if;
+
+                Log.Info ("acpi: stop");
+                Stopped := True;
+                return;
+            end if;
+
+            --  The SCI.
+            if CuBit.Device_Interrupts.Is_Open (SCI) and then CuBit.Device_Interrupts.Poll (SCI) /= 0 then
+                Interrupts := Interrupts + 1;
+                ACPI_Server.Events.Handle_SCI;
+
+                declare
+                    Fixed : Ada.Strings.Unbounded.Unbounded_String;
+                begin
+                    Drain_Events (Fixed);
+                    Log.Info ("acpi: SCI" & Interrupts'Image & " fixed=[" & Ada.Strings.Unbounded.To_String (Fixed)
+                              & "] gpe=[]");
+                end;
+
+                declare
+                    Ack : constant CuBit.Handles.Lines.Acknowledgement :=
+                        CuBit.Handles.Lines.Acknowledge (Grant.SCI.Line, Grant.SCI.Vector);
+                    pragma Unreferenced (Ack);
+                begin
+                    null;
+                end;
+            end if;
+
+            --  The service's own work.
+            case Now_Phase is
+                when Starting =>
+                    ACPI_Server.Startup.Advance (Finished);
+
+                    if Finished then
+                        Log.Info ("acpi: stage aml-startup ok");
+                        ACPI_Server.Devices.Rebuild;
+                        Now_Phase := Building;
+                    end if;
+
+                when Building =>
+                    ACPI_Server.Devices.Advance (Finished);
+
+                    if Finished then
+                        Has_Button := (Have_FADT and then (FADT.Flags and PWR_BUTTON_Flag) = 0);
+
+                        for I in 1 .. ACPI_Server.Devices.Count loop
+                            Has_Button := Has_Button
+                                or else ACPI_Server.Devices.Has (ACPI_Server.Devices.Get (I), "PNP0C0C")
+                                or else ACPI_Server.Devices.Has (ACPI_Server.Devices.Get (I), "INTC1070");
+                        end loop;
+
+                        Log.Info ("acpi: stage devices ok count=" & Image (ACPI_Server.Devices.Count));
+                        Now_Phase := Arming;
+                    end if;
+
+                when Arming =>
+                    ACPI_Server.Events.Arm (Finished);
+
+                    if Finished then
+                        if Grant.SCI.Present then
+                            SCI := CuBit.Device_Interrupts.Open (Grant.SCI.Line);
+                        end if;
+
+                        Log.Info ("acpi: SCI armed line=" & Image (Natural (Grant.SCI.Vector)) & " pm1a="
+                                  & Hex (Block_Base (ACPI_FADT.PM1A_Event)) & " gpe0="
+                                  & Hex (Block_Base (ACPI_FADT.GPE0)) & "+"
+                                  & Image (Platform.Length_Of (Platform.GPE0_Block)));
+                        Log.Info ("acpi: acpi_mode=" & (if Enabled then "ON" else "OFF") & " acpi_mode_switch="
+                                  & (if Have_FADT and then FADT.SMI_Command /= 0 then "SMI" else "NONE")
+                                  & (if Has_Button then " fixed=[POWER_BUTTON]" else " fixed=[]"));
+                        Ready := True;
+                        Now_Phase := Serving;
+                    end if;
+
+                when Serving =>
+                    ACPI_Server.Events.Advance;
+
+                    declare
+                        Fixed : Ada.Strings.Unbounded.Unbounded_String;
+                    begin
+                        Drain_Events (Fixed);   --  Notify records from GPE and EC methods
+                    end;
+
+                    ACPI_Server.Events.Take_Rebuild (Rebuild);
+
+                    if Rebuild then
+                        ACPI_Server.Devices.Rebuild;
+                    end if;
+
+                    ACPI_Server.Devices.Advance (Finished);
+
+                    if Prepare_Kept then
+                        ACPI_Server.Sleep.Advance (Preparation);
+
+                        if Preparation /= ACPI_Server.Sleep.Preparing then
+                            Finish_Prepare (Preparation);
+                        end if;
+                    end if;
+            end case;
+
+            ACPI_Server.Routes.Advance;
+            X.Step (Fuel, Ran);
+            Platform.Poll;
+
+            --  A request.
+            M.Poll_Service_Request (From, Request, Found);
+
+            if Found then
+                Serve (Request, Answer, Answer_Now);
+
+                if Answer_Now then
+                    Ignore := M.reply (From, Answer);
+                end if;
+            elsif not Ran and then Now_Phase = Serving then
+                declare
+                    Clock_Now : constant Unsigned_64 := Platform.Read_Timer;
+                    Next      : constant Unsigned_64 := Unsigned_64'Min (X.Next_Wake, Platform.Next_Poll);
+                    Ticks_Per_Millisecond : constant := 10_000;
+                    Deadline  : constant Unsigned_64 :=
+                        (if Next = Unsigned_64'Last then M.Wait_Forever
+                         else CuBit.Monotonic.Milliseconds
+                              + Unsigned_64'Max (1, (if Next > Clock_Now then (Next - Clock_Now) / Ticks_Per_Millisecond
+                                                     else 0)));
+                    Activity  : constant M.Activity_Result := M.Wait_For_Activity_Until (Deadline);
+                    pragma Unreferenced (Activity);
+                begin
+                    null;
+                end;
+            end if;
+        end loop;
+    end Run;
+
+end ACPI_Server_Native;

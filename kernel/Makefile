@@ -2296,12 +2296,12 @@ $(eval $(call ccl_program,../userspace/apps/secondary-stack-check,secondary-stac
 firmware-check: isodir/boot/firmware-check.app
 $(eval $(call ccl_program,../userspace/apps/firmware-check,firmware-check.app,))
 
-# The one acpi.svc (userspace/services/acpi/native; ACPI-ONE-001): AML plus
-# the hardware it holds itself, and the observer metrics client, for
-# headless --test acpi-one-service.
+# The one acpi.svc (userspace/services/acpi/server/native, on the new AML
+# core; ACPI-ONE-001): AML plus the hardware it holds itself, and the
+# observer metrics client, for headless --test acpi-one-service.
 .PHONY : acpi-native acpi-metrics-check
 acpi-native: isodir/boot/acpi.svc
-$(eval $(call ccl_program,../userspace/services/acpi/native,acpi.svc,))
+$(eval $(call ccl_program,../userspace/services/acpi/server/native,acpi.svc,))
 
 acpi-metrics-check: isodir/boot/acpi-metrics-check.app
 $(eval $(call ccl_program,../userspace/apps/acpi-metrics-check,acpi-metrics-check.app,))

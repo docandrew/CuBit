@@ -48,4 +48,11 @@ is
     procedure Enter (Entered : out Boolean)
         with Global => (In_Out => (Sleep_State, Events.Event_State, ACPI_Server_Platform.Hardware));
 
+    --  The sleep types the last preparation read (SLP_TYPa, SLP_TYPb).
+    function Type_A_Of return AML.Word
+        with Global => (Input => Sleep_State);
+
+    function Type_B_Of return AML.Word
+        with Global => (Input => Sleep_State);
+
 end ACPI_Server.Sleep;

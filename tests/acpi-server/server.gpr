@@ -4,7 +4,7 @@ project Server is
     for Source_Dirs use
         (".", "../../userspace/services/acpi/server", "../../userspace/services/acpi/aml",
          "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec",
-         "../../userspace/services/acpi/backend", "../../shared/firmware");
+         "../../shared/firmware");
     for Source_Files use
         ("server_smoke.adb", "simulated_hardware.ads", "acpi_server_platform.ads", "acpi_server_platform.adb",
          "acpi_server_platform-devices.ads", "acpi_server_platform-ec_ports.ads",
