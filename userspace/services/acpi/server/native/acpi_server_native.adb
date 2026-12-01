@@ -18,6 +18,7 @@ with AML;
 with AML.Exceptions;
 with ACPI_FADT;
 with ACPI_FADT.Registers;
+with ACPI_EC_Boot_Table;
 with Firmware_Tables;
 with ACPI_Server;
 with ACPI_Server.Devices;
@@ -124,6 +125,41 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     Have_FADT  : Boolean := False;
     Table_Load : Natural := 0;
 
+    --  The ECDT (ACPI 6.5, 5.2.16): the boot EC's ports, usable before the
+    --  namespace is (an _INI may read the EC), as Linux's
+    --  acpi_ec_ecdt_probe. The DSDT's EC device, found by the startup walk,
+    --  sets its _CRS's ports after, and its _REG runs then. Only byte I/O
+    --  registers, both nonzero, are taken (the EC engine drives ports).
+    procedure Boot_EC (Length : Natural) is
+        System_IO : constant := 1;
+        Bytes     : Firmware_Tables.Bytes (1 .. Length);
+    begin
+        for I in Bytes'Range loop
+            Bytes (I) := Firmware_Tables.Byte (Table_Bytes (I));
+        end loop;
+
+        declare
+            use type ACPI_EC_Boot_Table.Register_Status;
+            use type ACPI_EC_Boot_Table.Decode_Status;
+            Checked : constant ACPI_EC_Boot_Table.Register_Status := ACPI_EC_Boot_Table.Check_Registers (Bytes);
+            Item    : constant ACPI_EC_Boot_Table.Description := ACPI_EC_Boot_Table.Decode (Bytes);
+        begin
+            if Checked /= ACPI_EC_Boot_Table.Byte_Registers_Described
+              or else Item.Status /= ACPI_EC_Boot_Table.Decoded
+            then
+                Log.Warning ("acpi: the ECDT is not used: " & Checked'Image);
+            elsif Item.Data.Space /= System_IO or else Item.Control.Space /= System_IO
+              or else Item.Data.Address = 0 or else Item.Control.Address = 0
+            then
+                Log.Warning ("acpi: the ECDT's EC is not at two I/O ports; not used");
+            else
+                Platform.Set_EC (AML.Word (Item.Data.Address), AML.Word (Item.Control.Address));
+                Log.Info ("acpi: boot EC from the ECDT data=" & Hex (Item.Data.Address) & " command="
+                          & Hex (Item.Control.Address));
+            end if;
+        end;
+    end Boot_EC;
+
     --  The DSDT first, then the SSDTs in the snapshot's order; and the FADT.
     procedure Load_Tables is
         Catalog : Snap.Catalog_Info;
@@ -144,18 +180,21 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
             return;
         end if;
 
-        for Pass in 1 .. 3 loop   --  1: FADT; 2: DSDT; 3: SSDTs
+        for Pass in 1 .. 3 loop   --  1: FADT, ECDT; 2: DSDT; 3: SSDTs
             for ID in 1 .. Snap.Table_ID (Catalog.Table_Count) loop
                 Snap.Describe (Startup.Tables, ID, Item, Status);
 
                 if Status = Snap.Ok
-                  and then ((Pass = 1 and then Signature = "FACP") or else (Pass = 2 and then Signature = "DSDT")
+                  and then ((Pass = 1 and then Signature in "FACP" | "ECDT")
+                            or else (Pass = 2 and then Signature = "DSDT")
                             or else (Pass = 3 and then Signature = "SSDT"))
                 then
                     Read_Table (ID, Natural (Item.Extent), Done);
 
                     if not Done then
                         Log.Warning ("acpi: table " & Signature & " could not be read");
+                    elsif Signature = "ECDT" then
+                        Boot_EC (Natural (Item.Extent));
                     elsif Pass = 1 then
                         declare
                             Bytes  : Firmware_Tables.Bytes (1 .. Natural (Item.Extent));
@@ -363,14 +402,16 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
             Words (PE.Reply_Request_Word) := Id;
 
             if Request.authorityTag /= PE.Authority_Tag then
-                Words (1) := (if Label = PE.Prepare_To_Sleep then Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Not_Approved))
-                              else Unsigned_64 (PE.Enter_Status'Enum_Rep (PE.Enter_Not_Approved)));
+                Words (1) :=
+                    (if Label = PE.Prepare_To_Sleep then Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Not_Approved))
+                     else Unsigned_64 (PE.Enter_Status'Enum_Rep (PE.Enter_Not_Approved)));
             elsif Id = 0 or else Natural (Request.tag.length) /= PE.Sleep_Request_Words
               or else Request.words (PE.State_Word) /= Unsigned_64 (PE.Sleep_State'Enum_Rep (PE.S5))
               or else Request.words (PE.Confirm_Word) /= PE.Sleep_Confirmation
             then
-                Words (1) := (if Label = PE.Prepare_To_Sleep then Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Malformed))
-                              else Unsigned_64 (PE.Enter_Status'Enum_Rep (PE.Enter_Malformed)));
+                Words (1) :=
+                    (if Label = PE.Prepare_To_Sleep then Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Malformed))
+                     else Unsigned_64 (PE.Enter_Status'Enum_Rep (PE.Enter_Malformed)));
             elsif Label = PE.Prepare_To_Sleep and then not Ready then
                 Words (1) := Unsigned_64 (PE.Prepare_Status'Enum_Rep (PE.Not_Ready));
             elsif Label = PE.Prepare_To_Sleep then

@@ -5,8 +5,8 @@
     # runtime it calls are not yet, so checks stay on until they are.
     checks => Checks.Enabled
     main => (Main.File "acpi_server_main.adb")
-    sources => ["userspace/services/acpi/server/native"
-                "userspace/services/acpi/server"
+    # This directory is the component's own, so its units are in already.
+    sources => ["userspace/services/acpi/server"
                 "userspace/services/acpi/aml"
                 "userspace/services/acpi/ec"
                 "userspace/services/acpi/lib"
