@@ -30,8 +30,8 @@ with ACPI_Server_Platform.EC_Ports;
 package body ACPI_Server_Platform
     with SPARK_Mode,
          Refined_State =>
-             (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Fixed, Blocks, Devices.State,
-                           EC_Ports.Pair))
+             (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Query_Holds, EC_Locked, Fixed,
+                           Blocks, Devices.State, EC_Ports.Pair))
 is
 
     use type AML.Word;
@@ -123,6 +123,11 @@ is
     type Lock_Stage is (Free, Holding, Waiting, Uncertain);
 
     Lock : Lock_Stage := Free;
+
+    --  The EC needs the Global Lock (its _GLK), and the service's own query
+    --  transaction holds it now (else AML's \_GL holding is the one, if any).
+    EC_Locked   : Boolean := False;
+    Query_Holds : Boolean := False;
 
     --  The FACS's Global Lock word's address (0: no FACS), and the SMI
     --  command that enables ACPI mode.
@@ -671,11 +676,13 @@ is
     end Write_Region;
 
     procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome)
-        with Refined_Global => (In_Out => (Lock, Devices.State), Input => (Fixed, Blocks))
+        with Refined_Global => (In_Out => (Lock, Devices.State), Input => (Fixed, Blocks, Query_Holds))
     is
     begin
         if Fixed.Lock_Word = 0 then
             Outcome := AML.Refused;
+        elsif Take and then Query_Holds then
+            Outcome := AML.Busy;   --  the service's EC query holds it; free again when it ends
         elsif Take then
             Take_Lock (Outcome);
         else
@@ -818,13 +825,48 @@ is
          else AML.Word'Last)
         with Refined_Global => (Input => Controller);
 
+    procedure Set_EC_Lock
+        with Refined_Global => (Output => EC_Locked)
+    is
+    begin
+        EC_Locked := True;
+    end Set_EC_Lock;
+
     procedure Query_EC (Query : out AML.Byte; Outcome : out AML.Region_Outcome)
-        with Refined_Global => (In_Out => (EC_Request, Controller, Devices.State), Input => EC_Ports.Pair)
+        with Refined_Global => (In_Out => (EC_Request, Controller, Devices.State, Lock, Query_Holds),
+                                Input  => (EC_Ports.Pair, EC_Locked, Fixed, Blocks))
     is
         Datum : AML.Word := 0;
+        Taken : AML.Region_Outcome;
     begin
+        Query := 0;
+
+        --  The Global Lock first, if the EC needs it and no FACS is missing
+        --  (then, as ACPICA's AcpiEvAcquireGlobalLock, there is none to
+        --  take): AML holding \_GL, the query waits until it lets go.
+        if EC_Locked and then Fixed.Lock_Word /= 0 and then not Query_Holds then
+            if Lock = Holding then
+                Outcome := AML.Busy;
+                return;
+            end if;
+
+            Take_Lock (Taken);
+
+            if Taken /= AML.Done then
+                Outcome := AML.Busy;
+                return;
+            end if;
+
+            Query_Holds := True;
+        end if;
+
         Access_EC (AML.No_Execution, False, True, 0, Widths.Byte_Access, Datum, Outcome);
         Query := AML.Byte (Datum mod 2 ** 8);
+
+        if Query_Holds and then Outcome /= AML.Busy then
+            Give_Lock;
+            Query_Holds := False;
+        end if;
     end Query_EC;
 
     procedure Firmware_Released

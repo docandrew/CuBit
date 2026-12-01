@@ -131,6 +131,12 @@ is
     procedure Set_EC (Data_Port : AML.Word; Command_Port : AML.Word)
         with Global => (In_Out => Hardware);
 
+    --  The EC device's _GLK is nonzero: each EC transaction holds the
+    --  Global Lock (ACPI 6.5, 6.5.9): AML's field accesses through the
+    --  machine's locked space, the service's own queries (Query_EC) here.
+    procedure Set_EC_Lock
+        with Global => (In_Out => Hardware);
+
     --  Moves what is under way on as far as it can go now (an EC
     --  transaction, a step at a time); Next_Poll says when it next can (in
     --  Timer units; Word'Last: nothing under way).
@@ -142,7 +148,8 @@ is
 
     --  Asks the EC which event it has (QR_EC, ACPI 6.5, 12.3.5): Done with
     --  Query (0: none); Busy while a transaction is under way (ask again
-    --  after Poll); Refused with no EC, or when it failed.
+    --  after Poll), or, the EC needing the Global Lock (Set_EC_Lock), while
+    --  AML or firmware holds it; Refused with no EC, or when it failed.
     procedure Query_EC (Query : out AML.Byte; Outcome : out AML.Region_Outcome)
         with Global => (In_Out => Hardware);
 

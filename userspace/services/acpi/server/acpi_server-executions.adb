@@ -98,6 +98,11 @@ is
         Machine.Install_Table (Data, Table, Handle, Result);
     end Add_Table;
 
+    procedure Set_Locked_Space (Space : AML.Word) is
+    begin
+        Machine.Set_Locked_Space (Data, Space);
+    end Set_Locked_Space;
+
     procedure Set_Initialized is
     begin
         Machine.Set_Initialized (Data);

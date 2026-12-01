@@ -116,6 +116,7 @@ procedure Server_Smoke is
                 Firmware_Releases := Firmware_Releases + 1;
 
                 if Wanted then
+                    Ada.Text_IO.Put_Line ("firmware: lets the lock go to its waiter");
                     ACPI_Server_Platform.Firmware_Released;
                 end if;
             end;
@@ -196,17 +197,19 @@ procedure Server_Smoke is
         Idle        : Natural := 0;
         Ran         : Boolean;
     begin
+        --  Firmware runs alongside: until it lets the FACS lock go, the
+        --  service may be waiting for it, so no turn counts as quiet.
         while Idle < Quiet_Turns loop
+            Firmware_Turn;
             ACPI_Server.Events.Advance;
             X.Step (Fuel, Ran);
 
-            if Ran then
-                Idle := 0;
-            else
-                Idle := Idle + 1;
+            if not Ran then
                 ACPI_Server_Platform.Poll;
                 ACPI_Server.Routes.Advance;
             end if;
+
+            Idle := (if Ran or else Simulated_Hardware.Firmware_Lock_Turns > 0 then 0 else Idle + 1);
         end loop;
     end Settle_All;
 

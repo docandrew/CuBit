@@ -15,7 +15,7 @@ package body ACPI_Server.Startup
          Refined_State => (Startup_State => (Tables, Table_Count, Next_Table, Now, Cursor, Cursor_Generation,
                                              Device_Step, Waiting, Waiting_For, Sta_Known, Sta_Flags, Has_Ini,
                                              EC_Device, EC_Id_Asked, EC_Id_Match, EC_Ports_Set,
-                                             EC_Crs_Asked))
+                                             EC_Crs_Asked, EC_Glk_Asked, EC_Glk_Set))
 is
 
     use type AML.Value_Kind;
@@ -35,6 +35,7 @@ is
     Bus_Name : constant AML.Name_Segment := Segment_Of ("_SB_");
     Hid_Name : constant AML.Name_Segment := Segment_Of ("_HID");
     Crs_Name : constant AML.Name_Segment := Segment_Of ("_CRS");
+    Glk_Name : constant AML.Name_Segment := Segment_Of ("_GLK");
 
     --  The Embedded Controller's ID (ACPI 6.5, 12.11): PNP0C09, as text and
     --  as an EISA ID ("PNP" in 15 bits, then the hex digits, little-endian).
@@ -69,8 +70,8 @@ is
     Table_Count : Table_Count_Type := 0;
     Next_Table  : Positive range 1 .. Max_Tables + 1 := 1;
 
-    type Phase is (Loading, Marking, Root_Init, Bus_Init, Regions, Devices, EC_Find, EC_Resources, EC_Regions,
-                   EC_Orphan, Walked);
+    type Phase is (Loading, Marking, Root_Init, Bus_Init, Regions, Devices, EC_Find, EC_Resources, EC_Lock,
+                   EC_Regions, EC_Orphan, Walked);
 
     Now : Phase := Loading;
 
@@ -85,7 +86,7 @@ is
     Device_Step : Step_Kind := Visit;
 
     --  The execution the walk waits for, and what it runs.
-    type Purpose is (Nothing, Table_Load, Init, Region_Connect, Status_Read, EC_Id, EC_Ports);
+    type Purpose is (Nothing, Table_Load, Init, Region_Connect, Status_Read, EC_Id, EC_Ports, EC_Glk);
 
     Waiting     : Executions.Slot_Index := Executions.No_Slot;
     Waiting_For : Purpose := Nothing;
@@ -106,6 +107,10 @@ is
     EC_Id_Match  : Boolean := False;
     EC_Ports_Set : Boolean := False;
     EC_Crs_Asked : Boolean := False;
+
+    --  The EC's _GLK: asked, and nonzero (its transactions hold \_GL).
+    EC_Glk_Asked : Boolean := False;
+    EC_Glk_Set   : Boolean := False;
 
     function Live (Node : Core.Node_Index) return Boolean renames Walks.Live;
     function Is_Device (Node : Core.Node_Index) return Boolean renames Walks.Is_Device;
@@ -445,8 +450,8 @@ is
 
     --  The EC's ports from its _CRS (unless the ECDT gave them).
     procedure EC_Resources_Next (Started : out Boolean)
-        with Global => (In_Out => (Executions.Execution_State, Waiting, Waiting_For, Now, Cursor, Cursor_Generation,
-                                   EC_Crs_Asked, ACPI_Server_Platform.Hardware),
+        with Global => (In_Out => (Executions.Execution_State, Waiting, Waiting_For, Now, EC_Crs_Asked,
+                                   ACPI_Server_Platform.Hardware),
                         Input  => (Executions.Data, EC_Device, EC_Ports_Set)),
              Pre    => Executions.Consistent,
              Post   => Executions.Consistent
@@ -456,8 +461,7 @@ is
         Started := False;
 
         if EC_Ports_Set then
-            Move_To (EC_Device);
-            Now := EC_Regions;
+            Now := EC_Lock;
         elsif EC_Crs_Asked or else not Live (Crs) then
             ACPI_Server_Platform.Log ("ACPI: the EC's _CRS names no data and command ports; no EC");
             Now := Walked;
@@ -466,6 +470,36 @@ is
             EC_Crs_Asked := Started;
         end if;
     end EC_Resources_Next;
+
+    --  The EC's _GLK (ACPI 6.5, 6.5.9), before any EC region connects: a
+    --  nonzero one makes every EC transaction hold the Global Lock, AML's
+    --  (the machine's locked space) and the service's queries alike, as
+    --  Linux's EC driver (ec_parse_device, acpi_ec_transaction).
+    procedure EC_Lock_Next (Started : out Boolean)
+        with Global => (In_Out => (Executions.Execution_State, Executions.Data, Waiting, Waiting_For, Now, Cursor,
+                                   Cursor_Generation, EC_Glk_Asked, ACPI_Server_Platform.Hardware),
+                        Input  => (EC_Device, EC_Glk_Set)),
+             Pre    => Executions.Consistent,
+             Post   => Executions.Consistent
+    is
+        Glk : constant Core.Node_Index := Child (EC_Device, Glk_Name);
+    begin
+        Started := False;
+
+        if EC_Glk_Asked or else not Live (Glk) then
+            if EC_Glk_Set then
+                Executions.Set_Locked_Space (EC_Space);
+                ACPI_Server_Platform.Set_EC_Lock;
+                ACPI_Server_Platform.Log ("ACPI: the EC's _GLK asks for the Global Lock");
+            end if;
+
+            Move_To (EC_Device);
+            Now := EC_Regions;
+        else
+            Start (Glk, No_Args, 0, EC_Glk, Started);
+            EC_Glk_Asked := Started;
+        end if;
+    end EC_Lock_Next;
 
     --  The next EC region below the EC device: its _REG.
     procedure EC_Regions_Next (Started : out Boolean)
@@ -630,7 +664,8 @@ is
     procedure Collect (Result : Core.Value; Outcome : Executions.Status)
         with Global => (Input  => (Waiting_For, Executions.Data),
                         Output => (Sta_Known, Sta_Flags),
-                        In_Out => (ACPI_Server_Platform.Hardware, EC_Id_Asked, EC_Id_Match, EC_Ports_Set)),
+                        In_Out => (ACPI_Server_Platform.Hardware, EC_Id_Asked, EC_Id_Match, EC_Ports_Set,
+                                   EC_Glk_Set)),
              Pre    => Machine.Data_Valid (Executions.Data)
     is
         Data_Port    : AML.Word;
@@ -644,6 +679,9 @@ is
             EC_Id_Asked := True;
             EC_Id_Match :=
                 Outcome = AML.Exceptions.Ok and then Machine.Has_Id (Executions.Data, Result, EC_Eisa, EC_Text);
+        elsif Waiting_For = EC_Glk then
+            EC_Glk_Set :=
+                Outcome = AML.Exceptions.Ok and then Result.Kind = AML.Integer_Kind and then Result.Number /= 0;
         elsif Waiting_For = EC_Ports and then Outcome = AML.Exceptions.Ok then
             Read_EC_Ports (Result, Data_Port, Command_Port, Found);
 
@@ -665,6 +703,8 @@ is
                     null;   --  a _HID that cannot be evaluated names no EC
                 when EC_Ports =>
                     ACPI_Server_Platform.Log ("ACPI: the EC's _CRS failed: " & AML.Exceptions.Name (Outcome));
+                when EC_Glk =>
+                    ACPI_Server_Platform.Log ("ACPI: the EC's _GLK failed: " & AML.Exceptions.Name (Outcome));
                 when Status_Read | Nothing =>
                     null;
             end case;
@@ -736,6 +776,8 @@ is
                     EC_Find_Next (Started);
                 when EC_Resources =>
                     EC_Resources_Next (Started);
+                when EC_Lock =>
+                    EC_Lock_Next (Started);
                 when EC_Regions =>
                     EC_Regions_Next (Started);
                 when EC_Orphan =>

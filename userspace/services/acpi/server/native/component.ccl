@@ -15,8 +15,3 @@
                 "shared/firmware"
                 "shared/acpi"]
     link_extra => [(Link_Argument.Text "-Wl,-z,stack-size=67108864")])))
-(type ACPI_Profile (enum Neutral Known_Windows))
-(type CMOS_Profile (enum No_CMOS PC_AT_64 Intel_128 Intel_256))
-(type ACPI_Firmware_Profile (record (kind ACPI_Profile)
-  (cmos_profile CMOS_Profile CMOS_Profile.No_CMOS)
-  (cmos_known Boolean false) (cmos_nmi_disabled Boolean false)))

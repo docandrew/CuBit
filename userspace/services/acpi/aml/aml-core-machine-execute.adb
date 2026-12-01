@@ -911,10 +911,6 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     Object   : Object_Index;
     Produces : Boolean := True;   --  whether the operator yields a value
 
-    --  An OperationRegion just declared in a method: its scope and space
-    --  (for its _REG); No_Node when none was.
-    Region_Scope : Node_Index := No_Node;
-    Region_Space : Byte := 0;
     Else_Extent : Code_Span;
     --  Integer arithmetic and bitwise operators; Divide stores remainder and quotient.
     procedure Do_Arithmetic (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
@@ -1441,7 +1437,14 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     end Do_Sync_Object;
 
     --  OperationRegion (Name, Space, Offset, Length).
-    procedure Do_Region (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
+    --  OperationRegion; Scope and Space: a region declared in a method, its
+    --  scope and space (for its _REG), else Scope is No_Node.
+    procedure Do_Region
+        (Op    : Opcode;
+         D     : in out Data_State;
+         Slots : in out Slot_Stack;
+         Scope : out Node_Index;
+         Space : out Byte)
         with Pre  => Data_Valid (D) and then Op in Region_Op,
              Post => Data_Valid (D)
     is
@@ -1450,6 +1453,9 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         Right : Word;
         Path  : Text.Name_Path;
     begin
+        Scope := No_Node;
+        Space := 0;
+
         --  OperationRegion (Name, Space, Offset, Length).
         Path_Of (D, Ctx, Ops (1), Path, Result);
         Take_Op (3, A);
@@ -1462,8 +1468,8 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
             Declare_Region
                 (D, Slots (Ctx.Frame), Site, Byte (Ops (2).Number and 16#FF#),
                  Left, Right, Result);
-            Region_Scope := (if Site.In_Method then Site.Parent else No_Node);
-            Region_Space := Byte (Ops (2).Number and 16#FF#);
+            Scope := (if Site.In_Method then Site.Parent else No_Node);
+            Space := Byte (Ops (2).Number and 16#FF#);
         end if;
 
         Produces := False;
@@ -2054,9 +2060,6 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
             when External_Op =>
                 Produces := False;
 
-            when Region_Op =>
-                Do_Region (Op, D, Slots);
-
             when Data_Region_Op =>
                 Do_Data_Region (Op, D, Slots);
 
@@ -2209,43 +2212,47 @@ begin
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Region_Op =>
-            Region_Scope := No_Node;
-            Run_Data_Operator (Op, D, C.Slots);
-            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
+            declare
+                Region_Scope : Node_Index;
+                Region_Space : Byte;
+            begin
+                Do_Region (Op, D, C.Slots, Region_Scope, Region_Space);
+                pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
-            --  A region a method creates once the namespace is initialized:
-            --  its scope's _REG (Space, connect) runs now, the operator
-            --  becoming its invocation in place (ACPICA's AcpiEvInitializeRegion
-            --  and AcpiEvExecuteRegMethod).
-            if Result = Ok and then D.Initialized and then Region_Scope /= No_Node
-              and then Has_Handler (Region_Space)
-            then
-                declare
-                    Reg_Segment : constant Name_Segment := 16#4745_525F#;   --  "_REG"
-                    Reg_Args    : constant := 2;
-                    Connect     : constant := 1;
-                    Reg  : constant Node_Index := Names.Child (D.Space, Region_Scope, Reg_Segment);
-                    Held : constant Value := (if Reg = No_Node then Uninitialized_Value
-                                              else Names.Value_Of (D.Space, Reg));
-                begin
-                    if Held.Kind = Method_Kind and then Held.Object /= No_Object
-                      and then (D.Objects.Records (Held.Object).A and Method_Arg_Mask) = Reg_Args
-                    then
-                        Replace_Top
-                            (C.Pending, C.Started, C.Pending_Top,
-                             (Kind      => Invocation,
-                              Method    => Reg,
-                              Needed    => Reg_Args,
-                              Collected => Reg_Args,
-                              Operands  => [1      => Integer_Value (Word (Region_Space)),
-                                            2      => Integer_Value (Connect),
-                                            others => Uninitialized_Value],
-                              others    => <>));
-                        pragma Assert (Valid (D, C));   --  proof step
-                        return;
-                    end if;
-                end;
-            end if;
+                --  A region a method creates once the namespace is initialized:
+                --  its scope's _REG (Space, connect) runs now, the operator
+                --  becoming its invocation in place (ACPICA's AcpiEvInitializeRegion
+                --  and AcpiEvExecuteRegMethod).
+                if Result = Ok and then D.Initialized and then Region_Scope /= No_Node
+                  and then Has_Handler (Region_Space)
+                then
+                    declare
+                        Reg_Segment : constant Name_Segment := 16#4745_525F#;   --  "_REG"
+                        Reg_Args    : constant := 2;
+                        Connect     : constant := 1;
+                        Reg  : constant Node_Index := Names.Child (D.Space, Region_Scope, Reg_Segment);
+                        Held : constant Value := (if Reg = No_Node then Uninitialized_Value
+                                                  else Names.Value_Of (D.Space, Reg));
+                    begin
+                        if Held.Kind = Method_Kind and then Held.Object /= No_Object
+                          and then (D.Objects.Records (Held.Object).A and Method_Arg_Mask) = Reg_Args
+                        then
+                            Replace_Top
+                                (C.Pending, C.Started, C.Pending_Top,
+                                 (Kind      => Invocation,
+                                  Method    => Reg,
+                                  Needed    => Reg_Args,
+                                  Collected => Reg_Args,
+                                  Operands  => [1      => Integer_Value (Word (Region_Space)),
+                                                2      => Integer_Value (Connect),
+                                                others => Uninitialized_Value],
+                                  others    => <>));
+                            pragma Assert (Valid (D, C));   --  proof step
+                            return;
+                        end if;
+                    end;
+                end if;
+            end;
 
         when Object_Type_Op =>
             declare

@@ -306,6 +306,10 @@ package AML.Core.Machine with SPARK_Mode is
 
     subtype Loop_Seconds is Word range 1 .. 16#FFFF#;
 
+    --  No address space: an OperationRegion node's space ID is one byte, so
+    --  this is none (Region_Space_Of of any other node; Set_Locked_Space).
+    No_Space : constant Word := 16#100#;
+
     --  The machine's data: objects, names, loaded code, and the settings
     --  every value operation needs. Value, field and store operations take
     --  only this part, so they cannot disturb execution state, and callers
@@ -321,6 +325,7 @@ package AML.Core.Machine with SPARK_Mode is
         Loop_Ticks : Word := Default_Loop_Seconds * Ticks_Per_Second;   --  a While's longest run
         Handle_Errors : Boolean := False;         --  route exceptions through \_ERR (hosted tests)
         Initialized   : Boolean := False;         --  the namespace is initialized (Set_Initialized)
+        Locked_Space  : Word    := No_Space;      --  a space whose accesses hold \_GL (Set_Locked_Space)
         Running    : Execution_Index := No_Execution;   --  the execution Run is running
         Logs       : Access_Logs;                 --  each execution's field access in progress
         Step_Accesses : Natural := 0;             --  field accesses the running step has completed
@@ -525,6 +530,13 @@ package AML.Core.Machine with SPARK_Mode is
     procedure Enable_Error_Method (D : in out Data_State)
         with Pre => Data_Valid (D), Post => Data_Valid (D);
 
+    --  Every field access in Space holds \_GL, as one with LockRule Lock does
+    --  (No_Space: none). The service sets it for the EC space when the EC
+    --  device's _GLK is nonzero (ACPI 6.5, 6.5.9), as Linux's EC driver
+    --  takes the Global Lock around each transaction.
+    procedure Set_Locked_Space (D : in out Data_State; Space : Word)
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
+
     --  The namespace is initialized (the service's startup walk ran; ACPICA's
     --  AcpiGbl_NamespaceInitialized): from now on an OperationRegion a method
     --  creates has its _REG (Space, connect) run there and then.
@@ -634,8 +646,6 @@ package AML.Core.Machine with SPARK_Mode is
         (if Names.Is_Live (D.Space, Node) then Names.Value_Of (D.Space, Node).Kind else Uninitialized);
 
     --  An OperationRegion node's address space ID (No_Space for any other).
-    No_Space : constant Word := 16#100#;
-
     function Region_Space_Of (D : Data_State; Node : Node_Id) return Word
         with Pre => Data_Valid (D);
 

@@ -326,6 +326,7 @@ package body AML.Core.Machine with SPARK_Mode is
          Number   : out Word;
          Result   : in out Status;
          Explicit : Boolean := False)
+        with Pre => Data_Valid (D)   --  a contract: proved once, not inlined at each call
     is
         Bits_Per_Hex_Digit : constant := 4;
         Decimal_Base       : constant := 10;
@@ -4675,8 +4676,10 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if D.Objects.Records (Handle).Kind /= Table_Handle_Kind
           or else Word (Start) /= D.Objects.Records (Handle).B or else Word (Count) /= D.Objects.Records (Handle).C
-          or else Start = 0 or else Count <= Header_Bytes or else Count - 1 > Code_Bytes - Start
+          or else Start = 0 or else Count < Header_Bytes or else Count - 1 > Code_Bytes - Start
         then
+            --  A table is its header at least; one with no body (acpiexec's
+            --  own DSDT) loads, and runs nothing.
             Result := AML_Internal;
             return;
         elsif D.Objects.Records (Handle).N1 /= No_Node then
@@ -4866,6 +4869,11 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         C.Id := Id;
     end Set_Id;
+
+    procedure Set_Locked_Space (D : in out Data_State; Space : Word) is
+    begin
+        D.Locked_Space := Space;
+    end Set_Locked_Space;
 
     procedure Set_Initialized (D : in out Data_State) is
     begin

@@ -38,9 +38,11 @@ compile init_order
 compile routes
 compile ec_startup
 compile ec_orphan
+compile ec_glk
 compile devices
 compile events
 compile ec_events
+compile ec_events_glk
 compile sleep
 compile requests
 
@@ -81,7 +83,10 @@ lock_expected='loaded: AE_OK
 check "lock_and_pci, lock free" "$lock_expected
 firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0" \
     "$out/lock_and_pci.aml" '\TGLK' '\TGLF' '\TPCI'
-check "lock_and_pci, firmware holds the lock" "$lock_expected
+check "lock_and_pci, firmware holds the lock" "loaded: AE_OK
+firmware: lets the lock go to its waiter
+${lock_expected#loaded: AE_OK
+}
 firmware releases: 1, GBL_RLS signals: 0, lock word: 0, EC writes: 0" \
     --firmware-lock 50 "$out/lock_and_pci.aml" '\TGLK' '\TGLF' '\TPCI'
 
@@ -103,6 +108,22 @@ EC0 _REG 0x3
 loaded: AE_OK
 \TECR: AE_OK INTEGER_KIND 0x0000000000000042
 firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 1' --startup "$out/ec_startup.aml" '\TECR'
+# Firmware holds the FACS lock for longer than the startup takes: an EC
+# access that needs \_GL (the EC's _GLK) waits for firmware's release, one
+# that does not goes ahead.
+check "ec_startup: no _GLK, the EC goes ahead of firmware's lock" 'EC0 _INI ECON 0x0
+EC0 _REG 0x3
+loaded: AE_OK
+\TECR: AE_OK INTEGER_KIND 0x0000000000000042
+firmware releases: 0, GBL_RLS signals: 0, lock word: 2, EC writes: 1' --startup --firmware-lock 500 \
+    "$out/ec_startup.aml" '\TECR'
+check "ec_glk: _GLK, the EC waits for firmware's lock" 'EC0 _INI ECON 0x0
+EC0 _REG 0x3
+loaded: AE_OK
+firmware: lets the lock go to its waiter
+\TECR: AE_OK INTEGER_KIND 0x0000000000000042
+firmware releases: 1, GBL_RLS signals: 0, lock word: 0, EC writes: 1' --startup --firmware-lock 500 \
+    "$out/ec_glk.aml" '\TECR'
 check "ec_orphan: method _HID, Fixed IO, the EC device's own _REG" 'EC0 orphan _REG 0x3
 loaded: AE_OK
 \TECR: AE_OK INTEGER_KIND 0x0000000000000024
@@ -157,6 +178,25 @@ if [ "$ec_events_got" = "$ec_events_expected" ]; then
     echo "PASS ec_events: the EC's GPE, QR_EC until none, each _Qxx"
 else
     echo "FAIL ec_events"; diff <(echo "$ec_events_expected") <(echo "$ec_events_got") | sed 's/^/    /'; fail=1
+fi
+
+# The same with _GLK, firmware holding the FACS lock a while: the queries
+# wait for it, then run as before; the lock ends free.
+ec_glk_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+             timeout 60 "$here/bin/server_smoke" --firmware-lock 500 --startup --events --ec-events \
+                 "$out/ec_events_glk.aml" 2>&1 | grep -E '^(enabled|Q|event|ec:|firmware)')
+ec_glk_expected="enabled: 16
+firmware: lets the lock go to its waiter
+Q20
+Q31
+event POWER_BUTTON 0x0000000000000000
+event NOTIFY BAT0 0x0000000000000081
+ec: queries left 0, gpe 16 enabled TRUE, gpe 16 status 0x0000000000000000
+firmware releases: 1, GBL_RLS signals: 0, lock word: 0, EC writes: 0"
+if [ "$ec_glk_got" = "$ec_glk_expected" ]; then
+    echo "PASS ec_events_glk: with _GLK the queries wait for firmware's lock"
+else
+    echo "FAIL ec_events_glk"; diff <(echo "$ec_glk_expected") <(echo "$ec_glk_got") | sed 's/^/    /'; fail=1
 fi
 
 sleep_check() {   # state expected

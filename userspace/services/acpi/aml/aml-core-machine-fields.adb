@@ -664,8 +664,20 @@ package body Fields is
     function Locks (D : Data_State; Unit : Object_Index) return Boolean is
         (Unit /= No_Object and then (D.Objects.Records (Unit).C and Lock_Rule) /= 0);
 
+    --  A field whose region is in the space whose accesses hold \_GL.
+    function In_Locked_Space (D : Data_State; Unit : Object_Index) return Boolean is
+        (D.Locked_Space /= No_Space and then Unit /= No_Object
+         and then Form_Of (D.Objects.Records (Unit).C) /= Index_Field
+         and then Link_1 (D, Unit) /= No_Node
+         and then Region_Space_Of (D, Link_1 (D, Unit)) = D.Locked_Space)
+        with Pre => Data_Valid (D);
+
     function Wants_Lock (D : Data_State; Field : Object_Id) return Boolean is
         (Locks (D, Field)
+         or else In_Locked_Space (D, Field)
+         or else (Form_Of (D.Objects.Records (Field).C) = Index_Field
+                  and then (In_Locked_Space (D, Unit_Of (D, Link_1 (D, Field)))
+                            or else In_Locked_Space (D, Unit_Of (D, Link_2 (D, Field)))))
          or else (Form_Of (D.Objects.Records (Field).C) = Index_Field
                   and then (Locks (D, Unit_Of (D, Link_1 (D, Field)))
                             or else Locks (D, Unit_Of (D, Link_2 (D, Field)))))

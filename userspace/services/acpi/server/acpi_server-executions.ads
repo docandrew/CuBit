@@ -75,6 +75,10 @@ is
         with Pre  => Consistent and then Table'First = 1 and then Table'Length <= Code_Bytes,
              Post => Consistent;
 
+    --  Every field access in Space holds \_GL (the EC's _GLK).
+    procedure Set_Locked_Space (Space : AML.Word)
+        with Pre => Consistent, Post => Consistent;
+
     --  The tables are loaded (ACPICA's AcpiGbl_NamespaceInitialized): an
     --  OperationRegion a method creates from now on has its _REG run.
     procedure Set_Initialized
