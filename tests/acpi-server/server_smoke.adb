@@ -10,7 +10,8 @@
 -- --ec: the EC is at ports 16#62#/16#66# (the simulated one); --slow N: it
 -- reports busy for N status reads after each byte; --firmware-lock N:
 -- firmware holds the FACS lock for N idle turns, then lets it go (GBL_STS
--- when it was wanted); every PCI route asked for is device 3 function 1;
+-- when it was wanted); PCI routes are found as the service finds them
+-- (ACPI_Server.Routes, over a simulated configuration space with a bridge);
 -- --together: every path is submitted first, then all run interleaved (as
 -- the service runs its executions), results in submission order;
 -- --startup: the table is loaded and the namespace initialized by the
@@ -26,6 +27,7 @@ with AML;
 with AML.Exceptions;
 with ACPI_Server;
 with ACPI_Server.Executions;
+with ACPI_Server.Routes;
 with ACPI_Server.Startup;
 with ACPI_Server_Platform;
 with Simulated_Hardware;
@@ -47,7 +49,6 @@ procedure Server_Smoke is
     Polls : Natural := 0;
 
     Firmware_Releases : Natural := 0;
-    Routes_Given      : Natural := 0;
 
     function Hex (Item : AML.Word) return String is
         Digits_Of : constant String := "0123456789ABCDEF";
@@ -91,19 +92,6 @@ procedure Server_Smoke is
         end if;
     end Firmware_Turn;
 
-    --  The service's side of a PCI route: here always device 3, function 1.
-    procedure Give_Routes is
-        Region : Natural;
-        Found  : Boolean;
-    begin
-        ACPI_Server_Platform.Wanted_Route (Region, Found);
-
-        if Found then
-            ACPI_Server_Platform.Set_Route (Region, (Segment => 0, Bus => 0, Device => 3, Func => 1));
-            Routes_Given := Routes_Given + 1;
-        end if;
-    end Give_Routes;
-
     --  Runs Item to its end and gives its result.
     procedure Run (Item : X.Request; Result : out Core.Value; Outcome : out X.Status) is
         Taken : X.Slot_Index;
@@ -124,7 +112,7 @@ procedure Server_Smoke is
                 ACPI_Server_Platform.Poll;
                 Polls := Polls + 1;
                 Firmware_Turn;
-                Give_Routes;
+                ACPI_Server.Routes.Advance;
             end if;
         end loop;
 
@@ -223,7 +211,7 @@ begin
                     ACPI_Server_Platform.Poll;
                     Polls := Polls + 1;
                     Firmware_Turn;
-                    Give_Routes;
+                    ACPI_Server.Routes.Advance;
                 end if;
             end loop;
 
@@ -257,7 +245,7 @@ begin
                     ACPI_Server_Platform.Poll;
                     Polls := Polls + 1;
                     Firmware_Turn;
-                    Give_Routes;
+                    ACPI_Server.Routes.Advance;
                 end if;
             end loop;
 
@@ -285,7 +273,7 @@ begin
     end loop;
     Ada.Text_IO.Put_Line ("polls:" & Polls'Image);
     Ada.Text_IO.Put_Line
-        ("firmware releases:" & Firmware_Releases'Image & ", routes given:" & Routes_Given'Image
+        ("firmware releases:" & Firmware_Releases'Image
          & ", GBL_RLS signals:" & Simulated_Hardware.Release_Signals'Image & ", lock word:"
          & Simulated_Hardware.Lock_Word'Image & ", EC writes:" & Simulated_Hardware.EC_Writes'Image);
 end Server_Smoke;

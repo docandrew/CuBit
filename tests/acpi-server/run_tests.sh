@@ -35,6 +35,7 @@ check() {   # label expected-file args...
 compile ec_fields -f   # forced: its WordAcc/QWordAcc EC fields break the spec on purpose
 compile lock_and_pci
 compile init_order
+compile routes
 
 ec_expected='loaded: AE_OK
 \TBYT: AE_OK INTEGER_KIND 0x0000000000005AA5
@@ -42,7 +43,7 @@ ec_expected='loaded: AE_OK
 \TQWD: AE_OK INTEGER_KIND 0x0102030405060708'
 for slow in 0 3 40; do
     check "ec_fields slow $slow" "$ec_expected
-firmware releases: 0, routes given: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 14" --ec --slow "$slow" "$out/ec_fields.aml" '\TBYT' '\TWRD' '\TQWD'
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 14" --ec --slow "$slow" "$out/ec_fields.aml" '\TBYT' '\TWRD' '\TQWD'
 done
 
 for slow in 0 5; do
@@ -50,7 +51,7 @@ for slow in 0 5; do
 \TCC1: AE_OK INTEGER_KIND 0x00000000000000C1
 \TCC2: AE_OK INTEGER_KIND 0x00000000000000C2
 \TCC3: AE_OK INTEGER_KIND 0x00000000000000C3
-firmware releases: 0, routes given: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 32' \
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 32' \
         --ec --slow "$slow" --together "$out/ec_fields.aml" '\TCC1' '\TCC2' '\TCC3'
 done
 
@@ -58,24 +59,37 @@ for slow in 0 5; do
     check "ec_fields same writes together, slow $slow" 'loaded: AE_OK
 \TSW1: AE_OK INTEGER_KIND 0x0000000000000051
 \TSW2: AE_OK INTEGER_KIND 0x0000000000000052
-firmware releases: 0, routes given: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 16' \
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 16' \
         --ec --slow "$slow" --together "$out/ec_fields.aml" '\TSW1' '\TSW2'
 done
 
 check "ec_fields without an EC" 'loaded: AE_OK
 \TBYT: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
-firmware releases: 0, routes given: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' "$out/ec_fields.aml" '\TBYT'
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' "$out/ec_fields.aml" '\TBYT'
 
 lock_expected='loaded: AE_OK
 \TGLK: AE_OK INTEGER_KIND 0x0000000000000000
 \TGLF: AE_OK INTEGER_KIND 0x0000000000000077
-\TPCI: AE_OK INTEGER_KIND 0x000000001C1B1A19'
+\TPCI: AE_OK INTEGER_KIND 0x0000000003010300'
 check "lock_and_pci, lock free" "$lock_expected
-firmware releases: 0, routes given: 1, GBL_RLS signals: 0, lock word: 0, EC writes: 0" \
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0" \
     "$out/lock_and_pci.aml" '\TGLK' '\TGLF' '\TPCI'
 check "lock_and_pci, firmware holds the lock" "$lock_expected
-firmware releases: 1, routes given: 1, GBL_RLS signals: 0, lock word: 0, EC writes: 0" \
+firmware releases: 1, GBL_RLS signals: 0, lock word: 0, EC writes: 0" \
     --firmware-lock 50 "$out/lock_and_pci.aml" '\TGLK' '\TGLF' '\TPCI'
+
+check "routes: root bridges, a bridge, no root bridge" 'loaded: AE_OK
+\TVD1: AE_OK INTEGER_KIND 0x0000000003030510
+\TVD2: AE_OK INTEGER_KIND 0x0000000003020020
+\TVD7: AE_OK INTEGER_KIND 0x0000000003000730
+\TVD8: AE_OK INTEGER_KIND 0x0000000003010840
+\TVD9: AE_OK INTEGER_KIND 0x0000000003000900
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' \
+    "$out/routes.aml" '\TVD1' '\TVD2' '\TVD7' '\TVD8' '\TVD9'
+check "routes: a method's region on a reused node" 'loaded: AE_OK
+\TLR1: AE_OK INTEGER_KIND 0x0000000003030510
+\TLR2: AE_OK INTEGER_KIND 0x0000000003000730
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' "$out/routes.aml" '\TLR1' '\TLR2'
 
 # Startup order. The oracle is acpiexec's own device initialization (its
 # Debug lines between "Initializing Device" and "Executed"), less _REG:

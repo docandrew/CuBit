@@ -35,8 +35,9 @@ is
     --  under way). Region is the OperationRegion's node (0 for none), Space
     --  its address space ID, Address the datum's.
     procedure Read_Region
-        (Who     : AML.Execution_Index;
-         Region  : Natural;
+        (Who        : AML.Execution_Index;
+         Region     : Natural;
+         Generation : AML.Word;
          Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
@@ -45,8 +46,9 @@ is
         with Global => (In_Out => Hardware);
 
     procedure Write_Region
-        (Who     : AML.Execution_Index;
-         Region  : Natural;
+        (Who        : AML.Execution_Index;
+         Region     : Natural;
+         Generation : AML.Word;
          Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
@@ -93,17 +95,28 @@ is
         Func    : Natural range 0 .. Max_Function := 0;
     end record;
 
-    --  A PCI_Config region whose route an access is waiting for (Found
-    --  False: none). The service evaluates it, then Set_Route or
-    --  Refuse_Route; until then accesses to it are Busy.
-    procedure Wanted_Route (Region : out Natural; Found : out Boolean)
+    --  A PCI_Config region (its node and the node's generation) whose
+    --  route an access is waiting for (Found False: none). The service
+    --  evaluates it, then Set_Route or Refuse_Route; until then accesses to
+    --  it are Busy.
+    procedure Wanted_Route (Region : out Natural; Generation : out AML.Word; Found : out Boolean)
         with Global => (Input => Hardware);
 
-    procedure Set_Route (Region : Natural; Route : PCI_Route)
+    procedure Set_Route (Region : Natural; Generation : AML.Word; Route : PCI_Route)
         with Global => (In_Out => Hardware);
 
     --  The route cannot be known: accesses to the region are Refused.
-    procedure Refuse_Route (Region : Natural)
+    procedure Refuse_Route (Region : Natural; Generation : AML.Word)
+        with Global => (In_Out => Hardware);
+
+    --  A byte of a function's configuration space, for the service's own
+    --  reads (a bridge's header type and bus numbers): Done False if it
+    --  cannot be read.
+    procedure Read_Config_Byte
+        (Route  : PCI_Route;
+         Offset : Natural;
+         Datum  : out AML.Byte;
+         Done   : out Boolean)
         with Global => (In_Out => Hardware);
 
     --  The Embedded Controller's two ports (its _CRS, or the ECDT): EC

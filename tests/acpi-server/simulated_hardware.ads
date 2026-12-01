@@ -31,8 +31,35 @@ package Simulated_Hardware is
     --  Idle turns firmware keeps the FACS lock for (0: it does not hold it).
     Firmware_Lock_Turns : Natural := 0;
 
-    --  A function's configuration byte (the simulation's, read only).
-    function Config_Byte (Device : Natural; Func : Natural; Offset : Natural) return AML.Byte is
-        (AML.Byte ((Device * 8 + Func + Offset) mod 256));
+    --  The PCI-to-PCI bridges: their place, and the bus below them.
+    type Bridge is record
+        Bus, Device, Func : Natural;
+        Secondary         : Natural;
+    end record;
+
+    Bridges : constant array (1 .. 1) of Bridge := [1 => (Bus => 16#10#, Device => 28, Func => 0, Secondary => 16#20#)];
+
+    Header_Type_Offset   : constant := 16#0E#;
+    Primary_Bus_Offset   : constant := 16#18#;
+    Secondary_Bus_Offset : constant := 16#19#;
+    PCI_Bridge_Header    : constant := 1;
+
+    --  A function's configuration byte (the simulation's, read only): a
+    --  bridge's header type and buses; else, by the offset's place in its
+    --  DWORD, the bus, device, function, and offset: a DWORD read at 0 shows
+    --  which function the route reached.
+    function Config_Byte (Bus : Natural; Device : Natural; Func : Natural; Offset : Natural) return AML.Byte is
+        (if (for some B of Bridges => B.Bus = Bus and then B.Device = Device and then B.Func = Func)
+           and then Offset in Header_Type_Offset | Primary_Bus_Offset | Secondary_Bus_Offset
+         then (case Offset is
+                   when Header_Type_Offset => PCI_Bridge_Header,
+                   when Primary_Bus_Offset => AML.Byte (Bus),
+                   when others => AML.Byte (Bridges (1).Secondary))
+         elsif Offset = Header_Type_Offset then 0
+         else (case Offset mod 4 is
+                   when 0 => AML.Byte (Bus mod 256),
+                   when 1 => AML.Byte (Device mod 256),
+                   when 2 => AML.Byte (Func mod 256),
+                   when others => AML.Byte (Offset mod 256)));
 
 end Simulated_Hardware;

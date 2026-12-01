@@ -29,7 +29,8 @@ with ACPI_Server_Platform.EC_Ports;
 
 package body ACPI_Server_Platform
     with SPARK_Mode,
-         Refined_State => (Hardware => (Routes, EC_Request, Controller, Lock, Devices.State, EC_Ports.Pair))
+         Refined_State =>
+             (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Devices.State, EC_Ports.Pair))
 is
 
     use type AML.Word;
@@ -62,6 +63,9 @@ is
     --  The state (all of it here, before any body).
     ---------------------------------------------------------------------------
 
+    --  PCI routes, by region (node and generation): a fixed table searched
+    --  whole, its entries taken in turn when full (a route let go is asked
+    --  for again; one asked for is never let go).
     Route_Slots : constant := 512;
 
     subtype Route_Slot is Natural range 0 .. Route_Slots - 1;
@@ -69,14 +73,16 @@ is
     type Route_State is (Empty, Wanted, Known, Unknowable);
 
     type Route_Entry is record
-        Region : Natural := 0;
-        State  : Route_State := Empty;
-        Route  : PCI_Route;
+        Region     : Natural := 0;
+        Generation : AML.Word := 0;
+        State      : Route_State := Empty;
+        Route      : PCI_Route;
     end record;
 
     type Route_Table is array (Route_Slot) of Route_Entry;
 
-    Routes : Route_Table;
+    Routes      : Route_Table;
+    Next_Victim : Route_Slot := 0;
 
     Controller : EC_Engine.Engine;
 
@@ -117,34 +123,51 @@ is
     Lock : Lock_Stage := Free;
 
     ---------------------------------------------------------------------------
-    --  PCI routes, by region node: open addressing, a fixed table.
+    --  PCI routes.
     ---------------------------------------------------------------------------
 
-    --  The slot holding Region, or the empty slot it would take (Found
-    --  False, Slot meaningful only when Room).
-    procedure Find_Route (Region : Natural; Slot : out Route_Slot; Found : out Boolean; Room : out Boolean)
-        with Global => (Input => Routes)
+    --  The slot holding Region at Generation (Found), else one to take for
+    --  it (Room: an empty one, an older generation of the node, or the next
+    --  in turn that no access waits for).
+    procedure Find_Route
+        (Region     : Natural;
+         Generation : AML.Word;
+         Slot       : out Route_Slot;
+         Found      : out Boolean;
+         Room       : out Boolean)
+        with Global => (Input => Routes, In_Out => Next_Victim)
     is
-        Probe : Route_Slot := Region mod Route_Slots;
     begin
-        Slot := Probe;
+        Slot := Route_Slot'First;
         Found := False;
         Room := False;
 
-        for Step in Route_Slot loop
-            pragma Unreferenced (Step);
-
-            if Routes (Probe).State = Empty then
-                Slot := Probe;
+        for S in Route_Slot loop
+            if Routes (S).State /= Empty and then Routes (S).Region = Region then
+                Slot := S;
+                Found := Routes (S).Generation = Generation;
+                Room := not Found;   --  an older region on this node: gone
+                return;
+            elsif Routes (S).State = Empty and then not Room then
+                Slot := S;
                 Room := True;
-                return;
-            elsif Routes (Probe).Region = Region then
-                Slot := Probe;
-                Found := True;
-                return;
+            end if;
+        end loop;
+
+        if Room then
+            return;
+        end if;
+
+        for Turn in Route_Slot loop
+            pragma Unreferenced (Turn);
+
+            if Routes (Next_Victim).State /= Wanted then
+                Slot := Next_Victim;
+                Room := True;
             end if;
 
-            Probe := (if Probe = Route_Slot'Last then Route_Slot'First else Probe + 1);
+            Next_Victim := (if Next_Victim = Route_Slot'Last then Route_Slot'First else Next_Victim + 1);
+            exit when Room;
         end loop;
     end Find_Route;
 
@@ -425,12 +448,13 @@ is
     --  A function's configuration access: Address is the offset in its
     --  configuration space.
     procedure Read_PCI
-        (Region  : Natural;
-         Address : AML.Word;
-         Width   : Widths.Access_Width;
-         Datum   : out AML.Word;
-         Outcome : out AML.Region_Outcome)
-        with Global => (In_Out => (Routes, Devices.State))
+        (Region     : Natural;
+         Generation : AML.Word;
+         Address    : AML.Word;
+         Width      : Widths.Access_Width;
+         Datum      : out AML.Word;
+         Outcome    : out AML.Region_Outcome)
+        with Global => (In_Out => (Routes, Next_Victim, Devices.State))
     is
         Slot  : Route_Slot;
         Found : Boolean;
@@ -444,14 +468,14 @@ is
             return;
         end if;
 
-        Find_Route (Region, Slot, Found, Room);
+        Find_Route (Region, Generation, Slot, Found, Room);
 
         if not Found then
             if Room then
-                Routes (Slot) := (Region => Region, State => Wanted, Route => <>);
+                Routes (Slot) := (Region => Region, Generation => Generation, State => Wanted, Route => <>);
                 Outcome := AML.Busy;
             else
-                Devices.Log ("ACPI: too many PCI_Config regions; one is refused");
+                Devices.Log ("ACPI: every PCI route is being asked for; a region is refused");
             end if;
 
             return;
@@ -476,14 +500,16 @@ is
     end Read_PCI;
 
     procedure Read_Region
-        (Who     : AML.Execution_Index;
-         Region  : Natural;
-         Space   : AML.Byte;
+        (Who        : AML.Execution_Index;
+         Region     : Natural;
+         Generation : AML.Word;
+         Space      : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out AML.Word;
          Outcome : out AML.Region_Outcome)
-        with Refined_Global => (In_Out => (Routes, EC_Request, Controller, Devices.State), Input => EC_Ports.Pair)
+        with Refined_Global => (In_Out => (Routes, Next_Victim, EC_Request, Controller, Devices.State),
+                                Input  => EC_Ports.Pair)
     is
         Done : Boolean;
     begin
@@ -499,23 +525,24 @@ is
                 Outcome := (if Done then AML.Done else AML.Refused);
             end if;
         elsif Space = PCI_Config then
-            Read_PCI (Region, Address, Width, Datum, Outcome);
+            Read_PCI (Region, Generation, Address, Width, Datum, Outcome);
         elsif Space = Embedded_Control then
             Access_EC (Who, False, Address, Width, Datum, Outcome);
         end if;
     end Read_Region;
 
     procedure Write_Region
-        (Who     : AML.Execution_Index;
-         Region  : Natural;
-         Space   : AML.Byte;
+        (Who        : AML.Execution_Index;
+         Region     : Natural;
+         Generation : AML.Word;
+         Space      : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : AML.Word;
          Outcome : out AML.Region_Outcome)
         with Refined_Global => (In_Out => (EC_Request, Controller, Devices.State), Input => EC_Ports.Pair)
     is
-        pragma Unreferenced (Region);   --  PCI_Config writes are refused, whatever the route
+        pragma Unreferenced (Region, Generation);   --  PCI_Config writes are refused, whatever the route
         Done : Boolean;
         Kept : AML.Word := Datum;
     begin
@@ -585,49 +612,71 @@ is
         Devices.Log (Text);
     end Log;
 
-    procedure Wanted_Route (Region : out Natural; Found : out Boolean)
+    procedure Wanted_Route (Region : out Natural; Generation : out AML.Word; Found : out Boolean)
         with Refined_Global => (Input => Routes)
     is
     begin
         Region := 0;
+        Generation := 0;
         Found := False;
 
         for S of Routes loop
             if S.State = Wanted then
                 Region := S.Region;
+                Generation := S.Generation;
                 Found := True;
                 return;
             end if;
         end loop;
     end Wanted_Route;
 
-    procedure Settle_Route (Region : Natural; State : Route_State; Route : PCI_Route)
-        with Global => (In_Out => Routes)
+    procedure Settle_Route (Region : Natural; Generation : AML.Word; State : Route_State; Route : PCI_Route)
+        with Global => (In_Out => (Routes, Next_Victim))
     is
         Slot  : Route_Slot;
         Found : Boolean;
         Room  : Boolean;
     begin
-        Find_Route (Region, Slot, Found, Room);
+        Find_Route (Region, Generation, Slot, Found, Room);
 
         if Region /= 0 and then (Found or else Room) then
-            Routes (Slot) := (Region => Region, State => State, Route => Route);
+            Routes (Slot) := (Region => Region, Generation => Generation, State => State, Route => Route);
         end if;
     end Settle_Route;
 
-    procedure Set_Route (Region : Natural; Route : PCI_Route)
-        with Refined_Global => (In_Out => Routes)
+    procedure Set_Route (Region : Natural; Generation : AML.Word; Route : PCI_Route)
+        with Refined_Global => (In_Out => (Routes, Next_Victim))
     is
     begin
-        Settle_Route (Region, Known, Route);
+        Settle_Route (Region, Generation, Known, Route);
     end Set_Route;
 
-    procedure Refuse_Route (Region : Natural)
-        with Refined_Global => (In_Out => Routes)
+    procedure Refuse_Route (Region : Natural; Generation : AML.Word)
+        with Refined_Global => (In_Out => (Routes, Next_Victim))
     is
     begin
-        Settle_Route (Region, Unknowable, (others => <>));
+        Settle_Route (Region, Generation, Unknowable, (others => <>));
     end Refuse_Route;
+
+    procedure Read_Config_Byte
+        (Route  : PCI_Route;
+         Offset : Natural;
+         Datum  : out AML.Byte;
+         Done   : out Boolean)
+        with Refined_Global => (In_Out => Devices.State)
+    is
+        Word : AML.Word := 0;
+    begin
+        Done := False;
+
+        if Offset < Devices.Config_Bytes and then Route.Segment <= AML.Word (Devices.Segment_Number'Last) then
+            Devices.Read_Config
+                (Devices.Segment_Number (Route.Segment), Route.Bus, Route.Device, Route.Func, Offset,
+                 Widths.Byte_Access, Word, Done);
+        end if;
+
+        Datum := AML.Byte (Word mod 2 ** 8);
+    end Read_Config_Byte;
 
     procedure Set_EC (Data_Port : AML.Word; Command_Port : AML.Word)
         with Refined_Global => (In_Out => EC_Ports.Pair)

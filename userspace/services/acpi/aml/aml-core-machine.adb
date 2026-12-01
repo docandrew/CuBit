@@ -180,6 +180,11 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Drop;
 
+    --  A region node's generation, as the region providers take it: a node
+    --  reused after its region went is another region.
+    function Generation_Word (D : Data_State; Node : Node_Index) return Word is
+        (if Node = No_Node then 0 else Word (Names.Generation_Of (D.Space, Node)));
+
     function Is_Bytes (Item : Value) return Boolean is
         (Item.Kind in String_Kind | Buffer_Kind and then Item.Object /= No_Object);
 
@@ -4380,7 +4385,7 @@ package body AML.Core.Machine with SPARK_Mode is
             if Is_Region then
                 --  SystemMemory, which never waits: Busy fails like Refused.
                 Read_Region
-                    (D.Running, No_Node, Byte (D.Objects.Records (Source.Object).A and Space_Mask),
+                    (D.Running, No_Node, 0, Byte (D.Objects.Records (Source.Object).A and Space_Mask),
                      D.Objects.Records (Source.Object).B + Word (Offset), ACPI_FADT.Transactions.Byte_Access,
                      Word_Read, Outcome);
                 Read := Outcome = AML.Done;
@@ -4808,6 +4813,53 @@ package body AML.Core.Machine with SPARK_Mode is
 
         return No_Space;
     end Region_Space_Of;
+
+    --  One ID: an EISA ID's 32 bits, or a string's text (its NUL, if
+    --  stored, not counted).
+    function Names_Id (D : Data_State; Item : Value; Number : Word; Text : String) return Boolean
+        with Pre => Data_Valid (D) and then Text'Length < Natural'Last
+    is
+        Eisa_Mask : constant Word := 16#FFFF_FFFF#;
+    begin
+        case Item.Kind is
+            when Integer_Kind =>
+                return (Item.Number and Eisa_Mask) = Number;
+
+            when String_Kind =>
+                if not Is_Bytes (Item)
+                  or else Byte_Length (D, Item) not in Text'Length | Text'Length + 1
+                  or else (Byte_Length (D, Item) = Text'Length + 1 and then Byte_Of (D, Item, Text'Length) /= 0)
+                then
+                    return False;
+                end if;
+
+                for I in 0 .. Text'Length - 1 loop
+                    if Byte_Of (D, Item, I) /= Character'Pos (Text (Text'First + I)) then
+                        return False;
+                    end if;
+                end loop;
+
+                return True;
+
+            when others =>
+                return False;
+        end case;
+    end Names_Id;
+
+    function Has_Id (D : Data_State; Item : Value; Number : Word; Text : String) return Boolean is
+    begin
+        if Item.Kind = Package_Kind and then Item.Object /= No_Object then
+            for I in 0 .. Pool.Element_Count (D.Objects, Item.Object) - 1 loop
+                if Names_Id (D, Pool.Element_At (D.Objects, Item.Object, I), Number, Text) then
+                    return True;
+                end if;
+            end loop;
+
+            return False;
+        end if;
+
+        return Names_Id (D, Item, Number, Text);
+    end Has_Id;
 
     function Find (D : Data_State; Path : Segment_List) return Node_Index is
         Node : Node_Index := Names.Root;

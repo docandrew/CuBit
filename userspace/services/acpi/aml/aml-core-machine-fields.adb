@@ -268,7 +268,9 @@ package body Fields is
         Replay (D, Region.Space, Region.Base + Offset, Width, False, Datum, Taken, Result);
 
         if not Taken and then Result = Ok then
-            Read_Region (D.Running, Region.Node, Region.Space, Region.Base + Offset, Width, Datum, Outcome);
+            Read_Region
+                (D.Running, Region.Node, Generation_Word (D, Region.Node), Region.Space, Region.Base + Offset, Width,
+                 Datum, Outcome);
             Record_Outcome (D, Region.Space, Region.Base + Offset, Width, False, Datum, Outcome, Result);
         end if;
     end Read_Datum;
@@ -305,7 +307,9 @@ package body Fields is
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if not Taken and then Result = Ok then
-            Write_Region (D.Running, Region.Node, Region.Space, Region.Base + Offset, Width, Datum, Outcome);
+            Write_Region
+                (D.Running, Region.Node, Generation_Word (D, Region.Node), Region.Space, Region.Base + Offset, Width,
+                 Datum, Outcome);
             Record_Outcome (D, Region.Space, Region.Base + Offset, Width, True, Datum, Outcome, Result);
         end if;
     end Write_Datum;

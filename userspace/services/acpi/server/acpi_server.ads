@@ -15,6 +15,8 @@ with ACPI_Server_Platform;
 
 package ACPI_Server with SPARK_Mode is
 
+    use type AML.Name_Segment;
+
     ---------------------------------------------------------------------------
     --  Capacities, sized for the largest firmware seen (a laptop's DSDT and
     --  SSDTs: some 500 KB of AML, about 20 000 names) with room to spare.
@@ -54,5 +56,14 @@ package ACPI_Server with SPARK_Mode is
          Global_Lock   => ACPI_Server_Platform.Global_Lock,
          Debug_Output  => ACPI_Server_Platform.Debug_Output,
          Report_Fatal  => ACPI_Server_Platform.Report_Fatal);
+
+    --  A name segment from its four characters ("_INI"), as the namespace
+    --  holds it (the first character in the low byte).
+    function Segment_Of (Name : String) return AML.Name_Segment is
+        (AML.Name_Segment (Character'Pos (Name (Name'First)))
+         or AML.Shift_Left (AML.Name_Segment (Character'Pos (Name (Name'First + 1))), 8)
+         or AML.Shift_Left (AML.Name_Segment (Character'Pos (Name (Name'First + 2))), 16)
+         or AML.Shift_Left (AML.Name_Segment (Character'Pos (Name (Name'First + 3))), 24))
+        with Pre => Name'Length = 4;
 
 end ACPI_Server;

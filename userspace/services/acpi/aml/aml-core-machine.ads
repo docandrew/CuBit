@@ -44,9 +44,11 @@ generic
     --  The platform clock, in the 100 ns units AML's Timer returns.
     with function Read_Timer return Word;
 
-    --  Operation region access, one datum at a time: Region is the
-    --  OperationRegion's node (No_Node for a Load from a region's bytes),
-    --  through which the service finds what a space needs beyond an address
+    --  Operation region access, one datum at a time, for the execution Who:
+    --  Region is the OperationRegion's node (No_Node for a Load from a
+    --  region's bytes) and Generation that node's (a node reused after its
+    --  region went is another region), through which the service finds what
+    --  a space needs beyond an address
     --  (a PCI_Config region's segment, bus, device and function, from
     --  _SEG, _BBN and _ADR: until it has them it answers Busy); Space is the
     --  region's ACPI address space ID, Address the datum's address within it.
@@ -55,8 +57,9 @@ generic
     --  Assumed, not proved here: every provider returns, within a bounded
     --  time, and does not re-enter the machine.
     with procedure Read_Region
-        (Who     : Execution_Index;
-         Region  : Node_Index;
+        (Who        : Execution_Index;
+         Region     : Node_Index;
+         Generation : Word;
          Space   : Byte;
          Address : Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
@@ -64,8 +67,9 @@ generic
          Outcome : out Region_Outcome);
 
     with procedure Write_Region
-        (Who     : Execution_Index;
-         Region  : Node_Index;
+        (Who        : Execution_Index;
+         Region     : Node_Index;
+         Generation : Word;
          Space   : Byte;
          Address : Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
@@ -611,5 +615,11 @@ package AML.Core.Machine with SPARK_Mode is
 
     function Region_Space_Of (D : Data_State; Node : Node_Id) return Word
         with Pre => Data_Valid (D);
+
+    --  Whether Item, a _HID or _CID value, names the device ID whose EISA
+    --  form is Number and whose text is Text: an integer (an EISA ID), a
+    --  string, or (a _CID) a package of those (ACPI 6.5, 6.1.2, 6.1.5).
+    function Has_Id (D : Data_State; Item : Value; Number : Word; Text : String) return Boolean
+        with Pre => Data_Valid (D) and then Text'Length < Natural'Last;
 
 end AML.Core.Machine;

@@ -190,12 +190,12 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
          Datum   : out AML.Word;
          Done    : out Boolean)
     is
-        pragma Unreferenced (Segment, Bus);
+        pragma Unreferenced (Segment);
     begin
         Datum := 0;
 
         for I in reverse 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
-            Datum := Datum * 256 + AML.Word (Simulated_Hardware.Config_Byte (Device, Func, Offset + I));
+            Datum := Datum * 256 + AML.Word (Simulated_Hardware.Config_Byte (Bus, Device, Func, Offset + I));
         end loop;
 
         Done := True;

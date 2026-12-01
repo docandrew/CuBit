@@ -295,8 +295,23 @@ windows (procmgr computes them from the tables), refused otherwise.
    runs no PCI_Config _REG because its test handler replaces the default
    one, so _REG is checked on its own); five mutants of the rules caught;
    the q35 DSDT starts up. *Not yet:* EC discovery (ECDT, then the EC
-   device's _CRS) and its _REG when Set_EC; PCI routes from _SEG/_BBN/_ADR
-   (3b).
+   device's _CRS) and its _REG when Set_EC.
+   *3b landed (2026-12-01), hosted:* ACPI_Server.Routes (proved, level 2)
+   gives a waiting PCI_Config region its function as ACPICA's
+   AcpiEvPciConfigRegionSetup and AcpiHwDerivePciId do: the nearest
+   ancestor whose _HID, or (_HID evaluated but not matching) one of whose
+   _CIDs, is PNP0A03/PNP0A08 is the root bridge (none: the namespace root);
+   _SEG and _BBN from it; device and function from the region's nearest
+   Device's _ADR; then down each Device with an _ADR between, following
+   PCI and CardBus bridges' primary and secondary buses read from their
+   configuration headers. Every evaluation an Event_Work execution.
+   Routes are kept per region node *and generation*: a method-local region
+   freed on return leaves its node to the next region, which must not take
+   its route (a wrong device's configuration space): tested, and a mutant
+   ignoring the generation is caught. Tests: fixtures/routes.asl (a root by
+   EISA _HID with a method _BBN, by a _CID package's string, a PCI bridge,
+   no root bridge, the reused node) over a configuration space whose bytes
+   name the function read; four mutants of the derivation caught.
 
 4. **Devices** (ACPI_Devices): the device table (path, _HID/_CID/_UID/_ADR,
    _STA, decoded _CRS), refreshed on Bus/Device Check.

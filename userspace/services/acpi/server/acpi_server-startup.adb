@@ -16,7 +16,6 @@ package body ACPI_Server.Startup
 is
 
     use type AML.Value_Kind;
-    use type AML.Name_Segment;
     use type AML.Exceptions.Exception_Kind;
     use type Executions.Slot_Index;
     use type Core.Node_Generation;
@@ -27,17 +26,10 @@ is
     --  Names and values the walk looks for.
     ---------------------------------------------------------------------------
 
-    function Segment (Name : String) return AML.Name_Segment is
-        (AML.Name_Segment (Character'Pos (Name (Name'First)))
-         + AML.Name_Segment (Character'Pos (Name (Name'First + 1))) * 2 ** 8
-         + AML.Name_Segment (Character'Pos (Name (Name'First + 2))) * 2 ** 16
-         + AML.Name_Segment (Character'Pos (Name (Name'First + 3))) * 2 ** 24)
-        with Pre => Name'Length = 4;
-
-    Ini_Name : constant AML.Name_Segment := Segment ("_INI");
-    Sta_Name : constant AML.Name_Segment := Segment ("_STA");
-    Reg_Name : constant AML.Name_Segment := Segment ("_REG");
-    Bus_Name : constant AML.Name_Segment := Segment ("_SB_");
+    Ini_Name : constant AML.Name_Segment := Segment_Of ("_INI");
+    Sta_Name : constant AML.Name_Segment := Segment_Of ("_STA");
+    Reg_Name : constant AML.Name_Segment := Segment_Of ("_REG");
+    Bus_Name : constant AML.Name_Segment := Segment_Of ("_SB_");
 
     --  _STA's bits (ACPI 6.5, 6.3.7).
     Present_Bit     : constant AML.Word := 16#01#;
