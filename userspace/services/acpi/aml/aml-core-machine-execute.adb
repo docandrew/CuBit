@@ -80,8 +80,14 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         Ops (I) := Uninitialized_Value;
     end Take_Op;
 
-    --  Stores a copy of Item to the operand at Slot (a Target), keeping Item.
-    procedure Store_Copy (D : in out Data_State; Slots : in out Slot_Stack; Slot : Operand_Slot; Item : Value)
+    --  Stores a copy of Item to the operand at Slot (a Target), keeping Item
+    --  (Fixed: an explicit operator's target, Store_To's).
+    procedure Store_Copy
+        (D     : in out Data_State;
+         Slots : in out Slot_Stack;
+         Slot  : Operand_Slot;
+         Item  : Value;
+         Fixed : Boolean := False)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Target : constant Value := Ops (Slot);
@@ -103,7 +109,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Store_To (D, Slots, Ctx.Frame, Target, Copy, Result);
+        Store_To (D, Slots, Ctx.Frame, Target, Copy, Result, Fixed => Fixed);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Store_Copy;
 
@@ -800,42 +806,100 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Declare_Region;
 
-    --  The loaded table whose signature is the first four bytes of
-    --  Signature, as a DataTableRegion over the table's bytes.
-    procedure Declare_Table_Region
-        (D         : in out Data_State;
-         Slots     : in out Frame_Slots;
-         Site      : Declaration_Site;
-         Signature : Value;
-         Result    : in out Status)
-        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    OEM_ID_Size       : constant := 6;
+    OEM_Table_ID_Size : constant := 8;
+    OEM_ID_Offset     : constant := 10;
+    OEM_Table_Offset  : constant := 16;
+
+    --  Where an ID lies in a table's header, and how long it is.
+    subtype Header_Offset is Natural range 1 .. Header_Bytes;
+    subtype ID_Size       is Natural range 1 .. OEM_Table_ID_Size;
+
+    --  The byte of Item at Offset, or 0 past its end (the C string's NUL).
+    function Text_Byte (D : Data_State; Item : Value; Offset : Natural) return Byte is
+        (if Is_Bytes (Item) and then Offset < Byte_Length (D, Item) then Byte_Of (D, Item, Offset) else 0)
+        with Pre => Data_Valid (D);
+
+    --  Whether the table's header field at Offset, Size bytes, is ID (an
+    --  empty ID matches any).
+    function Matches (D : Data_State; Start : Word; Offset : Header_Offset; Size : ID_Size; ID : Value)
+        return Boolean
     is
-        Wanted : Word := 0;
+        (Byte_Length (D, ID) = 0
+         or else (Offset + Size <= Code_Bytes
+                  and then Start in 1 .. Word (Code_Bytes - (Offset + Size))
+                  and then (for all I in 0 .. Size - 1 =>
+                                D.Code.Data (Clamp (Start, Code_Bytes - (Offset + Size)) + Offset + I)
+                                = Text_Byte (D, ID, I))))
+        with Pre => Data_Valid (D) and then Is_Bytes (ID);
+
+    --  The oldest installed table with this signature, OEM ID and OEM table
+    --  ID (an empty ID matching any), as ACPICA's AcpiTbFindTable searches
+    --  its table list in order; No_Object if none. The texts are Strings.
+    function Find_Table (D : Data_State; Signature, OEM, OEM_Table : Value) return Object_Index
+        with Pre => Data_Valid (D) and then Is_Bytes (Signature) and then Is_Bytes (OEM)
+                    and then Is_Bytes (OEM_Table)
+    is
+        Wanted : constant Word :=
+            Word (Text_Byte (D, Signature, 0)) or Interfaces.Shift_Left (Word (Text_Byte (D, Signature, 1)), 8)
+            or Interfaces.Shift_Left (Word (Text_Byte (D, Signature, 2)), 16)
+            or Interfaces.Shift_Left (Word (Text_Byte (D, Signature, 3)), 24);
         Table  : Object_Index := D.Tables;
+        Found  : Object_Index := No_Object;
     begin
-        if not Is_Bytes (Signature) or else Byte_Length (D, Signature) < Signature_Length then
-            Result := AML_Operand_Type;
-            return;
-        end if;
-
-        for I in reverse 0 .. Signature_Length - 1 loop
-            Wanted := Interfaces.Shift_Left (Wanted, 8) or Word (Byte_Of (D, Signature, I));
-        end loop;
-
+        --  The list is newest first: the last match is the oldest.
         for Step in 1 .. Object_Count loop
             exit when Table = No_Object;
 
-            if D.Objects.Records (Table).A = Wanted then
-                Declare_Region
-                    (D, Slots, Site, Data_Table_Space, D.Objects.Records (Table).B, D.Objects.Records (Table).C,
-                     Result);
-                return;
+            if D.Objects.Records (Table).A = Wanted
+              and then Matches (D, D.Objects.Records (Table).B, OEM_ID_Offset, OEM_ID_Size, OEM)
+              and then Matches (D, D.Objects.Records (Table).B, OEM_Table_Offset, OEM_Table_ID_Size, OEM_Table)
+            then
+                Found := Table;
             end if;
 
             Table := D.Objects.Records (Table).Target;
         end loop;
 
-        Result := Not_Found;
+        return Found;
+    end Find_Table;
+
+    --  DataTableRegion: the installed table Find_Table finds, as a region
+    --  over its bytes (ACPICA's AcpiExCreateTableRegion; AE_NOT_FOUND if
+    --  none, AE_AML_STRING_LIMIT for an ID too long).
+    procedure Declare_Table_Region
+        (D         : in out Data_State;
+         Slots     : in out Frame_Slots;
+         Site      : Declaration_Site;
+         Signature : Value;
+         OEM       : Value;
+         OEM_Table : Value;
+         Result    : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Table : Object_Index;
+    begin
+        if not Is_Bytes (Signature) or else not Is_Bytes (OEM) or else not Is_Bytes (OEM_Table)
+          or else Byte_Length (D, Signature) /= Signature_Length
+        then
+            Result := AML_Operand_Type;
+            return;
+        end if;
+
+        if Byte_Length (D, OEM) > OEM_ID_Size or else Byte_Length (D, OEM_Table) > OEM_Table_ID_Size then
+            Result := AML_String_Limit;
+            return;
+        end if;
+
+        Table := Find_Table (D, Signature, OEM, OEM_Table);
+
+        if Table = No_Object then
+            Result := Not_Found;
+            return;
+        end if;
+
+        Declare_Region
+            (D, Slots, Site, Data_Table_Space, D.Objects.Records (Table).B, D.Objects.Records (Table).C, Result);
     end Declare_Table_Region;
 
     Op       : constant Opcode := C.Pending (C.Pending_Top).Op;
@@ -846,6 +910,11 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     Left     : Word;
     Object   : Object_Index;
     Produces : Boolean := True;   --  whether the operator yields a value
+
+    --  An OperationRegion just declared in a method: its scope and space
+    --  (for its _REG); No_Node when none was.
+    Region_Scope : Node_Index := No_Node;
+    Region_Space : Byte := 0;
     Else_Extent : Code_Span;
     --  Integer arithmetic and bitwise operators; Divide stores remainder and quotient.
     procedure Do_Arithmetic (Op : Opcode; D : in out Data_State; Slots : in out Slot_Stack)
@@ -1117,7 +1186,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
                 Result := AML_Operand_Type;
         end case;
 
-        Store_Copy (D, Slots, 2, Item);
+        Store_Copy (D, Slots, 2, Item, Fixed => True);
     end Do_Format_Integer;
 
     --  ToString (Buffer, Length).
@@ -1137,7 +1206,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
             Formats.Buffer_Text (D, A, Right, Item, Result);
         end if;
 
-        Store_Copy (D, Slots, 3, Item);
+        Store_Copy (D, Slots, 3, Item, Fixed => True);
     end Do_To_String;
 
     --  Mid (Source, Index, Length, Result).
@@ -1193,7 +1262,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
             end;
         end if;
 
-        Store_Copy (D, Slots, 2, Item);
+        Store_Copy (D, Slots, 2, Item, Fixed => True);
     end Do_BCD;
 
     --  Match (Package, Op1, Value1, Op2, Value2, Start): the first matching element.
@@ -1393,6 +1462,8 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
             Declare_Region
                 (D, Slots (Ctx.Frame), Site, Byte (Ops (2).Number and 16#FF#),
                  Left, Right, Result);
+            Region_Scope := (if Site.In_Method then Site.Parent else No_Node);
+            Region_Space := Byte (Ops (2).Number and 16#FF#);
         end if;
 
         Produces := False;
@@ -1417,6 +1488,11 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
             Declare_Field_List
                 (D, C.Slots (C.Frame_Top), Ctx, C.Position, Fault, Bank_Field, C.Pending (C.Pending_Top).Method,
                  C.Pending (C.Pending_Top).Partner, Left, Right, Extent, Result);
+        end if;
+
+        --  A failed BankField's field list is skipped, as a Buffer's data is.
+        if Result /= Ok then
+            C.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
         end if;
 
         Produces := False;
@@ -1474,8 +1550,11 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     begin
         Take_Op (1, A);
 
+        --  A Store's source is data or a reference; only Debug takes any
+        --  object (ACPICA's AcpiExResolveOperands, ARGI_DATAREFOBJ).
         if A.Kind in Device_Kind | Event_Kind | Mutex_Kind | Region_Kind | Power_Resource_Kind | Processor_Kind
                    | Thermal_Zone_Kind | Method_Kind
+          and then Ops (2).Kind /= Debug_Kind
         then
             Result := AML_Operand_Type;
             return;
@@ -1567,12 +1646,27 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         with Pre  => Data_Valid (D) and then Op in To_Integer_Op,
              Post => Data_Valid (D)
     is
+        Number : Word;
     begin
         Take_Op (1, A);
-        Convert (D, A, Integer_Kind, Result);
-        Item := A;
+
+        if A.Kind = String_Kind then
+            --  ToInteger reads a String as decimal unless it says 0x
+            --  (explicit conversion; every other String is hexadecimal).
+            To_Integer (D, A, Number, Result, Explicit => True);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, A);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            Item := Integer_Value (Number);
+        else
+            Convert (D, A, Integer_Kind, Result);
+            Item := A;
+        end if;
+
         A := Uninitialized_Value;
-        Store_Copy (D, Slots, 2, Item);
+        Store_Copy (D, Slots, 2, Item, Fixed => True);
     end Do_To_Integer;
 
     --  To_Buffer.
@@ -1585,7 +1679,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         Convert (D, A, Buffer_Kind, Result);
         Item := A;
         A := Uninitialized_Value;
-        Store_Copy (D, Slots, 2, Item);
+        Store_Copy (D, Slots, 2, Item, Fixed => True);
     end Do_To_Buffer;
 
     --  Name.
@@ -1619,10 +1713,15 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         --  DataTableRegion (Name, Signature, OEMID, OEMTableID).
         Path_Of (D, Ctx, Ops (1), Path, Result);
         Take_Op (2, A);
+        Take_Op (3, B);
+        Take_Op (4, Third);
+        Convert (D, A, String_Kind, Result);
+        Convert (D, B, String_Kind, Result);
+        Convert (D, Third, String_Kind, Result);
 
         if Result = Ok then
             Locate (D, Ctx, Path, Site);
-            Declare_Table_Region (D, Slots (Ctx.Frame), Site, A, Result);
+            Declare_Table_Region (D, Slots (Ctx.Frame), Site, A, B, Third, Result);
         end if;
 
         Produces := False;
@@ -1791,21 +1890,12 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         with Pre  => Data_Valid (D) and then Op in Load_Table_Op,
              Post => Data_Valid (D)
     is
-        OEM_ID_Size       : constant := 6;
-        OEM_Table_ID_Size : constant := 8;
-        OEM_ID_Offset     : constant := 10;
-        OEM_Table_Offset  : constant := 16;
         Name_Bytes        : constant := 4;
         Last_Name_Byte    : constant := 3;
 
         type Text_Operands is array (1 .. 5) of Value;
 
-        --  Where an ID lies in a table's header, and how long it is.
-        subtype Header_Offset is Natural range 1 .. Header_Bytes;
-        subtype ID_Size       is Natural range 1 .. OEM_Table_ID_Size;
-
         Texts     : Text_Operands := [others => Uninitialized_Value];
-        Table     : Object_Index := D.Tables;
         Found     : Object_Index := No_Object;
         Root      : Node_Index := Names.Root;
         Malformed : Boolean;
@@ -1817,19 +1907,9 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
                     | Character'Pos ('_')
              or else (Datum = Character'Pos ('!') and then Position = Last_Name_Byte));
 
-        --  The byte of Item at Offset, or 0 past its end (the C string's NUL).
-        function Text_Byte (Item : Value; Offset : Natural) return Byte is
-            (if Is_Bytes (Item) and then Offset < Byte_Length (D, Item) then Byte_Of (D, Item, Offset) else 0);
-
-        --  Whether the table's header field at Offset, Size bytes, is ID
-        --  (an empty ID matches any).
-        function Matches (Start : Word; Offset : Header_Offset; Size : ID_Size; ID : Value) return Boolean is
-            (Byte_Length (D, ID) = 0
-             or else (Offset + Size <= Code_Bytes
-                      and then Start in 1 .. Word (Code_Bytes - (Offset + Size))
-                      and then (for all I in 0 .. Size - 1 =>
-                                    D.Code.Data (Clamp (Start, Code_Bytes - (Offset + Size)) + Offset + I)
-                                    = Text_Byte (ID, I))));
+        --  The byte of Item at Offset, or 0 past its end.
+        function Text_Byte (Item : Value; Offset : Natural) return Byte is (Text_Byte (D, Item, Offset))
+            with Pre => Data_Valid (D);
     begin
         Item := Integer_Value (0);
         Load_Of := No_Object;
@@ -1849,23 +1929,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         elsif not (for all I in 0 .. Name_Bytes - 1 => Name_Byte (Text_Byte (Texts (1), I), I)) then
             Result := Bad_Signature;
         else
-            --  The oldest match, as ACPICA searches its table list in order.
-            for Step in 1 .. Object_Count loop
-                pragma Loop_Invariant (Data_Valid (D));
-                exit when Table = No_Object;
-
-                if D.Objects.Records (Table).A
-                     = (Word (Text_Byte (Texts (1), 0)) or Interfaces.Shift_Left (Word (Text_Byte (Texts (1), 1)), 8)
-                        or Interfaces.Shift_Left (Word (Text_Byte (Texts (1), 2)), 16)
-                        or Interfaces.Shift_Left (Word (Text_Byte (Texts (1), 3)), 24))
-                  and then Matches (D.Objects.Records (Table).B, OEM_ID_Offset, OEM_ID_Size, Texts (2))
-                  and then Matches (D.Objects.Records (Table).B, OEM_Table_Offset, OEM_Table_ID_Size, Texts (3))
-                then
-                    Found := Table;
-                end if;
-
-                Table := D.Objects.Records (Table).Target;
-            end loop;
+            Found := Find_Table (D, Texts (1), Texts (2), Texts (3));
         end if;
 
         if Result = Ok and then Found /= No_Object then
@@ -2139,10 +2203,49 @@ begin
            | LLess_Op | Concat_Op | Size_Of_Op | Index_Op | Deref_Of_Op | Ref_Of_Op | Cond_Ref_Of_Op
            | To_Hex_String_Op | To_Decimal_String_Op | To_String_Op | Mid_Op | From_BCD_Op | To_BCD_Op | Match_Op
            | Concat_Res_Op | To_Integer_Op | To_Buffer_Op | Name_Op | Alias_Op | Mutex_Op | Event_Op | External_Op
-           | Region_Op | Data_Region_Op | Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op
+           | Data_Region_Op | Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op
            | Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op =>
             Run_Data_Operator (Op, D, C.Slots);
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
+
+        when Region_Op =>
+            Region_Scope := No_Node;
+            Run_Data_Operator (Op, D, C.Slots);
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
+
+            --  A region a method creates once the namespace is initialized:
+            --  its scope's _REG (Space, connect) runs now, the operator
+            --  becoming its invocation in place (ACPICA's AcpiEvInitializeRegion
+            --  and AcpiEvExecuteRegMethod).
+            if Result = Ok and then D.Initialized and then Region_Scope /= No_Node
+              and then Has_Handler (Region_Space)
+            then
+                declare
+                    Reg_Segment : constant Name_Segment := 16#4745_525F#;   --  "_REG"
+                    Reg_Args    : constant := 2;
+                    Connect     : constant := 1;
+                    Reg  : constant Node_Index := Names.Child (D.Space, Region_Scope, Reg_Segment);
+                    Held : constant Value := (if Reg = No_Node then Uninitialized_Value
+                                              else Names.Value_Of (D.Space, Reg));
+                begin
+                    if Held.Kind = Method_Kind and then Held.Object /= No_Object
+                      and then (D.Objects.Records (Held.Object).A and Method_Arg_Mask) = Reg_Args
+                    then
+                        Replace_Top
+                            (C.Pending, C.Started, C.Pending_Top,
+                             (Kind      => Invocation,
+                              Method    => Reg,
+                              Needed    => Reg_Args,
+                              Collected => Reg_Args,
+                              Operands  => [1      => Integer_Value (Word (Region_Space)),
+                                            2      => Integer_Value (Connect),
+                                            others => Uninitialized_Value],
+                              others    => <>));
+                        pragma Assert (Valid (D, C));   --  proof step
+                        return;
+                    end if;
+                end;
+            end if;
 
         when Object_Type_Op =>
             declare
@@ -2162,6 +2265,10 @@ begin
 
             if Result = Ok then
                 Build_Buffer (D, C.Position, Left, Extent, Item, Result);
+            else
+                --  Execution can go on past a failed Buffer (\_ERR, module-level
+                --  code): past its initializer too, which is data, not terms.
+                C.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
             end if;
             pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 

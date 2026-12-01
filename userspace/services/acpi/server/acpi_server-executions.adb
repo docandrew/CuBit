@@ -98,6 +98,11 @@ is
         Machine.Install_Table (Data, Table, Handle, Result);
     end Add_Table;
 
+    procedure Set_Initialized is
+    begin
+        Machine.Set_Initialized (Data);
+    end Set_Initialized;
+
     procedure Submit (Item : Request; Taken : out Slot_Index) is
     begin
         Taken := No_Slot;

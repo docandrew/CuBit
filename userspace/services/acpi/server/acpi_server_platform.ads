@@ -62,6 +62,12 @@ is
     procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome)
         with Global => (In_Out => Hardware);
 
+    --  Whether a provider handles the space: SystemMemory, SystemIO,
+    --  PCI_Config, and the EC once it is set (an OperationRegion a method
+    --  creates in one has its _REG run).
+    function Has_Handler (Space : AML.Byte) return Boolean
+        with Global => (Input => Hardware);
+
     --  Whether a space a provider answered Busy for can be tried again.
     function Ready (Space : AML.Byte) return Boolean
         with Global => (Input => Hardware);

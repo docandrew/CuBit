@@ -27,6 +27,7 @@ for source in "${fixtures[@]}"; do
     force=()
     grep -q "Compile with -f" "$source" && force=(-f)
     threads=$(grep -m1 -oE -- "--threads [0-9]+" "$source")
+    tables=$(grep -m1 -oE -- "--test-tables" "$source")
 
     if ! (cd "$work" && "$iasl" "${force[@]}" -p "$name" "$source" > "$name.compile.log" 2>&1); then
         echo "$name: COMPILE FAILED"
@@ -34,9 +35,9 @@ for source in "${fixtures[@]}"; do
         continue
     fi
 
-    # shellcheck disable=SC2086 - $threads is empty or two words.
+    # shellcheck disable=SC2086 - $threads and $tables are empty or words.
     result=$(systemd-run --user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0 \
-                 timeout 120 "$here/bin/run_aml" --error-method $threads "$work/$name.aml" | tail -1)
+                 timeout 120 "$here/bin/run_aml" --error-method $threads $tables "$work/$name.aml" | tail -1)
     status=$(echo "$result" | sed -nE 's/^ASLTS_RESULT \{"status":"([A-Z]+)".*/\1/p')
     echo "$name: ${status:-NO RESULT}"
     [ "$status" = PASS ] || failed=1

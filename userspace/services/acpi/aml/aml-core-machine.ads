@@ -84,6 +84,11 @@ generic
     --  returns in bounded time and does not re-enter the machine.
     with procedure Global_Lock (Take : Boolean; Outcome : out Region_Outcome);
 
+    --  Whether a provider handles the address space (an OperationRegion a
+    --  method creates in it then has its _REG run, as ACPICA's
+    --  AcpiEvInitializeRegion does once a handler is found). Passive.
+    with function Has_Handler (Space : Byte) return Boolean;
+
     --  Where Store (x, Debug) goes: one line of text per store. Passive: it
     --  must return normally and must not re-enter the machine.
     with procedure Debug_Output (Text : String);
@@ -315,6 +320,7 @@ package AML.Core.Machine with SPARK_Mode is
         Next_Owner : Names.Owner_Tag := 1;        --  the next table's or call's owner tag
         Loop_Ticks : Word := Default_Loop_Seconds * Ticks_Per_Second;   --  a While's longest run
         Handle_Errors : Boolean := False;         --  route exceptions through \_ERR (hosted tests)
+        Initialized   : Boolean := False;         --  the namespace is initialized (Set_Initialized)
         Running    : Execution_Index := No_Execution;   --  the execution Run is running
         Logs       : Access_Logs;                 --  each execution's field access in progress
         Step_Accesses : Natural := 0;             --  field accesses the running step has completed
@@ -517,6 +523,12 @@ package AML.Core.Machine with SPARK_Mode is
     --  ACPI service never enables it, so there an exception aborts the
     --  method, as in ACPICA without a handler.
     procedure Enable_Error_Method (D : in out Data_State)
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
+
+    --  The namespace is initialized (the service's startup walk ran; ACPICA's
+    --  AcpiGbl_NamespaceInitialized): from now on an OperationRegion a method
+    --  creates has its _REG (Space, connect) run there and then.
+    procedure Set_Initialized (D : in out Data_State)
         with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     ---------------------------------------------------------------------------

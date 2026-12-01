@@ -375,9 +375,20 @@ package body Fields is
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Unit : constant Object_Index := Unit_Of (D, Node);
+        Integer_Bits : constant := 64;
     begin
         if Unit = No_Object or else Depth = Max_Selector_Depth then
             Result := AML_Operand_Type;
+            return;
+        end if;
+
+        --  The bank or index value must fit its register (ACPICA's
+        --  AcpiExRegisterOverflow): a value the field would truncate selects
+        --  another bank or datum than the one asked for.
+        if D.Objects.Records (Unit).B < Integer_Bits
+          and then Interfaces.Shift_Right (Number, Natural (D.Objects.Records (Unit).B)) /= 0
+        then
+            Result := AML_Register_Limit;
             return;
         end if;
 

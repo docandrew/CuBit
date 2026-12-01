@@ -75,6 +75,11 @@ is
         with Pre  => Consistent and then Table'First = 1 and then Table'Length <= Code_Bytes,
              Post => Consistent;
 
+    --  The tables are loaded (ACPICA's AcpiGbl_NamespaceInitialized): an
+    --  OperationRegion a method creates from now on has its _REG run.
+    procedure Set_Initialized
+        with Pre => Consistent, Post => Consistent;
+
     --  Runs one turn of the execution that should run next, at most Fuel
     --  steps; Ran is False if none can go on now (all blocked).
     procedure Step (Fuel : Natural; Ran : out Boolean)

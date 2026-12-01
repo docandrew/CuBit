@@ -691,6 +691,11 @@ is
          else True)
         with Refined_Global => (Input => (Controller, Lock, Routes));
 
+    function Has_Handler (Space : AML.Byte) return Boolean is
+        (Space in System_Memory | System_IO | PCI_Config
+         or else (Space = Embedded_Control and then EC_Ports.Known))
+        with Refined_Global => (Input => EC_Ports.Pair);
+
     procedure Debug_Output (Text : String)
         with Refined_Global => (In_Out => Devices.State)
     is

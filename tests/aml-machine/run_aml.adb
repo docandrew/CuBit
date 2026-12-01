@@ -130,6 +130,13 @@ procedure Run_AML is
     Lock_Held     : Boolean  := False;
     Lock_Refuse   : Boolean  := False;
 
+    --  acpiexec has a handler for every space.
+    function Has_Handler (Space : AML.Byte) return Boolean is
+        pragma Unreferenced (Space);
+    begin
+        return True;
+    end Has_Handler;
+
     procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome) is
     begin
         if not Take then
@@ -334,6 +341,7 @@ begin
                  Notice_Depth  => 256,
                  Executions    => AML.Execution_Id (Max_Threads),
                  Global_Lock   => Global_Lock,
+                 Has_Handler   => Has_Handler,
                  Read_Timer    => Clock,
                  Read_Region   => Read_Region,
                  Write_Region  => Write_Region,
@@ -545,12 +553,34 @@ begin
                 end loop;
             end Run_Threads;
 
-            --  Loads a table and runs its module-level code to the end.
-            procedure Load (Bytes : Machines.Text.Byte_String; Result : out Machines.Status) is
-                Module_Result : Core.Value := Core.Uninitialized_Value;
-                Rebased       : constant Machines.Text.Byte_String (1 .. Bytes'Length) := Bytes;
+            --  The tables installed to load, in order.
+            Most_Tables   : constant := 64;
+            To_Load       : array (1 .. Most_Tables) of Core.Object_Index := [others => Core.No_Object];
+            To_Load_Count : Natural := 0;
+
+            --  Installs a table to load later.
+            procedure Install (Bytes : Machines.Text.Byte_String; Result : out Machines.Status) is
+                Rebased : constant Machines.Text.Byte_String (1 .. Bytes'Length) := Bytes;
+                Handle  : Core.Object_Index;
             begin
-                Machines.Load_Table (D.all, C.all, Rebased, Fuel, Result);
+                if To_Load_Count = Most_Tables then
+                    Result := AML.Exceptions.No_Memory;
+                    return;
+                end if;
+
+                Machines.Install_Table (D.all, Rebased, Handle, Result);
+
+                if Result = AML.Exceptions.Ok then
+                    To_Load_Count := To_Load_Count + 1;
+                    To_Load (To_Load_Count) := Handle;
+                end if;
+            end Install;
+
+            --  Loads an installed table and runs its module-level code to the end.
+            procedure Load (Handle : Core.Object_Index; Result : out Machines.Status) is
+                Module_Result : Core.Value := Core.Uninitialized_Value;
+            begin
+                Machines.Load_Installed (D.all, C.all, Handle, Fuel, Result);
                 Finish (Module_Result, Result);
                 Machines.Release (D.all, Module_Result);
             end Load;
@@ -700,8 +730,11 @@ begin
                     Start := Start + Size;
                 end loop;
 
+                --  As acpiexec: every table is installed (its XSDT) before
+                --  any loads, so module-level code finds them all (a
+                --  DataTableRegion over SSDT1); then each loads in order.
                 if not Has_DSDT then
-                    Load (Bytes_Of (Acpiexec_Tables.Local_Dsdt), Status);
+                    Install (Bytes_Of (Acpiexec_Tables.Local_Dsdt), Status);
                 end if;
 
                 Start := Table'First;
@@ -709,7 +742,7 @@ begin
                 while Status = AML.Exceptions.Ok loop
                     Size := Size_At (Start);
                     exit when Size = 0;
-                    Load (Table (Start .. Start + Size - 1), Status);
+                    Install (Table (Start .. Start + Size - 1), Status);
                     exit when Start + Size > Table'Last;
                     Start := Start + Size;
                 end loop;
@@ -717,12 +750,17 @@ begin
 
             --  As acpiexec -el: its two test SSDTs load after the DSDT.
             if Test_Tables and then Status = AML.Exceptions.Ok then
-                Load (Bytes_Of (Acpiexec_Tables.Ssdt1), Status);
+                Install (Bytes_Of (Acpiexec_Tables.Ssdt1), Status);
             end if;
 
             if Test_Tables and then Status = AML.Exceptions.Ok then
-                Load (Bytes_Of (Acpiexec_Tables.Ssdt2), Status);
+                Install (Bytes_Of (Acpiexec_Tables.Ssdt2), Status);
             end if;
+
+            for I in 1 .. To_Load_Count loop
+                exit when Status /= AML.Exceptions.Ok;
+                Load (To_Load (I), Status);
+            end loop;
 
             --  And OEM1 and OEMX, installed for LoadTable to find, not loaded.
             if Test_Tables and then Status = AML.Exceptions.Ok then
@@ -738,6 +776,9 @@ begin
                 return;
             end if;
 
+            --  The namespace is initialized, as acpiexec's AcpiInitializeObjects
+            --  leaves it before MN00 runs.
+            Machines.Set_Initialized (D.all);
             Node := Machines.Find (D.all, Path ("MN00"));
 
             if Node = Core.No_Node then

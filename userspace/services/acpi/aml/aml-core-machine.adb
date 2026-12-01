@@ -314,11 +314,21 @@ package body AML.Core.Machine with SPARK_Mode is
             when Character'Pos ('a') .. Character'Pos ('f') => Integer (Datum) - Character'Pos ('a') + 10,
             when others => -1);
 
-    --  Implicit conversion to Integer (ACPI 6.5, 19.3.5.7): a String is read
-    --  as hexadecimal up to its first non-hex character, a Buffer as its
-    --  first bytes, little-endian.
-    procedure To_Integer (D : Data_State; Item : Value; Number : out Word; Result : in out Status) is
+    --  Conversion to Integer (ACPI 6.5, 19.3.5.7): a String is read as
+    --  hexadecimal up to its first non-hex character, a Buffer as its first
+    --  bytes, little-endian. Explicit (ToInteger, 19.6.140): a String without
+    --  a 0x prefix is decimal instead, read up to its first non-digit or the
+    --  digit that would overflow the integer width (ACPICA's
+    --  AcpiUtExplicitStrtoul64 truncates there).
+    procedure To_Integer
+        (D        : Data_State;
+         Item     : Value;
+         Number   : out Word;
+         Result   : in out Status;
+         Explicit : Boolean := False)
+    is
         Bits_Per_Hex_Digit : constant := 4;
+        Decimal_Base       : constant := 10;
 
         --  C's isspace: space, tab, newline, vertical tab, form feed, return.
         function Is_Space (Datum : Byte) return Boolean is
@@ -351,6 +361,16 @@ package body AML.Core.Machine with SPARK_Mode is
                   and then Byte_Of (D, Item, Start + 1) in Character'Pos ('x') | Character'Pos ('X')
                 then
                     Start := Start + 2;
+                elsif Explicit then
+                    for I in Start .. Count - 1 loop
+                        pragma Loop_Invariant (Count = Byte_Length (D, Item) and then Number <= Width_Mask (D));
+                        Digit := Hex_Digit (Byte_Of (D, Item, I));
+                        exit when Digit not in 0 .. Decimal_Base - 1
+                          or else Number > (Width_Mask (D) - Word (Digit)) / Decimal_Base;
+                        Number := Number * Decimal_Base + Word (Digit);
+                    end loop;
+
+                    return;
                 end if;
 
                 while Start < Count and then Byte_Of (D, Item, Start) = Character'Pos ('0') loop
@@ -1259,6 +1279,17 @@ package body AML.Core.Machine with SPARK_Mode is
                                         when Package_Kind => "Package",
                                         when Reference_Kind => "Reference",
                                         when Uninitialized => "Uninitialized",
+                                        when Device_Kind => "Device",
+                                        when Event_Kind => "Event",
+                                        when Method_Kind => "Method",
+                                        when Mutex_Kind => "Mutex",
+                                        when Region_Kind => "Operation Region",
+                                        when Power_Resource_Kind => "Power Resource",
+                                        when Processor_Kind => "Processor",
+                                        when Thermal_Zone_Kind => "Thermal Zone",
+                                        when Field_Unit_Kind => "Field Unit",
+                                        when Buffer_Field_Kind => "Buffer Field",
+                                        when Table_Handle_Kind => "DDB Handle",
                                         when others => "Object") & "]");
                 return;
         end case;
@@ -1403,6 +1434,29 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Write_Slot;
 
+    --  A store into a named object: as Store_To_Node, except for an explicit
+    --  operator's target (Fixed: ToBCD, FromBCD, ToBuffer, ToDecimalString,
+    --  ToHexString, ToInteger, ToString; ACPICA's ARGI_FIXED_TARGET), where a
+    --  named Integer, String or Buffer of another type is replaced by the
+    --  result, type and all, unconverted (AcpiExConvertToTargetType: "store
+    --  over existing type"); a field still converts.
+    procedure Store_To_Named
+        (D      : in out Data_State;
+         Node   : Node_Id;
+         Source : in out Value;
+         Fixed  : Boolean;
+         Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
+    is
+        Kind : constant Value_Kind := Names.Value_Of (D.Space, Node).Kind;
+    begin
+        if Fixed and then Kind in Integer_Kind | String_Kind | Buffer_Kind and then Source.Kind /= Kind then
+            Store_Unconverted (D, Node, Source, True, Result);
+        else
+            Store_To_Node (D, Node, Source, Result);
+        end if;
+    end Store_To_Named;
+
     --  Stores Source into a Target operand, taking over its reference. Each
     --  branch gives the reference up exactly once.
     procedure Store_To
@@ -1412,7 +1466,8 @@ package body AML.Core.Machine with SPARK_Mode is
          Target  : Value;
          Source  : in out Value;
          Result  : in out Status;
-         Checked : Boolean := True)   --  False for CopyObject: no target type is refused
+         Checked : Boolean := True;    --  False for CopyObject: no target type is refused
+         Fixed   : Boolean := False)   --  an explicit operator's target: see Store_To_Named
         with Pre => Data_Valid (D), Post => Data_Valid (D) and then Source = Uninitialized_Value
     is
         Work   : Value := Source;
@@ -1530,7 +1585,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     pragma Warnings
                         (GNATprove, Off, "* is set by * but not used after the call",
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Store_To_Node (D, Node_Of (D, Target), Work, Result);
+                    Store_To_Named (D, Node_Of (D, Target), Work, Fixed, Result);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
 
@@ -1550,7 +1605,7 @@ package body AML.Core.Machine with SPARK_Mode is
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Store_To_Node (D, Node_Of (D, Target), Work, Result);
+                        Store_To_Named (D, Node_Of (D, Target), Work, Fixed, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                     end if;
 
@@ -3858,6 +3913,19 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Assert (Valid (D, C));   --  proof step
     end Finish_Handler;
 
+    --  An operator dropped before it ran, its operand having failed: a
+    --  Buffer's initializer or a BankField's field list after its operands
+    --  is data, not terms, so execution going on (\_ERR, module-level code)
+    --  goes on past it.
+    procedure Skip_Payload (D : Data_State; C : in out Execution; Top : Pending_Index)
+        with Pre => Valid (D, C), Post => Valid (D, C)
+    is
+    begin
+        if C.Pending (Top).Kind = Operator and then C.Pending (Top).Op in Buffer_Op | Bank_Field_Op then
+            C.Position := Code_Cursor'Min (Code_Cursor'Last, C.Pending (Top).Extent.Last + 1);
+        end if;
+    end Skip_Payload;
+
     --  Finishes the top pending operator.
     procedure Complete (D : in out Data_State; C : in out Execution; Result : in out Status)
         with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C),
@@ -3870,6 +3938,7 @@ package body AML.Core.Machine with SPARK_Mode is
         if C.Pending (Top).Kind in Operator | Invocation
           and then (for some I in 1 .. C.Pending (Top).Collected => Is_Failed (C.Pending (Top).Operands (I)))
         then
+            Skip_Payload (D, C, Top);
             Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
 
             if C.Pending_Top > Pending_Base (C) then
@@ -3897,6 +3966,20 @@ package body AML.Core.Machine with SPARK_Mode is
           and then not (C.Pending (Top).Kind = Operator and then C.Pending (Top).Op = Return_Op)
           and then (for some I in 1 .. C.Pending (Top).Collected => Is_Missing (C.Pending (Top).Operands (I)))
         then
+            Skip_Payload (D, C, Top);
+
+            --  Module-level code: a Name whose value failed is not declared,
+            --  and the table load goes on, the failure already reported
+            --  (ACPICA's AcpiPsParseLoop "ignoring error and continuing
+            --  table load").
+            if C.Pending (Top).Kind = Operator and then C.Pending (Top).Op = Name_Op
+              and then C.Frame_Top > 0 and then not C.Frames (C.Frame_Top).Temporary
+            then
+                Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
+                pragma Assert (Valid (D, C));   --  proof step
+                return;
+            end if;
+
             Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
             Result := AML_No_Return_Value;
             pragma Assert (Valid (D, C));   --  proof step
@@ -4783,6 +4866,11 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         C.Id := Id;
     end Set_Id;
+
+    procedure Set_Initialized (D : in out Data_State) is
+    begin
+        D.Initialized := True;
+    end Set_Initialized;
 
     procedure Enable_Error_Method (D : in out Data_State) is
     begin

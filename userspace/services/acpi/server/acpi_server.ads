@@ -54,6 +54,7 @@ package ACPI_Server with SPARK_Mode is
          Read_Region   => ACPI_Server_Platform.Read_Region,
          Write_Region  => ACPI_Server_Platform.Write_Region,
          Global_Lock   => ACPI_Server_Platform.Global_Lock,
+         Has_Handler   => ACPI_Server_Platform.Has_Handler,
          Debug_Output  => ACPI_Server_Platform.Debug_Output,
          Report_Fatal  => ACPI_Server_Platform.Report_Fatal);
 

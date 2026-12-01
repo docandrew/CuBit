@@ -194,9 +194,9 @@ is
 
     --  Each table's module-level code, in order.
     procedure Load_Next (Started : out Boolean)
-        with Global => (In_Out   => (Executions.Execution_State, Waiting, Waiting_For, Next_Table, Now),
-                        Input    => (Tables, Table_Count),
-                        Proof_In => Executions.Data),
+        with Global => (In_Out   => (Executions.Execution_State, Waiting, Waiting_For, Next_Table, Now,
+                                     Executions.Data),
+                        Input    => (Tables, Table_Count)),
              Pre    => Executions.Consistent,
              Post   => Executions.Consistent
     is
@@ -205,6 +205,7 @@ is
         Started := False;
 
         if Next_Table > Table_Count then
+            Executions.Set_Initialized;
             Now := Marking;
             return;
         end if;
