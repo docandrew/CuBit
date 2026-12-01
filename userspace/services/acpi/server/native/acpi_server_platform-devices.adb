@@ -29,6 +29,12 @@ with CuBit.ACPI_Windows;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Power;
 with CuBit.Handles.Startup;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Platform_Pools;
+with CuBit.Firmware_Data_Exchange;
+with CuBit.Messages;
+with CuBit.Platform_Pool_Exchange;
+with Platform_Pool_ABI;
 with CuBit.Monotonic;
 with Startup;
 
@@ -174,6 +180,131 @@ is
     --  Memory.
     ---------------------------------------------------------------------------
 
+    ---------------------------------------------------------------------------
+    --  The platform-register pool (ACPI-POOL-001): the chipset and firmware
+    --  MMIO devmgr discovered (no BAR a bound driver holds), asked for once
+    --  over the firmware-data endpoint (CuBit.Platform_Pool_Exchange) the
+    --  first time AML names memory outside the grant's windows. A page of it
+    --  is mapped when first touched; the kernel checks, at map time, that the
+    --  page lies in a member. Pages it refused are remembered too.
+    ---------------------------------------------------------------------------
+
+    Pool       : CuBit.Handles.Device_Memory := CuBit.Handles.No_Device_Memory;
+    Pool_Asked : Boolean := False;
+    Pool_Held  : Boolean := False;
+
+    Pool_Request_Id   : constant := 1;
+    Pool_Deadline_Ms  : constant := 2_000;
+    Most_Pool_Pages   : constant := 64;
+
+    type Pool_Page is record
+        Page    : AML.Word := 0;   --  physical page number
+        Virtual : AML.Word := 0;   --  0: the kernel refused it
+    end record;
+
+    Pool_Pages : array (1 .. Most_Pool_Pages) of Pool_Page;
+    Pool_Count : Natural := 0;
+
+    procedure Ask_Pool is
+        package IPC renames CuBit.Handles.IPC;
+        package M renames CuBit.Messages;
+        package X renames CuBit.Platform_Pool_Exchange;
+        use type CuBit.Handles.ABI.Kind;
+        use type CuBit.Handles.Rights;
+        use type M.Call_Ending;
+        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Hardware_Data;
+        Msg      : M.Message := M.NULL_MESSAGE;
+        Received : IPC.Carried;
+    begin
+        Pool_Asked := True;
+
+        if not Endpoint.Present
+          or else IPC.Describe (Endpoint.Value).Authority_Tag /= CuBit.Firmware_Data_Exchange.Authority_Tag
+        then
+            ACPI_Server_Log.Info ("acpi: no platform-register pool (no firmware-data endpoint)");
+            return;
+        end if;
+
+        Msg.tag.label := X.Pool_Request;
+        Msg.tag.length := X.Request_Words;
+        Msg.words (X.Request_Word) := Pool_Request_Id;
+        Msg.tag := IPC.Call_Accepting
+            (Endpoint.Value, Msg, CuBit.Monotonic.Milliseconds + Pool_Deadline_Ms, Received);
+
+        if M.Ending_Of (Msg.tag) = M.Call_Answered and then Msg.tag.label = X.Pool_Request
+          and then Natural (Msg.tag.length) = X.Reply_Words
+          and then Msg.words (X.Reply_Request_Word) = Pool_Request_Id
+          and then Msg.words (X.Disposition_Word) = X.Disposition'Enum_Rep (X.Granted)
+        then
+            declare
+                Taken : constant IPC.Accepted_Device_Memory := IPC.Accept_Device_Memory (Received);
+            begin
+                if Taken.OK then
+                    declare
+                        D : constant IPC.Description := IPC.Describe (Taken.Value);
+                    begin
+                        if D.Current and then D.Kind = CuBit.Handles.ABI.Device_Memory
+                          and then D.Authority_Tag = Platform_Pool_ABI.Platform_Pool_Tag
+                          and then D.Held = CuBit.Handles.Read_Write
+                        then
+                            Pool := Taken.Value;
+                            Pool_Held := True;
+                            ACPI_Server_Log.Info ("acpi: platform-register pool held, members="
+                                                  & Msg.words (X.Members_Word)'Image);
+                            return;
+                        end if;
+                    end;
+                end if;
+            end;
+        end if;
+
+        declare
+            Closed : constant IPC.Close_Result := IPC.Close (Received);
+            pragma Unreferenced (Closed);
+        begin
+            ACPI_Server_Log.Warning ("acpi: platform-register pool not granted (disposition"
+                                     & Msg.words (X.Disposition_Word)'Image & ")");
+        end;
+    end Ask_Pool;
+
+    --  The virtual address of Size bytes at Address in the pool (0: not in
+    --  it, or not mappable); an access does not cross a page.
+    function Pool_Virtual (Address : AML.Word; Size : Positive) return AML.Word is
+        Page : constant AML.Word := Address / Page_Bytes;
+        Why  : Platform_Pool_ABI.Refusal_Record;
+    begin
+        if not Pool_Asked then
+            Ask_Pool;
+        end if;
+
+        if not Pool_Held or else (Address mod Page_Bytes) + AML.Word (Size) > Page_Bytes then
+            return 0;
+        end if;
+
+        for I in 1 .. Pool_Count loop
+            if Pool_Pages (I).Page = Page then
+                return (if Pool_Pages (I).Virtual = 0 then 0
+                        else Pool_Pages (I).Virtual + Address mod Page_Bytes);
+            end if;
+        end loop;
+
+        if Pool_Count = Most_Pool_Pages then
+            return 0;
+        end if;
+
+        Pool_Count := Pool_Count + 1;
+
+        if CuBit.Handles.Platform_Pools.Map (Pool, Page * Page_Bytes, Next_Free, 1, Read_Only => False, Why => Why) = 0
+        then
+            Pool_Pages (Pool_Count) := (Page => Page, Virtual => Next_Free);
+            Next_Free := Next_Free + Page_Bytes;
+            return Pool_Pages (Pool_Count).Virtual + Address mod Page_Bytes;
+        end if;
+
+        Pool_Pages (Pool_Count) := (Page => Page, Virtual => 0);
+        return 0;
+    end Pool_Virtual;
+
     --  The memory window covering Size bytes at Address (0: none).
     function Memory_Window (Address : AML.Word; Size : Positive) return Natural is
         First, Last : AML.Word;
@@ -224,7 +355,9 @@ is
     function Virtual_Of (Address : AML.Word; Size : Positive; Writing : Boolean) return AML.Word is
         Window : constant Natural := Memory_Window (Address, Size);
     begin
-        if Window = 0 or else Size not in 1 | 2 | 4 | 8
+        if Window = 0 and then Size in 1 | 2 | 4 | 8 then
+            return Pool_Virtual (Address, Size);   --  outside the grant: the pool, if it holds it
+        elsif Window = 0 or else Size not in 1 | 2 | 4 | 8
           or else (Writing and then not CuBit.ACPI_Memory_Classes.Writable_Of (Grant.Memory (Window).Kind))
           or else not Mapped (Window)
         then

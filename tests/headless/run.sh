@@ -9764,15 +9764,12 @@ cpu-times-check: write to the CPU times page armed
         fi
         ;;
     acpi-one-service)
-        # One process holds the hardware and runs AML: Hardware, the memory
-        # bridge (pool cache + PCI broker) and Fields come up inside module
-        # startup from the copied FADT; module AML then completes for BOTH
-        # tables, including the SSDT's pool-backed read, which the former
-        # pair refused (STARTUP_REFUSED; laptop image 11's MBAR).
-        # No acpi-backend.svc and no role-35 endpoint exist.
-        # Events: q35 declares two general-purpose event methods, so the
-        # event stage serves CONSUMERS; the EC scan must find no EC with no
-        # node errors (image 27: unrelated _STA failures were fatal).
+        # The one acpi.svc, on the new AML core: its tables from the firmware
+        # snapshot; the SSDT's module-level read of a pool-backed register
+        # (laptop image 11's MBAR shape) served through the platform-register
+        # pool devmgr grants over the firmware-data endpoint; the namespace's
+        # startup, the device walk, the SCI armed; the metrics census.
+        # The service's lines come through logstore, prefixed with its name.
         expected_acpi_tables=8
         expected_acpi_modules=2
         if [ -n "${ACPI_CMOS_REACH_TABLE:-}" ]; then
@@ -9780,21 +9777,13 @@ cpu-times-check: write to the CPU times page armed
             expected_acpi_modules=3
         fi
         required_markers="
-acpi: stage service-start ok one-service
-acpi: stage hardware-config ok memory=
-pool=1 pci=1
-acpi: stage snapshot ok tables= $expected_acpi_tables bytes=
-acpi: stage aml-startup ok FINISHED
-acpi: stage hardware ok registers=
-acpi: stage memory-bridge ok pool=1 cache=1 pci=1
-completed= $expected_acpi_modules charged=
-acpi: stage sleep-registers ok 
-acpi: stage finish-startup ok setup=CLOSED
-acpi: stage runtime ok LOCAL_IDLE
-acpi: stage ec-scan status=NO_EC absent= 0 pruned= 0 node-errors= 0 relevance-links= 0 ecdt=FALSE
-acpi: stage events ok CONSUMERS ec=NO_EC general= 2
-acpi: stage registration ok STARTING
-acpi: bring-up reached registration (4/4) hardware=LOCAL
+acpi: stage service-start ok new-core
+acpi: stage snapshot ok tables=$expected_acpi_tables aml=$expected_acpi_modules
+acpi: platform-register pool held
+acpi: stage aml-startup ok
+acpi: stage devices ok count=
+acpi: stage registration ok
+acpi: SCI armed
 acpi-metrics-check: metrics reply well formed PASS
 acpi-metrics-check: phase complete PASS
 acpi-metrics-check: tables captured= $expected_acpi_tables installed= $expected_acpi_tables
@@ -9802,14 +9791,10 @@ acpi-metrics-check: every expected table installed PASS
 acpi-metrics-check: revision stable across reads PASS
 TEST: PASS acpi-metrics
 "
-        # q35 still has no provisioned _REG regions (ACPI_Unprovisioned_Regions):
-        # the device walk stops at the first OperationRegion and HID/power
-        # discovery wait on it, exactly as before the merge. Any other failed
-        # stage, a refused module (the pair's MBAR-style refusal), recovery,
-        # heap exhaustion, exit or a backend/role-35 trace fails.
-        if grep -aE '^acpi: stage [a-z-]+ fail' "$SERIAL_LOG" |
-           grep -avE '^acpi: stage (devices fail DEVICES_INCOMPLETE regions=REGIONS_UNAVAILABLE errors= 0 fuel= 0|hid-discovery fail ( 1 search= 0 query= 0 |NOT_READY search=NOT_READY query=NOT_ATTEMPTED )|power-discovery fail ( 1 phase= 0 fuel= 0 |NOT_READY phase=LID_SAMPLING fuel= 0 ))' ||
-           grep -aqE 'STARTUP_REFUSED|module-field-context|recovery=TRUE|Ada heap: cannot allocate|com\.cubit\.acpi(-backend)? pid[0-9]+ exited|acpi-metrics-check: .* FAIL' "$SERIAL_LOG"; then
+        # A failed stage, a table whose load failed (the pool read refused),
+        # memory or ports AML reached that nothing grants, heap exhaustion,
+        # or the service exiting fails.
+        if grep -aqE '(^|: )acpi: stage [a-z-]+ fail|a table.s load failed|AML reached memory|Ada heap: cannot allocate|com\.cubit\.acpi pid[0-9]+ exited|acpi-metrics-check: .* FAIL' "$SERIAL_LOG"; then
             echo "headless: one-service acpi.svc bring-up or metrics check failed" >&2
             exit 1
         fi
