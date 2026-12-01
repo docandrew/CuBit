@@ -486,17 +486,13 @@ is
     end Arm;
 
     procedure Arm_For_Sleep
-        with Refined_Global => (In_Out => (Platform.Hardware, Gpes), Input => Gpe1_First)
+        with Refined_Global => (In_Out => (Platform.Hardware, Gpes))
     is
     begin
         Clear_All;
 
         for N in Gpe_Number loop
-            Gpes (N).Enabled := False;
-
-            if Gpes (N).Wake then
-                Set_Enable (N, True);
-            end if;
+            Gpes (N).Enabled := False;   --  Clear_All disabled each; none is armed for wake
         end loop;
     end Arm_For_Sleep;
 

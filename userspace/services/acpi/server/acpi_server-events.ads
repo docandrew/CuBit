@@ -69,8 +69,11 @@ is
              Post   => Executions.Consistent;
 
     --  Before entering a sleep state (ACPICA's AcpiHwLegacySleep): every
-    --  status cleared (WAK_STS too), every GPE disabled, then the wake GPEs
-    --  enabled; the fixed events' enables stay (the power button wakes).
+    --  status cleared (WAK_STS too), every GPE disabled, then the GPEs armed
+    --  for wake enabled. A _PRW only says a GPE can wake; one is armed only
+    --  when asked (ACPICA's AcpiSetGpeWakeMask; Linux arms none by default,
+    --  and the power exchange arms none for S5): none is, yet. The fixed
+    --  events' enables stay (the power button wakes).
     procedure Arm_For_Sleep
         with Global => (In_Out => (Event_State, ACPI_Server_Platform.Hardware));
 

@@ -1,7 +1,8 @@
 /*
- * acpi.svc sleep test: preparing S5 (\_TTS, \_S5 types, \_PTS in that
+ * acpi.svc sleep test: preparing S5 (\_S5 types, \_TTS, \_PTS in that
  * order) and entering it (PM1 control written with SLP_TYP, then with
- * SLP_EN; only the wake GPE left enabled); S3 has no \_S3: not supported.
+ * SLP_EN; no GPE left enabled: a _PRW GPE can wake, but none is armed);
+ * S3 has no \_S3: not supported.
  * Expected lines are in run_tests.sh.
  */
 DefinitionBlock ("", "DSDT", 2, "CUBIT", "SLEEP", 1)

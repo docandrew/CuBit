@@ -176,7 +176,7 @@ prepare: READY
 entered: TRUE
 pm1 control write 0x0000000000000404 0x0000000000001400
 pm1 control write 0x0000000000000404 0x0000000000003400
-enabled after: 07'
+enabled after:'
 sleep_check 3 'prepare: NOT_SUPPORTED
 entered: FALSE
 enabled after: 03'
