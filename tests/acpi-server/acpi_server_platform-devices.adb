@@ -1,0 +1,241 @@
+-------------------------------------------------------------------------------
+-- CuBitOS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary
+-- The hosted devices under acpi.svc's platform, for its tests: memory,
+-- ports and configuration space as sparse bytes (as acpiexec simulates
+-- regions), an Embedded Controller behind ports 16#62#/16#66# answering
+-- read and write commands over 256 cells, a FACS lock word firmware can be
+-- made to hold, and the log printed.
+--
+-- @description
+-- Hosted test scaffolding, not part of the service (the native body is
+-- SPARK). The tests reach the simulated state through Simulated_Hardware.
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+
+with Ada.Containers.Hashed_Maps;
+with Ada.Real_Time;
+with Ada.Text_IO;
+with Simulated_Hardware;
+
+package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
+
+    use type AML.Word;
+    use type AML.Byte;
+    use type Ada.Real_Time.Time;
+    use type Interfaces.Unsigned_32;
+
+    Started : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
+
+    Ticks_Per_Second : constant := 10_000_000;
+
+    type Place is (Memory_Bytes, Port_Bytes);
+
+    type Cell is record
+        Where   : Place;
+        Address : AML.Word;
+    end record;
+
+    function Hash (Item : Cell) return Ada.Containers.Hash_Type is
+        (Ada.Containers.Hash_Type'Mod (Item.Address * 16#9E37_79B9# + AML.Word (Place'Pos (Item.Where))));
+
+    package Byte_Maps is new Ada.Containers.Hashed_Maps
+        (Key_Type => Cell, Element_Type => AML.Byte, Hash => Hash, Equivalent_Keys => "=");
+
+    Bytes : Byte_Maps.Map;
+
+    function Get (Where : Place; Address : AML.Word; Width : ACPI_FADT.Transactions.Access_Width) return AML.Word is
+        Datum : AML.Word := 0;
+        Found : Byte_Maps.Cursor;
+    begin
+        for I in reverse 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
+            Found := Bytes.Find ((Where, Address + AML.Word (I)));
+            Datum := Datum * 256 + (if Byte_Maps.Has_Element (Found) then AML.Word (Byte_Maps.Element (Found)) else 0);
+        end loop;
+
+        return Datum;
+    end Get;
+
+    procedure Put (Where : Place; Address : AML.Word; Width : ACPI_FADT.Transactions.Access_Width; Datum : AML.Word) is
+        Rest : AML.Word := Datum;
+    begin
+        for I in 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
+            Bytes.Include ((Where, Address + AML.Word (I)), AML.Byte (Rest mod 256));
+            Rest := Rest / 256;
+        end loop;
+    end Put;
+
+    ---------------------------------------------------------------------------
+    --  The simulated EC (ACPI 6.5, 12.2/12.3): status OBF (bit 0), IBF
+    --  (bit 1: set for EC_Slowness status reads after each byte written);
+    --  RD_EC 16#80#, WR_EC 16#81#.
+    ---------------------------------------------------------------------------
+
+    EC_Data_Port    : constant Port_Number := 16#62#;
+    EC_Command_Port : constant Port_Number := 16#66#;
+    Output_Full     : constant := 1;
+    Input_Full      : constant := 2;
+    Read_Command    : constant := 16#80#;
+    Write_Command   : constant := 16#81#;
+
+    type EC_Phase is (Idle, Read_Address, Write_Address, Write_Value);
+
+    EC_Cells renames Simulated_Hardware.EC_Cells;
+    EC_Now    : EC_Phase := Idle;
+    EC_Busy   : Natural := 0;   --  status reads still to report IBF
+    EC_Target : AML.Byte := 0;
+    EC_Out    : AML.Byte := 0;
+    EC_Full   : Boolean := False;
+
+    Lock_Word renames Simulated_Hardware.Lock_Word;
+    Release_Signals renames Simulated_Hardware.Release_Signals;
+
+    function Clock return AML.Word is
+        (AML.Word (Long_Long_Integer (Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Started) * Ticks_Per_Second)));
+
+    procedure Read_Port
+        (Port  : Port_Number;
+         Width : ACPI_FADT.Transactions.Access_Width;
+         Datum : out AML.Word;
+         Done  : out Boolean)
+    is
+    begin
+        Done := True;
+
+        if Port = EC_Command_Port then
+            Datum := (if EC_Full then Output_Full else 0) + (if EC_Busy > 0 then Input_Full else 0);
+
+            if EC_Busy > 0 then
+                EC_Busy := EC_Busy - 1;
+            end if;
+        elsif Port = EC_Data_Port then
+            Datum := AML.Word (EC_Out);
+            EC_Full := False;
+        else
+            Datum := Get (Port_Bytes, AML.Word (Port), Width);
+        end if;
+    end Read_Port;
+
+    procedure Write_Port
+        (Port  : Port_Number;
+         Width : ACPI_FADT.Transactions.Access_Width;
+         Datum : AML.Word;
+         Done  : out Boolean)
+    is
+        Value : constant AML.Byte := AML.Byte (Datum mod 256);
+    begin
+        Done := True;
+
+        if Port in EC_Command_Port | EC_Data_Port then
+            EC_Busy := Simulated_Hardware.EC_Slowness;
+        end if;
+
+        if Port = EC_Command_Port then
+            EC_Now := (case Value is
+                           when Read_Command  => Read_Address,
+                           when Write_Command => Write_Address,
+                           when others        => Idle);
+        elsif Port = EC_Data_Port then
+            case EC_Now is
+                when Read_Address =>
+                    EC_Out := EC_Cells (Value);
+                    EC_Full := True;
+                    EC_Now := Idle;
+                when Write_Address =>
+                    EC_Target := Value;
+                    EC_Now := Write_Value;
+                when Write_Value =>
+                    EC_Cells (EC_Target) := Value;
+                    Simulated_Hardware.EC_Writes := Simulated_Hardware.EC_Writes + 1;
+                    EC_Now := Idle;
+                when Idle =>
+                    null;
+            end case;
+        else
+            Put (Port_Bytes, AML.Word (Port), Width, Datum);
+        end if;
+    end Write_Port;
+
+    procedure Read_Memory
+        (Address : AML.Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : out AML.Word;
+         Done    : out Boolean)
+    is
+    begin
+        Datum := Get (Memory_Bytes, Address, Width);
+        Done := True;
+    end Read_Memory;
+
+    procedure Write_Memory
+        (Address : AML.Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : AML.Word;
+         Done    : out Boolean)
+    is
+    begin
+        Put (Memory_Bytes, Address, Width, Datum);
+        Done := True;
+    end Write_Memory;
+
+    procedure Read_Config
+        (Segment : Segment_Number;
+         Bus     : Bus_Number;
+         Device  : Device_Number;
+         Func    : Function_Number;
+         Offset  : Config_Offset;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : out AML.Word;
+         Done    : out Boolean)
+    is
+        pragma Unreferenced (Segment, Bus);
+    begin
+        Datum := 0;
+
+        for I in reverse 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
+            Datum := Datum * 256 + AML.Word (Simulated_Hardware.Config_Byte (Device, Func, Offset + I));
+        end loop;
+
+        Done := True;
+    end Read_Config;
+
+    function Has_Lock_Word return Boolean is (True);
+
+    procedure Read_Lock_Word (Item : out Interfaces.Unsigned_32; Done : out Boolean) is
+    begin
+        Item := Lock_Word;
+        Done := True;
+    end Read_Lock_Word;
+
+    procedure Exchange_Lock_Word
+        (Expected    : Interfaces.Unsigned_32;
+         Replacement : Interfaces.Unsigned_32;
+         Seen        : out Interfaces.Unsigned_32;
+         Swapped     : out Boolean;
+         Done        : out Boolean)
+    is
+    begin
+        Seen := Lock_Word;
+        Swapped := Lock_Word = Expected;
+
+        if Swapped then
+            Lock_Word := Replacement;
+        end if;
+
+        Done := True;
+    end Exchange_Lock_Word;
+
+    procedure Signal_Lock_Release (Done : out Boolean) is
+    begin
+        Release_Signals := Release_Signals + 1;
+        Done := True;
+    end Signal_Lock_Release;
+
+    procedure Log (Text : String) is
+    begin
+        Ada.Text_IO.Put_Line (Text);
+    end Log;
+
+end ACPI_Server_Platform.Devices;

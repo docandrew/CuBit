@@ -191,7 +191,9 @@ package body Fields is
     begin
         case Outcome is
             when Refused =>
-                Result := Error;
+                --  No provider reaches it (ACPICA: no handler for the
+                --  region's space).
+                Result := Not_Exist;
 
             when Busy =>
                 D.Busy_Space := Space;
@@ -266,7 +268,7 @@ package body Fields is
         Replay (D, Region.Space, Region.Base + Offset, Width, False, Datum, Taken, Result);
 
         if not Taken and then Result = Ok then
-            Read_Region (Region.Node, Region.Space, Region.Base + Offset, Width, Datum, Outcome);
+            Read_Region (D.Running, Region.Node, Region.Space, Region.Base + Offset, Width, Datum, Outcome);
             Record_Outcome (D, Region.Space, Region.Base + Offset, Width, False, Datum, Outcome, Result);
         end if;
     end Read_Datum;
@@ -303,7 +305,7 @@ package body Fields is
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if not Taken and then Result = Ok then
-            Write_Region (Region.Node, Region.Space, Region.Base + Offset, Width, Datum, Outcome);
+            Write_Region (D.Running, Region.Node, Region.Space, Region.Base + Offset, Width, Datum, Outcome);
             Record_Outcome (D, Region.Space, Region.Base + Offset, Width, True, Datum, Outcome, Result);
         end if;
     end Write_Datum;

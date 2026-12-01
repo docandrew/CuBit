@@ -30,10 +30,13 @@ is
     function Read_Timer return AML.Word
         with Global => (Input => Hardware);
 
-    --  One datum of an operation region. Region is the OperationRegion's
-    --  node (0 for none), Space its address space ID, Address the datum's.
+    --  One datum of an operation region, for the execution Who (an access
+    --  answered Busy is retried by the same execution, and may meanwhile be
+    --  under way). Region is the OperationRegion's node (0 for none), Space
+    --  its address space ID, Address the datum's.
     procedure Read_Region
-        (Region  : Natural;
+        (Who     : AML.Execution_Index;
+         Region  : Natural;
          Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
@@ -42,7 +45,8 @@ is
         with Global => (In_Out => Hardware);
 
     procedure Write_Region
-        (Region  : Natural;
+        (Who     : AML.Execution_Index;
+         Region  : Natural;
          Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
@@ -50,7 +54,8 @@ is
          Outcome : out AML.Region_Outcome)
         with Global => (In_Out => Hardware);
 
-    --  The FACS Global Lock (Take, or release): Busy while firmware holds it.
+    --  The FACS Global Lock (Take, or release): Busy while firmware holds it;
+    --  Refused: there is no FACS lock (\_GL is then a plain Mutex).
     procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome)
         with Global => (In_Out => Hardware);
 
@@ -63,6 +68,61 @@ is
         with Global => (In_Out => Hardware);
 
     procedure Report_Fatal (Kind : AML.Byte; Code : AML.Word; Argument : AML.Word)
+        with Global => (In_Out => Hardware);
+
+    ---------------------------------------------------------------------------
+    --  The service's side: what the providers need from AML, and what moves
+    --  them on.
+    ---------------------------------------------------------------------------
+
+    --  A PCI_Config region's function (ACPI 6.5, 6.5.1/6.5.5): segment from
+    --  the device's _SEG, bus from its host bridge's _BBN, device and
+    --  function from its _ADR, all 0 when absent.
+    Max_Bus      : constant := 255;
+    Max_Device   : constant := 31;
+    Max_Function : constant := 7;
+
+    type PCI_Route is record
+        Segment : AML.Word := 0;
+        Bus     : Natural range 0 .. Max_Bus := 0;
+        Device  : Natural range 0 .. Max_Device := 0;
+        Func    : Natural range 0 .. Max_Function := 0;
+    end record;
+
+    --  A PCI_Config region whose route an access is waiting for (Found
+    --  False: none). The service evaluates it, then Set_Route or
+    --  Refuse_Route; until then accesses to it are Busy.
+    procedure Wanted_Route (Region : out Natural; Found : out Boolean)
+        with Global => (Input => Hardware);
+
+    procedure Set_Route (Region : Natural; Route : PCI_Route)
+        with Global => (In_Out => Hardware);
+
+    --  The route cannot be known: accesses to the region are Refused.
+    procedure Refuse_Route (Region : Natural)
+        with Global => (In_Out => Hardware);
+
+    --  The Embedded Controller's two ports (its _CRS, or the ECDT): EC
+    --  regions are Refused until it is set, as ACPICA without a handler.
+    procedure Set_EC (Data_Port : AML.Word; Command_Port : AML.Word)
+        with Global => (In_Out => Hardware);
+
+    --  Moves what is under way on as far as it can go now (an EC
+    --  transaction, a step at a time); Next_Poll says when it next can (in
+    --  Timer units; Word'Last: nothing under way).
+    procedure Poll
+        with Global => (In_Out => Hardware);
+
+    function Next_Poll return AML.Word
+        with Global => (Input => Hardware);
+
+    --  GBL_STS seen on the SCI: firmware let the Global Lock go.
+    procedure Firmware_Released
+        with Global => (In_Out => Hardware);
+
+    --  The execution Who ended or was abandoned: whatever it had under way
+    --  is let go (its result never reaches anyone).
+    procedure Forget (Who : AML.Execution_Index)
         with Global => (In_Out => Hardware);
 
 end ACPI_Server_Platform;

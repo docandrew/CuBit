@@ -1,0 +1,676 @@
+-------------------------------------------------------------------------------
+-- CuBitOS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary
+-- acpi.svc's platform, for every build: which operation region accesses
+-- are allowed and how each address space reaches the hardware, over the
+-- raw accesses of ACPI_Server_Platform.Devices (a body per build).
+--
+-- @description
+-- SystemMemory and SystemIO go where the launch grant reaches (the kernel
+-- enforces each window; the policy is the grant). PCI_Config reads go to
+-- the region's function through ECAM once the service has evaluated its
+-- route; writes are refused (the grant's ECAM window is read only). The
+-- Embedded Controller runs one transaction at a time, a register access a
+-- step, never waiting: an access answers Busy until its transaction is
+-- done, and only the execution that started it collects it. The FACS
+-- Global Lock follows ACPI 6.5, 5.2.10.1: firmware holding it makes a take
+-- Busy until GBL_STS says firmware let it go. Everything else is Refused.
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+
+with Interfaces;
+with ACPI_EC_Types;
+with ACPI_Global_Lock_Policy;
+with ACPI_Server_Platform.Devices;
+with ACPI_Server_Platform.EC_Engine;
+with ACPI_Server_Platform.EC_Ports;
+
+package body ACPI_Server_Platform
+    with SPARK_Mode,
+         Refined_State => (Hardware => (Routes, EC_Request, Controller, Lock, Devices.State, EC_Ports.Pair))
+is
+
+    use type AML.Word;
+    use type AML.Byte;
+    use type AML.Execution_Index;
+    use type AML.Region_Outcome;
+    use type Interfaces.Unsigned_32;
+    use type ACPI_EC_Types.Outcome;
+    use type ACPI_EC_Types.Microseconds;
+    use type ACPI_FADT.Transactions.Access_Width;
+
+    package Widths renames ACPI_FADT.Transactions;
+
+    ---------------------------------------------------------------------------
+    --  Address spaces (ACPI 6.5, 19.6.100, OperationRegion's RegionSpace).
+    ---------------------------------------------------------------------------
+
+    System_Memory    : constant AML.Byte := 0;
+    System_IO        : constant AML.Byte := 1;
+    PCI_Config       : constant AML.Byte := 2;
+    Embedded_Control : constant AML.Byte := 3;
+
+    --  What the machine waits on for the FACS lock (AML.Core.Machine's
+    --  Global_Lock_Space): no region space has this ID.
+    Global_Lock_Space : constant AML.Byte := 16#FF#;
+
+    Max_Port : constant := 16#FFFF#;
+
+    ---------------------------------------------------------------------------
+    --  The state (all of it here, before any body).
+    ---------------------------------------------------------------------------
+
+    Route_Slots : constant := 512;
+
+    subtype Route_Slot is Natural range 0 .. Route_Slots - 1;
+
+    type Route_State is (Empty, Wanted, Known, Unknowable);
+
+    type Route_Entry is record
+        Region : Natural := 0;
+        State  : Route_State := Empty;
+        Route  : PCI_Route;
+    end record;
+
+    type Route_Table is array (Route_Slot) of Route_Entry;
+
+    Routes : Route_Table;
+
+    Controller : EC_Engine.Engine;
+
+    --  How long one byte's transaction may take, and how many register
+    --  accesses (ACPICA allows 500 ms; Linux's ec_delay likewise).
+    EC_Timeout : constant ACPI_EC_Types.Microseconds := 500_000;
+    EC_Budget  : constant ACPI_EC_Types.Work_Budget := 100_000;
+
+    --  Steps an access takes at once, while the EC keeps up, before Busy.
+    Inline_Steps : constant := 16;
+
+    Max_EC_Cell  : constant := 255;
+    Max_EC_Bytes : constant := 8;
+
+    subtype EC_Cell  is Natural range 0 .. Max_EC_Cell;
+    subtype EC_Count is Natural range 1 .. Max_EC_Bytes;
+    subtype EC_Done  is Natural range 0 .. Max_EC_Bytes;
+
+    --  The access under way: whose, which bytes, and how far.
+    type EC_Access is record
+        Active  : Boolean := False;
+        Who     : AML.Execution_Index := AML.No_Execution;
+        Writing : Boolean := False;
+        First   : EC_Cell := 0;
+        Count   : EC_Count := 1;
+        Datum   : AML.Word := 0;   --  a write's datum, or the bytes read so far
+        Next    : EC_Done := 0;    --  bytes done
+    end record
+        with Predicate => (if Active then Next < Count) and then First + Count - 1 <= Max_EC_Cell;
+
+    EC_Request : EC_Access;
+
+    --  Holding: this service holds it; Waiting: firmware holds it and knows
+    --  it is wanted (pending set); Uncertain: an exchange's outcome is not
+    --  known, so neither is the lock's: every take waits from then on.
+    type Lock_Stage is (Free, Holding, Waiting, Uncertain);
+
+    Lock : Lock_Stage := Free;
+
+    ---------------------------------------------------------------------------
+    --  PCI routes, by region node: open addressing, a fixed table.
+    ---------------------------------------------------------------------------
+
+    --  The slot holding Region, or the empty slot it would take (Found
+    --  False, Slot meaningful only when Room).
+    procedure Find_Route (Region : Natural; Slot : out Route_Slot; Found : out Boolean; Room : out Boolean)
+        with Global => (Input => Routes)
+    is
+        Probe : Route_Slot := Region mod Route_Slots;
+    begin
+        Slot := Probe;
+        Found := False;
+        Room := False;
+
+        for Step in Route_Slot loop
+            pragma Unreferenced (Step);
+
+            if Routes (Probe).State = Empty then
+                Slot := Probe;
+                Room := True;
+                return;
+            elsif Routes (Probe).Region = Region then
+                Slot := Probe;
+                Found := True;
+                return;
+            end if;
+
+            Probe := (if Probe = Route_Slot'Last then Route_Slot'First else Probe + 1);
+        end loop;
+    end Find_Route;
+
+    ---------------------------------------------------------------------------
+    --  The Embedded Controller.
+    ---------------------------------------------------------------------------
+
+    function Same_Access
+        (Who : AML.Execution_Index; Writing : Boolean; First : AML.Word; Count : Positive; Datum : AML.Word)
+         return Boolean
+    is
+        (EC_Request.Who = Who and then EC_Request.Writing = Writing and then AML.Word (EC_Request.First) = First
+         and then EC_Request.Count = Count and then (if Writing then EC_Request.Datum = Datum))
+        with Global => (Input => EC_Request);
+
+    --  Starts the transaction for the access's next byte (Started False: the
+    --  engine cannot take one).
+    procedure Start_Byte (Started : out Boolean)
+        with Global => (Input => (EC_Request, Devices.State), In_Out => Controller),
+             Pre    => EC_Request.Active and then EC_Request.Next < EC_Request.Count
+    is
+        Cell : constant EC_Cell := EC_Request.First + EC_Request.Next;
+        Now  : constant ACPI_EC_Types.Microseconds :=
+            EC_Ports.Microseconds_Now;
+    begin
+        EC_Engine.Start
+            (Controller,
+             (if EC_Request.Writing then ACPI_EC_Types.Write_Cell else ACPI_EC_Types.Read_Cell),
+             ACPI_EC_Types.Cell_Offset (Cell),
+             (if EC_Request.Writing then ACPI_EC_Types.Byte ((EC_Request.Datum / 2 ** (8 * EC_Request.Next)) mod 2 ** 8)
+              else 0),
+             (if Now > ACPI_EC_Types.Microseconds'Last - EC_Timeout then ACPI_EC_Types.Microseconds'Last
+              else Now + EC_Timeout),
+             EC_Budget, Started);
+    end Start_Byte;
+
+    --  Steps the access's transactions as far as they go now: Outcome Done
+    --  when its last byte is done (Datum: what was read), Refused when the
+    --  EC failed, Busy otherwise.
+    procedure Drive_EC (Outcome : out AML.Region_Outcome; Datum : out AML.Word)
+        with Global => (In_Out => (EC_Request, Controller, Devices.State), Input => EC_Ports.Pair),
+             Pre    => EC_Request.Active
+    is
+        Accepted : Boolean;
+        Started  : Boolean;
+    begin
+        Outcome := AML.Busy;
+        Datum := 0;
+
+        for Turn in 1 .. Inline_Steps loop
+            pragma Loop_Invariant (EC_Request.Active);
+            pragma Unreferenced (Turn);
+
+            case EC_Engine.Status (Controller) is
+                when ACPI_EC_Types.Running =>
+                    exit when EC_Engine.Wake_At (Controller)
+                              > EC_Ports.Microseconds_Now;
+                    EC_Engine.Step (Controller);
+
+                when ACPI_EC_Types.Succeeded =>
+                    if not EC_Request.Writing then
+                        EC_Request.Datum := EC_Request.Datum
+                            + AML.Word (EC_Engine.Result_Byte (Controller)) * 2 ** (8 * EC_Request.Next);
+                    end if;
+
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "a succeeded transaction is always accepted (not in recovery)");
+                    EC_Engine.Acknowledge (Controller, Accepted);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                    if EC_Request.Next + 1 = EC_Request.Count then
+                        Datum := EC_Request.Datum;
+                        EC_Request := (EC_Request with delta Active => False, Next => EC_Request.Count);
+                        Outcome := AML.Done;
+                        return;
+                    end if;
+
+                    EC_Request.Next := EC_Request.Next + 1;
+
+                    Start_Byte (Started);
+
+                    if not Started then
+                        EC_Request.Active := False;
+                        Outcome := AML.Refused;
+                        return;
+                    end if;
+
+                when ACPI_EC_Types.Idle =>
+                    --  Not started (only after a refused start).
+                    EC_Request.Active := False;
+                    Outcome := AML.Refused;
+                    return;
+
+                when others =>
+                    --  Failed: timed out, refused, or the EC misbehaved. A
+                    --  failure that leaves the EC uncertain stops it for good.
+                    EC_Engine.Acknowledge (Controller, Accepted);
+
+                    if not Accepted then
+                        Devices.Log ("ACPI: the EC's state is uncertain after a failed transaction; not used again");
+                    end if;
+
+                    EC_Request.Active := False;
+                    Outcome := AML.Refused;
+                    return;
+            end case;
+        end loop;
+    end Drive_EC;
+
+    --  One access to the EC address space: a byte per transaction, the
+    --  access's bytes in order (ACPICA's AcpiEcSpaceHandler likewise).
+    procedure Access_EC
+        (Who     : AML.Execution_Index;
+         Writing : Boolean;
+         Address : AML.Word;
+         Width   : Widths.Access_Width;
+         Datum   : in out AML.Word;
+         Outcome : out AML.Region_Outcome)
+        with Global => (In_Out => (EC_Request, Controller, Devices.State), Input => EC_Ports.Pair)
+    is
+        Count   : constant EC_Count := Widths.Octets (Width);
+        Started : Boolean;
+        Read    : AML.Word;
+    begin
+        if not EC_Ports.Known or else Address > Max_EC_Cell or else Address + AML.Word (Count) - 1 > Max_EC_Cell then
+            Outcome := AML.Refused;
+            return;
+        end if;
+
+        if EC_Request.Active then
+            if not Same_Access (Who, Writing, Address, Count, Datum) then
+                Outcome := AML.Busy;   --  another access's transaction is under way
+                return;
+            end if;
+        elsif EC_Engine.Status (Controller) = ACPI_EC_Types.Running then
+            Outcome := AML.Busy;   --  a forgotten access's transaction drains first (Poll)
+            return;
+        else
+            --  A forgotten access's result nobody collects.
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "a result nobody collects is let go either way");
+            EC_Engine.Acknowledge (Controller, Started);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+            EC_Request :=
+                (Active => True, Who => Who, Writing => Writing, First => EC_Cell (Address), Count => Count,
+                 Datum => (if Writing then Datum else 0), Next => 0);
+            Start_Byte (Started);
+
+            if not Started then
+                EC_Request.Active := False;
+                Outcome := AML.Refused;
+                return;
+            end if;
+        end if;
+
+        Drive_EC (Outcome, Read);
+
+        if Outcome = AML.Done and then not Writing then
+            Datum := Read;
+        end if;
+    end Access_EC;
+
+    ---------------------------------------------------------------------------
+    --  The FACS Global Lock.
+    ---------------------------------------------------------------------------
+
+    --  Compare-and-exchange attempts before a take or a release gives up
+    --  for this turn (firmware changing the word between a read and an
+    --  exchange each time).
+    Lock_Attempts : constant := 16;
+
+    procedure Take_Lock (Outcome : out AML.Region_Outcome)
+        with Global => (In_Out => (Lock, Devices.State))
+    is
+        Word     : Interfaces.Unsigned_32;
+        Seen     : Interfaces.Unsigned_32;
+        Swapped  : Boolean;
+        Done     : Boolean;
+        Proposal : ACPI_Global_Lock_Policy.Acquire_Proposal;
+    begin
+        Outcome := AML.Busy;
+
+        if Lock = Holding then
+            Outcome := AML.Done;
+            return;
+        elsif Lock = Uncertain then
+            return;
+        end if;
+
+        Devices.Read_Lock_Word (Word, Done);
+
+        if not Done then
+            return;
+        end if;
+
+        for Attempt in 1 .. Lock_Attempts loop
+            pragma Unreferenced (Attempt);
+            Proposal := ACPI_Global_Lock_Policy.Propose_Acquire (Word);
+            Devices.Exchange_Lock_Word (Word, Proposal.Replacement, Seen, Swapped, Done);
+
+            if not Done then
+                Lock := Uncertain;
+                Devices.Log ("ACPI: Global Lock exchange outcome unknown; \_GL waits from now on");
+                return;
+            elsif Swapped then
+                if Proposal.Would_Acquire then
+                    Lock := Holding;
+                    Outcome := AML.Done;
+                else
+                    Lock := Waiting;   --  firmware holds it; it signals GBL_STS when done
+                end if;
+
+                return;
+            end if;
+
+            Word := Seen;
+        end loop;
+    end Take_Lock;
+
+    procedure Give_Lock
+        with Global => (In_Out => (Lock, Devices.State))
+    is
+        Word     : Interfaces.Unsigned_32;
+        Seen     : Interfaces.Unsigned_32;
+        Swapped  : Boolean;
+        Done     : Boolean;
+        Proposal : ACPI_Global_Lock_Policy.Release_Proposal;
+    begin
+        if Lock /= Holding then
+            return;
+        end if;
+
+        Devices.Read_Lock_Word (Word, Done);
+
+        for Attempt in 1 .. Lock_Attempts loop
+            pragma Unreferenced (Attempt);
+
+            if not Done or else (Word and ACPI_Global_Lock_Policy.Owned_Bit) = 0 then
+                Lock := Uncertain;
+                Devices.Log ("ACPI: Global Lock word unreadable or not owned at release; \_GL waits from now on");
+                return;
+            end if;
+
+            Proposal := ACPI_Global_Lock_Policy.Propose_Release (Word);
+            Devices.Exchange_Lock_Word (Word, Proposal.Replacement, Seen, Swapped, Done);
+
+            if Done and then Swapped then
+                Lock := Free;
+
+                if Proposal.Signal_Required then
+                    Devices.Signal_Lock_Release (Done);
+
+                    if not Done then
+                        Devices.Log ("ACPI: GBL_RLS could not be set; firmware waits for the Global Lock");
+                    end if;
+                end if;
+
+                return;
+            end if;
+
+            Word := Seen;
+        end loop;
+
+        Lock := Uncertain;
+        Devices.Log ("ACPI: Global Lock release kept failing; \_GL waits from now on");
+    end Give_Lock;
+
+    ---------------------------------------------------------------------------
+    --  The machine's side.
+    ---------------------------------------------------------------------------
+
+    function Read_Timer return AML.Word is
+        (Devices.Clock)
+        with Refined_Global => (Input => Devices.State);
+
+    --  A function's configuration access: Address is the offset in its
+    --  configuration space.
+    procedure Read_PCI
+        (Region  : Natural;
+         Address : AML.Word;
+         Width   : Widths.Access_Width;
+         Datum   : out AML.Word;
+         Outcome : out AML.Region_Outcome)
+        with Global => (In_Out => (Routes, Devices.State))
+    is
+        Slot  : Route_Slot;
+        Found : Boolean;
+        Room  : Boolean;
+        Done  : Boolean;
+    begin
+        Datum := 0;
+        Outcome := AML.Refused;
+
+        if Region = 0 or else Address > Devices.Config_Bytes - AML.Word (Widths.Octets (Width)) then
+            return;
+        end if;
+
+        Find_Route (Region, Slot, Found, Room);
+
+        if not Found then
+            if Room then
+                Routes (Slot) := (Region => Region, State => Wanted, Route => <>);
+                Outcome := AML.Busy;
+            else
+                Devices.Log ("ACPI: too many PCI_Config regions; one is refused");
+            end if;
+
+            return;
+        end if;
+
+        case Routes (Slot).State is
+            when Wanted =>
+                Outcome := AML.Busy;
+
+            when Known =>
+                if Routes (Slot).Route.Segment <= AML.Word (Devices.Segment_Number'Last) then
+                    Devices.Read_Config
+                        (Devices.Segment_Number (Routes (Slot).Route.Segment), Routes (Slot).Route.Bus,
+                         Routes (Slot).Route.Device, Routes (Slot).Route.Func, Devices.Config_Offset (Address), Width,
+                         Datum, Done);
+                    Outcome := (if Done then AML.Done else AML.Refused);
+                end if;
+
+            when Empty | Unknowable =>
+                null;
+        end case;
+    end Read_PCI;
+
+    procedure Read_Region
+        (Who     : AML.Execution_Index;
+         Region  : Natural;
+         Space   : AML.Byte;
+         Address : AML.Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : out AML.Word;
+         Outcome : out AML.Region_Outcome)
+        with Refined_Global => (In_Out => (Routes, EC_Request, Controller, Devices.State), Input => EC_Ports.Pair)
+    is
+        Done : Boolean;
+    begin
+        Datum := 0;
+        Outcome := AML.Refused;
+
+        if Space = System_Memory then
+            Devices.Read_Memory (Address, Width, Datum, Done);
+            Outcome := (if Done then AML.Done else AML.Refused);
+        elsif Space = System_IO then
+            if Address <= Max_Port and then Width /= Widths.Qword_Access then
+                Devices.Read_Port (Devices.Port_Number (Address), Width, Datum, Done);
+                Outcome := (if Done then AML.Done else AML.Refused);
+            end if;
+        elsif Space = PCI_Config then
+            Read_PCI (Region, Address, Width, Datum, Outcome);
+        elsif Space = Embedded_Control then
+            Access_EC (Who, False, Address, Width, Datum, Outcome);
+        end if;
+    end Read_Region;
+
+    procedure Write_Region
+        (Who     : AML.Execution_Index;
+         Region  : Natural;
+         Space   : AML.Byte;
+         Address : AML.Word;
+         Width   : ACPI_FADT.Transactions.Access_Width;
+         Datum   : AML.Word;
+         Outcome : out AML.Region_Outcome)
+        with Refined_Global => (In_Out => (EC_Request, Controller, Devices.State), Input => EC_Ports.Pair)
+    is
+        pragma Unreferenced (Region);   --  PCI_Config writes are refused, whatever the route
+        Done : Boolean;
+        Kept : AML.Word := Datum;
+    begin
+        Outcome := AML.Refused;
+
+        if Space = System_Memory then
+            Devices.Write_Memory (Address, Width, Datum, Done);
+            Outcome := (if Done then AML.Done else AML.Refused);
+        elsif Space = System_IO then
+            if Address <= Max_Port and then Width /= Widths.Qword_Access then
+                Devices.Write_Port (Devices.Port_Number (Address), Width, Datum, Done);
+                Outcome := (if Done then AML.Done else AML.Refused);
+            end if;
+        elsif Space = Embedded_Control then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "a write's datum is its own");
+            Access_EC (Who, True, Address, Width, Kept, Outcome);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+    end Write_Region;
+
+    procedure Global_Lock (Take : Boolean; Outcome : out AML.Region_Outcome)
+        with Refined_Global => (In_Out => (Lock, Devices.State))
+    is
+    begin
+        if not Devices.Has_Lock_Word then
+            Outcome := AML.Refused;
+        elsif Take then
+            Take_Lock (Outcome);
+        else
+            Give_Lock;
+            Outcome := AML.Done;
+        end if;
+    end Global_Lock;
+
+    function Ready (Space : AML.Byte) return Boolean is
+        (if Space = Embedded_Control then EC_Engine.Status (Controller) /= ACPI_EC_Types.Running
+         elsif Space = Global_Lock_Space then Lock = Free
+         elsif Space = PCI_Config then (for all S of Routes => S.State /= Wanted)
+         else True)
+        with Refined_Global => (Input => (Controller, Lock, Routes));
+
+    procedure Debug_Output (Text : String)
+        with Refined_Global => (In_Out => Devices.State)
+    is
+    begin
+        Devices.Log (Text);
+    end Debug_Output;
+
+    procedure Report_Fatal (Kind : AML.Byte; Code : AML.Word; Argument : AML.Word)
+        with Refined_Global => (In_Out => Devices.State)
+    is
+        pragma Unreferenced (Kind, Code, Argument);
+    begin
+        Devices.Log ("ACPI: AML Fatal (reported, not acted on)");
+    end Report_Fatal;
+
+    ---------------------------------------------------------------------------
+    --  The service's side.
+    ---------------------------------------------------------------------------
+
+    procedure Wanted_Route (Region : out Natural; Found : out Boolean)
+        with Refined_Global => (Input => Routes)
+    is
+    begin
+        Region := 0;
+        Found := False;
+
+        for S of Routes loop
+            if S.State = Wanted then
+                Region := S.Region;
+                Found := True;
+                return;
+            end if;
+        end loop;
+    end Wanted_Route;
+
+    procedure Settle_Route (Region : Natural; State : Route_State; Route : PCI_Route)
+        with Global => (In_Out => Routes)
+    is
+        Slot  : Route_Slot;
+        Found : Boolean;
+        Room  : Boolean;
+    begin
+        Find_Route (Region, Slot, Found, Room);
+
+        if Region /= 0 and then (Found or else Room) then
+            Routes (Slot) := (Region => Region, State => State, Route => Route);
+        end if;
+    end Settle_Route;
+
+    procedure Set_Route (Region : Natural; Route : PCI_Route)
+        with Refined_Global => (In_Out => Routes)
+    is
+    begin
+        Settle_Route (Region, Known, Route);
+    end Set_Route;
+
+    procedure Refuse_Route (Region : Natural)
+        with Refined_Global => (In_Out => Routes)
+    is
+    begin
+        Settle_Route (Region, Unknowable, (others => <>));
+    end Refuse_Route;
+
+    procedure Set_EC (Data_Port : AML.Word; Command_Port : AML.Word)
+        with Refined_Global => (In_Out => EC_Ports.Pair)
+    is
+    begin
+        if Data_Port <= Max_Port and then Command_Port <= Max_Port then
+            EC_Ports.Set (Devices.Port_Number (Data_Port), Devices.Port_Number (Command_Port));
+        end if;
+    end Set_EC;
+
+    procedure Poll
+        with Refined_Global => (In_Out => (Controller, Devices.State), Input => EC_Ports.Pair)
+    is
+    begin
+        --  The EC transaction goes on to its end here (a forgotten one too);
+        --  only its execution collects it (Access_EC).
+        for Turn in 1 .. Inline_Steps loop
+            pragma Unreferenced (Turn);
+            exit when EC_Engine.Status (Controller) /= ACPI_EC_Types.Running
+                      or else EC_Engine.Wake_At (Controller)
+                              > EC_Ports.Microseconds_Now;
+            EC_Engine.Step (Controller);
+        end loop;
+    end Poll;
+
+    function Next_Poll return AML.Word is
+        (if EC_Engine.Status (Controller) = ACPI_EC_Types.Running
+         then AML.Word (EC_Engine.Wake_At (Controller)) * EC_Ports.Timer_Units_Per_Microsecond
+         else AML.Word'Last)
+        with Refined_Global => (Input => Controller);
+
+    procedure Firmware_Released
+        with Refined_Global => (In_Out => Lock)
+    is
+    begin
+        if Lock = Waiting then
+            Lock := Free;   --  the waiting take tries again (pending made firmware signal)
+        end if;
+    end Firmware_Released;
+
+    procedure Forget (Who : AML.Execution_Index)
+        with Refined_Global => (In_Out => (EC_Request, Controller))
+    is
+    begin
+        if EC_Request.Active and then EC_Request.Who = Who then
+            --  Its transaction finishes on its own (a stop drains it within
+            --  its deadline); the next access takes the engine after.
+            EC_Engine.Request_Stop (Controller);
+            EC_Request.Active := False;
+        end if;
+    end Forget;
+
+end ACPI_Server_Platform;

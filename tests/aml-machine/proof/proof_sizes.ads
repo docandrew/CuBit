@@ -58,7 +58,8 @@ package Proof_Sizes with SPARK_Mode is
         with Import, Convention => C, External_Name => "proof_sizes_timer", Global => null;
 
     procedure Read_Region
-        (Region  : Natural;
+        (Who     : AML.Execution_Index;
+         Region  : Natural;
          Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
@@ -68,7 +69,8 @@ package Proof_Sizes with SPARK_Mode is
              Always_Terminates;
 
     procedure Write_Region
-        (Region  : Natural;
+        (Who     : AML.Execution_Index;
+         Region  : Natural;
          Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;

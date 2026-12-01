@@ -3,9 +3,14 @@
 project Server is
     for Source_Dirs use
         (".", "../../userspace/services/acpi/server", "../../userspace/services/acpi/aml",
-         "../../userspace/services/acpi/lib", "../../shared/firmware");
+         "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec",
+         "../../userspace/services/acpi/backend", "../../shared/firmware");
     for Source_Files use
-        ("server_smoke.adb", "acpi_server_platform.ads", "acpi_server_platform.adb",
+        ("server_smoke.adb", "simulated_hardware.ads", "acpi_server_platform.ads", "acpi_server_platform.adb",
+         "acpi_server_platform-devices.ads", "acpi_server_platform-ec_ports.ads",
+         "acpi_server_platform-ec_ports.adb", "acpi_server_platform-ec_engine.ads", "acpi_server_platform-devices.adb",
+         "acpi_ec_types.ads", "acpi_ec_engine.ads", "acpi_ec_engine.adb",
+         "acpi_global_lock_policy.ads", "acpi_global_lock_policy.adb",
          "acpi_server.ads", "acpi_server-executions.ads", "acpi_server-executions.adb",
          "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
          "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
@@ -29,6 +34,7 @@ project Server is
         for Switches ("aml-*.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
         for Switches ("aml.ads") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
         for Switches ("acpi_server*.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", Style);
+        for Switches ("acpi_ec_engine.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe");
         for Switches ("server_smoke.adb") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", Style);
     end Compiler;
 

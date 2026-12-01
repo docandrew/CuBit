@@ -6,17 +6,26 @@
 -- Smoke test of acpi.svc's service core, hosted: loads a DSDT through the
 -- executions (Add_Table, then a Load_Code request run by Step), then
 -- evaluates a few objects by path, each a Client_Work request, and prints
--- what came back. Usage: server_smoke DSDT.aml PATH...
+-- what came back. Usage: server_smoke [--ec] [--slow N] DSDT.aml PATH...
+-- --ec: the EC is at ports 16#62#/16#66# (the simulated one); --slow N: it
+-- reports busy for N status reads after each byte; --firmware-lock N:
+-- firmware holds the FACS lock for N idle turns, then lets it go (GBL_STS
+-- when it was wanted); every PCI route asked for is device 3 function 1;
+-- --together: every path is submitted first, then all run interleaved (as
+-- the service runs its executions), results in submission order.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
 with Ada.Command_Line;
 with Ada.Streams.Stream_IO;
 with Ada.Text_IO;
+with Interfaces;
 with AML;
 with AML.Exceptions;
 with ACPI_Server;
 with ACPI_Server.Executions;
+with ACPI_Server_Platform;
+with Simulated_Hardware;
 
 procedure Server_Smoke is
 
@@ -31,7 +40,66 @@ procedure Server_Smoke is
 
     Fuel : constant := 100_000;
 
+    --  Turns with nothing able to run, each a Poll (the EC moving on).
+    Polls : Natural := 0;
+
+    Firmware_Releases : Natural := 0;
+    Routes_Given      : Natural := 0;
+
+    function Hex (Item : AML.Word) return String is
+        Digits_Of : constant String := "0123456789ABCDEF";
+        Text      : String (1 .. 16);
+        Rest      : AML.Word := Item;
+    begin
+        for I in reverse Text'Range loop
+            Text (I) := Digits_Of (Natural (Rest mod 16) + 1);
+            Rest := Rest / 16;
+        end loop;
+
+        return " 0x" & Text;
+    end Hex;
+
     Byte_Range : constant := 256;   --  one name character's worth of a segment
+
+    --  Firmware's side of the FACS lock (ACPI 6.5, 5.2.10.1): it holds it
+    --  for a while, then releases it, and signals GBL_STS if it was wanted.
+    procedure Firmware_Turn is
+        Owned_Bit   : constant := 2;
+        Pending_Bit : constant := 1;
+        use type Interfaces.Unsigned_32;
+    begin
+        if Simulated_Hardware.Firmware_Lock_Turns = 0 then
+            return;
+        end if;
+
+        Simulated_Hardware.Firmware_Lock_Turns := Simulated_Hardware.Firmware_Lock_Turns - 1;
+
+        if Simulated_Hardware.Firmware_Lock_Turns = 0 then
+            declare
+                Wanted : constant Boolean := (Simulated_Hardware.Lock_Word and Pending_Bit) /= 0;
+            begin
+                Simulated_Hardware.Lock_Word := Simulated_Hardware.Lock_Word and not (Owned_Bit + Pending_Bit);
+                Firmware_Releases := Firmware_Releases + 1;
+
+                if Wanted then
+                    ACPI_Server_Platform.Firmware_Released;
+                end if;
+            end;
+        end if;
+    end Firmware_Turn;
+
+    --  The service's side of a PCI route: here always device 3, function 1.
+    procedure Give_Routes is
+        Region : Natural;
+        Found  : Boolean;
+    begin
+        ACPI_Server_Platform.Wanted_Route (Region, Found);
+
+        if Found then
+            ACPI_Server_Platform.Set_Route (Region, (Segment => 0, Bus => 0, Device => 3, Func => 1));
+            Routes_Given := Routes_Given + 1;
+        end if;
+    end Give_Routes;
 
     --  Runs Item to its end and gives its result.
     procedure Run (Item : X.Request; Result : out Core.Value; Outcome : out X.Status) is
@@ -50,7 +118,10 @@ procedure Server_Smoke is
             X.Step (Fuel, Ran);
 
             if not Ran then
-                delay 0.001;
+                ACPI_Server_Platform.Poll;
+                Polls := Polls + 1;
+                Firmware_Turn;
+                Give_Routes;
             end if;
         end loop;
 
@@ -80,8 +151,36 @@ procedure Server_Smoke is
     Status : X.Status;
     Handle : Core.Object_Index;
     Result : Core.Value;
+    First  : Positive := 1;   --  the first argument after the options
+
+    Together : Boolean := False;
+
+    --  A turn's length when running together: short, so turns interleave.
+    Small_Fuel : constant := 50;
+
+    EC_Data_Port    : constant := 16#62#;
+    EC_Command_Port : constant := 16#66#;
 begin
-    Streams.Open (File, Streams.In_File, Ada.Command_Line.Argument (1));
+    while Ada.Command_Line.Argument (First) (1) = '-' loop
+        if Ada.Command_Line.Argument (First) = "--ec" then
+            ACPI_Server_Platform.Set_EC (EC_Data_Port, EC_Command_Port);
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--firmware-lock" then
+            Simulated_Hardware.Firmware_Lock_Turns := Natural'Value (Ada.Command_Line.Argument (First + 1));
+            Simulated_Hardware.Lock_Word := 2;   --  owned by firmware
+            First := First + 2;
+        elsif Ada.Command_Line.Argument (First) = "--together" then
+            Together := True;
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--slow" then
+            Simulated_Hardware.EC_Slowness := Natural'Value (Ada.Command_Line.Argument (First + 1));
+            First := First + 2;
+        else
+            raise Program_Error with "unknown option " & Ada.Command_Line.Argument (First);
+        end if;
+    end loop;
+
+    Streams.Open (File, Streams.In_File, Ada.Command_Line.Argument (First));
 
     declare
         Length : constant Natural := Natural (Streams.Size (File));
@@ -105,7 +204,43 @@ begin
     Ada.Text_IO.Put_Line ("loaded: " & AML.Exceptions.Name (Status));
     X.Release (Result);
 
-    for I in 2 .. Ada.Command_Line.Argument_Count loop
+    if Together then
+        declare
+            Count : constant Natural := Ada.Command_Line.Argument_Count - First;
+            Taken : array (1 .. Count) of X.Slot_Index;
+            Ran   : Boolean;
+            Path  : array (1 .. Count) of Natural;
+        begin
+            for I in 1 .. Count loop
+                Path (I) := First + I;
+                X.Submit
+                    ((Kind => X.Client_Work, Does => X.Evaluate_Node,
+                      Node => Machine.Find (X.Data, Segments (Ada.Command_Line.Argument (First + I))), others => <>),
+                     Taken (I));
+            end loop;
+
+            while (for some T of Taken => T /= X.No_Slot and then not X.Ended (X.Slot (T))) loop
+                X.Step (Small_Fuel, Ran);
+
+                if not Ran then
+                    ACPI_Server_Platform.Poll;
+                    Polls := Polls + 1;
+                    Firmware_Turn;
+                    Give_Routes;
+                end if;
+            end loop;
+
+            for I in 1 .. Count loop
+                X.Take (X.Slot (Taken (I)), Result, Status);
+                Ada.Text_IO.Put_Line
+                    (Ada.Command_Line.Argument (Path (I)) & ": " & AML.Exceptions.Name (Status) & " "
+                     & AML.Value_Kind'Image (Result.Kind) & Hex (Result.Number));
+                X.Release (Result);
+            end loop;
+        end;
+    end if;
+
+    for I in First + 1 .. (if Together then First else Ada.Command_Line.Argument_Count) loop
         declare
             Path : constant String := Ada.Command_Line.Argument (I);
             Node : constant Core.Node_Index := Machine.Find (X.Data, Segments (Path));
@@ -113,8 +248,13 @@ begin
             Run ((Kind => X.Client_Work, Does => X.Evaluate_Node, Node => Node, others => <>), Result, Status);
             Ada.Text_IO.Put_Line
                 (Path & ": " & AML.Exceptions.Name (Status) & " " & AML.Value_Kind'Image (Result.Kind)
-                 & " 0x" & AML.Word'Image (Result.Number));
+                 & Hex (Result.Number));
             X.Release (Result);
         end;
     end loop;
+    Ada.Text_IO.Put_Line ("polls:" & Polls'Image);
+    Ada.Text_IO.Put_Line
+        ("firmware releases:" & Firmware_Releases'Image & ", routes given:" & Routes_Given'Image
+         & ", GBL_RLS signals:" & Simulated_Hardware.Release_Signals'Image & ", lock word:"
+         & Simulated_Hardware.Lock_Word'Image & ", EC writes:" & Simulated_Hardware.EC_Writes'Image);
 end Server_Smoke;

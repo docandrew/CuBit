@@ -55,7 +55,8 @@ generic
     --  Assumed, not proved here: every provider returns, within a bounded
     --  time, and does not re-enter the machine.
     with procedure Read_Region
-        (Region  : Node_Index;
+        (Who     : Execution_Index;
+         Region  : Node_Index;
          Space   : Byte;
          Address : Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
@@ -63,7 +64,8 @@ generic
          Outcome : out Region_Outcome);
 
     with procedure Write_Region
-        (Region  : Node_Index;
+        (Who     : Execution_Index;
+         Region  : Node_Index;
          Space   : Byte;
          Address : Word;
          Width   : ACPI_FADT.Transactions.Access_Width;

@@ -250,10 +250,33 @@ windows (procmgr computes them from the tables), refused otherwise.
    kind and priority; the scheduler rule (a Running one resumes first; event
    executions before client ones; FIFO among waiters on one object; region
    waits resumed when their provider says ready). Proved.
-2. **Platform** (ACPI_Platform): Read_Region/Write_Region/Global_Lock by space
-   onto the existing per-space access code (CMOS protocol, EC engine stepped
-   with Busy, ECAM reads, pool MMIO, NVS, IO within the grant), each check of
-   section 2 kept; PCI routes per region node. Hosted: a simulated platform.
+2. **Platform** (ACPI_Server_Platform): Read_Region/Write_Region/Global_Lock
+   by space onto the existing per-space access code (CMOS protocol, EC engine
+   stepped with Busy, ECAM reads, pool MMIO, NVS, IO within the grant), each
+   check of section 2 kept; PCI routes per region node. Hosted: a simulated
+   platform.
+   *Landed (2026-12-01), hosted:* the platform body is shared and SPARK
+   (proved, level 2, nothing unproved); below it ACPI_Server_Platform.Devices
+   moves data only (ports, physical memory, ECAM reads, the FACS word, GBL_RLS,
+   the log), a body per build (hosted: tests/acpi-server simulates them,
+   including an EC). SystemMemory/SystemIO go where Devices reaches (natively:
+   the launch grant's windows, which the kernel enforces); PCI_Config reads
+   wait (Busy) until the service gives the region's route (Wanted_Route,
+   Set_Route), writes are refused (read-only ECAM grant); the EC runs one
+   transaction at a time through ACPI_EC_Engine (ACPI_EC_Transactions made an
+   object whose invariant is its type's), a byte a transaction, Busy until
+   done and collected only by the execution that started it (Forget lets an
+   ended one's go); the FACS lock per ACPI 5.2.10.1, firmware holding it
+   making \_GL Busy until GBL_STS (Firmware_Released), an exchange of unknown
+   outcome making every later take wait (no guessing). A refused access is
+   AE_NOT_EXIST, as ACPICA without a handler. Region callbacks carry the
+   execution (Who). Tests: tests/acpi-server/run_tests.sh (EC at three
+   speeds, interleaved executions, \_GL and a LockRule field while firmware
+   holds the lock, a PCI region waiting for its route); mutants of the
+   GBL_STS gate, the firmware-held check and the route wait are caught (the
+   EC owner check is observably equivalent under replay: same cell, same
+   value). *Not yet:* CMOS; _GLK (firmware sharing the EC through \_GL: the
+   engine's Owned is True); the native Devices body (step 6).
 3. **Startup** (ACPI_Startup): tables from the firmware snapshot, _REG per
    space as handlers become ready, \_INI, \_SB._INI, the _STA/_INI walk
    (ACPICA's order), each a normal evaluation that can wait. Hosted test:
