@@ -281,6 +281,23 @@ windows (procmgr computes them from the tables), refused otherwise.
    space as handlers become ready, \_INI, \_SB._INI, the _STA/_INI walk
    (ACPICA's order), each a normal evaluation that can wait. Hosted test:
    the q35 DSDT (tests capture), and the user's machines privately.
+   *Landed (2026-12-01), hosted:* ACPI_Server.Startup (proved, level 2):
+   tables loaded in order, then ACPICA's AcpiNsInitializeDevices order
+   exactly: \_INI, \_SB._INI, _REG (PCI_Config, connect) once per
+   PCI_Config region from its scope (none for SystemMemory, SystemIO,
+   DataTable), then the device walk (subtrees without an _INI skipped
+   whole; _STA absent = present; failing = children walked, no _INI; not
+   present but functioning = children only; neither = skipped; \_SB's _INI
+   not again). Each step an ordinary Setup_Work execution that can wait;
+   Advance collects and starts the next; a node removed under the walk ends
+   it (logged). Test: fixtures/init_order.asl against acpiexec's own
+   initialization of the same table (identical order, 13 lines; acpiexec
+   runs no PCI_Config _REG because its test handler replaces the default
+   one, so _REG is checked on its own); five mutants of the rules caught;
+   the q35 DSDT starts up. *Not yet:* EC discovery (ECDT, then the EC
+   device's _CRS) and its _REG when Set_EC; PCI routes from _SEG/_BBN/_ADR
+   (3b).
+
 4. **Devices** (ACPI_Devices): the device table (path, _HID/_CID/_UID/_ADR,
    _STA, decoded _CRS), refreshed on Bus/Device Check.
 5. **Events**: SCI dispatch (GPE _Lxx/_Exx, EC _Qxx through the stepped

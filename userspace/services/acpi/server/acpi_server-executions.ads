@@ -57,7 +57,8 @@ is
     --  control state is valid, idle unless its evaluation has started, and
     --  not idle once it has.
     function Consistent return Boolean
-        with Global => (Input => (Data, Execution_State));
+        with Global => (Input => (Data, Execution_State)),
+             Post   => (if Consistent'Result then Machine.Data_Valid (Data));
 
     --  Prepares the machine (its predefined objects).
     procedure Initialize (Result : out Status)

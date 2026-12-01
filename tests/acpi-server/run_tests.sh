@@ -3,11 +3,13 @@
 # the simulated devices in acpi_server_platform-devices.adb): EC fields at
 # three EC speeds (Busy and resume), \_GL and a LockRule field while
 # firmware holds the FACS lock, a PCI_Config region that waits for its
-# route. Run inside `nix develop` with TMPDIR set, after
+# route; the startup walk's order against acpiexec's own initialization of
+# the same table. Run inside `nix develop` with TMPDIR set, after
 # gprbuild -P tests/acpi-server/server.gpr.
-# Usage: tests/acpi-server/run_tests.sh IASL
+# Usage: tests/acpi-server/run_tests.sh IASL (acpiexec beside it)
 set -u
 iasl=$1
+acpiexec=$(dirname "$iasl")/acpiexec
 here=$(cd "$(dirname "$0")" && pwd)
 out=${TMPDIR:?}/acpi-server-fixtures
 mkdir -p "$out"
@@ -32,6 +34,7 @@ check() {   # label expected-file args...
 
 compile ec_fields -f   # forced: its WordAcc/QWordAcc EC fields break the spec on purpose
 compile lock_and_pci
+compile init_order
 
 ec_expected='loaded: AE_OK
 \TBYT: AE_OK INTEGER_KIND 0x0000000000005AA5
@@ -73,5 +76,27 @@ firmware releases: 0, routes given: 1, GBL_RLS signals: 0, lock word: 0, EC writ
 check "lock_and_pci, firmware holds the lock" "$lock_expected
 firmware releases: 1, routes given: 1, GBL_RLS signals: 0, lock word: 0, EC writes: 0" \
     --firmware-lock 50 "$out/lock_and_pci.aml" '\TGLK' '\TGLF' '\TPCI'
+
+# Startup order. The oracle is acpiexec's own device initialization (its
+# Debug lines between "Initializing Device" and "Executed"), less _REG:
+# acpiexec replaces the default PCI_Config handler with its own, so ACPICA
+# runs no _REG for it there, where under an OS's default handlers it runs
+# right after \_SB._INI (AcpiEvInitializeOpRegions), as ours does.
+oracle=$(cd "$out" && timeout 60 "$acpiexec" -b quit init_order.aml 2>&1 \
+         | sed -n '/^Initializing Device/,/Executed .* _INI methods/p' \
+         | sed -n -E 's/^ACPI Debug:  "(.*)"$/\1/p')
+ours=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+       timeout 60 "$here/bin/server_smoke" --startup "$out/init_order.aml" 2>&1 \
+       | grep -vE '^(installed|loaded|polls|firmware)')
+if [ -n "$oracle" ] && [ "$(grep -v '_REG' <<< "$ours")" = "$oracle" ]; then
+    echo "PASS init_order: the device walk as acpiexec's ($(wc -l <<< "$oracle") lines)"
+else
+    echo "FAIL init_order: the device walk"; diff <(echo "$oracle") <(grep -v '_REG' <<< "$ours") | sed 's/^/    /'; fail=1
+fi
+if [ "$(sed -n 3p <<< "$ours")" = "PCI0 _REG 0x2" ] && [ "$(grep -c '_REG' <<< "$ours")" = 1 ]; then
+    echo "PASS init_order: _REG (PCI_Config) once, after \_SB._INI"
+else
+    echo "FAIL init_order: _REG"; echo "$ours" | head -4 | sed 's/^/    /'; fail=1
+fi
 
 exit $fail

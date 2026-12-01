@@ -4798,6 +4798,17 @@ package body AML.Core.Machine with SPARK_Mode is
         Drop (D, Item);
     end Release;
 
+    function Region_Space_Of (D : Data_State; Node : Node_Id) return Word is
+        Region_Space_Mask : constant Word := 16#FF#;   --  a region record's A: its space in the low byte
+        Item : constant Value := Names.Value_Of (D.Space, Node);
+    begin
+        if Names.Is_Live (D.Space, Node) and then Item.Kind = Region_Kind and then Item.Object /= No_Object then
+            return D.Objects.Records (Item.Object).A and Region_Space_Mask;
+        end if;
+
+        return No_Space;
+    end Region_Space_Of;
+
     function Find (D : Data_State; Path : Segment_List) return Node_Index is
         Node : Node_Index := Names.Root;
     begin

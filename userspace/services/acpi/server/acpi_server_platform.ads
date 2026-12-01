@@ -70,6 +70,10 @@ is
     procedure Report_Fatal (Kind : AML.Byte; Code : AML.Word; Argument : AML.Word)
         with Global => (In_Out => Hardware);
 
+    --  A line for the service's log (not AML's Debug).
+    procedure Log (Text : String)
+        with Global => (In_Out => Hardware);
+
     ---------------------------------------------------------------------------
     --  The service's side: what the providers need from AML, and what moves
     --  them on.

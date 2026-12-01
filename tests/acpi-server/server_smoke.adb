@@ -12,7 +12,9 @@
 -- firmware holds the FACS lock for N idle turns, then lets it go (GBL_STS
 -- when it was wanted); every PCI route asked for is device 3 function 1;
 -- --together: every path is submitted first, then all run interleaved (as
--- the service runs its executions), results in submission order.
+-- the service runs its executions), results in submission order;
+-- --startup: the table is loaded and the namespace initialized by the
+-- startup walk (ACPI_Server.Startup) instead of a plain load.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -24,6 +26,7 @@ with AML;
 with AML.Exceptions;
 with ACPI_Server;
 with ACPI_Server.Executions;
+with ACPI_Server.Startup;
 with ACPI_Server_Platform;
 with Simulated_Hardware;
 
@@ -154,6 +157,7 @@ procedure Server_Smoke is
     First  : Positive := 1;   --  the first argument after the options
 
     Together : Boolean := False;
+    Startup  : Boolean := False;
 
     --  A turn's length when running together: short, so turns interleave.
     Small_Fuel : constant := 50;
@@ -169,6 +173,9 @@ begin
             Simulated_Hardware.Firmware_Lock_Turns := Natural'Value (Ada.Command_Line.Argument (First + 1));
             Simulated_Hardware.Lock_Word := 2;   --  owned by firmware
             First := First + 2;
+        elsif Ada.Command_Line.Argument (First) = "--startup" then
+            Startup := True;
+            First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--together" then
             Together := True;
             First := First + 1;
@@ -200,9 +207,33 @@ begin
         Ada.Text_IO.Put_Line ("installed: " & AML.Exceptions.Name (Status));
     end;
 
-    Run ((Kind => X.Setup_Work, Does => X.Load_Code, Table => Handle, others => <>), Result, Status);
-    Ada.Text_IO.Put_Line ("loaded: " & AML.Exceptions.Name (Status));
-    X.Release (Result);
+    if Startup then
+        declare
+            Accepted : Boolean;
+            Finished : Boolean := False;
+            Ran      : Boolean;
+        begin
+            ACPI_Server.Startup.Add_Table (Handle, Accepted);
+
+            while not Finished loop
+                ACPI_Server.Startup.Advance (Finished);
+                X.Step (Fuel, Ran);
+
+                if not Ran then
+                    ACPI_Server_Platform.Poll;
+                    Polls := Polls + 1;
+                    Firmware_Turn;
+                    Give_Routes;
+                end if;
+            end loop;
+
+            Ada.Text_IO.Put_Line ("loaded: AE_OK");
+        end;
+    else
+        Run ((Kind => X.Setup_Work, Does => X.Load_Code, Table => Handle, others => <>), Result, Status);
+        Ada.Text_IO.Put_Line ("loaded: " & AML.Exceptions.Name (Status));
+        X.Release (Result);
+    end if;
 
     if Together then
         declare

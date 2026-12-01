@@ -578,6 +578,13 @@ is
     --  The service's side.
     ---------------------------------------------------------------------------
 
+    procedure Log (Text : String)
+        with Refined_Global => (In_Out => Devices.State)
+    is
+    begin
+        Devices.Log (Text);
+    end Log;
+
     procedure Wanted_Route (Region : out Natural; Found : out Boolean)
         with Refined_Global => (Input => Routes)
     is

@@ -597,4 +597,19 @@ package AML.Core.Machine with SPARK_Mode is
 
     function Find (D : Data_State; Path : Segment_List) return Node_Index;
 
+    ---------------------------------------------------------------------------
+    --  Read-only views of the namespace for the service's walks (device
+    --  initialization, PCI routes); Names reads the links.
+    ---------------------------------------------------------------------------
+
+    --  What a node holds (Uninitialized when it is not live).
+    function Kind_Of (D : Data_State; Node : Node_Id) return Value_Kind is
+        (if Names.Is_Live (D.Space, Node) then Names.Value_Of (D.Space, Node).Kind else Uninitialized);
+
+    --  An OperationRegion node's address space ID (No_Space for any other).
+    No_Space : constant Word := 16#100#;
+
+    function Region_Space_Of (D : Data_State; Node : Node_Id) return Word
+        with Pre => Data_Valid (D);
+
 end AML.Core.Machine;

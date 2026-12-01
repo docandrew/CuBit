@@ -160,6 +160,7 @@ is
             Entries (I).Result := Item;   --  the reference moves here; the caller lets Item go
             Entries (I).Outcome := Outcome;
             Current := No_Slot;
+            ACPI_Server_Platform.Forget (I);   --  what it had under way (an EC transaction) goes
         elsif Machine.Blocked (Runs (I)) then
             Advance;
             Entries (I).Since := Tick;
