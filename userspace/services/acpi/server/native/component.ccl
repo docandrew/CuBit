@@ -10,6 +10,8 @@
                 "userspace/services/acpi/aml"
                 "userspace/services/acpi/ec"
                 "userspace/services/acpi/lib"
+                "userspace/services/acpi/power"
+                "userspace/services/acpi/resource-data"
                 "shared/platform"
                 "shared/hardware"
                 "shared/firmware"
