@@ -45,6 +45,8 @@ with ACPI_Server.Requests;
 with ACPI_Server.Routes;
 with ACPI_Server.Interrupt_Routes;
 with ACPI_Server.Power_Sources;
+with ACPI_Server.Host_Bridges;
+with ACPI_Host_Bridge_Wire;
 with ACPI_Cached_Battery_Values;
 with ACPI_Cached_Power_Values;
 with ACPI_Server.Sleep;
@@ -197,6 +199,7 @@ procedure Server_Smoke is
     Show_Devices : Boolean := False;
     Show_Routes  : Boolean := False;
     Show_Power   : Boolean := False;
+    Show_Bridges : Boolean := False;
     Show_Events  : Boolean := False;
     EC_Events    : Boolean := False;
     Sleep_State  : Integer := -1;   --  none
@@ -265,6 +268,11 @@ begin
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--devices" then
             Show_Devices := True;
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--bridges" then
+            --  The device table, then the host bridges' windows.
+            Show_Devices := True;
+            Show_Bridges := True;
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--power" then
             --  The device table, then one power-source pass.
@@ -388,6 +396,44 @@ begin
 
                     Append (Line, " sta=" & Hex (Item.Status));
                     Ada.Text_IO.Put_Line (To_String (Line));
+                end;
+            end loop;
+        end;
+    end if;
+
+    if Show_Bridges then
+        declare
+            package HB renames ACPI_Server.Host_Bridges;
+            package WW renames ACPI_Host_Bridge_Wire;
+            Finished : Boolean := False;
+            Ran      : Boolean;
+        begin
+            HB.Start;
+
+            while not Finished loop
+                HB.Advance (Finished);
+                X.Step (Fuel, Ran);
+            end loop;
+
+            for I in 1 .. HB.Count loop
+                declare
+                    Info : constant HB.S.Header := HB.Header (I);
+                begin
+                    Ada.Text_IO.Put_Line
+                        ("bridge " & Segment_Text (Machine.Names.Name_Of (X.Data.Space, HB.Node_Of (I)))
+                         & " root" & Info.Root_ID'Image & " " & Info.State'Image & " " & Info.Reason'Image
+                         & " seg" & Info.Segment.Value'Image & " bus" & Info.Base_Bus.Value'Image
+                         & " rows" & HB.Rows_Of (I)'Image & " source" & HB.Source_Of (I)'Image);
+
+                    for R in 1 .. HB.Rows_Of (I) loop
+                        declare
+                            Item : constant WW.Row := HB.Row (I, R);
+                        begin
+                            Ada.Text_IO.Put_Line
+                                ("  window kind" & Item (WW.Kind)'Image & Hex (Item (WW.Minimum))
+                                 & Hex (Item (WW.Maximum)) & " length" & Hex (Item (WW.Length)));
+                        end;
+                    end loop;
                 end;
             end loop;
         end;

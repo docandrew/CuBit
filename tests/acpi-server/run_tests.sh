@@ -45,6 +45,7 @@ compile ec_events
 compile ec_events_glk
 compile cmos
 compile power
+compile bridges
 compile routes_irq -f   # forced: one _PRT row is malformed on purpose
 compile sleep
 compile requests
@@ -210,6 +211,20 @@ loaded: AE_OK
 \TCSS: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
 \TCCE: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
 firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' --cmos --startup "$out/cmos.aml" '\TCRD' '\TCWR' '\TCSS' '\TCCE'
+
+bridges_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+               timeout 60 "$here/bin/server_smoke" --startup --bridges "$out/bridges.aml" 2>&1 \
+               | grep -E '^(bridge|  window)')
+bridges_expected='bridge PCI0 root 1 COMPLETE NO_FAILURE seg 0 bus 0 rows 3 source 60
+  window kind 3 0x0000000000000000 0x00000000000000FF length 0x0000000000000100
+  window kind 2 0x0000000000000D00 0x000000000000FFFF length 0x000000000000F300
+  window kind 1 0x00000000C0000000 0x00000000FEBFFFFF length 0x000000003EC00000
+bridge PCI1 root 2 FAILED MISSING_RESOURCES seg 1 bus 128 rows 0 source 0'
+if [ "$bridges_got" = "$bridges_expected" ]; then
+    echo "PASS bridges: root bridges' _SEG, _BBN and _CRS windows (bus, I/O, memory); a root without _CRS"
+else
+    echo "FAIL bridges"; diff <(echo "$bridges_expected") <(echo "$bridges_got") | sed 's/^/    /'; fail=1
+fi
 
 power_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
              timeout 60 "$here/bin/server_smoke" --startup --power "$out/power.aml" 2>&1 \

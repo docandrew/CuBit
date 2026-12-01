@@ -1,0 +1,1 @@
+../../../userspace/runtime/gnat/cubit-channel_contracts.adb

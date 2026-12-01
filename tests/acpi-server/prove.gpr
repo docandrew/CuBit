@@ -4,7 +4,8 @@
 project Prove_Server is
     for Source_Dirs use
         (".", "../../userspace/services/acpi/server", "../../userspace/services/acpi/aml",
-         "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec", "../../userspace/services/acpi/power", "../../userspace/services/acpi/resource-data",
+         "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec", "../../userspace/services/acpi/power", "../../userspace/services/acpi/resource-data", "../../userspace/services/acpi/resource-consumer",
+         "../../userspace/lib/acpi-windows", "runtime-subset",
          "../../shared/firmware");
     for Source_Files use
         ("acpi_server_platform.ads", "acpi_server_platform.adb", "acpi_server_platform-devices.ads", "acpi_server_platform-ec_ports.ads",
@@ -13,6 +14,15 @@ project Prove_Server is
          "acpi_cmos_indices.ads", "acpi_cmos_indices.adb", "acpi_cmos_profiles.ads", "acpi_cmos_profiles.adb",
          "acpi_cmos_transactions.ads", "acpi_cmos_transactions.adb",
          "acpi_server-power_sources.ads", "acpi_server-power_sources.adb", "acpi_server-interrupt_routes.ads", "acpi_server-interrupt_routes.adb",
+         "acpi_server-host_bridges.ads", "acpi_server-host_bridges.adb", "acpi_host_bridge_resources.ads",
+         "acpi_host_bridge_resources.adb", "acpi_host_bridge_projection.ads", "acpi_host_bridge_projection.adb",
+         "acpi_host_bridge_wire.ads", "acpi_host_bridge_snapshot.ads", "acpi_host_bridge_snapshot.adb",
+         "cubit.ads", "cubit-host_bridge_windows.ads", "cubit-protocols.ads", "cubit-channel_contracts.ads",
+         "acpi_resource_data-address_spaces.ads", "acpi_resource_data-address_spaces.adb",
+         "acpi_resource_data-address_spaces-extended_descriptors.ads",
+         "acpi_resource_data-address_spaces-extended_descriptors.adb", "acpi_resource_data-memory_ranges.ads",
+         "acpi_resource_data-memory_ranges.adb", "acpi_resource_data-address_spaces-geometry.ads",
+         "acpi_resource_data-address_spaces-geometry.adb", "cubit-channel_contracts.adb",
          "acpi_resource_data.ads", "acpi_resource_data.adb", "acpi_resource_data-basic_descriptors.ads",
          "acpi_resource_data-basic_descriptors.adb", "acpi_resource_data-extended_interrupts.ads",
          "acpi_resource_data-extended_interrupts.adb", "acpi_observation_values.ads",
