@@ -8,7 +8,8 @@ project ACPI_Hardware_Windows_Tests is
       "cubit-acpi_hardware_authority.ads", "cubit-startup_tables.ads", "cubit-startup_tables.adb",
       "devmgr_port_claims.ads", "devmgr_port_claims.adb",
       "devmgr_memory_claims.ads", "devmgr_memory_claims.adb", "cubit-authority_policy.ads",
-      "cubit-acpi_memory_classes.ads", "capability_abi.ads", "capability_abi.adb");
+      "cubit-acpi_memory_classes.ads", "capability_abi.ads", "capability_abi.adb",
+      "cubit-acpi_io_regions.ads", "cubit-acpi_io_regions.adb");
    for Object_Dir use "build/obj";
    for Exec_Dir use "build";
    for Main use ("main.adb");

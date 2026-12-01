@@ -239,6 +239,32 @@ package body Devmgr_PCI_Broker is
    procedure Consume_Request (State : in out Request_State; Data : FT.Bytes; Status : Copy_Status) is
    begin Serve_Copied (State.From, State.Msg, Data, Status = Copied, State.Result); end Consume_Request;
    procedure Read_Request is new Copy_MCFG (Request_State, Consume_Request);
+   type Root_State is record
+      Key : Q.Bus_Key;
+      Memory : H.Device_Memory := H.No_Device_Memory;
+      Found : Boolean := False;
+   end record;
+   procedure Consume_Root (State : in out Root_State; Data : FT.Bytes; Status : Copy_Status) is
+      Backing : C.Window;
+      Why : Q.Disposition;
+   begin
+      if Status = Copied then
+         Resolve (Data, State.Key, State.Memory, Backing, Why);
+         State.Found := Why = Q.Granted;
+      end if;
+   end Consume_Root;
+   procedure Read_Root is new Copy_MCFG (Root_State, Consume_Root);
+   procedure Root_Of_Bus
+     (Snapshot : H.Firmware_Snapshot; Bus : Interfaces.Unsigned_8;
+      Memory : out H.Device_Memory; Found : out Boolean)
+   is
+      State : Root_State := (Key => (Segment => 0, Bus => Q.Bus_Number (Bus)), others => <>);
+   begin
+      Read_Root (Snapshot, State);
+      Memory := State.Memory;
+      Found := State.Found;
+   end Root_Of_Bus;
+
    procedure Serve
      (From : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
       Snapshot : H.Firmware_Snapshot; Result : out Observation) is

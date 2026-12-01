@@ -11,7 +11,7 @@ alr exec -- gprbuild -p -q -P "$here/acpi_hardware_windows_tests.gpr"
 "$here/build/main"
 if [[ ${1:-} == --prove ]]; then
     alr exec -- gnatprove -P "$here/acpi_hardware_windows_tests.gpr" \
-        -u cubit-acpi_fixed_windows.adb -u devmgr_port_claims.adb \
+        -u cubit-acpi_fixed_windows.adb -u cubit-acpi_io_regions.adb -u devmgr_port_claims.adb \
         -u devmgr_memory_claims.adb -u cubit-acpi_hardware_authority.ads \
         -u cubit-acpi_memory_classes.ads \
         --level=2 -j2 --checks-as-errors=on

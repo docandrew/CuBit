@@ -35,8 +35,9 @@ with CuBit.Firmware_Data_Exchange;
 with CuBit.Messages;
 with CuBit.Platform_Pool_Exchange;
 with Platform_Pool_ABI;
-with ACPI_PCI_Window_Exchange;
-with Capability_ABI;
+with CuBit.Firmware_Snapshot;
+with Firmware_Tables;
+with Firmware_Tables.MCFG;
 with CuBit.Monotonic;
 with Startup;
 
@@ -409,43 +410,103 @@ is
     end Write_Memory;
 
     ---------------------------------------------------------------------------
-    --  PCI configuration beyond the grant's ECAM slice: devmgr's PCI-window
-    --  broker (acpi-pci-windows, ACPI_PCI_Window_Exchange) gives a bus's
-    --  ECAM window, read only, as a capability; asked for once a bus, the
-    --  window checked (its tag, rights, base and size) and mapped whole.
+    --  PCI configuration, read only, from the launch grant (user decision
+    --  2026-12-01: reads from read-only windows granted at launch): devmgr
+    --  gives acpi.svc's launcher its PCI configuration roots (the MCFG
+    --  allocations, read only) as firmware-memory windows of kind
+    --  PCI_Config. A bus's ECAM address comes from the MCFG (ACPI 6.5,
+    --  5.2.6; PCI Firmware 3.3, 4.1.2: the allocation's base plus the bus
+    --  number times 1 MiB); its slice of the covering window is mapped on
+    --  first use, once a bus. No call to devmgr.
     ---------------------------------------------------------------------------
 
-    package PW renames ACPI_PCI_Window_Exchange;
+    package FM renames Firmware_Tables.MCFG;
 
-    Most_Buses       : constant := 16;
-    Broker_Deadline  : constant := 1_000;
-    Pages_Per_Bus    : constant := PW.Bus_Bytes / PW.Page_Bytes;
+    Most_Buses     : constant := 64;
+    Most_MCFG      : constant := 8;
+    Bus_Bytes      : constant := 1_048_576;   --  32 devices x 8 functions x 4 KiB
+    Pages_Per_Bus  : constant := Bus_Bytes / Page_Bytes;
+    MCFG_Most_Bytes : constant := 4_096;
 
     type Bus_Row is record
         Segment : Segment_Number := 0;
         Bus     : Bus_Number := 0;
-        Virtual : AML.Word := 0;   --  0: refused
+        Virtual : AML.Word := 0;   --  0: not covered by the grant
     end record;
 
     Bus_Rows   : array (1 .. Most_Buses) of Bus_Row;
     Bus_Count  : Natural := 0;
-    Next_Asked : PW.Request_ID := 1;
 
-    --  A bus's mapped window (0: none, or refused).
+    Allocations : array (1 .. Most_MCFG) of FM.Allocation;
+    Allocation_Count : Natural := 0;
+    MCFG_Read : Boolean := False;
+
+    --  The MCFG's allocations, from this process's table snapshot.
+    procedure Read_MCFG is
+        package Snap renames CuBit.Firmware_Snapshot;
+        use type Snap.Outcome;
+        use type Snap.Byte_Count;
+        Catalog : Snap.Catalog_Info;
+        Status  : Snap.Outcome;
+        Item    : Snap.Table_Description;
+    begin
+        MCFG_Read := True;
+        Snap.Info (Startup.Tables, Catalog, Status);
+
+        if Status /= Snap.Ok then
+            return;
+        end if;
+
+        for ID in 1 .. Snap.Table_ID (Catalog.Table_Count) loop
+            Snap.Describe (Startup.Tables, ID, Item, Status);
+
+            if Status = Snap.Ok
+              and then String'([for I in Snap.Signature_Index => Character'Val (Item.Signature (I))]) = "MCFG"
+              and then Item.Extent <= MCFG_Most_Bytes
+            then
+                declare
+                    Chunk  : Snap.Byte_Array (1 .. Natural (Item.Extent));
+                    Copied : Snap.Byte_Count;
+                    Data   : Firmware_Tables.Bytes (1 .. Natural (Item.Extent));
+                begin
+                    Snap.Copy_Part (Startup.Tables, ID, 0, Chunk, Copied, Status);
+
+                    if Status = Snap.Ok and then Copied = Item.Extent then
+                        for I in Data'Range loop
+                            Data (I) := Firmware_Tables.Byte (Chunk (I));
+                        end loop;
+
+                        declare
+                            Meta : constant FM.Table_Metadata := FM.Decode (Data);
+                        begin
+                            if Meta.Valid then
+                                for K in 1 .. Natural'Min (Meta.Count, Most_MCFG) loop
+                                    declare
+                                        One : constant FM.Allocation_Result := FM.Read_Allocation (Data, K);
+                                    begin
+                                        if One.Valid then
+                                            Allocation_Count := Allocation_Count + 1;
+                                            Allocations (Allocation_Count) := One.Value;
+                                        end if;
+                                    end;
+                                end loop;
+                            end if;
+                        end;
+                    end if;
+                end;
+
+                return;
+            end if;
+        end loop;
+    end Read_MCFG;
+
+    --  A bus's mapped ECAM slice (0: no MCFG allocation for it, or no
+    --  granted PCI_Config window covers it).
     function Bus_Window (Segment : Segment_Number; Bus : Bus_Number) return AML.Word is
-        package IPC renames CuBit.Handles.IPC;
-        package M renames CuBit.Messages;
-        use type PW.Request_ID;
-        use type PW.Disposition;
-        use type CuBit.Handles.ABI.Kind;
-        use type IPC.Carried_Kind;
-        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Pci_Windows;
-        Asked    : PW.Request;
-        Packet   : PW.Packet;
-        Msg      : M.Message := M.NULL_MESSAGE;
-        Received : IPC.Carried;
+        use type FM.Segment_Number;
+        use type FM.Bus_Number;
+        Physical : AML.Word := 0;
         Virtual  : AML.Word := 0;
-        Answered : Boolean := False;   --  the broker decided: its answer is kept
     begin
         for I in 1 .. Bus_Count loop
             if Bus_Rows (I).Segment = Segment and then Bus_Rows (I).Bus = Bus then
@@ -453,79 +514,56 @@ is
             end if;
         end loop;
 
-        if Bus_Count = Most_Buses or else not Endpoint.Present
-          or else IPC.Describe (Endpoint.Value).Authority_Tag /= PW.Backend_Tag
-        then
+        if Bus_Count = Most_Buses then
             return 0;
         end if;
 
-        Asked := (ID => Next_Asked, Key => (PW.Segment_Number (Segment), PW.Bus_Number (Bus)),
-                  Mode => PW.Read_Only);
-        Next_Asked := Next_Asked + 1;
-        Packet := PW.Encode (Asked);
-        Msg.tag := (label => Packet.Label, length => Packet.Length, protocol => 0, ipc => <>, reserved => 0);
-        Msg.words := M.MessageWords (Packet.Words);
-        Msg.tag := IPC.Call_Accepting (Endpoint.Value, Msg, CuBit.Monotonic.Milliseconds + Broker_Deadline, Received);
-
-        declare
-            Decoded : constant PW.Decoded_Reply := PW.Decode
-                ((Label    => Msg.tag.label,
-                  Length   => Msg.tag.length,
-                  Flags    => PW.Word (Capability_ABI.Flag_Byte (0, Capability_ABI.IPC_Flags (Msg.tag.ipc))),
-                  Protocol => PW.Word (Msg.tag.protocol),
-                  Reserved => PW.Word (Msg.tag.reserved),
-                  Words    => PW.Word_Array (Msg.words)),
-                 Asked.ID, Has_Capability => Received.Kind = IPC.Present);
-        begin
-            Answered := Decoded.Valid;
-
-            if Decoded.Valid and then Decoded.Item.Status = PW.Granted then
-                declare
-                    Taken : constant IPC.Accepted_Device_Memory := IPC.Accept_Device_Memory (Received);
-                begin
-                    if Taken.OK then
-                        declare
-                            D : constant IPC.Description := IPC.Describe (Taken.Value);
-                        begin
-                            if D.Current and then D.Kind = CuBit.Handles.ABI.Device_Memory
-                              and then D.Authority_Tag = Capability_ABI.Firmware_PCI_Config_Tag
-                              and then D.Held.Read and then not D.Held.Write
-                              and then D.Object = Decoded.Item.First and then D.Parameter = PW.Bus_Bytes
-                              and then CuBit.Handles.Devices.Map_Device
-                                           (Taken.Value, Decoded.Item.First, Next_Free, Pages_Per_Bus,
-                                            Read_Only => True)
-                            then
-                                Virtual := Next_Free;
-                                Next_Free := Next_Free + PW.Bus_Bytes;
-                            end if;
-                        end;
-                    end if;
-                end;
-            else
-                declare
-                    Closed : constant IPC.Close_Result := IPC.Close (Received);
-                    pragma Unreferenced (Closed);
-                begin
-                    ACPI_Server_Log.Warning
-                        ("acpi: PCI window for bus" & Bus'Image & " not granted"
-                         & (if Decoded.Valid then ": " & Decoded.Item.Status'Image else ""));
-                end;
-            end if;
-        end;
-
-        --  A call the broker did not answer (it timed out, as when devmgr is
-        --  itself calling acpi.svc) is not a refusal: asked again next access.
-        if Answered or else Virtual /= 0 then
-            Bus_Count := Bus_Count + 1;
-            Bus_Rows (Bus_Count) := (Segment => Segment, Bus => Bus, Virtual => Virtual);
+        if not MCFG_Read then
+            Read_MCFG;
         end if;
 
+        for K in 1 .. Allocation_Count loop
+            if Allocations (K).Segment = FM.Segment_Number (Segment)
+              and then FM.Bus_Number (Bus) >= Allocations (K).First_Bus
+              and then FM.Bus_Number (Bus) <= Allocations (K).Last_Bus
+            then
+                Physical := AML.Word (Allocations (K).Base) + AML.Word (Bus) * Bus_Bytes;
+            end if;
+        end loop;
+
+        if Physical /= 0 then
+            for I in 1 .. Grant.Memory_Used loop
+                declare
+                    Item : W.Memory_Window renames Grant.Memory (I);
+                    First : constant AML.Word := Item.First_Page * Page_Bytes;
+                begin
+                    if Item.Kind = CuBit.ACPI_Memory_Classes.PCI_Config
+                      and then Physical >= First
+                      and then Physical - First + Bus_Bytes <= Item.Pages * Page_Bytes
+                      and then CuBit.Handles.Devices.Map_Device
+                                   (Item.Memory, Physical, Next_Free, Pages_Per_Bus, Read_Only => True)
+                    then
+                        Virtual := Next_Free;
+                        Next_Free := Next_Free + Bus_Bytes;
+                        exit;
+                    end if;
+                end;
+            end loop;
+        end if;
+
+        if Virtual = 0 then
+            ACPI_Server_Log.Warning
+                ("acpi: PCI configuration of segment" & Segment'Image & " bus" & Bus'Image
+                 & " is not in the launch grant; its reads are refused");
+        end if;
+
+        Bus_Count := Bus_Count + 1;
+        Bus_Rows (Bus_Count) := (Segment => Segment, Bus => Bus, Virtual => Virtual);
         return Virtual;
     end Bus_Window;
 
-    --  Segment 0, bus 0: the grant's PCI configuration window, its first
-    --  page bus 0 device 0 function 0 (PCI Express ECAM, 4 KiB a function);
-    --  other buses, or no such window: the broker's (Bus_Window).
+    --  A function's configuration space: its bus's slice of the launch
+    --  grant (Bus_Window), 4 KiB a function (PCI Express ECAM).
     procedure Read_Config
         (Segment : Segment_Number;
          Bus     : Bus_Number;
@@ -538,32 +576,15 @@ is
     is
         Function_Bytes : constant := 4_096;
         Functions      : constant := 8;
+        Window         : constant AML.Word := Bus_Window (Segment, Bus);
     begin
         Datum := 0;
-        Done := False;
+        Done := Window /= 0;
 
-        if Segment = 0 and then Bus = 0 then
-            for I in 1 .. Grant.Memory_Used loop
-                if Grant.Memory (I).Kind = CuBit.ACPI_Memory_Classes.PCI_Config then
-                    Read_Memory
-                        (Grant.Memory (I).First_Page * Page_Bytes
-                         + AML.Word ((Device * Functions + Func) * Function_Bytes + Offset),
-                         Width, Datum, Done);
-                    return;
-                end if;
-            end loop;
+        if Done then
+            ACPI_Server_Memory.Read
+                (Window + AML.Word ((Device * Functions + Func) * Function_Bytes + Offset), Octets_Of (Width), Datum);
         end if;
-
-        declare
-            Window : constant AML.Word := Bus_Window (Segment, Bus);
-        begin
-            if Window /= 0 then
-                ACPI_Server_Memory.Read
-                    (Window + AML.Word ((Device * Functions + Func) * Function_Bytes + Offset), Octets_Of (Width),
-                     Datum);
-                Done := True;
-            end if;
-        end;
     end Read_Config;
 
     procedure Read_Lock_Word (Address : AML.Word; Item : out Interfaces.Unsigned_32; Done : out Boolean) is

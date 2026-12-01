@@ -19,6 +19,12 @@ package Devmgr_PCI_Broker is
    procedure Serve
      (From : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
       Snapshot : CuBit.Handles.Firmware_Snapshot; Result : out Observation);
+   -- The root (the kernel's read-only, uncached configuration window of
+   -- exactly one bus) for segment 0's Bus, by the sealed MCFG: what devmgr
+   -- gives acpi.svc's launcher for the buses it found (Found False: none).
+   procedure Root_Of_Bus
+     (Snapshot : CuBit.Handles.Firmware_Snapshot; Bus : Interfaces.Unsigned_8;
+      Memory : out CuBit.Handles.Device_Memory; Found : out Boolean);
    type Exclusion_Status is (Collected, No_MCFG, Source_Unavailable,
       Malformed_MCFG, Invalid_MCFG_Allocation, Store_Refused);
    function Name (Status : Exclusion_Status) return String;

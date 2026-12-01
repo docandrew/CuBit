@@ -25,6 +25,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.ACPI_IO_Regions;
 
 package CuBit.ACPI_Fixed_Windows with Pure, SPARK_Mode is
 
@@ -50,7 +51,11 @@ package CuBit.ACPI_Fixed_Windows with Pure, SPARK_Mode is
    function Last_Plus_One (Item : Port_Range) return Unsigned_32 is
      (Unsigned_32 (Item.First) + Item.Count);
 
-   Maximum_Windows : constant := Block_Kind'Pos (Block_Kind'Last) + 1;
+   --  The fixed blocks' windows, and room for the AML regions' (Add_Regions):
+   --  the grant's own limit (CuBit.ACPI_Hardware_Authority.Maximum_IO_Windows).
+   Fixed_Windows   : constant := Block_Kind'Pos (Block_Kind'Last) + 1;
+   Maximum_Windows : constant := 16;
+   pragma Assert (Maximum_Windows >= Fixed_Windows);
    subtype Window_Count is Natural range 0 .. Maximum_Windows;
    subtype Window_Index is Positive range 1 .. Maximum_Windows;
    type Window_Array is array (Window_Index) of Port_Range;
@@ -119,6 +124,22 @@ package CuBit.ACPI_Fixed_Windows with Pure, SPARK_Mode is
    with Pre  => FADT'First = 1 and then ECDT'First = 1
                 and then FADT'Length <= Maximum_Table_Bytes
                 and then ECDT'Length <= Maximum_Table_Bytes,
+        Post => Well_Formed (Result);
+
+   --  The most ports one window spans (CuBit.ACPI_Window_Exchange.
+   --  Maximum_Window_Ports): a region never widens a window past it.
+   Maximum_Window_Ports : constant := CuBit.ACPI_IO_Regions.Maximum_Region_Ports;
+
+   --  Adds the static SystemIO regions AML declares (CuBit.ACPI_IO_Regions)
+   --  to Result, the fixed blocks' windows: a region inside a window is
+   --  already granted; one overlapping a window widens it, unless that
+   --  would pass Maximum_Window_Ports or reach the next window; one apart
+   --  from every window is inserted in order while there is room. A region
+   --  that cannot be added is counted in Dropped (and no window it touches
+   --  changes, so the fixed blocks are never lost to it).
+   procedure Add_Regions
+     (Result : in out Window_List; Regions : CuBit.ACPI_IO_Regions.Region_List; Taken, Dropped : out Natural)
+   with Pre  => Well_Formed (Result) and then CuBit.ACPI_IO_Regions.Valid (Regions),
         Post => Well_Formed (Result);
 
 end CuBit.ACPI_Fixed_Windows;

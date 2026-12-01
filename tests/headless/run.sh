@@ -9779,6 +9779,7 @@ cpu-times-check: write to the CPU times page armed
             expected_acpi_modules=3
         fi
         required_markers="
+procmgr: ACPI AML I/O regions
 acpi: stage service-start ok new-core
 acpi: stage snapshot ok tables=$expected_acpi_tables aml=$expected_acpi_modules
 acpi: platform-register pool held
@@ -9956,6 +9957,8 @@ procmgr: init spawn failed: acpi-hardware-denied.app
         required_markers="
 procmgr: ACPI memory window 1 installed for acpi-pci-unapproved.app
 acpi-pci-check: no PCI configuration startup pregrant PASS
+acpi-pci-check: the launch grant carries the found buses' PCI configuration PASS
+acpi-pci-check: a launch PCI configuration window is read-only without grant PASS
 acpi-pci-check: unapproved broker request refused without a capability PASS
 acpi-pci-check: unapproved reply cleanup complete PASS
 acpi-pci-check: bus 0 acquired from the PCI broker PASS
@@ -9987,7 +9990,8 @@ acpi-pci-check: attempting forbidden write at 0000600000000000
            [ "$(grep -acF 'acpi-pci-check: starting' "$SERIAL_LOG")" -ne 2 ] ||
            [ "$(grep -acF 'TEST: PASS acpi-pci-config' "$SERIAL_LOG")" -ne 1 ] ||
            [ "$(grep -acF 'acpi-pci-check: unapproved broker request refused without a capability PASS' "$SERIAL_LOG")" -ne 1 ] ||
-           [ "$(grep -acF 'acpi-pci-check: no PCI configuration startup pregrant PASS' "$SERIAL_LOG")" -ne 2 ]; then
+           [ "$(grep -acF 'acpi-pci-check: no PCI configuration startup pregrant PASS' "$SERIAL_LOG")" -ne 1 ] ||
+           [ "$(grep -acF "acpi-pci-check: the launch grant carries the found buses' PCI configuration PASS" "$SERIAL_LOG")" -ne 1 ]; then
             echo "headless: ACPI PCI configuration checks failed, or the unapproved image got the window" >&2
             exit 1
         fi

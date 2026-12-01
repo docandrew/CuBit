@@ -226,4 +226,81 @@ package body CuBit.ACPI_Fixed_Windows with SPARK_Mode is
       end loop;
    end Compute;
 
+   --  One range (ascending, apart from or overlapping the windows): see
+   --  Add_Regions.
+   procedure Add_One (Result : in out Window_List; First, Count : Unsigned_32; Added : out Boolean)
+   with Pre  => Well_Formed (Result) and then Count in 1 .. Maximum_Window_Ports
+                and then First < Port_Space and then Count <= Port_Space - First,
+        Post => Well_Formed (Result);
+
+   procedure Add_One (Result : in out Window_List; First, Count : Unsigned_32; Added : out Boolean) is
+      Past : constant Unsigned_32 := First + Count;
+      At_Window : Positive := 1;
+   begin
+      Added := False;
+      --  The first window that ends after First.
+      for K in 1 .. Result.Count loop
+         pragma Loop_Invariant (At_Window = K);
+         pragma Loop_Invariant (for all J in 1 .. K - 1 => Last_Plus_One (Result.Windows (J)) <= First);
+         exit when Last_Plus_One (Result.Windows (K)) > First;
+         At_Window := K + 1;
+      end loop;
+      pragma Assert (for all J in 1 .. At_Window - 1 => Last_Plus_One (Result.Windows (J)) <= First);
+
+      if At_Window <= Result.Count and then Unsigned_32 (Result.Windows (At_Window).First) < Past then
+         --  It overlaps window At_Window.
+         declare
+            W : constant Port_Range := Result.Windows (At_Window);
+            New_First : constant Unsigned_32 := Unsigned_32'Min (Unsigned_32 (W.First), First);
+            New_Past  : constant Unsigned_32 := Unsigned_32'Max (Last_Plus_One (W), Past);
+         begin
+            if Unsigned_32 (W.First) <= First and then Past <= Last_Plus_One (W) then
+               Added := True;   --  already granted
+            elsif New_Past - New_First <= Maximum_Window_Ports
+              and then (At_Window = Result.Count
+                        or else New_Past <= Unsigned_32 (Result.Windows (At_Window + 1).First))
+            then
+               Result.Windows (At_Window) := (First => Port_Number (New_First), Count => New_Past - New_First);
+               Added := True;
+            end if;
+         end;
+      elsif Result.Count < Maximum_Windows then
+         --  Apart from every window: inserted before window At_Window.
+         declare
+            Old : constant Window_List := Result;
+         begin
+            for K in reverse At_Window .. Old.Count loop
+               pragma Loop_Invariant (Result.Count = Old.Count);
+               pragma Loop_Invariant (for all J in 1 .. At_Window - 1 => Result.Windows (J) = Old.Windows (J));
+               pragma Loop_Invariant (for all J in K + 1 .. Old.Count => Result.Windows (J + 1) = Old.Windows (J));
+               pragma Loop_Invariant (for all J in At_Window .. K => Result.Windows (J) = Old.Windows (J));
+               Result.Windows (K + 1) := Old.Windows (K);
+            end loop;
+            Result.Windows (At_Window) := (First => Port_Number (First), Count => Count);
+            Result.Count := Old.Count + 1;
+            pragma Assert (for all J in At_Window + 1 .. Result.Count => Result.Windows (J) = Old.Windows (J - 1));
+            Added := True;
+         end;
+      end if;
+   end Add_One;
+
+   procedure Add_Regions
+     (Result : in out Window_List; Regions : CuBit.ACPI_IO_Regions.Region_List; Taken, Dropped : out Natural)
+   is
+      Added : Boolean;
+   begin
+      Taken := 0;
+      Dropped := 0;
+      for K in 1 .. Regions.Count loop
+         pragma Loop_Invariant (Well_Formed (Result) and then Taken + Dropped = K - 1);
+         pragma Assert (CuBit.ACPI_IO_Regions.Fits (Regions.Items (K)));
+         Add_One (Result, Regions.Items (K).First, Regions.Items (K).Count, Added);
+         if Added then
+            Taken := Taken + 1;
+         else
+            Dropped := Dropped + 1;
+         end if;
+      end loop;
+   end Add_Regions;
+
 end CuBit.ACPI_Fixed_Windows;

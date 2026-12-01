@@ -114,6 +114,7 @@ with System_Publications;
 with CuBit.Firmware_Snapshot;
 with CuBit.ACPI_Hardware_Authority;
 with CuBit.ACPI_Fixed_Windows;
+with CuBit.ACPI_IO_Regions;
 with CuBit.ACPI_Window_Exchange;
 with CuBit.Firmware_Data_Exchange;
 with ACPI_Protocol;
@@ -1323,6 +1324,65 @@ procedure main is
             end if;
          end loop;
       end Read_Table;
+
+      --  The static SystemIO regions of the DSDT and every SSDT
+      --  (CuBit.ACPI_IO_Regions; user decision 2026-12-01: acpi.svc's I/O
+      --  ports are granted at launch, never asked for at run time), added
+      --  to the fixed windows (AF.Add_Regions). Each table is read in
+      --  chunks, each overlapping the next by the longest region encoding,
+      --  so every region is found once.
+      procedure Add_AML_Regions (Tables : FS.Authority; Count : Unsigned_32) is
+         package IR renames CuBit.ACPI_IO_Regions;
+         Read_Bytes  : constant := FS.Chunk_Max;
+         Chunk_Bytes : constant := Read_Bytes - IR.Longest_Match;   --  each read's new bytes
+         Regions : IR.Region_List;
+         Described : FS.Table_Description;
+         Status : FS.Outcome;
+         Taken, Dropped : Natural;
+         Scanned : Natural := 0;
+         function Named (Signature : String) return Boolean is
+           (for all I in FS.Signature_Index =>
+              Described.Signature (I) = Character'Pos (Signature (Signature'First + I - 1)));
+      begin
+         for T in 1 .. FS.Table_ID (Count) loop
+            FS.Describe (Tables, T, Described, Status);
+            if Status = FS.Ok and then (Named ("DSDT") or else Named ("SSDT")) then
+               Scanned := Scanned + 1;
+               declare
+                  Offset : FS.Byte_Count := FS.Byte_Count (AF.Header_Bytes);
+               begin
+                  while Offset < Described.Extent loop
+                     declare
+                        Wanted : constant Natural :=
+                          Natural (FS.Byte_Count'Min (Described.Extent - Offset, FS.Byte_Count (Read_Bytes)));
+                        Chunk : FS.Byte_Array (1 .. Wanted);
+                        Copied : FS.Byte_Count;
+                        Data : IR.Byte_Array (1 .. Wanted);
+                     begin
+                        FS.Copy_Part (Tables, T, Offset, Chunk, Copied, Status);
+                        exit when Status /= FS.Ok or else Copied /= FS.Byte_Count (Wanted);
+                        for I in 1 .. Wanted loop
+                           Data (I) := Chunk (I);
+                        end loop;
+                        IR.Scan (Data, Chunk_Bytes, Regions);
+                     end;
+                     Offset := Offset + Chunk_Bytes;
+                  end loop;
+               end;
+            end if;
+         end loop;
+         AF.Add_Regions (ACPI_Fixed, Regions, Taken, Dropped);
+         debugPrint ("procmgr: ACPI AML I/O regions" & Natural'Image (Regions.Count) & " in" &
+                     Natural'Image (Scanned) & " tables: windows" & Natural'Image (Taken) & " taken," &
+                     Natural'Image (Dropped) & " dropped," & Natural'Image (Regions.Refused) &
+                     " refused (PCI configuration ports)," & Natural'Image (Regions.Dropped) & " past the list" & LF);
+         if Dropped > 0 or else Regions.Refused > 0 or else Regions.Dropped > 0 then
+            Warnings.Warn ("procmgr: ACPI AML I/O regions not granted:" & Natural'Image (Dropped) &
+                           " dropped (room or width)," & Natural'Image (Regions.Refused) &
+                           " refused (PCI configuration ports)," & Natural'Image (Regions.Dropped) &
+                           " past the list; acpi.svc refuses their accesses");
+         end if;
+      end Add_AML_Regions;
    begin
       if not ACPI_Windows_Read then
          ACPI_Windows_Read := True;
@@ -1339,6 +1399,9 @@ procedure main is
                Read_Table (Tables, Catalog.Table_Count, AF.ECDT_Signature, ECDT, ECDT_Length);
             end if;
             AF.Compute (FADT (1 .. FADT_Length), ECDT (1 .. ECDT_Length), ACPI_Fixed);
+            if Status = FS.Ok and then Catalog.Ready then
+               Add_AML_Regions (Tables, Catalog.Table_Count);
+            end if;
             debugPrint ("procmgr: ACPI fixed windows" & Natural'Image (ACPI_Fixed.Count) &
                         " (FADT" & Natural'Image (FADT_Length) & " bytes, ECDT" &
                         Natural'Image (ECDT_Length) & ")" & LF);
@@ -4789,8 +4852,11 @@ procedure main is
                --  runs and FACS page, each the kernel's root exactly,
                --  installed read-write without grant, until devmgr has no
                --  further window. Each must fit the child's startup table.
-               -- PCI buses are requested on demand through the approved
-               -- devmgr endpoint; startup memory enumeration carries NVS/FACS.
+               -- Then devmgr's PCI configuration roots (the MCFG allocations):
+               -- installed read only, and only for a program the startup
+               -- plan approves with acpi-pci-config (user decision
+               -- 2026-12-01: acpi.svc reads PCI configuration from windows
+               -- granted at launch, never asking at run time).
                if Outcome = SB.Granted then
                   for K in AHA.Memory_Window_Number loop
                      declare
@@ -4799,6 +4865,7 @@ procedure main is
                         Tag : MessageTag;
                         Placed : SB.Mint_Outcome := SB.Not_Available;
                         Word : Unsigned_64 := ST.No_Handle;
+                        Skipped_PCI : Boolean := False;
                      begin
                         Request.tag := (label => AX.Memory_Window_Request, length => AX.Request_Words,
                                         protocol => 0, ipc => <>, reserved => 0);
@@ -4814,23 +4881,29 @@ procedure main is
                               else (Current => False, Why => H.ABI.Invalid_Handle));
                            Ignore : HIPC.Close_Result;
                         begin
-                           if What.Current and then What.Authority_Tag = H.ABI.Firmware_PCI_Config_Tag then
-                              -- Stale enumerators must not inject a PCI pregrant.
-                              -- Named buses are acquired only through devmgr's
-                              -- independently approved PCI-window endpoint.
-                              Placed := SB.Not_Available;
-                              Warnings.Warn ("procmgr: stage acpi-startup-memory fail PCI_PREGRANT_REFUSED");
+                           if What.Current and then What.Authority_Tag = H.ABI.Firmware_PCI_Config_Tag
+                             and then not approvePCIConfig
+                           then
+                              --  Not approved: left out, the rest of the grant stands.
+                              Placed := SB.Granted;
+                              Skipped_PCI := True;
                            elsif View.Declared.Count + SB.Self_Entries + ACPI_Window_Total
                                    + ACPI_Memory_Total + 1 > ST.Maximum_Entries
                            then
                               Placed := SB.Limit_Reached;
                            elsif Taken.OK then
-                              Install (Copy (Taken.Value, H.Read_Write), Word, Placed);
+                              Install (Copy (Taken.Value,
+                                             (if What.Current and then What.Authority_Tag
+                                                                         = H.ABI.Firmware_PCI_Config_Tag
+                                              then H.Read_Only else H.Read_Write)),
+                                       Word, Placed);
                            end if;
                            if Taken.OK then
                               Ignore := HIPC.Close (Taken.Value);
                            end if;
-                           if Placed = SB.Granted then
+                           if Placed = SB.Granted and then Skipped_PCI then
+                              Skipped_PCI := False;
+                           elsif Placed = SB.Granted then
                               ACPI_Memory_Total := ACPI_Memory_Total + 1;
                               ACPI_Memory_Words (ACPI_Memory_Total) := Word;
                               debugPrint ("procmgr: ACPI memory window" & Natural'Image (ACPI_Memory_Total) &

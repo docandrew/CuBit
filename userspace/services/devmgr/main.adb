@@ -3232,13 +3232,61 @@ procedure main is
       package AX renames CuBit.ACPI_Window_Exchange;
       Read_Grant : constant H.Rights := (Read | Grant => True, others => False);
       K : constant Unsigned_64 := Msg.words (AX.Window_Word);
+      Firmware_Windows : constant Natural := Devmgr_Authority.ACPI_Window_Count;
+      --  Every window acpi.svc's launch grant gets, ascending by address
+      --  (CuBit.ACPI_Windows.Launch needs them so): devmgr's firmware
+      --  windows and the PCI configuration roots of the segment-0 buses it
+      --  found functions on (one root a bus, read only; user decision
+      --  2026-12-01: acpi.svc reads PCI configuration from windows granted
+      --  at launch; procmgr installs them only for a program its startup
+      --  plan approves with acpi-pci-config).
+      Most : constant := 64;
+      All_Windows : array (1 .. Most) of Devmgr_Authority.ACPI_Window;
+      Total : Natural := 0;
+      W : Devmgr_Authority.ACPI_Window;
+      Found : Boolean;
    begin
-      if K not in 1 .. Unsigned_64 (Devmgr_Authority.ACPI_Window_Count) then
+      for F in 1 .. Natural'Min (Firmware_Windows, Most) loop
+         Total := Total + 1;
+         All_Windows (Total) := Devmgr_Authority.ACPI_Window_At (F);
+      end loop;
+      for B in Unsigned_8 loop
+         exit when Total = Most;
+         if (for some I in 1 .. inventoryCount => inventory (I).location.bus = B) then
+            Devmgr_PCI_Broker.Root_Of_Bus (Root.Firmware_Snapshot_Root, B, W.Memory, Found);
+            if Found then
+               declare
+                  D : constant IPC.Description := IPC.Describe (W.Memory);
+               begin
+                  Total := Total + 1;
+                  All_Windows (Total) := (Memory => W.Memory, First => D.Object, Bytes => D.Parameter,
+                                          Kind => CuBit.ACPI_Memory_Classes.PCI_Config);
+               end;
+            elsif K = 1 then   --  said once a launch, not once a window asked
+               Warnings.Warn ("devmgr: ACPI PCI configuration of bus" & Unsigned_8'Image (B) &
+                              " has no root; not granted");
+            end if;
+         end if;
+      end loop;
+      --  Ascending by address (insertion sort; at most Most windows).
+      for I in 2 .. Total loop
+         declare
+            Item : constant Devmgr_Authority.ACPI_Window := All_Windows (I);
+            J : Natural := I - 1;
+         begin
+            while J >= 1 and then All_Windows (J).First > Item.First loop
+               All_Windows (J + 1) := All_Windows (J);
+               J := J - 1;
+            end loop;
+            All_Windows (J + 1) := Item;
+         end;
+      end loop;
+      if K not in 1 .. Unsigned_64 (Total) then
          Refuse (From, Answered => False);   --  the windows end
          return;
       end if;
+      W := All_Windows (Positive (K));
       declare
-         W : constant Devmgr_Authority.ACPI_Window := Devmgr_Authority.ACPI_Window_At (Positive (K));
       begin
          if not Answer_With (From, [W.First, W.Bytes, 0, 0], AX.Request_Words,
                              H.Copy (W.Memory,
