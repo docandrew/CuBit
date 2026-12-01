@@ -64,4 +64,16 @@ is
     procedure Release
         with Global => (In_Out => Admission_State);
 
+    --  The controller was described (a request was ready); HID offers name
+    --  it by the same identity (Described_Request) and node.
+    function Described return Boolean
+        with Global => (Input => Admission_State);
+
+    function Described_Request return P.Request
+        with Global => (Input => Admission_State),
+             Pre    => Described;
+
+    function Controller_Node return Core.Node_Index
+        with Global => (Input => Admission_State);
+
 end ACPI_Server.GPIO_Admission;

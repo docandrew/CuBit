@@ -100,6 +100,15 @@ is
     procedure Release (Item : in out Core.Value)
         with Pre => Consistent, Post => Consistent;
 
+    --  A Buffer holding Bytes, or an empty Package, for a request's
+    --  arguments (Machine.Make_Buffer, Make_Empty_Package): the caller's to
+    --  Release once the execution that takes it ended.
+    procedure Make_Buffer (Bytes : Machine.Text.Byte_String; Item : out Core.Value; Result : out Status)
+        with Pre => Consistent, Post => Consistent;
+
+    procedure Make_Empty_Package (Item : out Core.Value; Result : out Status)
+        with Pre => Consistent, Post => Consistent;
+
     --  The oldest Notify request AML made (Found False: none), which makes
     --  room for an execution waiting to Notify.
     procedure Take_Notice (Node : out Core.Node_Index; Value : out AML.Word; Found : out Boolean)

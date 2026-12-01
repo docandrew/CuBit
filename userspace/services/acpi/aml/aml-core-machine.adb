@@ -275,6 +275,37 @@ package body AML.Core.Machine with SPARK_Mode is
         end loop;
     end Copy_Package;
 
+    procedure Make_Buffer (D : in out Data_State; Data : Text.Byte_String; Item : out Value; Result : out Status)
+    is
+    begin
+        Result := Ok;
+        New_Bytes (D, Buffer_Kind, Data'Length, Item, Result);
+
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Data'Length then
+            for I in 0 .. Data'Length - 1 loop
+                pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item)
+                                       and then Byte_Length (D, Item) = Data'Length);
+                Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Item), I, Data (Data'First + I));
+            end loop;
+        end if;
+    end Make_Buffer;
+
+    procedure Make_Empty_Package (D : in out Data_State; Item : out Value; Result : out Status)
+    is
+        Object : Object_Index;
+        Done   : Boolean;
+    begin
+        Item := Uninitialized_Value;
+        Result := Ok;
+        Pool.Create_Package (D.Objects, 0, Object, Done);
+
+        if Done then
+            Item := (Kind => Package_Kind, Object => Object, others => <>);
+        else
+            Result := No_Memory;
+        end if;
+    end Make_Empty_Package;
+
     --  The Value to keep when storing Source into a Local, Arg or name: a
     --  shared String, Buffer or Package is copied, so later writes through
     --  either holder stay apart; a sole holder's object is simply moved.

@@ -29,6 +29,13 @@ with ACPI_Server.Power_Sources;
 with ACPI_Server.Host_Bridges;
 with ACPI_Server.GPIO_Admission;
 with ACPI_Native_GPIO_Admission;
+with ACPI_Server.HID_Offers;
+with ACPI_Native_HID_Offers;
+with ACPI_Native_Consumer_Completion;
+with CuBit.HID_Offer_Exchange;
+with CuBit.Consumer_Initialization_Exchange;
+with CuBit.Monotonic;
+with HID_Offer_Payload;
 with CuBit.GPIO_Bootstrap_Exchange;
 with ACPI_Host_Bridge_Channel;
 with CuBit.Host_Bridge_Windows;
@@ -55,7 +62,6 @@ with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Lines;
 with CuBit.Messages;
-with CuBit.Monotonic;
 with CuBit.Power_Event_Exchange;
 with CuBit.Process_IDs;
 with Parameters;
@@ -793,7 +799,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     --  The loop.
     ---------------------------------------------------------------------------
 
-    type Phase is (Starting, Building, Routing, Bridging, Publishing, Arming, Serving);
+    type Phase is (Starting, Building, Routing, Bridging, Publishing, Offering, Arming, Serving);
 
     --  A name segment's four characters (trailing underscores kept).
     use type AML.Name_Segment;
@@ -965,6 +971,84 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         ACPI_Server.GPIO_Admission.Release;   --  device _INI goes on either way
     end Admit_GPIO;
 
+    ---------------------------------------------------------------------------
+    --  HID-over-I2C offers and the consumer-initialization report: after
+    --  device _INI and the host bridges, each offer (ACPI_Server.HID_Offers)
+    --  goes to devmgr over the firmware-data endpoint, in a read-only page
+    --  granted to it, then the report that device setup ran to its end, on
+    --  which devmgr launches what it queued. Sent while no AML runs (the
+    --  service loop is here), so nothing changes under them.
+    ---------------------------------------------------------------------------
+
+    function Setup_Quiet return Boolean is (True);
+
+    package Offer_Sender is new ACPI_Native_HID_Offers (Setup_Quiet);
+    package Completion is new ACPI_Native_Consumer_Completion (Setup_Quiet);
+
+    procedure Send_Offers is
+        package HX renames CuBit.HID_Offer_Exchange;
+        package CX renames CuBit.Consumer_Initialization_Exchange;
+        use type Offer_Sender.Outcome;
+        use type HX.Disposition;
+        use type Completion.Outcome;
+        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Hardware_Data;
+        Done     : Completion.Report;
+        Accepted : Natural := 0;
+    begin
+        if not Endpoint.Present then
+            Log.Warning ("acpi: HID offers and setup completion not sent: no firmware-data endpoint");
+            return;
+        end if;
+
+        for I in 1 .. ACPI_Server.HID_Offers.Count loop
+            declare
+                Run    : Offer_Sender.Session;
+                Result : Offer_Sender.Report;
+                Item   : constant HID_Offer_Payload.Request := ACPI_Server.HID_Offers.Offer (I);
+            begin
+                Offer_Sender.Submit (Run, Endpoint.Value, Item, Unsigned_64 (I),
+                                     CuBit.Monotonic.Milliseconds + HX.Offer_Budget_Milliseconds, Result);
+
+                if Result.State in Offer_Sender.Completion_Unknown | Offer_Sender.Invalid_Reply then
+                    Offer_Sender.Confirm (Run, Result);   --  once, same request
+                end if;
+
+                if Result.State = Offer_Sender.Reply_Confirmed then
+                    if Result.Answer = HX.Queued then
+                        Accepted := Accepted + 1;
+                    end if;
+
+                    Log.Info ("acpi: HID offer " & Image (I) & " " & HX.Disposition'Image (Result.Answer)
+                              & " detail=" & Image (Natural (Result.Detail mod 2 ** 31)));
+                else
+                    Log.Warning ("acpi: HID offer " & Image (I) & " not sent: " & Result.State'Image);
+                end if;
+
+                Offer_Sender.Advance_Cleanup (Run);
+            end;
+        end loop;
+
+        Log.Info ("acpi: stage hid-offers ok offers=" & Image (ACPI_Server.HID_Offers.Count)
+                  & " queued=" & Image (Accepted));
+
+        Completion.Submit (Endpoint.Value, Request => Unsigned_64 (ACPI_Server.HID_Offers.Count) + 1,
+                           Epoch => M.To_Word (M.Own_Process),
+                           Deadline => CuBit.Monotonic.Milliseconds + CX.Completion_Budget_Milliseconds,
+                           Status => CX.Completed, Result => Done);
+
+        if Done.State in Completion.Completion_Unknown | Completion.Invalid_Reply then
+            Completion.Confirm (Done);
+        end if;
+
+        if Done.State = Completion.Receipt_Confirmed then
+            Log.Info ("acpi: stage consumer-init " & CX.Name (Done.Answer) & " released="
+                      & Image (Natural (Done.Released mod 2 ** 31)));
+        else
+            Log.Warning ("acpi: setup completion not confirmed: " & Done.State'Image);
+            Completion.Abandon_Confirmation;
+        end if;
+    end Send_Offers;
+
     --  The PCI interrupt routes (_PIC (1), _PRT, link devices): each, then
     --  the stage's line.
     procedure Log_Routes is
@@ -1117,6 +1201,15 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                     Publish_Bridges (Finished);
 
                     if Finished then
+                        ACPI_Server.HID_Offers.Start (Epoch => M.To_Word (M.Own_Process));
+                        Now_Phase := Offering;
+                    end if;
+
+                when Offering =>
+                    ACPI_Server.HID_Offers.Advance (Finished);
+
+                    if Finished then
+                        Send_Offers;
                         Now_Phase := Arming;
                     end if;
 

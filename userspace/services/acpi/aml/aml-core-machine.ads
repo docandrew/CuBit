@@ -660,6 +660,18 @@ package AML.Core.Machine with SPARK_Mode is
         with Pre  => Data_Valid (D),
              Post => Data_Valid (D) and then Item = Uninitialized_Value;
 
+    --  A Buffer holding Data, or an empty Package, for a caller's argument
+    --  (a _DSM's UUID and its empty argument package): one reference, the
+    --  caller's; Result is No_Memory, and Item Uninitialized, when the pool
+    --  is full.
+    procedure Make_Buffer (D : in out Data_State; Data : Text.Byte_String; Item : out Value; Result : out Status)
+        with Pre  => Data_Valid (D),
+             Post => Data_Valid (D);
+
+    procedure Make_Empty_Package (D : in out Data_State; Item : out Value; Result : out Status)
+        with Pre  => Data_Valid (D),
+             Post => Data_Valid (D);
+
     --  Takes the oldest Notify request: its object (No_Node if that is gone
     --  since, as a method's own Device is when the method returns) and its
     --  value, Notified. Found is False when none is waiting. A Notify whose queue is

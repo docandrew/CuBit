@@ -47,6 +47,8 @@ with ACPI_Server.Interrupt_Routes;
 with ACPI_Server.Power_Sources;
 with ACPI_Server.Host_Bridges;
 with ACPI_Server.GPIO_Admission;
+with ACPI_Server.HID_Offers;
+with HID_Offer_Payload;
 with GPIO_Bootstrap_Payload;
 with ACPI_Host_Bridge_Wire;
 with ACPI_Cached_Battery_Values;
@@ -203,6 +205,7 @@ procedure Server_Smoke is
     Show_Power   : Boolean := False;
     Show_Bridges : Boolean := False;
     Show_GPIO    : Boolean := False;
+    Show_HID     : Boolean := False;
     Show_Events  : Boolean := False;
     EC_Events    : Boolean := False;
     Sleep_State  : Integer := -1;   --  none
@@ -277,6 +280,15 @@ begin
             --  printed when ready, then released (as devmgr's answer would).
             Show_GPIO := True;
             Startup := True;
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--hid" then
+            --  Startup (with GPIO admission), the device table, the host
+            --  bridges, then the HID-over-I2C offers.
+            Show_GPIO := True;
+            Startup := True;
+            Show_Devices := True;
+            Show_Bridges := True;
+            Show_HID := True;
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--bridges" then
             --  The device table, then the host bridges' windows.
@@ -474,6 +486,55 @@ begin
                                  & Hex (Item (WW.Maximum)) & " length" & Hex (Item (WW.Length)));
                         end;
                     end loop;
+                end;
+            end loop;
+        end;
+    end if;
+
+    if Show_HID then
+        declare
+            package HO renames ACPI_Server.HID_Offers;
+            package HP renames HID_Offer_Payload;
+            Finished : Boolean := False;
+            Ran      : Boolean;
+
+            function Path_Text (Path : HP.Canonical_Path) return String is
+                (if Path.Count = 0 then "" else
+                    [for I in 1 .. Path.Count * 5 =>
+                        (if I mod 5 = 1 then '\' else Path.Names ((I - 1) / 5 + 1) ((I - 1) mod 5))]);
+
+            function Span_Text (Span : HP.Owned_Span) return String is
+                ([for I in 1 .. Span.Length =>
+                    (if Span.Data (I) in 16#20# .. 16#7E# then Character'Val (Span.Data (I)) else '.')]);
+        begin
+            HO.Start (Epoch => 1);
+
+            while not Finished loop
+                HO.Advance (Finished);
+                X.Step (Fuel, Ran);
+            end loop;
+
+            Ada.Text_IO.Put_Line ("hid offers" & HO.Count'Image);
+
+            for I in 1 .. HO.Count loop
+                declare
+                    R : constant HP.Request := HO.Offer (I);
+                begin
+                    Ada.Text_IO.Put_Line
+                        ("hid " & Path_Text (R.Device_Path) & " valid " & HP.Valid (R)'Image
+                         & " seq" & R.Observation_Sequence'Image & " table " & R.Table & " " & R.Table_ID
+                         & " descriptor" & R.Descriptor_Register'Image);
+                    Ada.Text_IO.Put_Line
+                        ("  i2c " & Path_Text (R.I2C_Path) & " source " & Span_Text (R.I2C_Source)
+                         & " addr" & R.Address'Image & " " & R.Addressing'Image & " hz" & R.Maximum_Hz'Image
+                         & " rev" & R.I2C_Revision'Image & " pci " & R.PCI.Has_SEG'Image & R.PCI.SEG'Image
+                         & " " & R.PCI.Has_BBN'Image & R.PCI.BBN'Image & " " & R.PCI.Has_ADR'Image
+                         & Hex (R.PCI.ADR));
+                    Ada.Text_IO.Put_Line
+                        ("  gpio " & Path_Text (R.GPIO_Path) & " source " & Span_Text (R.GPIO_Source)
+                         & " hid " & R.GPIO_HID & " uid " & R.GPIO_UID_Kind'Image & R.GPIO_UID'Image
+                         & " pin" & R.Pin'Image & " " & R.IRQ_Trigger'Image & " " & R.IRQ_Polarity'Image
+                         & " wake " & R.Wake_Capable'Image);
                 end;
             end loop;
         end;

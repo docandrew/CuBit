@@ -47,6 +47,7 @@ compile cmos
 compile power
 compile bridges
 compile gpio
+compile hid
 compile routes_irq -f   # forced: one _PRT row is malformed on purpose
 compile sleep
 compile requests
@@ -224,6 +225,24 @@ if [ "$gpio_got" = "$gpio_expected" ]; then
     echo "PASS gpio: the GPIO controller observed before any _INI (method _HID, string _UID, default _STA, spans, IRQ)"
 else
     echo "FAIL gpio"; diff <(echo "$gpio_expected") <(echo "$gpio_got") | sed 's/^/    /'; fail=1
+fi
+
+hid_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+            timeout 60 "$here/bin/server_smoke" --hid "$out/hid.aml" 2>&1 \
+            | grep -E '^(hid|  i2c|  gpio|ACPI: a HID)')
+hid_expected='ACPI: a HID-over-I2C device'"'"'s resources are not one I2C connection, one GPIO interrupt and controllers devmgr knows; not offered
+ACPI: a HID-over-I2C device'"'"'s resources are not one I2C connection, one GPIO interrupt and controllers devmgr knows; not offered
+hid offers 2
+hid \_SB_\PCI0\I2C0\TPD0 valid TRUE seq 1 table SSDT HIDOFFRT descriptor 32
+  i2c \_SB_\PCI0\I2C0 source \_SB.PCI0.I2C0. addr 21 SEVEN_BIT hz 400000 rev 2 pci TRUE 0 TRUE 0 TRUE 0x0000000000150000
+  gpio \_SB_\GPI0 source \_SB.GPI0. hid INTC1057 uid INTEGER_UID 1 pin 23 LEVEL ACTIVE_LOW wake TRUE
+hid \_SB_\PCI0\I2C1\TPD1 valid TRUE seq 2 table SSDT HIDOFFRT descriptor 1
+  i2c \_SB_\PCI0\I2C1 source I2C1. addr 44 SEVEN_BIT hz 1000000 rev 2 pci TRUE 0 TRUE 0 TRUE 0x0000000000150001
+  gpio \_SB_\GPI0 source GPI0. hid INTC1057 uid INTEGER_UID 1 pin 5 EDGE ACTIVE_HIGH wake FALSE'
+if [ "$hid_got" = "$hid_expected" ]; then
+    echo "PASS hid: HID-over-I2C offers (absolute and searched sources, one connection each, the admitted GPIO controller)"
+else
+    echo "FAIL hid"; diff <(echo "$hid_expected") <(echo "$hid_got") | sed 's/^/    /'; fail=1
 fi
 
 bridges_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \

@@ -9789,6 +9789,9 @@ acpi: PCI route PCI0 dev=31 INTA link=GSIA gsi=16 level high
 acpi: stage pci-routes ok routes=128 unresolved=0 dropped=0
 acpi: stage host-bridges ok roots=1 accepted=1
 devmgr: host-bridge root 1 (segment 0, buses 0..255): 4 memory window(s)
+acpi: stage hid-offers ok offers=0 queued=0
+acpi: stage consumer-init RECEIVED released=0
+COMPLETED; 0 driver launches queued
 acpi: SCI armed
 acpi-metrics-check: metrics reply well formed PASS
 acpi-metrics-check: phase complete PASS

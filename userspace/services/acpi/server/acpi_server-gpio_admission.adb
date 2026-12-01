@@ -16,7 +16,7 @@ with ACPI_Server.Walks;
 
 package body ACPI_Server.GPIO_Admission
     with SPARK_Mode,
-         Refined_State => (Admission_State => (Step, Cursor, Controller, Matched, Waiting, Built, Epoch_Of))
+         Refined_State => (Admission_State => (Step, Cursor, Controller, Matched, Waiting, Built, Epoch_Of, Sent))
 is
 
     use type AML.Value_Kind;
@@ -60,11 +60,13 @@ is
     Waiting    : Executions.Slot_Index := Executions.No_Slot;
     Built      : P.Request;
     Epoch_Of   : Interfaces.Unsigned_64 := 0;
+    Sent       : Boolean := False;
 
     procedure Start (Epoch : Interfaces.Unsigned_64)
-        with Refined_Global => (Output => (Step, Cursor, Controller, Matched, Built, Epoch_Of), Input => Waiting)
+        with Refined_Global => (Output => (Step, Cursor, Controller, Matched, Built, Epoch_Of, Sent), Input => Waiting)
     is
     begin
+        Sent := False;
         Step := (if Waiting = Executions.No_Slot then Find else Idle);
         Cursor := Walks.Names.Root;
         Controller := Core.No_Node;
@@ -75,6 +77,15 @@ is
 
     function Ready return Boolean is (Step = Wait)
         with Refined_Global => (Input => Step);
+
+    function Described return Boolean is (Sent)
+        with Refined_Global => (Input => Sent);
+
+    function Described_Request return P.Request is (Built)
+        with Refined_Global => (Input => Built, Proof_In => Sent);
+
+    function Controller_Node return Core.Node_Index is (Controller)
+        with Refined_Global => (Input => Controller);
 
     function Request return P.Request is (Built)
         with Refined_Global => (Input => Built, Proof_In => Step);
@@ -273,7 +284,7 @@ is
 
     procedure Advance (Finished : out Boolean)
         with Refined_Global => (In_Out => (Executions.Execution_State, Executions.Data, ACPI_Server_Platform.Hardware,
-                                           Step, Cursor, Controller, Matched, Waiting, Built),
+                                           Step, Cursor, Controller, Matched, Waiting, Built, Sent),
                                 Input  => Epoch_Of)
     is
         Item    : Core.Value;
@@ -324,6 +335,7 @@ is
 
                     if Good and then P.Valid (Built) then
                         Step := Wait;
+                        Sent := True;
                     else
                         ACPI_Server_Platform.Log ("ACPI: the GPIO controller's description is not one to send; "
                                                   & "not admitted");

@@ -239,6 +239,16 @@ is
         Machine.Release (Data, Item);
     end Release;
 
+    procedure Make_Buffer (Bytes : Machine.Text.Byte_String; Item : out Core.Value; Result : out Status) is
+    begin
+        Machine.Make_Buffer (Data, Bytes, Item, Result);
+    end Make_Buffer;
+
+    procedure Make_Empty_Package (Item : out Core.Value; Result : out Status) is
+    begin
+        Machine.Make_Empty_Package (Data, Item, Result);
+    end Make_Empty_Package;
+
     procedure Take_Notice (Node : out Core.Node_Index; Value : out AML.Word; Found : out Boolean) is
     begin
         Machine.Take_Notice (Data, Node, Value, Found);
