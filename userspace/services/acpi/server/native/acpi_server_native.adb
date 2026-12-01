@@ -561,9 +561,6 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         Preparation : ACPI_Server.Sleep.Preparation;
         Rebuild     : Boolean;
         Registered  : Unsigned_64;
-        Diag_Turns  : Unsigned_64 := 0;
-        Diag_Waits  : Unsigned_64 := 0;
-        Diag_Next   : Unsigned_64 := 0;
     begin
         Stopped := False;
         Log.Info ("acpi: stage service-start ok new-core");
@@ -577,23 +574,6 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         Log.Info ("acpi: stage registration " & (if Registered /= Unsigned_64'Last then "ok" else "fail"));
 
         loop
-            --  DIAG (temporary): a heartbeat every 5 s once serving.
-            Diag_Turns := Diag_Turns + 1;
-
-            if Now_Phase = Serving and then CuBit.Monotonic.Milliseconds >= Diag_Next then
-                Diag_Next := CuBit.Monotonic.Milliseconds + 5_000;
-                declare
-                    Sts, En : Unsigned_64;
-                    D1, D2  : Boolean;
-                begin
-                    Platform.Read_Event_Word (Platform.PM1A, 0, Sts, D1);
-                    Platform.Read_Event_Word (Platform.PM1A, 2, En, D2);
-                    Log.Info ("acpi: diag turns=" & Diag_Turns'Image & " waits=" & Diag_Waits'Image & " open="
-                              & CuBit.Device_Interrupts.Is_Open (SCI)'Image & " pm1_sts=" & Hex (Sts) & D1'Image
-                              & " pm1_en=" & Hex (En) & D2'Image);
-                end;
-            end if;
-
             --  A kernel notice: a Stop ends the service.
             if M.Poll_Event (Event, Publisher)
               and then ACPI_System_Events.Classify (Publisher, Event) = ACPI_System_Events.Stop_Requested
@@ -729,14 +709,14 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                     Next      : constant Unsigned_64 := Unsigned_64'Min (X.Next_Wake, Platform.Next_Poll);
                     Ticks_Per_Millisecond : constant := 10_000;
                     Deadline  : constant Unsigned_64 :=
-                        (if Next = Unsigned_64'Last then CuBit.Monotonic.Milliseconds + 1_000   --  DIAG: was Wait_Forever
+                        (if Next = Unsigned_64'Last then M.Wait_Forever
                          else CuBit.Monotonic.Milliseconds
                               + Unsigned_64'Max (1, (if Next > Clock_Now then (Next - Clock_Now) / Ticks_Per_Millisecond
                                                      else 0)));
                     Activity  : constant M.Activity_Result := M.Wait_For_Activity_Until (Deadline);
                     pragma Unreferenced (Activity);
                 begin
-                    Diag_Waits := Diag_Waits + 1;
+                    null;
                 end;
             end if;
         end loop;

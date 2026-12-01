@@ -33,9 +33,11 @@ is
 
     Bits_Per_Byte : constant := 8;
 
-    Global_Lock_Bit  : constant AML.Byte := 16#20#;   --  GBL_STS/GBL_EN: bit 5, byte 0
-    Power_Button_Bit : constant AML.Byte := 16#01#;   --  PWRBTN: bit 8, byte 1
-    Sleep_Button_Bit : constant AML.Byte := 16#02#;   --  SLPBTN: bit 9, byte 1
+    --  PM1 status and enable bits (ACPI 6.5, 4.8.3.1), in the 16-bit register.
+    Global_Lock_Bit  : constant AML.Word := 16#0020#;   --  GBL_STS/GBL_EN: bit 5
+    Power_Button_Bit : constant AML.Word := 16#0100#;   --  PWRBTN: bit 8
+    Sleep_Button_Bit : constant AML.Word := 16#0200#;   --  SLPBTN: bit 9
+    PM1_All_Bits     : constant AML.Word := 16#FFFF#;
     All_Bits         : constant AML.Byte := 16#FF#;
 
     --  Notify values that change what devices there are (ACPI 6.5, 5.6.6).
@@ -187,52 +189,67 @@ is
         Done : Boolean;
     begin
         for Which in Platform.Status_Block loop
-            for Offset in 0 .. Platform.Length_Of (Which) / 2 - 1 loop
-                pragma Warnings
-                    (GNATprove, Off, "* is set by * but not used after the call",
-                     Reason => "a register that cannot be written is the firmware's own");
-                Platform.Write_Event_Byte (Which, Offset, All_Bits, Done);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "a register that cannot be written is the firmware's own");
 
-                if Which in Platform.GPE0_Block | Platform.GPE1_Block then
+            if Which in Platform.PM1A | Platform.PM1B then
+                --  PM1 status whole, at its width (as ACPICA): QEMU, for one,
+                --  decodes only 16-bit accesses there.
+                Platform.Write_Event_Word (Which, 0, PM1_All_Bits, Done);
+            else
+                for Offset in 0 .. Platform.Length_Of (Which) / 2 - 1 loop
+                    Platform.Write_Event_Byte (Which, Offset, All_Bits, Done);
                     Platform.Write_Event_Byte (Which, Platform.Length_Of (Which) / 2 + Offset, 0, Done);
-                end if;
-                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-            end loop;
+                end loop;
+            end if;
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end loop;
     end Clear_All;
 
     ---------------------------------------------------------------------------
     --  PM1 fixed events: status in the first half of PM1a and PM1b, enable
-    --  in the second; a and b are read as one (ORed) and written alike.
+    --  in the second, each a 16-bit register accessed whole (as ACPICA's
+    --  AcpiHwRegisterRead/Write: a byte access to the upper half is not
+    --  decoded by every chipset, QEMU's among them); a and b are read as one
+    --  (ORed) and written alike.
     ---------------------------------------------------------------------------
 
-    procedure Read_PM1 (Offset : Natural; Datum : out AML.Byte)
+    type PM1_Register is (PM1_Status, PM1_Enable);
+
+    function PM1_Half return Natural is
+        (Platform.Length_Of (Platform.PM1A) / 2)
+        with Global => (Input => Platform.Hardware);
+
+    function PM1_Offset (Register : PM1_Register) return Natural is
+        (if Register = PM1_Status then 0 else PM1_Half)
+        with Global => (Input => Platform.Hardware);
+
+    procedure Read_PM1 (Register : PM1_Register; Datum : out AML.Word)
         with Global => (In_Out => Platform.Hardware)
     is
-        A, B           : AML.Byte;
+        Offset         : constant Natural := PM1_Offset (Register);
+        A, B           : AML.Word;
         A_Done, B_Done : Boolean;
     begin
-        Platform.Read_Event_Byte (Platform.PM1A, Offset, A, A_Done);
-        Platform.Read_Event_Byte (Platform.PM1B, Offset, B, B_Done);
+        Platform.Read_Event_Word (Platform.PM1A, Offset, A, A_Done);
+        Platform.Read_Event_Word (Platform.PM1B, Offset, B, B_Done);
         Datum := (if A_Done then A else 0) or (if B_Done then B else 0);
     end Read_PM1;
 
-    procedure Write_PM1 (Offset : Natural; Datum : AML.Byte)
+    procedure Write_PM1 (Register : PM1_Register; Datum : AML.Word)
         with Global => (In_Out => Platform.Hardware)
     is
+        Offset         : constant Natural := PM1_Offset (Register);
         A_Done, B_Done : Boolean;
     begin
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "PM1b is often absent; a status not cleared fires again");
-        Platform.Write_Event_Byte (Platform.PM1A, Offset, Datum, A_Done);
-        Platform.Write_Event_Byte (Platform.PM1B, Offset, Datum, B_Done);
+        Platform.Write_Event_Word (Platform.PM1A, Offset, Datum, A_Done);
+        Platform.Write_Event_Word (Platform.PM1B, Offset, Datum, B_Done);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Write_PM1;
-
-    function PM1_Half return Natural is
-        (Platform.Length_Of (Platform.PM1A) / 2)
-        with Global => (Input => Platform.Hardware);
 
     ---------------------------------------------------------------------------
     --  The ring.
@@ -371,23 +388,21 @@ is
         with Global => (In_Out => (Platform.Hardware, Gpes),
                         Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock))
     is
-        Low  : AML.Byte := 0;
-        High : AML.Byte := 0;
+        Enables : AML.Word := 0;
     begin
         if Fixed_Lock then
-            Low := Low or Global_Lock_Bit;
+            Enables := Enables or Global_Lock_Bit;
         end if;
 
         if Fixed_Power then
-            High := High or Power_Button_Bit;
+            Enables := Enables or Power_Button_Bit;
         end if;
 
         if Fixed_Sleep then
-            High := High or Sleep_Button_Bit;
+            Enables := Enables or Sleep_Button_Bit;
         end if;
 
-        Write_PM1 (PM1_Half, Low);
-        Write_PM1 (PM1_Half + 1, High);
+        Write_PM1 (PM1_Enable, Enables);
 
         for N in Gpe_Number loop
             if Gpes (N).Method /= Core.No_Node and then not Gpes (N).Wake then
@@ -505,8 +520,7 @@ is
                                 Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Ring_Head, Has_EC_Gpe,
                                            EC_Gpe))
     is
-        Low      : AML.Byte;
-        High     : AML.Byte;
+        Fixed_Status : AML.Word;
         Status   : AML.Byte;
         Enable   : AML.Byte;
         Done     : Boolean;
@@ -516,21 +530,20 @@ is
         First_Of : Natural;
     begin
         --  Fixed events.
-        Read_PM1 (0, Low);
-        Read_PM1 (1, High);
+        Read_PM1 (PM1_Status, Fixed_Status);
 
-        if Fixed_Lock and then (Low and Global_Lock_Bit) /= 0 then
-            Write_PM1 (0, Global_Lock_Bit);
+        if Fixed_Lock and then (Fixed_Status and Global_Lock_Bit) /= 0 then
+            Write_PM1 (PM1_Status, Global_Lock_Bit);
             Platform.Firmware_Released;
         end if;
 
-        if Fixed_Power and then (High and Power_Button_Bit) /= 0 then
-            Write_PM1 (1, Power_Button_Bit);
+        if Fixed_Power and then (Fixed_Status and Power_Button_Bit) /= 0 then
+            Write_PM1 (PM1_Status, Power_Button_Bit);
             Put ((Kind => Power_Button, others => <>));
         end if;
 
-        if Fixed_Sleep and then (High and Sleep_Button_Bit) /= 0 then
-            Write_PM1 (1, Sleep_Button_Bit);
+        if Fixed_Sleep and then (Fixed_Status and Sleep_Button_Bit) /= 0 then
+            Write_PM1 (PM1_Status, Sleep_Button_Bit);
             Put ((Kind => Sleep_Button, others => <>));
         end if;
 

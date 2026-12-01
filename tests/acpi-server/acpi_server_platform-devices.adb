@@ -34,6 +34,16 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
         (Natural (Port) in Simulated_Hardware.Event_Base
                            .. Simulated_Hardware.Event_Base + Simulated_Hardware.Event_Size - 1);
 
+    --  The PM1 event block (its status and enable registers) decodes only
+    --  16-bit accesses, as QEMU's (hw/acpi/core.c, impl.min_access_size 2):
+    --  a byte access there reads 0 and writes nothing.
+    PM1_Event_Bytes : constant := 4;
+
+    function Is_PM1_Byte (Port : Port_Number; Width : ACPI_FADT.Transactions.Access_Width) return Boolean is
+        (Width = ACPI_FADT.Transactions.Byte_Access
+         and then Natural (Port)
+                  in Simulated_Hardware.Event_Base .. Simulated_Hardware.Event_Base + PM1_Event_Bytes - 1);
+
     Ticks_Per_Second : constant := 10_000_000;
 
     type Place is (Memory_Bytes, Port_Bytes);
@@ -110,7 +120,9 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
     begin
         Done := True;
 
-        if Is_Event_Port (Port) then
+        if Is_PM1_Byte (Port, Width) then
+            Datum := 0;
+        elsif Is_Event_Port (Port) then
             Datum := 0;
 
             for I in reverse 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
@@ -146,7 +158,9 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
             EC_Busy := Simulated_Hardware.EC_Slowness;
         end if;
 
-        if Is_Event_Port (Port) then
+        if Is_PM1_Byte (Port, Width) then
+            return;
+        elsif Is_Event_Port (Port) then
             if Width /= ACPI_FADT.Transactions.Byte_Access
               and then Simulated_Hardware.Word_Count < Simulated_Hardware.Max_Word_Writes
             then

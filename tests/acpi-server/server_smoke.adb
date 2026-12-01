@@ -83,12 +83,18 @@ procedure Server_Smoke is
     Byte_Range : constant := 256;   --  one name character's worth of a segment
 
     --  GBL_RLS writes (PM1 control bit 2) the platform made.
+    --  The PM1 control register the harness gives (only --sleep sets it).
+    Control_Port : constant := 16#404#;
+
+    --  GBL_RLS written to PM1 control (status and enable words are not it).
     function Release_Signals return Natural is
         GBL_RLS : constant := 4;
         Count   : Natural := 0;
     begin
         for I in 1 .. Simulated_Hardware.Word_Count loop
-            if Simulated_Hardware.Word_Writes (I).Datum / GBL_RLS mod 2 = 1 then
+            if Simulated_Hardware.Word_Writes (I).Port = Control_Port
+              and then Simulated_Hardware.Word_Writes (I).Datum / GBL_RLS mod 2 = 1
+            then
                 Count := Count + 1;
             end if;
         end loop;
@@ -452,7 +458,6 @@ begin
 
             if Sleep_State in ACPI_Server.Sleep.Sleep_Number then
                 declare
-                    Control_Port : constant := 16#404#;
                     Control_Bytes : constant := 2;
                     Result  : ACPI_Server.Sleep.Preparation;
                     Entered : Boolean;
@@ -474,9 +479,11 @@ begin
                     Ada.Text_IO.Put_Line ("entered: " & Entered'Image);
 
                     for I in 1 .. S.Word_Count loop
-                        Ada.Text_IO.Put_Line
-                            ("pm1 control write" & Hex (AML.Word (S.Word_Writes (I).Port))
-                             & Hex (S.Word_Writes (I).Datum));
+                        if S.Word_Writes (I).Port = Control_Port then   --  PM1 status/enable writes are words too
+                            Ada.Text_IO.Put_Line
+                                ("pm1 control write" & Hex (AML.Word (S.Word_Writes (I).Port))
+                                 & Hex (S.Word_Writes (I).Datum));
+                        end if;
                     end loop;
 
                     Line := Null_Unbounded_String;
