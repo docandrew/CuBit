@@ -41,6 +41,9 @@ package Proof_Sizes with SPARK_Mode is
     Notice_Depth : constant Positive
         with Import, Convention => C, External_Name => "proof_sizes_notice_depth";
 
+    Executions : constant AML.Execution_Id
+        with Import, Convention => C, External_Name => "proof_sizes_executions";
+
     function Timer return AML.Word
         with Import, Convention => C, External_Name => "proof_sizes_timer", Global => null;
 
@@ -49,7 +52,7 @@ package Proof_Sizes with SPARK_Mode is
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out AML.Word;
-         Done    : out Boolean)
+         Outcome : out AML.Region_Outcome)
         with Import, Convention => C, External_Name => "proof_sizes_read_region", Global => null,
              Always_Terminates;
 
@@ -58,7 +61,7 @@ package Proof_Sizes with SPARK_Mode is
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : AML.Word;
-         Done    : out Boolean)
+         Outcome : out AML.Region_Outcome)
         with Import, Convention => C, External_Name => "proof_sizes_write_region", Global => null,
              Always_Terminates;
 

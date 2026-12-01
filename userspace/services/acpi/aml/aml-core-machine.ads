@@ -39,13 +39,15 @@ generic
     Block_Depth   : Positive;   --  open blocks across all frames
     Call_Depth    : Positive;   --  nested method invocations
     Notice_Depth  : Positive;   --  Notify requests waiting for the service
+    Executions    : Execution_Id;   --  executions over one data: their ids run 1 .. Executions
 
     --  The platform clock, in the 100 ns units AML's Timer returns.
     with function Read_Timer return Word;
 
     --  Operation region access, one datum at a time: Space is the region's
     --  ACPI address space ID, Address the datum's address within it.
-    --  Done = False is an access the platform refused or could not make.
+    --  Outcome Refused fails the access; Busy means nothing was done yet
+    --  (the field access waits and goes on from that datum later).
     --  Assumed, not proved here: every provider returns, within a bounded
     --  time, and does not re-enter the machine.
     with procedure Read_Region
@@ -53,14 +55,14 @@ generic
          Address : Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out Word;
-         Done    : out Boolean);
+         Outcome : out Region_Outcome);
 
     with procedure Write_Region
         (Space   : Byte;
          Address : Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : Word;
-         Done    : out Boolean);
+         Outcome : out Region_Outcome);
 
     --  Where Store (x, Debug) goes: one line of text per store. Passive: it
     --  must return normally and must not re-enter the machine.
@@ -125,7 +127,12 @@ package AML.Core.Machine with SPARK_Mode is
 
     --  Handler: waits for what \_ERR returned for a failed operator (hosted
     --  test runs only; see Enable_Error_Method).
-    type Pending_Kind is (Operator, Invocation, Package_Build, Handler);
+    --  Storing: an operator that has computed, with stores to field units
+    --  left to make, one a step (its storing phase): Operands (2 * I - 1) is
+    --  store I's target and Operands (2 * I) its value, for I in 1 .. Needed;
+    --  Collected of them are made; Operands (Operand_Slot'Last) is the
+    --  operator's result, for its waiter when Filled = 1.
+    type Pending_Kind is (Operator, Invocation, Package_Build, Handler, Storing);
 
     Max_Operands : constant := 7;   --  a method's Args are the most
 
@@ -210,6 +217,41 @@ package AML.Core.Machine with SPARK_Mode is
     type Frame_Stack is array (Frame_Index) of Frame;
     type Slot_Stack  is array (Frame_Index) of Frame_Slots;
 
+    --  A field access in progress, as ACPICA's lives on its thread's stack
+    --  while a region handler blocks: the datums it has done (each read
+    --  with its value), so that taken up again after its provider was Busy
+    --  it does none twice. A field access is deterministic (its geometry is
+    --  fixed, its selectors are constants, its source is held), so it walks
+    --  the same datums again; those done come from here, and only the rest
+    --  reach the provider. One per execution; empty between accesses.
+    Log_Depth : constant := 512;   --  datums of one field access that can wait
+
+    subtype Log_Count is Natural range 0 .. Log_Depth;
+    subtype Log_Slot  is Positive range 1 .. Log_Depth;
+
+    type Logged_Datum is record
+        Space   : Byte    := 0;
+        Address : Word    := 0;
+        Width   : ACPI_FADT.Transactions.Access_Width := ACPI_FADT.Transactions.Byte_Access;
+        Writing : Boolean := False;
+        Datum   : Word    := 0;
+    end record;
+
+    type Logged_Datums is array (Log_Slot) of Logged_Datum;
+
+    type Access_Log is record
+        Field    : Object_Index := No_Object;   --  the access: its field unit
+        Writing  : Boolean      := False;
+        Done     : Log_Count    := 0;           --  datums done so far
+        Next     : Log_Count    := 0;           --  datums walked again so far
+        Full     : Boolean      := False;       --  more done than Log_Depth: cannot wait
+        Datums   : Logged_Datums;
+    end record;
+
+    subtype Execution_Slot is Execution_Id range 1 .. Executions;
+
+    type Access_Logs is array (Execution_Slot) of Access_Log;
+
     --  The Timer counts 100 ns ticks (ACPI 6.5, 19.6.141).
     Ticks_Per_Second : constant := 10_000_000;
 
@@ -233,6 +275,9 @@ package AML.Core.Machine with SPARK_Mode is
         Next_Owner : Names.Owner_Tag := 1;        --  the next table's or call's owner tag
         Loop_Ticks : Word := Default_Loop_Seconds * Ticks_Per_Second;   --  a While's longest run
         Handle_Errors : Boolean := False;         --  route exceptions through \_ERR (hosted tests)
+        Running    : Execution_Index := No_Execution;   --  the execution Run is running
+        Logs       : Access_Logs;                 --  each execution's field access in progress
+        Step_Accesses : Natural := 0;             --  field accesses the running step has completed
         Notices    : Notice_Ring;                 --  Notify requests not yet taken, from Oldest on
         Oldest     : Notice_Slot  := Notice_Slot'First;
         Waiting_Notices : Notice_Count := 0;
@@ -289,6 +334,7 @@ package AML.Core.Machine with SPARK_Mode is
         Wait_On       : Object_Index := No_Object;
         Spin          : Boolean      := False;
         Wait_Notice   : Boolean      := False;   --  a Notify waits for room in the queue
+        Wait_Region   : Boolean      := False;   --  a field access waits for its provider (Busy)
     end record;
 
     --  Waiting for time to pass or an Event's signal; Resume goes on.
@@ -298,6 +344,12 @@ package AML.Core.Machine with SPARK_Mode is
     --  When a blocked machine is due to go on, on the Timer's clock.
     function Wake_Time (C : Execution) return Word is
         (C.Wake_At);
+
+    --  Whether a blocked execution waits on a region whose provider was
+    --  Busy: no clock ends that wait; the service resumes it once the
+    --  provider says the space is ready.
+    function On_Region (C : Execution) return Boolean is
+        (C.Wait = Waiting and then C.Wait_Region);
 
     --  Whether a blocked machine is in a Stall, which busy-waits.
     function Spinning (C : Execution) return Boolean is

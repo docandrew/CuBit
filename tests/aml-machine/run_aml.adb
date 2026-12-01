@@ -82,24 +82,68 @@ procedure Run_AML is
 
     Memory : Memories.Map;
 
+    --  A test space that waits, as an EC does: every other access to it is
+    --  answered Busy (nothing done), the next one Done. The space beside it
+    --  reads, at the same address, how many accesses were really done there,
+    --  so a fixture can see that none was done twice.
+    Waiting_Space : constant AML.Byte := 16#99#;
+    Counting_Space : constant AML.Byte := 16#9A#;
+
+    package Counts is new Ada.Containers.Hashed_Maps
+        (Key_Type => Cell, Element_Type => Natural, Hash => Hash, Equivalent_Keys => "=");
+
+    Performed : Counts.Map;
+    Refuse_Next : Boolean := True;
+
+    --  Busy for every other access to the waiting space.
+    function Busy_Now (Space : AML.Byte) return Boolean is
+    begin
+        if Space /= Waiting_Space then
+            return False;
+        end if;
+
+        Refuse_Next := not Refuse_Next;
+        return not Refuse_Next;
+    end Busy_Now;
+
+    procedure Count (Space : AML.Byte; Address : AML.Word) is
+    begin
+        if Space = Waiting_Space then
+            Performed.Include
+                ((Space, Address),
+                 (if Performed.Contains ((Space, Address)) then Performed.Element ((Space, Address)) else 0) + 1);
+        end if;
+    end Count;
+
     procedure Read_Region
         (Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out AML.Word;
-         Done    : out Boolean)
+         Outcome : out AML.Region_Outcome)
     is
         Octets : constant Positive := ACPI_FADT.Transactions.Octets (Width);
         Found  : Memories.Cursor;
     begin
         Datum := 0;
 
+        if Busy_Now (Space) then
+            Outcome := AML.Busy;
+            return;
+        elsif Space = Counting_Space then
+            Datum := AML.Word (if Performed.Contains ((Waiting_Space, Address))
+                               then Performed.Element ((Waiting_Space, Address)) else 0);
+            Outcome := AML.Done;
+            return;
+        end if;
+
         for I in reverse 0 .. Octets - 1 loop
             Found := Memory.Find ((Space, Address + AML.Word (I)));
             Datum := Datum * 256 + (if Memories.Has_Element (Found) then AML.Word (Memories.Element (Found)) else 0);
         end loop;
 
-        Done := True;
+        Count (Space, Address);
+        Outcome := AML.Done;
     end Read_Region;
 
     procedure Write_Region
@@ -107,16 +151,22 @@ procedure Run_AML is
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : AML.Word;
-         Done    : out Boolean)
+         Outcome : out AML.Region_Outcome)
     is
         Rest : AML.Word := Datum;
     begin
+        if Busy_Now (Space) then
+            Outcome := AML.Busy;
+            return;
+        end if;
+
         for I in 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
             Memory.Include ((Space, Address + AML.Word (I)), AML.Byte (Rest mod 256));
             Rest := Rest / 256;
         end loop;
 
-        Done := True;
+        Count (Space, Address);
+        Outcome := AML.Done;
     end Write_Region;
 
     procedure Debug_Output (Text : String) is
@@ -226,6 +276,7 @@ begin
                  Block_Depth   => 4_096,
                  Call_Depth    => 256,
                  Notice_Depth  => 256,
+                 Executions    => AML.Execution_Id (Max_Threads),
                  Read_Timer    => Clock,
                  Read_Region   => Read_Region,
                  Write_Region  => Write_Region,
@@ -306,7 +357,8 @@ begin
                     Drain_Notices;
                     Forever := False;
 
-                    if Machines.Blocked (C.all) then
+                    if Machines.Blocked (C.all) and then not Machines.On_Region (C.all) then
+                        --  (This host's waiting space is ready at once.)
                         Wake := Machines.Wake_Time (C.all);
                         Forever := Wake = AML.Word'Last;
 
@@ -320,7 +372,7 @@ begin
 
                     --  Still blocked for ever after a turn: nothing here can
                     --  ever release it.
-                    if Forever and then Machines.Blocked (C.all)
+                    if Forever and then Machines.Blocked (C.all) and then not Machines.On_Region (C.all)
                       and then Machines.Wake_Time (C.all) = AML.Word'Last
                     then
                         Result := AML.Exceptions.Time;
@@ -384,7 +436,7 @@ begin
                             Machines.Release (D.all, Results (I));
                             Machines.Resume (D.all, Runs (I).all, Fuel, Results (I), Outcomes (I));
 
-                            if not Machines.Blocked (Runs (I).all) then
+                            if not Machines.Blocked (Runs (I).all) or else Machines.On_Region (Runs (I).all) then
                                 Moved := True;
                                 Turn (I);
                             elsif Outcomes (I) = AML.Exceptions.Ok then

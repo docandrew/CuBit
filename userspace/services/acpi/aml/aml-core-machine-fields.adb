@@ -122,17 +122,109 @@ package body Fields is
         end case;
     end Width_For;
 
+    ---------------------------------------------------------------------------
+    --  Datums through the running execution's access log (Access_Log): a
+    --  datum the field access did before it waited comes from the log; one
+    --  it has not reaches the provider, and is logged once Done. Busy ends
+    --  the access with Region_Busy, its log kept; Run takes the step up
+    --  again later and the access walks its datums again.
+    ---------------------------------------------------------------------------
+
+    --  Whether the running execution's log has a datum done that this walk
+    --  has not reached yet; if so it is the next one, and must be this one.
+    procedure Replay
+        (D       : in out Data_State;
+         Space   : Byte;
+         Address : Word;
+         Width   : Widths.Access_Width;
+         Writing : Boolean;
+         Datum   : in out Word;
+         Taken   : out Boolean;
+         Result  : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+    begin
+        Taken := False;
+
+        if D.Running not in Execution_Slot then
+            return;
+        end if;
+
+        if D.Logs (D.Running).Next < D.Logs (D.Running).Done and then D.Logs (D.Running).Next < Log_Depth then
+            Taken := True;
+
+            declare
+                Logged : constant Logged_Datum := D.Logs (D.Running).Datums (D.Logs (D.Running).Next + 1);
+            begin
+                --  The same walk asks for the same datum: anything else is a
+                --  fault of this machine, never a datum done twice.
+                if Logged.Space /= Space or else Logged.Address /= Address or else Logged.Width /= Width
+                  or else Logged.Writing /= Writing
+                then
+                    Result := AML_Internal;
+                    return;
+                end if;
+
+                if not Writing then
+                    Datum := Logged.Datum;
+                end if;
+            end;
+
+            D.Logs (D.Running).Next := D.Logs (D.Running).Next + 1;
+        end if;
+    end Replay;
+
+    --  Records a datum the provider did, or ends the access on Busy.
+    procedure Record_Outcome
+        (D       : in out Data_State;
+         Space   : Byte;
+         Address : Word;
+         Width   : Widths.Access_Width;
+         Writing : Boolean;
+         Datum   : Word;
+         Outcome : Region_Outcome;
+         Result  : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+    begin
+        case Outcome is
+            when Refused =>
+                Result := Error;
+
+            when Busy =>
+                --  Only the running execution's one field access of this
+                --  step can wait: one done before it in the same step would
+                --  be done again when the step is taken up.
+                Result := (if D.Running in Execution_Slot and then D.Step_Accesses = 0
+                             and then not D.Logs (D.Running).Full
+                           then Region_Busy else AML_Internal);
+
+            when Done =>
+                if D.Running in Execution_Slot then
+                    if D.Logs (D.Running).Done < Log_Depth then
+                        D.Logs (D.Running).Done := D.Logs (D.Running).Done + 1;
+                        D.Logs (D.Running).Datums (D.Logs (D.Running).Done) :=
+                            (Space => Space, Address => Address, Width => Width, Writing => Writing, Datum => Datum);
+                        D.Logs (D.Running).Next := D.Logs (D.Running).Done;
+                    else
+                        D.Logs (D.Running).Full := True;
+                    end if;
+                end if;
+        end case;
+    end Record_Outcome;
+
     --  One datum of a region: from the platform, or for a DataTableRegion
     --  from the table's bytes in the code arena (little-endian).
     procedure Read_Datum
-        (D      : Data_State;
+        (D      : in out Data_State;
          Region : Geometry;
          Offset : Word;
          Width  : Widths.Access_Width;
          Datum  : out Word;
          Result : in out Status)
     is
-        Done : Boolean;
+        Outcome : Region_Outcome;
+        Taken   : Boolean;
         Size : constant Word := Octets (Width);
     begin
         Datum := 0;
@@ -167,23 +259,27 @@ package body Fields is
             return;
         end if;
 
-        Read_Region (Region.Space, Region.Base + Offset, Width, Datum, Done);
+        Replay (D, Region.Space, Region.Base + Offset, Width, False, Datum, Taken, Result);
 
-        if not Done then
-            Result := Error;
+        if not Taken and then Result = Ok then
+            Read_Region (Region.Space, Region.Base + Offset, Width, Datum, Outcome);
+            Record_Outcome (D, Region.Space, Region.Base + Offset, Width, False, Datum, Outcome, Result);
         end if;
     end Read_Datum;
 
     --  Writes one datum of a region. A DataTableRegion is read-only: its
     --  table is part of the immutable code arena.
     procedure Write_Datum
-        (Region : Geometry;
+        (D      : in out Data_State;
+         Region : Geometry;
          Offset : Word;
          Width  : Widths.Access_Width;
          Datum  : Word;
          Result : in out Status)
     is
-        Done : Boolean;
+        Outcome : Region_Outcome;
+        Taken   : Boolean;
+        Kept    : Word := Datum;   --  a write's datum; a replay leaves it
         Size : constant Word := Octets (Width);
     begin
         if Offset > Region.Length or else Size > Region.Length - Offset then
@@ -196,10 +292,15 @@ package body Fields is
             return;
         end if;
 
-        Write_Region (Region.Space, Region.Base + Offset, Width, Datum, Done);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "a write's datum is its own; a replay only confirms it was done");
+        Replay (D, Region.Space, Region.Base + Offset, Width, True, Kept, Taken, Result);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
-        if not Done then
-            Result := Error;
+        if not Taken and then Result = Ok then
+            Write_Region (Region.Space, Region.Base + Offset, Width, Datum, Outcome);
+            Record_Outcome (D, Region.Space, Region.Base + Offset, Width, True, Datum, Outcome, Result);
         end if;
     end Write_Datum;
 
@@ -292,7 +393,7 @@ package body Fields is
     begin
         if Form /= Index_Field then
             if Writing then
-                Write_Datum (Region, Offset, Width, Datum, Result);
+                Write_Datum (D, Region, Offset, Width, Datum, Result);
             else
                 Read_Datum (D, Region, Offset, Width, Datum, Result);
             end if;
@@ -513,14 +614,55 @@ package body Fields is
         end loop;
     end Write_Unit_At;
 
+    --  A field access begins: the running execution's log goes on with it if
+    --  this is the access that waited (the same field, the same way), and is
+    --  otherwise started afresh.
+    procedure Begin_Access (D : in out Data_State; Field : Object_Id; Writing : Boolean)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+    begin
+        if D.Running in Execution_Slot then
+            if D.Logs (D.Running).Field = Field and then D.Logs (D.Running).Writing = Writing then
+                D.Logs (D.Running).Next := 0;
+            else
+                D.Logs (D.Running).Field := Field;
+                D.Logs (D.Running).Writing := Writing;
+                D.Logs (D.Running).Done := 0;
+                D.Logs (D.Running).Next := 0;
+                D.Logs (D.Running).Full := False;
+            end if;
+        end if;
+    end Begin_Access;
+
+    --  A field access ends: done or failed, its log goes; waiting, it stays.
+    procedure End_Access (D : in out Data_State; Result : Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+    begin
+        if D.Running in Execution_Slot and then Result /= Region_Busy then
+            D.Logs (D.Running).Field := No_Object;
+            D.Logs (D.Running).Done := 0;
+            D.Logs (D.Running).Next := 0;
+            D.Logs (D.Running).Full := False;
+
+            if Result = Ok and then D.Step_Accesses < Natural'Last then
+                D.Step_Accesses := D.Step_Accesses + 1;
+            end if;
+        end if;
+    end End_Access;
+
     procedure Read_Unit (D : in out Data_State; Field : Object_Id; Item : out Value; Result : in out Status) is
     begin
+        Begin_Access (D, Field, False);
         Read_Unit_At (D, Field, 0, Item, Result);
+        End_Access (D, Result);
     end Read_Unit;
 
     procedure Write_Unit (D : in out Data_State; Field : Object_Id; Source : Value; Result : in out Status) is
     begin
+        Begin_Access (D, Field, True);
         Write_Unit_At (D, Field, 0, Source, Result);
+        End_Access (D, Result);
     end Write_Unit;
 
 end Fields;

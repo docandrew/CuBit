@@ -35,6 +35,10 @@ package AML.Exceptions with SPARK_Mode, Pure is
          Access_Denied,
          IO_Error,
 
+         --  Internal to the machine, never reported: a region access found
+         --  its provider Busy, so the step waits and is taken up again.
+         Region_Busy,
+
          --  Programmer (AE_CODE_PROGRAMMER, 16#1000#): what LoadTable reports.
          Bad_Character,
          Bad_Pathname,
@@ -87,6 +91,10 @@ package AML.Exceptions with SPARK_Mode, Pure is
     subtype Failure is Exception_Kind range Error .. Exception_Kind'Last;
 
     Environmental_Base : constant Word := 16#0000#;
+
+    --  The code of a status the machine keeps to itself (Region_Busy): in
+    --  the environmental range, above any code ACPICA defines there.
+    Internal_Code : constant Word := Environmental_Base + 16#FF#;
     Programmer_Base    : constant Word := 16#1000#;
     Tables_Base        : constant Word := 16#2000#;
     AML_Base           : constant Word := 16#3000#;
@@ -112,6 +120,7 @@ package AML.Exceptions with SPARK_Mode, Pure is
          No_Handler                => Environmental_Base + 16#1A#,
          Access_Denied             => Environmental_Base + 16#1D#,
          IO_Error                  => Environmental_Base + 16#1E#,
+         Region_Busy               => Internal_Code,
          Bad_Character             => Programmer_Base + 16#02#,
          Bad_Pathname              => Programmer_Base + 16#03#,
          Bad_Signature             => Tables_Base + 16#01#,
@@ -179,6 +188,7 @@ package AML.Exceptions with SPARK_Mode, Pure is
             when No_Handler                => "AE_NO_HANDLER",
             when Access_Denied             => "AE_ACCESS",
             when IO_Error                  => "AE_IO_ERROR",
+            when Region_Busy               => "AE_CUBIT_REGION_BUSY",
             when Bad_Character             => "AE_BAD_CHARACTER",
             when Bad_Pathname              => "AE_BAD_PATHNAME",
             when Bad_Signature             => "AE_BAD_SIGNATURE",

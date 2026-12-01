@@ -94,4 +94,10 @@ package AML with SPARK_Mode, Pure is
 
     No_Execution : constant Execution_Index := 0;
 
+    --  What a region provider did with one datum: Done; Refused (it cannot,
+    --  ever: the access fails); or Busy (not now: nothing was done, and the
+    --  provider tells the service when the space is ready, e.g. an EC in the
+    --  middle of a transaction, or the FACS Global Lock held by firmware).
+    type Region_Outcome is (Done, Refused, Busy);
+
 end AML;

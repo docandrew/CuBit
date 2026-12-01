@@ -3413,7 +3413,106 @@ package body AML.Core.Machine with SPARK_Mode is
     procedure Stage_Table (D : in out Data_State; Source : Value; Load_Of : out Object_Index; Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D);
 
+    --  Whether a store to Target may write a field unit: a name holding one
+    --  (or an Alias, which may), a Local or Arg holding a reference (a store
+    --  through it), or a reference. Such a store waits for the operator's
+    --  storing phase (Execute keeps it; Store_Next makes it).
+    function Reaches_Field (D : Data_State; Slots : Slot_Stack; Frame : Frame_Index; Target : Value) return Boolean is
+        (case Target.Kind is
+             when Name_Target =>
+                 Node_Of (D, Target) /= No_Node
+                 and then Names.Value_Of (D.Space, Node_Of (D, Target)).Kind in Field_Unit_Kind | Alias_Kind,
+             when Local_Slot =>
+                 Frame > 0 and then Target.Number <= Word (Local_Number'Last)
+                 and then Slots (Frame).Locals (Local_Number (Target.Number)).Kind = Reference_Kind,
+             when Arg_Slot =>
+                 Frame > 0 and then Target.Number <= Word (Arg_Number'Last)
+                 and then Slots (Frame).Args (Arg_Number (Target.Number)).Kind = Reference_Kind,
+             when Reference_Kind => True,
+             when others => False);
+
     procedure Execute (D : in out Data_State; C : in out Execution; Result : in out Status) is separate;
+
+    --  Makes the next store of a Storing operator (its storing phase), then,
+    --  once all are made, gives its result to its waiter. A store that waits
+    --  on a region (Region_Busy) leaves the operator as it is: taken up again,
+    --  the same store goes on from where its field access stopped. A store
+    --  that fails ends the operator, as a failed operator ends.
+    procedure Store_Next (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind = Storing,
+             Post => Valid (D, C)
+    is
+        Top      : constant Pending_Index := C.Pending_Top;
+        Next     : constant Natural := C.Pending (Top).Collected + 1;
+        Target   : Value;
+        Copy     : Value;
+        Item     : Value;
+        Produces : Boolean;
+    begin
+        if C.Pending (Top).Collected < C.Pending (Top).Needed and then 2 * Next < Operand_Slot'Last then
+            Target := C.Pending (Top).Operands (2 * Next - 1);
+            Copy := C.Pending (Top).Operands (2 * Next);
+            Pool.Retain (D.Objects.Refs, Copy);
+
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            if C.Pending (Top).Op /= Copy_Object_Op then
+                Store_To (D, C.Slots, C.Frame_Top, Target, Copy, Result);
+            elsif Target.Kind = Name_Target and then Node_Of (D, Target) /= No_Node then
+                Store_Unconverted (D, Node_Of (D, Target), Copy, False, Result);
+            else
+                Store_To (D, C.Slots, C.Frame_Top, Target, Copy, Result, Checked => False);
+            end if;
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+            if Result = Region_Busy then
+                pragma Assert (Valid (D, C));   --  proof step
+                return;
+            elsif Result = Ok then
+                Copy := C.Pending (Top).Operands (2 * Next);
+                C.Pending (Top).Operands (2 * Next) := Uninitialized_Value;
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                Drop (D, Copy);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                C.Pending (Top).Collected := Next;
+            end if;
+        end if;
+
+        pragma Assert (Valid (D, C));   --  proof step
+
+        if Result = Ok and then C.Pending (Top).Collected < C.Pending (Top).Needed then
+            return;
+        end if;
+
+        --  All made, or one failed: the operator ends.
+        Item := C.Pending (Top).Operands (Operand_Slot'Last);
+        C.Pending (Top).Operands (Operand_Slot'Last) := Uninitialized_Value;
+        Produces := C.Pending (Top).Filled = 1;
+        Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
+        pragma Assert (Valid (D, C));   --  proof step
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        if Result = Ok and then Produces then
+            Push_Result (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Item);
+        else
+            Drop (D, Item);
+        end if;
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    end Store_Next;
+
+    --  The operators that may read a field while they compute (through a
+    --  reference or their target): Run keeps their operands, so that one
+    --  whose read waits on a region can run again, its read going on from
+    --  where it stopped. What they do before that read changes nothing.
+    function Reads_Through (Op : Opcode) return Boolean is
+        (Op in Size_Of_Op | Deref_Of_Op | Increment_Op | Decrement_Op | Acquire_Op | Release_Op | Signal_Op
+             | Reset_Op | Wait_Op | Load_Op | Unload_Op);
 
     --  A finished Package or VarPackage: its object goes to whatever waits.
     procedure Finish_Package (D : in out Data_State; C : in out Execution)
@@ -3465,7 +3564,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Text    : Value;
         Made    : Status := Ok;
     begin
-        if not D.Handle_Errors or else C.Handling or else Failure in Ok | AML_Loop_Timeout then
+        if not D.Handle_Errors or else C.Handling or else Failure in Ok | AML_Loop_Timeout | Region_Busy then
             return;
         end if;
 
@@ -3629,6 +3728,9 @@ package body AML.Core.Machine with SPARK_Mode is
 
             when Handler =>
                 Finish_Handler (D, C, Result);
+
+            when Storing =>
+                Store_Next (D, C, Result);
         end case;
     end Complete;
 
@@ -3713,6 +3815,7 @@ package body AML.Core.Machine with SPARK_Mode is
         C.Wake_At := Now;
         C.Wait_On := No_Object;
         C.Wait_Notice := False;
+        C.Wait_Region := False;
         C.Spin := C.Pending (C.Pending_Top).Kind = Operator and then Op = Stall_Op;
 
         --  A Notify whose queue is full waits until the service takes one.
@@ -3783,14 +3886,28 @@ package body AML.Core.Machine with SPARK_Mode is
     is
         Steps      : Natural := Fuel;
         Top        : Pending_Index;
-        In_Operand : Boolean;   --  this step reads an operand of the top operator
+        In_Operand : Boolean;       --  this step reads an operand of the top operator
+        Restart    : Code_Cursor;   --  where this step began, to take it up again
+        Retakeable : Boolean;       --  a step that, waiting on a region, can begin again
+        Keeping    : Boolean;       --  an operator's operands are kept (Reads_Through)
+        Kept       : Pending_Operator;
     begin
+        --  The field accesses that follow are this execution's.
+        if C.Id not in Execution_Slot then
+            Result := AML_Internal;
+        end if;
+
+        D.Running := C.Id;
+
         while Result = Ok loop
             pragma Loop_Invariant (Valid (D, C));
 
             exit when C.Frame_Top = 0 and then C.Pending_Top = 0;
             exit when C.Wait = Waiting;
             In_Operand := False;
+            Retakeable := False;
+            Restart := C.Position;
+            D.Step_Accesses := 0;
 
             --  The turn is over; Resume goes on.
             exit when Steps = 0;
@@ -3802,21 +3919,51 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if C.Pending (Top).Kind = Package_Build then
                     if C.Position <= C.Pending (Top).Extent.Last then
+                        Retakeable := True;
                         Begin_Element (D, C, Result);
                     else
                         Complete (D, C, Result);
                     end if;
+                elsif C.Pending (Top).Kind = Storing then
+                    Retakeable := True;
+                    Store_Next (D, C, Result);
                 elsif C.Pending (Top).Kind = Handler and then C.Pending (Top).Collected < C.Pending (Top).Needed then
                     --  \_ERR's answer arrives from its call, never from the code.
                     Result := AML_Internal;
                 elsif C.Pending (Top).Collected < C.Pending (Top).Needed then
                     In_Operand := True;
+                    Retakeable := True;
                     Read_Operand (D, C, Result);
                 elsif C.Wait = Running and then Must_Wait (D, C) then
                     Begin_Wait (D, C);
                 else
                     C.Wait := Running;
+                    Keeping := C.Pending (Top).Kind = Operator and then Reads_Through (C.Pending (Top).Op);
+
+                    if Keeping then
+                        Kept := C.Pending (Top);
+
+                        for I in Operand_Slot loop
+                            Pool.Retain (D.Objects.Refs, Kept.Operands (I));
+                        end loop;
+                    end if;
+
                     Complete (D, C, Result);
+
+                    if Keeping and then Result = Region_Busy and then Has_Room (C.Pending, C.Pending_Top) then
+                        --  Back as it was, to run again once the region is ready.
+                        Push_Pending (C.Pending, C.Started, C.Pending_Top, Kept, Result);
+                        Retakeable := Result = Region_Busy;
+                    elsif Keeping then
+                        for I in Operand_Slot loop
+                            pragma Loop_Invariant (Valid (D, C));
+                            pragma Warnings
+                                (GNATprove, Off, "* is set by * but not used after the call",
+                                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                            Drop (D, Kept.Operands (I));
+                            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                        end loop;
+                    end if;
                 end if;
             elsif C.Block_Top > Block_Base (C) then
                 if C.Position > C.Blocks (C.Block_Top).Extent.Last then
@@ -3826,6 +3973,22 @@ package body AML.Core.Machine with SPARK_Mode is
                 end if;
             else
                 Return_Nothing (D, C, Result);
+            end if;
+
+            --  A field access found its provider Busy. An operand or element
+            --  read pushed nothing before its access: from where the step
+            --  began it reads the same name again, and the access goes on from
+            --  its log. The execution waits until the service takes it up.
+            if Result = Region_Busy then
+                if Retakeable then
+                    C.Position := Restart;
+                    C.Wait := Waiting;
+                    C.Wait_Region := True;
+                    C.Wake_At := Word'Last;
+                    Result := Ok;
+                else
+                    Result := AML_Internal;
+                end if;
             end if;
 
             --  Hosted test runs may route the failure through \_ERR.
@@ -3998,15 +4161,18 @@ package body AML.Core.Machine with SPARK_Mode is
         --  The source's byte at Offset (below Available).
         procedure Byte_At (Offset : Natural; Item : out Byte; Read : out Boolean) is
             Word_Read : Word;
+            Outcome   : Region_Outcome;
         begin
             Item := 0;
             Read := False;
 
             if Is_Region then
+                --  SystemMemory, which never waits: Busy fails like Refused.
                 Read_Region
                     (Byte (D.Objects.Records (Source.Object).A and Space_Mask),
                      D.Objects.Records (Source.Object).B + Word (Offset), ACPI_FADT.Transactions.Byte_Access,
-                     Word_Read, Read);
+                     Word_Read, Outcome);
+                Read := Outcome = AML.Done;
                 Item := Byte (Word_Read and Byte_Mask);
             elsif Is_Bytes (Source) and then Offset < Byte_Length (D, Source) then
                 Item := Byte_Of (D, Source, Offset);
@@ -4268,6 +4434,13 @@ package body AML.Core.Machine with SPARK_Mode is
         Result := Ok;
 
         if C.Wait /= Waiting then
+            Run (D, C, Fuel, Result);
+        elsif C.Wait_Region then
+            --  The service takes a step that waited on a region up again when
+            --  its provider is ready; Busy again, it waits again. The step
+            --  begins anew, so nothing is Due.
+            C.Wait_Region := False;
+            C.Wait := Running;
             Run (D, C, Fuel, Result);
         elsif Read_Timer >= C.Wake_At or else (C.Wait_On /= No_Object and then Released (D, C, C.Wait_On))
           or else (C.Wait_Notice and then D.Waiting_Notices < Notice_Depth)

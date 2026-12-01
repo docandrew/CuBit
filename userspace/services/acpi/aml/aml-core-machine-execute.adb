@@ -39,6 +39,43 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     Ctx   : constant Context := Context_Of (C);
     Fault : Opcode := 0;
 
+    --  Stores to field units are not made while the operator computes but
+    --  after, one a step (Storing), so that an operator never writes a
+    --  region in the middle of its work and a region that waits never makes
+    --  it compute twice. Kept here in pairs: target, value.
+    Max_Kept : constant := 3;
+
+    subtype Kept_Count is Natural range 0 .. Max_Kept;
+
+    Kept       : Operand_Values := [others => Uninitialized_Value];
+    Kept_Count_Now : Kept_Count := 0;
+
+    --  Keeps a store of Source to Target for the storing phase if Target
+    --  reaches a field unit, taking Source's reference (Kept_It) and one of
+    --  its own to Target (a reference object Index made, say, outlives the
+    --  operator's operands).
+    procedure Keep_Store
+        (D       : in out Data_State;
+         Slots   : Slot_Stack;
+         Target  : Value;
+         Source  : in out Value;
+         Kept_It : out Boolean)
+        with Pre  => Data_Valid (D),
+             Post => Data_Valid (D) and then (if Kept_It then Source = Uninitialized_Value)
+    is
+        Held : constant Value := Target;
+    begin
+        Kept_It := Kept_Count_Now < Max_Kept and then Reaches_Field (D, Slots, Ctx.Frame, Target);
+
+        if Kept_It then
+            Pool.Retain (D.Objects.Refs, Held);
+            Kept (2 * Kept_Count_Now + 1) := Held;
+            Kept (2 * Kept_Count_Now + 2) := Source;
+            Source := Uninitialized_Value;
+            Kept_Count_Now := Kept_Count_Now + 1;
+        end if;
+    end Keep_Store;
+
     --  Takes operand I.
     procedure Take_Op (I : Operand_Slot; Item : out Value) is
     begin
@@ -52,6 +89,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     is
         Target : constant Value := Ops (Slot);
         Copy   : Value := Item;
+        Stored : Boolean;
     begin
         if Target.Kind in No_Target | Uninitialized then
             return;
@@ -59,6 +97,12 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
 
         --  The target takes a reference of its own.
         Pool.Retain (D.Objects.Refs, Copy);
+        Keep_Store (D, Slots, Target, Copy, Stored);
+
+        if Stored then
+            return;
+        end if;
+
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
@@ -847,13 +891,17 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         with Pre  => Data_Valid (D) and then Op in Copy_Object_Op,
              Post => Data_Valid (D)
     is
+        Stored : Boolean;
     begin
         Take_Op (1, A);
         Item := A;
         Pool.Retain (D.Objects.Refs, Item);
         B := Ops (2);
+        Keep_Store (D, Slots, B, A, Stored);
 
-        if B.Kind = Name_Target and then Node_Of (D, B) /= No_Node then
+        if Stored then
+            return;
+        elsif B.Kind = Name_Target and then Node_Of (D, B) /= No_Node then
             --  No conversion: the target takes the source's type, except a
             --  field or buffer field, which is written through (ACPICA's
             --  AcpiExStoreObjectToNode).
@@ -1426,6 +1474,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         with Pre  => Data_Valid (D) and then Op in Store_Op,
              Post => Data_Valid (D)
     is
+        Stored : Boolean;
     begin
         Take_Op (1, A);
 
@@ -1439,7 +1488,12 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         Item := A;
         Pool.Retain (D.Objects.Refs, Item);
         B := Ops (2);
-        Store_To (D, Slots, Ctx.Frame, B, A, Result);
+        Keep_Store (D, Slots, B, A, Stored);
+
+        if not Stored then
+            Store_To (D, Slots, Ctx.Frame, B, A, Result);
+        end if;
+
         B := Uninitialized_Value;
     end Do_Store;
 
@@ -2336,6 +2390,47 @@ begin
          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
     Drop (D, Third);
     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+    --  Stores left for the storing phase: the operator stays, as Storing,
+    --  with them and its result; Run makes them one a step.
+    if Result = Ok and then Kept_Count_Now > 0 then
+        Replace_Top
+            (C.Pending, C.Started, C.Pending_Top,
+             (Kind      => Storing,
+              Op        => Op,
+              Needed    => Kept_Count_Now,
+              Collected => 0,
+              Operands  => [Operand_Slot'Last => (if Produces then Item else Uninitialized_Value),
+                            others            => Uninitialized_Value],
+              Filled    => (if Produces then 1 else 0),
+              others    => <>));
+
+        for I in 1 .. 2 * Kept_Count_Now loop
+            C.Pending (C.Pending_Top).Operands (I) := Kept (I);
+            Kept (I) := Uninitialized_Value;
+        end loop;
+
+        if not Produces then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+
+        pragma Assert (Valid (D, C));   --  proof step
+        return;
+    end if;
+
+    --  A failed operator's stores are not made.
+    for I in Kept'Range loop
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (D, Kept (I));
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    end loop;
+
     Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
     pragma Assert (Valid (D, C));   --  proof step
 
