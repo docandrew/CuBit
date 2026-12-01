@@ -40,15 +40,12 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     Fault : Opcode := 0;
 
     --  Stores to field units are not made while the operator computes but
-    --  after, one a step (Storing), so that an operator never writes a
-    --  region in the middle of its work and a region that waits never makes
-    --  it compute twice. Kept here in pairs: target, value.
-    Max_Kept : constant := 3;
-
-    subtype Kept_Count is Natural range 0 .. Max_Kept;
-
-    Kept       : Operand_Values := [others => Uninitialized_Value];
-    Kept_Count_Now : Kept_Count := 0;
+    --  after, one a step (its storing phase), so that an operator never
+    --  writes a region in the middle of its work and a region that waits
+    --  never makes it compute twice.
+    Kept_Targets   : Store_Values := [others => Uninitialized_Value];
+    Kept_Sources   : Store_Values := [others => Uninitialized_Value];
+    Kept_Count_Now : Store_Count  := 0;
 
     --  Keeps a store of Source to Target for the storing phase if Target
     --  reaches a field unit, taking Source's reference (Kept_It) and one of
@@ -65,14 +62,14 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
     is
         Held : constant Value := Target;
     begin
-        Kept_It := Kept_Count_Now < Max_Kept and then Reaches_Field (D, Slots, Ctx.Frame, Target);
+        Kept_It := Kept_Count_Now < Max_Stores and then Reaches_Field (D, Slots, Ctx.Frame, Target);
 
         if Kept_It then
             Pool.Retain (D.Objects.Refs, Held);
-            Kept (2 * Kept_Count_Now + 1) := Held;
-            Kept (2 * Kept_Count_Now + 2) := Source;
-            Source := Uninitialized_Value;
             Kept_Count_Now := Kept_Count_Now + 1;
+            Kept_Targets (Kept_Count_Now) := Held;
+            Kept_Sources (Kept_Count_Now) := Source;
+            Source := Uninitialized_Value;
         end if;
     end Keep_Store;
 
@@ -2400,24 +2397,27 @@ begin
     Drop (D, Third);
     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
-    --  Stores left for the storing phase: the operator stays, as Storing,
-    --  with them and its result; Run makes them one a step.
-    if Result = Ok and then Kept_Count_Now > 0 then
+    --  Stores left for the storing phase: they and the result go to the
+    --  execution's Stores, and the operator stays, as Storing, to mark it;
+    --  Run makes them one a step (Store_Next).
+    if Result = Ok and then Kept_Count_Now > 0 and then C.Stores.Count = 0 then
+        C.Stores :=
+            (Op       => Op,
+             Targets  => Kept_Targets,
+             Sources  => Kept_Sources,
+             Count    => Kept_Count_Now,
+             Made     => 0,
+             Item     => Uninitialized_Value,
+             Produces => Produces);
+
+        if Produces then
+            C.Stores.Item := Item;
+        end if;
+        pragma Assert (Stack_Valid (C.Pending, C.Started, C.Pending_Top));   --  proof step
+        pragma Assert (C.Started (C.Pending_Top) = 0);   --  proof step: above the frame's base
         Replace_Top
             (C.Pending, C.Started, C.Pending_Top,
-             (Kind      => Storing,
-              Op        => Op,
-              Needed    => Kept_Count_Now,
-              Collected => 0,
-              Operands  => [Operand_Slot'Last => (if Produces then Item else Uninitialized_Value),
-                            others            => Uninitialized_Value],
-              Filled    => (if Produces then 1 else 0),
-              others    => <>));
-
-        for I in 1 .. 2 * Kept_Count_Now loop
-            C.Pending (C.Pending_Top).Operands (I) := Kept (I);
-            Kept (I) := Uninitialized_Value;
-        end loop;
+             (Kind => Storing, Op => Op, Needed => 1, Collected => 0, others => <>));
 
         if not Produces then
             pragma Warnings
@@ -2429,14 +2429,18 @@ begin
 
         pragma Assert (Valid (D, C));   --  proof step
         return;
+    elsif Kept_Count_Now > 0 and then Result = Ok then
+        --  A storing phase already open: never (one is on top until it ends).
+        Result := AML_Internal;
     end if;
 
     --  A failed operator's stores are not made.
-    for I in Kept'Range loop
+    for I in Store_Slot loop
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Drop (D, Kept (I));
+        Drop (D, Kept_Targets (I));
+        Drop (D, Kept_Sources (I));
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end loop;
 

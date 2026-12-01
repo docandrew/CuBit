@@ -3580,65 +3580,95 @@ package body AML.Core.Machine with SPARK_Mode is
 
     procedure Execute (D : in out Data_State; C : in out Execution; Result : in out Status) is separate;
 
-    --  Makes the next store of a Storing operator (its storing phase), then,
-    --  once all are made, gives its result to its waiter. A store that waits
-    --  on a region (Region_Busy) leaves the operator as it is: taken up again,
-    --  the same store goes on from where its field access stopped. A store
-    --  that fails ends the operator, as a failed operator ends.
+    --  Lets go what an open storing phase holds, and closes it.
+    procedure Clear_Stores (D : in out Data_State; Stores : in out Storing_Phase)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+    begin
+        for I in Store_Slot loop
+            pragma Loop_Invariant (Data_Valid (D));
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, Stores.Targets (I));
+            Drop (D, Stores.Sources (I));
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end loop;
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (D, Stores.Item);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        Stores := (others => <>);
+    end Clear_Stores;
+
+    --  Makes one store of an open storing phase (Stores), then, once all are
+    --  made, gives the operator's result to its waiter. Only Stores changes
+    --  until then: a store that waits on a region (Region_Busy) leaves it as
+    --  it is, and taken up again the same store goes on from where its field
+    --  access stopped. A store that fails ends the operator, as a failed
+    --  operator ends.
+    procedure Make_Store
+        (D      : in out Data_State;
+         Slots  : in out Slot_Stack;
+         Frame  : Frame_Index;
+         Stores : in out Storing_Phase;
+         Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Next   : Store_Slot;
+        Target : Value;
+        Copy   : Value;
+    begin
+        if Stores.Made >= Stores.Count then
+            return;
+        end if;
+
+        Next := Stores.Made + 1;
+        Target := Stores.Targets (Next);
+        Copy := Stores.Sources (Next);
+        Pool.Retain (D.Objects.Refs, Copy);
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        if Stores.Op /= Copy_Object_Op then
+            Store_To (D, Slots, Frame, Target, Copy, Result);
+        elsif Target.Kind = Name_Target and then Node_Of (D, Target) /= No_Node then
+            Store_Unconverted (D, Node_Of (D, Target), Copy, False, Result);
+        else
+            Store_To (D, Slots, Frame, Target, Copy, Result, Checked => False);
+        end if;
+
+        if Result = Ok then
+            Drop (D, Stores.Targets (Next));
+            Drop (D, Stores.Sources (Next));
+            Stores.Made := Next;
+        end if;
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    end Make_Store;
+
     procedure Store_Next (D : in out Data_State; C : in out Execution; Result : in out Status)
         with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
                      and then C.Pending (C.Pending_Top).Kind = Storing,
              Post => Valid (D, C)
     is
-        Top      : constant Pending_Index := C.Pending_Top;
-        Next     : constant Natural := C.Pending (Top).Collected + 1;
-        Target   : Value;
-        Copy     : Value;
         Item     : Value;
         Produces : Boolean;
     begin
-        if C.Pending (Top).Collected < C.Pending (Top).Needed and then 2 * Next < Operand_Slot'Last then
-            Target := C.Pending (Top).Operands (2 * Next - 1);
-            Copy := C.Pending (Top).Operands (2 * Next);
-            Pool.Retain (D.Objects.Refs, Copy);
+        Make_Store (D, C.Slots, C.Frame_Top, C.Stores, Result);
 
-            pragma Warnings
-                (GNATprove, Off, "* is set by * but not used after the call",
-                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            if C.Pending (Top).Op /= Copy_Object_Op then
-                Store_To (D, C.Slots, C.Frame_Top, Target, Copy, Result);
-            elsif Target.Kind = Name_Target and then Node_Of (D, Target) /= No_Node then
-                Store_Unconverted (D, Node_Of (D, Target), Copy, False, Result);
-            else
-                Store_To (D, C.Slots, C.Frame_Top, Target, Copy, Result, Checked => False);
-            end if;
-            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-
-            if Result = Region_Busy then
-                pragma Assert (Valid (D, C));   --  proof step
-                return;
-            elsif Result = Ok then
-                Copy := C.Pending (Top).Operands (2 * Next);
-                C.Pending (Top).Operands (2 * Next) := Uninitialized_Value;
-                pragma Warnings
-                    (GNATprove, Off, "* is set by * but not used after the call",
-                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                Drop (D, Copy);
-                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                C.Pending (Top).Collected := Next;
-            end if;
-        end if;
-
-        pragma Assert (Valid (D, C));   --  proof step
-
-        if Result = Ok and then C.Pending (Top).Collected < C.Pending (Top).Needed then
+        if Result = Region_Busy or else (Result = Ok and then C.Stores.Made < C.Stores.Count) then
             return;
         end if;
 
-        --  All made, or one failed: the operator ends.
-        Item := C.Pending (Top).Operands (Operand_Slot'Last);
-        C.Pending (Top).Operands (Operand_Slot'Last) := Uninitialized_Value;
-        Produces := C.Pending (Top).Filled = 1;
+        --  All made, or one failed: the operator ends, its result going to
+        --  what waits for it.
+        Item := C.Stores.Item;
+        Produces := C.Stores.Produces;
+        C.Stores.Item := Uninitialized_Value;
+        Clear_Stores (D, C.Stores);
         Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
         pragma Assert (Valid (D, C));   --  proof step
 
@@ -4113,6 +4143,8 @@ package body AML.Core.Machine with SPARK_Mode is
                 Return_Nothing (D, C, Result);
             end if;
 
+            pragma Assert (Valid (D, C));   --  proof step: every step keeps the invariant
+
             --  A field access found its provider Busy. An operand or element
             --  read pushed nothing before its access: from where the step
             --  began it reads the same name again, and the access goes on from
@@ -4143,6 +4175,7 @@ package body AML.Core.Machine with SPARK_Mode is
         if Result /= Ok then
             C.Wait := Running;
             Abandon_Access (D, C.Id);
+            Clear_Stores (D, C.Stores);
             Unwind (D, C);
         end if;
 

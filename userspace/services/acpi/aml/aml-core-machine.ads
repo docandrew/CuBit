@@ -135,11 +135,9 @@ package AML.Core.Machine with SPARK_Mode is
 
     --  Handler: waits for what \_ERR returned for a failed operator (hosted
     --  test runs only; see Enable_Error_Method).
-    --  Storing: an operator that has computed, with stores to field units
-    --  left to make, one a step (its storing phase): Operands (2 * I - 1) is
-    --  store I's target and Operands (2 * I) its value, for I in 1 .. Needed;
-    --  Collected of them are made; Operands (Operand_Slot'Last) is the
-    --  operator's result, for its waiter when Filled = 1.
+    --  Storing marks an operator that has computed and has stores to field
+    --  units left to make, one a step: its storing phase, kept in the
+    --  execution's Stores (at most one is open, on top, until it ends).
     type Pending_Kind is (Operator, Invocation, Package_Build, Handler, Storing);
 
     Max_Operands : constant := 7;   --  a method's Args are the most
@@ -165,6 +163,26 @@ package AML.Core.Machine with SPARK_Mode is
         with Dynamic_Predicate => Pending_Operator.Collected <= Pending_Operator.Needed;
 
     type Pending_Stack is array (Pending_Index range 1 .. Pending_Depth) of Pending_Operator;
+
+    --  An operator's storing phase: the stores to field units it left (each
+    --  target and value held by a reference of its own), how many are made,
+    --  and its result, for its waiter once all are.
+    Max_Stores : constant := 3;
+
+    subtype Store_Count is Natural range 0 .. Max_Stores;
+    subtype Store_Slot  is Positive range 1 .. Max_Stores;
+
+    type Store_Values is array (Store_Slot) of Value;
+
+    type Storing_Phase is record
+        Op       : AML.Opcodes.Opcode := 0;
+        Targets  : Store_Values := [others => Uninitialized_Value];
+        Sources  : Store_Values := [others => Uninitialized_Value];
+        Count    : Store_Count  := 0;
+        Made     : Store_Count  := 0;
+        Item     : Value        := Uninitialized_Value;
+        Produces : Boolean      := False;
+    end record;
 
     --  For each pending operator, the frame its method runs in once it is a
     --  started method call, else 0. Kept beside the operators, not in them:
@@ -346,6 +364,7 @@ package AML.Core.Machine with SPARK_Mode is
         Spin          : Boolean      := False;
         Wait_Notice   : Boolean      := False;   --  a Notify waits for room in the queue
         Wait_Region   : Boolean      := False;   --  a field access waits for its provider (Busy)
+        Stores        : Storing_Phase;           --  the open storing phase, if any
         Acquire_By    : Word         := Word'Last;   --  an Acquire's timeout, on the Timer's clock
         Gave_Up       : Boolean      := False;   --  that timeout passed while \_GL's firmware half was held
     end record;
