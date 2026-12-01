@@ -304,8 +304,12 @@ _DSM, _SEG/_BBN, and the power objects.
    holds the lock, a PCI region waiting for its route); mutants of the
    GBL_STS gate, the firmware-held check and the route wait are caught (the
    EC owner check is observably equivalent under replay: same cell, same
-   value). *Not yet:* CMOS; _GLK (firmware sharing the EC through \_GL: the
-   engine's Owned is True); the native Devices body (step 6).
+   value). *Since landed (2026-12-01):* _GLK (each EC transaction holds
+   \_GL: AML's EC field accesses through the machine's locked space, which
+   takes \_GL as a LockRule Lock field does; the service's QR_EC queries
+   in the platform, which knows whether its query or AML holds the FACS
+   lock; tests ec_glk, ec_events_glk) and CMOS (below); the native Devices
+   body (step 6).
 3. **Startup** (ACPI_Startup): tables from the firmware snapshot, _REG per
    space as handlers become ready, \_INI, \_SB._INI, the _STA/_INI walk
    (ACPICA's order), each a normal evaluation that can wait. Hosted test:
@@ -334,9 +338,20 @@ _DSM, _SEG/_BBN, and the power objects.
    as ACPICA without a handler. Tests: fixtures/ec_startup.asl (its _INI
    sees ECON 0, its _REG connects, AML then reaches the EC),
    fixtures/ec_orphan.asl (method _HID, Fixed IO, orphan _REG); mutants of
-   the orphan rule, the port order and the region walk caught. *Not yet:*
-   the ECDT (ports known before the tables load, so _INI can reach the EC;
-   the native startup gives them to Set_EC first), _GPE.
+   the orphan rule, the port order and the region walk caught.
+   *Since landed (2026-12-01):* the ECDT (natively: its two byte I/O ports
+   go to Set_EC before the walk, so an _INI can reach the EC, as Linux's
+   acpi_ec_ecdt_probe; the DSDT EC's _CRS sets its ports after; no hosted
+   test); _GLK evaluated after the EC's _CRS; CMOS: the walk's last step
+   runs _REG (SystemCMOS, connect) for each CMOS region in an RTC device's
+   scope (data _HID PNP0B00/01/02), as Linux's acpi_cmos_rtc; the platform
+   owns the CMOS through ACPI_CMOS_Transactions (declared layout, FADT
+   century, NMI mask as handed over; RTC time/control cells and the century
+   read only to AML; an unknown outcome pins it); natively the launch's
+   io-ports "cmos" grant (test: fixtures/cmos.asl). Dynamic _REG: once the
+   tables are loaded (ACPICA's AcpiGbl_NamespaceInitialized), an
+   OperationRegion a method creates in a space with a handler runs its
+   scope's _REG (space, connect) in place (AcpiEvInitializeRegion).
    *3b landed (2026-12-01), hosted:* ACPI_Server.Routes (proved, level 2)
    gives a waiting PCI_Config region its function as ACPICA's
    AcpiEvPciConfigRegionSetup and AcpiHwDerivePciId do: the nearest
