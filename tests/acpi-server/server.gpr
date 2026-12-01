@@ -10,6 +10,8 @@ project Server is
          "acpi_server_platform-devices.ads", "acpi_server_platform-ec_ports.ads",
          "acpi_server_platform-ec_ports.adb", "acpi_server_platform-ec_engine.ads", "acpi_server_platform-devices.adb",
          "acpi_ec_types.ads", "acpi_ec_engine.ads", "acpi_ec_engine.adb",
+         "acpi_cmos_indices.ads", "acpi_cmos_indices.adb", "acpi_cmos_profiles.ads", "acpi_cmos_profiles.adb",
+         "acpi_cmos_transactions.ads", "acpi_cmos_transactions.adb",
          "acpi_global_lock_policy.ads", "acpi_global_lock_policy.adb",
          "acpi_server.ads", "acpi_server-executions.ads", "acpi_server-executions.adb",
          "acpi_server-startup.ads", "acpi_server-startup.adb",

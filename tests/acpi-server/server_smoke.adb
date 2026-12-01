@@ -46,6 +46,7 @@ with ACPI_Server.Routes;
 with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
 with ACPI_Server_Platform;
+with ACPI_CMOS_Profiles;
 with Simulated_Hardware;
 
 procedure Server_Smoke is
@@ -225,6 +226,23 @@ begin
     while Ada.Command_Line.Argument (First) (1) = '-' loop
         if Ada.Command_Line.Argument (First) = "--ec" then
             ACPI_Server_Platform.Set_EC (EC_Data_Port, EC_Command_Port);
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--cmos" then
+            --  An Intel-compatible CMOS, one bank, the century at 0x32,
+            --  NMI's mask known and clear; RTC seconds reading 0x37, NVRAM
+            --  at 0x40 holding 0x11.
+            declare
+                Century  : constant := 16#32#;
+                Accepted : Boolean;
+            begin
+                Simulated_Hardware.CMOS_Cells (0) := 16#37#;
+                Simulated_Hardware.CMOS_Cells (16#40#) := 16#11#;
+                ACPI_Server_Platform.Set_CMOS
+                    ((ACPI_CMOS_Profiles.Intel_Compatible, Extended_Enabled => False), Century,
+                     Known => True, NMI_Disabled => False, Accepted => Accepted);
+                Ada.Text_IO.Put_Line ("cmos: " & (if Accepted then "served" else "refused"));
+            end;
+
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--firmware-lock" then
             Simulated_Hardware.Firmware_Lock_Turns := Natural'Value (Ada.Command_Line.Argument (First + 1));

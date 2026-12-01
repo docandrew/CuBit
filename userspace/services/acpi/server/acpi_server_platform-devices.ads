@@ -18,6 +18,8 @@
 pragma Ada_2022;
 
 with Interfaces;
+with ACPI_CMOS_Profiles;
+with ACPI_CMOS_Transactions;
 
 private package ACPI_Server_Platform.Devices
     with SPARK_Mode,
@@ -108,6 +110,24 @@ is
          Seen        : out Interfaces.Unsigned_32;
          Swapped     : out Boolean;
          Done        : out Boolean)
+        with Global => (In_Out => State),
+             Always_Terminates;
+
+    --  Whether the launch granted the CMOS ports.
+    function CMOS_Granted return Boolean
+        with Global => (Input => State);
+
+    --  One CMOS byte through the CMOS port grant (ACPI_CMOS_Transactions'
+    --  plan): Selector to the pair's index port, then the byte read from or
+    --  written to its data port, nothing in between. Outcome Unknown: the
+    --  index was written and the data access's fate is not known.
+    procedure CMOS_Transfer
+        (Pair     : ACPI_CMOS_Profiles.Port_Pair;
+         Selector : Interfaces.Unsigned_8;
+         Writing  : Boolean;
+         Value    : Interfaces.Unsigned_8;
+         Read     : out Interfaces.Unsigned_8;
+         Outcome  : out ACPI_CMOS_Transactions.Completion)
         with Global => (In_Out => State),
              Always_Terminates;
 

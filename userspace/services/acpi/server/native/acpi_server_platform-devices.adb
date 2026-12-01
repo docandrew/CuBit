@@ -28,6 +28,7 @@ with CuBit.ACPI_Memory_Classes;
 with CuBit.ACPI_Windows;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Power;
+with CuBit.Handles.Startup;
 with CuBit.Monotonic;
 with Startup;
 
@@ -53,6 +54,11 @@ is
         Failed  : Boolean := False;
         Virtual : AML.Word := 0;
     end record;
+
+    --  The CMOS ports (manifest io-ports "cmos": 0x70.., two or four, as the
+    --  launcher grants for the CMOS's layout), if granted.
+    CMOS_Ports : constant CuBit.Handles.Startup.Optional_IO_Ports :=
+        CuBit.Handles.Startup.Optional_IO_Ports_Named ("cmos");
 
     Mappings  : array (1 .. W.Maximum_Memory_Windows) of Mapping;
     Next_Free : AML.Word := Device_Area;
@@ -317,6 +323,48 @@ is
             ACPI_Server_Log.Warning ("acpi: S5 returned without the kernel's answer");
         end if;
     end Enter_Sleep;
+
+    function CMOS_Granted return Boolean is (CMOS_Ports.Present);
+
+    --  The kernel refusing a port access (the grant does not cover it) is
+    --  a refusal: nothing reached the data port.
+    procedure CMOS_Transfer
+        (Pair     : ACPI_CMOS_Profiles.Port_Pair;
+         Selector : Interfaces.Unsigned_8;
+         Writing  : Boolean;
+         Value    : Interfaces.Unsigned_8;
+         Read     : out Interfaces.Unsigned_8;
+         Outcome  : out ACPI_CMOS_Transactions.Completion)
+    is
+        use type ACPI_CMOS_Profiles.Port_Pair;
+        use type Interfaces.Unsigned_64;
+        Standard_Index : constant := 16#70#;
+        Extended_Index : constant := 16#72#;
+        Index : constant Interfaces.Unsigned_16 :=
+            (if Pair = ACPI_CMOS_Profiles.Standard_Pair then Standard_Index else Extended_Index);
+        Data  : constant Interfaces.Unsigned_16 := Index + 1;
+        Got   : Interfaces.Unsigned_64;
+    begin
+        Read := 0;
+        Outcome := ACPI_CMOS_Transactions.Refused;
+
+        if not CMOS_Ports.Present or else not CuBit.Handles.Devices.Out_8 (CMOS_Ports.Value, Index, Selector) then
+            return;
+        end if;
+
+        if Writing then
+            if CuBit.Handles.Devices.Out_8 (CMOS_Ports.Value, Data, Value) then
+                Outcome := ACPI_CMOS_Transactions.Completed;
+            end if;
+        else
+            Got := CuBit.Handles.Devices.In_8 (CMOS_Ports.Value, Data);
+
+            if Got /= Interfaces.Unsigned_64'Last then
+                Read := Interfaces.Unsigned_8 (Got mod 2 ** 8);
+                Outcome := ACPI_CMOS_Transactions.Completed;
+            end if;
+        end if;
+    end CMOS_Transfer;
 
     procedure Log (Text : String) is
     begin

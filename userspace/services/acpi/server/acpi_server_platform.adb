@@ -23,6 +23,7 @@ pragma Ada_2022;
 with Interfaces;
 with ACPI_EC_Types;
 with ACPI_Global_Lock_Policy;
+with ACPI_CMOS_Transactions;
 with ACPI_Server_Platform.Devices;
 with ACPI_Server_Platform.EC_Engine;
 with ACPI_Server_Platform.EC_Ports;
@@ -31,7 +32,7 @@ package body ACPI_Server_Platform
     with SPARK_Mode,
          Refined_State =>
              (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Query_Holds, EC_Locked, Fixed,
-                           Blocks, Devices.State, EC_Ports.Pair))
+                           Blocks, CMOS, Devices.State, EC_Ports.Pair))
 is
 
     use type AML.Word;
@@ -42,6 +43,7 @@ is
     use type ACPI_EC_Types.Outcome;
     use type ACPI_EC_Types.Microseconds;
     use type ACPI_FADT.Transactions.Access_Width;
+    use type ACPI_CMOS_Transactions.Phase;
 
     package Widths renames ACPI_FADT.Transactions;
 
@@ -53,6 +55,7 @@ is
     System_IO        : constant AML.Byte := 1;
     PCI_Config       : constant AML.Byte := 2;
     Embedded_Control : constant AML.Byte := 3;
+    System_CMOS      : constant AML.Byte := 5;
 
     --  What the machine waits on for the FACS lock (AML.Core.Machine's
     --  Global_Lock_Space): no region space has this ID.
@@ -123,6 +126,10 @@ is
     type Lock_Stage is (Free, Holding, Waiting, Uncertain);
 
     Lock : Lock_Stage := Free;
+
+    --  The CMOS's owner: its layout, the century, NMI's mask, and its one
+    --  transfer at a time (an unknown outcome pins it).
+    CMOS : ACPI_CMOS_Transactions.State;
 
     --  The EC needs the Global Lock (its _GLK), and the service's own query
     --  transaction holds it now (else AML's \_GL holding is the one, if any).
@@ -609,6 +616,122 @@ is
         end case;
     end Read_PCI;
 
+    ---------------------------------------------------------------------------
+    --  CMOS.
+    ---------------------------------------------------------------------------
+
+    --  One CMOS byte at Cell, through the owner's plan.
+    procedure CMOS_Byte
+        (Cell    : AML.Word;
+         Writing : Boolean;
+         Value   : Interfaces.Unsigned_8;
+         Read    : out Interfaces.Unsigned_8;
+         Done    : out Boolean)
+        with Global => (In_Out => (CMOS, Devices.State))
+    is
+        use type ACPI_CMOS_Transactions.Start_Result;
+        use type ACPI_CMOS_Transactions.Completion;
+        Plan     : ACPI_CMOS_Transactions.Transfer;
+        Started  : ACPI_CMOS_Transactions.Start_Result;
+        Outcome  : ACPI_CMOS_Transactions.Completion;
+        Finished : ACPI_CMOS_Transactions.Finish_Result;
+    begin
+        Read := 0;
+        Done := False;
+
+        if not ACPI_CMOS_Transactions.Valid (CMOS) then
+            return;
+        end if;
+
+        ACPI_CMOS_Transactions.Begin_Access (CMOS, Cell, 1, 0, Writing, Value, Plan, Started);
+
+        if Started /= ACPI_CMOS_Transactions.Started then
+            return;
+        end if;
+
+        Devices.CMOS_Transfer (Plan.Pair, Plan.Selector, Writing, Value, Read, Outcome);
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "the ticket is the one Begin_Access gave");
+        ACPI_CMOS_Transactions.Finish_Access (CMOS, Plan.Ticket, Outcome, Finished);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        Done := Outcome = ACPI_CMOS_Transactions.Completed;
+
+        if Outcome = ACPI_CMOS_Transactions.Unknown then
+            Devices.Log ("ACPI: a CMOS access's outcome is unknown; CMOS is not used from now on");
+        end if;
+    end CMOS_Byte;
+
+    --  A SystemCMOS access, Width bytes from Address, a byte at a time, the
+    --  lowest first (as a field datum is little-endian).
+    procedure Access_CMOS
+        (Writing : Boolean;
+         Address : AML.Word;
+         Width   : Widths.Access_Width;
+         Datum   : in out AML.Word;
+         Outcome : out AML.Region_Outcome)
+        with Global => (In_Out => (CMOS, Devices.State))
+    is
+        Count : constant Positive := Widths.Octets (Width);
+        Last_Cell : constant := 255;
+        Read  : Interfaces.Unsigned_8;
+        Done  : Boolean;
+        Got   : AML.Word := 0;
+    begin
+        Outcome := AML.Refused;
+
+        if Address > Last_Cell or else AML.Word (Count) > Last_Cell + 1 - Address then
+            return;
+        end if;
+
+        for I in 0 .. Count - 1 loop
+            CMOS_Byte
+                (Address + AML.Word (I), Writing,
+                 Interfaces.Unsigned_8 ((Datum / 2 ** (8 * I)) mod 2 ** 8), Read, Done);
+
+            if not Done then
+                return;
+            end if;
+
+            Got := Got + AML.Word (Read) * 2 ** (8 * I);
+        end loop;
+
+        if not Writing then
+            Datum := Got;
+        end if;
+
+        Outcome := AML.Done;
+    end Access_CMOS;
+
+    procedure Set_CMOS
+        (Profile      : ACPI_CMOS_Profiles.Profile;
+         Century      : AML.Byte;
+         Known        : Boolean;
+         NMI_Disabled : Boolean;
+         Accepted     : out Boolean)
+        with Refined_Global => (In_Out => (CMOS, Devices.State))
+    is
+        use type ACPI_CMOS_Transactions.Initialization;
+        Granted : constant Boolean := Devices.CMOS_Granted;
+        Result  : ACPI_CMOS_Transactions.Initialization;
+    begin
+        Accepted := False;
+
+        if not ACPI_CMOS_Transactions.Valid (CMOS) then
+            return;
+        end if;
+
+        ACPI_CMOS_Transactions.Initialize
+            (CMOS, Profile, Interfaces.Unsigned_8 (Century), Known, NMI_Disabled,
+             Standard_Granted => Granted, Extended_Granted => Granted and then Profile.Extended_Enabled,
+             Result => Result);
+        Accepted := Result = ACPI_CMOS_Transactions.Initialized;
+
+        if not Accepted then
+            Devices.Log ("ACPI: CMOS not served: " & Result'Image);
+        end if;
+    end Set_CMOS;
+
     procedure Read_Region
         (Who        : AML.Execution_Index;
          Region     : Natural;
@@ -618,7 +741,7 @@ is
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out AML.Word;
          Outcome : out AML.Region_Outcome)
-        with Refined_Global => (In_Out => (Routes, Next_Victim, EC_Request, Controller, Devices.State),
+        with Refined_Global => (In_Out => (Routes, Next_Victim, EC_Request, Controller, CMOS, Devices.State),
                                 Input  => EC_Ports.Pair)
     is
         Done : Boolean;
@@ -638,6 +761,8 @@ is
             Read_PCI (Region, Generation, Address, Width, Datum, Outcome);
         elsif Space = Embedded_Control then
             Access_EC (Who, False, False, Address, Width, Datum, Outcome);
+        elsif Space = System_CMOS then
+            Access_CMOS (False, Address, Width, Datum, Outcome);
         end if;
     end Read_Region;
 
@@ -650,7 +775,7 @@ is
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : AML.Word;
          Outcome : out AML.Region_Outcome)
-        with Refined_Global => (In_Out => (EC_Request, Controller, Devices.State), Input => EC_Ports.Pair)
+        with Refined_Global => (In_Out => (EC_Request, Controller, CMOS, Devices.State), Input => EC_Ports.Pair)
     is
         pragma Unreferenced (Region, Generation);   --  PCI_Config writes are refused, whatever the route
         Done : Boolean;
@@ -671,6 +796,12 @@ is
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "a write's datum is its own");
             Access_EC (Who, True, False, Address, Width, Kept, Outcome);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        elsif Space = System_CMOS then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "a write's datum is its own");
+            Access_CMOS (True, Address, Width, Kept, Outcome);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end if;
     end Write_Region;
@@ -700,8 +831,9 @@ is
 
     function Has_Handler (Space : AML.Byte) return Boolean is
         (Space in System_Memory | System_IO | PCI_Config
-         or else (Space = Embedded_Control and then EC_Ports.Known))
-        with Refined_Global => (Input => EC_Ports.Pair);
+         or else (Space = Embedded_Control and then EC_Ports.Known)
+         or else (Space = System_CMOS and then ACPI_CMOS_Transactions.Current (CMOS) = ACPI_CMOS_Transactions.Ready))
+        with Refined_Global => (Input => (EC_Ports.Pair, CMOS));
 
     procedure Debug_Output (Text : String)
         with Refined_Global => (In_Out => Devices.State)

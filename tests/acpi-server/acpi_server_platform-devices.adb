@@ -311,6 +311,40 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
         end if;
     end Enter_Sleep;
 
+    function CMOS_Granted return Boolean is (True);
+
+    procedure CMOS_Transfer
+        (Pair     : ACPI_CMOS_Profiles.Port_Pair;
+         Selector : Interfaces.Unsigned_8;
+         Writing  : Boolean;
+         Value    : Interfaces.Unsigned_8;
+         Read     : out Interfaces.Unsigned_8;
+         Outcome  : out ACPI_CMOS_Transactions.Completion)
+    is
+        use type ACPI_CMOS_Profiles.Port_Pair;
+        Extended : constant Boolean := Pair = ACPI_CMOS_Profiles.Extended_Pair;
+        Bank     : constant := 128;
+        Index    : constant AML.Byte := AML.Byte (Selector mod Bank);
+        Cell     : constant AML.Byte := (if Extended then Index + Bank else Index);
+    begin
+        Simulated_Hardware.CMOS_Index (Extended) := AML.Byte (Selector);
+
+        if Writing then
+            Simulated_Hardware.CMOS_Cells (Cell) := AML.Byte (Value);
+
+            if Simulated_Hardware.CMOS_Write_Count < Simulated_Hardware.Max_CMOS_Writes then
+                Simulated_Hardware.CMOS_Write_Count := Simulated_Hardware.CMOS_Write_Count + 1;
+                Simulated_Hardware.CMOS_Writes (Simulated_Hardware.CMOS_Write_Count) := (Cell, AML.Byte (Value));
+            end if;
+
+            Read := 0;
+        else
+            Read := Interfaces.Unsigned_8 (Simulated_Hardware.CMOS_Cells (Cell));
+        end if;
+
+        Outcome := ACPI_CMOS_Transactions.Completed;
+    end CMOS_Transfer;
+
     procedure Log (Text : String) is
     begin
         Ada.Text_IO.Put_Line (Text);

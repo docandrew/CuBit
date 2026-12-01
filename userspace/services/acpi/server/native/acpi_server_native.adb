@@ -18,6 +18,7 @@ with AML.Exceptions;
 with ACPI_FADT;
 with ACPI_FADT.Registers;
 with ACPI_EC_Boot_Table;
+with ACPI_CMOS_Profiles;
 with Firmware_Tables;
 with ACPI_Server;
 with ACPI_Server.Devices;
@@ -39,6 +40,7 @@ with CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Power_Event_Exchange;
 with CuBit.Process_IDs;
+with Parameters;
 with Startup;
 
 package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see the description)
@@ -293,6 +295,32 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
              Global_Lock  => FACS /= 0);
     end Configure_Fixed;
 
+    --  The CMOS (SystemCMOS regions): its layout as the launch's firmware
+    --  profile declares it, the FADT's century cell, the NMI mask state
+    --  the launcher handed over; served only with the CMOS port grant.
+    procedure Configure_CMOS is
+        package CP renames ACPI_CMOS_Profiles;
+        Declared : constant Parameters.ACPI_Firmware_Profile := Parameters.Value;
+        Profile  : CP.Profile;
+        Century  : constant AML.Byte := (if Have_FADT then AML.Byte (FADT.Century) else 0);
+        Accepted : Boolean;
+    begin
+        case Declared.cmos_profile is
+            when Parameters.No_CMOS =>
+                Log.Info ("acpi: stage cmos none declared");
+                return;
+            when Parameters.PC_AT_64 =>
+                Profile := (CP.PC_AT_64, Extended_Enabled => False);
+            when Parameters.Intel_128 =>
+                Profile := (CP.Intel_Compatible, Extended_Enabled => False);
+            when Parameters.Intel_256 =>
+                Profile := (CP.Intel_Compatible, Extended_Enabled => True);
+        end case;
+
+        Platform.Set_CMOS (Profile, Century, Declared.cmos_known, Declared.cmos_nmi_disabled, Accepted);
+        Log.Info ("acpi: stage cmos " & (if Accepted then "ok" else "fail"));
+    end Configure_CMOS;
+
     ---------------------------------------------------------------------------
     --  power.svc's exchange.
     ---------------------------------------------------------------------------
@@ -539,6 +567,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         X.Initialize (Status);
         Load_Tables;
         Configure_Fixed;
+        Configure_CMOS;
         Platform.Enable_ACPI (Tries => 1_000, Enabled => Enabled);
         Log.Info ("acpi: stage acpi-mode " & (if Enabled then "ok" else "fail"));
         Registered := M.registerDriver (M.DRIVER_ACPI, Startup.Registration);

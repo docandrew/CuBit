@@ -19,6 +19,7 @@ pragma Ada_2022;
 
 with ACPI_FADT.Transactions;
 with AML;
+with ACPI_CMOS_Profiles;
 
 package ACPI_Server_Platform
     with SPARK_Mode,
@@ -63,8 +64,8 @@ is
         with Global => (In_Out => Hardware);
 
     --  Whether a provider handles the space: SystemMemory, SystemIO,
-    --  PCI_Config, and the EC once it is set (an OperationRegion a method
-    --  creates in one has its _REG run).
+    --  PCI_Config, the EC once it is set, the CMOS once it is (an
+    --  OperationRegion a method creates in one has its _REG run).
     function Has_Handler (Space : AML.Byte) return Boolean
         with Global => (Input => Hardware);
 
@@ -129,6 +130,22 @@ is
     --  The Embedded Controller's two ports (its _CRS, or the ECDT): EC
     --  regions are Refused until it is set, as ACPICA without a handler.
     procedure Set_EC (Data_Port : AML.Word; Command_Port : AML.Word)
+        with Global => (In_Out => Hardware);
+
+    --  The CMOS (SystemCMOS regions, ACPI 6.5, 9.15): its layout (the launch's
+    --  declared firmware profile), the FADT's century cell, and whether the
+    --  NMI mask state was handed over (and is set). With the launch's CMOS
+    --  port grant (its standard pair, and its extended one when the layout
+    --  has one: the launcher grants exactly those), Accepted: SystemCMOS
+    --  regions are served from now on, a byte at a time; the RTC's time and
+    --  control cells and the century cell are read only to AML
+    --  (ACPI_CMOS_Transactions).
+    procedure Set_CMOS
+        (Profile      : ACPI_CMOS_Profiles.Profile;
+         Century      : AML.Byte;
+         Known        : Boolean;
+         NMI_Disabled : Boolean;
+         Accepted     : out Boolean)
         with Global => (In_Out => Hardware);
 
     --  The EC device's _GLK is nonzero: each EC transaction holds the

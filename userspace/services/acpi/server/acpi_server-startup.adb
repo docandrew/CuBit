@@ -71,7 +71,7 @@ is
     Next_Table  : Positive range 1 .. Max_Tables + 1 := 1;
 
     type Phase is (Loading, Marking, Root_Init, Bus_Init, Regions, Devices, EC_Find, EC_Resources, EC_Lock,
-                   EC_Regions, EC_Orphan, Walked);
+                   EC_Regions, EC_Orphan, CMOS_Start, CMOS_Regions, Walked);
 
     Now : Phase := Loading;
 
@@ -416,7 +416,7 @@ is
             pragma Loop_Invariant (Executions.Consistent);
 
             if Cursor = Core.No_Node or else not Cursor_Holds then
-                Now := Walked;   --  no EC
+                Now := CMOS_Start;   --  no EC
                 return;
             end if;
 
@@ -464,7 +464,7 @@ is
             Now := EC_Lock;
         elsif EC_Crs_Asked or else not Live (Crs) then
             ACPI_Server_Platform.Log ("ACPI: the EC's _CRS names no data and command ports; no EC");
-            Now := Walked;
+            Now := CMOS_Start;
         else
             Start (Crs, No_Args, 0, EC_Ports, Started);
             EC_Crs_Asked := Started;
@@ -558,7 +558,7 @@ is
             exit when Kid = Core.No_Node;
 
             if Machine.Region_Space_Of (Executions.Data, Kid) = EC_Space then
-                Now := Walked;   --  its _REG ran for that region
+                Now := CMOS_Start;   --  its _REG ran for that region
                 return;
             end if;
 
@@ -573,8 +573,105 @@ is
             end if;
         end if;
 
-        Now := Walked;
+        Now := CMOS_Start;
     end EC_Orphan_Next;
+
+    --  The RTC devices' _HIDs (ACPI 6.5, 9.15): PNP0B00, PNP0B01, PNP0B02.
+    RTC_Count : constant := 3;
+
+    type RTC_Ids is array (1 .. RTC_Count) of AML.Word;
+
+    RTC_Eisa : constant RTC_Ids := [16#000B_D041#, 16#010B_D041#, 16#020B_D041#];
+
+    subtype RTC_Text is String (1 .. 7);
+
+    type RTC_Texts is array (1 .. RTC_Count) of RTC_Text;
+
+    RTC_Name : constant RTC_Texts := ["PNP0B00", "PNP0B01", "PNP0B02"];
+
+    CMOS_Space : constant AML.Word := 5;
+
+    --  Whether Node lies in an RTC device's scope: a device above it whose
+    --  _HID is data naming one (Linux's acpi_cmos_rtc installs its CMOS
+    --  handler on such a device).
+    function Under_RTC (Node : Core.Node_Id) return Boolean
+        with Global => (Input => Executions.Data),
+             Pre    => Machine.Data_Valid (Executions.Data)
+    is
+        Up  : Core.Node_Index := Names.Parent_Of (Executions.Data.Space, Node);
+        Hid : Core.Node_Index;
+    begin
+        for Step in Core.Node_Id loop
+            pragma Unreferenced (Step);
+            exit when Up = Core.No_Node;
+
+            if Is_Device (Up) then
+                Hid := Child (Up, Hid_Name);
+
+                if Live (Hid) then
+                    declare
+                        Item : constant Core.Value := Names.Value_Of (Executions.Data.Space, Hid);
+                    begin
+                        if Item.Kind /= AML.Method_Kind
+                          and then (for some I in RTC_Eisa'Range =>
+                                        Machine.Has_Id (Executions.Data, Item, RTC_Eisa (I), RTC_Name (I)))
+                        then
+                            return True;
+                        end if;
+                    end;
+                end if;
+            end if;
+
+            Up := Names.Parent_Of (Executions.Data.Space, Up);
+        end loop;
+
+        return False;
+    end Under_RTC;
+
+    --  The next CMOS region in an RTC device's scope: its _REG (SystemCMOS,
+    --  connect), when the CMOS is served.
+    procedure CMOS_Regions_Next (Started : out Boolean)
+        with Global => (In_Out => (Executions.Execution_State, Waiting, Waiting_For, Now, Cursor, Cursor_Generation),
+                        Input  => (Executions.Data, ACPI_Server_Platform.Hardware)),
+             Pre    => Executions.Consistent,
+             Post   => Executions.Consistent
+    is
+        Reg : Core.Node_Index;
+    begin
+        Started := False;
+
+        if not ACPI_Server_Platform.Has_Handler (AML.Byte (CMOS_Space)) then
+            Now := Walked;
+            return;
+        end if;
+
+        for Look in Core.Node_Id loop
+            pragma Unreferenced (Look);
+            pragma Loop_Invariant (Executions.Consistent);
+
+            if Cursor = Core.No_Node or else not Cursor_Holds then
+                Now := Walked;
+                return;
+            end if;
+
+            if Machine.Region_Space_Of (Executions.Data, Cursor) = CMOS_Space and then Under_RTC (Cursor) then
+                Reg := Child (Names.Parent_Of (Executions.Data.Space, Cursor), Reg_Name);
+
+                if Live (Reg) then
+                    Start (Reg, Connect_Args (CMOS_Space), 2, Region_Connect, Started);
+
+                    if not Started then
+                        return;
+                    end if;
+
+                    Move_To (Walks.Following (Cursor, Descend => True));
+                    return;
+                end if;
+            end if;
+
+            Move_To (Walks.Following (Cursor, Descend => True));
+        end loop;
+    end CMOS_Regions_Next;
 
     --  The EC's data and command ports: its _CRS's first two I/O
     --  descriptors, IO or Fixed IO, in that order (ACPI 6.5, 12.11; small
@@ -782,6 +879,11 @@ is
                     EC_Regions_Next (Started);
                 when EC_Orphan =>
                     EC_Orphan_Next (Started);
+                when CMOS_Start =>
+                    Move_To (Names.Root);
+                    Now := CMOS_Regions;
+                when CMOS_Regions =>
+                    CMOS_Regions_Next (Started);
                 when Walked =>
                     null;
             end case;

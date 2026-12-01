@@ -24,7 +24,7 @@ check() {   # label expected-file args...
     local label=$1 expected=$2; shift 2
     local got
     got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
-          timeout 60 "$here/bin/server_smoke" "$@" 2>&1 | grep -E '^\\|^loaded|^firmware|^EC0')
+          timeout 60 "$here/bin/server_smoke" "$@" 2>&1 | grep -E '^\\|^loaded|^firmware|^EC0|^RTC0|^cmos')
     if [ "$got" = "$expected" ]; then
         echo "PASS $label"
     else
@@ -43,6 +43,7 @@ compile devices
 compile events
 compile ec_events
 compile ec_events_glk
+compile cmos
 compile sleep
 compile requests
 
@@ -198,6 +199,15 @@ if [ "$ec_glk_got" = "$ec_glk_expected" ]; then
 else
     echo "FAIL ec_events_glk"; diff <(echo "$ec_glk_expected") <(echo "$ec_glk_got") | sed 's/^/    /'; fail=1
 fi
+
+check "cmos: the RTC's _REG, NVRAM read and written, RTC and century cells read only" 'cmos: served
+RTC0 _REG 0x5
+loaded: AE_OK
+\TCRD: AE_OK INTEGER_KIND 0x0000000000013711
+\TCWR: AE_OK INTEGER_KIND 0x00000000005ABEEF
+\TCSS: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
+\TCCE: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
+firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' --cmos --startup "$out/cmos.aml" '\TCRD' '\TCWR' '\TCSS' '\TCCE'
 
 sleep_check() {   # state expected
     local got

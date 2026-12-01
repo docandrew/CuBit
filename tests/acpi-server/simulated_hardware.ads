@@ -30,6 +30,20 @@ package Simulated_Hardware is
     --  Owned bit 1 (value 2), pending bit 0 (value 1): ACPI 6.5, 5.2.10.1.
     Lock_Word : Interfaces.Unsigned_32 := 0;
 
+    --  The CMOS: 256 cells (two banks), each pair's index register as last
+    --  written (bit 7 is NMI's mask), and the writes AML made (cell, value).
+    CMOS_Cells    : array (AML.Byte) of AML.Byte := [others => 0];
+    CMOS_Index    : array (Boolean) of AML.Byte := [others => 0];   --  True: the extended pair
+    Max_CMOS_Writes : constant := 16;
+
+    type CMOS_Write is record
+        Cell  : AML.Byte := 0;
+        Value : AML.Byte := 0;
+    end record;
+
+    CMOS_Writes      : array (1 .. Max_CMOS_Writes) of CMOS_Write;
+    CMOS_Write_Count : Natural range 0 .. Max_CMOS_Writes := 0;
+
     --  Steps of the EC's status register reads that report IBF (input
     --  buffer full) before each byte is taken: a slow EC.
     EC_Slowness : Natural := 0;
