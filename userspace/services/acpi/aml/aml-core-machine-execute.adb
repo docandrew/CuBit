@@ -1648,7 +1648,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Table     : Object_Index := D.Tables;
         Found     : Object_Index := No_Object;
         Root      : Node_Index := Names.Root;
-        Parameter : Node_Index := No_Node;
+        Parameter : Node_Index;
         Malformed : Boolean;
 
         --  Whether Datum may stand at Position in a name segment

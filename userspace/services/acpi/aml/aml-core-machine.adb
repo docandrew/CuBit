@@ -3124,32 +3124,34 @@ package body AML.Core.Machine with SPARK_Mode is
         with Pre  => Valid (M) and then M.Pending_Top > 0,
              Post => Valid (M) and then M.Pending_Top = M.Pending_Top'Old
     is
-        Operator : Pending_Operator renames M.Pending (M.Pending_Top);
+        Op       : constant Opcode := M.Pending (M.Pending_Top).Op;
+        First    : constant Value := M.Pending (M.Pending_Top).Operands (1);
+        Second   : constant Value := M.Pending (M.Pending_Top).Operands (2);
         Now      : constant Word := Read_Timer;
-        Amount   : Word := 0;
+        Amount   : Word;
         Outcome  : Status := Ok;
         Event    : Value;
     begin
         M.Wait := Due;
         M.Wake_At := Now;
         M.Wait_On := No_Object;
-        M.Spin := Operator.Op = Stall_Op;
+        M.Spin := Op = Stall_Op;
 
-        case Operator.Op is
+        case Op is
             when Sleep_Op =>
-                To_Integer (M.Data, Operator.Operands (1), Amount, Outcome);
+                To_Integer (M.Data, First, Amount, Outcome);
                 M.Wake_At := Later (Now, Word'Min (Amount, Longest_Sleep) * Ticks_Per_Millisecond);
 
             when Stall_Op =>
-                To_Integer (M.Data, Operator.Operands (1), Amount, Outcome);
+                To_Integer (M.Data, First, Amount, Outcome);
 
                 if Amount <= Longest_Stall then
                     M.Wake_At := Later (Now, Amount * Ticks_Per_Microsecond);
                 end if;
 
             when others =>
-                Read_Target (M.Data, M.Slots, M.Frame_Top, Operator.Operands (1), Event, Outcome);
-                To_Integer (M.Data, Operator.Operands (2), Amount, Outcome);
+                Read_Target (M.Data, M.Slots, M.Frame_Top, First, Event, Outcome);
+                To_Integer (M.Data, Second, Amount, Outcome);
                 Amount := Amount and Timeout_Mask;
 
                 if Outcome = Ok and then Event.Kind = Event_Kind and then Event.Object /= No_Object
