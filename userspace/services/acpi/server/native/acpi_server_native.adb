@@ -28,17 +28,16 @@ with ACPI_Server.Interrupt_Routes;
 with ACPI_Server.Power_Sources;
 with ACPI_Server.Host_Bridges;
 with ACPI_Server.GPIO_Admission;
-with ACPI_Native_GPIO_Admission;
 with ACPI_Server.HID_Offers;
-with ACPI_Native_HID_Offers;
-with ACPI_Native_Consumer_Completion;
-with CuBit.HID_Offer_Exchange;
-with CuBit.Consumer_Initialization_Exchange;
+with CuBit.ACPI_Devices;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
+with CuBit.Memory_Loans;
 with CuBit.Monotonic;
+with GPIO_Bootstrap_Payload;
 with HID_Offer_Payload;
-with CuBit.GPIO_Bootstrap_Exchange;
-with ACPI_Host_Bridge_Channel;
-with CuBit.Host_Bridge_Windows;
+with ACPI_Host_Bridge_Snapshot;
+with System;
 with CuBit.Handles.Startup;
 with ACPI_Battery_Observation_Protocol;
 with ACPI_Cached_Battery_Codec;
@@ -799,7 +798,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     --  The loop.
     ---------------------------------------------------------------------------
 
-    type Phase is (Starting, Building, Routing, Bridging, Publishing, Offering, Arming, Serving);
+    type Phase is (Starting, Building, Routing, Bridging, Offering, Arming, Serving);
 
     --  A name segment's four characters (trailing underscores kept).
     use type AML.Name_Segment;
@@ -812,242 +811,308 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
          & Character'Val (Natural (Name / Byte_Range ** 3 mod Byte_Range)));
 
     ---------------------------------------------------------------------------
-    --  Host-bridge windows to devmgr (its host-bridge consumer, over the
-    --  PCI-windows endpoint): a channel a root, in turn (devmgr keeps one:
-    --  a new open replaces the last), the root's snapshot published and its
-    --  receipt awaited, then closed.
+    --  The Devices role (CuBit.ACPI_Devices): devmgr pulls what startup
+    --  observed. acpi.svc never calls devmgr (a leaf server): it wakes
+    --  devmgr's waker when the setup state changes, and answers devmgr's
+    --  calls, writing each fact into the memory devmgr lends with the call.
     ---------------------------------------------------------------------------
 
-    package HB  renames ACPI_Server.Host_Bridges;
-    package HBC renames ACPI_Host_Bridge_Channel;
+    package DV renames CuBit.ACPI_Devices;
+    use type DV.Phase;
+    use type DV.GPIO_State;
+    use type DV.Status;
+    package HB renames ACPI_Server.Host_Bridges;
+    package GP renames GPIO_Bootstrap_Payload;
+    package HP renames HID_Offer_Payload;
+    package HS renames ACPI_Host_Bridge_Snapshot;
 
-    type Bridge_Sessions is array (HB.Root_Index) of HBC.Session;
+    Devices_Waker   : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
+    Setup_Phase     : DV.Phase := DV.Starting;
+    Setup_Generation : Unsigned_64 := 0;
+    GPIO_State      : DV.GPIO_State := DV.None;
+    GPIO_Deadline   : Unsigned_64 := 0;
+    Bridges_Ready   : Boolean := False;
+    Offers_Ready    : Boolean := False;
 
-    Sessions        : Bridge_Sessions;
-    Bridge_Current  : Natural := 0;   --  0: not begun
-    Bridge_Accepted : Natural := 0;
-    Bridge_Deadline_Ms : constant := 2_000;
-    Bridge_Connector   : constant Unsigned_16 := 0;
-
-    --  One step of the publication; Finished once every root is done.
-    procedure Publish_Bridges (Finished : out Boolean) is
-        use type HBC.Phase;
-        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Pci_Windows;
-        Now      : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-        Done     : Boolean;
+    --  The setup state changed: a new generation, and devmgr is woken.
+    procedure Note_Setup (Phase_Now : DV.Phase) is
+        Ignore : Unsigned_64;
     begin
-        Finished := False;
+        Setup_Phase := Phase_Now;
+        Setup_Generation := Setup_Generation + 1;
 
-        if Bridge_Current = 0 then
-            if HB.Count = 0 or else not Endpoint.Present then
-                Log.Info ("acpi: stage host-bridges ok roots=" & Image (HB.Count) & " published=0"
-                          & (if Endpoint.Present then "" else " (no pci-windows endpoint)"));
-                Finished := True;
-                return;
-            end if;
-
-            Bridge_Current := 1;
+        if CuBit.Handles.Notifications.Valid (Devices_Waker) then
+            Ignore := CuBit.Handles.Notifications.Wake (Devices_Waker);
         end if;
+    end Note_Setup;
 
-        if Bridge_Current > HB.Count then
-            Log.Info ("acpi: stage host-bridges ok roots=" & Image (HB.Count) & " accepted="
-                      & Image (Bridge_Accepted));
-            Finished := True;
+    function Devices_Reply (Label : Unsigned_32; Length : Natural; Id : Unsigned_64; State : DV.Status;
+                            Third : Unsigned_64 := 0) return M.Message is
+        (Reply_Message (Label, Length, [DV.Reply_Request_Word => Id,
+                                        DV.Status_Word        => Unsigned_64 (DV.Status'Enum_Rep (State)),
+                                        DV.Length_Word        => Third,
+                                        others                => 0]));
+
+    --  Closes what a request offered and acpi.svc does not take.
+    procedure Discard_Offered (From : M.Process_ID) is
+        Taken  : constant CuBit.Handles.IPC.Received_Handles := CuBit.Handles.IPC.Take_Offered (From, 1);
+        Ignore : CuBit.Handles.IPC.Close_Result;
+        pragma Unreferenced (Ignore);
+    begin
+        for K in 1 .. Taken.Count loop
+            Ignore := CuBit.Handles.IPC.Close (CuBit.Handles.IPC.Carried_At (Taken, K));
+        end loop;
+    end Discard_Offered;
+
+    --  Writes Bytes into the memory From lent with the request (Written:
+    --  the whole of it fitted and was written).
+    generic
+        type Byte_Array is array (Natural range <>) of Unsigned_8;
+        Max_Bytes : Natural;
+        with procedure Fill (Into : out Byte_Array; Length : out Natural; Done : out Boolean);
+    procedure Write_Loan (From : M.Process_ID; Length : out Natural; Result : out DV.Status);
+
+    procedure Write_Loan (From : M.Process_ID; Length : out Natural; Result : out DV.Status) is
+        Mem    : CuBit.Handles.Memory_Objects.Memory;
+        Base   : System.Address;
+        Mapped : Unsigned_64;
+        OK     : Boolean;
+    begin
+        Length := 0;
+        CuBit.Memory_Loans.Map_Offered (From, Unsigned_64 (Max_Bytes), Writable => True,
+                                        Mem => Mem, Base => Base, Mapped_Bytes => Mapped, OK => OK);
+
+        if not OK then
+            Result := DV.Malformed;   --  no loan, or one too small
             return;
         end if;
 
         declare
-            I      : constant HB.Root_Index := Bridge_Current;
-            IO     : HBC.Session renames Sessions (I);
-            Report : constant HBC.Report := HBC.Observe (IO);
-            Next   : Boolean := False;
+            --  SEC-025: own write-only output into a loan devmgr made for this call; acpi.svc never reads it.
+            Window : Byte_Array (0 .. Max_Bytes - 1) with Import, Address => Base;
+            Done   : Boolean;
         begin
-            case Report.Stage is
-                when HBC.Not_Started =>
-                    declare
-                        Items  : HBC.W.Rows (1 .. HB.Rows_Of (I));
-                        Source : HBC.S.Bytes (1 .. HB.Source_Of (I));
-                        Peer   : constant CuBit.Process_IDs.Process_ID :=
-                            CuBit.Process_IDs.From_Word (CuBit.Handles.IPC.Describe (Endpoint.Value).Object);
-                        Token  : constant Unsigned_64 := Unsigned_64 (I) * 2;
-                    begin
-                        for R in Items'Range loop
-                            Items (R) := HB.Row (I, R);
-                        end loop;
-
-                        for B in Source'Range loop
-                            Source (B) := HB.Source_Byte (I, B);
-                        end loop;
-
-                        HBC.Begin_Open
-                            (IO, Endpoint.Value, Peer, CuBit.Host_Bridge_Windows.Element, Bridge_Connector,
-                             Open_Token => Token + 1, Data_Token => Token + 2, Deadline => Now + Bridge_Deadline_Ms,
-                             Now => Now, Info => HB.Header (I), Items => Items, Source => Source,
-                             Submitted => Done);
-
-                        if not Done then
-                            Log.Warning ("acpi: host-bridge root" & I'Image & " not opened: "
-                                         & HBC.Observe (IO).Why'Image);
-                            Next := True;
-                        end if;
-                    end;
-
-                when HBC.Ready =>
-                    HBC.Publish (IO, Now, Done);
-
-                    if not Done then
-                        Log.Warning ("acpi: host-bridge root" & I'Image & " not published: "
-                                     & HBC.Observe (IO).Why'Image);
-                        Next := True;
-                    end if;
-
-                when HBC.Awaiting_Receipt =>
-                    HBC.Poll (IO);
-                    HBC.Note_Time (IO, Now);
-
-                    if HBC.Observe (IO).Expired then
-                        Log.Warning ("acpi: host-bridge root" & I'Image & " receipt not in time");
-                        Next := True;
-                    end if;
-
-                when HBC.Receipt_Known =>
-                    if Report.Peer_Accepted then
-                        Bridge_Accepted := Bridge_Accepted + 1;
-                    end if;
-
-                    Log.Info ("acpi: host-bridge root" & I'Image & " " & Report.Acceptance'Image);
-                    HBC.Close (IO, Done);
-                    Next := True;
-
-                when HBC.Opening | HBC.Closed | HBC.Setup_Refused =>
-                    Next := True;
-            end case;
-
-            if Next then
-                Bridge_Current := Bridge_Current + 1;
-            end if;
+            Fill (Window, Length, Done);
+            Result := (if Done then DV.OK else DV.Copy_Failed);
         end;
-    end Publish_Bridges;
 
-    ---------------------------------------------------------------------------
-    --  GPIO bootstrap admission: the startup walk observes the controller
-    --  before any _INI (ACPI_Server.GPIO_Admission); its request goes to
-    --  devmgr over the firmware-data endpoint (in a read-only page granted
-    --  to it), and the walk goes on once devmgr answered (or could not).
-    ---------------------------------------------------------------------------
+        CuBit.Memory_Loans.Close_Mapped (Mem);
+    end Write_Loan;
 
-    --  The startup walk is paused at its GPIO step while the request is sent.
-    function Startup_Paused return Boolean is (ACPI_Server.GPIO_Admission.Ready);
+    Wanted_Offer  : Natural := 0;
+    Wanted_Bridge : Natural := 0;
 
-    package Admission is new ACPI_Native_GPIO_Admission (Startup_Paused);
-
-    GPIO_Request_Id : constant Unsigned_64 := 1;
-
-    procedure Admit_GPIO is
-        use type Admission.Outcome;
-        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Hardware_Data;
-        Result   : Admission.Report;
+    procedure Fill_GPIO (Into : out GP.Byte_Array; Length : out Natural; Done : out Boolean) is
+        Item : constant GP.Request := ACPI_Server.GPIO_Admission.Described_Request;
     begin
-        if not Endpoint.Present then
-            Log.Warning ("acpi: the GPIO controller was not admitted: no firmware-data endpoint");
-        else
-            Admission.Submit (Endpoint.Value, ACPI_Server.GPIO_Admission.Request, GPIO_Request_Id, Result);
+        Into := [others => 0];
+        Length := GP.Encoded_Length (Item.Spans);
+        GP.Encode (Item, Into (0 .. Length - 1));
+        Done := True;
+    end Fill_GPIO;
 
-            if Result.State in Admission.Completion_Unknown | Admission.Invalid_Reply then
-                Admission.Confirm (Result);   --  once, same request: devmgr never admits twice
-            end if;
+    procedure Fill_Offer (Into : out HP.Byte_Array; Length : out Natural; Done : out Boolean) is
+        Item : constant HP.Request := ACPI_Server.HID_Offers.Offer (Wanted_Offer);
+    begin
+        Into := [others => 0];
+        Length := 0;
+        Done := HP.Valid (Item);
 
-            if Result.State = Admission.Reply_Confirmed then
-                Log.Info ("acpi: stage gpio-admission " & CuBit.GPIO_Bootstrap_Exchange.Disposition'Image (Result.Answer)
-                          & " detail=" & Image (Natural (Result.Detail mod 2 ** 31)) & " members="
-                          & Image (Natural (Result.Members mod 2 ** 31)));
-            else
-                Log.Warning ("acpi: the GPIO controller was not admitted: " & Result.State'Image);
-            end if;
-
-            Admission.Advance_Cleanup;
+        if Done then
+            Length := HP.Encoded_Length (Item);
+            HP.Encode (Item, Into (0 .. Length - 1));
         end if;
+    end Fill_Offer;
 
-        ACPI_Server.GPIO_Admission.Release;   --  device _INI goes on either way
-    end Admit_GPIO;
+    type Snapshot_Bytes is array (Natural range <>) of Unsigned_8;
 
-    ---------------------------------------------------------------------------
-    --  HID-over-I2C offers and the consumer-initialization report: after
-    --  device _INI and the host bridges, each offer (ACPI_Server.HID_Offers)
-    --  goes to devmgr over the firmware-data endpoint, in a read-only page
-    --  granted to it, then the report that device setup ran to its end, on
-    --  which devmgr launches what it queued. Sent while no AML runs (the
-    --  service loop is here), so nothing changes under them.
-    ---------------------------------------------------------------------------
-
-    function Setup_Quiet return Boolean is (True);
-
-    package Offer_Sender is new ACPI_Native_HID_Offers (Setup_Quiet);
-    package Completion is new ACPI_Native_Consumer_Completion (Setup_Quiet);
-
-    procedure Send_Offers is
-        package HX renames CuBit.HID_Offer_Exchange;
-        package CX renames CuBit.Consumer_Initialization_Exchange;
-        use type Offer_Sender.Outcome;
-        use type HX.Disposition;
-        use type Completion.Outcome;
-        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Hardware_Data;
-        Done     : Completion.Report;
-        Accepted : Natural := 0;
+    procedure Fill_Bridge (Into : out Snapshot_Bytes; Length : out Natural; Done : out Boolean) is
+        use type HS.Outcome;
+        I      : constant HB.Root_Index := Wanted_Bridge;
+        Items  : HS.W.Rows (1 .. HB.Rows_Of (I));
+        Source : HS.Bytes (1 .. HB.Source_Of (I));
+        Bytes  : constant Natural := HS.Header_Bytes + Items'Length * HS.Row_Bytes + Source'Length;
     begin
-        if not Endpoint.Present then
-            Log.Warning ("acpi: HID offers and setup completion not sent: no firmware-data endpoint");
+        Into := [others => 0];
+        Length := 0;
+        Done := False;
+
+        if Bytes > Into'Length then
             return;
         end if;
 
-        for I in 1 .. ACPI_Server.HID_Offers.Count loop
-            declare
-                Run    : Offer_Sender.Session;
-                Result : Offer_Sender.Report;
-                Item   : constant HID_Offer_Payload.Request := ACPI_Server.HID_Offers.Offer (I);
-            begin
-                Offer_Sender.Submit (Run, Endpoint.Value, Item, Unsigned_64 (I),
-                                     CuBit.Monotonic.Milliseconds + HX.Offer_Budget_Milliseconds, Result);
-
-                if Result.State in Offer_Sender.Completion_Unknown | Offer_Sender.Invalid_Reply then
-                    Offer_Sender.Confirm (Run, Result);   --  once, same request
-                end if;
-
-                if Result.State = Offer_Sender.Reply_Confirmed then
-                    if Result.Answer = HX.Queued then
-                        Accepted := Accepted + 1;
-                    end if;
-
-                    Log.Info ("acpi: HID offer " & Image (I) & " " & HX.Disposition'Image (Result.Answer)
-                              & " detail=" & Image (Natural (Result.Detail mod 2 ** 31)));
-                else
-                    Log.Warning ("acpi: HID offer " & Image (I) & " not sent: " & Result.State'Image);
-                end if;
-
-                Offer_Sender.Advance_Cleanup (Run);
-            end;
+        for R in Items'Range loop
+            Items (R) := HB.Row (I, R);
         end loop;
 
-        Log.Info ("acpi: stage hid-offers ok offers=" & Image (ACPI_Server.HID_Offers.Count)
-                  & " queued=" & Image (Accepted));
+        for B in Source'Range loop
+            Source (B) := HB.Source_Byte (I, B);
+        end loop;
 
-        Completion.Submit (Endpoint.Value, Request => Unsigned_64 (ACPI_Server.HID_Offers.Count) + 1,
-                           Epoch => M.To_Word (M.Own_Process),
-                           Deadline => CuBit.Monotonic.Milliseconds + CX.Completion_Budget_Milliseconds,
-                           Status => CX.Completed, Result => Done);
+        declare
+            Packet : HS.Bytes (1 .. Bytes);
+            Result : HS.Report;
+        begin
+            HS.Encode (HB.Header (I), Items, Source, Packet, Result);
 
-        if Done.State in Completion.Completion_Unknown | Completion.Invalid_Reply then
-            Completion.Confirm (Done);
+            if Result.Status = HS.Done then
+                for K in Packet'Range loop
+                    Into (Into'First + K - 1) := Unsigned_8 (Packet (K));
+                end loop;
+
+                Length := Bytes;
+                Done := True;
+            end if;
+        end;
+    end Fill_Bridge;
+
+    procedure Write_GPIO   is new Write_Loan (GP.Byte_Array, GP.Max_Payload_Bytes, Fill_GPIO);
+    procedure Write_Offer  is new Write_Loan (HP.Byte_Array, HP.Max_Payload_Bytes, Fill_Offer);
+    procedure Write_Bridge is new Write_Loan (Snapshot_Bytes, DV.Max_Bridge_Bytes, Fill_Bridge);
+
+    --  A Devices-role request (its label in CuBit.ACPI_Devices' block).
+    function Is_Devices_Request (Label : Unsigned_32) return Boolean is
+        (Label in DV.Subscribe | DV.Setup_Status | DV.Read_GPIO | DV.Release_GPIO | DV.Read_HID_Offer
+                | DV.Read_Host_Bridge);
+
+    procedure Serve_Devices (From : M.Process_ID; Request : M.Message; Answer : out M.Message) is
+        Label  : constant Unsigned_32 := Request.tag.label;
+        Id     : constant Unsigned_64 := Request.words (DV.Request_Word);
+        Length : constant Natural := Natural (Request.tag.length);
+        Index  : constant Unsigned_64 := Request.words (DV.Index_Word);
+        Wrote  : Natural;
+        Result : DV.Status;
+    begin
+        if Request.authorityTag /= DV.Authority_Tag then
+            Discard_Offered (From);
+            Answer := Devices_Reply (Label, DV.Reply_Words, Id, DV.Not_Approved);
+            return;
+        elsif Id = 0
+          or else Length /= (if Label in DV.Release_GPIO | DV.Read_HID_Offer | DV.Read_Host_Bridge
+                             then DV.Indexed_Words else DV.Request_Words)
+        then
+            Discard_Offered (From);
+            Answer := Devices_Reply (Label, DV.Reply_Words, Id, DV.Malformed);
+            return;
         end if;
 
-        if Done.State = Completion.Receipt_Confirmed then
-            Log.Info ("acpi: stage consumer-init " & CX.Name (Done.Answer) & " released="
-                      & Image (Natural (Done.Released mod 2 ** 31)));
-        else
-            Log.Warning ("acpi: setup completion not confirmed: " & Done.State'Image);
-            Completion.Abandon_Confirmation;
+        if Label = DV.Subscribe then
+            declare
+                Taken    : constant CuBit.Handles.IPC.Received_Handles := CuBit.Handles.IPC.Take_Offered (From, 1);
+                Accepted : CuBit.Handles.IPC.Accepted_Waker;
+                Ignore   : Boolean;
+                Ignore_C : CuBit.Handles.IPC.Close_Result;
+                pragma Unreferenced (Ignore, Ignore_C);
+            begin
+                Result := DV.Malformed;
+
+                if Taken.Count = 1 then
+                    Accepted := CuBit.Handles.IPC.Accept_Waker (CuBit.Handles.IPC.Carried_At (Taken, 1));
+
+                    if Accepted.OK then
+                        if CuBit.Handles.Notifications.Valid (Devices_Waker) then
+                            Ignore := CuBit.Handles.Notifications.Close (Devices_Waker);
+                        end if;
+
+                        Devices_Waker := Accepted.Value;
+                        Result := DV.OK;
+                        Log.Info ("acpi: devmgr subscribed to the setup state");
+                    else
+                        Ignore_C := CuBit.Handles.IPC.Close (CuBit.Handles.IPC.Carried_At (Taken, 1));
+                    end if;
+                end if;
+
+                Answer := Devices_Reply (Label, DV.Reply_Words, Id, Result);
+            end;
+            return;
         end if;
-    end Send_Offers;
+
+        if Label /= DV.Read_GPIO and then Label /= DV.Read_HID_Offer and then Label /= DV.Read_Host_Bridge then
+            Discard_Offered (From);
+        end if;
+
+        case Label is
+            when DV.Setup_Status =>
+                Answer := Reply_Message
+                    (Label, DV.Status_Reply_Words,
+                     [DV.Reply_Request_Word => Id,
+                      DV.Status_Word        => Unsigned_64 (DV.Status'Enum_Rep (DV.OK)),
+                      DV.State_Word         =>
+                          DV.Pack (Setup_Phase, GPIO_State,
+                                   (if Offers_Ready then ACPI_Server.HID_Offers.Count else 0),
+                                   (if Bridges_Ready then HB.Count else 0)),
+                      DV.Generation_Word    => Setup_Generation]);
+
+            when DV.Read_GPIO =>
+                if GPIO_State = DV.None or else not ACPI_Server.GPIO_Admission.Described then
+                    Discard_Offered (From);
+                    Answer := Devices_Reply (Label, DV.Read_Reply_Words, Id, DV.Not_Ready);
+                else
+                    Write_GPIO (From, Wrote, Result);
+                    Answer := Devices_Reply (Label, DV.Read_Reply_Words, Id, Result, Unsigned_64 (Wrote));
+                end if;
+
+            when DV.Release_GPIO =>
+                if GPIO_State /= DV.Described or else not DV.Valid_Answer (Index) then
+                    Answer := Devices_Reply (Label, DV.Reply_Words, Id,
+                                             (if GPIO_State /= DV.Described then DV.Not_Ready else DV.Malformed));
+                else
+                    Log.Info ("acpi: stage gpio-admission "
+                              & (if Index = Unsigned_64 (DV.GPIO_Answer'Enum_Rep (DV.Admitted)) then "ADMITTED"
+                                 else "REFUSED") & " (devmgr)");
+                    GPIO_State := DV.Released;
+                    Answer := Devices_Reply (Label, DV.Reply_Words, Id, DV.OK);
+                end if;
+
+            when DV.Read_HID_Offer =>
+                if not Offers_Ready or else Index = 0 or else Index > Unsigned_64 (ACPI_Server.HID_Offers.Count) then
+                    Discard_Offered (From);
+                    Answer := Devices_Reply (Label, DV.Read_Reply_Words, Id, DV.Not_Ready);
+                else
+                    Wanted_Offer := Natural (Index);
+                    Write_Offer (From, Wrote, Result);
+                    Answer := Devices_Reply (Label, DV.Read_Reply_Words, Id, Result, Unsigned_64 (Wrote));
+                end if;
+
+            when DV.Read_Host_Bridge =>
+                if not Bridges_Ready or else Index = 0 or else Index > Unsigned_64 (HB.Count) then
+                    Discard_Offered (From);
+                    Answer := Devices_Reply (Label, DV.Read_Reply_Words, Id, DV.Not_Ready);
+                else
+                    Wanted_Bridge := Natural (Index);
+                    Write_Bridge (From, Wrote, Result);
+                    Answer := Devices_Reply (Label, DV.Read_Reply_Words, Id, Result, Unsigned_64 (Wrote));
+                end if;
+
+            when others =>
+                Answer := Devices_Reply (Label, DV.Reply_Words, Id, DV.Malformed);
+        end case;
+    end Serve_Devices;
+
+    --  The GPIO step: described, devmgr woken; startup goes on once devmgr
+    --  released it, or the wait ran out (logged).
+    procedure Advance_GPIO is
+        Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+    begin
+        if not ACPI_Server.GPIO_Admission.Ready then
+            return;
+        end if;
+
+        if GPIO_State = DV.None then
+            GPIO_State := DV.Described;
+            GPIO_Deadline := Now + DV.GPIO_Release_Budget_Milliseconds;
+            Note_Setup (DV.GPIO_Waiting);
+            Log.Info ("acpi: stage gpio-described (devmgr to read and release it)");
+        elsif GPIO_State = DV.Described and then Now >= GPIO_Deadline then
+            GPIO_State := DV.Released;
+            Log.Warning ("acpi: the GPIO controller was not released by devmgr in time; device _INI goes on");
+        end if;
+
+        if GPIO_State = DV.Released then
+            ACPI_Server.GPIO_Admission.Release;
+            Note_Setup (DV.Initializing);
+        end if;
+    end Advance_GPIO;
 
     --  The PCI interrupt routes (_PIC (1), _PRT, link devices): each, then
     --  the stage's line.
@@ -1153,13 +1218,15 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
             case Now_Phase is
                 when Starting =>
                     ACPI_Server.Startup.Advance (Finished);
-
-                    if ACPI_Server.GPIO_Admission.Ready then
-                        Admit_GPIO;
-                    end if;
+                    Advance_GPIO;
 
                     if Finished then
                         Log.Info ("acpi: stage aml-startup ok");
+
+                        if Setup_Phase = CuBit.ACPI_Devices.Starting then
+                            Note_Setup (CuBit.ACPI_Devices.Initializing);   --  no GPIO controller
+                        end if;
+
                         ACPI_Server.Devices.Rebuild;
                         Now_Phase := Building;
                     end if;
@@ -1194,14 +1261,10 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                     ACPI_Server.Host_Bridges.Advance (Finished);
 
                     if Finished then
-                        Now_Phase := Publishing;
-                    end if;
-
-                when Publishing =>
-                    Publish_Bridges (Finished);
-
-                    if Finished then
+                        Bridges_Ready := True;
+                        Log.Info ("acpi: stage host-bridges ok roots=" & Image (ACPI_Server.Host_Bridges.Count));
                         ACPI_Server.HID_Offers.Start (Epoch => M.To_Word (M.Own_Process));
+                        Note_Setup (CuBit.ACPI_Devices.Offering);
                         Now_Phase := Offering;
                     end if;
 
@@ -1209,7 +1272,9 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                     ACPI_Server.HID_Offers.Advance (Finished);
 
                     if Finished then
-                        Send_Offers;
+                        Offers_Ready := True;
+                        Log.Info ("acpi: stage hid-offers ok offers=" & Image (ACPI_Server.HID_Offers.Count));
+                        Note_Setup (CuBit.ACPI_Devices.Complete);   --  device setup ran to its end
                         Now_Phase := Arming;
                     end if;
 
@@ -1288,7 +1353,10 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
             --  A request.
             M.Poll_Service_Request (From, Request, Found);
 
-            if Found then
+            if Found and then Is_Devices_Request (Request.tag.label) then
+                Serve_Devices (From, Request, Answer);
+                Ignore := M.reply (From, Answer);
+            elsif Found then
                 Serve (Request, Answer, Answer_Now);
 
                 if Answer_Now then

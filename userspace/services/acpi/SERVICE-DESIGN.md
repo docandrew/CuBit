@@ -30,15 +30,20 @@ badged notifications, memory objects; PLAN-V2, CUTOVER.md).
   power button), EC with _GLK, CMOS, power sources, sleep (S5), PCI
   interrupt routes, host bridges, GPIO admission, HID-over-I2C offers,
   client requests.
-- **Departure from this design:** the four startup facts devmgr needs (host
-  bridges, GPIO admission, HID offers, the consumer-initialization report)
-  still go out on the old push exchanges (acpi.svc calls devmgr over the
-  firmware-data endpoint), not the leaf-server pull of section 2. They run
-  once, during startup, before acpi.svc serves anyone. Moving devmgr to pull
-  them is open.
+- The leaf-server pull of section 2 is in place for devmgr's startup facts
+  (2026-12-01): procmgr offers devmgr acpi.svc's endpoint badged for the
+  Devices role (`CuBit.ACPI_Devices`); devmgr subscribes with a waker and
+  pulls the GPIO controller (then releases it before any device _INI), the
+  host-bridge roots, the HID-over-I2C offers and the setup phase, each into
+  a page it lends with the call. acpi.svc calls no other service. The push
+  exchanges' message layouts are gone; their decision vocabularies
+  (`GPIO_Bootstrap_Exchange.Disposition`, `HID_Offer_Exchange.Disposition`,
+  `Consumer_Initialization_Exchange.Phase_Status`) remain devmgr's.
 - Open: SPARK for `server/native` beyond its hardware-access leaves; the
   native benchmark against ACPICA (`tests/aml-bench` is hosted); the I/O
-  port and PCI-write capability rules (user decisions pending).
+  port and PCI-write capability rules (decided 2026-12-01: ranges granted
+  statically at launch from a scan of the tables' OperationRegions; AML
+  writes to a driver-held PCI function limited to its PMCSR).
 
 ## 1. What is wrong with the current service
 

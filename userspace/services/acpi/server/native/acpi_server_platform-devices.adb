@@ -445,6 +445,7 @@ is
         Msg      : M.Message := M.NULL_MESSAGE;
         Received : IPC.Carried;
         Virtual  : AML.Word := 0;
+        Answered : Boolean := False;   --  the broker decided: its answer is kept
     begin
         for I in 1 .. Bus_Count loop
             if Bus_Rows (I).Segment = Segment and then Bus_Rows (I).Bus = Bus then
@@ -476,6 +477,8 @@ is
                   Words    => PW.Word_Array (Msg.words)),
                  Asked.ID, Has_Capability => Received.Kind = IPC.Present);
         begin
+            Answered := Decoded.Valid;
+
             if Decoded.Valid and then Decoded.Item.Status = PW.Granted then
                 declare
                     Taken : constant IPC.Accepted_Device_Memory := IPC.Accept_Device_Memory (Received);
@@ -510,8 +513,13 @@ is
             end if;
         end;
 
-        Bus_Count := Bus_Count + 1;
-        Bus_Rows (Bus_Count) := (Segment => Segment, Bus => Bus, Virtual => Virtual);
+        --  A call the broker did not answer (it timed out, as when devmgr is
+        --  itself calling acpi.svc) is not a refusal: asked again next access.
+        if Answered or else Virtual /= 0 then
+            Bus_Count := Bus_Count + 1;
+            Bus_Rows (Bus_Count) := (Segment => Segment, Bus => Bus, Virtual => Virtual);
+        end if;
+
         return Virtual;
     end Bus_Window;
 

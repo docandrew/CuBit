@@ -154,6 +154,7 @@ with CuBit.Graphics_Report;
 with CuBit.Graphics_Report.Posting;
 with CuBit.Debug_Protocol;
 with CuBit.Power_Event_Exchange;
+with CuBit.ACPI_Devices;
 with CCL.Device_Sections;
 with CuBit.Monotonic;
 
@@ -2412,7 +2413,8 @@ procedure main is
 
    --  Offer devmgr the endpoint of a service procmgr started, for the roles
    --  devmgr uses (CuBit.Service_Exchange.Available).
-   procedure offerToDeviceManager (Role : Service_Role; Service : CuBit.Handles.Endpoint) is
+   procedure offerToDeviceManager (Role : Service_Role; Service : CuBit.Handles.Endpoint;
+                                   Badge : Unsigned_64 := 0) is
       package SX renames CuBit.Service_Exchange;
       Request : Message := NULL_MESSAGE;
       Tag : MessageTag;
@@ -2425,7 +2427,8 @@ procedure main is
       Request.words (SX.Role_Word) := Role;
       Tag := HIPC.Call_With
         (PH.Device_Manager, Request, CuBit.Messages.Wait_Forever,
-         (1 => HIPC.Copied (Copy (Service, Read_Write_Grant))), 0).Tag;
+         (1 => HIPC.Copied (if Badge = 0 then Copy (Service, Read_Write_Grant)
+                            else Badged (Service, Read_Write_Grant, Badge))), 0).Tag;
       if Tag.label /= SX.Reply_OK then
          debugPrint ("procmgr: devmgr did not take a service endpoint" & LF);
       end if;
@@ -2445,9 +2448,14 @@ procedure main is
 
    --  devmgr is not launched from a manifest: its declaration, until it
    --  is, is this one. It takes logstore's and the desktop's untagged
-   --  endpoints, offered (a call down to it), each time one starts.
-   Device_Manager_Requests : constant array (1 .. 2) of Unsigned_64 :=
-     [DRIVER_LOGSTORE, DRIVER_DESKTOP];
+   --  endpoints, and acpi.svc's badged for the Devices role (devmgr pulls
+   --  what acpi.svc's startup observed, CuBit.ACPI_Devices), offered (a
+   --  call down to it), each time one starts.
+   type Device_Manager_Request is record
+      Role, Tag : Unsigned_64;
+   end record;
+   Device_Manager_Requests : constant array (1 .. 3) of Device_Manager_Request :=
+     [(DRIVER_LOGSTORE, 0), (DRIVER_DESKTOP, 0), (DRIVER_ACPI, CuBit.ACPI_Devices.Authority_Tag)];
    Device_Manager_Kept : Process_ID := No_Process;
 
    procedure keepDeviceManagerRequests is
@@ -2462,7 +2470,8 @@ procedure main is
       end if;
       for K in Device_Manager_Requests'Range loop
          LIL.Keep (Late, (Holder => To_Word (Holder), Index => Unsigned_64 (K),
-                          Role => Device_Manager_Requests (K), Rights => 0, Tag => 0,
+                          Role => Device_Manager_Requests (K).Role, Rights => 0,
+                          Tag => Device_Manager_Requests (K).Tag,
                           Way => LIL.Offer, Waiting => False), Into);
       end loop;
       Device_Manager_Kept := Holder;
@@ -2497,7 +2506,7 @@ procedure main is
             Holder : constant Process_ID := From_Word (D.Holder);
          begin
             if D.Way = LIL.Offer then
-               offerToDeviceManager (D.Role, Service);
+               offerToDeviceManager (D.Role, Service, D.Tag);
             else
                declare
                   Sent : constant HIPC.Reply_Result := HIPC.Reply_Saved_With

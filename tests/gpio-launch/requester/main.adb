@@ -8,58 +8,46 @@
 --
 --  @description
 --  On the gpio-launch test profile (q35 + edu with the CBTEST/GPIOBOOT
---  firmware identity: devmgr's quirk table runs P2SB discovery, which
---  does not find on q35, and names the test controller CBIT1057), it
---  sends devmgr the GPIO bootstrap observation acpi.svc would send: the
---  controller \_SB_.GPI0, _HID CBIT1057, two 64 KiB Memory32Fixed spans in
---  a device-memory root. devmgr must admit both and answer at once; a repeat of
---  the request id gets the same answer, another request is
---  ALREADY_ADMITTED. devmgr records the controller but launches nothing
---  yet: the driver waits for Consumer_Initialization_Complete (acpi.svc's
---  device _INI phase is over; CuBit.Consumer_Initialization_Exchange).
---  This program waits Initialization_Pause_Us (logstore is up by then, so
---  a launch could have happened), then declares: an unknown status
---  (MALFORMED), Incomplete for epoch 2 (recorded, launches nothing),
---  Completed for epoch 2 (CONFLICTING: no promotion), then Completed for
---  epoch 1 and its repeat (one receipt, one launch). Before those:
---  non-canonical frames (four words, a stray word, reserved bits, a
---  frame accepting a capability) and epoch 0 are MALFORMED, and Completed
---  for epoch 3 (nothing observed there) releases nothing. devmgr then launches gpio-launch-check.drv from its service
---  loop with exactly those spans; the harness checks the order and the
---  driver's lines.
+--  firmware identity: devmgr's quirk table runs P2SB discovery, which does
+--  not find on q35, and names the test controller CBIT1057), it serves
+--  acpi.svc's Devices role (CuBit.ACPI_Devices) as acpi.svc would: it
+--  registers the acpi role, so procmgr offers devmgr its endpoint; devmgr
+--  subscribes and pulls. The setup state goes:
+--    GPIO_Waiting: the controller \_SB_.GPI0, _HID CBIT1057, two 64 KiB
+--      Memory32Fixed spans in a device-memory root; devmgr must read it
+--      and release it Admitted;
+--    Initializing: "device _INI" runs for Initialization_Pause_Ms (logstore
+--      is up by then, so a launch not held back would show);
+--    Complete, with the HID offers below: devmgr pulls each and decides it
+--      (its own log lines say how; the harness checks them), then releases
+--      the controller's driver launch.
+--  devmgr then launches gpio-launch-check.drv from its service loop with
+--  exactly those spans; the harness checks the order and the driver's lines.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Waits;
 with Interfaces; use Interfaces;
+with System;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
-with CuBit.Handles.Startup;
-with CuBit.Firmware_Data_Exchange;
-with CuBit.GPIO_Bootstrap_Exchange;
-with CuBit.Consumer_Initialization_Exchange;
-with CuBit.HID_Offer_Exchange;
-with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
-with CuBit.Deadlines.Clock;
+with CuBit.Handles.Notifications;
+with CuBit.Memory_Loans;
+with CuBit.Monotonic;
+with CuBit.Console_Route;
+with CuBit.ACPI_Devices;
 with GPIO_Bootstrap_Payload;
 with HID_Offer_Payload;
-with CuBit.Monotonic;
+with Startup;
 
 procedure Main is
    use ASCII;
-   package H renames CuBit.Handles;
    package IPC renames CuBit.Handles.IPC;
-   package MO renames CuBit.Handles.Memory_Objects;
-   use type MO.ABI.Outcome;
-   package HS renames CuBit.Handles.Startup;
-   package FDX renames CuBit.Firmware_Data_Exchange;
-   package GX renames CuBit.GPIO_Bootstrap_Exchange;
-   package CX renames CuBit.Consumer_Initialization_Exchange;
+   package N renames CuBit.Handles.Notifications;
+   package DV renames CuBit.ACPI_Devices;
    package GP renames GPIO_Bootstrap_Payload;
-   package HX renames CuBit.HID_Offer_Exchange;
    package HP renames HID_Offer_Payload;
+   use type DV.Phase;
+   use type DV.GPIO_State;
 
    Failures : Natural := 0;
 
@@ -73,7 +61,6 @@ procedure Main is
       end if;
    end Check;
 
-   Page_Bytes : constant := FDX.Page_Bytes;
    Span_Count : constant := 2;
    --  Two 64 KiB spans in a device-memory root of the 256 MiB q35 guest,
    --  above RAM and below ECAM (0xB0000000) and the PCI window, so they
@@ -82,111 +69,45 @@ procedure Main is
    Span_Bytes  : constant := 16#1_0000#;
    First_Base  : constant := 16#2001_0000#;
    Second_Base : constant := 16#2000_0000#;
-   Observed_Epoch : constant := 1;
    --  How long "device _INI" takes here: long enough for logstore to run,
    --  so a launch not held back by the completion would show before it.
-   Initialization_Pause_Us : constant := 3_000_000;
-   Unknown_Status : constant := 16#99#;
-   Other_Epoch : constant := 2;
-   Unobserved_Epoch : constant := 3;
-   No_Epoch : constant := 0;
-   Completed_Word : constant Unsigned_64 := CX.Phase_Status'Enum_Rep (CX.Completed);
+   Initialization_Pause_Ms : constant := 3_000;
 
-   Data_Endpoint : constant HS.Optional_Endpoint :=
-     HS.Optional_Endpoint_Named (FDX.Data_Label ("hardware"));
-
-   Page : GP.Byte_Array (0 .. Page_Bytes - 1) := [others => 0]
-   with Alignment => Page_Bytes;
-   R : GP.Request;
-   Length : constant Natural := GP.Encoded_Length (Span_Count);
-   Loan_Mem : MO.Memory := MO.No_Memory;
-   Wrap_Res : MO.ABI.Outcome;
-   Lent, Ign : Boolean;
-   pragma Unreferenced (Ign);
-
-   procedure Ask (Request : Unsigned_64; Answer : GX.Disposition; Detail : Unsigned_64;
-                  Name : String) is
-      Msg : Message := NULL_MESSAGE;
-      Call_Res : IPC.Call_Result;
-      Tag : MessageTag;
-   begin
-      Msg.tag := (label => GX.Admission_Request, length => GX.Request_Words,
-                  protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (GX.Request_Word) := Request;
-      Msg.words (GX.Reference_Word) := 1;
-      Msg.words (GX.Length_Word) := Unsigned_64 (Length);
-      Call_Res := IPC.Call_With
-        (Data_Endpoint.Value, Msg,
-         CuBit.Deadlines.Clock.Now + GX.Admission_Budget_Milliseconds,
-         [1 => IPC.Copied (MO.Copy (Loan_Mem, H.Read_Only))], Capacity => 0);
-      Tag := Call_Res.Tag;
-      debugPrint ("gpio-bootstrap-check: request" & Unsigned_64'Image (Request) &
-                  " disposition" & Unsigned_64'Image (Msg.words (GX.Disposition_Word)) &
-                  " detail" & Unsigned_64'Image (Msg.words (GX.Detail_Word)) & LF);
-      Check (Tag.label = GX.Admission_Request and then Tag.length = GX.Reply_Words
-             and then Msg.words (GX.Reply_Request_Word) = Request
-             and then Msg.words (GX.Disposition_Word) = GX.Disposition'Enum_Rep (Answer)
-             and then Msg.words (GX.Detail_Word) = Detail, Name);
-   end Ask;
-   --  How a frame departs from the canonical one (the negative cases).
-   type Frame_Defect is (Canonical, Long, Stray_Word, Reserved_Bits, Accepting);
-
-   --  No_Launches: what every receipt but the releasing one reports.
-   No_Launches : constant Unsigned_64 := 0;
-   One_Launch  : constant Unsigned_64 := 1;
-   procedure Complete (Request, Epoch, Status : Unsigned_64; Answer : CX.Receipt; Name : String;
-                       Defect : Frame_Defect := Canonical; Released : Unsigned_64 := No_Launches) is
-      Stray : constant := 7;
-      Msg : Message := NULL_MESSAGE;
-      Tag : MessageTag;
-      Ignore : IPC.Carried;
-   begin
-      Msg.tag := (label => CX.Consumer_Initialization_Complete,
-                  length => (if Defect = Long then CX.Request_Words + 1 else CX.Request_Words),
-                  protocol => 0, ipc => <>, reserved => (if Defect = Reserved_Bits then 1 else 0));
-      Msg.words (CX.Request_Word) := Request;
-      Msg.words (CX.Epoch_Word) := Epoch;
-      Msg.words (CX.Status_Word) := Status;
-      if Defect = Stray_Word then
-         Msg.words (CX.Request_Words) := Stray;
-      end if;
-      if Defect = Accepting then
-         Tag := IPC.Call_Accepting (Data_Endpoint.Value, Msg,
-                                    CuBit.Deadlines.Clock.Now + CX.Completion_Budget_Milliseconds, Ignore);
-      else
-         Tag := IPC.Call (Data_Endpoint.Value, Msg,
-                          CuBit.Deadlines.Clock.Now + CX.Completion_Budget_Milliseconds);
-      end if;
-      Check (Tag.label = CX.Consumer_Initialization_Complete and then Tag.length = CX.Reply_Words
-             and then Msg.words (CX.Reply_Request_Word) = Request
-             and then Msg.words (CX.Receipt_Word) = CX.Receipt'Enum_Rep (Answer)
-             and then Msg.words (CX.Released_Word) = Released, Name);
-   end Complete;
-
-   procedure Pause is
-      Now_Us : constant Unsigned_64 :=
-        CuBit.Monotonic.Microseconds;
-   begin
-      CuBit.Waits.Sleep_Until (Now_Us + Initialization_Pause_Us);
-   end Pause;
-   ---------------------------------------------------------------------------
-   --  HID offers (CuBit.HID_Offer_Exchange, 16#0252#): acpi.svc's offer of
-   --  a PNP0C50 candidate. The touchpad stand-in sits on the edu device
-   --  (run.sh places it at 00:15.0, bound to generic-check.drv), its
-   --  GpioInt on the test GPIO controller CBIT1057 \_SB_.GPI0 admitted in
-   --  epoch 1 above.
-   ---------------------------------------------------------------------------
-   Controller_ADR : constant := 16#15_0000#;   --  edu at 00:15.0
-   Absent_ADR     : constant := 16#1E_0000#;   --  no function at 00:1E.0 on q35
-   Host_Bridge_ADR : constant := 0;            --  00:00.0: present, no driver
+   Controller_ADR  : constant := 16#15_0000#;   --  edu at 00:15.0
+   Absent_ADR      : constant := 16#1E_0000#;   --  no function at 00:1E.0 on q35
+   Host_Bridge_ADR : constant := 0;             --  00:00.0: present, no driver
    Touchpad_Address : constant := 16#15#;
    Touchpad_Hz      : constant := 400_000;
    Touchpad_Pin     : constant := 16#4C#;
    Descriptor_Register : constant := 16#20#;
    Bad_Version : constant := 2;
-   No_Grant : constant Unsigned_64 := 16#FFFF_FFFF#;
-   Offer_Page : HP.Byte_Array (0 .. Page_Bytes - 1) := [others => 0]
-   with Alignment => Page_Bytes;
+
+   --  acpi.svc's epoch is its own process word; devmgr releases what was
+   --  observed in that epoch only.
+   function Epoch return Unsigned_64 is (To_Word (Own_Process));
+
+   function Controller return GP.Request is
+      R : GP.Request;
+   begin
+      R.Spans := Span_Count;
+      R.Segments := 2;
+      R.HID := "CBIT1057";
+      R.UID_Type := GP.Integer_UID;
+      R.UID := 0;
+      R.STA := 16#0F#;
+      R.Table := "DSDT";
+      R.Table_ID := "GPIOBOOT";
+      R.Epoch := Epoch;
+      R.Path (1) := "_SB_";
+      R.Path (2) := "GPI0";
+      --  The controller's parent line: GSI 10 (free on q35), level, active
+      --  low, shared, as a GPIO controller's _CRS Interrupt declares it.
+      R.IRQ := (Present => True, Mode => GP.Level, Level_Of => GP.Active_Low, Share => GP.Shared,
+                Wakes => GP.Not_Wake_Capable, GSI => 10);
+      R.Items (1) := (Base => First_Base, Length => Span_Bytes, From => GP.Memory32_Fixed, Writable => True);
+      R.Items (2) := (Base => Second_Base, Length => Span_Bytes, From => GP.Memory32_Fixed, Writable => True);
+      return R;
+   end Controller;
 
    function Segments (A, B : String; C : String := ""; D : String := "") return HP.Canonical_Path is
       Result : HP.Canonical_Path;
@@ -208,7 +129,7 @@ procedure Main is
    function Touchpad return HP.Request is
       T : HP.Request;
    begin
-      T.Epoch := Observed_Epoch;
+      T.Epoch := Epoch;
       T.Catalog_Revision := 1;
       T.Observation_Sequence := 1;
       T.PCI := (Has_SEG => True, Has_BBN => True, Has_ADR => True, SEG => 0, BBN => 0, ADR => Controller_ADR);
@@ -228,184 +149,170 @@ procedure Main is
       return T;
    end Touchpad;
 
-   --  How the payload departs from the encoded one (the malformed cases).
-   type Payload_Defect is (Whole, Version, Length_Field, Compatible);
+   --  The offers served once setup is Complete, in this order; devmgr logs
+   --  its decision for each (run.sh's markers).
+   Offer_Count : constant := 7;
+   subtype Offer_Index is Positive range 1 .. Offer_Count;
 
-   procedure Offer (Request : Unsigned_64; Item : HP.Request; Answer : HX.Disposition;
-                    Detail, Position : Unsigned_64; Name : String;
-                    Defect : Frame_Defect := Canonical; Damage : Payload_Defect := Whole;
-                    Reference : Unsigned_64 := 0) is
-      Stray : constant := 7;
-      Size : constant Natural := HP.Encoded_Length (Item);
-      Msg : Message := NULL_MESSAGE;
-      Call_Res : IPC.Call_Result;
-      Tag : MessageTag;
-      Offer_Mem : MO.Memory := MO.No_Memory;
-      Offer_Wrap : MO.ABI.Outcome;
-      Lent_Offer, Closed : Boolean;
-      pragma Unreferenced (Closed);
+   function Offer (I : Offer_Index) return HP.Request is
+      T : HP.Request := Touchpad;
    begin
-      Offer_Page := [others => 0];
-      HP.Encode (Item, Offer_Page (0 .. Size - 1));
-      case Damage is
-         when Whole => null;
-         when Version => Offer_Page (HP.Version_Offset) := Bad_Version;
-         when Length_Field => Offer_Page (HP.Length_Offset) := Offer_Page (HP.Length_Offset) + 1;
-         when Compatible => Offer_Page (HP.Compatible_Offset) := Character'Pos ('X');
+      case I is
+         when 1 => null;   --  served with its version byte damaged: MALFORMED at byte 0
+         when 2 => T.PCI := (Has_SEG => True, Has_BBN => True, Has_ADR => False, SEG => 0, BBN => 0, ADR => 0);
+         when 3 => T.PCI.ADR := Absent_ADR;
+         when 4 => T.PCI.ADR := Host_Bridge_ADR;
+         when 5 => T.GPIO_HID := "CBIT1058";
+         when 6 => null;   --  the touchpad: QUEUED
+         when 7 => null;   --  the touchpad again: DUPLICATE_DEVICE
       end case;
-      Offer_Wrap := MO.Wrap_Owned (MO.Own_Process, Offer_Page'Address, 1, True, Offer_Mem, Grant => True);
-      Lent_Offer := Offer_Wrap = MO.ABI.Done and then MO.Valid (Offer_Mem);
-      if not Lent_Offer then
-         Check (False, Name & " (the offer page is lent)");
-         return;
-      end if;
-      Msg.tag := (label => HX.Offer_Request,
-                  length => (if Defect = Long then HX.Request_Words + 1 else HX.Request_Words),
-                  protocol => 0, ipc => <>, reserved => (if Defect = Reserved_Bits then 1 else 0));
-      Msg.words (HX.Request_Word) := Request;
-      Msg.words (HX.Reference_Word) := (if Reference /= 0 then Reference else 1);
-      Msg.words (HX.Length_Word) := Unsigned_64 (Size);
-      if Defect = Stray_Word then
-         Msg.words (HX.Request_Words) := Stray;
-      end if;
-      if Reference /= 0 then
-         --  Send a CAP_MEMORY copy stripped of Read rights so the frame is
-         --  canonical (Capability_Offered = True) while devmgr's map fails.
-         Call_Res := IPC.Call_With
-           (Data_Endpoint.Value, Msg,
-            CuBit.Deadlines.Clock.Now + HX.Offer_Budget_Milliseconds,
-            [1 => IPC.Copied (MO.Copy (Offer_Mem, (others => False)))],
-            Capacity => (if Defect = Accepting then 1 else 0));
-      else
-         Call_Res := IPC.Call_With
-           (Data_Endpoint.Value, Msg,
-            CuBit.Deadlines.Clock.Now + HX.Offer_Budget_Milliseconds,
-            [1 => IPC.Copied (MO.Copy (Offer_Mem, H.Read_Only))],
-            Capacity => (if Defect = Accepting then 1 else 0));
-      end if;
-      Tag := Call_Res.Tag;
-      Offer_Wrap := MO.Revoke (Offer_Mem);
-      Closed := MO.Close (Offer_Mem);
-      debugPrint ("gpio-bootstrap-check: offer" & Unsigned_64'Image (Request) &
-                  " disposition" & Unsigned_64'Image (Msg.words (HX.Disposition_Word)) &
-                  " detail" & Unsigned_64'Image (Msg.words (HX.Detail_Word)) &
-                  " position" & Unsigned_64'Image (Msg.words (HX.Queue_Position_Word)) & LF);
-      Check (Tag.label = HX.Offer_Request and then Tag.length = HX.Reply_Words
-             and then Msg.words (HX.Reply_Request_Word) = Request
-             and then Msg.words (HX.Disposition_Word) = HX.Disposition'Enum_Rep (Answer)
-             and then Msg.words (HX.Detail_Word) = Detail
-             and then Msg.words (HX.Queue_Position_Word) = Position, Name);
+      T.Observation_Sequence := Unsigned_64 (I);
+      return T;
    end Offer;
 
-   procedure Offer_HIDs is
-      T : HP.Request;
-   begin
-      --  Refused before anything is decided, never recorded.
-      Offer (40, Touchpad, HX.Malformed, 0, 0, "a four-word offer frame is MALFORMED", Long);
-      Offer (41, Touchpad, HX.Malformed, 0, 0, "a stray fourth offer word is MALFORMED", Stray_Word);
-      Offer (42, Touchpad, HX.Malformed, 0, 0, "reserved offer tag bits are MALFORMED", Reserved_Bits);
-      Offer (43, Touchpad, HX.Malformed, 0, 0, "an offer frame accepting a capability is MALFORMED", Accepting);
-      Offer (0, Touchpad, HX.Malformed, 0, 0, "offer request id 0 is MALFORMED");
-      Offer (44, Touchpad, HX.Malformed, HP.Version_Offset, 0, "offer version 2 is MALFORMED at byte 0",
-             Damage => Version);
-      Offer (45, Touchpad, HX.Malformed, HP.Length_Offset, 0, "a wrong length field is MALFORMED at byte 4",
-             Damage => Length_Field);
-      Offer (46, Touchpad, HX.Malformed, HP.Compatible_Offset, 0,
-             "another compatible ID is MALFORMED at byte 160", Damage => Compatible);
-      T := Touchpad;
-      T.Epoch := No_Epoch;
-      Offer (47, T, HX.Malformed, HP.Epoch_Offset, 0, "an offer in epoch 0 is MALFORMED at byte 8");
-      Offer (48, Touchpad, HX.Copy_Failed, 0, 0, "an offer whose grant is not the sender's is COPY_FAILED",
-             Reference => No_Grant);
-      --  Decided and recorded.
-      T := Touchpad;
-      T.PCI := (Has_SEG => True, Has_BBN => True, Has_ADR => False, SEG => 0, BBN => 0, ADR => 0);
-      Offer (31, T, HX.Unknown_Controller, 0, 0, "an unresolved _ADR is UNKNOWN_CONTROLLER");
-      T := Touchpad;
-      T.PCI.ADR := Absent_ADR;
-      Offer (32, T, HX.Unknown_Controller, 0, 0, "an absent PCI function is UNKNOWN_CONTROLLER");
-      T := Touchpad;
-      T.PCI.ADR := Host_Bridge_ADR;
-      Offer (33, T, HX.Controller_Mismatch, 0, 0, "a function no driver binds is CONTROLLER_MISMATCH");
-      T := Touchpad;
-      T.GPIO_HID := "CBIT1058";
-      Offer (34, T, HX.GPIO_Not_Admitted, 0, 0, "another GPIO controller is GPIO_NOT_ADMITTED");
-      T := Touchpad;
-      T.Epoch := Other_Epoch;
-      Offer (35, T, HX.GPIO_Not_Admitted, 0, 0, "an epoch with no admitted GPIO controller is GPIO_NOT_ADMITTED");
-      debugPrint ("gpio-bootstrap-check: offering the touchpad" & LF);
-      Offer (30, Touchpad, HX.Queued, 0, 1, "the touchpad offer is QUEUED at position 1");
-      Offer (30, Touchpad, HX.Queued, 0, 1, "the same offer again gets the same answer");
-      Offer (36, Touchpad, HX.Duplicate_Device, 0, 0, "a second offer of the touchpad is DUPLICATE_DEVICE");
-      Offer (31, Touchpad, HX.Unknown_Controller, 0, 0,
-             "a recorded request id keeps its answer (never decided twice)");
-   end Offer_HIDs;
+   --  The stand-in's setup state, as acpi.svc's.
+   Phase      : DV.Phase := DV.GPIO_Waiting;
+   GPIO       : DV.GPIO_State := DV.Described;
+   Generation : Unsigned_64 := 1;
+   Waker      : N.Waker := N.No_Waker;
+   Paused_Until : Unsigned_64 := 0;
+   GPIO_Read, Offers_Read : Natural := 0;
 
+   procedure Change (To : DV.Phase) is
+      Ignore : Unsigned_64;
+   begin
+      Phase := To;
+      Generation := Generation + 1;
+      if N.Valid (Waker) then
+         Ignore := N.Wake (Waker);
+      end if;
+   end Change;
+
+   function Answer (Request : Message; Status : DV.Status; Third : Unsigned_64 := 0) return Message is
+     ((tag => (label => Request.tag.label,
+               length => (if Request.tag.label in DV.Read_GPIO | DV.Read_HID_Offer then DV.Read_Reply_Words
+                          else DV.Reply_Words),
+               protocol => 0, ipc => <>, reserved => 0),
+       authorityTag => 0,
+       words => [DV.Reply_Request_Word => Request.words (DV.Request_Word),
+                 DV.Status_Word => Unsigned_64 (DV.Status'Enum_Rep (Status)),
+                 DV.Length_Word => Third, others => 0]));
+
+   --  Writes Bytes into the memory From lent with the request.
+   procedure Write (From : Process_ID; Bytes : GP.Byte_Array; OK : out Boolean) is
+      Mem : CuBit.Handles.Memory_Objects.Memory;
+      Base : System.Address;
+      Mapped : Unsigned_64;
+   begin
+      CuBit.Memory_Loans.Map_Offered (From, Unsigned_64 (Bytes'Length), Writable => True,
+                                      Mem => Mem, Base => Base, Mapped_Bytes => Mapped, OK => OK);
+      if OK then
+         declare
+            --  SEC-025: own write-only output into the loan devmgr made for this call.
+            Window : GP.Byte_Array (0 .. Bytes'Length - 1) with Import, Address => Base;
+         begin
+            Window := Bytes;
+         end;
+         CuBit.Memory_Loans.Close_Mapped (Mem);
+      end if;
+   end Write;
+
+   procedure Serve (From : Process_ID; Request : Message; Reply : out Message) is
+      Label : constant Unsigned_32 := Request.tag.label;
+      Index : constant Unsigned_64 := Request.words (DV.Index_Word);
+      OK : Boolean;
+   begin
+      Check (Request.authorityTag = DV.Authority_Tag, "devmgr calls under the Devices badge");
+      if Label = DV.Subscribe then
+         declare
+            Taken : constant IPC.Received_Handles := IPC.Take_Offered (From, 1);
+            Accepted : IPC.Accepted_Waker;
+            Subscribed : Boolean := False;
+         begin
+            if Taken.Count = 1 then
+               Accepted := IPC.Accept_Waker (IPC.Carried_At (Taken, 1));
+               Subscribed := Accepted.OK;
+               if Subscribed then
+                  Waker := Accepted.Value;
+               end if;
+            end if;
+            Check (Subscribed, "devmgr subscribes with a waker");
+            Reply := Answer (Request, (if Subscribed then DV.OK else DV.Malformed));
+         end;
+      elsif Label = DV.Setup_Status then
+         Reply := Answer (Request, DV.OK);
+         Reply.tag.length := DV.Status_Reply_Words;
+         Reply.words (DV.State_Word) :=
+           DV.Pack (Phase, GPIO, (if Phase = DV.Complete then Offer_Count else 0), 0);
+         Reply.words (DV.Generation_Word) := Generation;
+      elsif Label = DV.Read_GPIO then
+         declare
+            R : constant GP.Request := Controller;
+            Bytes : GP.Byte_Array (0 .. GP.Encoded_Length (R.Spans) - 1);
+         begin
+            GP.Encode (R, Bytes);
+            Write (From, Bytes, OK);
+            GPIO_Read := GPIO_Read + 1;
+            Check (OK and then GPIO_Read = 1, "devmgr reads the controller, once");
+            Reply := Answer (Request, (if OK then DV.OK else DV.Copy_Failed), Unsigned_64 (Bytes'Length));
+         end;
+      elsif Label = DV.Release_GPIO then
+         Check (Index = Unsigned_64 (DV.GPIO_Answer'Enum_Rep (DV.Admitted)),
+                "devmgr admits the test controller's two spans");
+         Check (Phase = DV.GPIO_Waiting, "the release comes before device _INI");
+         GPIO := DV.Released;
+         Paused_Until := CuBit.Monotonic.Milliseconds + Initialization_Pause_Ms;
+         Change (DV.Initializing);
+         Reply := Answer (Request, DV.OK);
+      elsif Label = DV.Read_HID_Offer and then Index in 1 .. Offer_Count and then Phase = DV.Complete then
+         declare
+            T : constant HP.Request := Offer (Offer_Index (Index));
+            Bytes : HP.Byte_Array (0 .. HP.Encoded_Length (T) - 1);
+         begin
+            HP.Encode (T, Bytes);
+            if Index = 1 then
+               Bytes (HP.Version_Offset) := Bad_Version;
+            end if;
+            Write (From, GP.Byte_Array (Bytes), OK);
+            Offers_Read := Offers_Read + 1;
+            Reply := Answer (Request, (if OK then DV.OK else DV.Copy_Failed), Unsigned_64 (Bytes'Length));
+            if Offers_Read = Offer_Count then
+               Check (True, "devmgr reads every offer after setup completed");
+               debugPrint ("gpio-bootstrap-check: admitted, released and offered; devmgr launches the driver" & LF);
+            end if;
+         end;
+      else
+         Reply := Answer (Request, DV.Not_Ready);
+      end if;
+   end Serve;
+
+   From : Process_ID;
+   Request, Answer_Msg : Message;
+   Found : Boolean;
+   Ignore : Unsigned_64;
+   Activity : Activity_Result;
+   pragma Unreferenced (Activity);
 begin
+   --  ABI-002: debug text into its logstore ring, never the kernel console.
+   CuBit.Console_Route.Route_Named ("logstore");
    debugPrint ("gpio-bootstrap-check: starting" & LF);
-   if not Data_Endpoint.Present then
-      debugPrint ("gpio-bootstrap-check: no firmware-data endpoint" & LF);
-      debugPrint ("TEST: FAIL gpio-launch" & LF);
-      return;
-   end if;
-   R.Spans := Span_Count;
-   R.Segments := 2;
-   R.HID := "CBIT1057";
-   R.UID_Type := GP.Integer_UID;
-   R.UID := 0;
-   R.STA := 16#0F#;
-   R.Table := "DSDT";
-   R.Table_ID := "GPIOBOOT";
-   R.Epoch := Observed_Epoch;
-   R.Path (1) := "_SB_";
-   R.Path (2) := "GPI0";
-   --  The controller's parent line: GSI 10 (free on q35), level, active
-   --  low, shared, as a GPIO controller's _CRS Interrupt declares it.
-   R.IRQ := (Present => True, Mode => GP.Level, Level_Of => GP.Active_Low, Share => GP.Shared,
-             Wakes => GP.Not_Wake_Capable, GSI => 10);
-   R.Items (1) := (Base => First_Base, Length => Span_Bytes, From => GP.Memory32_Fixed, Writable => True);
-   R.Items (2) := (Base => Second_Base, Length => Span_Bytes, From => GP.Memory32_Fixed, Writable => True);
-   GP.Encode (R, Page (0 .. Length - 1));
-   Wrap_Res := MO.Wrap_Owned (MO.Own_Process, Page'Address, 1, True, Loan_Mem, Grant => True);
-   Lent := Wrap_Res = MO.ABI.Done and then MO.Valid (Loan_Mem);
-   Check (Lent, "the bootstrap payload is lent read-only");
-   if Lent then
-      Ask (1, GX.Admitted, Span_Count, "devmgr admits the test controller's two spans");
-      Ask (1, GX.Admitted, Span_Count, "the same request id gets the same answer");
-      Ask (2, GX.Already_Admitted, 0, "a second admission is ALREADY_ADMITTED");
-      Wrap_Res := MO.Revoke (Loan_Mem);
-      Ign := MO.Close (Loan_Mem);
-   end if;
-   --  "Device _INI" runs; the controller's driver must not start.
-   Pause;
-   --  Non-canonical frames, each carrying Completed for the observed
-   --  epoch: refused before anything is decided, so they release nothing.
-   Complete (20, Observed_Epoch, Completed_Word, CX.Malformed, "a four-word frame is MALFORMED", Long);
-   Complete (21, Observed_Epoch, Completed_Word, CX.Malformed, "a stray fourth word is MALFORMED", Stray_Word);
-   Complete (22, Observed_Epoch, Completed_Word, CX.Malformed, "reserved tag bits are MALFORMED", Reserved_Bits);
-   Complete (23, Observed_Epoch, Completed_Word, CX.Malformed,
-             "a frame accepting a capability is MALFORMED", Accepting);
-   Complete (24, No_Epoch, Completed_Word, CX.Malformed, "COMPLETED for epoch 0 is MALFORMED");
-   Complete (10, Observed_Epoch, Unknown_Status, CX.Malformed,
-             "a completion with an unknown status is MALFORMED");
-   Complete (12, Other_Epoch, CX.Phase_Status'Enum_Rep (CX.Incomplete), CX.Received,
-             "INCOMPLETE is RECEIVED and launches nothing");
-   Complete (13, Other_Epoch, CX.Phase_Status'Enum_Rep (CX.Completed), CX.Conflicting,
-             "COMPLETED after INCOMPLETE for one epoch is CONFLICTING");
-   --  Admitted in epoch 1: COMPLETED for epoch 3 releases nothing.
-   Complete (14, Unobserved_Epoch, Completed_Word, CX.Received,
-             "COMPLETED for an epoch nothing was observed in is RECEIVED, releases nothing");
-   debugPrint ("gpio-bootstrap-check: sending consumer initialization complete" & LF);
-   Complete (11, Observed_Epoch, CX.Phase_Status'Enum_Rep (CX.Completed), CX.Received,
-             "consumer initialization COMPLETED is RECEIVED and reports one launch released",
-             Released => One_Launch);
-   Complete (11, Observed_Epoch, CX.Phase_Status'Enum_Rep (CX.Completed), CX.Received,
-             "the same completion again gets the same receipt and the same released count",
-             Released => One_Launch);
-   Offer_HIDs;
-   if Failures = 0 then
-      debugPrint ("gpio-bootstrap-check: admitted, released and offered; devmgr launches the driver" & LF);
-   else
-      debugPrint ("TEST: FAIL gpio-launch" & LF);
-   end if;
+   CuBit.Handles.IPC.Accept_Handles (1);
+   Ignore := registerDriver (DRIVER_ACPI, Startup.Registration);
+   debugPrint ("gpio-bootstrap-check: serving the Devices role (GPIO_WAITING)" & LF);
+   loop
+      Poll_Service_Request (From, Request, Found);
+      if Found then
+         Serve (From, Request, Answer_Msg);
+         Ignore := reply (From, Answer_Msg);
+      elsif Phase = DV.Initializing and then CuBit.Monotonic.Milliseconds >= Paused_Until then
+         --  "Device _INI" is over: the offers are readable, setup complete.
+         debugPrint ("gpio-bootstrap-check: device setup complete" & LF);
+         Change (DV.Complete);
+      else
+         Activity := Wait_For_Activity_Until
+           (if Phase = DV.Initializing then Paused_Until else Wait_Forever);
+      end if;
+      exit when Failures > 0;
+   end loop;
+   debugPrint ("TEST: FAIL gpio-launch" & LF);
 end Main;
