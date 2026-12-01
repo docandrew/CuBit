@@ -1,0 +1,40 @@
+--  Proof of acpi.svc's service core (userspace/services/acpi/server): its
+--  platform is the spec alone, so proving it proves it for any platform.
+project Prove_Server is
+    for Source_Dirs use
+        (".", "../../userspace/services/acpi/server", "../../userspace/services/acpi/aml",
+         "../../userspace/services/acpi/lib", "../../shared/firmware");
+    for Source_Files use
+        ("acpi_server_platform.ads",
+         "acpi_server.ads", "acpi_server-executions.ads", "acpi_server-executions.adb",
+         "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
+         "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
+         "aml-core-code.ads", "aml-core-code.adb", "aml-resource_rules.ads",
+         "aml-core-machine.ads", "aml-core-machine.adb", "aml-core-machine-execute.adb",
+         "aml-core-machine-begin_statement.adb", "aml-core-machine-fields.adb", "aml-core-machine-formats.adb",
+         "aml-core-machine-declare_field_list.adb", "aml_field_datums.ads", "aml_field_datums.adb",
+         "acpi_fadt.ads", "acpi_fadt.adb", "acpi_fadt-transactions.ads", "acpi_fadt-transactions.adb",
+         "aml-opcodes.ads", "aml-exceptions.ads", "aml-exceptions.adb", "aml_decode.ads", "aml_decode.adb",
+         "aml_integers.ads", "aml_integers.adb", "aml_bcd.ads", "aml_bcd.adb",
+         "bcd_binary_lemmas.ads", "bcd_binary_lemmas.adb", "bcd_decimal_lemmas.ads", "bcd_decimal_lemmas.adb",
+         "firmware_tables.ads", "firmware_tables.adb");
+    for Object_Dir use "obj-prove";
+
+    Style := "-gnaty4aAbCefhiklnprStuxM120";
+
+    package Compiler is
+        for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatwa", "-gnatp");
+        for Switches ("aml-*.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
+        for Switches ("aml.ads") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
+        for Switches ("acpi_server*.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", Style);
+        for Switches ("server_smoke.adb") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", Style);
+    end Compiler;
+
+    package Prove is
+        --  As the machine's proof (tests/aml-machine/prove.gpr): level 2, a
+        --  fixed step budget, unproved checks as errors.
+        for Proof_Switches ("Ada") use
+            ("--level=2", "--timeout=0", "--steps=100000", "--mode=all", "--checks-as-errors=on",
+             "--warnings=error");
+    end Prove;
+end Prove_Server;

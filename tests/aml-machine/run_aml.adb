@@ -645,7 +645,7 @@ begin
                 Table (I) := AML.Byte (Raw (Ada.Streams.Stream_Element_Offset (I)));
             end loop;
 
-            Machines.Initialize (D.all, C.all, Status);
+            Machines.Initialize (D.all, Status);
             Machines.Set_Loop_Timeout (D.all, Loop_Timeout);
 
             if Status /= AML.Exceptions.Ok then

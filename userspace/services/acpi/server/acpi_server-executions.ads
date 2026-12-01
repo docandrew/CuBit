@@ -21,7 +21,11 @@ pragma Ada_2022;
 with AML;
 with AML.Exceptions;
 
-package ACPI_Server.Executions with SPARK_Mode is
+package ACPI_Server.Executions
+    with SPARK_Mode,
+         Abstract_State => Execution_State,   --  the executions, their requests, which goes on next
+         Initializes    => (Data, Execution_State)
+is
 
     subtype Status is AML.Exceptions.Exception_Kind;
 
@@ -49,33 +53,47 @@ package ACPI_Server.Executions with SPARK_Mode is
     --  The machine's shared data.
     Data : Machine.Data_State;
 
+    --  What every operation here keeps: the data is valid; every execution's
+    --  control state is valid, idle unless its evaluation has started, and
+    --  not idle once it has.
+    function Consistent return Boolean
+        with Global => (Input => (Data, Execution_State));
+
     --  Prepares the machine (its predefined objects).
-    procedure Initialize (Result : out Status);
+    procedure Initialize (Result : out Status)
+        with Pre => Consistent, Post => Consistent;
 
     --  Takes Item for a free execution (Taken; No_Slot if none is free).
     --  Nothing runs until Step.
-    procedure Submit (Item : Request; Taken : out Slot_Index);
+    procedure Submit (Item : Request; Taken : out Slot_Index)
+        with Pre => Consistent, Post => Consistent;
 
     --  Records a table (into the machine's code arena) for a Load_Code
     --  request to load, naming it by Handle.
     procedure Add_Table (Table : Machine.Text.Byte_String; Handle : out Core.Object_Index; Result : out Status)
-        with Pre => Table'First = 1 and then Table'Length <= Code_Bytes;
+        with Pre  => Consistent and then Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => Consistent;
 
     --  Runs one turn of the execution that should run next, at most Fuel
     --  steps; Ran is False if none can go on now (all blocked).
-    procedure Step (Fuel : Natural; Ran : out Boolean);
+    procedure Step (Fuel : Natural; Ran : out Boolean)
+        with Pre => Consistent, Post => Consistent;
 
     --  Whether the execution in Item has ended; then Take gives its result
     --  (owned by the caller: let it go through Release) and frees it.
-    function Ended (Item : Slot) return Boolean;
+    function Ended (Item : Slot) return Boolean
+        with Global => (Input => Execution_State);
 
-    procedure Take (Item : Slot; Result : out Core.Value; Outcome : out Status);
+    procedure Take (Item : Slot; Result : out Core.Value; Outcome : out Status)
+        with Pre => Consistent and then Ended (Item), Post => Consistent;
 
-    procedure Release (Item : in out Core.Value);
+    procedure Release (Item : in out Core.Value)
+        with Pre => Consistent, Post => Consistent;
 
     --  The earliest time a blocked execution's wait ends on its own
     --  (AML.Word'Last if none): the service's loop sleeps until then, or
     --  until an interrupt, a request, or a provider's readiness.
-    function Next_Wake return AML.Word;
+    function Next_Wake return AML.Word
+        with Global => (Input => Execution_State);
 
 end ACPI_Server.Executions;

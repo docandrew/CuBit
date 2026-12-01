@@ -9,7 +9,17 @@ pragma Ada_2022;
 
 with ACPI_Server_Platform;
 
-package body ACPI_Server.Executions with SPARK_Mode is
+package body ACPI_Server.Executions
+    with SPARK_Mode,
+         Refined_State => (Execution_State => (Entries, Runs, Current, Clock))
+is
+
+    --  The scheduler keeps each execution's control state valid only through
+    --  the machine's contracts: what that validity is (the machine's stack
+    --  and frame invariants) stays hidden here, so proofs here reason about
+    --  it as a whole and never unfold it.
+    pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Machine.Control_Valid);
+    pragma Annotate (GNATprove, Hide_Info, "Expression_Function_Body", Machine.Data_Valid);
 
     use type AML.Exceptions.Exception_Kind;
     use type AML.Execution_Index;
@@ -42,6 +52,33 @@ package body ACPI_Server.Executions with SPARK_Mode is
     --  A counter that orders who waited longest.
     Clock : AML.Word := 0;
 
+    --  One execution's part, which the data does not touch. A function with
+    --  a postcondition, not an expression function: proof keeps it whole in
+    --  goals, so a quantified invariant over it is found again (an expression
+    --  function is unfolded, leaving its instances nothing to match).
+    function Slot_Consistent (Run : Machine.Execution; State : Entry_State) return Boolean
+        with Post => Slot_Consistent'Result
+                     = (Machine.Control_Valid (Run)
+                        and then (if State.Phase = Started then not Machine.Idle (Run) else Machine.Idle (Run)));
+
+    function Slot_Consistent (Run : Machine.Execution; State : Entry_State) return Boolean is
+    begin
+        return Machine.Control_Valid (Run)
+               and then (if State.Phase = Started then not Machine.Idle (Run) else Machine.Idle (Run));
+    end Slot_Consistent;
+
+    function Consistent return Boolean
+        with Refined_Post => Consistent'Result
+                             = (Machine.Data_Valid (Data)
+                                and then (Current = No_Slot or else Entries (Current).Phase = Started)
+                                and then (for all I in Slot => Slot_Consistent (Runs (I), Entries (I))))
+    is
+    begin
+        return Machine.Data_Valid (Data)
+               and then (Current = No_Slot or else Entries (Current).Phase = Started)
+               and then (for all I in Slot => Slot_Consistent (Runs (I), Entries (I)));
+    end Consistent;
+
     function Tick return AML.Word is (Clock);
 
     procedure Advance is
@@ -53,11 +90,7 @@ package body ACPI_Server.Executions with SPARK_Mode is
 
     procedure Initialize (Result : out Status) is
     begin
-        for I in Slot loop
-            Runs (I).Id := I;
-        end loop;
-
-        Machine.Initialize (Data, Runs (Slot'First), Result);
+        Machine.Initialize (Data, Result);
     end Initialize;
 
     procedure Add_Table (Table : Machine.Text.Byte_String; Handle : out Core.Object_Index; Result : out Status) is
@@ -70,9 +103,14 @@ package body ACPI_Server.Executions with SPARK_Mode is
         Taken := No_Slot;
 
         for I in Slot loop
+            pragma Loop_Invariant (Consistent);
+
             if Entries (I).Phase = Free then
+                pragma Assert (Slot_Consistent (Runs (I), Entries (I)));   --  proof step: a free execution is idle
+                Machine.Set_Id (Runs (I), I);
                 Advance;
                 Entries (I) := (Phase => Queued, Item => Item, Since => Tick, others => <>);
+                pragma Assert (Slot_Consistent (Runs (I), Entries (I)));   --  proof step: queued, still idle
                 Taken := I;
                 return;
             end if;
@@ -88,13 +126,19 @@ package body ACPI_Server.Executions with SPARK_Mode is
                  or else (if Machine.On_Region (Runs (I))
                           then ACPI_Server_Platform.Ready (Machine.Region_Space (Runs (I)))
                           else Machine.Can_Go_On (Data, Runs (I), Now)),
-             when others  => False);
+             when others  => False)
+        with Pre => Machine.Data_Valid (Data);
 
     --  The one to run next, by kind, then by who waited longest.
-    function Next (Now : AML.Word) return Slot_Index is
+    function Next (Now : AML.Word) return Slot_Index
+        with Pre  => Machine.Data_Valid (Data),
+             Post => Next'Result = No_Slot or else Can_Run (Next'Result, Now)
+    is
         Best : Slot_Index := No_Slot;
     begin
         for I in Slot loop
+            pragma Loop_Invariant (Best = No_Slot or else Can_Run (Best, Now));
+
             if Can_Run (I, Now)
               and then (Best = No_Slot
                         or else Entries (I).Item.Kind < Entries (Best).Item.Kind
@@ -109,13 +153,12 @@ package body ACPI_Server.Executions with SPARK_Mode is
     end Next;
 
     --  What a turn left: ended, its turn ran out (Current), or blocked.
-    procedure Settle (I : Slot; Item : in out Core.Value; Outcome : Status) is
+    procedure Settle (I : Slot; Item : Core.Value; Outcome : Status) is
     begin
         if Outcome /= AML.Exceptions.Ok or else Machine.Idle (Runs (I)) then
             Entries (I).Phase := Done;
-            Entries (I).Result := Item;
+            Entries (I).Result := Item;   --  the reference moves here; the caller lets Item go
             Entries (I).Outcome := Outcome;
-            Item := Core.Uninitialized_Value;
             Current := No_Slot;
         elsif Machine.Blocked (Runs (I)) then
             Advance;
@@ -130,13 +173,18 @@ package body ACPI_Server.Executions with SPARK_Mode is
         Now     : constant AML.Word := ACPI_Server_Platform.Read_Timer;
         Chosen  : constant Slot_Index := (if Current /= No_Slot then Current else Next (Now));
         Item    : Core.Value := Core.Uninitialized_Value;
-        Outcome : Status := AML.Exceptions.Ok;
+        Outcome : Status;
     begin
         Ran := Chosen /= No_Slot;
 
         if Chosen = No_Slot then
             return;
         end if;
+
+        --  Proof steps: the one chosen goes on (Current) or can run (Next), so
+        --  it is queued or started, and its invariant holds.
+        pragma Assert (Entries (Chosen).Phase in Queued | Started);
+        pragma Assert (Slot_Consistent (Runs (Chosen), Entries (Chosen)));
 
         if Entries (Chosen).Phase = Queued then
             Entries (Chosen).Phase := Started;

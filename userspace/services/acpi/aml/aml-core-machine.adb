@@ -4069,7 +4069,7 @@ package body AML.Core.Machine with SPARK_Mode is
     end Begin_Wait;
 
     procedure Run (D : in out Data_State; C : in out Execution; Fuel : Natural; Result : in out Status)
-        with Pre => Valid (D, C), Post => Valid (D, C)
+        with Pre => Valid (D, C), Post => Valid (D, C) and then (if Result /= Ok then Idle (C))
     is
         Steps      : Natural := Fuel;
         Top        : Pending_Index;
@@ -4082,6 +4082,7 @@ package body AML.Core.Machine with SPARK_Mode is
         --  The field accesses that follow are this execution's.
         if C.Id not in Execution_Slot then
             Result := AML_Internal;
+            pragma Assert (Valid (D, C));   --  proof step
         end if;
 
         D.Running := C.Id;
@@ -4108,12 +4109,15 @@ package body AML.Core.Machine with SPARK_Mode is
                     if C.Position <= C.Pending (Top).Extent.Last then
                         Retakeable := True;
                         Begin_Element (D, C, Result);
+                        pragma Assert (Valid (D, C));   --  proof step
                     else
                         Complete (D, C, Result);
+                        pragma Assert (Valid (D, C));   --  proof step
                     end if;
                 elsif C.Pending (Top).Kind = Storing then
                     Retakeable := True;
                     Store_Next (D, C, Result);
+                    pragma Assert (Valid (D, C));   --  proof step
                 elsif C.Pending (Top).Kind = Handler and then C.Pending (Top).Collected < C.Pending (Top).Needed then
                     --  \_ERR's answer arrives from its call, never from the code.
                     Result := AML_Internal;
@@ -4121,8 +4125,10 @@ package body AML.Core.Machine with SPARK_Mode is
                     In_Operand := True;
                     Retakeable := True;
                     Read_Operand (D, C, Result);
+                    pragma Assert (Valid (D, C));   --  proof step
                 elsif C.Wait = Running and then Must_Wait (D, C) then
                     Begin_Wait (D, C);
+                    pragma Assert (Valid (D, C));   --  proof step
                 else
                     C.Wait := Running;
                     Keeping := C.Pending (Top).Kind = Operator and then Reads_Through (C.Pending (Top).Op);
@@ -4151,15 +4157,20 @@ package body AML.Core.Machine with SPARK_Mode is
                             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         end loop;
                     end if;
+
+                    pragma Assert (Valid (D, C));   --  proof step
                 end if;
             elsif C.Block_Top > Block_Base (C) then
                 if C.Position > C.Blocks (C.Block_Top).Extent.Last then
                     End_Block (D, C, Result);
+                    pragma Assert (Valid (D, C));   --  proof step
                 else
                     Begin_Statement (D, C, Result);
+                    pragma Assert (Valid (D, C));   --  proof step
                 end if;
             else
                 Return_Nothing (D, C, Result);
+                pragma Assert (Valid (D, C));   --  proof step
             end if;
 
             pragma Assert (Valid (D, C));   --  proof step: every step keeps the invariant
@@ -4219,8 +4230,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  The root objects ACPI predefines (ACPI 6.5, 5.3.1), owned by no
     --  table, so no Unload removes them.
-    procedure Predefine (D : in out Data_State; C : Execution; Result : in out Status)
-        with Pre => Valid (D, C), Post => Valid (D, C)
+    procedure Predefine (D : in out Data_State; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Head   : Node_Index := No_Node;
         Item   : Value;
@@ -4229,7 +4240,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         --  Adds a root object, taking Held's reference either way.
         procedure Add (Name : String; Held : Value)
-            with Pre => Name'Length = 4 and then Valid (D, C), Post => Valid (D, C)
+            with Pre => Name'Length = 4 and then Data_Valid (D), Post => Data_Valid (D)
         is
             Added : Names.Add_Status;
             Owned : Value := Held;
@@ -4267,7 +4278,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Operating_System_Name'Length then
             for I in 0 .. Operating_System_Name'Length - 1 loop
-                pragma Loop_Invariant (Valid (D, C) and then Is_Bytes (Item)
+                pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Item)
                                        and then Byte_Length (D, Item) = Operating_System_Name'Length);
                 Pool.Set_Byte
                     (D.Objects.Bytes.Data, Payload (D, Item), I,
@@ -4281,16 +4292,13 @@ package body AML.Core.Machine with SPARK_Mode is
         D.Predefined := Head;
     end Predefine;
 
-    procedure Initialize (D : in out Data_State; C : in out Execution; Result : out Status) is
+    procedure Initialize (D : in out Data_State; Result : out Status) is
     begin
         Result := Ok;
         Names.Initialize (D.Space);
         D.Width := Bits_64;
         D.Next_Owner := 1;
-        C.Pending_Top := 0;
-        C.Block_Top := 0;
-        C.Frame_Top := 0;
-        Predefine (D, C, Result);
+        Predefine (D, Result);
     end Initialize;
 
     --  Records a table for DataTableRegion and LoadTable: a Table_Handle
@@ -4541,8 +4549,8 @@ package body AML.Core.Machine with SPARK_Mode is
          Code   : Code_Span;
          Fuel   : Natural;
          Result : in out Status)
-        with Pre  => Valid (D, C) and then Idle (C),
-             Post => Valid (D, C)
+        with Pre  => Valid (D, C) and then Idle (C) and then Result = Ok,
+             Post => Valid (D, C) and then (if Result /= Ok then Idle (C))
     is
     begin
         C.Frame_Top := 1;
@@ -4566,16 +4574,19 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Begin_Module;
 
-    procedure Load_Installed
+    --  The data half of loading an installed table: its body (Code), the
+    --  integer width if it is the first table, and its record marked loaded.
+    procedure Mark_Installed_Loaded
         (D      : in out Data_State;
-         C      : in out Execution;
          Handle : Object_Id;
-         Fuel   : Natural;
+         Code   : out Code_Span;
          Result : out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Start : constant Natural := Clamp (D.Objects.Records (Handle).B, Code_Bytes);
         Count : constant Natural := Clamp (D.Objects.Records (Handle).C, Code_Bytes);
     begin
+        Code := Empty_Span;
         Result := Ok;
 
         if D.Objects.Records (Handle).Kind /= Table_Handle_Kind
@@ -4589,13 +4600,30 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         end if;
 
+        Pool.Set_Loaded (D.Objects, Handle, Names.Root, No_Node);
+
         --  The first table loaded sets the integer width (its revision).
         if D.Next_Owner = 1 then
             D.Width := (if D.Code.Data (Start + Revision_Offset) < Wide_Revision then Bits_32 else Bits_64);
         end if;
 
-        Pool.Set_Loaded (D.Objects, Handle, Names.Root, No_Node);
-        Begin_Module (D, C, (First => Start + Header_Bytes, Last => Start + Count - 1), Fuel, Result);
+        Code := (First => Start + Header_Bytes, Last => Start + Count - 1);
+    end Mark_Installed_Loaded;
+
+    procedure Load_Installed
+        (D      : in out Data_State;
+         C      : in out Execution;
+         Handle : Object_Id;
+         Fuel   : Natural;
+         Result : out Status)
+    is
+        Code : Code_Span;
+    begin
+        Mark_Installed_Loaded (D, Handle, Code, Result);
+
+        if Result = Ok then
+            Begin_Module (D, C, Code, Fuel, Result);
+        end if;
     end Load_Installed;
 
     procedure Load_Table
@@ -4749,6 +4777,11 @@ package body AML.Core.Machine with SPARK_Mode is
          or else Now >= C.Wake_At
          or else (C.Wait_On /= No_Object and then Released (D, C, C.Wait_On))
          or else (C.Wait_Notice and then D.Waiting_Notices < Notice_Depth));
+
+    procedure Set_Id (C : in out Execution; Id : Execution_Id) is
+    begin
+        C.Id := Id;
+    end Set_Id;
 
     procedure Enable_Error_Method (D : in out Data_State) is
     begin

@@ -91,6 +91,7 @@ package AML.Core.Machine with SPARK_Mode is
     package Names is new AML.Core.Space;
     package Text  is new AML.Core.Code;
 
+    use type AML.Exceptions.Exception_Kind;
     use type Names.Owner_Tag;
 
     ---------------------------------------------------------------------------
@@ -472,16 +473,26 @@ package AML.Core.Machine with SPARK_Mode is
          and then Starts_Framed (Frames, Frame_Top, Started, Pending_Top)
          and then Above_Base_Fresh (Frames, Frame_Top, Started, Pending_Top));
 
-    function Valid (D : Data_State; C : Execution) return Boolean is
-        (Data_Valid (D) and then Stack_Valid (C.Pending, C.Started, C.Pending_Top)
+    --  An execution's own invariant, which no change to the data touches.
+    function Control_Valid (C : Execution) return Boolean is
+        (Stack_Valid (C.Pending, C.Started, C.Pending_Top)
          and then Frames_Valid (C.Frames, C.Frame_Top, C.Started, C.Pending_Top));
+
+    function Valid (D : Data_State; C : Execution) return Boolean is
+        (Data_Valid (D) and then Control_Valid (C));
+
+    --  Gives an idle execution its id (each execution over one data needs its
+    --  own, as what owns the locks it takes).
+    procedure Set_Id (C : in out Execution; Id : Execution_Id)
+        with Pre  => Control_Valid (C) and then Idle (C),
+             Post => Control_Valid (C) and then Idle (C) and then C.Id = Id;
 
     --  Prepares a freshly allocated (default-initialized) machine. Works in
     --  place: a machine is large and is never copied.
     --  Result is No_Memory if the capacities cannot hold even the
     --  predefined root objects.
-    procedure Initialize (D : in out Data_State; C : in out Execution; Result : out Status)
-        with Pre => Valid (D, C), Post => Valid (D, C) and then Idle (C);
+    procedure Initialize (D : in out Data_State; Result : out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     --  Hosted test runs only: an AML exception calls \_ERR (code, name,
     --  thread) as acpiexec's handler does for ASLTS, and \_ERR returning 0
@@ -504,7 +515,7 @@ package AML.Core.Machine with SPARK_Mode is
          Fuel   : Natural;
          Result : out Status)
         with Pre  => Valid (D, C) and then Idle (C) and then Table'First = 1 and then Table'Length <= Code_Bytes,
-             Post => Valid (D, C);
+             Post => Valid (D, C) and then (if Result /= AML.Exceptions.Ok then Idle (C));
 
     --  Records a table without loading it, for LoadTable to find (as the
     --  host's table list has tables firmware loads only on request).
@@ -525,7 +536,7 @@ package AML.Core.Machine with SPARK_Mode is
          Fuel   : Natural;
          Result : out Status)
         with Pre  => Valid (D, C) and then Idle (C),
-             Post => Valid (D, C);
+             Post => Valid (D, C) and then (if Result /= AML.Exceptions.Ok then Idle (C));
 
     --  Runs the method at Node with Args (Count of them), or reads the
     --  object at Node if it is not a method. Value is owned by the caller
@@ -540,7 +551,7 @@ package AML.Core.Machine with SPARK_Mode is
          Item   : out Value;
          Result : out Status)
         with Pre  => Valid (D, C) and then Idle (C),
-             Post => Valid (D, C);
+             Post => Valid (D, C) and then (if Result /= AML.Exceptions.Ok then Idle (C));
 
     --  A Load_Table or Evaluate runs for at most Fuel steps a turn, and can
     --  stop sooner, Blocked in a Sleep, Stall, Wait, Acquire, or a call of a
@@ -559,7 +570,7 @@ package AML.Core.Machine with SPARK_Mode is
          Item   : out Value;
          Result : out Status)
         with Pre  => Valid (D, C) and then not Idle (C),
-             Post => Valid (D, C);
+             Post => Valid (D, C) and then (if Result /= AML.Exceptions.Ok then Idle (C));
 
     procedure Release (D : in out Data_State; Item : in out Value)
         with Pre  => Data_Valid (D),
