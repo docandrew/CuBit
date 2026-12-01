@@ -17,7 +17,9 @@ def need(condition, message):
 
 
 def pci_config(text):
-    read = re.search(r"^acpi-pci-check: host bridge 00:00\.0 ([0-9A-F]{4}):([0-9A-F]{4})$", text, re.M)
+    # The app's lines come through logstore, prefixed with its program name.
+    read = re.search(r"^(?:acpi-pci-check\.app: )?acpi-pci-check: host bridge 00:00\.0 ([0-9A-F]{4}):([0-9A-F]{4})$",
+                     text, re.M)
     need(read, "no host bridge IDs read through the window")
     ids = (read.group(1), read.group(2))
     # Kernel loader text can precede or interrupt a complete routed log body.
