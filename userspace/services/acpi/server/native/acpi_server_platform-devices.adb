@@ -66,6 +66,38 @@ is
     function Octets_Of (Width : ACPI_FADT.Transactions.Access_Width) return Positive is
         (ACPI_FADT.Transactions.Octets (Width));
 
+    function Hex_Of (Item : AML.Word) return String is
+        Digits_Of : constant String := "0123456789ABCDEF";
+        Nibbles   : constant := 16;
+        Result    : String (1 .. Nibbles);
+        Rest      : AML.Word := Item;
+    begin
+        for I in reverse Result'Range loop
+            Result (I) := Digits_Of (Natural (Rest mod 16) + 1);
+            Rest := Rest / 16;
+        end loop;
+
+        return Result;
+    end Hex_Of;
+
+    --  The first refusals are logged (what AML reached that the launch
+    --  does not grant), so a missing grant shows; later ones only counted.
+    Logged_Refusals : constant := 16;
+    Refusals        : Natural := 0;
+
+    procedure Note_Refusal (What : String; Address : AML.Word; Size : Positive) is
+    begin
+        if Refusals < Natural'Last then
+            Refusals := Refusals + 1;
+        end if;
+
+        if Refusals <= Logged_Refusals then
+            ACPI_Server_Log.Warning
+                ("acpi: AML reached " & What & " 0x" & Hex_Of (Address) & " (" & Size'Image
+                 & " bytes), which the launch does not grant: refused");
+        end if;
+    end Note_Refusal;
+
     function Clock return AML.Word is
         (AML.Word (CuBit.Monotonic.Microseconds) * Timer_Per_Usec);
 
@@ -101,6 +133,7 @@ is
         Done := Window /= 0;
 
         if not Done then
+            Note_Refusal ("I/O port", AML.Word (Port), Size);
             return;
         end if;
 
@@ -123,6 +156,7 @@ is
         Done := False;
 
         if Window = 0 then
+            Note_Refusal ("I/O port", AML.Word (Port), Size);
             return;
         end if;
 
@@ -211,6 +245,10 @@ is
         Datum := 0;
         Done := Virtual /= 0;
 
+        if not Done then
+            Note_Refusal ("memory", Address, Octets_Of (Width));
+        end if;
+
         if Done then
             ACPI_Server_Memory.Read (Virtual, Octets_Of (Width), Datum);
         end if;
@@ -225,6 +263,10 @@ is
         Virtual : constant AML.Word := Virtual_Of (Address, Octets_Of (Width), Writing => True);
     begin
         Done := Virtual /= 0;
+
+        if not Done then
+            Note_Refusal ("memory (write)", Address, Octets_Of (Width));
+        end if;
 
         if Done then
             ACPI_Server_Memory.Write (Virtual, Octets_Of (Width), Datum);
