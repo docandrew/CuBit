@@ -561,6 +561,10 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         Preparation : ACPI_Server.Sleep.Preparation;
         Rebuild     : Boolean;
         Registered  : Unsigned_64;
+        Diag_Turns  : Unsigned_64 := 0;
+        Diag_Waits  : Unsigned_64 := 0;
+        Diag_Next   : Unsigned_64 := 0;
+        Diag_PM1    : constant Unsigned_64 := 0;
     begin
         Stopped := False;
         Log.Info ("acpi: stage service-start ok new-core");
@@ -574,6 +578,16 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         Log.Info ("acpi: stage registration " & (if Registered /= Unsigned_64'Last then "ok" else "fail"));
 
         loop
+            --  DIAG (temporary): a heartbeat every 5 s once serving.
+            Diag_Turns := Diag_Turns + 1;
+
+            if Now_Phase = Serving and then CuBit.Monotonic.Milliseconds >= Diag_Next then
+                Diag_Next := CuBit.Monotonic.Milliseconds + 5_000;
+                Log.Info ("acpi: diag turns=" & Diag_Turns'Image & " waits=" & Diag_Waits'Image & " open="
+                          & CuBit.Device_Interrupts.Is_Open (SCI)'Image & " next_wake=" & Hex (X.Next_Wake)
+                          & " next_poll=" & Hex (Platform.Next_Poll) & " pm1=" & Hex (Diag_PM1));
+            end if;
+
             --  A kernel notice: a Stop ends the service.
             if M.Poll_Event (Event, Publisher)
               and then ACPI_System_Events.Classify (Publisher, Event) = ACPI_System_Events.Stop_Requested
@@ -716,7 +730,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                     Activity  : constant M.Activity_Result := M.Wait_For_Activity_Until (Deadline);
                     pragma Unreferenced (Activity);
                 begin
-                    null;
+                    Diag_Waits := Diag_Waits + 1;
                 end;
             end if;
         end loop;
