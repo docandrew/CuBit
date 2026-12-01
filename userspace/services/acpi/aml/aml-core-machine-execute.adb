@@ -23,6 +23,15 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     function Truth (D : Data_State; On : Boolean) return Value is
         (Integer_Value (if On then Width_Mask (D) else 0));
 
+    --  What the current frame's Local or Arg that Target names holds.
+    function Slot_Kind (Target : Value) return Value_Kind is
+        (if M.Frame_Top = 0 then Uninitialized
+         elsif Target.Kind = Local_Slot and then Target.Number <= Word (Local_Number'Last)
+         then M.Slots (M.Frame_Top).Locals (Local_Number (Target.Number)).Kind
+         elsif Target.Kind = Arg_Slot and then Target.Number <= Word (Arg_Number'Last)
+         then M.Slots (M.Frame_Top).Args (Arg_Number (Target.Number)).Kind
+         else Uninitialized);
+
     --  The top operator's operands, moved out once so the operator's body
     --  works on them and the data without touching the machine's stacks; the
     --  context it may read; and the opcode to record if it is unsupported.
@@ -1629,9 +1638,15 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     --  0 and no exception; the RootPath (from the current scope) and the
     --  ParameterPath (from the RootPath unless it starts with \ or ^) must
     --  resolve (AE_BAD_PATHNAME, AE_NOT_FOUND); a table already loaded is
-    --  AE_ALREADY_EXISTS. Loading a table that is only installed is not done
-    --  yet (AE_NOT_IMPLEMENTED).
-    procedure Do_Load_Table (Op : Opcode; D : in out Data_State)
+    --  AE_ALREADY_EXISTS. A table only installed is to be loaded: Load_Of
+    --  names it, Under the node its code runs under, and Parameter the node
+    --  its ParameterData goes to (No_Node: none).
+    procedure Do_Load_Table
+        (Op        : Opcode;
+         D         : in out Data_State;
+         Load_Of   : out Object_Index;
+         Under     : out Node_Index;
+         Parameter : out Node_Index)
         with Pre  => Data_Valid (D) and then Op in Load_Table_Op,
              Post => Data_Valid (D)
     is
@@ -1652,7 +1667,6 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Table     : Object_Index := D.Tables;
         Found     : Object_Index := No_Object;
         Root      : Node_Index := Names.Root;
-        Parameter : Node_Index;
         Malformed : Boolean;
 
         --  Whether Datum may stand at Position in a name segment
@@ -1677,6 +1691,9 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                                     = Text_Byte (ID, I))));
     begin
         Item := Integer_Value (0);
+        Load_Of := No_Object;
+        Under := No_Node;
+        Parameter := No_Node;
 
         for I in Text_Operands'Range loop
             pragma Loop_Invariant (Data_Valid (D));
@@ -1736,7 +1753,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             elsif D.Objects.Records (Found).N1 /= No_Node then
                 Result := Already_Exists;
             else
-                Result := Not_Implemented;
+                Load_Of := Found;
+                Under := Root;
             end if;
         end if;
 
@@ -1837,9 +1855,6 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             when Data_Region_Op =>
                 Do_Data_Region (Op, D, Slots);
 
-            when Load_Table_Op =>
-                Do_Load_Table (Op, D);
-
             when Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op | Create_DWord_Field_Op
                | Create_QWord_Field_Op | Create_Field_Op =>
                 Do_Create_Bit_Field (Op, D, Slots);
@@ -1939,7 +1954,7 @@ begin
            | To_Hex_String_Op | To_Decimal_String_Op | To_String_Op | Mid_Op | From_BCD_Op | To_BCD_Op | Match_Op
            | Concat_Res_Op | To_Integer_Op | To_Buffer_Op | Name_Op | Alias_Op | Mutex_Op | Event_Op | External_Op
            | Region_Op | Data_Region_Op | Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op
-           | Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op | Load_Table_Op =>
+           | Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op =>
             Run_Data_Operator (Op, M.Data, M.Slots);
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
@@ -1962,6 +1977,117 @@ begin
             if Result = Ok then
                 Build_Buffer (M.Data, M.Position, Left, Extent, Item, Result);
             end if;
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+
+        when Load_Op =>
+            --  Load (Object, Target), as ACPICA's AcpiExLoadOp: Target must
+            --  hold an Integer (a name, or a Local or Arg); the
+            --  table is read from Object (Stage_Table) and its code runs; once
+            --  it has, Target is True. Load yields no value.
+            declare
+                Target  : constant Value := Ops (2);
+                Path    : Text.Name_Path;
+                Source  : Node_Index;
+                Held    : Value := Uninitialized_Value;
+                Load_Of : Object_Index := No_Object;
+            begin
+                if not (case Target.Kind is
+                            when Name_Target =>
+                                Target.Node /= No_Node
+                                and then Names.Value_Of (M.Data.Space, Target.Node).Kind = Integer_Kind,
+                            when Local_Slot | Arg_Slot =>
+                                Slot_Kind (Target) in Integer_Kind | Uninitialized,
+                            when others => False)
+                then
+                    Result := AML_Operand_Type;
+                else
+                    Path_Of (M.Data, Ctx, Ops (1), Path, Result);
+
+                    if Result = Ok then
+                        Resolve (M.Data, Ctx, Path, Source);
+
+                        if Source = No_Node then
+                            Result := Not_Found;
+                        else
+                            Read_Node (M.Data, Source, Held, Result);
+                        end if;
+                    end if;
+
+                    if Result = Ok then
+                        Stage_Table (M.Data, Held, Load_Of, Result);
+                    end if;
+
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                    Drop (M.Data, Held);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                end if;
+
+                if Result = Ok and then Load_Of /= No_Object then
+                    --  The operator becomes the table's invocation in place.
+                    M.Pending (M.Pending_Top) :=
+                        (Kind      => Invocation,
+                         Op        => Load_Op,
+                         Needed    => 2,
+                         Collected => 2,
+                         Operands  => [1      => Truth (M.Data, True),
+                                       2      => Target,
+                                       others => Uninitialized_Value],
+                         Built     => Load_Of,
+                         Partner   => Names.Root,
+                         others    => <>);
+                    pragma Assert (Valid (M));   --  proof step
+                    return;
+                end if;
+            end;
+
+            Produces := False;
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+
+        when Unload_Op =>
+            --  Unload (DDBHandle): only a table's handle can be unloaded, and
+            --  Load gives none, as in ACPICA, where Unload is unsupported.
+            Produces := False;
+            Read_Target (M.Data, M.Slots, M.Frame_Top, Ops (1), A, Result);
+
+            if Result = Ok and then A.Kind = Table_Handle_Kind and then A.Object /= No_Object then
+                Unload_Table (M.Data, A.Object);
+            elsif Result = Ok then
+                Result := AML_Operand_Type;
+            end if;
+
+            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+
+        when Load_Table_Op =>
+            declare
+                Load_Of   : Object_Index;
+                Under     : Node_Index;
+                Parameter : Node_Index;
+            begin
+                Do_Load_Table (Op, M.Data, Load_Of, Under, Parameter);
+
+                if Result = Ok and then Load_Of /= No_Object then
+                    --  The operator becomes the table's invocation in place
+                    --  (Call runs its code); it yields True when that ends.
+                    --  ParameterData moves from Ops into the invocation.
+                    M.Pending (M.Pending_Top) :=
+                        (Kind      => Invocation,
+                         Op        => Load_Table_Op,
+                         Needed    => 2,
+                         Collected => 2,
+                         Operands  => [1      => Ops (6),
+                                       2      => (if Parameter = No_Node then (Kind => No_Target, others => <>)
+                                                  else (Kind => Name_Target, Node => Parameter, others => <>)),
+                                       others => Uninitialized_Value],
+                         Built     => Load_Of,
+                         Partner   => Under,
+                         others    => <>);
+                    pragma Assert (Valid (M));   --  proof step
+                    return;
+                end if;
+            end;
+
             pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
 
         when Var_Package_Op =>
@@ -2060,7 +2186,7 @@ begin
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Return_From (M, A);
+            Return_From (M, A, Result);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             pragma Assert (Valid (M));   --  proof step
             return;

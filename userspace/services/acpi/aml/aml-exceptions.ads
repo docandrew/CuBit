@@ -41,6 +41,7 @@ package AML.Exceptions with SPARK_Mode, Pure is
 
          --  ACPI tables (AE_CODE_ACPI_TABLES, 16#2000#).
          Bad_Signature,
+         Invalid_Table_Length,
 
          --  AML (AE_CODE_AML, 16#3000#).
          AML_Bad_Opcode,
@@ -114,6 +115,7 @@ package AML.Exceptions with SPARK_Mode, Pure is
          Bad_Character             => Programmer_Base + 16#02#,
          Bad_Pathname              => Programmer_Base + 16#03#,
          Bad_Signature             => Tables_Base + 16#01#,
+         Invalid_Table_Length      => Tables_Base + 16#05#,
          AML_Bad_Opcode            => AML_Base + 16#01#,
          AML_No_Operand            => AML_Base + 16#02#,
          AML_Operand_Type          => AML_Base + 16#03#,
@@ -180,6 +182,7 @@ package AML.Exceptions with SPARK_Mode, Pure is
             when Bad_Character             => "AE_BAD_CHARACTER",
             when Bad_Pathname              => "AE_BAD_PATHNAME",
             when Bad_Signature             => "AE_BAD_SIGNATURE",
+            when Invalid_Table_Length      => "AE_INVALID_TABLE_LENGTH",
             when AML_Bad_Opcode            => "AE_AML_BAD_OPCODE",
             when AML_No_Operand            => "AE_AML_NO_OPERAND",
             when AML_Operand_Type          => "AE_AML_OPERAND_TYPE",

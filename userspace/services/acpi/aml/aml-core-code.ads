@@ -33,6 +33,14 @@ package AML.Core.Code with SPARK_Mode is
              Post => (if Done and then Table'Length > 0
                       then Span.Last >= Span.First and then Span.Last - Span.First + 1 = Table'Length);
 
+    --  Claims Length bytes at the top of the arena, for a table to be read
+    --  into in place; Done is False if the arena cannot hold them.
+    procedure Reserve (Store : in out Code_Store; Length : Positive; Span : out Code_Span; Done : out Boolean)
+        with Post => (if Done then Span.Last >= Span.First and then Span.Last - Span.First + 1 = Length);
+
+    --  Gives back the newest claim, Span, when nothing is to keep it.
+    procedure Release_Top (Store : in out Code_Store; Span : Code_Span);
+
     ---------------------------------------------------------------------------
     --  Cursor reads. Each takes the position to read at and the span it may
     --  read within; on success, Next is the first position after the

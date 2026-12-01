@@ -95,6 +95,10 @@ package body AML.Core.Machine with SPARK_Mode is
     function Width_Mask (D : Data_State) return Word is
         (if D.Width = Bits_32 then 16#FFFF_FFFF# else Word'Last);
 
+    --  True, an Integer of all ones at the table's width.
+    function Truth_Value (D : Data_State) return Value is
+        (Integer_Value (Width_Mask (D)));
+
     function Width_Bits (D : Data_State) return Positive is
         (if D.Width = Bits_32 then 32 else 64);
 
@@ -1908,7 +1912,9 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Starts running Method with the top pending invocation's operands as
     --  its Args. The invocation then stays below the new frame until it
-    --  returns.
+    --  returns. An invocation of no method that names a table (Built) runs
+    --  that table's module-level code instead, under the node Partner names,
+    --  for LoadTable: its nodes are the table's, and go if the load fails.
     procedure Call (M : in out Machine; Result : in out Status)
         with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
                      and then M.Pending (M.Pending_Top).Kind = Invocation,
@@ -1921,35 +1927,64 @@ package body AML.Core.Machine with SPARK_Mode is
         Held     : Value;
         Callee   : Frame;
         Body_Of  : Code_Span;
+        Scope    : Node_Id := Names.Root;
+        Table    : constant Object_Index := (if Method = No_Node then M.Pending (Top).Built else No_Object);
     begin
-        if Method = No_Node or else M.Frame_Top = Call_Depth then
-            Result := (if Method = No_Node then Not_Found else AML_Method_Limit);
+        if M.Frame_Top = Call_Depth then
+            Result := AML_Method_Limit;
             return;
-        end if;
+        elsif Table /= No_Object then
+            --  A table's body: what follows its header in the code arena.
+            declare
+                First  : constant Word := M.Data.Objects.Records (Table).B;
+                Length : constant Word := M.Data.Objects.Records (Table).C;
+                Start  : Natural;
+            begin
+                if M.Data.Objects.Records (Table).Kind /= Table_Handle_Kind
+                  or else First = 0 or else First > Word (Code_Bytes)
+                  or else Length < Header_Bytes or else Length - 1 > Word (Code_Bytes) - First
+                then
+                    Result := AML_Internal;
+                    return;
+                end if;
 
-        Held := Names.Value_Of (M.Data.Space, Method);
+                Start := Clamp (First, Code_Bytes);
+                Body_Of := (First => Start + Header_Bytes, Last => Start + Clamp (Length, Code_Bytes) - 1);
+            end;
 
-        if Held.Kind /= Method_Kind or else Held.Object = No_Object then
-            Result := AML_Operand_Type;
+            if M.Pending (Top).Partner /= No_Node then
+                Scope := M.Pending (Top).Partner;
+            end if;
+        elsif Method = No_Node then
+            Result := Not_Found;
             return;
+        else
+            Held := Names.Value_Of (M.Data.Space, Method);
+
+            if Held.Kind /= Method_Kind or else Held.Object = No_Object then
+                Result := AML_Operand_Type;
+                return;
+            end if;
+
+            Enter_Method (M.Data, M.Sync_Level, Held.Object, M.Frame_Top = 0, Result);
+
+            if Result /= Ok then
+                return;
+            end if;
+
+            Body_Of := M.Data.Objects.Records (Held.Object).Code;
+            Scope := Method;
         end if;
-
-        Enter_Method (M.Data, M.Sync_Level, Held.Object, M.Frame_Top = 0, Result);
-
-        if Result /= Ok then
-            return;
-        end if;
-
-        Body_Of := M.Data.Objects.Records (Held.Object).Code;
 
         Callee :=
             (Method       => Method,
-             Scope        => Method,
+             Scope        => Scope,
              Return_At    => M.Position,
              Return_Span  => M.Span,
              Owner        => M.Next_Owner,
              Block_Base   => M.Block_Top,
              Pending_Base => Top,
+             Table        => Table,
              others       => <>);
 
         --  The invocation, started: its operands are the Args, it waits on
@@ -1958,6 +1993,10 @@ package body AML.Core.Machine with SPARK_Mode is
         Callee_Slots.Owner := Callee.Owner;
         Invoked.Collected := 0;
         Invoked.Needed := 1;
+
+        --  A table's record is the table list's; the frame only names it, so
+        --  popping the invocation must not let it go.
+        Invoked.Built := No_Object;
 
         if M.Next_Owner < Names.Owner_Tag'Last then
             M.Next_Owner := M.Next_Owner + 1;
@@ -1971,19 +2010,83 @@ package body AML.Core.Machine with SPARK_Mode is
         M.Span := Body_Of;
         M.Position := Body_Of.First;
         Push_Block
-            (M.Blocks, M.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Method, others => <>), Result);
+            (M.Blocks, M.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Scope, others => <>), Result);
     end Call;
 
-    --  Returns from the top frame with Item.
-    procedure Return_From (M : in out Machine; Item : in out Value)
+    --  Takes a loaded table's nodes away again, newest first, and leaves it
+    --  installed but not loaded, as ACPICA's AcpiExUnloadTable does.
+    procedure Unload_Table (D : in out Data_State; Table : Object_Id)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Head    : Node_Index := D.Objects.Records (Table).N2;
+        Item    : Value;
+        Removed : Boolean;
+    begin
+        for Step in 1 .. Node_Count loop
+            pragma Loop_Invariant (Data_Valid (D));
+            Names.Remove_Newest (D.Space, Head, Item, Removed);
+            exit when not Removed;
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (D, Item);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end loop;
+
+        Pool.Set_Loaded (D.Objects, Table, No_Node, No_Node);
+    end Unload_Table;
+
+    --  Finishes a table LoadTable loaded, as its frame ends: the table is
+    --  loaded and keeps its nodes (an Unload removes them), and LoadTable's
+    --  ParameterData (the frame's Arg0) is stored into its ParameterPath
+    --  (Arg1, when it names one), as ACPICA's AcpiExLoadTableOp does after
+    --  the load, or Load's True into its target. Data and Target (a
+    --  target's form, as an operator's operand is) are what is left to
+    --  store, once the frame is gone.
+    procedure Finish_Table (M : in out Machine; Data : out Value; Target : out Value)
+        with Pre  => Valid (M) and then M.Frame_Top > 0 and then M.Frames (M.Frame_Top).Table /= No_Object,
+             Post => Valid (M) and then M.Frame_Top = M.Frame_Top'Old
+    is
+        Top : constant Frame_Index := M.Frame_Top;
+    begin
+        Pool.Set_Loaded
+            (M.Data.Objects, M.Frames (Top).Table, M.Frames (Top).Scope, M.Slots (Top).Owned);
+        M.Slots (Top).Owned := No_Node;
+        Data := M.Slots (Top).Args (0);
+        M.Slots (Top).Args (0) := Uninitialized_Value;
+        Target := (if Is_Pooled (M.Slots (Top).Args (1)) then (Kind => No_Target, others => <>)
+                   else M.Slots (Top).Args (1));
+        pragma Assert (Valid (M));   --  proof step
+    end Finish_Table;
+
+    --  Returns from the top frame with Item. A table LoadTable loaded
+    --  yields True instead, once its ParameterData is stored; a store that
+    --  fails takes the table's nodes away again and fails the LoadTable.
+    procedure Return_From (M : in out Machine; Item : in out Value; Result : in out Status)
         with Pre => Valid (M), Post => Valid (M) and then Item = Uninitialized_Value
     is
         --  A method that returns nothing yields no value: using it is
         --  AE_AML_NO_RETURN_VALUE, as in ACPICA without interpreter slack.
-        Returned : Value := (if Item.Kind = Uninitialized then Missing_Value else Item);
+        Returned  : Value := (if Item.Kind = Uninitialized then Missing_Value else Item);
+        Data      : Value := Uninitialized_Value;
+        Target    : Value := (Kind => No_Target, others => <>);
+        Table     : Object_Index := No_Object;
     begin
         --  Returned holds the reference now.
         Item := Uninitialized_Value;
+
+        if M.Frame_Top > 0 and then M.Frames (M.Frame_Top).Table /= No_Object
+          and then M.Frames (M.Frame_Top).Pending_Base > 0
+        then
+            Table := M.Frames (M.Frame_Top).Table;
+            Finish_Table (M, Data, Target);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Drop (M.Data, Returned);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            Returned := Truth_Value (M.Data);
+        end if;
 
         --  Module-level code finishing has nowhere to send a value.
         if M.Frame_Top = 0 or else M.Frames (M.Frame_Top).Pending_Base = 0 then
@@ -2002,6 +2105,25 @@ package body AML.Core.Machine with SPARK_Mode is
         --  The frame and the invocation that started it are gone; the result
         --  goes straight to what was waiting for the invocation.
         Pop_Frame (M);
+
+        if Table /= No_Object and then Target.Kind in Name_Target | Local_Slot | Arg_Slot then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Store_To (M.Data, M.Slots, M.Frame_Top, Target, Data, Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+            if Result /= Ok then
+                Unload_Table (M.Data, Table);
+                Returned := Missing_Value;
+            end if;
+        end if;
+
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+        Drop (M.Data, Data);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
@@ -2016,7 +2138,7 @@ package body AML.Core.Machine with SPARK_Mode is
     end Return_From;
 
     --  Returns from a method that ends without a Return.
-    procedure Return_Nothing (M : in out Machine)
+    procedure Return_Nothing (M : in out Machine; Result : in out Status)
         with Pre => Valid (M), Post => Valid (M)
     is
         Nothing : Value := Uninitialized_Value;
@@ -2024,7 +2146,7 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Return_From (M, Nothing);
+        Return_From (M, Nothing, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Return_Nothing;
 
@@ -2833,7 +2955,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
         case Ending.Kind is
             when Body_Block =>
-                Return_Nothing (M);
+                Return_Nothing (M, Result);
 
             when While_Block =>
                 M.Position := Ending.Loop_Start;
@@ -2863,6 +2985,10 @@ package body AML.Core.Machine with SPARK_Mode is
         with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
                      and then M.Pending (M.Pending_Top).Kind = Operator,
              Post => Valid (M);
+
+    --  Reads a table for Load (below, with the other table routines).
+    procedure Stage_Table (D : in out Data_State; Source : Value; Load_Of : out Object_Index; Result : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     procedure Execute (M : in out Machine; Result : in out Status) is separate;
 
@@ -3229,7 +3355,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     Begin_Statement (M, Result);
                 end if;
             else
-                Return_Nothing (M);
+                Return_Nothing (M, Result);
             end if;
 
             --  Hosted test runs may route the failure through \_ERR.
@@ -3373,6 +3499,146 @@ package body AML.Core.Machine with SPARK_Mode is
               others => <>));
         D.Tables := Object;
     end Register_Table;
+
+    --  Reads a table for Load from Source, as ACPICA's AcpiExLoadOp does: a
+    --  SystemMemory region, or a Buffer; anything else is
+    --  AE_AML_OPERAND_TYPE. The header's length must cover a header
+    --  (AE_INVALID_TABLE_LENGTH) and lie within the source: a Buffer's
+    --  (AE_AML_BUFFER_LIMIT), or a region's (AE_AML_REGION_LIMIT, where
+    --  ACPICA would read past it). A table identical to one recorded is that
+    --  one (ACPICA's AcpiTbCheckDuplication): AE_ALREADY_EXISTS if loaded.
+    --  Otherwise the table is recorded, installed but not loaded. Load_Of
+    --  names the table to load.
+    procedure Stage_Table (D : in out Data_State; Source : Value; Load_Of : out Object_Index; Result : in out Status)
+    is
+        System_Memory : constant Byte := 0;
+        Space_Mask    : constant Word := 16#FF#;
+        Byte_Mask     : constant Word := 16#FF#;
+
+        Is_Region : constant Boolean := Source.Kind = Region_Kind and then Source.Object /= No_Object;
+        Header    : Text.Byte_String (1 .. Header_Bytes) := [others => 0];
+        Available : Word;
+        Length    : Natural;
+        Span      : Code_Span;
+        Done      : Boolean;
+        Datum     : Byte;
+        Table     : Object_Index;
+        Same      : Boolean;
+
+        --  The source's byte at Offset (below Available).
+        procedure Byte_At (Offset : Natural; Item : out Byte; Read : out Boolean) is
+            Word_Read : Word;
+        begin
+            Item := 0;
+            Read := False;
+
+            if Is_Region then
+                Read_Region
+                    (Byte (D.Objects.Records (Source.Object).A and Space_Mask),
+                     D.Objects.Records (Source.Object).B + Word (Offset), ACPI_FADT.Transactions.Byte_Access,
+                     Word_Read, Read);
+                Item := Byte (Word_Read and Byte_Mask);
+            elsif Is_Bytes (Source) and then Offset < Byte_Length (D, Source) then
+                Item := Byte_Of (D, Source, Offset);
+                Read := True;
+            end if;
+        end Byte_At;
+    begin
+        Load_Of := No_Object;
+
+        if Is_Region and then (D.Objects.Records (Source.Object).A and Space_Mask) = Word (System_Memory) then
+            Available := D.Objects.Records (Source.Object).C;
+        elsif Source.Kind = Buffer_Kind and then Is_Bytes (Source) then
+            Available := Word (Byte_Length (D, Source));
+        else
+            Result := AML_Operand_Type;
+            return;
+        end if;
+
+        if Available < Header_Bytes then
+            Result := Invalid_Table_Length;
+            return;
+        end if;
+
+        for I in Header'Range loop
+            Byte_At (I - 1, Header (I), Done);
+
+            if not Done then
+                Result := AML_Region_Limit;
+                return;
+            end if;
+        end loop;
+
+        Length := Natural (Header (Length_Offset + 1)) + Natural (Header (Length_Offset + 2)) * 16#100#
+            + Natural (Header (Length_Offset + 3)) * 16#1_0000#
+            + Natural'Min (Natural (Header (Length_Offset + 4)), 16#7F#) * 16#100_0000#;
+
+        if Length < Header_Bytes then
+            Result := Invalid_Table_Length;
+            return;
+        elsif Word (Length) > Available then
+            Result := (if Is_Region then AML_Region_Limit else AML_Buffer_Limit);
+            return;
+        end if;
+
+        Text.Reserve (D.Code, Length, Span, Done);
+
+        if not Done then
+            Result := No_Memory;
+            return;
+        end if;
+
+        for I in 0 .. Length - 1 loop
+            pragma Loop_Invariant (Data_Valid (D) and then Span.Last - Span.First + 1 = Length);
+            Byte_At (I, Datum, Done);
+
+            if not Done then
+                Text.Release_Top (D.Code, Span);
+                Result := AML_Region_Limit;
+                return;
+            end if;
+
+            D.Code.Data (Span.First + I) := Datum;
+        end loop;
+
+        --  The same table recorded before is that table.
+        Table := D.Tables;
+
+        for Step in 1 .. Object_Count loop
+            pragma Loop_Invariant (Data_Valid (D) and then Span.Last - Span.First + 1 = Length);
+            exit when Table = No_Object;
+            Same := D.Objects.Records (Table).C = Word (Length)
+                and then D.Objects.Records (Table).B in 1 .. Word (Code_Bytes - Length + 1)
+                and then (for all I in 0 .. Length - 1 =>
+                              D.Code.Data (Clamp (D.Objects.Records (Table).B, Code_Bytes - Length + 1) + I)
+                              = D.Code.Data (Span.First + I));
+
+            if Same then
+                Text.Release_Top (D.Code, Span);
+
+                if D.Objects.Records (Table).N1 /= No_Node then
+                    Result := Already_Exists;
+                else
+                    Load_Of := Table;
+                end if;
+
+                return;
+            end if;
+
+            Table := D.Objects.Records (Table).Target;
+        end loop;
+
+        Register_Table
+            (D, [D.Code.Data (Span.First), D.Code.Data (Span.First + 1), D.Code.Data (Span.First + 2),
+                 D.Code.Data (Span.First + 3)],
+             Span, No_Node, Result);
+
+        if Result = Ok then
+            Load_Of := D.Tables;
+        else
+            Text.Release_Top (D.Code, Span);
+        end if;
+    end Stage_Table;
 
     --  Copies a table, as long as its header says, into the code arena:
     --  Span holds at least the header.

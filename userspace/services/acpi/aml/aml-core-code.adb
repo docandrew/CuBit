@@ -43,6 +43,24 @@ package body AML.Core.Code with SPARK_Mode is
         Done := True;
     end Append;
 
+    procedure Reserve (Store : in out Code_Store; Length : Positive; Span : out Code_Span; Done : out Boolean) is
+    begin
+        Span := Empty_Span;
+        Done := Length <= Code_Bytes - Store.Top;
+
+        if Done then
+            Span := (First => Store.Top + 1, Last => Store.Top + Length);
+            Store.Top := Span.Last;
+        end if;
+    end Reserve;
+
+    procedure Release_Top (Store : in out Code_Store; Span : Code_Span) is
+    begin
+        if Span.Last = Store.Top and then Span.Last >= Span.First then
+            Store.Top := Span.First - 1;
+        end if;
+    end Release_Top;
+
     procedure Read_Opcode
         (Data        : Code_Arena;
          At_Position : Cursor;

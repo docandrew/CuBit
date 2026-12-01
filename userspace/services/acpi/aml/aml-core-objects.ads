@@ -186,6 +186,12 @@ package AML.Core.Objects with SPARK_Mode is
     procedure Set_Lock (P : in out Pool; Object : Object_Id; Depth, Origin : Word; Next : Object_Index)
         with Pre => Valid (P), Post => Valid (P);
 
+    --  A table's record, once loaded: the node it was loaded under (its
+    --  N1) and the newest node its code created, heading the chain an
+    --  Unload removes (its N2).
+    procedure Set_Loaded (P : in out Pool; Object : Object_Id; Under, Owned : Node_Index)
+        with Pre => Valid (P), Post => Valid (P);
+
     --  Drops the holder's reference, freeing the object (and dropping what
     --  its payload held) if it was the last. Item becomes Uninitialized, so
     --  a holder cannot give the same reference up twice.

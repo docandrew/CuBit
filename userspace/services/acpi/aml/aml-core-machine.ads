@@ -172,6 +172,7 @@ package AML.Core.Machine with SPARK_Mode is
         Temporary    : Boolean       := True;      --  a method call: its nodes go at return
         Block_Base   : Block_Index   := 0;
         Pending_Base : Pending_Index := 0;
+        Table        : Object_Index  := No_Object; --  a table LoadTable is loading: its record
     end record;
 
     --  Frame 0 is no frame: outside any method, a store's slots are its
