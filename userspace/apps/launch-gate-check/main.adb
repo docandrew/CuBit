@@ -33,9 +33,10 @@ with Interfaces; use Interfaces;
 
 with CuBit.Child_Exits;
 with CuBit.Control_Events;
-with CuBit.Grant_References;
-with CuBit.Kernel_Calls;
+with CuBit.Handles.Control;
 with CuBit.Handles.Debug;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
 with CuBit.Launch_Handles;
 with CuBit.Monotonic;
 with CuBit.Process_Events;
@@ -49,7 +50,7 @@ with CuBit.Handles.Startup;
 with CuBit.Kernel_ABI;
 with CuBit.Launch_Arguments;
 with CuBit.Launch_Grants;
-with CuBit.Memory_Grants;
+with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Startup_Tables;
 with Startup;
@@ -78,7 +79,8 @@ procedure Main is
    Request_Withheld_Code  : constant Unsigned_64 := 18;
    Withheld_Label_Bytes   : constant := 24;
    Answer_Ms : constant := 10_000;
-   Priority  : constant := 3;
+   --  The retired spawn request's second word (any value; it is refused).
+   Retired_Word : constant := 3;
 
    Passed : Boolean := True;
 
@@ -97,8 +99,13 @@ procedure Main is
      (To : Endpoint; Label : Unsigned_32; Name : String; Response : out Message; Answer : out MessageTag;
       Received : out IPC.Carried; Accepting : Boolean := False)
    is
-      Grant : CuBit.Memory_Grants.Grant_Reference;
-      Created, Revoked : Boolean;
+      package MO renames CuBit.Handles.Memory_Objects;
+      use type MO.ABI.Outcome;
+      Loan_Mem : MO.Memory := MO.No_Memory;
+      Wrap_Res : MO.ABI.Outcome;
+      Call_Res : IPC.Call_Result;
+      Ignore_B : Boolean;
+      pragma Unreferenced (Ignore_B);
    begin
       Name_Page := [others => 0];
       for I in Name'Range loop
@@ -107,25 +114,30 @@ procedure Main is
       Response := NULL_MESSAGE;
       Answer := (label => 0, others => <>);
       Received := (Kind => IPC.Absent);
-      CuBit.Memory_Grants.Create_Via_Capability (To, Name_Page'Address, 1, False, Grant, Created);
-      if not Created then
+      Wrap_Res := MO.Wrap_Owned
+        (MO.Own_Process, Name_Page'Address, 1, True, Loan_Mem, Grant => True);
+      if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Loan_Mem) then
          return;
       end if;
       if Label = Retired_Spawn_Label then
          Response.tag := (label => Label, length => Name'Length, protocol => 0, ipc => <>, reserved => 0);
-         Response.words := [CuBit.Grant_References.Encode (Grant), Priority, 0, 0];
+         Response.words := [1, Retired_Word, 0, 0];
       else
          Response.tag := (label => Label, length => LA.Launch_Request_Words,
                        protocol => 0, ipc => <>, reserved => 0);
-         Response.words := [CuBit.Grant_References.Encode (Grant), Name'Length, 0,
-                         CuBit.Launch_Grants.Request_Word (Priority, 0)];
+         Response.words := [1, Name'Length, 0,
+                         CuBit.Launch_Grants.Request_Word (0)];
       end if;
-      if Accepting then
-         Answer := IPC.Call_Accepting (To, Response, Deadline_After (Answer_Ms), Received);
-      else
-         Answer := capCall (To, Response, Deadline_After (Answer_Ms));
+      Call_Res := IPC.Call_With
+        (To, Response, Deadline_After (Answer_Ms),
+         [1 => IPC.Copied (MO.Copy (Loan_Mem, Read_Only))],
+         Capacity => (if Accepting then 1 else 0));
+      Answer := Call_Res.Tag;
+      if Accepting and then Call_Res.Received.Count > 0 then
+         Received := IPC.Carried_At (Call_Res.Received, 1);
       end if;
-      CuBit.Memory_Grants.Revoke (Grant, Revoked);
+      Wrap_Res := MO.Revoke (Loan_Mem);
+      Ignore_B := MO.Close (Loan_Mem);
    end Request;
 
    procedure Request
@@ -175,12 +187,13 @@ procedure Main is
       return (if HD.Outcome_Is (R, Debug_ABI.Done) then R.W1 else 0);
    end Threads_Seen;
 
-   --  The kernel's own control message (an Interrupt, which the child
-   --  ignores) from this process to Child_Word: 0 when the kernel took it.
+   --  The kernel's own control Call (an Interrupt, which the child ignores)
+   --  from this process to Child_Word: 0 when the kernel took it.
    function Kernel_Send_Control (Child_Word : Unsigned_64) return Unsigned_64 is
-     (CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Send_Control, Child_Word,
-         CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Interrupt)));
+     (CuBit.Handles.Control.Send_Control
+        (From_Word (Child_Word),
+         CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Interrupt),
+         CuBit.Handles.No_Process));
 
    --  The identity a Describe of Item names (an endpoint: its server).
    function Server_Of (Item : Endpoint) return Unsigned_64 is
@@ -240,50 +253,30 @@ procedure Main is
    end Withheld_Label;
 
    ---------------------------------------------------------------------------
-   --  Free handle places: saved replies to its own requests, until the
-   --  handle limit refuses one; then all answered (which frees them).
+   --  Free handle places: one notification plus wakers minted from it until
+   --  the handle limit refuses one; then all closed (which frees them).
    ---------------------------------------------------------------------------
-   Probe_Label : constant Unsigned_32 := 16#7E5A#;
-   Token : Unsigned_64 := 16#1A0_0000#;
-
    function Free_Places return Natural is
-      Saved : array (1 .. 16) of CuBit.Handles.Reply := [others => No_Reply];
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
+      Note : N.Waitable := N.No_Waitable;
+      Wakers : array (1 .. 16) of N.Waker := [others => N.No_Waker];
       Count : Natural := 0;
-      From : Process_ID;
-      Got : Message;
-      Found : Boolean;
       Ignore : Boolean;
-      Completion : aliased CompletionEntry;
+      pragma Unreferenced (Ignore);
    begin
-      for Attempt in Saved'Range loop
-         declare
-            Probe : Message := NULL_MESSAGE;
-         begin
-            Probe.tag.label := Probe_Label;
-            Token := Token + 1;
-            exit when not capSubmit (Self, Probe, Token);
-            Poll_Service_Request (From, Got, Found);
-            exit when not Found or else Got.tag.label /= Probe_Label;
-            declare
-               Result : constant IPC.Saved_Reply := IPC.Save_Reply;
-            begin
-               if not Result.Saved then
-                  --  Answer it now, so its completion is not lost.
-                  Ignore := CuBit.Messages.reply (From, NULL_MESSAGE) /= Unsigned_64'Last;
-                  exit;
-               end if;
-               Count := Count + 1;
-               Saved (Attempt) := Result.Handle;
-            end;
-         end;
+      if N.Create (N.Own_Process, Note) /= N.ABI.Ok then
+         return 0;
+      end if;
+      for Attempt in Wakers'Range loop
+         exit when N.Mint_Waker (Note, 1, Grant => False, Result => Wakers (Attempt)) /= N.ABI.Ok;
+         Count := Count + 1;
       end loop;
-      for S of Saved (1 .. Count) loop
-         Ignore := IPC.Answer (S, NULL_MESSAGE);
+      for W of Wakers (1 .. Count) loop
+         Ignore := N.Close (W);
       end loop;
-      while Poll_Completion (Completion'Address) /= 0 loop
-         null;
-      end loop;
-      return Count;
+      Ignore := N.Close (Note);
+      return Count + 1;
    end Free_Places;
 
    Response : Message;
@@ -432,6 +425,7 @@ procedure Main is
       Check (Outcome = LH.Never_Debuggable, "procmgr itself is never debuggable");
    end Check_Session_Debug;
 begin
+   CuBit.Console_Route.Route_To (Startup.Logstore);
    debugPrint ("launch-gate: starting" & ASCII.LF);
    Before := Free_Places;
 

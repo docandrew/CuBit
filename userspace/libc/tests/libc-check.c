@@ -45,6 +45,89 @@ static void check(int ok, const char *name)
 	if (!ok) failures++;
 }
 
+/* Address space reserved without memory, then committed and decommitted in
+ * place, and trimmed at both ends: how Ladybird's LibGC reserves its heap
+ * region (Core::System::reserve_address_space, commit_memory,
+ * decommit_memory, release_address_space), on a small scale. */
+static void reservation_checks(void)
+{
+	const size_t mib = 1 << 20, span = 64 * mib, aligned = 32 * mib;
+	char *base = mmap(0, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	check(base != MAP_FAILED, "mmap NORESERVE reserves address space");
+	if (base == MAP_FAILED) return;
+	char *region = (char *)(((unsigned long)base + aligned - 1) & ~(unsigned long)(aligned - 1));
+	char *chunk = region + 4 * mib;
+	check(mmap(chunk, 2 * mib, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == chunk,
+	      "MAP_FIXED commits inside a reservation");
+	check(chunk[0] == 0 && chunk[2 * mib - 1] == 0, "committed pages are zero");
+	memset(chunk, 0x6c, 2 * mib);
+	check(mmap(chunk, 2 * mib, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == chunk,
+	      "MAP_FIXED PROT_NONE decommits");
+	check(mmap(chunk, 2 * mib, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == chunk
+	      && chunk[0] == 0 && chunk[mib] == 0, "a recommitted range is fresh zero pages");
+	chunk[0] = 1;
+	chunk[mib] = 2;
+	check(mmap(chunk + mib, mib, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == chunk + mib
+	      && chunk[0] == 1 && chunk[mib] == 0, "MAP_FIXED over committed pages replaces only its range");
+	size_t head = (size_t)(region - base), tail = span - head - aligned;
+	check((head == 0 || munmap(base, head) == 0) && (tail == 0 || munmap(region + aligned, tail) == 0),
+	      "munmap trims the head and tail of a reservation");
+	check(chunk[0] == 1, "the kept middle survives the trim");
+	check(munmap(chunk, mib) == 0, "munmap of committed pages inside a reservation");
+	check(munmap(base + 1, 4096) == -1 && errno == EINVAL, "munmap of an unaligned range is refused");
+	/* The kernel places every region: MAP_FIXED never maps at an address
+	 * this process has not reserved (Linux would map over .bss). */
+	static char outside[2 * 4096];
+	char *unowned = (char *)(((unsigned long)outside + 4095) & ~4095ul);
+	check(mmap(unowned, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED,
+	      "MAP_FIXED outside a reservation is refused");
+	check(munmap(base, span) == 0, "the whole reservation is released");
+	/* Opened in place with mprotect instead (SpiderMonkey's and V8's
+	 * pattern): pages committed before keep their bytes, the rest are zero. */
+	char *opened = mmap(0, mib, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	check(opened != MAP_FAILED
+	      && mmap(opened + 4096, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == opened + 4096,
+	      "a second reservation, one page committed");
+	if (opened == MAP_FAILED) return;
+	opened[4096] = 9;
+	check(mprotect(opened, mib, PROT_READ | PROT_WRITE) == 0 && opened[4096] == 9 && opened[0] == 0 && opened[mib - 1] == 0,
+	      "mprotect opens a reservation in place");
+	check(munmap(opened, mib) == 0, "the second reservation is released");
+}
+
+/* Ladybird's real sizes (MEM-007): LibGC reserves 64 GiB to trim it to a
+ * 32 GiB-aligned 32 GiB heap, and LibJS reserves a 4 TiB + 32 GiB
+ * ArrayBuffer cage. Both are far over the former 2 GiB region limit,
+ * which libc once mirrored and refused itself with ENOMEM before the
+ * kernel was asked (BUG-009). Neither commits anything; the pages at the
+ * far end of each are committed, written and given back. */
+static void large_reservation_checks(void)
+{
+	const size_t gib = (size_t)1 << 30, tib = (size_t)1 << 40, page = 4096;
+	const size_t twice = 64 * gib, heap_bytes = 32 * gib, cage_bytes = 4 * tib + 32 * gib;
+	char *twice_base = mmap(0, twice, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	check(twice_base != MAP_FAILED, "mmap NORESERVE reserves 64 GiB (more than 2 GiB reaches the kernel)");
+	if (twice_base != MAP_FAILED) {
+		char *heap = (char *)(((unsigned long)twice_base + heap_bytes - 1) & ~(unsigned long)(heap_bytes - 1));
+		size_t head = (size_t)(heap - twice_base), tail = twice - head - heap_bytes;
+		check((head == 0 || munmap(twice_base, head) == 0) && (tail == 0 || munmap(heap + heap_bytes, tail) == 0),
+		      "the 64 GiB reservation trims to a 32 GiB-aligned 32 GiB");
+		char *last = heap + heap_bytes - page;
+		int committed = mmap(last, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == last;
+		check(committed && last[0] == 0, "a page at the far end of the 32 GiB heap commits");
+		if (committed) last[page - 1] = 7;
+		check(munmap(heap, heap_bytes) == 0, "the 32 GiB heap is released");
+	}
+	char *cage = mmap(0, cage_bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	check(cage != MAP_FAILED, "mmap NORESERVE reserves a 4 TiB + 32 GiB cage");
+	if (cage != MAP_FAILED) {
+		char *far = cage + cage_bytes - page;
+		int committed = mmap(far, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == far;
+		check(committed && far[0] == 0, "a page at the far end of the cage commits");
+		check(munmap(cage, cage_bytes) == 0, "the cage is released");
+	}
+}
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static long counter;
@@ -64,6 +147,34 @@ static void *worker(void *arg)
 		pthread_mutex_unlock(&lock);
 	}
 	return (void *)(per_thread == id * 10 ? id : -1);
+}
+
+/* musl marks an owner-tracked mutex not recoverable with 0x3fffffff in its
+ * lock word's owner bits, so no thread may have that id: a recursive mutex
+ * the main thread holds must be busy to another thread (EBUSY), not
+ * ENOTRECOVERABLE. Ladybird's AK::Mutex is recursive. */
+static pthread_mutex_t held;
+
+static void *try_held(void *arg)
+{
+	(void)arg;
+	return (void *)(long)pthread_mutex_trylock(&held);
+}
+
+static void owner_mutex_checks(void)
+{
+	pthread_mutexattr_t attributes;
+	pthread_t other;
+	void *result = 0;
+	pthread_mutexattr_init(&attributes);
+	pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
+	pthread_mutex_init(&held, &attributes);
+	pthread_mutex_lock(&held);
+	int ran = pthread_create(&other, 0, try_held, 0) == 0 && pthread_join(other, &result) == 0;
+	pthread_mutex_unlock(&held);
+	pthread_mutex_destroy(&held);
+	pthread_mutexattr_destroy(&attributes);
+	check(ran && (long)result == EBUSY, "a recursive mutex the main thread holds is busy to another thread");
 }
 
 static int cmp(const void *a, const void *b)
@@ -131,6 +242,9 @@ int main(void)
 		((volatile char *)guard)[4096] = 42;
 		check(munmap(guard, 8192) == 0, "release mixed guard and data pages");
 	}
+	reservation_checks();
+	large_reservation_checks();
+	owner_mutex_checks();
 	for (int round = 0; round < 128; round++) {
 		unsigned char *p = mmap(0, 1 << 20, PROT_READ | PROT_WRITE,
 		                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -138,10 +252,11 @@ int main(void)
 		if (p == MAP_FAILED) return 1;
 		check(p[0] == 0 && p[(1 << 20) - 1] == 0, "owned mmap zero fill");
 		memset(p, 0x5a, 1 << 20);
-		check(munmap(p, 4096) == -1 && errno == EINVAL,
-		      "partial munmap rejected");
-		check(p[0] == 0x5a && p[(1 << 20) - 1] == 0x5a,
-		      "rejected unmap preserves contents");
+		/* As on Linux, part of a mapping can be unmapped; the rest
+		 * keeps its contents. */
+		check(munmap(p, 4096) == 0, "partial munmap returns its pages");
+		check(p[4096] == 0x5a && p[(1 << 20) - 1] == 0x5a,
+		      "partial munmap keeps the rest");
 		check(munmap(p, 1 << 20) == 0, "whole munmap releases allocation");
 		check(munmap(p, 1 << 20) == -1 && errno == EINVAL,
 		      "duplicate munmap rejected");

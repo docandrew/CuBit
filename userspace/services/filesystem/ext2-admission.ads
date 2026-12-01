@@ -27,7 +27,7 @@ private package Ext2.Admission is
      (fs         : out Filesystem;
       endpoint   : CuBit.Handles.Endpoint;
       volume     : Unsigned_64;
-      grant      : CuBit.Memory_Grants.Grant_Reference;
+      loan       : CuBit.Memory_Loans.Buffer;
       grantBuf   : System.Address;
       grantBytes : Unsigned_32;
       window     : Volume_Window;

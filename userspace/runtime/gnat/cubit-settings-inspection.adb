@@ -3,10 +3,9 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Config_Protocol;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Settings.Transport;
 
@@ -71,14 +70,11 @@ package body CuBit.Settings.Inspection is
       Value : out CuBit.Config_Inspection.Text; Result : out CuBit.Config_Inspection.Status)
    is
       use CuBit.Config_Inspection;
+      package Loans renames CuBit.Memory_Loans;
       Page_Bytes : constant := 4096;
-      --  Each call lends its own page: no pointer into a shared buffer.
-      Buffer : aliased String (1 .. Page_Bytes) := [others => ASCII.NUL]
-        with Alignment => Page_Bytes;
       Service : constant CuBit.Handles.Endpoint := CuBit.Handles.Services.Config.Handle (Through.Service);
-      Reference : CuBit.Memory_Grants.Grant_Reference;
-      Created, Retired : Boolean;
-      Ignore : Unsigned_64;
+      Buf : Loans.Buffer := Loans.Empty_Buffer;
+      Created : Boolean := False;
       Msg : Message := NULL_MESSAGE;
    begin
       Value := (others => <>);
@@ -90,17 +86,23 @@ package body CuBit.Settings.Inspection is
                   protocol => 0, ipc => <>, reserved => 0);
       Msg.words (3) := Unsigned_64 (Context);
       if Op /= Probe then
-         CuBit.Memory_Grants.Create_Via_Capability (Service, Buffer'Address, 1, True, Reference, Created);
+         Loans.Create_Mapped (1, Buf, Created);
          if not Created then
             Result := Unavailable;
             return;
          end if;
-         Buffer (1 .. Key'Length) := Key;
-         Msg.words (0) := Reference.slot;
-         Msg.words (1) := Reference.generation;
+         declare
+            Buffer : String (1 .. Page_Bytes) with Import, Address => Buf.Base;
+         begin
+            Buffer (1 .. Key'Length) := Key;
+         end;
+         Msg.words (0) := 0;
+         Msg.words (1) := 0;
          Msg.words (2) := Unsigned_64 (Key'Length);
+         Msg.tag := Loans.Call_Lending (Service, Msg, Buf, Writable => True);
+      else
+         Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
       end if;
-      Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
       Result := Unavailable;
       for Candidate in Status loop
          if Msg.tag.label = Status'Enum_Rep (Candidate) then
@@ -111,23 +113,16 @@ package body CuBit.Settings.Inspection is
          if Msg.tag.length /= 1 or else Msg.words (0) > Maximum_Text then
             Result := Invalid_Request;
          else
-            Value.Length := Natural (Msg.words (0));
-            Value.Data (1 .. Value.Length) := Buffer (1 .. Value.Length);
+            declare
+               Buffer : String (1 .. Page_Bytes) with Import, Address => Buf.Base;
+            begin
+               Value.Length := Natural (Msg.words (0));
+               Value.Data (1 .. Value.Length) := Buffer (1 .. Value.Length);
+            end;
          end if;
       end if;
       if Op /= Probe then
-         CuBit.Memory_Grants.Revoke (Reference, Retired);
-         --  Accepted revocation alone is not permission to reuse stack pages.
-         --  Config releases before replying, so this normally needs one query.
-         --  Never unwind this frame while another process can still access it.
-         while not CuBit.Memory_Grants.Retirement_Confirmed (Reference) loop
-            Ignore := CuBit.Waits.Sleep_For (1);
-            CuBit.Memory_Grants.Revoke (Reference, Retired);
-         end loop;
-         if not Retired then
-            Result := Unavailable;
-            Value := (others => <>);
-         end if;
+         Loans.Close (Buf);
       end if;
    end Inspect;
 

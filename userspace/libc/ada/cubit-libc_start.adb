@@ -128,10 +128,12 @@ package body CuBit.Libc_Start is
    --  (userspace/runtime/start/cubit_start.S).
    Block_Length : Unsigned_64
    with Import, Convention => C, External_Name => "__cubit_launch_block_length";
+   Mapped_Address : Unsigned_64
+   with Import, Convention => C, External_Name => "__cubit_launch_block_address";
 
    procedure Start (Initial_Stack, Launch_Length : Unsigned_64) is
       Mapped : constant Block (1 .. Maximum_Block_Bytes)
-      with Import, Address => To_Address (Block_Address);
+      with Import, Address => To_Address (Integer_Address (Mapped_Address));
       Length : constant Present_Length :=
         (if Launch_Length in Header_Bytes .. Maximum_Block_Bytes
            and then Validate (Mapped (1 .. Natural (Launch_Length))) = Valid

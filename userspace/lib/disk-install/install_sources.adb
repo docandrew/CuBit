@@ -4,9 +4,8 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with Storehouse;
 with Storehouse.Hashing;
@@ -21,10 +20,10 @@ package body Install_Sources is
    --  The loan: path names, directory pages and file chunks pass through
    --  it. Its size bounds one Read request.
    Loan_Pages : constant := 16;
-   Loan_Bytes : constant := Loan_Pages * CuBit.Memory_Grants.PAGE_SIZE;
+   Loan_Bytes : constant := Loan_Pages * CuBit.Memory_Loans.Page_Bytes;
 
    Filesystem_Endpoint : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-   Loan : CuBit.Memory_Grants.Grant_Reference;
+   Loan : CuBit.Memory_Loans.Buffer;
    Buffer : System.Address := System.Null_Address;
    Ready_State : Boolean := False;
 
@@ -76,6 +75,22 @@ package body Install_Sources is
       return True;
    end Call;
 
+   function Call_Lending (Request : in out Message; Path : String; Writable : Boolean) return Boolean is
+      Reply : MessageTag;
+   begin
+      Reply := CuBit.Memory_Loans.Call_Lending
+        (Filesystem_Endpoint, Request, Loan, Writable => Writable,
+         Deadline => Deadline_After (Request_Deadline_Ms));
+      if Reply.label = REPLY_TIMEOUT then
+         Fail (Source_Timed_Out, Path);
+         return False;
+      elsif Request.tag.label /= REPLY_OK then
+         Fail (Refused, Path);
+         return False;
+      end if;
+      return True;
+   end Call_Lending;
+
    procedure Put_Path (Path : String) is
       Bytes : String (1 .. Path'Length) with Import, Address => Buffer;
    begin
@@ -83,16 +98,12 @@ package body Install_Sources is
    end Put_Path;
 
    procedure Initialize (Filesystem : CuBit.Handles.Endpoint; Ready : out Boolean) is
-      Raw : Unsigned_64;
    begin
       if not Ready_State then
          Filesystem_Endpoint := Filesystem;
-         Raw := syscall (SYSCALL_SBRK, (Loan_Pages + 1) * CuBit.Memory_Grants.PAGE_SIZE);
-         if Raw /= 0 and then Raw /= Unsigned_64'Last then
-            Buffer := To_Address (Integer_Address
-              ((Raw + CuBit.Memory_Grants.PAGE_SIZE - 1) and not (CuBit.Memory_Grants.PAGE_SIZE - 1)));
-            CuBit.Memory_Grants.Create_Via_Capability
-              (Filesystem_Endpoint, Buffer, Loan_Pages, True, Loan, Ready_State);
+         CuBit.Memory_Loans.Create_Mapped (Loan_Pages, Loan, Ready_State);
+         if Ready_State then
+            Buffer := Loan.Base;
          end if;
       end if;
       Ready := Ready_State;
@@ -173,8 +184,8 @@ package body Install_Sources is
          return False;
       end if;
       Put_Path (Path);
-      Request := Open_Request (Loan, Path'Length);
-      if not Call (Request, Path) then
+      Request := Open_Request (Path'Length);
+      if not Call_Lending (Request, Path, Writable => False) then
          return False;
       end if;
       Handle := File_Handle (Request.words (0));
@@ -219,8 +230,8 @@ package body Install_Sources is
          declare
             Chunk : String (1 .. Loan_Bytes) with Import, Address => Buffer;
          begin
-            Request := Read_At_Request (Handle, Loan, Loan_Bytes, Unsigned_64 (Index_Length));
-            if not Call (Request, Path) then
+            Request := Read_At_Request (Handle, Loan_Bytes, Unsigned_64 (Index_Length));
+            if not Call_Lending (Request, Path, Writable => True) then
                Close (Handle, Path);
                return (if Failed_Why = Source_Timed_Out then Timed_Out else Unreadable);
             end if;
@@ -612,8 +623,10 @@ package body Install_Sources is
                Path : constant String := Source_Path (Item);
             begin
                Put_Path (Path);
-               Request := Open_Request (Loan, Path'Length);
-               if Path'Length > MAXIMUM_PATH_BYTES or else not Call (Request, Path) then
+               Request := Open_Request (Path'Length);
+               if Path'Length > MAXIMUM_PATH_BYTES
+                 or else not Call_Lending (Request, Path, Writable => False)
+               then
                   return;
                end if;
             end;
@@ -627,9 +640,9 @@ package body Install_Sources is
                Want : constant Natural := Natural'Min (Data'Length - Done, Loan_Bytes);
                Chunk : Disk_Layout.Bytes (1 .. Want) with Import, Address => Buffer;
             begin
-               Request := Read_At_Request (Open_Handle, Loan, Unsigned_64 (Want),
+               Request := Read_At_Request (Open_Handle, Unsigned_64 (Want),
                                            Offset + Unsigned_64 (Done));
-               if not Call (Request, Source_Path (Item)) then
+               if not Call_Lending (Request, Source_Path (Item), Writable => True) then
                   return;
                elsif Request.words (0) /= Unsigned_64 (Want) then
                   Fail (Short, Source_Path (Item));   --  the file changed under the install

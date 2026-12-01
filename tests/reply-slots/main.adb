@@ -96,6 +96,9 @@ begin
       Check (IPC_Labels.Is_Kernel_Reply (IPC_Labels.REPLY_ENDED), "REPLY_ENDED is a kernel-only label");
       Check (IPC_Labels.REPLY_ENDED /= IPC_Labels.REPLY_TIMEOUT, "an end is not a timeout");
       Check (not IPC_Labels.Is_Kernel_Reply (0), "a server may answer label 0, never read as an end");
+      Check (IPC_Labels.Is_Kernel_Reply (IPC_Labels.REPLY_REVOKED)
+             and then IPC_Labels.REPLY_REVOKED not in IPC_Labels.REPLY_ENDED | IPC_Labels.REPLY_TIMEOUT,
+             "REPLY_REVOKED is a kernel-only label of its own");
    end Labels;
 
    if Failures = 0 then

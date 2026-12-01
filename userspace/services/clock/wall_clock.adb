@@ -3,7 +3,8 @@ with CuBit.Settings;
 with CuBit.Settings.Readable;
 with Startup;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.System_Facts;
+with CuBit.Handles.Devices;
+with System_Publications;
 with Civil_Time;
 with Time_Zones;
 with Time_Zone_Rules;
@@ -135,8 +136,8 @@ package body Wall_Clock is
       if Current and then Unsigned_64 (UTC_MS) > Now then
          Offset := Unsigned_64 (UTC_MS) - Now;
          if Offset /= Last_Published then
-            if CuBit.System_Facts.Publish
-                 (CuBit.System_Facts.SP.Wall_Clock_Offset, Offset)
+            if CuBit.Handles.Devices.Publish
+                 (Startup.Registration, System_Publications.Wall_Clock_Offset, Offset)
             then
                Last_Published := Offset;
             end if;

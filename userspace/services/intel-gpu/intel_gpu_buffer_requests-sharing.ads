@@ -55,6 +55,8 @@ package Intel_GPU_Buffer_Requests.Sharing is
       Mapping : Mapping_ID; Accepted : out Boolean;
       State : out Intel_GPU_Buffer_Views.View_State);
    -- Trusted dispatcher lifecycle hooks, never application-supplied IDs.
+   function View_Derivation (Table : Mapping_Table; Mapping : Mapping_ID)
+      return CuBit.Handles.Derivation;
    procedure Reject_Delivery (Object : in out Service; Table : in out Mapping_Table; Mapping : Mapping_ID);
    -- Close admission first so no subsequent request resolves this session.
    -- This hook drains its grants; it does not edit the admission controller.

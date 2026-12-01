@@ -9,6 +9,7 @@
 with Ada.Text_IO; use Ada.Text_IO;
 with Ada.Command_Line;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Timelines; use CuBit.UI.Timelines;
 with CuBit.UI.Instrument;
@@ -31,19 +32,19 @@ procedure Timelines_Tests is
    S : Strip;
    Position : Permille;
    Inside : Boolean;
-   KEY_J : constant := 16#24#;
-   KEY_PERIOD : constant := 16#34#;
+   J_Code : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.J);
+   Period_Code : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Period);
    function Has (Col : Color) return Boolean is (for some X of Buffer.all => X = Col);
 begin
    Set_Title (S, "REPLAY", "coming");
    Set_Notice (S, "Not recorded yet.", "J K L");
    S.Lanes (1) := Lane_Of ("main");
    S.Lane_Total := 1;
-   Check (Scrub_Of (S, KEY_J) = No_Scrub, "a disabled strip takes no scrubbing");
+   Check (Scrub_Of (S, J_Code) = No_Scrub, "a disabled strip takes no scrubbing");
    Position_At (S, Area, 600, Position, Inside);
    Check (not Inside and then Position = Permille'Last, "nor clicks; its playhead is at the end");
    S.Enabled := True;
-   Check (Scrub_Of (S, KEY_J) = Reverse_Play and then Scrub_Of (S, KEY_PERIOD) = Step_Forward, "J and . scrub");
+   Check (Scrub_Of (S, J_Code) = Reverse_Play and then Scrub_Of (S, Period_Code) = Step_Forward, "J and . scrub");
    Position_At (S, Area, LABEL_WIDTH, Position, Inside);
    Check (Inside and then Position = 0, "the track starts after the labels");
    S.Markers (1) := (Lane => 1, At_Position => 500, Kind => Fault_Mark);

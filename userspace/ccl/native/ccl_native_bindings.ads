@@ -29,10 +29,17 @@ package CCL_Native_Bindings is
    function Installer        return CuBit.Handles.Endpoint;   --  "installer"
    --  llm.svc: (llm.ask ...) and its exchanges (CuBit.Llm_Protocol).
    function Llm              return CuBit.Handles.Endpoint;   --  "llm"
+   --  tls.svc: (net.fetch ...) (CuBit.TLS_Protocol); the hosts it may
+   --  reach are the program's TLS scope.
+   function Tls              return CuBit.Handles.Endpoint;   --  "tls"
    --  secrets.svc: (secrets.set ...) and friends (CuBit.Secrets_Protocol).
    function Secrets          return CuBit.Handles.Endpoint;   --  "secrets"
    --  power.svc, as a requester's badge (CuBit.Power_Requests): machine.*.
    function Power            return CuBit.Handles.Endpoint;   --  "power"
+   --  power.svc's power sources, read only (CuBit.Power_Sources): power.*.
+   function Power_Sources    return CuBit.Handles.Endpoint;   --  "power-sources"
+   --  devmgr's renderer report, read only (CuBit.Graphics_Report): graphics.*.
+   function Graphics_Observer return CuBit.Handles.Endpoint;  --  "graphics-observer"
    --  procmgr's badge "debug-observe for the user session" (DBG-001,
    --  CuBit.Launch_Handles): debug.attach.
    function Debug_Session    return CuBit.Handles.Endpoint;   --  "debug-session"

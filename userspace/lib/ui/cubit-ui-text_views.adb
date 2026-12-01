@@ -1,15 +1,7 @@
 package body CuBit.UI.Text_Views is
+   package Keys renames CuBit.Keys;
    package M renames CuBit.UI_Metrics;
    package BD renames Box_Distribution;
-
-   --  Set-1 make codes the view acts on.
-   Scan_A : constant := 16#1E#;
-   Scan_Home : constant := 16#47#;
-   Scan_Up : constant := 16#48#;
-   Scan_Page_Up : constant := 16#49#;
-   Scan_End : constant := 16#4F#;
-   Scan_Down : constant := 16#50#;
-   Scan_Page_Down : constant := 16#51#;
 
    function Grid_Width (Columns : Positive) return Natural is
      (Columns * M.Mono_Advance + 2 * Multiline_Text_Left + Scroll_Bar_Width);
@@ -131,9 +123,11 @@ package body CuBit.UI.Text_Views is
    end Reveal;
 
    procedure Key
-     (V : in out View; Text : String; Box : Rect; Scan_Code : Natural; Shift, Ctrl : Boolean;
+     (V : in out View; Text : String; Box : Rect; Pressed : CuBit.Keys.Key; Shift, Ctrl : Boolean;
       Handled : out Boolean)
    is
+      use type Keys.Key;
+      K : constant Keys.Key := Pressed;
       Page : constant Integer := Visible_Lines (Box);
       Lines : constant Positive := Line_Count (Text);
       procedure Move_Cursor (By_Lines : Integer) is
@@ -145,29 +139,29 @@ package body CuBit.UI.Text_Views is
       end Move_Cursor;
    begin
       Handled := True;
-      if Ctrl and then Scan_Code = Scan_A then
+      if Ctrl and then K = Keys.A then
          V.Anchor := 1;
          V.Cursor := Text'Length + 1;
          return;
       end if;
       if Shift then
-         case Scan_Code is
-            when Scan_Up => Move_Cursor (-1);
-            when Scan_Down => Move_Cursor (1);
-            when Scan_Page_Up => Move_Cursor (-Page);
-            when Scan_Page_Down => Move_Cursor (Page);
-            when Scan_Home => V.Cursor := 1; Reveal (V, Text, Box);
-            when Scan_End => V.Cursor := Text'Length + 1; Reveal (V, Text, Box);
+         case K is
+            when Keys.Up => Move_Cursor (-1);
+            when Keys.Down => Move_Cursor (1);
+            when Keys.Page_Up => Move_Cursor (-Page);
+            when Keys.Page_Down => Move_Cursor (Page);
+            when Keys.Home => V.Cursor := 1; Reveal (V, Text, Box);
+            when Keys.End_Key => V.Cursor := Text'Length + 1; Reveal (V, Text, Box);
             when others => Handled := False;
          end case;
       else
-         case Scan_Code is
-            when Scan_Up => Scroll (V, Text, Box, -1);
-            when Scan_Down => Scroll (V, Text, Box, 1);
-            when Scan_Page_Up => Scroll (V, Text, Box, -Page);
-            when Scan_Page_Down => Scroll (V, Text, Box, Page);
-            when Scan_Home => Scroll (V, Text, Box, -Lines);
-            when Scan_End => Scroll (V, Text, Box, Lines);
+         case K is
+            when Keys.Up => Scroll (V, Text, Box, -1);
+            when Keys.Down => Scroll (V, Text, Box, 1);
+            when Keys.Page_Up => Scroll (V, Text, Box, -Page);
+            when Keys.Page_Down => Scroll (V, Text, Box, Page);
+            when Keys.Home => Scroll (V, Text, Box, -Lines);
+            when Keys.End_Key => Scroll (V, Text, Box, Lines);
             when others => Handled := False;
          end case;
       end if;

@@ -1,13 +1,16 @@
 pragma Ada_2022;
 package body CuBit.Startup_State
-  with SPARK_Mode, Refined_State => (Loaded_Table => (Value, Loaded_Flag))
+  with SPARK_Mode,
+       Refined_State => (Loaded_Table => (Value, Loaded_Flag, Self_Recv_Word, Self_Process_Word))
 is
    --  Always a valid, complete table: Empty_Table until Load succeeds.
    subtype Loadable_Table is Table
      with Dynamic_Predicate => Valid_Table (Loadable_Table) and then Complete (Loadable_Table);
 
-   Value       : Loadable_Table := Empty_Table;
-   Loaded_Flag : Boolean := False;
+   Value             : Loadable_Table := Empty_Table;
+   Loaded_Flag       : Boolean := False;
+   Self_Recv_Word    : Unsigned_64 := No_Handle;
+   Self_Process_Word : Unsigned_64 := No_Handle;
 
    function Is_Loaded return Boolean is (Loaded_Flag)
    with Refined_Global => Loaded_Flag;
@@ -15,8 +18,14 @@ is
    function Current return Table is (Value)
    with Refined_Global => Value;
 
+   function Self_Recv return Unsigned_64 is (Self_Recv_Word)
+   with Refined_Global => Self_Recv_Word;
+
+   function Self_Process return Unsigned_64 is (Self_Process_Word)
+   with Refined_Global => Self_Process_Word;
+
    procedure Load (Raw : Bytes; Outcome : out Load_Result)
-   with Refined_Global => (In_Out => (Value, Loaded_Flag))
+   with Refined_Global => (In_Out => (Value, Loaded_Flag, Self_Recv_Word, Self_Process_Word))
    is
       Candidate : Table;
       Decoding : Decode_Result;
@@ -33,6 +42,8 @@ is
       else
          Value := Candidate;
          Loaded_Flag := True;
+         Self_Recv_Word := Granted (Self_Recv_Text, Endpoint_Recv);
+         Self_Process_Word := Granted (Self_Process_Text, Process);
          Outcome := Loaded;
       end if;
    end Load;

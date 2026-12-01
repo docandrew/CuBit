@@ -331,7 +331,7 @@ package body Native_GPU_Queue is
    No_Armed_Entry : constant Natural := 0;
    Armed_Entry : Natural := No_Armed_Entry;
 
-   function Arm_Idle_Wake (Token : Unsigned_64) return Wake_Arm is
+   function Arm_Idle_Wake return Wake_Arm is
       Open_Count : Natural := 0;
       Found : Queue_Index := Queue_Index'First;
       Line : GQ.Status_Line;
@@ -369,7 +369,7 @@ package body Native_GPU_Queue is
          if Exchange (State.Waiter'Address, 1, Sequentially_Consistent) /= 0 then
             return Unavailable;
          end if;
-         Sessions.Arm_Wake (State.Session, Render, State.Last (Render), Token, Accepted);
+         Sessions.Arm_Wake (State.Session, Render, State.Last (Render), Accepted);
          if not Accepted then
             Store (State.Waiter'Address, 0, Sequentially_Consistent);
             return Unavailable;
@@ -422,21 +422,28 @@ package body Native_GPU_Queue is
       return (if Sent then 1 else 0);
    end Boost_Policy;
 
-   function Collect_Wake (Receipt : System.Address) return Unsigned_32 is
-      Item : constant CuBit.Messages.CompletionEntry with Import, Address => Receipt;
-      Consumed : Boolean;
-      Result : GQ.Wake_Result;
+   function Collect_Wake return Unsigned_32 is
+      Render : constant GQ.Context_Index := 0;
+      Line : GQ.Status_Line;
+      Read : Boolean;
+      Completed : GQ.Timeline_Value;
    begin
-      if Armed_Entry = No_Armed_Entry or else System."=" (Receipt, System.Null_Address) then
+      if Armed_Entry = No_Armed_Entry then
          return 0;
       end if;
       declare
          State : Queue_State renames Queues (Armed_Entry);
       begin
-         Sessions.Complete_Wake (State.Session, Item, Consumed, Result);
-         if not Consumed then
+         Reap_All (State);
+         Completed := State.Reaped (Render);
+         Sessions.Read_Status (State.Session, Render, Line, Read);
+         if Read and then GQ.Timeline_Value (Line.Completed) > Completed then
+            Completed := GQ.Timeline_Value (Line.Completed);
+         end if;
+         if not Boolean (State.Failed) and then State.Last (Render) > Completed then
             return 0;
          end if;
+         Sessions.Clear_Wake (State.Session);
          Armed_Entry := No_Armed_Entry;
          Store (State.Waiter'Address, 0, Sequentially_Consistent);
          return 1;

@@ -15,7 +15,6 @@ package body CuBit.Channel_Servers is
    package CC renames CuBit.Channel_Contracts;
    package CP renames CuBit.Channel_Protocol;
    use type CC.Channel_Kind;
-   use type CuBit.Channel_Bells.Watch_Result;
    use type Admission.Admission;
    use type System.Address;
 
@@ -197,6 +196,8 @@ package body CuBit.Channel_Servers is
       end if;
    end Find_Free;
 
+   procedure Sweep_Dead (S : Server);
+
    procedure Handle_Open
      (S : in out Server; From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
       Is_Open : out Boolean; Reply : out CuBit.Messages.Message;
@@ -209,7 +210,6 @@ package body CuBit.Channel_Servers is
       O : Offer_Index;
       Free : Natural;
       Admitted : Admission.Admission;
-      Watched : CuBit.Channel_Bells.Watch_Result;
       use type CuBit.Channels.Side;
    begin
       Opened := False;
@@ -239,6 +239,10 @@ package body CuBit.Channel_Servers is
       end if;
       Find_Free (S, Free);
       if Free = 0 then
+         Sweep_Dead (S);
+         Find_Free (S, Free);
+      end if;
+      if Free = 0 then
          Count (S.Counts.Exhausted);
          Reply := CuBit.Channels.Refusal_Reply (CP.Limit_Reached);
          return;
@@ -247,6 +251,10 @@ package body CuBit.Channel_Servers is
          Limits : Admission.State (S.Size) with Import, Address => S.Limits_At;
       begin
          Admission.Admit (Limits, O, Client_Word (From), Admitted);
+         if Admitted /= Admission.Admitted then
+            Sweep_Dead (S);
+            Admission.Admit (Limits, O, Client_Word (From), Admitted);
+         end if;
          if Admitted /= Admission.Admitted then
             Count (S.Counts.Limit);
             Reply := CuBit.Channels.Refusal_Reply (CP.Limit_Reached);
@@ -263,8 +271,7 @@ package body CuBit.Channel_Servers is
                return;
             end if;
             RC.Attach_Server (L.Ring, Address_Of (L.Channel.Own_Base), Address_Of (L.Channel.Peer_Base));
-            CuBit.Channel_Bells.Watch (L.Channel.Peer_Grant, Watched);
-            L.Routed := Watched = CuBit.Channel_Bells.Routed;
+            L.Routed := False;
             L.Client := From;
             L.Badge := Request.authorityTag;
             L.Offer := O;
@@ -298,7 +305,7 @@ package body CuBit.Channel_Servers is
          declare
             L : constant Link := Link_Of (S, I);
          begin
-            if L.Active and then CuBit.Channel_Bells.Take (L.Channel.Peer_Grant, L.Routed) then
+            if L.Active then
                Look (I);
             end if;
          end;
@@ -412,19 +419,10 @@ package body CuBit.Channel_Servers is
             L : constant Link := Link_Of (S, I);
          begin
             if L.Active then
-               --  Consume any wake noted for it: this look covers it. Arm
-               --  it again before the next sleep either way: a wake this
-               --  process's own loop took without noting it still used
-               --  the client's arming.
-               declare
-                  Rang : constant Boolean := CuBit.Channel_Bells.Take (L.Channel.Peer_Grant, L.Routed);
-                  pragma Unreferenced (Rang);
-               begin
-                  L.Needs_Arm := True;
-                  if RC.Can_Take (L.Ring) then
-                     Schedule.Mark_Ready (Order, I);
-                  end if;
-               end;
+               L.Needs_Arm := True;
+               if RC.Can_Take (L.Ring) then
+                  Schedule.Mark_Ready (Order, I);
+               end if;
             end if;
          end;
       end loop;
@@ -512,7 +510,6 @@ package body CuBit.Channel_Servers is
       Limits : Admission.State (S.Size) with Import, Address => S.Limits_At;
       Order : Schedule.State (S.Size) with Import, Address => S.Order_At;
    begin
-      CuBit.Channel_Bells.Unwatch (L.Channel.Peer_Grant);
       RC.Detach_Server (L.Ring);
       CuBit.Channels.Close (L.Channel);
       Admission.Release (Limits, L.Offer, Client_Word (L.Client));
@@ -522,12 +519,50 @@ package body CuBit.Channel_Servers is
       L.Badge := 0;
    end Close_Link;
 
+   procedure Sweep_Dead (S : Server) is
+   begin
+      for I in 1 .. S.Size loop
+         declare
+            L : constant Link := Link_Of (S, I);
+         begin
+            if L.Active and then CuBit.Channels.Peer_Gone (L.Channel) then
+               Close_Link (S, I);
+            end if;
+         end;
+      end loop;
+   end Sweep_Dead;
+
    procedure End_Channel (S : in out Server; I : Index) is
    begin
       if I <= S.Size and then Link_Of (S, I).Active then
          Close_Link (S, I);
       end if;
    end End_Channel;
+
+   procedure Handle_Close
+     (S : in out Server; From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
+      Is_Close : out Boolean; Ended : out Boolean; At_Index : out Index)
+   is
+   begin
+      Is_Close := Request.tag.label = CP.OP_CLOSE;
+      Ended := False;
+      At_Index := Index'First;
+      if not Is_Close or else not S.Started then
+         return;
+      end if;
+      for I in 1 .. S.Size loop
+         declare
+            L : constant Link := Link_Of (S, I);
+         begin
+            if L.Active and then CuBit.Channels.Closed_By (L.Channel, From, Request) then
+               Close_Link (S, I);
+               Ended := True;
+               At_Index := I;
+               return;
+            end if;
+         end;
+      end loop;
+   end Handle_Close;
 
    procedure Handle_Event (S : in out Server; Event : CuBit.Control_Events.Event;
                            Ended : out Boolean; At_Index : out Index) is

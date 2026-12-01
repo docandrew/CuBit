@@ -5,6 +5,7 @@
 --  ends at a Stop, or by itself after Linger_Ms.
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Console_Route;
 with CuBit.Control_Events;
 with CuBit.Handles;
 with CuBit.Messages; use CuBit.Messages;
@@ -24,6 +25,7 @@ procedure Main is
    Item : CuBit.Control_Events.Event;
    Found : Boolean;
 begin
+   CuBit.Console_Route.Route_To (Startup.Logstore);
    debugPrint ("launch-gate-child: the clock given "
                & (if Within then "PASS" else "FAIL") & ASCII.LF);
    debugPrint ("launch-gate-child: clock control and the framebuffer withheld "

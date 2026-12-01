@@ -1,6 +1,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with CuBit.Grant_References;
+with System;
 
 --  Application -> compositor protocol. No IPC, addresses, allocation or
 --  toolkit dependencies: native clients, the service and tests share a codec.
@@ -146,13 +146,160 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       More_Pending : Boolean := False;
    end record;
    More_Pending_Flag : constant Protocol_Flags := 1;
-   --  Key events: Payload0 is the set-1 scan code; Payload1's low word holds
-   --  the modifiers, its high word the key flags. Text events: Payload1 is
-   --  the key flags alone. Repeat marks an event the desktop synthesized for
-   --  a held key (auto-repeat), so an application can ignore repeats, e.g.
-   --  for shortcuts that should fire once per press.
-   Maximum_Scan_Code : constant Unsigned_64 := 127;
-   Maximum_Modifiers : constant Unsigned_64 := 15;
+   --  USB HID Usage Tables v1.5 64-bit key and modifier wire payloads (UI-049,
+   --  Packet 2b). Key events carry a packed 64-bit Key_Payload in Payload0
+   --  (Usage_ID in bits 0..15, Usage_Page in bits 16..31, zero Reserved in
+   --  bits 32..63) and a packed 64-bit Modifier_Payload in Payload1 (Shift..
+   --  Scroll_Lock in bits 0..5, Super in bit 6 which Desktop NEVER sets toward
+   --  apps, zero Reserved_Mods in bits 7..31, Repeat in bit 32 for Key_Pressed
+   --  only, zero Reserved_High in bits 33..63).
+   type HID_Page     is new Unsigned_16;
+   type HID_Usage_ID is new Unsigned_16;
+
+   HID_Page_Generic_Desktop : constant HID_Page := 16#0001#;
+   HID_Page_Keyboard        : constant HID_Page := 16#0007#;
+   HID_Page_Consumer        : constant HID_Page := 16#000C#;
+   --  CuBit-defined Vendor Page for laptop/OS keys without a single universal
+   --  USB HUT code. Every usage on this page is named in one table below.
+   HID_Page_Vendor_CuBit    : constant HID_Page := 16#FF00#;
+
+   CuBit_Usage_Mic_Mute        : constant HID_Usage_ID := 16#0001#;
+   CuBit_Usage_Camera_Mute     : constant HID_Usage_ID := 16#0002#;
+   CuBit_Usage_Airplane_Mode   : constant HID_Usage_ID := 16#0003#;
+   CuBit_Usage_Touchpad_Toggle : constant HID_Usage_ID := 16#0004#;
+   CuBit_Usage_Fn_Lock         : constant HID_Usage_ID := 16#0005#;
+   CuBit_Usage_Privacy_Screen  : constant HID_Usage_ID := 16#0006#;
+   CuBit_Usage_Screen_Snip     : constant HID_Usage_ID := 16#0007#;
+   CuBit_Usage_Settings        : constant HID_Usage_ID := 16#0008#;
+   CuBit_Usage_Emoji           : constant HID_Usage_ID := 16#0009#;
+   CuBit_Usage_Assistant       : constant HID_Usage_ID := 16#000A#;
+
+   type HID_Usage is record
+      Usage_ID   : HID_Usage_ID := 0;
+      Usage_Page : HID_Page     := 0;
+   end record
+     with Size => 32, Object_Size => 32,
+          Bit_Order => System.Low_Order_First;
+   for HID_Usage use record
+      Usage_ID   at 0 range 0 .. 15;
+      Usage_Page at 0 range 16 .. 31;
+   end record;
+
+   No_HID_Usage : constant HID_Usage := (Usage_ID => 0, Usage_Page => 0);
+
+   type Key_Payload is record
+      Usage    : HID_Usage   := No_HID_Usage;
+      Reserved : Unsigned_32 := 0;
+   end record
+     with Size => 64, Object_Size => 64,
+          Bit_Order => System.Low_Order_First;
+   for Key_Payload use record
+      Usage    at 0 range 0 .. 31;
+      Reserved at 0 range 32 .. 63;
+   end record;
+
+   type Reserved_Mod_Bits  is mod 2 ** 25 with Size => 25;
+   type Reserved_High_Bits is mod 2 ** 31 with Size => 31;
+
+   type Modifier_Payload is record
+      Shift         : Boolean            := False;
+      Ctrl          : Boolean            := False;
+      Alt           : Boolean            := False;
+      Caps_Lock     : Boolean            := False;
+      Num_Lock      : Boolean            := False;
+      Scroll_Lock   : Boolean            := False;
+      Super         : Boolean            := False;
+      Reserved_Mods : Reserved_Mod_Bits  := 0;
+      Repeat        : Boolean            := False;
+      Reserved_High : Reserved_High_Bits := 0;
+   end record
+     with Size => 64, Object_Size => 64,
+          Bit_Order => System.Low_Order_First;
+   for Modifier_Payload use record
+      Shift         at 0 range 0 .. 0;
+      Ctrl          at 0 range 1 .. 1;
+      Alt           at 0 range 2 .. 2;
+      Caps_Lock     at 0 range 3 .. 3;
+      Num_Lock      at 0 range 4 .. 4;
+      Scroll_Lock   at 0 range 5 .. 5;
+      Super         at 0 range 6 .. 6;
+      Reserved_Mods at 0 range 7 .. 31;
+      Repeat        at 0 range 32 .. 32;
+      Reserved_High at 0 range 33 .. 63;
+   end record;
+
+   function Encode_Key_Payload (Item : Key_Payload) return Unsigned_64 is
+     (Unsigned_64 (Item.Usage.Usage_ID)
+      or Shift_Left (Unsigned_64 (Item.Usage.Usage_Page), 16)
+      or Shift_Left (Unsigned_64 (Item.Reserved), 32));
+
+   function Decode_Key_Payload (Word : Unsigned_64) return Key_Payload is
+     ((Usage    => (Usage_ID   => HID_Usage_ID (Word and 16#FFFF#),
+                    Usage_Page => HID_Page (Shift_Right (Word, 16) and 16#FFFF#)),
+       Reserved => Unsigned_32 (Shift_Right (Word, 32))))
+     with Post => Encode_Key_Payload (Decode_Key_Payload'Result) = Word;
+
+   function Valid_HID_Usage (Usage : HID_Usage) return Boolean is
+     (case Usage.Usage_Page is
+         when HID_Page_Keyboard =>
+           Usage.Usage_ID in
+             16#0004# .. 16#0031# | 16#0033# .. 16#0065# |
+             16#0067# .. 16#0073# | 16#0087# .. 16#008B# |
+             16#00E0# .. 16#00E7#,
+         when HID_Page_Generic_Desktop =>
+           Usage.Usage_ID in
+             16#0081# | 16#0082# | 16#0083# | 16#009B# | 16#00B5#,
+         when HID_Page_Consumer =>
+           Usage.Usage_ID in
+             16#006F# | 16#0070# | 16#0079# | 16#007A# | 16#007C# |
+             16#00B2# .. 16#00B8# | 16#00CD# | 16#00CF# |
+             16#00E2# | 16#00E9# | 16#00EA# |
+             16#0183# | 16#018A# | 16#0192# | 16#0194# | 16#019E# |
+             16#0221# | 16#0223# .. 16#0227# | 16#022A#,
+         when HID_Page_Vendor_CuBit =>
+           Usage.Usage_ID in CuBit_Usage_Mic_Mute .. CuBit_Usage_Assistant,
+         when others => False);
+
+   function Valid_Key_Word (Word : Unsigned_64) return Boolean is
+     (Decode_Key_Payload (Word).Reserved = 0
+      and then Valid_HID_Usage (Decode_Key_Payload (Word).Usage));
+
+   function Encode_Modifier_Payload (Item : Modifier_Payload) return Unsigned_64 is
+     ((if Item.Shift then Unsigned_64 (1) else 0)
+      or (if Item.Ctrl then Shift_Left (1, 1) else 0)
+      or (if Item.Alt then Shift_Left (1, 2) else 0)
+      or (if Item.Caps_Lock then Shift_Left (1, 3) else 0)
+      or (if Item.Num_Lock then Shift_Left (1, 4) else 0)
+      or (if Item.Scroll_Lock then Shift_Left (1, 5) else 0)
+      or (if Item.Super then Shift_Left (1, 6) else 0)
+      or Shift_Left (Unsigned_64 (Item.Reserved_Mods), 7)
+      or (if Item.Repeat then Shift_Left (1, 32) else 0)
+      or Shift_Left (Unsigned_64 (Item.Reserved_High), 33));
+
+   function Decode_Modifier_Payload (Word : Unsigned_64) return Modifier_Payload is
+     ((Shift         => (Word and 1) /= 0,
+       Ctrl          => (Word and Shift_Left (1, 1)) /= 0,
+       Alt           => (Word and Shift_Left (1, 2)) /= 0,
+       Caps_Lock     => (Word and Shift_Left (1, 3)) /= 0,
+       Num_Lock      => (Word and Shift_Left (1, 4)) /= 0,
+       Scroll_Lock   => (Word and Shift_Left (1, 5)) /= 0,
+       Super         => (Word and Shift_Left (1, 6)) /= 0,
+       Reserved_Mods => Reserved_Mod_Bits (Shift_Right (Word, 7) and 16#01FF_FFFF#),
+       Repeat        => (Word and Shift_Left (1, 32)) /= 0,
+       Reserved_High => Reserved_High_Bits (Shift_Right (Word, 33))))
+     with Post => Encode_Modifier_Payload (Decode_Modifier_Payload'Result) = Word;
+
+   function Valid_App_Modifier_Word
+     (Word : Unsigned_64; Allow_Repeat : Boolean) return Boolean
+   is
+     (not Decode_Modifier_Payload (Word).Super
+      and then Decode_Modifier_Payload (Word).Reserved_Mods = 0
+      and then Decode_Modifier_Payload (Word).Reserved_High = 0
+      and then (Allow_Repeat or else not Decode_Modifier_Payload (Word).Repeat));
+
+   --  Bits 0..5 (Shift, Ctrl, Alt, Caps_Lock, Num_Lock, Scroll_Lock); bit 6
+   --  (Super) is never delivered to apps.
+   Maximum_App_Modifiers : constant Unsigned_64 := 63;
    Key_Flags_Shift : constant := 32;
    Key_Repeat_Flag : constant Unsigned_64 := 2 ** Key_Flags_Shift;
    function Valid_Input_Envelope (Item : Input_Envelope) return Boolean is
@@ -160,11 +307,11 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
          when No_Input =>
            Item.Payload0 = 0 and Item.Payload1 = 0 and not Item.More_Pending,
          when Key_Pressed =>
-           Item.Payload0 <= Maximum_Scan_Code and
-           Item.Payload1 mod Key_Repeat_Flag <= Maximum_Modifiers and
-           Item.Payload1 / Key_Repeat_Flag <= 1,
+           Valid_Key_Word (Item.Payload0) and
+           Valid_App_Modifier_Word (Item.Payload1, Allow_Repeat => True),
          when Key_Released =>
-           Item.Payload0 <= Maximum_Scan_Code and Item.Payload1 <= Maximum_Modifiers,
+           Valid_Key_Word (Item.Payload0) and
+           Valid_App_Modifier_Word (Item.Payload1, Allow_Repeat => False),
          when Text_Entered =>
            Item.Payload0 <= 255 and Item.Payload1 in 0 | Key_Repeat_Flag,
          when Close_Requested => Item.Payload0 = 0 and Item.Payload1 = 0,
@@ -179,7 +326,8 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
            (case Item.Kind is
                when Pointer_Moved | Pointer_Pressed | Pointer_Released =>
                  Item.Payload1 < 2 ** 32,
-               when Input_Resynchronized => Item.Payload1 / 2 ** 32 <= 15,
+               when Input_Resynchronized =>
+                 Item.Payload1 / 2 ** 32 <= Maximum_App_Modifiers,
                when others => True));
    type Input_Result (Status : Status_Code := Invalid_Request) is record
       case Status is
@@ -392,11 +540,9 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
      with Pre => Valid_Damage (Item.Area);
 
    --  Fixed BGRA8888 attachment. Other formats need explicit schema support.
-   --  The largest buffer one grant can carry (CuBit.Grant_References): an
-   --  ABI structure, not a size policy. A buffer's owner pays for it from
-   --  its own memory quota when it allocates; attaching needs a grant that
-   --  covers it.
-   Maximum_Buffer_Bytes : constant := CuBit.Grant_References.Maximum_Bytes;
+   --  A buffer's owner pays for it from its own memory quota when it
+   --  allocates; attaching transfers a CAP_MEMORY handle covering it.
+   Maximum_Buffer_Bytes : constant := 2 ** 26 * 4096;
    --  Bytes per row; Valid_Layout bounds the whole buffer.
    subtype Buffer_Pitch is Natural;
    type Buffer_Layout is record
@@ -411,7 +557,7 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
         Maximum_Buffer_Bytes / Long_Long_Integer (Layout.Height));
    type Attachment_Request is record
       Surface : Live_Surface_Name := 1;
-      Grant : CuBit.Grant_References.Reference;
+      Buffer_Id : Unsigned_64 := 1;
       Layout : Buffer_Layout;
    end record;
    type Attachment_Decoding (Valid : Boolean := False) is record

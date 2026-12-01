@@ -35,6 +35,11 @@
   (setting "desktop.launch.20-doom"
     (Launch_Entry label => "DOOM" action => (Launch_Action.Program "doom.elf") icon => (Launch_Icon "Doom") category => App_Category.Games single_instance => true
       color => (App_Color.RGB (RGB_Color red => 179 green => 38 blue => 26))))
+  # Neon Blast (APP-008): the musical vaporwave arena shooter. It shows
+  # the Games category icon until its own icon is approved.
+  (setting "desktop.launch.22-neon-blast"
+    (Launch_Entry label => "Neon Blast" action => (Launch_Action.Program "neon-blast.app") icon => (Launch_Icon "Category_Games") category => App_Category.Games single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 255 green => 43 blue => 214))))
   (setting "desktop.launch.30-devices"
     (Launch_Entry label => "Devices" action => (Launch_Action.Program "devices.app") icon => (Launch_Icon "Devices") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 95 green => 184 blue => 72))))
@@ -66,6 +71,9 @@
   (setting "desktop.launch.80-config-inspector"
     (Launch_Entry label => "Config Inspector" action => (Launch_Action.Program "config-inspector.app") icon => (Launch_Icon "Inspector") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 123 green => 63 blue => 214))))
+  (setting "desktop.launch.90-teapots"
+    (Launch_Entry label => "Teapots" action => (Launch_Action.Program "teapots.app") icon => (Launch_Icon "Teapots") category => App_Category.Media
+      color => (App_Color.RGB (RGB_Color red => 207 green => 76 blue => 156))))
   # Keyboard auto-repeat (Desktop, docs/development-backlog.md UI-022): the
   # delay before a held key's first repeat and the repeats per second. The
   # CCL type Key_Repeat (CCL.Interfaces.Desktop_Input) bounds both.

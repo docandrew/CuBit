@@ -75,7 +75,7 @@ package CuBit.Desktop_Protocol.Publication with SPARK_Mode, Pure is
    type Stage_Request is record
       Surface : Live_Surface_Name := 1;
       Epoch : Identity := 1;
-      Grant : CuBit.Grant_References.Reference;
+      Buffer_Id : Identity := 1;
    end record;
    type Stage_Decoding (Valid : Boolean := False) is record
       case Valid is

@@ -151,7 +151,7 @@ package body Devmgr_PCI_Broker is
       end if;
       declare
          Sent : constant IPC.Reply_Result := IPC.Reply_With
-           (From, Response, H.Copy (Memory, Read_Only));
+           (From, Response, [IPC.Copied (H.Copy (Memory, Read_Only))]);
       begin
          Result.Delivery :=
            (case Sent.Outcome is

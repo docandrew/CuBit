@@ -26,7 +26,6 @@ with System;
 with CuBit.Protocols;
 with CuBit.Channels;
 with CuBit.Control_Events;
-with CuBit.Messages;
 with CuBit.Stream_Rings;
 
 package CuBit.Streams is
@@ -125,15 +124,11 @@ package CuBit.Streams is
       Link : CuBit.Channels.Channel;
    end record;
 
-   --  Ask the process behind Endpoint to let this one read its outlet
-   --  Stream, of Element records, without waiting: the completion that
-   --  carries Token goes to Subscribe_Finish.
-   procedure Subscribe_Begin
+   --  Open a channel on the process behind Endpoint to read its outlet Stream.
+   procedure Subscribe
      (Endpoint : CuBit.Handles.Endpoint; Stream : StreamId;
-      Element : CuBit.Protocols.Schema_Contract; Token : Unsigned_64;
-      Sub : out SubInfo; Submitted : out Boolean);
-   procedure Subscribe_Finish
-     (Sub : in out SubInfo; Reply : CuBit.Messages.Message; Subscribed : out Boolean);
+      Element : CuBit.Protocols.Schema_Contract;
+      Sub : out SubInfo; Subscribed : out Boolean);
 
    --  Non-blocking: read one entry from a subscribed stream.
    --  Returns bytes read (0 if no data available).

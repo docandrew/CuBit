@@ -6,6 +6,7 @@ with CuBit.Logging;
 with CuBit.Messages;
 with CuBit.Handles.Startup;
 with CuBit.Introductions;
+with CuBit.Process_Calls;
 with CuBit.Waits;
 
 package body CuBit.Console_Route is
@@ -44,6 +45,7 @@ package body CuBit.Console_Route is
    procedure Drain_Queue;
    procedure Publish_Line;
    procedure Sink (Text : String);
+   procedure Attach_Introduced (Value : CuBit.Handles.Endpoint);
    --  CuBit.Logging's announcements through the route (Set_Route).
    procedure Logging_Emit (Value : Logs.Log_Record; Accepted : out Boolean);
    procedure Logging_Flush (Drained : out Boolean);
@@ -227,6 +229,67 @@ package body CuBit.Console_Route is
       Attach (Target);
    end Route_To;
 
+   procedure Route_To (Target : Logstore_Handles.Optional_Endpoint) is
+      Started : Boolean;
+   begin
+      if State /= Off then
+         return;
+      elsif Target.Present then
+         Route_To (Target.Value);
+      elsif CuBit.Introductions.Awaitable ("logstore") then
+         Route_Awaiting;
+         CuBit.Introductions.In_Background ("logstore", Attach_Introduced'Access, Started);
+         if not Started then
+            Lose;
+         end if;
+      end if;
+   end Route_To;
+
+   function Open (Target : Logstore_Handles.Endpoint) return Console is
+   begin
+      return Result : Console do
+         Route_To (Target);
+      end return;
+   end Open;
+
+   function Open (Target : Logstore_Handles.Optional_Endpoint) return Console is
+   begin
+      return Result : Console do
+         Route_To (Target);
+      end return;
+   end Open;
+
+   function Open_Awaiting return Console is
+   begin
+      return Result : Console do
+         Route_Awaiting;
+      end return;
+   end Open_Awaiting;
+
+   procedure Attach (Item : in out Console; Target : Logstore_Handles.Endpoint) is
+      pragma Unreferenced (Item);
+   begin
+      Attach (Target);
+   end Attach;
+
+   procedure Put (Item : Console; Text : String) is
+      pragma Unreferenced (Item);
+   begin
+      Sink (Text);
+   end Put;
+
+   procedure Put_Line (Item : Console; Text : String) is
+      pragma Unreferenced (Item);
+   begin
+      Sink (Text & ASCII.LF);
+   end Put_Line;
+
+   procedure Flush (Item : Console) is
+      pragma Unreferenced (Item);
+   begin
+      Flush;
+   end Flush;
+
    procedure Route_Awaiting is
    begin
       if State = Off then
@@ -238,6 +301,7 @@ package body CuBit.Console_Route is
          CuBit.Logging.Mark_Route (Writer);
          CuBit.Logging.Set_Route
            (Logging_Emit'Access, Logging_Flush'Access, Logging_Minimum'Access);
+         CuBit.Process_Calls.Register_Exit_Hook (Flush'Access);
       end if;
    end Route_Awaiting;
 
@@ -279,7 +343,6 @@ package body CuBit.Console_Route is
    function Awaiting return Boolean is (State = Awaiting);
 
    --  On the introduction's own thread (CuBit.Introductions).
-   procedure Attach_Introduced (Value : CuBit.Handles.Endpoint);
    procedure Attach_Introduced (Value : CuBit.Handles.Endpoint) is
       Ignore : Unsigned_64;
    begin

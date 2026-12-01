@@ -85,6 +85,13 @@ package CuBit.Channel_Servers is
       Is_Open : out Boolean; Reply : out CuBit.Messages.Message;
       Opened : out Boolean; At_Index : out Index);
 
+   --  An incoming one-way close request (Channel_Protocol.OP_CLOSE): if it
+   --  names an active channel opened by From, close that channel, release its
+   --  admission slot, and report Ended = True at At_Index.
+   procedure Handle_Close
+     (S : in out Server; From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
+      Is_Close : out Boolean; Ended : out Boolean; At_Index : out Index);
+
    --  After waking: note rung grants and look at every channel's ring.
    procedure Refresh (S : in out Server);
 

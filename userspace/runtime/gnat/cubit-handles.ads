@@ -42,7 +42,6 @@ package CuBit.Handles with Pure, SPARK_Mode is
    type Endpoint is private;       --  call, send, submit; badge and pass on
    type Reply is private;          --  a saved reply (answer it later)
    type Process is private;        --  spawn, resume, kill, map into, ...
-   type Cspace is private;         --  install into one child before it runs
    type Device_Memory is private;  --  map device pages (a framebuffer too)
    type IO_Ports is private;       --  port I/O over a range
    type Interrupt is private;      --  interrupt lines or a vector block
@@ -60,7 +59,6 @@ package CuBit.Handles with Pure, SPARK_Mode is
    No_Endpoint      : constant Endpoint;
    No_Reply         : constant Reply;
    No_Process       : constant Process;
-   No_Cspace        : constant Cspace;
    No_Device_Memory : constant Device_Memory;
    No_IO_Ports      : constant IO_Ports;
    No_Interrupt     : constant Interrupt;
@@ -78,7 +76,6 @@ package CuBit.Handles with Pure, SPARK_Mode is
    function Valid (Item : Endpoint) return Boolean;
    function Valid (Item : Reply) return Boolean;
    function Valid (Item : Process) return Boolean;
-   function Valid (Item : Cspace) return Boolean;
    function Valid (Item : Device_Memory) return Boolean;
    function Valid (Item : IO_Ports) return Boolean;
    function Valid (Item : Interrupt) return Boolean;
@@ -163,20 +160,17 @@ package CuBit.Handles with Pure, SPARK_Mode is
    --  A share no larger than the source's: Budget every Period µs.
    function Narrowed (Item : Scheduling; Budget, Period : Unsigned_64)
      return Derivation;
+   --  The same, keeping Kept of the source's rights (Grant: a launcher's
+   --  narrower copy it may pass on).
+   function Narrowed (Item : Scheduling; Kept : Rights; Budget, Period : Unsigned_64)
+     return Derivation;
 
    ---------------------------------------------------------------------------
-   --  A handle word placed in another process's table (INSTALL_CAPABILITY's
-   --  result): it names nothing here, and is only recorded in that child's
-   --  startup table.
+   --  A handle word placed in a newly spawned child's table (Child_Self,
+   --  Child_Self_Process, Child_Self_Recv): it names nothing here, and is
+   --  only recorded in that child's startup table.
    ---------------------------------------------------------------------------
    type Foreign_Handle is private;
-
-   type Install_Result (Installed : Boolean := False) is record
-      case Installed is
-         when True  => Placed : Foreign_Handle;
-         when False => Why    : Refusal := ABI.Invalid_Argument;
-      end case;
-   end record;
 
 private
    type Word_Holder is record
@@ -186,7 +180,6 @@ private
    type Endpoint is new Word_Holder;
    type Reply is new Word_Holder;
    type Process is new Word_Holder;
-   type Cspace is new Word_Holder;
    type Device_Memory is new Word_Holder;
    type IO_Ports is new Word_Holder;
    type Interrupt is new Word_Holder;
@@ -203,7 +196,6 @@ private
    No_Endpoint      : constant Endpoint := (Word => ABI.No_Handle);
    No_Reply         : constant Reply := (Word => ABI.No_Handle);
    No_Process       : constant Process := (Word => ABI.No_Handle);
-   No_Cspace        : constant Cspace := (Word => ABI.No_Handle);
    No_Device_Memory : constant Device_Memory := (Word => ABI.No_Handle);
    No_IO_Ports      : constant IO_Ports := (Word => ABI.No_Handle);
    No_Interrupt     : constant Interrupt := (Word => ABI.No_Handle);
@@ -219,7 +211,6 @@ private
    function Valid (Item : Endpoint) return Boolean is (ABI.Is_Handle_Word (Item.Word));
    function Valid (Item : Reply) return Boolean is (ABI.Is_Handle_Word (Item.Word));
    function Valid (Item : Process) return Boolean is (ABI.Is_Handle_Word (Item.Word));
-   function Valid (Item : Cspace) return Boolean is (ABI.Is_Handle_Word (Item.Word));
    function Valid (Item : Device_Memory) return Boolean is (ABI.Is_Handle_Word (Item.Word));
    function Valid (Item : IO_Ports) return Boolean is (ABI.Is_Handle_Word (Item.Word));
    function Valid (Item : Interrupt) return Boolean is (ABI.Is_Handle_Word (Item.Word));
@@ -292,4 +283,6 @@ private
      return Derivation is (Make (ABI.Notification, Item.Word, Kept, ABI.Narrow, 0, First, Count));
    function Narrowed (Item : Scheduling; Budget, Period : Unsigned_64)
      return Derivation is (Make (ABI.Scheduling, Item.Word, (others => False), ABI.Narrow, 0, Budget, Period));
+   function Narrowed (Item : Scheduling; Kept : Rights; Budget, Period : Unsigned_64)
+     return Derivation is (Make (ABI.Scheduling, Item.Word, Kept, ABI.Narrow, 0, Budget, Period));
 end CuBit.Handles;

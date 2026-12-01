@@ -9,6 +9,7 @@
 pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Desktop_Protocol;
 with CuBit.Logging;
@@ -32,6 +33,7 @@ with Dash_View;
 with Startup;
 
 procedure Main is
+   package Keys renames CuBit.Keys;
    use type Clipboard_Chords.Command;
    use type Dash_Feeds.Status;
    use type Dash_View.Key;
@@ -47,56 +49,9 @@ procedure Main is
    RETRY_MS : constant := 2;
    --  Serial markers (tests/headless) this often.
    REPORT_MS : constant := 2_000;
-   --  Set-1 scan codes.
-   KEY_ESCAPE : constant Unsigned_64 := CuBit.UI.App.KEY_ESC;
-   KEY_DIGIT_1 : constant Unsigned_64 := 16#02#;
-   KEY_DIGIT_6 : constant Unsigned_64 := 16#07#;
-   KEY_MINUS : constant Unsigned_64 := 16#0C#;
-   KEY_EQUALS : constant Unsigned_64 := 16#0D#;
-   KEY_L : constant Unsigned_64 := 16#26#;
-   KEY_HOME : constant Unsigned_64 := 16#47#;
-   KEY_LEFT : constant Unsigned_64 := 16#4B#;
-   KEY_RIGHT : constant Unsigned_64 := 16#4D#;
-   KEY_END : constant Unsigned_64 := 16#4F#;
-   --  A key event's modifiers: payload1's low word (KEYMOD_*).
    --  A saved dashboard's largest file, and how long launch waits for it.
    SAVED_BYTES : constant := 262_144;
    LOAD_DEADLINE_MS : constant := 500;
-   KEY_SLASH : constant Unsigned_64 := 16#35#;
-   KEY_F1 : constant Unsigned_64 := 16#3B#;
-   KEY_MODIFIER_MASK : constant Unsigned_64 := 16#FFFF_FFFF#;
-   KEY_UP : constant Unsigned_64 := 16#48#;
-   KEY_DOWN : constant Unsigned_64 := 16#50#;
-   KEY_TAB : constant Unsigned_64 := 16#0F#;
-   KEY_E : constant Unsigned_64 := 16#12#;
-   KEY_C : constant Unsigned_64 := 16#2E#;
-   KEY_Y : constant Unsigned_64 := 16#15#;
-   KEY_Z : constant Unsigned_64 := 16#2C#;
-   KEY_INSERT : constant Unsigned_64 := 16#52#;
-   KEY_DELETE : constant Unsigned_64 := 16#53#;
-   --  Either Alt key (the right one arrives with the extended flag).
-   KEY_ALT : constant Unsigned_64 := 16#38#;
-   KEY_BACKSPACE : constant Unsigned_64 := 16#0E#;
-   KEY_ENTER : constant Unsigned_64 := 16#1C#;
-   KEY_SPACE : constant Unsigned_64 := 16#39#;
-   KEY_F10 : constant Unsigned_64 := 16#44#;
-   KEY_PAGE_UP : constant Unsigned_64 := 16#49#;
-   KEY_PAGE_DOWN : constant Unsigned_64 := 16#51#;
-   KEY_A : constant Unsigned_64 := 16#1E#;
-   KEY_N : constant Unsigned_64 := 16#31#;
-   KEY_O : constant Unsigned_64 := 16#18#;
-   KEY_S : constant Unsigned_64 := 16#1F#;
-   --  Letters and digits by set-1 code, in the keyboard's rows (menu
-   --  mnemonics and the picker's type-ahead).
-   type Letter_Row is array (Natural range <>) of Character;
-   TOP_ROW_FIRST : constant Unsigned_64 := 16#10#;
-   TOP_ROW : constant Letter_Row := "qwertyuiop";
-   HOME_ROW_FIRST : constant Unsigned_64 := 16#1E#;
-   HOME_ROW : constant Letter_Row := "asdfghjkl";
-   BOTTOM_ROW_FIRST : constant Unsigned_64 := 16#2C#;
-   BOTTOM_ROW : constant Letter_Row := "zxcvbnm";
-   DIGIT_ROW_FIRST : constant Unsigned_64 := 16#02#;
-   DIGIT_ROW : constant Letter_Row := "1234567890";
    --  A text event's code point, and the printable ASCII the file
    --  dialog's name field takes.
    CODE_POINT_MASK : constant Unsigned_64 := 16#FFFF_FFFF#;
@@ -250,40 +205,41 @@ procedure Main is
    end Set_Bounds;
 
    --  Ctrl chords (Shift matters to Save As only).
-   function Control_Key_Of (Code : Unsigned_64; Shift : Boolean) return Dash_View.Key is
-     (if Code = KEY_Z then Dash_View.Undo elsif Code = KEY_Y then Dash_View.Redo
-      elsif Code = KEY_N then Dash_View.New_Dashboard elsif Code = KEY_O then Dash_View.Open_Dashboard
-      elsif Code = KEY_S and then Shift then Dash_View.Save_As
-      elsif Code = KEY_A then Dash_View.Select_All else Dash_View.No_Key);
+   function Control_Key_Of (Item : Keys.Key; Shift : Boolean) return Dash_View.Key is
+     (case Item is
+         when Keys.Z => Dash_View.Undo,
+         when Keys.Y => Dash_View.Redo,
+         when Keys.N => Dash_View.New_Dashboard,
+         when Keys.O => Dash_View.Open_Dashboard,
+         when Keys.S => (if Shift then Dash_View.Save_As else Dash_View.No_Key),
+         when Keys.A => Dash_View.Select_All,
+         when others => Dash_View.No_Key);
 
-   function In_Row (Code, First : Unsigned_64; Row : Letter_Row) return Boolean is
-     (Code >= First and then Code - First < Unsigned_64 (Row'Length));
    --  A key's letter or digit (' ': none).
-   function Letter_Of (Code : Unsigned_64) return Character is
-     (if In_Row (Code, TOP_ROW_FIRST, TOP_ROW) then TOP_ROW (TOP_ROW'First + Natural (Code - TOP_ROW_FIRST))
-      elsif In_Row (Code, HOME_ROW_FIRST, HOME_ROW) then HOME_ROW (HOME_ROW'First + Natural (Code - HOME_ROW_FIRST))
-      elsif In_Row (Code, BOTTOM_ROW_FIRST, BOTTOM_ROW)
-      then BOTTOM_ROW (BOTTOM_ROW'First + Natural (Code - BOTTOM_ROW_FIRST))
-      elsif In_Row (Code, DIGIT_ROW_FIRST, DIGIT_ROW) then DIGIT_ROW (DIGIT_ROW'First + Natural (Code - DIGIT_ROW_FIRST))
+   function Letter_Of (Item : Keys.Key) return Character is
+     (if Item in Keys.Letter_Key then Keys.Letter_Of (Item)
+      elsif Item in Keys.Digit_Key then
+        Character'Val (Character'Pos ('0') + (Keys.Key'Pos (Item) - Keys.Key'Pos (Keys.Digit_0)))
       else ' ');
 
-   function Key_Of (Code : Unsigned_64) return Dash_View.Key is
-     (if Code = KEY_LEFT then Dash_View.Left elsif Code = KEY_RIGHT then Dash_View.Right
-      elsif Code = KEY_UP then Dash_View.Up elsif Code = KEY_DOWN then Dash_View.Down
-      elsif Code = KEY_TAB then Dash_View.Next_Panel elsif Code = KEY_E then Dash_View.Edit
-      elsif Code = KEY_C then Dash_View.Show_Source elsif Code = KEY_INSERT then Dash_View.Duplicate
-      elsif Code = KEY_DELETE then Dash_View.Remove
-      elsif Code in KEY_SLASH | KEY_F1 then Dash_View.Show_Keys
-      elsif Code = KEY_HOME then Dash_View.Home elsif Code = KEY_END then Dash_View.End_Key
-      elsif Code = KEY_ESCAPE then Dash_View.Escape elsif Code = KEY_EQUALS then Dash_View.Zoom_In
-      elsif Code = KEY_F10 then Dash_View.Menu_Bar elsif Code = KEY_ENTER then Dash_View.Enter
-      elsif Code = KEY_SPACE then Dash_View.Space elsif Code = KEY_BACKSPACE then Dash_View.Backspace
-      elsif Code = KEY_PAGE_UP then Dash_View.Page_Up elsif Code = KEY_PAGE_DOWN then Dash_View.Page_Down
-      elsif Code = KEY_A then Dash_View.Add_Panel
-      elsif Code = KEY_MINUS then Dash_View.Zoom_Out elsif Code = KEY_L then Dash_View.Live
-      elsif Code in KEY_DIGIT_1 .. KEY_DIGIT_6
-      then Dash_View.Key'Val (Dash_View.Key'Pos (Dash_View.Range_1) + Natural (Code - KEY_DIGIT_1))
-      else Dash_View.No_Key);
+   function Key_Of (Item : Keys.Key) return Dash_View.Key is
+     (case Item is
+         when Keys.Left => Dash_View.Left, when Keys.Right => Dash_View.Right,
+         when Keys.Up => Dash_View.Up, when Keys.Down => Dash_View.Down,
+         when Keys.Tab => Dash_View.Next_Panel, when Keys.E => Dash_View.Edit,
+         when Keys.C => Dash_View.Show_Source, when Keys.Insert => Dash_View.Duplicate,
+         when Keys.Delete => Dash_View.Remove,
+         when Keys.Slash | Keys.F1 => Dash_View.Show_Keys,
+         when Keys.Home => Dash_View.Home, when Keys.End_Key => Dash_View.End_Key,
+         when Keys.Escape => Dash_View.Escape, when Keys.Equals => Dash_View.Zoom_In,
+         when Keys.F10 => Dash_View.Menu_Bar, when Keys.Enter | Keys.Keypad_Enter => Dash_View.Enter,
+         when Keys.Space => Dash_View.Space, when Keys.Backspace => Dash_View.Backspace,
+         when Keys.Page_Up => Dash_View.Page_Up, when Keys.Page_Down => Dash_View.Page_Down,
+         when Keys.A => Dash_View.Add_Panel,
+         when Keys.Minus => Dash_View.Zoom_Out, when Keys.L => Dash_View.Live,
+         when Keys.Digit_1 .. Keys.Digit_6 =>
+           Dash_View.Key'Val (Dash_View.Key'Pos (Dash_View.Range_1) + (Keys.Key'Pos (Item) - Keys.Key'Pos (Keys.Digit_1))),
+         when others => Dash_View.No_Key);
 
    procedure Handle_Event
      (Win : in out CuBit.UI.App.Window; Event : CuBit.UI.App.Input_Event; Dirty : in out Rect;
@@ -292,8 +248,11 @@ procedure Main is
       package I renames CuBit.UI.Input;
       Started : constant Unsigned_64 := Now_Us;
       Before : constant Rect := Dirty;
-      Shift : constant Boolean :=
-        (I.Pointer_Modifiers (Event) and CuBit.UI.App.KEYMOD_SHIFT) /= 0;
+      Mods : constant Keys.Modifier_Set := I.Modifiers_Of (Event);
+      Shift : constant Boolean := Mods (Keys.Shift);
+      Control : constant Boolean := Mods (Keys.Ctrl);
+      Alt : constant Boolean := Mods (Keys.Alt);
+      Raw_Key : constant Keys.Key := I.Key_Of (Event);
       Was_Editing : constant Boolean := Dash_View.Editing (View);
       --  The menu bar or the picker open before: the input is theirs.
       Was_Menu : constant Boolean := Dash_View.Open_Menu (View) /= 0;
@@ -308,12 +267,13 @@ procedure Main is
          --  A new size, density or colour scheme: everything again.
          Set_Bounds (Win);
          Dirty := CuBit.UI.App.Full_Rect (Win);
-      elsif Event.kind in I.INPUT_KEY_DOWN | I.INPUT_KEY_UP and then Event.payload0 = KEY_ALT then
+      elsif Event.kind in I.INPUT_KEY_DOWN | I.INPUT_KEY_UP
+        and then Raw_Key in Keys.Left_Alt | Keys.Right_Alt
+      then
          --  Alt alone: the menu bar's keyboard cues show while it is held.
          Kind := Menu_Input;
          Dash_View.Handle
-           (View, (Kind => Dash_View.Modifier_Change,
-                   Alt => (I.Key_Modifiers (Event) and CuBit.UI.App.KEYMOD_ALT) /= 0, others => <>), Dirty);
+           (View, (Kind => Dash_View.Modifier_Change, Alt => Alt, others => <>), Dirty);
       elsif Event.kind = I.INPUT_TEXT then
          declare
             Code : constant Unsigned_64 := Event.payload0 and CODE_POINT_MASK;
@@ -343,19 +303,15 @@ procedure Main is
             end;
          else
             declare
-               Modifiers : constant Unsigned_64 := Event.payload1 and KEY_MODIFIER_MASK;
-               Control : constant Boolean := (Modifiers and CuBit.UI.App.KEYMOD_CTRL) /= 0;
-               Shift_Held : constant Boolean := (Modifiers and CuBit.UI.App.KEYMOD_SHIFT) /= 0;
-               Alt : constant Boolean := (Modifiers and CuBit.UI.App.KEYMOD_ALT) /= 0;
-               Letter : constant Character := Letter_Of (Event.payload0);
+               Letter : constant Character := Letter_Of (Raw_Key);
                Mapped : constant Dash_View.Key :=
-                 (if Control then Control_Key_Of (Event.payload0, Shift_Held)
-                  elsif Alt then Dash_View.No_Key else Key_Of (Event.payload0));
+                 (if Control then Control_Key_Of (Raw_Key, Shift)
+                  elsif Alt then Dash_View.No_Key else Key_Of (Raw_Key));
                --  A letter with no command of its own still goes in (menu
                --  mnemonics, Alt+letter, the picker's type-ahead).
                Pressed : constant Dash_View.Key :=
                  (if Mapped = Dash_View.No_Key and then Letter /= ' ' and then not Control then Dash_View.Letter_Key
-                  elsif Alt and then Event.payload0 in KEY_UP | KEY_DOWN then Key_Of (Event.payload0)
+                  elsif Alt and then Raw_Key in Keys.Up | Keys.Down then Key_Of (Raw_Key)
                   else Mapped);
             begin
                --  The CCL and keys overlays are not edits (they draw a page
@@ -373,7 +329,7 @@ procedure Main is
                   else Other_Input);
                if Pressed /= Dash_View.No_Key then
                   Dash_View.Handle
-                    (View, (Kind => Dash_View.Key_Press, Pressed => Pressed, Shift => Shift_Held, Control => Control,
+                    (View, (Kind => Dash_View.Key_Press, Pressed => Pressed, Shift => Shift, Control => Control,
                             Alt => Alt, Letter => Letter, others => <>), Dirty);
                end if;
             end;
@@ -390,8 +346,7 @@ procedure Main is
                             elsif Event.kind = I.INPUT_POINTER_UP then Dash_View.Pointer_Release
                             else Dash_View.Pointer_Move),
                    X => I.Pointer_X (Event), Y => I.Pointer_Y (Event), Shift => Shift,
-                   Control => (I.Pointer_Modifiers (Event) and CuBit.UI.App.KEYMOD_CTRL) /= 0,
-                   Alt => (I.Pointer_Modifiers (Event) and CuBit.UI.App.KEYMOD_ALT) /= 0, others => <>), Dirty);
+                   Control => Control, Alt => Alt, others => <>), Dirty);
          --  A press that opened the picker or a menu counts as theirs.
          if Kind = Other_Input and then Dash_View.Picker_Panel (View) /= 0 then
             Kind := Picker_Input;

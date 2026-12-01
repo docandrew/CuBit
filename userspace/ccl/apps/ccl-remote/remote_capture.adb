@@ -5,12 +5,10 @@
 pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Owned_Reservations;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
 with CuBit.Startup_Tables;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Memory_Loans;
 with CuBit.Display_Capture;
 with Remote_Log;
 with SPARKNaCl;
@@ -23,8 +21,6 @@ with CuBit.Monotonic;
 
 package body Remote_Capture is
    package DC renames CuBit.Display_Capture;
-   package MG renames CuBit.Memory_Grants;
-   package GR renames CuBit.Grant_References;
    package SHA renames SPARKTLSCrypto.Hashing.SHA256;
    use type W.Status, W.Capture_Result;
    use type DC.Status;
@@ -45,11 +41,9 @@ package body Remote_Capture is
 
    function Available return Boolean is (CuBit.Handles.Valid (Endpoint));
 
-   --  The frame buffer: this process's own pages, lent to Desktop per capture.
-   Buffer : Unsigned_64 := 0;
+   --  The frame buffer: this process's own CAP_MEMORY object, lent per capture.
+   Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Capacity : Unsigned_64 := 0;
-   Last_Loan : GR.Reference;
-   Lent_Once : Boolean := False;
 
    function Now return Unsigned_64 is (CuBit.Monotonic.Milliseconds);
 
@@ -109,36 +103,22 @@ package body Remote_Capture is
       end if;
    end Announce;
 
-   --  Room for Bytes, page-rounded; the old pages go back once Desktop's
-   --  loan of them is retired (never while it might still map them).
    procedure Reserve (Bytes : Unsigned_64; OK : out Boolean) is
-      Wanted : constant Unsigned_64 := (Bytes + Page_Bytes - 1) / Page_Bytes * Page_Bytes;
-      Raw : Unsigned_64;
-      Ignore : Boolean;
+      Pages : constant Unsigned_64 := (Bytes + Page_Bytes - 1) / Page_Bytes;
    begin
-      OK := Capacity >= Bytes and then Buffer /= 0;
+      OK := Capacity >= Bytes and then CuBit.Memory_Loans.Ready (Loan);
       if OK then
          return;
       end if;
       if Bytes = 0 or else Bytes > Maximum_Frame_Bytes then
          return;
       end if;
-      if Buffer /= 0 then
-         if Lent_Once and then not MG.Retirement_Confirmed (Last_Loan) then
-            Log ("the previous capture buffer is still lent; keeping it (a capture of this size waits)");
-            return;
-         end if;
-         Ignore := CuBit.Owned_Reservations.Free (Buffer, Capacity);
-         Buffer := 0;
-         Capacity := 0;
+      CuBit.Memory_Loans.Close (Loan);
+      Capacity := 0;
+      CuBit.Memory_Loans.Create_Mapped (Pages, Loan, OK);
+      if OK then
+         Capacity := Pages * Page_Bytes;
       end if;
-      Raw := CuBit.Owned_Reservations.Allocate (Wanted);
-      if Raw = 0 then
-         return;
-      end if;
-      Buffer := Raw;
-      Capacity := Wanted;
-      OK := True;
    end Reserve;
 
    procedure Take
@@ -147,8 +127,7 @@ package body Remote_Capture is
    is
       Request : Message;
       Tag : MessageTag;
-      OK, Revoked : Boolean;
-      Loan : GR.Reference;
+      OK : Boolean;
       Answer : DC.Status_Decoding;
       Size_Word, Bytes_Word : Unsigned_64;
    begin
@@ -168,22 +147,13 @@ package body Remote_Capture is
       --  At most twice: the first answer may say the buffer is too small
       --  (and how large the frame is).
       for Attempt in 1 .. 2 loop
-         MG.Create_Via_Capability
-           (Endpoint, To_Address (Integer_Address (Buffer)), Natural (Capacity / Page_Bytes), True, Loan, OK);
-         if not OK then
-            Log ("capture failed: the capture buffer could not be lent to Desktop (" &
-                 Unsigned_64'Image (Capacity) & " bytes)");
-            return;
-         end if;
-         Last_Loan := Loan;
-         Lent_Once := True;
          Request := NULL_MESSAGE;
          Request.tag := (label => DC.Capture_Label, length => DC.Request_Words, protocol => 0, ipc => <>,
                          reserved => 0);
-         Request.words := [0 => GR.Encode (Loan), 1 => Capacity, 2 => Unsigned_64 (Output),
+         Request.words := [0 => 0, 1 => Capacity, 2 => Unsigned_64 (Output),
                            3 => DC.Encode_Area ((Where.X, Where.Y, Where.Width, Where.Height))];
-         Tag := capCall (Endpoint, Request, Deadline_After (Call_Ms));
-         MG.Revoke (Loan, Revoked);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Endpoint, Request, Loan, Writable => True, Deadline => Deadline_After (Call_Ms));
          Answer := DC.Decode_Status (Tag.label);
          Size_Word := Request.words (0);
          Bytes_Word := Request.words (1);
@@ -202,7 +172,7 @@ package body Remote_Capture is
                end if;
                Width := Natural (DC.Width_Of (Size_Word));
                Height := Natural (DC.Height_Of (Size_Word));
-               Pixels := To_Address (Integer_Address (Buffer));
+               Pixels := Loan.Base;
                Result := W.Captured;
                return;
             when DC.Buffer_Too_Small =>

@@ -130,7 +130,7 @@ is
     ---------------------------------------------------------------------------
 
     function Same_Liveness (A, B : Slot_Entry) return Boolean is
-      ((A.State = Live) = (B.State = Live))
+      (Occupied (A) = Occupied (B))
     with Ghost;
 
     -- Equal liveness below N gives equal counts.
@@ -157,7 +157,7 @@ is
         Global => null,
         Subprogram_Variant => (Decreases => N),
         Pre  => S < N
-                and then M1 (S).State = Live and then M2 (S).State /= Live
+                and then Occupied (M1 (S)) and then not Occupied (M2 (S))
                 and then (for all J in Slot_Index =>
                             (if J /= S then Same_Liveness (M1 (J), M2 (J)))),
         Post => Count_Live (M1, N) >= 1
@@ -181,7 +181,7 @@ is
         Global => null,
         Subprogram_Variant => (Decreases => N),
         Pre  => S < N
-                and then M1 (S).State /= Live and then M2 (S).State = Live
+                and then not Occupied (M1 (S)) and then Occupied (M2 (S))
                 and then (for all J in Slot_Index =>
                             (if J /= S then Same_Liveness (M1 (J), M2 (J)))),
         Post => Count_Live (M2, N) = Count_Live (M1, N) + 1;
@@ -202,7 +202,7 @@ is
         Ghost,
         Global => null,
         Post => Count_Live (M, N + 1) =
-                Count_Live (M, N) + (if M (N).State = Live then 1 else 0);
+                Count_Live (M, N) + (if Occupied (M (N)) then 1 else 0);
 
     procedure Lemma_Count_Step (M : Model_Array; N : Slot_Index) is null;
 
@@ -287,7 +287,7 @@ is
         Pre  => Entries_Valid (M1, High)
                 and then Free_List_Valid (M1, High, Head, Tail)
                 and then S < High
-                and then M1 (S).State = Live
+                and then Occupied (M1 (S))
                 and then M1 (S).Gen < Last_Generation
                 and then M2 (S).State = Free
                 and then M2 (S).Gen = M1 (S).Gen
@@ -328,7 +328,7 @@ is
         Pre  => Entries_Valid (M1, High)
                 and then Free_List_Valid (M1, High, Head, Tail)
                 and then S < High
-                and then M1 (S).State = Live
+                and then Occupied (M1 (S))
                 and then M1 (S).Gen = Last_Generation
                 and then M2 (S).State = Retired
                 and then M2 (S).Gen = M1 (S).Gen
@@ -364,6 +364,7 @@ is
                   and then T.Free_Head = T.Free_Head'Old
                   and then T.Free_Tail = T.Free_Tail'Old
                   and then T.Charged = T.Charged'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -385,6 +386,7 @@ is
                   and then T.Live = T.Live'Old
                   and then T.Free_Head = T.Free_Head'Old
                   and then T.Free_Tail = T.Free_Tail'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -452,6 +454,7 @@ is
         T.Free_Head := No_Link;
         T.Free_Tail := No_Link;
         T.Charged := 0;
+        T.Reserved := 0;
     end Clear;
 
     procedure Configure
@@ -495,12 +498,14 @@ is
     with
         Global => null,
         Pre    => Valid (T) and then T.Free_Head /= No_Link
-                  and then T.Live < Bound (T.Limit),
+                  and then Natural (T.Live) + Natural (T.Reserved) < Natural (Bound (T.Limit)),
         Post   => Opened_Into (Model (T)'Old, Model (T), S, Item)
                   and then Valid (T)
                   and then T.Live = T.Live'Old + 1
                   and then T.High_Water = T.High_Water'Old
                   and then T.Charged = T.Charged'Old
+                  and then T.Leaves = T.Leaves'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -519,7 +524,8 @@ is
             T.Free_Tail := No_Link;
         end if;
         Set_Entry (T, S, (State => Live, Gen => E.Gen + 1,
-                          Cause => Closed, Next => No_Link, Item => Item));
+                          Cause => Closed, Next => No_Link, Bound => False,
+                          Item => Item));
         pragma Assert (Opened_Into (Old_Model, Model (T), S, Item));
         Lemma_Reuse (Old_Model, Model (T), T.High_Water, S, Old_Tail,
                      T.Free_Tail);
@@ -557,11 +563,16 @@ is
        Grown_Or_Fits : out Boolean)
     with
         Pre    => Valid (T) and then T.Free_Head = No_Link
-                  and then T.High_Water < Max_Slots
-                  and then T.Live < Bound (T.Limit),
+                  and then Natural (T.High_Water) + Natural (T.Reserved) < Natural (Max_Slots)
+                  and then Natural (T.Live) + Natural (T.Reserved) < Natural (Bound (T.Limit)),
         Post   => Fresh_Done (T, Item, S, Grown_Or_Fits, Model (T)'Old,
                     T.High_Water'Old, T.Live'Old, T.Charged'Old)
                   and then Valid (T)
+                  and then T.Reserved = T.Reserved'Old
+                  -- Room past the reserved slots: no page is needed.
+                  and then (if Natural (T.High_Water'Old) + Natural (T.Reserved)
+                               < Natural (T.Leaves'Old) * Entries_Per_Leaf
+                            then Grown_Or_Fits and then T.Charged = T.Charged'Old)
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -573,7 +584,9 @@ is
     begin
         S := T.High_Water;
         Grown_Or_Fits := True;
-        if S = T.Leaves * Entries_Per_Leaf then
+        -- The slots past the high-water mark up to the reserved count are
+        -- set aside; an insert needs room beyond them.
+        if Natural (S) + Natural (T.Reserved) = Natural (T.Leaves) * Entries_Per_Leaf then
             Grow (T, Grown_Or_Fits);
             if not Grown_Or_Fits then
                 Lemma_Count_Frame (Old_Model, Model (T), T.High_Water);
@@ -582,14 +595,19 @@ is
         end if;
         pragma Assert (Old_Model (S) = Unused_Entry);
         Set_Entry (T, S, (State => Live, Gen => Initial_Generation,
-                          Cause => Closed, Next => No_Link, Item => Item));
+                          Cause => Closed, Next => No_Link, Bound => False,
+                          Item => Item));
         pragma Assert (Opened_Into (Old_Model, Model (T), S, Item));
         Lemma_Fresh (Old_Model, Model (T), S, T.Free_Head, T.Free_Tail);
         Lemma_Count_Frame (Old_Model, Model (T), S);
         Lemma_Count_Step (Model (T), S);
+        -- Slots past S are as they were: never used.
+        pragma Assert
+          (for all J in Slot_Index => (if J > S then Model (T) (J) = Unused_Entry));
         T.High_Water := S + 1;
         T.Live := T.Live + 1;
         pragma Assert (T.Live = Count_Live (Model (T), T.High_Water));
+        pragma Assert (Entries_Valid (Model (T), T.High_Water));
     end Insert_Fresh;
 
     procedure Insert (T : in out Table; Item : Element; Result : out Insert_Result)
@@ -597,17 +615,17 @@ is
         S  : Slot_Index;
         OK : Boolean;
     begin
-        if At_Limit (T.Limit, T.Live) then
+        if At_Limit (T.Limit, T.Live, T.Reserved) then
             Result := (Status => Limit_Reached);
-        elsif T.Live >= Bound (T.Limit) then
-            -- Every slot of the capacity is live (Kernel_Limit, or a bound
-            -- above the capacity).
+        elsif Natural (T.Live) + Natural (T.Reserved) >= Natural (Bound (T.Limit)) then
+            -- Every slot of the capacity is live or reserved (Kernel_Limit,
+            -- or a bound above the capacity).
             Result := (Status => Table_Full);
         elsif T.Free_Head /= No_Link then
             Insert_Reused (T, Item, S);
             Result := (Status        => Opened,
                        Opened_Handle => Handle_For (S, Entry_Of (T, S).Gen));
-        elsif T.High_Water < Max_Slots then
+        elsif Natural (T.High_Water) + Natural (T.Reserved) < Natural (Max_Slots) then
             Insert_Fresh (T, Item, S, OK);
             if OK then
                 Result := (Status        => Opened,
@@ -620,6 +638,81 @@ is
         end if;
     end Insert;
 
+    procedure Insert_Reserved
+      (T : in out Table; Item : Element; Result : out Insert_Result)
+    is
+        S  : Slot_Index;
+        OK : Boolean;
+    begin
+        -- The reserved slot is handed over first: the insert then finds
+        -- room past the reservations that remain (no page) and the limit
+        -- not reached.
+        T.Reserved := T.Reserved - 1;
+        if T.Free_Head /= No_Link then
+            Insert_Reused (T, Item, S);
+        else
+            Insert_Fresh (T, Item, S, OK);
+            pragma Assert (OK);
+        end if;
+        Result := (Status        => Opened,
+                   Opened_Handle => Handle_For (S, Entry_Of (T, S).Gen));
+    end Insert_Reserved;
+
+    procedure Reserve (T : in out Table; N : Slot_Count; Status : out Reserve_Status) is
+        Grown : Boolean;
+    begin
+        if Natural (T.Live) + Natural (T.Reserved) + Natural (N) > Natural (Bound (T.Limit))
+          or else Natural (T.Reserved) + Natural (N) > Natural (Reserve_Budget (T.Limit))
+        then
+            Status := Past_Limit;
+            return;
+        elsif Natural (T.High_Water) + Natural (T.Reserved) + Natural (N) > Natural (Max_Slots) then
+            Status := No_Room;
+            return;
+        end if;
+        while Natural (T.High_Water) + Natural (T.Reserved) + Natural (N)
+              > Natural (T.Leaves) * Entries_Per_Leaf
+        loop
+            pragma Loop_Invariant (Valid (T));
+            pragma Loop_Invariant (Model (T) = Model (T)'Loop_Entry);
+            pragma Loop_Invariant (T.Live = T.Live'Loop_Entry);
+            pragma Loop_Invariant (T.High_Water = T.High_Water'Loop_Entry);
+            pragma Loop_Invariant (T.Reserved = T.Reserved'Loop_Entry);
+            pragma Loop_Invariant (T.Charged >= T.Charged'Loop_Entry);
+            pragma Loop_Invariant (T.Owner = T.Owner'Loop_Entry);
+            pragma Loop_Invariant (T.Limit = T.Limit'Loop_Entry);
+            pragma Loop_Invariant (T.Free_Head = T.Free_Head'Loop_Entry);
+            pragma Loop_Invariant (T.Free_Tail = T.Free_Tail'Loop_Entry);
+            declare
+                Before : constant Model_Array := Model (T) with Ghost;
+            begin
+                Grow (T, Grown);
+                Lemma_Count_Frame (Before, Model (T), T.High_Water);
+            end;
+            if not Grown then
+                pragma Assert (Free_List_Valid (Model (T), T.High_Water, T.Free_Head, T.Free_Tail));
+                Status := No_Memory;
+                return;
+            end if;
+        end loop;
+        declare
+            Before : constant Model_Array := Model (T) with Ghost;
+        begin
+            pragma Assert (Entries_Valid (Before, T.High_Water));
+            pragma Assert (Free_List_Valid (Before, T.High_Water, T.Free_Head, T.Free_Tail));
+            T.Reserved := T.Reserved + N;
+            pragma Assert (Model (T) = Before);
+            pragma Assert (Entries_Valid (Model (T), T.High_Water));
+            pragma Assert (Free_List_Valid (Model (T), T.High_Water, T.Free_Head, T.Free_Tail));
+        end;
+        Status := Held;
+    end Reserve;
+
+    procedure Unreserve (T : in out Table; N : Slot_Count) is
+    begin
+        T.Reserved := T.Reserved - N;
+    end Unreserve;
+
     -- Vacate a live slot whose generation can advance: append it to the FIFO
     -- so it is reused after every slot freed before it.
     procedure Vacate_To_Free
@@ -627,13 +720,14 @@ is
     with
         Global => null,
         Pre    => Valid (T) and then S < T.High_Water
-                  and then Entry_Of (T, S).State = Live
+                  and then Occupied (Entry_Of (T, S))
                   and then Entry_Of (T, S).Gen < Last_Generation,
         Post   => Vacated (Model (T)'Old, Model (T), S, Cause)
                   and then Valid (T)
                   and then T.Live = T.Live'Old - 1
                   and then T.High_Water = T.High_Water'Old
                   and then T.Charged = T.Charged'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -647,11 +741,14 @@ is
         E         : constant Slot_Entry := Entry_Of (T, S);
     begin
         Set_Entry (T, S, (State => Free, Gen => E.Gen, Cause => Cause,
-                          Next  => No_Link, Item => Empty_Element));
+                          Next  => No_Link, Bound => False, Item => Empty_Element));
         Mid_Model := Model (T);
+        pragma Assert
+          (for all J in Slot_Index => (if J /= S then Mid_Model (J) = Old_Model (J)));
         Lemma_Count_Remove (Old_Model, Mid_Model, S, T.High_Water);
         if T.Free_Tail = No_Link then
             T.Free_Head := S;
+            pragma Assert (Model (T) = Mid_Model);
         else
             pragma Assert (T.Free_Tail /= S
                            and then Old_Model (T.Free_Tail).State = Free);
@@ -659,12 +756,19 @@ is
             pragma Assert (Model (T) (T.Free_Tail) = Old_Model (T.Free_Tail));
             Set_Entry (T, T.Free_Tail,
                        (Entry_Of (T, T.Free_Tail) with delta Next => S));
+            pragma Assert
+              (for all J in Slot_Index =>
+                 (if J /= Old_Tail then Model (T) (J) = Mid_Model (J)));
+            pragma Assert (Same_But_Link (Model (T) (Old_Tail), Old_Model (Old_Tail)));
             Lemma_Count_Frame (Mid_Model, Model (T), T.High_Water);
         end if;
         T.Free_Tail := S;
         T.Live := T.Live - 1;
         pragma Assert (T.Live = Count_Live (Model (T), T.High_Water));
         Lemma_Push (Old_Model, Model (T), T.High_Water, Old_Head, Old_Tail, S);
+        pragma Assert
+          (for all J in Slot_Index =>
+             (if J /= S then Same_But_Link (Model (T) (J), Old_Model (J))));
         pragma Assert (Vacated (Old_Model, Model (T), S, Cause));
     end Vacate_To_Free;
 
@@ -674,13 +778,14 @@ is
     with
         Global => null,
         Pre    => Valid (T) and then S < T.High_Water
-                  and then Entry_Of (T, S).State = Live
+                  and then Occupied (Entry_Of (T, S))
                   and then Entry_Of (T, S).Gen = Last_Generation,
         Post   => Vacated (Model (T)'Old, Model (T), S, Cause)
                   and then Valid (T)
                   and then T.Live = T.Live'Old - 1
                   and then T.High_Water = T.High_Water'Old
                   and then T.Charged = T.Charged'Old
+                  and then T.Reserved = T.Reserved'Old
                   and then T.Owner = T.Owner'Old
                   and then T.Limit = T.Limit'Old;
 
@@ -691,7 +796,7 @@ is
         E         : constant Slot_Entry := Entry_Of (T, S);
     begin
         Set_Entry (T, S, (State => Retired, Gen => E.Gen, Cause => Cause,
-                          Next  => No_Link, Item => Empty_Element));
+                          Next  => No_Link, Bound => False, Item => Empty_Element));
         Lemma_Count_Remove (Old_Model, Model (T), S, T.High_Water);
         Lemma_Retire (Old_Model, Model (T), T.High_Water, T.Free_Head,
                       T.Free_Tail, S);
@@ -712,6 +817,7 @@ is
                     Model (T)'Old, Check (T, H)'Old, Live_Count (T)'Old,
                     High_Water (T)'Old, Pages_Held (T)'Old,
                     Owner (T)'Old, Limit (T)'Old)
+                  and then T.Reserved = T.Reserved'Old
                   and then Valid (T);
 
     procedure Vacate
@@ -756,6 +862,45 @@ is
         Vacate (T, H, Revoked, Result);
     end Revoke;
 
+    procedure Bind (T : in out Table; S : Slot_Index) is
+        Old_Model : constant Model_Array := Model (T) with Ghost;
+    begin
+        Lemma_Entry_In_Model (T, S);
+        Set_Entry (T, S, (Entry_Of (T, S) with delta Bound => True));
+        Lemma_Count_Frame (Old_Model, Model (T), T.High_Water);
+        pragma Assert (not Listed (Old_Model, T.High_Water, S)
+                       and then not Listed (Model (T), T.High_Water, S));
+        pragma Assert
+          (for all X in Slot_Link =>
+             Listed (Model (T), T.High_Water, X) = Listed (Old_Model, T.High_Water, X));
+        pragma Assert
+          (for all X in Slot_Index =>
+             (if Listed (Old_Model, T.High_Water, X) then Model (T) (X) = Old_Model (X)));
+        pragma Assert
+          (Free_List_Valid (Old_Model, T.High_Water, T.Free_Head, T.Free_Tail));
+        pragma Assert (Entries_Valid (Model (T), T.High_Water));
+    end Bind;
+
+    procedure Replace (T : in out Table; H : Handle; Item : Element; Bound : Boolean) is
+        S : constant Slot_Index := Slot_Of (H);
+        Old_Model : constant Model_Array := Model (T) with Ghost;
+    begin
+        Lemma_Entry_In_Model (T, S);
+        Set_Entry (T, S, (Entry_Of (T, S) with delta Item => Item, Bound => Bound));
+        Lemma_Count_Frame (Old_Model, Model (T), T.High_Water);
+        pragma Assert (not Listed (Old_Model, T.High_Water, S)
+                       and then not Listed (Model (T), T.High_Water, S));
+        pragma Assert
+          (for all X in Slot_Link =>
+             Listed (Model (T), T.High_Water, X) = Listed (Old_Model, T.High_Water, X));
+        pragma Assert
+          (for all X in Slot_Index =>
+             (if Listed (Old_Model, T.High_Water, X) then Model (T) (X) = Old_Model (X)));
+        pragma Assert
+          (Free_List_Valid (Old_Model, T.High_Water, T.Free_Head, T.Free_Tail));
+        pragma Assert (Entries_Valid (Model (T), T.High_Water));
+    end Replace;
+
     procedure Release_All (T : in out Table) is
     begin
         if T.Dir /= null then
@@ -774,6 +919,7 @@ is
         T.Free_Head  := No_Link;
         T.Free_Tail  := No_Link;
         T.Charged    := 0;
+        T.Reserved   := 0;
     end Release_All;
 
 end Capability_Tables;

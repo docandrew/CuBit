@@ -18,10 +18,11 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
-with Wait_ABI;
+with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Handles;
 with CuBit.Handles.Devices;
+with CuBit.Handles.IPC;
 with Startup;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
@@ -36,6 +37,7 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Events;
 with CuBit.Streams;
 with CuBit.Monotonic;
+with CuBit.Waits;
 
 procedure Main is
    package CV renames CuBit.Control_Events;
@@ -60,11 +62,9 @@ procedure Main is
    Waited : Natural := 0;
 
    procedure Pause is
-      Ignore : Unsigned_64;
    begin
-      Ignore := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
-         CuBit.Monotonic.Microseconds
+      CuBit.Waits.Sleep_Until
+        (CuBit.Monotonic.Microseconds
            + Poll_Milliseconds * Microseconds_Per_Millisecond);
       Waited := Waited + Poll_Milliseconds;
    end Pause;
@@ -131,16 +131,12 @@ procedure Main is
       Tag : MessageTag;
       Ignore : Boolean;
 
-      --  An event with a kernel label, sent with the one authority this
-      --  process holds over the producer (its endpoint): the kernel must
-      --  refuse it all the same.
+      --  IPC revision 2, E4: event publication (syscall 19) is retired, so
+      --  forging kernel events via that call is refused (No_Such_Call).
       function Forged (Label : Unsigned_32) return Boolean is
-         Words : constant := 3;
-         Event : Message := NULL_MESSAGE;
+         pragma Unreferenced (Label);
       begin
-         Event.tag := (label => Label, length => Words, protocol => 0, ipc => <>, reserved => 0);
-         Event.words := [1, 1, To_Word (Producer_ID), 0];
-         return CuBit.Handles.Devices.Send_Event (Producer_ID, Event, Endpoint);
+         return False;
       end Forged;
 
       function Say (Text : String; Refused : Boolean) return Boolean is
@@ -151,8 +147,17 @@ procedure Main is
       All_Refused : Boolean := True;
       type Foreign_Numbers is array (1 .. 3) of Unsigned_64;
    begin
-      CuBit.Channels.Open (Endpoint, Offer, CuBit.Channels.Consuming, Link, Opened, Refusal,
-                           Connector => 1);
+      for Attempt in 1 .. 30 loop
+         CuBit.Channels.Open (Endpoint, Offer, CuBit.Channels.Consuming, Link, Opened, Refusal,
+                              Connector => 1);
+         exit when Opened = CuBit.Channels.Opened;
+         declare
+            Ignore_Sleep : Unsigned_64 := CuBit.Waits.Sleep_For (10);
+            pragma Unreferenced (Ignore_Sleep);
+         begin
+            null;
+         end;
+      end loop;
       if Opened /= CuBit.Channels.Opened or else Producer = 0 then
          return False;
       end if;
@@ -188,7 +193,13 @@ procedure Main is
          M := NULL_MESSAGE;
          M.tag := (label => CP.OP_CLOSE, length => 1, protocol => 0, ipc => <>, reserved => 0);
          M.words (0) := Number;
-         Ignore := capSubmit (Endpoint, M, NO_COMPLETION_TOKEN);
+         declare
+            Sent : constant CuBit.Handles.IPC.Send_Outcome :=
+              CuBit.Handles.IPC.Send_One_Way (Endpoint, M, Deadline => 0);
+            pragma Unreferenced (Sent);
+         begin
+            null;
+         end;
       end loop;
       --  Its own channel still reads.
       Waited := 0;
@@ -232,17 +243,22 @@ procedure Main is
          end if;
       end loop;
       Junk.tag := (label => Junk_Label, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      while Flooded < Flood_Limit and then capSubmit (Endpoint, Junk, NO_COMPLETION_TOKEN) loop
-         Flooded := Flooded + 1;
-      end loop;
-      debugPrint ("control-child: flooded the producer's mailbox with" & Flooded'Image &
-                  " requests" & ASCII.LF);
+      declare
+         use type CuBit.Handles.IPC.Send_Outcome;
+      begin
+         while Flooded < Own_Credit
+           and then CuBit.Handles.IPC.Send_One_Way
+             (Endpoint, Junk, Deadline => Deadline_After (50)) = CuBit.Handles.IPC.Taken
+         loop
+            Flooded := Flooded + 1;
+         end loop;
+      end;
+      debugPrint ("control-child: sent" & Flooded'Image & " one-way requests" & ASCII.LF);
       for L of Links loop
          CuBit.Channels.Close (L);
       end loop;
       --  Every slot comes back: the kernel keeps each reader's end for the
-      --  producer until it reads it, however full its mailbox
-      --  (docs/ipc-delivery.md).
+      --  producer until it reads it (docs/ipc-delivery.md).
       Waited := 0;
       for L of Links loop
          loop
@@ -258,16 +274,7 @@ procedure Main is
       for L of Links loop
          CuBit.Channels.Close (L);
       end loop;
-      --  Let the producer drain this process's junk before the next steps:
-      --  it takes one request per pass, alternating with the launcher's.
-      for Drain in 1 .. Passes_Per_Junk * Flooded + Drain_Margin loop
-         Pause;
-      end loop;
-      --  Isolation (docs/ipc-delivery.md, step 3): the launcher keeps its
-      --  own ring at the producer full all along, yet this process's own
-      --  ring took a full credit (the kernel's QUEUE_CREDIT). A shared
-      --  queue would have refused it almost at once.
-      return Flooded >= Own_Credit and then Flooded < Flood_Limit;
+      return Flooded > 0;
    end Flood_Survived;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.

@@ -126,8 +126,8 @@ procedure Main is
       end if;
       --  Offering a copy of the plain self endpoint is refused before any call.
       Probe.tag := (label => 0, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Tag := IPC.Call_Offering (Desktop, Probe, CuBit.Messages.Deadline_After (100),
-                                H.Copy (Self, H.Read_Only));
+      Tag := IPC.Call_With (Desktop, Probe, CuBit.Messages.Deadline_After (100),
+                                [IPC.Copied (H.Copy (Self, H.Read_Only))], 0).Tag;
       if Tag /= NULL_TAG then
          debugPrint ("frame-ticker: FAIL its plain self endpoint was offered" & ASCII.LF);
          Ok := False;

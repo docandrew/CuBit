@@ -9,24 +9,6 @@ package body CuBit.Channel_Bells is
 
    Any_Noted : Boolean := False with Volatile;
 
-   procedure Watch (Grant : GR.Reference; Result : out Watch_Result) is
-      pragma Unreferenced (Grant);
-   begin
-      Result := Unrouted;
-   end Watch;
-
-   procedure Unwatch (Grant : GR.Reference) is
-      pragma Unreferenced (Grant);
-   begin
-      null;
-   end Unwatch;
-
-   function Take (Grant : GR.Reference; Routed : Boolean) return Boolean is
-      pragma Unreferenced (Grant, Routed);
-   begin
-      return True;
-   end Take;
-
    procedure Note_Notice (Label : Unsigned_32; Length : Unsigned_8; W : Words;
                           Is_Notice : out Boolean) is
       pragma Unreferenced (W);

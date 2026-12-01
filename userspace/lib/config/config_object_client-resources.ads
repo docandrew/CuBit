@@ -41,15 +41,12 @@ package Config_Object_Client.Resources is
    -- consumes the reference on completion, even if the provider rejects it;
    -- host cleanup still owns any remaining remote handle.
 
-   procedure Complete
-     (Object : in out Collection; Owner : CCL.Resources.Registry;
-      Completion : CuBit.Messages.CompletionEntry; Result : out Completion_Result);
    procedure Take_Result
      (Object : in out Collection; Owner : in out CCL.Resources.Registry;
       Item : out Response; Taken : out Boolean);
-   -- Dispatch only kernel-authenticated completion entries. Take_Result also
-   -- completes the registry transition. A success received after Stop is
-   -- drained, but Reference_Of remains empty; Cleanup closes its backing handle.
+   --  Take_Result completes the registry transition. A success received after
+   --  Stop is drained, but Reference_Of remains empty; Cleanup closes its
+   --  backing handle.
 
    procedure Retire
      (Object : in out Collection; Owner : in out CCL.Resources.Registry);

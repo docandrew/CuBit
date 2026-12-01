@@ -102,9 +102,10 @@ package body Intel_Render_Broker is
                   declare
                      Result : constant IPC.Reply_Result := IPC.Reply_Saved_With
                        (Object.Replies (I), Reply,
-                        H.Badged (Render_Source,
-                                  (Read | Write | Grant => True, others => False),
-                                  D.Session (Object.Admissions, Object.IDs (I))));
+                        [IPC.Copied
+                                (H.Badged (Render_Source,
+                                           (Read | Write | Grant => True, others => False),
+                                           D.Session (Object.Admissions, Object.IDs (I))))]);
                   begin
                      Sent := Result.Outcome = IPC.Transferred;
                      if Result.Outcome = IPC.Refused then
@@ -132,11 +133,28 @@ package body Intel_Render_Broker is
       end loop;
    end Step;
 
-   procedure Complete
-     (Object : in out Broker; Receipt : M.CompletionEntry;
-      Now : Unsigned_64; Consumed : out Boolean) is
+   function Has_Pending_Command (Object : Broker) return Boolean is
+     (D.Has_Pending_Command (Object.Admissions));
+
+   procedure Take_Command
+     (Object  : in out Broker;
+      Token   : out Unsigned_64;
+      Payload : out C.Words;
+      Found   : out Boolean) is
    begin
-      D.Complete (Object.Admissions, Receipt, Now, Consumed);
+      D.Take_Command (Object.Admissions, Token, Payload, Found);
+   end Take_Command;
+
+   procedure Complete
+     (Object   : in out Broker;
+      Token    : Unsigned_64;
+      From     : Unsigned_64;
+      OK       : Boolean;
+      Payload  : C.Words;
+      Now      : Unsigned_64;
+      Consumed : out Boolean) is
+   begin
+      D.Complete (Object.Admissions, Token, From, OK, Payload, Now, Consumed);
    end Complete;
 
    procedure Cancel (Object : in out Broker; ID : Ticket) is

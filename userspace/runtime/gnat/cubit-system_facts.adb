@@ -4,8 +4,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System;
-with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
 with Readiness_Publication;
 with System_Publications;
 
@@ -98,6 +96,8 @@ package body CuBit.System_Facts is
 
    function Owned_Bytes return Unsigned_64 is
      (if Own_Published then Own.Owned_Bytes else 0);
+   function Shared_Image_Bytes return Unsigned_64 is
+     (if Own_Published then Own.Shared_Image_Bytes else 0);
 
    function Event_Drops return Unsigned_64 is
      (if Own_Published then Unsigned_64 (Own.Event_Drops) else 0);
@@ -112,10 +112,5 @@ package body CuBit.System_Facts is
    begin
       Own_Slot := Slot;
    end Enter_Thread;
-
-   function Publish
-     (Value : SP.Published_Value; Word : Unsigned_64) return Boolean is
-     (CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Publish, SP.Published_Value'Enum_Rep (Value), Word) = 0);
 
 end CuBit.System_Facts;

@@ -11,7 +11,7 @@ project Text_Editor is
    type Build_Mode is ("checked", "release", "mutant", "profile");
    Mode : Build_Mode := external ("TEXT_MODE", "checked");
    for Languages use ("Ada");
-   Common_Sources := (".", "host", "build/source", "../../userspace/apps/text", "../../userspace/lib/ui", "../../userspace/lib/theme",
+   Common_Sources := (".", "host", "build/source", "../../userspace/apps/text", "../../userspace/lib/ui", "../../userspace/lib/input", "../../userspace/lib/theme",
                       "../../userspace/lib/compositor", "../../userspace/lib/display",
                       "../../userspace/ccl/src");
    case Mode is

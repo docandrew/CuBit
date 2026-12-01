@@ -22,7 +22,7 @@
 --  Call direction (the IPC graph stays a DAG): power.svc calls acpi.svc,
 --  never the other way. acpi.svc answers a watch when a press is counted;
 --  until then it keeps the reply (CuBit.Handles.IPC.Save_Reply) and blocks
---  on nothing. power.svc submits the watch asynchronously (capSubmit).
+--  on nothing. power.svc issues each watch from a worker thread.
 --
 --  Transport and authority: acpi.svc's registration endpoint (its
 --  DRIVER_ACPI role), through a copy badged with Authority_Tag. procmgr

@@ -2,7 +2,7 @@ with "../../../userspace/lib/ui/fonts_native.gpr";
 project Native_DPI_Client is
    Root := Native_DPI_Client'Project_Dir & "../../../";
    for Languages use ("Ada");
-   for Source_Dirs use (".", "../../../userspace/lib/ui", "../../../userspace/lib/theme",
+   for Source_Dirs use (".", "../../../userspace/lib/input", "../../../userspace/lib/ui", "../../../userspace/lib/theme",
      "../../../userspace/lib/compositor", "../../../userspace/lib/display",
      "../../../userspace/allocator/src");
    for Object_Dir use "build/client";

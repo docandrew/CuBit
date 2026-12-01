@@ -7,6 +7,10 @@ with Region_Release;
 with TLB_Shootdown;
 with System.Storage_Elements; use System.Storage_Elements;
 with Spinlocks;
+with Process_Pool;
+with Interrupt_Windows;
+with Owned_Release_Walk;
+with TextIO;
 with Virtmem.Regions;
 package body Process.Owned_Memory is
    package Policy renames Owned_Reservation_Policy;
@@ -85,27 +89,33 @@ package body Process.Owned_Memory is
    end Physical_Conflict;
 
    -- The run's frames are still a contiguous segment of the owner's frame
-   -- list, in descending address order, and each is what its page maps.
-   function Inventory_Valid (Item : Entry_Record) return Boolean is
+   -- list, in descending address order, and the Pages pages below its
+   -- highest Skip each map their frame; when they reach its lowest page,
+   -- the segment ends at Last_Node. A step checks only the pages it
+   -- changes or frees, so a step of a long release, decommit or access
+   -- change costs its own pages, not the whole run's.
+   function Inventory_Valid (Item : Entry_Record; Skip, Pages : Natural) return Boolean is
       Node : FrameLists.NodePtr := proctab(Item.Owner).frames.head;
       Position : Natural := 0;
    begin
-      if Item.Kind /= Run or Item.Count = 0 or Item.First_Node = null then return False; end if;
+      if Item.Kind /= Run or Item.Count = 0 or Item.First_Node = null
+        or Pages = 0 or Skip > Item.Count or Pages > Item.Count - Skip
+      then return False; end if;
       for I in 1 .. proctab(Item.Owner).frames.length loop
          if Node = Item.First_Node then Position := I; exit; end if;
          Node := Node.next;
       end loop;
       if Position = 0 or else Item.Count > proctab(Item.Owner).frames.length - Position + 1
       then return False; end if;
-      for I in 0 .. Item.Count - 1 loop
-         if not Virtmem.Regions.Matches
+      for I in 0 .. Skip + Pages - 1 loop
+         if I >= Skip and then not Virtmem.Regions.Matches
            (addrtab(proctab(Item.Owner).pgTable),
             Integer_Address (Item.Base) + Integer_Address (Item.Count - I - 1) * 4096,
             Virtmem.PFN (Node.element / 4096)) then return False; end if;
          if I = Item.Count - 1 then return Node = Item.Last_Node; end if;
          Node := Node.next;
       end loop;
-      return False;
+      return True;
    end Inventory_Valid;
 
    -- Policy.Run_Split in the frame-list's terms (a run's Count).
@@ -128,7 +138,8 @@ package body Process.Owned_Memory is
    -- reserved, takes the upper part of a middle cut. On failure the run is
    -- quarantined with all its frames, and Spare is left for the caller.
    procedure Drop (PID : ProcessID; Index : Slot; Cut : Run_Cut;
-                   Spare : Natural; Success : out Boolean) is
+                   Spare : Natural; Success : out Boolean;
+                   Unmapped : Boolean := False) is
       Item : Entry_Record renames Entries(PID, Index).Value.all;
       Drop_Base : constant Unsigned_64 := Item.Base + Bytes_Of (Cut.Lower);
       Upper_Base : constant Unsigned_64 := Drop_Base + Bytes_Of (Cut.Dropped);
@@ -136,13 +147,24 @@ package body Process.Owned_Memory is
       Upper_Last, Drop_First, Drop_Last, Lower_First : FrameLists.NodePtr := null;
       Node : FrameLists.NodePtr;
       Freed : FrameLists.List := (null, null, 0, 0);
+      -- Unmapped: the caller already cleared the pages' entries and
+      -- completed a TLB round since (Release); only the frames go.
       procedure Unmap (Page_Index : Natural; OK : out Boolean) is
       begin
+         if Unmapped then
+            OK := True;
+            return;
+         end if;
          Virtmem.unmapPage (Integer_Address (Drop_Base) + Integer_Address (Page_Index) * 4096,
                             addrtab(proctab(PID).pgTable), OK);
       end Unmap;
       procedure Synchronize (OK : out Boolean) is
-      begin TLB_Shootdown.Invalidate_All; OK := True; end Synchronize;
+      begin
+         if not Unmapped then
+            TLB_Shootdown.Invalidate_All;
+         end if;
+         OK := True;
+      end Synchronize;
       procedure Free (OK : out Boolean) is
       begin
          FrameLists.detachRange (proctab(PID).frames, Drop_First, Drop_Last,
@@ -161,7 +183,7 @@ package body Process.Owned_Memory is
       Success := False;
       if Cut.Dropped = 0 or else Cut.Lower + Cut.Dropped + Cut.Upper /= Item.Count
         or else (Cut.Lower > 0 and Cut.Upper > 0 and Spare = 0)
-        or else not Inventory_Valid (Item)
+        or else not Inventory_Valid (Item, Cut.Upper, Cut.Dropped)
       then
          Item.Status := Quarantined;
          return;
@@ -173,6 +195,9 @@ package body Process.Owned_Memory is
          if Position = Cut.Upper then Drop_First := Node; end if;
          if Position + 1 = Cut.Upper + Cut.Dropped then Drop_Last := Node; end if;
          if Position = Cut.Upper + Cut.Dropped then Lower_First := Node; end if;
+         -- Nothing below the first kept lower page is needed: a release
+         -- steps down a long run from its top (Release), one step each.
+         exit when Position = Cut.Upper + Cut.Dropped;
          Node := Node.next;
       end loop;
       Item.Status := Quarantined;
@@ -204,10 +229,6 @@ package body Process.Owned_Memory is
       Item.Status := Live;
    end Drop;
 
-   -- Every page of the run, for retirement with its region.
-   function Whole (Item : Entry_Record) return Run_Cut is
-     ((Lower => 0, Dropped => Item.Count, Upper => 0));
-
    function Is_Run_Of (Item : Entry_Record; Region_Index : Slot) return Boolean is
      (Item.Status /= Empty and then Item.Kind = Run and then Item.Parent = Region_Index);
 
@@ -238,17 +259,48 @@ package body Process.Owned_Memory is
               else 0);
    end Find_Base;
 
-   procedure Reserve (PID : ProcessID; Bytes, Alignment : Unsigned_64; Base : out Unsigned_64) is
-      Candidate : Unsigned_64;
-      Index : Records.Id;
+   -- Refused reservations and commits go to the kernel log (BUG-009: a
+   -- refused commit left no trace, and the allocator's null reached
+   -- libgcc): the first Logged_Refusals in full, then every
+   -- Refusal_Sample'th, with the running count.
+   Logged_Refusals : constant := 32;
+   Refusal_Sample : constant := 1_024;
+   Refusals_Seen : Natural := 0 with Atomic;
+   function Count_Refusal return Natural is
+      Seen : constant Natural := Refusals_Seen;
+   begin
+      if Seen < Natural'Last then
+         Refusals_Seen := Seen + 1;
+      end if;
+      return Seen + 1;
+   end Count_Refusal;
+   function Logged (Count : Natural) return Boolean is
+     (Count <= Logged_Refusals or else Count mod Refusal_Sample = 0);
+
+   procedure Reserve (PID : ProcessID; Bytes, Alignment : Unsigned_64; Base : out Unsigned_64;
+                      Why : out Owned_Memory_ABI.Refusal) is
+      Candidate : Unsigned_64 := 0;
+      Index : Records.Id := 0;
+      Admitted : Boolean;
    begin
       Base := 0;
-      if PID = NO_PROCESS or else not Policy.Valid_Capacity (Bytes)
-        or else not Policy.Valid_Alignment (Alignment)
-      then return; end if;
+      Why := Owned_Memory_ABI.Invalid_Range;
+      if PID = NO_PROCESS then return; end if;
+      if not Policy.Valid_Capacity (Bytes) or else not Policy.Valid_Alignment (Alignment) then
+         Why := (if not Policy.Valid_Alignment (Alignment) then Owned_Memory_ABI.Invalid_Alignment
+                 elsif Bytes > Policy.Maximum_Reserved_Bytes and then Bytes mod Page = 0
+                 then Owned_Memory_ABI.Too_Large
+                 else Owned_Memory_ABI.Invalid_Range);
+         if Logged (Count_Refusal) then TextIO.println
+           ("owned-memory: reserve refused pid=" & Natural'Image (Natural (PID)) &
+            " bytes=" & Unsigned_64'Image (Bytes) & " alignment=" & Unsigned_64'Image (Alignment) &
+            " reason=invalid-size-or-alignment"); end if;
+         return;
+      end if;
       Lock;
       lockAddressSpace (PID);
-      if proctab(PID).admitted then
+      Admitted := proctab(PID).admitted;
+      if Admitted then
          Candidate := Find_Base (PID, Bytes, Policy.Effective_Alignment (Alignment));
          if Candidate /= 0 then
             Records.Insert (Tables(PID), Candidate,
@@ -260,6 +312,17 @@ package body Process.Owned_Memory is
       end if;
       unlockAddressSpace (PID);
       Unlock;
+      Why := (if not Admitted then Owned_Memory_ABI.Not_Admitted
+              elsif Candidate = 0 then Owned_Memory_ABI.No_Address_Space
+              else Owned_Memory_ABI.No_Record);
+      if Base = 0 and then Logged (Count_Refusal) then
+         -- As a refused commit: no address range, or no record.
+         TextIO.println
+           ("owned-memory: reserve refused pid=" & Natural'Image (Natural (PID)) &
+            " bytes=" & Unsigned_64'Image (Bytes) &
+            " reason=" & (if not Admitted then "process-not-admitted"
+                          elsif Candidate = 0 then "no-address-range" else "no-region-record"));
+      end if;
    end Reserve;
 
    -- Back every page of [Address, Address + Bytes) with a fresh zero page,
@@ -272,6 +335,60 @@ package body Process.Owned_Memory is
    -- range is where a 2 MiB leaf could be chosen automatically, with no
    -- new parameter; that needs a run kind with one frame per 2 MiB and a
    -- Drop that splits a leaf, so it is not done here (ABI-002 results).
+   -- Why a commit was refused (BUG-009: a commit refused left no trace, and
+   -- the allocator's null reached libgcc). Page: tryAddPage's answer.
+   -- (MEM-007) Also why a decommit or access change was refused; each maps
+   -- to the typed reason the caller gets (Owned_Memory_ABI, To_ABI).
+   type Commit_Refusal is
+     (No_Refusal, No_Region, Not_Admitted, Overlaps_Backed, No_Tracking_Capacity,
+      No_Run_Record, Page_Refused, Process_Gone, Not_Backed_Range, Retire_Failed);
+   Last_Refusal : Commit_Refusal := No_Refusal;
+   Last_Page_Result : Page_Allocation_Result := Page_Added;
+
+   -- The kernel has no enumeration images (No_Enumeration_Maps).
+   function Name (Why : Commit_Refusal) return String is
+     (case Why is
+        when No_Refusal => "none",
+        when No_Region => "no-live-region",
+        when Not_Admitted => "not-admitted",
+        when Overlaps_Backed => "overlaps-backed-pages",
+        when No_Tracking_Capacity => "no-frame-tracking-capacity",
+        when No_Run_Record => "no-run-record",
+        when Page_Refused => "page-refused",
+        when Process_Gone => "process-not-admitted",
+        when Not_Backed_Range => "pages-not-committed",
+        when Retire_Failed => "retirement-failed");
+   function Name (Why : Page_Allocation_Result) return String is
+     (case Why is
+        when Page_Added => "added",
+        when Frame_Tracking_Full => "frame-tracking-full",
+        when Frame_Quota_Full => "frame-quota-full",
+        when Physical_Memory_Exhausted => "physical-memory-exhausted",
+        when Tracking_Storage_Exhausted => "tracking-storage-exhausted",
+        when Frame_Ownership_Failed => "frame-ownership-failed",
+        when Page_Table_Exhausted => "page-table-exhausted",
+        when Mapping_Already_Present => "mapping-already-present");
+
+   -- The reason the caller is told (Owned_Memory_ABI).
+   function To_ABI (Why : Commit_Refusal; Page_Answer : Page_Allocation_Result)
+                    return Owned_Memory_ABI.Refusal is
+     (case Why is
+        when No_Refusal | No_Region => Owned_Memory_ABI.No_Region,
+        when Not_Admitted => Owned_Memory_ABI.Invalid_Range,
+        when Overlaps_Backed => Owned_Memory_ABI.Already_Backed,
+        when No_Tracking_Capacity | No_Run_Record => Owned_Memory_ABI.No_Record,
+        when Process_Gone => Owned_Memory_ABI.Not_Admitted,
+        when Not_Backed_Range => Owned_Memory_ABI.Not_Backed,
+        when Retire_Failed => Owned_Memory_ABI.Retirement_Failed,
+        when Page_Refused =>
+          (case Page_Answer is
+             when Frame_Quota_Full => Owned_Memory_ABI.Over_Quota,
+             when Frame_Tracking_Full => Owned_Memory_ABI.No_Record,
+             when Mapping_Already_Present => Owned_Memory_ABI.Already_Backed,
+             when Frame_Ownership_Failed => Owned_Memory_ABI.Retirement_Failed,
+             when Page_Added | Physical_Memory_Exhausted | Tracking_Storage_Exhausted |
+                  Page_Table_Exhausted => Owned_Memory_ABI.Out_Of_Memory));
+
    procedure Commit (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
                      Success : out Boolean) is
       Index : Records.Id := 0;
@@ -288,7 +405,10 @@ package body Process.Owned_Memory is
             Item : Entry_Record renames Entries(PID, I).Value.all;
          begin
             if Is_Run_Of (Item, Region_Index) then
-               if Cuts (Item, Address, Bytes) then return; end if;
+               if Cuts (Item, Address, Bytes) then
+                  Last_Refusal := Overlaps_Backed;
+                  return;
+               end if;
                if Item.Status = Live and then Item.Count > 0
                  and then Policy.Adjoins (Item.Base, Policy.Page_Count (Item.Count), Address)
                  and then Item.First_Node = proctab(PID).frames.head
@@ -303,12 +423,18 @@ package body Process.Owned_Memory is
         (Positive'Max (1, proctab(PID).frames.length),
          Natural (Bytes / Page) + Natural (proctab(PID).stackSize / 4096) +
            INITIAL_HEAP_FRAME_HEADROOM);
-      if Capacity = 0 then return; end if;
+      if Capacity = 0 then
+         Last_Refusal := No_Tracking_Capacity;
+         return;
+      end if;
       if not Extending then
          Records.Insert (Tables(PID), Address,
            (Status => Building, Kind => Run, Parent => Region_Index, Owner => PID,
             Generation => generationOf (PID), Base => Address, others => <>), Index);
-         if Index = 0 then return; end if;
+         if Index = 0 then
+            Last_Refusal := No_Run_Record;
+            return;
+         end if;
       end if;
       Before := Entries(PID, Index).Count;
       proctab(PID).frames.capacity := Natural'Max (Capacity, proctab(PID).frames.capacity);
@@ -316,6 +442,8 @@ package body Process.Owned_Memory is
          tryAddPage (proctab(PID), To_Address (Integer_Address (Address) +
                        Integer_Address (Page_Index) * 4096), Storage, Result);
          if Result /= Page_Added then
+            Last_Refusal := Page_Refused;
+            Last_Page_Result := Result;
             Added := Entries(PID, Index).Count - Before;
             if Added > 0 then
                -- A new run is dropped whole (and its record released); an
@@ -358,7 +486,7 @@ package body Process.Owned_Memory is
             Item : Entry_Record renames Entries(PID, I).Value.all;
          begin
             if Is_Run_Of (Item, Region_Index) and then Cuts (Item, Address, Bytes) then
-               if Item.Status /= Live then return; end if;
+               if Item.Status /= Live then Last_Refusal := Retire_Failed; return; end if;
                Cut := Cut_Of (Item, Address, Bytes);
                if Cut.Lower > 0 and Cut.Upper > 0 then Middle_Base := Address + Bytes; end if;
             end if;
@@ -368,7 +496,10 @@ package body Process.Owned_Memory is
          Records.Insert (Tables(PID), Middle_Base,
            (Status => Building, Kind => Run, Parent => Region_Index, Owner => PID,
             Generation => generationOf (PID), Base => Middle_Base, others => <>), Spare);
-         if Spare = 0 then return; end if;
+         if Spare = 0 then
+            Last_Refusal := No_Run_Record;
+            return;
+         end if;
       end if;
       Success := True;
       for I of Records.Iterate (Tables(PID)'Access) loop
@@ -381,6 +512,7 @@ package body Process.Owned_Memory is
                Cut := Cut_Of (Item, Address, Bytes);
                Drop (PID, I, Cut, Spare, Dropped);
                Success := Success and Dropped;
+               if not Dropped then Last_Refusal := Retire_Failed; end if;
                -- A middle cut is the only run the range touches.
                exit when Cut.Lower > 0 and Cut.Upper > 0;
             end if;
@@ -411,9 +543,11 @@ package body Process.Owned_Memory is
          Changed : Boolean;
       begin
          OK := True;
+         -- Highest page first, as the frame list runs; done below the range.
          for I in reverse 0 .. Item.Count - 1 loop
             Address_Of_Page := Item.Base + Bytes_Of (I);
-            if Address_Of_Page >= Address and then Address_Of_Page - Address < Bytes then
+            exit when Address_Of_Page < Address;
+            if Address_Of_Page - Address < Bytes then
                Virtmem.Regions.Set_Access
                  (addrtab(proctab(PID).pgTable), Integer_Address (Address_Of_Page),
                   Virtmem.PFN (Node.element / 4096), Access_Value, Changed);
@@ -430,13 +564,24 @@ package body Process.Owned_Memory is
             Item : Entry_Record renames Entries(PID, I).Value.all;
          begin
             if Is_Run_Of (Item, Region_Index) and then Cuts (Item, Address, Bytes) then
-               if Item.Status /= Live then return; end if;
-               if not Inventory_Valid (Item) then Item.Status := Quarantined; return; end if;
+               if Item.Status /= Live then Last_Refusal := Retire_Failed; return; end if;
+               declare
+                  Cut : constant Run_Cut := Cut_Of (Item, Address, Bytes);
+               begin
+                  if not Inventory_Valid (Item, Cut.Upper, Cut.Dropped) then
+                     Item.Status := Quarantined;
+                     Last_Refusal := Retire_Failed;
+                     return;
+                  end if;
+               end;
                Covered := Covered + Cut_Of (Item, Address, Bytes).Dropped;
             end if;
          end;
       end loop;
-      if Bytes_Of (Covered) /= Bytes then return; end if;
+      if Bytes_Of (Covered) /= Bytes then
+         Last_Refusal := Not_Backed_Range;
+         return;
+      end if;
       Success := True;
       for I of Records.Iterate (Tables(PID)'Access) loop
          declare
@@ -450,62 +595,554 @@ package body Process.Owned_Memory is
                   Change (Item, Selected, OK);
                   TLB_Shootdown.Invalidate_All;
                end if;
-               if OK then Item.Status := Live; else Success := False; end if;
+               if OK then
+                  Item.Status := Live;
+               else
+                  Success := False;
+                  Last_Refusal := Retire_Failed;
+               end if;
             end if;
          end;
       end loop;
    end Set_Access;
 
+   -- Before a decommit or access change goes in steps, under the locks:
+   -- what the one-step call checks before it changes anything, over the
+   -- whole range. Every run that cuts the range is live, and for an access
+   -- change (Covered) the runs back every page of it. Steps then fail only
+   -- when another thread of the process changed the range meanwhile.
+   function Range_Acceptable (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
+                              Covered : Boolean) return Boolean is
+      Backed : Natural := 0;
+   begin
+      for I of Records.Iterate (Tables(PID)'Access) loop
+         declare
+            Item : Entry_Record renames Entries(PID, I).Value.all;
+         begin
+            if Is_Run_Of (Item, Region_Index) and then Cuts (Item, Address, Bytes) then
+               if Item.Status /= Live then return False; end if;
+               Backed := Backed + Cut_Of (Item, Address, Bytes).Dropped;
+            end if;
+         end;
+      end loop;
+      return not Covered or else Bytes_Of (Backed) = Bytes;
+   end Range_Acceptable;
+
+   -- Whether any run of the region backs a page of [Address, Address +
+   -- Bytes): a commit of the whole range is then refused before its first
+   -- step, so a refusal changes nothing.
+   function Range_Backed (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64)
+                          return Boolean is
+   begin
+      for I of Records.Iterate (Tables(PID)'Access) loop
+         if Is_Run_Of (Entries(PID, I).Value.all, Region_Index)
+           and then Cuts (Entries(PID, I).Value.all, Address, Bytes)
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Range_Backed;
+
+   -- A refused commit, in the kernel log: which process, where, how much
+   -- and why. No lock is held here. Last_Refusal and Last_Page_Result are
+   -- read unlocked: diagnostics only.
+   procedure Report_Refused_Commit (PID : ProcessID; Address, Bytes : Unsigned_64) is
+      Seen : constant Natural := Count_Refusal;
+   begin
+      if Logged (Seen) then
+         TextIO.println
+           ("owned-memory: commit refused pid=" & Natural'Image (Natural (PID)) &
+            " address=" & Unsigned_64'Image (Address) & " bytes=" & Unsigned_64'Image (Bytes) &
+            " reason=" & Name (Last_Refusal) &
+            (if Last_Refusal = Page_Refused then " page=" & Name (Last_Page_Result) else "") &
+            " refusals=" & Natural'Image (Seen));
+      end if;
+   end Report_Refused_Commit;
+
+   procedure Discard_Range (PID : ProcessID; Address, Bytes : Unsigned_64;
+                            Success : out Boolean; Why : out Owned_Memory_ABI.Refusal);
+
    procedure Change_Range (PID : ProcessID; Address, Bytes : Unsigned_64;
                            Operation : Owned_Reservation_Policy.Range_Operation;
-                           Success : out Boolean) is
-      Region_Index : Natural := 0;
+                           Success : out Boolean; Why : out Owned_Memory_ABI.Refusal) is
+      -- A commit whose frames another CPU took between Prepare and the
+      -- locks gives the locks back and prepares again, up to this many
+      -- times; the last attempt goes ahead and may launder or grow under
+      -- the locks (one batch, one region), so the commit still succeeds.
+      Commit_Attempts : constant := 3;
+      -- A decommit or access change of a larger range goes in steps of
+      -- this many pages (16 MiB), highest first, each under the locks with
+      -- one TLB round (two for an access change), the locks given back and
+      -- an interrupt window opened between steps. A step that fails ends
+      -- the call; the steps before it stay done. A step also walks the
+      -- run's frame list down to its pages (Inventory_Valid, Set_Access),
+      -- so fewer, larger steps: a 256 MiB access change held grantLock
+      -- 2-4 ms in one piece; in 512-page steps it took six times longer
+      -- (mostly TLB rounds); in these, each step holds it about 0.5 ms.
+      Pages_Per_Range_Step : constant := 4096;
+      Step_Bytes : constant Unsigned_64 := Pages_Per_Range_Step * Page;
+      -- A commit of any size goes in locked steps of at most
+      -- Policy.Maximum_Commit_Bytes (MEM-007): Frames is the step's.
+      Frames : Natural := 0;
+      Is_Commit : constant Boolean := Policy."=" (Operation, Policy.Commit);
+      Short : Boolean := False;
+
+      -- One locked step over [From, From + Length); First_Step: the first
+      -- of several, which checks the whole range first (Range_Acceptable).
+      procedure Locked_Attempt (From, Length : Unsigned_64; Last_Attempt : Boolean;
+                                First_Step : Boolean := False) is
+         Region_Index : Natural := 0;
+      begin
+         Short := False;
+         Success := False;
+         -- Exclude grant acquisition throughout mapping changes and rollback.
+         Spinlocks.enterCriticalSection (grantLock);
+         Lock;
+         lockAddressSpace (PID);
+         if proctab(PID).admitted then
+            for I of Records.Iterate (Tables(PID)'Access) loop
+               declare
+                  Item : Entry_Record renames Entries(PID, I).Value.all;
+               begin
+                  if Item.Status = Live and then Item.Kind = Region and then Item.Owner = PID
+                    and then Item.Generation = generationOf (PID)
+                    and then Policy.Within (Item.Base, Item.Bytes, From, Length)
+                  then Region_Index := I; exit; end if;
+               end;
+            end loop;
+         end if;
+         Last_Refusal := (if Region_Index /= 0 then No_Refusal
+                          elsif not proctab(PID).admitted then Process_Gone else No_Region);
+         if Region_Index /= 0 and then First_Step
+           and then not (Policy.Within (Entries(PID, Region_Index).Base, Entries(PID, Region_Index).Bytes,
+                                        Address, Bytes)
+                         and then (if Is_Commit
+                                   then not Range_Backed (PID, Region_Index, Address, Bytes)
+                                   else Range_Acceptable
+                                          (PID, Region_Index, Address, Bytes,
+                                           Covered => not Policy."=" (Operation, Policy.Decommit))))
+         then
+            Last_Refusal := (if Is_Commit then Overlaps_Backed else No_Region);
+            Region_Index := 0;
+         end if;
+         if Region_Index /= 0 then
+            case Operation is
+               when Policy.Commit =>
+                  if not Policy.Commit_Admitted
+                    (Entries(PID, Region_Index).Base, Entries(PID, Region_Index).Bytes, From, Length)
+                  then
+                     Last_Refusal := Not_Admitted;
+                  elsif not Last_Attempt and then BuddyAllocator.poolCleanFrames < Frames then
+                     -- Laundering or growing here would zero and run a
+                     -- TLB round under grantLock, which every CPU's
+                     -- waits take: try again after preparing unlocked.
+                     Short := True;
+                  else
+                     Commit (PID, Region_Index, From, Length, Success);
+                  end if;
+               when Policy.Decommit =>
+                  Decommit (PID, Region_Index, From, Length, Success);
+               when Policy.Access_Operation =>
+                  Set_Access (PID, Region_Index, From, Length, Policy.Access_Of (Operation), Success);
+               when Policy.Discard =>
+                  -- Discard_Range's own steps; never a locked attempt.
+                  null;
+            end case;
+         end if;
+         -- Why, while the locks still serialize Last_Refusal.
+         if not Success and then not Short then
+            Why := To_ABI (Last_Refusal, Last_Page_Result);
+         end if;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+      end Locked_Attempt;
+
+      Top, Step_Base : Unsigned_64;
+      Done, Length : Unsigned_64 := 0;
+      Rolled_Back : Boolean;
+      Undo_Why : Owned_Memory_ABI.Refusal;
    begin
       Success := False;
+      Why := Owned_Memory_ABI.Invalid_Range;
       if PID = NO_PROCESS then return; end if;
-      -- Exclude grant acquisition throughout mapping changes and rollback.
-      Spinlocks.enterCriticalSection (grantLock);
-      Lock;
-      lockAddressSpace (PID);
-      if proctab(PID).admitted then
+      if Policy."=" (Operation, Policy.Discard) then
+         Discard_Range (PID, Address, Bytes, Success, Why);
+         return;
+      end if;
+      if Is_Commit then
+         -- Any size, in one call (MEM-007): the kernel commits the range in
+         -- locked steps of at most Policy.Maximum_Commit_Bytes, upward, the
+         -- locks given back and an interrupt window opened between steps
+         -- (the first step checks that no page of the whole range is
+         -- backed). Each step extends the run the one before it made, so
+         -- the range is one run unless another thread's commit came between
+         -- them. All or nothing: when a step is refused, the pages the
+         -- steps before it backed are decommitted again.
+         if Bytes = 0 or else Bytes mod Page /= 0 or else Address mod Page /= 0
+           or else Address > Unsigned_64'Last - Bytes
+         then
+            Why := Owned_Memory_ABI.Invalid_Range;
+            if Logged (Count_Refusal) then
+               TextIO.println ("owned-memory: commit refused pid=" & Natural'Image (Natural (PID)) &
+                               " address=" & Unsigned_64'Image (Address) &
+                               " bytes=" & Unsigned_64'Image (Bytes) & " reason=invalid-range");
+            end if;
+            return;
+         end if;
+         loop
+            Length := Unsigned_64'Min (Bytes - Done, Policy.Maximum_Commit_Bytes);
+            Frames := Natural (Length / Page);
+            for Attempt in 1 .. Commit_Attempts loop
+               -- A step's frames are made clean first, with no lock held:
+               -- the laundering and any pool growth (zeroing, TLB rounds)
+               -- stay out of the locked step, which every CPU's wait path
+               -- contends for.
+               Process_Pool.Prepare (Frames);
+               Locked_Attempt (Address + Done, Length, Last_Attempt => Attempt = Commit_Attempts,
+                               First_Step => Done = 0);
+               exit when not Short;
+               Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+            end loop;
+            exit when not Success;
+            Done := Done + Length;
+            exit when Done = Bytes;
+            Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+         end loop;
+         if not Success then
+            Report_Refused_Commit (PID, Address, Bytes);
+            if Done > 0 then
+               -- Undo the steps already done (a decommit, in its own steps).
+               Change_Range (PID, Address, Done, Policy.Decommit, Rolled_Back, Undo_Why);
+               if not Rolled_Back then
+                  TextIO.println ("owned-memory: a refused commit's first steps were not undone pid=" &
+                                  Natural'Image (Natural (PID)) & " address=" & Unsigned_64'Image (Address) &
+                                  " bytes=" & Unsigned_64'Image (Done) & " reason=" &
+                                  Unsigned_64'Image (Owned_Memory_ABI.Refusal_Word (Undo_Why)));
+               end if;
+            end if;
+         end if;
+      elsif Bytes <= Step_Bytes or else Address > Unsigned_64'Last - Bytes
+        or else Address mod Page /= 0 or else Bytes mod Page /= 0
+      then
+         -- One step (or a range the locked step refuses as it is).
+         Locked_Attempt (Address, Bytes, Last_Attempt => True);
+      else
+         Top := Address + Bytes;
+         loop
+            Step_Base := (if Top - Address > Step_Bytes then Top - Step_Bytes else Address);
+            Locked_Attempt (Step_Base, Top - Step_Base, Last_Attempt => True,
+                            First_Step => Top = Address + Bytes);
+            exit when not Success or else Step_Base = Address;
+            Top := Step_Base;
+            Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+         end loop;
+      end if;
+   end Change_Range;
+
+   -- Discard (MEM-007, K12; MADV_DONTNEED): every committed page of
+   -- [Address, Address + Bytes) reads zero from then on and keeps its access
+   -- (read/write, read-only or inaccessible); reserved pages stay reserved
+   -- and access is never upgraded. Across regions and the holes between
+   -- them, as Release; a range that touches no region is refused
+   -- (No_Region). Each step takes one segment, the highest left, at most
+   -- Discard_Step_Pages committed pages of one run with one access, found
+   -- under the locks:
+   -- it is decommitted, committed again (fresh zero pages, read/write) and
+   -- given its access back, each in Change_Range's own bounded steps. Fresh
+   -- frames rather than zeroing in place: a page granted to another
+   -- process keeps the receiver's view (its pin), as a decommit does, and a
+   -- user frame is not in the kernel's linear map to clear. A refused
+   -- recommit (no memory) leaves the segment decommitted and says why.
+   procedure Discard_Range (PID : ProcessID; Address, Bytes : Unsigned_64;
+                            Success : out Boolean; Why : out Owned_Memory_ABI.Refusal) is
+      Discard_Step_Pages : constant := 4096;
+      Cursor : Unsigned_64;
+      Touched : Boolean := False;
+      Seg_Base, Seg_Bytes : Unsigned_64;
+      Seg_Access : Virtmem.Regions.Access_Mode;
+      Found_Region : Boolean;
+      Changed : Boolean;
+
+      procedure Take_Locks is
+      begin
+         Spinlocks.enterCriticalSection (grantLock);
+         Lock;
+         lockAddressSpace (PID);
+      end Take_Locks;
+      procedure Drop_Locks is
+      begin
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+      end Drop_Locks;
+
+      -- Under the locks: the next segment, the highest below Cursor (the
+      -- range is walked downward, as a run's frames are listed, highest
+      -- page first). Seg_Bytes 0: none in this step (Cursor moves down past
+      -- a region part with nothing committed). Found_Region: a region
+      -- overlaps what is left of the range, [Address, Cursor).
+      procedure Next_Segment is
+         Region_Index, Run_Index : Natural := 0;
+         Run_Base, Run_End, Low, High, Top, Page_Address : Unsigned_64 := 0;
+         Node : FrameLists.NodePtr;
+         Mode : Virtmem.Regions.Access_Mode;
+         Mapped : Boolean;
+      begin
+         Seg_Bytes := 0;
+         Found_Region := False;
+         Seg_Access := Virtmem.Regions.Read_Write;
+         -- The highest live region overlapping [Address, Cursor).
          for I of Records.Iterate (Tables(PID)'Access) loop
             declare
                Item : Entry_Record renames Entries(PID, I).Value.all;
             begin
                if Item.Status = Live and then Item.Kind = Region and then Item.Owner = PID
                  and then Item.Generation = generationOf (PID)
-                 and then Policy.Within (Item.Base, Item.Bytes, Address, Bytes)
-               then Region_Index := I; exit; end if;
+                 and then Item.Base < Cursor and then Item.Base + Item.Bytes > Address
+                 and then (Region_Index = 0 or else Item.Base > Entries(PID, Region_Index).Base)
+               then
+                  Region_Index := I;
+               end if;
             end;
          end loop;
-      end if;
-      if Region_Index /= 0 then
-         case Operation is
-            when Policy.Commit =>
-               if Policy.Commit_Admitted
-                 (Entries(PID, Region_Index).Base, Entries(PID, Region_Index).Bytes, Address, Bytes)
+         if Region_Index = 0 then return; end if;
+         Found_Region := True;
+         Low := Unsigned_64'Max (Address, Entries(PID, Region_Index).Base);
+         High := Unsigned_64'Min (Cursor, Entries(PID, Region_Index).Base + Entries(PID, Region_Index).Bytes);
+         -- Its highest live run reaching into [Low, High).
+         for I of Records.Iterate (Tables(PID)'Access) loop
+            declare
+               Item : Entry_Record renames Entries(PID, I).Value.all;
+            begin
+               if Is_Run_Of (Item, Region_Index) and then Item.Status = Live
+                 and then Item.Count > 0
+                 and then Item.Base < High and then Item.Base + Bytes_Of (Item.Count) > Low
+                 and then (Run_Index = 0 or else Item.Base > Entries(PID, Run_Index).Base)
                then
-                  Commit (PID, Region_Index, Address, Bytes, Success);
+                  Run_Index := I;
                end if;
-            when Policy.Decommit =>
-               Decommit (PID, Region_Index, Address, Bytes, Success);
-            when Policy.Access_Operation =>
-               Set_Access (PID, Region_Index, Address, Bytes, Policy.Access_Of (Operation), Success);
-         end case;
-      end if;
-      unlockAddressSpace (PID);
-      Unlock;
-      Spinlocks.exitCriticalSection (grantLock);
-   end Change_Range;
+            end;
+         end loop;
+         if Run_Index = 0 then
+            -- Nothing committed in this region's part: on below it.
+            Cursor := Low;
+            return;
+         end if;
+         Run_Base := Entries(PID, Run_Index).Base;
+         Run_End := Run_Base + Bytes_Of (Entries(PID, Run_Index).Count);
+         Top := Unsigned_64'Min (High, Run_End);
+         -- The frame of the segment's highest page: skip the run's pages
+         -- above Top (its frames are listed highest page first).
+         Node := Entries(PID, Run_Index).First_Node;
+         Page_Address := Run_End - Page;
+         while Page_Address >= Top and then Node /= null loop
+            Node := Node.next;
+            Page_Address := Page_Address - Page;
+         end loop;
+         if Node = null then return; end if;
+         Virtmem.Regions.Current_Access
+           (addrtab(proctab(PID).pgTable), Integer_Address (Page_Address),
+            Virtmem.PFN (Node.element / 4096), Seg_Access, Mapped);
+         if not Mapped then return; end if;
+         -- Down while the access stays the same, within the run, the range
+         -- and the step's bound.
+         Seg_Bytes := Page;
+         loop
+            exit when Page_Address <= Unsigned_64'Max (Low, Run_Base)
+              or else Seg_Bytes >= Discard_Step_Pages * Page;
+            Node := Node.next;
+            exit when Node = null;
+            Virtmem.Regions.Current_Access
+              (addrtab(proctab(PID).pgTable), Integer_Address (Page_Address - Page),
+               Virtmem.PFN (Node.element / 4096), Mode, Mapped);
+            exit when not Mapped or else Virtmem.Regions."/=" (Mode, Seg_Access);
+            Page_Address := Page_Address - Page;
+            Seg_Bytes := Seg_Bytes + Page;
+         end loop;
+         Seg_Base := Page_Address;
+      end Next_Segment;
 
-   procedure Release (PID : ProcessID; Base, Bytes : Unsigned_64; Success : out Boolean) is
-      Reclaimed : Boolean;
+      function Operation_Of (Mode : Virtmem.Regions.Access_Mode) return Policy.Range_Operation is
+        (case Mode is
+           when Virtmem.Regions.Inaccessible => Policy.Make_Inaccessible,
+           when Virtmem.Regions.Read_Only => Policy.Make_Read_Only,
+           when Virtmem.Regions.Read_Write | Virtmem.Regions.Read_Execute => Policy.Make_Read_Write);
    begin
       Success := False;
+      Why := Owned_Memory_ABI.Invalid_Range;
+      if PID = NO_PROCESS or else Bytes = 0 or else Bytes mod Page /= 0
+        or else Address mod Page /= 0 or else Address > Unsigned_64'Last - Bytes
+      then
+         return;
+      end if;
+      Cursor := Address + Bytes;
+      while Cursor > Address loop
+         Take_Locks;
+         Next_Segment;
+         Drop_Locks;
+         Touched := Touched or else Found_Region;
+         exit when not Found_Region;
+         if Seg_Bytes > 0 then
+            Change_Range (PID, Seg_Base, Seg_Bytes, Policy.Decommit, Changed, Why);
+            if not Changed then return; end if;
+            Change_Range (PID, Seg_Base, Seg_Bytes, Policy.Commit, Changed, Why);
+            if not Changed then return; end if;
+            if Virtmem.Regions."/=" (Seg_Access, Virtmem.Regions.Read_Write) then
+               Change_Range (PID, Seg_Base, Seg_Bytes, Operation_Of (Seg_Access), Changed, Why);
+               if not Changed then return; end if;
+            end if;
+            Cursor := Seg_Base;
+            Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+         end if;
+      end loop;
+      Success := Touched;
+      if not Touched then
+         Why := Owned_Memory_ABI.No_Region;
+      end if;
+   end Discard_Range;
+
+   -- A whole region: exact base and capacity.
+   procedure Release_Region (PID : ProcessID; Base, Bytes : Unsigned_64; Success : out Boolean;
+                             Why : out Owned_Memory_ABI.Refusal) is
+      Region_Index : Natural := 0;
+      Reclaimed : Boolean;
+
+      -- Region_Index still names this release's quarantined region (another
+      -- thread of PID may have finished releasing it while no lock was held).
+      function Still_Ours return Boolean is
+        (Entries(PID, Region_Index).Status = Quarantined
+         and then Entries(PID, Region_Index).Kind = Region
+         and then Entries(PID, Region_Index).Owner = PID
+         and then Entries(PID, Region_Index).Generation = generationOf (PID)
+         and then Entries(PID, Region_Index).Base = Base
+         and then Entries(PID, Region_Index).Bytes = Bytes);
+
+      procedure Take_Locks is
+      begin
+         Spinlocks.enterCriticalSection (grantLock);
+         Lock;
+         lockAddressSpace (PID);
+      end Take_Locks;
+      procedure Drop_Locks is
+      begin
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+      end Drop_Locks;
+
+      -- The region's run with the lowest base at or above From, or 0.
+      function Run_From (From : Unsigned_64) return Natural is
+         Found : Natural := 0;
+      begin
+         for I of Records.Iterate (Tables(PID)'Access) loop
+            if Is_Run_Of (Entries(PID, I).Value.all, Region_Index)
+              and then Entries(PID, I).Base >= From
+              and then (Found = 0 or else Entries(PID, I).Base < Entries(PID, Found).Base)
+            then
+               Found := I;
+            end if;
+         end loop;
+         return Found;
+      end Run_From;
+
+      -- Phase 1, under the locks: clear the entries of at most
+      -- Pages_Per_Locked_Step pages, continuing at (Next_Base, Next_Page);
+      -- the frames stay the process's. Done when every run is unmapped.
+      Next_Base : Unsigned_64 := 0;
+      Next_Page : Natural := 0;
+      procedure Unmap_Step (Done, Failed : out Boolean) is
+         Child : constant Natural := Run_From (Next_Base);
+         OK : Boolean;
+         Last : Natural;
+      begin
+         Done := Child = 0;
+         Failed := False;
+         if Done then return; end if;
+         if Entries(PID, Child).Base /= Next_Base then
+            Next_Base := Entries(PID, Child).Base;
+            Next_Page := 0;
+         end if;
+         Last := Natural'Min (Entries(PID, Child).Count,
+                              Next_Page + Policy.Pages_Per_Locked_Step);
+         for Page_Index in Next_Page .. Last - 1 loop
+            Virtmem.unmapPage (Integer_Address (Next_Base) + Integer_Address (Page_Index) * 4096,
+                               addrtab(proctab(PID).pgTable), OK);
+            if not OK then
+               Entries(PID, Child).Status := Quarantined;
+               Failed := True;
+               return;
+            end if;
+         end loop;
+         if Last >= Entries(PID, Child).Count then
+            -- This run is done: the next one has a higher base.
+            Next_Base := Next_Base + 1;
+            Next_Page := 0;
+         else
+            Next_Page := Last;
+         end if;
+      end Unmap_Step;
+
+      -- Phase 3, under the locks: free at most Pages_Per_Locked_Step frames
+      -- of the (unmapped, flushed) runs, the highest pages of one run
+      -- first. Done when no run is left (the region record is then
+      -- released); Failed when a run's retirement failed (it stays
+      -- quarantined, with the region).
+      procedure Free_Step (Done, Failed : out Boolean) is
+         Child : constant Natural := Run_From (0);
+      begin
+         Done := False;
+         Failed := False;
+         if Child = 0 then
+            Records.Release (Tables(PID), Region_Index);
+            Done := True;
+            return;
+         end if;
+         declare
+            Count : constant Natural := Entries(PID, Child).Count;
+            Taken : constant Natural := Natural'Min (Count, Policy.Pages_Per_Locked_Step);
+         begin
+            if Count = 0 then
+               Records.Release (Tables(PID), Child);
+               return;
+            end if;
+            Drop (PID, Child, (Lower => Count - Taken, Dropped => Taken, Upper => 0), 0, Reclaimed,
+                  Unmapped => True);
+            Failed := not Reclaimed;
+         end;
+      end Free_Step;
+
+      -- Give the locks back and take them again: every CPU's wait and
+      -- grant paths take grantLock, so one locked step is the longest a
+      -- release holds them up. The break is an interrupt window of
+      -- Interrupt_Windows.Lock_Break_Us (spinning waiters take the locks;
+      -- without the window a 64 MiB release held off this CPU's
+      -- interrupts, the audio controller's and the timer's, for its whole
+      -- ~30 ms, MEM-006). The thread may be switched away and back there,
+      -- so Still_Ours checks the region again after.
+      -- False when another thread releasing the same region finished it
+      -- meanwhile.
+      function Break return Boolean is
+      begin
+         Drop_Locks;
+         Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+         Take_Locks;
+         return Still_Ours;
+      end Break;
+
+      Done, Failed : Boolean := False;
+   begin
+      Success := False;
+      Why := Owned_Memory_ABI.Invalid_Range;
       if PID = NO_PROCESS or else not Policy.Valid_Capacity (Bytes) then return; end if;
-      Spinlocks.enterCriticalSection (grantLock);
-      Lock;
-      lockAddressSpace (PID);
+      -- Refused below: no such region, or (after Failed) a retirement.
+      Why := Owned_Memory_ABI.No_Region;
+      -- Quarantine the region (no commit, access change or grant reaches it
+      -- again); unmap its pages in bounded steps; one TLB round for the
+      -- whole region (a round interrupts every CPU, so one per region, not
+      -- one per step); then free its frames in bounded steps.
+      Take_Locks;
       for I of Records.Iterate (Tables(PID)'Access) loop
          if Entries(PID, I).Status in Live | Quarantined and then Entries(PID, I).Kind = Region
            and then Entries(PID, I).Owner = PID and then
@@ -513,24 +1150,238 @@ package body Process.Owned_Memory is
            Entries(PID, I).Base = Base and then Entries(PID, I).Bytes = Bytes
          then
             Entries(PID, I).Status := Quarantined;
-            Success := True;
-            for Child of Records.Iterate (Tables(PID)'Access) loop
-               if Is_Run_Of (Entries(PID, Child).Value.all, I) then
-                  if Entries(PID, Child).Count = 0 then
-                     Records.Release (Tables(PID), Child);
-                  else
-                     Drop (PID, Child, Whole (Entries(PID, Child).Value.all), 0, Reclaimed);
-                     Success := Success and Reclaimed;
-                  end if;
-               end if;
-            end loop;
-            if Success then Records.Release (Tables(PID), I); end if;
+            Region_Index := I;
             exit;
          end if;
       end loop;
-      unlockAddressSpace (PID);
+      if Region_Index = 0 then
+         Drop_Locks;
+         return;
+      end if;
+      loop
+         Unmap_Step (Done, Failed);
+         exit when Done or else Failed;
+         if not Break then
+            Drop_Locks;
+            return;
+         end if;
+      end loop;
+      Drop_Locks;
+      if Failed then
+         Why := Owned_Memory_ABI.Retirement_Failed;
+         return;
+      end if;
+      -- No CPU may still translate an unmapped page when its frame is freed.
+      TLB_Shootdown.Invalidate_All;
+      Take_Locks;
+      if not Still_Ours then
+         Drop_Locks;
+         return;
+      end if;
+      loop
+         Free_Step (Done, Failed);
+         exit when Done or else Failed;
+         if not Break then
+            Drop_Locks;
+            return;
+         end if;
+      end loop;
+      Drop_Locks;
+      Success := Done;
+      if Failed then Why := Owned_Memory_ABI.Retirement_Failed; end if;
+   end Release_Region;
+
+   -- munmap semantics (MEM-007, K5): every page of [Base, Base + Bytes)
+   -- that lies in a live region of PID stops being part of it, across
+   -- regions and the holes between them. A region the range covers is
+   -- released whole (Release_Region); one it overlaps is first decommitted
+   -- there (Change_Range, in its bounded steps), then shrinks: the range
+   -- takes its head (the region moves to a record keyed by its new base,
+   -- its runs following it), its tail, or its middle (the region splits:
+   -- a second record, reserved before anything changes, takes the upper
+   -- part and the runs above the range). Policy.Split names the parts, as
+   -- it does a run's. Regions go lowest first; one that fails ends the
+   -- call, the ones before it stay released (as munmap). A range that
+   -- touches no region is refused (No_Region), so the caller can tell.
+   procedure Release_Range (PID : ProcessID; Base, Bytes : Unsigned_64; Success : out Boolean;
+                            Why : out Owned_Memory_ABI.Refusal) is
+      -- A decommit can race another thread's commit into the range; give
+      -- up after this many rounds rather than loop.
+      Shrink_Attempts : constant := 3;
+
+      procedure Take_Locks is
+      begin
+         Spinlocks.enterCriticalSection (grantLock);
+         Lock;
+         lockAddressSpace (PID);
+      end Take_Locks;
+      procedure Drop_Locks is
+      begin
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+      end Drop_Locks;
+
+      function Live_Region (Item : Entry_Record) return Boolean is
+        (Item.Status = Live and then Item.Kind = Region and then Item.Owner = PID
+         and then Item.Generation = generationOf (PID));
+
+      -- The region Next_Region last gave (its record; it may move or go
+      -- while no lock is held, so Apply checks it again).
+      Region_Index : Natural := 0;
+
+      procedure Next_Region (From, Limit : Unsigned_64; Found : out Boolean;
+                             Region_Base, Region_Bytes : out Unsigned_64) is
+      begin
+         Region_Index := 0;
+         Region_Base := 0;
+         Region_Bytes := 0;
+         Take_Locks;
+         for I of Records.Iterate (Tables(PID)'Access) loop
+            declare
+               Item : Entry_Record renames Entries(PID, I).Value.all;
+            begin
+               if Live_Region (Item) and then Item.Base < Limit
+                 and then Item.Base + Item.Bytes > From
+                 and then (Region_Index = 0 or else Item.Base < Entries(PID, Region_Index).Base)
+               then
+                  Region_Index := I;
+               end if;
+            end;
+         end loop;
+         Found := Region_Index /= 0;
+         if Found then
+            Region_Base := Entries(PID, Region_Index).Base;
+            Region_Bytes := Entries(PID, Region_Index).Bytes;
+         end if;
+         Drop_Locks;
+      end Next_Region;
+
+      procedure Apply (Region_Base, Region_Bytes : Unsigned_64; Cut : Policy.Run_Split;
+                       Done : out Boolean) is
+         Cut_Base : constant Unsigned_64 := Region_Base + Cut.Lower * Page;
+         Cut_Bytes : constant Unsigned_64 := Cut.Dropped * Page;
+         Upper_Base : constant Unsigned_64 := Cut_Base + Cut_Bytes;
+         Spare, Moved : Records.Id := 0;
+         Decommitted : Boolean;
+      begin
+         Done := False;
+         if Cut.Lower = 0 and then Cut.Upper = 0 then
+            Release_Region (PID, Region_Base, Region_Bytes, Done, Why);
+            return;
+         end if;
+         for Attempt in 1 .. Shrink_Attempts loop
+            Change_Range (PID, Cut_Base, Cut_Bytes, Policy.Decommit, Decommitted, Why);
+            if not Decommitted then return; end if;
+            Take_Locks;
+            -- The region as it was, with nothing backed in the cut now.
+            if not Records.Present (Tables(PID), Region_Index)
+              or else not Live_Region (Entries(PID, Region_Index).Value.all)
+              or else Entries(PID, Region_Index).Base /= Region_Base
+              or else Entries(PID, Region_Index).Bytes /= Region_Bytes
+            then
+               Drop_Locks;
+               Why := Owned_Memory_ABI.No_Region;
+               return;
+            end if;
+            if not Range_Backed (PID, Region_Index, Cut_Base, Cut_Bytes) then
+               if Cut.Lower > 0 and then Cut.Upper > 0 then
+                  -- A middle cut: the upper part becomes a region of its own.
+                  Records.Insert (Tables(PID), Upper_Base,
+                    (Status => Live, Kind => Region, Owner => PID,
+                     Generation => generationOf (PID), Base => Upper_Base,
+                     Bytes => Cut.Upper * Page, others => <>), Spare);
+                  if Spare = 0 then
+                     Drop_Locks;
+                     Why := Owned_Memory_ABI.No_Record;
+                     return;
+                  end if;
+                  for I of Records.Iterate (Tables(PID)'Access) loop
+                     if Is_Run_Of (Entries(PID, I).Value.all, Region_Index)
+                       and then Entries(PID, I).Base >= Upper_Base
+                     then
+                        Entries(PID, I).Parent := Spare;
+                     end if;
+                  end loop;
+                  Entries(PID, Region_Index).Bytes := Cut.Lower * Page;
+               elsif Cut.Upper = 0 then
+                  -- The tail: the region keeps its base (and its key).
+                  Entries(PID, Region_Index).Bytes := Cut.Lower * Page;
+               else
+                  -- The head: the region moves to a record keyed by its new
+                  -- base (the table orders regions by base), its runs
+                  -- following it.
+                  declare
+                     Copy : Entry_Record := Entries(PID, Region_Index).Value.all;
+                  begin
+                     Copy.Base := Upper_Base;
+                     Copy.Bytes := Cut.Upper * Page;
+                     Records.Insert (Tables(PID), Upper_Base, Copy, Moved);
+                  end;
+                  if Moved = 0 then
+                     Drop_Locks;
+                     Why := Owned_Memory_ABI.No_Record;
+                     return;
+                  end if;
+                  for I of Records.Iterate (Tables(PID)'Access) loop
+                     if Is_Run_Of (Entries(PID, I).Value.all, Region_Index) then
+                        Entries(PID, I).Parent := Moved;
+                     end if;
+                  end loop;
+                  Records.Release (Tables(PID), Region_Index);
+               end if;
+               Drop_Locks;
+               Done := True;
+               -- Between regions, an interrupt window (the walk takes the
+               -- next one with the locks taken again).
+               Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+               return;
+            end if;
+            Drop_Locks;
+            -- Another thread committed into the cut meanwhile: again.
+            Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+         end loop;
+         Why := Owned_Memory_ABI.Already_Backed;
+      end Apply;
+
+      procedure Walk is new Owned_Release_Walk (Next_Region, Apply);
+      Touched : Boolean;
+   begin
+      Success := False;
+      Why := Owned_Memory_ABI.Invalid_Range;
+      if PID = NO_PROCESS or else Bytes = 0 or else Bytes mod Page /= 0
+        or else Base mod Page /= 0 or else Base > Unsigned_64'Last - Bytes
+      then
+         return;
+      end if;
+      Walk (Base, Bytes, Touched, Success);
+      if not Touched then
+         Success := False;
+         Why := Owned_Memory_ABI.No_Region;
+      end if;
+   end Release_Range;
+
+   procedure Release (PID : ProcessID; Base, Bytes : Unsigned_64; Success : out Boolean;
+                      Why : out Owned_Memory_ABI.Refusal) is
+      Exact : Boolean := False;
+   begin
+      Lock;
+      for I of Records.Iterate (Tables(PID)'Access) loop
+         if Entries(PID, I).Status in Live | Quarantined and then Entries(PID, I).Kind = Region
+           and then Entries(PID, I).Owner = PID
+           and then Entries(PID, I).Base = Base and then Entries(PID, I).Bytes = Bytes
+         then
+            Exact := True;
+            exit;
+         end if;
+      end loop;
       Unlock;
-      Spinlocks.exitCriticalSection (grantLock);
+      if Exact then
+         -- The common case: one region, whole (its retirement in steps).
+         Release_Region (PID, Base, Bytes, Success, Why);
+      else
+         Release_Range (PID, Base, Bytes, Success, Why);
+      end if;
    end Release;
 
    procedure Forget_Exited (PID : ProcessID; Retired : out Natural) is

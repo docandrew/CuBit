@@ -1,0 +1,15 @@
+--  Hosted check and proof of the S3a concurrency window models (IPC
+--  revision 2, S3a; S3A-DESIGN.md section 8).
+project Windows is
+   for Source_Dirs use (".");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2", "-gnat2022", "-gnata", "-gnato", "-gnatwa", "-gnatwJ");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("--level=2", "--timeout=60");
+   end Prove;
+end Windows;

@@ -27,9 +27,8 @@
 --  on the queue's channel number.
 --  OP_FS_WAKE, a wake request (docs/filesystem-protocol-v2.md step 1),
 --  is answered (REPLY_OK) once answers wait in the client's queue or
---  records in its event ring, at once if some already do. Submitted asynchronously (capSubmit), its completion
---  wakes the client's own event loop (Wait_For_Activity_Until), so a UI
---  thread never blocks in the service; called, it is the blocking wait.
+--  records in its event ring, at once if some already do. Called, it is
+--  the blocking wait.
 --  The service holds one per queue: a newer one supersedes it (the held one
 --  is answered first), and the queue's end answers it REPLY_ERR. It has no
 --  timeout of its own: the deadline is the waiting client's.
@@ -261,6 +260,12 @@ package CuBit.Filesystem_Queues with Pure, SPARK_Mode is
    --  Handle (a file): its lock ends, and a wait of it is answered
    --  REPLY_CANCELLED. REPLY_OK whether or not it held one.
    Queue_Unlock : constant := 27;
+   --  Eject (FS-034, CuBit.Volume_Ejection): the volume whose locator
+   --  ("@usb:0") is in the arena range (Position = its length), Options =
+   --  CuBit.Volume_Ejection.Open_Handle_Policy. REPLY_OK with the encoded
+   --  Answer as the value (Safe_To_Remove, or why not); REPLY_ERR for a
+   --  malformed request.
+   Queue_Eject : constant := 28;
 
    --  Byte offsets within a request and an answer (the token first).
    Token_At        : constant := 0;

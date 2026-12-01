@@ -1,7 +1,7 @@
 with System;
 with CuBit.Desktop_Protocol;
 with CuBit.Desktop_Protocol.Publication;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with Interfaces;
 with Client_Frame_State;
 with Client_Surface_Ring;
@@ -56,10 +56,10 @@ package Client_Frame_Buffer with SPARK_Mode => Off is
 private
    type Buffer is limited record
       Policy : Client_Frame_State.State;
-      Base : Interfaces.Unsigned_64 := 0;
+      Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Bytes : Natural := 0;
-      Has_Grant : Boolean := False;
-      Grant : CuBit.Memory_Grants.Grant_Reference;
+      Buffer_Id : Pub.Identity := 1;
+      Registered_Surface : DP.Surface_Name := 0;
       Surface : DP.Live_Surface_Name := 1;
       --  Ring path: the outstanding publication (and the epoch it named)
       --  and retirement wait; 0 when none.

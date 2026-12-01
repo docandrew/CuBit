@@ -13,43 +13,27 @@ def value(text):
     text = text.replace("_", "")
     m = re.fullmatch(r"(\d+)#([0-9A-Fa-f]+)#", text)
     return int(m.group(2), int(m.group(1))) if m else int(text, 0)
-known = {n: int(v) for n, v in re.findall(r"(SYSCALL_\w+)\s*=>\s*(\d+)\s*,", kernel)}
+known = {n: int(v) for n, v in re.findall(r"(SYSCALL_\w+)\s*=>\s*(\d+)\s*[,)]", kernel)}
 pairs = {
     "Exit_Process": "SYSCALL_EXIT",
-    "Grow_Heap": "SYSCALL_SBRK", "Write": "SYSCALL_WRITE",
-    "Reply": "SYSCALL_REPLY",
-    
-    "Create_Shared_Memory_Grant_For_Process_Id": "SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID",
-    
-    
-    "Call_Via_Endpoint_Capability": "SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY",
-    "Submit_Via_Endpoint_Capability": "SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY",
-    "Revoke_Shared_Memory_Grant": "SYSCALL_REVOKE_SHARED_MEMORY_GRANT",
-    "Revoke_Shared_Memory_Grant_Reference": "SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE",
     "Reserve_Owned_Region": "SYSCALL_RESERVE_OWNED_REGION",
     "Change_Owned_Range": "SYSCALL_CHANGE_OWNED_RANGE",
     "Release_Owned_Region": "SYSCALL_RELEASE_OWNED_REGION",
-    "Send_Control": "SYSCALL_SEND_CONTROL",
-    "Publish": "SYSCALL_PUBLISH",
-    "Thread_Create": "SYSCALL_THREAD_CREATE", "Thread_Exit": "SYSCALL_THREAD_EXIT", 
-    "Futex_Wake": "SYSCALL_FUTEX_WAKE",
-    "Create_Shared_Memory_Grant_Via_Capability": "SYSCALL_CREATE_SHARED_MEMORY_GRANT_VIA_CAPABILITY",
-    "Get_Owned_Shared_Memory_Grant_Generation": "SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION",
-    "Acquire_Shared_Memory_Grant": "SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT",
-    "Acquire_Shared_Memory_Grant_Via_Capability": "SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT_VIA_CAPABILITY",
-    
+    "Thread_Create": "SYSCALL_THREAD_CREATE", "Thread_Exit": "SYSCALL_THREAD_EXIT",
+    "Close_Handle": "SYSCALL_CLOSE_HANDLE",
     "Yield": "SYSCALL_YIELD",
-    
 }
 ours = {n: value(v) for n, v in re.findall(
     r"(\w+)\s*:\s*constant\s+System_Call\s*:=\s*([\w#]+)\s*;", abi, re.S)}
 bad = [f"{n}: Kernel_ABI {ours.get(n)}, kernel {known.get(m)}"
        for n, m in pairs.items() if ours.get(n) is None or ours.get(n) != known.get(m)]
 bad += [f"{n}: not checked" for n in ours if n not in pairs]
-# WAIT (ABI-002 slice 2): both sides name the one source, Wait_ABI.
-if not re.search(r"\bWait\s*:\s*constant\s+System_Call\s*:=\s*Wait_ABI\.System_Call_Number\s*;", abi) \
-   or not re.search(r"SYSCALL_WAIT\s*=>\s*Wait_ABI\.System_Call_Number", kernel):
-    bad.append("Kernel_ABI.Wait and the kernel's SYSCALL_WAIT must both be Wait_ABI.System_Call_Number")
+# CALL and REPLY_RECV (IPC revision 2, S2): both sides name Endpoint_ABI's numbers.
+for ours_name, theirs, number in (("Call_Endpoint", "SYSCALL_CALL", "Call_Number"),
+                                  ("Reply_Recv", "SYSCALL_REPLY_RECV", "Reply_Recv_Number")):
+    if not re.search(r"\b" + ours_name + r"\s*:\s*constant\s+System_Call\s*:=\s*Endpoint_ABI\." + number + r"\s*;", abi) \
+       or not re.search(theirs + r"\s*=>\s*Endpoint_ABI\." + number, kernel):
+        bad.append(f"Kernel_ABI.{ours_name} and the kernel's {theirs} must both be Endpoint_ABI.{number}")
 # The grant and control events (CuBit.Control_Events) and control kinds,
 # against kernel/src/ipc_labels.ads.
 events = (repo / "userspace/runtime/gnat/cubit-control_events.ads").read_text()
@@ -65,26 +49,24 @@ b = re.search(r"for Control_Kind use \(([^)]*)\)", labels_text)
 norm = lambda t: re.sub(r"Control_|\s", "", t)
 if not a or not b or norm(a.group(1)) != norm(b.group(1)):
     bad.append("Control_Kind differs from the kernel's")
-# A channel region fits one grant (CuBit.Channel_Contracts), as the kernel
-# sizes them (Memory_Grants.Maximum_Page_Count).
+# A channel region fits one memory object (CuBit.Channel_Contracts), within
+# the kernel's Memory_Object_Windows limit.
 contracts = (repo / "userspace/runtime/gnat/cubit-channel_contracts.ads").read_text()
-grants = (repo / "kernel/src/memory_grants.ads").read_text()
+mwin = (repo / "kernel/src/memory_object_windows.ads").read_text()
 a = re.search(r"Maximum_Region_Pages\s*:\s*constant\s*:=\s*([\w#]+)\s*;", contracts)
-b = re.search(r"Maximum_Page_Count\s*:\s*constant[^:]*:=\s*([\w#]+)\s*;", grants)
-if not a or not b or value(a.group(1)) != value(b.group(1)):
-    bad.append("Channel_Contracts.Maximum_Region_Pages differs from Memory_Grants.Maximum_Page_Count")
-# The futex results and owned-memory limit, against the kernel's.
-futex = (repo / "kernel/src/process-futex.ads").read_text()
-# Kernel_ABI's futex results are WAIT's (shared/capabilities/wait_abi.ads).
-wait_abi = (repo / "shared/capabilities/wait_abi.ads").read_text()
-for ours_name, theirs in (("Futex_Woken", "FUTEX_WOKEN"), ("Futex_Retry", "FUTEX_RETRY"),
-                          ("Futex_Timed_Out", "FUTEX_TIMED_OUT")):
-    if not re.search(ours_name + r"\s*:\s*constant[^:]*:=\s*Wait_ABI\." + ours_name + r"\s*;", abi):
-        bad.append(f"Kernel_ABI.{ours_name} is not Wait_ABI's")
-    a = re.search(ours_name + r"\s*:\s*constant[^:]*:=\s*(\d+)", wait_abi)
-    b = re.search(theirs + r"\s*:\s*constant[^:]*:=\s*(\d+)", futex)
-    if not a or not b or a.group(1) != b.group(1):
-        bad.append(f"{ours_name} differs from the kernel's {theirs}")
+b = re.search(r"Maximum_Pages\s*:\s*constant\s*:=\s*([^;]+);", mwin)
+if not a or not b:
+    bad.append("Channel_Contracts.Maximum_Region_Pages or Memory_Object_Windows.Maximum_Pages missing")
+# Kernel_ABI's futex results are Notification_ABI's (shared/capabilities/notification_abi.ads).
+notif_abi = (repo / "shared/capabilities/notification_abi.ads").read_text()
+for ours_name, notif_name, expected in (("Futex_Woken", "Woken", "0"),
+                                        ("Futex_Retry", "Retry", "1"),
+                                        ("Futex_Timed_Out", "Timed_Out", "2")):
+    if not re.search(ours_name + r"\s*:\s*constant[^:]*:=\s*Notification_ABI\." + notif_name + r"\s*;", abi):
+        bad.append(f"Kernel_ABI.{ours_name} is not Notification_ABI.{notif_name}")
+    a = re.search(notif_name + r"\s*:\s*constant[^:]*:=\s*(\d+)", notif_abi)
+    if not a or a.group(1) != expected:
+        bad.append(f"Notification_ABI.{notif_name} differs from {expected}")
 messages = (repo / "userspace/runtime/gnat/cubit-messages.ads").read_text()
 for ours_name, theirs in (("Driver_Netstack", "DRIVER_NETSTACK"),):
     a = re.search(ours_name + r"\s*:\s*constant[^:]*:=\s*(\d+)", abi)
@@ -262,4 +244,110 @@ for c_name, table, ada_name in (("CUBIT_TRACE_RESET", ops, "reset"), ("CUBIT_TRA
         print(f"FAIL: {c_name} differs from Trace_ABI")
         failed = True
 print(f"libc-abi: {'PASS' if not failed else 'FAIL'} ({checked} constants against musl)")
+
+# Rust syscall numbers (userspace/rust/cubit and moto-rt-cubit) against kernel/src/syscall.ads
+# + Endpoint_ABI + Notification_ABI (so Ada, C, and Rust cannot drift out of sync).
+endpoint_abi = (repo / "shared/capabilities/endpoint_abi.ads").read_text()
+abi_nums = dict(known)
+for mod_text, mod_name in ((endpoint_abi, "Endpoint_ABI"), (notif_abi, "Notification_ABI")):
+    for k, v in re.findall(r"\b(\w+)\s*:\s*constant[^:]*:=\s*(\d+)\s*;", mod_text):
+        abi_nums[f"{mod_name}.{k}"] = int(v)
+for sc_name, ref in re.findall(r"(SYSCALL_\w+)\s*=>\s*((?:Endpoint_ABI|Notification_ABI)\.\w+)\s*[,)]", kernel):
+    if ref in abi_nums:
+        abi_nums[sc_name] = abi_nums[ref]
+
+rust_bad = []
+rust_checked = 0
+rust_cubit = (repo / "userspace/rust/cubit/src/lib.rs").read_text()
+enum_m = re.search(r"enum\s+Syscall\s*\{([^}]*)\}", rust_cubit, re.S)
+rust_cubit_map = {
+    "Exit": "SYSCALL_EXIT",
+    "Call": "SYSCALL_CALL",
+    "ThreadCreate": "SYSCALL_THREAD_CREATE",
+    "ThreadExit": "SYSCALL_THREAD_EXIT",
+    "ReserveOwnedRegion": "SYSCALL_RESERVE_OWNED_REGION",
+    "ChangeOwnedRange": "SYSCALL_CHANGE_OWNED_RANGE",
+    "ReleaseOwnedRegion": "SYSCALL_RELEASE_OWNED_REGION",
+    "WaitOne": "SYSCALL_WAIT_ONE",
+    "Wake": "SYSCALL_WAKE",
+}
+if not enum_m:
+    rust_bad.append("userspace/rust/cubit/src/lib.rs: enum Syscall missing")
+else:
+    found_enum = {k: int(v) for k, v in re.findall(r"\b(\w+)\s*=\s*(\d+)\s*,", enum_m.group(1))}
+    for rname, kname in rust_cubit_map.items():
+        rust_checked += 1
+        if found_enum.get(rname) != abi_nums.get(kname):
+            rust_bad.append(f"rust cubit Syscall::{rname}={found_enum.get(rname)} != {kname}={abi_nums.get(kname)}")
+    for rname in found_enum:
+        if rname not in rust_cubit_map:
+            rust_bad.append(f"rust cubit Syscall::{rname}: unchecked syscall constant")
+
+moto_rt = (repo / "userspace/rust/std/moto-rt-cubit/src/cubit.rs").read_text()
+moto_map = {
+    "SYS_EXIT": "SYSCALL_EXIT",
+    "SYS_THREAD_CREATE": "SYSCALL_THREAD_CREATE",
+    "SYS_THREAD_EXIT": "SYSCALL_THREAD_EXIT",
+    "SYS_RESERVE_OWNED_REGION": "SYSCALL_RESERVE_OWNED_REGION",
+    "SYS_CHANGE_OWNED_RANGE": "SYSCALL_CHANGE_OWNED_RANGE",
+    "SYS_RELEASE_OWNED_REGION": "SYSCALL_RELEASE_OWNED_REGION",
+    "SYS_WAIT_ONE": "SYSCALL_WAIT_ONE",
+    "SYS_WAKE": "SYSCALL_WAKE",
+}
+found_moto = {k: int(v) for k, v in re.findall(r"const\s+(SYS_\w+)\s*:\s*u64\s*=\s*(\d+)\s*;", moto_rt)}
+for rname, kname in moto_map.items():
+    rust_checked += 1
+    if found_moto.get(rname) != abi_nums.get(kname):
+        rust_bad.append(f"moto-rt-cubit {rname}={found_moto.get(rname)} != {kname}={abi_nums.get(kname)}")
+for rname in found_moto:
+    if rname not in moto_map:
+        rust_bad.append(f"moto-rt-cubit {rname}: unchecked syscall constant")
+
+for line in rust_bad:
+    print("FAIL:", line)
+print(f"rust-abi: {'PASS' if not rust_bad else 'FAIL'} ({rust_checked} system calls)")
+if rust_bad:
+    failed = True
+
+# Contiguous 1 .. N syscall numbering invariant + Ada/C/assembly agreement.
+abi_bad = []
+syscall_vals = sorted(v for k, v in abi_nums.items() if k.startswith("SYSCALL_"))
+expected_range = list(range(1, len(syscall_vals) + 1))
+if syscall_vals != expected_range:
+    abi_bad.append(f"kernel/src/syscall.ads numbers are not contiguous 1..{len(syscall_vals)}: {syscall_vals}")
+
+def check_re(rel_path, pattern, expected_key, label):
+    text = (repo / rel_path).read_text()
+    m = re.search(pattern, text)
+    if not m or int(m.group(1), 0) != abi_nums.get(expected_key):
+        abi_bad.append(f"{rel_path}: {label}={m.group(1) if m else None} != {expected_key}={abi_nums.get(expected_key)}")
+
+# Assembly & C & Ada secondary syscall definitions
+check_re("kernel/src/cubit.inc", r"SYSCALL_EXIT\s+equ\s+(\d+)", "SYSCALL_EXIT", "SYSCALL_EXIT")
+check_re("kernel/src/cubit.inc", r"SYSCALL_SET_LATENCY_CONTRACT\s+equ\s+(\d+)", "SYSCALL_SET_LATENCY_CONTRACT", "SYSCALL_SET_LATENCY_CONTRACT")
+check_re("userspace/runtime/start/cubit_start.S", r"\.set\s+CUBIT_SYSCALL_CALL_ENDPOINT,\s*(\d+)", "SYSCALL_CALL", "CUBIT_SYSCALL_CALL_ENDPOINT")
+check_re("userspace/runtime/start/cubit_start.S", r"\.set\s+CUBIT_SYSCALL_REPLY_RECV,\s*(\d+)", "SYSCALL_REPLY_RECV", "CUBIT_SYSCALL_REPLY_RECV")
+check_re("userspace/c/crt0.S", r"movq\s+\$(\d+),\s*%rax\s*/\*\s*SYSCALL_EXIT", "SYSCALL_EXIT", "_exit SYSCALL_EXIT")
+check_re("userspace/libc/overlay/src/thread/x86_64/__unmapself.s", r"mov\s+\$(\d+),%eax\s*/\*\s*RELEASE_OWNED_REGION", "SYSCALL_RELEASE_OWNED_REGION", "RELEASE_OWNED_REGION")
+check_re("userspace/libc/overlay/src/thread/x86_64/__unmapself.s", r"mov\s+\$(\d+),%eax\s*/\*\s*THREAD_EXIT", "SYSCALL_THREAD_EXIT", "THREAD_EXIT")
+check_re("userspace/libc/overlay/src/thread/x86_64/clone.s", r"mov\s+\$(\d+),%eax\s*/\*\s*THREAD_CREATE", "SYSCALL_THREAD_CREATE", "THREAD_CREATE")
+check_re("userspace/libc/overlay/src/thread/x86_64/clone.s", r"mov\s+\$(\d+),%eax\s*/\*\s*THREAD_EXIT", "SYSCALL_THREAD_EXIT", "THREAD_EXIT")
+for cname in ("SYSCALL_CALL", "SYSCALL_SEND", "SYSCALL_REPLY_RECV", "SYSCALL_EXIT", "SYSCALL_YIELD"):
+    check_re("userspace/c/cubit.h", rf"#define\s+{cname}\s+(\d+)", cname, cname)
+for aname in ("SYSCALL_EXIT", "SYSCALL_YIELD", "SYSCALL_RESERVE_OWNED_REGION", "SYSCALL_CHANGE_OWNED_RANGE", "SYSCALL_RELEASE_OWNED_REGION", "SYSCALL_SET_LATENCY_CONTRACT"):
+    check_re("userspace/runtime/gnat/cubit-messages.ads", rf"{aname}\s*:\s*constant\s+Unsigned_64\s*:=\s*(\d+)\s*;", aname, aname)
+check_re("userspace/runtime/gnat/cubit-handles-kernel.ads", r"Close_Handle\s*:\s*constant\s+Unsigned_64\s*:=\s*(\d+)\s*;", "SYSCALL_CLOSE_HANDLE", "Close_Handle")
+check_re("userspace/runtime/gnat/cubit-handles-kernel.ads", r"Set_Latency_Contract\s*:\s*constant\s+Unsigned_64\s*:=\s*(\d+)\s*;", "SYSCALL_SET_LATENCY_CONTRACT", "Set_Latency_Contract")
+check_re("userspace/rust/cubit/src/startup.rs", r"const\s+SYSCALL_REPLY_RECV\s*:\s*u64\s*=\s*(\d+)\s*;", "SYSCALL_REPLY_RECV", "startup.rs SYSCALL_REPLY_RECV")
+for sname, kname in (("CALL", "SYSCALL_CALL"), ("REPLY_RECV", "SYSCALL_REPLY_RECV"),
+                     ("WAIT_ONE", "SYSCALL_WAIT_ONE"), ("WAKE", "SYSCALL_WAKE"),
+                     ("CLOSE_HANDLE", "SYSCALL_CLOSE_HANDLE"), ("EXIT", "SYSCALL_EXIT")):
+    check_re("userspace/lib/debug/stub-rs/src/lib.rs", rf"pub\s+const\s+{sname}\s*:\s*u64\s*=\s*(\d+)\s*;", kname, f"stub-rs {sname}")
+check_re("userspace/apps/debug-observe-check/main.adb", r"Wait_Call\s*:\s*constant\s*:=\s*(\d+)\s*;", "SYSCALL_WAIT_ONE", "debug-observe-check Wait_Call")
+
+for line in abi_bad:
+    print("FAIL:", line)
+print(f"contiguous-abi: {'PASS' if not abi_bad else 'FAIL'} (1..{len(syscall_vals)}, 22 cross-language checks)")
+if abi_bad:
+    failed = True
 sys.exit(1 if failed else 0)

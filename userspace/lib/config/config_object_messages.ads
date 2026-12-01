@@ -1,7 +1,6 @@
 with Interfaces;
 with CCL.Objects;
 with CuBit.Messages;
-with CuBit.Grant_References;
 with CCL.Objects.Schemas;
 
 --  Public native-object Config IPC. No CBOR on this local boundary. Kernel
@@ -75,10 +74,11 @@ package Config_Object_Messages with SPARK_Mode is
       Schema : CCL.Objects.Schema_Key; Item : out Open_Descriptor; Valid : out Boolean);
    function Valid_Descriptor (Item : Open_Descriptor) return Boolean
      with Post => (if Valid_Descriptor'Result then Item.Name_Length in 1 .. Maximum_Name);
-   --  Open: (packed grant). Get: (handle, packed grant). Set additionally
-   --  carries expected revision. Close: (handle). Unused words must be zero.
+   --  Open/Create: (0) with offered CAP_MEMORY. Get: (handle, 0) with offered
+   --  CAP_MEMORY. Set additionally carries expected revision. Close: (handle).
+   --  Unused words must be zero.
    function Request
-     (Action : Operation; Grant : CuBit.Grant_References.Reference;
+     (Action : Operation;
       Handle : Unsigned_64 := 0; Revision : Unsigned_64 := 0) return CuBit.Messages.Message;
    function Valid_Request (Item : CuBit.Messages.Message; Action : Operation) return Boolean;
    function Reply (Code : Status; Value : Unsigned_64 := 0) return CuBit.Messages.Message is

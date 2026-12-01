@@ -1,7 +1,7 @@
-with System.Storage_Elements; use System.Storage_Elements;
+with System;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Filesystems; use CuBit.Filesystems;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with SPARKNaCl;
 with SPARKTLSCrypto.Hashing.SHA256;
 with CCL.Interfaces.Files;
@@ -24,8 +24,8 @@ package body Remote_Files is
 
    Work_Root : String (1 .. Maximum_Root_Bytes) := [others => ' '];
    Work_Length : Natural range 0 .. Maximum_Root_Bytes := 0;
-   Loan : CuBit.Memory_Grants.Grant_Reference;
-   Buffer_Address : Unsigned_64 := 0;
+   Loan : CuBit.Memory_Loans.Buffer;
+   Buffer_Address : System.Address := System.Null_Address;
    Ready : Boolean := False;
 
    Workspace_Directory : constant String := "/remote";
@@ -60,7 +60,7 @@ package body Remote_Files is
 
    procedure Place_Text (Text : String) is
       Bytes : String (1 .. Text'Length)
-        with Import, Address => To_Address (Integer_Address (Buffer_Address));
+        with Import, Address => Buffer_Address;
    begin
       Bytes := Text;
    end Place_Text;
@@ -71,25 +71,32 @@ package body Remote_Files is
       return Outcome (Request.tag.label);
    end Call;
 
+   function Call_Lent (Request : in out Message; Writable : Boolean) return W.Status is
+   begin
+      Request.tag := CuBit.Memory_Loans.Call_Lending
+        (CCL_Native_Bindings.Filesystem, Request, Loan, Writable => Writable,
+         Deadline => CuBit.Messages.Wait_Forever);
+      return Outcome (Request.tag.label);
+   end Call_Lent;
+
    --  OPEN's word layout: UNLINK and MKDIR use it (word 2: no parked handle).
    function Path_Request (Label : Unsigned_32; Length : Natural) return Message is
      (tag => (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0),
       authorityTag => 0,
-      words => [0 => Loan.slot, 1 => Unsigned_64 (Length), 2 => 0, 3 => Loan.generation]);
+      words => [0 => 0, 1 => Unsigned_64 (Length), 2 => 0, 3 => 0]);
 
    procedure Make_Directory (Text : String; Result : out W.Status) is
       Request : Message;
    begin
       Place_Text (Text);
       Request := Path_Request (OP_MKDIR, Text'Length);
-      Result := Call (Request);
+      Result := Call_Lent (Request, Writable => False);
       if Result = W.Conflict then
          Result := W.OK;   --  it exists already
       end if;
    end Make_Directory;
 
    procedure Initialize (Work : String; Success : out Boolean) is
-      Raw : Unsigned_64;
       Made : W.Status;
       --  Either way, the places below must be made.
       Ignore_Root : W.Status;
@@ -97,17 +104,11 @@ package body Remote_Files is
       Success := False;
       Work_Length := Work'Length;
       Work_Root (1 .. Work_Length) := Work;
-      Raw := syscall (SYSCALL_SBRK, Buffer_Bytes + Page_Bytes);
-      if Raw = Unsigned_64'Last then
-         return;
-      end if;
-      Buffer_Address := (Raw + Page_Bytes - 1) and not Unsigned_64 (Page_Bytes - 1);
-      CuBit.Memory_Grants.Create_Via_Capability
-        (CCL_Native_Bindings.Filesystem, To_Address (Integer_Address (Buffer_Address)),
-         Buffer_Pages, True, Loan, Ready);
+      CuBit.Memory_Loans.Create_Mapped (Buffer_Pages, Loan, Ready);
       if not Ready then
          return;
       end if;
+      Buffer_Address := Loan.Base;
       --  The work root may exist already (and its parent may be outside
       --  this process's scopes): only the places below it must be made.
       Make_Directory (Work_Root (1 .. Work_Length), Ignore_Root);
@@ -137,8 +138,8 @@ package body Remote_Files is
          return;
       end if;
       Place_Text (Text);
-      Request := Open_Request (Loan, Text'Length, Options);
-      Result := Call (Request);
+      Request := Open_Request (Text'Length, Options);
+      Result := Call_Lent (Request, Writable => False);
       if Result = W.OK then
          File := File_Handle (Request.words (0));
       end if;
@@ -156,9 +157,9 @@ package body Remote_Files is
    --  Read up to Count bytes at Offset into the buffer: Got of them.
    procedure Read_At (File : File_Handle; Offset : Unsigned_64; Count : Natural;
                       Got : out Natural; Result : out W.Status) is
-      Request : Message := Read_At_Request (File, Loan, Unsigned_64 (Count), Offset);
+      Request : Message := Read_At_Request (File, Unsigned_64 (Count), Offset);
    begin
-      Result := Call (Request);
+      Result := Call_Lent (Request, Writable => True);
       Got := (if Result = W.OK and then Request.words (0) <= Unsigned_64 (Count)
               then Natural (Request.words (0)) else 0);
    end Read_At;
@@ -243,7 +244,7 @@ package body Remote_Files is
          end if;
          declare
             Chunk : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Got) - 1)
-              with Import, Address => To_Address (Integer_Address (Buffer_Address));
+              with Import, Address => Buffer_Address;
          begin
             SHA.Update (Context, Chunk);
          end;
@@ -284,7 +285,7 @@ package body Remote_Files is
       if Result = W.OK and then Length > 0 then
          declare
             Chunk : W.Byte_Array (1 .. Length)
-              with Import, Address => To_Address (Integer_Address (Buffer_Address));
+              with Import, Address => Buffer_Address;
          begin
             Output (1 .. Length) := Chunk;
          end;
@@ -324,12 +325,12 @@ package body Remote_Files is
       if Data'Length > 0 then
          declare
             Chunk : W.Byte_Array (1 .. Data'Length)
-              with Import, Address => To_Address (Integer_Address (Buffer_Address));
+              with Import, Address => Buffer_Address;
          begin
             Chunk := Data;
          end;
-         Request := Write_At_Request (File, Loan, Unsigned_64 (Data'Length), Offset);
-         Result := Call (Request);
+         Request := Write_At_Request (File, Unsigned_64 (Data'Length), Offset);
+         Result := Call_Lent (Request, Writable => False);
          if Result = W.OK and then Request.words (0) /= Unsigned_64 (Data'Length) then
             Result := W.Failed;
          end if;
@@ -358,8 +359,8 @@ package body Remote_Files is
          To : constant String := Path (Where, Name);
       begin
          Place_Text (From & To);
-         Request := Rename_Request (Loan, From'Length, To'Length);
-         Result := Call (Request);
+         Request := Rename_Request (From'Length, To'Length);
+         Result := Call_Lent (Request, Writable => False);
       end;
    end Commit;
 
@@ -369,7 +370,7 @@ package body Remote_Files is
    begin
       Place_Text (Text);
       Request := Path_Request (OP_UNLINK, Text'Length);
-      Result := Call (Request);
+      Result := Call_Lent (Request, Writable => False);
    end Remove;
 
    ---------------------------------------------------------------------------
@@ -394,8 +395,8 @@ package body Remote_Files is
       Request : Message;
    begin
       Place_Text (Old_Path & New_Path);
-      Request := Rename_Request (Loan, Old_Path'Length, New_Path'Length);
-      Result := Call (Request);
+      Request := Rename_Request (Old_Path'Length, New_Path'Length);
+      Result := Call_Lent (Request, Writable => False);
    end Rename_Path;
 
    --  Rename the work root's From over To.
@@ -406,9 +407,9 @@ package body Remote_Files is
 
    --  Write the buffer's first Count bytes to File at Offset.
    procedure Write_At (File : File_Handle; Offset : Unsigned_64; Count : Natural; Result : out W.Status) is
-      Request : Message := Write_At_Request (File, Loan, Unsigned_64 (Count), Offset);
+      Request : Message := Write_At_Request (File, Unsigned_64 (Count), Offset);
    begin
-      Result := Call (Request);
+      Result := Call_Lent (Request, Writable => False);
       if Result = W.OK and then Request.words (0) /= Unsigned_64 (Count) then
          Result := W.Failed;
       end if;
@@ -445,7 +446,7 @@ package body Remote_Files is
          end if;
          declare
             Chunk : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Got) - 1)
-              with Import, Address => To_Address (Integer_Address (Buffer_Address));
+              with Import, Address => Buffer_Address;
          begin
             SHA.Update (Context, Chunk);
          end;
@@ -517,7 +518,7 @@ package body Remote_Files is
       elsif Result = W.OK and then Got > 0 then
          declare
             Bytes : String (1 .. Got)
-              with Import, Address => To_Address (Integer_Address (Buffer_Address));
+              with Import, Address => Buffer_Address;
          begin
             Text (Text'First .. Text'First + Got - 1) := Bytes;
             Length := Got;

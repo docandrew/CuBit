@@ -8,6 +8,7 @@
 with Ada.Text_IO;
 with Interfaces;
 with Ada.Numerics.Discrete_Random;
+with CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Boxes;
 with CuBit.UI.Text_Views;
@@ -294,11 +295,6 @@ procedure Layout_Tests is
       Box : constant Rect := (10, 10, 400, TV.Height_Hint (8, 8).Minimum);
       V : TV.View;
       Handled : Boolean;
-      Scan_Up : constant := 16#48#;
-      Scan_Down : constant := 16#50#;
-      Scan_Home : constant := 16#47#;
-      Scan_End : constant := 16#4F#;
-      Scan_A : constant := 16#1E#;
       Pitch : constant Positive := TV.Line_Pitch;
       Text_Left : constant Natural := Box.x + Multiline_Text_Left;
       Text_Top : constant Natural := Box.y + Multiline_Text_Top;
@@ -314,26 +310,26 @@ procedure Layout_Tests is
       Check (V.First_Line = Lines - 6 - TV.Wheel_Lines and not V.Follow_End, "the wheel scrolls up");
       TV.Sync (V, Text & ASCII.LF & "0:01:00  build: ok" & ASCII.LF & "0:01:01  build: ok", Box);
       Check (V.First_Line = Lines - 6 - TV.Wheel_Lines, "a scrolled view keeps its place");
-      TV.Key (V, Text, Box, Scan_Home, False, False, Handled);
+      TV.Key (V, Text, Box, CuBit.Keys.Home, False, False, Handled);
       Check (Handled and V.First_Line = 1, "Home");
-      TV.Key (V, Text, Box, Scan_Up, False, False, Handled);
+      TV.Key (V, Text, Box, CuBit.Keys.Up, False, False, Handled);
       Check (V.First_Line = 1, "stops at the start");
-      TV.Key (V, Text, Box, Scan_End, False, False, Handled);
+      TV.Key (V, Text, Box, CuBit.Keys.End_Key, False, False, Handled);
       Check (V.First_Line = Lines - 7 and V.Follow_End, "End follows again");
       --  Drag-select the first two lines' start: from line 1 column 0 to line 2 column 4.
-      TV.Key (V, Text, Box, Scan_Home, False, False, Handled);
+      TV.Key (V, Text, Box, CuBit.Keys.Home, False, False, Handled);
       TV.Pointer (V, Text, Box, Text_Left, Text_Top + 1, True, True, False, False);
       TV.Pointer (V, Text, Box, Text_Left + 4 * M.Mono_Advance, Text_Top + Pitch + 1, True, False, False, False);
       TV.Pointer (V, Text, Box, Text_Left + 4 * M.Mono_Advance, Text_Top + Pitch + 1, False, False, True, False);
       Check (TV.Selection (V, Text) = "0:00:01  evaluate (logs.recent): ok" & ASCII.LF & "0:00",
              "drag selects across lines: " & TV.Selection (V, Text));
       --  Shift+Down extends by a line, Ctrl+A takes it all.
-      TV.Key (V, Text, Box, Scan_Down, True, False, Handled);
+      TV.Key (V, Text, Box, CuBit.Keys.Down, True, False, Handled);
       Check (TV.Selection (V, Text)'Length > 40, "Shift+Down extends");
-      TV.Key (V, Text, Box, Scan_A, False, True, Handled);
+      TV.Key (V, Text, Box, CuBit.Keys.A, False, True, Handled);
       Check (TV.Selection (V, Text) = Text, "Ctrl+A");
       --  A press in the scroll bar below the thumb pages down.
-      TV.Key (V, Text, Box, Scan_Home, False, False, Handled);
+      TV.Key (V, Text, Box, CuBit.Keys.Home, False, False, Handled);
       declare
          Bar : constant Rect := TV.Bar_Box (Box);
       begin

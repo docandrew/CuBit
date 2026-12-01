@@ -17,8 +17,11 @@ with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants; use CuBit.Memory_Grants;
+with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
+with Memory_Object_ABI;
 with Mixer;
 with Mixer_Control;
 with CuBit.Audio_Control;
@@ -35,6 +38,9 @@ procedure main is
    package Clock renames CuBit.Benchmark_Clock;
    package Timing renames CuBit.Timing_Histograms;
    Mix_Timing, Publication_Timing : Timing.Histogram;
+   --  Each period's handling, from its notification's receipt to the
+   --  mixed periods written (the mixer's CPU time per period).
+   Period_Timing : Timing.Histogram;
    Received_At : Unsigned_64;
 
    --  IPC labels
@@ -82,12 +88,20 @@ procedure main is
 
    function clientRequestAllowed return Boolean is
       Owners : Mixer_Control.Owner_Table (Mixer.streams'Range);
+      Flags  : constant Unsigned_8 :=
+        (if msg.tag.label = OP_AUDIO_OPEN
+           and then msg.tag.ipc.Accepts_Capability
+           and then not msg.tag.ipc.Capability_Transferred
+           and then not msg.tag.ipc.Capability_Refused
+           and then not msg.tag.ipc.Capability_Offered
+         then Unsigned_8 (msg.tag.protocol)
+         else CuBit.Messages.Flag_Byte (msg.tag));
    begin
       for I in Owners'Range loop
          Owners (I) := (if Mixer.streams (I).active then Mixer.streams (I).pid else 0);
       end loop;
       return Mixer_Control.Allowed
-        (msg.tag.label, msg.tag.length, CuBit.Messages.Flag_Byte (msg.tag), msg.tag.reserved,
+        (msg.tag.label, msg.tag.length, Flags, msg.tag.reserved,
          [msg.words (0), msg.words (1), msg.words (2), msg.words (3)],
          To_Word (from), Owners) and then
         (msg.tag.label /= OP_AUDIO_OPEN or else hdaReady);
@@ -230,6 +244,7 @@ procedure main is
       --  Before the device starts, every period belongs to the mixer.  Prime
       Mix_Timing := Timing.Empty;
       Publication_Timing := Timing.Empty;
+      Period_Timing := Timing.Empty;
       --  the complete cyclic buffer so the first sample can play immediately.
       for slot in 0 .. periodCount - 1 loop
          mixIntoPeriod (slot);
@@ -269,6 +284,7 @@ procedure main is
          -- The measured stream has stopped; no per-sample serial output.
          Clock.Report ("audio-mix-and-copy", Mix_Timing);
          Clock.Report ("audio-driver-publication-to-mixer", Publication_Timing);
+         Clock.Report ("audio-mixer-period-handling", Period_Timing);
       end if;
    end stopHardware;
 
@@ -291,40 +307,43 @@ begin
       debugPrint ("mixer: latency contract rejected" & ASCII.LF);
    end if;
 
-   --  Pre-allocate ring buffers for all stream slots via sbrk.
-   --  Each slot gets RING_PAGES (3) pages of page-aligned memory.
+   --  Pre-allocate CAP_MEMORY ring buffers for all stream slots.
    declare
-      PAGE_SIZE : constant Unsigned_64 := 4096;
-      totalBytes : constant Unsigned_64 :=
-         Unsigned_64 (Mixer.MAX_STREAMS) *
-         Unsigned_64 (Mixer.RING_PAGES) * PAGE_SIZE;
-      raw     : Unsigned_64;
-      aligned : Unsigned_64;
+      package MO renames CuBit.Handles.Memory_Objects;
+      use type Memory_Object_ABI.Outcome;
+      mapped : System.Address;
+      allOK  : Boolean := True;
    begin
-      --  Allocate with extra page for alignment
-      raw := syscall (SYSCALL_SBRK, totalBytes + PAGE_SIZE);
-      if raw /= Unsigned_64'Last then
-         aligned := (raw + PAGE_SIZE - 1) and not (PAGE_SIZE - 1);
-         for i in 0 .. Mixer.MAX_STREAMS - 1 loop
-            Mixer.ringBufBase (i) := aligned +
-               Unsigned_64 (i) * Unsigned_64 (Mixer.RING_PAGES) * PAGE_SIZE;
-         end loop;
+      for i in 0 .. Mixer.MAX_STREAMS - 1 loop
+         if MO.Create (MO.Own_Process, Mixer.RING_PAGES, Writable => True,
+                       Item => Mixer.ringBufMem (i), Grant => True) = Memory_Object_ABI.Done
+           and then MO.Map (Mixer.ringBufMem (i), Writable => True, Address => mapped)
+                      = Memory_Object_ABI.Done
+           and then System."/=" (mapped, System.Null_Address)
+         then
+            Mixer.ringBufBase (i) := Unsigned_64 (To_Integer (mapped));
+         else
+            allOK := False;
+         end if;
+      end loop;
+      if allOK then
          debugPrint ("mixer: ring buffers allocated" & ASCII.LF);
       else
-         debugPrint ("mixer: sbrk failed for ring buffers" & ASCII.LF);
+         debugPrint ("mixer: ring buffer allocation failed" & ASCII.LF);
       end if;
    end;
 
-   --  Ask HDA to grant only its DMA-visible PCM period page to the mixer.
+   --  Ask HDA to share only its DMA-visible PCM period page as CAP_MEMORY.
    --  Descriptor, CORB/RIRB, and MMIO pages remain inaccessible here.
    declare
+      package HIPC renames CuBit.Handles.IPC;
       initMsg : Message;
-      gid     : Unsigned_64;
       bytes   : Unsigned_64;
       count   : Unsigned_64;
-      generation : Unsigned_64;
-      grantReference : Grant_Reference := (slot => 0, generation => 1);
+      callRes : HIPC.Call_Result;
+      dmaMem  : CuBit.Handles.Memory_Objects.Memory;
       mappedAddress : System.Address := System.Null_Address;
+      mappedBytes : Unsigned_64 := 0;
       acquired : Boolean := False;
    begin
       initMsg :=
@@ -332,30 +351,20 @@ begin
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => [others => 0]);
-      initMsg.tag := capCall (HDA_Endpoint, initMsg, CuBit.Messages.Wait_Forever);
+      callRes := HIPC.Call_With
+        (HDA_Endpoint, initMsg, CuBit.Messages.Wait_Forever, [], Capacity => 1);
 
-      gid := initMsg.words (0);
       bytes := initMsg.words (1);
       count := initMsg.words (2);
-      generation := initMsg.words (3);
-      if initMsg.tag.label = REPLY_OK and then
-         gid <= MAXIMUM_GLOBAL_SLOT and then
-         generation >= 1 and then generation <= MAXIMUM_GENERATION and then
+      if callRes.Answered and then initMsg.tag.label = REPLY_OK and then
+         callRes.Received.Count = 1 and then
          bytes = Unsigned_64 (Mixer.MIX_FRAMES * 4) and then
          count >= 2 and then count <= 32 and then
          bytes * count <= 32 * 1024
       then
-         grantReference :=
-           (slot       => Global_Grant_Slot (gid),
-            generation => Grant_Generation (generation));
-         Acquire_Via_Capability
-           (slot           => HDA_Endpoint,
-            reference      => grantReference,
-            byteOffset     => 0,
-            byteLength     => bytes * count,
-            requiredAccess => Write_Access,
-            mappedAddress  => mappedAddress,
-            success        => acquired);
+         CuBit.Memory_Loans.Map_Carried
+           (HIPC.Carried_At (callRes.Received, 1), bytes * count, Writable => True,
+            Mem => dmaMem, Base => mappedAddress, Mapped_Bytes => mappedBytes, OK => acquired);
          if acquired then
             dmaRingAddr := Unsigned_64 (To_Integer (mappedAddress));
             periodBytes := Unsigned_32 (bytes);
@@ -426,6 +435,13 @@ begin
                then
                   Timing.Add (Publication_Timing, Received_At - msg.words (3));
                end if;
+               declare
+                  Handled_At : constant Unsigned_64 := Clock.Read_Counter;
+               begin
+                  if Handled_At >= Received_At then
+                     Timing.Add (Period_Timing, Handled_At - Received_At);
+                  end if;
+               end;
 
             end if;
          end if;
@@ -474,14 +490,32 @@ begin
                   idx := Mixer.openStream (To_Word (from), sampleRate,
                                            channels, format, direction);
                   if idx >= 0 then
-                     --  Reply: w0=streamIdx, w1=ring grant reference
-                     --  (the client acquires it), w2=hdrSz, w3=dataSz
-                     sendReply (REPLY_OK,
-                                w0 => Unsigned_64 (idx),
-                                w1 => CuBit.Grant_References.Encode
-                                        (Mixer.streams (idx).grant),
-                                w2 => Unsigned_64 (Mixer.RING_HDR_SIZE),
-                                w3 => Unsigned_64 (Mixer.RING_DATA_SIZE));
+                     --  Reply: w0=streamIdx, w1=0 (CAP_MEMORY carried in reply),
+                     --  w2=hdrSz, w3=dataSz
+                     declare
+                        package HIPC renames CuBit.Handles.IPC;
+                        package MO renames CuBit.Handles.Memory_Objects;
+                        use type HIPC.Reply_Outcome;
+                        Reply_Msg : constant Message :=
+                          (tag          => (label => REPLY_OK, length => 4,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                           authorityTag => 0,
+                           words        =>
+                             [Unsigned_64 (idx),
+                              0,
+                              Unsigned_64 (Mixer.RING_HDR_SIZE),
+                              Unsigned_64 (Mixer.RING_DATA_SIZE)]);
+                        Given : constant HIPC.Reply_Result :=
+                          HIPC.Reply_With
+                            (from, Reply_Msg,
+                             [1 => HIPC.Copied (MO.Copy (Mixer.streams (idx).mem,
+                                                         CuBit.Handles.Read_Write))]);
+                     begin
+                        if Given.Outcome = HIPC.Refused then
+                           Mixer.closeStream (idx);
+                           sendReply (REPLY_ERR);
+                        end if;
+                     end;
                   else
                      sendReply (REPLY_ERR);
                   end if;

@@ -13,6 +13,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
+with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System; use System;
@@ -22,7 +23,8 @@ with System.Machine_Code;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 with CuBit.Output_Discovery;
 with CuBit.Output_Modes;
 with CuBit.Monitor_EDID;
@@ -40,6 +42,7 @@ with CuBit.Device_Interrupts;
 with Startup;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Handles.Devices;
 with Ada.Unchecked_Deallocation;
 
@@ -256,6 +259,8 @@ procedure main is
    --  device signals its legacy line and the ISR register acknowledges it.
    messageInterrupts : Boolean := False;
    interruptBlock : CuBit.Device_Interrupts.Interrupt_Block;
+   irqReceiver : CuBit.Device_Interrupts.Receiver :=
+     CuBit.Device_Interrupts.No_Receiver;
    --  Queues use entry 0; configuration changes entry 1 when devmgr gave
    --  two vectors (the manifest asks for two), else entry 0 too.
    MSIX_ENTRY : constant Unsigned_16 := 0;
@@ -321,13 +326,14 @@ procedure main is
    Pending : array (Head_Index) of Pending_Presentation;
    --  OP_GPU_MAP_FRAMEBUFFER word 1: a forwardable grant (UI-020).
    GPU_MAP_FORWARDABLE : constant Unsigned_64 := 1;
-   --  Each buffer's forwardable grant, from which display.svc derives the
-   --  compositor's loan.
-   type Lent_Grant is record
+   --  Each buffer's wrapped CAP_MEMORY objects: forwardable (UI-020) and direct scanout.
+   type Lent_Memory is record
       Live : Boolean := False;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Mem  : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
    end record;
-   Lent : array (Head_Index, Buffer_Index) of Lent_Grant;
+   Lent    : array (Head_Index, Buffer_Index) of Lent_Memory;
+   Scanout : array (Head_Index, Buffer_Index) of Lent_Memory;
+   Cursor_Mem : array (Head_Index) of Lent_Memory;
    Fence_Sequence : Unsigned_64 := 0;
    Command_Timeout_Ms : constant Unsigned_64 := 500;
    Command_Stride : constant Storage_Offset := 512;
@@ -408,7 +414,7 @@ procedure main is
    begin
       debugPrint ("virtio-gpu: " & why & LF);
       signalReady (16#FF01#);
-      ignore := syscall (SYSCALL_EXIT, 1);
+      CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
    end fail;
 
    procedure trace (what : String) is
@@ -657,6 +663,10 @@ procedure main is
       trace ("clear DMA");
       zeroDma;
       trace ("DMA clear complete");
+      if GPU_Test_Policy.Fail_At_Init then
+         fail ("injected init failure (test build init-failure)");
+         return;
+      end if;
 
       --  Every MMIO access below is logged before it happens. Primary
       --  virtio-vga bring-up can currently wedge the emulator, so the last
@@ -710,6 +720,11 @@ procedure main is
       interruptBlock :=
         CuBit.Device_Interrupts.Block_Of (Startup.Device);
       messageInterrupts := interruptBlock.Valid;
+      if messageInterrupts then
+         irqReceiver := CuBit.Device_Interrupts.Open
+           (Startup.Device, Count => interruptBlock.Count);
+         messageInterrupts := CuBit.Device_Interrupts.Is_Open (irqReceiver);
+      end if;
       if messageInterrupts then
          configEntry := (if interruptBlock.Count >= 2 then CONFIG_ENTRY else MSIX_ENTRY);
          trace ("route configuration changes to MSI-X");
@@ -1307,6 +1322,8 @@ procedure main is
      ((for all P of Pending => P.Phase = Idle) and then
       cursorTransfer.Phase = Idle);
 
+   watchWaker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
+
    procedure answerWatch is
       Ignored : Unsigned_64;
    begin
@@ -1314,6 +1331,9 @@ procedure main is
          watchArmed := False;
          Ignored := Answer (Watch_Reply, CuBit.Desktop_Messages.From_Wire
            (OM.Encode_Watch (OD.GPU_Backend, modeRevision)));
+      end if;
+      if CuBit.Handles.Notifications.Valid (watchWaker) then
+         Ignored := CuBit.Handles.Notifications.Wake (watchWaker);
       end if;
    end answerWatch;
 
@@ -1775,9 +1795,42 @@ procedure main is
       end if;
       if request.tag.label = OM.Code (OD.GPU_Backend, OM.Watch) then
          declare
+            package HIPC renames CuBit.Handles.IPC;
+            package N renames CuBit.Handles.Notifications;
             D : constant OM.Revision_Decoding :=
               OM.Decode_Watch (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (request));
          begin
+            if HIPC.Offers (request) then
+               declare
+                  Taken : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 1);
+                  Accepted : HIPC.Accepted_Waker;
+                  Ignore_Close : Boolean;
+                  Ignore_C : HIPC.Close_Result;
+                  pragma Unreferenced (Ignore_Close, Ignore_C);
+               begin
+                  if Taken.Count = 1 then
+                     Accepted := HIPC.Accept_Waker (HIPC.Carried_At (Taken, 1));
+                     if Accepted.OK then
+                        if N.Valid (watchWaker) then
+                           Ignore_Close := N.Close (watchWaker);
+                        end if;
+                        watchWaker := Accepted.Value;
+                     else
+                        Ignore_C := HIPC.Close (HIPC.Carried_At (Taken, 1));
+                     end if;
+                  end if;
+               end;
+               if not D.Valid then
+                  replyMsg.tag := (label => request.tag.label, length => 1,
+                                   protocol => 0, ipc => <>, reserved => 0);
+                  replyMsg.words (0) := GPU_ERR_UNSUPPORTED;
+               else
+                  replyMsg := CuBit.Desktop_Messages.From_Wire
+                    (OM.Encode_Watch (OD.GPU_Backend, modeRevision));
+               end if;
+               ignore := reply (from, replyMsg);
+               return;
+            end if;
             if not D.Valid then
                replyMsg.tag := (label => request.tag.label, length => 1,
                                 protocol => 0, ipc => <>, reserved => 0);
@@ -1921,21 +1974,40 @@ procedure main is
                end;
             elsif request.tag.label = GP.Code (GP.Map_Plane) then
                declare
+                  package MO renames CuBit.Handles.Memory_Objects;
+                  package MA renames Memory_Object_ABI;
+                  package HIPC renames CuBit.Handles.IPC;
+                  use type MA.Outcome;
                   D : constant GP.Plane_Decoding := GP.Decode_Plane (GP.Map_Plane, Wire);
-                  Reference : CuBit.Memory_Grants.Grant_Reference;
                   Granted : Boolean := False;
+                  Reply_Res : HIPC.Reply_Result;
+                  pragma Unreferenced (Reply_Res);
                begin
                   if D.Valid and then D.Value = CURSOR_PLANE and then C.Ready then
-                     CuBit.Memory_Grants.Create_For_Process
-                       (grantee => from,
-                        localAddr => DMA_BASE + cursorImageOffset (selectedHead),
-                        numPages => CURSOR_IMAGE_BYTES / 4096,
-                        readWrite => True, reference => Reference,
-                        success => Granted);
+                     if not Cursor_Mem (selectedHead).Live then
+                        Granted :=
+                          MO.Wrap_Owned
+                            (MO.Own_Process,
+                             DMA_BASE + cursorImageOffset (selectedHead),
+                             CURSOR_IMAGE_BYTES / 4096,
+                             Writable => True,
+                             Item => Cursor_Mem (selectedHead).Mem,
+                             Grant => True) = MA.Done;
+                        Cursor_Mem (selectedHead).Live := Granted;
+                     else
+                        Granted := True;
+                     end if;
                   end if;
-                  Result := (if Granted then GP.Encode (GP.Buffer'
-                               (Reference, CURSOR_EXTENT, CURSOR_EXTENT))
-                             else Status (GP.Map_Plane, GP.Bad_State));
+                  if Granted then
+                     Result := GP.Encode (GP.Buffer'(CURSOR_EXTENT, CURSOR_EXTENT));
+                     Reply_Res := HIPC.Reply_With
+                       (from, CuBit.Desktop_Messages.From_Wire (Result),
+                        [1 => HIPC.Copied (MO.Copy (Cursor_Mem (selectedHead).Mem,
+                                                    CuBit.Handles.Read_Write))]);
+                     return;
+                  else
+                     Result := Status (GP.Map_Plane, GP.Bad_State);
+                  end if;
                end;
             elsif request.tag.label = GP.Code (GP.Show_Plane) then
                declare
@@ -2019,17 +2091,23 @@ procedure main is
 
          when OP_GPU_MAP_FRAMEBUFFER =>
             declare
+               package MO renames CuBit.Handles.Memory_Objects;
+               package MA renames Memory_Object_ABI;
+               package HIPC renames CuBit.Handles.IPC;
+               use type MA.Outcome;
                bufferIndexRaw : constant Unsigned_64 := request.words (0);
                bufferIndex : Buffer_Index := 0;
-               pages : constant Natural :=
-                  Natural ((Unsigned_64 (Frame_Bytes (selectedHead)) + 4095) / 4096);
-               reference : CuBit.Memory_Grants.Grant_Reference;
-               grantOk : Boolean;
-               --  Word 1: 1 asks for a forwardable grant (UI-020: display.svc
-               --  derives the compositor's loan of this buffer from it); 0 an
-               --  ordinary one. Either way the grant is the caller's.
+               pages : constant MA.Page_Count :=
+                  MA.Page_Count ((Unsigned_64 (Frame_Bytes (selectedHead)) + 4095) / 4096);
+               grantOk : Boolean := False;
+               --  Word 1: 1 asks for a forwardable CAP_MEMORY (UI-020: display.svc
+               --  forwards a copy to the compositor); 0 an ordinary Read_Write copy.
                Forwardable : constant Boolean := request.words (1) = GPU_MAP_FORWARDABLE;
-               Revoked : Boolean;
+               Sent_Mem : MO.Memory := MO.No_Memory;
+               Ignore_R : MA.Outcome;
+               Ignore_B : Boolean;
+               Reply_Res : HIPC.Reply_Result;
+               pragma Unreferenced (Ignore_R, Ignore_B, Reply_Res);
             begin
                replyMsg.tag := (label => OP_GPU_MAP_FRAMEBUFFER,
                                 length => 4, protocol => 0, ipc => <>, reserved => 0);
@@ -2039,44 +2117,54 @@ procedure main is
                then
                   bufferIndex := Natural (bufferIndexRaw);
                   if Forwardable then
-                     --  One forwardable grant per buffer: a newer one (display
-                     --  restarted) ends the previous, and what was derived from it.
+                     --  One forwardable object per buffer: a newer one (display
+                     --  restarted) revokes and replaces the previous.
                      if Lent (selectedHead, bufferIndex).Live then
-                        CuBit.Memory_Grants.Revoke (Lent (selectedHead, bufferIndex).Reference, Revoked);
-                        Lent (selectedHead, bufferIndex).Live := False;
+                        Ignore_R := MO.Revoke (Lent (selectedHead, bufferIndex).Mem);
+                        Ignore_B := MO.Close (Lent (selectedHead, bufferIndex).Mem);
+                        Lent (selectedHead, bufferIndex) := (others => <>);
                      end if;
-                     CuBit.Memory_Grants.Create_Forwardable_For_Process
-                       (grantee   => from,
-                        localAddr => DMA_BASE + framebufferOffset (bufferIndex),
-                        numPages  => pages,
-                        readWrite => True,
-                        reference => reference,
-                        success   => grantOk);
-                     if grantOk then
-                        Lent (selectedHead, bufferIndex) := (True, reference);
-                     end if;
-                  else
-                     CuBit.Memory_Grants.Create_For_Process
-                       (grantee   => from,
-                        localAddr =>
+                     grantOk :=
+                       MO.Wrap_Owned
+                         (MO.Own_Process,
                           DMA_BASE + framebufferOffset (bufferIndex),
-                        numPages  => pages,
-                        readWrite => True,
-                        reference => reference,
-                        success   => grantOk);
+                          pages, Writable => True,
+                          Item => Lent (selectedHead, bufferIndex).Mem,
+                          Grant => True) = MA.Done;
+                     Lent (selectedHead, bufferIndex).Live := grantOk;
+                     Sent_Mem := Lent (selectedHead, bufferIndex).Mem;
+                  else
+                     if Scanout (selectedHead, bufferIndex).Live then
+                        Ignore_B := MO.Close (Scanout (selectedHead, bufferIndex).Mem);
+                        Scanout (selectedHead, bufferIndex) := (others => <>);
+                     end if;
+                     grantOk :=
+                       MO.Wrap_Owned
+                         (MO.Own_Process,
+                          DMA_BASE + framebufferOffset (bufferIndex),
+                          pages, Writable => True,
+                          Item => Scanout (selectedHead, bufferIndex).Mem,
+                          Grant => True) = MA.Done;
+                     Scanout (selectedHead, bufferIndex).Live := grantOk;
+                     Sent_Mem := Scanout (selectedHead, bufferIndex).Mem;
                   end if;
                else
                   grantOk := False;
                end if;
                if grantOk then
-                  -- Same checked layout/reference payload as display attachment.
-                  -- A successful map has four words; errors have one, never a
-                  -- numerically ambiguous slot-or-status word.
-                  replyMsg.words (0) := reference.slot;
-                  replyMsg.words (1) := reference.generation;
+                  replyMsg.words (0) := Unsigned_64 (bufferIndex) + 1;
+                  replyMsg.words (1) := 0;
                   replyMsg.words (2) := Unsigned_64 (Frame_Width (selectedHead)) or
                      Shift_Left (Unsigned_64 (Frame_Height (selectedHead)), 32);
                   replyMsg.words (3) := Unsigned_64 (Frame_Width (selectedHead)) * 4;
+                  Reply_Res := HIPC.Reply_With
+                    (from, replyMsg,
+                     [1 => HIPC.Copied
+                        (MO.Copy (Sent_Mem,
+                                  (if Forwardable
+                                   then (Read | Write | Grant => True, others => False)
+                                   else CuBit.Handles.Read_Write)))]);
+                  return;
                else
                   replyMsg.tag.length := 1;
                   replyMsg.words (0) := GPU_ERR_BAD_STATE;
@@ -2191,6 +2279,7 @@ begin
       gpuPrimary := Configuration.Boot_Display;
    end;
    debugPrint ("virtio-gpu: bar=");
+   CuBit.Handles.IPC.Accept_Handles (4);
    printDec (barPhys);
    debugPrint (" dma=");
    printDec (dmaPhys);
@@ -2268,31 +2357,37 @@ begin
          handleRequest (from, msg);
       end loop;
 
-      eventFound := Poll_Event (eventMsg);
+      while Poll_Event (eventMsg) loop
+         null;
+      end loop;
       declare
-         Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+         irqBits : constant Unsigned_64 := CuBit.Device_Interrupts.Poll (irqReceiver);
       begin
-         if Now /= Unsigned_64'Last and then Now >= metricsAt and then
-            Now - metricsAt >= 1000
-         then
-            metricsAt := Now;
-            CuBit.Graphics_Metrics_IO.Publish
-              (GM.GPU_Upload_Request, uploads, uploadReporter);
-            CuBit.Graphics_Metrics_IO.Publish
-              (GM.GPU_Legacy_Copy, legacyCopies, legacyReporter);
-         end if;
-      end;
-      if eventFound and then messageInterrupts then
-         --  MSI-X needs no acknowledgement in the device. A configuration
-         --  change (display event) has its own entry when the device has
-         --  two; otherwise any doorbell may be one, and readDisplayEvent
-         --  checks events_read once the control queue is idle.
-         if interruptBlock.Count < 2 or else
-           CuBit.Device_Interrupts.Fired (eventMsg, interruptBlock, Natural (CONFIG_ENTRY))
-         then
-            displayEventPending := True;
-         end if;
-      elsif eventFound then
+         eventFound := irqBits /= 0;
+         declare
+            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+         begin
+            if Now /= Unsigned_64'Last and then Now >= metricsAt and then
+               Now - metricsAt >= 1000
+            then
+               metricsAt := Now;
+               CuBit.Graphics_Metrics_IO.Publish
+                 (GM.GPU_Upload_Request, uploads, uploadReporter);
+               CuBit.Graphics_Metrics_IO.Publish
+                 (GM.GPU_Legacy_Copy, legacyCopies, legacyReporter);
+            end if;
+         end;
+         if eventFound and then messageInterrupts then
+            --  MSI-X needs no acknowledgement in the device. A configuration
+            --  change (display event) has its own entry when the device has
+            --  two; otherwise any interrupt may be one, and readDisplayEvent
+            --  checks events_read once the control queue is idle.
+            if interruptBlock.Count < 2 or else
+              CuBit.Device_Interrupts.Fired_Bit (irqBits, Natural (CONFIG_ENTRY))
+            then
+               displayEventPending := True;
+            end if;
+         elsif eventFound then
          declare
             isr : Unsigned_8 with
                Import,
@@ -2340,5 +2435,6 @@ begin
             end if;
          end;
       end if;
+      end;
    end loop;
 end main;

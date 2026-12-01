@@ -1,6 +1,5 @@
 pragma Ada_2022;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Channel_Protocol;
 with CuBit.Messages;
 with CuBit.Metric_Updates;
@@ -31,8 +30,8 @@ package body CuBit.Metric_Queries is
      (Item : Reader; Op : Protocol.Operation; Lent : in out Lent_Page; W1, W2, W3 : Unsigned_64;
       Reply : out MessageWords; Result : out Status)
    is
-      Loan : CuBit.Memory_Grants.Grant_Reference;
-      Granted, Revoked : Boolean;
+      Buf : CuBit.Memory_Loans.Buffer;
+      Granted : Boolean;
       Msg : Message := NULL_MESSAGE;
       Tag : MessageTag;
    begin
@@ -41,18 +40,26 @@ package body CuBit.Metric_Queries is
       if not CuBit.Handles.Valid (Item.Slot) then
          return;
       end if;
-      CuBit.Memory_Grants.Create_Via_Capability (Item.Slot, Lent'Address, 1, True, Loan, Granted);
+      CuBit.Memory_Loans.Create_Mapped (1, Buf, Granted);
       if not Granted then
          return;
       end if;
-      Msg.tag := (label => Protocol.Operation'Enum_Rep (Op), length => Protocol.Message_Words,
-                  protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [CuBit.Grant_References.Encode (Loan), W1, W2, W3];
-      Tag := capCall (Item.Slot, Msg, Deadline_After (Call_Wait_Ms));
-      CuBit.Memory_Grants.Revoke (Loan, Revoked);
-      if Ending_Of (Tag) /= Call_Answered or else not Revoked then
-         return;
-      end if;
+      declare
+         Shared : Pages.Page with Import, Address => Buf.Base;
+      begin
+         Shared := Pages.Page (Lent);
+         Msg.tag := (label => Protocol.Operation'Enum_Rep (Op), length => Protocol.Message_Words,
+                     protocol => 0, ipc => <>, reserved => 0);
+         Msg.words := [0, W1, W2, W3];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Item.Slot, Msg, Buf, Writable => True, Deadline => Deadline_After (Call_Wait_Ms));
+         if Ending_Of (Tag) /= Call_Answered then
+            CuBit.Memory_Loans.Close (Buf);
+            return;
+         end if;
+         Lent := Lent_Page (Shared);
+      end;
+      CuBit.Memory_Loans.Close (Buf);
       for Candidate in Protocol.Status loop
          if Tag.label = Protocol.Status'Enum_Rep (Candidate) then
             Result := Candidate;

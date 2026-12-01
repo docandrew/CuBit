@@ -1,4 +1,5 @@
 with CuBit.Console_Route;
+with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
@@ -37,7 +38,6 @@ procedure Main is
    Next : Observatory_Metric_Queries.Cursor;
    Sequence, First_Count, Queries, Pulses, Ignore : Unsigned_64 := 0;
    Submitted, Success, Found : Boolean;
-   C : aliased CompletionEntry;
    Stages_Seen : array (3 .. 6) of Boolean := [others => False];
    Expected : constant String := "desktop.out0.submit_release";
    function Now return Unsigned_64 is
@@ -49,8 +49,7 @@ procedure Main is
    begin
       debugPrint ("TEST: FAIL observatory-async " & Reason & ASCII.LF);
       O.Close;
-      Ignore := syscall (SYSCALL_EXIT, 1);
-      loop Ignore := CuBit.Waits.Sleep_For (1000); end loop;
+      CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
    end Fail;
    function Decimal (N : Unsigned_64) return String is
       S : constant String := N'Image;
@@ -91,11 +90,6 @@ begin
       for Turn in 1 .. 300 loop
          -- Stand-in for other event-loop work; adapter calls never wait.
          Pulses := Pulses + 1;
-         for Drain in 1 .. 16 loop
-            exit when Poll_Completion (C'Address) = 0;
-            if not O.Matches (C.token) then Fail ("unrouted token"); end if;
-            O.Collect (C);
-         end loop;
          O.Tick (Now);
          if O.Disabled then Fail ("query disabled or timed out"); end if;
          if O.Ready then
@@ -191,8 +185,7 @@ begin
                debugPrint ("TEST: PASS desktop-metrics frames=" &
                  Rows (I) (P.Row_Count_Word)'Image & " batches=" &
                  Rows (I) (P.Row_Source_Batches)'Image & ASCII.LF);
-               Ignore := syscall (SYSCALL_EXIT, 0);
-               return;
+               CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
             end if;
          end if;
       end loop;

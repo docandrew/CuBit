@@ -15,8 +15,9 @@ is
    MAX_NAME_LENGTH : constant := 48;
    --  CCL_Host_Environment checks at compile time that the most it can
    --  publish (MOST_INTERFACES: its interfaces, every program a front end
-   --  may launch, the front end's own) fits.
-   MAX_INTERFACES  : constant := 40;
+   --  may launch, the front end's own) fits. 41 with power.* (PWR-004) and
+   --  net.*, archive.*, git.* (SELF-003) together; 48 leaves a little room.
+   MAX_INTERFACES  : constant := 48;
    MAX_OPERATIONS  : constant := 16;
 
    subtype Parameter_Count is Natural range 0 .. 1;
@@ -147,12 +148,15 @@ is
    function Resource_Policy
      (Item : Interface_Catalog; Ref : CCL.Types.Type_Reference)
       return CCL.Resource_Policies.Description;
+   --  The policies of every resource type published so far.
+   function Resource_Policies (Item : Interface_Catalog) return CCL.Resource_Policies.Policy_Table;
    procedure Layout_Resources
      (Item : Interface_Catalog; Roots : CCL.Resource_Policies.Selection;
       Bindings : out CCL.Resource_Policies.Binding_Map;
       Definitions : out CCL.Ownership.Type_Table;
       Count : out CCL.Resource_Policies.Layout_Count;
-      Result : out CCL.Resource_Policies.Layout_Result);
+      Result : out CCL.Resource_Policies.Layout_Result)
+   with Pre => Roots'First = 0 and then Bindings'First = 0 and then Bindings'Last = Roots'Last;
    procedure Publish_Schema
      (Item : in out Interface_Catalog; Contract : CCL.Objects.Binding;
       Result : out CCL.Objects.Catalog.Publication_Result);
@@ -301,7 +305,7 @@ private
    type Interface_Catalog is record
       Count       : Interface_Count := 0;
       Data_Types  : CCL.Objects.Catalog.Schema_Catalog;
-      Resource_Policies : CCL.Resource_Policies.Policy_Table := [others => (others => <>)];
+      Resource_Policies : CCL.Resource_Policies.Policy_Table;
       Descriptors : Interface_Array := [others => (others => <>)];
    end record;
 

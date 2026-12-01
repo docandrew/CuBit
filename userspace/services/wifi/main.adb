@@ -30,11 +30,12 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Events;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
-with CuBit.Owned_Reservations;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
+with Memory_Object_ABI;
 with CuBit.Console_Route;
 with CuBit.Log;
 with CuBit.Hardware_Random;
@@ -145,19 +146,14 @@ procedure Main is
    --  The driver
    ---------------------------------------------------------------------------
    Driver_PID : Process_ID := No_Process;
+   Driver_Waker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
    Grant_Base : System.Address := System.Null_Address;
-   Grant      : CuBit.Memory_Grants.Grant_Reference;
+   Radio_Buf  : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Own_Address : NL.Hardware_Address := NL.No_Address;
    Receiving  : Ring.Consumer := Ring.New_Consumer;
    Sending    : Ring.Producer := Ring.New_Producer;
 
-   type Parked_Reply is record
-      Present : Boolean := False;
-      Handle  : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
-   end record;
-   Command_Wait : Parked_Reply;
-
-   --  Commands for the driver, oldest first (each answers one wait).
+   --  Commands for the driver, oldest first (each taken by Command_Wait).
    Queue_Capacity : constant := 16;
    type Command_Queue is array (1 .. Queue_Capacity) of ST.Output;
    Queue : Command_Queue;
@@ -223,14 +219,20 @@ procedure Main is
       Queue (Queued) := O;
    end Enqueue;
 
-   --  Answer the parked wait with the next command, or with Transmit.
-   procedure Answer_Wait is
+   procedure Wake_Driver is
+      Ignore : Unsigned_64;
+   begin
+      if CuBit.Handles.Notifications.Valid (Driver_Waker) then
+         Ignore := CuBit.Handles.Notifications.Wake (Driver_Waker);
+      end if;
+   end Wake_Driver;
+
+   --  Reply immediately to Command_Wait with the next command, Transmit, or
+   --  REPLY_OK (length=0) when nothing is queued.
+   procedure Reply_Next_Command (To : Process_ID) is
       Msg : Message := NULL_MESSAGE;
       Ignore : Unsigned_64;
    begin
-      if not Command_Wait.Present then
-         return;
-      end if;
       if Queued > 0 then
          declare
             O : constant ST.Output := Queue (1);
@@ -262,18 +264,17 @@ procedure Main is
                when ST.Do_Leave =>
                   Msg.tag := (label => D.Label (D.Leave), length => 0, protocol => 0, ipc => <>, reserved => 0);
                when ST.Send_Management | ST.Send_EAPOL =>
-                  return;   --  never queued
+                  Msg.tag := (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0);
             end case;
          end;
       elsif Frames_Waiting then
          Msg.tag := (label => D.Label (D.Transmit), length => 0, protocol => 0, ipc => <>, reserved => 0);
       else
-         return;
+         Msg.tag := (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0);
       end if;
       Frames_Waiting := False;
-      Command_Wait.Present := False;
-      Ignore := replyCap (Command_Wait.Handle, Msg);
-   end Answer_Wait;
+      Ignore := reply (To, Msg);
+   end Reply_Next_Command;
 
    ---------------------------------------------------------------------------
    --  The station
@@ -290,7 +291,9 @@ procedure Main is
             when others             => Enqueue (L.Items (I));
          end case;
       end loop;
-      Answer_Wait;
+      if L.Count > 0 then
+         Wake_Driver;
+      end if;
    end Perform;
 
    function Now return M.Milliseconds is (CuBit.Monotonic.Milliseconds);
@@ -462,13 +465,37 @@ procedure Main is
    end Advance;
 
    type Watcher is record
-      Present : Boolean := False;
-      Handle  : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
-      Client  : Process_ID := No_Process;
-      Page    : CuBit.Memory_Grants.Grant_Reference;
-      Seen    : Unsigned_32 := 0;
+      Present  : Boolean := False;
+      Handle   : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+      Client   : Process_ID := No_Process;
+      Page_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      Seen     : Unsigned_32 := 0;
    end record;
    Watchers : array (1 .. C.Maximum_Watchers) of Watcher;
+
+   type Waker_Watcher is record
+      Present : Boolean := False;
+      Client  : Process_ID := No_Process;
+      Waker   : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
+   end record;
+   Waker_Watchers : array (1 .. C.Maximum_Watchers) of Waker_Watcher;
+   Last_Rung_Generation : Unsigned_32 := 0;
+
+   procedure Ring_Waker_Watchers is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if Last_Rung_Generation = Report_Generation then
+         return;
+      end if;
+      Last_Rung_Generation := Report_Generation;
+      for W of Waker_Watchers loop
+         if W.Present and then CuBit.Handles.Notifications.Valid (W.Waker) then
+            Ignore := CuBit.Handles.Notifications.Wake (W.Waker);
+         end if;
+      end loop;
+   end Ring_Waker_Watchers;
 
    function Watched return Boolean is (for some W of Watchers => W.Present);
 
@@ -584,26 +611,32 @@ procedure Main is
                Have := True;
             end if;
             declare
-               Address : System.Address;
-               Acquired, Returned : Boolean;
+               package MO renames CuBit.Handles.Memory_Objects;
+               package MA renames Memory_Object_ABI;
+               use type MA.Outcome, System.Address;
+               Address : System.Address := System.Null_Address;
+               Acquired : Boolean := False;
                Ignore : Unsigned_64;
                Msg : Message := NULL_MESSAGE;
             begin
-               CuBit.Memory_Grants.Acquire (W.Page, W.Client, 0, C.Page_Bytes,
-                                            CuBit.Memory_Grants.Write_Access, Address, Acquired);
+               if MO.Valid (W.Page_Mem)
+                 and then MO.Page_Count_Of (W.Page_Mem) * 4_096 >= C.Page_Bytes
+                 and then MO.Map (W.Page_Mem, Writable => True, Address => Address) = MA.Done
+                 and then Address /= System.Null_Address
+               then
+                  Acquired := True;
+               end if;
                if Acquired and then WR.Normal (R) then
                   declare
                      Page : WR.Words with Import, Volatile, Address => Address;
                   begin
                      Page := WR.Encode (R);
                   end;
-                  CuBit.Memory_Grants.Return_Acquisition (W.Page, Returned);
+                  CuBit.Memory_Loans.Close_Mapped (W.Page_Mem);
                   Msg.tag := (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0);
                   Msg.words (0) := Unsigned_64 (Report_Generation);
                else
-                  if Acquired then
-                     CuBit.Memory_Grants.Return_Acquisition (W.Page, Returned);
-                  end if;
+                  CuBit.Memory_Loans.Close_Mapped (W.Page_Mem);
                   Msg.tag := (label => REPLY_ERR, length => 1, protocol => 0, ipc => <>, reserved => 0);
                   Msg.words (0) := Unsigned_64 (C.Refusal'Enum_Rep (C.Malformed));
                end if;
@@ -612,6 +645,7 @@ procedure Main is
             end;
          end if;
       end loop;
+      Ring_Waker_Watchers;
    end Answer_Watchers;
 
    Last_State : C.State := C.No_Radio;
@@ -705,33 +739,82 @@ procedure Main is
    Grant_Pages : constant := D.Grant_Pages;
 
    procedure Attach (From : Process_ID; Msg : Message) is
-      Base : Unsigned_64;
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
       OK : Boolean;
+      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 1);
+      Own_Waker : N.Waker := N.No_Waker;
+      Waker_Out : N.ABI.Outcome;
+      Reply_Msg : Message;
+      Reply_Res : HIPC.Reply_Result;
+      Ignore_Close : Boolean;
+      use type N.ABI.Outcome;
+      use type HIPC.Reply_Outcome;
    begin
       if Driver_PID /= No_Process or else not NL.Valid_Address_Word (Msg.words (0)) then
+         if Offered.Count >= 1 then
+            declare
+               Ignored : constant HIPC.Close_Result := HIPC.Close (HIPC.Carried_At (Offered, 1));
+               pragma Unreferenced (Ignored);
+            begin
+               null;
+            end;
+         end if;
          Answer (From, REPLY_ERR);
          return;
       end if;
-      Base := CuBit.Owned_Reservations.Allocate (Unsigned_64 (D.Grant_Bytes));
-      if Base = 0 then
-         Answer (From, REPLY_ERR);
-         return;
-      end if;
-      Grant_Base := To_Address (Integer_Address (Base));
-      CuBit.Memory_Grants.Create_For_Process
-        (grantee => From, localAddr => Grant_Base, numPages => Grant_Pages, readWrite => True,
-         reference => Grant, success => OK, notify => True);
+      CuBit.Memory_Loans.Create_Mapped (Unsigned_64 (Grant_Pages), Radio_Buf, OK);
       if not OK then
-         Grant_Base := System.Null_Address;
+         if Offered.Count >= 1 then
+            declare
+               Ignored : constant HIPC.Close_Result := HIPC.Close (HIPC.Carried_At (Offered, 1));
+               pragma Unreferenced (Ignored);
+            begin
+               null;
+            end;
+         end if;
          Answer (From, REPLY_ERR);
          return;
+      end if;
+      Grant_Base := Radio_Buf.Base;
+      if Offered.Count >= 1 then
+         declare
+            Taken : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (HIPC.Carried_At (Offered, 1));
+         begin
+            if Taken.OK then
+               Driver_Waker := Taken.Value;
+            else
+               declare
+                  Ignored : constant HIPC.Close_Result := HIPC.Close (HIPC.Carried_At (Offered, 1));
+                  pragma Unreferenced (Ignored);
+               begin
+                  null;
+               end;
+            end if;
+         end;
       end if;
       Driver_PID := From;
       Own_Address := NL.Address_Of (Msg.words (0));
       Receiving := Ring.New_Consumer;
       Sending := Ring.New_Producer;
       ST.Reset (Station, Own_Address, Join_Limits, Beacon_Timeout);
-      Answer (From, REPLY_OK, The_Handle, CuBit.Grant_References.Encode (Grant));
+      Reply_Msg := (tag => (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0),
+                    authorityTag => 0,
+                    words => [The_Handle, 0, 0, 0]);
+      Waker_Out := N.Mint_Thread_Waker (Badge => 1, Grant => False, Result => Own_Waker);
+      if Waker_Out = N.ABI.Ok then
+         Reply_Res := HIPC.Reply_With
+           (From, Reply_Msg, [1 => HIPC.Moved (Own_Waker),
+                              2 => CuBit.Memory_Loans.Lend (Radio_Buf, Writable => True)]);
+         if Reply_Res.Outcome /= HIPC.Transferred then
+            Ignore_Close := N.Close (Own_Waker);
+            Reply_Res := HIPC.Reply_With
+              (From, Reply_Msg, [1 => CuBit.Memory_Loans.Lend (Radio_Buf, Writable => True)]);
+         end if;
+      else
+         Reply_Res := HIPC.Reply_With
+           (From, Reply_Msg, [1 => CuBit.Memory_Loans.Lend (Radio_Buf, Writable => True)]);
+      end if;
       Say ("wifi: radio attached");
       Advance;
    end Attach;
@@ -751,14 +834,7 @@ procedure Main is
                Answer (From, REPLY_ERR);
                return;
             end if;
-            declare
-               Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
-            begin
-               if Saved.Saved then
-                  Command_Wait := (Present => True, Handle => Saved.Handle);
-               end if;
-            end;
-            Answer_Wait;
+            Reply_Next_Command (From);
          when D.Command_Done =>
             if From = Driver_PID
               and then Msg.words (2) /= Unsigned_64 (D.Outcome'Enum_Rep (D.Done))
@@ -768,28 +844,29 @@ procedure Main is
                ST.Radio_Fault (Station, Now, L);
                Perform (L);
             end if;
+            Answer (From, REPLY_OK);
       end case;
    end Driver_Request;
 
    procedure Store_Passphrase (From : Process_ID; Msg : Message) is
-      Reference : constant CuBit.Memory_Grants.Grant_Reference :=
-        (slot => Msg.words (0), generation => Msg.words (1));
       SSID_Bytes : constant Unsigned_64 := Msg.words (2) and 16#FF#;
       Pass_Bytes : constant Unsigned_64 := Shift_Right (Msg.words (2), C.Passphrase_Shift) and 16#FF#;
+      Page_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
       Address : System.Address;
-      Acquired, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Acquired : Boolean;
       Result : CuBit.Settings.Change_Outcome;
    begin
       if SSID_Bytes not in 1 .. C.Maximum_SSID
         or else Pass_Bytes not in Unsigned_64 (C.Passphrase_Length'First) .. Unsigned_64 (C.Passphrase_Length'Last)
-        or else Msg.words (0) > CuBit.Memory_Grants.MAXIMUM_GLOBAL_SLOT
-        or else Msg.words (1) not in CuBit.Memory_Grants.Grant_Generation
       then
          Refuse (From, C.Malformed);
          return;
       end if;
-      CuBit.Memory_Grants.Acquire (Reference, From, 0, C.Page_Bytes, CuBit.Memory_Grants.Read_Access,
-                                   Address, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (From, C.Page_Bytes, Writable => False, Mem => Page_Mem,
+         Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then
          Refuse (From, C.Malformed);
          return;
@@ -809,7 +886,7 @@ procedure Main is
             Pass.Data (I) := Page (S.Length + I);
             Printable := Printable and then Character'Pos (Pass.Data (I)) in C.First_Printable .. C.Last_Printable;
          end loop;
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+         CuBit.Memory_Loans.Close_Mapped (Page_Mem);
          if not Printable then
             Pass := (others => <>);
             Refuse (From, C.Malformed);
@@ -829,33 +906,125 @@ procedure Main is
    end Store_Passphrase;
 
 
-   --  Park a watch (answered at once when the report is newer than Seen).
+   --  Park a watch (answered at once when the report is newer than Seen, or
+   --  when the caller offered a notification waker for IPC rev 2).
    procedure Park_Watch (From : Process_ID; Msg : Message) is
+      package HIPC renames CuBit.Handles.IPC;
+      package MO renames CuBit.Handles.Memory_Objects;
+      package N renames CuBit.Handles.Notifications;
+      Taken : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 2);
+      Has_Waker : Boolean := False;
+      Mem_Carried : HIPC.Carried;
+      Has_Mem : Boolean := False;
+      Ignore_Close : Boolean;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_Close, Ignore_C);
    begin
-      if not CuBit.Grant_References.Valid_Wire (Msg.words (0))
-        or else Msg.words (1) > Unsigned_64 (Unsigned_32'Last)
-      then
+      for K in 1 .. Taken.Count loop
+         declare
+            Carried : constant HIPC.Carried := HIPC.Carried_At (Taken, K);
+            Accepted : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if Accepted.OK and then not Has_Waker then
+               Has_Waker := True;
+               declare
+                  Free : Natural := 0;
+               begin
+                  for I in Waker_Watchers'Range loop
+                     if Waker_Watchers (I).Present and then Waker_Watchers (I).Client = From then
+                        if N.Valid (Waker_Watchers (I).Waker) then
+                           Ignore_Close := N.Close (Waker_Watchers (I).Waker);
+                        end if;
+                        Waker_Watchers (I).Waker := Accepted.Value;
+                        Free := I;
+                        exit;
+                     elsif not Waker_Watchers (I).Present and then Free = 0 then
+                        Free := I;
+                     end if;
+                  end loop;
+                  if Free /= 0 and then not Waker_Watchers (Free).Present then
+                     Waker_Watchers (Free) := (Present => True, Client => From, Waker => Accepted.Value);
+                  elsif Free = 0 then
+                     Ignore_Close := N.Close (Accepted.Value);
+                  end if;
+               end;
+            elsif not Has_Mem then
+               Mem_Carried := Carried;
+               Has_Mem := True;
+            else
+               Ignore_C := HIPC.Close (Carried);
+            end if;
+         end;
+      end loop;
+      if Msg.words (1) > Unsigned_64 (Unsigned_32'Last) or else not Has_Mem then
+         if Has_Mem then
+            Ignore_C := HIPC.Close (Mem_Carried);
+         end if;
          Refuse (From, C.Malformed);
          return;
       end if;
-      for W of Watchers loop
-         if not W.Present then
-            declare
-               Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
-            begin
-               if not Saved.Saved then
-                  Refuse (From, C.Busy);
-                  return;
-               end if;
-               W := (Present => True, Handle => Saved.Handle, Client => From,
-                     Page => CuBit.Grant_References.Decode (Msg.words (0)),
-                     Seen => Unsigned_32 (Msg.words (1)));
-            end;
-            Answer_Watchers;
+      if Has_Waker then
+         declare
+            Seen : constant Unsigned_32 := Unsigned_32 (Msg.words (1));
+            Page_Mem : MO.Memory := MO.No_Memory;
+            Address : System.Address;
+            Mapped_Bytes : Unsigned_64;
+            Acquired : Boolean;
+            R : WR.Report;
+         begin
+            if Seen = Report_Generation then
+               Ignore_C := HIPC.Close (Mem_Carried);
+               Answer (From, REPLY_OK, Unsigned_64 (Report_Generation));
+               return;
+            end if;
+            R := Current_Report;
+            CuBit.Memory_Loans.Map_Carried
+              (Mem_Carried, C.Page_Bytes, Writable => True, Mem => Page_Mem,
+               Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
+            if Acquired and then WR.Normal (R) then
+               declare
+                  Page : WR.Words with Import, Volatile, Address => Address;
+               begin
+                  Page := WR.Encode (R);
+               end;
+               CuBit.Memory_Loans.Close_Mapped (Page_Mem);
+               Answer (From, REPLY_OK, Unsigned_64 (Report_Generation));
+            else
+               CuBit.Memory_Loans.Close_Mapped (Page_Mem);
+               Refuse (From, C.Malformed);
+            end if;
+         end;
+         return;
+      end if;
+      declare
+         AM : constant HIPC.Accepted_Memory := HIPC.Accept_Memory (Mem_Carried);
+      begin
+         if not AM.OK then
+            Ignore_C := HIPC.Close (Mem_Carried);
+            Refuse (From, C.Malformed);
             return;
          end if;
-      end loop;
-      Refuse (From, C.Busy);
+         for W of Watchers loop
+            if not W.Present then
+               declare
+                  Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
+               begin
+                  if not Saved.Saved then
+                     Ignore_Close := MO.Close (AM.Value);
+                     Refuse (From, C.Busy);
+                     return;
+                  end if;
+                  W := (Present => True, Handle => Saved.Handle, Client => From,
+                        Page_Mem => AM.Value,
+                        Seen => Unsigned_32 (Msg.words (1)));
+               end;
+               Answer_Watchers;
+               return;
+            end if;
+         end loop;
+         Ignore_Close := MO.Close (AM.Value);
+         Refuse (From, C.Busy);
+      end;
    end Park_Watch;
 
    procedure Control_Request (From : Process_ID; Msg : Message) is
@@ -936,6 +1105,7 @@ begin
    --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
    --  the process when a receive returns it (CuBit.Messages).
    CuBit.Messages.Exit_On_Stop;
+   CuBit.Handles.IPC.Accept_Handles (4);
    Say ("wifi: starting");
    Ignore := registerDriver (DRIVER_WIFI, Startup.Registration);
    ST.Reset (Station, NL.No_Address, Join_Limits, Beacon_Timeout);
@@ -951,7 +1121,6 @@ begin
          Due : constant M.Milliseconds := ST.Deadline (Station);
          Activity : constant Activity_Result :=
            Wait_For_Activity_Until (if Due = 0 then Wait_Forever else Due);
-         Entry_Found : CompletionEntry;
          Sender : Process_ID;
          Request : Message;
          Found : Boolean;
@@ -961,11 +1130,7 @@ begin
          --  Kernel notices (a Stop among them) are read, not left to wake
          --  the wait again at once.
          CuBit.Process_Events.Serve_Defaults;
-         --  wifi submits nothing that completes; drain what the kernel
-         --  queues all the same.
-         while Poll_Completion (Entry_Found'Address) = 1 loop
-            null;
-         end loop;
+         Drain_Receive;
          loop
             Poll_Service_Request (Sender, Request, Found);
             exit when not Found;

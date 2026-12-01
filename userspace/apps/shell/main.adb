@@ -15,6 +15,7 @@
 ------------------------------------------------------------------------------
 with CuBit.Child_Exits;
 with CuBit.Console_Route;
+with CuBit.Process_Calls;
 with CuBit.Waits;
 with CuBit.Monotonic;
 with Interfaces; use Interfaces;
@@ -31,13 +32,12 @@ with CuBit.Process_IDs;
 with CuBit.Process_List;
 with CuBit.Display_Protocol;
 with CuBit.Desktop_Messages;
-with CuBit.Grant_References;
 with CuBit.Launch_Arguments;
 with CuBit.Launch_Failure_Text;
 with CuBit.Launch_Grants;
 with CuBit.Net_Link;
 with CuBit.Net_Management;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Logging;
 with CuBit.Log_Protocol;
 with CuBit.Log_Records;
@@ -61,7 +61,8 @@ procedure main is
    function Image (Process : Process_ID) return String
      renames CuBit.Process_IDs.Text.Image;
    package DSP renames CuBit.Display_Protocol;
-   package MG renames CuBit.Memory_Grants;
+   --  Launch loan buffer for procmgr communication
+   spawnLoan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    use ASCII;
 
    --  The approved network scope, or the null handle (calls through it fail).
@@ -85,8 +86,6 @@ procedure main is
    O_WRONLY   : constant Unsigned_64 := 1;
    O_CREAT    : constant Unsigned_64 := 64;
    O_TRUNC    : constant Unsigned_64 := 512;
-   --  Launched programs' scheduling priority.
-   Launch_Priority : constant Unsigned_32 := 5;
    REPLY_OK   : constant Unsigned_32 := 16#F000#;
    REPLY_ERR  : constant Unsigned_32 := 16#F001#;
 
@@ -113,8 +112,7 @@ procedure main is
    --  display service reports a GPU backend; the linear framebuffer path keeps
    --  drawing directly to visible memory as before.
    displayAttached : Boolean := False;
-   displayGrant : MG.Grant_Reference;
-   displayGranted : Boolean := False;
+   displayLoan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    displayPixels : System.Address := System.Null_Address;
    fullPresentNeeded : Boolean := False;
 
@@ -156,8 +154,6 @@ procedure main is
    --  when it starts. CuBit has no stdout; a program declares its ports.
    FIRST_PORT_RING : constant := 1;
    childStream : CuBit.Streams.SubInfo;
-   streamSubPending : Boolean := False;  -- async subscribe in flight
-   streamDrainPolls : Natural := 0;      -- polls since child exit
 
    --  The idle check (headless startup-health): the system calls this
    --  thread makes in its first second at the prompt, printed once unless a
@@ -166,13 +162,9 @@ procedure main is
    Idle_Check_Ms : constant := 1_000;
    idleCheckDue  : Unsigned_64 := 0;     --  0: reported, cancelled or not started
    idleCheckFrom : Unsigned_64 := 0;
-   --  The last activity wait answered Work and no event was there.
-   wokeForNothing : Boolean := False;
 
    function threadCalls return Unsigned_64 is
      (CuBit.System_Facts.Thread_System_Calls);
-   STREAM_SUB_TOKEN  : constant Unsigned_64 := 42;
-   STREAM_LIST_TOKEN : constant Unsigned_64 := 43;
 
    --  Buffer for reading child stream data (global to avoid stack growth)
    streamRdBuf : array (0 .. 511) of Unsigned_8;
@@ -180,12 +172,11 @@ procedure main is
    --  procmgr communication
    procmgrPID : Process_ID := No_Process;
    grantBuf   : System.Address := System.Null_Address;
-   spawnGrant : CuBit.Memory_Grants.Grant_Reference;
    GRANT_BUF_PAGES : constant := 1;
 
    --  Filesystem communication
    fsBuf       : System.Address := System.Null_Address;
-   fsGrant     : CuBit.Memory_Grants.Grant_Reference;
+   fsLoan      : CuBit.Memory_Loans.Buffer;
    fsReady     : Boolean := False;
    FS_BUF_PAGES : constant := 4;  -- 16KB
 
@@ -376,20 +367,13 @@ procedure main is
    procedure releaseDisplayPresent is
       msg : Message := NULL_MESSAGE;
       tag : MessageTag;
-      revoked : Boolean;
    begin
       msg := CuBit.Desktop_Messages.From_Wire
         (DSP.Encode_Lease_Request (DSP.Release_Display));
       tag := capCall (Startup.Display, msg, CuBit.Messages.Wait_Forever);
       msg.tag := tag;
       displayAttached := False;
-      if displayGranted then
-         MG.Revoke (displayGrant, revoked);
-         if not revoked then
-            debugPrint ("shell: display grant revoke failed" & LF);
-         end if;
-         displayGranted := False;
-      end if;
+      CuBit.Memory_Loans.Revoke_Peers (displayLoan);
    end releaseDisplayPresent;
 
    --  Present a framebuffer rectangle through display.svc.  This is the
@@ -461,7 +445,7 @@ procedure main is
       if not DSP.DP.Valid_Layout (layout) then
          return;
       end if;
-      if displayGranted then
+      if CuBit.Memory_Loans.Ready (displayLoan) then
          releaseDisplayPresent;
       end if;
       pid := Registered_Driver (DRIVER_DISPLAY);
@@ -511,39 +495,22 @@ procedure main is
       pages :=
         (Unsigned_64 (fbPitch) * Unsigned_64 (fbHeight) + 4095) / 4096;
 
-      if displayPixels = System.Null_Address then
-         --  MAPFB is device memory, not a frame owned by this process. Generic
-         --  grants intentionally cannot pin/regrant it. Draw directly into an
-         --  ordinary owned buffer instead; no extra staging copy is needed.
-         rawBuffer := syscall (SYSCALL_SBRK, pages * 4096 + 4096);
-         if rawBuffer = Unsigned_64'Last then
+      if not CuBit.Memory_Loans.Ready (displayLoan) then
+         CuBit.Memory_Loans.Create_Mapped (pages, displayLoan, ok);
+         if not ok then
             debugPrint ("shell: display buffer allocation failed" & LF);
             releaseDisplayPresent;
             return;
          end if;
-         displayPixels := To_Address
-           (Integer_Address ((rawBuffer + 4095) and not Unsigned_64'(4095)));
+         displayPixels := displayLoan.Base;
       end if;
 
-      --  Scanout only reads the client's pixels; it has no write authority.
-      MG.Create_Via_Capability
-        (slot      => Startup.Display,
-         localAddr => displayPixels,
-         numPages  => Natural (pages),
-         readWrite => False,
-         reference => displayGrant,
-         success   => ok);
-
-      if not ok then
-         debugPrint ("shell: display grant failed" & LF);
-         releaseDisplayPresent;
-         return;
-      end if;
-      displayGranted := True;
       attach := CuBit.Desktop_Messages.From_Wire
-        (DSP.Encode_Attachment ((displayGrant, layout)));
+        (DSP.Encode_Attachment ((1, layout)));
 
-      tag := capCall (Startup.Display, attach, CuBit.Messages.Wait_Forever);
+      tag := CuBit.Memory_Loans.Call_Lending
+        (Startup.Display, attach, displayLoan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       attach.tag := tag;
       if tag.label = OP_DISPLAY_ATTACH_BUFFER and then tag.length = 1 and then
         attach.words (0) = DISPLAY_OK
@@ -835,10 +802,10 @@ procedure main is
       Request.tag := (label  => CuBit.Launch_Arguments.Launch_Operation,
                       length => CuBit.Launch_Arguments.Launch_Request_Words,
                       protocol  => 0, ipc => <>, reserved  => 0);
-      Request.words (0) := CuBit.Grant_References.Encode (spawnGrant);
+      Request.words (0) := 1;
       Request.words (1) := Unsigned_64 (Length);
       Request.words (2) := 0;
-      Request.words (3) := CuBit.Launch_Grants.Request_Word (Launch_Priority, 0);
+      Request.words (3) := CuBit.Launch_Grants.Request_Word (0);
       return Request;
    end Launch_Request;
 
@@ -887,7 +854,9 @@ procedure main is
          end loop;
          totalLen := pos;
          msg := Launch_Request (totalLen);
-         tag := capCall (Launch_Endpoint, msg, CuBit.Messages.Wait_Forever);
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Launch_Endpoint, msg, spawnLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
       end;
 
       if tag.label = REPLY_OK then
@@ -909,22 +878,6 @@ procedure main is
          debugPrint ("shell: foregroundPID set to ");
          debugPrint (Image (foregroundPID));
          debugPrint ("" & LF);
-
-         --  Open a channel on the child's first outlet, without waiting.
-         --  The shell holds no endpoint to a child procmgr starts for it
-         --  (CAP-002: nothing is found by scanning a table), so its output
-         --  is not subscribed to.
-         declare
-            ok : constant Boolean := False;
-         begin
-            if ok then
-               streamSubPending := True;
-               streamDrainPolls := 0;
-               debugPrint ("shell: stream subscribe sent" & LF);
-            else
-               debugPrint ("shell: stream subscribe failed" & LF);
-            end if;
-         end;
       else
          putLaunchRefusal ("spawn", msg);
       end if;
@@ -967,7 +920,9 @@ procedure main is
          end loop;
          totalLen := pos;
          msg := Launch_Request (totalLen);
-         tag := capCall (Launch_Endpoint, msg, CuBit.Messages.Wait_Forever);
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Launch_Endpoint, msg, spawnLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
       end;
 
       if tag.label = REPLY_OK then
@@ -1075,17 +1030,19 @@ procedure main is
       declare
          resolvedLen : constant Natural := resolvePath (path);
       begin
-         --  OP_OPEN: slot, path length, options, generation
+         --  OP_OPEN: path length, options + lent CAP_MEMORY
          msg := NULL_MESSAGE;
          msg.tag := (label  => OP_OPEN,
                      length => 4,
                      protocol  => 0, ipc => <>,
                      reserved  => 0);
-         msg.words (0) := fsGrant.slot;
+         msg.words (0) := 0;
          msg.words (1) := Unsigned_64 (resolvedLen);
          msg.words (2) := 0;
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
       end;
 
       if tag.label /= REPLY_OK then
@@ -1103,10 +1060,12 @@ procedure main is
                      protocol  => 0, ipc => <>,
                      reserved  => 0);
          msg.words (0) := handle;
-         msg.words (1) := fsGrant.slot;
+         msg.words (1) := 0;
          msg.words (2) := Unsigned_64 (FS_BUF_PAGES * 4096);
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => True,
+            Deadline => CuBit.Messages.Wait_Forever);
 
          if tag.label /= REPLY_OK then
             exit;
@@ -1164,8 +1123,14 @@ procedure main is
       resolvedLen := resolvePath (path);
 
       msg := CuBit.Filesystems.Open_Directory_Request
-        (fsGrant, CuBit.Filesystems.Path_Byte_Count (resolvedLen));
-      tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+        (CuBit.Filesystems.Path_Byte_Count (resolvedLen));
+      if resolvedLen > 0 then
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
+      else
+         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+      end if;
 
       if tag.label /= CuBit.Filesystems.REPLY_OK then
          putStr ("ls: cannot list directory" & LF);
@@ -1174,9 +1139,10 @@ procedure main is
       directory := CuBit.Filesystems.Directory_Handle (msg.words (0));
 
       loop
-         msg := CuBit.Filesystems.Read_Directory_Page_Request
-           (directory, fsGrant);
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg := CuBit.Filesystems.Read_Directory_Page_Request (directory);
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => True,
+            Deadline => CuBit.Messages.Wait_Forever);
          if tag.label /= CuBit.Filesystems.REPLY_OK then
             putStr ("ls: directory read failed" & LF);
             exit;
@@ -1280,11 +1246,13 @@ procedure main is
                      length => 4,
                      protocol  => 0, ipc => <>,
                      reserved  => 0);
-         msg.words (0) := fsGrant.slot;
+         msg.words (0) := 0;
          msg.words (1) := Unsigned_64 (resolvedLen);
          msg.words (2) := O_CREAT or O_TRUNC or O_WRONLY;
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
 
          if tag.label /= REPLY_OK then
             putStr ("write: cannot open file" & LF);
@@ -1310,10 +1278,12 @@ procedure main is
                      protocol  => 0, ipc => <>,
                      reserved  => 0);
          msg.words (0) := handle;
-         msg.words (1) := fsGrant.slot;
+         msg.words (1) := 0;
          msg.words (2) := Unsigned_64 (text'Length);
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
 
          if tag.label /= REPLY_OK then
             putStr ("write: write failed" & LF);
@@ -1356,17 +1326,6 @@ procedure main is
    end putHex32;
 
    ---------------------------------------------------------------------------
-   --  putDecSigned - print a signed integer in decimal
-   ---------------------------------------------------------------------------
-   procedure putDecSigned (val : Integer) is
-   begin
-      if val < 0 then
-         putChar ('-');
-         putDec (Unsigned_32 (-(val)));
-      else
-         putDec (Unsigned_32 (val));
-      end if;
-   end putDecSigned;
 
    ---------------------------------------------------------------------------
    --  putPadded - print a string right-padded to a given width
@@ -1657,7 +1616,7 @@ procedure main is
          "SUSPENDED ");
    begin
       --  Allocate buffer via sbrk
-      ret := syscall (SYSCALL_SBRK, PS_BUF_SIZE);
+      ret := CuBit.Process_Calls.Grow_Heap (PS_BUF_SIZE);
       if ret = Unsigned_64'Last then
          putStr ("ps: sbrk failed" & LF);
          return;
@@ -1672,7 +1631,7 @@ procedure main is
       end if;
 
       --  Print header
-      putStr ((1 .. PID_COLUMN - 3 => ' ') & "PID  NAME              STATE      CPU  PRI   MEM" & LF);
+      putStr ((1 .. PID_COLUMN - 3 => ' ') & "PID  NAME              STATE      CPU  CLASS     MEM" & LF);
       putStr ((1 .. PID_COLUMN - 3 => ' ') & "---  ----              -----      ---  ---   ---" & LF);
 
       --  Parse entries, skip unnamed SUSPENDED processes
@@ -1691,7 +1650,6 @@ procedure main is
 
             stateIdx : Natural;
             nameEnd  : Natural := 0;
-            pri      : Integer;
             memKB    : Unsigned_32;
          begin
             --  Name: find end (trim spaces/nulls)
@@ -1732,9 +1690,8 @@ procedure main is
             putDecRight (Unsigned_64 (cpuVal), 2);
             putStr ("  ");
 
-            --  Priority (signed)
-            pri := Integer (Item.Priority);
-            putDecSigned (pri);
+            --  Scheduling class (Process_List_ABI.Scheduling_Class)
+            putStr (CuBit.Process_List.Class_Name (Item));
 
             --  Memory (frames * 4 = KB)
             memKB := framesVal * 4;
@@ -1775,11 +1732,13 @@ procedure main is
          msg := NULL_MESSAGE;
          msg.tag := (label  => OP_OPEN,
                      length => 4, protocol => 0, ipc => <>, reserved => 0);
-         msg.words (0) := fsGrant.slot;
+         msg.words (0) := 0;
          msg.words (1) := Unsigned_64 (resolvedLen);
          msg.words (2) := 0;
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
       end;
 
       if tag.label /= REPLY_OK then
@@ -1795,10 +1754,12 @@ procedure main is
          msg.tag := (label  => OP_READ,
                      length => 4, protocol => 0, ipc => <>, reserved => 0);
          msg.words (0) := handle;
-         msg.words (1) := fsGrant.slot;
+         msg.words (1) := 0;
          msg.words (2) := Unsigned_64 (FS_BUF_PAGES * 4096);
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => True,
+            Deadline => CuBit.Messages.Wait_Forever);
 
          exit when tag.label /= REPLY_OK;
 
@@ -1949,11 +1910,13 @@ procedure main is
             msg := NULL_MESSAGE;
             msg.tag := (label  => OP_OPEN,
                         length => 4, protocol => 0, ipc => <>, reserved => 0);
-            msg.words (0) := fsGrant.slot;
+            msg.words (0) := 0;
             msg.words (1) := Unsigned_64 (resolvedLen);
             msg.words (2) := 0;
-            msg.words (3) := fsGrant.generation;
-            tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+            msg.words (3) := 0;
+            tag := CuBit.Memory_Loans.Call_Lending
+              (Startup.Filesystem, msg, fsLoan, Writable => False,
+               Deadline => CuBit.Messages.Wait_Forever);
          end;
 
          if tag.label /= REPLY_OK then
@@ -1969,10 +1932,12 @@ procedure main is
             msg.tag := (label  => OP_READ,
                         length => 4, protocol => 0, ipc => <>, reserved => 0);
             msg.words (0) := handle;
-            msg.words (1) := fsGrant.slot;
+            msg.words (1) := 0;
             msg.words (2) := Unsigned_64 (FS_BUF_PAGES * 4096);
-            msg.words (3) := fsGrant.generation;
-            tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+            msg.words (3) := 0;
+            tag := CuBit.Memory_Loans.Call_Lending
+              (Startup.Filesystem, msg, fsLoan, Writable => True,
+               Deadline => CuBit.Messages.Wait_Forever);
 
             exit when tag.label /= REPLY_OK;
 
@@ -2039,11 +2004,13 @@ procedure main is
          msg := NULL_MESSAGE;
          msg.tag := (label  => OP_OPEN,
                      length => 4, protocol => 0, ipc => <>, reserved => 0);
-         msg.words (0) := fsGrant.slot;
+         msg.words (0) := 0;
          msg.words (1) := Unsigned_64 (resolvedLen);
          msg.words (2) := 0;
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
       end;
 
       if tag.label /= REPLY_OK then
@@ -2059,10 +2026,12 @@ procedure main is
          msg.tag := (label  => OP_READ,
                      length => 4, protocol => 0, ipc => <>, reserved => 0);
          msg.words (0) := handle;
-         msg.words (1) := fsGrant.slot;
+         msg.words (1) := 0;
          msg.words (2) := Unsigned_64 (FS_BUF_PAGES * 4096);
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => True,
+            Deadline => CuBit.Messages.Wait_Forever);
 
          exit when tag.label /= REPLY_OK;
 
@@ -2175,10 +2144,12 @@ procedure main is
       msg.tag := (label  => OP_READ,
                   length => 4, protocol => 0, ipc => <>, reserved => 0);
       msg.words (0) := handle;
-      msg.words (1) := fsGrant.slot;
+      msg.words (1) := 0;
       msg.words (2) := count;
-      msg.words (3) := fsGrant.generation;
-      tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+      msg.words (3) := 0;
+      tag := CuBit.Memory_Loans.Call_Lending
+        (Startup.Filesystem, msg, fsLoan, Writable => True,
+         Deadline => CuBit.Messages.Wait_Forever);
       if tag.label /= REPLY_OK then
          return 0;
       end if;
@@ -2222,11 +2193,13 @@ procedure main is
          msg := NULL_MESSAGE;
          msg.tag := (label  => OP_OPEN,
                      length => 4, protocol => 0, ipc => <>, reserved => 0);
-         msg.words (0) := fsGrant.slot;
+         msg.words (0) := 0;
          msg.words (1) := Unsigned_64 (resolvedLen);
          msg.words (2) := 0;
-         msg.words (3) := fsGrant.generation;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         msg.words (3) := 0;
+         tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Filesystem, msg, fsLoan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
       end;
 
       if tag.label /= REPLY_OK then
@@ -3176,15 +3149,8 @@ procedure main is
    --  cmdStreams - query a process for its active streams
    ---------------------------------------------------------------------------
    procedure cmdStreams (args : String) is
-      OP_STREAM_LIST : constant Unsigned_32 := 16#0705#;
       pid     : Process_ID;
       valid   : Boolean;
-      msg     : Message;
-      comp    : CompletionEntry;
-      ok      : Boolean;
-      ret     : Unsigned_64;
-      bitmask : Unsigned_64;
-      count   : Unsigned_32;
    begin
       if args'Length = 0 then
          putStr ("usage: streams <pid>" & LF);
@@ -3201,60 +3167,8 @@ procedure main is
          return;
       end if;
 
-      --  Build and send OP_STREAM_LIST
-      msg := NULL_MESSAGE;
-      msg.tag := (label  => OP_STREAM_LIST,
-                  length => 0, protocol => 0, ipc => <>, reserved => 0);
-
       --  No endpoint to another process is held (CAP-002).
-      ok := False;
-      if not ok then
-         putStr ("streams: send failed" & LF);
-         return;
-      end if;
-
-      --  Poll for completion with timeout
-      for attempt in 1 .. 50 loop
-         ret := Poll_Completion (comp'Address);
-         if ret = 1 and then comp.token = STREAM_LIST_TOKEN then
-            if comp.msg.tag.label = REPLY_OK then
-               bitmask := comp.msg.words (0);
-               count   := Unsigned_32 (comp.msg.words (1));
-
-               putStr ("PID ");
-               putStr (Image (pid));
-               putStr (": ");
-               putDec (count);
-               putStr (" stream(s)" & LF);
-
-               --  Scan bits 0..15 for active stream IDs
-               for bit in 0 .. 15 loop
-                  if (bitmask and Shift_Left (1, bit)) /= 0 then
-                     putStr ("  port ring ");
-                     putDec (Unsigned_32 (bit));
-                     putChar (LF);
-                  end if;
-               end loop;
-            elsif comp.msg.tag.label = REPLY_ERR then
-               putStr ("streams: error from PID ");
-               putStr (Image (pid));
-               putChar (LF);
-            else
-               putStr ("streams: unexpected reply" & LF);
-            end if;
-            return;
-         end if;
-
-         declare
-            ignore : Unsigned_64;
-         begin
-            ignore := CuBit.Waits.Sleep_For (10);
-         end;
-      end loop;
-
-      putStr ("streams: no response from PID ");
-      putStr (Image (pid));
-      putChar (LF);
+      putStr ("streams: send failed" & LF);
    end cmdStreams;
 
    ---------------------------------------------------------------------------
@@ -3425,7 +3339,6 @@ procedure main is
       if ctrlDown and code = 16#2E# then
          if foregroundPID /= No_Process then
             CuBit.Streams.Unsubscribe (childStream);
-            streamSubPending := False;
             declare
                ret : Unsigned_64;
             begin
@@ -3531,12 +3444,7 @@ begin
       ret := CuBit.Handles.Devices.Map_Framebuffer (Startup.Framebuffer);
       if ret = Unsigned_64'Last then
          debugPrint ("shell: MAPFB failed" & LF);
-         declare
-            ignore : Unsigned_64;
-         begin
-            ignore := syscall (SYSCALL_EXIT, 1);
-         end;
-         return;
+         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
       fbAddr := To_Address (Integer_Address (ret));
    end;
@@ -3595,54 +3503,33 @@ begin
       debugPrint (Image (procmgrPID));
       debugPrint ("" & LF);
 
-      --  Allocate grant buffer for procmgr communication
+      --  Allocate CAP_MEMORY loan buffer for procmgr communication
       declare
-         ret : Unsigned_64;
-         ok  : Boolean;
+         ok : Boolean;
       begin
-         ret := syscall (SYSCALL_SBRK, Unsigned_64 (GRANT_BUF_PAGES * 4096));
-         if ret /= Unsigned_64'Last then
-            grantBuf := To_Address (Integer_Address (ret));
-            CuBit.Memory_Grants.Create_Via_Capability (
-               slot      => Process_Manager_Endpoint,
-               localAddr => grantBuf,
-               numPages  => GRANT_BUF_PAGES,
-               readWrite => True,
-               reference => spawnGrant,
-               success   => ok);
-            if not ok then
-               debugPrint ("shell: grant to procmgr failed" & LF);
-               procmgrPID := No_Process;
-            end if;
+         CuBit.Memory_Loans.Create_Mapped (GRANT_BUF_PAGES, spawnLoan, ok);
+         if ok then
+            grantBuf := spawnLoan.Base;
+         else
+            debugPrint ("shell: loan buffer for procmgr failed" & LF);
+            procmgrPID := No_Process;
          end if;
       end;
    else
       debugPrint ("shell: procmgr not found" & LF);
    end if;
 
-   --  Set up filesystem grant buffer
+   --  Set up filesystem loan buffer
    declare
-      ret : Unsigned_64;
-      ok  : Boolean;
+      ok : Boolean;
    begin
-      ret := syscall (SYSCALL_SBRK, Unsigned_64 (FS_BUF_PAGES * 4096));
-      if ret /= Unsigned_64'Last then
-         fsBuf := To_Address (Integer_Address (ret));
-         CuBit.Memory_Grants.Create_Via_Capability (
-            slot      => Startup.Filesystem,
-            localAddr => fsBuf,
-            numPages  => FS_BUF_PAGES,
-            readWrite => True,
-            reference => fsGrant,
-            success   => ok);
-         if ok then
-            fsReady := True;
-            debugPrint ("shell: FS grant OK" & LF);
-         else
-            debugPrint ("shell: FS grant failed" & LF);
-         end if;
+      CuBit.Memory_Loans.Create_Mapped (FS_BUF_PAGES, fsLoan, ok);
+      if ok then
+         fsBuf := fsLoan.Base;
+         fsReady := True;
+         debugPrint ("shell: FS loan OK" & LF);
       else
-         debugPrint ("shell: sbrk for FS buf failed" & LF);
+         debugPrint ("shell: FS loan failed" & LF);
       end if;
    end;
 
@@ -3756,14 +3643,6 @@ begin
                debugPrint (" syscall=");
                printDec (Unsigned_32 (eventMsg.words (1)));
                debugPrint ("" & LF);
-            elsif found and then
-               eventMsg.tag.label = CuBit.Streams.OP_STREAM_AVAILABLE
-            then
-               debugPrint ("shell: stream available pid=");
-               printDec (eventMsg.words (0));
-               debugPrint (" mask=");
-               printDec (Unsigned_32 (eventMsg.words (1)));
-               debugPrint ("" & LF);
             elsif found and then eventMsg.tag.label = 1 then
                --  Keyboard event while foreground running: track Ctrl+C
                declare
@@ -3777,7 +3656,6 @@ begin
                   elsif not isRel and ctrlDown and sc = 16#2E# then
                      if foregroundPID /= No_Process then
                         CuBit.Streams.Unsubscribe (childStream);
-                        streamSubPending := False;
                         declare
                            ret : Unsigned_64;
                         begin
@@ -3789,30 +3667,6 @@ begin
                            debugPrint ("" & LF);
                         end;
                      end if;
-                  end if;
-               end;
-            end if;
-
-            --  Check for stream subscription completion
-            if streamSubPending and not childStream.Link.Active then
-               declare
-                  comp : CompletionEntry;
-                  ret  : Unsigned_64;
-               begin
-                  ret := Poll_Completion (comp'Address);
-                  if ret = 1 and then comp.token = STREAM_SUB_TOKEN then
-                     declare
-                        subscribed : Boolean;
-                     begin
-                        CuBit.Streams.Subscribe_Finish (childStream, comp.msg, subscribed);
-                        if subscribed and then foregroundPID = No_Process then
-                           CuBit.Streams.Unsubscribe (childStream);
-                        elsif subscribed then
-                           debugPrint ("shell: stream subscribed" & LF);
-                        end if;
-                     end;
-                     --  Either way, the completion is consumed.
-                     streamSubPending := False;
                   end if;
                end;
             end if;
@@ -3860,7 +3714,6 @@ begin
          begin
             found := Poll_Event (eventMsg);
             if found then
-               wokeForNothing := False;
                --  Only process keyboard events (label=1), skip mouse/other
                if eventMsg.tag.label = 1 then
                   idleCheckDue := 0;
@@ -3879,11 +3732,9 @@ begin
                   renderDirty;
                end if;
             else
-               --  Nothing to do: wait for an event (or a completion, which
-               --  the stream drain below takes), not a 1 ms sleep.
+               --  Nothing to do: wait for activity, not a 1 ms sleep.
                declare
                   ignore : Unsigned_64;
-                  comp   : CompletionEntry;
                   now    : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
                   due    : Unsigned_64 := Unsigned_64'Last;   --  no deadline
                   woke   : Activity_Result;
@@ -3894,51 +3745,14 @@ begin
                                  Unsigned_64'Image (threadCalls - idleCheckFrom) & LF);
                      idleCheckDue := 0;
                   end if;
-                  --  Outside a stream subscription no completion is wanted:
-                  --  one left over would answer every wait.
-                  if wokeForNothing and then not streamSubPending then
-                     while Poll_Completion (comp'Address) = 1 loop
-                        null;
-                     end loop;
-                  end if;
-                  if streamSubPending then
-                     due := now + 1;   --  the drain below counts turns
-                  end if;
                   if idleCheckDue /= 0 then
                      due := Unsigned_64'Min (due, idleCheckDue);
                   end if;
                   woke := Wait_For_Activity_Until (due);
-                  wokeForNothing := woke = Work_Available;
                   if woke = Unavailable then
                      ignore := CuBit.Waits.Sleep_For (1);
                   end if;
                end;
-            end if;
-         end;
-      end if;
-
-      --  Drain stale stream subscription completion after child exit.
-      --  The child may have replied before dying (completion pending) or
-      --  died before processing the subscribe (no completion ever comes).
-      --  Poll a few times, then give up.
-      if streamSubPending and foregroundPID = No_Process then
-         declare
-            comp : CompletionEntry;
-            ret  : Unsigned_64;
-         begin
-            ret := Poll_Completion (comp'Address);
-            if ret = 1 then
-               --  The child answered before it ended: let go of it.
-               CuBit.Streams.Unsubscribe (childStream);
-               streamSubPending := False;
-               streamDrainPolls := 0;
-            else
-               streamDrainPolls := streamDrainPolls + 1;
-               if streamDrainPolls > 50 then
-                  --  Give up: child died before replying.
-                  streamSubPending := False;
-                  streamDrainPolls := 0;
-               end if;
             end if;
          end;
       end if;

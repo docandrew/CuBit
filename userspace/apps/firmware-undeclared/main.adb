@@ -38,9 +38,9 @@ procedure Main is
    begin
       Msg.tag.label := ABI.Operation'Enum_Rep (ABI.Catalog_Info);
       Msg.tag.length := ABI.Message_Words;
-      Result := syscall (CuBit.Kernel_ABI.Call_Via_Endpoint_Capability, Handle,
+      Result := syscall (CuBit.Kernel_ABI.Call_Endpoint, Handle,
                          Unsigned_64 (System.Storage_Elements.To_Integer (Msg'Address)),
-                         Wait_Forever);
+                         0, Wait_Forever);
       if Result = 0 or else Result = Unsigned_64'Last
         or else not ABI.Is_Outcome_Word (Unsigned_64 (Msg.tag.label))
         or else ABI.To_Outcome (Unsigned_64 (Msg.tag.label)) = ABI.Not_Authorized

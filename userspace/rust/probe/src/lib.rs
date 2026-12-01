@@ -161,14 +161,12 @@ fn heap_failure_probe(host: &Endpoint) {
     let mut saved = Vec::with_capacity(8192);
     saved.resize(8192, 0xabu8);
     unsafe {
-        let before = cubit::grow_heap(0).unwrap();
+        assert!(cubit::grow_heap(0).is_none());
         for _ in 0..3 {
             assert!(cubit::grow_heap(256 * 1024 * 1024).is_none());
-            assert_eq!(cubit::grow_heap(0), Some(before));
             assert!(saved.iter().all(|b| *b == 0xab));
         }
         let page = cubit::grow_heap(4096).unwrap();
-        assert_eq!(page, before);
         for i in 0..4096 {
             assert_eq!(page.as_ptr().add(i).read_volatile(), 0);
             page.as_ptr().add(i).write_volatile((i % 251) as u8);

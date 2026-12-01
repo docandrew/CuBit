@@ -160,7 +160,7 @@ procedure Main is
       else
          declare
             Taken : constant CuBit.Handles.IPC.Accepted_Endpoint :=
-              CuBit.Handles.IPC.Accept_Endpoint (CuBit.Handles.IPC.Accept_Offered (From));
+              CuBit.Handles.IPC.Accept_Endpoint (CuBit.Handles.IPC.Carried_At (CuBit.Handles.IPC.Take_Offered (From, 1), 1));
          begin
             if Taken.OK then
                Sink := Taken.Value;
@@ -209,13 +209,22 @@ procedure Main is
             for K in Event_Words'Range loop
                Event.words (K) := Event_Words (K);
             end loop;
-            Line ("gpio-launch-check: event through the sink " &
-                  (if trySendEvent (Owner, Event, Sink) then "sent" else "refused"),
-                  CuBit.Log_Records.Information);
+            declare
+               use type CuBit.Handles.IPC.Send_Outcome;
+            begin
+               Line ("gpio-launch-check: event through the sink " &
+                     (if CuBit.Handles.IPC.Send_One_Way (Sink, Event, Deadline_After (1_000)) =
+                        CuBit.Handles.IPC.Taken
+                      then "sent" else "refused"),
+                     CuBit.Log_Records.Information);
+            end;
          end;
       end if;
    end Admit;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (1);
    CuBit.Launch_Configurations.Get (Config, Valid);
    if not Stage ("identify",
                  Valid and then Config.HID = EXPECTED_HID

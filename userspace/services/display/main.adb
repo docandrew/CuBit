@@ -21,12 +21,16 @@ with CuBit.Present_Timing;
 with CuBit.Monotonic;
 with CuBit.Published_Clock;
 with CuBit.Desktop_Messages;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
+with Memory_Object_ABI;
 with CuBit.Process_IDs.Text;
 with CuBit.Channel_Contracts;
+with CuBit.Channels;
 with CuBit.Capability_Grants;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Handles.Startup;
 with CuBit.Handles.Devices;
 with CuBit.Startup_Tables;
@@ -63,7 +67,8 @@ procedure main is
    package DSP renames CuBit.Display_Protocol;
    use type DSP.Frame_Outcome;
    use type DSP.Buffer_Disposition;
-   package MG renames CuBit.Memory_Grants;
+   package MO renames CuBit.Handles.Memory_Objects;
+   package MA renames Memory_Object_ABI;
    package PS is new CuBit.Presentation_State;
    package Pool_Wire renames CuBit.Display_Pool_Protocol;
    package Pool_Registry renames CuBit.Display_Pool_Registry;
@@ -151,12 +156,14 @@ procedure main is
    --  last written, repaired from the active buffer before reuse.
    subtype Gpu_Buffer_Index is BT.Buffer;
    type Gpu_Flag_Array is array (Gpu_Buffer_Index) of Boolean;
-   type Lend_Grant_Array is array (CuBit.Display_Pool_Protocol.Buffer_Slot) of MG.Grant_Reference;
+   type Pool_Memory_Array is array (CuBit.Display_Pool_Protocol.Buffer_Slot) of MO.Memory;
+   type Pool_Address_Array is array (CuBit.Display_Pool_Protocol.Buffer_Slot) of System.Address;
+   type Pool_Size_Array is array (CuBit.Display_Pool_Protocol.Buffer_Slot) of Unsigned_64;
    type Lend_Flag_Array is array (CuBit.Display_Pool_Protocol.Buffer_Slot) of Boolean;
    type Gpu_Address_Array is
      array (Gpu_Buffer_Index) of System.Address;
-   type Gpu_Grant_Array is
-     array (Gpu_Buffer_Index) of CuBit.Memory_Grants.Grant_Reference;
+   type Gpu_Memory_Array is
+     array (Gpu_Buffer_Index) of MO.Memory;
 
    --  Selection and health are independent. A failed native backend never
    --  becomes a firmware backend. In particular, a GPU output carries no
@@ -185,33 +192,28 @@ procedure main is
       srcHeight : Natural := 0;
       srcPitch  : Natural := 0;
       srcOwner  : Process_ID := No_Process;
-      srcGrant : MG.Grant_Reference;
+      srcMem : MO.Memory := MO.No_Memory;
       srcAcquired : Boolean := False;
       Pool : Pool_Registry.State;
+      poolMem : Pool_Memory_Array := [others => MO.No_Memory];
+      poolAddr : Pool_Address_Array := [others => System.Null_Address];
+      poolBytes : Pool_Size_Array := [others => 0];
       Pool_Slot : Natural range 0 .. 3 := 0;
       --  UI-020: the pool's slots are the backend's scanout buffers, lent to
-      --  the compositor (Lend_Buffer); its grants are the slots' one-page
-      --  damage records. No copy: a frame names its slot as the target.
+      --  the compositor (Lend_Buffer); poolMem holds the client's slot buffers.
       lentPool : Boolean := False;
-      --  The owner's endpoint, offered with its first loan request: read
-      --  only (no send), used for nothing but deriving its loans (never a
-      --  call: Desktop is above display in the IPC DAG). Closed with the
-      --  session.
-      ownerEndpoint : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-      --  Per scanout buffer, the GPU driver's forwardable grant (acquired,
-      --  kept across sessions until a mode change) and, per slot, the loan
-      --  derived from it for the owner (display's, revoked at session end).
-      lendParent : Gpu_Grant_Array;
+      --  Per scanout buffer, the GPU driver's forwardable CAP_MEMORY handle
+      --  (kept across sessions until a mode change).
+      lendParent : Gpu_Memory_Array := [others => MO.No_Memory];
       lendParentLive : Gpu_Flag_Array := [others => False];
-      lendChild : Lend_Grant_Array;
       lendChildLive : Lend_Flag_Array := [others => False];
       activeSession : Unsigned_64 := 0;
       lastFrame : Unsigned_64 := 0;
       frameState : PS.State;
       presentationFault : Boolean := False;
       gpuScanoutAddr : Gpu_Address_Array := [others => System.Null_Address];
-      --  The GPU's grants behind gpuScanoutAddr, returned on a mode change.
-      gpuScanoutGrant : Gpu_Grant_Array;
+      --  The GPU's CAP_MEMORY handles behind gpuScanoutAddr, closed on mode change.
+      gpuScanoutMem : Gpu_Memory_Array := [others => MO.No_Memory];
       Targets : BT.State;
       displayOwner : Process_ID := No_Process;
       currentOutput : Outputs.Output_Reference := Outputs.No_Output;
@@ -338,9 +340,11 @@ procedure main is
    --  client watch (Desktop's) saved until the catalog changes.
    catalogRevision : OD.Catalog_Revision := 1;
    gpuRevision : OM.Revision := 1;
-   gpuWatchToken : Unsigned_64 := 0;
+   gpuWatchNotif : CuBit.Handles.Notifications.Waitable := CuBit.Handles.Notifications.No_Waitable;
+   gpuWatchArmed : Boolean := False;
    outputWatchArmed : Boolean := False;
    outputWatch : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+   outputWatchWaker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
    -- Bind registry lifetime to this process incarnation, not a reusable PID
    -- or a constant shared by successive Display instances. The fallback is
    -- only an inert discriminant: registration rejects a failed capture.
@@ -477,6 +481,65 @@ procedure main is
       msg.tag := tag;
       return msg;
    end callGpu;
+
+   procedure callGpuAccepting
+      (label       : Unsigned_32;
+       w0          : Unsigned_64 := 0;
+       w1          : Unsigned_64 := 0;
+       w2          : Unsigned_64 := 0;
+       w3          : Unsigned_64 := 0;
+       replyMsg    : out Message;
+       carried     : out CuBit.Handles.IPC.Carried;
+       hasCarried  : out Boolean)
+   is
+      package HIPC renames CuBit.Handles.IPC;
+      Empty : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+      res : HIPC.Call_Result;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_C);
+   begin
+      replyMsg :=
+        (tag      => (label => label, length => 4, protocol => 0, ipc => <>,
+                     reserved => Unsigned_16 (selectedOutput)),
+         authorityTag => 0,
+         words    => [w0, w1, w2, w3]);
+      hasCarried := False;
+      res := HIPC.Call_With
+        (GPU_Service, replyMsg,
+         CuBit.Messages.Deadline_After (GPU_Call_Deadline_Ms), Empty, Capacity => 1);
+      if not res.Answered then
+         replyMsg.tag := NULL_TAG;
+         return;
+      end if;
+      replyMsg.tag := res.Tag;
+      if res.Received.Count >= 1 then
+         carried := HIPC.Carried_At (res.Received, 1);
+         hasCarried := True;
+         for K in 2 .. res.Received.Count loop
+            Ignore_C := HIPC.Close (HIPC.Carried_At (res.Received, K));
+         end loop;
+      end if;
+   end callGpuAccepting;
+
+   function memLive (Mem : MO.Memory) return Boolean is
+      use type MA.Outcome;
+      HDesc, CDesc : MO.Description;
+   begin
+      if not MO.Valid (Mem) then
+         return False;
+      end if;
+      if MO.Describe (Mem, MA.Handle_View, HDesc) /= MA.Done
+        or else (HDesc.Flags and MA.Describe_Current) = 0
+      then
+         return False;
+      end if;
+      if MO.Describe (Mem, MA.Counts_View, CDesc) /= MA.Done
+        or else (CDesc.Value and (2 ** MA.Half_Bits - 1)) <= 1
+      then
+         return False;
+      end if;
+      return True;
+   end memLive;
 
    procedure setupBackend is
       status : Message;
@@ -839,28 +902,16 @@ procedure main is
         outputStates (selectedOutput).leasedOutput = outputStates (selectedOutput).currentOutput and then outputUsable (outputStates (selectedOutput).leasedOutput);
    end ownsDisplay;
 
-   --  UI-020: the session's loans end (display owns the derived grants)
-   --  and the owner's endpoint is closed.
+   --  UI-020: clear lent session flags (the GPU driver owns the underlying
+   --  CAP_MEMORY root and revokes/re-wraps on restart or mode change).
    procedure endLoans (State : in out Output_State) is
-      Revoked : Boolean;
-      Closed : CuBit.Handles.IPC.Close_Result;
-      pragma Unreferenced (Closed);
    begin
       for B in Pool_Wire.Buffer_Slot loop
-         if State.lendChildLive (B) then
-            MG.Revoke (State.lendChild (B), Revoked);
-            if not Revoked then debugPrint ("display: loan revoke refused" & LF); end if;
-            State.lendChildLive (B) := False;
-         end if;
+         State.lendChildLive (B) := False;
       end loop;
-      if CuBit.Handles.Valid (State.ownerEndpoint) then
-         Closed := CuBit.Handles.IPC.Close (State.ownerEndpoint);
-         State.ownerEndpoint := CuBit.Handles.No_Endpoint;
-      end if;
    end endLoans;
 
    procedure detachOwnerBuffer is
-      returned : Boolean;
       Empty_Pool : Pool_Registry.State;
    begin
       -- Invalidate before releasing the attachment. Old queued frame requests
@@ -870,7 +921,7 @@ procedure main is
       outputStates (selectedOutput).sourceOutput := Outputs.No_Output;
       outputStates (selectedOutput).lastFrame := 0;
       --  Admission rejects detach while the per-output frame model is busy.
-      --  Discard queued damage and all local pointers before returning the pin.
+      --  Discard queued damage and all local pointers before releasing handles.
       outputStates (selectedOutput).srcAddr := System.Null_Address;
       outputStates (selectedOutput).srcWidth := 0;
       outputStates (selectedOutput).srcHeight := 0;
@@ -882,9 +933,9 @@ procedure main is
       outputStates (selectedOutput).lentPool := False;
       endLoans (outputStates (selectedOutput));
       for B in Pool_Wire.Buffer_Slot loop
-         if Pool_Registry.Registered (outputStates (selectedOutput).Pool, B) then
-            MG.Return_Acquisition (Pool_Registry.Item (outputStates (selectedOutput).Pool, B).Grant, returned);
-            if not returned then outputStates (selectedOutput).presentationFault := True; end if;
+         if MO.Valid (outputStates (selectedOutput).poolMem (B)) then
+            CuBit.Memory_Loans.Close_Mapped (outputStates (selectedOutput).poolMem (B));
+            outputStates (selectedOutput).poolAddr (B) := System.Null_Address;
          end if;
       end loop;
       if not outputStates (selectedOutput).presentationFault then
@@ -894,46 +945,45 @@ procedure main is
          Pool_Registry.Quarantine (outputStates (selectedOutput).Pool);
       end if;
       if outputStates (selectedOutput).srcAcquired then
-         MG.Return_Acquisition (outputStates (selectedOutput).srcGrant, returned);
-         if not returned then
-            outputStates (selectedOutput).presentationFault := True;
-            debugPrint ("display: buffer acquisition return failed" & LF);
-         end if;
+         CuBit.Memory_Loans.Close_Mapped (outputStates (selectedOutput).srcMem);
          outputStates (selectedOutput).srcAcquired := False;
       end if;
    end detachOwnerBuffer;
 
+   procedure discardOffered (From : Process_ID) is
+      package HIPC renames CuBit.Handles.IPC;
+      Rec : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 4);
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_C);
+   begin
+      for K in 1 .. Rec.Count loop
+         Ignore_C := HIPC.Close (HIPC.Carried_At (Rec, K));
+      end loop;
+   end discardOffered;
+
    --  BUG-001: an owner whose process ended (the desktop crashed) still
-   --  holds the lease, so its restart would be refused forever. The grants
-   --  of the buffers it lent end with it: re-acquiring one tells. False when
-   --  it lent none (nothing to ask) or the grant is still live.
+   --  holds the lease, so its restart would be refused forever. The CAP_MEMORY
+   --  objects it lent lose its handle (count drops to 1) or become revoked.
    function ownerEnded return Boolean is
       State : Output_State renames outputStates (selectedOutput);
-      Grant : MG.Grant_Reference;
+      Mem : MO.Memory := MO.No_Memory;
       Found : Boolean := False;
-      Mapped : System.Address;
-      Acquired, Returned : Boolean;
    begin
       if State.srcOwner = No_Process or else State.srcOwner /= State.displayOwner then
          return False;
       end if;
       for B in Pool_Wire.Buffer_Slot loop
          if not Found and then Pool_Registry.Registered (State.Pool, B) then
-            Grant := Pool_Registry.Item (State.Pool, B).Grant;
+            Mem := State.poolMem (B);
             Found := True;
          end if;
       end loop;
       if not Found and then State.srcAcquired then
-         Grant := State.srcGrant;
+         Mem := State.srcMem;
          Found := True;
       end if;
       if not Found then return False; end if;
-      MG.Acquire (Grant, State.srcOwner, 0, CuBit.Channel_Contracts.Page_Bytes,
-                  MG.Read_Access, Mapped, Acquired);
-      if not Acquired then return True; end if;
-      MG.Return_Acquisition (Grant, Returned);
-      if not Returned then State.presentationFault := True; end if;
-      return False;
+      return not memLive (Mem);
    end ownerEnded;
 
    function isEmpty (r : Rect) return Boolean is
@@ -1124,22 +1174,36 @@ procedure main is
    end presentFirmwareRect;
 
    function ensureGpuScanout return Boolean is
+      package HIPC renames CuBit.Handles.IPC;
       gpuMap : Message;
+      carried : HIPC.Carried;
+      hasCarried : Boolean;
       wire : DSP.Wire_Message;
+      mem : MO.Memory := MO.No_Memory;
       mapped : System.Address;
+      mappedBytes : Unsigned_64;
       acquired : Boolean;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_C);
    begin
       for index in 0 .. BT.Count (outputStates (selectedOutput).Targets) - 1 loop
          if outputStates (selectedOutput).gpuScanoutAddr (index) = System.Null_Address then
-            gpuMap := callGpu
-              (OP_GPU_MAP_FRAMEBUFFER, Unsigned_64 (index), 0, 0, 0);
-            if gpuMap.tag.label /= OP_GPU_MAP_FRAMEBUFFER then return False; end if;
+            callGpuAccepting
+              (OP_GPU_MAP_FRAMEBUFFER, Unsigned_64 (index), 0, 0, 0,
+               gpuMap, carried, hasCarried);
+            if gpuMap.tag.label /= OP_GPU_MAP_FRAMEBUFFER or else not hasCarried then
+               if hasCarried then
+                  Ignore_C := HIPC.Close (carried);
+               end if;
+               return False;
+            end if;
             wire := CuBit.Desktop_Messages.To_Wire (gpuMap);
             wire.Label := DSP.Code (DSP.Attach_Buffer);
             declare
                decoded : constant DSP.Attachment_Decoding := DSP.Decode_Attachment (wire);
             begin
                if not decoded.Valid then
+                  Ignore_C := HIPC.Close (carried);
                   debugPrint ("display: invalid GPU mapping" & LF);
                   return False;
                end if;
@@ -1153,23 +1217,19 @@ procedure main is
                  Natural (decoded.Value.Layout.Height) /= outputStates (selectedOutput).fbHeight or else
                  decoded.Value.Layout.Pitch /= outputStates (selectedOutput).fbPitch
                then
-                  --  Status and both owned mappings must describe one mode.
-                  --  A backend cannot resize an already advertised output by
-                  --  returning a different grant on attachment.
+                  Ignore_C := HIPC.Close (carried);
                   debugPrint ("display: GPU mapping differs from selected mode" & LF);
                   return False;
                end if;
-               MG.Acquire_Via_Capability
-                 (GPU_Service, decoded.Value.Grant, 0,
-                  DSP.DP.Byte_Length (decoded.Value.Layout), MG.Write_Access, mapped, acquired);
+               CuBit.Memory_Loans.Map_Carried
+                 (carried, DSP.DP.Byte_Length (decoded.Value.Layout), Writable => True,
+                  Mem => mem, Base => mapped, Mapped_Bytes => mappedBytes, OK => acquired);
                if not acquired then
                   debugPrint ("display: GPU mapping acquisition rejected" & LF);
                   return False;
                end if;
-               -- Retain both acquisitions for this display instance. GPU death
-               -- or grant revocation cannot recycle memory beneath a CPU copy.
                outputStates (selectedOutput).gpuScanoutAddr (index) := mapped;
-               outputStates (selectedOutput).gpuScanoutGrant (index) := decoded.Value.Grant;
+               outputStates (selectedOutput).gpuScanoutMem (index) := mem;
             end;
          end if;
       end loop;
@@ -1290,80 +1350,59 @@ procedure main is
               words => [Unsigned_64 (target), packedXY, packedWH, 0]);
    end prepareGpuRect;
 
-   --  UI-020: lend scanout buffer Item.Buffer - 1 to Owner, which offered a
-   --  read-only endpoint to itself with its first loan request (taken
-   --  here, checked to be exactly that). The loan is a grant derived from
-   --  the GPU driver's forwardable one: that buffer's pages, writable,
-   --  owned (and revoked) by display. Accepted False: nothing lent.
+   --  UI-020: obtain the GPU driver's forwardable CAP_MEMORY for scanout buffer
+   --  Item.Buffer - 1 so Pool_Wire.Lend_Buffer can forward a copy in its reply.
    procedure lendSlot (State : in out Output_State; Owner : Process_ID;
                        Item : Pool_Wire.Attachment; Accepted : out Boolean) is
+      pragma Unreferenced (Owner);
       package HIPC renames CuBit.Handles.IPC;
       Index : constant Gpu_Buffer_Index := Gpu_Buffer_Index (Item.Buffer - 1);
-      Pages : constant Natural := Natural ((DSP.DP.Byte_Length (Item.Source.Layout) + 4095) / 4096);
-      Mapped : System.Address;
-      Ok, Revoked : Boolean;
-      use type DSP.DP.Buffer_Layout, CuBit.Handles.Rights;
+      use type DSP.DP.Buffer_Layout;
    begin
       Accepted := False;
-      if not CuBit.Handles.Valid (State.ownerEndpoint) then
-         declare
-            Taken : constant HIPC.Accepted_Endpoint := HIPC.Accept_Endpoint (HIPC.Accept_Offered (Owner));
-            Closed : CuBit.Handles.IPC.Close_Result;
-            pragma Unreferenced (Closed);
-         begin
-            if not Taken.OK then
-               debugPrint ("display: lend refused: the owner offered no endpoint" & LF);
-               return;
-            end if;
-            declare
-               D : constant HIPC.Description := HIPC.Describe (Taken.Value);
-            begin
-               --  Exactly a read-only endpoint to the owner: enough to derive
-               --  a loan for it, never enough to call it.
-               if not D.Current or else D.Object /= To_Word (Owner) or else
-                 D.Held /= CuBit.Handles.Read_Only
-               then
-                  debugPrint ("display: lend refused: the offered endpoint is not read-only to the owner" & LF);
-                  Closed := HIPC.Close (Taken.Value);
-                  return;
-               end if;
-            end;
-            State.ownerEndpoint := Taken.Value;
-         end;
-      end if;
       if not State.lendParentLive (Index) then
          declare
-            Reply : constant Message := callGpu (OP_GPU_MAP_FRAMEBUFFER, Unsigned_64 (Index), GPU_MAP_FORWARDABLE, 0, 0);
-            Wire : DSP.Wire_Message := CuBit.Desktop_Messages.To_Wire (Reply);
+            Reply : Message;
+            Carried : HIPC.Carried;
+            Has_Carried : Boolean;
+            Wire : DSP.Wire_Message;
             Decoded : DSP.Attachment_Decoding;
+            AM : HIPC.Accepted_Memory;
+            Ignore_C : HIPC.Close_Result;
+            pragma Unreferenced (Ignore_C);
          begin
+            callGpuAccepting
+              (OP_GPU_MAP_FRAMEBUFFER, Unsigned_64 (Index), GPU_MAP_FORWARDABLE, 0, 0,
+               Reply, Carried, Has_Carried);
+            if not Has_Carried then
+               debugPrint ("display: lend refused: GPU returned no handle for buffer" & Index'Image & LF);
+               return;
+            end if;
+            Wire := CuBit.Desktop_Messages.To_Wire (Reply);
             Wire.Label := DSP.Code (DSP.Attach_Buffer);
             Decoded := DSP.Decode_Attachment (Wire);
             if Reply.tag.label /= OP_GPU_MAP_FRAMEBUFFER or else not Decoded.Valid or else
               Decoded.Value.Layout /= Item.Source.Layout
             then
-               debugPrint ("display: lend refused: the GPU made no forwardable grant for buffer" & Index'Image & LF);
+               Ignore_C := HIPC.Close (Carried);
+               debugPrint ("display: lend refused: the GPU made no forwardable buffer for" & Index'Image & LF);
                return;
             end if;
-            MG.Acquire_Via_Capability (GPU_Service, Decoded.Value.Grant, 0,
-              DSP.DP.Byte_Length (Item.Source.Layout), MG.Write_Access, Mapped, Ok);
-            if not Ok then
-               debugPrint ("display: lend refused: forwardable grant not acquired" & LF);
+            AM := HIPC.Accept_Memory (Carried);
+            if not AM.OK or else
+              MO.Page_Count_Of (AM.Value) * 4096 < DSP.DP.Byte_Length (Item.Source.Layout)
+            then
+               if AM.OK then
+                  CuBit.Memory_Loans.Close_Mapped (AM.Value);
+               else
+                  Ignore_C := HIPC.Close (Carried);
+               end if;
+               debugPrint ("display: lend refused: forwardable buffer invalid" & LF);
                return;
             end if;
-            State.lendParent (Index) := Decoded.Value.Grant;
+            State.lendParent (Index) := AM.Value;
             State.lendParentLive (Index) := True;
          end;
-      end if;
-      if State.lendChildLive (Item.Buffer) then
-         MG.Revoke (State.lendChild (Item.Buffer), Revoked);
-         State.lendChildLive (Item.Buffer) := False;
-      end if;
-      MG.Derive_Via_Capability (State.ownerEndpoint, State.lendParent (Index), 0, Pages, True,
-                                State.lendChild (Item.Buffer), Ok);
-      if not Ok then
-         debugPrint ("display: lend refused: the loan was not derived" & LF);
-         return;
       end if;
       State.lendChildLive (Item.Buffer) := True;
       Accepted := True;
@@ -1411,52 +1450,29 @@ procedure main is
 
    --  A backend's Present answer: the status alone, or (LAT-002) the status
    --  and the frame's present timing in words 1 .. 3.
-   function presentAnswer (C : CompletionEntry) return Boolean is
-     (C.msg.tag.label = OP_GPU_PRESENT_BUFFER and then C.msg.tag.length in 1 | 4 and then
-      C.msg.tag.protocol = 0 and then C.msg.tag.reserved = 0);
-   function presentTiming (C : CompletionEntry) return CuBit.Present_Timing.Timing is
-     (if C.msg.tag.length = 4
-      then CuBit.Present_Timing.Decode_Reply ([C.msg.words (1), C.msg.words (2), C.msg.words (3)])
+   function presentAnswer (Msg : Message) return Boolean is
+     (Msg.tag.label = OP_GPU_PRESENT_BUFFER and then Msg.tag.length in 1 | 4 and then
+      Msg.tag.protocol = 0 and then Msg.tag.reserved = 0);
+   function presentTiming (Msg : Message) return CuBit.Present_Timing.Timing is
+     (if Msg.tag.length = 4
+      then CuBit.Present_Timing.Decode_Reply ([Msg.words (1), Msg.words (2), Msg.words (3)])
       else CuBit.Present_Timing.No_Timing);
 
-   procedure collectFrames;
-   --  Legacy (non-pool) presentation on a native output: copy into the
-   --  target and submit asynchronously, then wait (bounded) for collectFrames
-   --  to complete it, so the legacy request still returns after its flip, as
-   --  legacy clients expect. The wait is on display's own completion queue
-   --  with an explicit deadline; the GPU never blocks display.
    --  Every present completes or fails within this (the driver answers
    --  an unlatched flip as stalled after one second).
    Present_Deadline_Ms : constant := 2_000;
    Legacy_Present_Deadline_Ms : constant := Present_Deadline_Ms;
-   --  Wake at least this often while a present is outstanding.
-   Present_Check_Ms : constant := 100;
-   procedure awaitLegacyPresent is
-      State : Output_State renames outputStates (selectedOutput);
-      Started : constant Unsigned_64 := CuBit.Published_Clock.Milliseconds;
-      Now : Unsigned_64;
-      Activity : Activity_Result;
-      pragma Unreferenced (Activity);
-   begin
-      while State.legacyToken /= 0 loop
-         Now := CuBit.Published_Clock.Milliseconds;
-         if Started = Unsigned_64'Last or else Now = Unsigned_64'Last or else
-           Now - Started >= Legacy_Present_Deadline_Ms
-         then
-            debugPrint ("display: legacy present completion timed out" & LF);
-            State.presentationFault := True;
-            BT.Quarantine (State.Targets);
-            return;
-         end if;
-         Activity := Wait_For_Activity_Until (Now + 1);
-         collectFrames;
-      end loop;
-   end awaitLegacyPresent;
+   --  intel-gpu's Present answers that certify nothing was armed.
+   GPU_Present_Refused    : constant Unsigned_64 := 3;
+   GPU_Present_Superseded : constant Unsigned_64 := 6;
+   droppedFrames : Unsigned_64 := 0;
 
    function startGpuPresent (damage : Rect) return Boolean is
       State : Output_State renames outputStates (selectedOutput);
       request : Message;
       token : Unsigned_64;
+      tag : MessageTag;
+      ok : Boolean;
    begin
       if BT.Current (State.Targets) /= BT.Idle then
          return False;
@@ -1472,17 +1488,24 @@ procedure main is
       State.legacyTarget := BT.Target (State.Targets);
       State.legacyDamage := clampGpuRect (damage);
       BT.Seal (State.Targets, token);
-      if BT.Current (State.Targets) /= BT.In_Flight or else
-        not capSubmit (GPU_Service, request, token)
-      then
+      if BT.Current (State.Targets) /= BT.In_Flight then
          BT.Quarantine (State.Targets);
          State.presentationFault := True;
          debugPrint ("display: gpu page flip failed" & LF);
          return False;
       end if;
-      State.legacyToken := token;
-      awaitLegacyPresent;
-      return BT.Current (State.Targets) = BT.Idle;
+      tag := capCall (GPU_Service, request, Deadline_After (Legacy_Present_Deadline_Ms));
+      ok := tag /= NULL_TAG and then presentAnswer (request)
+        and then request.words (0) = 0
+        and then State.legacyTarget = BT.Target (State.Targets);
+      BT.Complete (State.Targets, token, ok);
+      if BT.Current (State.Targets) = BT.Idle then
+         noteFlipped (State, State.legacyTarget, State.legacyDamage);
+         return True;
+      end if;
+      State.presentationFault := True;
+      debugPrint ("display: gpu page flip failed" & LF);
+      return False;
    end startGpuPresent;
 
    procedure flushPendingPresent is
@@ -1651,6 +1674,7 @@ procedure main is
 
    --  One mapped driver plane buffer and what it currently shows.
    type Plane_Buffer is record
+      Mem    : MO.Memory := MO.No_Memory;
       Mapped : System.Address := System.Null_Address;
       Width, Height : DPL.Cursor_Extent := DPL.Cursor_Extent'First;
       Shown : Boolean := False;
@@ -1699,6 +1723,41 @@ procedure main is
       return CuBit.Desktop_Messages.To_Wire (Msg);
    end callGpuOn;
 
+   procedure callGpuOnAccepting
+     (Output     : Output_Index;
+      Request    : DSP.Wire_Message;
+      Reply      : out DSP.Wire_Message;
+      Carried    : out CuBit.Handles.IPC.Carried;
+      Has_Carried : out Boolean)
+   is
+      package HIPC renames CuBit.Handles.IPC;
+      Msg : Message := CuBit.Desktop_Messages.From_Wire
+        (DSP.With_Output (Request, Output));
+      Empty : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+      Res : HIPC.Call_Result;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_C);
+   begin
+      Has_Carried := False;
+      Res := HIPC.Call_With
+        (GPU_Service, Msg, CuBit.Messages.Deadline_After (Plane_Call_Deadline_Ms),
+         Empty, Capacity => 1);
+      if not Res.Answered then
+         Msg.tag := NULL_TAG;
+         Reply := CuBit.Desktop_Messages.To_Wire (Msg);
+         return;
+      end if;
+      Msg.tag := Res.Tag;
+      if Res.Received.Count >= 1 then
+         Carried := HIPC.Carried_At (Res.Received, 1);
+         Has_Carried := True;
+         for K in 2 .. Res.Received.Count loop
+            Ignore_C := HIPC.Close (HIPC.Carried_At (Res.Received, K));
+         end loop;
+      end if;
+      Reply := CuBit.Desktop_Messages.To_Wire (Msg);
+   end callGpuOnAccepting;
+
    --  Ask the driver for its planes, map those that can carry cursors.
    procedure discoverPlanes (Output : Output_Index) is
       State : Output_State renames outputStates (Output);
@@ -1746,28 +1805,41 @@ procedure main is
          Item.Planes (Plane) := Described.Value.Descriptor;
          Item.Count := Plane;
          if Described.Value.Descriptor.Kinds (DPL.Cursor) then
-            Mapping := GP.Decode_Buffer
-              (callGpuOn (Output, GP.Encode (GP.Map_Plane, Plane)));
-            Acquired := False;
-            if Mapping.Valid then
-               MG.Acquire_Via_Capability
-                 (GPU_Service, Mapping.Value.Grant, 0,
-                  GP.Bytes (Mapping.Value), MG.Write_Access, Mapped, Acquired);
-            end if;
-            if Acquired then
-               --  Retained for this instance, like the scanout mappings.
-               planeBuffers (Output, Plane) :=
-                 (Mapped => Mapped, Width => Mapping.Value.Width,
-                  Height => Mapping.Value.Height, others => <>);
-               --  Cursors use the mapped buffer, never more than it holds.
-               Item.Planes (Plane).Max_Width := DPL.Surface_Extent'Min
-                 (Item.Planes (Plane).Max_Width, Mapping.Value.Width);
-               Item.Planes (Plane).Max_Height := DPL.Surface_Extent'Min
-                 (Item.Planes (Plane).Max_Height, Mapping.Value.Height);
-               Cursor_Planes := Cursor_Planes + 1;
-            else
-               Item.Planes (Plane).Kinds (DPL.Cursor) := False;
-            end if;
+            declare
+               package HIPC renames CuBit.Handles.IPC;
+               Plane_Reply : DSP.Wire_Message;
+               Carried : HIPC.Carried;
+               Has_Carried : Boolean;
+               Plane_Mem : MO.Memory := MO.No_Memory;
+               Mapped_Bytes : Unsigned_64;
+               Ignore_C : HIPC.Close_Result;
+               pragma Unreferenced (Ignore_C);
+            begin
+               callGpuOnAccepting
+                 (Output, GP.Encode (GP.Map_Plane, Plane), Plane_Reply, Carried, Has_Carried);
+               Mapping := GP.Decode_Buffer (Plane_Reply);
+               Acquired := False;
+               if Mapping.Valid and then Has_Carried then
+                  CuBit.Memory_Loans.Map_Carried
+                    (Carried, GP.Bytes (Mapping.Value), Writable => True,
+                     Mem => Plane_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes,
+                     OK => Acquired);
+               elsif Has_Carried then
+                  Ignore_C := HIPC.Close (Carried);
+               end if;
+               if Acquired then
+                  planeBuffers (Output, Plane) :=
+                    (Mem => Plane_Mem, Mapped => Mapped, Width => Mapping.Value.Width,
+                     Height => Mapping.Value.Height, others => <>);
+                  Item.Planes (Plane).Max_Width := DPL.Surface_Extent'Min
+                    (Item.Planes (Plane).Max_Width, Mapping.Value.Width);
+                  Item.Planes (Plane).Max_Height := DPL.Surface_Extent'Min
+                    (Item.Planes (Plane).Max_Height, Mapping.Value.Height);
+                  Cursor_Planes := Cursor_Planes + 1;
+               else
+                  Item.Planes (Plane).Kinds (DPL.Cursor) := False;
+               end if;
+            end;
          end if;
       end loop;
       debugPrint ("display: output" & Output'Image & " hardware cursor planes" &
@@ -1792,21 +1864,22 @@ procedure main is
 
    procedure sendMove (Output : Output_Index; Plane : DPL.Plane_Number) is
       B : Plane_Buffer renames planeBuffers (Output, Plane);
-      Token : Unsigned_64;
+      Msg : Message;
+      Tag : MessageTag;
    begin
-      if B.Move_Token /= 0 or else B.Faulted or else B.Sent = B.Position then
+      if B.Faulted or else B.Sent = B.Position then
          return;
       end if;
-      Compositor_Requests.Allocate (backendSequence, Token);
-      if capSubmit (GPU_Service, CuBit.Desktop_Messages.From_Wire
-           (DSP.With_Output (GP.Encode (GP.Move'(Plane, B.Position)), Output)),
-         Token)
+      Msg := CuBit.Desktop_Messages.From_Wire
+        (DSP.With_Output (GP.Encode (GP.Move'(Plane, B.Position)), Output));
+      Tag := capCall (GPU_Service, Msg, Deadline_After (1_000));
+      if Tag /= NULL_TAG and then
+        GP.Accepted_Reply (GP.Move_Plane, CuBit.Desktop_Messages.To_Wire (Msg))
       then
-         B.Move_Token := Token;
          B.Sent := B.Position;
       else
-         --  Busy: retryMoves (every loop turn) sends the newest position.
-         null;
+         B.Faulted := True;
+         debugPrint ("display: plane move failed" & LF);
       end if;
    end sendMove;
 
@@ -2105,15 +2178,19 @@ procedure main is
          when PP.Set_Cursor_Image =>
             declare
                D : constant PP.Image_Decoding := PP.Decode_Image (Wire);
+               Cursor_Mem : MO.Memory := MO.No_Memory;
                Mapped : System.Address;
-               Acquired, Returned : Boolean;
+               Mapped_Bytes : Unsigned_64;
+               Acquired : Boolean;
             begin
                if not D.Valid then null;
                elsif not Owner then Status := DSP.DP.Denied;
                elsif not Live (D.Value.Request) then Status := DSP.DP.Bad_State;
                else
-                  MG.Acquire (D.Value.Grant, from, 0, PP.Image_Bytes (D.Value),
-                              MG.Read_Access, Mapped, Acquired);
+                  CuBit.Memory_Loans.Map_Offered
+                    (from, PP.Image_Bytes (D.Value), Writable => False,
+                     Mem => Cursor_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes,
+                     OK => Acquired);
                   if Acquired then
                      declare
                         Count : constant Natural :=
@@ -2127,7 +2204,7 @@ procedure main is
                            Target (I) := Source (I);
                         end loop;
                      end;
-                     MG.Return_Acquisition (D.Value.Grant, Returned);
+                     CuBit.Memory_Loans.Close_Mapped (Cursor_Mem);
                      declare
                         R : DPL.Request_State renames
                           planeRequests (D.Value.Request);
@@ -2141,8 +2218,7 @@ procedure main is
                      end;
                      imageVersions (D.Value.Request) :=
                        imageVersions (D.Value.Request) + 1;
-                     Status := (if Returned then DSP.DP.Success
-                                else DSP.DP.Bad_State);
+                     Status := DSP.DP.Success;
                      replan;
                   end if;
                end if;
@@ -2196,34 +2272,6 @@ procedure main is
       replyMsg := planReport (Kind, Status);
    end handlePlaneRequest;
 
-   --  A plane move completion; False if Token is not a plane move.
-   function collectPlaneMove (Completion : CompletionEntry) return Boolean is
-   begin
-      for Output in Output_Index loop
-         for Plane in DPL.Plane_Number loop
-            declare
-               B : Plane_Buffer renames planeBuffers (Output, Plane);
-            begin
-               if B.Move_Token /= 0 and then B.Move_Token = Completion.token then
-                  B.Move_Token := 0;
-                  if not (Completion.valid and then
-                          Completion.status = COMPLETION_OK and then
-                          GP.Accepted_Reply (GP.Move_Plane,
-                            CuBit.Desktop_Messages.To_Wire (Completion.msg)))
-                  then
-                     B.Faulted := True;
-                     debugPrint ("display: plane move failed" & LF);
-                  else
-                     sendMove (Output, Plane);
-                  end if;
-                  return True;
-               end if;
-            end;
-         end loop;
-      end loop;
-      return False;
-   end collectPlaneMove;
-
    function frameResponse (Result : DSP.Frame_Result; Slot : Natural) return Message is
    begin
       if Slot = 0 then
@@ -2241,7 +2289,7 @@ procedure main is
    is
       State : Output_State renames outputStates (Output);
       Released_State : PS.State;
-      Applied, Obligation, Returned : Boolean;
+      Applied, Obligation : Boolean;
    begin
       --  An uncertain backend failure is not cancellation. Quarantine instead
       --  of announcing reusable memory or advancing the swapchain.
@@ -2255,15 +2303,10 @@ procedure main is
             PS.Apply (Released_State, ID, PS.Release_Buffer,
                       Applied, Obligation);
             if Applied and then Obligation then
-               MG.Return_Acquisition (State.srcGrant, Returned);
-               if Returned then
-                  State.frameState := Released_State;
-                  Result.Buffer_State := DSP.Released;
-                  PS.Apply (State.frameState, ID, PS.Retire,
-                            Applied, Obligation);
-               else
-                  Applied := False;
-               end if;
+               State.frameState := Released_State;
+               Result.Buffer_State := DSP.Released;
+               PS.Apply (State.frameState, ID, PS.Retire,
+                         Applied, Obligation);
             end if;
          end if;
          if not Applied then State.presentationFault := True; end if;
@@ -2315,207 +2358,6 @@ procedure main is
       end if;
    end finishFrame;
 
-   procedure collectGpuWatch (Completion : CompletionEntry);
-   --  intel-gpu's Present answers that certify nothing was armed.
-   GPU_Present_Refused    : constant Unsigned_64 := 3;
-   GPU_Present_Superseded : constant Unsigned_64 := 6;
-   droppedFrames : Unsigned_64 := 0;
-   procedure collectFrames is
-      Completion : aliased CompletionEntry;
-      Response : Message;
-      Ignored : Unsigned_64;
-      Published : Boolean;
-      Matched : Boolean;
-   begin
-      --  Nothing of display.svc's is out (no present, plane move or mode
-      --  watch at the GPU: the firmware framebuffer's case): no completion
-      --  can be waiting, so no poll to find the queue empty.
-      if gpuWatchToken = 0 and then
-        (for all State of outputStates => State.backendToken = 0 and then State.legacyToken = 0)
-        and then (for all B of planeBuffers => B.Move_Token = 0)
-      then
-         return;
-      end if;
-      --  At most two backend operations are outstanding; do not let a faulty
-      --  producer monopolize this loop with unbounded completion traffic.
-      for Count in 1 .. COMPLETION_QUEUE_SIZE loop
-         exit when not CuBit.Readiness.Pending (displayReady, CuBit.Readiness.Completions);
-         declare
-            Seen : constant CuBit.Readiness.Count := CuBit.Readiness.Produced (CuBit.Readiness.Completions);
-         begin
-            if Poll_Completion (Completion'Address) /= 1 then
-               CuBit.Readiness.Caught_Up (displayReady, CuBit.Readiness.Completions, Seen);
-               exit;
-            end if;
-         end;
-         CuBit.Readiness.Took (displayReady, CuBit.Readiness.Completions);
-         if gpuWatchToken /= 0 and then Completion.token = gpuWatchToken then
-            gpuWatchToken := 0;
-            collectGpuWatch (Completion);
-            Matched := True;
-         else
-            Matched := collectPlaneMove (Completion);
-         end if;
-         for Output in Output_Index loop
-            declare
-               State : Output_State renames outputStates (Output);
-            begin
-               if not Matched and then State.legacyToken /= 0 and then
-                 State.legacyToken = Completion.token
-               then
-                  Matched := True;
-                  BT.Complete (State.Targets, Completion.token,
-                               Completion.valid and then Completion.status = COMPLETION_OK and then
-                               presentAnswer (Completion) and then
-                               Completion.msg.words (0) = 0 and then
-                               State.legacyTarget = BT.Target (State.Targets));
-                  State.legacyToken := 0;
-                  if BT.Current (State.Targets) = BT.Idle then
-                     declare
-                        Flipped : constant Gpu_Buffer_Index := State.legacyTarget;
-                        Damage : constant Rect := State.legacyDamage;
-                     begin
-                        noteFlipped (State, Flipped, Damage);
-                     end;
-                     if State.pendingPresent then
-                        declare
-                           Saved : constant Output_Index := selectedOutput;
-                        begin
-                           selectedOutput := Output;
-                           flushPendingPresent;
-                           selectedOutput := Saved;
-                        end;
-                     end if;
-                  else
-                     State.presentationFault := True;
-                     debugPrint ("display: gpu page flip failed" & LF);
-                  end if;
-               end if;
-            end;
-         end loop;
-         for Output in Output_Index loop
-            declare
-               State : Output_State renames outputStates (Output);
-            begin
-               if not Matched and then State.backendToken /= 0 and then
-                 State.backendToken = Completion.token
-               then
-                  Matched := True;
-                  --  A certain refusal (3: nothing armed, the buffer is not
-                  --  shown; 6: superseded before latching) drops this frame:
-                  --  the targets stay as they were and the client redraws.
-                  if Completion.valid and then Completion.status = COMPLETION_OK and then
-                    presentAnswer (Completion) and then
-                    Completion.msg.words (0) in GPU_Present_Refused | GPU_Present_Superseded
-                  then
-                     BT.Abandon (State.Targets, Completion.token);
-                     --  The mailbox: a newer frame took this one's place
-                     --  before the flip latched. Said so, not "failed".
-                     if Completion.msg.words (0) = GPU_Present_Superseded then
-                        State.backendFrame.Outcome := DSP.Superseded;
-                     end if;
-                     if BT.Current (State.Targets) = BT.Idle then
-                        if droppedFrames < Unsigned_64'Last then droppedFrames := droppedFrames + 1; end if;
-                        if droppedFrames = 1 or else droppedFrames mod 64 = 0 then
-                           CuBit.Log.Warning ("display: GPU refused present status" &
-                             Completion.msg.words (0)'Image & " target" &
-                             State.backendTarget'Image & "; frame dropped, source released (" &
-                             droppedFrames'Image & " dropped)");
-                        end if;
-                        finishFrame (Output, State.backendID, State.backendFrame,
-                                     False, True, Response, Dropped => True);
-                        State.backendToken := 0;
-                        Ignored := answerFrame (Output, Response);
-                        goto Next_Output;
-                     end if;
-                  end if;
-                  Published := Completion.valid and then Completion.status = COMPLETION_OK and then
-                    presentAnswer (Completion) and then
-                    Completion.msg.words (0) = 0 and then
-                    State.backendFrame.Session = State.activeSession and then
-                    State.sessionOutput = State.currentOutput;
-                  if not Published then
-                     CuBit.Log.Warning ("display: present failed valid=" & Completion.valid'Image &
-                       " ok=" & Boolean'Image (Completion.status = COMPLETION_OK) &
-                       " label=" & Completion.msg.tag.label'Image &
-                       " status=" & Completion.msg.words (0)'Image &
-                       " session_match=" & Boolean'Image (State.backendFrame.Session = State.activeSession) &
-                       " output_match=" & Boolean'Image (State.sessionOutput = State.currentOutput) &
-                       "; output quarantined");
-                  end if;
-                  --  Validate the captured output directly, not selectedOutput.
-                  Published := Published and then
-                    State.sourceOutput = State.currentOutput and then
-                    outputUsable (State.currentOutput);
-                  BT.Complete (State.Targets, Completion.token,
-                               Published and then State.backendTarget = BT.Target (State.Targets));
-                  Published := Published and then BT.Current (State.Targets) = BT.Idle;
-                  if Published then
-                     declare
-                        Flipped : constant Gpu_Buffer_Index := State.backendTarget;
-                        Damage : constant Rect := State.backendDamage;
-                        Timing : constant CuBit.Present_Timing.Timing := presentTiming (Completion);
-                     begin
-                        noteFlipped (State, Flipped, Damage);
-                        --  The client learns when its frame reached the screen.
-                        State.backendFrame.Timing := CuBit.Present_Timing.To_Compact (Timing);
-                     end;
-                  end if;
-                  finishFrame (Output, State.backendID, State.backendFrame,
-                               Published, Published, Response);
-                  State.backendToken := 0;
-                  Ignored := answerFrame (Output, Response);
-               end if;
-            end;
-            <<Next_Output>>
-         end loop;
-         if not Matched then
-            --  Never guess which buffer an unrecognized completion releases.
-            for State of outputStates loop
-               State.presentationFault := True;
-               BT.Quarantine (State.Targets);
-               PS.Close (State.frameState);
-            end loop;
-            debugPrint ("display: unrecognized GPU completion" & LF);
-         end if;
-      end loop;
-   end collectFrames;
-
-   --  A pool frame whose backend completion has not arrived within
-   --  Present_Deadline_Ms fails, with a logged reason, and the output is
-   --  quarantined (its buffers' state is uncertain). Never an endless wait.
-   procedure checkPresentDeadlines is
-      Now : constant Unsigned_64 := CuBit.Published_Clock.Milliseconds;
-      Response : Message;
-      Ignored : Unsigned_64;
-      pragma Unreferenced (Ignored);
-   begin
-      if Now = Unsigned_64'Last then return; end if;
-      for Output in Output_Index loop
-         declare
-            State : Output_State renames outputStates (Output);
-         begin
-            if State.backendToken /= 0 and then State.backendStarted /= Unsigned_64'Last and then
-              Now >= State.backendStarted and then
-              Now - State.backendStarted >= Present_Deadline_Ms
-            then
-               CuBit.Log.Warning ("display: present stalled output" & Output'Image &
-                 " token" & State.backendToken'Image & " age_ms" &
-                 Unsigned_64'Image (Now - State.backendStarted) &
-                 " (no GPU completion); frame failed, output quarantined");
-               BT.Quarantine (State.Targets);
-               finishFrame (Output, State.backendID, State.backendFrame,
-                            False, False, Response);
-               State.backendToken := 0;
-               Ignored := answerFrame (Output, Response);
-            end if;
-         end;
-      end loop;
-   end checkPresentDeadlines;
-
-   function presentPending return Boolean is
-     (for some State of outputStates => State.backendToken /= 0);
-
    --  Epoch of the plan frame being decoded (Submit_Plan_Frame), else none.
    pendingFrameEpoch : DPL.Plan_Epoch := DPL.No_Epoch;
 
@@ -2524,13 +2366,13 @@ procedure main is
       decoded : DSP.Frame_Decoding;
       Pool_Decoded : Pool_Wire.Frame_Decoding;
       Slot : Natural range 0 .. 3 := 0;
-      Source_Grant : MG.Grant_Reference;
+      Source_Mem : MO.Memory;
       State : Output_State renames outputStates (selectedOutput);
       result : DSP.Frame_Result;
       admission : PS.Admission;
       id : PS.Submission_ID;
       mapped : System.Address;
-      acquired, returned, applied, obligation : Boolean;
+      applied, obligation : Boolean;
       r : Rect;
       published : Boolean := False;
       started : Unsigned_64;
@@ -2565,20 +2407,18 @@ procedure main is
         PS.Current (State.frameState) /= PS.Idle or else
         isEmpty (r) or else r.x + r.w > State.srcWidth or else
         r.y + r.h > State.srcHeight or else
-        backendSequence >= NO_COMPLETION_TOKEN - 1
+        backendSequence >= Unsigned_64'Last - 1
       then
          replyMsg := frameResponse (result, Slot);
          return;
       end if;
-      --  Attachment is not authority for new work after grant revocation.
-      Source_Grant := (if Slot = 0 then State.srcGrant else
-        Pool_Registry.Item (State.Pool, Pool_Wire.Buffer_Slot (Slot)).Grant);
-      --  A pool buffer carries its frame's damage record after its rows.
-      MG.Acquire (Source_Grant, from, 0,
-                  Unsigned_64 (State.srcPitch) * Unsigned_64 (State.srcHeight) +
-                    (if Slot = 0 then 0 else FD.Record_Bytes),
-                  MG.Read_Access, mapped, acquired);
-      if not acquired then
+      --  Attachment is not authority for new work after revocation.
+      Source_Mem := (if Slot = 0 then State.srcMem else State.poolMem (Slot));
+      mapped := (if Slot = 0 then State.srcAddr else State.poolAddr (Slot));
+      if not memLive (Source_Mem) or else mapped = System.Null_Address or else
+        (Slot /= 0 and then State.poolBytes (Slot) <
+           Unsigned_64 (State.srcPitch) * Unsigned_64 (State.srcHeight) + FD.Record_Bytes)
+      then
          replyMsg := frameResponse (result, Slot);
          return;
       end if;
@@ -2610,13 +2450,11 @@ procedure main is
       end if;
       PS.Submit (State.frameState, admission, id);
       if admission /= PS.Accepted then
-         MG.Return_Acquisition (Source_Grant, returned);
-         result.Buffer_State := (if returned then DSP.Released else DSP.Still_Held);
+         result.Buffer_State := DSP.Released;
          State.presentationFault := True;
          replyMsg := frameResponse (result, Slot);
          return;
       end if;
-      State.srcGrant := Source_Grant;
       State.Pool_Slot := Slot;
       State.lastFrame := decoded.Value.Frame;
       State.frameEpoch := pendingFrameEpoch;
@@ -2640,23 +2478,15 @@ procedure main is
          backendRequest :=
            (if Slot /= 0 and then State.lentPool
             then prepareLentRect (r, Pool_Wire.Buffer_Slot (Slot)) else prepareGpuRect (r));
-         if backendRequest.tag.length /= 0 and then
-           holdFrameAnswer (selectedOutput)
-         then
-            deferredReply := True;
+         if backendRequest.tag.length /= 0 then
             Compositor_Requests.Allocate (backendSequence, token);
-            State.backendFrame := result;
-            State.backendID := id;
             State.backendTarget := BT.Target (State.Targets);
             State.backendDamage := clampGpuRect (r);
             BT.Seal (State.Targets, token);
-            if BT.Current (State.Targets) = BT.In_Flight and then
-              capSubmit (GPU_Service, backendRequest, token)
-            then
-               State.backendToken := token;
-               State.backendStarted := CuBit.Published_Clock.Milliseconds;
+            if BT.Current (State.Targets) = BT.In_Flight then
                declare
                   Forwarded_Us : constant Unsigned_64 := CuBit.Monotonic.Microseconds;
+                  Tag : MessageTag;
                begin
                   if Received_Us /= CuBit.Monotonic.Unavailable_Us and then
                     Forwarded_Us /= CuBit.Monotonic.Unavailable_Us and then Forwarded_Us >= Received_Us
@@ -2665,25 +2495,57 @@ procedure main is
                      statsForwardMaxUs := Unsigned_64'Max (statsForwardMaxUs, Forwarded_Us - Received_Us);
                      statsForwarded := statsForwarded + 1;
                   end if;
+                  statsPresents := statsPresents + 1;
+                  if not State.lentPool then
+                     for I in 1 .. frameBoxes.Count loop
+                        statsPixels := statsPixels + CuBit.Display_Box_Copy.Bytes (frameBoxes.Boxes (I)) / 4;
+                     end loop;
+                  end if;
+                  statsCopyMs := statsCopyMs + CuBit.Published_Clock.Milliseconds - started;
+                  Tag := capCall (GPU_Service, backendRequest, Deadline_After (Present_Deadline_Ms));
+                  if Tag /= NULL_TAG and then presentAnswer (backendRequest) and then
+                    backendRequest.words (0) in GPU_Present_Refused | GPU_Present_Superseded
+                  then
+                     BT.Abandon (State.Targets, token);
+                     if backendRequest.words (0) = GPU_Present_Superseded then
+                        result.Outcome := DSP.Superseded;
+                     end if;
+                     if BT.Current (State.Targets) = BT.Idle then
+                        if droppedFrames < Unsigned_64'Last then droppedFrames := droppedFrames + 1; end if;
+                        if droppedFrames = 1 or else droppedFrames mod 64 = 0 then
+                           CuBit.Log.Warning ("display: GPU refused present status" &
+                             backendRequest.words (0)'Image & " target" &
+                             State.backendTarget'Image & "; frame dropped, source released (" &
+                             droppedFrames'Image & " dropped)");
+                        end if;
+                        finishFrame (selectedOutput, id, result, False, True, replyMsg, Dropped => True);
+                        return;
+                     end if;
+                  end if;
+                  published := Tag /= NULL_TAG and then presentAnswer (backendRequest) and then
+                    backendRequest.words (0) = 0 and then
+                    result.Session = State.activeSession and then
+                    State.sessionOutput = State.currentOutput and then
+                    State.sourceOutput = State.currentOutput and then
+                    outputUsable (State.currentOutput);
+                  if not published then
+                     CuBit.Log.Warning ("display: present failed answered=" & Boolean'Image (Tag /= NULL_TAG) &
+                       " label=" & backendRequest.tag.label'Image &
+                       " status=" & backendRequest.words (0)'Image &
+                       "; output quarantined");
+                  end if;
+                  BT.Complete (State.Targets, token,
+                               published and then State.backendTarget = BT.Target (State.Targets));
+                  published := published and then BT.Current (State.Targets) = BT.Idle;
+                  if published then
+                     noteFlipped (State, State.backendTarget, State.backendDamage);
+                     result.Timing := CuBit.Present_Timing.To_Compact (presentTiming (backendRequest));
+                  end if;
+                  finishFrame (selectedOutput, id, result, published, published, replyMsg);
+                  return;
                end;
-               statsPresents := statsPresents + 1;
-               --  A lent frame is not copied (copy px/frame counts copies).
-               if not State.lentPool then
-                  for I in 1 .. frameBoxes.Count loop
-                     statsPixels := statsPixels + CuBit.Display_Box_Copy.Bytes (frameBoxes.Boxes (I)) / 4;
-                  end loop;
-               end if;
-               statsCopyMs := statsCopyMs + CuBit.Published_Clock.Milliseconds - started;
-               return;
             end if;
-            --  No command accepted: safe to return the source acquisition.
             finishFrame (selectedOutput, id, result, False, True, replyMsg);
-            declare
-               Ignored : constant Unsigned_64 :=
-                 answerFrame (selectedOutput, replyMsg);
-            begin
-               null;
-            end;
             return;
          end if;
       elsif State.backend.Kind = Firmware_Framebuffer then
@@ -2740,6 +2602,9 @@ procedure main is
          Ignored := answerSaved (outputWatch, CuBit.Desktop_Messages.From_Wire
            (OM.Encode_Watch (OD.Display_Broker, catalogRevision)));
       end if;
+      if CuBit.Handles.Notifications.Valid (outputWatchWaker) then
+         Ignored := CuBit.Handles.Notifications.Wake (outputWatchWaker);
+      end if;
    end answerOutputWatch;
 
    procedure catalogChanged is
@@ -2750,19 +2615,85 @@ procedure main is
       answerOutputWatch;
    end catalogChanged;
 
+   procedure handleGpuWatchRevision (New_Rev : OM.Revision);
+
    procedure armGpuWatch is
-      Token : Unsigned_64;
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
+      Waker : N.Waker := N.No_Waker;
+      Msg : Message;
+      Res : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
    begin
-      if not gpuDetected or else not catalogReady or else gpuWatchToken /= 0 then
+      if not gpuDetected or else not catalogReady or else gpuWatchArmed then
          return;
       end if;
-      Compositor_Requests.Allocate (backendSequence, Token);
-      if Token /= 0 and then capSubmit (GPU_Service, CuBit.Desktop_Messages.From_Wire
-           (OM.Encode_Watch (OD.GPU_Backend, gpuRevision)), Token)
-      then
-         gpuWatchToken := Token;
+      if not N.Valid (gpuWatchNotif) then
+         if N.Create (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
+                      gpuWatchNotif) /= N.ABI.Ok
+           or else N.Bind_Leaf_To_Thread (gpuWatchNotif, 1) /= N.ABI.Ok
+         then
+            return;
+         end if;
+      end if;
+      if N.Mint_Waker (gpuWatchNotif, 1, Grant => False, Result => Waker) /= N.ABI.Ok then
+         return;
+      end if;
+      Msg := CuBit.Desktop_Messages.From_Wire (OM.Encode_Watch (OD.GPU_Backend, gpuRevision));
+      Res := HIPC.Call_With (GPU_Service, Msg, Deadline_After (1_000), [1 => HIPC.Moved (Waker)], 0);
+      if not Res.Sent_Taken then
+         Ignore_Close := N.Close (Waker);
+      end if;
+      if Res.Answered then
+         gpuWatchArmed := True;
+         declare
+            Answer : constant OM.Revision_Decoding :=
+              OM.Decode_Watch (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Msg));
+         begin
+            if Answer.Valid and then Answer.Value /= gpuRevision then
+               handleGpuWatchRevision (Answer.Value);
+            end if;
+         end;
       end if;
    end armGpuWatch;
+
+   procedure pollGpuWatch is
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
+      Waker : N.Waker := N.No_Waker;
+      Msg : Message;
+      Res : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      if not gpuWatchArmed or else not N.Valid (gpuWatchNotif) then
+         return;
+      end if;
+      if N.Wait (gpuWatchNotif, N.Now) = 0 then
+         return;
+      end if;
+      if N.Mint_Waker (gpuWatchNotif, 1, Grant => False, Result => Waker) /= N.ABI.Ok then
+         return;
+      end if;
+      Msg := CuBit.Desktop_Messages.From_Wire (OM.Encode_Watch (OD.GPU_Backend, gpuRevision));
+      Res := HIPC.Call_With (GPU_Service, Msg, Deadline_After (1_000), [1 => HIPC.Moved (Waker)], 0);
+      if not Res.Sent_Taken then
+         Ignore_Close := N.Close (Waker);
+      end if;
+      if Res.Answered then
+         declare
+            Answer : constant OM.Revision_Decoding :=
+              OM.Decode_Watch (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Msg));
+         begin
+            if Answer.Valid and then Answer.Value /= gpuRevision then
+               handleGpuWatchRevision (Answer.Value);
+            end if;
+         end;
+      end if;
+   end pollGpuWatch;
 
    --  Copy the GPU's current preferences (Advertised) into the catalog.
    procedure refreshAdvertised is
@@ -2808,23 +2739,10 @@ procedure main is
       end if;
    end refreshAdvertised;
 
-   procedure collectGpuWatch (Completion : CompletionEntry) is
-      Answer : constant OM.Revision_Decoding :=
-        (if Completion.valid and then Completion.status = COMPLETION_OK
-         then OM.Decode_Watch (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Completion.msg))
-         else (Valid => False));
+   procedure handleGpuWatchRevision (New_Rev : OM.Revision) is
    begin
-      if not Answer.Valid then
-         --  A backend without mode changes (or a failed watch): outputs
-         --  keep their modes; do not resubmit.
-         debugPrint ("display: GPU mode watch unavailable" & LF);
-         return;
-      end if;
-      gpuRevision := Answer.Value;
+      gpuRevision := New_Rev;
       if intelTakeover then
-         --  DISP-009: a hot-plug re-detection changed intel-gpu's catalog:
-         --  its attached-but-not-lit outputs come and go (one revision bump
-         --  per change; the lit output is unchanged by detection).
          declare
             Saved : constant Output_Index := selectedOutput;
             Summary : OD.Summary_Decoding;
@@ -2845,14 +2763,12 @@ procedure main is
       else
          refreshAdvertised;
       end if;
-      armGpuWatch;
-   end collectGpuWatch;
+   end handleGpuWatchRevision;
 
    --  The selected output switched to Mode: remap, clear, re-register and
    --  publish. Only with no client buffers, session or frame on it.
    procedure adoptMode (Mode : OM.Mode) is
       State : Output_State renames outputStates (selectedOutput);
-      Returned : Boolean;
       Fresh_Targets : BT.State;
       Replacement : Outputs.Output_Reference;
       Changed : Outputs.Mutation_Result;
@@ -2862,15 +2778,11 @@ procedure main is
          if State.gpuScanoutAddr (Index) /= System.Null_Address then
             --  No copy uses the old mapping (no frame is in flight); the
             --  GPU's buffers stay where they are, only the length changes.
-            MG.Return_Acquisition (State.gpuScanoutGrant (Index), Returned);
-            if not Returned then
-               State.presentationFault := True;
-            end if;
+            CuBit.Memory_Loans.Close_Mapped (State.gpuScanoutMem (Index));
             State.gpuScanoutAddr (Index) := System.Null_Address;
          end if;
          if State.lendParentLive (Index) then
-            MG.Return_Acquisition (State.lendParent (Index), Returned);
-            if not Returned then State.presentationFault := True; end if;
+            CuBit.Memory_Loans.Close_Mapped (State.lendParent (Index));
             State.lendParentLive (Index) := False;
          end if;
       end loop;
@@ -3005,6 +2917,13 @@ procedure main is
       --  A frame ring's open (Desktop's presents and their answers).
       Frame_Rings.Handle_Open (from, request, Is_Ring_Open, replyMsg);
       if Is_Ring_Open then
+         deferredReply := True;
+         declare
+            Ignore_Reply : constant Unsigned_64 := CuBit.Channels.Reply_Open (from, replyMsg);
+            pragma Unreferenced (Ignore_Reply);
+         begin
+            null;
+         end;
          return;
       end if;
 
@@ -3079,9 +2998,41 @@ procedure main is
 
       if request.tag.label = OM.Code (OD.Display_Broker, OM.Watch) then
          declare
+            package HIPC renames CuBit.Handles.IPC;
+            package N renames CuBit.Handles.Notifications;
             Known : constant OM.Revision_Decoding :=
               OM.Decode_Watch (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire (request));
          begin
+            if HIPC.Offers (request) then
+               declare
+                  Taken : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 1);
+                  Accepted : HIPC.Accepted_Waker;
+                  Ignore_Close : Boolean;
+                  Ignore_C : HIPC.Close_Result;
+                  pragma Unreferenced (Ignore_Close, Ignore_C);
+               begin
+                  if Taken.Count = 1 then
+                     Accepted := HIPC.Accept_Waker (HIPC.Carried_At (Taken, 1));
+                     if Accepted.OK then
+                        if N.Valid (outputWatchWaker) then
+                           Ignore_Close := N.Close (outputWatchWaker);
+                        end if;
+                        outputWatchWaker := Accepted.Value;
+                     else
+                        Ignore_C := HIPC.Close (HIPC.Carried_At (Taken, 1));
+                     end if;
+                  end if;
+               end;
+               if not Known.Valid then
+                  replyMsg.tag := (label => request.tag.label, length => 1,
+                                   protocol => 0, ipc => <>, reserved => 0);
+                  replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
+               else
+                  replyMsg := CuBit.Desktop_Messages.From_Wire
+                    (OM.Encode_Watch (OD.Display_Broker, catalogRevision));
+               end if;
+               return;
+            end if;
             if not Known.Valid then
                replyMsg.tag := (label => request.tag.label, length => 1,
                                 protocol => 0, ipc => <>, reserved => 0);
@@ -3141,8 +3092,10 @@ procedure main is
                State : Output_State renames outputStates (selectedOutput);
                A : constant Pool_Wire.Attachment_Result :=
                  Pool_Wire.Decode_Attachment (CuBit.Desktop_Messages.To_Wire (request));
+               Slot_Mem : MO.Memory := MO.No_Memory;
                Mapped : System.Address;
-               Acquired, Accepted, Returned : Boolean;
+               Mapped_Bytes : Unsigned_64;
+               Acquired, Accepted : Boolean;
             begin
                if not ownsDisplay (from) then
                   replyMsg.words (0) := DISPLAY_ERR_DENIED;
@@ -3158,16 +3111,23 @@ procedure main is
                elsif State.backend.Kind = Native_GPU and then not ensureGpuScanout then
                   State.presentationFault := True;
                else
-                  MG.Acquire (A.Value.Source.Grant, from, 0,
-                    DSP.DP.Byte_Length (A.Value.Source.Layout), MG.Read_Access, Mapped, Acquired);
+                  CuBit.Memory_Loans.Map_Offered
+                    (From => from,
+                     Min_Bytes => DSP.DP.Byte_Length (A.Value.Source.Layout),
+                     Writable => False,
+                     Mem => Slot_Mem,
+                     Base => Mapped,
+                     Mapped_Bytes => Mapped_Bytes,
+                     OK => Acquired);
                   if not Acquired then
-                     debugPrint ("display: pool attach refused: grant not acquired" & LF);
+                     debugPrint ("display: pool attach refused: buffer not mapped" & LF);
                      replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
                   else
                      Pool_Registry.Register (State.Pool, A.Value, Accepted);
                      if Accepted then
-                        -- Registration retains one pin; each frame separately
-                        -- reacquires live authority and returns that frame pin.
+                        State.poolMem (A.Value.Buffer) := Slot_Mem;
+                        State.poolAddr (A.Value.Buffer) := Mapped;
+                        State.poolBytes (A.Value.Buffer) := Mapped_Bytes;
                         State.srcOwner := from;
                         State.sourceOutput := State.currentOutput;
                         State.srcWidth := Natural (A.Value.Source.Layout.Width);
@@ -3175,11 +3135,7 @@ procedure main is
                         State.srcPitch := A.Value.Source.Layout.Pitch;
                         replyMsg.words (0) := DISPLAY_OK;
                      else
-                        MG.Return_Acquisition (A.Value.Source.Grant, Returned);
-                        if not Returned then
-                           State.presentationFault := True;
-                           Pool_Registry.Quarantine (State.Pool);
-                        end if;
+                        CuBit.Memory_Loans.Close_Mapped (Slot_Mem);
                      end if;
                   end if;
                end if;
@@ -3190,11 +3146,16 @@ procedure main is
                              protocol => 0, ipc => <>, reserved => 0);
             replyMsg.words (0) := DISPLAY_ERR_BAD_STATE;
             declare
+               package HIPC renames CuBit.Handles.IPC;
                State : Output_State renames outputStates (selectedOutput);
                A : constant Pool_Wire.Attachment_Result :=
                  Pool_Wire.Decode_Lend_Request (CuBit.Desktop_Messages.To_Wire (request));
+               Slot_Mem : MO.Memory := MO.No_Memory;
                Mapped : System.Address;
-               Acquired, Accepted, Returned : Boolean;
+               Mapped_Bytes : Unsigned_64;
+               Acquired, Accepted : Boolean;
+               Ignore_Reply : HIPC.Reply_Result;
+               pragma Unreferenced (Ignore_Reply);
                use type DSP.DP.Buffer_Layout;
             begin
                if not ownsDisplay (from) then
@@ -3220,11 +3181,16 @@ procedure main is
                   --  The client's own slot buffer (as Attach_Buffer): proof of
                   --  who asks, and its end tells display the owner ended
                   --  (ownerEnded). A lent frame reads none of it.
-                  MG.Acquire (A.Value.Source.Grant, from, 0,
-                              DSP.DP.Byte_Length (A.Value.Source.Layout) + FD.Record_Bytes,
-                              MG.Read_Access, Mapped, Acquired);
+                  CuBit.Memory_Loans.Map_Offered
+                    (From => from,
+                     Min_Bytes => DSP.DP.Byte_Length (A.Value.Source.Layout) + FD.Record_Bytes,
+                     Writable => False,
+                     Mem => Slot_Mem,
+                     Base => Mapped,
+                     Mapped_Bytes => Mapped_Bytes,
+                     OK => Acquired);
                   if not Acquired then
-                     debugPrint ("display: lend refused: slot buffer not acquired" & LF);
+                     debugPrint ("display: lend refused: slot buffer not mapped" & LF);
                      replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
                   else
                      lendSlot (State, from, A.Value, Accepted);
@@ -3233,25 +3199,28 @@ procedure main is
                      end if;
                      if Accepted then
                         State.lentPool := True;
+                        State.poolMem (A.Value.Buffer) := Slot_Mem;
+                        State.poolAddr (A.Value.Buffer) := Mapped;
+                        State.poolBytes (A.Value.Buffer) := Mapped_Bytes;
                         State.srcOwner := from;
                         State.sourceOutput := State.currentOutput;
                         State.srcWidth := State.fbWidth;
                         State.srcHeight := State.fbHeight;
                         State.srcPitch := State.fbPitch;
                         replyMsg := CuBit.Desktop_Messages.From_Wire (Pool_Wire.Encode
-                          (Pool_Wire.Loan'(A.Value.Buffer, (State.lendChild (A.Value.Buffer), A.Value.Source.Layout),
+                          (Pool_Wire.Loan'(A.Value.Buffer,
+                            (Unsigned_64 (A.Value.Buffer), A.Value.Source.Layout),
                             Gpu_Buffer_Index (A.Value.Buffer - 1) = BT.Active (State.Targets))));
+                        Ignore_Reply := HIPC.Reply_With
+                          (from, replyMsg,
+                           [1 => HIPC.Copied
+                              (MO.Copy (State.lendParent (Gpu_Buffer_Index (A.Value.Buffer - 1)),
+                                        CuBit.Handles.Read_Write))]);
+                        deferredReply := True;
                      else
-                        if State.lendChildLive (A.Value.Buffer) then
-                           MG.Revoke (State.lendChild (A.Value.Buffer), Returned);
-                           State.lendChildLive (A.Value.Buffer) := False;
-                        end if;
+                        State.lendChildLive (A.Value.Buffer) := False;
                         if Pool_Registry.Count (State.Pool) = 0 then endLoans (State); end if;
-                        MG.Return_Acquisition (A.Value.Source.Grant, Returned);
-                        if not Returned then
-                           State.presentationFault := True;
-                           Pool_Registry.Quarantine (State.Pool);
-                        end if;
+                        CuBit.Memory_Loans.Close_Mapped (Slot_Mem);
                      end if;
                   end if;
                end if;
@@ -3301,27 +3270,14 @@ procedure main is
             elsif outputStates (selectedOutput).srcAcquired and then sourceOnCurrentOutput and then not outputStates (selectedOutput).presentationFault and then
               PS.Current (outputStates (selectedOutput).frameState) = PS.Idle and then sessionSequence < Unsigned_64'Last
             then
-               declare
-                  mapped : System.Address;
-                  acquired, returned : Boolean;
-               begin
-                  MG.Acquire (outputStates (selectedOutput).srcGrant, from, 0,
-                    Unsigned_64 (outputStates (selectedOutput).srcPitch) * Unsigned_64 (outputStates (selectedOutput).srcHeight), MG.Read_Access,
-                    mapped, acquired);
-                  if acquired then
-                     MG.Return_Acquisition (outputStates (selectedOutput).srcGrant, returned);
-                     if returned then
-                        sessionSequence := sessionSequence + 1;
-                        outputStates (selectedOutput).activeSession := sessionSequence;
-                        outputStates (selectedOutput).sessionOutput := outputStates (selectedOutput).sourceOutput;
-                        outputStates (selectedOutput).lastFrame := 0;
-                        replyMsg.words (0) := DISPLAY_OK;
-                        replyMsg.words (1) := outputStates (selectedOutput).activeSession;
-                     else
-                        outputStates (selectedOutput).presentationFault := True;
-                     end if;
-                  end if;
-               end;
+               if memLive (outputStates (selectedOutput).srcMem) then
+                  sessionSequence := sessionSequence + 1;
+                  outputStates (selectedOutput).activeSession := sessionSequence;
+                  outputStates (selectedOutput).sessionOutput := outputStates (selectedOutput).sourceOutput;
+                  outputStates (selectedOutput).lastFrame := 0;
+                  replyMsg.words (0) := DISPLAY_OK;
+                  replyMsg.words (1) := outputStates (selectedOutput).activeSession;
+               end if;
             end if;
 
          when OP_SUBMIT_FRAME | Pool_Wire.Submit_Frame =>
@@ -3436,54 +3392,101 @@ procedure main is
             replyMsg.tag := (label => OP_DISPLAY_ATTACH_BUFFER,
                              length => 1, protocol => 0, ipc => <>, reserved => 0);
             if outputStates (selectedOutput).presentationFault then
+               discardOffered (from);
                replyMsg.words (0) := DISPLAY_ERR_BAD_STATE;
             elsif not ownsDisplay (from) then
+               discardOffered (from);
                replyMsg.words (0) := DISPLAY_ERR_DENIED;
             elsif Pool_Registry.Count (outputStates (selectedOutput).Pool) /= 0 then
+               discardOffered (from);
                replyMsg.words (0) := DISPLAY_ERR_BAD_STATE;
             else
                declare
+                  package HIPC renames CuBit.Handles.IPC;
                   decoded : constant DSP.Attachment_Decoding :=
                     DSP.Decode_Attachment
                       (CuBit.Desktop_Messages.To_Wire (request));
-                  acquired : Boolean;
-                  mapped : System.Address;
+                  newMem : MO.Memory := MO.No_Memory;
+                  mapped : System.Address := System.Null_Address;
+                  needBytes, needPages, gotPages : Unsigned_64;
+                  mapRes : MO.ABI.Outcome;
+                  detached : Boolean := False;
+                  ignoreB : Boolean;
+                  ignoreC : HIPC.Close_Result;
+                  pragma Unreferenced (ignoreB, ignoreC);
+                  use type MO.ABI.Outcome;
                begin
                   if not decoded.Valid then
+                     discardOffered (from);
                      replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
                   elsif Natural (decoded.Value.Layout.Width) > outputStates (selectedOutput).fbWidth or else
                     Natural (decoded.Value.Layout.Height) > outputStates (selectedOutput).fbHeight
                   then
+                     discardOffered (from);
                      replyMsg.words (0) := DISPLAY_ERR_UNSUPPORTED;
                   elsif outputStates (selectedOutput).backend.Kind = Native_GPU and then not ensureGpuScanout then
+                     discardOffered (from);
                      outputStates (selectedOutput).presentationFault := True;
                      replyMsg.words (0) := DISPLAY_ERR_BAD_STATE;
                   else
-                     MG.Acquire
-                       (decoded.Value.Grant, from, 0,
-                        DSP.DP.Byte_Length (decoded.Value.Layout),
-                        MG.Read_Access, mapped, acquired);
-                     if not acquired then
-                        replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
-                     else
-                        --  Failed replacements preserve the current buffer.
-                        --  Acquire first, even when replacing with the same
-                        --  reference: the new pin survives returning the old.
-                        detachOwnerBuffer;
-                        outputStates (selectedOutput).srcGrant := decoded.Value.Grant;
-                        outputStates (selectedOutput).srcAcquired := True;
-                        outputStates (selectedOutput).srcAddr := mapped;
-                        outputStates (selectedOutput).srcWidth := Natural (decoded.Value.Layout.Width);
-                        outputStates (selectedOutput).srcHeight := Natural (decoded.Value.Layout.Height);
-                        outputStates (selectedOutput).srcPitch := decoded.Value.Layout.Pitch;
-                        outputStates (selectedOutput).srcOwner := from;
-                        outputStates (selectedOutput).sourceOutput := outputStates (selectedOutput).currentOutput;
-                        if outputStates (selectedOutput).backend.Kind = Native_GPU then
-                           debugPrint ("display: gpu copy buffer attached" & LF);
+                     declare
+                        Rec : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 1);
+                     begin
+                        if Rec.Count = 0 then
+                           replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
+                        else
+                           declare
+                              AM : constant HIPC.Accepted_Memory :=
+                                HIPC.Accept_Memory (HIPC.Carried_At (Rec, 1));
+                           begin
+                              if not AM.OK then
+                                 ignoreC := HIPC.Close (HIPC.Carried_At (Rec, 1));
+                                 replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
+                              else
+                                 newMem := AM.Value;
+                                 needBytes := DSP.DP.Byte_Length (decoded.Value.Layout);
+                                 needPages := (if needBytes = 0 then 1 else (needBytes + 4095) / 4096);
+                                 gotPages := MO.Page_Count_Of (newMem);
+                                 if gotPages < needPages then
+                                    ignoreB := MO.Close (newMem);
+                                    replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
+                                 else
+                                    mapRes := MO.Map (newMem, Writable => False, Address => mapped);
+                                    if mapRes = MO.ABI.Already_Mapped and then
+                                      outputStates (selectedOutput).srcAcquired
+                                    then
+                                       --  Re-attaching the same CAP_MEMORY object: detach the
+                                       --  existing mapping first so this process maps it once.
+                                       detachOwnerBuffer;
+                                       detached := True;
+                                       mapRes := MO.Map (newMem, Writable => False, Address => mapped);
+                                    end if;
+                                    if mapRes /= MO.ABI.Done or else System."=" (mapped, System.Null_Address) then
+                                       ignoreB := MO.Close (newMem);
+                                       replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
+                                    else
+                                       if not detached then
+                                          detachOwnerBuffer;
+                                       end if;
+                                       outputStates (selectedOutput).srcMem := newMem;
+                                       outputStates (selectedOutput).srcAcquired := True;
+                                       outputStates (selectedOutput).srcAddr := mapped;
+                                       outputStates (selectedOutput).srcWidth := Natural (decoded.Value.Layout.Width);
+                                       outputStates (selectedOutput).srcHeight := Natural (decoded.Value.Layout.Height);
+                                       outputStates (selectedOutput).srcPitch := decoded.Value.Layout.Pitch;
+                                       outputStates (selectedOutput).srcOwner := from;
+                                       outputStates (selectedOutput).sourceOutput := outputStates (selectedOutput).currentOutput;
+                                       if outputStates (selectedOutput).backend.Kind = Native_GPU then
+                                          debugPrint ("display: gpu copy buffer attached" & LF);
+                                       end if;
+                                       replyMsg.words (0) := DISPLAY_OK;
+                                       debugPrint ("display: buffer attached" & LF);
+                                    end if;
+                                 end if;
+                              end if;
+                           end;
                         end if;
-                        replyMsg.words (0) := DISPLAY_OK;
-                        debugPrint ("display: buffer attached" & LF);
-                     end if;
+                     end;
                   end if;
                end;
             end if;
@@ -3658,21 +3661,8 @@ procedure main is
 
    procedure stopOutputs is
       Saved : constant Output_Index := selectedOutput;
-      Started : constant Unsigned_64 := CuBit.Published_Clock.Milliseconds;
-      Activity : Activity_Result;
-      Returned : Boolean;
       Loans, Lent, Mapped, Lent_Held, Mapped_Held : Natural;
-      pragma Unreferenced (Activity);
    begin
-      --  1. Presents in flight, on every output.
-      loop
-         collectFrames;
-         exit when (for all O in Output_Index =>
-                      not readyOutputs (O) or else
-                      (outputStates (O).backendToken = 0 and then outputStates (O).legacyToken = 0));
-         exit when CuBit.Published_Clock.Milliseconds - Started >= Stop_Present_Wait_Ms;
-         Activity := Wait_For_Activity_Until (Started + Stop_Present_Wait_Ms);
-      end loop;
       for O in Output_Index loop
          if readyOutputs (O) then
             selectedOutput := O;
@@ -3685,9 +3675,9 @@ procedure main is
                      Loans := Loans + 1;
                   end if;
                end loop;
-               --  2. Loans revoked, Desktop's grants returned.
+               --  2. Owner's buffers released.
                detachOwnerBuffer;
-               --  3. The GPU driver's grants, loans' parents first.
+               --  3. The GPU driver's CAP_MEMORY handles, loans' parents first.
                Lent := 0;
                Mapped := 0;
                Lent_Held := 0;
@@ -3695,21 +3685,17 @@ procedure main is
                for Index in 0 .. BT.Count (State.Targets) - 1 loop
                   if State.lendParentLive (Index) then
                      Lent_Held := Lent_Held + 1;
-                     MG.Return_Acquisition (State.lendParent (Index), Returned);
+                     CuBit.Memory_Loans.Close_Mapped (State.lendParent (Index));
                      State.lendParentLive (Index) := False;
-                     if Returned then
-                        Lent := Lent + 1;
-                     end if;
+                     Lent := Lent + 1;
                   end if;
                end loop;
                for Index in 0 .. BT.Count (State.Targets) - 1 loop
                   if State.gpuScanoutAddr (Index) /= System.Null_Address then
                      Mapped_Held := Mapped_Held + 1;
-                     MG.Return_Acquisition (State.gpuScanoutGrant (Index), Returned);
+                     CuBit.Memory_Loans.Close_Mapped (State.gpuScanoutMem (Index));
                      State.gpuScanoutAddr (Index) := System.Null_Address;
-                     if Returned then
-                        Mapped := Mapped + 1;
-                     end if;
+                     Mapped := Mapped + 1;
                   end if;
                end loop;
                debugPrint ("display: Stop: output" & Output_Index'Image (O) & ":" &
@@ -3763,6 +3749,9 @@ procedure main is
       end if;
    end takeEvent;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: with logstore (the manifest declares it optional), Display's
    --  debug text goes into its logstore ring, not the kernel console.
    if Startup.Logstore.Present then
@@ -3845,8 +3834,7 @@ begin
    debugPrint ("display: ready" & LF);
 
    loop
-      collectFrames;
-      checkPresentDeadlines;
+      pollGpuWatch;
       retryMoves;
       found := False;
       if CuBit.Readiness.Pending (displayReady, CuBit.Readiness.Requests) then
@@ -3902,9 +3890,7 @@ begin
          else
             --  The notice that wakes Display (Desktop's ring rang) comes
             --  back in the same call: no poll to find it.
-            Wait_For_Activity_Or_Event
-              ((if presentPending then CuBit.Published_Clock.Milliseconds + Present_Check_Ms
-                else Unsigned_64'Last), eventMsg, woke);
+            Wait_For_Activity_Or_Event (Unsigned_64'Last, eventMsg, woke);
             if woke = Unavailable then
                debugPrint ("display: activity wait unavailable" & LF);
                return;

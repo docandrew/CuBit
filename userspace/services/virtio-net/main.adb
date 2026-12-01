@@ -24,6 +24,8 @@ with System.Storage_Elements; use System.Storage_Elements;
 with System.Machine_Code;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with Virtio;
@@ -32,8 +34,8 @@ with Descriptor_Pool;
 with CuBit.Frame_Rings;
 with CuBit.Net_Link;
 with CuBit.Kernel_ABI;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with Virtqueue_Index;
 with CuBit.Virtio_Net_Control;
 with CuBit.Device_Interrupts;
@@ -82,10 +84,10 @@ procedure main is
    mac : array (0 .. 5) of Unsigned_8;
 
    package NL renames CuBit.Net_Link;
+   package HIPC renames CuBit.Handles.IPC;
+   package N renames CuBit.Handles.Notifications;
    REPLY_OK  : constant Unsigned_32 := CuBit.Kernel_ABI.Reply_OK;
    REPLY_ERR : constant Unsigned_32 := CuBit.Kernel_ABI.Reply_Error;
-   --  A one-way message: no reply (the tag's protocol flags).
-   ONE_WAY : constant := 1;
    --  The MTU we attach with (Ethernet's).
    ETHERNET_MTU : constant := 1_500;
 
@@ -96,20 +98,18 @@ procedure main is
    --  Netstack connection state: the interface handle Attach answered and
    --  the frame grant.
    ifHandle       : NL.Interface_Handle;
-   packetGrant    : CuBit.Grant_References.Reference;
+   packetMem      : CuBit.Handles.Memory_Objects.Memory :=
+     CuBit.Handles.Memory_Objects.No_Memory;
    grantBase      : System.Address := System.Null_Address;
+   netstackWaker  : N.Waker := N.No_Waker;
 
    --  The link (VIRTIO_NET_F_STATUS): whether the device reports it; without
    --  it the link is always up (virtio 1.x 5.1.4).
    statusFeature : Boolean := False;
    linkUp        : Boolean := True;
+   irqReceiver   : CuBit.Device_Interrupts.Receiver :=
+     CuBit.Device_Interrupts.No_Receiver;
    linkGeneration : NL.Generation := NL.Never_Reported;
-
-   --  The transmit wait parked with netstack (docs/net-link.md section 2):
-   --  submitted when about to sleep with none outstanding; its completion
-   --  (this token) wakes us when netstack has queued frames.
-   TX_WAIT_TOKEN : constant Unsigned_64 := 16#7458_5741_4954_0001#;
-   txWaitOutstanding : Boolean := False;
 
    ---------------------------------------------------------------------------
    --  RX vring components (overlay on DMA memory)
@@ -547,14 +547,7 @@ procedure main is
       doorbell : Unsigned_32 with Volatile, Import,
         Address => rxWord (Frames.Wake_At);
       epoch : Unsigned_32;
-      rxMsg : constant Message :=
-        (tag      => (label  => NL.Label (NL.Receive_Doorbell),
-                      length => Unsigned_8 (NL.Request_Words (NL.Receive_Doorbell)),
-                      protocol  => ONE_WAY, ipc => <>,      --  a doorbell: no reply
-                      reserved  => 0),
-         authorityTag => 0,
-         words    => (0 => NL.Handle_Word (ifHandle), others => 0));
-      ignore : Boolean;
+      ignore : Unsigned_64;
    begin
       --  The frames were written before the count that hands them over.
       System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
@@ -564,7 +557,9 @@ procedure main is
       epoch := doorbell;
       if epoch /= 0 and then epoch /= rxRungEpoch then
          rxRungEpoch := epoch;
-         ignore := capSubmit (Startup.Netstack, rxMsg, NO_COMPLETION_TOKEN);
+         if N.Valid (netstackWaker) then
+            ignore := N.Wake (netstackWaker);
+         end if;
       end if;
    end publishRX;
 
@@ -685,13 +680,7 @@ procedure main is
       doorbell : Unsigned_32 with Volatile, Import,
         Address => rxWord (Frames.Wake_At);
       epoch : Unsigned_32;
-      ringMsg : constant Message :=
-        (tag      => (label  => NL.Label (NL.Receive_Doorbell),
-                      length => Unsigned_8 (NL.Request_Words (NL.Receive_Doorbell)),
-                      protocol  => ONE_WAY, ipc => <>, reserved => 0),
-         authorityTag => 0,
-         words    => (0 => NL.Handle_Word (ifHandle), others => 0));
-      ignore : Boolean;
+      ignore : Unsigned_64;
    begin
       if not attached then
          return;
@@ -715,7 +704,9 @@ procedure main is
       epoch := doorbell;
       if epoch /= 0 and then epoch /= rxRungEpoch then
          rxRungEpoch := epoch;
-         ignore := capSubmit (Startup.Netstack, ringMsg, NO_COMPLETION_TOKEN);
+         if N.Valid (netstackWaker) then
+            ignore := N.Wake (netstackWaker);
+         end if;
       end if;
       debugPrint (if linkUp then "virtio-net: link up" & LF else "virtio-net: link down" & LF);
    end publishLink;
@@ -751,25 +742,82 @@ procedure main is
          authorityTag => 0,
          words    => (0 => words (0), 1 => words (1), 2 => words (2), others => 0));
       replyTag : MessageTag;
+      ownWaker : N.Waker := N.No_Waker;
+      wakerOut : N.ABI.Outcome;
+      result   : HIPC.Call_Result;
+      ignoreClose : Boolean;
+      use type N.ABI.Outcome;
    begin
-      replyTag := capCall (Startup.Netstack, attachMsg, CuBit.Messages.Wait_Forever);
+      wakerOut := N.Mint_Thread_Waker (Badge => 2, Grant => False, Result => ownWaker);
+      if wakerOut = N.ABI.Ok then
+         result := HIPC.Call_With
+           (Startup.Netstack, attachMsg, CuBit.Messages.Wait_Forever,
+            [1 => HIPC.Moved (ownWaker)], Capacity => 2);
+         if not result.Sent_Taken then
+            ignoreClose := N.Close (ownWaker);
+         end if;
+      else
+         result := HIPC.Call_With
+           (Startup.Netstack, attachMsg, CuBit.Messages.Wait_Forever,
+            HIPC.Sent_Handles'(1 .. 0 => <>), Capacity => 2);
+      end if;
+      replyTag := (if result.Answered then result.Tag else NULL_TAG);
       if replyTag.label /= REPLY_OK then
+         for K in 1 .. result.Received.Count loop
+            declare
+               ignored : constant HIPC.Close_Result :=
+                 HIPC.Close (HIPC.Carried_At (result.Received, K));
+               pragma Unreferenced (ignored);
+            begin
+               null;
+            end;
+         end loop;
          debugPrint ("virtio-net: netstack refused the attach (");
          printDec (Unsigned_32 (attachMsg.words (0) and 16#FFFF_FFFF#));
          debugPrint (")" & LF);
          return;
       end if;
-      --  Only a handle and a grant netstack owns, mapped where the kernel
-      --  says; the grant is laid out as CuBit.Frame_Rings says.
-      attached := NL.Valid_Handle_Word (attachMsg.words (0)) and then
-                  CuBit.Grant_References.Valid_Wire (attachMsg.words (1));
-      if attached then
-         ifHandle := NL.Handle_Of (attachMsg.words (0));
-         packetGrant := CuBit.Grant_References.Decode (attachMsg.words (1));
-         CuBit.Memory_Grants.Acquire_Via_Capability
-           (Startup.Netstack, packetGrant, 0, Frames.Grant_Bytes,
-            CuBit.Memory_Grants.Write_Access, grantBase, attached);
-      end if;
+      declare
+         memCarried : HIPC.Carried;
+         hasMem : Boolean := False;
+         mappedBytes : Unsigned_64;
+      begin
+         for K in 1 .. result.Received.Count loop
+            declare
+               carried : constant HIPC.Carried := HIPC.Carried_At (result.Received, K);
+               taken : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (carried);
+            begin
+               if taken.OK and then not N.Valid (netstackWaker) then
+                  netstackWaker := taken.Value;
+               elsif not hasMem then
+                  memCarried := carried;
+                  hasMem := True;
+               else
+                  declare
+                     ignored : constant HIPC.Close_Result := HIPC.Close (carried);
+                     pragma Unreferenced (ignored);
+                  begin
+                     null;
+                  end;
+               end if;
+            end;
+         end loop;
+         attached := NL.Valid_Handle_Word (attachMsg.words (0)) and then hasMem;
+         if attached then
+            ifHandle := NL.Handle_Of (attachMsg.words (0));
+            CuBit.Memory_Loans.Map_Carried
+              (memCarried, Frames.Grant_Bytes, Writable => True,
+               Mem => packetMem, Base => grantBase, Mapped_Bytes => mappedBytes,
+               OK => attached);
+         elsif hasMem then
+            declare
+               ignored : constant HIPC.Close_Result := HIPC.Close (memCarried);
+               pragma Unreferenced (ignored);
+            begin
+               null;
+            end;
+         end if;
+      end;
       if not attached then
          debugPrint ("virtio-net: packet grant refused" & LF);
          return;
@@ -1011,8 +1059,9 @@ begin
       end if;
       Virtio.startDevice (ioBase);
    end if;
-   --  Devmgr may now unmask the function. Any IRQ before our wait is retained
-   --  by the kernel notification latch.
+   --  Devmgr may now unmask the function. Bind our IRQ notification first so
+   --  any IRQ before our wait is retained by the kernel notification latch.
+   irqReceiver := CuBit.Device_Interrupts.Open (Startup.Device);
    ignore := reply (configSender,
      (tag => (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0),
       authorityTag => 0, words => (others => 0)));
@@ -1054,16 +1103,6 @@ begin
       --  request that arrives meanwhile makes the next wait return at once.
       if woke then
          woke := False;
-         declare
-            completion : CompletionEntry;
-         begin
-            while Poll_Completion (completion'Address) = 1 loop
-               if completion.token = TX_WAIT_TOKEN then
-                  txWaitOutstanding := False;
-                  ipcFound := True;
-               end if;
-            end loop;
-         end;
          loop
             Poll_Service_Request (ipcSender, ipcMsg, ipcFound);
             exit when not ipcFound;
@@ -1084,10 +1123,14 @@ begin
          ipcFound := True;
       end if;
 
-      --  Drain IRQ events. With MSI-X (configured above; INTx disabled)
-      --  nothing needs acknowledging in the device: the ISR register exists
-      --  for legacy INTx, and reading it is a costly exit to the hypervisor.
-      evtFound := Poll_Event (evtMsg);
+      --  Drain IRQ notification and clear any wake notice. With MSI-X
+      --  (configured above; INTx disabled) nothing needs acknowledging in the
+      --  device: the ISR register exists for legacy INTx, and reading it is a
+      --  costly exit to the hypervisor.
+      while Poll_Event (evtMsg) loop
+         null;
+      end loop;
+      evtFound := CuBit.Device_Interrupts.Poll (irqReceiver) /= 0;
       --  A configuration change shares the vector with the queues: on an
       --  interrupt (never per frame), look at the link.
       if evtFound and then statusFeature and then attached and then deviceLinkUp /= linkUp then
@@ -1142,19 +1185,6 @@ begin
                txIdleEpoch :=
                  (if txIdleEpoch = Unsigned_32'Last then 1 else txIdleEpoch + 1);
                epochWord := txIdleEpoch;
-               --  netstack answers this when it queues frames (or frees
-               --  receive slots) after seeing the epoch: our wake. One is
-               --  parked at a time; none is sent while busy.
-               if not txWaitOutstanding then
-                  txWaitOutstanding := capSubmit
-                    (Startup.Netstack,
-                     (tag => (label => NL.Label (NL.Transmit_Wait),
-                              length => Unsigned_8 (NL.Request_Words (NL.Transmit_Wait)),
-                              protocol => 0, ipc => <>, reserved => 0),
-                      authorityTag => 0,
-                      words => (0 => NL.Handle_Word (ifHandle), others => 0)),
-                     TX_WAIT_TOKEN);
-               end if;
                --  A lone frame in flight (a request awaiting its reply):
                --  take its completion interrupt, which keeps this CPU
                --  quick to wake for the reply. Bulk sending reclaims

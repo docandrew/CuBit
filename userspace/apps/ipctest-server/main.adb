@@ -55,6 +55,66 @@ procedure main is
    --  Answered with label 0 and ZERO_LABEL_WORD: a normal reply.
    OP_ZERO_LABEL_REPLY : constant Unsigned_32 := 16#0924#;
    ZERO_LABEL_WORD : constant Unsigned_64 := 16#2E40_0000#;
+   --  IPC-013 H1, handles in messages (Handle_Transfer_Tests): take the
+   --  call's handles (first with room for words (0), then for all) and keep
+   --  them; move every kept handle back in the reply; answer without taking.
+   --  IPC revision 2, S2: a call's handles arrive at the meeting (this
+   --  process's receives take up to 64), so the operations that do not
+   --  take them keep them anyway, for OP_HANDLES_RETURN.
+   OP_HANDLES_KEEP   : constant Unsigned_32 := 16#0925#;
+   OP_HANDLES_RETURN : constant Unsigned_32 := 16#0926#;
+   OP_HANDLES_IGNORE : constant Unsigned_32 := 16#0927#;
+   --  Review C1: a call ended without a take never loses its handles. Save
+   --  the reply and never answer (the caller's deadline ends the call);
+   --  answer that saved reply late (refused) and report; save the reply
+   --  and answer it at once without a take.
+   OP_HANDLES_SILENT     : constant Unsigned_32 := 16#0928#;
+   OP_HANDLES_SILENT_END : constant Unsigned_32 := 16#0929#;
+   OP_HANDLES_SAVED      : constant Unsigned_32 := 16#092A#;
+   --  Review MC-3: take the call's handles, then answer with label 0 and
+   --  no words (its tag is NULL_TAG): the caller must still learn that it
+   --  was answered and that they were taken.
+   OP_HANDLES_TAKE_ZERO    : constant Unsigned_32 := 16#092B#;
+   --  Review MC-4: refuse the take (room for none), then answer without
+   --  one: the caller has them back.
+   OP_HANDLES_REFUSE_TAKE  : constant Unsigned_32 := 16#092C#;
+   --  Review HC-1: an asynchronous request whose thread ends before the
+   --  answer. HOLD saves its reply; ANSWER answers it moving the kept
+   --  handle and says how it went (words: held, the reply's refusal word,
+   --  the handle still here). ASYNC_NOT_HELD: not received yet.
+   OP_HANDLES_ASYNC_HOLD   : constant Unsigned_32 := 16#092D#;
+   OP_HANDLES_ASYNC_ANSWER : constant Unsigned_32 := 16#092E#;
+   ASYNC_NOT_HELD : constant Unsigned_64 := 0;
+   ASYNC_ANSWERED : constant Unsigned_64 := 1;
+   Async_Held_Reply : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+   Async_Held : Boolean := False;
+   --  Review HC-2: move the registration notification, bound to this
+   --  process by REGISTER_DRIVER, in a reply: refused (words: the reply's
+   --  refusal word, the refused entry, the handle still here).
+   OP_HANDLES_BOUND        : constant Unsigned_32 := 16#092F#;
+   --  Review MC-4: hold the call (saved, its handles not taken) and never
+   --  answer it: it ends when this server dies (OP_DIE).
+   OP_HANDLES_HOLD_TO_DEATH : constant Unsigned_32 := 16#0930#;
+   Death_Held : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+   --  Review MC-2: calls from ipctest-departing's threads, held unanswered
+   --  until that process ends with its threads still in them.
+   OP_HANDLES_HOLD_CALL    : constant Unsigned_32 := 16#0931#;
+   --  S2: how many handles this process's receives take (words (0)); and a
+   --  pause of words (0) ms in which this server receives nothing (a call
+   --  made meanwhile waits at the endpoint, unmet).
+   OP_HANDLES_CAPACITY     : constant Unsigned_32 := 16#0932#;
+   OP_HANDLES_PAUSE        : constant Unsigned_32 := 16#0933#;
+   --  S1 follow-up (S2b slice 1 review): save the call's reply and close
+   --  it unanswered; the kernel answers the caller REPLY_ENDED in the same
+   --  hold that drops the handle.
+   OP_CLOSE_SAVED_REPLY    : constant Unsigned_32 := 16#0934#;
+   Held_Calls_Most : constant := 8;
+   Held_Calls : array (1 .. Held_Calls_Most) of CuBit.Handles.Reply :=
+     (others => CuBit.Handles.No_Reply);
+   Held_Call_Count : Natural := 0;
+   Handles_Silent : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+   Handles_Silent_Held : Boolean := False;
+   Kept_Handles : CuBit.Handles.IPC.Received_Handles;
    secondWhileHeld : Boolean := False;
    secondSeenEarly : Boolean := False;
    SILENT_SLOT : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
@@ -107,13 +167,24 @@ procedure main is
    timedDeadline : Unsigned_64 := 0;
 
    --  Set the request being served aside into Saved: 1 when saved, 0 when
-   --  the kernel refused (as MOVE_REPLY_CAPABILITY reported).
+   --  the kernel refused.
    function Save_Into (Saved : out CuBit.Handles.Reply) return Unsigned_64 is
       Result : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
    begin
       Saved := (if Result.Saved then Result.Handle else CuBit.Handles.No_Reply);
       return (if Result.Saved then 1 else 0);
    end Save_Into;
+
+   --  What a call brought at its meeting (IPC revision 2, S2), kept for
+   --  OP_HANDLES_RETURN when the operation does not take it itself.
+   procedure Keep_Arrived (From : Process_ID) is
+      Arrived : constant CuBit.Handles.IPC.Received_Handles :=
+        CuBit.Handles.IPC.Take_Offered (From);
+   begin
+      if Arrived.Count > 0 then
+         Kept_Handles := Arrived;
+      end if;
+   end Keep_Arrived;
 
    function boolWord (value : Boolean) return Unsigned_64 is
    begin
@@ -179,6 +250,9 @@ procedure main is
       return replyMsg;
    end makeEchoReply;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (64);
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    debugPrint ("ipctest-server: starting" & LF);
@@ -225,9 +299,12 @@ begin
          exit when found;
       end loop;
 
-      --  Only the modes that are a bare system call: the runtime's poll
-      --  helpers use XMM0 themselves.
-      if mode in Blocking | Timed and then readFPUProbe /= FPU_SENTINEL then
+      --  Only the modes that are a bare system call (peer message, not a
+      --  runtime-synthesized notification notice): the runtime's helpers use
+      --  XMM0 themselves.
+      if mode in Blocking | Timed and then from /= No_Process
+        and then readFPUProbe /= FPU_SENTINEL
+      then
          debugPrint ("TEST: FAIL async-ipc fpu-server-restore" & LF);
       end if;
 
@@ -511,6 +588,184 @@ begin
          -- An asynchronous request left unanswered: the next receive ends
          -- it (its submitter's completion says COMPLETION_CANCELLED).
          null;
+      elsif msg.tag.label = OP_HANDLES_KEEP then
+         declare
+            package IPC renames CuBit.Handles.IPC;
+            Capacity : constant IPC.Handle_Count :=
+              IPC.Handle_Count (Unsigned_64'Min (msg.words (0), IPC.Max_Message_Handles));
+            --  A take refused for capacity leaves them in flight: the second
+            --  take (room for all) gets them.
+            First : constant IPC.Received_Handles := IPC.Take_Offered (from, Capacity);
+            Taken : constant IPC.Received_Handles :=
+              (if First.Count > 0 then First else IPC.Take_Offered (from));
+            --  A handle that arrived is usable here: the kernel describes it.
+            Usable : constant Boolean :=
+              Taken.Count > 0
+              and then IPC.Accept_Endpoint (IPC.Carried_At (Taken, 1)).OK;
+         begin
+            if Taken.Count > 0 then
+               Kept_Handles := Taken;
+            end if;
+            sendReply (from, REPLY_OK, Unsigned_64 (Taken.Count),
+                       (if First.Count > 0 then 0
+                        else CuBit.Handles.ABI.Refusal_Word (First.Why)),
+                       boolWord (Usable));
+         end;
+      elsif msg.tag.label = OP_HANDLES_RETURN then
+         declare
+            package IPC renames CuBit.Handles.IPC;
+            use type IPC.Reply_Outcome;
+            Count   : constant IPC.Handle_Count := Kept_Handles.Count;
+            Handles : IPC.Sent_Handles (1 .. Count);
+            Answer  : Message := NULL_MESSAGE;
+            Given   : IPC.Reply_Result;
+         begin
+            for K in Handles'Range loop
+               Handles (K) := IPC.Moved (IPC.Carried_At (Kept_Handles, K));
+            end loop;
+            Answer.tag := (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Answer.words (0) := Unsigned_64 (Count);
+            if Count = 0 then
+               sendReply (from, REPLY_ERR);
+            else
+               Given := IPC.Reply_With (from, Answer, Handles);
+               if Given.Outcome = IPC.Transferred then
+                  Kept_Handles := (others => <>);
+               else
+                  --  Refused (the call takes fewer): answered plainly with
+                  --  why; the handles stay here.
+                  sendReply (from, REPLY_ERR, 0, CuBit.Handles.ABI.Refusal_Word (Given.Why));
+               end if;
+            end if;
+         end;
+      elsif msg.tag.label = OP_HANDLES_IGNORE then
+         Keep_Arrived (from);
+         sendReply (from, REPLY_OK, boolWord (CuBit.Handles.IPC.Offers (msg)));
+      elsif msg.tag.label = OP_HANDLES_SILENT then
+         Keep_Arrived (from);
+         Handles_Silent_Held := Save_Into (Handles_Silent) = 1;
+      elsif msg.tag.label = OP_HANDLES_SILENT_END then
+         declare
+            Late : Unsigned_64 := 1;
+         begin
+            if Handles_Silent_Held then
+               Late := replyCap (Handles_Silent, makeEchoReply (LATE_MARK, from));
+               Handles_Silent_Held := False;
+            end if;
+            sendReply (from, REPLY_OK, Late);
+         end;
+      elsif msg.tag.label = OP_HANDLES_SAVED then
+         declare
+            Saved : CuBit.Handles.Reply;
+            Answer : Message := NULL_MESSAGE;
+            Ignore : Unsigned_64;
+         begin
+            Keep_Arrived (from);
+            if Save_Into (Saved) = 1 then
+               Answer.tag := (label => REPLY_OK, length => 1, protocol => 0,
+                              ipc => <>, reserved => 0);
+               Answer.words (0) := boolWord (CuBit.Handles.IPC.Offers (msg));
+               Ignore := replyCap (Saved, Answer);
+            else
+               sendReply (from, REPLY_ERR);
+            end if;
+         end;
+      elsif msg.tag.label = OP_HANDLES_TAKE_ZERO then
+         declare
+            Taken : constant CuBit.Handles.IPC.Received_Handles :=
+              CuBit.Handles.IPC.Take_Offered (from);
+         begin
+            if Taken.Count > 0 then
+               Kept_Handles := Taken;
+            end if;
+            ret := reply (from, NULL_MESSAGE);
+         end;
+      elsif msg.tag.label = OP_HANDLES_REFUSE_TAKE then
+         declare
+            Refused : constant CuBit.Handles.IPC.Received_Handles :=
+              CuBit.Handles.IPC.Take_Offered (from, 0);
+         begin
+            Keep_Arrived (from);
+            sendReply (from, REPLY_OK, Unsigned_64 (Refused.Count),
+                       CuBit.Handles.ABI.Refusal_Word (Refused.Why));
+         end;
+      elsif msg.tag.label = OP_HANDLES_ASYNC_HOLD then
+         Async_Held := Save_Into (Async_Held_Reply) = 1;
+      elsif msg.tag.label = OP_HANDLES_ASYNC_ANSWER then
+         declare
+            package IPC renames CuBit.Handles.IPC;
+            use type IPC.Reply_Outcome;
+            Answer : Message := NULL_MESSAGE;
+            Given  : IPC.Reply_Result;
+         begin
+            if not Async_Held or else Kept_Handles.Count = 0 then
+               sendReply (from, REPLY_OK, ASYNC_NOT_HELD);
+            else
+               Answer.tag := (label => REPLY_OK, length => 0, protocol => 0,
+                              ipc => <>, reserved => 0);
+               Given := IPC.Reply_Saved_With
+                 (Async_Held_Reply, Answer, (1 => IPC.Moved (IPC.Carried_At (Kept_Handles, 1))));
+               Async_Held := False;
+               if Given.Outcome = IPC.Transferred then
+                  Kept_Handles := (others => <>);
+               end if;
+               sendReply (from, REPLY_OK, ASYNC_ANSWERED,
+                          (if Given.Outcome = IPC.Transferred then 0
+                           else CuBit.Handles.ABI.Refusal_Word (Given.Why)),
+                          boolWord (Kept_Handles.Count > 0
+                                    and then IPC.Accept_Endpoint
+                                               (IPC.Carried_At (Kept_Handles, 1)).OK));
+            end if;
+         end;
+      elsif msg.tag.label = OP_HANDLES_BOUND then
+         declare
+            package IPC renames CuBit.Handles.IPC;
+            use type IPC.Reply_Outcome;
+            Answer : Message := NULL_MESSAGE;
+            Given  : IPC.Reply_Result;
+         begin
+            Answer.tag := (label => REPLY_OK, length => 0, protocol => 0,
+                           ipc => <>, reserved => 0);
+            Given := IPC.Reply_With (from, Answer, (1 => IPC.Moved (Startup.Registration)));
+            if Given.Outcome = IPC.Transferred then
+               --  Moved away: wrong; the caller reports it.
+               null;
+            else
+               sendReply (from, REPLY_OK, CuBit.Handles.ABI.Refusal_Word (Given.Why),
+                          Unsigned_64 (Given.Refused_Entry),
+                          boolWord (IPC.Describe (Startup.Registration).Current));
+            end if;
+         end;
+      elsif msg.tag.label = OP_HANDLES_CAPACITY then
+         CuBit.Handles.IPC.Accept_Handles
+           (Natural (Unsigned_64'Min (msg.words (0), CuBit.Handles.IPC.Max_Message_Handles)));
+         sendReply (from, REPLY_OK);
+      elsif msg.tag.label = OP_HANDLES_PAUSE then
+         sendReply (from, REPLY_OK);
+         ret := CuBit.Waits.Sleep_For (msg.words (0));
+      elsif msg.tag.label = OP_CLOSE_SAVED_REPLY then
+         declare
+            Closing : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+         begin
+            if Save_Into (Closing) /= 1
+              or else not CuBit.Handles.IPC.Close (Closing).Closed
+            then
+               sendReply (from, REPLY_ERR);
+            end if;
+         end;
+      elsif msg.tag.label = OP_HANDLES_HOLD_TO_DEATH then
+         Keep_Arrived (from);
+         if Save_Into (Death_Held) /= 1 then
+            sendReply (from, REPLY_ERR);
+         end if;
+      elsif msg.tag.label = OP_HANDLES_HOLD_CALL then
+         if Held_Call_Count < Held_Calls_Most
+           and then Save_Into (Held_Calls (Held_Call_Count + 1)) = 1
+         then
+            Held_Call_Count := Held_Call_Count + 1;
+         else
+            sendReply (from, REPLY_ERR);
+         end if;
       elsif msg.tag.label = OP_ZERO_LABEL_REPLY then
          sendReply (from, 0, ZERO_LABEL_WORD);
       elsif msg.tag.label = OP_DISPLACE_STATUS then

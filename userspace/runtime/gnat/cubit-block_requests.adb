@@ -3,7 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 
 package body CuBit.Block_Requests
   with SPARK_Mode, Refined_State => (Kernel_Grants => null)
@@ -43,10 +44,8 @@ is
                and then Decode_Transfer'Result.Data.First_Block =
                  Request.words (0)
                and then Decode_Transfer'Result.Data.Count = Request.words (2)
-               and then Decode_Transfer'Result.Data.Grant.slot =
-                 Request.words (1)
-               and then Decode_Transfer'Result.Data.Grant.generation =
-                 Request.words (3)
+               and then Request.words (1) = 0
+               and then Request.words (3) = 0
                and then Decode_Transfer'Result.Data.Direction =
                  (if Request.tag.label = OP_READ_BLOCKS then Device_Read
                   else Device_Write));
@@ -60,9 +59,7 @@ is
       FUA   : constant Boolean :=
         Write and then Request.tag.protocol = WRITE_FLAG_FUA;
       First : constant Unsigned_64 := Request.words (0);
-      Slot  : constant Unsigned_64 := Request.words (1);
       Count : constant Unsigned_64 := Request.words (2);
-      Generation : constant Unsigned_64 := Request.words (3);
    begin
       if (Request.tag.protocol /= 0
           and then not (FUA and then Offers (State, FEATURE_FUA)))
@@ -71,9 +68,8 @@ is
         or else Count > State.Max_Transfer
         or else First >= State.Blocks
         or else Count > State.Blocks - First
-        or else Slot > CuBit.Grant_References.Maximum_Slot
-        or else Generation = 0
-        or else Generation > CuBit.Grant_References.Maximum_Generation
+        or else Request.words (1) /= 0
+        or else Request.words (3) /= 0
       then
          return No_Request;
       end if;
@@ -84,7 +80,6 @@ is
             First_Block => First,
             Count       => Count,
             Block_Bytes => State.Logical_Size,
-            Grant       => (slot => Slot, generation => Generation),
             Force_Unit_Access => FUA));
    end Decode_Transfer;
 
@@ -92,17 +87,14 @@ is
      (Request : CuBit.Messages.Message; State : Device_State)
       return Identify_Request
    is
-      Slot  : constant Unsigned_64 := Request.words (1);
-      Generation : constant Unsigned_64 := Request.words (3);
    begin
       if Request.tag.label /= OP_IDENTIFY_DEVICE
         or else not Clean_Tag (Request, 4)
         or else State.Presence /= Available
         or else Request.words (0) /= 0
+        or else Request.words (1) /= 0
         or else Request.words (2) /= 1
-        or else Slot > CuBit.Grant_References.Maximum_Slot
-        or else Generation = 0
-        or else Generation > CuBit.Grant_References.Maximum_Generation
+        or else Request.words (3) /= 0
       then
          return (Valid => False);
       end if;
@@ -113,7 +105,6 @@ is
             First_Block => 0,
             Count       => 1,
             Block_Bytes => State.Logical_Size,
-            Grant       => (slot => Slot, generation => Generation),
             Force_Unit_Access => False));
    end Decode_Identify;
 
@@ -181,46 +172,51 @@ is
      (Status_Reply (Returned and then Moved = Bytes (Item),
                     (if Returned then Moved else 0)));
 
-   --  The kernel grant calls. Their effects live outside this model.
+   --  The kernel CAP_MEMORY loan calls. Their effects live outside this model.
    procedure Acquire_Grant
-     (Sender  : CuBit.Messages.Process_ID;
-      Item    : Transfer_Request;
-      Buffer  : out System.Address;
-      Success : out Boolean)
+     (Sender   : CuBit.Messages.Process_ID;
+      Item     : Transfer_Request;
+      Buffer   : out System.Address;
+      Mem_Word : out Unsigned_64;
+      Success  : out Boolean)
      with Global => null;
 
    procedure Return_Grant
-     (Item : Transfer_Request; Returned : out Boolean)
+     (Mem_Word : Unsigned_64; Returned : out Boolean)
      with Global => null;
 
    procedure Acquire_Grant
-     (Sender  : CuBit.Messages.Process_ID;
-      Item    : Transfer_Request;
-      Buffer  : out System.Address;
-      Success : out Boolean)
+     (Sender   : CuBit.Messages.Process_ID;
+      Item     : Transfer_Request;
+      Buffer   : out System.Address;
+      Mem_Word : out Unsigned_64;
+      Success  : out Boolean)
      with SPARK_Mode => Off
    is
-      use CuBit.Memory_Grants;
+      package MO renames CuBit.Handles.Memory_Objects;
+      Mem          : MO.Memory;
+      Mapped_Bytes : Unsigned_64;
    begin
-      Acquire
-        (reference      => Item.Grant,
-         expectedOwner  => Sender,
-         byteOffset     => 0,
-         byteLength     => Bytes (Item),
-         --  A device read fills the caller's grant; a write reads it.
-         requiredAccess =>
-           (if Item.Direction = Device_Read then Write_Access
-            else Read_Access),
-         mappedAddress  => Buffer,
-         success        => Success);
+      CuBit.Memory_Loans.Map_Offered
+        (From         => Sender,
+         Min_Bytes    => Bytes (Item),
+         Writable     => Item.Direction = Device_Read,
+         Mem          => Mem,
+         Base         => Buffer,
+         Mapped_Bytes => Mapped_Bytes,
+         OK           => Success);
+      Mem_Word := (if Success then MO.Word_Of (Mem) else 0);
    end Acquire_Grant;
 
    procedure Return_Grant
-     (Item : Transfer_Request; Returned : out Boolean)
+     (Mem_Word : Unsigned_64; Returned : out Boolean)
      with SPARK_Mode => Off
    is
+      package MO renames CuBit.Handles.Memory_Objects;
+      Mem : MO.Memory := MO.From_Word (Mem_Word);
    begin
-      CuBit.Memory_Grants.Return_Acquisition (Item.Grant, Returned);
+      CuBit.Memory_Loans.Close_Mapped (Mem);
+      Returned := True;
    end Return_Grant;
 
    procedure Admit
@@ -230,10 +226,11 @@ is
       Success : out Boolean)
      with Refined_Global => null
    is
-      Buffer : System.Address;
+      Buffer   : System.Address;
+      Mem_Word : Unsigned_64;
    begin
-      Acquire_Grant (Sender, Item, Buffer, Success);
-      Granted := (Item => Item, Buffer => Buffer);
+      Acquire_Grant (Sender, Item, Buffer, Mem_Word, Success);
+      Granted := (Item => Item, Buffer => Buffer, Mem_Word => Mem_Word);
    end Admit;
 
    procedure Settle
@@ -244,7 +241,7 @@ is
    is
       Returned : Boolean;
    begin
-      Return_Grant (Granted.Item, Returned);
+      Return_Grant (Granted.Mem_Word, Returned);
       Response := Transfer_Reply (Granted.Item, Returned, Moved);
    end Settle;
 end CuBit.Block_Requests;

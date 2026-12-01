@@ -21,14 +21,18 @@ pub mod thread;
 
 #[repr(u64)]
 enum Syscall {
-    Exit = 0,
-    GrowHeap = 8,
-    CallViaEndpointCapability = 128,
-    ThreadCreate = 90,
-    ThreadExit = 91,
-    /// The one wait (ABI-002 slice 2, shared/capabilities/wait_abi.ads).
-    Wait = 149,
-    FutexWake = 93,
+    /// Endpoint_ABI.Call_Number (IPC revision 2, contiguous 1..14 ABI).
+    Call = 1,
+    /// Notification_ABI (Wait on one object, Wake it).
+    WaitOne = 4,
+    Wake = 5,
+    Exit = 7,
+    ThreadCreate = 9,
+    ThreadExit = 10,
+    /// Owned memory (Process.Owned_Memory, ABI-002).
+    ReserveOwnedRegion = 11,
+    ChangeOwnedRange = 12,
+    ReleaseOwnedRegion = 13,
 }
 
 /// Debug text, through the Ada run time the program links (feature
@@ -43,9 +47,9 @@ pub fn debug_write(text: &str) {
     unsafe { cubit_console_put(text.as_ptr(), text.len() as u64) };
 }
 
-/// A synchronous call's deadline: none (docs/ipc-fastpath.md, "Call
-/// deadlines"; the kernel takes an absolute monotonic millisecond).
-const WAIT_FOREVER: u64 = u64::MAX;
+/// A call's deadline: none (Endpoint_ABI.Forever; deadlines are absolute
+/// microseconds on the user monotonic clock).
+const CALL_FOREVER: u64 = u64::MAX;
 
 /// Two-argument raw machine boundary for native operations.
 ///
@@ -187,12 +191,16 @@ impl Endpoint {
         // SAFETY: a uniquely borrowed, initialized, correctly aligned 48-byte
         // message lives until the synchronous syscall returns. The kernel
         // copies the request before blocking; it retains no pointer afterward.
+        // CALL: the handle, the message, no Transfer_List, the deadline
+        // (Endpoint_ABI.Forever).
         let returned_tag = unsafe {
-            syscall3(
-                Syscall::CallViaEndpointCapability,
+            syscall5(
+                Syscall::Call,
                 self.0,
                 &mut message as *mut Message as u64,
-                WAIT_FOREVER,
+                0,
+                CALL_FOREVER,
+                0,
             )
         };
         if returned_tag == u64::MAX {
@@ -221,19 +229,29 @@ pub fn exit(code: u64) -> ! {
     }
 }
 
-/// Query (zero) or grow the process heap; returns the old break. Failure leaves
-/// the old break, data mappings and allocations intact. Growth is zero-filled.
+/// Allocate a page-rounded committed owned region (zero-filled, read/write).
+/// Failure leaves no reservation or mapping behind.
 ///
 /// # Safety
-/// Serialize all process-heap users, including other runtimes. Successful
-/// growth transfers the new byte range to the caller; do not create overlapping
-/// ownership from a query or hand out bytes beyond the requested range.
+/// The caller owns the returned byte range (`bytes` rounded up to 4096) and
+/// must not alias or use bytes beyond it.
 pub unsafe fn grow_heap(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
-    let result = unsafe { syscall2(Syscall::GrowHeap, bytes as u64, 0) };
-    if result == u64::MAX {
+    const PAGE: u64 = 4096;
+    const OP_COMMIT: u64 = 0;
+    const REFUSAL_LAST: u64 = 4095;
+    if bytes == 0 {
         return None;
     }
-    core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(result as usize))
+    let size = (bytes as u64).checked_add(PAGE - 1)? & !(PAGE - 1);
+    let base = unsafe { syscall2(Syscall::ReserveOwnedRegion, size, 0) };
+    if base <= REFUSAL_LAST {
+        return None;
+    }
+    if unsafe { syscall3(Syscall::ChangeOwnedRange, base, size, OP_COMMIT) } != 0 {
+        unsafe { syscall2(Syscall::ReleaseOwnedRegion, base, size) };
+        return None;
+    }
+    core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(base as usize))
 }
 
 #[cfg(test)]

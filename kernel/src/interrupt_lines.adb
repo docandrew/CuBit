@@ -7,6 +7,7 @@
 with InterruptNumbers;
 with ioapic;
 with Pic;
+with Process.Notifications;
 with Spinlocks;
 with TextIO; use TextIO;
 
@@ -18,11 +19,16 @@ is
     use type Policy.Route_Result;
     use type ABI.Trigger_Mode;
     use type ABI.Pin_Polarity;
+    use type ABI.Route_Outcome;
     use type System.Address;
 
     type Line_Table is array (Line_Vector) of Policy.Line_State;
+    type Line_Targets is array (Line_Vector, Policy.Owner_Slot) of Notification_Target;
+    type Line_Pending is array (Line_Vector, Policy.Owner_Slot) of Boolean;
 
     Lines      : Line_Table;
+    Targets    : Line_Targets := (others => (others => Unbound_Target));
+    Pending    : Line_Pending := (others => (others => False));
     Lines_Lock : Spinlocks.Spinlock;
 
     --  The driven I/O APIC; Null_Address in PIC mode.
@@ -101,10 +107,12 @@ is
        Polarity : ABI.Pin_Polarity;
        Outcome  : out ABI.Route_Outcome)
     is
-        Result : Policy.Route_Result;
-        Action : Policy.Hardware_Action;
+        Result   : Policy.Route_Result;
+        Action   : Policy.Hardware_Action;
+        Was_Here : Boolean;
     begin
         Spinlocks.enterCriticalSection (Lines_Lock);
+        Was_Here := Policy.Is_Owner (Lines (Vector), Owner);
         if Controller_Base = System.Null_Address then
             --  The 8259: edge lines only (no per-line hold across an
             --  acknowledgement here).
@@ -135,26 +143,81 @@ is
                 when Policy.Mode_Conflict => Outcome := ABI.Mode_Conflict;
             end case;
         end if;
+        if Outcome = ABI.Routed and then not Was_Here then
+            for S in Policy.Owner_Slot loop
+                if Lines (Vector).Owners (S) = Owner then
+                    Targets (Vector, S) := Unbound_Target;
+                    Pending (Vector, S) := False;
+                end if;
+            end loop;
+        end if;
         Spinlocks.exitCriticalSection (Lines_Lock);
     end Route;
 
     ---------------------------------------------------------------------------
+    -- Bind_Notification
+    ---------------------------------------------------------------------------
+    procedure Bind_Notification
+      (Vector      : Line_Vector;
+       Owner       : Owner_Word;
+       Target      : Notification_Target;
+       Accepted    : out Boolean;
+       Was_Pending : out Boolean)
+    is
+    begin
+        Accepted := False;
+        Was_Pending := False;
+        Spinlocks.enterCriticalSection (Lines_Lock);
+        for S in Policy.Owner_Slot loop
+            if Lines (Vector).Owners (S) = Owner then
+                Targets (Vector, S) := Target;
+                Was_Pending := Pending (Vector, S) and then Target.Bound;
+                Pending (Vector, S) := False;
+                Accepted := True;
+                exit;
+            end if;
+        end loop;
+        Spinlocks.exitCriticalSection (Lines_Lock);
+    end Bind_Notification;
+
+    ---------------------------------------------------------------------------
     -- Deliver
     ---------------------------------------------------------------------------
-    procedure Deliver (Vector : Line_Vector; Recipients : out Recipient_List) is
+    procedure Deliver (Vector : Line_Vector; Targets : out Target_List) is
         Action   : Policy.Hardware_Action;
         Dispatch : Boolean;
     begin
+        Targets := (others => Unbound_Target);
         Spinlocks.enterCriticalSection (Lines_Lock);
         Policy.Deliver (Lines (Vector), Action, Dispatch);
         Apply (Vector, Action);
         if Dispatch then
-            Recipients := Recipient_List (Lines (Vector).Owners);
-        else
-            Recipients := (others => Policy.No_Owner);
+            for S in Policy.Owner_Slot loop
+                if Lines (Vector).Owners (S) /= Policy.No_Owner then
+                    if Interrupt_Lines.Targets (Vector, S).Bound then
+                        Targets (S) := Interrupt_Lines.Targets (Vector, S);
+                    else
+                        Pending (Vector, S) := True;
+                    end if;
+                end if;
+            end loop;
         end if;
         Spinlocks.exitCriticalSection (Lines_Lock);
     end Deliver;
+
+    ---------------------------------------------------------------------------
+    -- Signal
+    ---------------------------------------------------------------------------
+    procedure Signal (Targets : Target_List) is
+    begin
+        for T of Targets loop
+            if T.Bound then
+                Process.Notifications.Signal_Kernel
+                  ((Bound => True, Id => T.Id, Gen => T.Gen, Badge => T.Badge),
+                   From_IRQ => True);
+            end if;
+        end loop;
+    end Signal;
 
     ---------------------------------------------------------------------------
     -- Acknowledge
@@ -182,6 +245,12 @@ is
     begin
         Spinlocks.enterCriticalSection (Lines_Lock);
         for Vector in Line_Vector loop
+            for S in Policy.Owner_Slot loop
+                if Lines (Vector).Owners (S) = Owner then
+                    Targets (Vector, S) := Unbound_Target;
+                    Pending (Vector, S) := False;
+                end if;
+            end loop;
             Policy.Release (Lines (Vector), Owner, Action);
             Apply (Vector, Action);
         end loop;

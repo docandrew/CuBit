@@ -1,8 +1,11 @@
 --  Hosted tests and proofs for SameBoy's Ada frontend
 --  (userspace/ports/sameboy, run.sh).
 project SameBoy_Port is
-   for Source_Dirs use (".", "../../userspace/runtime/gnat", "../../userspace/ports/sameboy");
+   for Source_Dirs use
+     (".", "../../userspace/runtime/gnat", "../../userspace/lib/input",
+      "../../userspace/ports/sameboy");
    for Source_Files use ("cubit.ads",
+                         "cubit-keys.ads", "cubit-keys.adb",
                          "cubit-sameboy_keys.ads", "cubit-sameboy_keys.adb",
                          "cubit-sameboy_frames.ads", "cubit-sameboy_frames.adb",
                          "cubit-sameboy_batches.ads", "cubit-sameboy_batches.adb",

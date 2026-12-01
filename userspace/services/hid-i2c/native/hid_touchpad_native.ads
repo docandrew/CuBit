@@ -4,6 +4,7 @@ with CuBit.Process_IDs;
 with GPIO_Control_Wire;
 with HID_GPIO_Reset;
 with HID_I2C_Touchpad;
+with HID_Native_Queues;
 generic
    with package Reset is new HID_GPIO_Reset.Bridge (<>);
    with package App is new HID_I2C_Touchpad
@@ -22,7 +23,7 @@ package HID_Touchpad_Native is
       Frame_Valid : Boolean := False;
       GPIO_Result : C.Receive_Result := C.Unrelated;
    end record;
-   procedure Receive_Completion (Entry_Value : CuBit.Messages.CompletionEntry;
+   procedure Receive_Completion (Entry_Value : HID_Native_Queues.Reply_Record;
       Now : W.Word; Clock_Available : Boolean; Result : out Completion_Report);
    type Event_Result is (Unrelated, Invalid_Binding, Wrong_Publisher, Wrong_Badge,
       Invalid_Frame, Reset_Latched, Input_Buffered, Input_Duplicate);

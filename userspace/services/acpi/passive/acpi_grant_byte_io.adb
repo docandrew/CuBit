@@ -3,11 +3,11 @@ with System.Storage_Elements;
 package body ACPI_Grant_Byte_IO with SPARK_Mode => Off is
    use type Wire.Word;
    use type System.Address;
-   use type References.Reference;
+   use type Admission.Loan_Reference;
    use type System.Storage_Elements.Integer_Address;
    type Mapped_Bytes is array (Positive range <>) of Pages.Byte with Volatile_Components;
    procedure Acquire
-     (Loan : References.Reference; Expected_Owner : Processes.Process_ID;
+     (Loan : Admission.Loan_Reference; Expected_Owner : Processes.Process_ID;
       Byte_Length : Wire.Word; Item : out Acquisition; Accepted : out Boolean) is
       Address : System.Address;
    begin
@@ -45,7 +45,7 @@ package body ACPI_Grant_Byte_IO with SPARK_Mode => Off is
       end;
       Accepted := True;
    end Copy_Out;
-   procedure Release (Loan : References.Reference; Item : in out Acquisition; Accepted : out Boolean) is
+   procedure Release (Loan : Admission.Loan_Reference; Item : in out Acquisition; Accepted : out Boolean) is
    begin
       Accepted := False;
       if Item.Held and then Loan = Item.Loan then Return_Grant (Loan, Accepted); end if;

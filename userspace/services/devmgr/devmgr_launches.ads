@@ -69,7 +69,7 @@ package Devmgr_Launches is
    --  Spawn the ELF image at Image (Bytes long) suspended. No_Child when
    --  refused or when no launch record is free.
    function Spawn
-     (Name : String; Image : System.Address; Bytes, Priority : Unsigned_64) return Child;
+     (Name : String; Image : System.Address; Bytes : Unsigned_64) return Child;
 
    function PID (Item : Child) return Process_ID
    with Pre => Item /= No_Child;
@@ -79,12 +79,12 @@ package Devmgr_Launches is
    with Pre => Item /= No_Child;
    function Mailbox (Item : Child) return H.Endpoint
    with Pre => Item /= No_Child;
-   function Space (Item : Child) return H.Cspace
-   with Pre => Item /= No_Child;
    --  The handles the kernel placed in the child for itself.
    function Child_Self (Item : Child) return H.Foreign_Handle
    with Pre => Item /= No_Child;
    function Child_Self_Process (Item : Child) return H.Foreign_Handle
+   with Pre => Item /= No_Child;
+   function Child_Self_Recv (Item : Child) return H.Foreign_Handle
    with Pre => Item /= No_Child;
 
    --  What its manifest asks for.
@@ -109,7 +109,7 @@ package Devmgr_Launches is
    --  manifest does not declare answers nothing and is reported.
    procedure Give (Item : Child; Name : String; Copy : H.Derivation)
    with Pre => Item /= No_Child;
-   procedure Give_Placed (Item : Child; Name : String; Placed : H.Foreign_Handle)
+   procedure Give_Placed (Item : Child; Name : String; Placed : H.Interrupt)
    with Pre => Item /= No_Child;
 
    --  Answer the binding Name with nothing: an optional one is recorded
@@ -159,7 +159,7 @@ package Devmgr_Launches is
    function Resources_Of (Item : Child) return CCL.Resource_Sections.Section_Plan
    with Pre => Item /= No_Child;
    function Give_First_Placed
-     (Item : Child; Kind : CuBit.Startup_Tables.Capability_Kind; Placed : H.Foreign_Handle)
+     (Item : Child; Kind : CuBit.Startup_Tables.Capability_Kind; Placed : H.Interrupt)
       return Boolean
    with Pre => Item /= No_Child;
 

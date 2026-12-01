@@ -1,0 +1,28 @@
+--  Hosted tests and proof of Memory_Objects (IPC revision 2, S3a).
+project Objects is
+   for Source_Dirs use
+     (".", "../capability-tables", "../../kernel/src", "../../shared/capabilities",
+      "../../shared/interrupts");
+   for Source_Files use
+     ("main.adb",
+      "capabilities.ads", "realtime_admission.ads", "realtime_admission.adb",
+      "device_vector_abi.ads", "device_vector_abi.adb",
+      "capability_abi.ads", "capability_abi.adb",
+      "capability_derivation.ads", "capability_derivation.adb",
+      "memory_objects.ads", "memory_objects.adb",
+      "memory_objects-in_place.ads", "memory_objects-in_place.adb",
+      "capability_tables.ads", "capability_tables.adb", "fake_pages.ads", "fake_pages.adb",
+      "test_memory_tables.ads", "test_in_place.ads",
+      "memory_object_windows.ads", "grant_windows.ads", "grant_windows.adb",
+      "memory_object_abi.ads");
+   for Object_Dir use external ("OBJECTS_OBJ", "build");
+   for Exec_Dir use external ("OBJECTS_OBJ", "build");
+   for Main use ("main.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnata", "-gnato", "-O2", "-gnatwa", "-gnatwJ");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("--counterexamples=off");
+   end Prove;
+end Objects;

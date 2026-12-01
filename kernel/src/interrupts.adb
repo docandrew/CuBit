@@ -27,12 +27,13 @@ with Debug_Exceptions;
 with Pic;
 with PerCpuData;
 with Process;
-with Process.IPC;
+with Process.Reports;
 with Serial;
 with Scheduler_Alarm;
 with TextIO; use TextIO;
 with Time;
 with Timer_Expiry_Probe;
+with Clock_Stall_Probe;
 with TLB_Shootdown;
 with Virtmem;
 
@@ -129,19 +130,11 @@ is
     procedure lineInterrupt (vector : Interrupt_Lines.Line_Vector) with
         SPARK_Mode => On
     is
-        recipients : Interrupt_Lines.Recipient_List;
-        dest : Interfaces.Unsigned_64;
+        targets : Interrupt_Lines.Target_List;
     begin
-        Interrupt_Lines.Deliver (vector, recipients);
+        Interrupt_Lines.Deliver (vector, targets);
         eoi (vector);
-        for index in recipients'Range loop
-            dest := recipients (index);
-            if dest > 0 and then
-               dest <= Interfaces.Unsigned_64 (Process.ProcessID'Last)
-            then
-                Process.IPC.notifyIRQ (Process.ProcessID (dest));
-            end if;
-        end loop;
+        Interrupt_Lines.Signal (targets);
     end lineInterrupt;
 
     ---------------------------------------------------------------------------
@@ -332,7 +325,7 @@ is
                 -- will eventually return to interruptReturn in
                 -- interrupt.asm, not here.
                 eoi (TIMER);
-                -- Where user code was running (Process.IPC.reportStuckCalls).
+                -- Where user code was running (Process.Stuck_Calls.reportStuckCalls).
                 if Util.isBitSet (frame.cs, 0) or Util.isBitSet (frame.cs, 1) then
                     declare
                         tid : constant Process.ThreadID := PerCPUData.getCurrentThread;
@@ -344,6 +337,8 @@ is
                     end;
                 end if;
                 if PerCPUData.getCPUNumber = 0 then
+                    -- Counted due or not (Time's report of a silent CPU 0).
+                    Time.Boot_CPU_Timer_Interrupts := Time.Boot_CPU_Timer_Interrupts + 1;
                     Boot_Diagnostics.Heartbeat;
                     TextIO.drainStalledConsole;
                 end if;
@@ -351,11 +346,15 @@ is
                    not Timer_Expiry_Probe.Handle_Interrupt
                 then
                     if not Build.OneShot_Scheduling or else intController /= APIC then
-                        Time.clockTick;
+                        if not (Build.Clock_Stall_Probe and then Clock_Stall_Probe.Skips_Clock_Work) then
+                            Time.clockTick;
+                        end if;
                     elsif Scheduler_Alarm.Interrupt_Due then
                         -- Rearm before any clock work can yield off this stack.
                         Scheduler_Alarm.Request_Earlier (1_000);
-                        Time.clockTick;
+                        if not (Build.Clock_Stall_Probe and then Clock_Stall_Probe.Skips_Clock_Work) then
+                            Time.clockTick;
+                        end if;
                     end if;
                 end if;
                 
@@ -426,7 +425,7 @@ is
                     print ("  Killing user process "); println (PerCPUData.getCurrentPID);
                     printRegs (frame);
                     TextIO.endPrivate;
-                    Process.IPC.notifySupervisor (
+                    Process.Reports.notifySupervisor (
                         pid        => PerCPUData.getCurrentPID,
                         faultLabel => IPC_Labels.EVENT_PROCESS_FAULT,
                         detail0    => Interfaces.Unsigned_64 (interruptNumber),

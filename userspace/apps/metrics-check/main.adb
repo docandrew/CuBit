@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with CuBit.Console_Route;
+with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
@@ -40,7 +41,6 @@ procedure Main is
    Expected_P50 : constant Unsigned_64 := 512;
    Expected_P99 : constant Unsigned_64 := 1_024;
 
-   Token : Unsigned_64 := 1;
    Ignore : Unsigned_64;
    Accepted_Records : Unsigned_64 := 0;
 
@@ -48,37 +48,17 @@ procedure Main is
    begin
       if not Condition then
          debugPrint ("TEST: FAIL metrics: " & Name & ASCII.LF);
-         Ignore := syscall (SYSCALL_EXIT, 1);
-         loop
-            Ignore := CuBit.Waits.Sleep_For (1000);
-         end loop;
+         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
    end Check;
 
-   --  A real producer forwards completions from its event loop; this test
-   --  waits for each one to observe the outcome.
    procedure Flush_And_Wait is
-      Submitted, Handled : Boolean;
-      Completion : CompletionEntry;
-      Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + Wait_Ms;
-      Activity : Activity_Result;
+      Submitted : Boolean;
+      Count : Unsigned_64;
    begin
-      CuBit.Metric_Pages.Flush (Writer, Token, Submitted);
+      CuBit.Metric_Pages.Flush (Writer, Submitted, Count);
       Check (Submitted, "batch submitted");
-      loop
-         if Poll_Completion (Completion'Address) = 1 then
-            CuBit.Metric_Pages.Complete (Writer, Completion, Handled);
-            Check (Handled, "completion correlation");
-            Check (Completion.msg.tag.label = P.Status'Enum_Rep (P.OK),
-                   "batch accepted");
-            Accepted_Records := Accepted_Records + Completion.msg.words (0);
-            exit;
-         end if;
-         Check (CuBit.Monotonic.Milliseconds < Deadline, "completion timeout");
-         Activity := Wait_For_Activity_Until (Deadline);
-         Check (Activity /= Unavailable, "completion wait available");
-      end loop;
-      Token := Token + 1;
+      Accepted_Records := Accepted_Records + Count;
    end Flush_And_Wait;
 
    procedure Put (Value : R.Metric_Record) is
@@ -274,10 +254,9 @@ begin
       Captured : TS.Capture;
       Started : Boolean := False;
       Seen : Natural := 0;
-      Done, Submitted, Handled, Accepted : Boolean;
+      Done, Submitted, Accepted : Boolean;
+      Batch_Count : Unsigned_64;
       Deadline : Unsigned_64;
-      Completion : CompletionEntry;
-      Activity : Activity_Result;
       Number : Natural;
       function Expected_Event (Index : Natural) return TW.Event is
          V : constant Unsigned_64 := Unsigned_64 (Index);
@@ -305,39 +284,23 @@ begin
    begin
       for I in 1 .. 100 loop Put_Event (I); end loop;
       Flush_And_Wait;
-      --  Do not dispatch either completion yet: both SDK pages stay busy.
       for Page_Index in 0 .. 1 loop
          for I in 1 .. 15 loop
             CuBit.Metric_Pages.Put_Group
               (Writer, TM.Fragment (Expected_Event (101 + Page_Index * 15 + I - 1)), Accepted);
             Check (Accepted, "fill retained trace page");
          end loop;
-         CuBit.Metric_Pages.Flush (Writer, Token, Submitted);
-         Check (Submitted, "two trace pages submitted");
-         Token := Token + 1;
-      end loop;
-      Check (not CuBit.Metric_Pages.Has_Group_Room (Writer), "both trace pages held");
-      for I in 1 .. 100 loop
-         CuBit.Metric_Pages.Put_Group (Writer, TM.Fragment (Expected_Event (999)), Accepted);
-         Check (not Accepted, "overload refuses complete event");
-      end loop;
-      Check (CuBit.Metric_Pages.Dropped (Writer) = 400, "four fragments counted per drop");
-      Deadline := CuBit.Monotonic.Milliseconds + Wait_Ms;
-      for I in 1 .. 2 loop
-         loop
-            if Poll_Completion (Completion'Address) = 1 then
-               CuBit.Metric_Pages.Complete (Writer, Completion, Handled);
-               Check (Handled and Completion.status = COMPLETION_OK and
-                 Completion.msg.tag.label = P.Status'Enum_Rep (P.OK) and
-                 Completion.msg.words (0) = 60 and Completion.msg.words (1) = 0,
-                 "held trace page accepted intact");
-               Accepted_Records := Accepted_Records + Completion.msg.words (0);
-               exit;
-            end if;
-            Check (CuBit.Monotonic.Milliseconds < Deadline, "held trace completion timeout");
-            Activity := Wait_For_Activity_Until (Deadline);
-            Check (Activity /= Unavailable, "held trace wait available");
-         end loop;
+         if Page_Index = 1 then
+            Check (not CuBit.Metric_Pages.Has_Group_Room (Writer), "full trace page has no room");
+            for I in 1 .. 100 loop
+               CuBit.Metric_Pages.Put_Group (Writer, TM.Fragment (Expected_Event (999)), Accepted);
+               Check (not Accepted, "overload refuses complete event");
+            end loop;
+            Check (CuBit.Metric_Pages.Dropped (Writer) = 400, "four fragments counted per drop");
+         end if;
+         CuBit.Metric_Pages.Flush (Writer, Submitted, Batch_Count);
+         Check (Submitted and Batch_Count = 60, "trace page accepted intact");
+         Accepted_Records := Accepted_Records + Batch_Count;
       end loop;
       Put_Event (131); Flush_And_Wait;
       --  One ordinary metric shifts retained history to trace fragment 1.
@@ -361,7 +324,7 @@ begin
                Check (Captured.Value = Expected_Event (Number), "exact streaming native event");
                Check (Captured.Pid = Own_Process_Word and
                  P.Is_Publisher (Captured.Publisher), "stream publisher identity");
-               Check (Captured.Producer_Dropped = (if Number = 131 then 400 else 0) and
+               Check (Captured.Producer_Dropped = (if Number >= 116 then 400 else 0) and
                  Captured.Batch_Gaps = 0, "stream producer loss metadata");
                Seen := Seen + 1;
             end if;
@@ -398,5 +361,5 @@ begin
    end;
 
    debugPrint ("TEST: PASS metrics" & ASCII.LF);
-   Ignore := syscall (SYSCALL_EXIT, 0);
+   CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
 end Main;

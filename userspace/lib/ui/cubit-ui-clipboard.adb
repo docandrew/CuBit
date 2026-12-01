@@ -1,22 +1,18 @@
 with System;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Owned_Reservations;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Desktop_Messages;
 with CuBit.Desktop_Protocol;
 with UI_Desktop_Service;
 
 package body CuBit.UI.Clipboard is
-   package MG renames CuBit.Memory_Grants;
    package DP renames CuBit.Desktop_Protocol;
    use type DP.Status_Code;
    use type P.Payload_Length;
 
    type Window_State is (Unset, Ready, Disabled);
    State  : Window_State := Unset;
-   Base   : Unsigned_64 := 0;
-   Window_Grant : MG.Grant_Reference;
+   Window_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
 
    subtype Window_Index is Positive range 1 .. P.Maximum_Payload;
    type Window_Bytes is array (Window_Index) of Unsigned_8;
@@ -34,14 +30,7 @@ package body CuBit.UI.Clipboard is
       Created : Boolean := False;
    begin
       if State = Unset then
-         Base := CuBit.Owned_Reservations.Allocate (P.Maximum_Payload);
-         if Base /= 0 and then Base mod P.Page_Bytes = 0 and then
-           Base <= Unsigned_64'Last - P.Maximum_Payload
-         then
-            MG.Create_Via_Capability
-              (UI_Desktop_Service.Endpoint, To_Address (Integer_Address (Base)),
-               P.Window_Pages, True, Window_Grant, Created);
-         end if;
+         CuBit.Memory_Loans.Create_Mapped (P.Window_Pages, Window_Loan, Created);
          State := (if Created then Ready else Disabled);
       end if;
       return State = Ready;
@@ -50,18 +39,19 @@ package body CuBit.UI.Clipboard is
    --  Zero what a transfer used: a secret must not stay in the window.
    procedure Scrub (Count : Natural) is
       Window : Window_Bytes
-        with Import, Volatile, Address => To_Address (Integer_Address (Base));
+        with Import, Volatile, Address => Window_Loan.Base;
    begin
       for I in 1 .. Natural'Min (Count, P.Maximum_Payload) loop
          Window (I) := 0;
       end loop;
    end Scrub;
 
-   function Call (Request : DP.Wire_Message) return DP.Wire_Message is
+   function Call (Request : DP.Wire_Message; Writable : Boolean) return DP.Wire_Message is
       Message : CuBit.Messages.Message := CuBit.Desktop_Messages.From_Wire (Request);
    begin
-      Message.tag := capCall (UI_Desktop_Service.Endpoint, Message,
-                              Deadline_After (Call_Deadline_Ms));
+      Message.tag := CuBit.Memory_Loans.Call_Lending
+        (UI_Desktop_Service.Endpoint, Message, Window_Loan, Writable => Writable,
+         Deadline => Deadline_After (Call_Deadline_Ms));
       return CuBit.Desktop_Messages.To_Wire (Message);
    end Call;
 
@@ -85,7 +75,7 @@ package body CuBit.UI.Clipboard is
       end if;
       declare
          Window : Window_Bytes
-           with Import, Volatile, Address => To_Address (Integer_Address (Base));
+           with Import, Volatile, Address => Window_Loan.Base;
       begin
          for I in Parts'Range loop
             Window (I - Parts'First + 1) := Character'Pos (Parts (I));
@@ -93,11 +83,9 @@ package body CuBit.UI.Clipboard is
       end;
       Receipt := P.Decode_Offer_Receipt
         (Call (P.Encode (P.Offer_Request'
-           (P.Surface_Name (Surface), Window_Grant, Shape, Kind))));
+           (P.Surface_Name (Surface), Shape, Kind)), Writable => False));
       Scrub (Parts'Length);
       if Receipt.Status = DP.Invalid_Request then
-         --  A malformed or missing reply may hide a retained mapping:
-         --  never reuse the window.
          State := Disabled;
       end if;
       Result := From_Status (Receipt.Status);
@@ -145,7 +133,7 @@ package body CuBit.UI.Clipboard is
       end if;
       Receipt := P.Decode_Paste_Receipt
         (Call (P.Encode (P.Paste_Request'
-           (P.Surface_Name (Surface), Window_Grant, Want_CCL, Target))));
+           (P.Surface_Name (Surface), Want_CCL, Target)), Writable => True));
       if Receipt.Status = DP.Invalid_Request then
          State := Disabled;
       end if;
@@ -157,7 +145,7 @@ package body CuBit.UI.Clipboard is
      (Offset, Count : Natural; Into : out String; Last : out Natural)
    is
       Window : Window_Bytes
-        with Import, Volatile, Address => To_Address (Integer_Address (Base));
+        with Import, Volatile, Address => Window_Loan.Base;
    begin
       Into := [others => ' '];
       Last := Into'First - 1;

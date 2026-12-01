@@ -4,6 +4,7 @@ pragma Ada_2022;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 
+with CuBit.Keys;
 with CuBit.Doom_Keys; use CuBit.Doom_Keys;
 with CuBit.Doom_Lumps;
 with CuBit.Doom_Mixer;
@@ -22,34 +23,38 @@ procedure Main is
    end Check;
 
    procedure Keys_Tests is
+      package CK renames CuBit.Keys;
       Q : Queue := Empty_Queue;
       E : Event;
       Found : Boolean;
    begin
-      --  Spot checks from the C port's table (doomgeneric_cubit.c).
-      Check (Translate (16#01#) = 27, "escape");
-      Check (Translate (16#1C#) = 13, "enter");
-      Check (Translate (16#1D#) = 16#A3#, "left ctrl fires");
-      Check (Translate (16#39#) = 16#A2#, "space uses");
-      Check (Translate (16#38#) = 16#80# + 16#38#, "left alt strafes");
-      Check (Translate (16#10#) = Character'Pos ('q'), "q");
-      Check (Translate (16#48#) = 16#AD#, "up arrow");
-      Check (Translate (16#4C#) = Character'Pos ('5'), "keypad 5");
-      Check (Translate (16#57#) = 16#80# + 16#57#, "F11");
-      Check (Translate (16#54#) = No_Key, "0x54 unmapped");
-      Check (Translate (16#59#) = No_Key, "0x59 unmapped");
-      Check (Translate (127) = No_Key, "0x7f unmapped");
-      Check (Translate (0) = No_Key, "0 unmapped");
+      --  Spot checks from the C port's table (doomgeneric_cubit.c), plus
+      --  USB HID wire round-trip through CuBit.Keys.Key_Of.
+      Check (Translate (CK.Escape) = 27, "escape");
+      Check (Translate (CK.Enter) = 13 and Translate (CK.Keypad_Enter) = 13, "enter");
+      Check (Translate (CK.Left_Control) = 16#A3# and Translate (CK.Right_Control) = 16#A3#,
+             "ctrl fires");
+      Check (Translate (CK.Space) = 16#A2#, "space uses");
+      Check (Translate (CK.Left_Alt) = 16#80# + 16#38# and Translate (CK.Right_Alt) = 16#80# + 16#38#,
+             "alt strafes");
+      Check (Translate (CK.Q) = Character'Pos ('q'), "q");
+      Check (Translate (CK.Up) = 16#AD# and Translate (CK.Keypad_8) = 16#AD#, "up arrow");
+      Check (Translate (CK.Keypad_5) = Character'Pos ('5'), "keypad 5");
+      Check (Translate (CK.F11) = 16#80# + 16#57#, "F11");
+      Check (Translate (CK.Unknown) = No_Key, "Unknown unmapped");
+      Check (Translate (CK.Left_Super) = No_Key, "Super unmapped");
+      Check (Translate (CK.Mute) = No_Key, "Mute unmapped");
+      Check (Translate (CK.Key_Of (CK.Wire_Word_Of (CK.Up))) = 16#AD#, "HID wire Up");
+      Check (Translate (CK.Key_Of (CK.Wire_Word_Of (CK.Space))) = 16#A2#, "HID wire Space");
       declare
          Mapped : Natural := 0;
       begin
-         for Code in Scancode loop
+         for Code in CK.Key loop
             if Translate (Code) /= No_Key then
                Mapped := Mapped + 1;
             end if;
          end loop;
-         --  0x01 .. 0x53 (83 codes) plus F11 and F12.
-         Check (Mapped = 85, "mapped scan codes:" & Mapped'Image);
+         Check (Mapped = 98, "mapped keys:" & Mapped'Image);
       end;
 
       --  FIFO order, drops when full, ignored keys dropped.

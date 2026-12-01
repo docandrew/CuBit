@@ -3,7 +3,7 @@ with CuBit.Control_Events;
 with CuBit.Launch_Arguments;
 with CuBit.Launch_Grants;
 with CuBit.Launching;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Messages;
 with CuBit.Outlet_Rings;
 with CuBit.Program_Descriptions;
@@ -68,7 +68,8 @@ package body Remote_Jobs is
      [new String'("unix.stdout"), new String'("unix.stderr")];
    Ring_Pages : constant := 4;
    Ring_Bases : array (Outlet_Index) of Unsigned_64 := [others => 0];
-   Ring_References : array (Outlet_Index) of CuBit.Memory_Grants.Grant_Reference;
+   Ring_References : array (Outlet_Index) of CuBit.Handles.Memory_Objects.Memory :=
+     [others => CuBit.Handles.Memory_Objects.No_Memory];
    Lent : array (Outlet_Index) of Boolean := [others => False];
    Rings : CuBit.Outlet_Rings.Table;
 
@@ -144,14 +145,21 @@ package body Remote_Jobs is
 
    --  The run ended: everything it wrote, a last unterminated line too.
    procedure Revoke_Outlets is
-      Revoked : Boolean;
+      package MO renames CuBit.Handles.Memory_Objects;
+      Ignore_Rev : MO.ABI.Outcome;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Rev, Ignore_Close);
    begin
       Drain;
       Finish_Stdout (Assemblers (Outlet_Index'First));
       Finish_Stderr (Assemblers (Outlet_Index'Last));
       for O in Outlet_Index loop
          if Lent (O) then
-            CuBit.Memory_Grants.Revoke (Ring_References (O), Revoked);
+            if MO.Valid (Ring_References (O)) then
+               Ignore_Rev := MO.Revoke (Ring_References (O));
+               Ignore_Close := MO.Close (Ring_References (O));
+               Ring_References (O) := MO.No_Memory;
+            end if;
             Lent (O) := False;
          end if;
       end loop;

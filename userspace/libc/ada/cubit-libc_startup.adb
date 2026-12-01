@@ -5,6 +5,7 @@
 --  CuBit.Libc_Startup - implementation
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Bootstrap_Client;
 with CuBit.Launch_Envelopes;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
@@ -21,8 +22,8 @@ package body CuBit.Libc_Startup is
    use type ST.Entry_State;
    use type ST.Decode_Result;
 
-   --  Where the kernel maps a launch block (kernel Process_Launch).
-   Block_Address : constant := 16#0000_5A00_0000_0000#;
+   Mapped_Address : Unsigned_64
+   with Import, Convention => C, External_Name => "__cubit_launch_block_address";
 
    Current : ST.Table;
    pragma Suppress_Initialization (Current);
@@ -40,19 +41,35 @@ package body CuBit.Libc_Startup is
       end if;
       declare
          Mapped : constant LE.Block (1 .. Natural (Block_Length))
-         with Import, Address => System'To_Address (Block_Address);
+         with Import, Address => System'To_Address (Mapped_Address);
       begin
          LE.Split (Mapped, Payload, First, Count, Present);
          if not Present or else Count = 0 then
             return;
          end if;
          declare
-            --  One copy (single fetch): decoded from it alone.
+            --  One copy (single fetch): decoded from it alone, then resolve
+            --  any bootstrap handles on self-recv before sealing Loaded.
             Copy : constant ST.Bytes (1 .. Count) :=
               [for I in 1 .. Count => Mapped (First + I - 1)];
+            Resolved : Boolean := False;
+            Self_Idx : ST.Entry_Count;
+            Self_Recv : Unsigned_64 := 0;
          begin
             ST.Decode (Copy, Current, Outcome);
-            Loaded := Outcome = ST.Decoded and then ST.Complete (Current);
+            if Outcome = ST.Decoded then
+               Self_Idx := ST.Find (Current, ST.To_Name (ST.Self_Recv_Text));
+               if Self_Idx /= 0
+                 and then Current.Entries (Self_Idx).Kind = ST.Endpoint_Recv
+                 and then Current.Entries (Self_Idx).State = ST.Granted
+               then
+                  Self_Recv := Current.Entries (Self_Idx).Handle;
+               end if;
+               CuBit.Bootstrap_Client.Receive_Table (Self_Recv, Current, Resolved);
+               Loaded := Resolved and then ST.Complete (Current);
+            else
+               Loaded := False;
+            end if;
          end;
       end;
    end Load;
@@ -86,6 +103,9 @@ package body CuBit.Libc_Startup is
    begin
       return CuBit.Handles.C_ABI.To_Endpoint ((Opaque => Word));
    end Endpoint_Named;
+
+   function Own_Recv_Handle return Unsigned_64 is
+     (Granted (ST.Self_Recv_Text, ST.Endpoint_Recv));
 
    --  Name's text (NUL-terminated, at most Maximum_Name_Bytes), or Found
    --  False.
@@ -141,8 +161,8 @@ package body CuBit.Libc_Startup is
       --  The one Call: the kernel resolves the handle and, for its trace
       --  object, answers in M.
       Result := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Call_Via_Endpoint_Capability, Object.Opaque,
-         Unsigned_64 (System.Storage_Elements.To_Integer (M'Address)), CuBit.Kernel_ABI.Forever);
+        (CuBit.Kernel_ABI.Call_Endpoint, Object.Opaque,
+         Unsigned_64 (System.Storage_Elements.To_Integer (M'Address)), 0, CuBit.Kernel_ABI.Forever);
       if Result = 0 or else Result = Unsigned_64'Last
         or else M.Label /= Unsigned_32 (Operation)
         or else M.Length /= Trace_ABI.Reply_Words

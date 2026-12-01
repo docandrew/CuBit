@@ -32,6 +32,15 @@
  *                sched_yield, forever (a polling service)
  *   io           one thread: IO_BLOCK_BYTES pwrites over IO_SPAN_BLOCKS
  *                blocks of one file, fsync every IO_FSYNC_EVERY writes
+ *   commit       one thread mapping COMMIT_BYTES of anonymous memory,
+ *                touching its first byte and unmapping it, forever (a
+ *                growing heap: on CuBit each map commits the region's pages
+ *                with one CHANGE_OWNED_RANGE, which the kernel backs in
+ *                bounded locked steps)
+ *   protect      one thread holding PROTECT_BYTES of anonymous memory, every
+ *                page touched, flipping it read-only and back read/write
+ *                with mprotect, forever (on CuBit each flip is one access
+ *                change of the whole range through CHANGE_OWNED_RANGE)
  *
  * One line per (workload, load):
  *   sched-latency: workload=W load=L samples=N p50_us= p99_us= max_us=
@@ -52,6 +61,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -100,6 +110,14 @@
 #define IO_SPAN_BLOCKS 64
 #define IO_FSYNC_EVERY 16
 #define IO_FILE_MODE 0644
+/* A large heap step: four times the 16 MiB commit step CuBit allowed until
+ * 2026-11 (its commits held the process lock with interrupts off). */
+#define COMMIT_BYTES (64UL * 1024 * 1024)
+/* The protect load's range: large enough that one whole-range access
+ * change held grantLock past MISS_LATENCY_US every time (the guest has
+ * 512 MiB for it, tests/headless/run.sh). */
+#define PROTECT_BYTES (256UL * 1024 * 1024)
+#define PAGE_BYTES 4096UL
 
 #define CALIBRATE_MS 1000
 #define WORK_CALIBRATE_UNITS 2000000
@@ -464,12 +482,55 @@ static void *io_thread(void *arg)
 	return 0;
 }
 
-/* spam runs last: on the 2026-09-29 kernel it can panic the guest. */
-enum load_kind { LOAD_NONE, LOAD_BURN, LOAD_POLL, LOAD_IO, LOAD_SPAM, LOAD_COUNT };
+static void *commit_thread(void *arg)
+{
+	struct counter *c = arg;
+	while (!atomic_load_explicit(&bg_stop, memory_order_relaxed)) {
+		unsigned char *heap = mmap(0, COMMIT_BYTES, PROT_READ | PROT_WRITE,
+					   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (heap == MAP_FAILED) {
+			report("sched-latency: commit load mmap failed errno=%d\n", errno);
+			break;
+		}
+		heap[0] = 1;
+		munmap(heap, COMMIT_BYTES);
+		atomic_fetch_add_explicit(&c->value, 1, memory_order_relaxed);
+	}
+	return 0;
+}
 
-static const char *const load_names[LOAD_COUNT] = { "none", "burn", "poll", "io", "spam" };
+static void *protect_thread(void *arg)
+{
+	struct counter *c = arg;
+	unsigned char *range = mmap(0, PROTECT_BYTES, PROT_READ | PROT_WRITE,
+				    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (range == MAP_FAILED) {
+		report("sched-latency: protect load mmap failed errno=%d\n", errno);
+		return 0;
+	}
+	for (unsigned long offset = 0; offset < PROTECT_BYTES; offset += PAGE_BYTES)
+		range[offset] = 1;
+	while (!atomic_load_explicit(&bg_stop, memory_order_relaxed)) {
+		if (mprotect(range, PROTECT_BYTES, PROT_READ) != 0 ||
+		    mprotect(range, PROTECT_BYTES, PROT_READ | PROT_WRITE) != 0) {
+			report("sched-latency: protect load mprotect failed errno=%d\n", errno);
+			break;
+		}
+		range[0] = 1;
+		atomic_fetch_add_explicit(&c->value, 1, memory_order_relaxed);
+	}
+	munmap(range, PROTECT_BYTES);
+	return 0;
+}
+
+/* spam runs last: on the 2026-09-29 kernel it can panic the guest. */
+enum load_kind { LOAD_NONE, LOAD_BURN, LOAD_POLL, LOAD_IO, LOAD_COMMIT, LOAD_PROTECT, LOAD_SPAM,
+		 LOAD_COUNT };
+
+static const char *const load_names[LOAD_COUNT] = {
+	"none", "burn", "poll", "io", "commit", "protect", "spam" };
 static const char *const load_units[LOAD_COUNT] = {
-	"-", "kunits/s", "yields/s", "writes/s", "handoffs/s" };
+	"-", "kunits/s", "yields/s", "writes/s", "maps/s", "flips/s", "handoffs/s" };
 
 /*
  * A fixed pool of threads, created once: background loads and the waker run
@@ -584,6 +645,12 @@ static int start_load(enum load_kind kind)
 		}
 		spawn(io_thread, &bg_counts[0]);
 		break;
+	case LOAD_COMMIT:
+		spawn(commit_thread, &bg_counts[0]);
+		break;
+	case LOAD_PROTECT:
+		spawn(protect_thread, &bg_counts[0]);
+		break;
 	}
 	return 1;
 }
@@ -683,7 +750,9 @@ static void run_wake(struct result *r)
  * (userspace/apps/bench-ipc-*). */
 #include "startup.h"
 /* With a deadline (docs/ipc-fastpath.md, "Call deadlines"): none here. */
-#define SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY 128
+/* CALL (IPC revision 2, S2; shared/capabilities/endpoint_abi.ads): the
+ * handle, the message, a Transfer_List (0), the deadline. */
+#define SYSCALL_CALL 1
 #define WAIT_FOREVER (~0ul)
 #define OP_BENCH_ECHO 0x0910
 #define REPLY_OK 0xF000
@@ -699,10 +768,11 @@ struct message {
 };
 
 static unsigned long cubit_call(unsigned long n, unsigned long a, unsigned long b,
-	unsigned long c)
+	unsigned long c, unsigned long d)
 {
 	unsigned long ret;
-	__asm__ __volatile__ ("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c)
+	register unsigned long r10 __asm__("r10") = d;
+	__asm__ __volatile__ ("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10)
 		: "rcx", "r11", "memory");
 	return ret;
 }
@@ -716,8 +786,8 @@ static int echo(uint64_t value)
 		ipc_test = cubit_startup_ipc_test();
 	if (!cubit_endpoint_present(ipc_test))
 		return 0;
-	unsigned long tag = cubit_call(SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY,
-		ipc_test.opaque, (unsigned long)&m, WAIT_FOREVER);
+	unsigned long tag = cubit_call(SYSCALL_CALL,
+		ipc_test.opaque, (unsigned long)&m, 0, WAIT_FOREVER);
 	return tag != (unsigned long)-1 && (uint32_t)tag == REPLY_OK &&
 		m.words[0] == value && m.words[1] == (value ^ XOR_MAGIC);
 }

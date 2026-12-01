@@ -27,13 +27,11 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Desktop_Protocol;
 with CuBit.Desktop_Protocol.Publication;
-with CuBit.Grant_References;
 
 package Compositor_Surface_Wire with SPARK_Mode, Pure is
 
    package DP renames CuBit.Desktop_Protocol;
    package Pub renames CuBit.Desktop_Protocol.Publication;
-   package GR renames CuBit.Grant_References;
    use type DP.Status_Code;
    use type DP.Input_Event_Kind;
 
@@ -77,7 +75,7 @@ package Compositor_Surface_Wire with SPARK_Mode, Pure is
             case Kind is
                when Publish =>
                   Epoch : Pub.Identity := 1;
-                  Grant : GR.Reference;
+                  Buffer_Id : Pub.Identity := 1;
                when others => null;
             end case;
          when Await_Retirement =>

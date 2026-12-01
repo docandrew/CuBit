@@ -3,14 +3,18 @@ with Intel_GPU_Buffer_Backing;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.System_Facts;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
 with CuBit.Handles.Startup;
+with Memory_Object_ABI;
 with Intel_GPU_Replies;
 with Startup;
 with CuBit.Desktop_Messages;
 with CuBit.Display_Protocol;
 with CuBit.Display_Planes;
 with CuBit.GPU_Plane_Protocol;
-with CuBit.Memory_Grants;
 with Intel_GPU_Cursor_Program;
 with Intel_GPU_Cursor_Surfaces;
 with Intel_GPU_Cursor_Plane;
@@ -194,15 +198,15 @@ package body Intel_GPU_Display_Executor is
    --  freeze 2026-10-12 had slot 13 already holding the GT frequency page).
    Present_Reply : Intel_GPU_Replies.Owed;
    Present_Reply_Owed : Boolean := False;
-   --  Map_Framebuffer word 1: a forwardable grant (UI-020).
+   --  Map_Framebuffer word 1: a forwardable CAP_MEMORY handle (UI-020).
    Map_Forwardable : constant Unsigned_64 := 1;
-   --  Each buffer's forwardable grant, from which display.svc derives the
-   --  compositor's loan.
-   type Lent_Grant is record
-      Live : Boolean := False;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
-   end record;
-   Lent : array (Flip.Index) of Lent_Grant;
+   package MO renames CuBit.Handles.Memory_Objects;
+   package MO_ABI renames Memory_Object_ABI;
+   use type MO_ABI.Outcome;
+   --  Each buffer's wrapped CAP_MEMORY object (ordinary and forwardable), plus cursor staging.
+   Scanout_Mem : array (Flip.Index) of MO.Memory := [others => MO.No_Memory];
+   Lent_Mem : array (Flip.Index) of MO.Memory := [others => MO.No_Memory];
+   Cursor_Mem : MO.Memory := MO.No_Memory;
    --  Presents answered before their flip latched (no reply could be kept).
    Unpaced_Presents : Natural := 0;
    Scanout_Status : Flip.Takeover_Result := Flip.Not_Configured;
@@ -1357,6 +1361,7 @@ package body Intel_GPU_Display_Executor is
 
    --  display.svc's kept catalog watch (DISP-009).
    Watch_Reply : Intel_GPU_Replies.Owed;
+   Watch_Waker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
    procedure Answer_Watch is
       Delivered : Unsigned_64;
       pragma Unreferenced (Delivered);
@@ -1364,6 +1369,9 @@ package body Intel_GPU_Display_Executor is
       if Intel_GPU_Replies.Held (Watch_Reply) then
          Delivered := Intel_GPU_Replies.Answer
            (Watch_Reply, CuBit.Desktop_Messages.From_Wire (OM.Encode_Watch (OD.GPU_Backend, Output_Revision)));
+      end if;
+      if CuBit.Handles.Notifications.Valid (Watch_Waker) then
+         Delivered := CuBit.Handles.Notifications.Wake (Watch_Waker);
       end if;
    end Answer_Watch;
 
@@ -1612,10 +1620,38 @@ package body Intel_GPU_Display_Executor is
          --  at once when the catalog moved past Known, else kept until a
          --  re-detection changes it (a newer watch replaces an older one).
          declare
+            package HIPC renames CuBit.Handles.IPC;
+            package N renames CuBit.Handles.Notifications;
             Known : constant OM.Revision_Decoding := OM.Decode_Watch (OD.GPU_Backend, Wire);
             Kept : Boolean;
          begin
-            if not Known.Valid then
+            if HIPC.Offers (Request) then
+               declare
+                  Taken : constant HIPC.Received_Handles := HIPC.Take_Offered (Sender, 1);
+                  Accepted : HIPC.Accepted_Waker;
+                  Ignore_Close : Boolean;
+                  Ignore_C : HIPC.Close_Result;
+                  pragma Unreferenced (Ignore_Close, Ignore_C);
+               begin
+                  if Taken.Count = 1 then
+                     Accepted := HIPC.Accept_Waker (HIPC.Carried_At (Taken, 1));
+                     if Accepted.OK then
+                        if N.Valid (Watch_Waker) then
+                           Ignore_Close := N.Close (Watch_Waker);
+                        end if;
+                        Watch_Waker := Accepted.Value;
+                     else
+                        Ignore_C := HIPC.Close (HIPC.Carried_At (Taken, 1));
+                     end if;
+                  end if;
+               end;
+               if not Known.Valid then
+                  Result := (Label => Request.tag.label, Length => 1,
+                             Words => [DP.Status_Code'Enum_Rep (DP.Bad_Object), 0, 0, 0], others => <>);
+               else
+                  Result := OM.Encode_Watch (OD.GPU_Backend, Output_Revision);
+               end if;
+            elsif not Known.Valid then
                Result := (Label => Request.tag.label, Length => 1,
                           Words => [DP.Status_Code'Enum_Rep (DP.Bad_Object), 0, 0, 0], others => <>);
             elsif Known.Value /= Output_Revision then
@@ -1715,46 +1751,64 @@ package body Intel_GPU_Display_Executor is
       elsif Request.tag.label = OP_GPU_Map_Framebuffer then
          declare
             Item : constant Unsigned_64 := Request.words (0);
-            Reference : CuBit.Memory_Grants.Grant_Reference;
             Granted : Boolean := False;
-            Revoked : Boolean;
-            --  Word 1: 1 asks for a forwardable grant (UI-020: display.svc
-            --  derives the compositor's loan of this buffer from it); 0 an
-            --  ordinary one. Either way the grant is the sender's.
+            --  Word 1: 1 asks for a forwardable CAP_MEMORY handle (UI-020: display.svc
+            --  forwards a copy to the compositor); 0 an ordinary one.
             Forwardable : constant Boolean := Request.words (1) = Map_Forwardable;
-            Pages : constant Natural := Natural ((Flip.Frame_Bytes + Page_Bytes - 1) / Page_Bytes);
+            Pages : constant Unsigned_64 := (Flip.Frame_Bytes + Page_Bytes - 1) / Page_Bytes;
+            Root : MO.Memory := MO.No_Memory;
+            Ignore_Rev : MO_ABI.Outcome;
+            Ignore_Close : Boolean;
+            pragma Unreferenced (Ignore_Rev, Ignore_Close);
          begin
             if Item <= Unsigned_64 (Flip.Index'Last) and then Request.tag.length = 4 and then
               Request.words (1) in 0 | Map_Forwardable and then Request.words (2 .. 3) = [0, 0]
             then
-               if Forwardable then
-                  --  One forwardable grant per buffer: a newer one (display
-                  --  restarted) ends the previous, and what was derived from it.
-                  if Lent (Flip.Index (Item)).Live then
-                     CuBit.Memory_Grants.Revoke (Lent (Flip.Index (Item)).Reference, Revoked);
-                     Lent (Flip.Index (Item)).Live := False;
+               declare
+                  Idx : constant Flip.Index := Flip.Index (Item);
+               begin
+                  if Forwardable then
+                     if MO.Valid (Lent_Mem (Idx)) then
+                        Ignore_Rev := MO.Revoke (Lent_Mem (Idx));
+                        Ignore_Close := MO.Close (Lent_Mem (Idx));
+                        Lent_Mem (Idx) := MO.No_Memory;
+                     end if;
+                     if MO.Wrap_Owned
+                       (MO.Own_Process,
+                        To_Address (Integer_Address (Flip.CPU_Of (Idx))),
+                        Pages, Writable => True, Item => Lent_Mem (Idx), Grant => True) = MO_ABI.Done
+                     then
+                        Root := Lent_Mem (Idx);
+                        Granted := True;
+                     end if;
+                  else
+                     if not MO.Valid (Scanout_Mem (Idx)) then
+                        if MO.Wrap_Owned
+                          (MO.Own_Process,
+                           To_Address (Integer_Address (Flip.CPU_Of (Idx))),
+                           Pages, Writable => True, Item => Scanout_Mem (Idx), Grant => True) /= MO_ABI.Done
+                        then
+                           Scanout_Mem (Idx) := MO.No_Memory;
+                        end if;
+                     end if;
+                     if MO.Valid (Scanout_Mem (Idx)) then
+                        Root := Scanout_Mem (Idx);
+                        Granted := True;
+                     end if;
                   end if;
-                  CuBit.Memory_Grants.Create_Forwardable_For_Process
-                    (grantee => Sender,
-                     localAddr => To_Address (Integer_Address (Flip.CPU_Of (Flip.Index (Item)))),
-                     numPages => Pages, readWrite => True, reference => Reference, success => Granted);
-                  if Granted then
-                     Lent (Flip.Index (Item)) := (True, Reference);
-                  end if;
-               else
-                  CuBit.Memory_Grants.Create_For_Process
-                    (grantee => Sender,
-                     localAddr => To_Address (Integer_Address (Flip.CPU_Of (Flip.Index (Item)))),
-                     numPages => Pages, readWrite => True, reference => Reference, success => Granted);
-               end if;
+               end;
             end if;
             if Granted then
                Reply_Message.tag := (label => OP_GPU_Map_Framebuffer, length => 4,
                                      protocol => 0, ipc => <>, reserved => 0);
                Reply_Message.words :=
-                 [Reference.slot, Reference.generation, W + H * Half_Word,
-                  Unsigned_64 (Flip.Pitch)];
-               Delivered := Intel_GPU_Replies.Respond (Sender, Reply_Message);
+                 [Item + 1, 0, W + H * Half_Word, Unsigned_64 (Flip.Pitch)];
+               Delivered := Intel_GPU_Replies.Respond_With_Derivation
+                 (Sender, Reply_Message,
+                  MO.Copy (Root,
+                           (if Forwardable
+                            then (Read => True, Write => True, Grant => True, others => False)
+                            else CuBit.Handles.Read_Write)));
             else
                Answer (GPU_Error_Bad_State);
             end if;
@@ -1982,20 +2036,31 @@ package body Intel_GPU_Display_Executor is
       elsif Request.tag.label = GP.Code (GP.Map_Plane) then
          declare
             D : constant GP.Plane_Decoding := GP.Decode_Plane (GP.Map_Plane, Wire);
-            Reference : CuBit.Memory_Grants.Grant_Reference;
             Granted : Boolean := False;
          begin
             if D.Valid and then D.Value = Cursor_Plane_Number and then Cursor.Ready and then
               Cursor_Staging.Ready
             then
-               CuBit.Memory_Grants.Create_For_Process
-                 (grantee => Sender,
-                  localAddr => To_Address (Integer_Address (Cursor_Staging.CPU_Address)),
-                  numPages => Staging_Bytes / Page_Bytes, readWrite => True,
-                  reference => Reference, success => Granted);
+               if not MO.Valid (Cursor_Mem) then
+                  if MO.Wrap_Owned
+                    (MO.Own_Process,
+                     To_Address (Integer_Address (Cursor_Staging.CPU_Address)),
+                     Unsigned_64 (Staging_Bytes / Page_Bytes),
+                     Writable => True, Item => Cursor_Mem, Grant => True) /= MO_ABI.Done
+                  then
+                     Cursor_Mem := MO.No_Memory;
+                  end if;
+               end if;
+               Granted := MO.Valid (Cursor_Mem);
             end if;
-            Result := (if Granted then GP.Encode (GP.Buffer'(Reference, CS.Edge, CS.Edge))
-                       else Status (GP.Map_Plane, GP.Bad_State));
+            if Granted then
+               Result := GP.Encode (GP.Buffer'(CS.Edge, CS.Edge));
+               Delivered := Intel_GPU_Replies.Respond_With_Derivation
+                 (Sender, CuBit.Desktop_Messages.From_Wire (Result),
+                  MO.Copy (Cursor_Mem, CuBit.Handles.Read_Write));
+               return;
+            end if;
+            Result := Status (GP.Map_Plane, GP.Bad_State);
          end;
       elsif Request.tag.label = GP.Code (GP.Show_Plane) then
          declare

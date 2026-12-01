@@ -4,5 +4,7 @@
 (Executable_Manifest
   identity => "com.cubit.acpi-metrics-check"
   version => "0.1.0"
+  optional => ["logstore"]
   requests => [
+    (service "logstore" "logstore")
     (service "acpi" "acpi")])

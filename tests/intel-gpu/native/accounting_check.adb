@@ -1,3 +1,4 @@
+with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System;
@@ -56,7 +57,7 @@ procedure Accounting_Check is
    begin
       if not Value then
          debugPrint ("TEST: FAIL native accounting adapter: " & Detail & ASCII.LF);
-         Ignore := syscall (SYSCALL_EXIT); loop null; end loop;
+         CuBit.Process_Calls.Exit_Process;
       end if;
    end Check;
    function Allocate (CPU : Unsigned_64) return Unsigned_64 is
@@ -78,6 +79,9 @@ procedure Accounting_Check is
    View : R.Extent_View;
    Deadline : Unsigned_64;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (1);
    if Is_Child then
       declare
          Limit, Charged : aliased Unsigned_64 := 999;
@@ -100,7 +104,7 @@ begin
             Check (Msg.tag.label = Offer_Label and then IPC.Offers (Msg), "session offer");
             declare
                Taken : constant IPC.Accepted_Endpoint :=
-                 IPC.Accept_Endpoint (IPC.Accept_Offered (From));
+                 IPC.Accept_Endpoint (IPC.Carried_At (IPC.Take_Offered (From, 1), 1));
             begin
                Check (Taken.OK, "session accepted");
                Sessions (Item) := Taken.Value;
@@ -129,7 +133,7 @@ begin
                            protocol => 0, ipc => <>, reserved => 0), "done reply");
          debugPrint ("TEST: PASS native accounting adapter child transport completed (NO GPU)" & ASCII.LF);
       end;
-      Ignore := syscall (SYSCALL_EXIT); loop null; end loop;
+      CuBit.Process_Calls.Exit_Process;
    end if;
    debugPrint ("native accounting adapter: production client and handler, separate processes (NO GPU)" & ASCII.LF);
    B.Configure_Client_Budgets (Object, 12288, OK); Check (OK, "budget");
@@ -140,7 +144,7 @@ begin
    declare
       Result : constant CuBit.Handles.Control.Spawn_Result :=
         CuBit.Handles.Control.Spawn
-          (Roots.Process_Root, ELF, ELF_Size, 5, "accounting-child",
+          (Roots.Process_Root, ELF, ELF_Size, "accounting-child",
            CuBit.Process_IDs.No_Process, (Kind => CuBit.Startup_Tables.Standard_Limit));
    begin
       Check (Result.Spawned, "spawn");
@@ -150,10 +154,10 @@ begin
       for Item in Session loop
          Msg := NULL_MESSAGE;
          Msg.tag := (label => Offer_Label, length => 0, protocol => 0, ipc => <>, reserved => 0);
-         Msg.tag := IPC.Call_Offering
+         Msg.tag := IPC.Call_With
            (Result.Value.Mailbox, Msg, Wait_Forever,
-            CuBit.Handles.Badged (Roots.Self_Grantable, CuBit.Handles.Read_Write,
-                                  Session_Badge (Item)));
+            (1 => IPC.Copied (CuBit.Handles.Badged (Roots.Self_Grantable, CuBit.Handles.Read_Write,
+                                  Session_Badge (Item)))), 0).Tag;
          Check (Msg.tag.label = Offer_Label, "endpoint offered");
       end loop;
    end;

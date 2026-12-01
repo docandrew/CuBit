@@ -13,7 +13,7 @@ with CuBit.Net_Link;
 with Desktop_Deskbar_Style;
 with CuBit.UI_Metrics;
 with Desktop_Icons;
-with Desktop_Icon_Pixels;
+with Desktop_Canvas_Icons;
 with Desktop_Load_Bars;
 with Desktop_Net_Address;
 with Desktop_Network_Glyphs;
@@ -126,6 +126,15 @@ package body Desktop_Status_Panel is
       return T;
    end To_Short;
 
+   function To_Row (S : String) return Row_Text is
+      T : Row_Text;
+      N : constant Natural := Natural'Min (S'Length, T.Data'Length);
+   begin
+      T.Data (1 .. N) := S (S'First .. S'First + N - 1);
+      T.Length := N;
+      return T;
+   end To_Row;
+
    ---------------------------------------------------------------------------
    --  Layout
    ---------------------------------------------------------------------------
@@ -150,10 +159,11 @@ package body Desktop_Status_Panel is
       Drawn := Replacement_Drawn;
    end Replacement_Switch;
 
-   function Height (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown : Boolean)
+   function Height (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown, Power_Shown : Boolean)
      return Natural is
      (DBS.Panel_Stripe + DBS.Panel_Header + 2 * DBS.Panel_Section + 2 * DBS.Panel_Row
       + (if Remote_Shown then DBS.Panel_Section + Remote_Rows * DBS.Panel_Row else 0)
+      + (if Power_Shown then DBS.Panel_Section + DBS.Panel_Row else 0)
       + (if System_Shown then DBS.Panel_Section + 2 * DBS.Panel_Row else 0)
       + Net_Height (Net)
       + (if Note_Rows = 0 then DBS.Panel_Row else Note_Rows * DBS.Panel_Note_Row)
@@ -180,36 +190,8 @@ package body Desktop_Status_Panel is
    --  Drawing helpers on the toolkit's primitives
    ---------------------------------------------------------------------------
    --  An icon of the icon store, over Bg.
-   procedure Draw_Icon (C : Canvas; Id : Desktop_Icons.Icon_ID; X, Y : Natural; Bg : Color) is
-      Edge : Desktop_Icons.Edge_Index := Desktop_Icons.Edge_Index'First;
-   begin
-      for E in Desktop_Icons.Edge_Index loop
-         if Desktop_Icons.Edges (E) = Desktop_Icons.ICON_SIZE then
-            Edge := E;
-         end if;
-      end loop;
-      declare
-         Item : constant Desktop_Icon_Pixels.Asset := (Desktop_Icon_Pixels.Application, Id, Edge);
-         Size : constant Positive := Desktop_Icons.Edges (Edge);
-      begin
-         for YY in 0 .. Size - 1 loop
-            for XX in 0 .. Size - 1 loop
-               declare
-                  P : constant Unsigned_32 := Desktop_Icon_Pixels.Pixel (Item, XX, YY);
-                  A : constant Unsigned_32 := Shift_Right (P, 24);
-                  function Mix (Shift : Natural) return Unsigned_32 is
-                    ((((Shift_Right (P, Shift) and 16#FF#) * A
-                       + (Shift_Right (Bg, Shift) and 16#FF#) * (255 - A)) / 255) and 16#FF#);
-               begin
-                  if A /= 0 then
-                     Set_Pixel (C, X + XX, Y + YY,
-                                Shift_Left (Mix (16), 16) or Shift_Left (Mix (8), 8) or Mix (0));
-                  end if;
-               end;
-            end loop;
-         end loop;
-      end;
-   end Draw_Icon;
+   procedure Draw_Icon (C : Canvas; Id : Desktop_Icons.Icon_ID; X, Y : Natural; Bg : Color)
+     renames Desktop_Canvas_Icons.Draw;
 
    package NG renames Desktop_Network_Glyphs;
    Glyph_Size : constant := Desktop_Icons.ICON_SIZE;
@@ -317,7 +299,7 @@ package body Desktop_Status_Panel is
       Join : DNM.Join_State; Editor : DAE.Editor; Acts : in out Action_List)
    is
       Colors : constant Theme := Current_Theme;
-      Rows : constant Natural := Height (Net, V.Note_Rows, V.System_Shown, V.Remote_Shown);
+      Rows : constant Natural := Height (Net, V.Note_Rows, V.System_Shown, V.Remote_Shown, V.Power_Shown);
       OK : Boolean;
       C : Canvas;
       Full : Rect;
@@ -459,6 +441,21 @@ package body Desktop_Status_Panel is
          end;
          Y := Y + DBS.Panel_Row;
       end Remote_Section;
+
+      ------------------------------------------------------------------
+      --  The Power section (PWR-004): the battery's charge, state and
+      --  runtime, in words (Desktop_Power_Text), never colour alone.
+      ------------------------------------------------------------------
+      procedure Power_Section is
+         R : Rect;
+      begin
+         Section (C, Row_Rect (DBS.Panel_Section), "Power", Colors);
+         Y := Y + DBS.Panel_Section;
+         R := Row_Rect (DBS.Panel_Row);
+         Draw_UI_Text_Transparent (C, Pad, Text_Y (R), "Battery", Colors.text);
+         Draw_UI_Text_Transparent (C, Pad + Label_W, Text_Y (R), Image (V.Power_Row), Colors.text);
+         Y := Y + DBS.Panel_Row;
+      end Power_Section;
 
       ------------------------------------------------------------------
       --  The System section: a bar per CPU (busy since the last reading)
@@ -840,6 +837,9 @@ package body Desktop_Status_Panel is
          Remote_Section;
       end if;
       Quick_Settings;
+      if V.Power_Shown then
+         Power_Section;
+      end if;
       if V.System_Shown then
          System_Section;
       end if;
@@ -876,19 +876,10 @@ package body Desktop_Status_Panel is
    ---------------------------------------------------------------------------
    --  Keys
    ---------------------------------------------------------------------------
-   KEY_ESCAPE    : constant Unsigned_8 := 16#01#;
-   KEY_BACKSPACE : constant Unsigned_8 := 16#0E#;
-   KEY_TAB       : constant Unsigned_8 := 16#0F#;
-   KEY_ENTER     : constant Unsigned_8 := 16#1C#;
-   KEY_SPACE     : constant Unsigned_8 := 16#39#;
-   KEY_UP        : constant Unsigned_8 := 16#48#;
-   KEY_LEFT      : constant Unsigned_8 := 16#4B#;
-   KEY_RIGHT     : constant Unsigned_8 := 16#4D#;
-   KEY_DOWN      : constant Unsigned_8 := 16#50#;
-   KEY_DELETE    : constant Unsigned_8 := 16#53#;
-
-   procedure Key (Code : Unsigned_8; Ch : Character; Shift : Boolean;
+   procedure Key (Pressed : CuBit.Keys.Key; Ch : Character; Shift : Boolean;
                   Acts : in out Action_List; Handled : out Boolean) is
+      package UIK renames CuBit.Keys;
+      use type UIK.Key;
       Focused : constant Controls.Control_ID := Keys.Focused;
       Changed : Boolean := False;
 
@@ -908,34 +899,34 @@ package body Desktop_Status_Panel is
       In_Field : constant Boolean := Field_Of (Focused, F);
    begin
       Handled := True;
-      if Code = KEY_TAB or else Code = KEY_DOWN or else Code = KEY_UP then
-         Focus.Move (Keys, Forward => (Code = KEY_DOWN or else (Code = KEY_TAB and then not Shift)));
+      if Pressed in UIK.Tab | UIK.Down | UIK.Up then
+         Focus.Move (Keys, Forward => (Pressed = UIK.Down or else (Pressed = UIK.Tab and then not Shift)));
       elsif Focused = ID_Passphrase then
-         if Code = KEY_ESCAPE then
+         if Pressed = UIK.Escape then
             Add (Acts, (Kind => Cancel_Passphrase, others => <>));
-         elsif Code = KEY_ENTER then
+         elsif Pressed in UIK.Enter | UIK.Keypad_Enter then
             Add (Acts, (Kind => Enter_Passphrase, others => <>));
-         elsif Code = KEY_BACKSPACE then
+         elsif Pressed = UIK.Backspace then
             Editor.Backspace (Secret, Changed);
-         elsif Code = KEY_LEFT then
+         elsif Pressed = UIK.Left then
             Editor.Move (Secret, Editor.Move_Left);
-         elsif Code = KEY_RIGHT then
+         elsif Pressed = UIK.Right then
             Editor.Move (Secret, Editor.Move_Right);
          elsif Ch in ' ' .. '~' then
             Editor.Insert (Secret, [Ch], Changed);
          end if;
       elsif In_Field then
-         if Code = KEY_ESCAPE then
+         if Pressed = UIK.Escape then
             Add (Acts, (Kind => Close_Editor, others => <>));
-         elsif Code = KEY_ENTER then
+         elsif Pressed in UIK.Enter | UIK.Keypad_Enter then
             Add (Acts, (Kind => Apply, others => <>));
-         elsif Code = KEY_LEFT then
+         elsif Pressed = UIK.Left then
             Editor.Move (Fields (F), Editor.Move_Left);
-         elsif Code = KEY_RIGHT then
+         elsif Pressed = UIK.Right then
             Editor.Move (Fields (F), Editor.Move_Right);
          elsif not Fields_Editable (F) then
             null;
-         elsif Code = KEY_BACKSPACE then
+         elsif Pressed = UIK.Backspace then
             Editor.Backspace (Fields (F), Changed);
          elsif DAE.Accepts (Ch) and then Editor.Length (Fields (F)) < DNA.Maximum_Field then
             Editor.Insert (Fields (F), [Ch], Changed);
@@ -943,17 +934,17 @@ package body Desktop_Status_Panel is
          if Changed then
             Add (Acts, (Kind => Field_Edited, Field => F, others => <>));
          end if;
-      elsif Code = KEY_ESCAPE then
+      elsif Pressed = UIK.Escape then
          if Focused in ID_Method | ID_Apply | ID_Revert then
             Add (Acts, (Kind => Close_Editor, others => <>));
          else
             Handled := False;
          end if;
-      elsif Code in KEY_ENTER | KEY_SPACE then
+      elsif Pressed in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
          Pending_Activate := Focused;
-      elsif Code = KEY_LEFT or else Code = KEY_RIGHT then
-         Pending_Step := (if Code = KEY_LEFT then -1 else 1);
-      elsif Code = KEY_DELETE and then Focused > ID_Row_Base and then Focused <= ID_Row_Base + DNR.Maximum_Rows then
+      elsif Pressed in UIK.Left | UIK.Right then
+         Pending_Step := (if Pressed = UIK.Left then -1 else 1);
+      elsif Pressed = UIK.Delete and then Focused > ID_Row_Base and then Focused <= ID_Row_Base + DNR.Maximum_Rows then
          --  Delete on a network row forgets it (its Forget button's ID).
          Pending_Activate := Focused - ID_Row_Base + ID_Forget_Base;
          Focus.Set (Keys, Pending_Activate);

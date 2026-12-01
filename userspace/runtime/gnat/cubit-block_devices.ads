@@ -8,7 +8,7 @@ with CuBit.Handles;
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with System;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Messages;
 
 package CuBit.Block_Devices is
@@ -147,7 +147,7 @@ package CuBit.Block_Devices is
       endpoint     : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
       --  The volume the session's endpoint serves (0: the device's own).
       volumeKey    : Unsigned_64 := 0;
-      grant        : CuBit.Memory_Grants.Grant_Reference;
+      loan         : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       grantBuffer  : System.Address := System.Null_Address;
       grantBytes   : Unsigned_32 := 0;
       --  The volume's window on the device: its first block (a GPT

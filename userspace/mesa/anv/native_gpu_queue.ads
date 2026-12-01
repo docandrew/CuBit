@@ -121,16 +121,13 @@ package Native_GPU_Queue is
    type Wake_Arm is (Armed, Idle, Unavailable) with Convention => C;
    for Wake_Arm use (Armed => 0, Idle => 1, Unavailable => 2);
 
-   --  Armed: a completion with Token (fresh, above every token used
-   --  before) will arrive once the last job submitted on the render context
-   --  completes. Idle: it has completed already (nothing to wait for).
-   --  Unavailable: no single open queue, the session failed, a wake is
-   --  armed or held already, or the kernel refused the request.
-   function Arm_Idle_Wake (Token : Unsigned_64) return Wake_Arm
+   --  Armed: the driver's notification wake is armed for the last job
+   --  submitted on the render context. Idle: completed already.
+   function Arm_Idle_Wake return Wake_Arm
      with Export, Convention => C, External_Name => "cubit_gpu_wake_arm";
-   --  A completion-queue entry (a CuBit.Messages.CompletionEntry): 1 when
-   --  it answered the armed wake (consumed, the wake is disarmed), else 0.
-   function Collect_Wake (Receipt : System.Address) return Unsigned_32
+   --  Check whether the armed wake's target has completed (or failed): 1 when
+   --  disarmed, else 0.
+   function Collect_Wake return Unsigned_32
      with Export, Convention => C, External_Name => "cubit_gpu_wake_collect";
 
    --  An input hint for the driver's waitboost (OP_GPU_BOOST, one way, no

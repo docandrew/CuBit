@@ -6,7 +6,6 @@
 -- port I/O, process management, system configuration.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
-with Kernel_Object_Calls;
 with Ada.Unchecked_Conversion;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -14,7 +13,6 @@ with System.Storage_Elements; use System.Storage_Elements;
 with acpi;
 with Platform_Power_Port_Guard;
 with Boot_Timeline;
-with Boot_Timeline_Layout;
 with Capabilities;
 with Config;
 with Cpu_Times_Page;
@@ -32,33 +30,28 @@ with Process_Stops;
 with Device_Vector_ABI;
 with Capabilities.Operations;
 with Capability_ABI;
-with Capability_Install;
+with Capability_Derivation;
 with Process_Capabilities;
 with IPC_Labels;
-with Kernel_Controls;
 with Interrupt_Lines;
 with Interrupt_Line_ABI;
-with PerCpuData;
-with PerCPUData;
 with Process;
-with Process_Frames;
-with Kernel_Window;
 with Memory_Accounting;
-with Process.IPC;
+with Process.Created_Endpoints;
+with Process.Memory_Objects;
+with Process.Object_Closes;
+with Process.Reports;
 with Process.User_Memory;
 with Process_Launch;
 with Process_Identities;
-with User_Buffer_Copy;
 with Spinlocks;
 with Process_Lifetime;
 with Boot_Output;
 with Publication_Pages;
-with Service_Registry;
 with System_Publications;
 with TextIO; use TextIO;
 with Time;
 with Util;
-with Virtmem;
 with x86;
 
 use type Process.MessageTag;
@@ -75,8 +68,6 @@ package body Syscall.Admin is
     -- Not accepted now, but may be later (the caller keeps its request).
     retbusy : constant Unsigned_64 := toErr (-2);
 
-    function tagToU64 is new Ada.Unchecked_Conversion
-        (Process.MessageTag, Unsigned_64);
     function u64ToTag is new Ada.Unchecked_Conversion
         (Unsigned_64, Process.MessageTag);
 
@@ -96,10 +87,10 @@ package body Syscall.Admin is
     is
         found : Process_Capabilities.Found;
     begin
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
         found := Process_Capabilities.Find
           (Process.proctab(callerPID).caps, handle, kind, rights);
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
         return found;
     end findOwn;
 
@@ -110,9 +101,9 @@ package body Syscall.Admin is
     is
         found : Process_Capabilities.Found;
     begin
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
         found := Process_Capabilities.Find_Any (Process.proctab(callerPID).caps, handle);
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
         return (if found.OK then found.Cap else Capabilities.NULL_CAPABILITY);
     end ownCap;
 
@@ -132,115 +123,199 @@ package body Syscall.Admin is
          and then role - cap.object.ref < cap.object.param);
 
     ---------------------------------------------------------------------------
-    -- holdsProcessAuthority
+    -- Process authority
     -- The caller's handle names a CAP_PROCESS with Right over targetPID: one
     -- naming that process (in its current incarnation), or the wildcard
     -- (ref = 0, the device manager's boot root and procmgr's copy of it).
+    --
+    -- The lookup (processAuthority) takes the caller's mailbox lock, so a
+    -- handler that locks the target's mailbox looks the caller's authority
+    -- up first and checks it against the target (coversProcess) under the
+    -- target's lock, where the target's generation cannot change. Looked up
+    -- under the target's lock, it would take a second mailbox lock out of
+    -- order: the caller's own again when it names itself (the spinlock
+    -- refuses the re-entry and the kernel halts), or a deadlock when two
+    -- processes name each other (IDIOT-001;
+    -- tests/mailbox-locks/check_own_lookups.py).
     ---------------------------------------------------------------------------
+    function processAuthority (callerPID : Process.ProcessID;
+                               handle    : Unsigned_64;
+                               right     : Capabilities.CapabilityRight)
+                               return Process_Capabilities.Found is
+      (findOwn (callerPID, handle, Capabilities.CAP_PROCESS, onlyRight (right)));
+
+    function coversProcess (authority : Process_Capabilities.Found;
+                            targetPID : Process.ProcessID) return Boolean is
+      (authority.OK and then
+       (authority.Cap.object.ref = 0 or else
+        (authority.Cap.object.ref = Unsigned_64 (targetPID) and then
+         authority.Cap.gen = Process.generationOf (targetPID))));
+
     function holdsProcessAuthority (callerPID : Process.ProcessID;
                                     handle    : Unsigned_64;
                                     targetPID : Process.ProcessID;
                                     right     : Capabilities.CapabilityRight)
-                                    return Boolean
-    is
-        found : constant Process_Capabilities.Found :=
-          findOwn (callerPID, handle, Capabilities.CAP_PROCESS, onlyRight (right));
-    begin
-        return found.OK and then
-          (found.Cap.object.ref = 0 or else
-           (found.Cap.object.ref = Unsigned_64 (targetPID) and then
-            found.Cap.gen = Process.generationOf (targetPID)));
-    end holdsProcessAuthority;
+                                    return Boolean is
+      (coversProcess (processAuthority (callerPID, handle, right), targetPID));
 
 
     ---------------------------------------------------------------------------
-    -- handleRegisterDriver
+    -- callRoleAuthority (CAP_NOTIFICATION Calls: publish facts, map logstore
+    -- diagnostics, publish role identity)
     ---------------------------------------------------------------------------
-    procedure handleRegisterDriver (callerPID : Process.ProcessID;
-                                    arg0, arg1 : Unsigned_64;
-                                    retval    : out Unsigned_64) with
+    procedure callRoleAuthority (callerPID : Process.ProcessID;
+                                 handle    : Unsigned_64;
+                                 authority : Capabilities.Capability;
+                                 request   : Process.Message;
+                                 reply     : out Process.Message;
+                                 handled   : out Boolean) with
         SPARK_Mode => Off
     is
-        hasCap : Boolean := False;
+        package SP renames System_Publications;
+
+        procedure answer (w0 : Unsigned_64) is
+        begin
+            reply :=
+              (tag          => (label => request.tag.label, length => 1, protocol => 0,
+                                ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
+               authorityTag => 0,
+               words        => [w0, 0, 0, 0]);
+        end answer;
     begin
-        retval := reterr;
+        reply := Process.NULL_MESSAGE;
+        handled := False;
 
-        if arg0 > Service_Registry.DriverID'Last then
-            return;
-        end if;
+        case request.tag.label is
+            when SP.Publish_Label =>
+                handled := True;
+                declare
+                    val  : constant Unsigned_64 := request.words (0);
+                    word : constant Unsigned_64 := request.words (1);
+                begin
+                    if not authority.rights (Capabilities.RIGHT_WRITE) then
+                        answer (1);
+                        return;
+                    end if;
+                    if val = SP.Published_Value'Enum_Rep (SP.Wall_Clock_Offset) then
+                        if not coversRole (authority, Unsigned_64 (SP.Role_Clock)) then
+                            println ("PUBLISH: denied, authority does not cover clock role");
+                            answer (1);
+                            return;
+                        end if;
+                        Publication_Pages.Set_Wall_Clock (word);
+                        answer (0);
+                    elsif val = SP.Published_Value'Enum_Rep (SP.Boot_Display_Native) then
+                        if not coversRole (authority, Unsigned_64 (SP.Role_Devmgr)) then
+                            println ("PUBLISH: denied, authority does not cover devmgr role");
+                            answer (1);
+                            return;
+                        elsif word > 1 then
+                            answer (1);
+                            return;
+                        end if;
+                        if word = 1 then
+                            Boot_Output.Retire;
+                        end if;
+                        Publication_Pages.Set_Boot_Display_Native (word = 1);
+                        answer (0);
+                    else
+                        println ("PUBLISH: unknown value");
+                        answer (1);
+                    end if;
+                end;
 
-        -- Kernel-mode threads are exempt; others name a notification
-        -- capability (RIGHT_WRITE) covering the role (arg1).
-        if Process.threadOf (callerPID).mode = Process.KERNEL then
-            hasCap := True;
-        else
-            declare
-                found : constant Process_Capabilities.Found :=
-                  findOwn (callerPID, arg1, Capabilities.CAP_NOTIFICATION,
-                           onlyRight (Capabilities.RIGHT_WRITE));
-            begin
-                hasCap := found.OK and then coversRole (found.Cap, arg0);
-            end;
-        end if;
+            when SP.Map_Logstore_Label =>
+                handled := True;
+                declare
+                    bound  : Process_Capabilities.Found;
+                    mapped : Boolean;
+                begin
+                    -- Bind the handle in the lookup's critical section so it
+                    -- never moves on to a second logstore.
+                    Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
+                    Process_Capabilities.Bind
+                      (Process.proctab (callerPID).caps, handle,
+                       Capabilities.CAP_NOTIFICATION,
+                       onlyRight (Capabilities.RIGHT_WRITE), bound);
+                    Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
+                    if not bound.OK
+                      or else not coversRole (bound.Cap, Unsigned_64 (SP.Role_Logstore))
+                    then
+                        answer (1);
+                        return;
+                    end if;
+                    Device_Memory_Diagnostics.Map_Into (callerPID, mapped);
+                    if not mapped then
+                        println ("MAP_LOGSTORE: refused, diagnostics page unmapped");
+                        answer (1);
+                        return;
+                    end if;
+                    Kernel_Log_Mapping.Map_Into (callerPID, mapped);
+                    if not mapped then
+                        println ("MAP_LOGSTORE: refused, kernel log unmapped");
+                        answer (1);
+                        return;
+                    end if;
+                    answer (0);
+                end;
 
-        if not hasCap then
-            Process.IPC.notifySupervisor (
-                callerPID,
-                IPC_Labels.EVENT_CAP_FAULT,
-                Unsigned_64 (SyscallNumber'Enum_Rep (
-                    SYSCALL_REGISTER_DRIVER)),
-                arg0, 0);
-            return;
-        end if;
+            when SP.Publish_Role_Label =>
+                handled := True;
+                declare
+                    role  : constant Unsigned_64 := request.words (0);
+                    bound : Process_Capabilities.Found;
+                    ident : Unsigned_64;
+                begin
+                    if role > Unsigned_64 (SP.Maximum_Role) then
+                        answer (reterr);
+                        return;
+                    end if;
+                    Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
+                    Process_Capabilities.Bind
+                      (Process.proctab (callerPID).caps, handle,
+                       Capabilities.CAP_NOTIFICATION,
+                       onlyRight (Capabilities.RIGHT_WRITE), bound);
+                    Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
+                    if not bound.OK or else not coversRole (bound.Cap, role) then
+                        answer (reterr);
+                        return;
+                    end if;
+                    ident := Process_Identities.To_Word (Process.identityOf (callerPID));
+                    Publication_Pages.Set_Registered (SP.Service_Role (role), ident);
+                    if SP.Service_Role (role) = SP.Role_Procmgr then
+                        Process.Reports.Set_Manager (callerPID);
+                    end if;
+                    Boot_Timeline.Note_Event (Natural (callerPID), Boot_Timeline.Registered);
+                    answer (ident);
+                end;
 
-        -- The log service turns the kernel's device-memory refusals into
-        -- records (Device_Memory_Publication); only it reads that page.
-        if arg0 = Service_Registry.DRIVER_LOGSTORE then
-            declare
-                mapped : Boolean;
-            begin
-                Device_Memory_Diagnostics.Map_Into (callerPID, mapped);
-                if not mapped then
-                    println ("REGISTER_DRIVER: logstore refused, diagnostics page unmapped");
-                    return;
-                end if;
-                -- And the kernel log ring, which it drains (LOG-004).
-                Kernel_Log_Mapping.Map_Into (callerPID, mapped);
-                if not mapped then
-                    println ("REGISTER_DRIVER: logstore refused, kernel log unmapped");
-                    return;
-                end if;
-            end;
-        end if;
-        Service_Registry.Register (pid => callerPID, driver => arg0);
-        -- The registrant's identity, not its slot (KERN-003).
-        retval := Process_Identities.To_Word (Process.identityOf (callerPID));
-        Boot_Timeline.Note_Event (Natural (callerPID), Boot_Timeline.Registered);
-    end handleRegisterDriver;
+            when others =>
+                null;
+        end case;
+    end callRoleAuthority;
 
     ---------------------------------------------------------------------------
-    -- handlePortIO
+    -- handlePortIO (CAP_IOPORT Call, S4b.1)
     ---------------------------------------------------------------------------
-    procedure handlePortIO (callerPID  : Process.ProcessID;
-                            syscallNum : SyscallNumber;
-                            arg0, arg1, arg2 : Unsigned_64;
-                            retval     : out Unsigned_64) with
+    procedure handlePortIO (callerPID : Process.ProcessID;
+                            cap       : Capabilities.Capability;
+                            opLabel   : Unsigned_32;
+                            arg0, arg1 : Unsigned_64;
+                            retval    : out Unsigned_64) with
         SPARK_Mode => Off
     is
         use type Capabilities.CapabilityType;
         capAllowed : Boolean;
-        -- arg2 names the CAP_IOPORT this access relies on.
-        held : Process_Capabilities.Found;
 
         procedure checkPortAccess (port, accessSize : Unsigned_64;
                                    forWrite : Boolean; allowed : out Boolean) is
         begin
-            allowed := held.OK and then held.Cap.capType = Capabilities.CAP_IOPORT
-              and then port >= held.Cap.object.ref
-              and then port - held.Cap.object.ref <= held.Cap.object.param
-              and then accessSize <= held.Cap.object.param - (port - held.Cap.object.ref)
-              and then (if forWrite then held.Cap.rights (Capabilities.RIGHT_WRITE)
-                        else held.Cap.rights (Capabilities.RIGHT_READ));
+            allowed := cap.capType = Capabilities.CAP_IOPORT
+              and then port >= cap.object.ref
+              and then port - cap.object.ref <= cap.object.param
+              and then accessSize <= cap.object.param - (port - cap.object.ref)
+              and then (if forWrite then cap.rights (Capabilities.RIGHT_WRITE)
+                        else cap.rights (Capabilities.RIGHT_READ));
         end checkPortAccess;
 
         procedure logDenied (port : Unsigned_64;
@@ -249,8 +324,8 @@ package body Syscall.Admin is
         begin
             print ("PORTIO: denied pid=");
             print (Unsigned_16 (callerPID));
-            print (" syscall=");
-            print (Unsigned_64 (SyscallNumber'Enum_Rep (syscallNum)));
+            print (" op=");
+            print (Unsigned_64 (opLabel));
             print (" port=");
             print (port and 16#FFFF#);
             print (" size=");
@@ -280,9 +355,8 @@ package body Syscall.Admin is
             return Refused;
         end powerRefused;
     begin
-        held := findOwn (callerPID, arg2, Capabilities.CAP_IOPORT, Capabilities.NO_RIGHTS);
-        case syscallNum is
-            when SYSCALL_INP8 =>
+        case opLabel is
+            when Capability_ABI.Port_In_8_Label =>
                 checkPortAccess (arg0 and 16#FFFF#, 1, False, capAllowed);
                 if not capAllowed then
                     logDenied (arg0, 1, False);
@@ -296,7 +370,7 @@ package body Syscall.Admin is
                     end;
                 end if;
 
-            when SYSCALL_OUTP8 =>
+            when Capability_ABI.Port_Out_8_Label =>
                 checkPortAccess (arg0 and 16#FFFF#, 1, True, capAllowed);
                 if not capAllowed then
                     logDenied (arg0, 1, True);
@@ -309,7 +383,7 @@ package body Syscall.Admin is
                     retval := 0;
                 end if;
 
-            when SYSCALL_INP16 =>
+            when Capability_ABI.Port_In_16_Label =>
                 checkPortAccess (arg0 and 16#FFFF#, 2, False, capAllowed);
                 if not capAllowed then
                     logDenied (arg0, 2, False);
@@ -323,7 +397,7 @@ package body Syscall.Admin is
                     end;
                 end if;
 
-            when SYSCALL_OUTP16 =>
+            when Capability_ABI.Port_Out_16_Label =>
                 checkPortAccess (arg0 and 16#FFFF#, 2, True, capAllowed);
                 if not capAllowed then
                     logDenied (arg0, 2, True);
@@ -336,7 +410,7 @@ package body Syscall.Admin is
                     retval := 0;
                 end if;
 
-            when SYSCALL_INP32 =>
+            when Capability_ABI.Port_In_32_Label =>
                 checkPortAccess (arg0 and 16#FFFF#, 4, False, capAllowed);
                 if not capAllowed then
                     logDenied (arg0, 4, False);
@@ -350,7 +424,7 @@ package body Syscall.Admin is
                     end;
                 end if;
 
-            when SYSCALL_OUTP32 =>
+            when Capability_ABI.Port_Out_32_Label =>
                 checkPortAccess (arg0 and 16#FFFF#, 4, True, capAllowed);
                 if not capAllowed then
                     logDenied (arg0, 4, True);
@@ -368,302 +442,84 @@ package body Syscall.Admin is
         end case;
     end handlePortIO;
 
-    ---------------------------------------------------------------------------
-    -- handleCapSend
-    ---------------------------------------------------------------------------
-    procedure handleCapSend (callerPID : Process.ProcessID;
-                             arg0, arg1, arg2, arg3,
-                             arg4, arg5, arg6 : Unsigned_64;
-                             retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-
-
-
-
-        sendMsg : constant Process.Message := (
-            tag      => u64ToTag (arg1),
-            authorityTag => 0,
-            words    => (arg2, arg3, arg4, arg5));
-        replyTag : Process.MessageTag;
-    begin
-        pragma Unreferenced (callerPID);
-        -- arg0: the endpoint handle. arg6: the deadline (absolute monotonic
-        -- ms; Unsigned_64'Last is for ever, as the caller chose:
-        -- docs/ipc-fastpath.md).
-        replyTag := Process.IPC.capSend (
-            handle  => arg0,
-            msg     => sendMsg,
-            deadlineMs => arg6);
-        Process.threadtab (PerCPUData.getCurrentThread).replyMsg :=
-            Process.NULL_MESSAGE;
-        retval := tagToU64 (replyTag);
-    end handleCapSend;
 
     ---------------------------------------------------------------------------
-    -- handleCapCall
+    -- inspectCap (CAP_PROCESS Call, E8)
     ---------------------------------------------------------------------------
-    procedure handleCapCall (callerPID  : Process.ProcessID;
-                             arg0, arg1, arg2 : Unsigned_64;
-                             retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        localMsg : Process.Message;
-        replyTag : Process.MessageTag;
-        ok       : Boolean;
-    begin
-        -- arg1 is a user pointer: read and written through
-        -- Process.User_Memory, never dereferenced; the reply's destination
-        -- is checked before the call is made.
-        if not Process.User_Memory.Message_Writable (callerPID, arg1) then
-            retval := reterr;
-            return;
-        end if;
-        Process.User_Memory.Read_Message (callerPID, arg1, localMsg, ok);
-        if not ok then
-            retval := reterr;
-            return;
-        end if;
-        -- arg2: the deadline (absolute monotonic ms; Unsigned_64'Last is
-        -- for ever, as the caller chose: docs/ipc-fastpath.md).
-        declare
-            Recording : constant Boolean := Boot_Timeline.Recording;
-            Started   : constant Unsigned_64 :=
-              (if Recording then Boot_Timeline.Now else 0);
-            -- The callee as the capability named it when the call began.
-            Named     : constant Process_Capabilities.Found :=
-              (if Recording
-               then findOwn (callerPID, arg0, Capabilities.CAP_ENDPOINT,
-                             Capabilities.NO_RIGHTS)
-               else (OK => False, Why => Capability_ABI.Invalid_Handle));
-            Callee    : constant Unsigned_64 :=
-              (if Named.OK then Named.Cap.object.ref else 0);
-            Target    : constant Unsigned_64 :=
-              (if Recording and then Callee in 1 .. Unsigned_64 (Process.ProctabRange'Last)
-               then Process_Identities.To_Word (Process.identityOf (Process.ProcessID (Callee)))
-               else Boot_Timeline_Layout.No_Identity);
-        begin
-            replyTag := Process.IPC.capCall
-              (handle => arg0, msg => localMsg, deadlineMs => arg2);
-            -- The endpoint path refuses every handle that is not a live
-            -- endpoint, with no effect. Only then is it resolved as a
-            -- kernel object (ABI-002): the endpoint fast path is unchanged.
-            if replyTag = Process.NULL_TAG then
-                declare
-                    Reply   : Process.Message;
-                    Outcome : Kernel_Object_Calls.Outcome;
-                    use type Kernel_Object_Calls.Outcome;
-                begin
-                    Kernel_Object_Calls.Call (callerPID, arg0, localMsg, Reply, Outcome);
-                    if Outcome = Kernel_Object_Calls.Answered then
-                        Process.User_Memory.Write_Message (callerPID, arg1, Reply, ok);
-                        retval := (if ok then tagToU64 (Reply.tag) else reterr);
-                        return;
-                    end if;
-                end;
-            end if;
-            if Recording then
-                Boot_Timeline.Note_Wait
-                  (Slot    => Natural (callerPID),
-                   Waiter  => Process_Identities.To_Word (Process.identityOf (callerPID)),
-                   Kind    => Boot_Timeline_Layout.Call,
-                   Label   => localMsg.tag.label,
-                   Target  => Target,
-                   Started => Started);
-            end if;
-        end;
-        Process.User_Memory.Write_Message
-          (callerPID, arg1, Process.threadtab (PerCPUData.getCurrentThread).replyMsg, ok);
-        Process.threadtab (PerCPUData.getCurrentThread).replyMsg := Process.NULL_MESSAGE;
-        retval := (if ok then tagToU64 (replyTag) else reterr);
-    end handleCapCall;
-
-    ---------------------------------------------------------------------------
-    -- handleCapCallOffering
-    ---------------------------------------------------------------------------
-    procedure handleCapCallOffering (callerPID : Process.ProcessID;
-                                     arg0, arg1, arg2, arg3 : Unsigned_64;
-                                     retval : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        localMsg   : Process.Message;
-        replyTag   : Process.MessageTag;
-        derivation : aliased Capability_ABI.Derivation := [others => 0];
-        source     : Process_Capabilities.Found;
-        offer      : Capability_Install.Outcome;
-        ok         : Boolean;
-    begin
-        retval := tagToU64 (Process.NULL_TAG);
-        if not Process.User_Memory.Message_Writable (callerPID, arg1) then
-            return;
-        end if;
-        Process.User_Memory.Read_Message (callerPID, arg1, localMsg, ok);
-        if not ok then
-            return;
-        end if;
-        Process.User_Memory.Copy
-          (callerPID, arg2, derivation'Address, Capability_ABI.Derivation_Bytes, ok);
-        if not ok or else not Capability_Install.Well_Formed (derivation) then
-            return;
-        end if;
-        -- The offer is a narrowed copy of the caller's own capability (it
-        -- must hold RIGHT_GRANT): nothing is created.
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
-        source := Process_Capabilities.Find_Any
-          (Process.proctab(callerPID).caps, derivation (Capability_ABI.Source));
-        if source.OK then
-            offer := Capability_Install.Derive
-              (source.Cap, Capability_Install.Decode (derivation));
-        end if;
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
-        if not source.OK or else not offer.Accepted then
-            return;
-        end if;
-        -- Device memory offered to the server is a claim on the platform
-        -- pool for it, recorded before it can take the offer (Platform_Pool).
-        declare
-            callee : constant Process_Capabilities.Found :=
-              findOwn (callerPID, arg0, Capabilities.CAP_ENDPOINT, Capabilities.NO_RIGHTS);
-        begin
-            -- No room for the claim: the call is not made (CAPACITY).
-            if callee.OK
-              and then callee.Cap.object.ref in 1 .. Unsigned_64 (Process.ProctabRange'Last)
-              and then Platform_Pool.Delegating
-                         (Process.ProcessID (callee.Cap.object.ref), offer.Copy)
-                       = Platform_Pool.Refused_Capacity
-            then
-                return;
-            end if;
-        end;
-        replyTag := Process.IPC.capCallOffering
-          (handle => arg0, msg => localMsg, deadlineMs => arg3, offer => offer.Copy);
-        Process.User_Memory.Write_Message
-          (callerPID, arg1, Process.threadtab (PerCPUData.getCurrentThread).replyMsg, ok);
-        Process.threadtab (PerCPUData.getCurrentThread).replyMsg := Process.NULL_MESSAGE;
-        retval := (if ok then tagToU64 (replyTag) else reterr);
-    end handleCapCallOffering;
-
-    ---------------------------------------------------------------------------
-    -- handleCapSubmit
-    ---------------------------------------------------------------------------
-    procedure handleCapSubmit (arg0, arg1, arg2, arg3,
-                               arg4, arg5, arg6 : Unsigned_64;
-                               retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-
-
-        submitMsg : constant Process.Message := (
-            tag      => u64ToTag (arg1),
-            authorityTag => 0,
-            words    => [arg2, arg3, arg4, arg5]);
-        ok : Boolean;
-    begin
-        ok := Process.IPC.capSubmit (
-            handle  => arg0,
-            msg     => submitMsg,
-            token   => arg6);
-        retval := (if ok then 1 else 0);
-    end handleCapSubmit;
-
-    ---------------------------------------------------------------------------
-    -- handleReplyWait
-    ---------------------------------------------------------------------------
-    procedure handleReplyWait (arg0, arg1 : Unsigned_64;
-                               retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        caller   : constant Process.ProcessID := PerCPUData.getCurrentPID;
-        from     : Process.ProcessID;
-        localMsg : Process.Message;
-        recvMsg  : Process.Message;
-        ok       : Boolean;
-    begin
-        -- arg1 is a user pointer (the reply, then the next request):
-        -- checked, never dereferenced.
-        if not Process.User_Memory.Message_Writable (caller, arg1) then
-            retval := reterr;
-            return;
-        end if;
-        Process.User_Memory.Read_Message (caller, arg1, localMsg, ok);
-        if not ok then
-            retval := reterr;
-            return;
-        end if;
-        Process.IPC.replyWait
-          (replyTo => Process.processOfIdentity (Process_Identities.From_Word (arg0)), replyMsg => localMsg,
-           from => from, msg => recvMsg);
-        Process.User_Memory.Write_Message (caller, arg1, recvMsg, ok);
-        retval := (if ok then Process_Identities.To_Word (Process.identityOf (from)) else reterr);
-    end handleReplyWait;
-
-    ---------------------------------------------------------------------------
-    -- handleInspectCap
-    ---------------------------------------------------------------------------
-    procedure handleInspectCap (callerPID  : Process.ProcessID;
-                                arg0, arg1 : Unsigned_64;
-                                retval     : out Unsigned_64) with
+    procedure inspectCap (callerPID       : Process.ProcessID;
+                          handle, outAddr : Unsigned_64;
+                          retval          : out Unsigned_64) with
         SPARK_Mode => Off
     is
         use type Capabilities.CapabilityType;
         found     : Process_Capabilities.Found;
         cap       : Capabilities.Capability;
-        -- arg1 is a user pointer: a Capability_ABI.Inspection, built here
+        -- outAddr is a user pointer: a Capability_ABI.Inspection, built here
         -- and copied out through Process.User_Memory.
         result    : aliased Capability_ABI.Inspection := [others => 0];
         copied    : Boolean;
     begin
-        -- arg0: a handle in the caller's own table. Another process's
+        -- handle: a handle in the caller's own table. Another process's
         -- entries are never read.
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
-        found := Process_Capabilities.Find_Any (Process.proctab(callerPID).caps, arg0);
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
+        found := Process_Capabilities.Find_Any (Process.proctab(callerPID).caps, handle);
+        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
         if not found.OK then
             retval := Capability_ABI.Refusal_Word (found.Why);
             return;
         end if;
         cap := found.Cap;
-        result :=
-          [Capability_ABI.Capability_Kind =>
-             Unsigned_64 (Capabilities.CapabilityType'Pos (cap.capType)),
-           Capability_ABI.Rights_Mask   => Capability_Install.Mask_Of (cap.rights),
-           Capability_ABI.Authority_Tag => cap.authorityTag,
-           -- Its process by identity (the slot and generation it was made
-           -- for), not the bare slot.
-           Capability_ABI.Object =>
-             (if cap.capType in Capabilities.CAP_ENDPOINT |
-                                Capabilities.CAP_PROCESS |
-                                Capabilities.CAP_CSPACE
-                 and then cap.object.ref /= 0
-                 and then cap.object.ref <= Unsigned_64 (Process.ProcessID'Last)
-              then Process_Identities.To_Word (Process_Identities.Encode
-                     (Process_Identities.Slot (cap.object.ref),
-                      Process_Identities.Generation (cap.gen)))
-              else cap.object.ref),
-           Capability_ABI.Parameter  => cap.object.param,
-           Capability_ABI.Generation => Unsigned_64 (cap.gen)];
+        declare
+            objWord : Unsigned_64 := cap.object.ref;
+        begin
+            if cap.capType = Capabilities.CAP_ENDPOINT
+              and then cap.object.ref /= 0
+            then
+                declare
+                    ownerPID : Process.ProcessID;
+                    ownerGen : Capabilities.Generation;
+                    live     : Boolean;
+                begin
+                    Process.Created_Endpoints.Resolve_Creator
+                      (cap.object.ref, cap.gen, ownerPID, ownerGen, live);
+                    if live then
+                        objWord := Process_Identities.To_Word
+                          (Process_Identities.Encode
+                             (Process_Identities.Slot (ownerPID),
+                              Process_Identities.Generation (ownerGen)));
+                    end if;
+                end;
+            elsif cap.capType = Capabilities.CAP_PROCESS
+              and then cap.object.ref /= 0
+              and then cap.object.ref <= Unsigned_64 (Process.ProcessID'Last)
+            then
+                objWord := Process_Identities.To_Word (Process_Identities.Encode
+                  (Process_Identities.Slot (cap.object.ref),
+                   Process_Identities.Generation (cap.gen)));
+            end if;
+            result :=
+              [Capability_ABI.Capability_Kind =>
+                 Unsigned_64 (Capabilities.CapabilityType'Pos (cap.capType)),
+               Capability_ABI.Rights_Mask   => Capability_Derivation.Mask_Of (cap.rights),
+               Capability_ABI.Authority_Tag => cap.authorityTag,
+               -- Its process by identity (the slot and generation it was made
+               -- for), not the bare slot.
+               Capability_ABI.Object        => objWord,
+               Capability_ABI.Parameter     => cap.object.param,
+               Capability_ABI.Generation    => Unsigned_64 (cap.gen)];
+        end;
         Process.User_Memory.Copy_To_User
-          (callerPID, arg1, result'Address, result'Size / 8, copied);
+          (callerPID, outAddr, result'Address, result'Size / 8, copied);
         -- 0 on success, like CLOSE_HANDLE: every nonzero word is a refusal
         -- code (1 is Invalid_Handle), so success can never look like one.
         retval := (if copied then 0
                    else Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument));
-    end handleInspectCap;
+    end inspectCap;
 
     ---------------------------------------------------------------------------
-    -- handleInstallCap (INSTALL_CAPABILITY, CAP-002)
-    -- arg0: a CSPACE handle (SPAWN gave it, one per child); arg1: address of
-    -- a Capability_ABI.Derivation naming one of the caller's capabilities.
-    -- Places a narrowed copy in the CSPACE's process, which must still be
-    -- the incarnation it names and must not have started running. Returns
-    -- the handle word in that process's table, or a refusal code. Nothing
-    -- else about another process's table can be read or changed.
-    ---------------------------------------------------------------------------
-    ---------------------------------------------------------------------------
-    -- Insert_Into_Pool (INSTALL_CAPABILITY with the pool as the target,
-    -- ACPI-POOL-001, Platform_Pool_ABI): Pool is the caller's pool
-    -- capability, which must carry Grant (devmgr's root; the ACPI pair's
-    -- copy has none).
+    -- Insert_Into_Pool (Platform_Pool_ABI Call on CAP_DEVICE_MEM with
+    -- PLATFORM_POOL_TAG, ACPI-POOL-001): Pool is the caller's pool capability,
+    -- which must carry Grant (devmgr's root; the ACPI pair's copy has none).
     --   * Source = the pool itself: declare the pool's size (Base members,
     --     Length claims, Narrow), derived from devmgr's discovery.
     --   * Source = an untagged device-memory root: add a member. The
@@ -687,11 +543,11 @@ package body Syscall.Admin is
         M      : PR.Map renames Physical_Range_Map.Kernel_Map;
         source : constant Capabilities.Capability :=
           ownCap (callerPID, derivation (Capability_ABI.Source));
-        given  : constant Capability_Install.Request := Capability_Install.Decode (derivation);
+        given  : constant Capability_Derivation.Request := Capability_Derivation.Decode (derivation);
         -- The kind travels in the Tag word; the derivation proper is untagged.
-        item   : constant Capability_Install.Request :=
+        item   : constant Capability_Derivation.Request :=
           (given with delta Set_Tag => False, Tag => Capabilities.NO_AUTHORITY_TAG);
-        outcome : constant Capability_Install.Outcome := Capability_Install.Derive (source, item);
+        outcome : constant Capability_Derivation.Outcome := Capability_Derivation.Derive (source, item);
         kind   : Platform_Pool_Sets.Pool_Member_Kind;
     begin
         if not Pool.rights (Capabilities.RIGHT_GRANT) then
@@ -742,144 +598,69 @@ package body Syscall.Admin is
         return Platform_Pool.Insert (item.Base, item.Length, kind);
     end Insert_Into_Pool;
 
-    procedure handleInstallCap (callerPID : Process.ProcessID;
-                                arg0, arg1 : Unsigned_64;
-                                retval : out Unsigned_64) with
+    procedure callPlatformPool (callerPID : Process.ProcessID;
+                                pool      : Capabilities.Capability;
+                                derivAddr : Unsigned_64;
+                                retval    : out Unsigned_64) with
         SPARK_Mode => Off
     is
-        use type Process_Launch.Launch_Phase;
         derivation : aliased Capability_ABI.Derivation := [others => 0];
         copied     : Boolean;
-        cspace     : Process_Capabilities.Found;
-        source     : Process_Capabilities.Found;
-        targetPID  : Process.ProcessID;
-        firstPID, secondPID : Process.ProcessID;
-        placed     : Process_Capabilities.Placement.Place_Result;
     begin
         retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
         Process.User_Memory.Copy
-          (callerPID, arg1, derivation'Address, Capability_ABI.Derivation_Bytes, copied);
-        if not copied or else not Capability_Install.Well_Formed (derivation) then
+          (callerPID, derivAddr, derivation'Address, Capability_ABI.Derivation_Bytes, copied);
+        if not copied or else not Capability_Derivation.Well_Formed (derivation) then
             return;
         end if;
-        -- The platform-register pool as the target (ACPI-POOL-001): add the
-        -- narrowed range of an untagged device-memory source to the pool.
-        declare
-            use type Capabilities.CapabilityType;
-            use type Capabilities.Authority_Tag;
-            target : constant Capabilities.Capability := ownCap (callerPID, arg0);
-        begin
-            if target.capType = Capabilities.CAP_DEVICE_MEM
-              and then target.authorityTag = Capabilities.PLATFORM_POOL_TAG
-            then
-                retval := Insert_Into_Pool (callerPID, target, derivation);
-                return;
-            end if;
-        end;
-        cspace := findOwn (callerPID, arg0, Capabilities.CAP_CSPACE,
-                           onlyRight (Capabilities.RIGHT_GRANT));
-        if not cspace.OK then
-            retval := Capability_ABI.Refusal_Word (cspace.Why);
-            return;
-        elsif cspace.Cap.object.ref not in 1 .. Unsigned_64 (Process.ProctabRange'Last) then
-            retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
-            return;
-        end if;
-        targetPID := Process.ProcessID (cspace.Cap.object.ref);
-        -- Device memory placed in another process is a claim on the pool:
-        -- recorded (and any overlapping pool mapping of another process
-        -- unmapped) before the copy exists (Platform_Pool).
-        declare
-            copy : constant Capability_Install.Outcome := Capability_Install.Derive
-              (ownCap (callerPID, derivation (Capability_ABI.Source)),
-               Capability_Install.Decode (derivation));
-        begin
-            -- No room for the claim: refused (CAPACITY), the copy never made.
-            if copy.Accepted
-              and then Platform_Pool.Delegating (targetPID, copy.Copy) = Platform_Pool.Refused_Capacity
-            then
-                retval := Capability_ABI.Refusal_Word (Capability_ABI.Table_Full);
-                return;
-            end if;
-        end;
-        firstPID := Process.ProcessID'Min (callerPID, targetPID);
-        secondPID := Process.ProcessID'Max (callerPID, targetPID);
-        -- The IPC two-mailbox ascending-PID order. The CSPACE, the source and
-        -- the target's table are read and changed as one operation.
-        Spinlocks.enterCriticalSection (Process.mailtab(firstPID).lock);
-        if secondPID /= firstPID then
-            Spinlocks.enterCriticalSection (Process.mailtab(secondPID).lock);
-        end if;
-        cspace := Process_Capabilities.Find_Any (Process.proctab(callerPID).caps, arg0);
-        source := Process_Capabilities.Find_Any
-          (Process.proctab(callerPID).caps, derivation (Capability_ABI.Source));
-        if not cspace.OK then
-            retval := Capability_ABI.Refusal_Word (cspace.Why);
-        elsif not source.OK then
-            retval := Capability_ABI.Refusal_Word (source.Why);
-        elsif not Process.proctab(targetPID).admitted or else
-              Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime)
-        then
-            retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
-        else
-            Process_Capabilities.Placement.Place
-              (Target   => Process.proctab(targetPID).caps,
-               Admitted => Capability_Install.Cspace_Admits
-                             (Cspace            => cspace.Cap,
-                              Target            => Unsigned_64 (targetPID),
-                              Target_Generation => Process.generationOf (targetPID),
-                              Target_Started    =>
-                                Process.proctab(targetPID).launch = Process_Launch.Started),
-               Source   => source.Cap,
-               Item     => Capability_Install.Decode (derivation),
-               Result   => placed);
-            retval := Process_Capabilities.Result_Word (placed);
-        end if;
-        if secondPID /= firstPID then
-            Spinlocks.exitCriticalSection (Process.mailtab(secondPID).lock);
-        end if;
-        Spinlocks.exitCriticalSection (Process.mailtab(firstPID).lock);
-    end handleInstallCap;
+        retval := Insert_Into_Pool (callerPID, pool, derivation);
+    end callPlatformPool;
 
     ---------------------------------------------------------------------------
-    -- handleDeriveCap (DERIVE_CAPABILITY): the caller derives a copy of one
-    -- of its own capabilities into its own table. The same proved placement
-    -- as INSTALL_CAPABILITY (never wider than the source, Set_Tag only on an
-    -- untagged endpoint, existing entries untouched); no CSPACE is involved
-    -- because nothing leaves the caller.
+    -- deriveCap (CAP_PROCESS Call, E8): the caller derives a copy of one
+    -- of its own capabilities into its own table.
     ---------------------------------------------------------------------------
-    procedure handleDeriveCap (callerPID : Process.ProcessID;
-                               arg0      : Unsigned_64;
-                               retval    : out Unsigned_64) with
+    procedure deriveCap (callerPID : Process.ProcessID;
+                         derivAddr : Unsigned_64;
+                         retval    : out Unsigned_64) with
         SPARK_Mode => Off
     is
         derivation : aliased Capability_ABI.Derivation := [others => 0];
         copied     : Boolean;
         source     : Process_Capabilities.Found;
-        placed     : Process_Capabilities.Placement.Place_Result;
     begin
         retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
         Process.User_Memory.Copy
-          (callerPID, arg0, derivation'Address, Capability_ABI.Derivation_Bytes, copied);
-        if not copied or else not Capability_Install.Well_Formed (derivation) then
+          (callerPID, derivAddr, derivation'Address, Capability_ABI.Derivation_Bytes, copied);
+        if not copied or else not Capability_Derivation.Well_Formed (derivation) then
             return;
         end if;
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
+        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
         source := Process_Capabilities.Find_Any
           (Process.proctab(callerPID).caps, derivation (Capability_ABI.Source));
         if not source.OK then
             retval := Capability_ABI.Refusal_Word (source.Why);
         else
-            Process_Capabilities.Placement.Place
-              (Target   => Process.proctab(callerPID).caps,
-               Admitted => (Admitted => True),
-               Source   => source.Cap,
-               Item     => Capability_Install.Decode (derivation),
-               Result   => placed);
-            retval := Process_Capabilities.Result_Word (placed);
+            declare
+                outcome : constant Capability_Derivation.Outcome :=
+                  Capability_Derivation.Derive
+                    (source.Cap, Capability_Derivation.Decode (derivation));
+            begin
+                if not outcome.Accepted then
+                    retval := Capability_ABI.Refusal_Word (outcome.Why);
+                else
+                    Process_Capabilities.Insert
+                      (Process.proctab(callerPID).caps, outcome.Copy, retval);
+                    if Capability_ABI.Is_Handle_Word (retval)
+                      and then Capabilities."=" (outcome.Copy.capType, Capabilities.CAP_MEMORY)
+                    then
+                        Process.Memory_Objects.Copy_Counted_Locked (outcome.Copy);
+                    end if;
+                end if;
+            end;
         end if;
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
-    end handleDeriveCap;
+        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
+    end deriveCap;
 
     ---------------------------------------------------------------------------
     -- handleCloseHandle (CLOSE_HANDLE): give up one of the caller's own
@@ -890,33 +671,36 @@ package body Syscall.Admin is
                                  retval    : out Unsigned_64) with
         SPARK_Mode => Off
     is
-        use type Capabilities.CapabilityType;
-        removed : Capabilities.Capability;
     begin
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
-        Process_Capabilities.Close (Process.proctab(callerPID).caps, arg0, removed, retval);
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
-        -- A saved reply closed unanswered: its caller learns now, as when a
-        -- server exits holding it.
-        if retval = 0 and then removed.capType = Capabilities.CAP_REPLY then
-            Process.IPC.failReply (removed);
-        end if;
+        -- The handle's object ends, or is marked ending, in the hold of
+        -- the drop (Process.Object_Closes, by kind).
+        Process.Object_Closes.Close_Handle (callerPID, arg0, retval);
     end handleCloseHandle;
 
     procedure handleResume (callerPID : Process.ProcessID;
-                            arg0, arg1, arg2, arg3 : Unsigned_64;
+                            arg0, arg1, arg2, arg3, arg4, arg5 : Unsigned_64;
                             retval    : out Unsigned_64) with
         SPARK_Mode => Off
     is
         use type Capabilities.CapabilityType;
         use type Process.ProcessState;
 
-
         targetPID : Process.ProcessID;
+        -- Looked up before the target's lock (processAuthority).
+        authority : constant Process_Capabilities.Found :=
+          processAuthority (callerPID, arg1, Capabilities.RIGHT_EXECUTE);
     begin
         targetPID := Process.processOfIdentity (Process_Identities.From_Word (arg0));
         if targetPID = Process.NO_PROCESS then
             println ("RESUME: invalid target identity");
+            retval := reterr;
+            return;
+        elsif (arg4 and not System_Publications.All_Publications) /= 0 then
+            println ("RESUME: unknown publication granted");
+            retval := reterr;
+            return;
+        elsif arg5 > 1 then
+            println ("RESUME: invalid bootstrap flag");
             retval := reterr;
             return;
         end if;
@@ -924,7 +708,7 @@ package body Syscall.Admin is
         declare
             procedure performLocked is
                 candidateQuota : Process.ResourceQuota := Process.proctab(targetPID).quota;
-                quotaAccepted : Boolean;
+                quotaAccepted, mapped : Boolean;
             begin
                 if not Process.proctab(targetPID).admitted or else
                    Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime) then
@@ -932,9 +716,7 @@ package body Syscall.Admin is
                     return;
                 end if;
 
-                if not holdsProcessAuthority (callerPID, arg1, targetPID,
-                                              Capabilities.RIGHT_EXECUTE)
-                then
+                if not coversProcess (authority, targetPID) then
                     println ("RESUME: denied, no RIGHT_EXECUTE");
                     retval := reterr;
                 elsif Process.threadOf (targetPID).state /= Process.SUSPENDED then
@@ -950,6 +732,34 @@ package body Syscall.Admin is
                     candidateQuota.cpuUsedTicks := 0;
                     candidateQuota.periodStartTick := Time.msTicks;
 
+                    -- Optional kernel publications granted to the child (KERN-002).
+                    if arg4 /= 0 then
+                        Process.lockAddressSpace (targetPID);
+                        if (arg4 and System_Publications.Bit
+                              (System_Publications.CPU_Times)) /= 0
+                        then
+                            Cpu_Times_Page.Map_Into (Process.addrtab (targetPID), mapped);
+                            if not mapped then
+                                Process.unlockAddressSpace (targetPID);
+                                println ("RESUME: CPU times publication unmapped");
+                                retval := reterr;
+                                return;
+                            end if;
+                        end if;
+                        if (arg4 and System_Publications.Bit
+                              (System_Publications.Boot_Timeline)) /= 0
+                        then
+                            Boot_Timeline.Map_Into (Process.addrtab (targetPID), mapped);
+                            if not mapped then
+                                Process.unlockAddressSpace (targetPID);
+                                println ("RESUME: boot timeline publication unmapped");
+                                retval := reterr;
+                                return;
+                            end if;
+                        end if;
+                        Process.unlockAddressSpace (targetPID);
+                    end if;
+
                     -- Launch arguments can no longer be installed.
                     Memory_Accounting.Adopt (Process.proctab(targetPID).memoryAccount,
                       candidateQuota.maxFrames, quotaAccepted);
@@ -957,6 +767,14 @@ package body Syscall.Admin is
                         println ("RESUME: memory quota below existing charge");
                         retval := reterr;
                         return;
+                    end if;
+                    -- IPC rev 2 (M3): when the launcher delivers the launch
+                    -- envelope as a CAP_MEMORY handle in Batch 0, pass the
+                    -- child's own self-recv handle in RSI (RDI stays 0).
+                    if arg5 = 1 then
+                        Process.threadOf (targetPID).kernelStack.interruptFrame.rdi := 0;
+                        Process.threadOf (targetPID).kernelStack.interruptFrame.rsi :=
+                          Process.proctab(targetPID).selfRecvHandle;
                     end if;
                     Process.proctab(targetPID).quota := candidateQuota;
                     Process.proctab(targetPID).launch := Process_Launch.Started;
@@ -967,147 +785,11 @@ package body Syscall.Admin is
                 end if;
             end performLocked;
         begin
-            Spinlocks.enterCriticalSection (Process.mailtab(targetPID).lock);
+            Spinlocks.enterCriticalSection (Process.tableLock (targetPID));
             performLocked;
-            Spinlocks.exitCriticalSection (Process.mailtab(targetPID).lock);
+            Spinlocks.exitCriticalSection (Process.tableLock (targetPID));
         end;
     end handleResume;
-
-    ---------------------------------------------------------------------------
-    -- handleInstallLaunchArguments
-    ---------------------------------------------------------------------------
-    procedure handleInstallLaunchArguments
-       (callerPID        : Process.ProcessID;
-        arg0, arg1, arg2, arg3, arg4 : Unsigned_64;
-        retval           : out Unsigned_64) with
-        SPARK_Mode => Off   -- page-table and process-table integration
-    is
-        use type Process.ProcessState;
-        use type Process.Page_Allocation_Result;
-        use type Process_Launch.Launch_Phase;
-        targetPID : Process.ProcessID;
-    begin
-        retval := reterr;
-        targetPID := Process.processOfIdentity (Process_Identities.From_Word (arg0));
-        if targetPID = Process.NO_PROCESS then
-            println ("LAUNCH-ARGS: invalid target identity");
-            return;
-        elsif arg2 not in Process_Launch.Argument_Bytes or else
-              not User_Buffer_Copy.Valid_Range (arg1, arg2)
-        then
-            println ("LAUNCH-ARGS: invalid source range");
-            return;
-        end if;
-        if (arg4 and not System_Publications.All_Publications) /= 0 then
-            println ("LAUNCH-ARGS: unknown publication granted");
-            return;
-        end if;
-
-        declare
-            procedure performLocked is
-                pages : constant Process_Launch.Argument_Pages :=
-                    Process_Launch.Page_Count (arg2);
-                frames : Process.FrameLists.List renames
-                    Process.proctab(targetPID).frames;
-                storage : Process_Frames.Process_Frame;
-                result : Process.Page_Allocation_Result;
-                copied : Boolean;
-                offset, count : Unsigned_64;
-            begin
-                if not Process.proctab(targetPID).admitted or else
-                   Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime)
-                then
-                    return;
-                elsif not holdsProcessAuthority (callerPID, arg3, targetPID,
-                                                 Capabilities.RIGHT_EXECUTE)
-                then
-                    println ("LAUNCH-ARGS: denied, no RIGHT_EXECUTE");
-                    return;
-                elsif Process.threadOf (targetPID).state /= Process.SUSPENDED or else
-                      Process.proctab(targetPID).launch /= Process_Launch.Unstarted
-                then
-                    println ("LAUNCH-ARGS: target already started or has arguments");
-                    return;
-                end if;
-
-                Process.lockAddressSpace (targetPID);
-                -- The frame list's capacity bounds tracked frames; nodes are
-                -- supplied on demand (as for heap growth).
-                if frames.capacity > Natural'Last - pages then
-                    Process.unlockAddressSpace (targetPID);
-                    return;
-                end if;
-                frames.capacity := frames.capacity + pages;
-                for page in 0 .. pages - 1 loop
-                    Process.tryAddPage
-                      (proc    => Process.proctab(targetPID),
-                       mapTo   => To_Address
-                                    (Integer_Address (Process_Launch.Arguments_Base) +
-                                     Integer_Address (page) *
-                                       Process_Launch.Page_Bytes),
-                       frame   => storage,
-                       result  => result,
-                       flags   => Virtmem.PG_USERDATARO);
-                    if result /= Process.Page_Added then
-                        Process.unlockAddressSpace (targetPID);
-                        println ("LAUNCH-ARGS: page allocation rejected");
-                        return;
-                    end if;
-                    -- Fresh frames are zeroed; copy this page's share.
-                    offset := Unsigned_64 (page) * Process_Launch.Page_Bytes;
-                    count := Unsigned_64'Min (arg2 - offset,
-                                              Process_Launch.Page_Bytes);
-                    -- Into the target's frame through this CPU's window.
-                    declare
-                        target : System.Address;
-                    begin
-                        Kernel_Window.Open (storage, target);
-                        Process.User_Memory.Copy
-                          (callerPID, arg1 + offset, target,
-                           Storage_Count (count), copied);
-                        Kernel_Window.Close;
-                    end;
-                    if not copied then
-                        Process.unlockAddressSpace (targetPID);
-                        println ("LAUNCH-ARGS: source unreadable");
-                        return;
-                    end if;
-                end loop;
-                -- The publications the launcher granted (KERN-002).
-                if (arg4 and System_Publications.Bit
-                      (System_Publications.CPU_Times)) /= 0
-                then
-                    Cpu_Times_Page.Map_Into (Process.addrtab (targetPID), copied);
-                    if not copied then
-                        Process.unlockAddressSpace (targetPID);
-                        println ("LAUNCH-ARGS: CPU times publication unmapped");
-                        return;
-                    end if;
-                end if;
-                if (arg4 and System_Publications.Bit
-                      (System_Publications.Boot_Timeline)) /= 0
-                then
-                    Boot_Timeline.Map_Into (Process.addrtab (targetPID), copied);
-                    if not copied then
-                        Process.unlockAddressSpace (targetPID);
-                        println ("LAUNCH-ARGS: boot timeline publication unmapped");
-                        return;
-                    end if;
-                end if;
-                Process.unlockAddressSpace (targetPID);
-
-                -- First dispatch enters user mode with RDI = length.
-                Process.threadOf (targetPID).kernelStack.interruptFrame.rdi := arg2;
-                Process.proctab(targetPID).launch :=
-                    Process_Launch.Arguments_Installed;
-                retval := 0;
-            end performLocked;
-        begin
-            Spinlocks.enterCriticalSection (Process.mailtab(targetPID).lock);
-            performLocked;
-            Spinlocks.exitCriticalSection (Process.mailtab(targetPID).lock);
-        end;
-    end handleInstallLaunchArguments;
 
     ---------------------------------------------------------------------------
     -- handleKill
@@ -1161,55 +843,6 @@ package body Syscall.Admin is
             end if;
         end if;
     end handleKill;
-
-    procedure handleSendControl (callerPID : Process.ProcessID;
-                                 arg0, arg1, arg2 : Unsigned_64;
-                                 retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        use type Process.ProcessState;
-        use type Kernel_Controls.Send_Result;
-        targetPID : Process.ProcessID;
-        kind : IPC_Labels.Control_Kind := IPC_Labels.Control_Kind'First;
-        known : Boolean := False;
-        result : Kernel_Controls.Send_Result;
-    begin
-        retval := reterr;
-        for candidate in IPC_Labels.Control_Kind loop
-            if arg1 = IPC_Labels.Control_Kind'Enum_Rep (candidate) then
-                kind := candidate;
-                known := True;
-            end if;
-        end loop;
-        if not known then
-            return;
-        end if;
-        targetPID := Process.processOfIdentity (Process_Identities.From_Word (arg0));
-        if targetPID = Process.NO_PROCESS
-          or else Process.threadOf (targetPID).state = Process.INVALID
-        then
-            return;
-        end if;
-        -- Its launcher (the kernel's parent, this incarnation of it), or a
-        -- holder of the process capability kill needs.
-        if not ((Process.proctab (targetPID).ppid = callerPID
-                 and then Process.proctab (targetPID).parentGeneration =
-                            Process.generationOf (callerPID))
-                or else holdsProcessAuthority (callerPID, arg2, targetPID,
-                                               Capabilities.RIGHT_WRITE))
-        then
-            return;
-        end if;
-        -- Kept until the target reads it (docs/ipc-delivery.md); busy when
-        -- its sender slots hold others' unread messages: try again later.
-        Process.IPC.sendControl
-          (targetPID, Process.generationOf (targetPID), callerPID, kind, result);
-        if result = Kernel_Controls.Accepted then
-            retval := 0;
-        elsif result = Kernel_Controls.Busy then
-            retval := retbusy;
-        end if;
-    end handleSendControl;
 
     ---------------------------------------------------------------------------
     -- handleEnableIrq
@@ -1297,29 +930,44 @@ package body Syscall.Admin is
             refuse (LA.Invalid_Owner, "invalid owner identity");
             return;
         end if;
-        Spinlocks.enterCriticalSection (Process.mailtab(targetPID).lock);
-        if not Process.proctab(targetPID).admitted or else
-           Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime)
-        then
-            outcome := LA.Invalid_Owner;
-        elsif not holdsProcessAuthority (callerPID, arg3, targetPID,
-                                         Capabilities.RIGHT_GRANT)
-        then
-            outcome := LA.No_Process_Authority;
-        elsif not legacyLineHeld (arg4, arg0) then
-            outcome := LA.No_Line_Authority;
-        else
-            --  The owner set, the trigger/polarity agreement and the
-            --  I/O APIC entry, under the lines' lock.
-            Interrupt_Lines.Route
-              (Vector   => LA.Line_Vector (arg0),
-               Owner    => Unsigned_64 (targetPID),
-               CPU      => LA.CPU_Of (arg2),
-               Trigger  => LA.Trigger_Of (arg2),
-               Polarity => LA.Polarity_Of (arg2),
-               Outcome  => outcome);
-        end if;
-        Spinlocks.exitCriticalSection (Process.mailtab(targetPID).lock);
+        -- The caller's authority, looked up before the owner's lock
+        -- (processAuthority); checked against the owner under it.
+        declare
+            authority : constant Process_Capabilities.Found :=
+              processAuthority (callerPID, arg3, Capabilities.RIGHT_GRANT);
+            lineHeld : constant Boolean := legacyLineHeld (arg4, arg0);
+        begin
+            -- The owner's admission stable (admissionLock), then its table.
+            Spinlocks.enterCriticalSection (Process.admissionLock (targetPID));
+            Spinlocks.enterCriticalSection (Process.tableLock (targetPID));
+            if not Process.proctab(targetPID).admitted or else
+               Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime)
+            then
+                outcome := LA.Invalid_Owner;
+            elsif not coversProcess (authority, targetPID) then
+                outcome := LA.No_Process_Authority;
+            elsif not lineHeld then
+                outcome := LA.No_Line_Authority;
+            else
+                --  The owner set, the trigger/polarity agreement and the
+                --  I/O APIC entry, under the lines' lock.
+                Interrupt_Lines.Route
+                  (Vector   => LA.Line_Vector (arg0),
+                   Owner    => Unsigned_64 (targetPID),
+                   CPU      => LA.CPU_Of (arg2),
+                   Trigger  => LA.Trigger_Of (arg2),
+                   Polarity => LA.Polarity_Of (arg2),
+                   Outcome  => outcome);
+                -- Only the owner may acknowledge the line: its one-line
+                -- handles are bound to it from now on (IPC-013 H1, review
+                -- HC-2), under the lock its moves are staged under.
+                if outcome = LA.Routed then
+                    Process_Capabilities.Bind_Line (Process.proctab(targetPID).caps, arg0);
+                end if;
+            end if;
+            Spinlocks.exitCriticalSection (Process.tableLock (targetPID));
+            Spinlocks.exitCriticalSection (Process.admissionLock (targetPID));
+        end;
         if outcome /= LA.Routed then
             print ("ENABLE_IRQ: refused, vector");
             print (Unsigned_32 (arg0));
@@ -1351,19 +999,20 @@ package body Syscall.Admin is
     -- handleAllocateDeviceVectors
     ---------------------------------------------------------------------------
     procedure handleAllocateDeviceVectors
-      (callerPID : Process.ProcessID;
-       arg0, arg1, arg2, arg3, arg4, arg5 : Unsigned_64;
-       retval    : out Unsigned_64) with
+      (callerPID      : Process.ProcessID;
+       arg0, arg1, arg2, arg3, arg4 : Unsigned_64;
+       allocationWord : out Unsigned_64;
+       ownerHandle    : out Unsigned_64;
+       retval         : out Unsigned_64) with
         SPARK_Mode => Off
     is
         use type Device_Interrupts.Allocation_Outcome;
         use type Process_Launch.Launch_Phase;
         targetPID : Process.ProcessID;
         expectedGeneration : Capabilities.Generation;
-        cspace : Process_Capabilities.Found;
-        result : aliased Capability_ABI.Vector_Allocation := [others => 0];
-        copied : Boolean;
     begin
+        allocationWord := 0;
+        ownerHandle := 0;
         retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
         if not hasVectorAuthority (callerPID, arg4, Capabilities.RIGHT_GRANT) then
             println ("ALLOCATE_DEVICE_VECTORS: denied, no vector authority");
@@ -1375,10 +1024,6 @@ package body Syscall.Admin is
         elsif arg3 > Unsigned_64 (Natural'Last) then
             println ("ALLOCATE_DEVICE_VECTORS: invalid CPU");
             return;
-        elsif not Process.User_Memory.Writable_Range
-                    (callerPID, arg5, Capability_ABI.Vector_Allocation_Bytes)
-        then
-            return;
         end if;
 
         Process.resolveIdentity (Process_Identities.From_Word (arg0),
@@ -1388,99 +1033,77 @@ package body Syscall.Admin is
             retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
             return;
         end if;
+        if not holdsProcessAuthority (callerPID, arg2, targetPID, Capabilities.RIGHT_GRANT) then
+            println ("ALLOCATE_DEVICE_VECTORS: denied by process authority");
+            retval := Capability_ABI.Refusal_Word (Capability_ABI.Not_Permitted);
+            return;
+        end if;
 
         declare
-            procedure performLocked is
-                head : Device_Interrupts.Vector;
-                destination : Device_Vector_ABI.Destination_ID;
-                outcome : Device_Interrupts.Allocation_Outcome;
-                count : constant Device_Interrupts.Block_Size :=
-                  Device_Interrupts.Block_Size (arg1);
-                admitted : Capability_Install.Admission;
-                word : Unsigned_64;
-            begin
-                if expectedGeneration /= Process.generationOf (targetPID) or else
-                   not Process.proctab(targetPID).admitted or else
-                   Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime)
-                then
-                    retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
-                    return;
-                end if;
-                -- The owner's CAP_IRQ goes into its table through the
-                -- CSPACE the caller holds for it (arg2), before it runs.
-                admitted := Capability_Install.Cspace_Admits
-                  (Cspace            => cspace.Cap,
-                   Target            => Unsigned_64 (targetPID),
-                   Target_Generation => Process.generationOf (targetPID),
-                   Target_Started    =>
-                     Process.proctab(targetPID).launch = Process_Launch.Started);
-                if not admitted.Admitted then
-                    println ("ALLOCATE_DEVICE_VECTORS: denied by the owner's CSPACE");
-                    retval := Capability_ABI.Refusal_Word (admitted.Why);
-                    return;
-                end if;
-
+            head        : Device_Interrupts.Vector := Device_Vector_ABI.First_Vector;
+            destination : Device_Vector_ABI.Destination_ID := 0;
+            outcome     : Device_Interrupts.Allocation_Outcome := Device_Interrupts.Invalid_CPU;
+            count       : constant Device_Interrupts.Block_Size :=
+              Device_Interrupts.Block_Size (arg1);
+            ownerWord   : Unsigned_64 := 0;
+            word        : Unsigned_64 := 0;
+            allocated   : Boolean := False;
+        begin
+            Spinlocks.enterCriticalSection (Process.admissionLock (targetPID));
+            if expectedGeneration /= Process.generationOf (targetPID) or else
+               not Process.proctab(targetPID).admitted or else
+               Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime)
+            then
+                retval := Capability_ABI.Refusal_Word (Capability_ABI.Target_Gone);
+            elsif Process.proctab(targetPID).launch = Process_Launch.Started then
+                retval := Capability_ABI.Refusal_Word (Capability_ABI.Sealed);
+            else
+                ownerWord := Process_Identities.To_Word (Process.identityOf (targetPID));
                 Device_Interrupts.allocate
                   (targetPID, count, Natural (arg3), head, destination, outcome);
                 case outcome is
                     when Device_Interrupts.Allocated =>
-                        -- The owner's interrupt capability: first vector and
-                        -- count, receive-only. Delivery follows the table,
-                        -- the capability names what was granted.
-                        Process_Capabilities.Insert
-                          (Process.proctab(targetPID).caps,
-                           (capType  => Capabilities.CAP_IRQ,
-                            rights   => Capabilities.READ_ONLY,
-                            authorityTag => Process_Identities.To_Word
-                              (Process.identityOf (targetPID)),
-                            object   => (ref   => Unsigned_64 (head),
-                                         param => Unsigned_64 (count)),
-                            gen      => Capabilities.INITIAL_GENERATION),
-                           word);
-                        if not Capability_ABI.Is_Handle_Word (word) then
-                            -- No room in the owner's table: give the
-                            -- vectors back rather than deliver unnamed.
-                            declare
-                                released : Boolean;
-                                ignoreCount : Device_Interrupts.Block_Size;
-                                ignoreOwner : Unsigned_64;
-                            begin
-                                Device_Interrupts.release
-                                  (head, ignoreCount, ignoreOwner, released);
-                            end;
-                            retval := word;
-                            return;
-                        end if;
-                        result := [Capability_ABI.Allocation =>
-                                     Device_Vector_ABI.Allocation_Word
-                                       (head, count, destination),
-                                   Capability_ABI.Owner_Handle => word];
-                        retval := 0;
+                        allocated := True;
                     when Device_Interrupts.Vectors_Exhausted =>
                         println ("ALLOCATE_DEVICE_VECTORS: device vectors exhausted");
                         retval := Capability_ABI.Refusal_Word (Capability_ABI.Out_Of_Memory);
                     when Device_Interrupts.Invalid_CPU =>
                         println ("ALLOCATE_DEVICE_VECTORS: CPU not running");
                 end case;
-            end performLocked;
-        begin
-            cspace := findOwn (callerPID, arg2, Capabilities.CAP_CSPACE,
-                               onlyRight (Capabilities.RIGHT_GRANT));
-            if not cspace.OK then
-                retval := Capability_ABI.Refusal_Word (cspace.Why);
-                return;
             end if;
-            Spinlocks.enterCriticalSection (Process.mailtab(targetPID).lock);
-            performLocked;
-            Spinlocks.exitCriticalSection (Process.mailtab(targetPID).lock);
+            Spinlocks.exitCriticalSection (Process.admissionLock (targetPID));
+
+            if allocated then
+                -- Place the read-only (non-grant) CAP_IRQ into the caller's table;
+                -- the caller moves it into the driver during the bootstrap meeting.
+                Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
+                Process_Capabilities.Insert
+                  (Process.proctab(callerPID).caps,
+                   (capType      => Capabilities.CAP_IRQ,
+                    rights       => Capabilities.READ_ONLY,
+                    authorityTag => ownerWord,
+                    object       => (ref   => Unsigned_64 (head),
+                                     param => Unsigned_64 (count)),
+                    gen          => Capabilities.INITIAL_GENERATION),
+                   word);
+                Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
+                if not Capability_ABI.Is_Handle_Word (word) then
+                    declare
+                        released : Boolean;
+                        ignoreCount : Device_Interrupts.Block_Size;
+                        ignoreOwner : Unsigned_64;
+                    begin
+                        Device_Interrupts.release
+                          (head, ignoreCount, ignoreOwner, released);
+                    end;
+                    retval := word;
+                    return;
+                end if;
+                allocationWord := Device_Vector_ABI.Allocation_Word (head, count, destination);
+                ownerHandle := word;
+                retval := 0;
+            end if;
         end;
-        if retval = 0 then
-            Process.User_Memory.Copy_To_User
-              (callerPID, arg5, result'Address, Capability_ABI.Vector_Allocation_Bytes, copied);
-            if not copied then
-                retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
-            end if;
-        end if;
     end handleAllocateDeviceVectors;
 
     ---------------------------------------------------------------------------
@@ -1517,7 +1140,7 @@ package body Syscall.Admin is
         -- away): withdraw the capability that named the block.
         ownerPID := Process.processOfIdentity (Process_Identities.From_Word (owner));
         if ownerPID /= Process.NO_PROCESS then
-            Spinlocks.enterCriticalSection (Process.mailtab(ownerPID).lock);
+            Spinlocks.enterCriticalSection (Process.tableLock (ownerPID));
             -- Revocation from outside: the owner's handle reports Revoked.
             for slot in 0 .. Process_Capabilities.Tables.High_Water
                                (Process.proctab(ownerPID).caps) - 1
@@ -1537,7 +1160,7 @@ package body Syscall.Admin is
                     end;
                 end if;
             end loop;
-            Spinlocks.exitCriticalSection (Process.mailtab(ownerPID).lock);
+            Spinlocks.exitCriticalSection (Process.tableLock (ownerPID));
         end if;
         retval := 0;
     end handleReleaseDeviceVectors;
@@ -1569,134 +1192,5 @@ package body Syscall.Admin is
             retval := Vector_Binding'Enum_Rep (Device_Interrupts.binding (v));
         end if;
     end handleReadDeviceVector;
-
-    ---------------------------------------------------------------------------
-    -- handlePublish (SYSCALL_PUBLISH, KERN-002 writer)
-    -- arg0 = System_Publications.Published_Value, arg1 = the word. Each value
-    -- has one publisher: the wall-clock offset the registered clock service,
-    -- the boot display handoff the registered device manager.
-    ---------------------------------------------------------------------------
-    procedure handlePublish (callerPID  : Process.ProcessID;
-                             arg0, arg1 : Unsigned_64;
-                             retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        package SP renames System_Publications;
-        function Registered_As (Owner : Service_Registry.DriverID) return Boolean is
-          (Process.threadOf (callerPID).mode = Process.KERNEL or else
-           Service_Registry.Registered (Owner) = callerPID);
-    begin
-        retval := reterr;
-        if arg0 = SP.Published_Value'Enum_Rep (SP.Wall_Clock_Offset) then
-            if not Registered_As (Service_Registry.DRIVER_CLOCK) then
-                println ("PUBLISH: denied, caller is not the registered clock");
-                return;
-            end if;
-            Publication_Pages.Set_Wall_Clock (arg1);
-            retval := 0;
-        elsif arg0 = SP.Published_Value'Enum_Rep (SP.Boot_Display_Native) then
-            if not Registered_As (Service_Registry.DRIVER_DEVMGR) then
-                println ("PUBLISH: denied, caller is not the registered device manager");
-                return;
-            elsif arg1 > 1 then
-                return;
-            end if;
-            --  The boot-adapter handoff precedes starting its native driver:
-            --  retire the firmware renderer before that driver can reset or
-            --  reprogram the display, not afterward.
-            if arg1 = 1 then
-                Boot_Output.Retire;
-            end if;
-            Publication_Pages.Set_Boot_Display_Native (arg1 = 1);
-            retval := 0;
-        else
-            println ("PUBLISH: unknown value");
-        end if;
-    end handlePublish;
-
-    ---------------------------------------------------------------------------
-    -- handleSetCpu
-    ---------------------------------------------------------------------------
-    procedure handleSetCpu (callerPID  : Process.ProcessID;
-                            arg0, arg1, arg2 : Unsigned_64;
-                            retval     : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        use type Capabilities.CapabilityType;
-        use type Process.ProcessState;
-
-
-        targetPID : constant Process.ProcessID := Process.processOfIdentity (Process_Identities.From_Word (arg0));
-    begin
-        if targetPID = Process.NO_PROCESS then
-            retval := reterr;
-            return;
-        elsif arg1 >= Unsigned_64 (acpi.numCPUs) then
-            println ("SET_CPU: CPU number out of range");
-            retval := reterr;
-            return;
-        end if;
-
-        declare
-            procedure performLocked is
-            begin
-                if not Process.proctab(targetPID).admitted or else
-                   Process_Lifetime.Closing (Process.threadOf (targetPID).lifetime) then
-                    retval := reterr;
-                    return;
-                end if;
-
-                if not holdsProcessAuthority (callerPID, arg2, targetPID,
-                                              Capabilities.RIGHT_GRANT)
-                then
-                    println ("SET_CPU: denied, no RIGHT_GRANT");
-                    retval := reterr;
-                elsif Process.threadOf (targetPID).state /= Process.SUSPENDED or else
-                      Process_Lifetime.Executing (Process.threadOf (targetPID).lifetime) then
-                    println ("SET_CPU: target must be stopped and suspended");
-                    retval := reterr;
-                else
-                    --  Explicit placement is a hard affinity: work stealing
-                    --  never moves this process.
-                    Process.threadOf (targetPID).cpu := Natural (arg1);
-                    Process.threadOf (targetPID).pinned := True;
-                    retval := 0;
-                end if;
-            end performLocked;
-        begin
-            Spinlocks.enterCriticalSection (Process.mailtab(targetPID).lock);
-            performLocked;
-            Spinlocks.exitCriticalSection (Process.mailtab(targetPID).lock);
-        end;
-    end handleSetCpu;
-
-    ---------------------------------------------------------------------------
-    -- handleSaveReplyCap (MOVE_REPLY_CAPABILITY)
-    -- Move the calling thread's current reply authority into the process's
-    -- table, where the kernel chooses: servers that answer later (netstack,
-    -- the filesystem, intel-gpu) keep the returned handle and answer with
-    -- REPLY_AND_CONSUME_REPLY_CAPABILITY. Returns the handle word, or a
-    -- refusal code (no current reply: Invalid_Argument; the table's limit,
-    -- capacity or memory); on refusal the thread keeps its reply authority.
-    ---------------------------------------------------------------------------
-    procedure handleSaveReplyCap (callerPID : Process.ProcessID;
-                                   retval    : out Unsigned_64) with
-        SPARK_Mode => Off
-    is
-        use type Capabilities.CapabilityType;
-        me : constant Process.ThreadID := PerCPUData.getCurrentThread;
-    begin
-        Spinlocks.enterCriticalSection (Process.mailtab(callerPID).lock);
-        if Process.threadtab (me).replyCap.capType /= Capabilities.CAP_REPLY then
-            retval := Capability_ABI.Refusal_Word (Capability_ABI.Invalid_Argument);
-        else
-            Process_Capabilities.Insert
-              (Process.proctab(callerPID).caps, Process.threadtab (me).replyCap, retval);
-            if Capability_ABI.Is_Handle_Word (retval) then
-                Process.threadtab (me).replyCap := Capabilities.NULL_CAPABILITY;
-            end if;
-        end if;
-        Spinlocks.exitCriticalSection (Process.mailtab(callerPID).lock);
-    end handleSaveReplyCap;
 
 end Syscall.Admin;

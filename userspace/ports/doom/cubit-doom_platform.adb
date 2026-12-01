@@ -3,8 +3,11 @@ with CuBit.Waits;
 with CuBit.Desktop_Messages;
 with CuBit.Desktop_Protocol;
 with CuBit.Doom_Keys;
-with CuBit.Memory_Grants;
+with CuBit.Keys;
 with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 with CuBit.Libc_Startup;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
@@ -43,7 +46,6 @@ package body CuBit.Doom_Platform is
    --  60 Hz frame period).
    Idle_Poll_Interval_Ms : constant := 8;
    Stats_Interval_Ms : constant := 1000;
-   No_Completion_Token : constant Unsigned_64 := Unsigned_64'Last;
 
    type Pixel_Array is array (0 .. Screen_Width * Screen_Height - 1)
      of Unsigned_32 with Convention => C;
@@ -147,10 +149,14 @@ package body CuBit.Doom_Platform is
    end Shutdown_Surface;
 
    function Open_Window return Boolean is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package HIPC renames CuBit.Handles.IPC;
+      use type Memory_Object_ABI.Outcome;
       Created : D.Creation_Result;
-      Grant : CuBit.Memory_Grants.Grant_Reference;
-      Lent : Boolean;
+      Frame_Mem : MO.Memory := MO.No_Memory;
       Ignored : D.Limits_Result;
+      Msg : Message;
+      Res : HIPC.Call_Result;
       Size : constant D.Window_Bounds :=
         (Minimum_Width | Maximum_Width => Window_Width,
          Minimum_Height | Maximum_Height => Window_Height);
@@ -173,15 +179,20 @@ package body CuBit.Doom_Platform is
           Features => [D.Decorated | D.Minimizable | D.Closeable |
                        D.Fixed_Size => True, others => False]))));
 
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Desktop, Frame'Address, Frame_Pages, False, Grant, Lent);
-      if not Lent then
+      if MO.Wrap_Owned (MO.Own_Process, Frame'Address, Frame_Pages,
+                        Writable => True, Item => Frame_Mem, Grant => True) /= Memory_Object_ABI.Done
+      then
          return False;
       end if;
-      if D.Decode_Status (Send (D.Encode_Attachment
-           ((Surface => Created.Surface, Grant => Grant,
-             Layout  => (Screen_Width, Screen_Height, Screen_Pitch)))),
-           D.Attach_Buffer) /= D.Success
+      Msg := CuBit.Desktop_Messages.From_Wire (D.Encode_Attachment
+        ((Surface => Created.Surface, Buffer_Id => 1,
+          Layout  => (Screen_Width, Screen_Height, Screen_Pitch))));
+      Res := HIPC.Call_With
+        (Desktop, Msg, CuBit.Messages.Wait_Forever,
+         [1 => HIPC.Copied (MO.Copy (Frame_Mem, CuBit.Handles.Read_Only))], Capacity => 0);
+      Msg.tag := Res.Tag;
+      if not Res.Answered or else
+        D.Decode_Status (CuBit.Desktop_Messages.To_Wire (Msg), D.Attach_Buffer) /= D.Success
       then
          return False;
       end if;
@@ -208,9 +219,8 @@ package body CuBit.Doom_Platform is
             Saw_Event := True;
             Input_Serial := Result.Value.Serial;
             if Result.Value.Kind in D.Key_Pressed | D.Key_Released then
-               --  A valid key event's scan code is at most 127.
                K.Push (Keys,
-                 (Code    => K.Translate (K.Scancode (Result.Value.Payload0)),
+                 (Code    => K.Translate (CuBit.Keys.Key_Of (Result.Value.Payload0)),
                   Pressed => Result.Value.Kind = D.Key_Pressed));
             end if;
          end;
@@ -270,11 +280,18 @@ package body CuBit.Doom_Platform is
             begin
                Frame := Screen;
             end;
-            Ignored := capSubmit (Desktop,
-              CuBit.Desktop_Messages.From_Wire
-                (D.Encode_Present
-                   ((Surface => Surface, Area => (X | Y => 0, Width | Height => 0)))),
-              No_Completion_Token);
+            declare
+               Ignored_Send : constant CuBit.Handles.IPC.Send_Outcome :=
+                 CuBit.Handles.IPC.Send_One_Way
+                   (Desktop,
+                    CuBit.Desktop_Messages.From_Wire
+                      (D.Encode_Present
+                         ((Surface => Surface, Area => (X | Y => 0, Width | Height => 0)))),
+                    Deadline => 0);
+               pragma Unreferenced (Ignored_Send);
+            begin
+               null;
+            end;
             Done := Now_Ms;
             Last_Present := Now;
             Presents := Presents + 1;

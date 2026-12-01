@@ -17,13 +17,14 @@
 --  thread prints.
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
-with Wait_ABI;
+with Capability_ABI;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with Futex_Check_Support; use Futex_Check_Support;
+with Wake_Latency; use type Wake_Latency.Word;
 
 procedure Main is
    use ASCII;
@@ -61,16 +62,65 @@ begin
    end loop;
    Check ((for all S of Stacks => S /= 0), "thread stacks allocated");
 
+   --  Wake latency (IPC revision 2 baseline; from wake-model's IPC-012
+   --  gate, userspace/lib/wake-latency): from a FUTEX_WAKE of a word to its
+   --  waiting thread running, Wake_Latency.Rounds times. Reported, not
+   --  gated: the gate stays with the step that changes futexes (S1).
+   declare
+      Sum   : Wake_Latency.Summary;
+      Stack : constant Unsigned_64 := New_Stack;
+
+      function Image (V : Unsigned_64) return String is
+         S : constant String := Unsigned_64'Image (V);
+      begin
+         return S (S'First + 1 .. S'Last);
+      end Image;
+   begin
+      Wake_Latency.Waiter_Wait := Wake_Latency.Futex_Wait'Access;
+      Result := Spawn (Wake_Latency.Waiter'Access, Stack, 0, 0, null);
+      Check (Stack /= 0 and then Result /= CREATE_FAILED, "wake-latency waiter started");
+      if Stack /= 0 and then Result /= CREATE_FAILED then
+         while Wake_Latency.Ready = 0 loop
+            Ignore := CuBit.Waits.Futex_Wait (Wake_Latency.Ready'Address, 0, FOREVER);
+         end loop;
+         Wake_Latency.Drive;
+         Sum := Wake_Latency.Summarise;
+         debugPrint ("futex-check: wake latency (Futex form): p50 " & Image (Sum.P50_Us) &
+                     " us, p99 " & Image (Sum.P99_Us) & " us, max " & Image (Sum.Max_Us) &
+                     " us over" & Natural'Image (Wake_Latency.Rounds) & " wakes" & LF);
+      end if;
+   end;
+
    --  Futex argument and value checks.
    Check (Futex_Wait (Mutex'Access, 5) = FUTEX_RETRY,
           "wait on a changed value returns at once");
-   Check (CuBit.Waits.Wait (Wait_ABI.Futex_Sources, FOREVER, Addr (Mutex'Access) + 1, 0) = FUTEX_FAULT,
+   Check (CuBit.Waits.Futex_Wait (To_Address (Integer_Address (Addr (Mutex'Access) + 1)), 0, FOREVER)
+            = FUTEX_FAULT,
           "unaligned futex word refused");
-   Check (CuBit.Waits.Wait (Wait_ABI.Futex_Sources, FOREVER, 16#FFFF_8000_0000_0000#, 0) = FUTEX_FAULT,
+   Check (CuBit.Waits.Futex_Wait (To_Address (16#FFFF_8000_0000_0000#), 0, FOREVER) = FUTEX_FAULT,
           "kernel-half futex word refused");
-   Check (CuBit.Waits.Wait (Wait_ABI.Futex_Sources, FOREVER, 16#0000_7000_0000_0000#, 0) = FUTEX_FAULT,
+   Check (CuBit.Waits.Futex_Wait (To_Address (16#0000_7000_0000_0000#), 0, FOREVER) = FUTEX_FAULT,
           "unmapped futex word refused");
    Check (Futex_Wake (Mutex'Access, 1) = 0, "wake with no waiters wakes none");
+   --  The retired forms (IPC revision 2, S1, E0, E9) are refused, not served:
+   --  FUTEX_WAKE (93) on private (0) or shared (1) space, and retired WAIT (149).
+   declare
+      Retired_Futex_Wake     : constant := 93;
+      Retired_Wait           : constant := 149;
+      Retired_Private_Space  : constant := 0;
+      Retired_Shared_Space   : constant := 1;
+      Retired_Futex_Word_Bit : constant := 2 ** 3;
+   begin
+      Check (syscall (Retired_Futex_Wake, Addr (Mutex'Access), 1, Retired_Private_Space)
+               = Unsigned_64'Last,
+             "FUTEX_WAKE of a private word refused");
+      Check (syscall (Retired_Futex_Wake, 1, 1, Retired_Shared_Space)
+               = Unsigned_64'Last,
+             "FUTEX_WAKE of a shared word refused");
+      Check (syscall (Retired_Wait, Retired_Futex_Word_Bit, CuBit.Waits.Now,
+                      Addr (Mutex'Access), 0) = Capability_ABI.No_Such_Call,
+             "WAIT's retired futex form refused");
+   end;
    Start := Now_Ms;
    Result := Futex_Wait (Mutex'Access, 0, Now_Ms + 30);
    Check (Result = FUTEX_TIMED_OUT and then Now_Ms - Start >= 30,

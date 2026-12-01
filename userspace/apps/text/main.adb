@@ -9,6 +9,7 @@
 --  load and save through Text_Host_Native, a request at a time.
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
+with CuBit.Keys;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
@@ -26,55 +27,12 @@ with Startup;
 with Text_Commands; use Text_Commands;
 with Text_Documents;
 with Text_Host_Native;
-with Text_Input;
 with Text_Limits;
 with Text_Shell;
 
 procedure Main is
+   package Keys renames CuBit.Keys;
    use type Text_Documents.Document_Access;
-   --  Set-1 scan codes the desktop delivers (payload0 of a key event).
-   KEY_ESCAPE : constant Unsigned_64 := CuBit.UI.App.KEY_ESC;
-   --  Either Alt key (the right one arrives with the extended flag).
-   KEY_ALT : constant Unsigned_64 := 16#38#;
-   KEY_MINUS : constant Unsigned_64 := 16#0C#;
-   KEY_EQUALS : constant Unsigned_64 := 16#0D#;
-   KEY_BACKSPACE : constant Unsigned_64 := 16#0E#;
-   KEY_TAB : constant Unsigned_64 := 16#0F#;
-   KEY_LEFT_BRACKET : constant Unsigned_64 := 16#1A#;
-   KEY_RIGHT_BRACKET : constant Unsigned_64 := 16#1B#;
-   KEY_ENTER : constant Unsigned_64 := 16#1C#;
-   KEY_SEMICOLON : constant Unsigned_64 := 16#27#;
-   KEY_QUOTE : constant Unsigned_64 := 16#28#;
-   KEY_GRAVE : constant Unsigned_64 := 16#29#;
-   KEY_BACKSLASH : constant Unsigned_64 := 16#2B#;
-   KEY_COMMA : constant Unsigned_64 := 16#33#;
-   KEY_PERIOD : constant Unsigned_64 := 16#34#;
-   KEY_SLASH : constant Unsigned_64 := 16#35#;
-   KEY_SPACE : constant Unsigned_64 := 16#39#;
-   KEY_F1 : constant Unsigned_64 := 16#3B#;
-   KEY_F10 : constant Unsigned_64 := 16#44#;
-   KEY_F11 : constant Unsigned_64 := 16#57#;
-   KEY_F12 : constant Unsigned_64 := 16#58#;
-   KEY_HOME : constant Unsigned_64 := 16#47#;
-   KEY_UP : constant Unsigned_64 := 16#48#;
-   KEY_PAGE_UP : constant Unsigned_64 := 16#49#;
-   KEY_LEFT : constant Unsigned_64 := 16#4B#;
-   KEY_RIGHT : constant Unsigned_64 := 16#4D#;
-   KEY_END : constant Unsigned_64 := 16#4F#;
-   KEY_DOWN : constant Unsigned_64 := 16#50#;
-   KEY_PAGE_DOWN : constant Unsigned_64 := 16#51#;
-   KEY_INSERT : constant Unsigned_64 := 16#52#;
-   KEY_DELETE : constant Unsigned_64 := 16#53#;
-   --  Letters by set-1 code, in the keyboard's rows.
-   type Letter_Row is array (Natural range <>) of Text_Commands.Key;
-   TOP_ROW_FIRST : constant Unsigned_64 := 16#10#;     --  Q .. P
-   TOP_ROW : constant Letter_Row := [Key_Q, Key_W, Key_E, Key_R, Key_T, Key_Y, Key_U, Key_I, Key_O, Key_P];
-   HOME_ROW_FIRST : constant Unsigned_64 := 16#1E#;    --  A .. L
-   HOME_ROW : constant Letter_Row := [Key_A, Key_S, Key_D, Key_F, Key_G, Key_H, Key_J, Key_K, Key_L];
-   BOTTOM_ROW_FIRST : constant Unsigned_64 := 16#2C#;  --  Z .. M
-   BOTTOM_ROW : constant Letter_Row := [Key_Z, Key_X, Key_C, Key_V, Key_B, Key_N, Key_M];
-   DIGIT_ROW_FIRST : constant Unsigned_64 := 16#02#;   --  1 .. 9, 0
-   DIGIT_ROW : constant Letter_Row := [Key_1, Key_2, Key_3, Key_4, Key_5, Key_6, Key_7, Key_8, Key_9, Key_0];
 
    CODE_POINT_MASK : constant Unsigned_64 := 16#FFFF_FFFF#;
    FIRST_PRINTABLE : constant := 16#20#;
@@ -129,37 +87,26 @@ procedure Main is
    function Since (Moment : Unsigned_64) return String is
      (if Moment >= Started_Us and then Moment /= 0 then Decimal (Moment - Started_Us) else "-");
 
-   function In_Row (Code, First : Unsigned_64; Row : Letter_Row) return Text_Commands.Key is
-     (if Code >= First and then Code - First <= Unsigned_64 (Row'Last) then Row (Natural (Code - First))
-      else No_Key);
-
-   function Key_Of (Code : Unsigned_64) return Text_Commands.Key is
-      Letter : constant Text_Commands.Key :=
-        (if In_Row (Code, TOP_ROW_FIRST, TOP_ROW) /= No_Key then In_Row (Code, TOP_ROW_FIRST, TOP_ROW)
-         elsif In_Row (Code, HOME_ROW_FIRST, HOME_ROW) /= No_Key then In_Row (Code, HOME_ROW_FIRST, HOME_ROW)
-         elsif In_Row (Code, BOTTOM_ROW_FIRST, BOTTOM_ROW) /= No_Key then In_Row (Code, BOTTOM_ROW_FIRST, BOTTOM_ROW)
-         else In_Row (Code, DIGIT_ROW_FIRST, DIGIT_ROW));
-   begin
-      if Letter /= No_Key then
-         return Letter;
-      end if;
-      return (if Code = KEY_ESCAPE then Escape elsif Code = KEY_ENTER then Enter
-              elsif Code = KEY_BACKSPACE then Backspace elsif Code = KEY_TAB then Tab
-              elsif Code = KEY_SPACE then Space elsif Code = KEY_UP then Up elsif Code = KEY_DOWN then Down
-              elsif Code = KEY_LEFT then Left elsif Code = KEY_RIGHT then Right
-              elsif Code = KEY_PAGE_UP then Page_Up elsif Code = KEY_PAGE_DOWN then Page_Down
-              elsif Code = KEY_HOME then Home elsif Code = KEY_END then End_Key
-              elsif Code = KEY_INSERT then Insert_Key elsif Code = KEY_DELETE then Delete
-              elsif Code in KEY_F1 .. KEY_F10 then Text_Commands.Key'Val (Text_Commands.Key'Pos (F1) + Integer (Code - KEY_F1))
-              elsif Code = KEY_F11 then F11 elsif Code = KEY_F12 then F12
-              elsif Code = KEY_MINUS then Minus elsif Code = KEY_EQUALS then Equals
-              elsif Code = KEY_LEFT_BRACKET then Left_Bracket elsif Code = KEY_RIGHT_BRACKET then Right_Bracket
-              elsif Code = KEY_SEMICOLON then Semicolon elsif Code = KEY_QUOTE then Quote
-              elsif Code = KEY_GRAVE then Grave elsif Code = KEY_BACKSLASH then Backslash
-              elsif Code = KEY_COMMA then Comma elsif Code = KEY_PERIOD then Period
-              elsif Code = KEY_SLASH then Slash
-              else No_Key);
-   end Key_Of;
+   function Key_Of (Item : Keys.Key) return Text_Commands.Key is
+     (case Item is
+         when Keys.A .. Keys.Z =>
+           Text_Commands.Key'Val (Text_Commands.Key'Pos (Key_A) + (Keys.Key'Pos (Item) - Keys.Key'Pos (Keys.A))),
+         when Keys.Digit_0 .. Keys.Digit_9 =>
+           Text_Commands.Key'Val (Text_Commands.Key'Pos (Key_0) + (Keys.Key'Pos (Item) - Keys.Key'Pos (Keys.Digit_0))),
+         when Keys.F1 .. Keys.F12 =>
+           Text_Commands.Key'Val (Text_Commands.Key'Pos (F1) + (Keys.Key'Pos (Item) - Keys.Key'Pos (Keys.F1))),
+         when Keys.Escape => Escape, when Keys.Enter | Keys.Keypad_Enter => Enter,
+         when Keys.Backspace => Backspace, when Keys.Tab => Tab, when Keys.Space => Space,
+         when Keys.Up => Up, when Keys.Down => Down, when Keys.Left => Left, when Keys.Right => Right,
+         when Keys.Page_Up => Page_Up, when Keys.Page_Down => Page_Down,
+         when Keys.Home => Home, when Keys.End_Key => End_Key,
+         when Keys.Insert => Insert_Key, when Keys.Delete => Delete,
+         when Keys.Minus => Minus, when Keys.Equals => Equals,
+         when Keys.Left_Bracket => Left_Bracket, when Keys.Right_Bracket => Right_Bracket,
+         when Keys.Semicolon => Semicolon, when Keys.Apostrophe => Quote,
+         when Keys.Grave => Grave, when Keys.Backslash => Backslash,
+         when Keys.Comma => Comma, when Keys.Period => Period, when Keys.Slash => Slash,
+         when others => No_Key);
 
    --  A code point as UTF-8.
    function UTF_8 (Code : Unsigned_64) return String is
@@ -368,11 +315,12 @@ procedure Main is
      (Win : in out CuBit.UI.App.Window; Event : CuBit.UI.App.Input_Event; Dirty : in out Rect;
       Running : in out Boolean)
    is
-      --  This event's own modifiers; none are remembered (Text_Input).
-      function Current_Modifiers return Unsigned_64 is (Text_Input.Modifiers_Of (Event));
-      Shift : constant Boolean := (Current_Modifiers and CuBit.UI.App.KEYMOD_SHIFT) /= 0;
-      Control : constant Boolean := (Current_Modifiers and CuBit.UI.App.KEYMOD_CTRL) /= 0;
-      Alt : constant Boolean := (Current_Modifiers and CuBit.UI.App.KEYMOD_ALT) /= 0;
+      --  This event's own modifiers; none are remembered across events.
+      Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Shift : constant Boolean := Mods (Keys.Shift);
+      Control : constant Boolean := Mods (Keys.Ctrl);
+      Alt : constant Boolean := Mods (Keys.Alt);
+      Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
       Time_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
    begin
       Text_Shell.Set_Clock (App, Now_Us);
@@ -383,13 +331,13 @@ procedure Main is
          Text_Shell.Handle (App, (Kind => Text_Shell.Resize_Event, others => <>));
          Dirty := CuBit.UI.App.Full_Rect (Win);
       elsif Event.kind in CuBit.UI.Input.INPUT_KEY_DOWN | CuBit.UI.Input.INPUT_KEY_UP
-        and then Event.payload0 = KEY_ALT
+        and then Pressed in Keys.Left_Alt | Keys.Right_Alt
       then
          --  Alt alone: the menu bar's keyboard cues show while it is held.
          Text_Shell.Handle (App, (Kind => Text_Shell.Modifier_Event, Alt => Alt, others => <>));
       elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then
          declare
-            K : constant Text_Commands.Key := Key_Of (Event.payload0);
+            K : constant Text_Commands.Key := Key_Of (Pressed);
          begin
             --  Printable keys without Ctrl or Alt arrive as text events.
             if K /= No_Key and then (Control or else Alt or else K not in Key_A .. Key_9 | Space .. Grave) then
@@ -459,21 +407,9 @@ procedure Main is
       end if;
    end Tick;
 
-   procedure Completed
-     (Win : in out CuBit.UI.App.Window; Receipt : CompletionEntry; Consumed : out Boolean; Dirty : in out Rect;
-      Running : in out Boolean)
-   is
-      pragma Unreferenced (Win, Running);
-   begin
-      Text_Host_Native.Complete (Host, Receipt, Consumed);
-      if Consumed then
-         Pump_Shell (Dirty);
-      end if;
-   end Completed;
-
    procedure Run is new CuBit.UI.App.Run
      (UI, Controls, Render => Render, Handle_Event => Handle_Event, Next_Deadline => Deadline,
-      On_Deadline => Tick, Activity_Wait => True, On_Completion => Completed,
+      On_Deadline => Tick, Activity_Wait => True, On_Activity => Tick,
       Save_Recovery => Save_Recovery);
 
    Queue_Ready : Boolean;

@@ -7,6 +7,8 @@ with CCL.Setting_Codecs.Site_User_Agent;
 with CCL.Setting_Codecs.Appearance;
 with CCL.Setting_Codecs.Launch_Entry;
 with CCL.Setting_Codecs.Key_Repeat;
+with CCL.Setting_Codecs.Shortcut_Hints;
+with CCL.Setting_Codecs.Keymap_Override;
 with CCL.Setting_Codecs.Display_Scale;
 with CCL.Setting_Codecs.Display_Mode;
 with CCL.Setting_Codecs.Display_Modeset;
@@ -61,6 +63,18 @@ package body CCL.Setting_Codecs.Checks with SPARK_Mode is
                Item : Key_Repeat.Key_Repeat_Value;
             begin
                Key_Repeat.Decode (Source, Item, OK);
+            end;
+         when Kinds.Shortcut_Hints_Setting =>
+            declare
+               Item : Shortcut_Hints.Shortcut_Hints_Value;
+            begin
+               Shortcut_Hints.Decode (Source, Item, OK);
+            end;
+         when Kinds.Keymap_Override_Setting =>
+            declare
+               Item : Keymap_Override.Keymap_Override_Value;
+            begin
+               Keymap_Override.Decode (Source, Item, OK);
             end;
          when Kinds.Display_Scale_Setting =>
             declare

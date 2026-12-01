@@ -31,9 +31,9 @@ with Interfaces; use Interfaces;
 
 with CuBit.Child_Specs;
 with CuBit.Launch_Arguments;
-with CuBit.Messages;
 with CuBit.Process_IDs;
 with CuBit.Handles;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Services;
 
 package CuBit.Child_Starts is
@@ -56,7 +56,6 @@ package CuBit.Child_Starts is
      (Program    : String;
       Restart    : CS.Restart_Kind;
       Stop_Grace : CS.Grace_Ms;
-      Priority   : CS.Priority_Value;
       Kind       : CS.Child_Kind := CS.Worker;
       Intensity  : CS.Intensity_Count := 0;
       Window     : CS.Window_Ms := 0;
@@ -117,11 +116,25 @@ package CuBit.Child_Starts is
    --  millisecond).
    procedure Start (Through : Starter; Spec : CS.Spec; Deadline : Unsigned_64; Result : out Receipt);
 
-   --  Ask without waiting; Sent False: nothing was sent (Not_Sent).
-   procedure Submit (Through : Starter; Spec : CS.Spec; Token : Unsigned_64; Sent : out Boolean);
+   --  Encode Spec into the lent buffer for procmgr (inverted pull by procmgr
+   --  from devmgr). Ready False: spec invalid or buffer could not be lent.
+   procedure Encode_Request
+     (Through    : Starter;
+      Spec       : CS.Spec;
+      Grant_Word : out Unsigned_64;
+      Length     : out Unsigned_64;
+      Ready      : out Boolean);
 
-   --  The receipt in a completion of a Submit (match its token first).
-   function Receipt_Of (Completion : CuBit.Messages.CompletionEntry) return Receipt;
+   --  The CAP_MEMORY handle backing the encoded Start_Child spec buffer,
+   --  for inverted-pull replies (devmgr -> procmgr).
+   function Request_Memory return CuBit.Handles.Memory_Objects.Memory;
+
+   --  Decode a receipt reply (label, word0, word1, optional sink handle).
+   function Decode_Receipt
+     (Label : Unsigned_32;
+      Word0 : Unsigned_64;
+      Word1 : Unsigned_64;
+      Sink  : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint) return Receipt;
 
    --  "started pid N" / "refused NOT_GRANTED" ..., for logs.
    function Image (Item : Receipt) return String;
@@ -134,14 +147,11 @@ package CuBit.Child_Starts is
       Kind : Release_Kind := Release_Not_Sent;
       Why  : CS.Release_Refusal := CS.Malformed_Release;
    end record;
-   procedure Submit_Release
-     (Through : Starter; Child : CuBit.Process_IDs.Process_ID; Decision : CS.Release_Decision;
-      Token : Unsigned_64; Sent : out Boolean);
-   --  The same, waiting for the answer until Deadline (never forever).
+   --  Ask and wait for the answer until Deadline (never forever).
    procedure Release
      (Through : Starter; Child : CuBit.Process_IDs.Process_ID; Decision : CS.Release_Decision;
       Deadline : Unsigned_64; Result : out Release_Receipt);
-   function Release_Receipt_Of (Completion : CuBit.Messages.CompletionEntry) return Release_Receipt;
+   function Decode_Release_Receipt (Label : Unsigned_32; Word0 : Unsigned_64) return Release_Receipt;
    function Image (Item : Release_Receipt) return String;
 
 private

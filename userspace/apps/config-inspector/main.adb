@@ -1,5 +1,7 @@
 with CuBit.Console_Route;
 with CuBit.Desktop_Protocol;
+with CuBit.Keys;
+with CuBit.Process_Calls;
 with CuBit.UI.Input;
 with CuBit.Logging;
 with Interfaces; use Interfaces;
@@ -45,7 +47,6 @@ procedure Main is
    Load_Status : P.Status := P.Unavailable;
    Value : P.Text;
    Value_Status : P.Status := P.OK;
-   Ignore : Unsigned_64;
 
    function Explain (Status : P.Status) return String is
      (case Status is
@@ -235,7 +236,11 @@ procedure Main is
      (Win : in out CuBit.UI.App.Window; Event : CuBit.UI.App.Input_Event;
       Dirty : in out Rect; Running : in out Boolean)
    is
+      package Keys renames CuBit.Keys;
+      use type Keys.Key;
       use type Clipboard_Chords.Command;
+      Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
       X, Y, Position : Natural;
       Hit : CuBit.UI.Controls.Control_ID;
       Changed : Boolean := False;
@@ -252,24 +257,24 @@ procedure Main is
       elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN and then
         CuBit.UI.Clipboard.Command_Of (Event.payload0, Event.payload1) = Clipboard_Chords.Copy_Command
       then
-         Copy_Selected (Win, Key_Only => (Event.payload1 and CuBit.UI.App.KEYMOD_SHIFT) /= 0);
+         Copy_Selected (Win, Key_Only => Mods (Keys.Shift));
          return;
       elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
-         if Event.payload0 = CuBit.UI.App.KEY_ESC then Running := False;
-         elsif Event.payload0 = 16#3F# then Refresh; Changed := True;
+         if Pressed = Keys.Escape then Running := False;
+         elsif Pressed = Keys.F5 then Refresh; Changed := True;
          elsif Focused then
             Rows := T.Visible (Model); Position := 1;
             for I in 1 .. Rows.Count loop if Rows.IDs (I) = Selected then Position := I; end if; end loop;
-            case Event.payload0 is
-               when 16#48# => if Position > 1 then Selected := Rows.IDs (Position - 1); end if;
-               when 16#50# => if Position < Rows.Count then Selected := Rows.IDs (Position + 1); end if;
-               when 16#47# => Selected := 1;
-               when 16#4F# => Selected := Rows.IDs (Rows.Count);
-               when 16#4D# =>
+            case Pressed is
+               when Keys.Up => if Position > 1 then Selected := Rows.IDs (Position - 1); end if;
+               when Keys.Down => if Position < Rows.Count then Selected := Rows.IDs (Position + 1); end if;
+               when Keys.Home => Selected := 1;
+               when Keys.End_Key => Selected := Rows.IDs (Rows.Count);
+               when Keys.Right =>
                   if not Model.Nodes (Selected).Expanded then Model.Nodes (Selected).Expanded := True;
                   elsif Model.Nodes (Selected).Child /= 0 then Selected := Model.Nodes (Selected).Child;
                   end if;
-               when 16#4B# =>
+               when Keys.Left =>
                   if Model.Nodes (Selected).Expanded and Model.Nodes (Selected).Child /= 0 then
                      Model.Nodes (Selected).Expanded := False;
                   elsif Model.Nodes (Selected).Parent /= 0 then Selected := Model.Nodes (Selected).Parent;
@@ -349,5 +354,5 @@ begin
       Run_UI (Win);
       CuBit.UI.App.Close (Win);
    end if;
-   Ignore := syscall (SYSCALL_EXIT);
+   CuBit.Process_Calls.Exit_Process;
 end Main;

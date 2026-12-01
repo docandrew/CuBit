@@ -1,6 +1,7 @@
 pragma Ada_2022;
 with CuBit.Messages;
 with CuBit.Process_IDs;
+with HID_Native_Queues;
 with HID_Touchpad_Native;
 with HID_Touchpad_Publication;
 generic
@@ -12,7 +13,7 @@ generic
    -- Called after monotonicity checking; updates Reset.Clock's cache to the
    -- exact time/availability passed to all state machines in this turn.
    with procedure Cache_Time (Now : Native.W.Word; Available : Boolean);
-   with procedure Poll_Completion (Item : out CuBit.Messages.CompletionEntry;
+   with procedure Poll_Completion (Item : out HID_Native_Queues.Reply_Record;
       Found : out Boolean);
    with procedure Poll_Event (Publisher : out CuBit.Process_IDs.Process_ID;
       Item : out CuBit.Messages.Message; Found : out Boolean);

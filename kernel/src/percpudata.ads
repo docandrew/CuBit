@@ -145,13 +145,13 @@ is
     -- WARNING: setupPerCPUData _must_ be called on each CPU prior to using
     --  this.
     ---------------------------------------------------------------------------
-    function getPerCPUDataAddr return System.Address;
+    function getPerCPUDataAddr return System.Address with Inline;
 
     ---------------------------------------------------------------------------
     -- getCPUNumber
     -- @return the number of the CPU the caller is running on.
     ---------------------------------------------------------------------------
-    function getCPUNumber return Natural;
+    function getCPUNumber return Natural with Inline;
 
     ---------------------------------------------------------------------------
     -- getCurrentPID
@@ -161,11 +161,13 @@ is
     -- The process of the thread running on this CPU (the caller's identity
     -- for capabilities, IPC and memory).
     function getCurrentPID return Process.ProcessID with
+        Inline,
         Global  => (Input => Running_Context),
         Depends => (getCurrentPID'Result => Running_Context);
 
     -- The thread running on this CPU (for scheduling and blocking).
     function getCurrentThread return Process.ThreadID with
+        Inline,
         Global  => (Input => Running_Context),
         Depends => (getCurrentThread'Result => Running_Context);
 

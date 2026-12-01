@@ -24,6 +24,8 @@ package body CuBit.Launch_Parameters is
    --  without its startup-table envelope).
    Launch_Length : Unsigned_64
    with Import, Convention => C, External_Name => "__cubit_launch_arguments_length";
+   Mapped_Address : Unsigned_64
+   with Import, Convention => C, External_Name => "__cubit_launch_block_address";
 
    procedure Get
      (Expected : CuBit.Parameter_Signatures.Identity;
@@ -40,7 +42,7 @@ package body CuBit.Launch_Parameters is
       end if;
       declare
          Item : constant LA.Block (1 .. Natural (Launch_Length))
-         with Import, Address => System'To_Address (LA.Block_Address);
+         with Import, Address => System'To_Address (Mapped_Address);
       begin
          if LA.Validate (Item) /= LA.Valid then
             return;

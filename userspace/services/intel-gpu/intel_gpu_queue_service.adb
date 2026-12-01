@@ -721,6 +721,7 @@ package body Intel_GPU_Queue_Service is
    end Wake_Hold_Failed;
 
    function Arm_Wake_Words (T : in out Table) return Boolean is
+      use type QQ.Submissions.Count;
       Found : Boolean := False;
    begin
       T.Wake_Epoch := (if T.Wake_Epoch = Unsigned_32'Last then 1 else T.Wake_Epoch + 1);
@@ -729,10 +730,14 @@ package body Intel_GPU_Queue_Service is
             declare
                Wake : Unsigned_32 with Import, Volatile,
                  Address => At_Offset (Server_Region (S), Q.Server_Wake_At);
+               Pending : QQ.Submissions.Count;
             begin
                Wake := T.Wake_Epoch;
                Fence;
-               if Produced_Index (S) /= Sessions.Server (T.Items (S).Item).Requests.Consumed then
+               Pending := QQ.Submissions.Distance
+                 (Sessions.Server (T.Items (S).Item).Requests.Consumed,
+                  Produced_Index (S));
+               if Pending in 1 .. QQ.Submissions.Count (QQ.Submissions.Slots) then
                   Found := True;
                end if;
             end;

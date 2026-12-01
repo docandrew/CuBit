@@ -31,8 +31,9 @@ with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Control;
 with CuBit.Handles.Debug;
-with CuBit.Handles.Test_Consoles;
+with CuBit.Handles.IPC;
 with CuBit.Messages;
+with CuBit.Handles.Test_Consoles;
 with CuBit.Process_IDs;
 with CuBit.Startup_Tables;
 with CuBit.Waits;
@@ -41,6 +42,9 @@ procedure Main is
    package HC renames CuBit.Handles.Control;
    package HD renames CuBit.Handles.Debug;
    package D renames Debug_ABI;
+   package IPC renames CuBit.Handles.IPC;
+   --  The deadline of the move that must be refused before it is sent.
+   Move_Ms : constant Unsigned_64 := 1_000;
    package ST renames CuBit.Startup_Tables;
    use type D.Debug_Kind;
 
@@ -97,8 +101,8 @@ procedure Main is
    Word_Offset   : constant := 16#900#;
    Marker        : constant Unsigned_64 := 16#4B52_414D_4B47_4244#;   --  "DBGKMARK"
    Futex_Value   : constant := 16#2A#;
-   Wait_Call     : constant := 149;   --  Wait_ABI.System_Call_Number
-   Futex_Form    : constant := 8;     --  Wait_ABI.Futex_Sources
+   Wait_Call     : constant := 4;     --  Notification_ABI.Wait_System_Call
+   Futex_Form    : constant := 2;     --  Notification_ABI.Private_Word
    After_Syscall : constant := 92;    --  the JMP after the SYSCALL
 
    type Register_Values is array (1 .. 6) of Unsigned_64;
@@ -158,12 +162,14 @@ procedure Main is
          P := P + 10;
       end loop;
       --  P = Code + 60: the loop.
-      Put (P, 16#B8#, 1); Put (P + 1, Wait_Call, 4);            --  mov eax, 149
-      Put (P + 5, 16#BF#, 1); Put (P + 6, Futex_Form, 4);       --  mov edi, 8
-      Put (P + 10, 16#C6C748#, 3); Put (P + 13, 16#FFFF_FFFF#, 4);  --  mov rsi, -1 (Forever)
-      --  lea rdx, [rip + disp32]: the next instruction is at Code + 84.
-      Put (P + 17, 16#158D48#, 3); Put (P + 20, Word_Offset - 84, 4);
-      Put (P + 24, 16#BA41#, 2); Put (P + 26, Futex_Value, 4);  --  mov r10d, 0x2A
+      --  Wait (Private_Word, the word, its value, Forever).
+      Put (P, 16#B8#, 1); Put (P + 1, Wait_Call, 4);            --  mov eax, 150
+      Put (P + 5, 16#BF#, 1); Put (P + 6, Futex_Form, 4);       --  mov edi, 2
+      --  lea rsi, [rip + disp32]: the next instruction is at Code + 77.
+      Put (P + 10, 16#358D48#, 3); Put (P + 13, Word_Offset - 77, 4);
+      Put (P + 17, 16#C2C749#, 3); Put (P + 20, 16#FFFF_FFFF#, 4);  --  mov r10, -1 (Forever)
+      Put (P + 24, 16#BA#, 1); Put (P + 25, Futex_Value, 4);    --  mov edx, 0x2A
+      Put (P + 29, 16#90#, 1);                                  --  nop
       Put (P + 30, 16#050F#, 2);                                --  syscall
       Put (P + 32, 16#DEEB#, 2);                                --  jmp back 34 bytes
       Put (Code + Marker_Offset, Marker, 8);
@@ -210,7 +216,7 @@ begin
 
    declare
       Spawned : constant HC.Spawn_Result :=
-        HC.Spawn (Roots.Process_Root, Image'Address, Image_Bytes, 1, "debug-target",
+        HC.Spawn (Roots.Process_Root, Image'Address, Image_Bytes, "debug-target",
                   CuBit.Process_IDs.No_Process, (Kind => ST.Standard_Limit));
    begin
       Check (Spawned.Spawned, "the target spawns");
@@ -268,9 +274,9 @@ begin
                 "Registers: a blocked thread's callee-saved registers are exact");
          Check (Reg (D.RIP) = Load_Address + After_Syscall
                 and then Reg (D.RAX) = Wait_Call and then Reg (D.RDI) = Futex_Form
-                and then Reg (D.RSI) = Unsigned_64'Last
-                and then Reg (D.RDX) = Load_Address + Word_Offset
-                and then Reg (D.R10) = Futex_Value,
+                and then Reg (D.RSI) = Load_Address + Word_Offset
+                and then Reg (D.RDX) = Futex_Value
+                and then Reg (D.R10) = Unsigned_64'Last,
                 "Registers: RIP follows the SYSCALL, and its arguments are kept");
          Check (Reg (D.Saved_Frame) = Unsigned_64 (D.Frame_Kind'Enum_Rep (D.System_Call))
                 and then Reg (D.Frame_Detail) = Wait_Call
@@ -295,7 +301,6 @@ begin
               Address => To_Address (Integer_Address (Slice + Marker_Offset));
             Probe_Text : String (1 .. 8) with Import,
               Address => To_Address (Integer_Address (Slice + Marker_Offset));
-            Written : Unsigned_64;
          begin
             R := HD.Map_View (S, Load_Address, Slice, 1);
             Check (HD.Outcome_Is (R, D.Done) and then R.W1 = 1,
@@ -304,12 +309,33 @@ begin
                Check (Mapped_Word = Marker, "the view shows the target's bytes");
                R := HD.Map_View (S, Load_Address, Slice, 1);
                Check (HD.Outcome_Is (R, D.Occupied), "a second view on one page is Occupied");
+               --  IPC-013 H1 (review HC-2): a session that maps views is
+               --  bound to this process: a message moving it is refused
+               --  at its entry, before any target is looked at.
+               declare
+                  use type CuBit.Handles.ABI.Refusal;
+                  Msg    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+                  Moving : constant IPC.Call_Result := IPC.Call_With
+                    (CuBit.Handles.No_Endpoint, Msg, CuBit.Messages.Deadline_After (Move_Ms),
+                     [IPC.Moved ((Kind => IPC.Present, Word => HD.Word (S)))], 0);
+               begin
+                  Check (not Moving.Answered and then Moving.Refused_Entry = 1
+                         and then Moving.Received.Why = CuBit.Handles.ABI.Bound_To_Holder
+                         and then HD.Outcome_Is (HD.Call (S, D.Describe), D.Done),
+                         "a session with a view is bound to this process: its move is refused");
+               end;
                --  The kernel never reaches the aperture: as a source (a
-               --  console write of the view's bytes) or a destination.
-               Written := CuBit.Messages.syscall
-                 (CuBit.Messages.SYSCALL_WRITE, CuBit.Messages.STDOUT,
-                  Slice + Marker_Offset, Probe_Text'Length);
-               Check (Written = 0, "the kernel refuses to read the aperture");
+               --  test-console write of the view's bytes) or a destination.
+               declare
+                  use type CuBit.Handles.Test_Consoles.ABI.Outcome;
+                  Read_Try : constant CuBit.Handles.Test_Consoles.Outcome :=
+                    CuBit.Handles.Test_Consoles.Write
+                      (Roots.Test_Console_Object, Probe_Text);
+               begin
+                  Check (Read_Try.Answered
+                         and then Read_Try.Result = CuBit.Handles.Test_Consoles.ABI.Unreadable,
+                         "the kernel refuses to read the aperture");
+               end;
                R := HD.Threads (S, To_Address (Integer_Address (Slice)), 64);
                Check (HD.Outcome_Is (R, D.Destination_Unwritable),
                       "the kernel refuses to write the aperture");

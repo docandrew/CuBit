@@ -21,6 +21,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with Startup;
 with CuBit.Process_IDs;
 with CuBit.Busy_Poll;
@@ -72,8 +73,9 @@ with Network_Grants;
 with Network_Channel_Handles;
 with UDP_Channels;
 with CuBit.Network_Authority;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
+with Memory_Object_ABI;
 with CuBit.Channel_Rings;
 with CuBit.Datagram_Rings;
 with CuBit.Net_Channel_Layout;
@@ -81,12 +83,10 @@ with Netstack_Profile;
 with CuBit.Net_Link;
 with CuBit.Net_Management;
 with CuBit.Wifi_Scan;
-with CuBit.Control_Events;
 with Link_Tracker;
 with Interface_Table;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
-with CuBit.Owned_Reservations;
 
 package body Netstack_Service is
    use ASCII;
@@ -196,15 +196,16 @@ package body Netstack_Service is
       arpCache  : ARP_Cache.Table;
       arpAskedAt : ARP_Asked := [others => 0];
       gwMAC     : Net.MACAddress := Net.ZERO_MAC;
-      --  The frame grant (owned memory) and our view of its rings.
+      --  The frame buffer (CAP_MEMORY) and our view of its rings.
       pktBuf    : System.Address := System.Null_Address;
-      pktGrant  : CuBit.Memory_Grants.Grant_Reference;
+      pktLoan   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       txRing    : Frame_Ring.Producer;
       rxRing    : Frame_Ring.Consumer;
       rxEpoch   : Unsigned_32 := 0;
       txRungEpoch : Unsigned_32 := 0;
       txDoorbell : Boolean := False;   --  frames (or freed slots) since told
       txWait    : Parked;              --  the driver's Transmit_Wait
+      driverWaker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
       --  The link, as the driver last reported it (Link_Tracker), and
       --  whether traffic may flow (its last report says Up).
       link      : Link_Tracker.Observation;
@@ -221,7 +222,8 @@ package body Netstack_Service is
       --  netmgr's DHCP page for this interface (DHCP_Open), its parked
       --  DHCP_Await, and a message that arrived with none parked.
       dhcpBase  : System.Address := System.Null_Address;
-      dhcpGrant : CuBit.Memory_Grants.Grant_Reference;
+      dhcpMem   : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
       dhcpAwait : Parked;
       dhcpHeld  : Natural := 0;
       ipv4Test      : SelfTest := TEST_OFF;
@@ -515,11 +517,17 @@ package body Netstack_Service is
    channels : array (Network_Channel_Handles.Channel_Index) of NetChannel;
 
    --  Channel arenas: which buffers channels hold (proved bookkeeping), and
-   --  beside it each arena's grant and where netstack mapped it.
+   --  beside it each arena's memory handle and where netstack mapped it.
    arenas : Channel_Arenas.Table;
-   arenaGrant : array (Channel_Arenas.Arena_Index) of CuBit.Memory_Grants.Grant_Reference;
+   arenaMem : array (Channel_Arenas.Arena_Index) of CuBit.Handles.Memory_Objects.Memory :=
+     [others => CuBit.Handles.Memory_Objects.No_Memory];
    arenaBase : array (Channel_Arenas.Arena_Index) of System.Address :=
      [others => System.Null_Address];
+   arenaOwner : array (Channel_Arenas.Arena_Index) of Process_ID :=
+     [others => No_Process];
+   arenaWaker : array (Channel_Arenas.Arena_Index) of CuBit.Handles.Notifications.Waker :=
+     [others => CuBit.Handles.Notifications.No_Waker];
+   watchWaker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
    channelHandles : Network_Channel_Handles.Table;
    --  Connected UDP state shares the channel index with channels above.
    udpChannels : UDP_Channels.Table;
@@ -617,9 +625,11 @@ package body Netstack_Service is
    type ControlQueue is record
       owner  : Process_ID := No_Process;
       tag    : Unsigned_64 := 0;
-      grant  : CuBit.Memory_Grants.Grant_Reference;
+      mem    : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
       base   : System.Address := System.Null_Address;
       server : Control.Server;
+      waker  : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
    end record;
    queues : array (Queue_Index) of ControlQueue;
    queueEpoch : Unsigned_32 := 0;
@@ -627,6 +637,7 @@ package body Netstack_Service is
    --  The request being handled came from this queue entry (only while a
    --  queue entry is dispatched): immediate replies go to it.
    curRoute : Reply_Route;
+   curAsyncArena : Boolean := False;
 
    --  Answer on a queue; the owner's WAIT completes (defined below).
    procedure answerQueue (route : Reply_Route; ok : Boolean; value : Unsigned_64);
@@ -666,8 +677,9 @@ package body Netstack_Service is
       --  wait bits of the channels it is for.
       waitDeadline : Unsigned_64 := Unsigned_64'Last;
       waitMask     : Unsigned_64 := 0;
-      --  Where the answer goes: replySlot, or a control queue.
+      --  Where the answer goes: replySlot, or a control queue, or async arena.
       route        : Reply_Route;
+      asyncArena   : Boolean := False;
    end record;
 
    --  How long a resolver query waits for its answer, in all. Within it,
@@ -747,16 +759,12 @@ package body Netstack_Service is
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when Layout.OP_NET_ARENA =>
             return Request.tag.length = 4 and then
-              Request.words (0) <= CuBit.Memory_Grants.MAXIMUM_GLOBAL_SLOT and then
-              Request.words (1) in 1 .. CuBit.Memory_Grants.MAXIMUM_GENERATION and then
               Rings.Valid_Size (Request.words (2) and 16#FFFF_FFFF#) and then
               Rings.Valid_Size (Shift_Right (Request.words (2), 32)) and then
               Request.words (3) in 1 .. Layout.Maximum_Arena_Buffers and then
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when Layout.OP_NET_QUEUE =>
             return Request.tag.length = 2 and then
-              Request.words (0) <= CuBit.Memory_Grants.MAXIMUM_GLOBAL_SLOT and then
-              Request.words (1) in 1 .. CuBit.Memory_Grants.MAXIMUM_GENERATION and then
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when Layout.OP_NET_SCOPE =>
             return Request.tag.length = 0 and then
@@ -1078,17 +1086,167 @@ package body Netstack_Service is
       end if;
    end answerParked;
 
+   package N renames CuBit.Handles.Notifications;
+
+   procedure closeWaker (W : in out N.Waker) is
+      Ignore : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      if N.Valid (W) then
+         Ignore := N.Close (W);
+         W := N.No_Waker;
+      end if;
+   end closeWaker;
+
+   procedure takeOfferedWaker (from : Process_ID; W : in out N.Waker) is
+      package HIPC renames CuBit.Handles.IPC;
+      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 1);
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_C);
+   begin
+      if Offered.Count >= 1 then
+         declare
+            Carried  : constant HIPC.Carried := HIPC.Carried_At (Offered, 1);
+            Accepted : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if Accepted.OK then
+               closeWaker (W);
+               W := Accepted.Value;
+            else
+               Ignore_C := HIPC.Close (Carried);
+            end if;
+         end;
+         for K in 2 .. Offered.Count loop
+            Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, K));
+         end loop;
+      end if;
+   end takeOfferedWaker;
+
+   procedure replyWithWaker (snd : Process_ID; Msg : Message) is
+      package HIPC renames CuBit.Handles.IPC;
+      use type N.ABI.Outcome, HIPC.Reply_Outcome;
+      Own_Waker : N.Waker := N.No_Waker;
+      Given     : HIPC.Reply_Result;
+      Ignore_B  : Boolean;
+      Ignore_U  : Unsigned_64;
+      pragma Unreferenced (Ignore_B, Ignore_U);
+   begin
+      if N.Mint_Thread_Waker (N.Channel_Root_Badge, Grant => False, Result => Own_Waker)
+           = N.ABI.Ok
+      then
+         Given := HIPC.Reply_With (snd, Msg, [1 => HIPC.Moved (Own_Waker)]);
+         if Given.Outcome /= HIPC.Refused then
+            return;
+         end if;
+         Ignore_B := N.Close (Own_Waker);
+      end if;
+      Ignore_U := Send_Answer (Current_Request, Msg);
+   end replyWithWaker;
+
+   procedure takeOfferedWakerAndMemory
+     (from     : Process_ID;
+      minBytes : Unsigned_64;
+      W        : in out N.Waker;
+      Mem      : out CuBit.Handles.Memory_Objects.Memory;
+      Base     : out System.Address;
+      OK       : out Boolean)
+   is
+      package HIPC renames CuBit.Handles.IPC;
+      package MO renames CuBit.Handles.Memory_Objects;
+      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 2);
+      Mem_Carried : HIPC.Carried;
+      Has_Mem : Boolean := False;
+      Mapped_Bytes : Unsigned_64;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_C);
+   begin
+      Mem := MO.No_Memory;
+      Base := System.Null_Address;
+      OK := False;
+      for K in 1 .. Offered.Count loop
+         declare
+            Carried  : constant HIPC.Carried := HIPC.Carried_At (Offered, K);
+            Accepted : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if Accepted.OK then
+               closeWaker (W);
+               W := Accepted.Value;
+            elsif not Has_Mem then
+               Mem_Carried := Carried;
+               Has_Mem := True;
+            else
+               Ignore_C := HIPC.Close (Carried);
+            end if;
+         end;
+      end loop;
+      if not Has_Mem then
+         return;
+      end if;
+      CuBit.Memory_Loans.Map_Carried
+        (Mem_Carried, minBytes, Writable => True, Mem => Mem, Base => Base,
+         Mapped_Bytes => Mapped_Bytes, OK => OK);
+   end takeOfferedWakerAndMemory;
+
+   procedure replyWithWakerAndMemory
+     (snd  : Process_ID;
+      Msg  : Message;
+      Loan : CuBit.Memory_Loans.Buffer)
+   is
+      package HIPC renames CuBit.Handles.IPC;
+      use type N.ABI.Outcome, HIPC.Reply_Outcome;
+      Own_Waker : N.Waker := N.No_Waker;
+      Given     : HIPC.Reply_Result;
+      Ignore_B  : Boolean;
+      Ignore_U  : Unsigned_64;
+      pragma Unreferenced (Ignore_B, Ignore_U);
+   begin
+      if N.Mint_Thread_Waker (N.Channel_Root_Badge, Grant => False, Result => Own_Waker)
+           = N.ABI.Ok
+      then
+         Given := HIPC.Reply_With
+           (snd, Msg, [1 => HIPC.Moved (Own_Waker),
+                       2 => CuBit.Memory_Loans.Lend (Loan, Writable => True)]);
+         if Given.Outcome /= HIPC.Refused then
+            return;
+         end if;
+         Ignore_B := N.Close (Own_Waker);
+      end if;
+      Given := HIPC.Reply_With
+        (snd, Msg, [1 => CuBit.Memory_Loans.Lend (Loan, Writable => True)]);
+      if Given.Outcome = HIPC.Refused then
+         Ignore_U := Send_Answer (Current_Request, Msg);
+      end if;
+   end replyWithWakerAndMemory;
+
+   procedure wakeOwner (owner : Process_ID) is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      for q in queues'Range loop
+         if queues (q).owner = owner and then N.Valid (queues (q).waker) then
+            Ignore := N.Wake (queues (q).waker);
+         end if;
+      end loop;
+      for a in arenaWaker'Range loop
+         if arenaOwner (a) = owner and then N.Valid (arenaWaker (a)) then
+            Ignore := N.Wake (arenaWaker (a));
+         end if;
+      end loop;
+   end wakeOwner;
+
    --  Tell each idle driver its transmit ring has frames (or its receive
-   --  ring room): answer its parked Transmit_Wait once per wake epoch it
-   --  publishes. A busy driver drains the ring before it waits again.
+   --  ring room): wake its notification waker (or answer its parked
+   --  Transmit_Wait) once per wake epoch it publishes.
    procedure ringTXDoorbell is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
    begin
       for S in 0 .. Ifaces.Slot_Count - 1 loop
          if Ifaces.In_Use (S) then
             declare
                ifc : constant Interface_Access := Ifaces.Get (S);
             begin
-               if ifc.txDoorbell and then ifc.txWait.present then
+               if ifc.txDoorbell and then (N.Valid (ifc.driverWaker) or else ifc.txWait.present) then
                   --  The counts were published before the epoch is read.
                   System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
                   declare
@@ -1099,7 +1257,11 @@ package body Netstack_Service is
                      ifc.txDoorbell := False;
                      if seen /= 0 and then seen /= ifc.txRungEpoch then
                         ifc.txRungEpoch := seen;
-                        answerParked (ifc.txWait);
+                        if N.Valid (ifc.driverWaker) then
+                           Ignore := N.Wake (ifc.driverWaker);
+                        else
+                           answerParked (ifc.txWait);
+                        end if;
                      end if;
                   end;
                end if;
@@ -2630,6 +2792,7 @@ package body Netstack_Service is
          System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
          produced := Unsigned_32 (queues (q).server.Answers.Produced);
       end;
+      wakeOwner (queues (q).owner);
       for P of pendingReqs loop
          if P.kind = PENDING_WAIT and then P.sender = queues (q).owner then
             replyWait (P, readyMask (P.sender, P.waitMask), True);
@@ -2638,10 +2801,12 @@ package body Netstack_Service is
       end loop;
    end answerQueue;
 
-   --  Complete owner's waiting WAIT if any of its channels is ready.
+   --  Complete owner's waiting WAIT and ring its notification waker if any
+   --  of its channels is ready.
    procedure notifyWaiter (owner : Process_ID) is
       mask : Unsigned_64;
    begin
+      wakeOwner (owner);
       for P of pendingReqs loop
          if P.kind = PENDING_WAIT and then P.sender = owner then
             mask := readyMask (owner, P.waitMask);
@@ -3729,6 +3894,14 @@ package body Netstack_Service is
          answerParked (ifc.dhcpAwait, Unsigned_64 (len));
       else
          ifc.dhcpHeld := len;
+         if N.Valid (watchWaker) then
+            declare
+               Ignore : Unsigned_64;
+               pragma Unreferenced (Ignore);
+            begin
+               Ignore := N.Wake (watchWaker);
+            end;
+         end if;
       end if;
    end handleDHCP;
 
@@ -3899,6 +4072,12 @@ package body Netstack_Service is
             pendingReqs (i) := req;
             pendingReqs (i).route := curRoute;
             return True;
+         elsif pendingReqs (i).kind = PENDING_NONE and then curAsyncArena then
+            --  Non-blocking OP_NET_OPEN: caller already received the handle;
+            --  completion writes Status_At in the arena buffer and wakes.
+            pendingReqs (i) := req;
+            pendingReqs (i).asyncArena := True;
+            return True;
          elsif pendingReqs (i).kind = PENDING_NONE then
             --  Deferral is valid only if the kernel moved the current
             --  one-use reply authority into a reply handle.
@@ -3969,11 +4148,21 @@ package body Netstack_Service is
       ignore := Send_Answer (slot, okMsg);
    end replyOKWord;
 
-   --  Deferred answers: to the request's queue, or its saved capability.
+   --  Deferred answers: to the request's queue, async arena, or saved capability.
    procedure answerError (P : PendingRequest) is
    begin
       if P.route.queue /= No_Queue then
          answerQueue (P.route, False, 0);
+      elsif P.asyncArena then
+         if P.bufAddr /= System.Null_Address then
+            declare
+               Status_Word : Unsigned_32 with Volatile, Import,
+                 Address => P.bufAddr + Storage_Offset (Layout.Status_At);
+            begin
+               Status_Word := Layout.Status_Reset;
+            end;
+         end if;
+         wakeOwner (P.sender);
       else
          replyError (P.sender, P.replySlot);
       end if;
@@ -3983,6 +4172,16 @@ package body Netstack_Service is
    begin
       if P.route.queue /= No_Queue then
          answerQueue (P.route, True, w0);
+      elsif P.asyncArena then
+         if P.bufAddr /= System.Null_Address then
+            declare
+               Status_Word : Unsigned_32 with Volatile, Import,
+                 Address => P.bufAddr + Storage_Offset (Layout.Status_At);
+            begin
+               Status_Word := Layout.Status_Open;
+            end;
+         end if;
+         wakeOwner (P.sender);
       else
          replyOKWord (P.sender, w0, P.replySlot);
       end if;
@@ -4264,7 +4463,8 @@ package body Netstack_Service is
           nextSend    => Unsigned_64'Last,
           waitDeadline  => Unsigned_64'Last,
           waitMask      => 0,
-          route         => <>));   --  addPending sets it
+          route         => <>,
+          asyncArena    => False));   --  addPending sets it
       if not ok then
          return;
       end if;
@@ -4388,9 +4588,8 @@ package body Netstack_Service is
    begin
       for P of pendingReqs loop
          if P.kind /= PENDING_NONE and then P.sender = owner then
-            --  A queued request's answer has nowhere to go: its queue is
-            --  released below.
-            if P.route.queue = No_Queue then
+            --  A queued or async-arena request's answer has nowhere to go.
+            if P.route.queue = No_Queue and then not P.asyncArena then
                replyError (P.sender, P.replySlot);
             end if;
             P.kind := PENDING_NONE;
@@ -4403,23 +4602,21 @@ package body Netstack_Service is
       end loop;
       declare
          gone : Channel_Arenas.Arena_List;
-         returned : Boolean;
       begin
          Channel_Arenas.Release_Owner (arenas, To_Word (owner), gone);
          for A in gone'Range loop
             if gone (A) then
-               CuBit.Memory_Grants.Return_Acquisition (arenaGrant (A), returned);
+               CuBit.Memory_Loans.Close_Mapped (arenaMem (A));
                arenaBase (A) := System.Null_Address;
+               arenaOwner (A) := No_Process;
+               closeWaker (arenaWaker (A));
             end if;
          end loop;
       end;
       for q in queues'Range loop
          if queues (q).owner = owner then
-            declare
-               returned : Boolean;
-            begin
-               CuBit.Memory_Grants.Return_Acquisition (queues (q).grant, returned);
-            end;
+            CuBit.Memory_Loans.Close_Mapped (queues (q).mem);
+            closeWaker (queues (q).waker);
             queues (q) := (others => <>);
          end if;
       end loop;
@@ -4446,7 +4643,7 @@ package body Netstack_Service is
      (if w > Unsigned_64 (Natural'Last) then Natural'Last else Natural (w));
 
    ---------------------------------------------------------------------------
-   --  handleArena: a process lends a grant cut into channel buffers
+   --  handleArena: a process lends a CAP_MEMORY cut into channel buffers
    --  (Layout.OP_NET_ARENA). Admission checked the ring sizes and count.
    ---------------------------------------------------------------------------
    procedure handleArena (snd : Process_ID; m : Message) is
@@ -4457,29 +4654,37 @@ package body Netstack_Service is
         Shift_Right (m.words (2), 32);
       size : constant Natural := wordNatural (size64);
       count : constant Natural := wordNatural (m.words (3));
-      reference : constant CuBit.Memory_Grants.Grant_Reference :=
-        (slot => m.words (0), generation => m.words (1));
       handle : Channel_Arenas.Handle;
       index : Channel_Arenas.Arena_Index;
+      mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      waker : N.Waker := N.No_Waker;
       address : System.Address;
-      ok, returned : Boolean;
+      ok : Boolean;
    begin
       if not Channel_Arenas.Fits (size, count) then
          replyError (snd); return;
       end if;
-      CuBit.Memory_Grants.Acquire
-        (reference, snd, 0, Unsigned_64 (size * count),
-         CuBit.Memory_Grants.Write_Access, address, ok);
-      if not ok then replyError (snd); return; end if;
+      takeOfferedWakerAndMemory (snd, Unsigned_64 (size * count), waker, mem, address, ok);
+      if not ok then
+         closeWaker (waker);
+         replyError (snd); return;
+      end if;
       Channel_Arenas.Register
         (arenas, To_Word (snd), size, count, handle, index, ok);
       if not ok then
-         CuBit.Memory_Grants.Return_Acquisition (reference, returned);
+         CuBit.Memory_Loans.Close_Mapped (mem);
+         closeWaker (waker);
          replyError (snd); return;
       end if;
-      arenaGrant (index) := reference;
+      arenaMem (index) := mem;
       arenaBase (index) := address;
-      replyOKWord (snd, Unsigned_64 (handle));
+      arenaOwner (index) := snd;
+      closeWaker (arenaWaker (index));
+      arenaWaker (index) := waker;
+      replyWithWaker
+        (snd,
+         (tag => (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0),
+          authorityTag => 0, words => [Unsigned_64 (handle), 0, 0, 0]));
    end handleArena;
 
    ---------------------------------------------------------------------------
@@ -4488,8 +4693,8 @@ package body Netstack_Service is
    --  authority tag.
    ---------------------------------------------------------------------------
    procedure handleQueue (snd : Process_ID; m : Message) is
-      reference : constant CuBit.Memory_Grants.Grant_Reference :=
-        (slot => m.words (0), generation => m.words (1));
+      mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      waker : N.Waker := N.No_Waker;
       address : System.Address;
       free : Queue_Count := No_Queue;
       ok : Boolean;
@@ -4503,19 +4708,24 @@ package body Netstack_Service is
          end if;
       end loop;
       if free = No_Queue then replyError (snd); return; end if;
-      CuBit.Memory_Grants.Acquire
-        (reference, snd, 0, Layout.Queue_Bytes,
-         CuBit.Memory_Grants.Write_Access, address, ok);
-      if not ok then replyError (snd); return; end if;
+      takeOfferedWakerAndMemory (snd, Layout.Queue_Bytes, waker, mem, address, ok);
+      if not ok then
+         closeWaker (waker);
+         replyError (snd); return;
+      end if;
       queues (free) := (owner  => snd,
                         tag    => m.authorityTag,
-                        grant  => reference,
+                        mem    => mem,
                         base   => address,
-                        server => <>);
+                        server => <>,
+                        waker  => waker);
       debugPrint ("netstack: control queue for pid");
       printProcess (snd);
       debugPrint ("" & LF);
-      replyOKWord (snd, 0);
+      replyWithWaker
+        (snd,
+         (tag => (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0),
+          authorityTag => 0, words => [0, 0, 0, 0]));
    end handleQueue;
 
    procedure handleNetOpen (snd : Process_ID; m : Message) is
@@ -4613,6 +4823,7 @@ package body Netstack_Service is
             channels (chIdx).connIdx := connIdx;
             connectionAuthority (connIdx) := m.authorityTag;
 
+            curAsyncArena := (curRoute.queue = No_Queue and then m.words (2) = 1);
             ok := addPending (
                (kind       => PENDING_CONNECT,
                 sender     => snd,
@@ -4625,10 +4836,14 @@ package body Netstack_Service is
                 dstPort    => scheme.port,
                 replySlot  => Current_Request,
           others     => <>));
+            curAsyncArena := False;
             if not ok then
                releaseChannel (chIdx);
                replyError (snd);
                return;
+            end if;
+            if curRoute.queue = No_Queue and then m.words (2) = 1 then
+               replyOKWord (snd, Unsigned_64 (Network_Channel_Handles.Value (channelHandles, chIdx)));
             end if;
          end;
       else
@@ -4649,12 +4864,17 @@ package body Netstack_Service is
                replyError (snd);
                return;
             end if;
+            curAsyncArena := (curRoute.queue = No_Queue and then m.words (2) = 1);
             startQuery (PENDING_OPEN, snd, chIdx, channels (chIdx).bufAddr, scheme.port,
                         name, nameLen, ok);
+            curAsyncArena := False;
             if not ok then
                releaseChannel (chIdx);
                replyError (snd);
                return;
+            end if;
+            if curRoute.queue = No_Queue and then m.words (2) = 1 then
+               replyOKWord (snd, Unsigned_64 (Network_Channel_Handles.Value (channelHandles, chIdx)));
             end if;
          end;
       end if;
@@ -4796,6 +5016,7 @@ package body Netstack_Service is
    --  look once more (it may have submitted before it could see the
    --  word). True if requests wait: do not sleep.
    function armQueues return Boolean is
+      use type Control.Submissions.Count;
       found : Boolean := False;
    begin
       queueEpoch := (if queueEpoch = Unsigned_32'Last then 1 else queueEpoch + 1);
@@ -4806,12 +5027,14 @@ package body Netstack_Service is
                  Address => queueWord (q, Layout.Queue_Submissions_At + Layout.Queue_Produced_At);
                wake : Unsigned_32 with Volatile, Import,
                  Address => queueWord (q, Layout.Queue_Submissions_At + Layout.Queue_Wake_At);
+               pending : Control.Submissions.Count;
             begin
                wake := queueEpoch;
                System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
-               if Control.Submissions.Index (produced) /=
-                 queues (q).server.Requests.Consumed
-               then
+               pending := Control.Submissions.Distance
+                 (queues (q).server.Requests.Consumed,
+                  Control.Submissions.Index (produced));
+               if pending in 1 .. Control.Submissions.Count (Control.Submissions.Slots) then
                   found := True;
                end if;
             end;
@@ -5054,48 +5277,10 @@ package body Netstack_Service is
    --  Owned memory: a grant's pages are released only once the kernel
    --  confirms the grant retired (no mapping left), so a driver that is
    --  slow to let go never sees them reused.
-   type Retiring_Region is record
-      base  : Unsigned_64 := 0;
-      bytes : Unsigned_64 := 0;
-      grant : CuBit.Memory_Grants.Grant_Reference;
-   end record;
-   package Retiring is new Interface_Table (Retiring_Region);
-
-   procedure releaseOwned (base, bytes : Unsigned_64) is
-      ignore : Boolean;
-   begin
-      ignore := CuBit.Owned_Reservations.Free (base, bytes);
-   end releaseOwned;
-
-   procedure releaseRetired is
-   begin
-      for S in 0 .. Retiring.Slot_Count - 1 loop
-         if Retiring.In_Use (S) and then
-           CuBit.Memory_Grants.Retirement_Confirmed (Retiring.Get (S).grant)
-         then
-            releaseOwned (Retiring.Get (S).base, Retiring.Get (S).bytes);
-            Retiring.Remove (S);
-         end if;
-      end loop;
-   end releaseRetired;
-
-   procedure retire (base, bytes : Unsigned_64; grant : CuBit.Memory_Grants.Grant_Reference) is
-      ok : Boolean;
-      ignoreHandle : NL.Interface_Handle;
-   begin
-      CuBit.Memory_Grants.Revoke (grant, ok);
-      if CuBit.Memory_Grants.Retirement_Confirmed (grant) then
-         releaseOwned (base, bytes);
-         return;
-      end if;
-      Retiring.Insert ((base => base, bytes => bytes, grant => grant), ignoreHandle, ok);
-      --  Not remembered (no memory): the pages stay ours, never reused.
-   end retire;
-
    procedure handleAttach (sender : Process_ID; m : Message) is
       decoded : constant NL.Decoded_Attach :=
         NL.Decode ([m.words (0), m.words (1), m.words (2)]);
-      base    : Unsigned_64;
+      loan    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       handle  : NL.Interface_Handle;
       ok      : Boolean;
       ifc     : Interface_Access;
@@ -5104,8 +5289,8 @@ package body Netstack_Service is
          refuseAttach (NL.Malformed);
          return;
       end if;
-      base := CuBit.Owned_Reservations.Allocate (Unsigned_64 (PACKET_BUF_SIZE));
-      if base = 0 then
+      CuBit.Memory_Loans.Create_Mapped (Unsigned_64 (PACKET_BUF_PAGES), loan, ok);
+      if not ok then
          refuseAttach (NL.Out_Of_Memory);
          return;
       end if;
@@ -5120,48 +5305,27 @@ package body Netstack_Service is
          R.factory := R.mac;
          R.name := NL.Name_Of (R.identity, decoded.Request.Address);
          R.driverPID := sender;
-         R.pktBuf := To_Address (Integer_Address (base));
+         R.pktBuf := loan.Base;
+         R.pktLoan := loan;
          Ifaces.Insert (R, handle, ok);
       end;
       if not ok then
-         releaseOwned (base, Unsigned_64 (PACKET_BUF_SIZE));
+         CuBit.Memory_Loans.Close (loan);
          refuseAttach (NL.Out_Of_Memory);
          return;
       end if;
       ifc := interfaceOf (handle);
       ifc.handle := handle;
-      --  Owned memory is fresh (zero): the rings are empty and the link
-      --  block says Never_Reported (Down) until the driver reports.
-      CuBit.Memory_Grants.Create_For_Process
-        (grantee   => sender,
-         localAddr => ifc.pktBuf,
-         numPages  => PACKET_BUF_PAGES,
-         readWrite => True,
-         reference => ifc.pktGrant,
-         success   => ok,
-         notify    => True);   --  its return (the driver let go or exited) detaches
-      if not ok then
-         releaseOwned (base, Unsigned_64 (PACKET_BUF_SIZE));
-         declare
-            S : Natural;
-            F : Boolean;
-         begin
-            Ifaces.Find (handle, S, F);
-            Ifaces.Remove (S);
-         end;
-         refuseAttach (NL.Grant_Refused);
-         return;
-      end if;
+      takeOfferedWaker (sender, ifc.driverWaker);
       declare
          replyMsg : constant Message :=
            (tag      => (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0),
             authorityTag => 0,
             words    => [0 => NL.Handle_Word (handle),
-                         1 => CuBit.Grant_References.Encode (ifc.pktGrant),
+                         1 => 0,
                          others => 0]);
-         ignore : Unsigned_64;
       begin
-         ignore := Send_Answer (Current_Request, replyMsg);
+         replyWithWakerAndMemory (sender, replyMsg, ifc.pktLoan);
       end;
       logPut ("netstack: ");
       logPut (ifc.name.Text (1 .. ifc.name.Length));
@@ -5197,7 +5361,7 @@ package body Netstack_Service is
       return (if ifc /= No_Interface and then ifc.driverPID = sender then ifc else No_Interface);
    end driverInterface;
 
-   --  The interface is gone (its driver returned the grant or exited):
+   --  The interface is gone (its driver closed its frame buffer or exited):
    --  connections through it end, its parked requests are answered, its
    --  memory goes back, and netmgr hears of it.
    procedure detachInterface (S : Natural) is
@@ -5219,11 +5383,14 @@ package body Netstack_Service is
       end loop;
       dropDeferredFor (ifc);
       answerParked (ifc.txWait, ok => False);
+      closeWaker (ifc.driverWaker);
       answerParked (ifc.dhcpAwait, ok => False);
-      if ifc.dhcpBase /= System.Null_Address then
-         CuBit.Memory_Grants.Return_Acquisition (ifc.dhcpGrant, ok);
+      if CuBit.Handles.Memory_Objects.Valid (ifc.dhcpMem) then
+         CuBit.Memory_Loans.Close_Mapped (ifc.dhcpMem);
+         ifc.dhcpBase := System.Null_Address;
       end if;
-      retire (Unsigned_64 (To_Integer (ifc.pktBuf)), Unsigned_64 (PACKET_BUF_SIZE), ifc.pktGrant);
+      CuBit.Memory_Loans.Close (ifc.pktLoan);
+      ifc.pktBuf := System.Null_Address;
       for R of routeTable loop
          if R.active and then R.via = handle then
             R.active := False;
@@ -5236,24 +5403,28 @@ package body Netstack_Service is
       answerWatch;
    end detachInterface;
 
-   --  A kernel notice: a frame grant came back (detach).
-   procedure handleEvent (m : Message) is
-      E : constant CuBit.Control_Events.Event :=
-        CuBit.Control_Events.Decode (m.tag.label, m.tag.length, m.words (0), m.words (1), m.words (2));
-      use type CuBit.Control_Events.Event_Kind;
+   lastDriverCheck : Unsigned_64 := 0;
+
+   procedure checkDetachedDrivers (now : Unsigned_64) is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      use type MA.Outcome;
+      Desc : MO.Description;
    begin
-      if E.Kind /= CuBit.Control_Events.Grant_Returned then
+      if now < lastDriverCheck + 50 then
          return;
       end if;
+      lastDriverCheck := now;
       for S in 0 .. Ifaces.Slot_Count - 1 loop
-         if Ifaces.In_Use (S) and then Ifaces.Get (S).pktGrant.slot = E.Slot and then
-           Ifaces.Get (S).pktGrant.generation = E.Generation
-         then
-            detachInterface (S);
-            return;
+         if Ifaces.In_Use (S) and then CuBit.Memory_Loans.Ready (Ifaces.Get (S).pktLoan) then
+            if MO.Describe (Ifaces.Get (S).pktLoan.Mem, MA.Counts_View, Desc) /= MA.Done
+              or else (Desc.Value and (2 ** MA.Half_Bits - 1)) <= 1
+            then
+               detachInterface (S);
+            end if;
          end if;
       end loop;
-   end handleEvent;
+   end checkDetachedDrivers;
 
    --  Set_Address: only while the link is not Up (per-network random
    --  addresses are chosen before associating).
@@ -5375,6 +5546,14 @@ package body Netstack_Service is
             Detach_Log.Remove (S);
          end if;
       end loop;
+      if eventSequence /= watchSeen and then N.Valid (watchWaker) then
+         declare
+            Ignore_W : Unsigned_64;
+            pragma Unreferenced (Ignore_W);
+         begin
+            Ignore_W := N.Wake (watchWaker);
+         end;
+      end if;
       if not watchWait.present or else eventSequence = watchSeen then
          return;
       end if;
@@ -5427,6 +5606,68 @@ package body Netstack_Service is
          return;
       end if;
       watchSeen := Unsigned_32 (m.words (0));
+      takeOfferedWaker (sender, watchWaker);
+      if m.words (1) = 1 then
+         --  Non-blocking take mode (IPC revision 2, E6): return the oldest
+         --  unseen report immediately (length=4), or length=0 if caught up.
+         for S in 0 .. Detach_Log.Slot_Count - 1 loop
+            if Detach_Log.In_Use (S) and then Detach_Log.Get (S).sequence <= watchSeen then
+               Detach_Log.Remove (S);
+            end if;
+         end loop;
+         declare
+            best   : Unsigned_32 := Unsigned_32'Last;
+            report : NM.Event_Report;
+            found  : Boolean := False;
+            ignore : Unsigned_64;
+            pragma Unreferenced (ignore);
+         begin
+            if eventSequence /= watchSeen then
+               for S in 0 .. Ifaces.Slot_Count - 1 loop
+                  if Ifaces.In_Use (S) and then Ifaces.Get (S).lastChange > watchSeen
+                    and then Ifaces.Get (S).lastChange < best
+                  then
+                     best := Ifaces.Get (S).lastChange;
+                     report := (Sequence => best, Handle => Ifaces.Get (S).handle,
+                                Event => NM.Changed,
+                                Condition => Ifaces.Get (S).link.State.Condition,
+                                Ups => Ifaces.Get (S).upCount,
+                                Reason => (if Ifaces.Get (S).link.State.Condition = NL.Down
+                                           then Ifaces.Get (S).link.State.Reason else NL.Not_Reported),
+                                Latest => eventSequence,
+                                Generation => Ifaces.Get (S).link.Seen);
+                     found := True;
+                  end if;
+               end loop;
+               for S in 0 .. Detach_Log.Slot_Count - 1 loop
+                  if Detach_Log.In_Use (S) and then Detach_Log.Get (S).sequence < best then
+                     best := Detach_Log.Get (S).sequence;
+                     report := (Sequence => best, Handle => Detach_Log.Get (S).handle,
+                                Event => NM.Detached, Condition => NL.Down, Ups => 0,
+                                Reason => NL.Not_Reported, Latest => eventSequence,
+                                Generation => NL.Never_Reported);
+                     found := True;
+                  end if;
+               end loop;
+            end if;
+            if found then
+               declare
+                  W : constant NM.Words4 := NM.Encode (report);
+               begin
+                  ignore := Send_Answer
+                    (Current_Request,
+                     (tag => (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0, words => [W (0), W (1), W (2), W (3)]));
+               end;
+            else
+               ignore := Send_Answer
+                 (Current_Request,
+                  (tag => (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
+         return;
+      end if;
       park (watchWait, ok);
       if not ok then
          replyError (sender);
@@ -5546,22 +5787,22 @@ package body Netstack_Service is
    --  interpreted here: the inspector decodes it (CuBit.Wifi_Scan).
    procedure handleScanResults (sender : Process_ID; m : Message) is
       ifc : constant Interface_Access := managedInterface (m.words (0));
-      loan : CuBit.Memory_Grants.Grant_Reference;
+      loan : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
       mapped : System.Address;
-      ok, returned : Boolean;
+      mappedBytes : Unsigned_64;
+      ok : Boolean;
       before, after : NL.Generation := NL.Never_Reported;
       stable : Boolean := False;
    begin
       if ifc = No_Interface or else ifc.kind /= NL.Wireless
         or else ifc.pktBuf = System.Null_Address
-        or else not CuBit.Grant_References.Valid_Wire (m.words (1))
       then
          replyError (sender);
          return;
       end if;
-      loan := CuBit.Grant_References.Decode (m.words (1));
-      CuBit.Memory_Grants.Acquire
-        (loan, sender, 0, NM.Scan_Page_Bytes, CuBit.Memory_Grants.Write_Access, mapped, ok);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, NM.Scan_Page_Bytes, Writable => True, Mem => loan,
+         Base => mapped, Mapped_Bytes => mappedBytes, OK => ok);
       if not ok then
          replyError (sender);
          return;
@@ -5599,7 +5840,7 @@ package body Netstack_Service is
             end;
          end if;
       end;
-      CuBit.Memory_Grants.Return_Acquisition (loan, returned);
+      CuBit.Memory_Loans.Close_Mapped (loan);
       if stable then
          replyOKWord (sender, Unsigned_64 (before));
       else
@@ -5610,25 +5851,27 @@ package body Netstack_Service is
    --  DHCP_Open: netmgr lends one page for ifc's DHCP messages.
    procedure handleDHCPOpen (sender : Process_ID; m : Message) is
       ifc : constant Interface_Access := managedInterface (m.words (0));
+      mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
       mapped : System.Address;
+      mappedBytes : Unsigned_64;
       ok : Boolean;
    begin
-      if ifc = No_Interface or else not CuBit.Grant_References.Valid_Wire (m.words (1)) then
+      if ifc = No_Interface then
          replyError (sender);
          return;
       end if;
-      if ifc.dhcpBase /= System.Null_Address then
-         CuBit.Memory_Grants.Return_Acquisition (ifc.dhcpGrant, ok);
+      if CuBit.Handles.Memory_Objects.Valid (ifc.dhcpMem) then
+         CuBit.Memory_Loans.Close_Mapped (ifc.dhcpMem);
          ifc.dhcpBase := System.Null_Address;
       end if;
-      ifc.dhcpGrant := CuBit.Grant_References.Decode (m.words (1));
-      CuBit.Memory_Grants.Acquire
-        (ifc.dhcpGrant, sender, 0, NM.DHCP_Page_Bytes,
-         CuBit.Memory_Grants.Write_Access, mapped, ok);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, NM.DHCP_Page_Bytes, Writable => True, Mem => mem,
+         Base => mapped, Mapped_Bytes => mappedBytes, OK => ok);
       if not ok then
          replyError (sender);
          return;
       end if;
+      ifc.dhcpMem := mem;
       ifc.dhcpBase := mapped;
       ifc.dhcpHeld := 0;
       replyOKWord (sender, 0);
@@ -5671,6 +5914,10 @@ package body Netstack_Service is
       if ifc.dhcpHeld > 0 then
          replyOKWord (sender, Unsigned_64 (ifc.dhcpHeld));
          ifc.dhcpHeld := 0;
+         return;
+      end if;
+      if m.words (1) = 1 then
+         replyOKWord (sender, 0);
          return;
       end if;
       park (ifc.dhcpAwait, ok);
@@ -6132,6 +6379,7 @@ package body Netstack_Service is
       found   : Boolean;
    begin
    debugPrint ("netstack: starting..." & LF);
+   CuBit.Handles.IPC.Accept_Handles (4);
    CuBit.Busy_Poll.Calibrate;
    TCP_Engine.Pool.Initialize (tcpPool);
    isnKey := (K0 => hardwareRandom, K1 => hardwareRandom);
@@ -6185,7 +6433,7 @@ package body Netstack_Service is
                   IPv6.Tick (Ifaces.Get (S).v6, clockNow);
                end if;
             end loop;
-            releaseRetired;
+            checkDetachedDrivers (clockNow);
             lastExpiry := clockNow;
             Prof.Charge (Prof.Timers, mark);
          end;
@@ -6286,10 +6534,7 @@ package body Netstack_Service is
       end if;
 
       --  4. Dispatch message
-      --  A kernel notice (a frame grant came back) has no sender: only
-      --  the sleeping receive takes these.
       if found and then sender = No_Process then
-         handleEvent (msg);
          found := False;
       end if;
       if found then
@@ -6379,14 +6624,16 @@ package body Netstack_Service is
             when Layout.OP_NET_ARENA_RELEASE =>
                declare
                   index : Channel_Arenas.Arena_Index;
-                  ok, returned : Boolean;
+                  ok : Boolean;
                begin
                   Channel_Arenas.Unregister
                     (arenas, To_Word (sender), Channel_Arenas.Handle (msg.words (0)),
                      index, ok);
                   if ok then
-                     CuBit.Memory_Grants.Return_Acquisition (arenaGrant (index), returned);
+                     CuBit.Memory_Loans.Close_Mapped (arenaMem (index));
                      arenaBase (index) := System.Null_Address;
+                     arenaOwner (index) := No_Process;
+                     closeWaker (arenaWaker (index));
                      replyOKWord (sender, 0);
                   else
                      replyError (sender);

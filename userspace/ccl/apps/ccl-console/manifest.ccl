@@ -4,6 +4,8 @@
 (Executable_Manifest
   identity => "com.cubit.ccl-console"
   version => "0.1.0"
+  # Its name for people: the task button's label (UI-061).
+  app => (App_Declaration.Declared (App_Presentation name => "CCL Console"))
   requests => [
     # One "started" record (CuBit.Logging.Announce).
     (service "logstore" "logstore")
@@ -36,15 +38,26 @@
     # (secrets.set ...): stores a named secret through non-echoing entry;
     # no operation reads a value back.
     (service "secrets" "secrets")
+    # (net.fetch ...): HTTPS through tls.svc, to the hosts the tls scope
+    # below names (SELF-003); the console holds no network scope itself.
+    (service "tls" "tls")
     # (power-off), (halt): power.svc, as the console's own requester badge
     # (PWR-003; startup plan only).
     (service "power-console" "power")
+    # (power.sources): power.svc's power sources, read only
+    # (CuBit.Power_Sources, PWR-004; startup plan only).
+    (service "power-sources" "power-sources")
+    # (graphics.report): devmgr's renderer report, read only
+    # (CuBit.Graphics_Report, GPU-014; startup plan only).
+    (service "graphics-observer" "graphics-observer")
     # debug.*: the debugger engine (DBG-001), Observe only: procmgr mints
     # Debug_Observe within the user session's debug envelope.
     (service "debug-session" "debug-session")]
   # Without these the console runs; lexicon.*, system.*, wifi.*, llm.*,
-  # secrets.* and machine.* say why not (machine.* is then absent).
-  optional => ["series" "lexicon" "installer" "network-stack" "wifi" "llm" "secrets" "power" "debug-session"]
+  # secrets.*, net.* and machine.* say why not (machine.*, power.* and
+  # graphics.* are then absent).
+  optional => ["series" "lexicon" "installer" "network-stack" "wifi" "llm" "secrets" "tls" "power" "power-sources"
+               "graphics-observer" "debug-session"]
   scopes => [
     (config-all [File_Right.Read])
     # Every series, read only.
@@ -54,6 +67,12 @@
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@mem:0/work")
     # The toolchain, read-only: handed to gcc (its toolchain parameter).
     (filesystem [File_Right.Read] "@nvme:0/toolchain")
+    # USB sticks (FS-034): files, and fs.eject (it needs write access to
+    # the whole volume); by position until removable places have labels.
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@usb:0")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@usb:1")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@usb:2")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@usb:3")
     # bible.*: the Bible's translations (APP-005), read only.
     (filesystem [File_Right.Read] "@nvme:0/Assets/cubit-bible/")
     (filesystem [File_Right.Read] "@cd:0/Assets/cubit-bible/")
@@ -61,7 +80,11 @@
     # read only, the staging area alone, not the rest of @system/work.
     (filesystem [File_Right.Read] "@system/work/remote/out")
     # debug.*: targets' build-id debug files and sources, read only.
-    (filesystem [File_Right.Read] "@system/Debug/")]
+    (filesystem [File_Right.Read] "@system/Debug/")
+    # net.fetch: any host's HTTPS port, by name (tls.svc checks each one,
+    # redirects included). Installed only with network approval: a
+    # session launch, or (network approve-declared) in a startup plan.
+    (tls "*:443")]
   # Each becomes a CCL interface generated from its description: as.run,
   # ld.run, gcc.run (named by the last component), and their ports
   # (as.unix.stderr ...). The staging directory admits the programs built

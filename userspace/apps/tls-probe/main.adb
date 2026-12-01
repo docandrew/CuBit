@@ -20,6 +20,7 @@ with TLS_Probe_Roots;
 with CuBit.Handles;
 with Startup;
 with CuBit.Monotonic;
+with CuBit.Process_Calls;
 
 --  Native SPARKTLS probe (headless tls-probe regression). Links SPARKTLS into
 --  a CuBit process, seeds its RBG from SPARKEntropy, loads a test root from
@@ -36,7 +37,7 @@ procedure Main is
 
    --  The channel's grant (header and rings), then a scratch buffer.
    Allocation : constant Unsigned_64 :=
-     syscall (SYSCALL_SBRK, Channel_Bytes + Transfer_Size);
+     CuBit.Process_Calls.Grow_Heap (Channel_Bytes + Transfer_Size);
    Channel_Address : constant System.Address :=
      To_Address (Integer_Address (Allocation));
    Transfer_Address : constant System.Address :=
@@ -102,7 +103,7 @@ procedure Main is
                end if;
                Channels.Await
                  (Stream, Slot, Channels.Layout.Want_Writable,
-                  CuBit.Monotonic.Milliseconds + 15_000, Next_Token, Ready);
+                  CuBit.Monotonic.Milliseconds + 15_000, Ready);
                if not Ready then
                   return False;
                end if;
@@ -121,7 +122,7 @@ procedure Main is
    begin
       Channels.Await
         (Stream, Slot, Channels.Layout.Want_Readable,
-         CuBit.Monotonic.Milliseconds + 15_000, Next_Token, Ready);
+         CuBit.Monotonic.Milliseconds + 15_000, Ready);
       Channels.Read (Stream, Transfer_Address, Transfer_Size, Got);
       if not Ready or else Got = 0 then
          return False;
@@ -148,9 +149,7 @@ procedure Main is
    procedure Attempt (Port : Unsigned_16; Expect_Success : Boolean; Name : String) is
       Scheme : constant String := "@net:tcp:10.0.2.2:" &
         Port'Image (Port'Image'First + 1 .. Port'Image'Last);
-      Reply : Message;
-      Open_Token : constant Unsigned_64 := Next_Token;
-      Submitted, Completed : Boolean;
+      Opened : Boolean;
       Result : Action;
       Count : N32;
       Started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
@@ -158,13 +157,8 @@ procedure Main is
       Error : Error_Code := No_Error;
    begin
       Channels.Reset (Stream);
-      Channels.Submit_Open (Stream, Slot, Scheme, Open_Token, Submitted);
-      if Submitted then
-         Channels.Wait_For (Open_Token, Reply, Completed);
-      end if;
-      if not Submitted or else not Completed or else
-        not Channels.Opened (Stream, Reply)
-      then
+      Channels.Open (Stream, Slot, Scheme, Wait_Forever, Opened);
+      if not Opened then
          Check (False, Name & ": TCP connect");
          return;
       end if;
@@ -307,7 +301,7 @@ begin
       return;
    end if;
    Channels.Create_Arena
-     (Arena, Slot, Channel_Address, Ring_Size, Ring_Size, 1, Granted);
+     (Arena, Slot, Ring_Size, Ring_Size, 1, Granted);
    Check (Granted, "channel arena");
    if not Granted then
       return;

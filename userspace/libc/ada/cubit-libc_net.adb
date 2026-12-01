@@ -3,7 +3,9 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Wait_ABI;
+with Capability_ABI;
+with Memory_Object_ABI;
+with Notification_ABI;
 with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Kernel_ABI;
@@ -20,7 +22,6 @@ with CuBit.Libc_Net_Targets;
 
 with CuBit.Libc_Startup;
 with CuBit.Startup_Tables;
-with CuBit.Published_Clock;
 package body CuBit.Libc_Net is
 
    --  No endpoint (a handle word is never zero).
@@ -51,10 +52,8 @@ package body CuBit.Libc_Net is
    Offers : constant := 4;                        --  a listener's offered sockets
    Maximum_Scopes : constant := 16;
    subtype Wait_Bit is Natural range 0 .. Layout.Maximum_Wait_Bit;
-   Wait_Token : constant Unsigned_64 := 16#FF#;    --  a WAIT's; an OPEN's is serial << 8 | bit
    Shut_Token : constant Unsigned_64 := 2 ** 63;   --  SHUT completions carry it
    Bit_Mask : constant Unsigned_64 := 16#FF#;
-   Grant_Read_Write : constant := 1;
    Forever : constant unsigned_long := unsigned_long'Last;
 
    function To_Address (Value : Unsigned_64) return System.Address is
@@ -63,7 +62,7 @@ package body CuBit.Libc_Net is
      (Unsigned_64 (To_Integer (Where)));
    function Error (Value : int) return long is (-long (Value));
 
-   function Kernel (Number : K.System_Call; A0, A1, A2, A3, A4, A5 : Unsigned_64 := 0)
+   function Kernel (Number : K.System_Call; A0, A1, A2, A3, A4, A5, A6 : Unsigned_64 := 0)
      return Unsigned_64 renames CuBit.Kernel_Calls.Call;
 
    procedure Compiler_Barrier;
@@ -134,36 +133,207 @@ package body CuBit.Libc_Net is
       M : aliased K.Message :=
         (Label => Label, Length => Length, Words => [W0, W1, W2, W3], others => <>);
       Tag : constant Unsigned_64 :=
-        Kernel (K.Call_Via_Endpoint_Capability, Slot, Value_Of (M'Address), CuBit.Kernel_ABI.Forever);
+        Kernel (K.Call_Endpoint, Slot, Value_Of (M'Address), 0, CuBit.Kernel_ABI.Forever);
    begin
       Reply := Words (M.Words);
       return (if Tag = K.Failed then 0 else Unsigned_32 (Tag and 16#FFFF_FFFF#));
    end Call;
 
-   function Submit (Slot : Unsigned_64; Label : Unsigned_32; Length : Unsigned_8;
-                    W0, W1, W2, W3 : Unsigned_64; Token : Unsigned_64) return Boolean is
-     (CuBit.Kernel_Calls.Submit (Slot, Label, Length, W0, W1, W2, W3, Token) = 1);
+   --  Notification handles for netstack (dedicated, not thread-bound, so
+   --  multi-threaded callers never steal each other's thread wakes).
+   Waker_Lock      : aliased Lock_Word := 0;
+   Net_Wait_Handle : Unsigned_64 := 0;
+   Self_Waker      : Unsigned_64 := 0;
+   Netstack_Waker  : Unsigned_64 := 0;
 
-   function Lend (Endpoint : Unsigned_64; Area : Unsigned_64; Pages : Unsigned_64;
-                  Slot, Generation : out Unsigned_64) return Boolean;
-   function Lend (Endpoint : Unsigned_64; Area : Unsigned_64; Pages : Unsigned_64;
-                  Slot, Generation : out Unsigned_64) return Boolean
-   is
+   procedure Ensure_Net_Wait;
+   procedure Ensure_Net_Wait is
+      Self_Proc : Unsigned_64;
+      M : aliased K.Message;
+      Tag : Unsigned_64;
+   begin
+      Lock (Waker_Lock'Access);
+      if Net_Wait_Handle = 0 then
+         Self_Proc := CuBit.Libc_Startup.Granted
+           (CuBit.Startup_Tables.Self_Process_Text, CuBit.Startup_Tables.Process);
+         if Self_Proc /= 0 then
+            M := (Label => Unsigned_32 (Notification_ABI.Create_Label), Length => 4,
+                  Words => [0, 0, 0, 0], others => <>);
+            Tag := Kernel (K.Call_Endpoint, Self_Proc, Value_Of (M'Address), 0, K.Forever);
+            if Tag /= 0 and then Tag /= K.Failed and then M.Length = 4 and then M.Words (0) = 0 then
+               Net_Wait_Handle := M.Words (1);
+               M := (Label => Unsigned_32 (Notification_ABI.Mint_Wake_Label), Length => 4,
+                     Words => [2, 0, 0, 0], others => <>);
+               Tag := Kernel (K.Call_Endpoint, Net_Wait_Handle, Value_Of (M'Address), 0, K.Forever);
+               if Tag /= 0 and then Tag /= K.Failed and then M.Length = 4 and then M.Words (0) = 0 then
+                  Self_Waker := M.Words (1);
+               end if;
+            end if;
+         end if;
+      end if;
+      Unlock (Waker_Lock'Access);
+   end Ensure_Net_Wait;
+
+   function Mint_Net_Waker return Unsigned_64;
+   function Mint_Net_Waker return Unsigned_64 is
+      M : aliased K.Message;
+      Tag : Unsigned_64;
+      Result : Unsigned_64 := 0;
+   begin
+      Ensure_Net_Wait;
+      Lock (Waker_Lock'Access);
+      if Net_Wait_Handle /= 0 then
+         M := (Label => Unsigned_32 (Notification_ABI.Mint_Wake_Label), Length => 4,
+               Words => [1, 0, 0, 0], others => <>);
+         Tag := Kernel (K.Call_Endpoint, Net_Wait_Handle, Value_Of (M'Address), 0, K.Forever);
+         if Tag /= 0 and then Tag /= K.Failed and then M.Length = 4 and then M.Words (0) = 0 then
+            Result := M.Words (1);
+         end if;
+      end if;
+      Unlock (Waker_Lock'Access);
+      return Result;
+   end Mint_Net_Waker;
+
+   procedure Remember_Netstack_Waker (W : Unsigned_64);
+   procedure Remember_Netstack_Waker (W : Unsigned_64) is
       Ignore : Unsigned_64;
    begin
-      Generation := 0;
-      Slot := Kernel (K.Create_Shared_Memory_Grant_Via_Capability, Endpoint,
-                      Area, Pages, Grant_Read_Write);
-      if Slot = K.Failed then
+      if W = 0 then
+         return;
+      end if;
+      Lock (Waker_Lock'Access);
+      if Netstack_Waker = 0 then
+         Netstack_Waker := W;
+         Unlock (Waker_Lock'Access);
+      else
+         Unlock (Waker_Lock'Access);
+         Ignore := Kernel (K.Close_Handle, W);
+      end if;
+   end Remember_Netstack_Waker;
+
+   procedure Wake_Netstack;
+   procedure Wake_Netstack is
+      W : Unsigned_64;
+      Ignore : Unsigned_64;
+   begin
+      Lock (Waker_Lock'Access);
+      W := Netstack_Waker;
+      Unlock (Waker_Lock'Access);
+      if W /= 0 then
+         Ignore := Kernel (K.Wake, Notification_ABI.Notification, W, Notification_ABI.Wake_Default);
+      end if;
+   end Wake_Netstack;
+
+   procedure Wake_Self;
+   procedure Wake_Self is
+      W : Unsigned_64;
+      Ignore : Unsigned_64;
+   begin
+      Lock (Waker_Lock'Access);
+      W := Self_Waker;
+      Unlock (Waker_Lock'Access);
+      if W /= 0 then
+         Ignore := Kernel (K.Wake, Notification_ABI.Notification, W, Notification_ABI.Wake_Default);
+      end if;
+   end Wake_Self;
+
+   function Call_With_Waker
+     (Slot : Unsigned_64; Label : Unsigned_32; Length : Unsigned_8;
+      W0, W1, W2, W3 : Unsigned_64; Send_Waker : Unsigned_64; Reply : out Words;
+      Send_Mem : Unsigned_64 := 0) return Unsigned_32;
+   function Call_With_Waker
+     (Slot : Unsigned_64; Label : Unsigned_32; Length : Unsigned_8;
+      W0, W1, W2, W3 : Unsigned_64; Send_Waker : Unsigned_64; Reply : out Words;
+      Send_Mem : Unsigned_64 := 0) return Unsigned_32
+   is
+      M : aliased K.Message :=
+        (Label => Label, Length => Length, Words => [W0, W1, W2, W3], others => <>);
+      Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64 := [others => 0];
+      Header : Capability_ABI.Transfer_Header with Import, Address => Raw_List'Address;
+      Entries : array (1 .. Capability_ABI.Max_Message_Handles) of Capability_ABI.Derivation
+        with Import, Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Entries_Offset);
+      Words_Out : array (1 .. Capability_ABI.Max_Message_Handles) of Unsigned_64
+        with Import, Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Words_Offset);
+      Count : Natural := 0;
+      Tag, Ignore : Unsigned_64;
+   begin
+      Header (Capability_ABI.Take_Capacity) := 1;
+      if Send_Waker /= 0 then
+         Count := Count + 1;
+         Entries (Count) (Capability_ABI.Source) := Send_Waker;
+      end if;
+      if Send_Mem /= 0 then
+         Count := Count + 1;
+         Entries (Count) :=
+           [Capability_ABI.Source => Send_Mem,
+            Capability_ABI.Rights => Capability_ABI.Right_Read + Capability_ABI.Right_Write,
+            Capability_ABI.Flags  => Capability_ABI.Copy_Handle,
+            Capability_ABI.Tag    => 0,
+            Capability_ABI.Base   => 0,
+            Capability_ABI.Length => 0];
+      end if;
+      Header (Capability_ABI.Sent_Count) := Unsigned_64 (Count);
+      Tag := Kernel (K.Call_Endpoint, Slot, Value_Of (M'Address),
+                     Value_Of (Raw_List'Address), CuBit.Kernel_ABI.Forever);
+      if Send_Waker /= 0
+        and then Header (Capability_ABI.Outcome) /= Unsigned_64 (Capability_ABI.Call_Outcome'Enum_Rep (Capability_ABI.Answered))
+      then
+         Ignore := Kernel (K.Close_Handle, Send_Waker);
+      end if;
+      if Header (Capability_ABI.Received_Count) >= 1 then
+         Remember_Netstack_Waker (Words_Out (1));
+      end if;
+      Reply := Words (M.Words);
+      return (if Tag = K.Failed then 0 else Unsigned_32 (Tag and 16#FFFF_FFFF#));
+   end Call_With_Waker;
+
+   function Create_Shared_Memory
+     (Pages : Unsigned_64; Mem_Handle, Mapped : out Unsigned_64) return Boolean;
+   function Create_Shared_Memory
+     (Pages : Unsigned_64; Mem_Handle, Mapped : out Unsigned_64) return Boolean
+   is
+      Self_Proc : constant Unsigned_64 := CuBit.Libc_Startup.Granted
+        (CuBit.Startup_Tables.Self_Process_Text, CuBit.Startup_Tables.Process);
+      M : aliased K.Message;
+      Tag, Ignore : Unsigned_64;
+   begin
+      Mem_Handle := 0;
+      Mapped := 0;
+      if Self_Proc = 0 then
          return False;
       end if;
-      Generation := Kernel (K.Get_Owned_Shared_Memory_Grant_Generation, Slot);
-      if Generation = K.Failed or else Generation = 0 then
-         Ignore := Kernel (K.Revoke_Shared_Memory_Grant, Slot);
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Create_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Create_Words),
+            Words => [Pages,
+                      Memory_Object_ABI.Right_Read + Memory_Object_ABI.Right_Write
+                      + Memory_Object_ABI.Right_Grant, 0, 0],
+            others => <>);
+      Tag := Kernel (K.Call_Endpoint, Self_Proc, Value_Of (M'Address), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed
+        or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
          return False;
       end if;
-      return True;
-   end Lend;
+      Mem_Handle := M.Words (Memory_Object_ABI.Value_Word);
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Map_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Map_Words),
+            Words => [Memory_Object_ABI.Map_Read_Write, 0, 0, 0],
+            others => <>);
+      Tag := Kernel (K.Call_Endpoint, Mem_Handle, Value_Of (M'Address), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed
+        or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
+         Ignore := Kernel (K.Close_Handle, Mem_Handle);
+         Mem_Handle := 0;
+         return False;
+      end if;
+      Mapped := M.Words (Memory_Object_ABI.Value_Word);
+      return Mapped /= 0;
+   end Create_Shared_Memory;
 
    ---------------------------------------------------------------------------
    --  Scopes: each netstack endpoint among the program's capabilities, and
@@ -348,83 +518,24 @@ package body CuBit.Libc_Net is
    function Receive_Ring (S : Socket_Object) return Unsigned_64 is
      (S.Buffer + Layout.Header_Bytes + Ring_Bytes);
 
-   --  Global socket state: which socket holds each wait bit, OPENs, the
-   --  WAIT at netstack and who collects completions.
+   --  Global socket state: which socket holds each wait bit, OPENs, and
+   --  who waits on the dedicated netstack notification.
    Net_Lock : aliased Lock_Word := 0;
    By_Bit : array (Wait_Bit) of Unsigned_64 := [others => 0];
    pragma Suppress_Initialization (By_Bit);
    Open_Serial : Unsigned_64 := 0;
    Opens_Outstanding : Integer := 0;
-   Wait_Outstanding : Boolean := False;          --  a WAIT is at netstack
-   Wait_Deadline : unsigned_long := 0;            --  ... when it gives up
-   Wait_Mask : Unsigned_64 := 0;                  --  ... and its sockets
-   Waiter : Boolean := False with Volatile;       --  one thread collects completions
+   Wait_Deadline : unsigned_long := 0;
+   Waiter : Boolean := False with Volatile;       --  one thread waits on Net_Wait_Handle
    Followers : Natural := 0;                      --  threads waiting for that collector
-   --  Sockets waiting threads want to hear about, counted per wait bit.
-   Interest_Count : array (Wait_Bit) of Natural;
-   pragma Suppress_Initialization (Interest_Count);
-   Interest : Unsigned_64 := 0;
 
    function Bit_Of (B : Wait_Bit) return Unsigned_64 is (Shift_Left (1, B));
 
-   procedure Add_Interest (Mask : Unsigned_64);
-   procedure Add_Interest (Mask : Unsigned_64) is
-   begin
-      for B in Wait_Bit loop
-         if (Mask and Bit_Of (B)) /= 0 then
-            if Interest_Count (B) = 0 then
-               Interest := Interest or Bit_Of (B);
-            end if;
-            Interest_Count (B) := Interest_Count (B) + 1;
-         end if;
-      end loop;
-   end Add_Interest;
-
-   procedure Drop_Interest (Mask : Unsigned_64);
-   procedure Drop_Interest (Mask : Unsigned_64) is
-   begin
-      for B in Wait_Bit loop
-         if (Mask and Bit_Of (B)) /= 0 and then Interest_Count (B) > 0 then
-            Interest_Count (B) := Interest_Count (B) - 1;
-            if Interest_Count (B) = 0 then
-               Interest := Interest and not Bit_Of (B);
-            end if;
-         end if;
-      end loop;
-   end Drop_Interest;
-
-   --  Ask the netstack to finish this process's outstanding WAIT now. Not
-   --  a wakeup but a fact no shared state records, so a refusal (the
-   --  netstack's mailbox momentarily full) is retried for a while
-   --  (docs/ipc-delivery.md, "Audit of refused sends"); IPC-002's credits
-   --  make the refusal a distinct, retryable Busy.
-   procedure End_Wait;
-   procedure End_Wait is
-      Slot : constant Unsigned_64 := Any_Slot;
-      Retry_Microseconds : constant := 1_000;
-      Retries : constant := 1_000;
-      Ignore : Unsigned_64;
-   begin
-      if Slot = No_Endpoint then
-         return;
-      end if;
-      for Attempt in 1 .. Retries loop
-         exit when Submit (Slot, Layout.OP_NET_KICK, 2, 0, Layout.End_Wait, 0, 0,
-                           CuBit.Kernel_Calls.No_Completion_Token);
-         Ignore := CuBit.Kernel_Calls.Call
-           (K.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
-            CuBit.Published_Clock.Microseconds_Now + Retry_Microseconds);
-      end loop;
-   end End_Wait;
-
    procedure Kick (S : Socket_Object; Flags : Unsigned_64);
    procedure Kick (S : Socket_Object; Flags : Unsigned_64) is
-      Ignore : Boolean;
+      pragma Unreferenced (S, Flags);
    begin
-      if S.Slot /= No_Endpoint and then S.Bit >= 0 then
-         Ignore := Submit (S.Slot, Layout.OP_NET_KICK, 2, Bit_Of (S.Bit), Flags, 0, 0,
-                           CuBit.Kernel_Calls.No_Completion_Token);
-      end if;
+      Wake_Netstack;
    end Kick;
 
    function Status_Error (Status : Unsigned_32) return int is
@@ -456,27 +567,22 @@ package body CuBit.Libc_Net is
    function Lend_Arena return long is
       Endpoint : constant Unsigned_64 := Any_Slot;
       Bytes : constant size_t := Arena_Buffers * Buffer_Bytes;
-      Area : Unsigned_64;
-      Slot, Generation : Unsigned_64;
+      Area, Mem : Unsigned_64;
       Reply : Words;
       Ignore : Unsigned_64;
    begin
       if Endpoint = No_Endpoint then
          return Error (EACCES);
       end if;
-      Area := Map_Pages (Bytes);
-      if Area = 0 then
+      if not Create_Shared_Memory (Unsigned_64 (Bytes) / K.Page_Bytes, Mem, Area) then
          return Error (ENOMEM);
       end if;
-      if not Lend (Endpoint, Area, Unsigned_64 (Bytes) / K.Page_Bytes, Slot, Generation)
-        or else Call (Endpoint, Layout.OP_NET_ARENA, 4, Slot, Generation,
-                      Ring_Bytes or Shift_Left (Unsigned_64 (Ring_Bytes), 32),
-                      Arena_Buffers, Reply) /= K.Reply_OK
+      if Call_With_Waker
+           (Endpoint, Layout.OP_NET_ARENA, 4, 0, 0,
+            Ring_Bytes or Shift_Left (Unsigned_64 (Ring_Bytes), 32),
+            Arena_Buffers, Mint_Net_Waker, Reply, Send_Mem => Mem) /= K.Reply_OK
       then
-         if Generation /= 0 then
-            Ignore := Kernel (K.Revoke_Shared_Memory_Grant, Slot);
-         end if;
-         Unmap (Area, Bytes);
+         Ignore := Kernel (K.Close_Handle, Mem);
          return Error (EACCES);
       end if;
       Arenas (Arena_Count) := (Base => Area, Handle => Reply (0), Used => 0);
@@ -593,7 +699,7 @@ package body CuBit.Libc_Net is
    --  messages. Queue_Lock is held.
    function Queue_For (Slot : Unsigned_64) return Natural;
    function Queue_For (Slot : Unsigned_64) return Natural is
-      Area, Grant, Generation : Unsigned_64;
+      Area, Mem : Unsigned_64;
       Reply : Words;
       Ignore : Unsigned_64;
    begin
@@ -610,17 +716,14 @@ package body CuBit.Libc_Net is
         (Slot => Slot, Refused => True, Base => 0, Kicked => 0,
          Client => (Requests => (Produced => 0, Fill => 0),
                     Answers => (Consumed => 0, Available => 0), Pending => 0));
-      Area := Map_Pages (Layout.Queue_Bytes);
-      if Area = 0 then
+      if not Create_Shared_Memory (Layout.Queue_Bytes / K.Page_Bytes, Mem, Area) then
          return 0;
       end if;
-      if not Lend (Slot, Area, Layout.Queue_Bytes / K.Page_Bytes, Grant, Generation)
-        or else Call (Slot, Layout.OP_NET_QUEUE, 2, Grant, Generation, 0, 0, Reply) /= K.Reply_OK
+      if Call_With_Waker
+           (Slot, Layout.OP_NET_QUEUE, 2, 0, 0, 0, 0,
+            Mint_Net_Waker, Reply, Send_Mem => Mem) /= K.Reply_OK
       then
-         if Generation /= 0 then
-            Ignore := Kernel (K.Revoke_Shared_Memory_Grant, Grant);
-         end if;
-         Unmap (Area, Layout.Queue_Bytes);
+         Ignore := Kernel (K.Close_Handle, Mem);
          return 0;
       end if;
       Queues (Queue_Count).Base := Area;
@@ -639,7 +742,6 @@ package body CuBit.Libc_Net is
       I : Natural;
       OK, Do_Kick : Boolean := False;
       Wake : Unsigned_32;
-      Ignore : Boolean;
    begin
       Lock (Queue_Lock'Access);
       I := Queue_For (Slot);
@@ -676,23 +778,16 @@ package body CuBit.Libc_Net is
       end;
       Unlock (Queue_Lock'Access);
       if Do_Kick then
-         Ignore := Submit (Slot, Layout.OP_NET_KICK, 2, 0, Layout.Kick_Queue, 0, 0,
-                           CuBit.Kernel_Calls.No_Completion_Token);
+         Wake_Netstack;
       end if;
       return True;
    end Queue_Submit;
 
-   --  The kernel's completion entry (process.ads CompletionEntry).
-   type Completion is record
-      Request_Id, Token : Unsigned_64 := 0;
-      Message : K.Message;
-      From, Padding : Unsigned_32 := 0;
-      Status : Unsigned_64 := 0;
-      Valid : Unsigned_8 := 0;
-      Tail : Storage_Array (1 .. 7) := [others => 0];
-   end record with Convention => C;
-   Completion_Bytes : constant := 88;
-   pragma Compile_Time_Error (Completion'Size /= Completion_Bytes * 8, "completion entry");
+   type Queue_Answer is record
+      Token : Unsigned_64 := 0;
+      OK    : Boolean := False;
+      Value : Unsigned_64 := 0;
+   end record;
 
    procedure Send_Shut_Now (S : Socket_Object);
    procedure Send_Shut_Now (S : Socket_Object) is
@@ -731,16 +826,15 @@ package body CuBit.Libc_Net is
 
    --  An OPEN finished: the socket is open or failed; one closed while
    --  connecting gives its channel back.
-   procedure Opened (Address : Unsigned_64; C : Completion);
-   procedure Opened (Address : Unsigned_64; C : Completion) is
+   procedure Opened (Address : Unsigned_64; OK : Boolean; Channel : Unsigned_64);
+   procedure Opened (Address : Unsigned_64; OK : Boolean; Channel : Unsigned_64) is
       S : Socket_Object with Import, Address => To_Address (Address);
-      OK : constant Boolean := C.Status = 0 and then C.Message.Label = K.Reply_OK;
       Closing : Boolean;
    begin
       Lock (S.Lock'Access);
       S.Open_Token := 0;
       if OK then
-         S.Channel := C.Message.Words (0);
+         S.Channel := Channel;
          S.State := Open;
       else
          S.State := Failed;
@@ -754,27 +848,22 @@ package body CuBit.Libc_Net is
       Release (Address);                --  the OPEN's reference
    end Opened;
 
-   procedure Dispatch (C : Completion);
-   procedure Dispatch (C : Completion) is
-      Bit : constant Unsigned_64 := C.Token and Bit_Mask;
+   procedure Dispatch (Item : Queue_Answer);
+   procedure Dispatch (Item : Queue_Answer) is
+      Bit : constant Unsigned_64 := Item.Token and Bit_Mask;
       Address : Unsigned_64;
       Match : Boolean;
    begin
-      if C.Token = Wait_Token then
-         Lock (Net_Lock'Access);
-         Wait_Outstanding := False;
-         Unlock (Net_Lock'Access);
-         return;
-      elsif Bit > Layout.Maximum_Wait_Bit then
+      if Bit > Layout.Maximum_Wait_Bit then
          return;
       end if;
       Lock (Net_Lock'Access);
       Address := By_Bit (Natural (Bit));
-      if (C.Token and Shut_Token) /= 0 then
+      if (Item.Token and Shut_Token) /= 0 then
          declare
             S : Socket_Object with Import, Address => To_Address (Address);
          begin
-            Match := Address /= 0 and then S.Shut_Token = C.Token;
+            Match := Address /= 0 and then S.Shut_Token = Item.Token;
             Unlock (Net_Lock'Access);
             if Match then
                S.Shut_Token := 0;
@@ -786,23 +875,22 @@ package body CuBit.Libc_Net is
       declare
          S : Socket_Object with Import, Address => To_Address (Address);
       begin
-         Match := Address /= 0 and then S.Open_Token = C.Token;
+         Match := Address /= 0 and then S.Open_Token = Item.Token;
          if Match then
             Opens_Outstanding := Opens_Outstanding - 1;
          end if;
       end;
       Unlock (Net_Lock'Access);
       if Match then
-         Opened (Address, C);
+         Opened (Address, Item.OK, Item.Value);
       end if;
    end Dispatch;
 
-   --  Take netstack's answers from every queue and dispatch them as the
-   --  completions of the requests they answer; how many there were.
+   --  Take netstack's answers from every control queue and dispatch them.
    function Reap_Answers return Natural;
    function Reap_Answers return Natural is
       Total : Natural := 0;
-      Got : array (1 .. Layout.Queue_Slots) of Completion;
+      Got : array (1 .. Layout.Queue_Slots) of Queue_Answer;
       N : Natural;
       OK : Boolean;
    begin
@@ -824,10 +912,10 @@ package body CuBit.Libc_Net is
                   NCQ.Queues.Reap (Q.Client, Ring, Answer, OK);
                   if OK then
                      N := N + 1;
-                     Got (N) := (Token => Unsigned_64 (Answer.Tag), Status => 0, others => <>);
-                     Got (N).Message.Label :=
-                       (if Answer.Answer.Status = Layout.Answer_OK then K.Reply_OK else K.Reply_Error);
-                     Got (N).Message.Words (0) := Answer.Answer.Value;
+                     Got (N) :=
+                       (Token => Unsigned_64 (Answer.Tag),
+                        OK    => Answer.Answer.Status = Layout.Answer_OK,
+                        Value => Answer.Answer.Value);
                   end if;
                end loop;
                Compiler_Barrier;        --  copied out before the slots go back
@@ -843,31 +931,6 @@ package body CuBit.Libc_Net is
       end loop;
       return Total;
    end Reap_Answers;
-
-   --  Only the submitting collector consumes its kernel WAIT completion;
-   --  opportunistic callers reap the shared control queues only.
-   procedure Drain (Block : Boolean);
-   procedure Drain (Block : Boolean) is
-      Batch : constant := 8;
-      C : array (1 .. Batch) of Completion;
-      N : Unsigned_64 := 0;
-      Answers : Natural;
-   begin
-      if Block then
-         N := Kernel (K.Wait, Wait_ABI.Completions_Sources, Wait_ABI.Forever,
-                      Value_Of (C'Address), Batch, 1);
-         if N > Batch then
-            N := 0;
-         end if;
-      end if;
-      for I in 1 .. Natural (N) loop
-         Dispatch (C (I));
-      end loop;
-      Answers := Reap_Answers;
-      if N > 0 or else Answers > 0 then
-         Readiness_Changed;
-      end if;
-   end Drain;
 
    --  Release collection before waking followers: one woken during the
    --  drain must get a second wake once collection is free.
@@ -896,7 +959,9 @@ package body CuBit.Libc_Net is
       end if;
       Unlock (Net_Lock'Access);
       if Take then
-         Drain (False);
+         if Reap_Answers > 0 then
+            Readiness_Changed;
+         end if;
          Release_Collector;
       end if;
    end Collect;
@@ -905,10 +970,10 @@ package body CuBit.Libc_Net is
       Interrupt : Boolean;
    begin
       Lock (Net_Lock'Access);
-      Interrupt := Waiter and then Wait_Outstanding;
+      Interrupt := Waiter;
       Unlock (Net_Lock'Access);
       if Interrupt then
-         End_Wait;
+         Wake_Self;
       end if;
    end Net_Interrupt;
 
@@ -918,70 +983,57 @@ package body CuBit.Libc_Net is
       return (if S.Bit >= 0 then Bit_Of (S.Bit) else 0);
    end Tcp_Mask;
 
+   function Deadline_Microseconds (Deadline : unsigned_long) return Unsigned_64;
+   function Deadline_Microseconds (Deadline : unsigned_long) return Unsigned_64 is
+      D : constant Unsigned_64 := Unsigned_64 (Deadline);
+   begin
+      if D = K.Forever then
+         return Notification_ABI.Forever;
+      elsif D >= (Notification_ABI.Forever - 1) / 1_000 then
+         return Notification_ABI.Forever - 1;
+      else
+         return D * 1_000;
+      end if;
+   end Deadline_Microseconds;
+
    procedure Net_Wait (Sequence : int; Deadline : unsigned_long; Mask : Unsigned_64) is
-      Fresh, Stale, Pending : Boolean;
-      Wanted : Unsigned_64;
-      Endpoint : Unsigned_64 := No_Endpoint;
+      pragma Unreferenced (Mask);
+      Early : Boolean;
+      Wait_Handle : Unsigned_64;
+      Ignore : Unsigned_64;
+      Ignore_Answers : Natural;
    begin
       Lock (Net_Lock'Access);
-      Add_Interest (Mask);
       if Waiter then
-         --  The waiter's WAIT must cover our sockets: if not, end it.
-         Stale := Wait_Outstanding and then (Interest and not Wait_Mask) /= 0;
+         Early := Deadline < Wait_Deadline;
          Followers := Followers + 1;
          Unlock (Net_Lock'Access);
-         if Stale then
-            End_Wait;
+         if Early then
+            Wake_Self;
          end if;
          Readiness_Wait (Sequence, Deadline);
          Lock (Net_Lock'Access);
          Followers := Followers - 1;
-         Drop_Interest (Mask);
          Unlock (Net_Lock'Access);
          return;
       end if;
       Waiter := True;
-      Fresh := not Wait_Outstanding;
-      Stale := not Fresh and then ((Interest and not Wait_Mask) /= 0 or else Deadline < Wait_Deadline);
-      Wanted := Interest;
-      if Fresh then
-         Wait_Outstanding := True;
-         Wait_Mask := Wanted;
-         Wait_Deadline := Deadline;
-      end if;
+      Wait_Deadline := Deadline;
       Unlock (Net_Lock'Access);
-      if Fresh then
-         Endpoint := Any_Slot;
+      Ensure_Net_Wait;
+      Lock (Waker_Lock'Access);
+      Wait_Handle := Net_Wait_Handle;
+      Unlock (Waker_Lock'Access);
+      if Readiness_Sequence = Sequence then
+         if Wait_Handle /= 0 then
+            Ignore := Kernel (K.Wait_One, Notification_ABI.Notification, Wait_Handle, 0,
+                              Deadline_Microseconds (Deadline));
+         else
+            Readiness_Wait (Sequence, Deadline);
+         end if;
       end if;
-      if Fresh and then (Endpoint = No_Endpoint or else
-                         not Submit (Endpoint, Layout.OP_NET_WAIT, 3, 0, Unsigned_64 (Deadline),
-                                     Wanted, 0, Wait_Token))
-      then
-         Lock (Net_Lock'Access);
-         Wait_Outstanding := False;
-         Drop_Interest (Mask);
-         Unlock (Net_Lock'Access);
-         Release_Collector;
-         Readiness_Wait (Sequence, Deadline);
-         return;
-      end if;
-      --  The outstanding WAIT misses a socket or outlasts our deadline.
-      if Stale or else Readiness_Sequence /= Sequence then
-         End_Wait;
-      end if;
-      --  Kernel completions belong to the submitting thread: harvest the
-      --  WAIT here, ending it if need be.
-      loop
-         Drain (True);
-         Lock (Net_Lock'Access);
-         Pending := Wait_Outstanding;
-         Unlock (Net_Lock'Access);
-         exit when not Pending;
-         End_Wait;
-      end loop;
-      Lock (Net_Lock'Access);
-      Drop_Interest (Mask);
-      Unlock (Net_Lock'Access);
+      Ignore_Answers := Reap_Answers;
+      Readiness_Changed;
       Release_Collector;
    end Net_Wait;
 

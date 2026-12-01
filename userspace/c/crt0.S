@@ -83,7 +83,7 @@ __cubit_language_start:
     call    _exit
 
 _exit:
-    movq    $0, %rax        /* SYSCALL_EXIT = 0 */
+    movq    $7, %rax        /* SYSCALL_EXIT = 7 */
     syscall
     jmp     _exit           /* should never return */
 

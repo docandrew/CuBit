@@ -1,4 +1,5 @@
 with CuBit.Appearance;
+with CuBit.Keys;
 with CuBit.UI;
 with CuBit.UI.Boxes;
 with Desktop_Backdrop_Style;
@@ -220,6 +221,6 @@ package Desktop_Settings is
      (View : in out State; Bounds : CuBit.UI.Rect;
       Pointer : CuBit.UI.Pointer_State; Apply_Requested : out Boolean);
    procedure Key
-     (View : in out State; Scan_Code : Natural; Backwards : Boolean;
+     (View : in out State; Pressed : CuBit.Keys.Key; Backwards : Boolean;
       Apply_Requested : out Boolean);
 end Desktop_Settings;

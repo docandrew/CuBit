@@ -1,21 +1,18 @@
 with Interfaces; use Interfaces;
-with System; with System.Storage_Elements; use System.Storage_Elements;
+with System;
 with System.Machine_Code; use System.Machine_Code;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Owned_Reservations;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Desktop_Messages;
 with Client_Input_Channel_Policy;
 with UI_Desktop_Service;
 package body Client_Input_Channel with SPARK_Mode => Off is
    package Policy renames Client_Input_Channel_Policy;
-   package MG renames CuBit.Memory_Grants;
    package W renames Cache.W;
    use type Policy.Phase;
    use type Cache.DP.Status_Code;
    Control : Policy.State;
-   Base : Unsigned_64 := 0;
-   Grant : MG.Grant_Reference;
+   Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Guard : Unsigned_32 := 0 with Atomic;
    Disabled : Boolean := False with Atomic;
    function Is_Disabled return Boolean is (Disabled);
@@ -40,29 +37,24 @@ package body Client_Input_Channel with SPARK_Mode => Off is
          if Cache.Remaining (S) /= 0 then return; end if;
          Policy.Begin_Setup (Control, Needed);
          if Needed then
-            Base := CuBit.Owned_Reservations.Allocate (4096);
-            OK := Base /= 0 and then Base mod 4096 = 0 and then Base <= Unsigned_64'Last - 4096;
-            if OK then
-               MG.Create_Via_Capability (UI_Desktop_Service.Endpoint,
-                 To_Address (Integer_Address (Base)), 1, True, Grant, OK);
-            end if;
+            CuBit.Memory_Loans.Create_Mapped (1, Loan, OK);
             Policy.Finish_Setup (Control, OK);
          end if;
          if Policy.Mode (Control) /= Policy.Ready then return; end if;
          Policy.Reserve (Control, Identity);
          if Identity = 0 then return; end if;
          Reply := CuBit.Desktop_Messages.From_Wire
-           (Cache.P.Encode (Cache.P.Request'(Surface, After, Grant, Identity)));
-         Reply.tag := capCall (UI_Desktop_Service.Endpoint, Reply, CuBit.Messages.Wait_Forever);
+           (Cache.P.Encode (Cache.P.Request'(Surface, After, Identity)));
+         Reply.tag := CuBit.Memory_Loans.Call_Lending
+           (UI_Desktop_Service.Endpoint, Reply, Loan, Writable => True,
+            Deadline => CuBit.Messages.Wait_Forever);
          if Cache.P.Decode (CuBit.Desktop_Messages.To_Wire (Reply), Identity).Status /= Cache.DP.Success then
-            -- A failed reply may conceal a retained writer. Never reuse or
-            -- release this page; its bounded storage lives until process exit.
             Policy.Disable (Control);
             return;
          end if;
          declare
             Shared : W.Snapshot_Words
-              with Import, Address => To_Address (Integer_Address (Base)), Volatile;
+              with Import, Address => Loan.Base, Volatile;
             Local : constant W.Snapshot_Words := Shared;
          begin
             Cache.Load (S, Local, CuBit.Desktop_Messages.To_Wire (Reply), Surface, Identity, After, Loaded);

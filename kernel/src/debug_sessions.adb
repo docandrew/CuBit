@@ -12,6 +12,7 @@ with Process.User_Memory;
 with Stackframe;
 with Spinlocks;
 with BuddyAllocator;
+with Image_Shares;
 with TLB_Shootdown;
 with Virtmem;
 
@@ -145,6 +146,23 @@ package body Debug_Sessions is
          when Debug_View_Walk.Not_Write_Back => Refusal := Not_Write_Back; return;
          when Debug_View_Walk.Viewable       => null;
       end case;
+      -- KERN-006: or a frame of the shared image the target maps (its
+      -- read-only segments), pinned as the image's, not the target's.
+      if not Pinned and then R.Kind = Debug_View_Walk.Viewable then
+         declare
+            use type Image_Shares.Share;
+            S : constant Image_Shares.Share := Process.proctab (Target).imageShare;
+            Page : Image_Shares.Page_Index;
+            Inside : Boolean;
+         begin
+            if S /= Image_Shares.No_Share then
+               Image_Shares.Page_Of (S, Target_Address, Page, Inside);
+               if Inside then
+                  Image_Shares.Pin_View (S, Page, Frame, Pinned);
+               end if;
+            end if;
+         end;
+      end if;
       if not Pinned then
          Refusal := Not_Owned;
          return;
@@ -296,8 +314,7 @@ package body Debug_Sessions is
             when Process.RUNNING => Running,
             when Process.READY => Ready,
             when Process.SENDING | Process.WAITINGFORREPLY => In_Call,
-            when Process.RECEIVING | Process.WAITINGFOREVENT => Receiving,
-            when Process.WAITINGFORCOMPLETION => Completion_Wait,
+            when Process.RECEIVING | Process.MEETING => Receiving,
             when Process.FUTEXWAITING => Futex,
             when Process.SLEEPING => Sleeping,
             when Process.SUSPENDED => Not_Started,
@@ -321,12 +338,8 @@ package body Debug_Sessions is
          Since      => (if In_Call_Now then Thr.callStartMs else 0),
          Deadline   =>
            (case Reason is
-               when In_Call   =>
-                 (if Thr.callDeadlineActive then Thr.callDeadlineMs else No_Deadline),
-               when Receiving =>
-                 (if Thr.receiveDeadlineActive then Thr.receiveDeadlineMs else No_Deadline),
-               when Futex     =>
-                 (if Thr.futexDeadlineActive then Thr.futexDeadlineMs else No_Deadline),
+               when In_Call | Receiving | Futex =>
+                 (if Thr.oneWaitTimed then Thr.oneWaitDeadlineMs else No_Deadline),
                when others    => No_Deadline),
          Sampled    => Thr.sampledRIP);
    end Entry_Of;
@@ -576,7 +589,7 @@ package body Debug_Sessions is
                return;
             end if;
 
-            Spinlocks.enterCriticalSection (Process.mailtab (Caller).lock);
+            Spinlocks.enterCriticalSection (Process.tableLock (Caller));
             Process_Capabilities.Insert
               (Process.proctab (Caller).caps,
                (capType      => Cap_Type (Kind),
@@ -585,7 +598,7 @@ package body Debug_Sessions is
                 authorityTag => Caps.NO_AUTHORITY_TAG,
                 object       => (ref => Unsigned_64 (Slot), param => Identity),
                 gen          => Generation), Handle);
-            Spinlocks.exitCriticalSection (Process.mailtab (Caller).lock);
+            Spinlocks.exitCriticalSection (Process.tableLock (Caller));
             if not Capability_ABI.Is_Handle_Word (Handle) then
                Spinlocks.enterCriticalSection (Table_Lock);
                End_Locked (Slot);

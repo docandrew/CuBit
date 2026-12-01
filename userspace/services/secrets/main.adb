@@ -23,7 +23,9 @@ with Interfaces; use Interfaces;
 with System;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with CuBit.Canonical_Readers;
 with CuBit.Llm_Protocol;
 with CuBit.Secrets_Protocol;
@@ -114,8 +116,6 @@ procedure Main is
    --  Every call: the client's page with the name (then a value for Store),
    --  lent writable so the value can be wiped (Store) or written (Use).
    procedure Serve (From : Process_ID; Request : Message) is
-      Reference : constant CuBit.Memory_Grants.Grant_Reference :=
-        (slot => Request.words (0), generation => Request.words (1));
       Name_Length : constant Unsigned_64 := Request.words (2);
       Value_Length : constant Unsigned_64 :=
         (if Request.tag.label = S_P.Store_Operation then Request.words (3) else 0);
@@ -123,7 +123,9 @@ procedure Main is
         (if Request.tag.label = S_P.Use_Operation then S_P.Maximum_Value_Bytes
          else Name_Length + Value_Length);
       Address : System.Address;
-      Acquired, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Loan : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      Acquired : Boolean;
    begin
       if Name_Length not in 1 .. S_P.Maximum_Name_Bytes
         or else Value_Length > S_P.Maximum_Value_Bytes
@@ -132,8 +134,9 @@ procedure Main is
          Refuse (S_P.Malformed_Request);
          return;
       end if;
-      CuBit.Memory_Grants.Acquire
-        (Reference, From, 0, Span, CuBit.Memory_Grants.Write_Access, Address, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (From, Span, Writable => True, Mem => Loan, Base => Address,
+         Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then
          Refuse (S_P.Malformed_Request);
          return;
@@ -145,7 +148,7 @@ procedure Main is
       begin
          if not S_P.Valid_Name (Name) then
             Page := [others => ' '];
-            CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+            CuBit.Memory_Loans.Close_Mapped (Loan);
             Refuse (S_P.Bad_Name);
             return;
          end if;
@@ -156,14 +159,14 @@ procedure Main is
                begin
                   if not S_P.Valid_Value (Value) then
                      Page := [others => ' '];
-                     CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+                     CuBit.Memory_Loans.Close_Mapped (Loan);
                      Refuse (S_P.Bad_Value);
                      return;
                   end if;
                   Index := Entry_For (Name);
                   if Index = 0 then
                      Page := [others => ' '];
-                     CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+                     CuBit.Memory_Loans.Close_Mapped (Loan);
                      Refuse (S_P.Full);
                      return;
                   end if;
@@ -174,11 +177,11 @@ procedure Main is
                end;
                --  The storer's copy goes at once.
                Page := [others => ' '];
-               CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+               CuBit.Memory_Loans.Close_Mapped (Loan);
                CuBit.Log.Info ("secrets: stored " & Name & " for process " & Image (To_Word (From)));
                Send_Current (S_P.Reply_OK, 0);
             when S_P.Forget_Operation =>
-               CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+               CuBit.Memory_Loans.Close_Mapped (Loan);
                Index := Find (Name);
                if Index /= 0 then
                   Wipe (Secrets (Index));
@@ -186,13 +189,13 @@ procedure Main is
                end if;
                Send_Current (S_P.Reply_OK, 0);
             when S_P.Status_Operation =>
-               CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+               CuBit.Memory_Loans.Close_Mapped (Loan);
                Index := Find (Name);
                Send_Current (S_P.Reply_OK, 2,
                              (if Index /= 0 and then Secrets (Index).Stored then 1 else 0),
                              (if Index /= 0 then Secrets (Index).Holder else 0));
             when S_P.Revoke_Use_Operation =>
-               CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+               CuBit.Memory_Loans.Close_Mapped (Loan);
                Index := Find (Name);
                if Index /= 0 and then Secrets (Index).Holder /= 0 then
                   CuBit.Log.Info ("secrets: use grant for " & Name & " revoked from role " &
@@ -206,26 +209,26 @@ procedure Main is
                if Index = 0 or else Secrets (Index).Holder = 0
                  or else Registered_Driver (Secrets (Index).Holder) /= From
                then
-                  CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+                  CuBit.Memory_Loans.Close_Mapped (Loan);
                   CuBit.Log.Warning ("secrets: use of " & Name & " refused to process " &
                                      Image (To_Word (From)));
                   Refuse (S_P.Not_Granted);
                elsif not Secrets (Index).Stored then
-                  CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+                  CuBit.Memory_Loans.Close_Mapped (Loan);
                   Refuse (S_P.Not_Stored);
                else
                   declare
                      S : Secret renames Secrets (Index);
                   begin
                      Page (1 .. S.Value_Length) := S.Value (1 .. S.Value_Length);
-                     CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+                     CuBit.Memory_Loans.Close_Mapped (Loan);
                      CuBit.Log.Info ("secrets: " & Name & " used by role " & Image (S.Holder) &
                                      " process " & Image (To_Word (From)));
                      Send_Current (S_P.Reply_OK, 1, Unsigned_64 (S.Value_Length));
                   end;
                end if;
             when others =>
-               CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+               CuBit.Memory_Loans.Close_Mapped (Loan);
                Refuse (S_P.Malformed_Request);
          end case;
       end;
@@ -259,6 +262,7 @@ begin
       CuBit.Log.Warning ("secrets: registration failed");
       return;
    end if;
+   CuBit.Handles.IPC.Accept_Handles (4);
    CuBit.Log.Info ("secrets: ready");
    loop
       Poll_Service_Request (From, Request, Found);

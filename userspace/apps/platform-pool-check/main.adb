@@ -45,7 +45,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
-with Wait_ABI;
+with Notification_ABI;
 with System;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
@@ -59,8 +59,7 @@ with CuBit.ACPI_Memory_Classes;
 with CuBit.Firmware_Data_Exchange;
 with CuBit.Platform_Pool_Exchange;
 with CuBit.GPIO_Bootstrap_Exchange;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Handles.Memory_Objects;
 with GPIO_Bootstrap_Payload;
 with CuBit.Deadlines.Clock;
 with CuBit.Kernel_ABI;
@@ -190,7 +189,7 @@ procedure Main is
       Ignore : Unsigned_64;
    begin
       Ignore := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever, Now_Us + Poll_Us);
+        (CuBit.Kernel_ABI.Wait_One, Notification_ABI.Timer, 0, 0, Now_Us + Poll_Us);
    end Pause;
 
    --  devmgr's named PCI broker (the manifest's optional "pci-windows").
@@ -250,25 +249,32 @@ begin
    declare
       package GX renames CuBit.GPIO_Bootstrap_Exchange;
       package GP renames GPIO_Bootstrap_Payload;
+      package MO renames CuBit.Handles.Memory_Objects;
+      use type MO.ABI.Outcome;
       Page : GP.Byte_Array (0 .. Page_Bytes - 1) := [others => 0]
       with Alignment => Page_Bytes;
       R : GP.Request;
       Length : constant Natural := GP.Encoded_Length (1);
-      Grant : CuBit.Memory_Grants.Grant_Reference;
-      Lent, Revoked : Boolean;
+      Loan_Mem : MO.Memory := MO.No_Memory;
+      Wrap_Res : MO.ABI.Outcome;
+      Lent : Boolean;
 
       function Ask (Request : Unsigned_64; Answer : GX.Disposition; Detail : Unsigned_64;
                     Name : String) return Boolean is
          Msg : Message := NULL_MESSAGE;
+         Call_Res : IPC.Call_Result;
          Tag : MessageTag;
       begin
          Msg.tag := (label => GX.Admission_Request, length => GX.Request_Words,
                      protocol => 0, ipc => <>, reserved => 0);
          Msg.words (GX.Request_Word) := Request;
-         Msg.words (GX.Reference_Word) := CuBit.Grant_References.Encode (Grant);
+         Msg.words (GX.Reference_Word) := 1;
          Msg.words (GX.Length_Word) := Unsigned_64 (Length);
-         Tag := IPC.Call (Data_Endpoint.Value, Msg,
-                          CuBit.Deadlines.Clock.Now + GX.Admission_Budget_Milliseconds);
+         Call_Res := IPC.Call_With
+           (Data_Endpoint.Value, Msg,
+            CuBit.Deadlines.Clock.Now + GX.Admission_Budget_Milliseconds,
+            [1 => IPC.Copied (MO.Copy (Loan_Mem, Read_Only))], Capacity => 0);
+         Tag := Call_Res.Tag;
          debugPrint ("platform-pool-check: gpio bootstrap request" & Unsigned_64'Image (Request) &
                      " disposition" & Unsigned_64'Image (Msg.words (GX.Disposition_Word)) &
                      " detail" & Unsigned_64'Image (Msg.words (GX.Detail_Word)) & LF);
@@ -292,8 +298,9 @@ begin
                       From => GP.Memory32_Fixed, Writable => True);
       GP.Encode (R, Page (0 .. Length - 1));
       Page (GP.Version_Offset) := GP.Format_Version + 1;   --  first a defective payload
-      CuBit.Memory_Grants.Create_Via_Capability
-        (Data_Endpoint.Value, Page'Address, 1, False, Grant, Lent);
+      Wrap_Res := MO.Wrap_Owned
+        (MO.Own_Process, Page'Address, 1, True, Loan_Mem, Grant => True);
+      Lent := Wrap_Res = MO.ABI.Done and then MO.Valid (Loan_Mem);
       Check (Lent, "the bootstrap payload is lent read-only");
       if Lent then
          Ignore := Ask (1, GX.Malformed, GP.Version_Offset,
@@ -304,7 +311,8 @@ begin
          Page (GP.Version_Offset) := GP.Format_Version + 1;   --  a repeat is answered from the record
          Ignore := Ask (2, GX.No_Discovery_Failure, 0,
                         "gpio bootstrap: the same request id gets the same answer");
-         CuBit.Memory_Grants.Revoke (Grant, Revoked);
+         Wrap_Res := MO.Revoke (Loan_Mem);
+         Ignore := MO.Close (Loan_Mem);
       end if;
    end;
 

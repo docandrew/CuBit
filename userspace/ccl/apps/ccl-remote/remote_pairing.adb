@@ -6,6 +6,7 @@ with CuBit.Hardware_Random;
 with CuBit.Test_Console_Authority;
 with Test_Console_ABI;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Keys;
 with CuBit.UI;
 with CuBit.UI.App;
 with Ada.Unchecked_Deallocation;
@@ -259,7 +260,7 @@ package body Remote_Pairing is
                declare
                   Primary_Button : constant Unsigned_64 := 1;
                   Down : constant Boolean := (UI_Input.Pointer_Buttons (Event) and Primary_Button) /= 0;
-                  Shift : constant Boolean := (UI_Input.Pointer_Modifiers (Event) and A.KEYMOD_SHIFT) /= 0;
+                  Shift : constant Boolean := UI_Input.Modifiers_Of (Event) (CuBit.Keys.Shift);
                   X : constant Natural := UI_Input.Pointer_X (Event);
                   Y : constant Natural := UI_Input.Pointer_Y (Event);
                begin
@@ -274,6 +275,7 @@ package body Remote_Pairing is
             elsif Event.kind = A.INPUT_KEY_DOWN then
                declare
                   Modifiers : constant Unsigned_64 := UI_Input.Key_Modifiers (Event);
+                  Mods : constant CuBit.Keys.Modifier_Set := UI_Input.Modifiers_Of (Event);
                   Handled : Boolean;
                   Copied : CuBit.UI.Clipboard.Outcome;
                   use type CuBit.UI.Clipboard.Chord;
@@ -285,10 +287,10 @@ package body Remote_Pairing is
                           (A.Surface_ID (Win), TV.Selection (Log_View, Log.all), CuBit.UI.Clipboard.Ordinary,
                            Copied);
                      end if;
-                  elsif Event.payload0 < Unsigned_64 (Natural'Last) then
-                     TV.Key (Log_View, Log_Text, Box, Natural (Event.payload0),
-                             Shift => (Modifiers and A.KEYMOD_SHIFT) /= 0,
-                             Ctrl => (Modifiers and A.KEYMOD_CTRL) /= 0, Handled => Handled);
+                  else
+                     TV.Key (Log_View, Log_Text, Box, UI_Input.Key_Of (Event),
+                             Shift => Mods (CuBit.Keys.Shift),
+                             Ctrl => Mods (CuBit.Keys.Ctrl), Handled => Handled);
                   end if;
                end;
             end if;
@@ -297,14 +299,18 @@ package body Remote_Pairing is
             end if;
          end;
          A.Finish_Input_Event (Win, Event);
-         if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST
-           or else (Event.kind = A.INPUT_KEY_DOWN and then Event.payload0 = A.KEY_ESC)
-         then
-            --  Hidden, not revoked: the code stays valid until the endpoint stops.
-            debugPrint ("ccl-remote: pairing window closed" & ASCII.LF);
-            Close_Window;
-            return;
-         end if;
+         declare
+            use type CuBit.Keys.Key;
+         begin
+            if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST
+              or else (Event.kind = A.INPUT_KEY_DOWN and then UI_Input.Key_Of (Event) = CuBit.Keys.Escape)
+            then
+               --  Hidden, not revoked: the code stays valid until the endpoint stops.
+               debugPrint ("ccl-remote: pairing window closed" & ASCII.LF);
+               Close_Window;
+               return;
+            end if;
+         end;
       end loop;
       if Dirty or else A.Frame_Pending (Win) then
          A.Begin_Paint (Win, (if Dirty then A.Full_Rect (Win) else (0, 0, 0, 0)), Repair, OK);

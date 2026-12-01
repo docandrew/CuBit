@@ -127,8 +127,8 @@ package CuBit.UI.State is
       (st : in out UI_State;
        text : in out String;
        textLen : in out Natural;
-       keyCode : Natural;
-       modifiers : Natural := 0) return Boolean;
+       keyCode : Unsigned_64;
+       modifiers : Unsigned_64 := 0) return Boolean;
 
    function Text_Field_Text
       (st : in out UI_State;

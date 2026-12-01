@@ -8,7 +8,7 @@
 --  real-time reservations and boot-timeline milestones.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Messages;
+with System_Publications;
 
 package CuBit.Handles.Devices is
 
@@ -31,24 +31,36 @@ package CuBit.Handles.Devices is
    function Out_16 (Ports : IO_Ports; Port : Unsigned_16; Value : Unsigned_16) return Boolean;
    function Out_32 (Ports : IO_Ports; Port : Unsigned_16; Value : Unsigned_32) return Boolean;
 
-   --  Register this process for a service role; Authority (Write) covers it.
-   --  This process's identity word, or Unsigned_64'Last.
+   --  Publish this process's identity for a service role; Authority (Write)
+   --  covers it. This process's identity word, or Unsigned_64'Last.
    function Register (Role : Unsigned_64; Authority : Notification) return Unsigned_64;
 
-   --  Publish an event to Destination: through a notification (Read)
-   --  covering a role Destination is registered for, or an endpoint (Write)
-   --  to it. False when its queue is full or the authority does not reach it.
-   function Send_Event
-     (Destination : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
-      Authority : Notification) return Boolean;
-   function Send_Event
-     (Destination : CuBit.Messages.Process_ID; Msg : CuBit.Messages.Message;
-      Authority : Endpoint) return Boolean;
+   --  Map the kernel log ring and device-memory diagnostics page into the
+   --  logstore process; Authority (Write) must cover Role_Logstore.
+   function Map_Logstore (Authority : Notification) return Boolean;
+
+   --  Publish Word as Value through the kernel; Authority (Write) must cover
+   --  the value's publisher role (Role_Clock or Role_Devmgr).
+   function Publish
+     (Authority : Notification;
+      Value     : System_Publications.Published_Value;
+      Word      : Unsigned_64) return Boolean;
 
    --  SET_LATENCY_CONTRACT for the real-time class: the reservation Authority
    --  covers. 0, or Unsigned_64'Last.
    function Reserve_Realtime
      (Period_Us, Budget_Us, Flags : Unsigned_64; Authority : Scheduling) return Unsigned_64;
+
+   --  SET_LATENCY_CONTRACT for the interactive class (docs/scheduler.md
+   --  §4): Budget_Us every Period_Us, as Authority covers, pays for the
+   --  urgent turns this thread lends the threads its IPC wakes (the input
+   --  path: input source, Desktop, the focused app). The thread itself runs
+   --  by ordinary deadline. 0, or Unsigned_64'Last.
+   --  Flags: Latency_Contract_ABI's (Input_Wakes_Only for a driver that
+   --  serves more than input: only its input wakes lend).
+   function Reserve_Interactive
+     (Period_Us, Budget_Us : Unsigned_64; Authority : Scheduling;
+      Flags : Unsigned_64 := 0) return Unsigned_64;
 
    --  Mark a boot milestone (docs/boot-timeline.md, Boot_Timeline_Layout):
    --  a Call on the owner role's notification handle. True when the kernel

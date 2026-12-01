@@ -16,7 +16,7 @@ package body GPIO_Native_Admin_IO is
          and then Caller = P.From_Word (D.Object);
    end Authorized;
    procedure Take_Offer (Caller : P.Process_ID; Receipt : out Offer_Receipt; Owned : out Boolean) is
-   begin Receipt := IPC.Accept_Offered (Caller); Owned := Receipt.Kind = IPC.Present; end Take_Offer;
+   begin Receipt := IPC.Carried_At (IPC.Take_Offered (Caller, 1), 1); Owned := Receipt.Kind = IPC.Present; end Take_Offer;
    procedure Inspect (Receipt : Offer_Receipt; Sink : out GPIO_Native_Transport.Event_Sink;
       Owner : out P.Process_ID; Badge : out W.Word; Valid : out Boolean) is
       Accepted : constant IPC.Accepted_Endpoint := IPC.Accept_Endpoint (Receipt);

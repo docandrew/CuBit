@@ -18,6 +18,7 @@
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Call_Census;
 with CuBit.Kernel_ABI;
@@ -39,7 +40,6 @@ procedure Main is
    WINDOW_H : constant := 200;
    BOX : constant := 24;
    Busy_Frames : constant := 600;
-   KEY_ESC : constant Unsigned_64 := 16#01#;
    Background : constant Color := 16#FF20_2830#;
    Ink : constant Color := 16#FFE0_A040#;
 
@@ -174,27 +174,31 @@ procedure Main is
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
       elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN and then Current = Keys then
-         if Event.payload0 = KEY_ESC then
-            declare
-               Calls : constant Unsigned_64 := Calls_So_Far;
-            begin
-               debugPrint ("UI-PROBE: keys keys=" & Decimal (Keys_Seen) & " frames=" & Decimal (Frames) &
-                           " calls=" & Decimal (Calls) & ASCII.LF);
-            Print_Traces;
-            Print_Census ("keys");
-            end;
-            Running := False;
-         else
-            Keys_Seen := Keys_Seen + 1;
-            if Traced < Max_Traced then
-               Traced := Traced + 1;
-               Traces (Traced) := (Wake => App.Last_Wake, Handled_Us => CuBit.Monotonic.Microseconds,
-                                   others => <>);
-               Awaiting_Publish := True;
+         declare
+            use type CuBit.Keys.Key;
+         begin
+            if CuBit.UI.Input.Key_Of (Event) = CuBit.Keys.Escape then
+               declare
+                  Calls : constant Unsigned_64 := Calls_So_Far;
+               begin
+                  debugPrint ("UI-PROBE: keys keys=" & Decimal (Keys_Seen) & " frames=" & Decimal (Frames) &
+                              " calls=" & Decimal (Calls) & ASCII.LF);
+               Print_Traces;
+               Print_Census ("keys");
+               end;
+               Running := False;
+            else
+               Keys_Seen := Keys_Seen + 1;
+               if Traced < Max_Traced then
+                  Traced := Traced + 1;
+                  Traces (Traced) := (Wake => App.Last_Wake, Handled_Us => CuBit.Monotonic.Microseconds,
+                                      others => <>);
+                  Awaiting_Publish := True;
+               end if;
+               Box_X := (Box_X + BOX) mod (WINDOW_W - BOX);
+               Dirty := Union_Rect (Dirty, Box_Rect);
             end if;
-            Box_X := (Box_X + BOX) mod (WINDOW_W - BOX);
-            Dirty := Union_Rect (Dirty, Box_Rect);
-         end if;
+         end;
       end if;
    end Handle_Event;
 

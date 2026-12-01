@@ -15,7 +15,7 @@ with CuBit.Messages; use CuBit.Messages;
 procedure Main is
    use ASCII;
    --  syscall.ads: SYSCALL_YIELD; harmless, takes no arguments.
-   Syscall_Yield : constant Unsigned_64 := 118;
+   Syscall_Yield : constant Unsigned_64 := CuBit.Messages.SYSCALL_YIELD;
    --  RFLAGS.TF (x86.FLAGS_TRAP in the kernel).
    Trap_Flag       : constant Unsigned_64 := 16#100#;
 begin

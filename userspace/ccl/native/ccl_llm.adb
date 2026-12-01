@@ -1,7 +1,9 @@
 with System.Storage_Elements;
 with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Llm_Protocol;
 with CCL_Native_Bindings;
 with CCL_Llm_Link;
@@ -19,7 +21,6 @@ package body CCL_Llm is
    subtype Address is System.Address;
 
    Call_Deadline_MS : constant := 5_000;
-   Loans : array (L.Slot_Index) of CuBit.Memory_Grants.Grant_Reference;
 
    procedure Put (Base : System.Address; Offset : Natural; Value : Unsigned_64; Width : Positive) is
       Field : array (0 .. Width - 1) of Unsigned_8 with Import, Address => Base + Storage_Offset (Offset);
@@ -67,13 +68,9 @@ package body CCL_Llm is
 
    function Following (Exchange : Unsigned_64) return Boolean is (Slot_Of (Exchange) >= 0);
 
-   --  The loan is revoked before the window is wiped and freed.
-   procedure Let_Go (Slot : L.Slot_Index; Lent : Boolean := True) is
-      Revoked : Boolean;
+   --  Wipe and close the window.
+   procedure Let_Go (Slot : L.Slot_Index) is
    begin
-      if Lent then
-         CuBit.Memory_Grants.Revoke (Loans (Slot), Revoked);
-      end if;
       L.Close_Window (Slot);
       L.Set_State (Slot, (others => <>));
    end Let_Go;
@@ -90,7 +87,7 @@ package body CCL_Llm is
       Request_Bytes : constant Natural :=
         P.Request_Header_Bytes + Model'Length + Mission'Length + System'Length + Tools'Length +
         Conversation'Length;
-      Lent, Opened : Boolean;
+      Opened : Boolean;
       M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
       Tag : CuBit.Messages.MessageTag;
    begin
@@ -152,20 +149,36 @@ package body CCL_Llm is
          Put_Text (Base, Offset, Tools);
          Offset := Offset + Tools'Length;
          Put_Text (Base, Offset, Conversation);
-         CuBit.Memory_Grants.Create_Via_Capability
-           (CCL_Native_Bindings.Llm, Base, L.Window_Size (Slot) / 4_096, True, Loans (Slot), Lent);
       end;
-      if not Lent then
-         Let_Go (Slot, Lent => False);
-         Result := Unavailable;
-         Say ("llm.svc could not be lent the exchange's window", Why, Why_Length);
-         return;
-      end if;
       M.tag := (label => P.Ask_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      M.words := [Loans (Slot).slot, Loans (Slot).generation, Unsigned_64 (Request_Bytes),
+      M.words := [0, 0, Unsigned_64 (Request_Bytes),
                   Unsigned_64 (L.Window_Size (Slot))];
-      Tag := CuBit.Messages.capCall
-        (CCL_Native_Bindings.Llm, M, CuBit.Messages.Deadline_After (Call_Deadline_MS));
+      declare
+         package HIPC renames CuBit.Handles.IPC;
+         package N renames CuBit.Handles.Notifications;
+         Waker : N.Waker := N.No_Waker;
+         Waker_Out : constant N.ABI.Outcome :=
+           N.Mint_Thread_Waker (Badge => 2, Grant => False, Result => Waker);
+         Res : HIPC.Call_Result;
+         Ignore_Close : Boolean;
+         use type N.ABI.Outcome;
+      begin
+         if Waker_Out = N.ABI.Ok then
+            Res := HIPC.Call_With
+              (CCL_Native_Bindings.Llm, M, CuBit.Messages.Deadline_After (Call_Deadline_MS),
+               [1 => HIPC.Moved (Waker),
+                2 => CuBit.Memory_Loans.Lend (L.Window_Buffer (Slot), Writable => True)],
+               Capacity => 0);
+            if not Res.Sent_Taken then
+               Ignore_Close := N.Close (Waker);
+            end if;
+            Tag := (if Res.Answered then Res.Tag else CuBit.Messages.NULL_TAG);
+         else
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (CCL_Native_Bindings.Llm, M, L.Window_Buffer (Slot), Writable => True,
+               Deadline => CuBit.Messages.Deadline_After (Call_Deadline_MS));
+         end if;
+      end;
       if Tag.label = P.Reply_OK then
          Exchange := M.words (0);
          L.Set_State (Slot, (Used => True, Exchange => Exchange, others => <>));

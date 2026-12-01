@@ -6,5 +6,7 @@
 (Executable_Manifest
   identity => "com.cubit.acpi"
   version => "0.0.1"
+  optional => ["logstore"]
   requests => [
+    (service "logstore" "logstore")
     (notification "acpi" Notify_Access.Manage "registration")])

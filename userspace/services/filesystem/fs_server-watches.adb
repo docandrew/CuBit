@@ -87,7 +87,10 @@ package body Fs_Server.Watches is
    --  Answer q's held wake: records wait.
    procedure eventsPosted (q : Client_Queue_Index) is
       wakeHeld : Boolean;
+      Sig : CuBit.Channels.Signal_Result;
+      pragma Unreferenced (Sig);
    begin
+      CuBit.Channels.Signal (clientQueues (q).queueLink, Sync => False, Result => Sig);
       Queue_Wakes.Posted (clientQueues (q).wake, wakeHeld);
       if wakeHeld then
          answerWake (q, REPLY_OK);
@@ -111,6 +114,19 @@ package body Fs_Server.Watches is
          end if;
       end if;
    end endWatch;
+
+   procedure endVolumeWatches (volume : Volume_Index) is
+   begin
+      for q in clientQueues'Range loop
+         if clientQueues (q).owner /= No_Process and then clientQueues (q).eventLink.Active then
+            for w in FE.Watch_Number loop
+               if live (q, w) and then watches (q, w).volume = volume then
+                  endWatch (q, w);
+               end if;
+            end loop;
+         end if;
+      end loop;
+   end endVolumeWatches;
 
    --  One event for live watch w of queue q, or its Rescan_Needed.
    procedure offer

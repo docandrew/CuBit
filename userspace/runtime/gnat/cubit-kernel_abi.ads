@@ -13,86 +13,61 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with Wait_ABI;
+with Endpoint_ABI;
+with Notification_ABI;
 
 package CuBit.Kernel_ABI with Pure, SPARK_Mode is
 
    subtype System_Call is Unsigned_64;
 
-   Exit_Process                 : constant System_Call := 0;
-   Grow_Heap                    : constant System_Call := 8;
-   Write                        : constant System_Call := 12;
-   Reply                        : constant System_Call := 18;
-   --  SEND_EVENT: also the channel wake (Channel_Wake_ABI).
-   Send_Event                   : constant System_Call := 19;
-   --  With a deadline (arg 2; Forever, spelled out, for none).
-   Call_Via_Endpoint_Capability : constant System_Call := 128;
-   Submit_Via_Endpoint_Capability : constant System_Call := 42;
-   Create_Shared_Memory_Grant_For_Process_Id : constant System_Call := 102;
-   Revoke_Shared_Memory_Grant   : constant System_Call := 103;
-   Revoke_Shared_Memory_Grant_Reference : constant System_Call := 110;
-   Create_Shared_Memory_Grant_Via_Capability : constant System_Call := 106;
-   Get_Owned_Shared_Memory_Grant_Generation  : constant System_Call := 108;
-   Acquire_Shared_Memory_Grant  : constant System_Call := 109;
-   --  The same, the owner named by an endpoint capability (slot, grant
-   --  slot, generation, offset, length, access).
-   Acquire_Shared_Memory_Grant_Via_Capability : constant System_Call := 112;
-   --  Entry, stack pointer, argument (RDI), FS base, exit word.
-   Thread_Create                : constant System_Call := 90;
-   Thread_Exit                  : constant System_Call := 91;
-   Futex_Wake                   : constant System_Call := 93;
-   --  The one wait (ABI-002 slice 2): its sources, deadline and results
-   --  are Wait_ABI's. It replaced RECEIVE, the polls, WAIT_COMPLETION,
-   --  the activity wait, SLEEP, SLEEP_UNTIL, FUTEX_WAIT and
-   --  ACCEPT_OFFERED_CAPABILITY.
-   Wait                         : constant System_Call := Wait_ABI.System_Call_Number;
+   --  Contiguous 1 .. 14 kernel ABI (0 is invalid).
+   --  1 .. 6: IPC
+   Call_Endpoint                : constant System_Call := Endpoint_ABI.Call_Number;
+   Reply_Recv                   : constant System_Call := Endpoint_ABI.Reply_Recv_Number;
+   Wait_One                     : constant System_Call := Notification_ABI.Wait_System_Call;
+   Wake                         : constant System_Call := Notification_ABI.Wake_System_Call;
+   Close_Handle                 : constant System_Call := 6;
 
-   Yield                        : constant System_Call := 118;
-   --  Owned memory, one region API (kernel Process.Owned_Memory, ABI-002;
-   --  CuBit.Owned_Reservations wraps it). Reserve_Owned_Region (bytes,
+   --  7 .. 10: Process & Thread Lifecycle
+   Exit_Process                 : constant System_Call := 7;
+   Yield                        : constant System_Call := 8;
+   --  Entry, stack pointer, argument (RDI), FS base, exit word.
+   Thread_Create                : constant System_Call := 9;
+   Thread_Exit                  : constant System_Call := 10;
+
+   --  11 .. 13: Owned memory, one region API (kernel Process.Owned_Memory,
+   --  ABI-002; CuBit.Owned_Reservations wraps it). Reserve_Owned_Region (bytes,
    --  alignment): page-aligned capacity, no RAM; the base is a multiple of
    --  the alignment (0: a page; else a power of two up to 1 GiB), or 0.
    --  Change_Owned_Range (address, bytes, Owned_Range_Operation): one
    --  operation on a page range of one region; 0, or Failed.
    --  Release_Owned_Region (base, bytes): the exact region; 0, or Failed.
-   Reserve_Owned_Region         : constant System_Call := 146;
-   Change_Owned_Range           : constant System_Call := 147;
-   Release_Owned_Region         : constant System_Call := 148;
-   --  A control message to a child, or to a process this one holds the
-   --  process capability for (CuBit.Control_Events).
-   Send_Control                 : constant System_Call := 127;
-   --  This process's statistics and free memory (System_Publications).
-   --  A value published through the kernel (System_Publications).
-   Publish                      : constant System_Call := 135;
-   --  The most one commit may back (kernel Owned_Reservation_Policy).
-   Maximum_Owned_Commit_Bytes : constant := 16 * 1024 * 1024;
+   Reserve_Owned_Region         : constant System_Call := 11;
+   Change_Owned_Range           : constant System_Call := 12;
+   Release_Owned_Region         : constant System_Call := 13;
    --  CHANGE_OWNED_RANGE's operation; the wire value is the position
    --  (kernel Owned_Reservation_Policy.Range_Operation). Commit: fresh zero
    --  pages, read/write, over a range with no committed page. Decommit:
    --  the frames go back, the range stays reserved and faults until it is
    --  committed again (then zero). The others set the access of committed
    --  pages; owned memory is never executable.
+   --  Discard (MADV_DONTNEED): committed pages read zero from then on and
+   --  keep their access; reserved pages stay reserved.
    type Owned_Range_Operation is
-     (Commit, Decommit, Make_Inaccessible, Make_Read_Only, Make_Read_Write);
+     (Commit, Decommit, Make_Inaccessible, Make_Read_Only, Make_Read_Write, Discard);
 
    --  What a call returns when it fails or has nothing to give.
    Failed : constant Unsigned_64 := Unsigned_64'Last;
    --  Not accepted now, but may be later; the caller keeps its request
    --  (SEND_CONTROL when the target's sender slots are full).
    Busy : constant Unsigned_64 := Unsigned_64'Last - 1;
-   --  WAIT for an event: one was copied out (Wait_ABI.Taken).
-   Event_Received : constant Unsigned_64 := Wait_ABI.Taken;
    --  The deadline that never comes.
    Forever : constant Unsigned_64 := Unsigned_64'Last;
 
-   --  WAIT on a futex word: its results (Wait_ABI, kernel Process.Futex).
-   Futex_Woken     : constant Unsigned_64 := Wait_ABI.Futex_Woken;
-   Futex_Retry     : constant Unsigned_64 := Wait_ABI.Futex_Retry;
-   Futex_Timed_Out : constant Unsigned_64 := Wait_ABI.Futex_Timed_Out;
-   Futex_Revoked   : constant Unsigned_64 := Wait_ABI.Futex_Revoked;
-
-   --  The largest owned-memory region (kernel Owned_Reservation_Policy).
-   Maximum_Owned_Region_Bytes : constant := 2 * 1024 * 1024 * 1024;
+   --  Private futex results (Notification_ABI).
+   Futex_Woken     : constant Unsigned_64 := Notification_ABI.Woken;
+   Futex_Retry     : constant Unsigned_64 := Notification_ABI.Retry;
+   Futex_Timed_Out : constant Unsigned_64 := Notification_ABI.Timed_Out;
 
    --  The service role netstack registers (CuBit.Messages.DRIVER_NETSTACK).
    Driver_Netstack   : constant := 3;
@@ -135,7 +110,10 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
 
    Page_Bytes : constant := 4_096;
 
-   --  SYSCALL_WRITE's console device.
-   Console : constant := 1;
+   --  Owned memory has no size limit in the ABI (MEM-007): one commit
+   --  backs any range, and a request the kernel cannot meet is refused with
+   --  a typed reason (Owned_Memory_ABI; BUG-009 was a limit compiled in).
+
+   --  Console (SYSCALL_WRITE) removed in S4b.3.
 
 end CuBit.Kernel_ABI;

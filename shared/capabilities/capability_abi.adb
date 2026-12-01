@@ -17,7 +17,7 @@ package body Capability_ABI with SPARK_Mode is
          pragma Loop_Invariant
            (for all Earlier in Refusal'First .. Why => Refusal_Word (Earlier) /= Word);
       end loop;
-      --  Unreachable: the codes are contiguous from Refusal'First.
+      --  Unreachable: Word is some refusal's code (Is_Refusal_Word).
       pragma Assert (False);
       return Refusal'First;
    end To_Refusal;

@@ -101,6 +101,28 @@ is
         end if;
     end Set_Registered;
 
+    procedure Clear_Identity (Identity : Unsigned_64) is
+    begin
+        if Registry_Frame = 0 or else Identity = SP.No_Identity then
+            return;
+        end if;
+        declare
+            Registry : SP.Registry_Page with
+                Import, Volatile, Address => Virtmem.P2Va (Registry_Frame);
+        begin
+            for Role in SP.Service_Role loop
+                declare
+                    Entry_Word : Unsigned_64 with
+                        Import, Atomic, Address => Registry.Identities (Role)'Address;
+                begin
+                    if Entry_Word = Identity then
+                        Entry_Word := SP.No_Identity;
+                    end if;
+                end;
+            end loop;
+        end;
+    end Clear_Identity;
+
     procedure Set_Wall_Clock (Offset_Ms : Unsigned_64) is
         Wall : SP.Wall_Clock_Page with
             Import, Volatile, Address => Virtmem.P2Va (Wall_Clock_Frame);

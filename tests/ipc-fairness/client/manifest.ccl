@@ -1,0 +1,47 @@
+# fairness-client (tests/ipc-fairness, headless bench-fairness-*): one client
+# process of the endpoint fairness benchmark (IPC revision 2, S0). Its
+# threads call bench-ipc-server's endpoint in a loop; calls that start inside
+# the window [start, start + window) (monotonic milliseconds since boot) are
+# timed. Every client of a run has the same window, so they overlap.
+(type Fair_Label (range 0 999))
+(type Fair_Threads (range 1 64))
+(type Fair_Milliseconds (range 1 600000))
+# Handles each call carries to the server (this process's self endpoint,
+# moved there and back in the reply; one thread per process), and whether
+# this client resets
+# the kernel trace when the window opens and prints its summary (lock wait
+# and hold histograms) when it closes (1; one client per run).
+(type Fair_Handles (range 0 1))
+(type Fair_Switch (range 0 1))
+# What the client does: 0 calls in a loop; the refusal-burst case's
+# 1 makes one call moving a handle the server refuses, 2 one plain call,
+# 3 pauses the server, and the submit-order case's 4 submits an echo then
+# asks, by a call, which echo the server took last; the submit-backlog
+# case's 5 queues 64 echo submits then calls, and 6 then calls once
+# (tests/ipc-fairness/profile.sh); the server's answer to 6 says how
+# many echoes it took before that call; the activity-first case's 7 asks
+# the server for an activity-waiting thread, then submits one echo; the
+# call-under-stream case's 8 streams submits from one thread and calls
+# from another; the undelivered-call case's 9 has the server receive into
+# a page it frees meanwhile, then calls; 10 and 11 the same with a call
+# moving a handle and with a one-way send; the undelivered-burst case's
+# 12 makes six such one-way losses inside one window and one after it
+# (tests/ipc-fairness/profile.sh).
+(type Fair_Role (range 0 12))
+(type Fair_Parameters (record
+  (label Fair_Label)
+  (threads Fair_Threads)
+  (start Fair_Milliseconds)
+  (window Fair_Milliseconds)
+  (handles Fair_Handles)
+  (traced Fair_Switch)
+  (role Fair_Role)))
+(Executable_Manifest
+  identity => "com.cubit.bench.fairness.client"
+  version => "1"
+  requests => [(service "ipc-test" "ipc-test")
+               (Request.Kernel_Object (Kernel_Object_Request Kernel_Object.Trace "trace"))
+               # ABI-002: its debug text (CuBit.Console_Route).
+               (service "logstore" "logstore")]
+  optional => ["logstore"]
+  parameters => (Parameter_Signature.Declared "Fair_Parameters"))

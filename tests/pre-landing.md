@@ -345,6 +345,25 @@ make -C kernel world boot-logs
 bash tests/headless/run.sh --test usb-hotplug --accel kvm --timeout 150
 ```
 
+## xhci-bringup (the IdeaPad's ~10 s USB boot stall)
+
+Two qemu-xhci controllers in the IdeaPad's shape: the first empty, the
+second with a boot mouse, a boot keyboard and a USB storage disk holding an
+ISO9660 image (the live stick). devmgr's configure call must be answered
+within 250 ms on each (devmgr never waits on a controller's USB bring-up),
+each bring-up must be reported within 1500 ms, the stick's apps/ tree must
+mount, and no STUCK-CALL may show devmgr waiting on xhci.drv. Fails before
+the fix: devmgr's synchronous configure call spanned each controller's
+whole bring-up, a fixed 3 s settle window included, one controller after
+the other. The hosted settle tests check which port states hold the boot
+window open and when it ends.
+
+```sh
+bash tests/xhci-hotplug/run.sh
+make -C kernel world boot-logs
+bash tests/headless/run.sh --test xhci-bringup --accel kvm --timeout 120
+```
+
 ## pci-capabilities (HW-002 follow-up)
 
 devmgr's PCI capability walk (MSI / MSI-X facts on every match line, and
@@ -1200,4 +1219,132 @@ reports windows, turns and kernel calls at each power of two windows from
 ```sh
 make -C kernel netstack && tests/net-bench/build-cubit.sh
 bash tests/headless/run.sh --test bench-net --accel kvm --timeout 240
+```
+
+## noop-rebuild: a rebuild with nothing changed does nothing (BLD-001)
+
+`make -C kernel world` and `make -C kernel desktop-stage` (everything
+run-desktop does before QEMU starts) twice each, right after a full build:
+no ccl-build step runs, nothing is staged or signed, the initrd, the
+development disks, the ISOs and the prepared desktop disk are not remade,
+and nothing in isodir or those images changes in content or time. The
+scratch desktop disk is still reset to the prepared one. Failed before:
+every component target was phony, so each make re-copied every program
+into isodir/boot, re-signed it and rebuilt the initrd, both disks and the
+ISO (run-desktop also re-made the CuBit libc, DOOM and SameBoy from
+scratch).
+
+```sh
+make -C kernel world
+bash tests/noop-rebuild/run.sh
+```
+
+## screen-settle: a key's result is on the screen within 0.5 s (BUG-007)
+
+After a held Super, then one key at a time (Esc, Super, Shift+F10, Down,
+Up) with no further input, QEMU's screendump must show each result within
+0.5 s (tests/screen-settle/settle.py). The kernel's stuck-call panel and
+the Deskbar's live rows are left out of the comparison.
+
+Failed before (as the keys scenario held keys): QEMU's own hold time
+(`sendkey KEY MS`) queues the release and then another MS of delay, so the
+next keys reached the guest up to 16 s late and every screenshot looked one
+step behind. CuBit itself showed each key within a millisecond of its
+arrival. `SCREEN_SETTLE_HOLD=sendkey` still holds that way and fails.
+
+```sh
+make -C kernel world
+bash tests/headless/run.sh --test screen-settle --accel kvm --timeout 150
+```
+
+## one-allocator: one CuAlloc per process, and a runtime change reaches it (BUG-009)
+
+The font archive carries no runtime unit (tools/check_archive_overlap.py,
+also run when the archive is made), and an incremental build follows a
+changed runtime spec: with Owned_Commit_Step_Pages halved, `make
+ui-fonts-native font-masks` links a program whose CuAlloc uses the new
+commit step, and the old one again once the spec is put back. Failed
+before: the font archive bundled its own CuAlloc, linked ahead of the
+runtime's and never rebuilt for a runtime change, so Desktop kept the 16 MiB
+commit step the kernel had come to refuse and died at start.
+
+```sh
+make -C kernel world
+bash tests/one-allocator/run.sh   # holding coordination/build.lock: it rebuilds
+```
+
+## neon-dynres: Neon Blast's dynamic resolution (APP-008)
+
+Hosted (tests/neon-dynres): the controller against a modelled renderer
+(drops to fit, raises when there is room, holds between the marks, one slow
+frame does not drop it, never under its 360-line floor), the bilinear
+scaler's arithmetic, the software renderer reusing its buffers across sizes,
+and the game unchanged by the render size (seed 7 at a fixed size, at a
+size changing every frame, and through the controller: the same audio
+hash, score and kills); its proof (level 2). Live: every software stats
+line names its window and internal size (check_resolution.py, plain), and
+on a 3840x2160 firmware mode the resolution drops, render plus scale comes
+back under 10 ms, and it rises again (constrained). Failed before: a size
+change made Neon_Soft allocate new glow planes each time (Buffer_Growths
+counts 20 for 20 changes); the stats line named no internal size, so the
+plain check fails on 939c4cbd4.
+
+```sh
+bash tests/neon-dynres/run.sh
+bash tests/neon-dynres/prove.sh
+make -C kernel world neon-blast && bash tests/neon-blast/run.sh
+bash tests/headless/run.sh --test neon-blast --accel kvm --timeout 900
+CUBIT_TEST_VIDEO_SIZE=3840x2160 CUBIT_NEON_DYNRES=constrained \
+  bash tests/headless/run.sh --test neon-blast --accel kvm --timeout 900
+```
+
+## graphics-report: which renderer is in use, and why (GPU-014)
+
+Hosted (tests/graphics-report): the entry's wire round trip, devmgr's copy
+(a post replaces its subject, procmgr's Gone turns a program's entries
+stale, a full report counts what it drops, pages against a generation,
+refusals) and the Deskbar's three cases; its proof (level 2). Live, through
+the console's (graphics.report): only QEMU's std VGA gives devmgr's GPU
+entry No_Driver_Bound and Desktop's output Policy Composition_CPU
+(nodriver); a virtio-gpu built init-failure gives Driver_Failed at Init
+(failing); Desktop exiting after its first frame, not restarted, still
+leaves the report answering with the GPU's entry and Desktop's last one,
+stale (desktop-down, read by graphics-report-check). Failed before: no
+renderer report existed; the reasons were free text in the logs only.
+
+```sh
+bash tests/graphics-report/run.sh
+bash tests/graphics-report/prove.sh
+make -C kernel world ccl-console graphics-report-check
+bash tests/headless/run.sh --test graphics-report-nodriver --accel kvm --timeout 120
+CUBIT_GPU_TEST_MODE=init-failure \
+  bash tests/headless/run.sh --test graphics-report-failing --accel kvm --timeout 120
+make -C kernel virtio-gpu initrd   # the production driver back in the boot image
+make -C kernel desktop CUBIT_DESKTOP_FAULT=exit-once CUBIT_COMPOSITOR_TIMING=on
+cp kernel/isodir/boot/desktop.svc /home/doc/cubit-build-tmp/desktop-fault.svc
+make -C kernel desktop CUBIT_COMPOSITOR_TIMING=on
+CUBIT_DESKTOP_IMAGE=/home/doc/cubit-build-tmp/desktop-fault.svc \
+  bash tests/headless/run.sh --test graphics-report-desktop-down --accel kvm --timeout 120
+## Handles in messages and the IPC guards (IPC-013 H1)
+
+A call or reply carries up to 64 handles, moved (the default) or copied
+(Grant, narrowing only), all or none. A moved handle stays in its slot,
+In_Flight (same word, unusable), until the receiver takes it; however the
+call ends without a take (refused, timed out, answered without a take, the
+server gone) it is the sender's again under the same word. Holder-bound
+capabilities (mapped device memory, a routed interrupt line) never move.
+Failed before the review fix: a call answered without a take dropped its
+handles (`handles dropped` asserted the loss) and a refused call gave them
+back under new words. The removed-ABI guard fails when a removed system call,
+form or binding returns or the count grows; the bench gate fails when
+bench-ipc's sync or async time passes its per-host ratcheted limit (limits
+only tighten: `tests/bench-gate/check.sh --tighten LOGS...` after a speed-up).
+
+```sh
+make -C kernel test-capability-transfer prove-capability-transfer \
+     test-capability-tables prove-capability-tables test-removed-abi
+nix develop -c python3 -I tests/capability-transfer/mutations.py OUTDIR
+bash tests/headless/run.sh --test async-ipc --accel kvm
+bash tests/headless/run.sh --test bench-ipc --accel kvm   # runs tests/bench-gate
+bash tests/removed-abi/library-only.sh                    # offenders, until --check
 ```

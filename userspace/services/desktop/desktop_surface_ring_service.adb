@@ -321,7 +321,7 @@ package body Desktop_Surface_Ring_Service is
                   Area : DP.Rectangle;
                   Whole, Empty : Boolean;
                begin
-                  Stage (From, (R.Surface, R.Epoch, R.Grant), Staged);
+                  Stage (From, (R.Surface, R.Epoch, R.Buffer_Id), Staged);
                   if Staged.Status /= DP.Success then
                      Answer (I, Tag, Failed (Wire.Publish, Staged.Status));
                      return;

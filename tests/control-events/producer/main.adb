@@ -9,7 +9,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
-with Wait_ABI;
+with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
@@ -47,9 +47,7 @@ begin
       CuBit.Process_Events.Poll;
       Ignore_Written := CuBit.Streams.streamWrite
         (Outlet, Text'Address, Text'Length, CuBit.Streams.TYPE_TEXT_LINE);
-      Ignore := CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever,
-         CuBit.Monotonic.Microseconds
-           + Poll_Microseconds);
+      CuBit.Waits.Sleep_Until
+        (CuBit.Monotonic.Microseconds + Poll_Microseconds);
    end loop;
 end Main;

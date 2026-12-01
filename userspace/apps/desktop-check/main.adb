@@ -11,12 +11,16 @@ with Startup;
 --  Withed for its elaboration, the startup check (CAP-003); nothing in it
 --  is used here.
 pragma Unreferenced (Startup);
+with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Desktop_Protocol.Publication;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Desktop_Protocol; use CuBit.Desktop_Protocol;
 with CuBit.Desktop_Messages; use CuBit.Desktop_Messages;
+with CuBit.UI.Window_Chrome;
 with CuBit.Monotonic;
 procedure Main is
    Passed : Boolean := True;
@@ -25,9 +29,10 @@ procedure Main is
    Names : array (Positive range 1 .. 128) of Surface_Name := [others => 0];
    Count : Natural := 0;
    Exhausted : Boolean := False;
-   package MG renames CuBit.Memory_Grants;
-   use type MG.Grant_Reference;
-   Held : MG.Grant_Reference;
+   package MO renames CuBit.Handles.Memory_Objects;
+   package MA renames Memory_Object_ABI;
+   use type MA.Outcome;
+   Held : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Has_Held : Boolean := False;
    procedure Check (Condition : Boolean; Name : String) is
    begin
@@ -42,17 +47,33 @@ procedure Main is
       Msg.tag := capCall (UI_Desktop_Service.Endpoint, Msg, CuBit.Messages.Wait_Forever);
       return To_Wire (Msg);
    end Send;
+   function Send_Lending (Wire : Wire_Message; Loan : CuBit.Memory_Loans.Buffer) return Wire_Message is
+      Msg : Message := From_Wire (Wire);
+   begin
+      Msg.tag := CuBit.Memory_Loans.Call_Lending
+        (UI_Desktop_Service.Endpoint, Msg, Loan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
+      return To_Wire (Msg);
+   end Send_Lending;
+   function Handle_Count (Loan : CuBit.Memory_Loans.Buffer) return Unsigned_64 is
+      Desc : MO.Description;
+   begin
+      if not CuBit.Memory_Loans.Ready (Loan) then return 0; end if;
+      if MO.Describe (Loan.Mem, MA.Counts_View, Desc) /= MA.Done then return 0; end if;
+      return Desc.Value and (2 ** MA.Half_Bits - 1);
+   end Handle_Count;
    procedure Check_Publication_Protocol is
       package Pub renames CuBit.Desktop_Protocol.Publication;
       use type Pub.Receipt;
       Fixture : constant Creation_Result := Decode_Creation_Result
         (Send (Encode_Create ((320, 200, Window_Surface, Desktop_Sized))));
       Config : Pub.Configuration_Result;
-      Grants : array (Positive range 1 .. 2) of MG.Grant_Reference;
+      Loans : array (Positive range 1 .. 2) of CuBit.Memory_Loans.Buffer :=
+        [others => CuBit.Memory_Loans.Empty_Buffer];
       Receipts : array (Positive range 1 .. 2) of Pub.Receipt;
       OK : Boolean;
       Pages : Natural;
-      Raw, Ignore : Unsigned_64;
+      Ignore : Unsigned_64;
       Current : Positive := 1;
       Other : Positive;
       Result, Request : Wire_Message;
@@ -64,92 +85,85 @@ procedure Main is
       Check (Config.Status = Success, "publication window configured");
       if Config.Status /= Success then return; end if;
       Pages := Natural ((Byte_Length (Config.Value.Layout) + 4095) / 4096);
-      Raw := syscall (SYSCALL_SBRK, Unsigned_64 (Pages * 8192 + 4096));
-      Check (Raw /= Unsigned_64'Last, "publication pair allocated");
-      if Raw = Unsigned_64'Last then return; end if;
-      declare
-         Address : constant Integer_Address := Integer_Address ((Raw + 4095) and not Unsigned_64'(4095));
-      begin
-         for I in Grants'Range loop
-            MG.Create_Via_Capability (UI_Desktop_Service.Endpoint,
-              To_Address (Address + Integer_Address ((I - 1) * Pages * 4096)), Pages, False, Grants (I), OK);
-            Check (OK, "publication pair grant created");
-            if not OK then return; end if;
-         end loop;
-         Check (Send (Pub.Encode_Publish ((1, Config.Value.Epoch, 1, (0, 0, 0, 0), 0))) =
-                  Pub.Encode_Receipt ((Status => Denied), Pub.Publish_Label), "foreign publication denied");
-         for Frame in 1 .. 13 loop
-            Other := (if Current = 1 then 2 else 1);
-            if Receipts (Current).Status = Success then
-               Check (Pub.Decode_Receipt
-                 (Send (Pub.Encode_Query ((Fixture.Surface, Receipts (Current).Ticket), True)), Pub.Retirement_Label)
-                   = Receipts (Current), "retirement before producer rewrite");
-            end if;
-            declare
-               Pixels : array (Natural range 0 .. Pages * 1024 - 1) of Unsigned_32
-                 with Address => To_Address (Address + Integer_Address ((Current - 1) * Pages * 4096)), Volatile;
-            begin
-               for Y in 0 .. Natural (Config.Value.Layout.Height) - 1 loop
-                  for X in 0 .. Natural (Config.Value.Layout.Width) - 1 loop
-                     Pixels (Y * (Config.Value.Layout.Pitch / 4) + X) :=
-                       (if Frame < 12 then 16#FF00_0000# or Unsigned_32 (Frame * 16#010101#)
-                        elsif Frame = 13 and then X in 7 .. 19 and then Y in 9 .. 19 then 16#FF40_D080#
-                        elsif Y < Natural (Config.Value.Layout.Height) / 2 then 16#FF20_60A0# else 16#FFE0_A040#);
-                  end loop;
-               end loop;
-            end;
-            Receipts (Current) := Pub.Decode_Receipt
-              (Send (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, Grants (Current)))), Pub.Stage_Label);
-            Check (Receipts (Current).Status = Success, "replacement staged beside visible buffer");
-            exit when Receipts (Current).Status /= Success;
-            Request := Pub.Encode_Publish
-              ((Fixture.Surface, Config.Value.Epoch, Receipts (Current).Ticket,
-                (if Frame = 13 then (7, 9, 13, 11) else (0, 0, 0, 0)), 0));
-            Result := Request; Result.Reserved := 1;
-            Check (Send (Result) = Pub.Encode_Receipt ((Status => Invalid_Request), Pub.Publish_Label),
-                   "malformed publication rejected");
-            Result := Request; Result.Words (1) := Unsigned_64'Last;
-            Check (Send (Result) = Pub.Encode_Receipt ((Status => Invalid_Request), Pub.Publish_Label),
-                   "invalid publication ticket rejected");
-            Result := Request; Result.Words (1) := Config.Value.Epoch + 1 +
-              Shift_Left (Receipts (Current).Ticket, 32);
-            Check (Send (Result) = Pub.Encode_Receipt ((Status => Bad_State), Pub.Publish_Label),
-                   "wrong generation preserves candidate");
-            Result := Request; Result.Words (1) := Config.Value.Epoch +
-              Shift_Left (Receipts (Current).Ticket + 1, 32);
-            Check (Send (Result) = Pub.Encode_Receipt ((Status => Bad_State), Pub.Publish_Label),
-                   "wrong ticket preserves candidate");
-            Check (Pub.Decode_Receipt (Send (Request), Pub.Publish_Label) = Receipts (Current),
-                   "matching candidate becomes visible");
-            Check (Send (Request) = Pub.Encode_Receipt ((Status => Bad_State), Pub.Publish_Label),
-                   "duplicate publication cannot republish visible buffer");
-            Check (Send (Pub.Encode_Query ((Fixture.Surface, Receipts (Current).Ticket), True)) =
-                     Pub.Encode_Receipt ((Status => Bad_State), Pub.Retirement_Label),
-                   "visible buffer cannot retire");
-            Current := Other;
-         end loop;
-         debugPrint ("DESKTOP-PUBLICATION-PROTOCOL-VISIBLE: ready width=" &
-           Natural'Image (Natural (Config.Value.Width)) & " height=" &
-           Natural'Image (Natural (Config.Value.Height)) & ASCII.LF);
-         -- Observer time only, never treated as proof of retirement/completion.
-         Ignore := syscall (SYSCALL_YIELD, 0);
+      for I in Loans'Range loop
+         CuBit.Memory_Loans.Create_Mapped (Unsigned_64 (Pages), Loans (I), OK);
+         Check (OK, "publication pair buffer created");
+         if not OK then return; end if;
+      end loop;
+      Check (Send (Pub.Encode_Publish ((1, Config.Value.Epoch, 1, (0, 0, 0, 0), 0))) =
+               Pub.Encode_Receipt ((Status => Denied), Pub.Publish_Label), "foreign publication denied");
+      for Frame in 1 .. 13 loop
          Other := (if Current = 1 then 2 else 1);
-         Resized := Decode_Resize_Result (Send (Encode_Resize ((Fixture.Surface, 352, 224))));
-         Check (Resized.Status = Success, "visible publication resize");
-         Config := Pub.Decode_Configuration (Send (Pub.Encode_Query ((Fixture.Surface, 0), False)));
-         Check (Config.Status = Success, "visible replacement configuration");
-         if Receipts (Other).Status = Success then
-            Check (Send (Pub.Encode_Query ((Fixture.Surface, Receipts (Other).Ticket), True)) =
-                     Pub.Encode_Receipt ((Status => Bad_State), Pub.Retirement_Label),
-                   "resize preserves visible reader ownership");
+         if Receipts (Current).Status = Success then
+            Check (Pub.Decode_Receipt
+              (Send (Pub.Encode_Query ((Fixture.Surface, Receipts (Current).Ticket), True)), Pub.Retirement_Label)
+                = Receipts (Current), "retirement before producer rewrite");
          end if;
-         Result := Send (Encode_Destroy ((Surface => Fixture.Surface)));
-         Check (Decode_Status (Result, Destroy_Surface) = Success, "destroy visible and retiring slots");
-         for I in Grants'Range loop
-            MG.Revoke (Grants (I), OK);
-            Check (OK and then MG.Retirement_Confirmed (Grants (I)), "published loan released exactly once");
-         end loop;
-      end;
+         declare
+            Pixels : array (Natural range 0 .. Pages * 1024 - 1) of Unsigned_32
+              with Address => Loans (Current).Base, Volatile;
+         begin
+            for Y in 0 .. Natural (Config.Value.Layout.Height) - 1 loop
+               for X in 0 .. Natural (Config.Value.Layout.Width) - 1 loop
+                  Pixels (Y * (Config.Value.Layout.Pitch / 4) + X) :=
+                    (if Frame < 12 then 16#FF00_0000# or Unsigned_32 (Frame * 16#010101#)
+                     elsif Frame = 13 and then X in 7 .. 19 and then Y in 9 .. 19 then 16#FF40_D080#
+                     elsif Y < Natural (Config.Value.Layout.Height) / 2 then 16#FF20_60A0# else 16#FFE0_A040#);
+               end loop;
+            end loop;
+         end;
+         Receipts (Current) := Pub.Decode_Receipt
+           (Send_Lending (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, Pub.Identity (Current))),
+                          Loans (Current)), Pub.Stage_Label);
+         Check (Receipts (Current).Status = Success, "replacement staged beside visible buffer");
+         exit when Receipts (Current).Status /= Success;
+         Request := Pub.Encode_Publish
+           ((Fixture.Surface, Config.Value.Epoch, Receipts (Current).Ticket,
+             (if Frame = 13 then (7, 9, 13, 11) else (0, 0, 0, 0)), 0));
+         Result := Request; Result.Reserved := 1;
+         Check (Send (Result) = Pub.Encode_Receipt ((Status => Invalid_Request), Pub.Publish_Label),
+                "malformed publication rejected");
+         Result := Request; Result.Words (1) := Unsigned_64'Last;
+         Check (Send (Result) = Pub.Encode_Receipt ((Status => Invalid_Request), Pub.Publish_Label),
+                "invalid publication ticket rejected");
+         Result := Request; Result.Words (1) := Config.Value.Epoch + 1 +
+           Shift_Left (Receipts (Current).Ticket, 32);
+         Check (Send (Result) = Pub.Encode_Receipt ((Status => Bad_State), Pub.Publish_Label),
+                "wrong generation preserves candidate");
+         Result := Request; Result.Words (1) := Config.Value.Epoch +
+           Shift_Left (Receipts (Current).Ticket + 1, 32);
+         Check (Send (Result) = Pub.Encode_Receipt ((Status => Bad_State), Pub.Publish_Label),
+                "wrong ticket preserves candidate");
+         Check (Pub.Decode_Receipt (Send (Request), Pub.Publish_Label) = Receipts (Current),
+                "matching candidate becomes visible");
+         Check (Send (Request) = Pub.Encode_Receipt ((Status => Bad_State), Pub.Publish_Label),
+                "duplicate publication cannot republish visible buffer");
+         Check (Send (Pub.Encode_Query ((Fixture.Surface, Receipts (Current).Ticket), True)) =
+                  Pub.Encode_Receipt ((Status => Bad_State), Pub.Retirement_Label),
+                "visible buffer cannot retire");
+         Current := Other;
+      end loop;
+      debugPrint ("DESKTOP-PUBLICATION-PROTOCOL-VISIBLE: ready width=" &
+        Natural'Image (Natural (Config.Value.Width)) & " height=" &
+        Natural'Image (Natural (Config.Value.Height)) & ASCII.LF);
+      -- Observer time only, never treated as proof of retirement/completion.
+      Ignore := syscall (SYSCALL_YIELD, 0);
+      Other := (if Current = 1 then 2 else 1);
+      Resized := Decode_Resize_Result (Send (Encode_Resize ((Fixture.Surface, 352, 224))));
+      Check (Resized.Status = Success, "visible publication resize");
+      Config := Pub.Decode_Configuration (Send (Pub.Encode_Query ((Fixture.Surface, 0), False)));
+      Check (Config.Status = Success, "visible replacement configuration");
+      if Receipts (Other).Status = Success then
+         Check (Send (Pub.Encode_Query ((Fixture.Surface, Receipts (Other).Ticket), True)) =
+                  Pub.Encode_Receipt ((Status => Bad_State), Pub.Retirement_Label),
+                "resize preserves visible reader ownership");
+      end if;
+      Result := Send (Encode_Destroy ((Surface => Fixture.Surface)));
+      Check (Decode_Status (Result, Destroy_Surface) = Success, "destroy visible and retiring slots");
+      for I in Loans'Range loop
+         Check (Handle_Count (Loans (I)) = 1, "published loan released exactly once");
+         CuBit.Memory_Loans.Close (Loans (I));
+      end loop;
       debugPrint ("DESKTOP-PUBLICATION-PROTOCOL-CHECK: complete" & ASCII.LF);
    end Check_Publication_Protocol;
 
@@ -277,8 +291,7 @@ procedure Main is
       use type Pub.Receipt;
       Fixture : constant Creation_Result := Decode_Creation_Result
         (Send (Encode_Create ((128, 96, Plain_Surface, Desktop_Sized))));
-      Raw : constant Unsigned_64 := syscall (SYSCALL_SBRK, 69_632);
-      Grant, Short : MG.Grant_Reference;
+      Loan, Short : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       OK : Boolean;
       Config : Pub.Configuration_Result;
       Staged, Retired : Pub.Receipt;
@@ -286,81 +299,75 @@ procedure Main is
       Resized : Resize_Result;
       Previous : Unsigned_64 := 0;
    begin
-      Check (Fixture.Status = Success and Raw /= Unsigned_64'Last,
-             "publication fixture allocation");
-      if Fixture.Status /= Success or Raw = Unsigned_64'Last then return; end if;
-      declare
-         Address : constant Integer_Address :=
-           Integer_Address ((Raw + 4095) and not Unsigned_64'(4095));
-      begin
-         MG.Create_Via_Capability (UI_Desktop_Service.Endpoint, To_Address (Address), 16, False, Grant, OK);
-         Check (OK, "publication grant created");
-         if not OK then return; end if;
+      Check (Fixture.Status = Success, "publication fixture created");
+      if Fixture.Status /= Success then return; end if;
+      CuBit.Memory_Loans.Create_Mapped (16, Loan, OK);
+      Check (OK, "publication buffer created");
+      if not OK then return; end if;
+      Config := Pub.Decode_Configuration
+        (Send (Pub.Encode_Query ((Fixture.Surface, 0), False)));
+      Check (Config.Status = Success, "publication configuration");
+      if Config.Status /= Success then return; end if;
+      CuBit.Memory_Loans.Create_Mapped (1, Short, OK);
+      Check (OK, "short publication buffer created");
+      if OK then
+         Result := Send_Lending (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, 99)), Short);
+         Check (Result = Pub.Encode_Receipt ((Status => Denied), Pub.Stage_Label),
+                "short publication buffer denied");
+         Check (Handle_Count (Short) = 1, "failed stage retained no handle");
+         CuBit.Memory_Loans.Close (Short);
+      end if;
+      Request := Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, 1));
+      Request.Flags := 1;
+      Check (Send_Lending (Request, Loan) = Pub.Encode_Receipt ((Status => Invalid_Request), Pub.Stage_Label),
+             "malformed stage rejected");
+      Check (Send_Lending (Pub.Encode_Stage ((1, Config.Value.Epoch, 1)), Loan) =
+               Pub.Encode_Receipt ((Status => Denied), Pub.Stage_Label), "foreign stage denied");
+      Check (Send (Pub.Encode_Query ((1, 1), True)) =
+               Pub.Encode_Receipt ((Status => Denied), Pub.Retirement_Label), "foreign retirement denied");
+      for Attempt in 1 .. 140 loop
+         Staged := Pub.Decode_Receipt
+           (Send_Lending (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, 1)), Loan), Pub.Stage_Label);
+         Check (Staged.Status = Success, "publication stage admitted");
+         exit when Staged.Status /= Success;
+         Check (Staged.Ticket > Previous and Staged.Epoch = Config.Value.Epoch,
+                "publication ticket never reused");
+         Previous := Staged.Ticket;
+         Result := Send_Lending (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, 1)), Loan);
+         Check (Result = Pub.Encode_Receipt ((Status => Bad_State), Pub.Stage_Label),
+                "duplicate candidate denied");
+         Retired := Pub.Decode_Receipt
+           (Send (Pub.Encode_Query ((Fixture.Surface, Staged.Ticket), True)), Pub.Retirement_Label);
+         Check (Retired.Status = Bad_State, "candidate is not retired");
+         Result := Send_Lending (Encode_Attachment ((Fixture.Surface, 1, Config.Value.Layout)), Loan);
+         Check (Decode_Status (Result, Attach_Buffer) = Bad_State, "legacy attachment mixing denied");
+         Result := Send (Encode_Present ((Fixture.Surface, (0, 0, 0, 0))));
+         Check (Decode_Status (Result, Present_Surface) = Bad_State, "legacy present mixing denied");
+         Resized := Decode_Resize_Result
+           (Send (Encode_Resize ((Fixture.Surface, (if Attempt mod 2 = 1 then 160 else 128), 96))));
+         Check (Resized.Status = Success, "staged fixture resized");
          Config := Pub.Decode_Configuration
            (Send (Pub.Encode_Query ((Fixture.Surface, 0), False)));
-         Check (Config.Status = Success, "publication configuration");
-         if Config.Status /= Success then return; end if;
-         MG.Create_Via_Capability (UI_Desktop_Service.Endpoint, To_Address (Address), 1, False, Short, OK);
-         Check (OK, "short publication grant created");
-         if OK then
-            Result := Send (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, Short)));
-            Check (Result = Pub.Encode_Receipt ((Status => Denied), Pub.Stage_Label),
-                   "short publication grant denied");
-            MG.Revoke (Short, OK);
-            Check (OK and then MG.Retirement_Confirmed (Short), "failed stage retained no loan");
-         end if;
-         Request := Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, Grant));
-         Request.Flags := 1;
-         Check (Send (Request) = Pub.Encode_Receipt ((Status => Invalid_Request), Pub.Stage_Label),
-                "malformed stage rejected");
-         Check (Send (Pub.Encode_Stage ((1, Config.Value.Epoch, Grant))) =
-                  Pub.Encode_Receipt ((Status => Denied), Pub.Stage_Label), "foreign stage denied");
-         Check (Send (Pub.Encode_Query ((1, 1), True)) =
-                  Pub.Encode_Receipt ((Status => Denied), Pub.Retirement_Label), "foreign retirement denied");
-         for Attempt in 1 .. 140 loop
-            Staged := Pub.Decode_Receipt
-              (Send (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, Grant))), Pub.Stage_Label);
-            Check (Staged.Status = Success, "publication stage admitted");
-            exit when Staged.Status /= Success;
-            Check (Staged.Ticket > Previous and Staged.Epoch = Config.Value.Epoch,
-                   "publication ticket never reused");
-            Previous := Staged.Ticket;
-            Result := Send (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, Grant)));
-            Check (Result = Pub.Encode_Receipt ((Status => Bad_State), Pub.Stage_Label),
-                   "duplicate candidate denied");
-            Retired := Pub.Decode_Receipt
-              (Send (Pub.Encode_Query ((Fixture.Surface, Staged.Ticket), True)), Pub.Retirement_Label);
-            Check (Retired.Status = Bad_State, "candidate is not retired");
-            Result := Send (Encode_Attachment ((Fixture.Surface, Grant, Config.Value.Layout)));
-            Check (Decode_Status (Result, Attach_Buffer) = Bad_State, "legacy attachment mixing denied");
-            Result := Send (Encode_Present ((Fixture.Surface, (0, 0, 0, 0))));
-            Check (Decode_Status (Result, Present_Surface) = Bad_State, "legacy present mixing denied");
-            Resized := Decode_Resize_Result
-              (Send (Encode_Resize ((Fixture.Surface, (if Attempt mod 2 = 1 then 160 else 128), 96))));
-            Check (Resized.Status = Success, "staged fixture resized");
-            Config := Pub.Decode_Configuration
-              (Send (Pub.Encode_Query ((Fixture.Surface, 0), False)));
-            Check (Config.Status = Success, "replacement configuration");
-            exit when Config.Status /= Success;
-            Retired := Pub.Decode_Receipt
-              (Send (Pub.Encode_Query ((Fixture.Surface, Staged.Ticket), True)), Pub.Retirement_Label);
-            Check (Retired = Staged, "exact stale candidate retirement receipt");
-            Check (Pub.Decode_Receipt
-                     (Send (Pub.Encode_Query ((Fixture.Surface, Staged.Ticket), True)), Pub.Retirement_Label) = Retired,
-                   "retirement receipt repeatable");
-            Check (Send (Pub.Encode_Stage ((Fixture.Surface, Staged.Epoch, Grant))) =
-                     Pub.Encode_Receipt ((Status => Bad_State), Pub.Stage_Label), "stale stage rejected");
-         end loop;
-         if Config.Status = Success then
-            Staged := Pub.Decode_Receipt
-              (Send (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, Grant))), Pub.Stage_Label);
-            Check (Staged.Status = Success, "stage before destruction");
-         end if;
-         Result := Send (Encode_Destroy ((Surface => Fixture.Surface)));
-         Check (Decode_Status (Result, Destroy_Surface) = Success, "destroy staged surface");
-         MG.Revoke (Grant, OK);
-         Check (OK and then MG.Retirement_Confirmed (Grant), "destroy returns candidate loan");
-      end;
+         Check (Config.Status = Success, "replacement configuration");
+         exit when Config.Status /= Success;
+         Retired := Pub.Decode_Receipt
+           (Send (Pub.Encode_Query ((Fixture.Surface, Staged.Ticket), True)), Pub.Retirement_Label);
+         Check (Retired = Staged, "exact stale candidate retirement receipt");
+         Check (Pub.Decode_Receipt
+                  (Send (Pub.Encode_Query ((Fixture.Surface, Staged.Ticket), True)), Pub.Retirement_Label) = Retired,
+                "retirement receipt repeatable");
+         Check (Send_Lending (Pub.Encode_Stage ((Fixture.Surface, Staged.Epoch, 1)), Loan) =
+                  Pub.Encode_Receipt ((Status => Bad_State), Pub.Stage_Label), "stale stage rejected");
+      end loop;
+      if Config.Status = Success then
+         Staged := Pub.Decode_Receipt
+           (Send_Lending (Pub.Encode_Stage ((Fixture.Surface, Config.Value.Epoch, 1)), Loan), Pub.Stage_Label);
+         Check (Staged.Status = Success, "stage before destruction");
+      end if;
+      Result := Send (Encode_Destroy ((Surface => Fixture.Surface)));
+      Check (Decode_Status (Result, Destroy_Surface) = Success, "destroy staged surface");
+      Check (Handle_Count (Loan) = 1, "destroy returns candidate handle");
+      CuBit.Memory_Loans.Close (Loan);
       debugPrint ("DESKTOP-PUBLICATION-GRANTS-CHECK: complete" & ASCII.LF);
    end Check_Publication_Grants;
 
@@ -569,44 +576,39 @@ procedure Main is
          declare
             Other : constant Creation_Result :=
               Decode_Creation_Result (Send (Encode_Create ((320, 200, Plain_Surface, Desktop_Sized))));
-            Raw : constant Unsigned_64 := syscall (SYSCALL_SBRK, 8192);
-            Grant : MG.Grant_Reference;
+            Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
             Acquired : Boolean := False;
             Ok : Boolean;
          begin
             Check (Other.Status = Success, "second session surface");
-            if Raw /= Unsigned_64'Last then
+            CuBit.Memory_Loans.Create_Mapped (1, Loan, Ok);
+            Check (Ok, "session cleanup buffer");
+            if Ok then
                declare
-                  Address : constant Integer_Address :=
-                    Integer_Address ((Raw + 4095) and not Unsigned_64'(4095));
                   Pixels : array (Natural range 0 .. 1023) of Unsigned_32
-                    with Address => To_Address (Address), Volatile;
+                    with Address => Loan.Base, Volatile;
                begin
                   Pixels := [others => 16#FF80_8080#];
-                  MG.Create_Via_Capability (UI_Desktop_Service.Endpoint, To_Address (Address), 1, False, Grant, Ok);
-                  Check (Ok, "session cleanup grant");
-                  if Ok then
-                     Result := Send (Encode_Attachment ((Fixture.Surface, Grant, (4, 2, 16))));
-                     Acquired := Decode_Status (Result, Attach_Buffer) = Success;
-                     Check (Acquired, "session cleanup acquisition");
-                     MG.Revoke (Grant, Ok);
-                     Check (Ok, "session cleanup pending revocation");
-                     Request := Encode_Empty_Request (Goodbye); Request.Reserved := 1;
-                     Check (Send (Request) = Encode_Status (Goodbye, Invalid_Request),
-                            "invalid goodbye during pending revocation rejected");
-                     Check (syscall (SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION, Grant.slot) = Grant.generation,
-                            "invalid goodbye retains acquisition");
-                  end if;
+                  Result := Send_Lending (Encode_Attachment ((Fixture.Surface, 1, (4, 2, 16))), Loan);
+                  Acquired := Decode_Status (Result, Attach_Buffer) = Success;
+                  Check (Acquired, "session cleanup acquisition");
+                  Request := Encode_Empty_Request (Goodbye); Request.Reserved := 1;
+                  Check (Send (Request) = Encode_Status (Goodbye, Invalid_Request),
+                         "invalid goodbye during active attachment rejected");
+                  Check (Handle_Count (Loan) = 2,
+                         "invalid goodbye retains handle");
+                  CuBit.Memory_Loans.Revoke_Peers (Loan);
+                  Check (Handle_Count (Loan) = 1,
+                         "revoked peer handle invalidated immediately");
                end;
-            else
-               Check (False, "session cleanup allocation");
             end if;
             Check (Send (Encode_Empty_Request (Goodbye)) = Encode_Status (Goodbye, Success),
                    "valid goodbye acknowledged");
             if Acquired then
-               Check (syscall (SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION, Grant.slot) = 0,
-                      "goodbye releases pending acquisition");
+               Check (Handle_Count (Loan) = 1,
+                      "goodbye releases handle");
             end if;
+            CuBit.Memory_Loans.Close (Loan);
             Result := Send (Encode_Present ((Fixture.Surface, (0, 0, 0, 0))));
             Check (Decode_Status (Result, Present_Surface) = Bad_Object, "goodbye removes first owned surface");
             if Other.Status = Success then
@@ -647,31 +649,31 @@ procedure Main is
          -- The protocol fixture injects no device events. Plain surfaces
          -- start at (0,0); Desktop's boot cursor is (80,80), with no held
          -- buttons/modifiers. Recovery uses client-local coordinates: the
-         -- current client inset (4,30) makes that position (76,50).
-         for Index in 1 .. 32 loop
+         -- current client inset (Border_Width, Client_Top) from Window_Chrome.
+         for Index in 1 .. 128 loop
             Check (Decode_Resize_Result (Send (Encode_Resize
                      ((Fixture.Surface,
                        (if Index mod 2 = 1 then 321 else 320), 200)))).Status = Success,
                    "resize admitted up to input capacity");
          end loop;
-         for Index in 1 .. 32 loop
+         for Index in 1 .. 128 loop
             Event := Poll (Fixture.Surface, Serial);
             Check (Event.Status = Success and then
                    Event.Value.Kind = Surface_Configured and then
                    Event.Value.Serial = Serial + 1 and then
                    Event.Value.Payload0 = (if Index mod 2 = 1 then 321 else 320) and then
                    Event.Value.Payload1 = 200 and then
-                   Event.Value.More_Pending = (Index < 32),
+                   Event.Value.More_Pending = (Index < 128),
                    "full queue preserves every ordered configure and pending flag");
             if Event.Status = Success then Serial := Event.Value.Serial; end if;
          end loop;
 
          for Cycle in 1 .. 4 loop
-            -- Synchronous resize acknowledgments establish that all 33
+            -- Synchronous resize acknowledgments establish that all 129
             -- events reached Desktop. The client deliberately does not poll
-            -- this surface while filling its fixed 32-entry event queue.
+            -- this surface while filling its fixed 128-entry event queue.
             -- Alternating extents remain real configuration transitions.
-            for Index in 1 .. 33 loop
+            for Index in 1 .. 129 loop
                Check (Decode_Resize_Result (Send (Encode_Resize
                         ((Fixture.Surface,
                           (if Index mod 2 = 1 then 321 else 320), 200)))).Status = Success,
@@ -680,9 +682,11 @@ procedure Main is
             Event := Poll (Fixture.Surface, Serial);
             Check (Event.Status = Success and then
                    Event.Value.Kind = Input_Resynchronized and then
-                   Event.Value.Serial = Serial + 33 and then
+                   Event.Value.Serial = Serial + 129 and then
                    not Event.Value.More_Pending and then
-                   Event.Value.Payload0 = (76 or Shift_Left (Unsigned_64'(50), 32)) and then
+                   Event.Value.Payload0 =
+                     (Unsigned_64 (80 - CuBit.UI.Window_Chrome.Border_Width)
+                      or Shift_Left (Unsigned_64 (80 - CuBit.UI.Window_Chrome.Client_Top), 32)) and then
                    Event.Value.Payload1 = 0,
                    "queue overflow replaces old events with exact recovery");
             if Event.Status = Success then
@@ -819,65 +823,21 @@ procedure Main is
             Check (Send (Request) = Encode_Status (Poll_Input, Invalid_Request),
                    "zero input surface rejected");
             if Event.Status = Success then
-               declare
-                  Wait_Token : constant Unsigned_64 := 16#D350_0001#;
-                  Bad_Token : constant Unsigned_64 := 16#D350_0002#;
-                  Destroy_Token : constant Unsigned_64 := 16#D350_0003#;
-                  Entries : CompletionRing := [others => NULL_COMPLETION];
-                  Extra : CompletionEntry := NULL_COMPLETION;
-                  Received : Unsigned_64;
-                  Submitted : Boolean;
-               begin
-                  -- One async lane preserves submission order without a
-                  -- sleep-based assumption that the waiter is installed.
-                  Request := Encode_Input_Request
-                    ((Wait_Input, Fixture.Surface, Event.Value.Serial, 0));
-                  Submitted := capSubmit (UI_Desktop_Service.Endpoint, From_Wire (Request), Wait_Token);
-                  Request := Encode_Input_Request ((Poll_Input, Fixture.Surface, 0));
-                  Request.Length := 3;
-                  Submitted := Submitted and then
-                    capSubmit (UI_Desktop_Service.Endpoint, From_Wire (Request), Bad_Token);
-                  Submitted := Submitted and then capSubmit
-                    (UI_Desktop_Service.Endpoint,
-                     From_Wire (Encode_Destroy ((Surface => Fixture.Surface))), Destroy_Token);
-                  Check (Submitted, "deferred destruction submitted");
-                  if Submitted then
-                     -- The headless runner supplies the outer watchdog.
-                     Received := waitCompletion (Entries'Address, 3, 3);
-                     Check (Received = 3, "all deferred destruction completions");
-                     if Received = 3 then
-                        for Item of Entries (0 .. 2) loop
-                           Check (Item.status = COMPLETION_OK and Item.requestId /= 0,
-                                  "deferred completion transport and identity");
-                        end loop;
-                        Check (Entries (0).token = Bad_Token and then
-                               Decode_Status (To_Wire (Entries (0).msg), Poll_Input) = Invalid_Request,
-                               "malformed concurrent request rejected independently");
-                        Event := Decode_Input_Result (To_Wire (Entries (1).msg), Wait_Input);
-                        Check (Entries (1).token = Wait_Token and then
-                               Event.Status = Success and then Event.Value.Kind = Input_Resynchronized,
-                               "destroy resolves original outstanding waiter");
-                        Check (Entries (2).token = Destroy_Token and then
-                               Decode_Status (To_Wire (Entries (2).msg), Destroy_Surface) = Success,
-                               "destroy acknowledgement follows waiter resolution");
-                        Check (Entries (0).requestId /= Entries (1).requestId and
-                               Entries (1).requestId /= Entries (2).requestId and
-                               Entries (0).requestId /= Entries (2).requestId,
-                               "simultaneous requests have distinct identities");
-                        Check (Poll_Completion (Extra'Address) = 0,
-                               "no duplicate deferred completion");
-                     end if;
-                  else
-                     Result := Send (Encode_Destroy ((Surface => Fixture.Surface)));
-                  end if;
+               Request := Encode_Input_Request ((Poll_Input, Fixture.Surface, 0));
+               Request.Length := 3;
+               Check (Decode_Status (Send (Request), Poll_Input) = Invalid_Request,
+                      "malformed request rejected");
+               Result := Send (Encode_Destroy ((Surface => Fixture.Surface)));
+               Check (Decode_Status (Result, Destroy_Surface) = Success,
+                      "destroy acknowledgement");
 
-                  Fixture := Decode_Creation_Result
-                    (Send (Encode_Create ((320, 200, Plain_Surface, Desktop_Sized))));
-                  Check (Fixture.Status = Success, "channel reuse after waiter destruction");
-                  if Fixture.Status = Success then
-                     Event := Decode_Input_Result
-                       (Send (Encode_Input_Request ((Poll_Input, Fixture.Surface, 0))), Poll_Input);
-                     if Event.Status = Success then
+               Fixture := Decode_Creation_Result
+                 (Send (Encode_Create ((320, 200, Plain_Surface, Desktop_Sized))));
+               Check (Fixture.Status = Success, "channel reuse after destruction");
+               if Fixture.Status = Success then
+                  Event := Decode_Input_Result
+                    (Send (Encode_Input_Request ((Poll_Input, Fixture.Surface, 0))), Poll_Input);
+                  if Event.Status = Success then
                         Started := CuBit.Monotonic.Milliseconds;
                         Deadline := Started + 20;
                         Event := Decode_Input_Result
@@ -893,7 +853,6 @@ procedure Main is
                      Check (Decode_Status (Result, Destroy_Surface) = Success,
                             "reused channel fixture released");
                   end if;
-               end;
             else
                Result := Send (Encode_Destroy ((Surface => Fixture.Surface)));
             end if;
@@ -999,83 +958,62 @@ begin
              "resize after malformed traffic");
    end;
    declare
-      Raw : constant Unsigned_64 := syscall (SYSCALL_SBRK, 8192);
-      First, Second, Reused : MG.Grant_Reference;
+      First, Second : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Ok : Boolean;
       Surface : constant Live_Surface_Name := Created.Surface;
    begin
-      Check (Raw /= Unsigned_64'Last, "buffer allocation");
-      if Raw /= Unsigned_64'Last then
+      CuBit.Memory_Loans.Create_Mapped (1, First, Ok);
+      Check (Ok, "buffer allocation");
+      if Ok then
          declare
-            Address : constant Integer_Address :=
-              Integer_Address ((Raw + 4095) and not Unsigned_64'(4095));
             Pixels : array (Natural range 0 .. 1023) of Unsigned_32
-              with Address => To_Address (Address), Volatile;
+              with Address => First.Base, Volatile;
          begin
             Pixels := [others => 16#FF80_4020#];
-            MG.Create_Via_Capability
-              (UI_Desktop_Service.Endpoint, To_Address (Address), 1, False, First, Ok);
-            Check (Ok, "create desktop grant");
+            for Attempt in 1 .. 140 loop
+               Response := Send_Lending (Encode_Attachment ((Surface, 1, (4, 2, 16))), First);
+               Check (Response.Words (0) = 0, "balanced repeated attachment");
+            end loop;
+            Response := Send_Lending (Encode_Attachment ((Surface, 1, (1024, 2, 4096))), First);
+            Check (Response.Words (0) = Status_Code'Enum_Rep (Denied), "buffer too short");
+            Response := Send_Lending (Encode_Attachment ((1, 1, (4, 2, 16))), First);
+            Check (Response.Words (0) = Status_Code'Enum_Rep (Denied), "foreign attachment");
+            Wire := Encode_Attachment ((Surface, 1, (4, 2, 16)));
+            Wire.Words (2) := 1;
+            Response := Send_Lending (Wire, First);
+            Check (Response.Words (0) = Status_Code'Enum_Rep (Invalid_Request), "nonzero reserved word");
+            Wire := Encode_Attachment ((Surface, 1, (4, 2, 16)));
+            Wire.Words (3) := Unsigned_64'Last;
+            Response := Send_Lending (Wire, First);
+            Check (Response.Words (0) = Status_Code'Enum_Rep (Invalid_Request), "hostile buffer layout");
+            CuBit.Memory_Loans.Revoke_Peers (First);
+            Check (Handle_Count (First) = 1, "revoked attachment invalidated immediately");
+            Response := Send (Encode_Present ((Surface, (0, 0, 0, 0))));
+            Check (Response.Words (0) = 0, "present during pending revoke");
+            CuBit.Memory_Loans.Create_Mapped (1, Second, Ok);
+            Check (Ok, "replacement buffer creation");
             if Ok then
-               -- More than the kernel's acquisition limit: each replacement
-               -- must return exactly one old acquisition, even for one grant.
-               for Attempt in 1 .. 140 loop
-                  Response := Send (Encode_Attachment ((Surface, First, (4, 2, 16))));
-                  Check (Response.Words (0) = 0, "balanced repeated attachment");
-               end loop;
-               Response := Send (Encode_Attachment ((Surface, First, (1024, 2, 4096))));
-               Check (Response.Words (0) = Status_Code'Enum_Rep (Denied), "grant too short");
-               Response := Send (Encode_Attachment ((1, First, (4, 2, 16))));
-               Check (Response.Words (0) = Status_Code'Enum_Rep (Denied), "foreign attachment");
-               Wire := Encode_Attachment ((Surface, First, (4, 2, 16)));
-               Wire.Words (2) := 0;
+               Response := Send_Lending (Encode_Attachment ((Surface, 2, (4, 2, 16))), Second);
+               Check (Response.Words (0) = 0, "replacement acquisition");
+               Check (Handle_Count (First) = 1, "replacement releases old handle");
+               CuBit.Memory_Loans.Close (First);
+               Wire := Encode_Destroy ((Surface => Surface));
+               Wire.Reserved := 1;
                Response := Send (Wire);
-               Check (Response.Words (0) = Status_Code'Enum_Rep (Invalid_Request), "zero generation");
-               Wire := Encode_Attachment ((Surface, First, (4, 2, 16)));
-               Wire.Words (3) := Unsigned_64'Last;
-               Response := Send (Wire);
-               Check (Response.Words (0) = Status_Code'Enum_Rep (Invalid_Request), "hostile buffer layout");
-               MG.Revoke (First, Ok);
-               Check (Ok, "revoke while attached");
-               Response := Send (Encode_Attachment ((Surface, First, (4, 2, 16))));
-               Check (Response.Words (0) = Status_Code'Enum_Rep (Denied), "pending revoke blocks new attachment");
-               Check (syscall (SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION,
-                               First.slot) = First.generation, "old attachment retained on rejection");
-               Response := Send (Encode_Present ((Surface, (0, 0, 0, 0))));
-               Check (Response.Words (0) = 0, "present during pending revoke");
-               MG.Create_Via_Capability
-                 (UI_Desktop_Service.Endpoint, To_Address (Address), 1, False, Second, Ok);
-               Check (Ok, "replacement grant creation");
-               if Ok then
-                  Response := Send (Encode_Attachment ((Surface, Second, (4, 2, 16))));
-                  Check (Response.Words (0) = 0, "replacement acquisition");
-                  Check (syscall (SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION,
-                                  First.slot) = 0, "replacement completes old revoke");
-                  MG.Create_Via_Capability
-                    (UI_Desktop_Service.Endpoint, To_Address (Address), 1, False, Reused, Ok);
-                  --  One global grant table: the slot may go to another
-                  --  process first; a reused slot carries a new generation.
-                  Check (Ok and then Reused /= First, "replacement is a new reference");
-                  Response := Send (Encode_Attachment ((Surface, First, (4, 2, 16))));
-                  Check (Response.Words (0) = Status_Code'Enum_Rep (Denied), "stale attachment denied");
-                  if Ok then MG.Revoke (Reused, Ok); end if;
-                  MG.Revoke (Second, Ok);
-                  Check (Ok, "second pending revoke");
-                  Wire := Encode_Destroy ((Surface => Surface));
-                  Wire.Reserved := 1;
-                  Response := Send (Wire);
-                  Check (Response = Encode_Status (Destroy_Surface, Invalid_Request),
-                         "malformed destroy during pending revoke rejected");
-                  Check (syscall (SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION,
-                                  Second.slot) = Second.generation,
-                         "malformed destroy retains buffer acquisition");
-                  Held := Second;
-                  Has_Held := True;
-               end if;
+               Check (Response = Encode_Status (Destroy_Surface, Invalid_Request),
+                      "malformed destroy rejected");
+               Check (Handle_Count (Second) = 2,
+                      "malformed destroy retains buffer handle");
+               CuBit.Memory_Loans.Revoke_Peers (Second);
+               Held := Second;
+               Has_Held := True;
             end if;
          end;
       end if;
    end;
+   --  Desktop's surface table grows dynamically from 8 up to Surface_Capacity
+   --  (65_535), bounded by memory: creating 128 surfaces exercises multiple
+   --  table resizes (or unambiguous Resources_Exhausted if memory runs out).
    for Attempt in 2 .. Names'Last loop
       Response := Send (Encode_Create ((320, 200, Plain_Surface, Desktop_Sized)));
       Created := Decode_Creation_Result (Response);
@@ -1087,14 +1025,14 @@ begin
       Count := Count + 1;
       Names (Count) := Created.Surface;
    end loop;
-   Check (Exhausted, "bounded surface table");
+   Check (Exhausted or else Count = Names'Last, "bounded surface table");
    for Index in 1 .. Count loop
       Response := Send (Encode_Destroy ((Surface => Live_Surface_Name (Names (Index)))));
       Check (Decode_Status (Response, Destroy_Surface) = Success, "release owned surface");
    end loop;
    if Has_Held then
-      Check (syscall (SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION,
-                      Held.slot) = 0, "destroy returns held acquisition");
+      Check (Handle_Count (Held) = 1, "destroy returns held handle");
+      CuBit.Memory_Loans.Close (Held);
    end if;
    Check_Input_Boundaries;
    declare
@@ -1109,27 +1047,20 @@ begin
    Check (Created.Status = Success, "service usable after exhaustion");
    if Created.Status = Success then
       declare
-         Raw : constant Unsigned_64 := syscall (SYSCALL_SBRK, 8192);
-         Grant : MG.Grant_Reference;
+         Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
          Ok : Boolean;
       begin
-         Check (Raw /= Unsigned_64'Last, "exit fixture allocation");
-         if Raw /= Unsigned_64'Last then
+         CuBit.Memory_Loans.Create_Mapped (1, Loan, Ok);
+         Check (Ok, "exit fixture allocation");
+         if Ok then
             declare
-               Address : constant Integer_Address :=
-                 Integer_Address ((Raw + 4095) and not Unsigned_64'(4095));
                Pixels : array (Natural range 0 .. 1023) of Unsigned_32
-                 with Address => To_Address (Address), Volatile;
+                 with Address => Loan.Base, Volatile;
             begin
                Pixels := [others => 16#FF40_8040#];
-               MG.Create_Via_Capability
-                 (UI_Desktop_Service.Endpoint, To_Address (Address), 1, False, Grant, Ok);
-               Check (Ok, "exit fixture grant");
-               if Ok then
-                  Response := Send (Encode_Attachment
-                    ((Created.Surface, Grant, (4, 2, 16))));
-                  Check (Response.Words (0) = 0, "exit fixture attachment");
-               end if;
+               Response := Send_Lending (Encode_Attachment
+                 ((Created.Surface, 1, (4, 2, 16))), Loan);
+               Check (Response.Words (0) = 0, "exit fixture attachment");
             end;
          end if;
       end;

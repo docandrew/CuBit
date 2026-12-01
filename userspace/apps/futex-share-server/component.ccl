@@ -1,2 +1,0 @@
-(Component name => "futex-share-server" kind => Kind.Application
-  source => (Source.Ada (Ada_Source)))

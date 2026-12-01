@@ -6,6 +6,7 @@
 --  Unified, authority-scoped hardware inventory and diagnostics
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
+with CuBit.Keys;
 with CuBit.Logging;
 with Interfaces; use Interfaces;
 with CuBit.Handles;
@@ -13,6 +14,7 @@ with Startup;
 
 with CuBit.Devices;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Calls;
 with CuBit.System_Facts;
 with CuBit.UI;
 with CuBit.UI.App;
@@ -92,7 +94,6 @@ procedure main is
    win : CuBit.UI.App.Window;
    ui : CuBit.UI.State.UI_State;
    controls : CuBit.UI.Controls.Control_Map;
-   ignore : Unsigned_64;
    devices : Device_Array;
    deviceCount : Natural range 0 .. MAX_LOCAL_DEVICES := 0;
    inventoryOverflow : Boolean := False;
@@ -114,14 +115,6 @@ procedure main is
    visibleKeys : Key_Array := (others => 0);
    visibleKeyCount : Natural range 0 .. Key_Array'Length := 0;
    lastTreeBounds : CuBit.UI.Rect := (others => 0);
-
-   KEY_UP    : constant Unsigned_64 := 16#48#;
-   KEY_DOWN  : constant Unsigned_64 := 16#50#;
-   KEY_LEFT  : constant Unsigned_64 := 16#4B#;
-   KEY_RIGHT : constant Unsigned_64 := 16#4D#;
-   KEY_HOME  : constant Unsigned_64 := 16#47#;
-   KEY_END   : constant Unsigned_64 := 16#4F#;
-   KEY_F5    : constant Unsigned_64 := 16#3F#;
 
    function Hex_Digit (value : Unsigned_64) return Character is
       symbols : constant String := "0123456789ABCDEF";
@@ -749,7 +742,9 @@ procedure main is
          CuBit.UI.Widgets.Vertical_Scrollbar
            (c, ui, controls, CONTROL_SCROLLBAR, scrollBounds, treeContent,
             colors, 0, visibleKeyCount - 1, treeScroll, scrollResult,
-            pageSize => Positive'Max (1, visibleRows), retainedInput => True);
+            pageSize => Positive'Max (1, visibleRows), retainedInput => True,
+            --  UI-035: the toolkit gives the wheel over the tree to it.
+            wheelArea => treeContent);
       end if;
       Item (NODE_COMPUTER, "This computer", 0, True, computerExpanded,
             CuBit.UI.Trees.Computer_Icon);
@@ -812,12 +807,9 @@ procedure main is
        running : in out Boolean)
    is
       x, y : Natural;
-      wheel : Integer;
-      maxScroll : Natural := 0;
       visibleRows : Natural := 1;
       hit : CuBit.UI.Controls.Control_ID;
       selectionMoved : Boolean := False;
-      oldScroll : Natural;
       use type Clipboard_Chords.Command;
    begin
       if event.kind = CuBit.UI.App.INPUT_KEY_DOWN and then
@@ -835,34 +827,54 @@ procedure main is
             end if;
          end;
       elsif event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
-         if event.payload0 = CuBit.UI.App.KEY_ESC then
-            running := False;
-         elsif event.payload0 = KEY_F5 then
-            Load_Inventory;
-            dirty := CuBit.UI.App.Full_Rect (win);
-         elsif treeFocused and then event.payload0 = KEY_UP then
-            Move_Selection (False);
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_DOWN then
-            Move_Selection (True);
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_RIGHT then
-            Expand_Selected;
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_LEFT then
-            Collapse_Or_Select_Parent;
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_HOME then
-            Rebuild_Visible_Keys;
-            if visibleKeyCount > 0 then selectedNode := visibleKeys (1); end if;
-            selectionMoved := True;
-         elsif treeFocused and then event.payload0 = KEY_END then
-            Rebuild_Visible_Keys;
-            if visibleKeyCount > 0 then
-               selectedNode := visibleKeys (visibleKeyCount);
-            end if;
-            selectionMoved := True;
-         end if;
+         declare
+            package Keys renames CuBit.Keys;
+            pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (event);
+         begin
+            case pressed is
+               when Keys.Escape =>
+                  running := False;
+               when Keys.F5 =>
+                  Load_Inventory;
+                  dirty := CuBit.UI.App.Full_Rect (win);
+               when Keys.Up =>
+                  if treeFocused then
+                     Move_Selection (False);
+                     selectionMoved := True;
+                  end if;
+               when Keys.Down =>
+                  if treeFocused then
+                     Move_Selection (True);
+                     selectionMoved := True;
+                  end if;
+               when Keys.Right =>
+                  if treeFocused then
+                     Expand_Selected;
+                     selectionMoved := True;
+                  end if;
+               when Keys.Left =>
+                  if treeFocused then
+                     Collapse_Or_Select_Parent;
+                     selectionMoved := True;
+                  end if;
+               when Keys.Home =>
+                  if treeFocused then
+                     Rebuild_Visible_Keys;
+                     if visibleKeyCount > 0 then selectedNode := visibleKeys (1); end if;
+                     selectionMoved := True;
+                  end if;
+               when Keys.End_Key =>
+                  if treeFocused then
+                     Rebuild_Visible_Keys;
+                     if visibleKeyCount > 0 then
+                        selectedNode := visibleKeys (visibleKeyCount);
+                     end if;
+                     selectionMoved := True;
+                  end if;
+               when others =>
+                  null;
+            end case;
+         end;
          if selectionMoved then
             Rebuild_Visible_Keys;
             if lastTreeBounds.h > 8 then
@@ -908,31 +920,6 @@ procedure main is
                end if;
             end;
          end if;
-      elsif event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL and then
-        --  UI-035: the wheel scrolls the tree under the pointer (the
-        --  event carries the pointer's position), clicked into or not.
-        CuBit.UI.Point_In_Rect (CuBit.UI.Input.Pointer_X (event), CuBit.UI.Input.Pointer_Y (event),
-                                lastTreeBounds)
-      then
-         wheel := CuBit.UI.App.Pointer_Wheel_Delta (event);
-         Rebuild_Visible_Keys;
-         if lastTreeBounds.h > 8 then
-            visibleRows := Natural'Max
-              (1, (lastTreeBounds.h - 8) /
-                 CuBit.UI.Trees.TREE_ROW_HEIGHT);
-         end if;
-         if visibleKeyCount > visibleRows then
-            maxScroll := visibleKeyCount - visibleRows;
-         end if;
-         oldScroll := treeScroll;
-         if wheel > 0 then
-            if treeScroll > 0 then treeScroll := treeScroll - 1; end if;
-         elsif wheel < 0 then
-            treeScroll := Natural'Min (treeScroll + 1, maxScroll);
-         end if;
-         if treeScroll /= oldScroll then
-            dirty := CuBit.UI.Union_Rect (dirty, lastTreeBounds);
-         end if;
       end if;
    end Handle_Event;
 
@@ -966,12 +953,11 @@ begin
          ok := Open_Outcome in CuBit.UI.App.Opened;
       end;
       if not ok then
-         ignore := syscall (SYSCALL_EXIT, 1);
-         return;
+         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
       debugPrint ("devices: native window ready" & LF);
    end;
    Run_UI (win);
    CuBit.UI.App.Close (win);
-   ignore := syscall (SYSCALL_EXIT, 0);
+   CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
 end main;

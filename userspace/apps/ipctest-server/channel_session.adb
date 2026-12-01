@@ -8,6 +8,7 @@ with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Channel_Limits;
 with CuBit.Channel_Servers;
+with CuBit.Channels;
 with CuBit.Control_Events;
 with CuBit.Deadlines;
 with CuBit.System_Facts;
@@ -111,7 +112,7 @@ procedure Channel_Session is
    end Serve;
 
    Event : CuBit.Control_Events.Event;
-   Found, Is_Open, Opened, Ended, Configured : Boolean;
+   Found, Is_Open, Is_Close, Opened, Ended, Configured : Boolean;
    I : Servers.Index;
 
    --  Channel ends (grant notices) and rung grants.
@@ -233,13 +234,25 @@ begin
                Ignore := reply (From, Reply_Msg);
                return;
             end if;
+            Servers.Handle_Close (S, From, Msg, Is_Close, Ended, I);
+            if Is_Close then
+               if Ended then
+                  Ended_Count := Ended_Count + 1;
+                  if Held_Valid and then Held_Index = I then
+                     Held_Valid := False;
+                  end if;
+               end if;
+               goto Next_Request;
+            end if;
             Servers.Handle_Open (S, From, Msg, Is_Open, Reply_Msg, Opened, I);
-            if not Is_Open then
+            if Is_Open then
+               Ignore := CuBit.Channels.Reply_Open (From, Reply_Msg);
+            else
                Reply_Msg := NULL_MESSAGE;
                Reply_Msg.tag := (label => 16#F001#, length => 1, protocol => 0, ipc => <>, reserved => 0);
                Reply_Msg.words (0) := Unsigned_64 (Msg.tag.label);
+               Ignore := reply (From, Reply_Msg);
             end if;
-            Ignore := reply (From, Reply_Msg);
             <<Next_Request>>
             null;
             end if;

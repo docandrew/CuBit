@@ -13,6 +13,7 @@
 with Interfaces; use Interfaces;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Handles.IPC;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with CuBit.Filesystems; use CuBit.Filesystems;
@@ -38,6 +39,9 @@ procedure main is
    received   : Boolean := False;
    volumesOk  : Boolean;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: debug text into its logstore ring, never the kernel console;
    --  queued until devmgr introduces logstore.
    CuBit.Console_Route.Route_Named ("logstore");
@@ -153,6 +157,8 @@ begin
             Fs_Server.Revoke_Access_Profile (sender, msg);
          when Fs_Attachments.Attach_Label =>
             Fs_Server.Attach_Storage (sender, msg);
+         when Fs_Attachments.Detach_Label =>
+            Fs_Server.Detach_Storage (sender, msg);
          when CuBit.System_Stops.Storage_Operation =>
             Fs_Server.Stop_Storage (sender, msg);
          when OP_RELEASE_OWNER =>

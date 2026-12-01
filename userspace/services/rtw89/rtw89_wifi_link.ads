@@ -51,14 +51,7 @@ package RTW89_Wifi_Link is
    procedure Next_Frame (Kind : out D.Frame_Kind; Frame : out Frame_Buffer; Length : out Natural;
                          Found : out Boolean);
 
-   --  A completion this package is waiting for (its token); call for every
-   --  completion polled. True when it was ours.
-   function Take (Entry_Found : CuBit.Messages.CompletionEntry) return Boolean;
-
-   --  Park a Command_Wait unless one is parked or a command is pending.
-   procedure Park;
-
-   --  The command wifi.svc answered with, once.
+   --  The next command wifi.svc has queued, taken synchronously.
    type Pending_Command is record
       Present : Boolean := False;
       Label   : Unsigned_32 := 0;

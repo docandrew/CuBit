@@ -43,9 +43,26 @@ package CuBit.Console_Route is
    --  The queue's ceiling, in encoded record bytes (about 400 short lines).
    Maximum_Queued_Bytes : constant := 64 * 1024;
 
-   --  Route now, bound to Target (the program's Startup logstore
-   --  function). Once only, and not after Route_Awaiting.
+   --  Route now, bound to Target (the program's generated Startup.Logstore
+   --  function, CAP-003). Once only, and not after Route_Awaiting.
    procedure Route_To (Target : Logstore_Handles.Endpoint);
+   --  Optional Startup.Logstore binding (CAP-003): binds immediately when
+   --  present, or routes awaiting late introduction when absent.
+   procedure Route_To (Target : Logstore_Handles.Optional_Endpoint);
+
+   --  A typed console capability token (CAP-003): exists only once constructed
+   --  from a program's generated Startup.Logstore binding (required or
+   --  optional) or an explicit late-introduction route. Requiring a Console
+   --  token makes missing logstore routing or manifest declarations a
+   --  compile-time error.
+   type Console (<>) is limited private;
+   function Open (Target : Logstore_Handles.Endpoint) return Console;
+   function Open (Target : Logstore_Handles.Optional_Endpoint) return Console;
+   function Open_Awaiting return Console;
+   procedure Attach (Item : in out Console; Target : Logstore_Handles.Endpoint);
+   procedure Put (Item : Console; Text : String);
+   procedure Put_Line (Item : Console; Text : String);
+   procedure Flush (Item : Console);
 
    --  Route now, bind later (Attach): records wait in the queue.
    procedure Route_Awaiting;
@@ -92,4 +109,7 @@ package CuBit.Console_Route is
    --  Records not delivered: shed by the ring, over the queue's ceiling,
    --  not made, or produced inside the route.
    function Lost return Unsigned_64;
+
+private
+   type Console is limited null record;
 end CuBit.Console_Route;

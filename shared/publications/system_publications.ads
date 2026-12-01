@@ -174,9 +174,28 @@ package System_Publications with Pure, SPARK_Mode is
    end record;
 
    ---------------------------------------------------------------------------
-   --  SYSCALL_PUBLISH: the values a service publishes through the kernel.
-   --  arg0 the value, arg1 the word. Each has one authorized publisher.
+   --  Role-authority Calls on CAP_NOTIFICATION (IPC revision 2, E8):
+   --    Publish_Label:      words(0) = Published_Value, words(1) = word.
+   --                        Reply words(0) = 0 on success, 1 on refusal.
+   --    Map_Logstore_Label: binds the handle and maps the device-memory
+   --                        diagnostics page and kernel log ring.
+   --                        Reply words(0) = 0 on success, 1 on refusal.
+   --    Publish_Role_Label: words(0) = Service_Role; binds the handle,
+   --                        publishes caller identity on Registry_Page, and
+   --                        marks Boot_Timeline.Registered.
+   --                        Reply words(0) = caller identity or Unsigned_64'Last.
    ---------------------------------------------------------------------------
+   Role_Procmgr  : constant Service_Role := 4;
+   Role_Devmgr   : constant Service_Role := 7;
+   Role_Logstore : constant Service_Role := 13;
+   Role_Desktop  : constant Service_Role := 15;
+   Role_Display  : constant Service_Role := 16;
+   Role_Clock    : constant Service_Role := 19;
+
+   Publish_Label      : constant Unsigned_32 := 16#1313#;
+   Map_Logstore_Label : constant Unsigned_32 := 16#1314#;
+   Publish_Role_Label : constant Unsigned_32 := 16#1315#;
+
    type Published_Value is (Wall_Clock_Offset, Boot_Display_Native);
    for Published_Value use (Wall_Clock_Offset => 1, Boot_Display_Native => 2);
 

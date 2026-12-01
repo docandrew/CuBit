@@ -142,6 +142,12 @@ package CuBit.Launch_Handles with Pure, SPARK_Mode is
    with Pre  => Is_Operation_Label (Label),
         Post => Label_Of (To_Operation'Result) = Label;
 
+   --  OP_LAUNCH's REPLY_OK through a Launch badge (procmgr's
+   --  answerLaunched): (0) the child's identity, (1) the rights word of
+   --  its launch handle, (2) the handle's issuance outcome (Done, Capacity,
+   --  or Not_Accepted when the request accepted no capability).
+   Launched_Reply_Words : constant := 3;
+
    Single_Word_Request : constant := 1;
    Empty_Request       : constant := 0;
 
@@ -184,7 +190,11 @@ package CuBit.Launch_Handles with Pure, SPARK_Mode is
 
    --  procmgr's notice to the requester that a child it launched ended:
    --  words as CuBit.Child_Exits (identity, kind, code), tag Notice_Tag.
-   Exit_Notice_Label : constant Unsigned_32 := CuBit.Child_Exits.Notice_Label;
+   --  IPC revision 2, E4: delivered by waking the requester's registered
+   --  notification (Bind_Notice_Wake_Op) and popping via Take_Exit_Notice_Op.
+   Exit_Notice_Label   : constant Unsigned_32 := CuBit.Child_Exits.Notice_Label;
+   Bind_Notice_Wake_Op : constant Unsigned_32 := 16#011F#;
+   Take_Exit_Notice_Op : constant Unsigned_32 := 16#0120#;
 
    ---------------------------------------------------------------------------
    --  Replies

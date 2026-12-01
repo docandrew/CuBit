@@ -10,27 +10,29 @@
 -- @description
 -- Each process's table is charged to its memory account (Charged_Metadata_
 -- Pages, the Metadata budget). Every operation on a table holds its owner's
--- mailbox lock (Process.mailtab (pid).lock), as every edit of the old
--- fixed table did.
+-- table lock (Process.tableLock (pid), its own lock since IPC revision 2
+-- S2), as
+-- every edit of the old fixed table did.
 --
 -- Find is the one way a system call turns a handle word into authority: the
 -- handle must name a live entry of this table (its generation included), of
 -- the kind the call needs, with the rights it needs. There is no search by
 -- kind: a call that needs authority is given the handle for it.
 --
--- The generic table and Capability_Install.Placement are proved for this
--- geometry in tests/capability-tables and tests/capability-install; this
--- unit only instantiates them and converts results to ABI words.
+-- The generic table is proved for this geometry in tests/capability-tables;
+-- this unit only instantiates it and converts results to ABI words.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
+pragma Unevaluated_Use_Of_Old (Allow);
 
 with Interfaces; use Interfaces;
 with System;
 
 with Capabilities; use Capabilities;
 with Capability_ABI;
+with Capability_Derivation;
 with Capability_Tables;
-with Capability_Install.Placement;
+with Capability_Transfer.Moves;
 
 package Process_Capabilities with SPARK_Mode => Off is
 
@@ -49,9 +51,11 @@ package Process_Capabilities with SPARK_Mode => Off is
        Generation_Limit     => Unsigned_32'Last,
        Leaves_Per_Directory => Directory_Leaves,
        Allocate_Page        => Allocate_Page,
-       Release_Page         => Release_Page);
+       Release_Page         => Release_Page,
+       May_Replace          => Capability_Derivation.Replaceable);
 
-    package Placement is new Capability_Install.Placement (Tables);
+    -- Handles in messages (IPC-013 H1): staged, installed, transferred.
+    package Transfers is new Capability_Transfer.Moves (Tables);
 
     use type Tables.Handle_Check;
 
@@ -97,7 +101,7 @@ package Process_Capabilities with SPARK_Mode => Off is
     with Inline;
 
     ---------------------------------------------------------------------------
-    -- Changes (the owner's mailbox lock held)
+    -- Changes (the owner's table lock held)
     ---------------------------------------------------------------------------
     -- Place Cap where the table chooses. Result: the handle word, or a
     -- Refusal code (Capability_ABI.Handle_Result encoding).
@@ -112,10 +116,22 @@ package Process_Capabilities with SPARK_Mode => Off is
     -- Remove the entry at a live slot from outside (revocation).
     procedure Revoke_At (T : in out Tables.Table; Slot : Tables.Slot_Index);
 
-    -- The handle word of a placement, or its refusal code.
-    function Result_Word (R : Placement.Place_Result) return Unsigned_64 is
-        (case R.Status is
-            when Placement.Placed  => Tables.To_Word (R.Handle),
-            when Placement.Refused => ABI.Refusal_Word (R.Why));
+    -- Find, and when found, bind the entry to the table's holder from now
+    -- on (IPC-013 H1, review HC-2: Tables.Bind; it never moves again). In
+    -- the critical section of the lookup that authorises the use it binds
+    -- (a map, a reservation, a registration), so the use and a move of the
+    -- handle never both happen: a handle in flight is not found, a bound
+    -- one is not staged.
+    procedure Bind
+      (T      : in out Tables.Table;
+       Word   : Unsigned_64;
+       Kind   : CapabilityType;
+       Rights : CapabilityRights;
+       Result : out Found);
+
+    -- Bind every entry, live or in flight, that names exactly the one
+    -- interrupt line Vector (a line routed to the holder: only it may
+    -- acknowledge the line, so the handle stays with it).
+    procedure Bind_Line (T : in out Tables.Table; Vector : Unsigned_64);
 
 end Process_Capabilities;

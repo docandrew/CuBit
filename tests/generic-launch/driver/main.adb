@@ -269,28 +269,26 @@ begin
          return;
       end if;
    end;
-   --  Ready: devmgr unmasks (MSI-X) and the device may interrupt now.
-   Report (CuBit.Driver_Readiness.Ready_Label);
+   --  Bind the interrupt notification before reporting Ready so devmgr's
+   --  MSI-X unmask can never race ahead of our wait.
    declare
       Block : constant CuBit.Device_Interrupts.Interrupt_Block :=
         CuBit.Device_Interrupts.Block_Of (Startup.Device);
-      Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + INTERRUPT_WAIT_MS;
-      Event : Message;
+      IRQ_Receiver : constant CuBit.Device_Interrupts.Receiver :=
+        (if Block.Valid
+         then CuBit.Device_Interrupts.Open (Startup.Device, Bind_To_Thread => False)
+         else CuBit.Device_Interrupts.No_Receiver);
       Fired : Boolean := False;
       Status : Unsigned_32;
-      Ignore : Activity_Result;
    begin
+      Report (CuBit.Driver_Readiness.Ready_Label);
       Set_Register (EDU_INTERRUPT_RAISE, INTERRUPT_PATTERN);
-      while not Fired and then CuBit.Monotonic.Milliseconds < Deadline loop
-         while Poll_Event (Event) loop
-            Fired := Fired or else
-              (Block.Valid and then CuBit.Device_Interrupts.Is_Doorbell (Event)
-               and then CuBit.Device_Interrupts.Fired (Event, Block, 0));
-         end loop;
-         if not Fired then
-            Ignore := Wait_For_Activity_Until (Deadline);
-         end if;
-      end loop;
+      if Block.Valid and then CuBit.Device_Interrupts.Is_Open (IRQ_Receiver) then
+         Fired := CuBit.Device_Interrupts.Fired_Bit
+           (CuBit.Device_Interrupts.Wait
+              (IRQ_Receiver,
+               CuBit.Monotonic.Microseconds + INTERRUPT_WAIT_MS * 1_000), 0);
+      end if;
       Status := Register (EDU_INTERRUPT_STATUS);
       Set_Register (EDU_INTERRUPT_ACK, Status);
       if Stage ("irq", Fired and then Config.Delivery /= LC.Polled,

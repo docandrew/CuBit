@@ -4,6 +4,7 @@
 --           512 leaves = 32768 slots, full 32-bit generations).
 with Interfaces;
 with Capabilities;
+with Capability_Derivation;
 with Capability_Tables;
 with Fake_Pages;
 
@@ -12,6 +13,10 @@ package Test_Tables with SPARK_Mode is
       Id : Interfaces.Unsigned_64 := 0;
    end record;
    Empty_Item : constant Test_Item := (Id => 0);
+   -- The small instance's in-place rule: a live item is never replaced by
+   -- the vacant slot's contents.
+   function Test_Replaceable (New_Item, Old_Item : Test_Item) return Boolean is
+     (New_Item /= Empty_Item and then Old_Item /= Empty_Item);
 
    Small_Generation_Limit : constant := 3;
    Small_Leaves           : constant := 4;
@@ -22,7 +27,8 @@ package Test_Tables with SPARK_Mode is
       Generation_Limit     => Small_Generation_Limit,
       Leaves_Per_Directory => Small_Leaves,
       Allocate_Page        => Fake_Pages.Allocate_Page,
-      Release_Page         => Fake_Pages.Release_Page);
+      Release_Page         => Fake_Pages.Release_Page,
+      May_Replace          => Test_Replaceable);
 
    Kernel_Leaves : constant := 512;
 
@@ -32,5 +38,6 @@ package Test_Tables with SPARK_Mode is
       Generation_Limit     => Interfaces.Unsigned_32'Last,
       Leaves_Per_Directory => Kernel_Leaves,
       Allocate_Page        => Fake_Pages.Allocate_Page,
-      Release_Page         => Fake_Pages.Release_Page);
+      Release_Page         => Fake_Pages.Release_Page,
+      May_Replace          => Capability_Derivation.Replaceable);
 end Test_Tables;

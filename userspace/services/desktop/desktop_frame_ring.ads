@@ -41,8 +41,15 @@ package Desktop_Frame_Ring is
    --  caller tries again on a later turn, as with a refused submission).
    procedure Submit (Item : FR.Present; Token, Frame : Unsigned_64; Accepted : out Boolean);
 
+   type Answer is record
+      Valid : Boolean := False;
+      OK    : Boolean := False;
+      Token : Unsigned_64 := 0;
+      Msg   : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+   end record;
+
    --  The next answer, or (after the ring ended) the next failure.
-   procedure Reap (Completion : out CuBit.Messages.CompletionEntry; Got : out Boolean);
+   procedure Reap (Result : out Answer; Got : out Boolean);
 
    --  Before Desktop sleeps: declare it asleep for answers. False: one
    --  arrived meanwhile (do not sleep). Disarm after waking.

@@ -23,6 +23,8 @@ package CCL.Setting_Kinds with SPARK_Mode, Pure is
       Appearance_Setting,
       Launch_Entry_Setting,
       Key_Repeat_Setting,
+      Shortcut_Hints_Setting,
+      Keymap_Override_Setting,
       Display_Scale_Setting,
       Display_Mode_Setting,
       Display_Modeset_Setting,
@@ -44,6 +46,8 @@ package CCL.Setting_Kinds with SPARK_Mode, Pure is
       elsif Key = "desktop.appearance.v2" then Appearance_Setting
       elsif Starts (Key, "desktop.launch.") then Launch_Entry_Setting
       elsif Key = "desktop.input.key-repeat" then Key_Repeat_Setting
+      elsif Key = "desktop.input.show-shortcut-hints" then Shortcut_Hints_Setting
+      elsif Starts (Key, "desktop.input.keymap.") then Keymap_Override_Setting
       elsif Key = "desktop.display.scale" then Display_Scale_Setting
       elsif Starts (Key, "desktop.display.mode.") then Display_Mode_Setting
       elsif Key = "desktop.display.modeset" then Display_Modeset_Setting
@@ -64,6 +68,8 @@ package CCL.Setting_Kinds with SPARK_Mode, Pure is
          when Appearance_Setting => CCL.Interfaces.Desktop_Display.APPEARANCE_TYPE_SOURCE,
          when Launch_Entry_Setting => CCL.Interfaces.Desktop_Launch.TYPE_SOURCE,
          when Key_Repeat_Setting => CCL.Interfaces.Desktop_Input.TYPE_SOURCE,
+         when Shortcut_Hints_Setting => CCL.Interfaces.Desktop_Input.SHORTCUT_HINTS_TYPE_SOURCE,
+         when Keymap_Override_Setting => CCL.Interfaces.Desktop_Input.KEYMAP_OVERRIDE_TYPE_SOURCE,
          when Display_Scale_Setting => CCL.Interfaces.Desktop_Display.TYPE_SOURCE,
          when Display_Mode_Setting => CCL.Interfaces.Desktop_Display.MODE_TYPE_SOURCE,
          when Display_Modeset_Setting => CCL.Interfaces.Desktop_Display.MODESET_TYPE_SOURCE,
@@ -82,6 +88,8 @@ package CCL.Setting_Kinds with SPARK_Mode, Pure is
          when Appearance_Setting => "Appearance",
          when Launch_Entry_Setting => "Launch_Entry",
          when Key_Repeat_Setting => "Key_Repeat",
+         when Shortcut_Hints_Setting => "Shortcut_Hints",
+         when Keymap_Override_Setting => "Keymap_Override",
          when Display_Scale_Setting => "Display_Scale",
          when Display_Mode_Setting => "Display_Mode",
          when Display_Modeset_Setting => "Display_Modeset",

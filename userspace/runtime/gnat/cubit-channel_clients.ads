@@ -34,7 +34,6 @@ with CuBit.Control_Events;
 with CuBit.Deadlines;
 with CuBit.Futex_Locks;
 with CuBit.Handles;
-with CuBit.Grant_References;
 with CuBit.Messages;
 with CuBit.Request_Channels;
 with CuBit.Request_Tags;
@@ -121,7 +120,6 @@ private
    type Retirement_Receipt is record
       Kind : Receipt_Kind := Unknown_Region;
       Owner : CuBit.Messages.Process_ID := CuBit.Messages.No_Process;
-      Reference : CuBit.Grant_References.Reference;
    end record;
    type Answer_Array is array (Tags.Entry_Index) of RC.Result;
    type Client is limited record

@@ -5,6 +5,7 @@
 --  devmgr's authority - implementation
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Handles.Control;
 with CuBit.Handles.IPC;
 with Firmware_Data_ABI;
 with Platform_Pool_ABI;
@@ -59,6 +60,8 @@ package body Devmgr_Authority is
       if not Held.Valid then
          return;
       end if;
+      CuBit.Handles.Control.Use_Self_Process (Held.Self_Process);
+      CuBit.Handles.IPC.Use_Own_Endpoint (Held.Self_Recv);
       for R in 1 .. Held.Count loop
          declare
             Memory : constant H.Device_Memory := BR.Device_Root (Held, R);

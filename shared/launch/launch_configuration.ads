@@ -7,11 +7,11 @@
 --  installed before the child's first instruction (docs/syscall-retirement.md).
 --
 --  @description
---  The spawner installs the encoded words with
---  SYSCALL_INSTALL_LAUNCH_ARGUMENTS while the child is suspended and never
---  started; the kernel maps them read-only at Block_Address in that child
---  only, and starts it with RDI = the byte length. For devmgr, the first
---  process, the kernel installs its Device_Manager configuration itself.
+--  The spawner delivers the encoded words as a read-only CAP_MEMORY object
+--  in bootstrap Batch 0 (Envelope_Label) as the child starts; the child maps
+--  them read-only before running main. For devmgr, the first process, the
+--  kernel maps its Device_Manager configuration at Block_Address with RDI =
+--  the byte length.
 --  It replaces the global SYSCALL_INFO / SET_SYSINFO board: a driver's
 --  registers and DMA addresses are visible to that driver, nobody else.
 --
@@ -138,6 +138,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
    type Device_Manager_Handles is record
       Self              : Unsigned_64 := 0;
       Self_Process      : Unsigned_64 := 0;
+      Self_Recv         : Unsigned_64 := 0;
       Self_Grantable    : Unsigned_64 := 0;
       Process_Root      : Unsigned_64 := 0;
       PCI_Ports         : Unsigned_64 := 0;
@@ -161,7 +162,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
       --  only VM creation authority.
       VM_Create         : Unsigned_64 := 0;
    end record;
-   Device_Manager_Handle_Fields : constant := 17;
+   Device_Manager_Handle_Fields : constant := 18;
 
    --  A handle word: its generation (high half) is never zero.
    function Is_Handle (Word : Unsigned_64) return Boolean is
@@ -170,6 +171,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
    --  Every named handle is one.
    function Handles_Well_Formed (H : Device_Manager_Handles) return Boolean is
      (Is_Handle (H.Self) and then Is_Handle (H.Self_Process)
+      and then Is_Handle (H.Self_Recv)
       and then Is_Handle (H.Self_Grantable) and then Is_Handle (H.Process_Root)
       and then Is_Handle (H.PCI_Ports) and then Is_Handle (H.Registration)
       and then Is_Handle (H.Vector_Authority) and then Is_Handle (H.IO_Ports)
@@ -243,6 +245,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
    type Process_Manager_Handles is record
       Self             : Unsigned_64 := 0;
       Self_Process     : Unsigned_64 := 0;
+      Self_Recv        : Unsigned_64 := 0;
       Self_Grantable   : Unsigned_64 := 0;
       Process_Root     : Unsigned_64 := 0;
       Registration     : Unsigned_64 := 0;
@@ -282,13 +285,19 @@ package Launch_Configuration with Pure, SPARK_Mode is
       --  root issuer and installs a copy (Write only) in a program whose
       --  manifest declares it and whose startup entry approves it.
       VM_Create         : Unsigned_64 := 0;
+      --  Real-time CPU for programs, with Grant (SCHEDULING_ROOT narrowed
+      --  to the share one program's reservation may take): procmgr
+      --  installs a narrower copy in a program whose manifest declares a
+      --  (request-scheduling ...) within it (an app's audio thread).
+      Scheduling        : Unsigned_64 := 0;
    end record;
-   Process_Manager_Handle_Fields : constant := 21;
+   Process_Manager_Handle_Fields : constant := 23;
 
    --  The handles every procmgr needs are handles; the others (mixer, the
    --  framebuffer) are a handle or zero.
    function Process_Handles_Well_Formed (H : Process_Manager_Handles) return Boolean is
      (Is_Handle (H.Self) and then Is_Handle (H.Self_Process)
+      and then Is_Handle (H.Self_Recv)
       and then Is_Handle (H.Self_Grantable) and then Is_Handle (H.Process_Root)
       and then Is_Handle (H.Registration) and then Is_Handle (H.Notifications)
       and then Is_Handle (H.Filesystem) and then Is_Handle (H.Config)
@@ -302,7 +311,8 @@ package Launch_Configuration with Pure, SPARK_Mode is
       and then Is_Handle (H.Trace)
       and then Is_Handle (H.Process_List)
       and then Is_Handle (H.Test_Console)
-      and then Is_Handle (H.VM_Create));
+      and then Is_Handle (H.VM_Create)
+      and then Is_Handle (H.Scheduling));
 
    --  devmgr to procmgr.
    type Process_Manager_Configuration is record
@@ -539,7 +549,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
    --  Encoders: the header for the kind, then the fields in order.
    --  devmgr's named handles' words, in field order.
    function Handle_Words (H : Device_Manager_Handles) return Word_Array is
-     [H.Self, H.Self_Process, H.Self_Grantable, H.Process_Root, H.PCI_Ports,
+     [H.Self, H.Self_Process, H.Self_Recv, H.Self_Grantable, H.Process_Root, H.PCI_Ports,
       H.Registration, H.Vector_Authority, H.IO_Ports, H.Legacy_Interrupts,
       H.Notifications, H.Scheduling, H.Firmware_Snapshot, H.Platform_Power, H.Trace,
       H.Process_List, H.Test_Console, H.VM_Create]
@@ -587,13 +597,13 @@ package Launch_Configuration with Pure, SPARK_Mode is
                             Encode_Prefix'Result.Words (First_Handle_Word - 1 + I) =
                               Handle_Words (Value.Handles) (I));
 
-   --  The handles' words, in field order (Words (6 .. 26)).
+   --  The handles' words, in field order (Words (6 .. 27)).
    function Process_Handle_Words (H : Process_Manager_Handles) return Word_Array is
-     [H.Self, H.Self_Process, H.Self_Grantable, H.Process_Root, H.Registration,
+     [H.Self, H.Self_Process, H.Self_Recv, H.Self_Grantable, H.Process_Root, H.Registration,
       H.Notifications, H.Filesystem, H.Config, H.Netstack, H.Network_Policy,
       H.Mixer, H.Device_Manager, H.Ready, H.Framebuffer, H.Device_Inspection,
       H.Firmware_Snapshot, H.Platform_Power, H.Trace, H.Process_List,
-      H.Test_Console, H.VM_Create]
+      H.Test_Console, H.VM_Create, H.Scheduling]
    with Post => Process_Handle_Words'Result'First = 1
                 and then Process_Handle_Words'Result'Length = Process_Manager_Handle_Fields;
 
@@ -680,19 +690,21 @@ package Launch_Configuration with Pure, SPARK_Mode is
                          and then Words (5) in Byte_Count
                          and then Process_Handles_Well_Formed
                            ((Self => Words (6), Self_Process => Words (7),
-                             Self_Grantable => Words (8), Process_Root => Words (9),
-                             Registration => Words (10), Notifications => Words (11),
-                             Filesystem => Words (12), Config => Words (13),
-                             Netstack => Words (14), Network_Policy => Words (15),
-                             Mixer => Words (16), Device_Manager => Words (17),
-                             Ready => Words (18), Framebuffer => Words (19),
-                             Device_Inspection => Words (20),
-                             Firmware_Snapshot => Words (21),
-                             Platform_Power => Words (22),
-                             Trace => Words (23),
-                             Process_List => Words (24),
-                             Test_Console => Words (25),
-                             VM_Create => Words (26))))
+                             Self_Recv => Words (8),
+                             Self_Grantable => Words (9), Process_Root => Words (10),
+                             Registration => Words (11), Notifications => Words (12),
+                             Filesystem => Words (13), Config => Words (14),
+                             Netstack => Words (15), Network_Policy => Words (16),
+                             Mixer => Words (17), Device_Manager => Words (18),
+                             Ready => Words (19), Framebuffer => Words (20),
+                             Device_Inspection => Words (21),
+                             Firmware_Snapshot => Words (22),
+                             Platform_Power => Words (23),
+                             Trace => Words (24),
+                             Process_List => Words (25),
+                             Test_Console => Words (26),
+                             VM_Create => Words (27),
+                             Scheduling => Words (28))))
                 and then (if Valid then
                             Value.Framebuffer.First = Words (4)
                             and then Value.Framebuffer.Bytes = Words (5)

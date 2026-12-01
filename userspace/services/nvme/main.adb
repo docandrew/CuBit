@@ -5,7 +5,7 @@
 --  @summary
 --  Userspace NVMe block device driver.
 --
---  Maps the NVMe controller BAR0 MMIO via SYSCALL_MAP_DEVICE, initializes
+--  Maps the NVMe controller BAR0 MMIO (CuBit.Handles.Devices.Map_Device), initializes
 --  the controller and I/O queues, then offers the shared Block.Device.V1
 --  protocol to authorized clients.
 --
@@ -27,6 +27,7 @@ with CuBit.Device_Identities;
 with CuBit.Busy_Poll;
 with CuBit.NVMe_Control;
 with CuBit.Device_Interrupts;
+with CuBit.Process_Calls;
 with Startup;
 with NVMe;
 
@@ -193,7 +194,7 @@ begin
                           protocol => 0, ipc => <>, reserved => 0),
              authorityTag => 0,
              words    => [others => 0]), CuBit.Messages.Wait_Forever);
-         ignore := syscall (SYSCALL_EXIT);
+         CuBit.Process_Calls.Exit_Process;
       end;
       return;
    end if;
@@ -208,8 +209,21 @@ begin
    NVMe.identifyController;
    NVMe.identifyNamespace;
 
-   --  4. Create I/O queues (interrupting through MSI-X if configured),
-   --  then answer devmgr, which unmasks the function on success.
+   --  4. Bind the completion notification, create I/O queues (interrupting
+   --  through MSI-X if configured), then answer devmgr, which unmasks the
+   --  function on success.
+   if useInterrupts then
+      declare
+         R : constant CuBit.Device_Interrupts.Receiver :=
+           CuBit.Device_Interrupts.Open (Startup.Completion, Bind_To_Thread => False);
+      begin
+         if CuBit.Device_Interrupts.Is_Open (R) then
+            NVMe.setInterruptReceiver (R);
+         else
+            useInterrupts := False;
+         end if;
+      end;
+   end if;
    NVMe.createIOQueues (useInterrupts, queuesOk);
    if not queuesOk and then useInterrupts then
       useInterrupts := False;

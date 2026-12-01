@@ -1,0 +1,13 @@
+--  Hosted check and proof of the bound-notification window model (IPC
+--  revision 2, S2b).
+project Window is
+   for Source_Dirs use (".");
+   for Source_Files use ("bound_window.ads", "bound_window.adb", "main.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2", "-gnat2022", "-gnata", "-gnato", "-gnatwa", "-gnatwJ");
+   end Compiler;
+end Window;

@@ -11,7 +11,7 @@ project Prove_Runtime is
       "firmware_snapshot_abi.ads", "firmware_snapshot_abi.adb",
       "cubit-handles.ads", "cubit-handles-kernel.ads", "cubit-handles-kernel.adb",
       "cubit-handles-startup.ads", "cubit-handles-startup.adb",
-      "cubit-handles-firmware_snapshots.ads", "wait_abi.ads",
+      "cubit-handles-firmware_snapshots.ads",
       "cubit-call_census.ads", "cubit-call_census.adb",
       "cubit-startup_tables.ads", "cubit-startup_tables.adb",
       "cubit-startup_state.ads", "cubit-startup_state.adb",

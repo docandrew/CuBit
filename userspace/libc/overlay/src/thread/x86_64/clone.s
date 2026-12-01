@@ -25,7 +25,7 @@ __clone:
 	xor %edx,%edx            /* argument: unused, 1: pops its own */
 	mov %r9,%r10             /* FS base */
 	mov %rax,%r8             /* exit word */
-	mov $90,%eax
+	mov $9,%eax              /* THREAD_CREATE */
 	syscall
 	cmp $-1,%rax
 	je 2f
@@ -56,6 +56,6 @@ __clone:
 	add $16,%rsp             /* discard publication flag and padding */
 	call *%rax
 	mov %eax,%edi
-	mov $91,%eax             /* THREAD_EXIT */
+	mov $10,%eax             /* THREAD_EXIT */
 	syscall
 	hlt

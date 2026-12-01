@@ -25,7 +25,7 @@
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with CuBit.Audio_Control;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Audio_Ring;
 
 package Mixer is
@@ -97,11 +97,9 @@ package Mixer is
    type StreamInfo is record
       active    : Boolean := False;
       pid       : Unsigned_64 := 0;
-      grant     : CuBit.Memory_Grants.Grant_Reference;
-      --  The ring has been granted at least once: its buffer is reused only
-      --  after that grant has retired (the old client unmapped it).
-      granted   : Boolean := False;
-      ringAddr  : Unsigned_64 := 0;    --  Virtual address of grant in our space
+      mem       : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      ringAddr  : Unsigned_64 := 0;    --  Virtual address of ring in our space
       vol       : Volume := 1.0;
       panPos    : Pan := 0.5;
       direction : Unsigned_64 := 0;
@@ -125,9 +123,11 @@ package Mixer is
    RING_DATA_SIZE : constant Unsigned_32 := CuBit.Audio_Ring.Data_Bytes;
 
 
-   --  Pre-allocated ring buffer addresses (set at startup via sbrk)
+   --  Pre-allocated CAP_MEMORY ring buffers (set at startup)
    type RingBufAddrs is array (0 .. MAX_STREAMS - 1) of Unsigned_64;
    ringBufBase : RingBufAddrs := (others => 0);
+   type RingBufMems is array (0 .. MAX_STREAMS - 1) of CuBit.Handles.Memory_Objects.Memory;
+   ringBufMem : RingBufMems := (others => CuBit.Handles.Memory_Objects.No_Memory);
 
    ---------------------------------------------------------------------------
    --  Mix buffer (32-bit intermediate for accumulation)

@@ -2,24 +2,21 @@ with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
-with Startup;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Process_Calls;
 
---  Out-of-memory reclaim check (headless oom-reclaim). Lend pages to
---  procmgr until this process owns many grants, take every free page with
+--  Out-of-memory reclaim check (headless oom-reclaim). Wrap pages as
+--  CAP_MEMORY objects up to the handle limit, take every free page with
 --  SBRK, then touch new stack pages. The kernel kills this process because
---  no page is left, and must reclaim it (revoking every grant) while memory
---  is still exhausted: process teardown may not allocate. The test passes
---  when the kernel records the out-of-memory kill, procmgr reports the exit
---  and the kernel never panics.
+--  no page is left, and must reclaim it (closing every handle/memory object)
+--  while memory is still exhausted: process teardown may not allocate.
 procedure Main is
    use ASCII;
+   package MO renames CuBit.Handles.Memory_Objects;
+   use type MO.ABI.Outcome;
 
    Page_Bytes : constant := 4096;
-   --  Grants held at the kill: enough that the old teardown walk needed a
-   --  page of scratch memory for its snapshot.
    Loans : constant := 1_100;
-   --  SBRK requests start here and halve on refusal, down to one page.
    Largest_Request : constant Unsigned_64 := 64 * 1024 * 1024;
    Refused : constant Unsigned_64 := Unsigned_64'Last;
    Bytes_Per_MiB : constant := 1024 * 1024;
@@ -48,10 +45,6 @@ procedure Main is
    Request : Unsigned_64 := Largest_Request;
    Taken : Unsigned_64 := 0;
 
-   --  Write one byte to each stack page below this frame in turn, until
-   --  the kernel kills this process for want of a page. Stores through
-   --  volatile overlays, not recursion: the compiler sees that an endless
-   --  recursion never returns and may drop its frames.
    procedure Touch_Stack is
       Anchor : Unsigned_8 with Volatile;
       Here : Integer_Address :=
@@ -72,20 +65,19 @@ begin
    CuBit.Console_Route.Route_Named ("logstore");
    for I in Loan_Index loop
       declare
-         Loan : CuBit.Memory_Grants.Grant_Reference;
-         Lent : Boolean;
+         Loan : MO.Memory := MO.No_Memory;
+         Res : MO.ABI.Outcome;
       begin
          Lent_Pages (I) (1) := 1;
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Startup.Process_Observer, Lent_Pages (I)'Address, 1, False, Loan, Lent);
-         exit when not Lent;
+         Res := MO.Wrap_Owned (MO.Own_Process, Lent_Pages (I)'Address, 1, True, Loan, Grant => True);
+         exit when Res /= MO.ABI.Done or else not MO.Valid (Loan);
          Held := Held + 1;
       end;
    end loop;
-   debugPrint ("oom-check: holding " & Decimal (Held) & " grants" & LF);
+   debugPrint ("oom-check: holding " & Decimal (Held) & " memory objects" & LF);
 
    while Request >= Page_Bytes loop
-      if syscall (SYSCALL_SBRK, Request) = Refused then
+      if CuBit.Process_Calls.Grow_Heap (Request) = Refused then
          Request := Request / 2;
       else
          Taken := Taken + Request;

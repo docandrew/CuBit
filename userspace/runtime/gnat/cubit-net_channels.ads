@@ -20,10 +20,10 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Handles;
+with CuBit.Handles.Notifications;
 with Interfaces; use Interfaces;
 with System;
-with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Channel_Rings;
 with CuBit.Net_Channel_Layout;
 with CuBit.Net_Address;
@@ -45,11 +45,12 @@ package CuBit.Net_Channels is
    --  cost one grant.
    type Arena is record
       Base    : System.Address := System.Null_Address;
-      Grant   : CuBit.Memory_Grants.Grant_Reference;
+      Loan    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Handle  : Unsigned_64 := 0;
       Tx_Size : Rings.Ring_Size := Rings.Minimum_Size;
       Rx_Size : Rings.Ring_Size := Rings.Minimum_Size;
       Count   : Natural := 0;
+      Waker   : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
    end record;
 
    type Stream is record
@@ -64,13 +65,12 @@ package CuBit.Net_Channels is
       Broken : Boolean := False;
    end record;
 
-   --  Lend Memory (Count * Buffer_Bytes (Tx_Size, Rx_Size), page aligned,
-   --  at most one grant) to netstack through the endpoint in Slot. A call:
-   --  arenas are set up once, not per channel.
+   --  Allocate and lend Count * Buffer_Bytes (Tx_Size, Rx_Size) to netstack
+   --  through the endpoint in Slot. A call: arenas are set up once, not per
+   --  channel.
    procedure Create_Arena
      (A       : out Arena;
       Slot    : CuBit.Handles.Endpoint;
-      Memory  : System.Address;
       Tx_Size : Rings.Ring_Size;
       Rx_Size : Rings.Ring_Size;
       Count   : Positive;
@@ -96,15 +96,20 @@ package CuBit.Net_Channels is
    --  and rings (after the previous channel was closed).
    procedure Reset (S : in out Stream);
 
-   --  Submit OPEN for Target ("@net:tcp:host:port"); its completion
-   --  carries the handle (Opened).
-   procedure Submit_Open
+   --  Open Target ("@net:tcp:host:port", "@net:udp:...", "@net:tcp-listen:...")
+   --  synchronously with Deadline.
+   procedure Open
      (S : in out Stream; Slot : CuBit.Handles.Endpoint; Target : String;
-      Token : Unsigned_64; Submitted : out Boolean)
+      Deadline : Unsigned_64; Opened : out Boolean)
    with Pre => Target'Length in 1 .. Layout.Target_Maximum;
 
-   --  The completion of an OPEN: True if the channel is open.
-   function Opened (S : in out Stream; Reply : Message) return Boolean;
+   --  Start a non-blocking OPEN for Target (IPC revision 2, E6): netstack
+   --  returns the handle at once and wakes this thread's notification when
+   --  Status(S) leaves Status_Opening.
+   procedure Start_Open
+     (S : in out Stream; Slot : CuBit.Handles.Endpoint; Target : String;
+      Started : out Boolean)
+   with Pre => Target'Length in 1 .. Layout.Target_Maximum;
 
    --  Listeners (Layout, "Listeners"): Submit_Open on
    --  "@net:tcp-listen:<address>:<port>" makes S a listener, whose rings
@@ -182,13 +187,6 @@ package CuBit.Net_Channels is
    --  then sends FIN) and its grant.
    procedure Close (S : in out Stream; Slot : CuBit.Handles.Endpoint);
 
-   --  Submit this process's WAIT: it completes with the wait bits of the
-   --  ready channels among Interest, or 0 at Deadline (monotonic
-   --  milliseconds). netstack services the channels in Kicks first.
-   procedure Submit_Wait
-     (Slot : CuBit.Handles.Endpoint; Kicks, Interest : Unsigned_64;
-      Deadline : Unsigned_64; Token : Unsigned_64; Submitted : out Boolean);
-
    --  This stream's bit in WAIT and KICK masks.
    function Mask (S : Stream) return Unsigned_64 is
      (Shift_Left (Unsigned_64'(1), S.Bit));
@@ -199,17 +197,10 @@ package CuBit.Net_Channels is
    function Has_Room (S : in out Stream) return Boolean;
 
    --  Block until the stream has input (Flags has Want_Readable) or room
-   --  (Want_Writable), or Deadline (monotonic milliseconds) passes, using
-   --  WAIT with Token. Uses Wait_For: only for programs whose only
-   --  asynchronous work is this.
+   --  (Want_Writable), or Deadline (monotonic milliseconds) passes, waking
+   --  on this thread's bound notification.
    procedure Await
      (S : in out Stream; Slot : CuBit.Handles.Endpoint; Flags : Unsigned_32;
-      Deadline : Unsigned_64; Token : Unsigned_64; Ready : out Boolean);
-
-   --  Block until the completion with Token arrives. Completions for other
-   --  tokens that arrive first are dropped: only for programs whose only
-   --  asynchronous work is this.
-   procedure Wait_For (Token : Unsigned_64; Reply : out Message;
-                       OK : out Boolean);
+      Deadline : Unsigned_64; Ready : out Boolean);
 
 end CuBit.Net_Channels;

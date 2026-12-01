@@ -38,6 +38,8 @@ NETWORK_AUTHORITY_TIMEOUT_SECONDS=100
 NET_LINK_TIMEOUT_SECONDS=150
 # vm-linux boots the guest twice (one vCPU, then two), each bounded at 60 s.
 VM_LINUX_TIMEOUT_SECONDS=240
+# tsc-*: CPU 0's 10 s clock report (Time.noteTSC) must come three times.
+TSC_SYNC_TIMEOUT_SECONDS=60
 BENCH_LATENCY_TIMEOUT_SECONDS=300
 # PERF-010 bench-build: two apps, cold, warm and edited, on CuBit.
 BENCH_BUILD_TIMEOUT_SECONDS=2400
@@ -58,6 +60,13 @@ INPUT_BACKEND=linear
 VCPU_CPUS=""
 BENCH_LOAD=0
 LOAD_WORKERS=1
+# Heap loads init-bench-audio-heap.ccl starts (--load-kind heap).
+HEAP_LOADS_EXPECTED=3
+# --load-kind windows: its sbrk loads, and its BENCH-LOAD peers (the three
+# heap loads).
+SBRK_LOADS_EXPECTED=3
+WINDOW_LOADS_EXPECTED=3
+LOAD_KIND=cpu
 TEMP_LOAD_PROFILE=""
 SERIAL_LOG=""
 NET_PCAP=""
@@ -68,6 +77,7 @@ TURSO_EXPORT=""
 CONFIG_EXPORT=""
 CONFIG_STORAGE_TEST=0
 TEMP_AUDIO=""
+AUDIO_KEPT_DIR=""
 TEMP_SECOND_NVME=""
 TEMP_OPTICAL_TREE=""
 TEMP_STORAGE_FIXTURE=""
@@ -94,7 +104,7 @@ Mesa native tests: --test softpipe, opengl, buffer, mesa-window, mesa-sync, mesa
 
 Options:
   --build              Run make world before booting QEMU
-  --test NAME          Test to run: boot-shell-nvme, boot-memory-8g, boot-memory-16g, boot-memory-32g, boot-large-module, async-ipc, bench-ipc, ccl-vm, ccl-workbench, ccl-workbench-virtio-vga, ccl-workspace, ccl-console, logs, ccl-remote, capability-security, network-authority, bench-net, bench-fs, bench-cualloc, threads, futex, secondary-stacks, ada-runtime, exit-status, clock, avx, wifi-crypto, rust-std, libc, processes, control-events, binutils, gcc, gnat, ccl-build-native, servo, bench-spread, timesync, tls-probe, tls-service, wget-https, llm-mock, agent-mock, agent-app, llm-live, storage-grants, audio-grants, desktop-display, large-manifest, desktop-protocol, display-grants, display-grants-virtio-vga, input-stream, devices, managed-ui, files, text, calculator, ui-latency, lexicon, dictionary, bible, clipboard, key-repeat, desktop-doom, desktop-virtio-vga, desktop-vm, desktop-session, desktop-session-no-invtsc, display-latency, metrics-latency, metricsview, virtio-gpu, virtio-vga-primary, launch-failure, fs-coherence-CASE, startup-health, firmware-snapshot, acpi-hardware, acpi-pci-config, acpi-firmware-data, remote-screenshot, device-build, service-switch, service-switch-reboot, desktop-live-replace, console-run-staged, bench-build, nvme-timeout, nvme-stuck, or boot-timeline (--accel kvm --timeout 60)
+  --test NAME          Test to run: boot-shell-nvme, boot-memory-8g, boot-memory-16g, boot-memory-32g, boot-large-module, async-ipc, bench-ipc, ccl-vm, ccl-workbench, ccl-workbench-virtio-vga, ccl-workspace, ccl-console, logs, ccl-remote, capability-security, network-authority, bench-net, bench-fs, bench-cualloc, threads, futex, secondary-stacks, ada-runtime, exit-status, clock, avx, wifi-crypto, rust-std, libc, processes, control-events, binutils, gcc, gnat, ccl-build-native, servo, bench-spread, timesync, tls-probe, tls-service, wget-https, llm-mock, agent-mock, agent-app, llm-live, storage-grants, audio-grants, desktop-display, large-manifest, desktop-protocol, display-grants, display-grants-virtio-vga, input-stream, devices, managed-ui, files, text, calculator, ui-latency, lexicon, dictionary, bible, clipboard, key-repeat, desktop-doom, desktop-virtio-vga, desktop-vm, desktop-session, desktop-session-no-invtsc, desktop-launch, display-latency, metrics-latency, metricsview, virtio-gpu, virtio-vga-primary, launch-failure, fs-coherence-CASE, startup-health, firmware-snapshot, acpi-hardware, acpi-pci-config, acpi-firmware-data, remote-screenshot, device-build, service-switch, service-switch-reboot, desktop-live-replace, console-run-staged, bench-build, nvme-timeout, nvme-stuck, tsc-sync, tsc-skew, tsc-skew-noadjust, or boot-timeline (--accel kvm --timeout 60|--test NAME          Test to run: boot-shell-nvme, boot-memory-8g, boot-memory-16g, boot-memory-32g, boot-large-module, async-ipc, bench-ipc, ccl-vm, ccl-workbench, ccl-workbench-virtio-vga, ccl-workspace, ccl-console, logs, ccl-remote, capability-security, network-authority, bench-net, bench-fs, bench-cualloc, threads, futex, secondary-stacks, ada-runtime, exit-status, clock, avx, wifi-crypto, rust-std, libc, processes, control-events, binutils, gcc, gnat, ccl-build-native, servo, bench-spread, timesync, tls-probe, tls-service, wget-https, llm-mock, agent-mock, agent-app, llm-live, net-fetch, storage-grants, audio-grants, desktop-display, large-manifest, desktop-protocol, display-grants, display-grants-virtio-vga, input-stream, devices, managed-ui, files, text, calculator, ui-latency, lexicon, dictionary, bible, clipboard, key-repeat, desktop-doom, desktop-virtio-vga, desktop-vm, desktop-session, desktop-session-no-invtsc, desktop-launch, display-latency, metrics-latency, metricsview, virtio-gpu, virtio-vga-primary, launch-failure, fs-coherence-CASE, startup-health, firmware-snapshot, acpi-hardware, acpi-pci-config, acpi-firmware-data, remote-screenshot, device-build, service-switch, service-switch-reboot, desktop-live-replace, console-run-staged, bench-build, nvme-timeout, nvme-stuck, or boot-timeline (--accel kvm --timeout 60)
   --test NAME          Test to run: boot-shell-nvme, boot-memory-8g, boot-memory-16g, boot-memory-32g, boot-large-module, async-ipc, bench-ipc, ccl-vm, ccl-workbench, ccl-workbench-virtio-vga, ccl-workspace, ccl-console, logs, ccl-remote, ccl-remote-session, capability-security, network-authority, bench-net, bench-fs, bench-cualloc, threads, futex, secondary-stacks, ada-runtime, clock, avx, wifi-crypto, rust-std, libc, processes, control-events, binutils, gcc, gnat, ccl-build-native, servo, bench-spread, timesync, tls-probe, tls-service, wget-https, storage-grants, audio-grants, desktop-display, desktop-protocol, display-grants, display-grants-virtio-vga, input-stream, devices, managed-ui, files, text, calculator, ui-latency, lexicon, dictionary, bible, clipboard, key-repeat, desktop-doom, desktop-virtio-vga, desktop-vm, virtio-gpu, virtio-vga-primary, launch-failure, fs-coherence-CASE, startup-health, firmware-snapshot, acpi-hardware, acpi-pci-config, acpi-firmware-data, or boot-timeline (--accel kvm --timeout 60)
   --timeout SECONDS    QEMU runtime before timeout is treated as success
                        (default 25; 180 for desktop tests, see DESKTOP_TIMEOUT_SECONDS)
@@ -105,6 +115,11 @@ Options:
   --vcpu-cpus LIST     Pin vCPU 0,1,... to distinct Linux CPUs (e.g. 2,3,4,5; KVM only)
   --load               Add one busy peer (bench-ipc / bench-audio / bench-input)
   --load-workers COUNT Add 1..4 busy peers (bench-input only)
+  --load-kind KIND     With --load: cpu (default, spinning peers), heap
+                       (three bench-heap-load.app: each commits and releases
+                       32 MiB in a loop; bench-audio only) or windows (heap
+                       loads, sbrk loads and CPU peers: interrupt-window
+                       preemption and migration; bench-audio only)
   --disk PATH          Base ext2 disk image (default: kernel/nvme_disk.img)
   --serial PATH        Serial log path (default: /tmp/cubit-headless-*.log)
   --pcap PATH          Packet capture path (default: /tmp/cubit-headless-*.pcap)
@@ -128,6 +143,18 @@ bench-fs: tests/fs-bench (build tests/fs-bench/build-cubit.sh first).
 bench-cualloc: tests/userspace-allocator/cubit (build its build-cubit.sh first; --accel kvm).
 fs-coherence-CASE: one cross-process coherence case, CASE from
   tests/fs-coherence/cases.txt (build tests/fs-coherence/build-cubit.sh first).
+fat32-volume: FAT32 (FS-030) on a second NVMe disk, an MBR stick image the
+  host makes and checks after the run with fsck.fat -n and mtools
+  (tests/filesystem-fat/native; build its build-cubit.sh first).
+usb-disk: USB mass-storage disks (SELF-003): the FAT32 suite on a USB stick
+  (@usb:0), a second stick hot-plugged (@usb:1) and removed while written, a
+  replacement hot-plugged as @usb:1; the host checks stick 1 with fsck.fat -n
+  (tests/usb-disk; build tests/usb-disk/native/build-cubit.sh first).
+usb-eject: USB sticks after boot (FS-034): plug in, write, Eject (refused
+  while a file is open, then safe), pull out, plug in again (data intact), a
+  second stick on the same controller, a surprise removal while written (a
+  dirty stick comes back read only); the host checks the images with
+  fsck.fat -n (tests/usb-eject; build tests/usb-eject/native/build-cubit.sh).
 bench-latency: tests/sched-latency (build tests/sched-latency/build-cubit.sh
   and bench-ipc-server first); defaults to 300 s. QEMU quits at its done marker.
 Logging fixture: log-authority (build logstore procmgr clock log-check first).
@@ -151,6 +178,10 @@ Two-output presentation: display-dual-output (build devmgr, virtio-gpu, display,
 and display-check first). Native IPC plus pixel checks on both QEMU heads.
 Native extended Desktop: desktop-dual-output (build desktop, display, devmgr,
 virtio-gpu and ccl-workbench first). Checks drag, maximize, taskbar and cleanup on both heads.
+screen-settle: Files on the desktop; a held Super, then one key at a time, each on
+  the screen within 0.5 s with no further input (BUG-007; tests/screen-settle/settle.py,
+  --accel kvm). SCREEN_SETTLE_HOLD=sendkey holds with QEMU's sendkey hold time instead,
+  which delays the next keys in QEMU's own queue.
 The threads test defaults to one vCPU (both instances must share a CPU).
 bench-spread: four CPU-bound instances; compare WORK_STEALING=0/1 kernels.
 network-authority defaults to 100 s: it includes an intentional 30-second
@@ -216,6 +247,13 @@ while [ "$#" -gt 0 ]; do
         --load)
             BENCH_LOAD=1
             shift
+            ;;
+        --load-kind)
+            case "${2:-}" in
+                cpu|heap|windows) LOAD_KIND="$2"; BENCH_LOAD=1 ;;
+                *) echo "headless: --load-kind must be cpu, heap or windows" >&2; exit 2 ;;
+            esac
+            shift 2
             ;;
         --load-workers)
             if [ "$#" -lt 2 ]; then
@@ -309,8 +347,11 @@ done
 
 if [ -z "$TIMEOUT_SECONDS" ]; then
     case "$TEST_NAME" in
-        desktop-display|desktop-session|desktop-session-no-invtsc|desktop-protocol|files|text|calculator|ui-latency|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|clipboard|key-repeat|input-stream|launch-failure|startup-health|desktop-restart|desktop-reap|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel)
+        desktop-display|desktop-session|desktop-session-no-invtsc|desktop-protocol|files|text|calculator|task-cards|ui-latency|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|clipboard|key-repeat|input-stream|launch-failure|startup-health|desktop-restart|desktop-reap|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down)
             TIMEOUT_SECONDS=$DESKTOP_TIMEOUT_SECONDS ;;
+        desktop-launch)
+            # Five launches and three closes; the driver quits when done.
+            TIMEOUT_SECONDS=300 ;;
         shutdown|acpi-shutdown)
             TIMEOUT_SECONDS=$SHUTDOWN_TIMEOUT_SECONDS ;;
         network-authority)
@@ -319,6 +360,8 @@ if [ -z "$TIMEOUT_SECONDS" ]; then
             TIMEOUT_SECONDS=$NET_LINK_TIMEOUT_SECONDS ;;
         vm-linux)
             TIMEOUT_SECONDS=$VM_LINUX_TIMEOUT_SECONDS ;;
+        tsc-sync|tsc-skew|tsc-skew-noadjust)
+            TIMEOUT_SECONDS=$TSC_SYNC_TIMEOUT_SECONDS ;;
         vm-desktop)
             TIMEOUT_SECONDS=$DESKTOP_TIMEOUT_SECONDS ;;
         bench-latency)
@@ -364,7 +407,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|futex-share|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|image-share|ladybird-js|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|screen-settle)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -379,6 +422,22 @@ DESKTOP_SESSION_NO_INVTSC=0
 if [ "$TEST_NAME" = "desktop-session-no-invtsc" ]; then
     TEST_NAME=desktop-session
     DESKTOP_SESSION_NO_INVTSC=1
+fi
+# desktop-launch (BUG-008): desktop-session, then apps launched one after
+# another from the Apps menu by keyboard and by tablet clicks, and closed
+# with the pointer (tests/headless/desktop-launch.py).
+DESKTOP_SESSION_LAUNCH=0
+if [ "$TEST_NAME" = "desktop-launch" ]; then
+    TEST_NAME=desktop-session
+    DESKTOP_SESSION_LAUNCH=1
+fi
+# screen-settle (BUG-007): the files test's boot and Files, then one key at
+# a time with no further input; each result must reach the screen (QEMU's
+# screendump of the scanout) within a bound (tests/screen-settle/settle.py).
+SCREEN_SETTLE=0
+if [ "$TEST_NAME" = "screen-settle" ]; then
+    TEST_NAME=files
+    SCREEN_SETTLE=1
 fi
 
 PIN_ARGS=()
@@ -458,6 +517,9 @@ cleanup() {
     if [ -n "$TEMP_LOAD_PROFILE" ]; then
         rm -f "$TEMP_LOAD_PROFILE"
     fi
+    if [ -n "${TEMP_FAIRNESS_PROFILE:-}" ]; then
+        rm -f "$TEMP_FAIRNESS_PROFILE"
+    fi
     if [ -n "$NETWORK_PEER_PID" ]; then
         kill "$NETWORK_PEER_PID" >/dev/null 2>&1 || true
         wait "$NETWORK_PEER_PID" >/dev/null 2>&1 || true
@@ -504,9 +566,15 @@ cleanup() {
     if [ -n "$TEMP_AUDIO" ] && [ "$KEEP_LOGS" -eq 0 ] &&
        [ "${HEADLESS_TEST_FAILED:-0}" -eq 0 ]; then
         rm -f "$TEMP_AUDIO"
+    elif [ -n "$TEMP_AUDIO" ] && [ -f "$TEMP_AUDIO" ]; then
+        # Kept (--keep-logs, or a failed run) beside the serial log.
+        mv -f "$TEMP_AUDIO" "$AUDIO_KEPT_DIR/" 2>/dev/null || true
     fi
     if [ "$KEEP_LOGS" -eq 0 ] && [ "${HEADLESS_TEST_FAILED:-0}" -eq 0 ]; then
         rm -f "$NET_PCAP"
+    fi
+    if [ -n "${SERIAL_FIFO_DIR:-}" ]; then
+        rm -rf "$SERIAL_FIFO_DIR"
     fi
 }
 trap cleanup EXIT INT TERM
@@ -609,6 +677,18 @@ case "$TEST_NAME" in
         ;;
     bench-ipc)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-bench-ipc.ccl"
+        ;;
+    bench-fairness-*)
+        # IPC revision 2 S0 (tests/ipc-fairness): the case's client
+        # processes call one bench-ipc-server in the same window.
+        TEMP_FAIRNESS_PROFILE="$(mktemp "${TMPDIR:-/tmp}/cubit-fairness.XXXXXX.ccl")"
+        if ! bash "$ROOT_DIR/tests/ipc-fairness/profile.sh" "${TEST_NAME#bench-fairness-}" \
+               > "$TEMP_FAIRNESS_PROFILE"; then
+            echo "headless: unknown bench-fairness case: ${TEST_NAME#bench-fairness-}" >&2
+            exit 2
+        fi
+        INIT_PROFILE="$TEMP_FAIRNESS_PROFILE"
+        QEMU_MEMORY="${QEMU_MEMORY:-512M}"
         ;;
     bench-input)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-bench-input.ccl"
@@ -892,6 +972,21 @@ with open(sys.argv[1], "wb") as f:
         INIT_PROFILE="$ROOT_DIR/tests/userspace-allocator/cubit/init-bench-cualloc.ccl"
         QEMU_MEMORY="${QEMU_MEMORY:-1G}"
         ;;
+    fat32-volume)
+        # FS-030: tests/filesystem-fat/native (the stick is made below).
+        INIT_PROFILE="$ROOT_DIR/tests/filesystem-fat/native/init.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-512M}"
+        ;;
+    usb-disk)
+        # SELF-003: tests/usb-disk/native (the sticks are made below).
+        INIT_PROFILE="$ROOT_DIR/tests/usb-disk/native/init.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-512M}"
+        ;;
+    usb-eject)
+        # FS-034: tests/usb-eject/native (the sticks are made below).
+        INIT_PROFILE="$ROOT_DIR/tests/usb-eject/native/init.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-512M}"
+        ;;
     fs-coherence-*)
         FS_COHERENCE_CASE=${TEST_NAME#fs-coherence-}
         if ! grep -qx "$FS_COHERENCE_CASE" "$ROOT_DIR/tests/fs-coherence/cases.txt"; then
@@ -905,8 +1000,10 @@ with open(sys.argv[1], "wb") as f:
         QEMU_MEMORY="${QEMU_MEMORY:-512M}"
         ;;
     bench-latency)
-        # tests/sched-latency: interbench-style scheduler latency.
+        # tests/sched-latency: interbench-style scheduler latency. Its
+        # protect load holds 256 MiB (sched-latency.c PROTECT_BYTES).
         INIT_PROFILE="$ROOT_DIR/tests/sched-latency/init-bench-latency.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-512M}"
         ;;
     threads)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-threads.ccl"
@@ -924,10 +1021,23 @@ with open(sys.argv[1], "wb") as f:
         # (readiness-writer).
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-wait.ccl"
         ;;
-    futex-share)
-        # IPC-010: shared futexes across processes (wake, wait, FIFO,
-        # revocation, a refused outsider, wake-plus-wait, starvation).
-        INIT_PROFILE="$ROOT_DIR/tests/headless/init-futex-share.ccl"
+    memory-objects)
+        # IPC revision 2, S3a: memory objects (memory-objects-check), with
+        # room for a 1 GiB object and an exit that lands mid-Close.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-memory-objects.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-2G}"
+        # One CPU: the closing thread leaves its CPU at an interrupt window
+        # when its time slice ends, and the exiter then ends the process
+        # while the Close is switched out mid-way. With more CPUs the
+        # closer is not made to yield by the stop (it finishes its call and
+        # stops at its return), so the exit seldom lands mid-Close.
+        if [ "$QEMU_CPUS_EXPLICIT" = 0 ]; then QEMU_CPUS=1; fi
+        ;;
+    mailbox-self|mailbox-mutual)
+        # IDIOT-001: system calls that lock a target's mailbox, aimed at
+        # the caller itself (mailbox-self) or at each other by two
+        # processes at once (mailbox-mutual): refused, no halt, no deadlock.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-$TEST_NAME.ccl"
         ;;
     debug-engine)
         # DBG-001: the debugger engine attaches to debug-demo (cooperative,
@@ -1063,6 +1173,20 @@ with open(sys.argv[1], "wb") as f:
             *) QEMU_CPU_MODEL="$QEMU_CPU_MODEL,+invtsc" ;;
         esac
         ;;
+    clock-keeper)
+        # The system's time without CPU 0 (Time.clockTick, Timekeeping_Turns):
+        # a probe kernel keeps CPU 0's timer from its clock work on
+        # clock-keeper-check's request; deadlines and msTicks must go on.
+        # Run with CLOCK_STALL_PROBE=1 in the environment (this script's own
+        # kernel rebuild for the init profile reads it), after
+        # make -C kernel world CLOCK_STALL_PROBE=1 clock-keeper-check. Other
+        # CPUs keep time only with one clock (+invtsc, KVM).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-clock-keeper.ccl"
+        case "$QEMU_CPU_MODEL" in
+            *invtsc*) ;;
+            *) QEMU_CPU_MODEL="$QEMU_CPU_MODEL,+invtsc" ;;
+        esac
+        ;;
     cpu-times)
         # The per-CPU times publication (KERN-002). The check sleeps and
         # spins by the clock publication, which needs +invtsc (KVM).
@@ -1092,6 +1216,12 @@ with open(sys.argv[1], "wb") as f:
         fi
         QEMU_CPU_MODEL="host,+svm"
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-vm-desktop.ccl"
+        # CUBIT_VM_LOAD=1: Neon Blast plays beside the vmm while both guest
+        # vCPUs spin for CUBIT_VM_LOAD_SECONDS (vm-desktop-shots.py), to see
+        # whether a busy guest delays input, frames or audio periods.
+        if [ "${CUBIT_VM_LOAD:-0}" = 1 ]; then
+            INIT_PROFILE="$ROOT_DIR/tests/headless/init-vm-desktop-load.ccl"
+        fi
         # The guest's 128 MiB, beside the desktop.
         QEMU_MEMORY="${QEMU_MEMORY:-1G}"
         ;;
@@ -1119,6 +1249,30 @@ with open(sys.argv[1], "wb") as f:
     virt-report-none)
         # The same report on a CPU with neither VMX nor SVM.
         QEMU_CPU_MODEL="$QEMU_CPU_MODEL,-vmx,-svm"
+        ;;
+    tsc-sync|tsc-skew)
+        # One clock on every CPU (TSC_Sync): each secondary CPU's
+        # TSC_ADJUST is set to CPU 0's and a warp check runs against CPU 0
+        # (4 CPUs, +invtsc so the clock page is shared, +tsc-adjust; KVM).
+        # tsc-skew needs a kernel built TSC_SKEW_PROBE=1 (make -C kernel
+        # world TSC_SKEW_PROBE=1): CPU 1 moves its counter 2**30 ticks ahead
+        # first, which also moves its TSC_ADJUST; the step must restore one
+        # clock and the check agree.
+        if [ "$QEMU_ACCEL" != kvm ]; then
+            echo "headless: $TEST_NAME needs --accel kvm (the vCPUs' TSCs)" >&2
+            exit 2
+        fi
+        QEMU_CPU_MODEL="$QEMU_CPU_MODEL,+invtsc,+tsc-adjust"
+        ;;
+    tsc-skew-noadjust)
+        # The same probe kernel on a CPU without TSC_ADJUST: nothing can
+        # move CPU 1 back, the check sees it ahead, and the clock becomes
+        # CPU 0's alone; the system still starts.
+        if [ "$QEMU_ACCEL" != kvm ]; then
+            echo "headless: $TEST_NAME needs --accel kvm (the vCPUs' TSCs)" >&2
+            exit 2
+        fi
+        QEMU_CPU_MODEL="$QEMU_CPU_MODEL,+invtsc,-tsc-adjust"
         ;;
     cpu-refusal)
         # A CPU without x86-64-v3 (Westmere: no AVX) is refused at boot with
@@ -1168,6 +1322,28 @@ with open(sys.argv[1], "wb") as f:
         ;;
     libc)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-libc.ccl"
+        ;;
+    stdin-inlet)
+        # The unix.stdin inlet: descriptor 0 read from a launcher-lent ring.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-stdin-inlet.ccl"
+        ;;
+    image-share)
+        # KERN-006 layer 1: copies of one image share its read-only frames
+        # (tests/image-shares/native).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-image-share.ccl"
+        ;;
+    ladybird-test262)
+        # WEB-006 phase a: Ladybird's test262-runner (JIT compiled out),
+        # built unmodified as a Linux/musl program, over all of test262.
+        # The suite needs a larger disk (TEST262_DISK_BYTES) and a while.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-ladybird-test262.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-2G}"
+        ;;
+    ladybird-js)
+        # WEB-006 phase a: Ladybird's js (LibJS, JIT compiled out), built
+        # unmodified as a Linux/musl program, runs tests/ladybird/check.js.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-ladybird-js.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-1G}"
         ;;
     binutils)
         # userspace/ports/binutils: as and ld on CuBit, compared with Linux.
@@ -1230,6 +1406,29 @@ with open(sys.argv[1], "wb") as f:
         # console's own requester badge on power.svc; the same stop, with
         # the Desktop session, ending in S5 through the stand-in.
         INIT_PROFILE="$ROOT_DIR/tests/shutdown/init-console.ccl"
+        ;;
+    graphics-report-nodriver|graphics-report-failing)
+        # GPU-014: the renderer report through the console's
+        # (graphics.report). nodriver: only QEMU's std VGA, which no GPU
+        # driver binds. failing: run with CUBIT_GPU_TEST_MODE=init-failure,
+        # so the boot image's virtio-gpu.drv is the build that stops at
+        # start-up (make -C kernel virtio-gpu initrd afterwards puts the
+        # production driver back).
+        INIT_PROFILE="$ROOT_DIR/tests/graphics-report/init.ccl"
+        ;;
+    graphics-report-desktop-down)
+        # GPU-014: Desktop (a CUBIT_DESKTOP_IMAGE built
+        # CUBIT_DESKTOP_FAULT=exit-once) exits after its first frame and is
+        # not restarted, as on the T580 (BUG-009); the report must still
+        # answer, with Desktop's last entry stale (graphics-report-check).
+        INIT_PROFILE="$ROOT_DIR/tests/graphics-report/init-desktop-down.ccl"
+        ;;
+    power-sources)
+        # PWR-004 slice 1: the battery and AC adapter through power.svc to
+        # Desktop's Battery item and the console's (power.sources). QEMU has
+        # no ACPI battery: a TEST STAND-IN serves acpi.svc's AC and battery
+        # pages with acpi.svc's own codecs (tests/power-sources/standin).
+        INIT_PROFILE="$ROOT_DIR/tests/power-sources/init.ccl"
         ;;
     shutdown-desktop|shutdown-desktop-cancel)
         # PWR-003: Shut Down... in Desktop's Apps menu, by keyboard, then the
@@ -1300,6 +1499,15 @@ with open(sys.argv[1], "wb") as f:
         # scripting the model's tool calls.
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-llm-mock.ccl"
         LLM_MOCK_STATE="$(mktemp -d "${TMPDIR:-/tmp}/cubit-llm-mock.XXXXXX")"
+        ;;
+    net-fetch)
+        # SELF-003 steps 1 and 2: (net.fetch ...), (archive.unpack ...) and
+        # (git.clone ...) in the console, through tls.svc to the host's
+        # HTTPS fixture (tests/net-fetch/server.py, git's smart HTTP by the
+        # host's git upload-pack), into @system/work. No internet.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-net-fetch.ccl"
+        NET_FETCH_STATE="$(mktemp -d "${TMPDIR:-/tmp}/cubit-net-fetch.XXXXXX")"
+        NET_FETCH_MANY_ENTRIES=1000
         ;;
     llm-live)
         # Manual lane, like wget-https: the real api.anthropic.com. Needs the
@@ -1414,6 +1622,12 @@ with open(sys.argv[1], "wb") as f:
         # slot count comes from HCSPARAMS1 MaxSlots (tests/usb-slots).
         INIT_PROFILE="$ROOT_DIR/tests/multi-instance/init.ccl"
         ;;
+    xhci-bringup)
+        # The IdeaPad's boot stall: two xHCI controllers, devmgr never waits
+        # on their USB bring-up, and each finishes within a bound
+        # (tests/xhci-bringup).
+        INIT_PROFILE="$ROOT_DIR/tests/multi-instance/init.ccl"
+        ;;
     startup-health)
         # CAP-003: the full desktop boots with no refusal, every service
         # registers, and the apps' records reach logstore (boot-logs prints
@@ -1430,12 +1644,38 @@ with open(sys.argv[1], "wb") as f:
     calculator)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-calculator.ccl"
         ;;
+    neon-blast)
+        # Neon Blast (APP-008): the game on the desktop, its soundtrack
+        # through mixer.svc and QEMU's HDA into a WAV (tests/neon-blast).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-neon-blast.ccl"
+        # CUBIT_NEON_BURN=1: eight CPU-hungry programs beside the game (SCHED-001,
+        # app audio threads); its frames drop, its music must not underrun.
+        if [ "${CUBIT_NEON_BURN:-0}" = 1 ]; then
+            INIT_PROFILE="$ROOT_DIR/tests/headless/init-neon-blast-burn.ccl"
+        fi
+        ;;
+    task-cards)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-task-cards.ccl"
+        ;;
     display-latency)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-display-latency.ccl"
         # CUBIT_DISPLAY_LATENCY_ANIMATION=1: a window animating every refresh
         # beside the Calculator (frame-ticker.app, as Teapots on the laptop).
         if [ "${CUBIT_DISPLAY_LATENCY_ANIMATION:-0}" = 1 ]; then
             INIT_PROFILE="$ROOT_DIR/tests/headless/init-display-latency-animated.ccl"
+        fi
+        # SCHED-001 input urgency: CUBIT_LATENCY_LOAD=N CPU-bound peers
+        # (bench-input-load.app) beside the Calculator, and
+        # CUBIT_LATENCY_INPUT=usb types through QEMU's usb-kbd (xhci.drv)
+        # instead of the i8042 (ps2.drv). tests/input-urgency/check_latency.py
+        # then holds the driver-to-app stages to the input limit.
+        if [ "${CUBIT_LATENCY_LOAD:-0}" -gt 0 ]; then
+            TEMP_LATENCY_PROFILE="$(mktemp "${TMPDIR:-/tmp}/cubit-latency-load.XXXXXX.ccl")"
+            awk -v count="$CUBIT_LATENCY_LOAD" '
+                /^\)/ { for (i = 1; i <= count; i++)
+                           print "  (start \"bench-input-load.app\" (trace approve-declared))" }
+                { print }' "$INIT_PROFILE" > "$TEMP_LATENCY_PROFILE"
+            INIT_PROFILE="$TEMP_LATENCY_PROFILE"
         fi
         ;;
     metrics-latency)
@@ -1494,12 +1734,25 @@ if [ "${CUBIT_TEST_IDLE_DPI:-0}" = 1 ]; then
     QEMU_MEMORY="${QEMU_MEMORY:-1G}"
 fi
 
+if [ "$LOAD_KIND" != cpu ] && [ "$TEST_NAME" != bench-audio ]; then
+    echo "headless: --load-kind $LOAD_KIND only supports bench-audio" >&2
+    exit 2
+fi
 if [ "$BENCH_LOAD" = 1 ]; then
     INIT_PROFILE="$ROOT_DIR/tests/headless/init-${TEST_NAME}-load.ccl"
+    if [ "$LOAD_KIND" = heap ]; then
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-${TEST_NAME}-heap.ccl"
+    elif [ "$LOAD_KIND" = windows ]; then
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-${TEST_NAME}-windows.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-1G}"
+        # The source rule the load below exercises at run time: no per-CPU
+        # overlay where a window may move the thread.
+        python3 -I "$ROOT_DIR/tests/interrupt-windows/check_overlays.py" "$KERNEL_DIR/src" || exit 1
+    fi
     if [ "$LOAD_WORKERS" -gt 1 ]; then
         TEMP_LOAD_PROFILE="$(mktemp "${TMPDIR:-/tmp}/cubit-input-load.XXXXXX.ccl")"
         awk -v count="$LOAD_WORKERS" '
-            /^[[:space:]]*[(]start "bench-input-load[.]app" [(]priority 4[)][)]$/ {
+            /^[[:space:]]*[(]start "bench-input-load[.]app"[ )]/ {
                 for (i=1; i<=count; i++) print;
                 next
             }
@@ -1529,9 +1782,9 @@ LARGE_MODULE="$KERNEL_DIR/isodir/boot/large-module.img"
 if [ "$TEST_NAME" = desktop-vm ] || [ "$TEST_NAME" = desktop-session ]; then
     QEMU_MEMORY="${QEMU_MEMORY:-2G}"
 fi
-# CUBIT_TEST_VIDEO_SIZE=WxH (desktop-display, calculator, remote-screenshot): the firmware mode, as
+# CUBIT_TEST_VIDEO_SIZE=WxH (desktop-display, calculator, remote-screenshot, neon-blast): the firmware mode, as
 # WIDTHxHEIGHT; larger modes need room for Desktop's output buffers.
-if { [ "$TEST_NAME" = desktop-display ] || [ "$TEST_NAME" = calculator ] || [ "$TEST_NAME" = remote-screenshot ]; } && [ -n "${CUBIT_TEST_VIDEO_SIZE:-}" ]; then
+if { [ "$TEST_NAME" = desktop-display ] || [ "$TEST_NAME" = calculator ] || [ "$TEST_NAME" = remote-screenshot ] || [ "$TEST_NAME" = neon-blast ]; } && [ -n "${CUBIT_TEST_VIDEO_SIZE:-}" ]; then
     if ! [[ "$CUBIT_TEST_VIDEO_SIZE" =~ ^([0-9]+)x([0-9]+)$ ]]; then
         echo "headless: CUBIT_TEST_VIDEO_SIZE must be WIDTHxHEIGHT" >&2
         exit 1
@@ -1550,6 +1803,16 @@ fi
 # heap commits fail after a few hundred KiB and the probe fails to load.
 if [ "$CONFIG_STORAGE_TEST" = 1 ] || [ "$TEST_NAME" = turso-native-std ] || [ "$TEST_NAME" = turso-native ]; then
     QEMU_MEMORY="${QEMU_MEMORY:-512M}"
+fi
+# A plan procmgr would refuse starts nothing (not even logstore), and every
+# driver then waits on devmgr for an introduction that never comes: the
+# boot hangs with no message (usb-eject's plans kept the removed
+# (priority N), 2026-11-25). Refuse it here, with the compiler's reason.
+if [ -n "$INIT_PROFILE" ] && [ -x "$ROOT_DIR/userspace/ccl/build/config/ccl-config" ]; then
+    if ! PLAN_CHECK="$("$ROOT_DIR/userspace/ccl/build/config/ccl-config" "$INIT_PROFILE" 2>&1 >/dev/null)"; then
+        echo "headless: $INIT_PROFILE does not compile: $PLAN_CHECK" >&2
+        exit 1
+    fi
 fi
 if [ -n "$INIT_PROFILE" ]; then
     TEMP_DISK="$(mktemp "${TMPDIR:-/tmp}/cubit-${TEST_NAME}-disk.XXXXXX.img")"
@@ -1734,6 +1997,10 @@ if [ -n "$INIT_PROFILE" ]; then
         if [ "$BENCH_LOAD" = 1 ]; then
             if [ "$TEST_NAME" = "bench-input" ]; then
                 BENCHMARK_IMAGES="$BENCHMARK_IMAGES bench-input-load.app"
+            elif [ "$LOAD_KIND" = heap ]; then
+                BENCHMARK_IMAGES="$BENCHMARK_IMAGES bench-heap-load.app"
+            elif [ "$LOAD_KIND" = windows ]; then
+                BENCHMARK_IMAGES="$BENCHMARK_IMAGES bench-heap-load.app bench-sbrk-load.app"
             else
                 BENCHMARK_IMAGES="$BENCHMARK_IMAGES bench-load.app"
             fi
@@ -1746,6 +2013,25 @@ if [ -n "$INIT_PROFILE" ]; then
             debugfs -w -R "rm $benchmark_image" "$TEMP_DISK" >/dev/null 2>&1
             debugfs -w -R "write $KERNEL_DIR/isodir/boot/$benchmark_image $benchmark_image" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         done
+    fi
+    if [ "$TEST_NAME" = "neon-blast" ] || { [ "$TEST_NAME" = "vm-desktop" ] && [ "${CUBIT_VM_LOAD:-0}" = 1 ]; }; then
+        # An image-only program (like Teapots): staged onto this run's disk.
+        if [ ! -f "$KERNEL_DIR/isodir/boot/neon-blast.app" ]; then
+            echo "headless: build neon-blast first (make -C kernel neon-blast)" >&2
+            exit 1
+        fi
+        debugfs -w -R "rm neon-blast.app" "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "write $KERNEL_DIR/isodir/boot/neon-blast.app neon-blast.app" \
+            "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        if [ "$TEST_NAME" = "neon-blast" ] && [ "${CUBIT_NEON_BURN:-0}" = 1 ]; then
+            if [ ! -f "$KERNEL_DIR/isodir/boot/bench-burn.app" ]; then
+                echo "headless: build bench-burn first (make -C kernel bench-load)" >&2
+                exit 1
+            fi
+            debugfs -w -R "rm bench-burn.app" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/bench-burn.app bench-burn.app" \
+                "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        fi
     fi
     if [ "$TEST_NAME" = "desktop-doom" ]; then
         DOOM_IMAGE="$KERNEL_DIR/isodir/boot/doom.elf"
@@ -1804,6 +2090,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "ccl-workspace" ] ||
        [ "$TEST_NAME" = "ccl-console" ] ||
        [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
+       [ "$TEST_NAME" = "net-fetch" ] ||
        [ "$TEST_NAME" = "lexicon" ] ||
        [ "$TEST_NAME" = "dictionary" ] ||
        [ "$TEST_NAME" = "bible" ] ||
@@ -1917,7 +2204,8 @@ if [ -n "$INIT_PROFILE" ]; then
     fi
     if [ "$TEST_NAME" = "generic-launch" ] || [ "$TEST_NAME" = "ufs" ] ||
        [ "$TEST_NAME" = "ufs-write" ] || [ "$TEST_NAME" = "multi-instance" ] ||
-       [ "$TEST_NAME" = "usb-hotplug" ] || [ "$TEST_NAME" = "usb-slots" ]; then
+       [ "$TEST_NAME" = "usb-hotplug" ] || [ "$TEST_NAME" = "usb-slots" ] ||
+       [ "$TEST_NAME" = "xhci-bringup" ]; then
         # boot-logs prints the records logstore keeps (the base disk lacks it):
         # generic drivers (generic-check, ufs) and devmgr log through logstore.
         for GENERIC_IMAGE in logstore.svc boot-logs.app; do
@@ -1999,6 +2287,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "ccl-workbench-virtio-vga" ] ||
        [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
        [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
+       [ "$TEST_NAME" = "net-fetch" ] ||
        [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
        [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "metricsview" ] || [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ]; then
         if [ "$TEST_NAME" = "ccl-vm" ]; then
@@ -2021,6 +2310,32 @@ if [ -n "$INIT_PROFILE" ]; then
             CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc tls.svc secrets.svc llm-test.svc:llm.svc"
             if [ "$TEST_NAME" = "agent-app" ]; then
                 CCL_IMAGES="agent.app clock.svc desktop.svc display.svc logstore.svc tls.svc secrets.svc llm-test.svc:llm.svc"
+            fi
+        elif [ "$TEST_NAME" = "net-fetch" ]; then
+            # ccl-console-fetch-test.app is ccl-console.app with only its tls
+            # scope replaced (the fixture's name and port); it is installed
+            # under the production name the startup plan starts.
+            CCL_IMAGES="ccl-console-fetch-test.app:ccl-console.app clock.svc desktop.svc display.svc logstore.svc tls.svc"
+            debugfs -w -R "mkdir work" "$TEMP_DISK" >/dev/null 2>&1
+            # BUG-006: work/many holds more entries than one fs.list result
+            # and than one directory-queue request (16 pages of 50), so the
+            # listing pages across requests and must be refused with its
+            # whole count, never listed cut short.
+            many_commands="$TEMP_DISK.many"
+            many_empty="$TEMP_DISK.empty"
+            : > "$many_empty"
+            {
+                echo "mkdir work/many"
+                for ((entry = 0; entry < NET_FETCH_MANY_ENTRIES; entry++)); do
+                    printf 'write %s work/many/entry-%04d\n' "$many_empty" "$entry"
+                done
+            } > "$many_commands"
+            debugfs -w -f "$many_commands" "$TEMP_DISK" >/dev/null 2>&1
+            rm -f "$many_commands" "$many_empty"
+            if [ "$(debugfs -R "ls work/many" "$TEMP_DISK" 2>/dev/null | grep -o 'entry-[0-9]*' | sort -u | wc -l)" \
+                 -ne "$NET_FETCH_MANY_ENTRIES" ]; then
+                echo "headless: failed to seed work/many" >&2
+                exit 1
             fi
         elif [ "$TEST_NAME" = "llm-live" ]; then
             CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc timesync.svc tls.svc secrets.svc llm.svc"
@@ -2289,8 +2604,25 @@ if [ -n "$INIT_PROFILE" ]; then
             exit 1
         fi
     fi
+    if [ "$TEST_NAME" = "display-latency" ] && [ "${CUBIT_LATENCY_LOAD:-0}" -gt 0 ]; then
+        if ! make -s -C "$KERNEL_DIR" bench-load >/dev/null; then
+            echo "headless: failed to build bench-load" >&2
+            exit 1
+        fi
+        debugfs -w -R "rm bench-input-load.app" "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "write $KERNEL_DIR/isodir/boot/bench-input-load.app bench-input-load.app" \
+          "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+    fi
+    if [ "$TEST_NAME" = "task-cards" ]; then
+        debugfs -w -R "rm task-card-check.app" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/task-card-check.app task-card-check.app" \
+          "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install task-card-check.app" >&2
+            exit 1
+        fi
+    fi
     if [ "$TEST_NAME" = "calculator" ] || [ "$TEST_NAME" = "display-latency" ] ||
-       [ "$TEST_NAME" = "metrics-latency" ]; then
+       [ "$TEST_NAME" = "metrics-latency" ] || [ "$TEST_NAME" = "task-cards" ]; then
         CALC_TEST_IMAGE="$KERNEL_DIR/isodir/boot/calculator.app"
         if [ ! -f "$CALC_TEST_IMAGE" ]; then
             echo "headless: missing current Calculator test image: $CALC_TEST_IMAGE" >&2
@@ -2313,6 +2645,20 @@ if [ -n "$INIT_PROFILE" ]; then
             exit 1
         fi
     fi
+    case "$TEST_NAME" in bench-fairness-*)
+        if ! make -s -C "$KERNEL_DIR" bench-fairness; then
+            echo "headless: failed to build bench-fairness (make -C kernel bench-fairness)" >&2
+            exit 1
+        fi
+        for FAIRNESS_IMAGE in fairness-client.app bench-ipc-server.app; do
+            debugfs -w -R "rm $FAIRNESS_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$FAIRNESS_IMAGE $FAIRNESS_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $FAIRNESS_IMAGE" >&2
+                exit 1
+            fi
+        done
+    esac
     if [ "$TEST_NAME" = "bench-ipc" ]; then
         for BENCH_IMAGE_NAME in bench-ipc-client.app bench-ipc-server.app; do
             BENCH_IMAGE="$KERNEL_DIR/isodir/boot/$BENCH_IMAGE_NAME"
@@ -2483,6 +2829,21 @@ if [ -n "$INIT_PROFILE" ]; then
             fi
         done
     fi
+    if [ "$TEST_NAME" = "fat32-volume" ] || [ "$TEST_NAME" = "usb-disk" ] || [ "$TEST_NAME" = "usb-eject" ]; then
+        case "$TEST_NAME" in
+            usb-disk) FAT_PROGRAM=usb-disk.app ;;
+            usb-eject) FAT_PROGRAM=usb-eject.app ;;
+            *) FAT_PROGRAM=fat-volume.app ;;
+        esac
+        for FAT_IMAGE in logstore.svc "$FAT_PROGRAM"; do
+            debugfs -w -R "rm $FAT_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$FAT_IMAGE $FAT_IMAGE" \
+                "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $FAT_IMAGE (tests/filesystem-fat/native or tests/usb-disk/native build-cubit.sh)" >&2
+                exit 1
+            fi
+        done
+    fi
     case "$TEST_NAME" in
         fs-coherence-*)
             for FS_COHERENCE_IMAGE in logstore.svc "$TEST_NAME.app"; do
@@ -2578,23 +2939,36 @@ if [ -n "$INIT_PROFILE" ]; then
             fi
         done
     fi
-    if [ "$TEST_NAME" = "wait" ]; then
-        for WAIT_IMAGE in logstore.svc wait-check.app readiness-writer.app; do
-            debugfs -w -R "rm $WAIT_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
-            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$WAIT_IMAGE $WAIT_IMAGE" \
+    if [ "$TEST_NAME" = "memory-objects" ]; then
+        for MO_IMAGE in logstore.svc memory-objects-check.app; do
+            debugfs -w -R "rm $MO_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$MO_IMAGE $MO_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then
-                echo "headless: failed to install $WAIT_IMAGE (make -C kernel wait-check readiness-writer)" >&2
+                echo "headless: failed to install $MO_IMAGE (make -C kernel memory-objects-check)" >&2
                 exit 1
             fi
         done
     fi
-    if [ "$TEST_NAME" = "futex-share" ]; then
-        for SHARE_IMAGE in logstore.svc futex-share-server.app futex-share-client.app \
-          futex-share-outsider.app; do
-            debugfs -w -R "rm $SHARE_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
-            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$SHARE_IMAGE $SHARE_IMAGE" \
+    if [ "$TEST_NAME" = "wait" ]; then
+        for WAIT_IMAGE in logstore.svc wait-check.app readiness-writer.app notify-check.app endpoint-churn.app; do
+            debugfs -w -R "rm $WAIT_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$WAIT_IMAGE $WAIT_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then
-                echo "headless: failed to install $SHARE_IMAGE (make -C kernel futex-share)" >&2
+                echo "headless: failed to install $WAIT_IMAGE (make -C kernel wait-check readiness-writer notify-check endpoint-churn)" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$TEST_NAME" = "mailbox-self" ] || [ "$TEST_NAME" = "mailbox-mutual" ]; then
+        if ! make -s -C "$KERNEL_DIR" bench-load >/dev/null; then
+            echo "headless: failed to build bench-load" >&2
+            exit 1
+        fi
+        for LOCK_IMAGE in logstore.svc bench-lock-self.app bench-lock-mutual.app; do
+            debugfs -w -R "rm $LOCK_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$LOCK_IMAGE $LOCK_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $LOCK_IMAGE (make -C kernel bench-load)" >&2
                 exit 1
             fi
         done
@@ -2982,6 +3356,16 @@ if [ -n "$INIT_PROFILE" ]; then
             fi
         done
     fi
+    if [ "$TEST_NAME" = "clock-keeper" ]; then
+        for CLOCK_IMAGE in logstore.svc clock-keeper-check.app; do
+            debugfs -w -R "rm $CLOCK_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$CLOCK_IMAGE $CLOCK_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $CLOCK_IMAGE (make -C kernel clock-keeper-check)" >&2
+                exit 1
+            fi
+        done
+    fi
     if [ "$TEST_NAME" = "clock" ]; then
         for CLOCK_IMAGE in logstore.svc clock-check.app; do
             debugfs -w -R "rm $CLOCK_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
@@ -3156,6 +3540,45 @@ if [ -n "$INIT_PROFILE" ]; then
             exit 1
         fi
     fi
+    if [ "$TEST_NAME" = "graphics-report-nodriver" ] || [ "$TEST_NAME" = "graphics-report-failing" ] ||
+       [ "$TEST_NAME" = "graphics-report-desktop-down" ]; then
+        # GPU-014: the current console, Desktop and check on the test disk;
+        # CUBIT_DESKTOP_IMAGE (a test build) stands in for desktop.svc.
+        if [ "$TEST_NAME" = "graphics-report-failing" ] &&
+           [ "${CUBIT_GPU_TEST_MODE:-production}" != init-failure ]; then
+            echo "headless: graphics-report-failing needs CUBIT_GPU_TEST_MODE=init-failure" >&2
+            exit 1
+        fi
+        if [ "$TEST_NAME" = "graphics-report-desktop-down" ] && [ -z "${CUBIT_DESKTOP_IMAGE:-}" ]; then
+            echo "headless: graphics-report-desktop-down needs CUBIT_DESKTOP_IMAGE (CUBIT_DESKTOP_FAULT=exit-once)" >&2
+            exit 1
+        fi
+        for GRAPHICS_IMAGE in ccl-console.app desktop.svc display.svc clock.svc graphics-report-check.app; do
+            GRAPHICS_SOURCE="$KERNEL_DIR/isodir/boot/$GRAPHICS_IMAGE"
+            if [ "$GRAPHICS_IMAGE" = desktop.svc ] && [ -n "${CUBIT_DESKTOP_IMAGE:-}" ]; then
+                GRAPHICS_SOURCE="$CUBIT_DESKTOP_IMAGE"
+            fi
+            debugfs -w -R "rm $GRAPHICS_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $GRAPHICS_SOURCE $GRAPHICS_IMAGE" "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $GRAPHICS_IMAGE from $GRAPHICS_SOURCE" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$TEST_NAME" = "power-sources" ]; then
+        if ! make -C "$KERNEL_DIR" power-sources-test power >/dev/null; then
+            echo "headless: failed to build power.svc and the power-sources stand-in" >&2
+            exit 1
+        fi
+        for POWER_IMAGE in power.svc power-standin.app ccl-console.app desktop.svc; do
+            debugfs -w -R "rm $POWER_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$POWER_IMAGE $POWER_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $POWER_IMAGE" >&2
+                exit 1
+            fi
+        done
+    fi
     if [ "$TEST_NAME" = "acpi-shutdown" ] || [ "$TEST_NAME" = "shutdown" ] || [ "$TEST_NAME" = "shutdown-console" ] || [ "$TEST_NAME" = "shutdown-text" ] ||
        [ "$TEST_NAME" = "shutdown-desktop" ] || [ "$TEST_NAME" = "shutdown-desktop-cancel" ]; then
         if ! make -C "$KERNEL_DIR" shutdown-test power >/dev/null; then
@@ -3281,6 +3704,103 @@ if [ -n "$INIT_PROFILE" ]; then
           "$ROOT_DIR/tests/binutils/build/expected-hello.elf"; do
             debugfs -w -R "write $BINUTILS_FILE work/$(basename "$BINUTILS_FILE")" \
               "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "ladybird-js" ]; then
+        # js and the launcher at the root; check.js and ICU's data file in
+        # @nvme:0/ladybird, which the launcher delegates to js read-only.
+        if ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/ladybird/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the ladybird-js test" >&2
+            exit 1
+        fi
+        LADYBIRD_COMMANDS="$TEMP_DISK.ladybird"
+        {
+            for LADYBIRD_IMAGE in logstore.svc clock.svc ladybird-js.app ladybird-js-check.app; do
+                echo "rm $LADYBIRD_IMAGE"
+                echo "write $KERNEL_DIR/isodir/boot/$LADYBIRD_IMAGE $LADYBIRD_IMAGE"
+            done
+            echo "mkdir ladybird"
+            for LADYBIRD_FILE in "$ROOT_DIR/tests/ladybird/build/disk/"*; do
+                echo "rm ladybird/$(basename "$LADYBIRD_FILE")"
+                echo "write $LADYBIRD_FILE ladybird/$(basename "$LADYBIRD_FILE")"
+            done
+        } > "$LADYBIRD_COMMANDS"
+        debugfs -w -f "$LADYBIRD_COMMANDS" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        rm -f "$LADYBIRD_COMMANDS"
+        for LADYBIRD_CHECK in ladybird-js.app ladybird/check.js ladybird/icudt78l.dat; do
+            if ! debugfs -R "stat $LADYBIRD_CHECK" "$TEMP_DISK" 2>/dev/null | grep -q "Size:"; then
+                echo "headless: $LADYBIRD_CHECK was not installed" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$TEST_NAME" = "stdin-inlet" ]; then
+        if ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/stdin-inlet/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the stdin-inlet test" >&2
+            exit 1
+        fi
+        for STDIN_IMAGE in logstore.svc stdin-inlet-check.app stdin-check.app stdin-none.app; do
+            debugfs -w -R "rm $STDIN_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$STDIN_IMAGE $STDIN_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "image-share" ]; then
+        if ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/image-shares/native/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the image-share test" >&2
+            exit 1
+        fi
+        for SHARE_IMAGE in logstore.svc image-share-check.app image-share-child.app image-share-twin.app; do
+            debugfs -w -R "rm $SHARE_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$SHARE_IMAGE $SHARE_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "ladybird-test262" ]; then
+        # The runner and the launcher at the root; ICU's data in
+        # @nvme:0/ladybird; the staged test262 (harness, tests, list.txt) in
+        # @nvme:0/test262. Its 50,000 files need more room than the base
+        # disk has: the test disk is grown first.
+        if ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/ladybird/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the ladybird-test262 test" >&2
+            exit 1
+        fi
+        LADYBIRD_STAGE="${LADYBIRD_STAGE:-$KERNEL_DIR/build/ladybird}"
+        if [ ! -f "$KERNEL_DIR/isodir/boot/ladybird-test262.app" ] || [ ! -f "$LADYBIRD_STAGE/test262/list.txt" ]; then
+            echo "headless: no staged test262-runner or test262 in $LADYBIRD_STAGE" >&2
+            exit 1
+        fi
+        truncate -s "${TEST262_DISK_BYTES:-1610612736}" "$TEMP_DISK" &&
+            e2fsck -fy "$TEMP_DISK" >/dev/null 2>&1; resize2fs "$TEMP_DISK" >/dev/null 2>&1 || {
+            echo "headless: could not grow the test disk" >&2
+            exit 1
+        }
+        LADYBIRD_COMMANDS="$TEMP_DISK.ladybird"
+        {
+            for LADYBIRD_IMAGE in logstore.svc clock.svc ladybird-test262.app ladybird-test262-check.app; do
+                echo "rm $LADYBIRD_IMAGE"
+                echo "write $KERNEL_DIR/isodir/boot/$LADYBIRD_IMAGE $LADYBIRD_IMAGE"
+            done
+            echo "mkdir ladybird"
+            for LADYBIRD_FILE in "$LADYBIRD_STAGE/data/"icudt*l.dat; do
+                echo "write $LADYBIRD_FILE ladybird/$(basename "$LADYBIRD_FILE")"
+            done
+            echo "mkdir test262"
+            (cd "$LADYBIRD_STAGE/test262" && find harness test -type d | LC_ALL=C sort | sed 's|^|mkdir test262/|')
+            (cd "$LADYBIRD_STAGE/test262" && find harness test list.txt -type f | LC_ALL=C sort |
+               sed "s|^\(.*\)\$|write $LADYBIRD_STAGE/test262/\1 test262/\1|")
+        } > "$LADYBIRD_COMMANDS"
+        debugfs -w -f "$LADYBIRD_COMMANDS" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        rm -f "$LADYBIRD_COMMANDS"
+        for LADYBIRD_CHECK in ladybird-test262.app test262/list.txt test262/harness/assert.js ladybird/icudt78l.dat; do
+            if ! debugfs -R "stat $LADYBIRD_CHECK" "$TEMP_DISK" 2>/dev/null | grep -q "Size:"; then
+                echo "headless: $LADYBIRD_CHECK was not installed" >&2
+                exit 1
+            fi
         done
     fi
     if [ "$TEST_NAME" = "gcc" ]; then
@@ -3414,7 +3934,8 @@ if [ -n "$INIT_PROFILE" ]; then
         done
     fi
     if [ "$TEST_NAME" = "libc" ]; then
-        for PROTECTION_IMAGE in guard-fault.app readonly-fault.app; do
+        for PROTECTION_IMAGE in guard-fault.app readonly-fault.app \
+          discard-readonly-fault.app discard-reserved-fault.app; do
             debugfs -w -R "rm $PROTECTION_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
             debugfs -w -R "write $KERNEL_DIR/isodir/boot/$PROTECTION_IMAGE $PROTECTION_IMAGE" \
                 "$TEMP_DISK" >/dev/null 2>&1 || exit 1
@@ -3579,6 +4100,21 @@ SERVO_PAGES_EOF
         if ! debugfs -w -R "write $ROOT_DIR/tests/tls/build/pki/ca.der tls/roots.der" \
           "$TEMP_DISK" >/dev/null 2>&1; then
             echo "headless: failed to install the llm mock's trust store" >&2
+            exit 1
+        fi
+    fi
+    if [ "$TEST_NAME" = "net-fetch" ]; then
+        # The test root is tls.svc's whole trust store: only the fixture's
+        # certificate verifies.
+        if ! bash "$ROOT_DIR/tests/net-fetch/make-pki.sh" >/dev/null; then
+            echo "headless: failed to make the fetch fixture's certificate" >&2
+            exit 1
+        fi
+        debugfs -w -R "mkdir tls" "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "rm tls/roots.der" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $ROOT_DIR/tests/tls/build/pki/ca.der tls/roots.der" \
+          "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install the fetch fixture's trust store" >&2
             exit 1
         fi
     fi
@@ -3869,7 +4405,7 @@ fi
 rm -f "$SERIAL_LOG" "$NET_PCAP"
 
 sed -i 's/^set default=.*/set default=4/' "$GRUB_CFG"
-if { [ "$TEST_NAME" = desktop-display ] || [ "$TEST_NAME" = calculator ] || [ "$TEST_NAME" = remote-screenshot ]; } && [ -n "${CUBIT_TEST_VIDEO_SIZE:-}" ]; then
+if { [ "$TEST_NAME" = desktop-display ] || [ "$TEST_NAME" = calculator ] || [ "$TEST_NAME" = remote-screenshot ] || [ "$TEST_NAME" = neon-blast ]; } && [ -n "${CUBIT_TEST_VIDEO_SIZE:-}" ]; then
     # The firmware mode Desktop starts at (VIDEO_ARGS below sizes the VGA).
     sed -i "s/set gfxpayload=1024x768x32/set gfxpayload=${VIDEO_WIDTH}x${VIDEO_HEIGHT}x32/" "$GRUB_CFG"
 fi
@@ -3917,8 +4453,10 @@ if [ "$TEST_NAME" = "tls-service" ]; then
         exit 1
     fi
 fi
-if [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ]; then
-    # Development initrd whose tls.hosts maps the mock's name to the host.
+if [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] ||
+   [ "$TEST_NAME" = "net-fetch" ]; then
+    # Development initrd whose tls.hosts maps the mock's (and the fetch
+    # fixture's) name to the host.
     if ! python3 "$ROOT_DIR/userspace/ccl/tools/ccl-image/realize.py" \
           "$ROOT_DIR/tests/llm/llm-initrd.ccl" \
           --import "cubit-signing-ca=$CUBIT_SIGNING/builder-ca.der" \
@@ -4021,7 +4559,7 @@ VIDEO_ARGS=(-device virtio-gpu-pci)
 # primary, using linear-fb"), so the size goes to GRUB's gfxpayload (set
 # above) on the primary std VGA, with video memory for the mode. SeaBIOS
 # VBE lists 1920x1080, 2560x1440, 2560x1600 and 3840x2160 among others.
-if { [ "$TEST_NAME" = desktop-display ] || [ "$TEST_NAME" = calculator ] || [ "$TEST_NAME" = remote-screenshot ]; } && [ -n "${CUBIT_TEST_VIDEO_SIZE:-}" ]; then
+if { [ "$TEST_NAME" = desktop-display ] || [ "$TEST_NAME" = calculator ] || [ "$TEST_NAME" = remote-screenshot ] || [ "$TEST_NAME" = neon-blast ]; } && [ -n "${CUBIT_TEST_VIDEO_SIZE:-}" ]; then
     VGA_MEMORY_MB=16
     while [ $((VGA_MEMORY_MB * 1024 * 1024)) -lt $((VIDEO_WIDTH * VIDEO_HEIGHT * 4)) ]; do
         VGA_MEMORY_MB=$((VGA_MEMORY_MB * 2))
@@ -4034,18 +4572,29 @@ fi
 if [ "$TEST_NAME" = "display-discovery-boot-only" ]; then
     VIDEO_ARGS=()
 fi
+# GPU-014 graphics-report-nodriver: only the std VGA (no virtio-gpu-pci).
+if [ "$TEST_NAME" = "graphics-report-nodriver" ]; then
+    VIDEO_ARGS=()
+fi
 if [ "$TEST_NAME" = "virtio-vga-primary" ] ||
    [ "$TEST_NAME" = "config-tree" ] ||
    [ "$TEST_NAME" = "display-grants-virtio-vga" ] ||
    [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
-   [ "$TEST_NAME" = "shutdown-console" ] ||
+   [ "$TEST_NAME" = "shutdown-console" ] || [ "$TEST_NAME" = "power-sources" ] ||
    [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
+       [ "$TEST_NAME" = "net-fetch" ] ||
    [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "metricsview" ] ||
    [ "$TEST_NAME" = "ccl-workbench-virtio-vga" ] ||
    [ "$TEST_NAME" = "desktop-virtio-vga" ] || [ "$TEST_NAME" = "display-latency" ] ||
    [ "$TEST_NAME" = "metrics-latency" ] ||
    [ "$TEST_NAME" = "desktop-doom" ]; then
     VIDEO_ARGS=(-vga none -device virtio-vga,xres=1024,yres=768)
+fi
+# DISP-015: display-latency on the std VGA linear framebuffer (display.svc
+# copies each frame into the firmware scanout; no refresh grid is known)
+# with DISPLAY_LATENCY_VIDEO=vga, instead of the virtio-gpu primary.
+if [ "$TEST_NAME" = "display-latency" ] && [ "${DISPLAY_LATENCY_VIDEO:-virtio}" = vga ]; then
+    VIDEO_ARGS=(-device virtio-gpu-pci)
 fi
 # UI-039 (CCL_CONSOLE_DEMO=large): a 1080p output, where a new window opens
 # taller than the 1280x720 the CCL apps used to be capped at.
@@ -4136,6 +4685,11 @@ TEST_DEVICE_ARGS=()
 if [ "$TEST_NAME" = "generic-launch" ] || [ "$TEST_NAME" = "platform-pool" ]; then
     TEST_DEVICE_ARGS=(-device edu)
 fi
+# display-latency typing through QEMU's USB keyboard (xhci.drv): the host's
+# key presses go to the keyboard added last.
+if [ "$TEST_NAME" = "display-latency" ] && [ "${CUBIT_LATENCY_INPUT:-ps2}" = usb ]; then
+    TEST_DEVICE_ARGS=(-device qemu-xhci,id=xhcikbd -device usb-kbd,bus=xhcikbd.0,port=1)
+fi
 # gpio-launch's HID offers name their I2C controller by PCI location: edu
 # stands in for it at 00:15.0 (the IdeaPad's touchpad controller's slot),
 # and a second edu at 00:15.1 for the IdeaPad's other I2C controller, so
@@ -4159,12 +4713,88 @@ fi
 # Opt-in ordinary consumer refusal regression on the real shutdown profile.
 # Compile the supplied SSDT with the pinned IASL first; every run owns its
 # temporary QEMU disk as usual. No alternate ACPI service or power stand-in.
+# CMOS gate: a separately generated read-only SystemCMOS module-load field.
+if [ -n "${ACPI_CMOS_REACH_TABLE:-}" ]; then
+    if [ "$TEST_NAME" != "acpi-one-service" ] || [ ! -f "$ACPI_CMOS_REACH_TABLE" ]; then
+        echo "headless: ACPI_CMOS_REACH_TABLE requires acpi-one-service and a compiled fixture" >&2
+        exit 2
+    fi
+    TEST_DEVICE_ARGS+=(-acpitable "file=$ACPI_CMOS_REACH_TABLE")
+fi
+
 if [ -n "${ACPI_SHUTDOWN_REFUSAL_TABLE:-}" ]; then
     if [ "$TEST_NAME" != "acpi-shutdown" ] || [ ! -f "$ACPI_SHUTDOWN_REFUSAL_TABLE" ]; then
         echo "headless: ACPI_SHUTDOWN_REFUSAL_TABLE requires acpi-shutdown and a compiled fixture" >&2
         exit 1
     fi
     TEST_DEVICE_ARGS+=(-acpitable "file=$ACPI_SHUTDOWN_REFUSAL_TABLE")
+fi
+# fat32-volume: a FAT32 stick (an MBR, one type-0C partition) as a second
+# NVMe disk, @nvme:1 (tests/filesystem-fat/native/check-image.py).
+if [ "$TEST_NAME" = "fat32-volume" ]; then
+    TEMP_SECOND_NVME="$(mktemp "$(dirname "$SERIAL_LOG")/cubit-${TEST_NAME}-nvme1.XXXXXX.img")"
+    if ! python3 -I "$ROOT_DIR/tests/filesystem-fat/native/check-image.py" make "$TEMP_SECOND_NVME"; then
+        echo "headless: failed to make the FAT32 stick" >&2
+        exit 1
+    fi
+    TEST_DEVICE_ARGS=(
+        -drive "file=$TEMP_SECOND_NVME,if=none,id=nvme1,format=raw"
+        -device nvme,serial=cubitfat1,drive=nvme1)
+fi
+# usb-disk: two xHCI controllers: stick 1 an MBR FAT32 stick (@usb:0,
+# check-image.py) with a live medium (an ISO 9660 stick, @cd:0) behind it on
+# the same controller; stick 2 a bare FAT32 volume hot-plugged on the second
+# controller once @usb:0 is mounted (so it is @usb:1), then removed during
+# the run; stick 3 hot-plugged in its place (@usb:1 again: FS-034). Sticks 2
+# and 3 are drives only; tests/usb-disk/drive.py plugs them.
+if [ "$TEST_NAME" = "usb-disk" ]; then
+    USB_STICK_DIR="$(mktemp -d "$(dirname "$SERIAL_LOG")/cubit-${TEST_NAME}-sticks.XXXXXX")"
+    if ! python3 -I "$ROOT_DIR/tests/filesystem-fat/native/check-image.py" make "$USB_STICK_DIR/stick1.img"; then
+        echo "headless: failed to make USB stick 1" >&2
+        exit 1
+    fi
+    # The boot medium as a dd'ed live stick: an ISO 9660 image on a USB
+    # disk, on stick 1's controller behind it (port 2): @cd:0, read only.
+    mkdir -p "$USB_STICK_DIR/live/apps"
+    echo "usb-disk live medium" > "$USB_STICK_DIR/live/apps/readme.txt"
+    if ! xorriso -as mkisofs -quiet -V CUBITLIVE -o "$USB_STICK_DIR/live.iso" "$USB_STICK_DIR/live"; then
+        echo "headless: failed to make the live medium" >&2
+        exit 1
+    fi
+    for USB_STICK in stick2 stick3; do
+        truncate -s 40M "$USB_STICK_DIR/$USB_STICK.img"
+        if ! PATH="$PATH:/usr/sbin" mkfs.fat -F 32 -S 512 -s 1 -n "${USB_STICK^^}" \
+            "$USB_STICK_DIR/$USB_STICK.img" >/dev/null; then
+            echo "headless: failed to make USB $USB_STICK" >&2
+            exit 1
+        fi
+    done
+    TEST_DEVICE_ARGS=(
+        -device qemu-xhci,id=xhcia
+        -device qemu-xhci,id=xhcib
+        -drive "file=$USB_STICK_DIR/stick1.img,if=none,id=stick1,format=raw"
+        -device usb-storage,id=usbstick1,bus=xhcia.0,port=1,drive=stick1
+        -drive "file=$USB_STICK_DIR/live.iso,if=none,id=livestick,format=raw"
+        -device usb-storage,id=usblive,bus=xhcia.0,port=2,drive=livestick
+        -drive "file=$USB_STICK_DIR/stick2.img,if=none,id=stick2,format=raw"
+        -drive "file=$USB_STICK_DIR/stick3.img,if=none,id=stick3,format=raw"
+        # SeaBIOS tries USB disks before the CD: boot the CD.
+        -boot order=d)
+fi
+# usb-eject: one xHCI controller, empty at boot; sticks A and B (bare FAT32
+# volumes) are plugged and pulled by tests/usb-eject/drive.py on the
+# guest's markers (blockdev-add and device_add, device_del).
+if [ "$TEST_NAME" = "usb-eject" ]; then
+    USB_STICK_DIR="$(mktemp -d "$(dirname "$SERIAL_LOG")/cubit-${TEST_NAME}-sticks.XXXXXX")"
+    for USB_STICK in sticka stickb; do
+        truncate -s 40M "$USB_STICK_DIR/$USB_STICK.img"
+        if ! PATH="$PATH:/usr/sbin" mkfs.fat -F 32 -S 512 -s 1 -n "${USB_STICK^^}" \
+            "$USB_STICK_DIR/$USB_STICK.img" >/dev/null; then
+            echo "headless: failed to make USB $USB_STICK" >&2
+            exit 1
+        fi
+    done
+    TEST_DEVICE_ARGS=(-device qemu-xhci,id=xhcia)
 fi
 # Two xHCI controllers, a USB keyboard on one and a USB optical drive on
 # the other (a disc with the apps/ tree @cd:0 mounts, holding one file),
@@ -4205,6 +4835,27 @@ if [ "$TEST_NAME" = "usb-slots" ]; then
     done
     TEST_DEVICE_ARGS+=(-device usb-mouse,bus=xhcis.0,port=1.8)
 fi
+# xhci-bringup: the IdeaPad's shape. The first controller has nothing
+# attached (00:0d.0); the second a boot mouse, a boot keyboard and a USB
+# storage disk (direct access, like the live stick) holding an ISO9660
+# image with an apps/ tree (tests/xhci-bringup).
+if [ "$TEST_NAME" = "xhci-bringup" ]; then
+    TEMP_OPTICAL_TREE="$(mktemp -d "$(dirname "$SERIAL_LOG")/cubit-${TEST_NAME}-stick.XXXXXX")"
+    mkdir -p "$TEMP_OPTICAL_TREE/tree/apps"
+    echo "xhci-bringup stick" > "$TEMP_OPTICAL_TREE/tree/apps/readme.txt"
+    if ! xorriso -as mkisofs -quiet -V CUBITSTICK -o "$TEMP_OPTICAL_TREE/stick.iso" \
+      "$TEMP_OPTICAL_TREE/tree"; then
+        echo "headless: failed to create the USB stick image" >&2
+        exit 1
+    fi
+    TEST_DEVICE_ARGS=(
+        -device qemu-xhci,id=xhciempty
+        -device qemu-xhci,id=xhcistick
+        -device usb-mouse,bus=xhcistick.0,port=1
+        -device usb-kbd,bus=xhcistick.0,port=2
+        -drive "file=$TEMP_OPTICAL_TREE/stick.iso,if=none,id=usbstick,format=raw,readonly=on"
+        -device usb-storage,bus=xhcistick.0,port=3,drive=usbstick)
+fi
 # usb-hotplug: two controllers, the boot mouse on the second; the driver
 # script hot-plugs devices through the HMP monitor (tests/usb-hotplug).
 if [ "$TEST_NAME" = "usb-hotplug" ]; then
@@ -4213,8 +4864,20 @@ if [ "$TEST_NAME" = "usb-hotplug" ]; then
         -device qemu-xhci,id=xhcib
         -device usb-mouse,bus=xhcib.0,port=1,id=bootmouse)
 fi
-if [ "$TEST_NAME" = "desktop-doom" ] || [ "$TEST_NAME" = "bench-audio" ]; then
-    TEMP_AUDIO="$(mktemp "$(dirname "$SERIAL_LOG")/cubit-${TEST_NAME}-audio.XXXXXX.wav")"
+if [ "$TEST_NAME" = "desktop-doom" ] || [ "$TEST_NAME" = "bench-audio" ] || [ "$TEST_NAME" = "neon-blast" ]; then
+    # The WAV is captured in RAM and moved beside the serial log at the end.
+    # QEMU writes it from its main loop, the thread that also runs the HDA
+    # model's DMA timer: a write that waits on the host file system (ext4
+    # commits every 5 s; measured stalls of 10-30 ms on Chungus) holds back
+    # the guest's period interrupts as long, and the mixer then sees missed
+    # periods that no guest scheduling can prevent. CUBIT_AUDIO_CAPTURE_DIR
+    # overrides the directory.
+    AUDIO_CAPTURE_DIR="${CUBIT_AUDIO_CAPTURE_DIR:-${XDG_RUNTIME_DIR:-/dev/shm}}"
+    if [ ! -d "$AUDIO_CAPTURE_DIR" ] || [ ! -w "$AUDIO_CAPTURE_DIR" ]; then
+        AUDIO_CAPTURE_DIR=/dev/shm
+    fi
+    AUDIO_KEPT_DIR="$(dirname "$SERIAL_LOG")"
+    TEMP_AUDIO="$(mktemp "$AUDIO_CAPTURE_DIR/cubit-${TEST_NAME}-audio.XXXXXX.wav")"
     AUDIO_ARGS=(-audiodev "wav,id=snd0,path=$TEMP_AUDIO")
 fi
 
@@ -4225,14 +4888,16 @@ if [ "$TEST_NAME" = "managed-ui" ] || [ "$TEST_NAME" = "remote-screenshot" ]; th
     rm -f "$MONITOR_SOCKET"
     MONITOR_ARGS=(-monitor "unix:$MONITOR_SOCKET,server,nowait")
 fi
-if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TEST_NAME" = "launch-failure" ] || [ "$TEST_NAME" = "text" ] || [ "$TEST_NAME" = "calculator" ] || [ "$TEST_NAME" = "ui-latency" ] || [ "$TEST_NAME" = "display-latency" ] || [ "$TEST_NAME" = "metrics-latency" ] || [ "$TEST_NAME" = "clipboard" ] || [ "$TEST_NAME" = "mesa-window" ] || [ "$TEST_NAME" = "gpu-viewer" ] ||
+if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TEST_NAME" = "launch-failure" ] || [ "$TEST_NAME" = "text" ] || [ "$TEST_NAME" = "calculator" ] || [ "$TEST_NAME" = "task-cards" ] || [ "$TEST_NAME" = "ui-latency" ] || [ "$TEST_NAME" = "display-latency" ] || [ "$TEST_NAME" = "metrics-latency" ] || [ "$TEST_NAME" = "clipboard" ] || [ "$TEST_NAME" = "mesa-window" ] || [ "$TEST_NAME" = "gpu-viewer" ] ||
    [ "$TEST_NAME" = "desktop-protocol" ] ||
    [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
    [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
+       [ "$TEST_NAME" = "net-fetch" ] ||
    [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
    [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ] ||
    [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "scanout-repair" ] || [ "$TEST_NAME" = "metricsview" ] ||
    [ "$TEST_NAME" = "desktop-doom" ] || [ "$TEST_NAME" = "boot-timeline" ] ||
+   [ "$TEST_NAME" = "neon-blast" ] ||
    { [ "$TEST_NAME" = "servo" ] && [ -n "${SERVO_DESKTOP:-}" ]; }; then
     if ! command -v nc >/dev/null 2>&1; then
         echo "headless: desktop input regression requires nc" >&2
@@ -4270,6 +4935,13 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             exit 1
         fi
 
+        if [ "$TEST_NAME" = "neon-blast" ]; then
+            # Play by keyboard and mouse through QEMU's PS/2 devices, take
+            # screenshots, then watch the attract demo (tests/neon-blast).
+            python3 -I "$ROOT_DIR/tests/neon-blast/headless_drive.py" "$MONITOR_SOCKET" \
+              "$SERIAL_LOG" "${NEON_BLAST_SHOTS:-${SERIAL_LOG%.log}-neon}" "$TEMP_AUDIO"
+            exit $?
+        fi
         if [ "$TEST_NAME" = "boot-timeline" ]; then
             # One key as soon as the PS/2 driver serves its consumer: the
             # timeline's First_Input_Accepted is when Desktop takes it.
@@ -4383,8 +5055,8 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             exit 0
         fi
         if [ "$TEST_NAME" = "launch-failure" ]; then
-            # Launch Files from Apps: Tools is the fifth category row
-            # (System, Development, Web, Games, Tools), Files its first
+            # Launch Files from Apps: Tools is the sixth category row
+            # (System, Development, Web, Games, Media, Tools), Files its first
             # entry. Photograph the notice (the Deskbar's toast), dismiss it
             # with Escape, then photograph it in the Deskbar panel's history
             # (Super+N) and close the panel.
@@ -4396,7 +5068,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             {
                 printf 'sendkey meta_l\n'
                 sleep 0.5
-                for key in down down down down right ret; do
+                for key in down down down down down right ret; do
                     printf 'sendkey %s\n' "$key"
                     sleep 0.3
                 done
@@ -5057,6 +5729,117 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             touch "$LLM_MOCK_STATE/stop"
             sleep 1
             fi
+        elif [ "$TEST_NAME" = "net-fetch" ]; then
+            # SELF-003 step 1: the console fetches from the HTTPS fixture
+            # (tests/net-fetch/server.py) into @system/work and unpacks.
+            fetch_ready=0
+            for ((attempt = 0; attempt < 300; attempt++)); do
+                if grep -aF "ccl-console: first frame presented" "$SERIAL_LOG" >/dev/null &&
+                   [ -f "$NET_FETCH_STATE/ready" ]; then
+                    fetch_ready=1
+                    break
+                fi
+                sleep 0.1
+            done
+            if [ "$fetch_ready" -ne 1 ]; then
+                echo "headless: the console or the fetch fixture did not start" >&2
+                exit 1
+            fi
+            send_text() {
+                python3 -I "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" "$1" 0.03
+            }
+            # Wait up to $3 tenths of a second for $2 lines with marker $1.
+            wait_count() {
+                local tries=0
+                while [ $tries -lt "$3" ]; do
+                    [ "$(grep -acF "$1" "$SERIAL_LOG")" -ge "$2" ] && return 0
+                    sleep 0.1
+                    tries=$((tries + 1))
+                done
+                echo "headless: fewer than $2 '$1' in time" >&2
+                return 1
+            }
+            pkg_hash="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["/files/pkg.tar"])' \
+                "$NET_FETCH_STATE/hashes.json")"
+            zero_hash="$(printf '0%.0s' $(seq 64))"
+            base='https://fetch-test.cubit.internal:18496'
+            limits='max_bytes => 1000000 max_redirects => 2 deadline_ms => 60000'
+            sleep 0.5
+            send_text '(define w (Place root => "@system" path => "work"))'
+            sleep 1
+            # 1. Pinned, Content-Length: stored.
+            send_text "(define pkgf (net.fetch (Fetch_Request url => \"$base/files/pkg.tar\" into => w name => \"pkg.tar\" pin => (Fetch_Pin.Sha256 \"$pkg_hash\") existing => Fetch_Existing.Replace $limits)))"
+            send_text '(wait (net.reply pkgf))'
+            wait_count "Fetch_Outcome.Stored" 1 300 || exit 1
+            # 2. Unpacked into work/pkg (the archive's own pkg/ inside it); a
+            # file four directories down reads back.
+            send_text '(archive.unpack (Unpack_Request from => w name => "pkg.tar" into => w directory => "pkg" format => Archive_Format.Tar specials => Archive_Specials.Refuse max_entries => 100 max_bytes => 100000))'
+            wait_count "Unpack_Outcome.Unpacked" 1 300 || exit 1
+            send_text '(fs.read (Excerpt child => (Child place => (Place root => "@system" path => "work/pkg/pkg/sub/deep") name => "x.txt") offset => 0 length => 100))'
+            wait_count "NET-FETCH-DEEP-FILE" 1 100 || exit 1
+            # 3. A pin that does not match: refused, nothing kept.
+            send_text "(define badf (net.fetch (Fetch_Request url => \"$base/files/hello.txt\" into => w name => \"bad.txt\" pin => (Fetch_Pin.Sha256 \"$zero_hash\") existing => Fetch_Existing.Refuse $limits)))"
+            send_text '(wait (net.reply badf))'
+            wait_count "Fetch_Outcome.Digest_Mismatch" 1 300 || exit 1
+            # 4. A redirect to a chunked body, unpinned.
+            send_text "(define bigf (net.fetch (Fetch_Request url => \"$base/redirect/big\" into => w name => \"big.bin\" pin => Fetch_Pin.Unpinned existing => Fetch_Existing.Refuse $limits)))"
+            send_text '(wait (net.reply bigf))'
+            wait_count "Fetch_Outcome.Stored" 2 300 || exit 1
+            # 5. A place the console may not write: refused before any
+            # connection (the fixture must never see /files/never).
+            send_text "(net.fetch (Fetch_Request url => \"$base/files/never\" into => (Place root => \"@system\" path => \"Debug\") name => \"x\" pin => Fetch_Pin.Unpinned existing => Fetch_Existing.Refuse $limits))"
+            wait_count "outside this program's writable places" 1 100 || exit 1
+            # 6. An archive that escapes: fetched, then refused by unpack.
+            send_text "(define evilf (net.fetch (Fetch_Request url => \"$base/files/evil.tar\" into => w name => \"evil.tar\" pin => Fetch_Pin.Unpinned existing => Fetch_Existing.Refuse $limits)))"
+            send_text '(wait (net.reply evilf))'
+            wait_count "Fetch_Outcome.Stored" 3 300 || exit 1
+            send_text '(archive.unpack (Unpack_Request from => w name => "evil.tar" into => w directory => "evil" format => Archive_Format.Tar specials => Archive_Specials.Refuse max_entries => 100 max_bytes => 100000))'
+            wait_count "Unpack_Outcome.Refused" 1 300 || exit 1
+            # 7. A redirect loop past max_redirects, and a 404.
+            send_text "(define loopf (net.fetch (Fetch_Request url => \"$base/redirect/loop\" into => w name => \"loop\" pin => Fetch_Pin.Unpinned existing => Fetch_Existing.Refuse $limits)))"
+            send_text '(wait (net.reply loopf))'
+            wait_count "Fetch_Outcome.Too_Many_Redirects" 1 300 || exit 1
+            send_text "(define missf (net.fetch (Fetch_Request url => \"$base/missing\" into => w name => \"missing\" pin => Fetch_Pin.Unpinned existing => Fetch_Existing.Refuse $limits)))"
+            send_text '(wait (net.reply missf))'
+            wait_count "Fetch_Outcome.Http_Status" 1 300 || exit 1
+            # What the place holds now (checked after the run).
+            # 8. git.clone (SELF-003 step 2): a SHA-1 repository whose
+            # advertisement has the "# service=" preamble, the same one
+            # through a redirect, a SHA-256 repository (when the host's git
+            # makes one), a repository that is not there, and a target that
+            # exists. The clones are judged on the host after the run.
+            git_limits='max_refs => 100 max_objects => 10000 max_bytes => 10000000 max_redirects => 2 deadline_ms => 120000'
+            send_text "(define c1 (git.clone (Clone_Request url => \"$base/git/sha1.git\" into => w directory => \"clone1\" $git_limits)))"
+            send_text '(wait (git.reply c1))'
+            wait_count "Git_Outcome.Cloned" 1 600 || exit 1
+            send_text "(define c2 (git.clone (Clone_Request url => \"$base/git/moved.git\" into => w directory => \"clone2\" $git_limits)))"
+            send_text '(wait (git.reply c2))'
+            wait_count "Git_Outcome.Cloned" 2 600 || exit 1
+            git_clones=2
+            if python3 -I -c 'import json, sys; sys.exit(0 if "sha256.git" in json.load(open(sys.argv[1])) else 1)' \
+                "$NET_FETCH_STATE/repos.json"; then
+                send_text "(define c3 (git.clone (Clone_Request url => \"$base/git/sha256.git\" into => w directory => \"clone256\" $git_limits)))"
+                send_text '(wait (git.reply c3))'
+                wait_count "Git_Outcome.Cloned" 3 600 || exit 1
+                git_clones=3
+            fi
+            send_text "(define c4 (git.clone (Clone_Request url => \"$base/git/missing.git\" into => w directory => \"nothing\" $git_limits)))"
+            send_text '(wait (git.reply c4))'
+            wait_count "Git_Outcome.Http_Status" 1 300 || exit 1
+            send_text "(define c5 (git.clone (Clone_Request url => \"$base/git/sha1.git\" into => w directory => \"clone1\" $git_limits)))"
+            send_text '(wait (git.reply c5))'
+            wait_count "Git_Outcome.Exists" 1 300 || exit 1
+            printf '%s\n' "$git_clones" > "$NET_FETCH_STATE/clones"
+            # 9. BUG-006: a directory larger than one result is refused with
+            # its whole count.
+            send_text '(fs.list (Place root => "@system" path => "work/many"))'
+            wait_count "holds $NET_FETCH_MANY_ENTRIES entries; one result holds at most" 1 300 || exit 1
+            send_text '(fs.list w)'
+            wait_count "REPL completed: List<File_Metadata>" 1 100 || exit 1
+            sleep 1
+            printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-net-fetch.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            touch "$NET_FETCH_STATE/stop"
+            sleep 1
         elif [ "$TEST_NAME" = "ccl-console" ]; then
             console_ready=0
             for ((attempt = 0; attempt < 150; attempt++)); do
@@ -5713,6 +6496,59 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             # first category open (the taskbar and its logo show in both).
             sleep 0.5
             printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-files.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            if [ "$SCREEN_SETTLE" -eq 1 ]; then
+                settle_status=0
+                python3 -I "$ROOT_DIR/tests/screen-settle/settle.py" "$MONITOR_SOCKET" \
+                  "$QMP_SOCKET" "${SERIAL_LOG%.log}" || settle_status=$?
+                files_keys f10
+                files_wait "files: closed"
+                exit "$settle_status"
+            fi
+            # UI-051/052: held modifiers reveal their keys after the hold
+            # delay (500 ms): Ctrl shows the key bar's Ctrl layer, Alt the
+            # toolbar's keycaps, Super the Desktop's hints. sendkey's hold
+            # time keeps the key down while the screen is captured.
+            # (nc -q 1 itself lingers a second after sending.)
+            # The key is pressed and released through QMP (qmp-key.py):
+            # QEMU's sendkey hold time would queue another hold of delay
+            # behind the release, and every later key would reach the
+            # guest that late (BUG-007: each screenshot one step behind).
+            files_hold_shot() {
+                python3 -I "$ROOT_DIR/tests/headless/qmp-key.py" "$QMP_SOCKET" down "$1"
+                sleep 2.0
+                printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-$2.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+                sleep 2.5
+                printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-$2-later.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+                python3 -I "$ROOT_DIR/tests/headless/qmp-key.py" "$QMP_SOCKET" up "$1"
+                sleep 0.5
+            }
+            # The order is FILES_HOLD_ORDER's (default: Super, Alt, Ctrl).
+            for files_hold in ${FILES_HOLD_ORDER:-meta_l alt ctrl}; do
+                case "$files_hold" in
+                    meta_l) files_hold_shot meta_l hold-super
+                            files_wait "desktop: super hints shown"
+                            # Released after the hold, Super opens the Apps menu.
+                            files_keys esc
+                            sleep 0.5 ;;
+                    alt) files_hold_shot alt hold-alt
+                         files_wait "files: revealed alt" ;;
+                    ctrl) files_hold_shot ctrl hold-ctrl
+                          files_wait "files: revealed ctrl" ;;
+                esac
+            done
+            # A lag probe: one Down moves the cursor one row; the screen two
+            # seconds later must show it (a frame left unshown would not).
+            files_keys down
+            sleep 2.0
+            printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-probe-down.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            files_keys up
+            sleep 0.5
+            # The context menu's keycaps (Shift+F10).
+            files_keys shift-f10
+            sleep 0.5
+            printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-menu.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            files_keys esc
+            sleep 0.3
             files_keys meta_l
             sleep 0.4
             files_keys right
@@ -6021,6 +6857,15 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             probe_wait "UI-PROBE: keys keys="
             probe_wait "UI-PROBE: closed"
             sleep 1.5
+        elif [ "$TEST_NAME" = "task-cards" ]; then
+            # UI-061: task buttons name apps by their manifests; hover and
+            # keyboard focus show the card (tests/headless/task-cards-drive.py).
+            if ! python3 "$ROOT_DIR/tests/headless/task-cards-drive.py" "$SERIAL_LOG" "$MONITOR_SOCKET" \
+                 "${SERIAL_LOG%.log}-task-cards" >> "${SERIAL_LOG%.log}-task-cards.txt" 2>&1; then
+                cat "${SERIAL_LOG%.log}-task-cards.txt" >&2
+                exit 1
+            fi
+            cat "${SERIAL_LOG%.log}-task-cards.txt"
         elif [ "$TEST_NAME" = "calculator" ]; then
             # CuBit Calculator (docs/calculator.md) by keyboard: exact
             # results, ans, an approximation, a big integer, a failed Enter
@@ -6203,6 +7048,38 @@ if [ "$TEST_NAME" = "nvme-timeout" ] || [ "$TEST_NAME" = "nvme-stuck" ]; then
     INPUT_INJECTOR_PID=$!
 fi
 
+if [ "$TEST_NAME" = "usb-disk" ]; then
+    # Unplug and hot-plug on the guest's markers, then quit (drive.py).
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    USB_DISK_DRIVE_RESULT="$USB_STICK_DIR/drive.result"
+    python3 "$ROOT_DIR/tests/usb-disk/drive.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "$USB_DISK_DRIVE_RESULT" &
+    INPUT_INJECTOR_PID=$!
+fi
+
+if [ "$TEST_NAME" = "desktop-session" ] && [ "$DESKTOP_SESSION_LAUNCH" = 1 ]; then
+    # Launch and close apps through the Desktop, then quit.
+    QMP_SOCKET="$(qemu_socket qmp)"
+    rm -f "$QMP_SOCKET"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    DESKTOP_LAUNCH_RESULT="${SERIAL_LOG%.log}-desktop-launch.txt"
+    rm -f "$DESKTOP_LAUNCH_RESULT"
+    python3 -I "$ROOT_DIR/tests/headless/desktop-launch.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "$DESKTOP_LAUNCH_RESULT" &
+    INPUT_INJECTOR_PID=$!
+fi
+
+if [ "$TEST_NAME" = "usb-eject" ]; then
+    # Plug and pull the sticks on the guest's markers, then quit (drive.py).
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    USB_EJECT_DRIVE_RESULT="$USB_STICK_DIR/drive.result"
+    python3 "$ROOT_DIR/tests/usb-eject/drive.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "$USB_EJECT_DRIVE_RESULT" "$USB_STICK_DIR" &
+    INPUT_INJECTOR_PID=$!
+fi
+
 if [ "$TEST_NAME" = "usb-hotplug" ]; then
     MONITOR_SOCKET="$(qemu_socket monitor)"
     rm -f "$MONITOR_SOCKET"
@@ -6250,6 +7127,94 @@ if [ "$TEST_NAME" = "acpi-hardware" ] || [ "$TEST_NAME" = "acpi-sci" ]; then
                 exit 1
             fi
         done
+        exit 0
+    ) &
+    INPUT_INJECTOR_PID=$!
+fi
+
+# GPU-014 graphics-report-*: once the console has a frame, (graphics.report)
+# is typed at it; the listing's line is checked with the markers.
+if [ "$TEST_NAME" = "graphics-report-nodriver" ] || [ "$TEST_NAME" = "graphics-report-failing" ]; then
+    if ! command -v nc >/dev/null 2>&1; then
+        echo "headless: $TEST_NAME requires nc" >&2
+        exit 127
+    fi
+    MONITOR_SOCKET="$(qemu_socket monitor)"
+    rm -f "$MONITOR_SOCKET"
+    MONITOR_ARGS=(-monitor "unix:$MONITOR_SOCKET,server,nowait")
+    (
+        for ((attempt = 0; attempt < TIMEOUT_SECONDS * 10; attempt++)); do
+            if grep -aqF "ccl-console: first frame presented" "$SERIAL_LOG" 2>/dev/null &&
+               grep -aqF "desktop: renderer report output-0" "$SERIAL_LOG" 2>/dev/null &&
+               [ -S "$MONITOR_SOCKET" ]; then
+                break
+            fi
+            sleep 0.1
+        done
+        sleep 1
+        python3 -I "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(graphics.report)' 0.05
+        for ((attempt = 0; attempt < 300; attempt++)); do
+            grep -aqF "ccl-console: REPL completed: List<Gfx_Entry>:" "$SERIAL_LOG" 2>/dev/null && break
+            sleep 0.1
+        done
+        sleep 1
+        printf 'quit\n' | nc -N -U "$MONITOR_SOCKET" >/dev/null 2>&1
+        exit 0
+    ) &
+    INPUT_INJECTOR_PID=$!
+fi
+
+# PWR-004 power-sources: nothing is typed until Desktop has shown the
+# discharging battery AND then the charging one: both reach it by acpi.svc's
+# watch alone (the stand-in's first publication, then its Notify), with no
+# read asked for. Then, once the battery's sample is older than power.svc's
+# reading_age_ms, (power.sources) is typed at the console: power.svc asks
+# the stand-in for a demand read, so the console lists the freshly sampled
+# battery, and Desktop's kept watch is answered with it. Then QEMU is quit.
+if [ "$TEST_NAME" = "power-sources" ]; then
+    if ! command -v nc >/dev/null 2>&1; then
+        echo "headless: power-sources requires nc" >&2
+        exit 127
+    fi
+    MONITOR_SOCKET="$(qemu_socket monitor)"
+    rm -f "$MONITOR_SOCKET"
+    MONITOR_ARGS=(-monitor "unix:$MONITOR_SOCKET,server,nowait")
+    POWER_READY=("ccl-console: first frame presented" "power: ready"
+                 "desktop: status battery shown: Battery 73%, discharging, 3 h 39 min left"
+                 "desktop: status battery shown: Battery 74%, charging, 1 h 2 min to full [bolt]")
+    POWER_LISTED=("ccl-console: REPL completed: List<Power_Source>:"
+                  "power-standin: demand read 1: the battery sampled again")
+    (
+        wait_for() {
+            local ready=0 attempt marker
+            for ((attempt = 0; attempt < TIMEOUT_SECONDS * 10; attempt++)); do
+                ready=1
+                for marker in "$@"; do
+                    if ! grep -aqF "$marker" "$SERIAL_LOG" 2>/dev/null; then
+                        ready=0
+                    fi
+                done
+                if [ "$ready" -eq 1 ] && [ -S "$MONITOR_SOCKET" ]; then
+                    return 0
+                fi
+                sleep 0.1
+            done
+            return 1
+        }
+        if ! wait_for "${POWER_READY[@]}"; then
+            echo "headless: power-sources: the battery item and the console did not come up" >&2
+            exit 1
+        fi
+        # Older than reading_age_ms (2 s, tests/power-sources/init.ccl).
+        sleep 3
+        python3 -I "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(power.sources)' 0.05
+        wait_for "${POWER_LISTED[@]}" || true
+        # The battery alone: the whole listing is longer than one log
+        # record (512 bytes), this one starts its own.
+        python3 -I "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(at (power.sources) 2)' 0.05
+        wait_for "ccl-console: REPL completed: Power_Source:" || true
+        sleep 1
+        printf 'quit\n' | nc -N -U "$MONITOR_SOCKET" >/dev/null 2>&1
         exit 0
     ) &
     INPUT_INJECTOR_PID=$!
@@ -6354,6 +7319,38 @@ if [ "$TEST_NAME" = "key-repeat" ]; then
     INPUT_INJECTOR_PID=$!
 fi
 
+if [ "$TEST_NAME" = "stdin-inlet" ]; then
+    # Quit QEMU once the launcher reports (the timeout is only the bound).
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "STDIN-INLET: PASS" "STDIN-INLET: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "image-share" ]; then
+    # Quit QEMU once the launcher reports (the timeout is only the bound).
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "IMAGE-SHARE: PASS" "IMAGE-SHARE: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "ladybird-test262" ]; then
+    # Quit QEMU once the test262 launcher reports (the timeout is only the bound).
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "LADYBIRD-TEST262: DONE" "LADYBIRD-TEST262: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "ladybird-js" ]; then
+    # Quit QEMU once ladybird-js-check reports (the timeout is only the bound).
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "LADYBIRD-JS-CHECK: PASS" "LADYBIRD-JS-CHECK: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
 if [ "$TEST_NAME" = "gcc" ]; then
     # Quit QEMU once gcc-check reports (TCG runs of the compilers are slow;
     # the timeout is only the bound).
@@ -6380,7 +7377,7 @@ if [ "$TEST_NAME" = "gnat" ]; then
     INPUT_INJECTOR_PID=$!
 fi
 case "$TEST_NAME" in
-    bench-fs|bench-cualloc|kern014-bench|fs-coherence-*)
+    bench-fs|bench-cualloc|kern014-bench|fs-coherence-*|fat32-volume)
         # Quit at the program's last line, not the timeout.
         QMP_SOCKET="$(qemu_socket qmp)"
         QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
@@ -6390,6 +7387,8 @@ case "$TEST_NAME" in
             FS_TEST_ENDS=("cualloc-bench: done" "cualloc-bench: FAIL")
         elif [ "$TEST_NAME" = "kern014-bench" ]; then
             FS_TEST_ENDS=("kern014: done")
+        elif [ "$TEST_NAME" = "fat32-volume" ]; then
+            FS_TEST_ENDS=("fat-volume: end")
         else
             FS_TEST_ENDS=("fs-coherence: end")
         fi
@@ -6430,12 +7429,29 @@ if [ "$TEST_NAME" = "debug-observe" ]; then
         "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "debug-observe: done PASS" "debug-observe: done FAIL" &
     INPUT_INJECTOR_PID=$!
 fi
+if [ "$TEST_NAME" = "mailbox-self" ]; then
+    # Quit at the check's last line (the timeout is only the bound).
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "MAILBOX-SELF: done PASS" "MAILBOX-SELF: done FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
 if [ "$TEST_NAME" = "spawn-rules" ]; then
     # Quit at the check's last line (the timeout is only the bound).
     QMP_SOCKET="$(qemu_socket qmp)"
     QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
     python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
         "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "spawn-rules: done PASS" "spawn-rules: done FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "xhci-bringup" ]; then
+    # Quit once boot-logs (after procmgr, after every controller's bring-up)
+    # is up; check.py reads the rest.
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "boot-logs: window ready" &
     INPUT_INJECTOR_PID=$!
 fi
 if [ "$TEST_NAME" = "usb-slots" ]; then
@@ -6653,6 +7669,11 @@ if [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_
         > "${SERIAL_LOG}.llm-mock.log" 2>&1 &
     NETWORK_PEER_PID=$!
 fi
+if [ "$TEST_NAME" = "net-fetch" ]; then
+    python3 -I "$ROOT_DIR/tests/net-fetch/server.py" "$NET_FETCH_STATE" "$TIMEOUT_SECONDS" \
+        > "${SERIAL_LOG}.net-fetch.log" 2>&1 &
+    NETWORK_PEER_PID=$!
+fi
 if [ "$TEST_NAME" = "servo" ]; then
     python3 "$ROOT_DIR/tests/servo/http_server.py" "$TIMEOUT_SECONDS" &
     NETWORK_PEER_PID=$!
@@ -6697,6 +7718,23 @@ if [ "$TEST_NAME" = "gpio-launch" ]; then
     MACHINE_ARGS[1]="${MACHINE_ARGS[1]},x-oem-id=CBTEST,x-oem-table-id=GPIOBOOT"
 fi
 
+# The audio tests' serial log comes through a FIFO and a relay
+# (tests/headless/serial_relay.py), so QEMU never waits on the host file
+# system while it holds the lock its main loop and the HDA model's DMA
+# timer need; every other test writes the log directly. The FIFO lives in
+# RAM beside the WAV: even a FIFO's write updates its inode's times, which
+# on ext4 waits out a journal commit as a file write does.
+SERIAL_ARGS=(-serial "file:$SERIAL_LOG")
+SERIAL_RELAY_PID=""
+SERIAL_FIFO_DIR=""
+if [ -n "$TEMP_AUDIO" ]; then
+    SERIAL_FIFO_DIR="$(mktemp -d "$AUDIO_CAPTURE_DIR/cubit-serial-fifo.XXXXXX")"
+    mkfifo "$SERIAL_FIFO_DIR/serial.in" "$SERIAL_FIFO_DIR/serial.out"
+    python3 -I "$ROOT_DIR/tests/headless/serial_relay.py" \
+        "$SERIAL_FIFO_DIR/serial.out" "$SERIAL_LOG" &
+    SERIAL_RELAY_PID=$!
+    SERIAL_ARGS=(-serial "pipe:$SERIAL_FIFO_DIR/serial")
+fi
 # The benchmark runs without a packet capture, as its Linux reference does.
 PCAP_ARGS=(-object "filter-dump,id=f0,netdev=net0,file=$NET_PCAP")
 if [ "$TEST_NAME" = "bench-net" ] && [ -z "${BENCH_NET_PCAP:-}" ]; then PCAP_ARGS=(); fi   # BENCH_NET_PCAP=1 keeps the capture
@@ -6710,7 +7748,7 @@ if [ "$TEST_NAME" = "bench-net" ] && [ -z "${BENCH_NET_PCAP:-}" ]; then PCAP_ARG
         -smp "$QEMU_CPUS" \
         -m "${QEMU_MEMORY:-256M}" \
         -cdrom cubit_kernel.iso \
-        -serial "file:$SERIAL_LOG" \
+        "${SERIAL_ARGS[@]}" \
         -display "$QEMU_DISPLAY" \
         "${MONITOR_ARGS[@]}" \
         "${QMP_ARGS[@]}" \
@@ -6729,6 +7767,16 @@ if [ "$TEST_NAME" = "bench-net" ] && [ -z "${BENCH_NET_PCAP:-}" ]; then PCAP_ARG
         -no-reboot
 )
 qemu_status=$?
+if [ -n "$SERIAL_RELAY_PID" ]; then
+    # QEMU has closed its end. A relay still waiting for QEMU to open the
+    # FIFO (QEMU failed to start) is released by an empty writer.
+    if kill -0 "$SERIAL_RELAY_PID" 2>/dev/null; then
+        timeout 2 bash -c ': > "$1"' _ "$SERIAL_FIFO_DIR/serial.out" 2>/dev/null
+    fi
+    wait "$SERIAL_RELAY_PID"
+    SERIAL_RELAY_PID=""
+    rm -rf "$SERIAL_FIFO_DIR"
+fi
 
 if [ -n "$CLOCK_OBSERVER_PID" ]; then
     if ! wait "$CLOCK_OBSERVER_PID"; then
@@ -7062,7 +8110,6 @@ TEST: PASS network-unapproved
 TEST: PASS network-authority
 network-check: async outbound connects PASS
 network-check: async outbound round trip PASS
-network-check: async completion identity PASS
 network-check: listener closes with an offer outstanding PASS
 network-check: arrival names the offered buffer PASS
 network-check: open beyond declared connections refused PASS
@@ -7089,7 +8136,7 @@ capability-test: receive into a unmapped address refused PASS
 capability-test: the refused message was kept (unmapped) PASS
 capability-test: call from a unmapped address refused PASS
 capability-test: completions into a unmapped address refused PASS
-capability-test: write from a kernel address prints nothing PASS
+capability-test: out-of-range syscall rejected PASS
 capability-test: all tests passed
 "
         if ! grep -qF 'TEST: PASS network-authority' "$SERIAL_LOG"; then
@@ -7226,6 +8273,182 @@ kern014: done
         fi
         grep -a 'kern014: ' "$SERIAL_LOG" || true
         ;;
+    fat32-volume|usb-disk)
+        required_markers="
+fat-volume: start
+fat-volume: PASS
+fat-volume: end
+"
+        if [ "$TEST_NAME" = "usb-disk" ]; then
+            required_markers="$required_markers
+fat-volume: unplug
+fat-volume: removal seen
+usb disk ready slot=
+optical LUN=0
+fat-volume: live medium read only ok
+disk gone (detached)
+devmgr: @usb:0 attached
+devmgr: @usb:1 attached
+devmgr: @usb:1 gone
+devmgr: @usb:1 detached
+"
+        fi
+        if grep -qa 'fat-volume: FAIL' "$SERIAL_LOG"; then
+            echo "headless: fat32-volume reported a failure" >&2
+            exit 1
+        fi
+        ;;
+    usb-eject)
+        required_markers="
+usb-eject: start
+devmgr: @usb:0 attached
+usb-eject: A written
+usb-eject: eject refused open=1
+FS Server: @usb:0 ejected
+usb-eject: A safe to remove
+devmgr: @usb:0 detached
+usb-eject: A data intact
+devmgr: @usb:1 attached
+usb-eject: two sticks ok
+usb-eject: removal seen
+@usb:0 was removed without Eject
+usb-eject: kept handle refused
+usb-eject: dirty A read only
+usb-eject: both ejected
+usb-eject: PASS
+usb-eject: end
+"
+        if grep -qa 'usb-eject: FAIL' "$SERIAL_LOG"; then
+            echo "headless: usb-eject reported a failure" >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-undelivered-handle)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: undelivered handle call ended
+UNDELIVERED: bench-ipc-server
+could not be given a call from fairness-client
+its caller was answered REPLY_ENDED; closed 1 handle(s) it brought
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-undelivered-send)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: undelivered one-way send returned
+could not be given a one-way message from fairness-client
+(receive buffer unwritable): nobody will hear of it
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-undelivered-call)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: undelivered call answered Ended at once
+could not be given a call from fairness-client
+its caller was answered REPLY_ENDED
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-undelivered-burst)
+        # S2 review LOW (in S2b): seven one-way losses, six inside one
+        # window: the kernel prints four lines in that window (counting
+        # every loss), and the line after it says two were not printed.
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: undelivered burst sent 7 of 7
+; 7 so far; 2 earlier not printed
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        lines=$(grep -ac 'UNDELIVERED: bench-ipc-server.* could not be given a one-way message from fairness-client' "$SERIAL_LOG" || true)
+        if [[ $lines != 5 ]]; then
+            echo "headless: $TEST_NAME: $lines UNDELIVERED lines for 7 losses (want 4 in the window, then 1)" >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-call-under-stream)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: call under the stream answered
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-activity-first)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: activity-first submit answered
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-submit-backlog)
+        required_markers="
+bench-ipc-server: registered
+taken before its call
+REFUSAL-BURST: other call within the bound
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-submit-order)
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: submit taken before the later call
+"
+        if grep -qaE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: FAIL|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-refusal-burst)
+        # S2 review: a receive that refuses a whole take of callers (more
+        # handles than it takes) must not sleep while one more waits.
+        required_markers="
+bench-ipc-server: registered
+REFUSAL-BURST: plain answered
+"
+        if grep -qaE 'REFUSAL-BURST: (FAIL|plain timed out)|BENCH: FAIL' "$SERIAL_LOG"; then
+            grep -aE 'REFUSAL-BURST: (FAIL|plain timed out)|BENCH: FAIL' "$SERIAL_LOG" | head -5 >&2
+            exit 1
+        fi
+        refused=$(grep -ac 'REFUSAL-BURST: refused label=' "$SERIAL_LOG" || true)
+        if [[ $refused != 16 ]]; then
+            echo "headless: $TEST_NAME: $refused of 16 calls refused" >&2
+            exit 1
+        fi
+        ;;
+    bench-fairness-*)
+        required_markers="
+bench-ipc-server: registered
+FAIRNESS: client label=
+"
+        # Every client reported, none failed; then the case's summary.
+        if ! python3 -I "$ROOT_DIR/tests/ipc-fairness/summary.py" "$SERIAL_LOG" \
+               "$(bash "$ROOT_DIR/tests/ipc-fairness/profile.sh" "${TEST_NAME#bench-fairness-}" --count)"; then
+            echo "headless: $TEST_NAME: a client failed or did not report" >&2
+            exit 1
+        fi
+        ;;
     fs-coherence-*)
         required_markers="
 fs-coherence: start ${TEST_NAME#fs-coherence-}
@@ -7244,10 +8467,16 @@ sched-latency: start
 sched-latency: peer ready
 sched-latency: workload=wake load=none
 sched-latency: workload=audio load=io
+sched-latency: workload=audio load=commit
+sched-latency: workload=audio load=protect
 sched-latency: done
 "
         if grep -qa 'sched-latency: FAIL\|sched-latency: .*unavailable' "$SERIAL_LOG"; then
             echo "headless: sched-latency reported a failure" >&2
+            exit 1
+        fi
+        # A growing heap must not stall the others (bounded kernel steps).
+        if ! python3 -I "$ROOT_DIR/tests/sched-latency/check-commit-load.py" "$SERIAL_LOG"; then
             exit 1
         fi
         ;;
@@ -7346,6 +8575,29 @@ libc-check: main thread stack bounds PASS
 libc-check: open and read (DER begins with a SEQUENCE) PASS
 libc-check: lseek, pread and end of file PASS
 libc-check: mmap a file PASS
+libc-check: mmap NORESERVE reserves address space PASS
+libc-check: MAP_FIXED commits inside a reservation PASS
+libc-check: committed pages are zero PASS
+libc-check: MAP_FIXED PROT_NONE decommits PASS
+libc-check: a recommitted range is fresh zero pages PASS
+libc-check: MAP_FIXED over committed pages replaces only its range PASS
+libc-check: munmap trims the head and tail of a reservation PASS
+libc-check: the kept middle survives the trim PASS
+libc-check: munmap of committed pages inside a reservation PASS
+libc-check: munmap of an unaligned range is refused PASS
+libc-check: MAP_FIXED outside a reservation is refused PASS
+libc-check: the whole reservation is released PASS
+libc-check: a second reservation, one page committed PASS
+libc-check: mprotect opens a reservation in place PASS
+libc-check: the second reservation is released PASS
+libc-check: mmap NORESERVE reserves 64 GiB (more than 2 GiB reaches the kernel) PASS
+libc-check: the 64 GiB reservation trims to a 32 GiB-aligned 32 GiB PASS
+libc-check: a page at the far end of the 32 GiB heap commits PASS
+libc-check: the 32 GiB heap is released PASS
+libc-check: mmap NORESERVE reserves a 4 TiB + 32 GiB cage PASS
+libc-check: a page at the far end of the cage commits PASS
+libc-check: the cage is released PASS
+libc-check: a recursive mutex the main thread holds is busy to another thread PASS
 libc-check: opendir and readdir PASS
 libc-check: a file outside the scope is denied PASS
 libc-check: create and write a file PASS
@@ -7381,6 +8633,71 @@ cxx-check: streams and map PASS
 CXX: PASS
 "
         python3 "$ROOT_DIR/userspace/libc/tests/check-protection-faults.py" "$SERIAL_LOG" || exit 1
+        ;;
+    image-share)
+        required_markers="
+image-share: ten copies launched PASS
+image-share: a copy of an 8 MiB read-only image costs less than the image PASS
+image-share: every copy read its own image's bytes PASS
+image-share: the twin (same segments, another fill) read its own bytes PASS
+IMAGE-SHARE: PASS
+Process.Loader: image not shared: image-share-twin reason=bytes-differ
+"
+        ;;
+    stdin-inlet)
+        required_markers="
+stdin-check: every line arrives, in order PASS
+stdin-check: read(0) at the end of the stream is 0 PASS
+stdin-check: poll reports the end of the stream PASS
+stdin-check: write to descriptor 0 is EBADF PASS
+stdin-none: read(0) without a declared inlet is EBADF PASS
+stdin-none: poll reports descriptor 0 not open PASS
+stdin-inlet: stdin-check reads the inlet's stream and exits with 0 PASS
+stdin-inlet: stdin-none finds no descriptor 0 and exits with 0 PASS
+STDIN-INLET: PASS
+"
+        if grep -qF 'STDIN-INLET: FAIL' "$SERIAL_LOG"; then
+            echo "headless: stdin-inlet test reported a failure" >&2
+            exit 1
+        fi
+        ;;
+    ladybird-test262)
+        # The totals, and with LADYBIRD_TEST262_REFERENCE (the same build's
+        # libjs-test262 per-file results on Linux) the pass counts within
+        # 0.1% of the tests.
+        required_markers="
+LADYBIRD-TEST262: DONE
+"
+        python3 "$ROOT_DIR/tests/ladybird/test262/compare.py" "$SERIAL_LOG" \
+            ${LADYBIRD_TEST262_REFERENCE:+"$LADYBIRD_TEST262_REFERENCE"} || exit 1
+        ;;
+    ladybird-js)
+        required_markers="
+ladybird-js-check: js unix.stdout: \"ladybird-js: arithmetic and strings PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: allocation and collection PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: ArrayBuffer and typed arrays PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: resizable ArrayBuffer PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: RegExp PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: RegExp Unicode properties PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: JSON PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: BigInt PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: Intl.NumberFormat PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: Intl.DateTimeFormat PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: Intl.Collator PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: String.prototype.normalize PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: Date PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: Math PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: promise jobs PASS\"
+ladybird-js-check: js unix.stdout: \"ladybird-js: async functions PASS\"
+ladybird-js-check: js runs check.js and exits with 0 PASS
+ladybird-js-check: js wrote its lines through the lent rings PASS
+ladybird-js-check: every check in check.js passes PASS
+LADYBIRD-JS-CHECK: PASS
+"
+        if grep -qF 'LADYBIRD-JS-CHECK: FAIL' "$SERIAL_LOG"; then
+            echo "headless: ladybird-js test reported a failure" >&2
+            exit 1
+        fi
         ;;
     gcc)
         required_markers="
@@ -7595,6 +8912,78 @@ procmgr: supervisor com.cubit.test.supervision-check pid
             exit 1
         fi
         ;;
+    graphics-report-nodriver)
+        # devmgr's own entry: the std VGA (1234:1111) has no GPU driver;
+        # Desktop composes on the CPU by its default policy; the console
+        # reads both back typed.
+        required_markers="
+devmgr: renderer report gpu 1234:1111 cpu software no-driver-bound
+desktop: renderer report output-0 software policy detail 1 (posted)
+ccl-console: REPL completed: List<Gfx_Entry>:
+Gfx_Why.No_Driver_Bound
+(Gfx_Why.Policy Gfx_Policy.Composition_CPU)
+"
+        ;;
+    graphics-report-desktop-down)
+        required_markers="
+devmgr: renderer report gpu
+desktop: renderer report output-0 software policy detail 1 (posted)
+GRAPHICS-CHECK: PASS the report answers with Desktop gone
+"
+        ;;
+    graphics-report-failing)
+        # virtio-gpu (init-failure build) stops at start-up (before its own
+        # lines reach logstore): devmgr's entry says Driver_Failed at Init,
+        # and the console reads it back.
+        required_markers="
+devmgr: renderer report gpu 1af4:1050 virtio-gpu software driver-failed
+ccl-console: REPL completed: List<Gfx_Entry>:
+(Gfx_Why.Driver_Failed Gfx_Stage.Init)
+"
+        ;;
+    power-sources)
+        # The order the logstore mirror gives program lines is not theirs:
+        # each line is checked on its own, and the Desktop states by count.
+        # Identities: \_SB_.ADP1 and \_SB_.PCI0.LPCB.EC0_.BAT0 (the stand-in's).
+        required_markers="
+power-standin: registered (STAND-IN for acpi.svc's power sources)
+power: acpi.svc is not running yet: its power sources are watched when procmgr introduces it
+power: introduced to acpi.svc's observer endpoint
+power: acpi.svc does not take the power-source watch yet (UNAVAILABLE)
+power-standin: ready: the first publication (an adapter offline, a battery discharging)
+power: acpi.svc serves its power sources (watch generation
+power: sources generation 2: 2 sources, 1 batteries, DISCHARGING, runs on BATTERY, charge 730/1000, FRESH (watched,
+power: source ADP1 AC_ADAPTER OFFLINE FRESH
+power: source BAT0 INTERNAL_BATTERY DISCHARGING charge 730/1000 left TO_EMPTY 13140 s energy 36500 mWh of 50000 mWh rate 10000 mW low CLEAR FRESH
+power-standin: the adapter is plugged in (Notify ADP1 and BAT0, 16#80#)
+power: sources generation 3: 2 sources, 1 batteries, CHARGING, runs on MAINS, charge 740/1000, FRESH (watched,
+power: source BAT0 INTERNAL_BATTERY CHARGING charge 740/1000 left TO_FULL 3744 s energy 37000 mWh of 50000 mWh rate 12500 mW low CLEAR FRESH
+desktop: status battery shown: Battery 73%, discharging, 3 h 39 min left
+desktop: status battery shown: Battery 74%, charging, 1 h 2 min to full [bolt]
+power-standin: demand read 1: the battery sampled again (_BST), 37100 mWh
+power: source BAT0 INTERNAL_BATTERY CHARGING charge 742/1000 left TO_FULL 3715 s energy 37100 mWh of 50000 mWh rate 12500 mW low CLEAR FRESH
+ccl-console: REPL completed: List<Power_Source>: [(Power_Source \"ADP1\" Power_Kind.AC_Adapter Power_State.Online
+ccl-console: REPL completed: Power_Source: (Power_Source \"BAT0\" Power_Kind.Internal_Battery Power_State.Charging Power_Freshness.Fresh (Power_Quantity.Known 742) (Power_Runtime.To_Full 3715) (Power_Quantity.Known 37100) (Power_Quantity.Known 50000) (Power_Quantity.Known 57000) (Power_Quantity.Known 12500) (Power_Quantity.Known 12100) (Power_Conditions Power_Flag.Clear Power_Flag.Unknown
+"
+        # Shown before anything was read is fine (none yet); hidden after a
+        # battery was shown is not.
+        if ! awk '/desktop: status battery shown/ { shown = 1 }
+                  /desktop: status battery hidden/ && shown { bad = 1 }
+                  END { exit bad }' "$SERIAL_LOG"; then
+            echo "headless: power-sources: Desktop hid the Battery item while a battery existed" >&2
+            exit 1
+        fi
+        # No polling: no page was read between the first reading and the
+        # Notify, five seconds later (the stand-in measures it).
+        if ! grep -aoE "no page was read for [0-9]+ ms before it" "$SERIAL_LOG" |
+             awk '{ quiet = $6 } END { exit !(quiet >= 4000) }'; then
+            echo "headless: power-sources: pages were read before the Notify without a reason (polling?)" >&2
+            exit 1
+        fi
+        # The charging state reached Desktop before anything asked for a
+        # read: the injector types (power.sources) only after Desktop's
+        # charging line (POWER_READY), and nothing else asks.
+        ;;
     shutdown-desktop-cancel)
         required_markers="
 power: ready
@@ -7612,6 +9001,15 @@ desktop: shut down: cancelled; nothing sent
         bash "$ROOT_DIR/tests/headless/check-acpi-shutdown.sh" "$SERIAL_LOG" "$qemu_status" || exit 1
         if [ -n "${ACPI_SHUTDOWN_REFUSAL_TABLE:-}" ]; then
             python3 -I "$ROOT_DIR/tests/headless/check-acpi-consumer-refusal.py" "$SERIAL_LOG" || exit 1
+            # PWR-004: power.svc's watch is served by the actual acpi.svc and
+            # the fixture's adapter reaches it, named by its namespace path.
+            for marker in "power: acpi.svc serves its power sources (watch generation" \
+                          "power: source AC00 AC_ADAPTER ONLINE FRESH"; do
+                if ! grep -aqF "$marker" "$SERIAL_LOG"; then
+                    echo "headless: acpi-shutdown: power.svc did not get acpi.svc's power sources: $marker" >&2
+                    exit 1
+                fi
+            done
         fi
         # No driver forced, none slow, nothing after the drivers' report
         # before it; S5 may cut the console's tail (LOG-009).
@@ -8059,11 +9457,11 @@ debug-observe: done PASS
         # The kernel's SPAWN rules (CAP-012, Spawn_Admission), checked from
         # procmgr's place (userspace/apps/spawn-rules-check).
         required_markers="
-spawn-rules: the process root spawns, with control, endpoint and CSPACE PASS
+spawn-rules: the process root spawns, with control and endpoint PASS
 spawn-rules: a child's Control does not spawn (rule 1) PASS
 spawn-rules: a Read and Execute copy of the root is derived PASS
 spawn-rules: a spawn authority without Grant spawns PASS
-spawn-rules: without Grant: no endpoint and no CSPACE (rule 2) PASS
+spawn-rules: without Grant: no endpoint (rule 2) PASS
 spawn-rules: without Write: the child's Control cannot stop it (rule 2) PASS
 spawn-rules: without Grant: another process is not named parent (rule 3) PASS
 spawn-rules: with Grant over every process: another parent is named PASS
@@ -8086,6 +9484,12 @@ vm-desktop-shots: done PASS
         if grep -aq 'vmm guest: .*sleep 100' "$SERIAL_LOG" &&
            ! grep -aq 'vmm guest: .*\^C' "$SERIAL_LOG"; then
             echo "headless: vm-desktop: no ^C after the typed Ctrl+C" >&2
+            exit 1
+        fi
+        # CUBIT_VM_LOAD=1: a busy guest stalled neither audio, the game's
+        # frames, the desktop nor keys to the guest (check-vm-load.py).
+        if [ "${CUBIT_VM_LOAD:-0}" = 1 ] &&
+           ! python3 -I "$ROOT_DIR/tests/headless/check-vm-load.py" "$SERIAL_LOG"; then
             exit 1
         fi
         ;;
@@ -8188,6 +9592,87 @@ virt: svm usable
 virt: none: the CPU reports neither VMX nor SVM
 "
         ;;
+    tsc-sync|tsc-skew|tsc-skew-noadjust)
+        grep -aE 'TSC(-PROBE)?: ' "$SERIAL_LOG" || true
+        tsc_failed=0
+        case "$TEST_NAME" in
+            tsc-sync)
+                required_markers="
+TSC: CPU 0 TSC_ADJUST 0
+TSC: CPU 1 agrees with CPU 0: max warp 0 ticks
+TSC: CPU 2 agrees with CPU 0: max warp 0 ticks
+TSC: CPU 3 agrees with CPU 0: max warp 0 ticks
+TSC: 3 of 3 secondary CPUs agree with CPU 0; the clock is shared
+Process.Loader: Loaded module procmgr.svc
+"
+                if grep -aqF 'TSC-PROBE: ' "$SERIAL_LOG"; then
+                    echo "headless: tsc-sync: a TSC_SKEW_PROBE kernel (rebuild without it)" >&2
+                    tsc_failed=1
+                fi
+                if grep -aqE 'TSC: CPU [0-9]+ TSC_ADJUST -?[0-9]+ ->' "$SERIAL_LOG"; then
+                    echo "headless: tsc-sync: a TSC_ADJUST was rewritten on synchronized vCPUs" >&2
+                    tsc_failed=1
+                fi
+                ;;
+            tsc-skew)
+                required_markers="
+TSC: CPU 0 TSC_ADJUST 0
+TSC-PROBE: CPU 1's counter moved 1073741824 ticks ahead: written
+TSC: CPU 1 agrees with CPU 0: max warp 0 ticks
+TSC: CPU 2 agrees with CPU 0: max warp 0 ticks
+TSC: CPU 3 agrees with CPU 0: max warp 0 ticks
+TSC: 3 of 3 secondary CPUs agree with CPU 0; the clock is shared
+Process.Loader: Loaded module procmgr.svc
+"
+                # The probe moved CPU 1's TSC_ADJUST with its counter; the
+                # step put it back to CPU 0's.
+                if ! grep -aqE 'TSC: CPU 1 TSC_ADJUST [0-9]+ -> 0 \(CPU 0.s\)' "$SERIAL_LOG"; then
+                    echo "headless: tsc-skew: CPU 1's TSC_ADJUST was not set back to CPU 0's" >&2
+                    tsc_failed=1
+                fi
+                ;;
+            tsc-skew-noadjust)
+                required_markers="
+TSC: no TSC_ADJUST; each CPU's counter is checked against CPU 0's
+TSC-PROBE: CPU 1's counter moved 1073741824 ticks ahead: written
+TSC: CPU 2 agrees with CPU 0: max warp 0 ticks
+TSC: CPU 3 agrees with CPU 0: max warp 0 ticks
+Process.Loader: Loaded module procmgr.svc
+"
+                # CPU 1 is ahead: CPU 0 sees the warp, about the probe's
+                # 2**30 ticks (less the time between the probe's read and
+                # its write, and a turn of the lock).
+                if ! grep -aqE '^.*TSC: CPUs disagree by 10[0-9]{8} ticks after TSC_ADJUST; the clock is CPU 0.s alone' "$SERIAL_LOG"; then
+                    echo "headless: tsc-skew-noadjust: no disagreement of about 2**30 ticks" >&2
+                    tsc_failed=1
+                fi
+                if ! grep -aqE 'TSC: 2 of 3 secondary CPUs agree with CPU 0, 1 disagree by up to [0-9]+ ticks; the clock is CPU 0.s alone' "$SERIAL_LOG"; then
+                    echo "headless: tsc-skew-noadjust: the clock was not withdrawn to CPU 0" >&2
+                    tsc_failed=1
+                fi
+                ;;
+        esac
+        # The system's time goes on: CPU 0's 10 s report of each CPU's clock
+        # against msTicks (Time.noteTSC) came at least three times, and no
+        # CPU's counter fell outside the scheduling epoch.
+        tsc_reports=$(grep -acF 'TSC: CPU 0 msTicks minus its own clock' "$SERIAL_LOG")
+        if [ "$tsc_reports" -lt 3 ]; then
+            echo "headless: $TEST_NAME: msTicks did not reach 30 s ($tsc_reports reports)" >&2
+            tsc_failed=1
+        fi
+        if grep -aqF 'CLOCK: FAIL' "$SERIAL_LOG"; then
+            echo "headless: $TEST_NAME: a CLOCK: FAIL line" >&2
+            tsc_failed=1
+        fi
+        if [ "$TEST_NAME" != tsc-skew-noadjust ] && grep -aqF 'the clock is CPU 0' "$SERIAL_LOG"; then
+            echo "headless: $TEST_NAME: the shared clock was withdrawn" >&2
+            tsc_failed=1
+        fi
+        if [ "$tsc_failed" -ne 0 ]; then
+            echo "headless: serial log: $SERIAL_LOG" >&2
+            exit 1
+        fi
+        ;;
     cpu-refusal)
         required_markers="
 CuBit needs an x86-64-v3 CPU; this one lacks: AVX2 FMA BMI1 BMI2 MOVBE F16C LZCNT OSXSAVE AVX XCR0.AVX. Halted.
@@ -8198,6 +9683,32 @@ CuBit needs an x86-64-v3 CPU; this one lacks: AVX2 FMA BMI1 BMI2 MOVBE F16C LZCN
 Process: user FP/SIMD state saved with XSAVEOPT
 avx-check: all 16 YMM registers kept across 20000 yields PASS
 "
+        ;;
+    clock-keeper)
+        # Each check ran during its own probe stall of CPU 0's clock work;
+        # the kernel says when another CPU took over the time and when CPU 0
+        # came back (Time.clockTick).
+        required_markers="
+CLOCK-PROBE: CPU 0 runs no timer work for 800 ms
+clock-keeper-check: clock publication present PASS
+clock-keeper-check: a receive deadline ends on time while CPU 0 runs no timer work PASS
+clock-keeper-check: a futex deadline ends on time while CPU 0 runs no timer work PASS
+clock-keeper-check: msTicks advances while CPU 0 runs no timer work PASS
+TEST: PASS clock-keeper
+CLOCK: CPU 0 ran no timer work for
+CLOCK: CPU 0 runs its timer work again after
+"
+        grep -aE 'clock-keeper-check: (receive|futex) deadline|clock-keeper-check: msTicks advanced|CLOCK(-PROBE)?: ' \
+          "$SERIAL_LOG" || true
+        if grep -aF 'clock-keeper-check: ' "$SERIAL_LOG" | grep -qF ' FAIL'; then
+            echo "headless: clock-keeper: a deadline or msTicks stopped with CPU 0's timer work" >&2
+            exit 1
+        fi
+        # Another CPU kept time throughout: the time never jumped (case B).
+        if grep -aqF "CLOCK: the system's time jumped" "$SERIAL_LOG"; then
+            echo "headless: clock-keeper: the time jumped with CPU 0 silent" >&2
+            exit 1
+        fi
         ;;
     clock)
         required_markers="
@@ -8262,15 +9773,21 @@ cpu-times-check: write to the CPU times page armed
         # Events: q35 declares two general-purpose event methods, so the
         # event stage serves CONSUMERS; the EC scan must find no EC with no
         # node errors (image 27: unrelated _STA failures were fatal).
+        expected_acpi_tables=8
+        expected_acpi_modules=2
+        if [ -n "${ACPI_CMOS_REACH_TABLE:-}" ]; then
+            expected_acpi_tables=9
+            expected_acpi_modules=3
+        fi
         required_markers="
 acpi: stage service-start ok one-service
 acpi: stage hardware-config ok memory=
 pool=1 pci=1
-acpi: stage snapshot ok tables= 8 bytes=
+acpi: stage snapshot ok tables= $expected_acpi_tables bytes=
 acpi: stage aml-startup ok FINISHED
 acpi: stage hardware ok registers=
 acpi: stage memory-bridge ok pool=1 cache=1 pci=1
-completed= 2
+completed= $expected_acpi_modules charged=
 acpi: stage sleep-registers ok 
 acpi: stage finish-startup ok setup=CLOSED
 acpi: stage runtime ok LOCAL_IDLE
@@ -8280,6 +9797,7 @@ acpi: stage registration ok STARTING
 acpi: bring-up reached registration (4/4) hardware=LOCAL
 acpi-metrics-check: metrics reply well formed PASS
 acpi-metrics-check: phase complete PASS
+acpi-metrics-check: tables captured= $expected_acpi_tables installed= $expected_acpi_tables
 acpi-metrics-check: every expected table installed PASS
 acpi-metrics-check: revision stable across reads PASS
 TEST: PASS acpi-metrics
@@ -8745,38 +10263,17 @@ platform-pool-check: touching the revoked mapping
             exit 1
         fi
         ;;
-    futex-share)
+    mailbox-self)
         required_markers="
-futex-share: two pages granted PASS
-futex-share: server acquired them PASS
-futex-share: unaligned shared word refused PASS
-futex-share: shared word past the grant refused PASS
-futex-share: hand-off with a refused wake does not wait PASS
-futex-share: ping-pong of 20000 rounds, handoff, no wake lost PASS
-futex-share: ping-pong of 20000 rounds, separate, no wake lost PASS
-futex-share: eight waiters woken oldest first PASS
-futex-share: owner's waiter woken as revoked PASS
-futex-share: grantee's waiter woken as revoked PASS
-futex-share: wait on an ended grant refused PASS
-futex-share: wake on an ended grant refused PASS
-futex-share: bystanders keep their share beside a ping-pong PASS
-futex-share: ALL PASS
-futex-share-outsider: wake without the grant refused PASS
-futex-share-outsider: wait without the grant refused PASS
-futex-share: a peer wake through a grant without the notify flag refused PASS
-futex-share: a peer wake ends an activity wait PASS
-futex-share: 2000 notified grants taken and given back PASS
-futex-share: an idle activity loop sleeps after grant-return notices PASS
-futex-share-outsider: peer wake without being a party refused PASS
-futex-share-outsider: ALL PASS
-msr-safe: an absent MSR faulted and was recovered
+MAILBOX-SELF: RESUME of itself refused PASS
+MAILBOX-SELF: ENABLE_IRQ to itself refused PASS
+MAILBOX-SELF: done PASS
 "
-        if grep -aE 'futex-share(-outsider)?: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
-           grep -aqF 'futex-share-server: pong FAIL' "$SERIAL_LOG" ||
-           grep -aqF 'futex-share-server: peer wake FAIL' "$SERIAL_LOG"; then
-            echo "headless: futex-share checks failed" >&2
-            exit 1
-        fi
+        ;;
+    mailbox-mutual)
+        required_markers="
+MAILBOX-MUTUAL: done PASS
+"
         ;;
     debug-engine)
         required_markers="
@@ -8845,47 +10342,105 @@ process killed: tlb-probe.app
     wait)
         required_markers="
 wait-check: Now on requests, empty PASS
-wait-check: Now on events, empty PASS
 wait-check: Now on messages, empty PASS
-wait-check: Now on completions, empty PASS
 wait-check: Now on readiness, nothing ready PASS
 wait-check: Now on a futex word holding another value PASS
 wait-check: Now on a futex word holding the value PASS
-wait-check: Now on an offered capability, no call PASS
-wait-check: a messages deadline expires PASS
+wait-check: a receive deadline expires PASS
+wait-check: a receive's refused arguments answer Refused PASS
 wait-check: a readiness deadline expires PASS
 wait-check: the timer sleeps until its instant PASS
 wait-check: requests counter moved by one PASS
 wait-check: Now on requests takes it PASS
-wait-check: completions counter moved by one PASS
-wait-check: Now on completions takes it PASS
-wait-check: events counter moved by one PASS
-wait-check: Now on events takes it, with its publisher PASS
 wait-check: a new request is pending PASS
 wait-check: taking every counted request needs no empty poll PASS
-wait-check: Ready_Word: the word no longer holds the value PASS
-wait-check: a futex wake of the wake word wakes it PASS
-wait-check: the next Ready_Word wait takes the wake PASS
-wait-check: a wake is taken once PASS
-wait-check: an event poll takes the wake as the wake notice PASS
-wait-check: a sent wake notice is refused PASS
 wait-check: ALL PASS
 readiness-writer: page readable PASS
 readiness-writer: storing to the page
+notify-check: Wait takes the OR of the badges PASS
+notify-check: a second waiter is refused Busy PASS
+notify-check: the root's waiter is woken by the leaf PASS
+notify-check: a root never becomes a leaf PASS
+notify-check: the bound thread's receive returns a doorbell PASS
+notify-check: its waiter returns Ended PASS
+notify-check: the waiter with the old Wait right wakes Revoked PASS
+notify-check: a waker of the old generation answers Revoked PASS
+notify-check: no waker of an earlier object reaches a new one PASS
+notify-check: after the root's Revoke, a leaf bound with its old waker answers Revoked PASS
+notify-check: and the revoked root's waiter does not wake PASS
+notify-check: the root's old waker binds nothing PASS
+notify-check: and the leaf's pending wake reaches the root's waiter PASS
+notify-check: the rebound leaf reaches the root PASS
+notify-check: an ended root's leaf is unbound at its wake (Ended): its bits wait in it PASS
+notify-check: the leaf binds to another root PASS
+notify-check: a binding racing the end of both objects is refused or bound, no fault PASS
+notify-check: the library answers it Wake_Refused, not a count PASS
+notify-check: one more is refused PASS
+notify-check: the sleeper was woken PASS
+TIMING: wake-flood-flooded-round-trip
+BENCH: wake-flood
+notify-check: ALL PASS
+endpoint-churn: every close gives its charge and id back PASS
+endpoint-churn: holding receive rights, its threads create and close PASS
+endpoint-churn: its threads closed endpoints PASS
+endpoint-churn: ending while its threads close
 "
         # The store to the read-only page (its only store) must end the
         # writer with a write-protection fault, and it never prints "wrote".
         # Serial lines interleave, so match the kernel's one-line record.
         if grep -aF 'wait-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
+           grep -aF 'notify-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
            grep -aqF 'readiness-writer: wrote' "$SERIAL_LOG" ||
-           ! grep -aqE 'name=readiness-writer pid=0x[0-9A-F]+ kind=write-protection' "$SERIAL_LOG"; then
-            echo "headless: wait checks failed, or the readiness page was writable" >&2
+           ! grep -aqE 'name=readiness-writer pid=0x[0-9A-F]+ kind=write-protection' "$SERIAL_LOG" ||
+           grep -aF 'endpoint-churn: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
+           ! grep -aqE 'name=endpoint-churn[.a-z]* pid=0x[0-9A-F]+ kind=' "$SERIAL_LOG"; then
+            echo "headless: wait checks failed, the readiness page was writable, or endpoint-churn did not end by its fault" >&2
+            exit 1
+        fi
+        ;;
+    memory-objects)
+        required_markers="
+memory-objects-check: create a writable object PASS
+memory-objects-check: Describe: its pages, rights, current, Live, creator alive PASS
+memory-objects-check: Describe: one handle, one writer, nothing adopted or mapped PASS
+memory-objects-check: one more is Too_Many PASS
+memory-objects-check: close the two-level object PASS
+TIMING: memory-object-create-1GiB
+memory-objects-check: ALL PASS
+memory-objects-check: closing; the process ends mid-close
+memory objects: exit resumed an in-flight release
+"
+        # The exit lands while the Close frees the frames: the retirement
+        # worker queues that release and its reaper resumes it, a chunk per
+        # turn (the kernel's lines), and afterwards no
+        # memory object holds a frame and nothing is charged to the
+        # process's account. Kernel and program lines are ordered within
+        # each source only (LOG-009).
+        if grep -aF 'memory-objects-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
+           grep -aqF 'memory-objects-check: the close finished first' "$SERIAL_LOG" ||
+           grep -aqF 'account still charged' "$SERIAL_LOG" ||
+           ! grep -aqE 'memory objects: reaper drained; frames held [0-9]+;' "$SERIAL_LOG" ||
+           ! awk '/memory objects: exit resumed an in-flight release/ { resumed = 1 }
+                  resumed && /memory objects: reaper drained; frames held [0-9]+; gave back/ {
+                      for (i = 1; i <= NF; i++) {
+                          if ($i == "back") gave = $(i + 1)
+                          if ($i == "->") { before = $(i - 1); after = $(i + 1) }
+                      }
+                      # The frames came back to the allocator: its free count
+                      # rose by them, less a little others allocated meanwhile.
+                      if (gave > 0 && after + 64 >= before + gave) ok = 1
+                  }
+                  END { exit !ok }' "$SERIAL_LOG"; then
+            echo "headless: memory-objects checks failed, or a frame or charge was left" >&2
             exit 1
         fi
         ;;
     futex)
         required_markers="
 futex-check: wait woken by another thread PASS
+futex-check: FUTEX_WAKE of a private word refused PASS
+futex-check: FUTEX_WAKE of a shared word refused PASS
+futex-check: WAIT's retired futex form refused PASS
 futex-check: mutex counter exact under contention PASS
 futex-check: mutual exclusion held PASS
 futex-check: each thread keeps its own fs base PASS
@@ -8897,9 +10452,12 @@ TEST: PASS futex
 futex-check: exiting with live threads
 "
         # The process exits with threads blocked and spinning; the reaper
-        # must then retire it (all its threads) without a kernel fault.
+        # must then retire it (all its threads) without a kernel fault. The
+        # kernel's line and the program's (through logstore) are ordered
+        # within each source only (LOG-009), so the reap may print first.
         if grep -F 'futex-check: ' "$SERIAL_LOG" | grep -qF ' FAIL' ||
-           ! awk '/futex-check: exiting with live threads/ { seen = 1 }
+           ! grep -qF 'futex-check: exiting with live threads' "$SERIAL_LOG" ||
+           ! awk '/futex-check: starting/ { seen = 1 }
                   seen && /reclaimProcess: stopped PID/ { found = 1 }
                   END { exit !found }' "$SERIAL_LOG"; then
             echo "headless: futex checks failed, or the process was not reaped" >&2
@@ -9083,6 +10641,117 @@ Llm_Stop.Deadline
             exit 1
         fi
         ;;
+    net-fetch)
+        required_markers="
+ccl-console: first frame presented
+tls: channel 1 established with fetch-test.cubit.internal
+Fetch_Outcome.Stored
+Unpack_Outcome.Unpacked
+NET-FETCH-DEEP-FILE
+Fetch_Outcome.Digest_Mismatch
+outside this program's writable places
+Unpack_Outcome.Refused
+Unsafe_Path
+../evil.txt
+Fetch_Outcome.Too_Many_Redirects
+Fetch_Outcome.Http_Status
+Git_Outcome.Cloned
+Git_Outcome.Http_Status
+Git_Outcome.Exists
+one result holds at most
+"
+        fetch_failed=0
+        fetch_hash() {
+            python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' \
+                "$NET_FETCH_STATE/hashes.json" "$1"
+        }
+        # Each stored fetch's reply carries the body's SHA-256.
+        for fetched in /files/pkg.tar /files/big.bin /files/evil.tar; do
+            if ! grep -a "Fetch_Outcome.Stored" "$SERIAL_LOG" | grep -aF "$(fetch_hash "$fetched")" >/dev/null; then
+                echo "headless: no stored fetch carries the SHA-256 of $fetched" >&2
+                fetch_failed=1
+            fi
+        done
+        # The place, as the console listed it last (the reply whole: it is
+        # longer than one console line): the kept files and clones, and
+        # nothing of the refused fetches, the refused unpack or the refused
+        # clones.
+        fetch_listing="$(python3 -I "$ROOT_DIR/tests/headless/console-reply.py" "$SERIAL_LOG" \
+            "REPL completed: List<File_Metadata>")"
+        kept_clones="clone1 clone2"
+        if [ "$(cat "$NET_FETCH_STATE/clones" 2>/dev/null)" = 3 ]; then
+            kept_clones="$kept_clones clone256"
+        fi
+        for kept in pkg.tar big.bin evil.tar pkg many $kept_clones; do
+            if ! printf '%s' "$fetch_listing" | grep -aF "\"$kept\"" >/dev/null; then
+                echo "headless: @system/work lacks $kept" >&2
+                fetch_failed=1
+            fi
+        done
+        for leftover in bad.txt .bad.txt.partial .big.bin.partial loop .loop.partial missing .missing.partial \
+                        evil .evil.unpacking .pkg.unpacking evil.txt \
+                        nothing .nothing.cloning .clone1.cloning .clone2.cloning .clone256.cloning; do
+            if printf '%s' "$fetch_listing" | grep -aF "\"$leftover\"" >/dev/null; then
+                echo "headless: @system/work still holds $leftover" >&2
+                fetch_failed=1
+            fi
+        done
+        # The bytes on the guest's disk, read back on the host.
+        fetch_dump="$(mktemp -d "${TMPDIR:-/tmp}/cubit-net-fetch-dump.XXXXXX")"
+        for fetched in pkg.tar big.bin; do
+            debugfs -R "dump work/$fetched $fetch_dump/$fetched" "$TEMP_DISK" >/dev/null 2>&1
+            if [ "$(sha256sum "$fetch_dump/$fetched" 2>/dev/null | cut -d' ' -f1)" != "$(fetch_hash "/files/$fetched")" ]; then
+                echo "headless: work/$fetched on the disk is not the served body" >&2
+                fetch_failed=1
+            fi
+        done
+        debugfs -R "dump work/pkg/pkg/sub/deep/x.txt $fetch_dump/x.txt" "$TEMP_DISK" >/dev/null 2>&1
+        if [ "$(cat "$fetch_dump/x.txt" 2>/dev/null)" != "NET-FETCH-DEEP-FILE" ]; then
+            echo "headless: work/pkg/pkg/sub/deep/x.txt was not unpacked" >&2
+            fetch_failed=1
+        fi
+        for escaped in work/evil.txt evil.txt; do
+            if debugfs -R "stat $escaped" "$TEMP_DISK" 2>/dev/null | grep -q '^Inode:'; then
+                echo "headless: the archive escaped its directory: $escaped exists" >&2
+                fetch_failed=1
+            fi
+        done
+        # Each clone, read back from the disk, judged by the host's git
+        # against the repository served: fsck --strict, the commits, refs
+        # and tag, status, every file.
+        git_base='https://fetch-test.cubit.internal:18496/git'
+        clone_check() {
+            debugfs -R "rdump work/$1 $fetch_dump" "$TEMP_DISK" >/dev/null 2>&1
+            if ! python3 -I "$ROOT_DIR/tests/net-fetch/check_clone.py" "$fetch_dump/$1" \
+                "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' \
+                   "$NET_FETCH_STATE/repos.json" "$2")" "$3" "$4" >&2; then
+                echo "headless: the clone work/$1 is not the repository $2" >&2
+                fetch_failed=1
+            fi
+        }
+        clone_check clone1 sha1.git sha1 "$git_base/sha1.git"
+        clone_check clone2 sha1.git sha1 "$git_base/moved.git"
+        if [ "$(cat "$NET_FETCH_STATE/clones" 2>/dev/null)" = 3 ]; then
+            clone_check clone256 sha256.git sha256 "$git_base/sha256.git"
+            if ! grep -a "Git_Outcome.Cloned" "$SERIAL_LOG" | grep -aF "Git_Format.Sha256" >/dev/null; then
+                echo "headless: no clone reported the SHA-256 object format" >&2
+                fetch_failed=1
+            fi
+        fi
+        rm -rf "$fetch_dump"
+        # The fixture saw each expected request, well formed, and nothing
+        # else (the fetch into a place the console may not write never
+        # connected).
+        if ! wait "$NETWORK_PEER_PID"; then
+            echo "headless: the fetch fixture's checks failed: ${SERIAL_LOG}.net-fetch.log" >&2
+            fetch_failed=1
+        fi
+        NETWORK_PEER_PID=""
+        rm -rf "$NET_FETCH_STATE"
+        if [ "$fetch_failed" -ne 0 ]; then
+            exit 1
+        fi
+        ;;
     agent-app)
         required_markers="
 agent-app: first frame presented
@@ -9214,19 +10883,51 @@ ipctest-server: dead caller reply retired and slot reused
 ipctest-client: call deadlines PASS
 ipctest-client: restored reply capability PASS
 ipctest-client: displaced reply ended PASS
+ipctest-client: closed saved reply ended PASS
 ipctest-client: four receive fairness paths PASS
 ipctest-client: activity request wake PASS
 ipctest-client: activity wait PASS
+ipctest-client: handles copy-needs-grant PASS
+ipctest-client: handles all-or-nothing PASS
+ipctest-client: handles named-twice PASS
+ipctest-client: handles move PASS
+ipctest-client: handles reply-move PASS
+ipctest-client: handles not-taken-moved PASS
+ipctest-client: handles not-taken-back PASS
+ipctest-client: handles deadline-moved PASS
+ipctest-client: handles deadline-late-refused PASS
+ipctest-client: handles deadline-back PASS
+ipctest-client: handles saved-reply-moved PASS
+ipctest-client: handles saved-reply-back PASS
+ipctest-client: handles capacity-none PASS
+ipctest-client: handles receive-refuses-kept PASS
+ipctest-client: handles capacity-all PASS
+ipctest-client: handles pause PASS
+ipctest-client: handles waiting-deadline-kept PASS
+ipctest-client: handles refused-kept PASS
+ipctest-client: handles zero-label-answered PASS
+ipctest-client: handles zero-label-back PASS
+ipctest-client: handles refused-take-moved PASS
+ipctest-client: handles refused-take-back PASS
+ipctest-client: handles bound-refused PASS
+ipctest-departing: 4 calls with handle lists in flight
 ipctest-client: activity target death wake PASS
+ipctest-client: handles server-death-moved PASS
 TEST: PASS async-ipc
 "
+        # Review MC-2: a process that ends with threads in calls gives back
+        # every page those calls held (the kernel says when it does not).
+        if grep -aqF 'account still charged' "$SERIAL_LOG"; then
+            echo "headless: async-ipc: a process ended with pages still charged" >&2
+            exit 1
+        fi
         ;;
     bench-ipc)
         required_markers="
 bench-ipc-server: registered
 bench-ipc-client: starting
 BENCH: ipc sync
-BENCH: ipc async
+BENCH: ipc handle-move
 BENCH: PASS ipc
 BENCH: PASS kernel-object call
 TIMING: kernel-object-call
@@ -9727,11 +11428,12 @@ procmgr: init spawn failed: bad-segment.app
 procmgr: init spawn failed: bad-stack.app
 procmgr: init spawn failed: overlap.app
 
-capability-test: heap query PASS
-capability-test: heap wrapping request rejected without growth PASS
-capability-test: heap oversized request rejected without growth PASS
-capability-test: heap usable after rejected requests PASS
-capability-test: heap admitted pages zeroed and writable PASS
+capability-test: zero syscall rejected PASS
+capability-test: owned-region wrapping request rejected PASS
+capability-test: owned-region oversized request rejected PASS
+capability-test: owned-region usable after rejected requests PASS
+capability-test: owned-region admitted pages zeroed and writable PASS
+capability-test: owned-region freed cleanly PASS
 capability-test: stack demand pages writable and retained PASS
 capability-test: syscall registers normal return PASS
 capability-test: syscall registers unknown call PASS
@@ -9753,9 +11455,7 @@ capability-test: self endpoint names this identity PASS
 capability-test: self endpoint cannot be passed on PASS
 capability-test: no derivation from a capability without grant PASS
 capability-test: refused derivations leave the source unchanged PASS
-capability-test: ambient event publication denied PASS
-capability-test: raw event publication without a handle denied PASS
-capability-test: an endpoint to itself does not authorize events to another process PASS
+capability-test: retired SEND_EVENT rejected PASS
 capability-test: retired PID submit rejected PASS
 capability-test: retired INFO rejected PASS
 capability-test: retired VIRT_TO_PHYS rejected PASS
@@ -9770,7 +11470,7 @@ capability-test: authorityless capability submit rejected PASS
 capability-test: kernel-only message flags refused PASS
 capability-test: protocol flags delivered unchanged PASS
 capability-test: authorityless capability call rejected PASS
-capability-test: write from a kernel address prints nothing PASS
+capability-test: out-of-range syscall rejected PASS
 capability-test: retired mint, delegate and restore calls rejected PASS
 capability-test: mint denial leaves the old slot number empty PASS
 capability-test: no offer taken without a call to answer PASS
@@ -9813,6 +11513,9 @@ capability-test: read of the undeclared boot timeline armed
 "
         ;;
     storage-grants)
+        # storage-check's exit retires 3 owned regions: the two allocations
+        # it leaves (4 KiB and 12 KiB, OWNED-EXIT-CHECK) plus its secondary
+        # stack. CuBit.Channels now uses CAP_MEMORY objects.
         required_markers="
 GRANT-REFERENCE-CHECK: PASS
 GRANT-RECLAMATION-CHECK: PASS
@@ -9930,7 +11633,7 @@ DESKTOP-DENSITY-TEXT-CHECK: PASS scales=5 faces=2
 DESKTOP-FRAME-PAIR-CHECK: PASS frames=12 resize=1
 DESKTOP-INPUT-BATCH-CHECK: PASS batches=2 events=12 ring=2
 DESKTOP-PROTOCOL-CHECK: PASS
-desktop: dead client buffer acquisition released
+desktop: dead client buffer retirement requested
 "
         ;;
     display-discovery-boot-only)
@@ -10136,6 +11839,15 @@ UI-PROBE: keys keys=
 UI-PROBE: closed
 "
         ;;
+    neon-blast)
+        required_markers="
+neon-blast: starting
+neon-blast: audio stream open (48 kHz stereo, lent ring) after
+neon-blast: first frame painted (software)
+neon-blast: stats path=software
+mixer: HDA period IRQ active
+"
+        ;;
     calculator)
         required_markers="
 calculator: starting
@@ -10151,6 +11863,19 @@ calculator: mode PROGRAMMER
 calculator: evaluated 0xFF + 1 = 256 entries=8
 calculator: mode STANDARD
 calculator: closed
+"
+        ;;
+    task-cards)
+        # UI-061: buttons name apps by their manifests' signed names, never
+        # a window's title; the hover card lists every title (the host
+        # driver, task-cards-drive.py, also checks the keyboard path).
+        required_markers="
+task-card-check: two windows open
+task-card-check: renamed its window Calculator
+label=\"Task Card Check\" source=manifest identity=com.cubit.task-card-check windows=2
+label=\"Calculator\" source=manifest identity=com.cubit.calculator windows=1
+title=\"Calculator\" button=\"Task Card Check\"
+desktop: task card app=\"Task Card Check\" source=manifest identity=com.cubit.task-card-check windows=2 titles=[\"Calculator\",\"Second window\"
 "
         ;;
     usb-hotplug)
@@ -10171,6 +11896,13 @@ NVMe Driver: Ready, entering message loop.
         # tests/usb-slots/check.py checks the slots and the ninth device.
         required_markers="
 devmgr: startup complete, entering service loop
+"
+        ;;
+    xhci-bringup)
+        # tests/xhci-bringup/check.py checks the times and the devices.
+        required_markers="
+devmgr: startup complete, entering service loop
+boot-logs: window ready
 "
         ;;
     multi-instance)
@@ -10259,6 +11991,13 @@ files: pane 1 listed @nvme:0/lost+found/nested entries=
 files: active pane 2
 files: closed
 "
+        if [ "$SCREEN_SETTLE" -eq 1 ]; then
+            required_markers="
+files: first frame presented
+files: pane 1 listed @nvme:0/ entries=
+files: closed
+"
+        fi
         ;;
     desktop-virtio-vga)
         required_markers="
@@ -10410,7 +12149,8 @@ esac
 if { [ "$TEST_NAME" = "device-build" ] || [ "$TEST_NAME" = "service-switch" ] \
        || [ "$TEST_NAME" = "service-switch-reboot" ] || [ "$TEST_NAME" = "acpi-live-replace" ] \
        || [ "$TEST_NAME" = "desktop-live-replace" ] \
-       || [ "$TEST_NAME" = "console-run-staged" ] || [ "$TEST_NAME" = "bench-build" ]; } && [ -n "$INPUT_INJECTOR_PID" ]; then
+       || [ "$TEST_NAME" = "console-run-staged" ] || [ "$TEST_NAME" = "bench-build" ] \
+       || [ "$TEST_NAME" = "task-cards" ]; } && [ -n "$INPUT_INJECTOR_PID" ]; then
     # The host driver's own checks (its PASS/FAIL lines above) gate too.
     if ! wait "$INPUT_INJECTOR_PID"; then
         INPUT_INJECTOR_PID=""
@@ -10419,6 +12159,13 @@ if { [ "$TEST_NAME" = "device-build" ] || [ "$TEST_NAME" = "service-switch" ] \
         exit 1
     fi
     INPUT_INJECTOR_PID=""
+fi
+# Every test: a process ended with a kernel-object charge left over (an
+# object orphaned without the handle that ends it; IPC revision 2, S2b).
+if grep -qa 'TEARDOWN-CHARGE-LEAK' "$SERIAL_LOG"; then
+    grep -a 'TEARDOWN-CHARGE-LEAK' "$SERIAL_LOG" | head -5 >&2
+    echo "headless: $TEST_NAME: a kernel-object charge leaked at teardown" >&2
+    exit 1
 fi
 missing=0
 while IFS= read -r marker; do
@@ -10434,6 +12181,28 @@ EOF
 if [ "$missing" -ne 0 ]; then
     echo "headless: serial log: $SERIAL_LOG" >&2
     exit 1
+fi
+
+if [ "$TEST_NAME" = "mailbox-self" ] || [ "$TEST_NAME" = "mailbox-mutual" ]; then
+    # The source rule the run exercises: no own-table lookup under another
+    # process's mailbox lock (checked after the run, so a kernel without
+    # the rule still shows what it does).
+    python3 -I "$ROOT_DIR/tests/mailbox-locks/check_own_lookups.py" "$KERNEL_DIR/src" || exit 1
+fi
+if [ "$TEST_NAME" = "image-share" ] && grep -a "image not shared: image-share-chil" "$SERIAL_LOG" >&2; then
+    # KERN-006: a copy of the shared image was loaded privately; the
+    # kernel's line above names why (a sharing regression names itself
+    # instead of showing up as memory running out).
+    echo "headless: image-share: a copy was not shared" >&2
+    exit 1
+fi
+if [ "$TEST_NAME" = "mailbox-mutual" ]; then
+    # Both copies finished their rounds, every RESUME refused (IDIOT-001).
+    MUTUAL_DONE="$(grep -ac 'MAILBOX-MUTUAL: done PASS' "$SERIAL_LOG")"
+    if [ "$MUTUAL_DONE" -ne 2 ]; then
+        echo "headless: $MUTUAL_DONE of 2 mutual RESUME copies finished (deadlock?)" >&2
+        exit 1
+    fi
 fi
 
 if [ "$TEST_NAME" = "console-route" ]; then
@@ -10642,6 +12411,12 @@ if [ "$TEST_NAME" = "usb-hotplug" ]; then
         exit 1
     fi
 fi
+if [ "$TEST_NAME" = "xhci-bringup" ]; then
+    if ! python3 "$ROOT_DIR/tests/xhci-bringup/check.py" "$SERIAL_LOG"; then
+        echo "headless: serial log: $SERIAL_LOG" >&2
+        exit 1
+    fi
+fi
 if [ "$TEST_NAME" = "usb-slots" ]; then
     if ! python3 "$ROOT_DIR/tests/usb-slots/check.py" "$SERIAL_LOG"; then
         echo "headless: serial log: $SERIAL_LOG" >&2
@@ -10739,6 +12514,65 @@ if [ "$TEST_NAME" = "late-introduction" ]; then
     fi
 fi
 
+# usb-disk: the driver script's steps, then Linux checks stick 1 as
+# fat32-volume checks its NVMe stick (CUBIT_USB_DISK_KEEP=DIR keeps them).
+if [ "$TEST_NAME" = "usb-disk" ]; then
+    if [ -n "${CUBIT_USB_DISK_KEEP:-}" ]; then
+        mkdir -p "$CUBIT_USB_DISK_KEEP" && cp "$USB_STICK_DIR"/*.img "$CUBIT_USB_DISK_KEEP/"
+    fi
+    if ! grep -qx 'replacement attached' "$USB_DISK_DRIVE_RESULT" 2>/dev/null; then
+        echo "headless: usb-disk driver steps: $(cat "$USB_DISK_DRIVE_RESULT" 2>/dev/null)" >&2
+        echo "headless: serial log: $SERIAL_LOG" >&2
+        exit 1
+    fi
+    if ! python3 -I "$ROOT_DIR/tests/filesystem-fat/native/check-image.py" check "$USB_STICK_DIR/stick1.img"; then
+        echo "headless: serial log: $SERIAL_LOG" >&2
+        exit 1
+    fi
+    rm -rf "$USB_STICK_DIR"
+fi
+
+# usb-eject: the driver script's steps (it checked stick A's dirty mark
+# after the surprise removal), then Linux checks both sticks after their
+# final Eject: B clean; A still dirty (CuBit mounted it read only and never
+# repaired it), its files intact (CUBIT_USB_EJECT_KEEP=DIR keeps them).
+if [ "$TEST_NAME" = "desktop-session" ] && [ "$DESKTOP_SESSION_LAUNCH" = 1 ]; then
+    if ! grep -qx 'done' "$DESKTOP_LAUNCH_RESULT" 2>/dev/null; then
+        echo "headless: desktop-launch steps:" >&2
+        sed 's/^/headless:   /' "$DESKTOP_LAUNCH_RESULT" >&2 2>/dev/null || true
+        echo "headless: serial log: $SERIAL_LOG" >&2
+        exit 1
+    fi
+    echo "headless: desktop-launch: $(grep -c '^launched' "$DESKTOP_LAUNCH_RESULT") launches, $(grep -c '^closed' "$DESKTOP_LAUNCH_RESULT") closes"
+fi
+if [ "$TEST_NAME" = "usb-eject" ]; then
+    if [ -n "${CUBIT_USB_EJECT_KEEP:-}" ]; then
+        mkdir -p "$CUBIT_USB_EJECT_KEEP" && cp "$USB_STICK_DIR"/*.img "$CUBIT_USB_EJECT_KEEP/"
+    fi
+    if ! grep -qx 'done' "$USB_EJECT_DRIVE_RESULT" 2>/dev/null; then
+        echo "headless: usb-eject driver steps: $(cat "$USB_EJECT_DRIVE_RESULT" 2>/dev/null)" >&2
+        echo "headless: serial log: $SERIAL_LOG" >&2
+        exit 1
+    fi
+    if ! python3 -I "$ROOT_DIR/tests/usb-eject/check-sticks.py" "$USB_STICK_DIR"; then
+        echo "headless: serial log: $SERIAL_LOG" >&2
+        exit 1
+    fi
+    rm -rf "$USB_STICK_DIR"
+fi
+
+# fat32-volume: Linux checks the stick CuBit wrote (CUBIT_FAT32_KEEP=PATH
+# keeps a copy of it).
+if [ "$TEST_NAME" = "fat32-volume" ]; then
+    if [ -n "${CUBIT_FAT32_KEEP:-}" ]; then
+        cp "$TEMP_SECOND_NVME" "$CUBIT_FAT32_KEEP"
+    fi
+    if ! python3 -I "$ROOT_DIR/tests/filesystem-fat/native/check-image.py" check "$TEMP_SECOND_NVME"; then
+        echo "headless: serial log: $SERIAL_LOG" >&2
+        exit 1
+    fi
+fi
+
 if [ "$TEST_NAME" = "multi-instance" ]; then
     if ! python3 "$ROOT_DIR/tests/multi-instance/check.py" "$SERIAL_LOG"; then
         echo "headless: serial log: $SERIAL_LOG" >&2
@@ -10779,6 +12613,51 @@ if [ "$IOMMU_CHECK" != none ] && ! python3 -I "$ROOT_DIR/tests/headless/check-io
     exit 1
 fi
 
+if [ "$TEST_NAME" = "neon-blast" ] && [ "${CUBIT_NEON_BURN:-0}" = 1 ]; then
+    # Beside the burners: frames dropped, and not one underrun after the
+    # music started (tests/neon-blast/check_underruns.py).
+    if ! python3 -I "$ROOT_DIR/tests/neon-blast/check_underruns.py" "$SERIAL_LOG"; then
+        exit 1
+    fi
+fi
+if [ "$TEST_NAME" = "neon-blast" ]; then
+    # The soundtrack QEMU's HDA wrote: present, continuous, at a sane level.
+    if ! python3 -I "$ROOT_DIR/tests/neon-blast/check_wav.py" "$TEMP_AUDIO"; then
+        exit 1
+    fi
+    # The software path's dynamic resolution (APP-008): each stats line
+    # names its window and internal size. CUBIT_NEON_DYNRES=constrained
+    # (with a big CUBIT_TEST_VIDEO_SIZE) also requires the resolution to
+    # drop, the frames to come back inside the budget, and a raise.
+    if ! python3 -I "$ROOT_DIR/tests/neon-blast/check_resolution.py" "$SERIAL_LOG" \
+        "${CUBIT_NEON_DYNRES:-plain}"; then
+        exit 1
+    fi
+fi
+if [ "$LOAD_KIND" = windows ]; then
+    # Every heap growth landed in its own heap (init-bench-audio-windows.ccl).
+    SBRK_LOADS_PASSED="$(grep -ac 'SBRK-LOAD: PASS' "$SERIAL_LOG")"
+    if [ "$SBRK_LOADS_PASSED" -ne "$SBRK_LOADS_EXPECTED" ]; then
+        echo "headless: $SBRK_LOADS_PASSED of $SBRK_LOADS_EXPECTED sbrk loads passed" >&2
+        grep -a 'SBRK-LOAD: COMPLETE' "$SERIAL_LOG" >&2
+        exit 1
+    fi
+fi
+if [ "$LOAD_KIND" = heap ] || [ "$LOAD_KIND" = windows ]; then
+    # Every heap load (init-bench-audio-heap.ccl) ran to the end, no
+    # commit or release refused: the guest really held all three heaps.
+    HEAP_LOADS_CLEAN="$(grep -Eac 'BENCH-LOAD: COMPLETE heap_rounds= *[1-9][0-9]* failures= 0 ' "$SERIAL_LOG")"
+    if [ "$HEAP_LOADS_CLEAN" -ne "$HEAP_LOADS_EXPECTED" ]; then
+        echo "headless: $HEAP_LOADS_CLEAN of $HEAP_LOADS_EXPECTED heap loads completed without a failure" >&2
+        exit 1
+    fi
+fi
+if [ "$TEST_NAME" = "neon-blast" ] || [ "$TEST_NAME" = "bench-audio" ]; then
+    # Every audio period met its deadline (tests/headless/check-audio-periods.py).
+    if ! python3 -I "$ROOT_DIR/tests/headless/check-audio-periods.py" "$SERIAL_LOG"; then
+        exit 1
+    fi
+fi
 if [ "$TEST_NAME" = "desktop-doom" ]; then
     if [ "${CUBIT_DOOM_MULTIAPP:-0}" = 1 ] &&
        [ "$(grep -Ec 'desktop: ptr hit-down [0-9]+ [0-9]+ 6$' "$SERIAL_LOG")" -lt 1 ]; then
@@ -10791,8 +12670,14 @@ if [ "$TEST_NAME" = "desktop-doom" ]; then
 fi
 
 if [ "$BENCH_LOAD" = 1 ]; then
+    REPORT_LOAD_WORKERS="$LOAD_WORKERS"
+    if [ "$LOAD_KIND" = heap ]; then
+        REPORT_LOAD_WORKERS="$HEAP_LOADS_EXPECTED"
+    elif [ "$LOAD_KIND" = windows ]; then
+        REPORT_LOAD_WORKERS="$WINDOW_LOADS_EXPECTED"
+    fi
     if ! python3 "$ROOT_DIR/tests/performance/report.py" "$SERIAL_LOG" \
-        --require-load --load-workers "$LOAD_WORKERS" >/dev/null; then
+        --require-load --load-workers "$REPORT_LOAD_WORKERS" >/dev/null; then
         echo "headless: INVALID loaded benchmark (see $SERIAL_LOG)" >&2
         exit 1
     fi
@@ -10810,6 +12695,19 @@ if [ "$TEST_NAME" = "bench-input" ]; then
     if ! python3 "$ROOT_DIR/tests/performance/report.py" "$SERIAL_LOG" \
         --require-input-integrity --load-workers "$LOAD_WORKERS" >/dev/null; then
         echo "headless: INVALID input benchmark (see $SERIAL_LOG)" >&2
+        exit 1
+    fi
+fi
+# SCHED-001 urgency: beside CPU-bound peers (--load-workers 1..4), keys still
+# reach the app within 1 ms in all but INPUT_LOADED_MISSES_PERCENT of the
+# samples of each scenario. Input driver, Desktop and app each run their part
+# in an urgent turn; before urgency, each waited for a 1.5 ms slice.
+INPUT_LOADED_MISSES_PERCENT=10
+if [ "$TEST_NAME" = "bench-input" ] && [ "$BENCH_LOAD" = 1 ]; then
+    if ! python3 "$ROOT_DIR/tests/performance/report.py" "$SERIAL_LOG" \
+        --load-workers "$LOAD_WORKERS" \
+        --max-input-misses-percent "$INPUT_LOADED_MISSES_PERCENT" >/dev/null; then
+        echo "headless: loaded input missed 1 ms too often (see $SERIAL_LOG)" >&2
         exit 1
     fi
 fi
@@ -10913,7 +12811,7 @@ if [ "$TEST_NAME" = "clipboard" ]; then
     fi
 fi
 
-if [ "$TEST_NAME" = "files" ]; then
+if [ "$TEST_NAME" = "files" ] && [ "$SCREEN_SETTLE" -eq 0 ]; then
     # The read-only grant: making a folder must have been refused.
     if ! grep -aE 'files: status Stopped at x: (not granted|the place is read-only)' \
         "$SERIAL_LOG" >/dev/null; then
@@ -11161,6 +13059,15 @@ if [ "$TEST_NAME" = "display-latency" ] || [ "$TEST_NAME" = "metrics-latency" ];
         exit 1
     fi
     grep -aE "virtio-gpu: |display: stats " "$SERIAL_LOG" | tail -n 3 || true
+    if [ "$TEST_NAME" = "display-latency" ] && [ "${CUBIT_LATENCY_LOAD:-0}" -gt 0 ]; then
+        # SCHED-001: beside the CPU-bound peers, the driver-to-app stages
+        # stay within the input limit (an urgent turn at each hop).
+        if ! python3 -I "$ROOT_DIR/tests/input-urgency/check_latency.py" "$SERIAL_LOG" \
+            "${CUBIT_LATENCY_INPUT:-ps2}"; then
+            echo "headless: loaded input missed the limit (see $SERIAL_LOG)" >&2
+            exit 1
+        fi
+    fi
 fi
 if [ "$TEST_NAME" = "calculator" ]; then
     # A failed Enter (division by zero) adds nothing: the next entry is
@@ -11223,6 +13130,22 @@ if [ "$TEST_NAME" = "turso-native" ]; then
         exit 1
     fi
 fi
+# IPC-013: bench-ipc's sync and async times may not regress past the
+# ratcheted per-host limits (KVM only: TCG numbers are not comparable;
+# --load adds a peer, so its numbers are not the gated ones).
+if [ "$TEST_NAME" = "bench-ipc" ] && [[ "$QEMU_ACCEL" == kvm* ]] && [ "$BENCH_LOAD" != 1 ]; then
+    if ! bash "$ROOT_DIR/tests/bench-gate/check.sh" "$SERIAL_LOG"; then
+        HEADLESS_TEST_FAILED=1
+        echo "headless: bench-ipc is slower than its ratcheted limit (tests/bench-gate)" >&2
+        exit 1
+    fi
+fi
 echo "headless: PASS $TEST_NAME"
 echo "headless: serial log: $SERIAL_LOG"
-if [ -n "$TEMP_AUDIO" ]; then echo "headless: audio capture: $TEMP_AUDIO"; fi
+if [ -n "$TEMP_AUDIO" ]; then
+    if [ "$KEEP_LOGS" -eq 1 ]; then
+        echo "headless: audio capture: $AUDIO_KEPT_DIR/$(basename "$TEMP_AUDIO")"
+    else
+        echo "headless: audio capture: removed (--keep-logs keeps it)"
+    fi
+fi

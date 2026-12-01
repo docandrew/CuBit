@@ -27,6 +27,7 @@ package CuBit.Handles.Boot_Roots is
       Valid             : Boolean := False;
       Self              : Endpoint;
       Self_Process      : Process;
+      Self_Recv         : Unsigned_64 := 0;
       Self_Grantable    : Endpoint;       --  untagged, may badge and pass on
       Process_Root      : Process;        --  spawn and control, every process
       PCI_Ports         : IO_Ports;
@@ -61,6 +62,7 @@ package CuBit.Handles.Boot_Roots is
       Valid          : Boolean := False;
       Self           : Endpoint;
       Self_Process   : Process;
+      Self_Recv      : Unsigned_64 := 0;
       Self_Grantable : Endpoint;       --  untagged: badge copies for clients
       Process_Root   : Process;        --  spawn and control
       Registration   : Notification;   --  its own role (DRIVER_PROCMGR)
@@ -80,6 +82,7 @@ package CuBit.Handles.Boot_Roots is
       Process_List_Object      : Process_Listing;    --  READ and GRANT
       Test_Console_Object      : Test_Console;       --  WRITE and GRANT
       VM_Create_Authority      : VM_Create;          --  WRITE and GRANT
+      Program_Scheduling       : Scheduling;         --  GRANT: one program's share
    end record;
 
    function Process_Manager return Launcher_Handles;

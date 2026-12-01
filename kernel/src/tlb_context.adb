@@ -24,11 +24,13 @@ package body TLB_Context is
     -- reads or writes its row.
     type Loaded_Table is array (CPU_Index, Slot_Tag) of Tags.Life;
     type CPU_Flags is array (CPU_Index) of Boolean with Atomic_Components;
+    type CPU_CR3_Table is array (CPU_Index) of Unsigned_64;
 
     -- Decided once on the boot CPU, before any other CPU starts.
     Tagging : Boolean := False with Atomic;
     Lives : Life_Table := (others => Tags.No_Life);
     Loaded : Loaded_Table := (others => (others => Tags.No_Life));
+    Loaded_CR3 : CPU_CR3_Table := (others => 0);
     -- CPUs that have set CR4.PCIDE. Before that a CPU loads untagged CR3
     -- values only (bit 63 and the tag bits would be invalid there).
     Tagged_CPU : CPU_Flags := (others => False);
@@ -80,6 +82,7 @@ package body TLB_Context is
                      else "Address-space tags (PCID) off");
         end if;
         if not Tagging then
+            Loaded_CR3 (This_CPU) := Current;
             return;
         end if;
         -- CR4.PCIDE may be set only while CR3's tag bits are 0 (Intel SDM
@@ -91,6 +94,7 @@ package body TLB_Context is
         -- Translations cached so far carry tag 0 and are the kernel's; drop
         -- them anyway so every CPU starts from nothing.
         Invalidate_All_Contexts;
+        Loaded_CR3 (This_CPU) := Current;
         Tagged_CPU (This_CPU) := True;
     end Setup_This_CPU;
 
@@ -106,40 +110,55 @@ package body TLB_Context is
     procedure Load_Raw (CR3 : Unsigned_64) is
     begin
         Write_CR3 (CR3);
+        Loaded_CR3 (This_CPU) := CR3 and not (Unsigned_64 (2) ** 63);
     end Load_Raw;
 
     procedure Load_Process (Root : Unsigned_64; T : Slot_Tag) is
         CPU : constant CPU_Index := This_CPU;
     begin
         if not Tagged_CPU (CPU) then
-            Load_Raw (Root);
+            declare
+                Life : constant Tags.Life := Lives (T);
+                Keep : constant Boolean := Tags.Keep (Loaded (CPU, T), Life);
+            begin
+                Loaded (CPU, T) := Life;
+                if Keep and then Loaded_CR3 (CPU) = Root then
+                    return;
+                end if;
+                Write_CR3 (Root);
+                Loaded_CR3 (CPU) := Root;
+            end;
             return;
         end if;
         if not Tags.Valid_Root (Root) then
             raise Tag_Failure with "page-table root outside CR3's address bits";
         end if;
         declare
-            Life : constant Tags.Life := Lives (T);
-            Keep : constant Boolean := Tags.Keep (Loaded (CPU, T), Life);
+            Life   : constant Tags.Life := Lives (T);
+            Keep   : constant Boolean := Tags.Keep (Loaded (CPU, T), Life);
+            Target : constant Unsigned_64 := Tags.CR3_Value (Root, T, False);
         begin
             if Life = Tags.No_Life then
                 raise Tag_Failure with "address space loaded before its life began";
             end if;
             Loaded (CPU, T) := Life;
             -- Already loaded with its translations kept: nothing to change.
-            if Keep and then Current = Tags.CR3_Value (Root, T, False) then
+            if Keep and then Loaded_CR3 (CPU) = Target then
                 return;
             end if;
             Write_CR3 (Tags.CR3_Value (Root, T, Keep));
+            Loaded_CR3 (CPU) := Target;
         end;
     end Load_Process;
 
     procedure Load_Kernel (Root : Unsigned_64) is
+        CPU : constant CPU_Index := This_CPU;
     begin
-        if not Tagged_CPU (This_CPU) then
+        if not Tagged_CPU (CPU) then
             -- Untagged, every load drops translations: skip a needless one.
-            if Current /= Root then
-                Load_Raw (Root);
+            if Loaded_CR3 (CPU) /= Root then
+                Write_CR3 (Root);
+                Loaded_CR3 (CPU) := Root;
             end if;
             return;
         end if;
@@ -148,9 +167,14 @@ package body TLB_Context is
         end if;
         -- One life, never replaced: its translations are always its own.
         -- Kernel mapping changes flush every tag (Flush_All).
-        if Current /= Tags.CR3_Value (Root, Tags.Kernel_Tag, False) then
-            Write_CR3 (Tags.CR3_Value (Root, Tags.Kernel_Tag, True));
-        end if;
+        declare
+            Target : constant Unsigned_64 := Tags.CR3_Value (Root, Tags.Kernel_Tag, False);
+        begin
+            if Loaded_CR3 (CPU) /= Target then
+                Write_CR3 (Tags.CR3_Value (Root, Tags.Kernel_Tag, True));
+                Loaded_CR3 (CPU) := Target;
+            end if;
+        end;
     end Load_Kernel;
 
     procedure Flush_All is

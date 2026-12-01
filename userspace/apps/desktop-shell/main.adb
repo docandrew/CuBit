@@ -6,6 +6,7 @@
 --  First desktop shell client
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
+with CuBit.Keys;
 with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -16,12 +17,13 @@ with Startup;
 --  is used here.
 pragma Unreferenced (Startup);
 with UI_Desktop_Service;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Desktop_Protocol;
 with CuBit.Desktop_Messages;
 with CuBit.Deadlines;
 with CuBit.Channels;
 with CuBit.Channel_Protocol;
+with CuBit.Process_Calls;
 with CuBit.Process_Events;
 with CuBit.Published_Clock;
 with CuBit.UI;
@@ -46,10 +48,6 @@ procedure main is
    --  Opening the window's surface ring: one call, at most this long.
    RING_OPEN_LIMIT_MS : constant := 2_000;
 
-   KEY_ESC : constant Unsigned_64 := 16#01#;
-   KEY_Q   : constant Unsigned_64 := 16#10#;
-   KEY_R : constant Unsigned_64 := 16#13#;
-
    surfaceId : Unsigned_64 := 0;
    windowId  : Unsigned_64 := 0;
    width     : Unsigned_64 := 0;
@@ -60,12 +58,11 @@ procedure main is
    bufferH   : constant Natural := 176;
    bufferPitch : constant Natural := bufferW * 4;
    bufferAddr : System.Address := System.Null_Address;
-   bufferGrant : CuBit.Memory_Grants.Grant_Reference;
+   bufferLoan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    lastEvent : Unsigned_64 := 0;
    compact   : Boolean := False;
    running   : Boolean := True;
    sentBye   : Boolean := False;
-   ignore    : Unsigned_64;
    --  The window's surface ring (IPC-004): presents and input, no call
    --  unless a side sleeps. presentWanted: a frame waits for a free slot.
    surfaceRing   : Ring.Connection;
@@ -146,40 +143,29 @@ procedure main is
    end drawPixelTest;
 
    procedure attachPixelBuffer is
-      raw : Unsigned_64;
       pages : constant Unsigned_64 :=
          (Unsigned_64 (bufferPitch * bufferH) + 4095) / 4096;
       grantOk : Boolean;
       reply : Message;
    begin
-      raw := syscall (SYSCALL_SBRK, pages * 4096 + 4096);
-      if raw = Unsigned_64'Last then
+      CuBit.Memory_Loans.Create_Mapped (pages, bufferLoan, grantOk);
+      if not grantOk then
          debugPrint ("desktop-shell: pixel buffer alloc failed" & LF);
          return;
       end if;
 
-      bufferAddr := To_Address (Integer_Address (alignUpPage (raw)));
+      bufferAddr := bufferLoan.Base;
       drawPixelTest (0);
-
-      CuBit.Memory_Grants.Create_Via_Capability
-        (slot      => UI_Desktop_Service.Endpoint,
-         localAddr => bufferAddr,
-         numPages  => Natural (pages),
-         readWrite => False,
-         reference => bufferGrant,
-         success   => grantOk);
-      if not grantOk then
-         debugPrint ("desktop-shell: pixel grant failed" & LF);
-         return;
-      end if;
 
       reply := CuBit.Desktop_Messages.From_Wire
         (CuBit.Desktop_Protocol.Encode_Attachment
            ((CuBit.Desktop_Protocol.Live_Surface_Name (windowId),
-             bufferGrant,
+             1,
              (CuBit.Desktop_Protocol.Positive_Extent (bufferW),
               CuBit.Desktop_Protocol.Positive_Extent (bufferH), bufferPitch))));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := CuBit.Memory_Loans.Call_Lending
+        (UI_Desktop_Service.Endpoint, reply, bufferLoan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       if reply.words (0) /= 0 then
          debugPrint ("desktop-shell: pixel attach failed" & LF);
       else
@@ -215,15 +201,19 @@ procedure main is
 
    --  One input event from the ring.
    procedure handleInput (item : DP.Input_Envelope) is
+      package Keys renames CuBit.Keys;
+      use type Keys.Key;
+      pressed : Keys.Key;
    begin
       lastEvent := item.Serial;
       if item.Kind = DP.Surface_Configured then
          windowW := item.Payload0;
          windowH := item.Payload1;
       elsif item.Kind = DP.Key_Pressed then
-         if item.Payload0 = KEY_ESC or else item.Payload0 = KEY_Q then
+         pressed := Keys.Key_Of (item.Payload0);
+         if pressed in Keys.Escape | Keys.Q then
             running := False;
-         elsif item.Payload0 = KEY_R then
+         elsif pressed = Keys.R then
             requestResize;
          end if;
       elsif item.Kind = DP.Close_Requested then
@@ -331,8 +321,7 @@ begin
       hello.tag := capCall (UI_Desktop_Service.Endpoint, hello, CuBit.Messages.Wait_Forever);
       if DP.Decode_Hello_Result (CuBit.Desktop_Messages.To_Wire (hello)).Status /= DP.Success then
          debugPrint ("desktop-shell: hello failed" & LF);
-         ignore := syscall (SYSCALL_EXIT, 1);
-         return;
+         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
    end;
 
@@ -365,8 +354,7 @@ begin
       height := created.words (2);
       if surfaceId = 0 then
          debugPrint ("desktop-shell: create surface failed" & LF);
-         ignore := syscall (SYSCALL_EXIT, 1);
-         return;
+         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
    end;
 
@@ -384,8 +372,7 @@ begin
       if windowId = 0 then
          debugPrint ("desktop-shell: create window failed" & LF);
          closeSession;
-         ignore := syscall (SYSCALL_EXIT, 1);
-         return;
+         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
    end;
 
@@ -404,8 +391,7 @@ begin
                      CuBit.Channels.Open_Result'Image (result) & " " &
                      CuBit.Channel_Protocol.Open_Refusal'Image (refusal) & LF);
          closeSession;
-         ignore := syscall (SYSCALL_EXIT, 1);
-         return;
+         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
    end;
    present;
@@ -443,5 +429,5 @@ begin
       closeSession;
    end;
 
-   ignore := syscall (SYSCALL_EXIT, 0);
+   CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
 end main;

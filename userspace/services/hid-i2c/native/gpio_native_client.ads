@@ -1,9 +1,9 @@
 pragma Ada_2022;
 with CuBit.Handles;
-with CuBit.Messages;
 with CuBit.Process_IDs;
 with GPIO_Control_Wire;
 with GPIO_Client_Controls;
+with HID_Native_Queues;
 generic
    Controller : CuBit.Handles.Endpoint;
 package GPIO_Native_Client is
@@ -23,7 +23,7 @@ package GPIO_Native_Client is
       Token : GPIO_Control_Wire.Word; Accepted : out Boolean);
    package Controls is new GPIO_Client_Controls (Submit);
    procedure Receive (S : in out Controls.State;
-      Item : CuBit.Messages.CompletionEntry;
+      Item : HID_Native_Queues.Reply_Record;
       Now : GPIO_Control_Wire.Word; Clock_Available : Boolean;
       Result : out Controls.Receive_Result);
    -- Endpoint from generated Startup; Resolve once, then retain its opaque

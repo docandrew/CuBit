@@ -4,11 +4,14 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with System.Storage_Elements;
+with System;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 
 package body CuBit.Program_Endings.Last_Chance is
+
+   procedure Console_Put (Text : System.Address; Length : Unsigned_64)
+   with Import, Convention => C, External_Name => "cubit_console_put";
 
    type Flag is mod 2 ** 32 with Atomic, Size => 32;
    Entered : aliased Flag := 0;
@@ -26,13 +29,10 @@ package body CuBit.Program_Endings.Last_Chance is
      (Exchange (Entered'Access, 1) = 0);
 
    procedure Write_Console (Text : String) is
-      Ignore : constant Unsigned_64 :=
-        CuBit.Kernel_Calls.Call
-          (CuBit.Kernel_ABI.Write, CuBit.Kernel_ABI.Console,
-           Unsigned_64 (System.Storage_Elements.To_Integer (Text'Address)),
-           Unsigned_64 (Text'Length));
    begin
-      null;
+      if Text'Length > 0 then
+         Console_Put (Text'Address, Unsigned_64 (Text'Length));
+      end if;
    end Write_Console;
 
    procedure Stop is

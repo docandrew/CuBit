@@ -1,6 +1,5 @@
 pragma Ada_2022;
 with Interfaces;
-with CuBit.Grant_References;
 package I2C_Transfer_Wire with Pure, SPARK_Mode is
    subtype Word is Interfaces.Unsigned_64;
    subtype Operation is Interfaces.Unsigned_32;
@@ -25,38 +24,10 @@ package I2C_Transfer_Wire with Pure, SPARK_Mode is
    function Decode_Deadline (Item : Word) return Deadline is
      (if Item = Word'Last then (Kind => Forever)
       else (Kind => Within, At_Millisecond => Item));
-   type Request is record
-      Input, Output : CuBit.Grant_References.Reference;
-      Write_Count, Read_Count : Count;
-      Limit : Deadline;
-   end record;
-   function Fits (Item : Request; Available : Capacity) return Boolean is
-     (Word (Item.Write_Count) + Word (Item.Read_Count) in 1 .. Word (Available));
    type Message_Words is array (Natural range <>) of Word;
-   Input_Index : constant Natural := 0;
-   Output_Index : constant Natural := 1;
-   Counts_Index : constant Natural := 2;
-   Deadline_Index : constant Natural := 3;
-   Request_Word_Count : constant Natural := 4;
-   subtype Request_Words is Message_Words (Input_Index .. Deadline_Index);
-   function Encode (Item : Request) return Request_Words;
-   type Decode_Status is (Decoded, Wrong_Operation, Wrong_Protocol,
-      Wrong_Length, Reserved_Count_Bits, Invalid_Size, Invalid_Input,
-      Invalid_Output);
-   type Decoding (Status : Decode_Status := Wrong_Length) is record
-      case Status is
-         when Decoded => Value : Request;
-         when others => null;
-      end case;
-   end record;
-   function Decode
-     (Label : Operation; Protocol : Word; Words : Message_Words;
-      Available : Capacity) return Decoding
-     with Post => (if Decode'Result.Status = Decoded then
-                    Fits (Decode'Result.Value, Available));
    -- Completion counts have deliberately different meanings: Requested_Writes
    -- is the request size retained by the owner, not an acknowledged byte count;
-   -- Delivered_Reads counts only bytes successfully copied into the client grant.
+   -- Delivered_Reads counts only bytes successfully copied into the channel buffer.
    type Completion_Status is
      (Completed, Unauthorized, Invalid_Channel, Unsupported_Channel, Busy,
       Invalid_Size, Input_Refused, Input_Uncertain, Admission_Refused,
@@ -97,9 +68,4 @@ package I2C_Transfer_Wire with Pure, SPARK_Mode is
    function Decode_Completion
      (Label : Operation; Protocol : Word; Words : Message_Words)
       return Completion_Decoding;
-   -- References are identities, never authority or addresses. Native code must
-   -- acquire with the exact kernel-stamped sender as expected owner. Unused
-   -- references are encoded as zero. No target, speed or work quota is carried.
-   -- Decode checks the header before inspecting payload. Its finite deadline
-   -- is absolute GETTIME milliseconds; zero remains an expired finite value.
 end I2C_Transfer_Wire;

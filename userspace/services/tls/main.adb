@@ -6,12 +6,15 @@ with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
 with Startup;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
 with CuBit.Net_Channels;
+with CuBit.Process_Calls;
 with CuBit.Settings;
 with CuBit.Filesystems;
+with CuBit.Memory_Loans;
 with CuBit.TLS_Protocol; use CuBit.TLS_Protocol;
 with CuBit.TLS_Scopes;
 with SPARKNaCl; use SPARKNaCl;
@@ -39,11 +42,12 @@ procedure Main is
    use type CuBit.Handles.Reply;
 
    package Streams renames CuBit.Net_Channels;
+   package HIPC renames CuBit.Handles.IPC;
+   package N renames CuBit.Handles.Notifications;
 
    Handshake_Timeout_MS : constant := 20_000;
 
    --  netstack supports 16 TCP connections system-wide; TLS gets up to half.
-   --  Deferred reply slots are 48 .. 48 + 2 * Maximum_Channels - 1.
    Maximum_Channels : constant := 8;
    subtype Channel_Index is Natural range 0 .. Maximum_Channels - 1;
 
@@ -55,31 +59,26 @@ procedure Main is
    Net_Buffer_Bytes : constant :=
      Streams.Layout.Header_Bytes + Send_Ring_Bytes + Receive_Ring_Bytes;
 
-   --  The process's one outstanding netstack WAIT.
-   Wait_Token : constant Unsigned_64 := Unsigned_64'Last - 1;
-   Wait_Outstanding : Boolean := False;
-
    --  Closed: the connection ended (peer close, error or timeout) but the
    --  client still holds the channel ID. Buffered plaintext can still be
    --  read, then EOF or the error; SHUT frees the channel.
    type Phase_Kind is
      (Free, Connecting, Handshaking, Established, Failed, Closed);
-   type Net_Operation is (None, Op_Open);
-   for Net_Operation use (None => 0, Op_Open => 1);
 
    type Channel is record
       Phase : Phase_Kind := Free;
       Id : Unsigned_64 := 0;
       Owner : Process_ID := No_Process;
-      --  The client's transfer buffer, acquired for the channel's lifetime.
-      Client : CuBit.Memory_Grants.Grant_Reference;
+      --  The client's transfer buffer, mapped for the channel's lifetime.
+      Client_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
       Client_Address : System.Address := System.Null_Address;
       Client_Bytes : Natural := 0;
+      Client_Waker : N.Waker := N.No_Waker;
       Name : String (1 .. CuBit.TLS_Scopes.Maximum_Name);
       Name_Length : CuBit.TLS_Scopes.Name_Length := 0;
       --  Our stream lent to netstack (its grant stays with the slot).
       Net : Streams.Stream;
-      Net_Pending : Net_Operation := None;
       --  Waiting on netstack for received ciphertext or send ring room.
       Blocked : Boolean := False;
       Deadline : Unsigned_64 := Unsigned_64'Last;
@@ -136,9 +135,13 @@ procedure Main is
       return Saved.Saved;
    end Save;
 
-   function Token (I : Channel_Index; Op : Net_Operation) return Unsigned_64 is
-     (Shift_Left (Channels (I).Id, 8) or Shift_Left (Unsigned_64 (I), 4) or
-      Unsigned_64 (Net_Operation'Enum_Rep (Op)));
+   procedure Wake_Client (I : Channel_Index) is
+      Ignore : Unsigned_64;
+   begin
+      if N.Valid (Channels (I).Client_Waker) then
+         Ignore := N.Wake (Channels (I).Client_Waker);
+      end if;
+   end Wake_Client;
 
    --  Answer a saved request (used up) ...
    procedure Send_Reply
@@ -199,10 +202,15 @@ procedure Main is
    ---------------------------------------------------------------------------
    procedure Free (I : Channel_Index) is
       C : Channel renames Channels (I);
-      Returned : Boolean;
+      Closed : Boolean;
    begin
-      if C.Client_Address /= System.Null_Address then
-         CuBit.Memory_Grants.Return_Acquisition (C.Client, Returned);
+      if CuBit.Handles.Memory_Objects.Valid (C.Client_Mem) then
+         CuBit.Memory_Loans.Close_Mapped (C.Client_Mem);
+      end if;
+      if N.Valid (C.Client_Waker) then
+         Closed := N.Close (C.Client_Waker);
+         pragma Unreferenced (Closed);
+         C.Client_Waker := N.No_Waker;
       end if;
       Plain (I) := [others => 0];
       --  Keep the netstack stream and its grant for reuse by this slot.
@@ -234,6 +242,7 @@ procedure Main is
       C.Deadline := Unsigned_64'Last;
       if Client_Holds_Id then
          C.Phase := Closed;
+         Wake_Client (I);
       else
          Free (I);
       end if;
@@ -281,7 +290,7 @@ procedure Main is
       Room : Natural;
    begin
       C.Blocked := False;
-      while C.Phase in Handshaking | Established and then C.Net_Pending = None loop
+      while C.Phase in Handshaking | Established loop
          --  Decrypted data must be read before the session advances again,
          --  or the next record overwrites it. While our buffer still holds
          --  undelivered plaintext, wait for the client instead.
@@ -291,6 +300,9 @@ procedure Main is
             C.Plain_Length := Natural (Count);
             C.Plain_Position := 0;
             Serve_Read (I);
+            if C.Plain_Position < C.Plain_Length then
+               Wake_Client (I);
+            end if;
          end if;
          SPARKTLS.Client.Advance (Sessions (I), Handshakes.all, Result);
          case Result is
@@ -323,10 +335,11 @@ procedure Main is
                Streams.Readable (C.Net, Area, Room);
                if Room = 0 and then not Streams.Final (C.Net) and then
                  (C.Phase = Handshaking or else
-                  (C.Read_Waiting and then C.Plain_Position >= C.Plain_Length))
+                  ((C.Read_Waiting or else N.Valid (C.Client_Waker))
+                   and then C.Plain_Position >= C.Plain_Length))
                then
                   --  Someone needs the data: the handshake, or a client
-                  --  read with nothing buffered.
+                  --  read (or async waker client) with nothing buffered.
                   Streams.Want (C.Net, Streams.Layout.Want_Readable);
                   Streams.Readable (C.Net, Area, Room);
                   if Room = 0 and then not Streams.Final (C.Net) then
@@ -365,6 +378,8 @@ procedure Main is
                if C.Open_Waiting then
                   C.Open_Waiting := False;
                   Send_Reply (Open_Replies (I), Reply_OK, 1, C.Id);
+               else
+                  Wake_Client (I);
                end if;
                CuBit.Log.Info ("tls: channel" & C.Id'Image & " established with " &
                            C.Name (1 .. C.Name_Length));
@@ -374,6 +389,9 @@ procedure Main is
                C.Plain_Length := Natural (Count);
                C.Plain_Position := 0;
                Serve_Read (I);
+               if C.Plain_Position < C.Plain_Length then
+                  Wake_Client (I);
+               end if;
             when Error_Alert =>
                C.Error := Map_Error (Last_Error (Sessions (I)));
                CuBit.Log.Warning ("tls: channel" & C.Id'Image & " failed: " &
@@ -385,30 +403,12 @@ procedure Main is
                C.Phase := Failed;
          end case;
       end loop;
-      if C.Phase = Failed and then C.Net_Pending = None then
+      if C.Phase = Failed then
          --  Remaining plaintext stays readable after Retire.
          Serve_Read (I);
          Retire (I, C.Error);
       end if;
    end Drive;
-
-   ---------------------------------------------------------------------------
-   --  Netstack completion for channel I.
-   ---------------------------------------------------------------------------
-   procedure Complete (I : Channel_Index; Op : Net_Operation; Reply : Message) is
-      C : Channel renames Channels (I);
-   begin
-      C.Net_Pending := None;
-      if Op = Op_Open then
-         if Streams.Opened (C.Net, Reply) then
-            C.Phase := Handshaking;
-         else
-            C.Error := Connect_Failed;
-            C.Phase := Failed;
-         end if;
-      end if;
-      Drive (I);
-   end Complete;
 
    ---------------------------------------------------------------------------
    --  Client operations.
@@ -445,11 +445,17 @@ procedure Main is
 
    procedure Handle_Open (From : Process_ID; Request : Message) is
       Length : constant Natural := Natural (Request.tag.length);
-      Reference : constant CuBit.Memory_Grants.Grant_Reference :=
-        (slot => Request.words (0), generation => Request.words (3));
       Size : constant Unsigned_64 := Request.words (1);
-      Address : System.Address;
-      Acquired, Returned : Boolean;
+      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 2);
+      Async_Waker : N.Waker := N.No_Waker;
+      Async_Mode : Boolean := False;
+      Client_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      Mem_Carried : HIPC.Carried;
+      Has_Mem_Carried : Boolean := False;
+      Address : System.Address := System.Null_Address;
+      Mapped_Bytes : Unsigned_64 := 0;
+      Acquired : Boolean := False;
       Free_Index : Integer := -1;
       Colon : Natural := 0;
       Port_Value : Natural := 0;
@@ -458,17 +464,61 @@ procedure Main is
       Port : Unsigned_16;
       Target : String (1 .. 15);
       Target_Length : Natural;
+
+      procedure Drop_Handles is
+         Closed : Boolean;
+         Ignored_C : HIPC.Close_Result;
+         pragma Unreferenced (Ignored_C);
+      begin
+         if N.Valid (Async_Waker) then
+            Closed := N.Close (Async_Waker);
+            pragma Unreferenced (Closed);
+            Async_Waker := N.No_Waker;
+         end if;
+         if Has_Mem_Carried then
+            Ignored_C := HIPC.Close (Mem_Carried);
+            Has_Mem_Carried := False;
+         end if;
+         if CuBit.Handles.Memory_Objects.Valid (Client_Mem) then
+            CuBit.Memory_Loans.Close_Mapped (Client_Mem);
+         end if;
+      end Drop_Handles;
    begin
+      for K in 1 .. Offered.Count loop
+         declare
+            Carried : constant HIPC.Carried := HIPC.Carried_At (Offered, K);
+            AW : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if AW.OK and then not N.Valid (Async_Waker) then
+               Async_Waker := AW.Value;
+               Async_Mode := True;
+            elsif not Has_Mem_Carried then
+               Mem_Carried := Carried;
+               Has_Mem_Carried := True;
+            else
+               declare
+                  Ignored : constant HIPC.Close_Result := HIPC.Close (Carried);
+                  pragma Unreferenced (Ignored);
+               begin
+                  null;
+               end;
+            end if;
+         end;
+      end loop;
       if Length = 0 or else Size not in 1 .. 1_048_576 or else
         Unsigned_64 (Length) > Size or else Request.words (2) /= 0
+        or else not Has_Mem_Carried
       then
+         Drop_Handles;
          Fail_Request (Malformed_Request);
          return;
       end if;
-      CuBit.Memory_Grants.Acquire
-        (Reference, From, 0, Size, CuBit.Memory_Grants.Write_Access,
-         Address, Acquired);
+      Has_Mem_Carried := False;
+      CuBit.Memory_Loans.Map_Carried
+        (Mem_Carried, Size, Writable => True, Mem => Client_Mem, Base => Address,
+         Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then
+         Drop_Handles;
          Fail_Request (Malformed_Request);
          return;
       end if;
@@ -494,7 +544,7 @@ procedure Main is
       if Name_Length = 0 or else Port_Value not in 1 .. 65_535 or else
         not CuBit.TLS_Scopes.Valid_Name (Name (1 .. Name_Length))
       then
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+         Drop_Handles;
          Fail_Request (Malformed_Request);
          return;
       end if;
@@ -502,14 +552,14 @@ procedure Main is
       if not Client_Scopes.Allows
         (Scopes, To_Word (From), Name (1 .. Name_Length), Port)
       then
+         Drop_Handles;
          CuBit.Log.Warning ("tls: scope denied " & Name (1 .. Name_Length));
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
          Fail_Request (Scope_Denied);
          return;
       end if;
       --  Certificate validity depends on trustworthy time.
       if TLS_Clock.Now.Year = 0 then
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+         Drop_Handles;
          Fail_Request (Clock_Untrusted);
          return;
       end if;
@@ -521,8 +571,8 @@ procedure Main is
             exit;
          end if;
       end loop;
-      if Free_Index < 0 or else not Save (Open_Replies (Free_Index)) then
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+      if Free_Index < 0 or else (not Async_Mode and then not Save (Open_Replies (Free_Index))) then
+         Drop_Handles;
          Fail_Request (Quota_Exceeded);
          return;
       end if;
@@ -538,18 +588,19 @@ procedure Main is
             else Name (1 .. Name_Length));
          Scheme : constant String := Scheme_Prefix & Host_Part & ":" &
            Port_Image (Port_Image'First + 1 .. Port_Image'Last);
-         Submitted : Boolean;
+         Started : Boolean;
       begin
          C.Phase := Connecting;
          C.Id := Next_Id;
          Next_Id := Next_Id + 1;
          C.Owner := From;
-         C.Client := Reference;
+         C.Client_Mem := Client_Mem;
          C.Client_Address := Address;
          C.Client_Bytes := Natural (Size);
+         C.Client_Waker := Async_Waker;
          C.Name (1 .. Name_Length) := Name (1 .. Name_Length);
          C.Name_Length := Name_Length;
-         C.Open_Waiting := True;
+         C.Open_Waiting := not Async_Mode;
          C.Deadline := CuBit.Monotonic.Milliseconds + Handshake_Timeout_MS;
          Sessions (I) := SPARKTLS.Client.Configure
            ((Server_Name => To_Name (Name (1 .. Name_Length)),
@@ -558,11 +609,14 @@ procedure Main is
              Verify_Mode => Mode_WebPKI,
              others => <>),
             Handshakes.all);
+         if Async_Mode then
+            --  Reply immediately with C.Id before calling netstack so our
+            --  outgoing call never clobbers the current caller's reply.
+            Send_Current (Reply_OK, 1, C.Id);
+         end if;
          Streams.Reset (C.Net);
-         Streams.Submit_Open (C.Net, Net_Service, Scheme, Token (I, Op_Open), Submitted);
-         if Submitted then
-            C.Net_Pending := Op_Open;
-         else
+         Streams.Start_Open (C.Net, Net_Service, Scheme, Started);
+         if not Started then
             Retire (I, Busy);
          end if;
       end;
@@ -587,9 +641,6 @@ procedure Main is
            Length > Unsigned_64 (C.Client_Bytes) - Offset or else Length = 0
          then
             Fail_Request (Malformed_Request);
-         elsif C.Net_Pending /= None then
-            --  One ciphertext write in flight per channel; clients retry.
-            Fail_Request (Busy);
          else
             declare
                Data : constant Byte_Seq
@@ -609,6 +660,7 @@ procedure Main is
       Index : constant Integer := Find (From, Request.words (0));
       Offset : constant Unsigned_64 := Request.words (1);
       Max : constant Unsigned_64 := Request.words (2);
+      Nonblocking : constant Boolean := Request.tag.length = 4 and then Request.words (3) = 0;
    begin
       if Index < 0 then
          Fail_Request (Unknown_Channel);
@@ -632,6 +684,33 @@ procedure Main is
             end if;
          elsif C.Phase /= Established and then C.Phase /= Closed then
             Fail_Request (Busy);
+         elsif Nonblocking then
+            if C.Phase = Established and then C.Plain_Position >= C.Plain_Length then
+               Drive (Index);
+            end if;
+            if C.Plain_Position < C.Plain_Length then
+               declare
+                  Count : constant Natural := Natural'Min (Natural (Max), C.Plain_Length - C.Plain_Position);
+                  Target : Byte_Seq (0 .. N32 (Count) - 1) with Import,
+                    Address => C.Client_Address + Storage_Offset (Offset);
+               begin
+                  Target := Plain (Index) (N32 (C.Plain_Position) ..
+                                           N32 (C.Plain_Position + Count) - 1);
+                  C.Plain_Position := C.Plain_Position + Count;
+                  Send_Current (Reply_OK, 1, Unsigned_64 (Count));
+               end;
+               if C.Phase = Established then
+                  Drive (Index);
+               end if;
+            elsif C.Phase = Closed then
+               if C.Error = Peer_Closed then
+                  Send_Current (Reply_EOF, 0);
+               else
+                  Fail_Request (C.Error);
+               end if;
+            else
+               Send_Current (Reply_OK, 1, 0);
+            end if;
          elsif not Save (Read_Replies (Index)) then
             Fail_Request (Service_Failure);
          else
@@ -665,7 +744,7 @@ procedure Main is
          C : Channel renames Channels (Index);
       begin
          --  Best-effort close_notify, sent synchronously before releasing.
-         if C.Phase = Established and then C.Net_Pending = None and then
+         if C.Phase = Established and then
            not Write_Limit_Reached (Sessions (Index))
          then
             SPARKTLS.Client.Close_Notify (Sessions (Index));
@@ -680,8 +759,6 @@ procedure Main is
                Streams.Commit (C.Net, Natural (Count));
             end if;
          end if;
-         --  A pending netstack operation completes later against a released
-         --  channel; its token's stale Id makes it ignored.
          if C.Phase /= Closed then
             Retire (Index, Peer_Closed);
          end if;
@@ -693,13 +770,22 @@ procedure Main is
    procedure Handle_Info (From : Process_ID; Request : Message) is
       Index : constant Integer := Find (From, Request.words (0));
    begin
-      if Index < 0 or else Channels (Index).Phase /= Established then
+      if Index < 0 then
          Fail_Request (Unknown_Channel);
          return;
       end if;
-      Send_Current (Reply_OK, 2,
-         Unsigned_64 (TLS_Version'Pos (Get_Version (Sessions (Index)))),
-         Unsigned_64 (Negotiated_Suite (Sessions (Index))));
+      case Channels (Index).Phase is
+         when Established =>
+            Send_Current (Reply_OK, 2,
+               Unsigned_64 (TLS_Version'Pos (Get_Version (Sessions (Index)))),
+               Unsigned_64 (Negotiated_Suite (Sessions (Index))));
+         when Connecting | Handshaking =>
+            Fail_Request (Busy);
+         when Closed | Failed =>
+            Fail_Request (Channels (Index).Error);
+         when Free =>
+            Fail_Request (Unknown_Channel);
+      end case;
    end Handle_Info;
 
    ---------------------------------------------------------------------------
@@ -708,19 +794,21 @@ procedure Main is
    procedure Handle_Set_Scopes (From : Process_ID; Request : Message) is
       Client : constant Unsigned_64 := Request.words (0);
       Count : constant Unsigned_64 := Request.words (1);
-      Reference : constant CuBit.Memory_Grants.Grant_Reference :=
-        (slot => Request.words (2), generation => Request.words (3));
+      Policy_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
       Address : System.Address;
-      Acquired, Returned, Installed : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Acquired, Installed : Boolean;
       List : Client_Scopes.Scope_List;
    begin
       if Client = 0 or else Count not in 1 .. Maximum_Scopes_Per_Client then
          Fail_Request (Malformed_Request);
          return;
       end if;
-      CuBit.Memory_Grants.Acquire
-        (Reference, From, 0, Count * Scope_Entry_Bytes,
-         CuBit.Memory_Grants.Read_Access, Address, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (From, Count * Scope_Entry_Bytes, Writable => False,
+         Mem => Policy_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes,
+         OK => Acquired);
       if not Acquired then
          Fail_Request (Malformed_Request);
          return;
@@ -747,7 +835,7 @@ procedure Main is
             end;
             exit when not Valid;
          end loop;
-         CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
+         CuBit.Memory_Loans.Close_Mapped (Policy_Mem);
          if not Valid then
             Fail_Request (Malformed_Request);
             return;
@@ -802,21 +890,14 @@ procedure Main is
 
    function Load_Roots return Boolean is
       use CuBit.Filesystems;
-      Allocation : constant Unsigned_64 := syscall (SYSCALL_SBRK, Roots_Capacity);
-      Buffer_Address : constant System.Address :=
-        To_Address (Integer_Address (Allocation));
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Loan : CuBit.Memory_Loans.Buffer;
       Granted, OK : Boolean;
       Msg : Message;
       Handle : File_Handle;
       Total : Natural := 0;
       Loaded : Natural;
    begin
-      if Allocation = Unsigned_64'Last then
-         return False;
-      end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (FS_Service, Buffer_Address, Roots_Capacity / 4_096, True, Reference, Granted);
+      CuBit.Memory_Loans.Create_Mapped (Roots_Capacity / 4_096, Loan, Granted);
       if not Granted then
          return False;
       end if;
@@ -824,11 +905,12 @@ procedure Main is
       for Location in Roots_Location loop
          declare
             Candidate : constant String := Roots_Path (Location);
-            Path : String (1 .. Candidate'Length) with Import, Address => Buffer_Address;
+            Path : String (1 .. Candidate'Length) with Import, Address => Loan.Base;
          begin
             Path := Candidate;
-            Msg := Open_Request (Reference, Candidate'Length, OPEN_READ_ONLY);
-            Msg.tag := capCall (FS_Service, Msg, CuBit.Messages.Wait_Forever);
+            Msg := Open_Request (Candidate'Length, OPEN_READ_ONLY);
+            Msg.tag := CuBit.Memory_Loans.Call_Lending
+              (FS_Service, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
             if Msg.tag.label = CuBit.Filesystems.REPLY_OK then
                CuBit.Log.Info ("tls: trust store " & Candidate);
                OK := True;
@@ -837,28 +919,32 @@ procedure Main is
          end;
       end loop;
       if not OK then
+         CuBit.Memory_Loans.Close (Loan);
          CuBit.Log.Warning ("tls: no trust store (tls/roots.der) on @nvme:0, @cd:0 or @ufs:0");
          return False;
       end if;
       Handle := File_Handle (Msg.words (0));
-      Msg := Read_At_Request (Handle, Reference, Roots_Capacity, 0);
-      Msg.tag := capCall (FS_Service, Msg, CuBit.Messages.Wait_Forever);
+      Msg := Read_At_Request (Handle, Roots_Capacity, 0);
+      Msg.tag := CuBit.Memory_Loans.Call_Lending
+        (FS_Service, Msg, Loan, Writable => True, Deadline => CuBit.Messages.Wait_Forever);
       if Msg.tag.label = CuBit.Filesystems.REPLY_OK and then Msg.words (0) <= Roots_Capacity then
          Total := Natural (Msg.words (0));
       end if;
       Msg := Close_Request (Handle);
       Msg.tag := capCall (FS_Service, Msg, CuBit.Messages.Wait_Forever);
       if Total = 0 or else Total = Roots_Capacity then
+         CuBit.Memory_Loans.Close (Loan);
          CuBit.Log.Warning ("tls: root bundle empty or larger than" &
                      Roots_Capacity'Image & " bytes");
          return False;
       end if;
       declare
          DER : X509.Byte_Seq (0 .. X509.N32 (Total) - 1)
-           with Import, Address => Buffer_Address;
+           with Import, Address => Loan.Base;
       begin
          SPARKTLS.Cert_Verify.Load_Roots (Roots, DER, Loaded, OK);
       end;
+      CuBit.Memory_Loans.Close (Loan);
       CuBit.Log.Info ("tls: loaded" & Loaded'Image & " trust anchors");
       return OK and then Loaded > 0;
    end Load_Roots;
@@ -919,16 +1005,11 @@ procedure Main is
    Net_Arena : Streams.Arena;
 
    function Setup_Buffers return Boolean is
-      Allocation : constant Unsigned_64 :=
-        syscall (SYSCALL_SBRK, Unsigned_64 (Maximum_Channels * Net_Buffer_Bytes));
       Granted : Boolean;
    begin
-      if Allocation = Unsigned_64'Last then
-         return False;
-      end if;
       --  One arena lent to netstack; each channel keeps its own buffer.
       Streams.Create_Arena
-        (Net_Arena, Net_Service, To_Address (Integer_Address (Allocation)),
+        (Net_Arena, Net_Service,
          Send_Ring_Bytes, Receive_Ring_Bytes, Maximum_Channels, Granted);
       if not Granted then
          return False;
@@ -973,11 +1054,11 @@ procedure Main is
    From : Process_ID;
    Request : Message;
    Found, Progress : Boolean;
-   Completion : CompletionEntry;
    Ignore : Unsigned_64;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
+   HIPC.Accept_Handles (4);
    CuBit.Log.Info ("tls: starting");
    SPARKTLS.RBG.Init (Entropy_OK);
    if not Entropy_OK then
@@ -1002,29 +1083,25 @@ begin
 
    loop
       Progress := False;
-      while Poll_Completion (Completion'Address) = 1 loop
-         declare
-            Index : constant Unsigned_64 := Shift_Right (Completion.token, 4) and 15;
-            Op : constant Unsigned_64 := Completion.token and 15;
-            Id : constant Unsigned_64 := Shift_Right (Completion.token, 8);
-         begin
-            if Completion.token = Wait_Token then
-               --  netstack has news for a waiting channel: drive them all.
-               Wait_Outstanding := False;
-               for I in Channel_Index loop
-                  if Channels (I).Blocked then
-                     Drive (I);
-                  end if;
-               end loop;
-            elsif Index < Maximum_Channels and then Op = 1 and then
-              Channels (Natural (Index)).Id = Id and then
-              Channels (Natural (Index)).Phase /= Free
-            then
-               Complete (Natural (Index), Net_Operation'Enum_Val (Op),
-                         Completion.msg);
-            end if;
-         end;
-         Progress := True;
+      for I in Channel_Index loop
+         if Channels (I).Phase = Connecting then
+            declare
+               S : constant Unsigned_32 := Streams.Status (Channels (I).Net);
+            begin
+               if S = Streams.Layout.Status_Open then
+                  Channels (I).Phase := Handshaking;
+                  Drive (I);
+                  Progress := True;
+               elsif S /= Streams.Layout.Status_Opening then
+                  Channels (I).Error := Connect_Failed;
+                  Channels (I).Phase := Failed;
+                  Drive (I);
+                  Progress := True;
+               end if;
+            end;
+         elsif Channels (I).Blocked then
+            Drive (I);
+         end if;
       end loop;
 
       Poll_Service_Request (From, Request, Found);
@@ -1050,21 +1127,6 @@ begin
       end if;
 
       Expire (CuBit.Monotonic.Milliseconds);
-      if not Progress and then not Wait_Outstanding then
-         declare
-            Interest : Unsigned_64 := 0;
-         begin
-            for C of Channels loop
-               if C.Blocked then
-                  Interest := Interest or Streams.Mask (C.Net);
-               end if;
-            end loop;
-            if Interest /= 0 then
-               Streams.Submit_Wait
-                 (Net_Service, 0, Interest, Next_Deadline, Wait_Token, Wait_Outstanding);
-            end if;
-         end;
-      end if;
       if not Progress then
          if Wait_For_Activity_Until (Next_Deadline) = Unavailable then
             CuBit.Log.Warning ("tls: activity wait unavailable");

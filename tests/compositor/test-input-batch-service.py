@@ -98,7 +98,7 @@ enqueue=source[start_enqueue:end_enqueue]
 close_start=source.index('   procedure requestClose (target : Unsigned_64) is')
 close_end=source.index('   end requestClose;',close_start)+len('   end requestClose;')
 close=source[close_start:close_end]
-constants=source[source.index('   INPUT_NONE '):source.index('   KEYMOD_SHIFT ')]
+constants=source[source.index('   INPUT_NONE '):source.index('   SET1_EXTENDED_PREFIX ')]
 stubs="""inputQueueOverflows : Unsigned_64 := 0;
 LF : constant String := (1 => ASCII.LF);
 procedure debugPrint(S:String) is null;

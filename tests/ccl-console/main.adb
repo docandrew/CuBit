@@ -21,6 +21,10 @@ with CCL_Wifi_Bindings;
 with Ada.Directories;
 with Ada.Environment_Variables;
 with CCL.Interfaces.Console;
+with CCL.Interfaces.Files;
+with CCL.Interfaces.Power;
+with CCL.Objects;
+with CuBit.Power_Sources;
 with CuBit.UI;
 
 procedure Main is
@@ -617,6 +621,33 @@ begin
       Run ("(fs.list (fs.enter (Child here ""missing"")))");
       Check (Latest_Result (Placed) = "fs.list found nothing there: nothing is at " & Root & "/missing",
              "a missing directory says where it looked: " & Latest_Result (Placed));
+      --  BUG-006: a directory with more entries than one result holds is
+      --  refused with its count, never listed cut short.
+      declare
+         MANY : constant := CCL.Interfaces.Files.MAXIMUM_LISTED + 1;
+         Many_Image : constant String := Natural'Image (MANY);
+      begin
+         Ada.Directories.Create_Path (Root & "/many");
+         for N in 1 .. MANY loop
+            Make_File ("many/entry-" & Natural'Image (N) (2 .. Natural'Image (N)'Last), "");
+         end loop;
+         Run ("(length (fs.list (fs.enter (Child here ""many""))))");
+         Check (Latest_Result (Placed) = "fs.list ran out of room: the listing of " & Root & "/many holds" &
+                Many_Image & " entries; one result holds at most" &
+                Natural'Image (CCL.Interfaces.Files.MAXIMUM_LISTED) & ". Instead: list a directory with " &
+                "fewer entries",
+                "a listing larger than one result is refused, not cut short: " & Latest_Result (Placed));
+         Ada.Directories.Delete_Tree (Root & "/many");
+      end;
+      --  FS-034: fs.eject names a whole volume; its refusals are typed
+      --  (the preview has no removable volumes).
+      Run ("(fs.eject (Place ""@usb:0"" """"))");
+      Check (Latest_Result (Placed) = "fs.eject found nothing there: no volume @usb:0 is attached " &
+             "(gone, or ejected already)", "eject of an absent stick says so: " & Latest_Result (Placed));
+      Run ("(fs.eject-closing (Place ""@usb:0"" ""photos""))");
+      Check (Latest_Result (Placed) = "fs.eject-closing rejected its argument: eject names a whole volume, " &
+             "not a folder in it. Instead: (fs.eject (Place root => ""@usb:0"" path => """"))",
+             "eject of a folder is refused: " & Latest_Result (Placed));
       Run (":ls");
       Draw (Placed, Canvas, Bounds);
       Save ("console-places");
@@ -648,6 +679,37 @@ begin
       end loop;
       Draw (Placed, Canvas, Bounds);
       Save ("console-hint");
+   end;
+
+   --  power.* (PWR-004): its types check and publish into a catalog, and
+   --  a snapshot of two sources (an adapter, a battery) is a valid
+   --  List<Power_Source> within one result. (The preview has no power.svc,
+   --  so the console does not publish it here; the native one does.)
+   declare
+      package PS renames CuBit.Power_Sources;
+      Power_Catalog : CCL.Catalog.Interface_Catalog;
+      Error : CCL.Catalog.Catalog_Error;
+      Bound : CCL.Interfaces.Power.Contracts;
+      Accepted, Built : Boolean;
+      Sources : PS.Source_Array := [others => (others => <>)];
+      Image : CCL.Objects.Image;
+      use type CCL.Catalog.Catalog_Error;
+   begin
+      CCL.Interfaces.Power.Define_Types (Bound, Accepted);
+      Check (Accepted, "power.*: TYPE_SOURCE checks and binds");
+      CCL.Interfaces.Power.Publish (Power_Catalog, Error);
+      Check (Error = CCL.Catalog.Catalog_Valid, "power.*: publishes (" & Error'Image & ")");
+      Sources (1) := (Kind => PS.AC_Adapter, State => PS.Online, Fresh => PS.Fresh, others => <>);
+      Sources (2) := (Kind => PS.Internal_Battery, State => PS.Charging, Fresh => PS.Stale,
+                      Charge => (True, 740), Left => (PS.To_Full, 3_744),
+                      Energy_Now => PS.Known_Quantity (37_000), Condition => (Low => PS.Clear, others => PS.Unknown),
+                      others => <>);
+      if Accepted then
+         CCL.Interfaces.Power.Sources_Value (Bound.Sources, Sources, 2, Image, Built);
+         Check (Built, "power.sources: two sources make a valid List<Power_Source>");
+         CCL.Interfaces.Power.Sources_Value (Bound.Sources, Sources, CCL.Interfaces.Power.MAXIMUM_LISTED, Image, Built);
+         Check (Built, "power.sources: MAXIMUM_LISTED sources fit one result");
+      end if;
    end;
 
    Ada.Text_IO.Put_Line

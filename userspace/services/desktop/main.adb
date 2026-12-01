@@ -9,6 +9,7 @@ with Desktop_Startup_Clock;
 with CuBit.Boot_Milestones;
 with Compositor_Transfer_Delta;
 with Desktop_Renderer_Startup;
+with Desktop_Renderer_Report;
 with Desktop_Renderer_Worker;
 with Desktop_Startup_Progress;
 with Desktop_Input_Overlay;
@@ -39,6 +40,7 @@ with Compositor_Workspace;
 --  Desktop compositor/session service prototype
 ------------------------------------------------------------------------------
 with Desktop_Timing_Policy;
+with Desktop_Key_Policy;
 with Desktop_Metrics;
 with Compositor_Stream_Copy;
 with Desktop_Logs;
@@ -137,6 +139,8 @@ with Desktop_Time_Zone_Setting;
 with Time_Zones;
 with Desktop_Launch;
 with Desktop_Launch_Notice;
+with Desktop_Launch_Request;
+with CCL.Configurations;
 with Desktop_Notifications;
 with Desktop_Task_Groups;
 with Desktop_Surface_Limits;
@@ -151,6 +155,10 @@ with CuBit.Launch_Arguments;
 with CuBit.Launch_Grants;
 with Desktop_Status_Refresh;
 with Desktop_Network_Refresh;
+with Desktop_Power_Refresh;
+with Desktop_Power_Text;
+with Desktop_Battery_Glyph;
+with CuBit.Power_Sources;
 with Desktop_Network_Model;
 with Desktop_Network_Rows;
 with Desktop_Address_Editor;
@@ -183,6 +191,16 @@ with Desktop_GPU_Power_Settings;
 with Client_Popup_Layout;
 with Client_Tooltip_Policy;
 with Desktop_Tooltips;
+with Desktop_Super_Keys;
+with CuBit.Keys;
+with CuBit.Keys.Labels;
+with CuBit.UI.Keycaps;
+with CuBit.UI.Keycap_Renderer;
+with CuBit.UI.Modifier_Reveal;
+with Desktop_App_Describe;
+with Desktop_Task_Card;
+with Desktop_Task_Cards;
+with CuBit.App_Names;
 with CCL.Interfaces.Desktop_Launch;
 with CuBit.Appearance;
 with CuBit.Settings;
@@ -191,10 +209,13 @@ with CuBit.UI.Boxes;
 with CuBit.UI.Theme_CCL;
 with CuBit.UI.Theme_Data;
 with CuBit.Desktop_Protocol;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
+with CuBit.Memory_Loans;
+with CuBit.Channels;
+with CuBit.Handles.Devices;
 with CuBit.Handles.Control;
 with CuBit.Handles.Startup;
 with CuBit.Startup_Tables;
@@ -222,7 +243,6 @@ procedure main is
    use type DG.Pixel_Edge;
    use type DG.Logical_Coordinate;
    use type Desktop_Settings.Page;
-   package MG renames CuBit.Memory_Grants;
    package GM renames CuBit.Graphics_Metrics;
    stagingCopies : GM.Counter;
    stagingReporter : CuBit.Graphics_Metrics_IO.Reporter;
@@ -235,8 +255,12 @@ procedure main is
    use type DP.Damage_Mode;
    use type CuBit.Input.Device_Class;
    use type CuBit.Input.Delivery_Class;
+   use type CuBit.Keys.Key;
 
 
+   --  The urgency reservation the manifest's "urgency" grant covers.
+   Urgency_Budget_Us : constant := 2_500;
+   Urgency_Period_Us : constant := 10_000;
    EVENT_KEYBOARD : constant Unsigned_32 := 1;
    EVENT_MOUSE    : constant Unsigned_32 := 2;
 
@@ -251,7 +275,6 @@ procedure main is
    OP_SURFACE_SET_POINTER_CURSOR : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Pointer_Cursor);
    OP_WINDOW_SET_LIMITS : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Window_Limits);
    OP_WINDOW_SET_TITLE  : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Window_Title);
-   OP_STREAM_AVAILABLE  : constant Unsigned_32 := 16#0706#;
    OP_INPUT_POLL       : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Poll_Input);
    OP_INPUT_WAIT       : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Wait_Input);
    INPUT_REPLY_MORE_PENDING : constant Protocol_Flags := 1;
@@ -274,8 +297,6 @@ procedure main is
    UI_ERR_BAD_OBJECT  : constant Unsigned_64 := 2;
    UI_ERR_BAD_STATE   : constant Unsigned_64 := 3;
    UI_ERR_UNSUPPORTED : constant Unsigned_64 := 5;
-   REPLY_OK           : constant Unsigned_32 := 16#F000#;
-   REPLY_ERR          : constant Unsigned_32 := 16#F001#;
 
    SURFACE_FLAG_SHELL  : constant Unsigned_64 := 1;
    SURFACE_FLAG_WINDOW : constant Unsigned_64 := 2;
@@ -304,32 +325,7 @@ procedure main is
    INPUT_CONFIGURE : constant Unsigned_64 := 8;
    INPUT_RESYNC    : constant Unsigned_64 := 9;
 
-   KEYMOD_SHIFT : constant Unsigned_64 := 1;
-   KEYMOD_CTRL  : constant Unsigned_64 := 2;
-   KEYMOD_ALT   : constant Unsigned_64 := 4;
-   KEYMOD_CAPS  : constant Unsigned_64 := 8;
-
-   KEY_ESCAPE         : constant Unsigned_8 := 16#01#;
-   KEY_ENTER          : constant Unsigned_8 := 16#1C#;
-   KEY_UP             : constant Unsigned_8 := 16#48#;
-   KEY_DOWN           : constant Unsigned_8 := 16#50#;
-   KEY_LEFT           : constant Unsigned_8 := 16#4B#;
-   KEY_RIGHT          : constant Unsigned_8 := 16#4D#;
-   KEY_TAB            : constant Unsigned_8 := 16#0F#;
-   KEY_SPACE          : constant Unsigned_8 := 16#39#;
-   --  Super+N opens the Deskbar panel; Super+T puts keyboard focus on the
-   --  taskbar.
-   KEY_DESKBAR_N      : constant Unsigned_8 := 16#31#;
-   KEY_TASKBAR_T      : constant Unsigned_8 := 16#14#;
-   KEY_LEFT_SUPER     : constant Unsigned_8 := 16#5B#;
-   KEY_RIGHT_SUPER    : constant Unsigned_8 := 16#5C#;
-   --  Super+V opens the clipboard manager.
-   KEY_CLIPBOARD_V    : constant Unsigned_8 := 16#2F#;
-   KEY_EXTENDED_PREFIX : constant Unsigned_8 := 16#E0#;
-   --  Set-1 multimedia keys (after the extended prefix).
-   KEY_MUTE           : constant Unsigned_8 := 16#20#;
-   KEY_VOLUME_DOWN    : constant Unsigned_8 := 16#2E#;
-   KEY_VOLUME_UP      : constant Unsigned_8 := 16#30#;
+   SET1_EXTENDED_PREFIX : constant Unsigned_8 := 16#E0#;
 
    PIXEL_FORMAT_BGRA8888 : constant Unsigned_64 :=
      DP.Pixel_Format'Enum_Rep (DP.BGRA_8888);
@@ -380,8 +376,7 @@ procedure main is
    dragBaseReady : Boolean := False;
    dragCacheAnnounced : Boolean := False;
    compositionExcludedSurface : Unsigned_64 := 0;
-   spawnGrantAddr : System.Address := System.Null_Address;
-   spawnGrant     : CuBit.Memory_Grants.Grant_Reference;
+   spawnLoan      : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    spawnGrantReady : Boolean := False;
    launchRequest : CR.State;
    launchName : String (1 .. 255) := (others => ' ');
@@ -393,6 +388,15 @@ procedure main is
    --  a failure to start is posted to the Deskbar's notification centre.
    launchWatch : Desktop_Launch_Notice.Watch_Table;
    launchInputAnnounced : Boolean := False;
+   --  When the pending launch was submitted (monotonic ms), and the
+   --  launches Desktop stopped waiting for (Desktop_Launch_Request).
+   launchSubmittedMs : Unsigned_64 := 0;
+   launchStale : Desktop_Launch_Request.Stale_Tokens;
+   --  procmgr may park a launch up to a provider's ready deadline: Desktop
+   --  must wait longer than that before it stops waiting.
+   pragma Compile_Time_Error
+     (Desktop_Launch_Request.Answer_Limit_Ms <= CCL.Configurations.MAX_READY_DEADLINE_MS,
+      "Desktop_Launch_Request.Answer_Limit_Ms must exceed procmgr's longest park");
    doomPid : Process_ID := No_Process;
    psBufAddr : System.Address := System.Null_Address;
 
@@ -486,15 +490,14 @@ procedure main is
    --  DESKTOP-FIRST-SCENE was printed for the output.
    firstSceneReported : array (Output_Index) of Boolean := [others => False];
    type Target_Storage is record
-      Allocation : PS.Ticket := PS.No_Ticket;
+      Slot_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Address : System.Address := System.Null_Address;
-      Grant : MG.Grant_Reference;
       Granted : Boolean := False;
-      --  UI-020: Address is the backend's scanout buffer, lent (Loan, an
-      --  acquisition returned at close); Allocation and Grant are only the
-      --  slot's one-page damage record.
+      --  UI-020: Address is the backend's scanout buffer, lent (Loan_Mem,
+      --  closed at output close); Slot_Loan is the client's own slot buffer.
       Lent : Boolean := False;
-      Loan : MG.Grant_Reference;
+      Loan_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
    end record;
    type Target_Array is array (BP.Live_Slot) of Target_Storage;
    type Output_Presentation is record
@@ -550,7 +553,9 @@ procedure main is
      Desktop_Settings.Monitor_Mode_List, Desktop_Settings.Mode_Status;
    MODE_CALL_DEADLINE_MS : constant := 15_000;
    outputRevisionSeen : OM.Revision := 1;
-   outputWatchToken : Unsigned_64 := 0;
+   outputWatchNotif : CuBit.Handles.Notifications.Waitable :=
+     CuBit.Handles.Notifications.No_Waitable;
+   outputWatchArmed : Boolean := False;
    --  The first pass runs at startup: an Intel output's best admitted mode
    --  is in Display's catalog from discovery, before this watch exists, so
    --  no change would ever announce it.
@@ -681,8 +686,6 @@ procedure main is
    --  display IPC. Output retirement still governs transfer-buffer writes.
    cursorPresentPending : Boolean := False;
 
-   --  Priority for applications launched from Apps (see trySpawnApplication).
-   APP_PRIORITY : constant Unsigned_64 := 3;
 
    function memcpy
       (dest : System.Address;
@@ -720,13 +723,14 @@ procedure main is
    --  publication's acquisition is parked for the same buffer's next stage
    --  instead of being returned and acquired again (two system calls a
    --  frame). At most this many per window; the client double-buffers.
-   PARKED_LOANS_PER_SURFACE : constant := 2;
+   PARKED_LOANS_PER_SURFACE : constant := 3;
    LOANS_PER_SURFACE : constant := Surface_Policy.Slot'Last + 1 + PARKED_LOANS_PER_SURFACE;
    package Source_Loans renames Compositor_Source_Loans;
+   package MO renames CuBit.Handles.Memory_Objects;
    use type Source_Loans.Phase;
    use type Source_Loans.Ticket;
    type Source_Loan is record
-      Grant : MG.Grant_Reference;
+      Mem : MO.Memory := MO.No_Memory;
       Address : System.Address := System.Null_Address;
    end record;
    type Source_Loan_Table is array (Source_Loans.Slot range <>) of Source_Loan;
@@ -737,21 +741,20 @@ procedure main is
    package Loan_Heap is new Desktop_Heap_Objects (Loan_Store);
    loans : Loan_Heap.Reference;
    use type Surface_Policy.Phase;
-   use type MG.Grant_Reference;
    type Publication_Buffer is record
       Acquired : Boolean := False;
       Loan : Source_Loans.Ticket := Source_Loans.No_Ticket;
-      Grant : MG.Grant_Reference;
+      Buffer_Id : Unsigned_64 := 0;
       Address : System.Address := System.Null_Address;
       Configuration : Publication.Configuration;
       Retired : Publication.Receipt;
    end record;
    type Publication_Buffers is array (Surface_Policy.Slot) of Publication_Buffer;
-   --  A parked acquisition: still mapped read-only, renderer references gone.
+   --  A parked mapping: still mapped read-only, renderer references gone.
    type Parked_Loan is record
       Used : Boolean := False;
       Loan : Source_Loans.Ticket := Source_Loans.No_Ticket;
-      Grant : MG.Grant_Reference;
+      Buffer_Id : Unsigned_64 := 0;
       Address : System.Address := System.Null_Address;
       Bytes : Unsigned_64 := 0;
    end record;
@@ -797,7 +800,7 @@ procedure main is
       publicationConfiguration : Publication.Configuration_Result;
       bufferAttached : Boolean := False;
       bufferLoan : Source_Loans.Ticket := Source_Loans.No_Ticket;
-      bufferGrant    : MG.Grant_Reference;
+      bufferId       : Unsigned_64 := 0;
       bufferAddr     : System.Address := System.Null_Address;
       bufferLogicalW : Natural := 0;
       bufferLogicalH : Natural := 0;
@@ -822,12 +825,22 @@ procedure main is
       appIcon  : Desktop_Icons.Icon_ID := Desktop_Icons.Start;
       appLabel : String (1 .. Desktop_Launch.Maximum_Label) := [others => ' '];
       appLabelLength : Natural range 0 .. Desktop_Launch.Maximum_Label := 0;
+      --  UI-061: where appLabel came from (the manifest's declared name,
+      --  signed with the executable, once procmgr has answered; until then
+      --  the launcher entry's label), and the owner's manifest identity.
+      --  Nothing the window sends changes either: its title is separate.
+      nameSource : Desktop_Task_Card.Name_Source := Desktop_Task_Card.Unknown;
+      appIdentity : String (1 .. CuBit.App_Names.Maximum_Identity_Bytes) := [others => ' '];
+      appIdentityLength : Natural range 0 .. CuBit.App_Names.Maximum_Identity_Bytes := 0;
+      --  procmgr is still to be asked who the owner is.
+      describeWanted : Boolean := False;
+      --  procmgr answered (or could not be asked).
+      described : Boolean := False;
       taskOrder : Unsigned_64 := 0;
-      --  The task button's label widths in the taskbar's font, measured
-      --  once whenever the title or the app changes (not per frame): the
-      --  title (one window) and the app's label (a group).
+      --  The task button's label width in the taskbar's font, measured
+      --  once whenever the app's name changes (not per frame).
       labelsMeasured : Boolean := False;
-      titleWidth, appLabelWidth : Natural := 0;
+      appLabelWidth : Natural := 0;
    end record;
 
    package Focus_Policy renames Compositor_Focus;
@@ -1022,6 +1035,9 @@ procedure main is
    pointerSurfaceId : Unsigned_64 := 0;
    launchMenuOpen : Boolean := False;
    masterAudio : CuBit.Audio_Control.State;
+   --  The Battery item (PWR-004): power.svc's summary while it answers.
+   powerSummary : CuBit.Power_Sources.Summary;
+   powerHave : Boolean := False;
    --  The integrated Deskbar (docs/development-backlog.md UI-027): the
    --  panel above the status button, the notification centre, one app's
    --  window list, and keyboard focus on the taskbar.
@@ -1139,12 +1155,19 @@ procedure main is
    desktopCtrlDown  : Boolean := False;
    desktopAltDown   : Boolean := False;
    desktopCapsLockOn : Boolean := False;
+   desktopNumLockOn : Boolean := False;
+   desktopScrollLockOn : Boolean := False;
    --  Keyboard auto-repeat (Key_Repeat): Desktop synthesizes repeats for
    --  every keyboard and application, and drops the devices' own.
    package KR renames Key_Repeat;
    use type KR.Destination, KR.Press_Outcome;
    keyRepeat : KR.State;
+   keyRepeatKey : CuBit.Keys.Key := CuBit.Keys.Unknown;
+   keyRepeatChar : Character := Character'Val (0);
    keyRepeatSettings : KR.Settings := KR.DEFAULT_SETTINGS;
+   package DKP renames Desktop_Key_Policy;
+   use type DKP.Attention_Action;
+   keyPolicy : DKP.State := DKP.Empty_State;
    --  desktop.display.scale (Load_Display_Scale): Auto until the user picks
    --  a scale in Settings > Displays.
    displayScale : Desktop_Display_Scale_Settings.Preference := Desktop_Display_Scale_Settings.Default;
@@ -1363,6 +1386,9 @@ procedure main is
    hoverInsideId : Unsigned_64 := 0;
    tipBox     : Rect := (others => 0);
    tipControl : Rect := (others => 0);
+   --  UI-061: windows whose owner procmgr has still to be asked about
+   --  (assignApp sets it; pumpDescribe asks).
+   describePending : Boolean := False;
 
    --  A window's launcher entry: the one that started its owner (or the
    --  Settings entry for the built-in Settings window); 0 for none.
@@ -1423,12 +1449,21 @@ procedure main is
          S.appLabel := launchMenu.Entries (Index).Label;
          S.appLabelLength := launchMenu.Entries (Index).Label_Length;
          S.appKey := appKeyOf (launchMenu.Entries (Index));
+         S.nameSource :=
+           (if Owner = No_Process then Desktop_Task_Card.Desktop_Itself else Desktop_Task_Card.Launcher);
       else
          S.appColor := Desktop_Launch.Theme_Accent;
          S.appIcon := Desktop_Icons.Start;
          S.appLabelLength := 0;
          S.appKey := TG.Group_Key (To_Word (Owner));
+         S.nameSource := Desktop_Task_Card.Unknown;
       end if;
+      --  The manifest's own name replaces the launcher's when procmgr
+      --  answers (pumpDescribe, applyDescribe).
+      S.appIdentityLength := 0;
+      S.described := Owner = No_Process;
+      S.describeWanted := Owner /= No_Process;
+      describePending := describePending or else S.describeWanted;
       S.taskOrder := nextTaskOrder;
       nextTaskOrder := nextTaskOrder + 1;
       S.labelsMeasured := False;
@@ -2816,6 +2851,42 @@ procedure main is
    function toastShown return Boolean;
    --  The tooltip, drawn over everything (defined with its targets).
    procedure drawTooltip;
+   --  Holding Super: the environment's keycaps over Desktop's controls.
+   procedure drawSuperHints;
+   function superHintsShown return Boolean;
+
+   package SK renames Desktop_Super_Keys;
+   package UIK renames CuBit.Keys;
+   package MR renames CuBit.UI.Modifier_Reveal;
+   superKeys : SK.Map.Keymap;
+   superKeysLoaded : Boolean := False;
+   superReveal : MR.State;
+   superShown : Boolean := False;
+   SUPER_ONLY : constant UIK.Modifier_Set := [UIK.Super => True, others => False];
+   --  Gap between a hint and the control under it.
+   SUPER_HINT_GAP : constant := CuBit.UI_Metrics.Space_S;
+   --  The taskbar's hint sits over its first task button's width.
+   SUPER_TASK_ANCHOR : constant := 10 * CuBit.UI_Metrics.Base_Em;
+
+   procedure loadSuperKeys is
+      refused : Natural;
+   begin
+      if not superKeysLoaded then
+         SK.Map.Load (superKeys, SK.Defaults, refused);
+         superKeysLoaded := True;
+         if refused > 0 then
+            debugPrint ("desktop: " & Decimal (Unsigned_64 (refused)) & " Super keys conflict" & LF);
+         end if;
+      end if;
+   end loadSuperKeys;
+
+   --  UI-061 (defined after the tooltips): the task buttons' hover card,
+   --  its box for the tip system, a change in what it shows, and procmgr's
+   --  answer about a window's owner.
+   procedure drawTaskCard;
+   function cardTipBox (First : DT.Window_Slot) return Rect;
+   procedure cardContentChanged;
+   procedure applyDescribe (A : Desktop_App_Describe.Answer);
 
    --  The Deskbar's task buttons (Desktop_Task_Groups): one per app, in
    --  the order its first window opened, whatever the stacking.
@@ -2858,11 +2929,15 @@ procedure main is
    --  Battery, Power_Profile and Brightness have no service yet.
    --  Wired and Wi-Fi: while netmgr reports an Ethernet interface, and
    --  while a Wi-Fi adapter is bound to wifi.svc (Desktop_Network_Model).
-   --  Battery stays hidden until an ACPI battery source exists.
+   --  Battery: while power.svc (Desktop's "power-sources" handle) reports
+   --  a battery (Desktop_Power_Refresh, PWR-004).
    --  Screen_Capture: for Desktop_Capture_Policy.Mark_Ms after each
    --  display-capture copy (who is acting: the remote session).
+   function batteryShown return Boolean is (powerHave and then Desktop_Power_Text.Shown (powerSummary));
+
    function statusShown return DSI.Presence is
      ([DSI.Volume => masterAudio.Available,
+       DSI.Battery => batteryShown,
        DSI.Wired => DNM.Wired_Present (netHave, netReport),
        DSI.Wifi => DNM.Wifi_Present (wifiHave, wifiReport),
        DSI.Screen_Capture => Desktop_Capture.Marked,
@@ -2904,30 +2979,37 @@ procedure main is
      (if statusRect.x > taskAreaLeft + DBS.Button_Gap then statusRect.x - DBS.Button_Gap
       else taskAreaLeft);
 
-   --  Each window's label widths, measured where they changed.
+   --  What a task button says (UI-061): the app's name, never a window's
+   --  title, so no window can name its button after another app. The
+   --  manifest's declared name once procmgr has answered, else the
+   --  launcher entry's label; with neither, the manifest identity; nothing
+   --  (the icon alone) until procmgr answers, then "Unknown app".
+   function taskLabel (S : Surface) return String is
+     (if S.appLabelLength > 0 then S.appLabel (1 .. S.appLabelLength)
+      elsif S.appIdentityLength > 0 then S.appIdentity (1 .. S.appIdentityLength)
+      elsif S.described then "Unknown app"
+      else "");
+
+   --  Each window's label width, measured where it changed.
    procedure measureTaskLabels is
    begin
       for I in store.Surfaces'Range loop
          if store.Surfaces (I).used and then not store.Surfaces (I).labelsMeasured then
             --  In the emphasis face, the wider one a label is drawn in
             --  (the focused window's button), so focus never resizes it.
-            store.Surfaces (I).titleWidth :=
-              uiTextWidth (surfaceTitle (store.Surfaces (I)), CuBit.Fonts.Sans_Semibold);
             store.Surfaces (I).appLabelWidth :=
-              uiTextWidth (store.Surfaces (I).appLabel (1 .. store.Surfaces (I).appLabelLength),
-                           CuBit.Fonts.Sans_Semibold);
+              uiTextWidth (taskLabel (store.Surfaces (I)), CuBit.Fonts.Sans_Semibold);
             store.Surfaces (I).labelsMeasured := True;
          end if;
       end loop;
    end measureTaskLabels;
 
    --  A group's button as wide as its content (as drawTaskButtons lays it
-   --  out): icon, label (the app's for a group, else the title), the count
-   --  badge, padding; between Task_Minimum and Task_Maximum.
+   --  out): icon, the app's name (taskLabel), the count badge, padding;
+   --  between Task_Minimum and Task_Maximum.
    function taskContentWidth (G : TG.Group) return DBL.Button_Width_Range is
       S : Surface renames store.Surfaces (SurfaceIndex (G.First));
-      label : constant Natural :=
-        (if G.Members > 1 and then S.appLabelLength > 0 then S.appLabelWidth else S.titleWidth);
+      label : constant Natural := S.appLabelWidth;
    begin
       return Natural'Max
         (DBS.Task_Minimum,
@@ -3046,7 +3128,7 @@ procedure main is
      (Desktop_Capture_Policy."/=" (Desktop_Capture.Session, Desktop_Capture_Policy.No_Session));
 
    function panelFixedHeight return Natural is
-     (Desktop_Status_Panel.Height (netLayout, 0, systemShown, remoteShown) - DBS.Panel_Row);
+     (Desktop_Status_Panel.Height (netLayout, 0, systemShown, remoteShown, batteryShown) - DBS.Panel_Row);
 
    --  The newest notifications, as many as fit above the taskbar.
    function panelNoteRows return Natural is
@@ -3059,7 +3141,7 @@ procedure main is
    end panelNoteRows;
 
    function panelHeight return Natural is
-     (Desktop_Status_Panel.Height (netLayout, panelNoteRows, systemShown, remoteShown));
+     (Desktop_Status_Panel.Height (netLayout, panelNoteRows, systemShown, remoteShown, batteryShown));
 
    --  Panel and toast share the right edge and width.
    function deskbarPopupRect (height : Natural) return Rect is
@@ -3319,8 +3401,8 @@ procedure main is
          return True;
       end if;
 
-      raw := syscall (SYSCALL_SBRK, PS_BUF_SIZE);
-      if raw = Unsigned_64'Last then
+      raw := CuBit.Owned_Reservations.Allocate (PS_BUF_SIZE);
+      if raw = 0 then
          debugPrint ("desktop: ps buffer alloc failed" & LF);
          return False;
       end if;
@@ -3705,31 +3787,92 @@ procedure main is
    procedure postLaunchNotice
      (Notice : Desktop_Launch_Notice.Notice; Process : Process_ID);
 
-   procedure collectLaunch (C : CompletionEntry) is
-      M : Message renames C.msg;
-      --  One word; or, for Request_Withheld, the withheld request's label
-      --  after it (CuBit.Launch_Arguments.Encode_Label).
-      Envelope_OK : constant Boolean := C.valid and C.status = COMPLETION_OK and
-        M.tag.protocol = 0 and M.tag.reserved = 0 and
-        ((M.tag.length = 1 and M.words (1) = 0 and M.words (2) = 0 and M.words (3) = 0) or else
-         (M.tag.length = 4 and M.tag.label = REPLY_ERR and
-          M.words (0) = CuBit.Launch_Arguments.Launch_Failure'Enum_Rep
-                          (CuBit.Launch_Arguments.Request_Withheld)));
-      --  The reply names the new process by its full identity (KERN-003).
-      Success : constant Boolean := Envelope_OK and M.tag.label = REPLY_OK and
-        Is_Process (From_Word (M.words (0)));
-      --  The error reply names why (CuBit.Launch_Arguments.Launch_Failure).
-      Rejected : constant Boolean := Envelope_OK and M.tag.label = REPLY_ERR and
-        CuBit.Launch_Arguments.Is_Failure (M.words (0));
+   --  Desktop's own launch request failed for Name: log it and post it
+   --  (Desktop_Launch_Notice.Show_Problem).
+   procedure postLaunchProblem
+     (Name : String; Why : Desktop_Launch_Notice.Problem; Other : String := "")
+   is
+      Problem : Desktop_Launch_Notice.Notice;
    begin
-      CR.Complete (launchRequest, C.token, Success or Rejected);
-      if not CR.Available (launchRequest) then
-         debugPrint ("desktop: launch completion uncertain; buffer retained" & LF);
+      Desktop_Launch_Notice.Show_Problem (Problem, Name, Why, Other);
+      postLaunchNotice (Problem, No_Process);
+   end postLaunchProblem;
+
+   --  Stop waiting for the launch request (BUG-008): procmgr's hold on the
+   --  request's grant is revoked and that page is never written again (the
+   --  next launch makes a new one, ensureSpawnGrant), and when an answer
+   --  can still come (Answerable), its token is remembered so the answer is
+   --  dropped. Released is False only when too many unanswered launches
+   --  are remembered already; the request then stays as it is.
+   procedure abandonLaunch (Answerable : Boolean; Released : out Boolean) is
+      package LQ renames Desktop_Launch_Request;
+      Token : constant Unsigned_64 := CR.Token (launchRequest);
+      Fresh : CR.State;
+      Revoked : Boolean := False;
+   begin
+      if Answerable and then Token /= 0 then
+         if LQ.Full (launchStale) then
+            debugPrint ("desktop: launch token=" & Decimal (Token) &
+              " kept: too many unanswered launches" & LF);
+            Released := False;
+            return;
+         end if;
+         LQ.Remember (launchStale, Token);
+      end if;
+      if spawnGrantReady then
+         CuBit.Memory_Loans.Close (spawnLoan);
+         spawnGrantReady := False;
+      end if;
+      launchRequest := Fresh;
+      launchSubmittedMs := 0;
+      debugPrint ("desktop: launch token=" & Decimal (Token) & " released; grant revoked=" &
+        (if Revoked then "yes" else "pending") & LF);
+      Released := True;
+   end abandonLaunch;
+
+   --  The pending launch had no answer within its bound: release it and
+   --  say so. Called when a launch is asked for and from the main loop.
+   procedure checkLaunchDeadline is
+      Released : Boolean;
+   begin
+      if CR.Busy (launchRequest) and then
+        Desktop_Launch_Request.Overdue (launchSubmittedMs, nowMs)
+      then
+         debugPrint ("desktop: launch unanswered token=" & Decimal (CR.Token (launchRequest)) &
+           " after" & Natural'Image (Desktop_Launch_Request.Answer_Limit_Ms) & " ms" & LF);
+         abandonLaunch (Answerable => True, Released => Released);
+         if Released then
+            postLaunchProblem (launchLabel (1 .. launchLabelLength), Desktop_Launch_Notice.Unanswered);
+         end if;
+      end if;
+   end checkLaunchDeadline;
+
+   procedure rememberStreams (pid : Process_ID; mask : Unsigned_64);
+   procedure scheduleRedrawRect (dirty : Rect);
+
+   procedure collectLaunch (Token : Unsigned_64; Delivered : Boolean; M : Message) is
+      package LQ renames Desktop_Launch_Request;
+      use type LQ.Reply_Kind;
+      Kind : constant LQ.Reply_Kind :=
+        LQ.Classify
+          (Delivered => Delivered and then
+                        M.tag.protocol = 0 and then M.tag.reserved = 0,
+           Label => M.tag.label, Length => M.tag.length,
+           Words => [M.words (0), M.words (1), M.words (2), M.words (3)]);
+      Released : Boolean;
+   begin
+      CR.Complete (launchRequest, Token, Kind /= LQ.Unreadable);
+      if Kind = LQ.Unreadable then
+         --  It may have started; nothing of this request is reused.
+         debugPrint ("desktop: launch reply unreadable token=" & Decimal (Token) &
+           " label=" & Decimal (Unsigned_64 (M.tag.label)) &
+           " length=" & Decimal (Unsigned_64 (M.tag.length)) & LF);
+         abandonLaunch (Answerable => False, Released => Released);
+         postLaunchProblem (launchLabel (1 .. launchLabelLength), Desktop_Launch_Notice.Unreadable);
          return;
       end if;
-      if Success then
-         -- Menu refresh may reorder entries while the request is pending.
-         -- Match the captured program name, not the old menu index.
+      launchSubmittedMs := 0;
+      if Kind = LQ.Started then
          for I in 1 .. launchMenu.Count loop
             if Desktop_Launch.Program_Of (launchMenu.Entries (I)) = launchName (1 .. launchNameLength) then
                launchPids (I) := From_Word (M.words (0));
@@ -3738,10 +3881,14 @@ procedure main is
          if launchName (1 .. launchNameLength) = "doom.elf" then doomPid := From_Word (M.words (0)); end if;
          Desktop_Launch_Notice.Watch
            (launchWatch, From_Word (M.words (0)), launchLabel (1 .. launchLabelLength));
-         debugPrint ("desktop: launch complete token=" & Decimal (C.token) &
+         if M.words (3) /= 0 then
+            rememberStreams (From_Word (M.words (0)), M.words (3));
+            scheduleRedrawRect ((x => 0, y => 0, w => fbWidth, h => fbHeight));
+         end if;
+         debugPrint ("desktop: launch complete token=" & Decimal (Token) &
            " pid=" & Decimal (M.words (0)) & LF);
-      elsif Rejected then
-         debugPrint ("desktop: launch rejected token=" & Decimal (C.token) & LF);
+      else
+         debugPrint ("desktop: launch rejected token=" & Decimal (Token) & LF);
          declare
             Refusal : Desktop_Launch_Notice.Notice;
          begin
@@ -3750,94 +3897,34 @@ procedure main is
                CuBit.Launch_Arguments.Failure_Of (M.words (0)));
             postLaunchNotice (Refusal, No_Process);
          end;
-      else
-         debugPrint ("desktop: launch reply malformed token=" & Decimal (C.token) & LF);
       end if;
    end collectLaunch;
 
    procedure collectPresentations is
-      completion : CompletionEntry;
-      count : Unsigned_64;
+      answer : Desktop_Frame_Ring.Answer;
       Started : constant Unsigned_64 := dispatchNow;
       Batch : DB.Completion_Batch := DB.New_Completions (Started);
       Non_Metric_Work : Boolean := False;
-      Seen : CuBit.Readiness.Count;
       use type DSP.Frame_Outcome, DSP.Buffer_Disposition;
 
-      --  One completion: a kernel one, or Display's answer from the frame
-      --  ring (the same entry, its token the presentation's).
-      procedure dispatch (completion : CompletionEntry) is
+      procedure dispatch (completion : Desktop_Frame_Ring.Answer) is
          matched : Boolean;
       begin
-      if CR.Token (launchRequest) /= 0 and then completion.token = CR.Token (launchRequest) then
-         collectLaunch (completion);
-      elsif Desktop_Launch_Refresh.Token /= 0 and then
-        completion.token = Desktop_Launch_Refresh.Token
-      then
-         Desktop_Launch_Refresh.Collect (completion);
-      elsif Desktop_Pointer_Plane.Matches (completion.token) then
-         Desktop_Pointer_Plane.Collect (completion, requestSequence);
-      elsif Desktop_Status_Refresh.Matches (completion.token) then
-         Desktop_Status_Refresh.Collect (completion, requestSequence);
-      elsif Desktop_Network_Refresh.Matches (completion.token) then
-         Desktop_Network_Refresh.Collect (completion, requestSequence);
-      elsif Desktop_GPU_Wake.Matches (completion.token) then
-         Desktop_GPU_Wake.Collect (completion, nowMs);
-      elsif outputWatchToken /= 0 and then completion.token = outputWatchToken then
-         --  Handled in the main loop (handleOutputChange), never here:
-         --  re-layout releases outputs, which this dispatcher serves.
-         outputWatchToken := 0;
-         declare
-            Answer : constant OM.Revision_Decoding :=
-              (if completion.valid and then completion.status = COMPLETION_OK
-               then OM.Decode_Watch (CuBit.Output_Discovery.Display_Broker,
-                                     CuBit.Desktop_Messages.To_Wire (completion.msg))
-               else (Valid => False));
-         begin
-            if Answer.Valid then
-               outputChangeNoticed := True;
-            else
-               outputWatchUsable := False;
-               debugPrint ("desktop: output mode watch unavailable" & LF);
-            end if;
-         end;
-      elsif completion.token > retiredThrough then
+      if completion.Token > retiredThrough then
          matched := False;
-         for Output in Output_Index loop
-            if LR.Token (outputLeaseRequests (Output)) /= 0 and then
-              completion.token = LR.Token (outputLeaseRequests (Output))
-            then
-               matched := True;
-               LR.Complete (outputLeaseRequests (Output), completion.token,
-                 completion.valid and then completion.status = COMPLETION_OK and then
-                 completion.msg.tag.label = OP_DISPLAY_RELEASE and then
-                 completion.msg.tag.length = 1 and then completion.msg.tag.protocol = 0 and then
-                 completion.msg.tag.reserved = 0 and then
-                 (for all Word of completion.msg.words => Word = 0));
-               if LR.Status (outputLeaseRequests (Output)) /= LR.Released then
-                  debugPrint ("desktop: output lease completion uncertain" & LF);
-                  quarantinePresentations;
-               end if;
-               exit;
-            end if;
-         end loop;
-         if not matched then
          for P of presentations loop
-            if P.Enabled and then completion.token = CP.Token (P.Transfer) then
+            if P.Enabled and then completion.Token = CP.Token (P.Transfer) then
                matched := True;
-               -- Continue validating completions while draining. Display
-               -- rejects lease release until its active frame retires;
-               -- the drain guard still prohibits new rendering/submission.
                declare
                   GPU_Frame : constant BP.Ticket := BP.Displayed (P.Pool);
                   result : constant PW.Completion_Decoding :=
                     PW.Decode_Completion
-                      (CuBit.Desktop_Messages.To_Wire (completion.msg));
+                      (CuBit.Desktop_Messages.To_Wire (completion.Msg));
                   Reply : constant CP.Completion :=
-                    (Kernel_Valid => completion.valid,
-                     Kernel_OK => completion.status = COMPLETION_OK,
+                    (Kernel_Valid => completion.Valid,
+                     Kernel_OK => completion.OK,
                      Payload_Valid => result.Valid and then result.Value.Buffer = BP.Displayed (P.Pool).Buffer,
-                     Kernel_Token => completion.token,
+                     Kernel_Token => completion.Token,
                      Payload_Session => (if result.Valid then result.Value.Result.Session else 0),
                      Payload_Frame => (if result.Valid then result.Value.Result.Frame else 0),
                      Published => result.Valid and then result.Value.Result.Outcome = DSP.Published,
@@ -3845,13 +3932,7 @@ procedure main is
                   Expected_Token : constant Unsigned_64 := CP.Token (P.Transfer);
                   Dropped : constant Boolean := CP.Drops (P.Transfer, Reply);
                begin
-                  -- The non-reused kernel completion token selects the
-                  -- output. Payload session/frame values only validate it.
                   if Dropped then
-                     --  Display returned the buffer without showing the
-                     --  frame (the GPU refused it with certainty): reuse
-                     --  the buffer and redraw everything, a bounded
-                     --  number of times in a row.
                      CP.Complete_Dropped (P.Transfer, Reply);
                      if P.Dropped_In_Row < Natural'Last then P.Dropped_In_Row := P.Dropped_In_Row + 1; end if;
                      if droppedFrames < Unsigned_64'Last then droppedFrames := droppedFrames + 1; end if;
@@ -3867,7 +3948,6 @@ procedure main is
                   else
                      CP.Complete (P.Transfer, Reply);
                      if CP.Writable (P.Transfer) then P.Dropped_In_Row := 0; end if;
-                     --  LAT-002: the backend's timing of this frame's latch.
                      declare
                         Seen : constant Unsigned_64 := CuBit.Monotonic.Microseconds;
                         Timing : constant CuBit.Present_Timing.Timing :=
@@ -3879,16 +3959,12 @@ procedure main is
                      begin
                         Compositor_Latency.Completed
                           (latencyLedger, latencyStats, Expected_Token, Timing, Seen);
-                        --  A refresh latched it: the grid and the cost to
-                        --  arm that pace the next composition.
                         if Timing.Source = CuBit.Present_Timing.Hardware_Latch then
                            Compositor_Pacing.Latched (P.Pacing, Timing.Latched_Us, Timing.Period);
                            Compositor_Pacing.Frame_Cost (P.Pacing, P.Compose_Start_Us, Timing.Armed_Us);
                         end if;
                      end;
                   end if;
-                  --  A lent frame stays on screen, held as the front, until
-                  --  the next one latches (which frees this front).
                   if P.Lent and then not Dropped and then Reply.Published then
                      BP.Latch_Display (P.Pool, BP.Displayed (P.Pool), BP.Front (P.Pool),
                                        CP.Writable (P.Transfer));
@@ -3912,8 +3988,6 @@ procedure main is
                   elsif Dropped then
                      null;
                   else
-                     --  Boot timeline (docs/boot-timeline.md): the first
-                     --  frame Display published. One branch after that.
                      if result.Valid and then result.Value.Result.Outcome = DSP.Published then
                         CuBit.Boot_Milestones.Mark (CuBit.Boot_Milestone_Codes.First_Frame_Presented, Startup.Registration);
                      end if;
@@ -3923,12 +3997,12 @@ procedure main is
                      then
                         gpuProgress (P.Trace_Output).Published := True;
                         if not Bootstrap_CPU then Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Released); end if;
-                     debugPrint ("DESKTOP-VULKAN: frame=PUBLISHED output=" & P.Trace_Output'Image &
+                        debugPrint ("DESKTOP-VULKAN: frame=PUBLISHED output=" & P.Trace_Output'Image &
                           " epoch=" & GPU_Frame.Epoch'Image &
                           " frame=" & GPU_Frame.Serial'Image &
                           " buffer=" & GPU_Frame.Buffer'Image &
                           " session=" & CP.Session (P.Transfer)'Image &
-                          " token=" & completion.token'Image & LF);
+                          " token=" & completion.Token'Image & LF);
                      end if;
                      if Desktop_Timing_Policy.Enabled or DM.Enabled then
                         declare Finished_Us : constant Unsigned_64 := presentationNow;
@@ -3968,9 +4042,7 @@ procedure main is
                exit;
             end if;
          end loop;
-         end if;
          if not matched then
-            -- No buffer may be reused on an unrecognized completion.
             debugPrint ("desktop: unknown presentation completion" & LF);
             quarantinePresentations;
          end if;
@@ -3979,36 +4051,13 @@ procedure main is
 
       Got : Boolean;
    begin
-      --  Display's answers first: shared memory, no call.
+      --  Display's answers from the shared-memory frame ring (no kernel completion queue).
       while DB.Can_Complete (Batch, dispatchNow) loop
-         Desktop_Frame_Ring.Reap (completion, Got);
+         Desktop_Frame_Ring.Reap (answer, Got);
          exit when not Got;
          DB.Charge_Completion (Batch);
          Non_Metric_Work := True;
-         dispatch (completion);
-      end loop;
-      while CuBit.Readiness.Pending (deskReady, CuBit.Readiness.Completions) and then
-        DB.Can_Complete (Batch, dispatchNow)
-      loop
-         completion := NULL_COMPLETION;
-         Seen := CuBit.Readiness.Produced (CuBit.Readiness.Completions);
-         count := Poll_Completion (completion'Address);
-         if count = 0 then
-            CuBit.Readiness.Caught_Up (deskReady, CuBit.Readiness.Completions, Seen);
-            exit;
-         end if;
-         CuBit.Readiness.Took (deskReady, CuBit.Readiness.Completions);
-         if count /= 1 then
-            CR.Quarantine (launchRequest);
-            Desktop_Launch_Refresh.Quarantine;
-            debugPrint ("desktop: completion queue unavailable" & LF);
-            quarantinePresentations;
-            return;
-         end if;
-         DB.Charge_Completion (Batch);
-         --  Metrics take no completions (their outlet ring needs none).
-         Non_Metric_Work := True;
-         dispatch (completion);
+         dispatch (answer);
       end loop;
       if Non_Metric_Work and then DM.Enabled and then not DM.Disabled then
          DM.Record_Stage (Compositor_Stage_Metrics.Completion_Dispatch,
@@ -4542,6 +4591,8 @@ procedure main is
                     " ms, cause=" & Desktop_Compositor.Retry_Cause'Image (gpuStallCause) &
                     " peak_layers=" & Natural'Image (Desktop_Compositor.Peak_Scene_Layers) &
                     "; switched at runtime)" & LF);
+                  Desktop_Renderer_Report.Post (Desktop_Renderer_Report.Fallback_Entry
+                    (Desktop_Renderer_Report.GR.Scene_Stalled, 0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
                when Desktop_Compositor.Recovery_Pending => null;
                when Desktop_Compositor.Recovery_Unsafe =>
                   debugPrint ("desktop: renderer recovery uncertain; backing retained" & LF);
@@ -5648,6 +5699,8 @@ procedure main is
                -- Startup and runtime selections announce their own cause.
                debugPrint ("desktop: software rendering (renderer declined client surface)" & LF);
                softwareAnnounced := True;
+               Desktop_Renderer_Report.Post (Desktop_Renderer_Report.Fallback_Entry
+                 (Desktop_Renderer_Report.GR.Surface_Declined, 0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
             end if;
             -- Opaque 1:1 client pixels need no per-pixel division. The SPARK
             -- planner clips both mappings; grants and nonaliasing remain the
@@ -6073,7 +6126,7 @@ procedure main is
    begin
       if isEmpty (r) or else launchMenuOpen or else deskbarPanelOpen or else
          groupListOpen or else clipboardMenuOpen or else toastShown or else TTP.Showing (tipState) or else
-         not backBufferReady or else backBufferAddr = System.Null_Address
+         superHintsShown or else not backBufferReady or else backBufferAddr = System.Null_Address
       then
          return False;
       end if;
@@ -6542,8 +6595,7 @@ procedure main is
               (if r.x + r.w > textX + DBS.Label_Right + countW
                then r.x + r.w - textX - DBS.Label_Right - countW else 0);
             label : constant String := fitText
-              ((if Group.Members > 1 and then S.appLabelLength > 0
-                then S.appLabel (1 .. S.appLabelLength) else surfaceTitle (S)), room,
+              (taskLabel (S), room,
                (if Group.Active then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans));
          begin
             if not isEmpty (r) then
@@ -6678,6 +6730,36 @@ procedure main is
       end case;
    end drawShutdownDialog;
 
+   --  The Apps menu's rows (or, with a category open, its entries) as
+   --  drawn, logged whenever that changes: tests click them through the
+   --  tablet (tests/desktop-launch). Natural'Last: the menu is closed.
+   loggedMenuOpen : Natural := Natural'Last;
+
+   procedure logMenuGeometry is
+      function Place (Item : Rect) return String is
+        (" at" & Natural'Image (Item.x) & "," & Natural'Image (Item.y) &
+         " size" & Natural'Image (Item.w) & " x" & Natural'Image (Item.h));
+   begin
+      if launchMenuState.Open = 0 then
+         for row in 1 .. launchRows loop
+            debugPrint ("desktop: apps menu row" & Natural'Image (row) & " " &
+              LM.Category_Name (LM.Category_Of (launchMenu, row)) & Place (launchItemRect (row)) & LF);
+         end loop;
+      else
+         for index in 1 .. LM.Items (launchMenu, launchMenuState.Open) loop
+            declare
+               entryIndex : constant Natural := LM.Entry_Of (launchMenu, launchMenuState.Open, index);
+            begin
+               if entryIndex in 1 .. launchMenu.Count then
+                  debugPrint ("desktop: apps menu entry" & Natural'Image (index) & " " &
+                    Desktop_Launch.Label_Of (launchMenu.Entries (entryIndex)) &
+                    Place (launchSubItemRect (index)) & LF);
+               end if;
+            end;
+         end loop;
+      end if;
+   end logMenuGeometry;
+
    procedure drawLaunchMenu is
       r : constant Rect := launchMenuRect;
 
@@ -6713,7 +6795,12 @@ procedure main is
       end drawRow;
    begin
       if not launchMenuOpen or else isEmpty (r) then
+         loggedMenuOpen := Natural'Last;
          return;
+      end if;
+      if loggedMenuOpen /= launchMenuState.Open then
+         loggedMenuOpen := launchMenuState.Open;
+         logMenuGeometry;
       end if;
 
       drawDappledShadow (r.x, r.y, r.w, r.h);
@@ -6881,6 +6968,33 @@ procedure main is
       fillRect (x + (S - Dot_Size) / 2, y + Inset + (Screen_H - Dot_Size) / 2, Dot_Size, Dot_Size, Dot);
    end drawCaptureGlyph;
 
+   --  The battery (PWR-004, Desktop_Battery_Glyph): an outline and its
+   --  terminal, filled as far as the charge goes (Track when unknown; the
+   --  alarm colour while low); a bolt cut into the fill while charging, an
+   --  exclamation mark while low. Drawn, never blinking; the item's name
+   --  says the same in words.
+   procedure drawBatteryGlyph (x, y : Natural; Ink, Faint, Alarm, Cut : Unsigned_32) is
+      package BG renames Desktop_Battery_Glyph;
+      fill : constant Natural := Desktop_Power_Text.Fill_Width (powerSummary.Charge, BG.Fill_Width);
+      low : constant Boolean := Desktop_Power_Text.Low_Mark (powerSummary);
+   begin
+      strokeRect (x + BG.Body_X, y + BG.Body_Y, BG.Body_W, BG.Body_H, Ink, Ink);
+      fillRect (x + BG.Terminal_X, y + BG.Terminal_Y, BG.Terminal_W, BG.Terminal_H, Ink);
+      if not powerSummary.Charge.Known then
+         fillRect (x + BG.Fill_X, y + BG.Fill_Y, BG.Fill_Width, BG.Fill_H, Faint);
+      elsif fill > 0 then
+         fillRect (x + BG.Fill_X, y + BG.Fill_Y, fill, BG.Fill_H, (if low then Alarm else Ink));
+      end if;
+      if Desktop_Power_Text.Mains_Mark (powerSummary) then
+         for P in BG.Bolt_Index loop
+            fillRect (x + BG.Bolt (P).X, y + BG.Bolt (P).Y, BG.Bolt (P).W, BG.Bolt (P).H, Cut);
+         end loop;
+      elsif low then
+         fillRect (x + BG.Mark_X, y + BG.Mark_Y, BG.Mark_W, BG.Mark_H, Ink);
+         fillRect (x + BG.Mark_X, y + BG.Dot_Y, BG.Mark_W, BG.Dot_H, Ink);
+      end if;
+   end drawBatteryGlyph;
+
    --  The status button: unread notifications, the load bars, the shown
    --  status items and the clock. It opens the Deskbar panel.
    procedure drawStatusButton is
@@ -6923,6 +7037,7 @@ procedure main is
                when DSI.Wired => drawWiredGlyph (x, glyphY, wiredUp, C.Active_Text, C.Muted);
                when DSI.Wifi  => drawSignalGlyph (x, glyphY, wifiBars, C.Active_Text, C.Track);
                when DSI.Screen_Capture => drawCaptureGlyph (x, glyphY, C.Active_Text, C.Badge);
+               when DSI.Battery => drawBatteryGlyph (x, glyphY, C.Active_Text, C.Track, C.Badge, C.Status);
                when others    => drawIconIn (DSI.Icon (I, masterAudio.Muted), r, x - r.x, C.Status);
             end case;
             x := x + Desktop_Icons.ICON_SIZE + DBS.Status_Item_Gap;
@@ -6976,7 +7091,9 @@ procedure main is
        Remote_Paired => Desktop_Capture_Policy."=" (Desktop_Capture.Session, Desktop_Capture_Policy.Paired),
        Remote_Peer => SP.To_Short (Desktop_Capture.Peer),
        Capture_Allowed => Desktop_Capture.Allowed,
-       Replacement_Allowed => Desktop_Status_Refresh.Replacement_Shown));
+       Replacement_Allowed => Desktop_Status_Refresh.Replacement_Shown,
+       Power_Shown => batteryShown,
+       Power_Row => SP.To_Row (Desktop_Power_Text.Row_Text (powerSummary))));
 
    --  Render the panel (the toolkit's pass), reporting what the user did.
    procedure renderPanel (acts : in out SP.Action_List) is
@@ -7316,9 +7433,13 @@ procedure main is
       end if;
    end closeGroupList;
 
+   procedure releaseHeldSurfaceKeys;
+   procedure setFocusSurface (newFocus : Unsigned_64; emitToOld : Boolean := True);
+
    procedure openDeskbarPanel (damage : in out Rect) is
       oldStatus : constant Rect := statusRect;
    begin
+      releaseHeldSurfaceKeys;
       closeGroupList (damage);
       if launchMenuOpen then
          damage := unionRect (damage, inflateRect (unionRect (launchButtonRect, launchMenuArea), 4));
@@ -7333,6 +7454,8 @@ procedure main is
       SP.Opened;
       --  An open list asks for the newest scan at once.
       scanDueMs := 0;
+      --  And the power sources are read again (query on read, PWR-004).
+      Desktop_Power_Refresh.Read_Now (requestSequence);
       --  Opening the panel shows every notification: none is unread now.
       DN.Mark_Read (notifications);
       damage := unionRect (damage, unionRect (oldStatus, statusRect));
@@ -7356,6 +7479,7 @@ procedure main is
       end if;
       closeGroupList (damage);
       closeDeskbarPanel (damage);
+      releaseHeldSurfaceKeys;
       groupListOpen := True;
       groupListKey := Key;
       groupListRow := 1;
@@ -7421,6 +7545,7 @@ procedure main is
       drawShutdownDialog;
       drawToast;
       drawTooltip;
+      drawSuperHints;
       Desktop_Path_Timing.Leave;
       if Timed then noteTiming (Shell_Overlays, Started); end if;
    end drawDesktopShell;
@@ -7931,6 +8056,7 @@ procedure main is
       drawClipboardMenu;
       drawToast;
       drawTooltip;
+      drawSuperHints;
       if textSceneRetry then drawCurrentScene; end if;
       clipEnabled := False;
       drawCursorOverlay;
@@ -8374,11 +8500,11 @@ procedure main is
       end loop;
       Chosen := Focus_Policy.Topmost (Eligible);
       if Chosen.Found then
-         focusSurface := store.Surfaces (Chosen.Slot).id;
+         setFocusSurface (store.Surfaces (Chosen.Slot).id);
          damage := unionRect (damage, inflateRect (surfaceRect (store.Surfaces (Chosen.Slot)), 4));
          damage := unionRect (damage, inflateRect (taskButtonRect (Chosen.Slot), 4));
       else
-         focusSurface := 0;
+         setFocusSurface (0);
       end if;
    end focusTopmostVisibleWindow;
 
@@ -8443,7 +8569,7 @@ procedure main is
       -- Do not put a whole-window repaint between physical click edges.
       if focusSurface = id and then Already_Top then return; end if;
       damagePreviousFocus (id, damage);
-      focusSurface := id;
+      setFocusSurface (id);
       raiseSurface (idx);
       raisedIdx := findSurface (id);
 
@@ -8497,7 +8623,7 @@ procedure main is
       store.Surfaces (idx).dirty := True;
 
       if focusSurface = store.Surfaces (idx).id then
-         focusSurface := 0;
+         setFocusSurface (0);
       end if;
 
       damage := unionRect (damage, inflateRect (oldBounds, 4));
@@ -8515,7 +8641,7 @@ procedure main is
       store.Surfaces (idx).minimized := False;
       store.Surfaces (idx).dirty := True;
       damagePreviousFocus (store.Surfaces (idx).id, damage);
-      focusSurface := store.Surfaces (idx).id;
+      setFocusSurface (store.Surfaces (idx).id);
       bounds := surfaceRect (store.Surfaces (idx));
 
       damage := unionRect (damage, inflateRect (bounds, 4));
@@ -8563,7 +8689,7 @@ procedure main is
       store.Surfaces (idx).dirty := True;
       store.Surfaces (idx).serial := store.Surfaces (idx).serial + 1;
       damagePreviousFocus (store.Surfaces (idx).id, damage);
-      focusSurface := store.Surfaces (idx).id;
+      setFocusSurface (store.Surfaces (idx).id);
       newBounds := surfaceRect (store.Surfaces (idx));
 
       if store.Surfaces (idx).owner /= No_Process then
@@ -8578,36 +8704,99 @@ procedure main is
         (damage, inflateRect (taskbarRect, 2));
    end toggleMaximizeSurface;
 
-   -- Actual acquisitions outlive surface records. Reserve bounded metadata
+   function memLive (Mem : MO.Memory) return Boolean is
+      use type MO.ABI.Outcome;
+      H_Desc, C_Desc : MO.Description;
+   begin
+      if not MO.Valid (Mem) then return False; end if;
+      if MO.Describe (Mem, MO.ABI.Handle_View, H_Desc) /= MO.ABI.Done then return False; end if;
+      if (H_Desc.Flags and MO.ABI.Describe_Current) = 0 then return False; end if;
+      if MO.Describe (Mem, MO.ABI.Counts_View, C_Desc) /= MO.ABI.Done then return False; end if;
+      return (C_Desc.Value and (2 ** MO.ABI.Half_Bits - 1)) > 1;
+   end memLive;
+
+   procedure discardOffered (Owner : Process_ID) is
+      package HIPC renames CuBit.Handles.IPC;
+      Rec : constant HIPC.Received_Handles := HIPC.Take_Offered (Owner, 4);
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_C);
+   begin
+      for K in 1 .. Rec.Count loop
+         Ignore_C := HIPC.Close (HIPC.Carried_At (Rec, K));
+      end loop;
+   end discardOffered;
+
+   procedure releaseSurfaceBuffer (S : in out Surface);
+
+   -- Actual mappings outlive surface records. Reserve bounded metadata
    -- before entering the kernel; never lose a loan because a window closes.
    procedure acquireSourceLoan
-     (Grant : MG.Grant_Reference; Owner : Process_ID; Bytes : Unsigned_64;
+     (Owner : Process_ID; Bytes : Unsigned_64;
       Address : out System.Address; Loan : out Source_Loans.Ticket;
-      Result : out DP.Status_Code)
+      Result : out DP.Status_Code;
+      Replace_Surface : Integer := -1)
    is
-      Acquired : Boolean;
+      package HIPC renames CuBit.Handles.IPC;
+      use type MO.ABI.Outcome;
+      Rec : constant HIPC.Received_Handles := HIPC.Take_Offered (Owner, 1);
+      Buf_Mem : MO.Memory := MO.No_Memory;
+      Need_Pages, Got_Pages : Unsigned_64;
+      Map_Res : MO.ABI.Outcome;
+      Ignore_B : Boolean;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_B, Ignore_C);
    begin
       Address := System.Null_Address;
-      Source_Loans.Reserve (loans.Policy, Loan);
-      if Loan = Source_Loans.No_Ticket then
-         Result := DP.Resources_Exhausted;
-         return;
-      end if;
-      MG.Acquire (Grant, Owner, 0, Bytes, MG.Read_Access, Address, Acquired);
-      if not Acquired then
-         Source_Loans.Cancel (loans.Policy, Loan);
-         Loan := Source_Loans.No_Ticket;
+      Loan := Source_Loans.No_Ticket;
+      if Rec.Count = 0 then
          Result := DP.Denied;
          return;
       end if;
-      loans.Loans (Source_Loans.Index (Loan)) := (Grant, Address);
+      declare
+         AM : constant HIPC.Accepted_Memory := HIPC.Accept_Memory (HIPC.Carried_At (Rec, 1));
+      begin
+         if not AM.OK then
+            Ignore_C := HIPC.Close (HIPC.Carried_At (Rec, 1));
+            Result := DP.Denied;
+            return;
+         end if;
+         Buf_Mem := AM.Value;
+      end;
+      Need_Pages := (if Bytes = 0 then 1 else (Bytes + 4095) / 4096);
+      Got_Pages := MO.Page_Count_Of (Buf_Mem);
+      if Got_Pages < Need_Pages then
+         Ignore_B := MO.Close (Buf_Mem);
+         Result := DP.Denied;
+         return;
+      end if;
+      Source_Loans.Reserve (loans.Policy, Loan);
+      if Loan = Source_Loans.No_Ticket then
+         Ignore_B := MO.Close (Buf_Mem);
+         Result := DP.Resources_Exhausted;
+         return;
+      end if;
+      Map_Res := MO.Map (Buf_Mem, Writable => False, Address => Address);
+      if Map_Res = MO.ABI.Already_Mapped and then Replace_Surface >= 0
+        and then store.Surfaces (SurfaceIndex (Replace_Surface)).bufferAttached
+      then
+         releaseSurfaceBuffer (store.Surfaces (SurfaceIndex (Replace_Surface)));
+         Map_Res := MO.Map (Buf_Mem, Writable => False, Address => Address);
+      end if;
+      if Map_Res /= MO.ABI.Done or else System."=" (Address, System.Null_Address) then
+         Ignore_B := MO.Close (Buf_Mem);
+         Source_Loans.Cancel (loans.Policy, Loan);
+         Loan := Source_Loans.No_Ticket;
+         Address := System.Null_Address;
+         Result := DP.Denied;
+         return;
+      end if;
+      loans.Loans (Source_Loans.Index (Loan)) := (Buf_Mem, Address);
       Source_Loans.Activate (loans.Policy, Loan);
       Result := DP.Success;
    end acquireSourceLoan;
 
    procedure pumpSourceLoan (Loan : Source_Loans.Ticket) is
       Renderer : Desktop_Compositor.Source_Release;
-      Confirmed : Boolean;
    begin
       if Source_Loans.Current (loans.Policy, Loan) = Source_Loans.Renderer_Pending then
          Desktop_Compositor.Forget_Source
@@ -8620,11 +8809,9 @@ procedure main is
                when Desktop_Compositor.Source_Unsafe => Source_Loans.Uncertain));
       end if;
       if Source_Loans.Current (loans.Policy, Loan) = Source_Loans.Grant_Pending then
-         MG.Return_Acquisition (loans.Loans (Source_Loans.Index (Loan)).Grant, Confirmed);
-         Source_Loans.Observe_Grant (loans.Policy, Loan, Confirmed);
-         if Confirmed then
-            loans.Loans (Source_Loans.Index (Loan)) := (others => <>);
-         end if;
+         CuBit.Memory_Loans.Close_Mapped (loans.Loans (Source_Loans.Index (Loan)).Mem);
+         Source_Loans.Observe_Grant (loans.Policy, Loan, True);
+         loans.Loans (Source_Loans.Index (Loan)) := (others => <>);
       end if;
       if Source_Loans.Current (loans.Policy, Loan) = Source_Loans.Quarantined then
          debugPrint ("desktop: source retirement uncertain; restart required" & LF);
@@ -8684,7 +8871,7 @@ procedure main is
                         return;   --  still read; asked again next turn
                      when Desktop_Compositor.Source_Retired =>
                         P := (Used => True, Loan => S.publicationBuffers (I).Loan,
-                              Grant => S.publicationBuffers (I).Grant,
+                              Buffer_Id => S.publicationBuffers (I).Buffer_Id,
                               Address => S.publicationBuffers (I).Address,
                               Bytes => DP.Byte_Length (S.publicationBuffers (I).Configuration.Layout));
                         Surface_Policy.Retire (S.publicationPolicy, I, Ticket, True);
@@ -8716,11 +8903,11 @@ procedure main is
         (DP.Success, Publication.Identity (Epoch), Publication.Identity (Ticket));
    end retirePublicationBuffer;
 
-   --  Return a window's parked mappings (Matching: only those of Grant).
-   procedure returnParkedLoans (S : in out Surface; All_Of_Them : Boolean; Grant : MG.Grant_Reference) is
+   --  Return a window's parked mappings.
+   procedure returnParkedLoans (S : in out Surface; All_Of_Them : Boolean; Buffer_Id : Unsigned_64 := 0) is
    begin
       for P of S.parkedLoans loop
-         if P.Used and then (All_Of_Them or else P.Grant = Grant) then
+         if P.Used and then (All_Of_Them or else P.Buffer_Id = Buffer_Id) then
             retireSourceLoan (P.Loan);
             P := (others => <>);
          end if;
@@ -8764,7 +8951,7 @@ procedure main is
          for I in Surface_Policy.Slot loop
             retirePublicationBuffer (S, I);
          end loop;
-         returnParkedLoans (S, True, (others => <>));
+         returnParkedLoans (S, True);
       elsif S.bufferAttached then
          retireSourceLoan (S.bufferLoan);
       end if;
@@ -8828,7 +9015,7 @@ procedure main is
       store.Surfaces (idx) := (others => <>);
 
       if focusSurface = oldId then
-         focusSurface := 0;
+         setFocusSurface (0, emitToOld => False);
       end if;
 
       damage := unionRect (damage, inflateRect (oldBounds, 4));
@@ -8850,13 +9037,11 @@ procedure main is
       changed   : Boolean := False;
       Listed_Count : Unsigned_64;
    begin
-      --  A window's owner that holds a surface ring signals its end: the
-      --  ring's grant ends with it (clientEndNoticed). An owner without one
-      --  signals nothing, so while there is such a window every frame
-      --  looks, as before.
+      --  Check dead client owners whenever noticed or periodically via the
+      --  reap timer: CAP_MEMORY surface rings do not emit Grant_Revoked on exit.
       if not clientEndNoticed and then
         (for all S of store.Surfaces =>
-           not S.used or else S.owner = No_Process or else clientHoldsRing (S.owner))
+           not S.used or else S.owner = No_Process)
       then
          return;
       end if;
@@ -8882,7 +9067,7 @@ procedure main is
             end if;
             clearInputForTarget (store.Surfaces (i).id);
             if focusSurface = store.Surfaces (i).id then
-               focusSurface := 0;
+               setFocusSurface (0, emitToOld => False);
             end if;
             noteSurfaceEnded (store.Surfaces (i), Client_Ended);
             if store.Surfaces (i).bufferAttached or else store.Surfaces (i).publicationMode then
@@ -8994,7 +9179,7 @@ procedure main is
             if idx >= 0 then
                focusAndRaiseSurface (SurfaceIndex (idx), damage);
             else
-               focusSurface := id;
+               setFocusSurface (id);
             end if;
          end;
          damage := unionRect
@@ -9050,7 +9235,7 @@ procedure main is
          windowFlags => WINDOW_FLAGS_DEFAULT,
          title => (0, ""),
          bufferAttached => False, bufferLoan => Source_Loans.No_Ticket,
-         bufferGrant => <>,
+         bufferId => 0,
          bufferAddr => System.Null_Address,
          bufferLogicalW => 0, bufferLogicalH => 0,
          bufferW => 0,
@@ -9118,16 +9303,22 @@ procedure main is
          localY := cursorY - c.y;
       end if;
       if desktopShiftDown then
-         mods := mods or KEYMOD_SHIFT;
+         mods := mods or UIK.WIRE_SHIFT;
       end if;
       if desktopCtrlDown then
-         mods := mods or KEYMOD_CTRL;
+         mods := mods or UIK.WIRE_CTRL;
       end if;
       if desktopAltDown then
-         mods := mods or KEYMOD_ALT;
+         mods := mods or UIK.WIRE_ALT;
       end if;
       if desktopCapsLockOn then
-         mods := mods or KEYMOD_CAPS;
+         mods := mods or UIK.WIRE_CAPS;
+      end if;
+      if desktopNumLockOn then
+         mods := mods or UIK.WIRE_NUM_LOCK;
+      end if;
+      if desktopScrollLockOn then
+         mods := mods or UIK.WIRE_SCROLL_LOCK;
       end if;
 
       for i in store.Channels'Range loop
@@ -9513,29 +9704,6 @@ procedure main is
       if Returned then
          return True;
       end if;
-      if Event.Kind = CuBit.Control_Events.Grant_Revoked then
-         --  A window's attached buffer revoked: its owner let go of it or
-         --  ended (an ending process revokes its grants). Look now.
-         for S of store.Surfaces loop
-            if S.used and then S.bufferAttached
-              and then Unsigned_64 (S.bufferGrant.slot) = Event.Slot
-              and then Unsigned_64 (S.bufferGrant.generation) = Event.Generation
-            then
-               clientEndNoticed := True;
-            end if;
-         end loop;
-         for S of store.Surfaces loop
-            for P of S.parkedLoans loop
-               if P.Used and then Unsigned_64 (P.Grant.slot) = Event.Slot
-                 and then Unsigned_64 (P.Grant.generation) = Event.Generation
-               then
-                  retireSourceLoan (P.Loan);
-                  P := (others => <>);
-                  Returned := True;
-               end if;
-            end loop;
-         end loop;
-      end if;
       return Returned;
    end ringNotice;
 
@@ -9595,16 +9763,22 @@ procedure main is
       desktopExtendedPrefix := False;
 
       if desktopShiftDown then
-         mods := mods or KEYMOD_SHIFT;
+         mods := mods or UIK.WIRE_SHIFT;
       end if;
       if desktopCtrlDown then
-         mods := mods or KEYMOD_CTRL;
+         mods := mods or UIK.WIRE_CTRL;
       end if;
       if desktopAltDown then
-         mods := mods or KEYMOD_ALT;
+         mods := mods or UIK.WIRE_ALT;
       end if;
       if desktopCapsLockOn then
-         mods := mods or KEYMOD_CAPS;
+         mods := mods or UIK.WIRE_CAPS;
+      end if;
+      if desktopNumLockOn then
+         mods := mods or UIK.WIRE_NUM_LOCK;
+      end if;
+      if desktopScrollLockOn then
+         mods := mods or UIK.WIRE_SCROLL_LOCK;
       end if;
 
       for i in store.Channels'Range loop
@@ -9699,42 +9873,93 @@ procedure main is
    function keyChar (code : Unsigned_8) return Character;
 
    function modifierState return Unsigned_64 is
-      mods : Unsigned_64 := 0;
    begin
-      if desktopShiftDown then
-         mods := mods or KEYMOD_SHIFT;
-      end if;
-      if desktopCtrlDown then
-         mods := mods or KEYMOD_CTRL;
-      end if;
-      if desktopAltDown then
-         mods := mods or KEYMOD_ALT;
-      end if;
-      if desktopCapsLockOn then
-         mods := mods or KEYMOD_CAPS;
-      end if;
-      return mods;
+      return DP.Encode_Modifier_Payload
+        ((Shift         => desktopShiftDown,
+          Ctrl          => desktopCtrlDown,
+          Alt           => desktopAltDown,
+          Caps_Lock     => desktopCapsLockOn,
+          Num_Lock      => desktopNumLockOn,
+          Scroll_Lock   => desktopScrollLockOn,
+          Super         => False,
+          Reserved_Mods => 0,
+          Repeat        => False,
+          Reserved_High => 0));
    end modifierState;
+
+   procedure syncDesktopModifiers is
+   begin
+      desktopShiftDown := DKP.Shift_Down (keyPolicy);
+      desktopCtrlDown  := DKP.Ctrl_Down (keyPolicy);
+      desktopAltDown   := DKP.Alt_Down (keyPolicy);
+      desktopSuperDown := DKP.Super_Down (keyPolicy);
+   end syncDesktopModifiers;
+
+   procedure emitSyntheticKeyReleases
+     (target : Unsigned_64;
+      list   : DKP.Release_List;
+      count  : DKP.Release_Count)
+   is
+      mods : constant Unsigned_64 := modifierState;
+   begin
+      if target = 0 or else count = 0 then
+         return;
+      end if;
+      for I in 1 .. count loop
+         if list (I) /= UIK.Unknown then
+            enqueueInput (INPUT_KEY_UP, target, UIK.Wire_Word_Of (list (I)), mods);
+         end if;
+      end loop;
+   end emitSyntheticKeyReleases;
+
+   procedure releaseHeldSurfaceKeys is
+      owner : DKP.Surface_ID;
+      rels  : DKP.Release_List;
+      count : DKP.Release_Count;
+   begin
+      DKP.Release_Surface_Keys (keyPolicy, owner, rels, count);
+      emitSyntheticKeyReleases (owner, rels, count);
+      if count > 0 then
+         KR.Cancel (keyRepeat);
+      end if;
+   end releaseHeldSurfaceKeys;
+
+   procedure setFocusSurface
+     (newFocus : Unsigned_64; emitToOld : Boolean := True)
+   is
+      oldFocus : DKP.Surface_ID;
+      rels     : DKP.Release_List;
+      count    : DKP.Release_Count;
+   begin
+      DKP.Switch_Focus (keyPolicy, newFocus, emitToOld, oldFocus, rels, count);
+      focusSurface := newFocus;
+      emitSyntheticKeyReleases (oldFocus, rels, count);
+      if oldFocus /= 0 and then oldFocus /= newFocus then
+         KR.Cancel (keyRepeat);
+      end if;
+   end setFocusSurface;
 
    --  repeat: a press the desktop synthesized for a held key; the key and
    --  text events carry the protocol's repeat flag.
-   procedure queueKey (raw : Unsigned_8; repeat : Boolean) is
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      code    : constant Unsigned_64 := Unsigned_64 (raw and 16#7F#);
-      ch      : Character;
-      mods    : constant Unsigned_64 := modifierState;
-      flags   : constant Unsigned_64 := (if repeat then DP.Key_Repeat_Flag else 0);
+   procedure queueKey
+     (key : UIK.Key; release : Boolean; ch : Character; repeat : Boolean)
+   is
+      mods  : constant Unsigned_64 := modifierState;
+      flags : constant Unsigned_64 := (if repeat then DP.Key_Repeat_Flag else 0);
    begin
-      if focusSurface = 0 then
+      if focusSurface = 0 or else key = UIK.Unknown then
          return;
+      end if;
+
+      if not repeat then
+         DKP.Record_Surface_Key (keyPolicy, focusSurface, key, release);
       end if;
 
       if not release then
          --  A copy or paste chord routed to this surface is the only paste
          --  authority it gets (docs/clipboard.md); issue it before the app
          --  can see the key.
-         Desktop_Clipboard.Note_Key
-           (focusSurface, raw and 16#7F#, mods, nowMs);
+         Desktop_Clipboard.Note_Key (focusSurface, key, mods, nowMs);
          if focusSurface /= keysRoutedTo then
             --  Name the window keys now go to, once per change (tests and
             --  traces read it; the clipboard's gestures follow it).
@@ -9754,16 +9979,15 @@ procedure main is
       end if;
       enqueueInput ((if release then INPUT_KEY_UP else INPUT_KEY_DOWN),
                     focusSurface,
-                    code,
+                    UIK.Wire_Word_Of (key),
                     mods or flags);
       if not release and then
-         (mods and (KEYMOD_CTRL or KEYMOD_ALT)) = 0
+         (mods and (UIK.WIRE_CTRL or UIK.WIRE_ALT)) = 0
       then
          --  Key events preserve the physical key identity for shortcuts and
          --  games. Text input is a separate composed event so applications do
          --  not need to duplicate keyboard layout, Shift, and Caps Lock state.
          --  Ctrl/Alt combinations are shortcuts, not text-entry input.
-         ch := keyChar (raw and 16#7F#);
          if ch >= ' ' and then ch < Character'Val (127) then
             enqueueInput (INPUT_TEXT,
                           focusSurface,
@@ -9981,10 +10205,10 @@ procedure main is
                --  mappings parked for its old buffers go back now (its
                --  release waits for them).
                if Had_Configuration and then
-                 (DP.Byte_Length (S.publicationConfiguration.Value.Layout) + MG.PAGE_SIZE - 1) / MG.PAGE_SIZE /=
-                 (DP.Byte_Length (Candidate.Layout) + MG.PAGE_SIZE - 1) / MG.PAGE_SIZE
+                 (DP.Byte_Length (S.publicationConfiguration.Value.Layout) + 4095) / 4096 /=
+                 (DP.Byte_Length (Candidate.Layout) + 4095) / 4096
                then
-                  returnParkedLoans (S, True, (others => <>));
+                  returnParkedLoans (S, True);
                end if;
                S.publicationConfiguration := (DP.Success, Candidate);
                if Had_Configuration and then S.owner /= No_Process then
@@ -10145,7 +10369,7 @@ procedure main is
                              Surface_Policy.Generation (Decoded.Value.Epoch),
                              Natural (Decoded.Value.Ticket), Accepted);
                            if Accepted then
-                              S.bufferGrant := S.publicationBuffers (I).Grant;
+                              S.bufferId := S.publicationBuffers (I).Buffer_Id;
                               S.bufferAddr := S.publicationBuffers (I).Address;
                               S.bufferW := Natural (S.publicationBuffers (I).Configuration.Layout.Width);
                               S.bufferH := Natural (S.publicationBuffers (I).Configuration.Layout.Height);
@@ -10218,10 +10442,13 @@ procedure main is
                         Address : System.Address;
                         Duplicate : Boolean := False;
                      begin
+                        if clientHoldsRing (from) then
+                           S.ringFrames := True;
+                        end if;
                         for I in Surface_Policy.Slot loop
                            Duplicate := Duplicate or else
                              (S.publicationBuffers (I).Acquired and then
-                              S.publicationBuffers (I).Grant = Staged.Value.Grant);
+                              S.publicationBuffers (I).Buffer_Id = Staged.Value.Buffer_Id);
                         end loop;
                         if Config.Status /= DP.Success then
                            Result := (Status => Publication.Failure_Status (Config.Status));
@@ -10233,28 +10460,35 @@ procedure main is
                                     Surface_Policy.Generation (Staged.Value.Epoch), Accepted);
                                  if Accepted then
                                     --  The same buffer staged again: its mapping is
-                                    --  still here (no system call).
+                                    --  still here (no system call on the ring path).
                                     Acquisition := DP.Bad_State;
                                     for P of S.parkedLoans loop
-                                       if P.Used and then P.Grant = Staged.Value.Grant and then
-                                         P.Bytes >= DP.Byte_Length (Config.Value.Layout)
-                                       then
-                                          Loan := P.Loan;
-                                          Address := P.Address;
-                                          Acquisition := DP.Success;
-                                          P := (others => <>);
-                                          exit;
+                                       if P.Used and then P.Buffer_Id = Staged.Value.Buffer_Id then
+                                          if P.Bytes >= DP.Byte_Length (Config.Value.Layout)
+                                            and then memLive (loans.Loans (Source_Loans.Index (P.Loan)).Mem)
+                                          then
+                                             Loan := P.Loan;
+                                             Address := P.Address;
+                                             Acquisition := DP.Success;
+                                             P := (others => <>);
+                                             exit;
+                                          else
+                                             retireSourceLoan (P.Loan);
+                                             P := (others => <>);
+                                          end if;
                                        end if;
                                     end loop;
-                                    if Acquisition /= DP.Success then
-                                       acquireSourceLoan (Staged.Value.Grant, from,
+                                    if Acquisition = DP.Success then
+                                       discardOffered (from);
+                                    else
+                                       acquireSourceLoan (from,
                                          DP.Byte_Length (Config.Value.Layout), Address, Loan, Acquisition);
                                     end if;
                                     if Acquisition = DP.Success then
                                        S.publicationBuffers (I).Loan := Loan;
                                        S.publicationMode := True;
                                        S.publicationBuffers (I).Acquired := True;
-                                       S.publicationBuffers (I).Grant := Staged.Value.Grant;
+                                       S.publicationBuffers (I).Buffer_Id := Staged.Value.Buffer_Id;
                                        S.publicationBuffers (I).Address := Address;
                                        S.publicationBuffers (I).Configuration := Config.Value;
                                        Result := (DP.Success, Staged.Value.Epoch,
@@ -10335,7 +10569,7 @@ procedure main is
          Inputs.Handle_Open (from, request, Is_Open, Answer);
          if Is_Open then
             statsRequests := statsRequests + 1;
-            ignore := reply (from, Answer);
+            ignore := CuBit.Channels.Reply_Open (from, Answer);
             return;
          end if;
       end;
@@ -10357,7 +10591,7 @@ procedure main is
          Rings.Handle_Open (from, request, Is_Open, Answer);
          if Is_Open then
             statsRequests := statsRequests + 1;
-            ignore := reply (from, Answer);
+            ignore := CuBit.Channels.Reply_Open (from, Answer);
             return;
          end if;
       end;
@@ -10467,7 +10701,7 @@ procedure main is
                            end if;
                            Input_Transfers.Publish
                              (inputTransfers.all, To_Word (from), Decoded.Value.Surface,
-                              Decoded.Value.Grant,
+                              1,
                               Batch_Wire.Encode (Value, Decoded.Value.Surface,
                                 Decoded.Value.Identity, Decoded.Value.After), Delivered);
                            if Delivered = Transfer.Published then
@@ -10828,7 +11062,7 @@ procedure main is
                      windowFlags => WINDOW_FLAGS_DEFAULT,
                      title => (0, ""),
                      bufferAttached => False, bufferLoan => Source_Loans.No_Ticket,
-                     bufferGrant => <>,
+                     bufferId => 0,
                      bufferAddr => System.Null_Address,
                      bufferLogicalW => 0, bufferLogicalH => 0,
                      bufferW => 0,
@@ -10845,7 +11079,7 @@ procedure main is
                   --  A reused slot can be below other windows: the new
                   --  window opens on top, focused.
                   raiseSurface (SurfaceIndex (slot));
-                  focusSurface := nextSurfaceId;
+                  setFocusSurface (nextSurfaceId);
                   if windowRefusedOwner = from then
                      windowRefusedOwner := No_Process;
                   end if;
@@ -11010,6 +11244,18 @@ procedure main is
                      store.Surfaces (SurfaceIndex (idx)).serial + 1;
                   store.Surfaces (SurfaceIndex (idx)).dirty := True;
                   newBounds := surfaceRect (store.Surfaces (SurfaceIndex (idx)));
+                  --  Where its close button is, for tests that close it
+                  --  with the pointer (tests/desktop-launch).
+                  declare
+                     Close : constant Rect := closeButtonRect (store.Surfaces (SurfaceIndex (idx)));
+                  begin
+                     if not isEmpty (Close) then
+                        debugPrint ("desktop: surface" &
+                          Natural'Image (Natural (store.Surfaces (SurfaceIndex (idx)).id mod 2 ** 31)) &
+                          " close button at" & Natural'Image (Close.x) & "," & Natural'Image (Close.y) &
+                          " size" & Natural'Image (Close.w) & " x" & Natural'Image (Close.h) & LF);
+                     end if;
+                  end;
 
                   queueConfigure (store.Surfaces (SurfaceIndex (idx)).id,
                                   Unsigned_64 (newBounds.w),
@@ -11039,14 +11285,18 @@ procedure main is
                   result := DP.Denied;
                else
                   store.Surfaces (SurfaceIndex (idx)).title := titleRequest.Value.Title;
-                  store.Surfaces (SurfaceIndex (idx)).labelsMeasured := False;
                   store.Surfaces (SurfaceIndex (idx)).dirty := True;
                   result := DP.Success;
                   scheduleRedrawRect
                     (inflateRect
                        (surfaceRect (store.Surfaces (SurfaceIndex (idx))), 2));
-                  --  The taskbar button shows the same title.
-                  scheduleRedrawRect (taskButtonRect (SurfaceIndex (idx)));
+                  --  The task button names the app, not the window (UI-061):
+                  --  a title shows in the title bar and the hover card only.
+                  debugPrint ("desktop: window title set surface" &
+                              Natural'Image (Natural (store.Surfaces (SurfaceIndex (idx)).id mod 2 ** 31)) &
+                              " title=""" & surfaceTitle (store.Surfaces (SurfaceIndex (idx))) &
+                              """ button=""" & taskLabel (store.Surfaces (SurfaceIndex (idx))) & """" & LF);
+                  cardContentChanged;
                end if;
                replyMsg := CuBit.Desktop_Messages.From_Wire
                  (DP.Encode_Status (DP.Set_Window_Title, result));
@@ -11064,27 +11314,32 @@ procedure main is
                replyMsg.tag := (label => OP_SURFACE_ATTACH_BUFFER, length => 1,
                                 protocol => 0, ipc => <>, reserved => 0);
                if not decoded.Valid then
+                  discardOffered (from);
                   replyMsg.words (0) := DP.Status_Code'Enum_Rep (DP.Invalid_Request);
                elsif idx < 0 then
+                  discardOffered (from);
                   replyMsg.words (0) := UI_ERR_BAD_OBJECT;
                elsif store.Surfaces (SurfaceIndex (idx)).owner /= from then
+                  discardOffered (from);
                   replyMsg.words (0) := UI_ERR_DENIED;
                elsif store.Surfaces (SurfaceIndex (idx)).publicationMode then
+                  discardOffered (from);
                   replyMsg.words (0) := UI_ERR_BAD_STATE;
                elsif store.Surfaces (SurfaceIndex (idx)).serial = Unsigned_64'Last then
+                  discardOffered (from);
                   replyMsg.words (0) := UI_ERR_BAD_STATE;
                else
                   -- Acquire the new buffer BEFORE releasing the old one.
                   -- Failed validation/acquisition leaves the old attachment intact.
                   acquireSourceLoan
-                    (decoded.Value.Grant, from, DP.Byte_Length (decoded.Value.Layout),
-                     mapped, Loan, Acquisition);
+                    (from, DP.Byte_Length (decoded.Value.Layout),
+                     mapped, Loan, Acquisition, Replace_Surface => idx);
                   if Acquisition /= DP.Success then
                      replyMsg.words (0) := DP.Status_Code'Enum_Rep (Acquisition);
                   else
                      releaseSurfaceBuffer (store.Surfaces (SurfaceIndex (idx)));
                      store.Surfaces (SurfaceIndex (idx)).bufferLoan := Loan;
-                     store.Surfaces (SurfaceIndex (idx)).bufferGrant := decoded.Value.Grant;
+                     store.Surfaces (SurfaceIndex (idx)).bufferId := decoded.Value.Buffer_Id;
                      store.Surfaces (SurfaceIndex (idx)).bufferAddr := mapped;
                      store.Surfaces (SurfaceIndex (idx)).bufferW :=
                        Natural (decoded.Value.Layout.Width);
@@ -11308,6 +11563,7 @@ procedure main is
       ignore := Desktop_Clipboard.Expire (nowMs);
       clipboardMenu := (others => <>);
       reloadClipboardMenu;
+      releaseHeldSurfaceKeys;
       clipboardMenuOpen := True;
       damage := unionRect (damage, inflateRect (clipboardMenuRect, 4));
       debugPrint ("desktop: clipboard manager open entries=" &
@@ -11318,52 +11574,48 @@ procedure main is
    --  would: the entry becomes current, the surface gets a paste ticket and
    --  the chord is delivered to it.
    procedure clipboardPasteChosen (slot : Clipboard_Store.Slot_Index) is
-      KEY_V : constant Unsigned_64 := 16#2F#;
       done : Boolean;
    begin
       Desktop_Clipboard.Paste_From_Manager (slot, focusSurface, nowMs, done);
       if done and then focusSurface /= 0 then
-         enqueueInput (INPUT_KEY_DOWN, focusSurface, KEY_V, KEYMOD_CTRL);
-         enqueueInput (INPUT_KEY_UP, focusSurface, KEY_V, KEYMOD_CTRL);
+         enqueueInput (INPUT_KEY_DOWN, focusSurface, UIK.Wire_Word_Of (UIK.V), UIK.WIRE_CTRL);
+         enqueueInput (INPUT_KEY_UP, focusSurface, UIK.Wire_Word_Of (UIK.V), UIK.WIRE_CTRL);
          debugPrint ("desktop: clipboard manager paste" & LF);
       end if;
    end clipboardPasteChosen;
 
-   procedure handleClipboardMenuKey (code : Unsigned_8; damage : in out Rect) is
+   procedure handleClipboardMenuKey (pressed : UIK.Key; damage : in out Rect) is
       package CM renames Clipboard_Menu;
-      KEY_P      : constant Unsigned_8 := 16#19#;
-      KEY_HOME   : constant Unsigned_8 := 16#47#;
-      KEY_END    : constant Unsigned_8 := 16#4F#;
-      KEY_DELETE : constant Unsigned_8 := 16#53#;
-      KEY_1      : constant Unsigned_8 := 16#02#;
-      KEY_9      : constant Unsigned_8 := 16#0A#;
       result : CM.Action := CM.Nothing;
       slot : Clipboard_Store.Slot_Count := 0;
       digit : CM.Digit_Value := 1;
       use type CM.Action;
    begin
-      if code = KEY_UP then
-         CM.Press (clipboardMenu, CM.Up, digit, result, slot);
-      elsif code = KEY_DOWN then
-         CM.Press (clipboardMenu, CM.Down, digit, result, slot);
-      elsif code = KEY_HOME then
-         CM.Press (clipboardMenu, CM.Home, digit, result, slot);
-      elsif code = KEY_END then
-         CM.Press (clipboardMenu, CM.Last, digit, result, slot);
-      elsif code = KEY_ENTER then
-         CM.Press (clipboardMenu, CM.Enter, digit, result, slot);
-      elsif code = KEY_P then
-         CM.Press (clipboardMenu, CM.Pin, digit, result, slot);
-      elsif code = KEY_DELETE then
-         CM.Press (clipboardMenu,
-                   (if desktopShiftDown then CM.Clear else CM.Delete),
-                   digit, result, slot);
-      elsif code = KEY_ESCAPE then
-         CM.Press (clipboardMenu, CM.Escape, digit, result, slot);
-      elsif code in KEY_1 .. KEY_9 then
-         digit := CM.Digit_Value (code - KEY_1 + 1);
-         CM.Press (clipboardMenu, CM.Number, digit, result, slot);
-      end if;
+      case pressed is
+         when UIK.Up =>
+            CM.Press (clipboardMenu, CM.Up, digit, result, slot);
+         when UIK.Down =>
+            CM.Press (clipboardMenu, CM.Down, digit, result, slot);
+         when UIK.Home =>
+            CM.Press (clipboardMenu, CM.Home, digit, result, slot);
+         when UIK.End_Key =>
+            CM.Press (clipboardMenu, CM.Last, digit, result, slot);
+         when UIK.Enter | UIK.Keypad_Enter =>
+            CM.Press (clipboardMenu, CM.Enter, digit, result, slot);
+         when UIK.P =>
+            CM.Press (clipboardMenu, CM.Pin, digit, result, slot);
+         when UIK.Delete =>
+            CM.Press (clipboardMenu,
+                      (if desktopShiftDown then CM.Clear else CM.Delete),
+                      digit, result, slot);
+         when UIK.Escape =>
+            CM.Press (clipboardMenu, CM.Escape, digit, result, slot);
+         when UIK.Digit_1 .. UIK.Digit_9 =>
+            digit := CM.Digit_Value (UIK.Key'Pos (pressed) - UIK.Key'Pos (UIK.Digit_1) + 1);
+            CM.Press (clipboardMenu, CM.Number, digit, result, slot);
+         when others =>
+            null;
+      end case;
       damage := unionRect (damage, inflateRect (clipboardMenuRect, 4));
       case result is
          when CM.Nothing => null;
@@ -11383,46 +11635,16 @@ procedure main is
       end case;
    end handleClipboardMenuKey;
 
-   function shouldExitKey (raw : Unsigned_8) return Boolean is
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      code    : constant Unsigned_8 := raw and 16#7F#;
+   function shouldExitKey (key : UIK.Key; release : Boolean) return Boolean is
    begin
-      return (not release) and then (code = 16#01# or else code = 16#10#);
+      return (not release) and then key in UIK.Escape | UIK.Q;
    end shouldExitKey;
 
-   function shouldCycleFocusKey (raw : Unsigned_8) return Boolean is
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      code    : constant Unsigned_8 := raw and 16#7F#;
+   function shouldCycleFocusKey (key : UIK.Key; release : Boolean) return Boolean is
    begin
       --  Modifiers are now tracked. Plain Tab belongs to widget navigation.
-      return (not release) and then desktopAltDown and then code = 16#0F#;
+      return (not release) and then desktopAltDown and then key = UIK.Tab;
    end shouldCycleFocusKey;
-
-   function updateDesktopModifierKey (raw : Unsigned_8) return Boolean is
-      release : constant Boolean := (raw and 16#80#) /= 0;
-      code    : constant Unsigned_8 := raw and 16#7F#;
-   begin
-      --  Keep compositor-side modifier state for internal desktop surfaces.
-      --  Client surfaces still receive the raw key events; this state is only
-      --  used by desktop shortcuts and compositor-owned Settings controls.
-      if code = 16#2A# or else code = 16#36# then
-         desktopShiftDown := not release;
-         return True;
-      elsif code = 16#1D# then
-         desktopCtrlDown := not release;
-         return True;
-      elsif code = 16#38# then
-         desktopAltDown := not release;
-         return True;
-      elsif code = 16#3A# then
-         if not release then
-            desktopCapsLockOn := not desktopCapsLockOn;
-         end if;
-         return True;
-      end if;
-
-      return False;
-   end updateDesktopModifierKey;
 
    function keyChar (code : Unsigned_8) return Character is
       pos : Unsigned_8 := 0;
@@ -11450,59 +11672,60 @@ procedure main is
    end keyChar;
 
    procedure ensureSpawnGrant is
-      raw : Unsigned_64;
-      aligned : Unsigned_64;
       grantOk : Boolean;
    begin
       if spawnGrantReady then
          return;
       end if;
 
-      raw := syscall (SYSCALL_SBRK, 8192);
-      if raw = Unsigned_64'Last then
-         debugPrint ("desktop: spawn buffer allocation failed" & LF);
-         return;
-      end if;
-
-      aligned := alignUpPage (raw);
-      spawnGrantAddr := To_Address (Integer_Address (aligned));
-      CuBit.Memory_Grants.Create_Via_Capability
-        (slot      => Desktop_Endpoints.Process_Manager,
-         localAddr => spawnGrantAddr,
-         numPages  => 1,
-         readWrite => True,
-         reference => spawnGrant,
-         success   => grantOk);
+      CuBit.Handles.Control.Bind_Launch_Notices
+        (Desktop_Endpoints.Process_Manager, With_Wake => True);
+      CuBit.Memory_Loans.Create_Mapped (1, spawnLoan, grantOk);
 
       if grantOk then
          spawnGrantReady := True;
       else
-         debugPrint ("desktop: spawn grant to procmgr failed" & LF);
+         debugPrint ("desktop: spawn loan buffer failed" & LF);
       end if;
    end ensureSpawnGrant;
 
    procedure trySpawnApplication (name : String; label : String) is
       msg : Message := NULL_MESSAGE;
       New_Token : Unsigned_64;
-      Accepted : Boolean;
+      Accepted, Released : Boolean;
       len : Natural := name'Length;
    begin
-      if not CR.Available (launchRequest) then
-         debugPrint ("desktop: launch busy or quarantined" & LF);
+      --  Every launch that does not go out says why (BUG-008).
+      checkLaunchDeadline;
+      if CR.Faulted (launchRequest) then
+         abandonLaunch (Answerable => True, Released => Released);
+      end if;
+      if CR.Busy (launchRequest) then
+         debugPrint ("desktop: launch of " & name & " not sent: token=" &
+           Decimal (CR.Token (launchRequest)) & " has no answer yet" & LF);
+         postLaunchProblem (label, Desktop_Launch_Notice.Still_Starting,
+                            launchLabel (1 .. launchLabelLength));
+         return;
+      elsif not CR.Available (launchRequest) then
+         debugPrint ("desktop: launch of " & name & " not sent: no request free" & LF);
+         postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
          return;
       end if;
       if len = 0 or else len > 255 then
+         debugPrint ("desktop: launch not sent: program name length" & Natural'Image (len) & LF);
+         postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
          return;
       end if;
 
       ensureSpawnGrant;
       if not spawnGrantReady then
+         postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
          return;
       end if;
 
       declare
          buf : array (0 .. 4095) of Unsigned_8 with
-            Import, Address => spawnGrantAddr;
+            Import, Address => spawnLoan.Base;
       begin
          for i in 0 .. len - 1 loop
             buf (i) := Unsigned_8
@@ -11510,26 +11733,19 @@ procedure main is
          end loop;
       end;
 
-      --  procmgr's OP_LAUNCH (CuBit.Launch_Arguments): the program must be
-      --  in Desktop's launch table (manifest may_launch), and it goes through
-      --  Desktop's Launch badge: the program gets its approval within the
-      --  user session's envelope, none of Desktop's authority (CAP-012).
-      --  The name alone: no arguments, delegated places or rings.
       msg.tag := (label  => CuBit.Launch_Arguments.Launch_Operation,
                   length => CuBit.Launch_Arguments.Launch_Request_Words,
                   protocol  => 0, ipc => <>,
                   reserved  => 0);
-      msg.words (0) := CuBit.Grant_References.Encode (spawnGrant);
+      msg.words (0) := 1;
       msg.words (1) := Unsigned_64 (len);
       msg.words (2) := 0;
-      --  Scheduling priority: higher runs first. Launched applications run
-      --  below desktop.svc (4) so a busy app cannot starve the compositor,
-      --  which also draws the software cursor.
-      msg.words (3) := CuBit.Launch_Grants.Request_Word (Unsigned_32 (APP_PRIORITY), 0);
+      msg.words (3) := CuBit.Launch_Grants.Request_Word (0);
       CR.Allocate (requestSequence, New_Token);
       CR.Begin_Request (launchRequest, New_Token, Accepted);
       if not Accepted then
          debugPrint ("desktop: launch identifiers exhausted" & LF);
+         postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
          return;
       end if;
       launchName (1 .. len) := name;
@@ -11538,12 +11754,17 @@ procedure main is
       launchLabel (1 .. launchLabelLength) :=
         label (label'First .. label'First + launchLabelLength - 1);
       launchInputAnnounced := False;
-      if capSubmit (Desktop_Endpoints.Launch, msg, New_Token) then
-         debugPrint ("desktop: launch submitted token=" & Decimal (New_Token) & LF);
-      else
-         CR.Quarantine (launchRequest);
-         debugPrint ("desktop: launch submission uncertain; buffer retained" & LF);
-      end if;
+      launchSubmittedMs := nowMs;
+      debugPrint ("desktop: launch submitted token=" & Decimal (New_Token) &
+        " program=" & name & LF);
+      declare
+         Tag : constant MessageTag :=
+           CuBit.Memory_Loans.Call_Lending
+             (Desktop_Endpoints.Launch, msg, spawnLoan, Writable => False,
+              Deadline => Deadline_After (5_000));
+      begin
+         collectLaunch (New_Token, Tag /= NULL_TAG, msg);
+      end;
    end trySpawnApplication;
 
    procedure Apply_Arrangement (damage : in out Rect) is
@@ -11817,7 +12038,8 @@ procedure main is
       end if;
    end Settings_Pointer;
 
-   function handleInternalKey (raw : Unsigned_8; damage : in out Rect)
+   function handleInternalKey
+     (key : UIK.Key; release : Boolean; damage : in out Rect)
       return Boolean
    is
       idx : constant Integer := findSurface (focusSurface);
@@ -11832,7 +12054,7 @@ procedure main is
 
       case store.Surfaces (SurfaceIndex (idx)).appKind is
          when APP_SETTINGS =>
-            if raw < 128 then
+            if not release then
                declare Apply : Boolean; begin
                   declare
                      Client : constant Rect := clientRect (store.Surfaces (SurfaceIndex (idx)));
@@ -11840,7 +12062,7 @@ procedure main is
                      --  Keys page by the rows the window's lists show now.
                      Desktop_Settings.Place (settingsView, (Client.x, Client.y, Client.w, Client.h));
                   end;
-                  Desktop_Settings.Key (settingsView, Natural (raw), desktopShiftDown, Apply);
+                  Desktop_Settings.Key (settingsView, key, desktopShiftDown, Apply);
                   if Apply then
                      Apply_Settings_Page (SurfaceIndex (idx), damage);
                   else damage := unionRect (damage, surfaceRect (store.Surfaces (SurfaceIndex (idx)))); end if;
@@ -12178,6 +12400,40 @@ procedure main is
       end;
    end refreshNetwork;
 
+   --  The Battery item (PWR-004): the first read and the watch kept
+   --  submitted (Desktop_Power_Refresh); a changed summary redraws the
+   --  status button and the open panel, and is one log line (headless tests
+   --  read it). Nothing here waits or polls.
+   procedure refreshPower (now : Unsigned_64) is
+      summary : CuBit.Power_Sources.Summary;
+      have, fresh : Boolean;
+      oldStatus : constant Rect := statusRect;
+      oldPanel : constant Rect := (if deskbarPanelOpen then panelRect else (others => 0));
+      due : Unsigned_64;
+   begin
+      Desktop_Power_Refresh.Start (now, requestSequence);
+      Desktop_Power_Refresh.Take (summary, have, fresh);
+      if fresh then
+         powerSummary := summary;
+         powerHave := have;
+         debugPrint ("desktop: status battery " &
+                     (if not have then "hidden (no power.svc answer)"
+                      elsif not Desktop_Power_Text.Shown (summary) then "hidden (no battery)"
+                      else "shown: " & Desktop_Power_Text.Tooltip (summary) &
+                           (if Desktop_Power_Text.Mains_Mark (summary) then " [bolt]" else "") &
+                           (if Desktop_Power_Text.Low_Mark (summary) then " [low mark]" else "")) & LF);
+         scheduleRedrawRect (unionRect (oldStatus, statusRect));
+         if deskbarPanelOpen then
+            panelDirty := True;
+            scheduleRedrawRect (unionRect (oldPanel, panelRect));
+         end if;
+      end if;
+      due := Desktop_Power_Refresh.Next_Due;
+      if due /= 0 and then (trayDueMs = 0 or else due < trayDueMs) then
+         trayDueMs := due;
+      end if;
+   end refreshPower;
+
    --  The clock and volume arrive as completions (Desktop_Status_Refresh):
    --  this only applies fresh replies and submits the next reads when due.
    procedure refreshStatus is
@@ -12260,6 +12516,7 @@ procedure main is
       end;
       refreshLoad (now);
       refreshNetwork (now);
+      refreshPower (now);
       if now = Unsigned_64'Last or else now < statusDueMs then return; end if;
       statusDueMs := (if now < Unsigned_64'Last - Status_Interval_Ms
                       then now + Status_Interval_Ms else Unsigned_64'Last - 1);
@@ -12548,6 +12805,7 @@ procedure main is
    begin
       closeDeskbarPanel (damage);
       closeGroupList (damage);
+      releaseHeldSurfaceKeys;
       deskbarFocus := Apps_Focus;
       damage := unionRect (damage, taskbarRect);
    end enterTaskbarFocus;
@@ -12561,46 +12819,47 @@ procedure main is
    end leaveTaskbarFocus;
 
 
-   procedure panelKey (code : Unsigned_8; damage : in out Rect) is
+   procedure panelKey (pressed : UIK.Key; ch : Character; damage : in out Rect) is
       acts : SP.Action_List;
       handled : Boolean;
    begin
-      SP.Key (code, keyChar (code), desktopShiftDown, acts, handled);
+      SP.Key (pressed, ch, desktopShiftDown, acts, handled);
       if handled then
          renderPanel (acts);
          applyPanelActions (acts, damage);
-      elsif code = KEY_ESCAPE then
+      elsif pressed = UIK.Escape then
          closeDeskbarPanel (damage);
       end if;
    end panelKey;
 
-   procedure listKey (code : Unsigned_8; damage : in out Rect) is
+   procedure listKey (pressed : UIK.Key; damage : in out Rect) is
       members : constant TG.Window_Count := groupListMembers;
    begin
       damage := unionRect (damage, groupListRect);
-      if code = KEY_ESCAPE or else members = 0 then
+      if pressed = UIK.Escape or else members = 0 then
          closeGroupList (damage);
-      elsif code = KEY_UP and then groupListRow > 1 then
+      elsif pressed = UIK.Up and then groupListRow > 1 then
          groupListRow := groupListRow - 1;
-      elsif code = KEY_DOWN and then groupListRow < members then
+      elsif pressed = UIK.Down and then groupListRow < members then
          groupListRow := groupListRow + 1;
-      elsif code in KEY_ENTER | KEY_SPACE and then groupListRow in 1 .. members then
+      elsif pressed in UIK.Enter | UIK.Keypad_Enter | UIK.Space and then groupListRow in 1 .. members then
          activateListRow (groupListRow, damage);
       end if;
    end listKey;
 
-   procedure taskbarKey (code : Unsigned_8; damage : in out Rect) is
+   procedure taskbarKey (pressed : UIK.Key; damage : in out Rect) is
    begin
-      if code = KEY_ESCAPE then
+      if pressed = UIK.Escape then
          leaveTaskbarFocus (damage);
-      elsif code = KEY_LEFT or else (code = KEY_TAB and then desktopShiftDown) then
+      elsif pressed = UIK.Left or else (pressed = UIK.Tab and then desktopShiftDown) then
          moveTaskbarFocus (False, damage);
-      elsif code in KEY_RIGHT | KEY_TAB then
+      elsif pressed in UIK.Right | UIK.Tab then
          moveTaskbarFocus (True, damage);
-      elsif code in KEY_ENTER | KEY_SPACE | KEY_UP then
+      elsif pressed in UIK.Enter | UIK.Keypad_Enter | UIK.Space | UIK.Up then
          case deskbarFocus is
             when Apps_Focus =>
                leaveTaskbarFocus (damage);
+               releaseHeldSurfaceKeys;
                launchMenuOpen := True;
                Desktop_Launch_Refresh.Request;
                LM.Reset (launchMenuState);
@@ -12629,14 +12888,14 @@ procedure main is
 
    --  The Deskbar owns the keyboard while its panel or a window list is
    --  open, or the taskbar has keyboard focus.
-   procedure deskbarKey (code : Unsigned_8; damage : in out Rect) is
+   procedure deskbarKey (pressed : UIK.Key; ch : Character; damage : in out Rect) is
    begin
       if deskbarPanelOpen then
-         panelKey (code, damage);
+         panelKey (pressed, ch, damage);
       elsif groupListOpen then
-         listKey (code, damage);
+         listKey (pressed, damage);
       else
-         taskbarKey (code, damage);
+         taskbarKey (pressed, damage);
       end if;
    end deskbarKey;
 
@@ -12682,6 +12941,11 @@ procedure main is
       if shellSurfaceVisible and then not deskbarPanelOpen and then pointInRect (x, y, statusRect) then
          return statusTargetAt (x, y);
       end if;
+      --  A task button: its app's hover card (UI-061).
+      if shellSurfaceVisible and then not deskbarPanelOpen and then pointInRect (x, y, taskbarRect) then
+         idx := hitTaskButton (x, y);
+         return (if idx in 0 .. surfaceLast then (Kind => DT.Task_Button, First => idx) else DT.NO_TARGET);
+      end if;
       idx := hitSurface (x, y);
       if idx in 0 .. surfaceLast then
          declare
@@ -12709,16 +12973,24 @@ procedure main is
                return DT.Button_Text (T.Button, store.Surfaces (T.Slot).maximized, maximizeAvailable (store.Surfaces (T.Slot)));
             end if;
             return "";
-         when DT.Status_Icon => return DSI.Name (T.Item, masterAudio.Muted);
+         when DT.Status_Icon =>
+            --  The battery's name says its charge and state (not colour alone).
+            if DSI."=" (T.Item, DSI.Battery) then
+               return Desktop_Power_Text.Tooltip (powerSummary);
+            end if;
+            return DSI.Name (T.Item, masterAudio.Muted);
          when DT.Unread_Count =>
             return countText (unread) & (if unread = 1 then " unread notification" else " unread notifications");
          when DT.Status_Button => return "Notifications and status";
+         --  Its card, not a line of text (Desktop_Task_Card).
+         when DT.Task_Button => return "";
       end case;
    end tipText;
 
-   --  The shortcut a tip shows: the status button opens with Super+N.
+   --  The shortcut a tip shows: the status button's (Super+N), from the
+   --  environment's keymap.
    function tipHint (T : DT.Target) return String is
-     (if T.Kind = DT.Status_Button then "Super+N" else "");
+     (if T.Kind = DT.Status_Button then CuBit.Keys.Labels.Image (SK.Map.Hint (superKeys, SK.Deskbar_Panel)) else "");
 
    --  Where the showing tip goes: below the pointer (or the focused
    --  control), else above it, on screen (Client_Popup_Layout.Place_Tip).
@@ -12729,6 +13001,9 @@ procedure main is
       hint : constant String := tipHint (T);
       focused : constant Boolean := not isEmpty (tipControl);
    begin
+      if TTP.Showing (tipState) and then T.Kind = DT.Task_Button then
+         return cardTipBox (T.First);
+      end if;
       if not TTP.Showing (tipState) or else text'Length = 0 or else fbWidth = 0 or else fbHeight = 0 then
          return (others => 0);
       end if;
@@ -12788,12 +13063,28 @@ procedure main is
    end dismissTip;
 
    --  Keyboard users: the focused status button's tip, below or above it,
+   --  or a focused task button's hover card above it,
    --  after the same delay (call after the key's dismissTip).
    procedure focusTip is
    begin
       if deskbarFocus = Status_Focus and then shellSurfaceVisible and then not deskbarPanelOpen then
          tipControl := statusRect;
          TTP.Pointer_At (tipState, DT.Encode ((Kind => DT.Status_Button)), tipControl.x, tipControl.y, nowMs);
+      elsif deskbarFocus = Task_Focus and then shellSurfaceVisible and then not deskbarPanelOpen
+        and then not groupListOpen and then deskbarFocusTask /= 0
+      then
+         --  A focused task button: its hover card, after the same delay.
+         declare
+            W : constant TG.Windows := taskWindows;
+            M : constant TG.Model := taskModel (W);
+            G : constant TG.Group_Count := TG.At_Position (W, M, deskbarFocusTask);
+         begin
+            if G /= 0 then
+               tipControl := placeRect (spansOf (W, M), deskbarFocusTask);
+               TTP.Pointer_At (tipState, DT.Encode ((Kind => DT.Task_Button, First => Natural (M.Groups (G).First))),
+                               tipControl.x, tipControl.y, nowMs);
+            end if;
+         end;
       end if;
    end focusTip;
 
@@ -12818,6 +13109,10 @@ procedure main is
       if not TTP.Showing (tipState) or else isEmpty (r) then
          return;
       end if;
+      if T.Kind = DT.Task_Button then
+         drawTaskCard;
+         return;
+      end if;
       declare
          text : constant String := tipText (T);
          hint : constant String := tipHint (T);
@@ -12829,6 +13124,532 @@ procedure main is
          end if;
       end;
    end drawTooltip;
+
+   ---------------------------------------------------------------------------
+   --  The environment's keys (UI-052): Super chords from Desktop_Super_Keys'
+   --  keymap; holding Super shows their keycaps over the controls they work
+   --  (CuBit.UI.Modifier_Reveal: after the hold delay, gone on release or a
+   --  chord, so a quick tap still opens the Apps menu).
+   ---------------------------------------------------------------------------
+   --  Desktop draws its hints with its own fill and text (its output may be
+   --  a GPU scene), through the toolkit's one keycap renderer.
+   procedure hintFill (S : Boolean; R : CuBit.UI.Rect; Ink : CuBit.UI.Color) is
+      pragma Unreferenced (S);
+   begin
+      fillRect (R.x, R.y, R.w, R.h, Unsigned_32 (Ink));
+   end hintFill;
+   function hintLabelWidth (Text : String) return Natural is (uiTextWidth (Text, CuBit.Fonts.Sans_Semibold));
+   function hintLabelHeight return Natural is (CuBit.Fonts.Line_Height);
+   procedure hintLabelText (S : Boolean; X, Y : Natural; Text : String; Ink : CuBit.UI.Color) is
+      pragma Unreferenced (S);
+   begin
+      drawUIText (X, Y, Text, Unsigned_32 (Ink), 0, transparent => True, face => CuBit.Fonts.Sans_Semibold);
+   end hintLabelText;
+   function hintCaptionWidth (Text : String) return Natural is (uiTextWidth (Text));
+   procedure hintCaptionText (S : Boolean; X, Y : Natural; Text : String; Ink : CuBit.UI.Color) is
+      pragma Unreferenced (S);
+   begin
+      drawUIText (X, Y, Text, Unsigned_32 (Ink), 0, transparent => True);
+   end hintCaptionText;
+   package Hints is new CuBit.UI.Keycap_Renderer
+     (Boolean, hintFill, hintLabelWidth, hintLabelHeight, hintLabelText, hintCaptionWidth, hintLabelHeight,
+      hintCaptionText);
+
+   --  Where each command's hint goes: centred over its control, just above
+   --  the Deskbar (empty when the control is not shown).
+   function superAnchor (Item : SK.Command) return Rect is
+     (if not shellSurfaceVisible then (others => 0)
+      else (case Item is
+               when SK.Deskbar_Panel => statusRect,
+               when SK.Taskbar_Focus =>
+                 --  Over the first task button: the focus lands there.
+                 (taskAreaLeft, taskbarY,
+                  Natural'Min (SUPER_TASK_ANCHOR, (if taskAreaRight > taskAreaLeft then taskAreaRight - taskAreaLeft else 0)),
+                  TASKBAR_H),
+               when SK.Clipboard_History =>
+                 --  Its manager opens centred over the Deskbar.
+                 (primaryBounds.x + primaryBounds.w / 2, taskbarY, 1, TASKBAR_H)));
+
+   function superHintRect (Item : SK.Command) return Rect is
+      anchor : constant Rect := superAnchor (Item);
+      chord : constant UIK.Chord := SK.Map.Hint (superKeys, Item);
+      w : constant Natural := Hints.Label_Width (SK.Caption (Item), chord);
+      h : constant Natural := Hints.Label_Height;
+      centre : constant Natural := anchor.x + anchor.w / 2;
+      x : Natural := (if centre > w / 2 then centre - w / 2 else 0);
+   begin
+      if isEmpty (anchor) or else not UIK.Is_Chord (chord) or else anchor.y < h + SUPER_HINT_GAP then
+         return (others => 0);
+      end if;
+      if x + w > primaryBounds.x + primaryBounds.w then
+         x := (if primaryBounds.x + primaryBounds.w > w then primaryBounds.x + primaryBounds.w - w else 0);
+      end if;
+      return clampRect ((x, anchor.y - h - SUPER_HINT_GAP, w, h));
+   end superHintRect;
+
+   function superHintsShown return Boolean is (superShown);
+
+   procedure damageSuperHints is
+   begin
+      for Item in SK.Command loop
+         if not isEmpty (superHintRect (Item)) then
+            scheduleRedrawRect (inflateRect (superHintRect (Item), 2));
+         end if;
+      end loop;
+   end damageSuperHints;
+
+   --  After a Super key event or the hold delay: show or hide the hints.
+   procedure noteSuperReveal (now : Unsigned_64) is
+      shown : constant Boolean := MR.Is_Revealed (superReveal, now);
+   begin
+      if shown /= superShown then
+         superShown := shown;
+         damageSuperHints;
+         debugPrint ("desktop: super hints " & (if shown then "shown" else "hidden") & " at " & Decimal (now) & " ms" & LF);
+      end if;
+   end noteSuperReveal;
+
+   procedure drawSuperHints is
+      colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+   begin
+      if not superShown then
+         return;
+      end if;
+      for Item in SK.Command loop
+         declare
+            r : constant Rect := superHintRect (Item);
+         begin
+            if not isEmpty (r) then
+               Hints.Draw_Label (True, r.x, r.y, SK.Caption (Item), SK.Map.Hint (superKeys, Item), colors,
+                                 CuBit.UI.Keycaps.Accent);
+            end if;
+         end;
+      end loop;
+   end drawSuperHints;
+
+   ---------------------------------------------------------------------------
+   --  UI-061: who a window belongs to, and the task buttons' hover card.
+   ---------------------------------------------------------------------------
+
+   --  An app's Deskbar group once its manifest identity is known: every
+   --  window of the same signed executable shares a button, however it was
+   --  started (FNV-1a, as appKeyOf, over a prefix no program name has).
+   function identityKeyOf (Identity : String) return TG.Group_Key is
+      FNV_Offset : constant Unsigned_64 := 16#CBF2_9CE4_8422_2325#;
+      FNV_Prime  : constant Unsigned_64 := 16#0000_0100_0000_01B3#;
+      Hash : Unsigned_64 := FNV_Offset;
+      Keyed : constant String := "identity:" & Identity;
+   begin
+      for C of Keyed loop
+         Hash := (Hash xor Unsigned_64 (Character'Pos (C))) * FNV_Prime;
+      end loop;
+      return TG.Group_Key (Hash);
+   end identityKeyOf;
+
+   function sourceImage (Source : Desktop_Task_Card.Name_Source) return String is
+     (case Source is
+         when Desktop_Task_Card.Manifest => "manifest",
+         when Desktop_Task_Card.Launcher => "launcher",
+         when Desktop_Task_Card.Desktop_Itself => "desktop",
+         when Desktop_Task_Card.Identity_Only => "identity",
+         when Desktop_Task_Card.Unknown => "unknown");
+
+   --  The buttons as they stand, for the log (and tests/headless ui061):
+   --  position, label, where it came from, windows, place on the bar.
+   procedure logTaskButtons is
+      W : constant TG.Windows := taskWindows;
+      M : constant TG.Model := taskModel (W);
+      spans : constant DBL.Span_List := spansOf (W, M);
+   begin
+      for P in 1 .. M.Count loop
+         declare
+            G : constant TG.Group_Count := TG.At_Position (W, M, P);
+         begin
+            if G /= 0 then
+               declare
+                  S : Surface renames store.Surfaces (SurfaceIndex (M.Groups (G).First));
+                  r : constant Rect := placeRect (spans, P);
+               begin
+                  debugPrint ("desktop: task button" & Natural'Image (Natural (P)) & " label=""" & taskLabel (S) &
+                              """ source=" & sourceImage (S.nameSource) &
+                              " identity=" & S.appIdentity (1 .. S.appIdentityLength) &
+                              " windows=" & countText (Natural (M.Groups (G).Members)) &
+                              " at" & Natural'Image (r.x) & "," & Natural'Image (r.y) &
+                              " size" & Natural'Image (r.w) & " x" & Natural'Image (r.h) & LF);
+               end;
+            end if;
+         end;
+      end loop;
+   end logTaskButtons;
+
+   --  Ask procmgr about the next window owner not yet asked about, one
+   --  request at a time (Desktop_App_Describe); never waits for it.
+   procedure pumpDescribe is
+   begin
+      if not describePending then
+         return;
+      end if;
+      Desktop_App_Describe.Initialize;
+      if not Desktop_App_Describe.Ready and then not Desktop_App_Describe.Unavailable then
+         return;
+      end if;
+      describePending := False;
+      for I in store.Surfaces'Range loop
+         if store.Surfaces (I).used and then store.Surfaces (I).describeWanted then
+            declare
+               owner : constant Process_ID := store.Surfaces (I).owner;
+               Answer : Desktop_App_Describe.Answer;
+            begin
+               for J in store.Surfaces'Range loop
+                  if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
+                     store.Surfaces (J).describeWanted := False;
+                  end if;
+               end loop;
+               if Desktop_App_Describe.Ready then
+                  Desktop_App_Describe.Describe (owner, Answer);
+                  applyDescribe (Answer);
+               else
+                  for J in store.Surfaces'Range loop
+                     if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
+                        store.Surfaces (J).described := True;
+                        store.Surfaces (J).labelsMeasured := False;
+                     end if;
+                  end loop;
+                  scheduleRedrawRect (taskbarRect);
+               end if;
+               for J in store.Surfaces'Range loop
+                  if store.Surfaces (J).used and then store.Surfaces (J).describeWanted then
+                     describePending := True;
+                  end if;
+               end loop;
+               return;
+            end;
+         end if;
+      end loop;
+   end pumpDescribe;
+
+   procedure applyDescribe (A : Desktop_App_Describe.Answer) is
+      changed : Boolean := False;
+   begin
+      for I in store.Surfaces'Range loop
+         declare
+            S : Surface renames store.Surfaces (I);
+         begin
+            if S.used and then A.Owner /= No_Process and then S.owner = A.Owner then
+               S.described := True;
+               if A.Known then
+                  S.appIdentity := [others => ' '];
+                  S.appIdentity (1 .. A.Identity_Length) := A.Identity (1 .. A.Identity_Length);
+                  S.appIdentityLength := A.Identity_Length;
+                  if A.Name_Length > 0 then
+                     S.appLabel := [others => ' '];
+                     S.appLabel (1 .. A.Name_Length) := A.Name (1 .. A.Name_Length);
+                     S.appLabelLength := A.Name_Length;
+                     S.nameSource := Desktop_Task_Card.Manifest;
+                  elsif S.appLabelLength = 0 and then A.Identity_Length > 0 then
+                     S.nameSource := Desktop_Task_Card.Identity_Only;
+                  end if;
+                  if A.Identity_Length > 0 then
+                     S.appKey := identityKeyOf (A.Identity (1 .. A.Identity_Length));
+                  end if;
+               end if;
+               S.labelsMeasured := False;
+               changed := True;
+            end if;
+         end;
+      end loop;
+      if changed then
+         scheduleRedrawRect (taskbarRect);
+         cardContentChanged;
+         logTaskButtons;
+      end if;
+      pumpDescribe;
+   end applyDescribe;
+
+   --  The hover card's layer (Desktop_Task_Card), composed like the Deskbar
+   --  panel: a Desktop-owned source no app can read. cardFirst: the shown
+   --  group's first window slot (-1: none); cardPictured: the window the
+   --  thumbnail shows; cardVersion: that window's content when the picture
+   --  started; cardDueMs: when the loop must come back for the card (its
+   --  next band, or a newer frame held back by Thumbnail_Refresh_Ms).
+   Card_Source_Base : constant Unsigned_64 := 16#5441_534B_4341_0000#;   --  "TASKCA"
+   --  A live thumbnail follows its window at most this often.
+   Thumbnail_Refresh_Ms : constant := 100;
+   --  Bands are drawn on consecutive passes, at least this far apart.
+   Thumbnail_Band_Interval_Ms : constant := 1;
+   cardSurface : Surface;
+   cardSourceSerial : Unsigned_64 := 0;
+   cardFirst : Integer := -1;
+   cardPictured : Integer := -1;
+   cardVersion : Compositor_Source_Content.Content_Version := Compositor_Source_Content.No_Version;
+   cardRendered : Boolean := False;
+   cardDirty : Boolean := False;
+   cardRefreshDueMs : Unsigned_64 := 0;
+   cardDueMs : Unsigned_64 := 0;
+   --  The current picture's cost in timing builds (all its bands).
+   cardBandsUs, cardBandsMaxUs, cardBands : Unsigned_64 := 0;
+
+   procedure cardContentChanged is
+   begin
+      cardDirty := True;
+   end cardContentChanged;
+
+   --  Whether s is a window whose pixels a thumbnail can read.
+   function pictureOf (S : Surface) return Desktop_Task_Card.Picture is
+     (if S.used and then S.bufferAttached and then S.bufferAddr /= System.Null_Address
+        and then S.bufferFormat = PIXEL_FORMAT_BGRA8888 and then S.bufferW > 0 and then S.bufferH > 0
+        and then S.bufferPitch >= S.bufferW * 4 and then S.bufferPitch mod 4 = 0
+      then (Present => True, Address => S.bufferAddr, Width => S.bufferW, Height => S.bufferH,
+            Pitch_Pixels => S.bufferPitch / 4)
+      else (others => <>));
+
+   --  The card's content for the group whose first window is at First: the
+   --  app as its button names it, and each window in opening order. The
+   --  thumbnail shows the focused window, else the topmost shown one, else
+   --  the first.
+   function cardView (First : SurfaceIndex) return Desktop_Task_Card.View is
+      W : constant TG.Windows := taskWindows;
+      Head : Surface renames store.Surfaces (First);
+      V : Desktop_Task_Card.View;
+      found : Boolean;
+      slot : TG.Window_Slot;
+      focused, topShown, earliest : Integer := -1;
+      pictured : Integer;
+      count : Natural := 0;
+      Label : constant String := taskLabel (Head);
+   begin
+      V.Name_Length := Natural'Min (Label'Length, Desktop_Task_Card.Maximum_Name);
+      V.Name (1 .. V.Name_Length) := Label (Label'First .. Label'First + V.Name_Length - 1);
+      V.Source := Head.nameSource;
+      V.Identity_Length := Head.appIdentityLength;
+      V.Identity (1 .. Head.appIdentityLength) := Head.appIdentity (1 .. Head.appIdentityLength);
+      V.Icon := Head.appIcon;
+      V.Stripe := Head.stripe.Stripe;
+      V.Colors := deskbarColors;
+      for R in TG.Window_Rank loop
+         TG.Member_At (W, Head.appKey, R, found, slot);
+         exit when not found;
+         count := count + 1;
+         declare
+            S : Surface renames store.Surfaces (SurfaceIndex (slot));
+         begin
+            if earliest < 0 then
+               earliest := Integer (slot);
+            end if;
+            if S.id = focusSurface and then not S.minimized then
+               focused := Integer (slot);
+            end if;
+            --  Higher slots stand higher in the stack.
+            if not S.minimized and then Integer (slot) > topShown then
+               topShown := Integer (slot);
+            end if;
+         end;
+      end loop;
+      pictured := (if focused >= 0 then focused elsif topShown >= 0 then topShown else earliest);
+      V.Windows := count;
+      for R in 1 .. Natural'Min (count, Desktop_Task_Cards.Maximum_Rows) loop
+         TG.Member_At (W, Head.appKey, TG.Window_Rank (R), found, slot);
+         exit when not found;
+         declare
+            S : Surface renames store.Surfaces (SurfaceIndex (slot));
+            Title : constant String := surfaceTitle (S);
+            Item : Desktop_Task_Card.Row renames V.Rows (R);
+         begin
+            Item.Title_Length := Natural'Min (Title'Length, Desktop_Task_Card.Maximum_Title);
+            Item.Title (1 .. Item.Title_Length) := Title (Title'First .. Title'First + Item.Title_Length - 1);
+            Item.Focused := S.id = focusSurface and then not S.minimized;
+            Item.Minimized := S.minimized;
+            Item.Pictured := Integer (slot) = pictured;
+         end;
+      end loop;
+      if pictured >= 0 then
+         V.Source_Picture := pictureOf (store.Surfaces (SurfaceIndex (pictured)));
+      end if;
+      cardPictured := pictured;
+      return V;
+   end cardView;
+
+   --  Lay the card out for First and draw all but the thumbnail's pixels;
+   --  a new layer source when the buffer moved or its height changed.
+   procedure renderCard (First : SurfaceIndex) is
+      V : constant Desktop_Task_Card.View := cardView (First);
+      OK : Boolean;
+      use type Compositor_Source_Content.Content_Version;
+   begin
+      Desktop_Task_Card.Render (V, OK);
+      cardRendered := OK;
+      cardDirty := False;
+      if not OK then
+         return;
+      end if;
+      if cardSurface.bufferAddr /= Desktop_Task_Card.Buffer
+        or else cardSurface.bufferH /= Desktop_Task_Card.Buffer_Height
+      then
+         if cardSurface.id /= 0 then
+            Desktop_Compositor.Retire_Source (Compositor_Source_Content.Source_Key (cardSurface.id));
+         end if;
+         cardSourceSerial := cardSourceSerial + 1;
+         cardSurface := (others => <>);
+         cardSurface.id := Card_Source_Base + cardSourceSerial;
+         cardSurface.bufferAttached := True;
+         cardSurface.bufferAddr := Desktop_Task_Card.Buffer;
+         cardSurface.bufferW := Desktop_Task_Card.Buffer_Width;
+         cardSurface.bufferH := Desktop_Task_Card.Buffer_Height;
+         cardSurface.bufferPitch := Desktop_Task_Card.Buffer_Pitch;
+         cardSurface.bufferFormat := PIXEL_FORMAT_BGRA8888;
+      end if;
+      cardSurface.contentVersion := cardSurface.contentVersion + 1;
+      Desktop_Compositor.Note_Source_Change
+        (Compositor_Source_Content.Source_Key (cardSurface.id),
+         Compositor_Source_Content.Whole
+           (Natural'Min (Desktop_Task_Card.Buffer_Height, Compositor_Source_Content.Maximum_Rows)));
+      cardVersion :=
+        (if cardPictured >= 0 then store.Surfaces (SurfaceIndex (cardPictured)).contentVersion
+         else Compositor_Source_Content.No_Version);
+      cardBandsUs := 0;
+      cardBandsMaxUs := 0;
+      cardBands := 0;
+      declare
+         P : constant Desktop_Task_Cards.Layout := Desktop_Task_Card.Layout;
+         --  "title" per row, the focused one starred.
+         function Titles (R : Positive) return String is
+           (if R > Natural'Min (V.Windows, Desktop_Task_Cards.Maximum_Rows) then ""
+            else (if R > 1 then "," else "") & """" & V.Rows (R).Title (1 .. V.Rows (R).Title_Length) & """" &
+                 (if V.Rows (R).Focused then "*" else "") & Titles (R + 1));
+      begin
+         debugPrint ("desktop: task card app=""" & V.Name (1 .. V.Name_Length) &
+                     """ source=" & sourceImage (V.Source) &
+                     " identity=" & V.Identity (1 .. V.Identity_Length) &
+                     " windows=" & countText (V.Windows) & " titles=[" & Titles (1) & "]" &
+                     " thumbnail" & Natural'Image (P.Thumbnail.W) & " x" & Natural'Image (P.Thumbnail.H) & LF);
+      end;
+   end renderCard;
+
+   --  Where the card stands: above its button, on the primary screen.
+   function cardRect (First : SurfaceIndex) return Rect is
+      button : constant Rect := taskButtonRect (First);
+      M : constant := Desktop_Task_Cards.Coordinate'Last;
+      P : Desktop_Task_Cards.Placement;
+   begin
+      if not cardRendered or else isEmpty (button) then
+         return (others => 0);
+      end if;
+      P := Desktop_Task_Cards.Place
+        (Natural'Min (button.x, M), Natural'Min (primaryBounds.x, M),
+         Natural'Min (primaryBounds.x + primaryBounds.w, M), Natural'Min (taskbarY, M),
+         Natural'Min (Desktop_Task_Card.Buffer_Height, M));
+      if not P.Fits then
+         return (others => 0);
+      end if;
+      return (P.X, P.Y, Desktop_Task_Card.Buffer_Width, Desktop_Task_Card.Buffer_Height);
+   end cardRect;
+
+   --  The tip system's box for a task button: the card, laid out now when
+   --  it shows another app or its content changed.
+   function cardTipBox (First : DT.Window_Slot) return Rect is
+   begin
+      if First > surfaceLast or else not store.Surfaces (First).used then
+         return (others => 0);
+      end if;
+      if cardFirst /= Integer (First) or else cardDirty or else not cardRendered then
+         renderCard (First);
+         cardFirst := Integer (First);
+      end if;
+      return cardRect (First);
+   end cardTipBox;
+
+   procedure drawTaskCard is
+      r : constant Rect := tipBox;
+   begin
+      if cardFirst < 0 or else not cardRendered or else isEmpty (r)
+        or else cardSurface.bufferH /= r.h
+      then
+         return;
+      end if;
+      drawDappledShadow (r.x, r.y, r.w, r.h);
+      drawClientBuffer (cardSurface, r.x, r.y, r.w, r.h);
+   end drawTaskCard;
+
+   --  Each pass (after tickTip): the card follows its content; the
+   --  thumbnail gets its next band, and starts again (at most every
+   --  Thumbnail_Refresh_Ms) when its window shows a newer frame.
+   procedure tickCard (now : Unsigned_64) is
+      use type Compositor_Source_Content.Content_Version;
+      T : constant DT.Target := DT.Decode (tipState.On);
+      shown : constant Boolean := TTP.Showing (tipState) and then T.Kind = DT.Task_Button;
+   begin
+      cardDueMs := 0;
+      if not shown then
+         cardFirst := -1;
+         return;
+      end if;
+      if T.First > surfaceLast or else not store.Surfaces (T.First).used then
+         dismissTip;
+         return;
+      end if;
+      if cardDirty or else cardFirst /= Integer (T.First) then
+         declare
+            before : constant Rect := tipBox;
+         begin
+            relayoutTip (before);
+         end;
+      end if;
+      if not cardRendered or else cardPictured < 0 then
+         return;
+      end if;
+      declare
+         Pictured : Surface renames store.Surfaces (SurfaceIndex (cardPictured));
+         Rows : Compositor_Source_Content.Row_Band;
+      begin
+         if Pictured.contentVersion /= cardVersion and then Desktop_Task_Card.Complete then
+            if now >= cardRefreshDueMs then
+               cardVersion := Pictured.contentVersion;
+               cardRefreshDueMs := now + Thumbnail_Refresh_Ms;
+               Desktop_Task_Card.Restart;
+               cardBandsUs := 0;
+               cardBandsMaxUs := 0;
+               cardBands := 0;
+            else
+               cardDueMs := cardRefreshDueMs;
+            end if;
+         end if;
+         if Desktop_Task_Card.Complete then
+            return;
+         end if;
+         Desktop_Task_Card.Advance (pictureOf (Pictured), Rows);
+         if Compositor_Source_Content.Is_Empty (Rows) then
+            --  The window's buffer changed shape: lay the card out again.
+            if not Desktop_Task_Card.Complete then
+               cardContentChanged;
+               cardDueMs := now + Thumbnail_Band_Interval_Ms;
+            end if;
+            return;
+         end if;
+         cardSurface.contentVersion := cardSurface.contentVersion + 1;
+         Desktop_Compositor.Note_Source_Change (Compositor_Source_Content.Source_Key (cardSurface.id), Rows);
+         if not isEmpty (tipBox) then
+            scheduleRedrawRect
+              ((tipBox.x, tipBox.y + Rows.First, tipBox.w, Rows.Last - Rows.First));
+         end if;
+         if Desktop_Timing_Policy.Enabled then
+            cardBands := cardBands + 1;
+            cardBandsUs := cardBandsUs + Desktop_Task_Card.Last_Band_Microseconds;
+            cardBandsMaxUs := Unsigned_64'Max (cardBandsMaxUs, Desktop_Task_Card.Last_Band_Microseconds);
+            if Desktop_Task_Card.Complete then
+               debugPrint ("desktop: task card thumbnail" &
+                           Natural'Image (Desktop_Task_Card.Layout.Thumbnail.W) & " x" &
+                           Natural'Image (Desktop_Task_Card.Layout.Thumbnail.H) & " from" &
+                           Natural'Image (Pictured.bufferW) & " x" & Natural'Image (Pictured.bufferH) &
+                           " in" & Unsigned_64'Image (cardBandsUs) & " us over" &
+                           Unsigned_64'Image (cardBands) & " bands, largest" &
+                           Unsigned_64'Image (cardBandsMaxUs) & " us" & LF);
+            end if;
+         end if;
+         if not Desktop_Task_Card.Complete then
+            cardDueMs := now + Thumbnail_Band_Interval_Ms;
+         end if;
+      end;
+   end tickCard;
 
    procedure damageChromeButton
       (id : Unsigned_64; button : Pointer_Action; damage : in out Rect)
@@ -13132,6 +13953,7 @@ procedure main is
             damage := unionRect (damage, inflateRect (launchMenuArea, 4));
             launchMenuOpen := not launchMenuOpen;
             if launchMenuOpen then
+               releaseHeldSurfaceKeys;
                Desktop_Launch_Refresh.Request;
                LM.Reset (launchMenuState);
             end if;
@@ -13165,6 +13987,7 @@ procedure main is
                LM.Click_Row (launchMenuState, launchMenu, hitLaunchItem (cursorX, cursorY), result);
                if result = LM.Shut_Down then
                   launchMenuOpen := False;
+                  releaseHeldSurfaceKeys;
                   Desktop_Shutdown.Ask;
                   damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
                end if;
@@ -13500,12 +14323,18 @@ procedure main is
    --  Keyboard auto-repeat (Key_Repeat). A key goes to one destination,
    --  chosen from the state below before delivering it changes anything;
    --  its repeats go the same way or stop.
-   function keyDestination (raw : Unsigned_8; extended : Boolean) return KR.Destination is
-      code : constant Unsigned_8 := raw and 16#7F#;
+   function keyDestination
+     (key : UIK.Key; release : Boolean; hardwareOrigin : Boolean := True)
+     return KR.Destination
+   is
    begin
-      if extended and then code in KEY_MUTE | KEY_VOLUME_DOWN | KEY_VOLUME_UP then
+      if DKP.Classify_Secure_Attention
+           (keyPolicy, key, release, hardwareOrigin) /= DKP.Not_Attention
+      then
+         return KR.Secure_Attention;
+      elsif key in UIK.Mute | UIK.Volume_Down | UIK.Volume_Up then
          return KR.Volume_Control;
-      elsif extended and then (code = KEY_LEFT_SUPER or else code = KEY_RIGHT_SUPER) then
+      elsif key in UIK.Left_Super | UIK.Right_Super then
          return KR.Super_Key;
       elsif desktopSuperDown then
          return KR.Super_Chord;
@@ -13517,16 +14346,16 @@ procedure main is
       elsif launchMenuOpen or else Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused
       then
          return KR.Apps_Menu;
-      elsif toastShown and then not extended and then code = KEY_ESCAPE then
+      elsif toastShown and then key = UIK.Escape then
          return KR.Notice_Toast;
       --  Once a shell/client surface has focus, keyboard events belong to
       --  that surface. The service-level Q/Esc escape remains available
       --  only before a client has connected.
-      elsif shouldCycleFocusKey (raw) then
+      elsif shouldCycleFocusKey (key, release) then
          return KR.Focus_Cycle;
       elsif focusSurface /= 0 then
          return KR.Focused_Surface;
-      elsif shouldExitKey (raw) then
+      elsif shouldExitKey (key, release) then
          return KR.Exit_Key;
       end if;
       return KR.Nowhere;
@@ -13536,49 +14365,87 @@ procedure main is
      ((Where => where,
        Surface => (if where = KR.Focused_Surface then focusSurface else 0)));
 
-   --  Deliver one key transition (set-1 byte, E0 context) to where.
+   --  Deliver one decoded physical key transition to where.
    --  repeat: an auto-repeat of a held key (presses only).
    procedure deliverKey
-     (raw : Unsigned_8; extended : Boolean; where : KR.Destination;
-      repeat : Boolean; running : in out Boolean)
+     (key : UIK.Key; release : Boolean; ch : Character; where : KR.Destination;
+      repeat : Boolean; running : in out Boolean;
+      hardwareOrigin : Boolean := True; superWasDown : Boolean := False)
    is
-      release  : constant Boolean := (raw and 16#80#) /= 0;
-      code     : constant Unsigned_8 := raw and 16#7F#;
-      damage   : Rect := cursorRect;
+      damage : Rect := cursorRect;
    begin
+      loadSuperKeys;
       if not release then
          dismissTip;
       end if;
       case where is
+         when KR.Secure_Attention =>
+            --  UI-045: Ctrl+Alt+Del never reaches an app regardless of origin.
+            --  Only admitted hardware input triggers the trusted response.
+            case DKP.Classify_Secure_Attention
+                   (keyPolicy, key, release, hardwareOrigin)
+            is
+               when DKP.Trigger_Trusted =>
+                  releaseHeldSurfaceKeys;
+                  Desktop_Clipboard.Revoke_Gestures;
+                  KR.Cancel (keyRepeat);
+                  closeClipboardMenu (damage);
+                  closeDeskbarPanel (damage);
+                  closeGroupList (damage);
+                  leaveTaskbarFocus (damage);
+                  if launchMenuOpen then
+                     launchMenuOpen := False;
+                     damage := unionRect
+                       (damage, inflateRect (unionRect (launchButtonRect, launchMenuArea), 4));
+                  end if;
+                  if Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused then
+                     Desktop_Shutdown.Cancel;
+                     Desktop_Shutdown.Dismiss;
+                     damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
+                  end if;
+                  debugPrint ("desktop: secure attention (hardware)" & LF);
+                  scheduleRedrawRect (inflateRect (damage, 2));
+               when DKP.Swallow_Refused =>
+                  debugPrint ("desktop: secure attention refused (non-hardware)" & LF);
+               when DKP.Swallow_Release | DKP.Not_Attention =>
+                  null;
+            end case;
          when KR.Volume_Control =>
             if not release then
-               if code = KEY_MUTE then
+               if key = UIK.Mute then
                   setMasterAudio (masterAudio.Level, not masterAudio.Muted);
                else
-                  stepVolume (code = KEY_VOLUME_UP);
+                  stepVolume (key = UIK.Volume_Up);
                end if;
             end if;
          when KR.Deskbar =>
             --  Both edges, so the focused app never sees half of a key.
             if not release then
-               deskbarKey (code, damage);
+               deskbarKey (key, ch, damage);
                scheduleRedrawRect (inflateRect (damage, 2));
             end if;
          when KR.Super_Key =>
-            --  Super is a modifier. Its press arms the Apps menu; the
-            --  release opens it unless Super was part of a chord. A held
-            --  Super's device repeats never get here (Key_Repeat).
+            --  Super is a modifier. Its press arms the Apps menu; releasing
+            --  the last held Super opens it unless Super was part of a chord.
+            --  A held Super's device repeats never get here (Key_Repeat).
+            MR.Key_Event (superReveal, key,
+                          not release,
+                          (if desktopSuperDown then SUPER_ONLY else UIK.No_Modifiers), nowMs);
+            debugPrint ("desktop: super " & (if release then "up" else "down") & " at "
+                        & Decimal (nowMs) & " ms" & LF);
+            noteSuperReveal (nowMs);
             if not release then
-               desktopSuperChord := False;
-               desktopSuperDown := True;
-            elsif desktopSuperDown and then not desktopSuperChord and then
+               if not superWasDown then
+                  desktopSuperChord := False;
+               end if;
+            elsif superWasDown and then not desktopSuperDown and then not desktopSuperChord and then
               shellSurfaceVisible
             then
-               desktopSuperDown := False;
                closeClipboardMenu (damage);
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
                launchMenuOpen := not launchMenuOpen;
                if launchMenuOpen then
+                  releaseHeldSurfaceKeys;
                   Desktop_Launch_Refresh.Request;
                end if;
                LM.Reset (launchMenuState);
@@ -13588,7 +14455,6 @@ procedure main is
                     (unionRect (launchButtonRect, launchMenuArea), 4));
                scheduleRedrawRect (inflateRect (damage, 2));
             else
-               desktopSuperDown := False;
                scheduleRedrawRect (inflateRect (damage, 2));
             end if;
          when KR.Super_Chord =>
@@ -13596,24 +14462,40 @@ procedure main is
             --  the focused app never sees half of it.
             if not release then
                desktopSuperChord := True;
-               if code = KEY_CLIPBOARD_V and then shellSurfaceVisible then
-                  toggleClipboardMenu (damage);
-                  scheduleRedrawRect (inflateRect (damage, 2));
-               elsif code = KEY_DESKBAR_N and then shellSurfaceVisible then
-                  closeClipboardMenu (damage);
-                  leaveTaskbarFocus (damage);
-                  toggleDeskbarPanel (damage);
-                  scheduleRedrawRect (inflateRect (damage, 2));
-               elsif code = KEY_TASKBAR_T and then shellSurfaceVisible then
-                  closeClipboardMenu (damage);
-                  enterTaskbarFocus (damage);
-                  scheduleRedrawRect (inflateRect (damage, 2));
-               end if;
+               --  A chord hides the hints until Super is released.
+               MR.Key_Event (superReveal, key, True, SUPER_ONLY, nowMs);
+               noteSuperReveal (nowMs);
+               declare
+                  chord : constant UIK.Chord :=
+                    (Modifiers => [UIK.Super => True,
+                                   UIK.Shift => desktopShiftDown,
+                                   UIK.Ctrl => desktopCtrlDown,
+                                   UIK.Alt => desktopAltDown],
+                     Pressed => key);
+                  found : Boolean;
+                  item : SK.Command;
+               begin
+                  SK.Map.Find (superKeys, chord, found, item);
+                  if found and then shellSurfaceVisible then
+                     case item is
+                        when SK.Clipboard_History =>
+                           toggleClipboardMenu (damage);
+                        when SK.Deskbar_Panel =>
+                           closeClipboardMenu (damage);
+                           leaveTaskbarFocus (damage);
+                           toggleDeskbarPanel (damage);
+                        when SK.Taskbar_Focus =>
+                           closeClipboardMenu (damage);
+                           enterTaskbarFocus (damage);
+                     end case;
+                     scheduleRedrawRect (inflateRect (damage, 2));
+                  end if;
+               end;
             end if;
          when KR.Clipboard_Manager =>
             --  The manager owns the keyboard while open (both edges).
             if not release then
-               handleClipboardMenuKey (code, damage);
+               handleClipboardMenuKey (key, damage);
                scheduleRedrawRect (inflateRect (damage, 2));
             end if;
          when KR.Apps_Menu =>
@@ -13625,13 +14507,13 @@ procedure main is
             then
                --  The confirmation: Enter = Shut Down, Escape = Cancel.
                damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
-               if code = KEY_ENTER then
+               if key in UIK.Enter | UIK.Keypad_Enter then
                   if Desktop_Shutdown.Current = Desktop_Shutdown.Confirming then
                      Desktop_Shutdown.Confirm;
                   else
                      Desktop_Shutdown.Dismiss;
                   end if;
-               elsif code = KEY_ESCAPE then
+               elsif key = UIK.Escape then
                   Desktop_Shutdown.Cancel;
                   Desktop_Shutdown.Dismiss;
                end if;
@@ -13639,32 +14521,33 @@ procedure main is
                scheduleRedrawRect (inflateRect (damage, 2));
             elsif not release then
                declare
-                  --  Set-1 arrow scancodes (sent after the extended prefix).
-                  KEY_LEFT_ARROW : constant Unsigned_8 := 16#4B#;
-                  KEY_RIGHT_ARROW : constant Unsigned_8 := 16#4D#;
                   result : LM.Choice := LM.Nothing;
                   entryIndex : Natural := 0;
                   use type LM.Choice;
                begin
                   damage := unionRect (damage, inflateRect (launchMenuArea, 4));
-                  if code = KEY_UP then
-                     LM.Press (launchMenuState, launchMenu, LM.Up, result, entryIndex);
-                  elsif code = KEY_DOWN then
-                     LM.Press (launchMenuState, launchMenu, LM.Down, result, entryIndex);
-                  elsif code = KEY_LEFT_ARROW then
-                     LM.Press (launchMenuState, launchMenu, LM.Left, result, entryIndex);
-                  elsif code = KEY_RIGHT_ARROW then
-                     LM.Press (launchMenuState, launchMenu, LM.Right, result, entryIndex);
-                  elsif code = KEY_ENTER then
-                     LM.Press (launchMenuState, launchMenu, LM.Enter, result, entryIndex);
-                  elsif code = KEY_ESCAPE then
-                     LM.Press (launchMenuState, launchMenu, LM.Escape, result, entryIndex);
-                  end if;
+                  case key is
+                     when UIK.Up =>
+                        LM.Press (launchMenuState, launchMenu, LM.Up, result, entryIndex);
+                     when UIK.Down =>
+                        LM.Press (launchMenuState, launchMenu, LM.Down, result, entryIndex);
+                     when UIK.Left =>
+                        LM.Press (launchMenuState, launchMenu, LM.Left, result, entryIndex);
+                     when UIK.Right =>
+                        LM.Press (launchMenuState, launchMenu, LM.Right, result, entryIndex);
+                     when UIK.Enter | UIK.Keypad_Enter =>
+                        LM.Press (launchMenuState, launchMenu, LM.Enter, result, entryIndex);
+                     when UIK.Escape =>
+                        LM.Press (launchMenuState, launchMenu, LM.Escape, result, entryIndex);
+                     when others =>
+                        null;
+                  end case;
                   if result = LM.Launch then
                      launchMenuOpen := False;
                      performLaunchAction (entryIndex, damage);
                   elsif result = LM.Shut_Down then
                      launchMenuOpen := False;
+                     releaseHeldSurfaceKeys;
                      Desktop_Shutdown.Ask;
                      damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
                   elsif result in LM.Close | LM.Restart then
@@ -13690,10 +14573,10 @@ procedure main is
             cycleFocus (damage);
             scheduleRedrawRect (inflateRect (damage, 2));
          when KR.Focused_Surface =>
-            if handleInternalKey (raw, damage) then
+            if handleInternalKey (key, release, damage) then
                scheduleRedrawRect (inflateRect (damage, 2));
             else
-               queueKey (raw, repeat);
+               queueKey (key, release, ch, repeat);
             end if;
          when KR.Exit_Key =>
             debugPrint ("desktop: exit key" & LF);
@@ -13728,11 +14611,10 @@ procedure main is
          return;
       end if;
       declare
-         held  : constant KR.Key := KR.Armed_Key (keyRepeat);
-         raw   : constant Unsigned_8 := Unsigned_8 (held.Code);
-         where : constant KR.Destination := keyDestination (raw, held.Extended);
+         where : constant KR.Destination := keyDestination (keyRepeatKey, False);
          fire  : Boolean;
          key   : KR.Key;
+         pragma Unreferenced (key);
       begin
          KR.Tick (keyRepeat, now, keyRoute (where), fire, key);
          if not fire then
@@ -13741,7 +14623,7 @@ procedure main is
             statsKeyRepeatsSkipped := statsKeyRepeatsSkipped + 1;
          else
             statsKeyRepeats := statsKeyRepeats + 1;
-            deliverKey (raw, key.Extended, where, True, running);
+            deliverKey (keyRepeatKey, False, keyRepeatChar, where, True, running);
          end if;
       end;
    end pumpKeyRepeat;
@@ -13872,13 +14754,11 @@ procedure main is
              else eventMsg.words (0)) and 16#FF#);
 
          if sourceAccepted and then sourceDiscontinuity then
-            --  Held modifiers are transient state. Never carry them across a
-            --  report gap; the future input service will install a complete
-            --  keyboard snapshot here instead.
-            desktopShiftDown := False;
-            desktopCtrlDown := False;
-            desktopAltDown := False;
-            desktopSuperDown := False;
+            --  Held modifiers and keys are transient state. Never carry them
+            --  across a report gap; the future input service will install a
+            --  complete keyboard snapshot here instead.
+            DKP.Reset_All (keyPolicy);
+            syncDesktopModifiers;
             desktopExtendedPrefix := False;
             --  Which keys are down is unknown: no repeat, nothing held.
             KR.Reset (keyRepeat);
@@ -13894,39 +14774,75 @@ procedure main is
          --  release byte. Preserve that context at the desktop boundary so
          --  Super can remain a compositor shortcut even while an app owns
          --  keyboard focus.
-         if raw = KEY_EXTENDED_PREFIX then
+         if raw = SET1_EXTENDED_PREFIX then
             desktopExtendedPrefix := True;
          else
             declare
-               extended : constant Boolean := desktopExtendedPrefix;
-               key      : constant KR.Key := (KR.Scan_Code (raw and 16#7F#), extended);
-               where    : constant KR.Destination := keyDestination (raw, extended);
-               outcome  : KR.Press_Outcome := KR.New_Press;
+               extended     : constant Boolean := desktopExtendedPrefix;
+               code7        : constant UIK.Set1_Code := UIK.Set1_Code (raw and 16#7F#);
+               release      : constant Boolean := (raw and 16#80#) /= 0;
+               --  Single Set-1 decode site at Desktop intake (UI-049, Packet 2b).
+               decodedKey   : constant UIK.Key := UIK.From_Set1 (code7, extended);
+               ch           : constant Character :=
+                 (if release then Character'Val (0)
+                  elsif extended then
+                    (if decodedKey = UIK.Keypad_Divide then '/' else Character'Val (0))
+                  else keyChar (Unsigned_8 (code7)));
+               key          : constant KR.Key := (KR.Scan_Code (code7), extended);
+               where        : KR.Destination := keyDestination (decodedKey, release, sourceAccepted);
+               outcome      : KR.Press_Outcome := KR.New_Press;
+               superWasDown : Boolean := False;
+               decoded      : UIK.Key;
+               ignored      : Boolean;
+               pragma Unreferenced (decoded, ignored);
             begin
                desktopExtendedPrefix := False;
-               if (raw and 16#80#) /= 0 then
-                  KR.Release (keyRepeat, key);
+               --  Filter PS/2 E0 2A / E0 36 fake shifts before modifier or
+               --  repeat tracking so they never corrupt held Shift state.
+               if DKP.Is_Fake_Shift (code7, extended) then
+                  null;
                else
-                  KR.Press (keyRepeat, key, KR.Clamp (CuBit.Monotonic.Milliseconds),
-                            keyRepeatSettings, keyRoute (where), outcome);
-               end if;
-               if outcome = KR.Held_Repeat then
-                  --  A held key's device repeat (PS/2 typematic, a VM host's
-                  --  auto-repeat): Desktop repeats keys itself, at its rate.
-                  statsDeviceRepeats := statsDeviceRepeats + 1;
-               else
-                  if updateDesktopModifierKey (raw) then
-                     null;
+                  if release then
+                     KR.Release (keyRepeat, key);
+                  else
+                     KR.Press (keyRepeat, key, KR.Clamp (CuBit.Monotonic.Milliseconds),
+                               keyRepeatSettings, keyRoute (where), outcome);
                   end if;
-                  --  LAT-002: follow a driver's key press to its photon.
-                  if sourceAccepted and then (raw and 16#80#) = 0 then
-                     Compositor_Latency.Intake
-                       (latencyLedger, CuBit.Input.Source_Time_Us (eventMsg),
-                        CuBit.Monotonic.Microseconds, sourceReport.sequence, latencyInput);
+                  if outcome = KR.Held_Repeat then
+                     --  A held key's device repeat (PS/2 typematic, a VM host's
+                     --  auto-repeat): Desktop repeats keys itself, at its rate.
+                     statsDeviceRepeats := statsDeviceRepeats + 1;
+                  else
+                     superWasDown := DKP.Super_Down (keyPolicy);
+                     DKP.Record_Physical (keyPolicy, code7, extended, release, decoded, ignored);
+                     syncDesktopModifiers;
+                     if not release then
+                        case decodedKey is
+                           when UIK.Caps_Lock =>
+                              desktopCapsLockOn := not desktopCapsLockOn;
+                           when UIK.Num_Lock =>
+                              desktopNumLockOn := not desktopNumLockOn;
+                           when UIK.Scroll_Lock =>
+                              desktopScrollLockOn := not desktopScrollLockOn;
+                           when others =>
+                              null;
+                        end case;
+                        if KR.Armed (keyRepeat) then
+                           keyRepeatKey := decodedKey;
+                           keyRepeatChar := ch;
+                        end if;
+                     end if;
+                     where := keyDestination (decodedKey, release, sourceAccepted);
+                     --  LAT-002: follow a driver's key press to its photon.
+                     if sourceAccepted and then not release then
+                        Compositor_Latency.Intake
+                          (latencyLedger, CuBit.Input.Source_Time_Us (eventMsg),
+                           CuBit.Monotonic.Microseconds, sourceReport.sequence, latencyInput);
+                     end if;
+                     deliverKey (decodedKey, release, ch, where, False, running, sourceAccepted, superWasDown);
+                     Compositor_Latency.Forget_Unrouted (latencyLedger, latencyInput);
+                     latencyInput := Compositor_Latency.No_Slot;
                   end if;
-                  deliverKey (raw, extended, where, False, running);
-                  Compositor_Latency.Forget_Unrouted (latencyLedger, latencyInput);
-                  latencyInput := Compositor_Latency.No_Slot;
                end if;
             end;
          end if;
@@ -14017,11 +14933,6 @@ procedure main is
                Observed_Ms => (if sourceAccepted then CuBit.Input.Pointer_Time (sourceReport.snapshot)
                                else Unsigned_64'Last));
          end if;
-      elsif eventMsg.tag.label = OP_STREAM_AVAILABLE then
-         rememberStreams
-           (From_Word (eventMsg.words (0)),
-            eventMsg.words (1));
-         scheduleRedrawRect ((x => 0, y => 0, w => fbWidth, h => fbHeight));
       end if;
    end handleEvent;
 
@@ -14214,19 +15125,29 @@ procedure main is
             declare
                Token : Unsigned_64;
                Prepared : Boolean;
-               Request : constant Message := CuBit.Desktop_Messages.From_Wire
+               Request : Message := CuBit.Desktop_Messages.From_Wire
                  (DSP.With_Output (DSP.Encode_Lease_Request (DSP.Release_Display), Output));
+               Tag : MessageTag;
             begin
                CR.Allocate (requestSequence, Token);
                LR.Prepare (outputLeaseRequests (Output), Token, Prepared);
                if not Prepared then
                   debugPrint ("desktop: output lease identifiers exhausted" & LF);
                   quarantinePresentations;
+               else
+                  LR.Submitted (outputLeaseRequests (Output), True);
+                  Tag := capCall (Desktop_Endpoints.Display_Service, Request, Deadline_After (2_000));
+                  LR.Complete (outputLeaseRequests (Output), Token,
+                    Tag /= NULL_TAG and then
+                    Tag.label = OP_DISPLAY_RELEASE and then
+                    Tag.length = 1 and then Tag.protocol = 0 and then
+                    Tag.reserved = 0 and then
+                    (for all Word of Request.words => Word = 0));
+                  if LR.Status (outputLeaseRequests (Output)) /= LR.Released then
+                     debugPrint ("desktop: output lease completion uncertain" & LF);
+                     quarantinePresentations;
+                  end if;
                end if;
-               -- A false capSubmit result confirms no request was published.
-               -- Retain the lease and retry once on a later bounded loop pass.
-               LR.Submitted (outputLeaseRequests (Output),
-                 capSubmit (Desktop_Endpoints.Display_Service, Request, Token));
             end;
          end if;
          if LR.Status (outputLeaseRequests (Output)) = LR.Released then
@@ -14238,13 +15159,13 @@ procedure main is
       if Output_Retirement.Status (R) = Output_Retirement.Grants_Pending then
          for B in BP.Live_Slot loop
             if Output_Retirement.Grant_Status (R, Positive (B)) = Output_Retirement.Revoke_Required then
-               MG.Revoke (P.Targets (B).Grant, Confirmed);
-               Output_Retirement.Observe_Revoke (R, Positive (B), Confirmed);
+               CuBit.Memory_Loans.Close (P.Targets (B).Slot_Loan);
+               P.Targets (B).Granted := False;
+               Output_Retirement.Observe_Revoke (R, Positive (B), True);
                exit when Output_Retirement.Status (R) = Output_Retirement.Quarantined;
             end if;
             if Output_Retirement.Grant_Status (R, Positive (B)) = Output_Retirement.Confirmation_Pending then
-               Output_Retirement.Observe_Grant
-                 (R, Positive (B), MG.Retirement_Confirmed (P.Targets (B).Grant));
+               Output_Retirement.Observe_Grant (R, Positive (B), True);
             end if;
          end loop;
       end if;
@@ -14255,14 +15176,12 @@ procedure main is
       if Output_Retirement.Status (R) = Output_Retirement.Storage_Ready then
          for Target of P.Targets loop
             if Target.Lent then
-               --  The renderer and Display are done with it: give the
-               --  scanout buffer back (the GPU driver keeps showing it).
-               MG.Return_Acquisition (Target.Loan, Confirmed);
-               if not Confirmed then debugPrint ("desktop: lent scanout return failed" & LF); end if;
+               --  The renderer and Display are done with it: close our scanout mapping.
+               CuBit.Memory_Loans.Close_Mapped (Target.Loan_Mem);
                Target.Lent := False;
                Target.Address := System.Null_Address;
             end if;
-            releasePixelStorage (Target.Allocation);
+            CuBit.Memory_Loans.Close (Target.Slot_Loan);
          end loop;
          Output_Retirement.Observe_Storage (R, True);
          debugPrint ("desktop: output readers retired=" & Output_Index'Image (Output) & LF);
@@ -14321,7 +15240,7 @@ procedure main is
       if not outputDrainRequested then
          if not backBufferReady and then
            (for all P of presentations => not P.Leased and
-              (for all T of P.Targets => T.Allocation = PS.No_Ticket))
+              (for all T of P.Targets => not CuBit.Memory_Loans.Ready (T.Slot_Loan)))
          then return; end if;
          outputDrainRequested := True;
          outputReopenPending := False;
@@ -14422,95 +15341,92 @@ procedure main is
          debugPrint ("desktop: desktop.composition asks for copies; not composing into lent scanout" & LF);
          P.Lent := False;
       end if;
-      --  The endpoint Display derives loans through (Request.Offerable_Self).
-      if P.Lent and then not CuBit.Handles.Valid (Self_Offer) then
-         debugPrint ("desktop: no offerable self endpoint; copying frames" & LF);
-         P.Lent := False;
-      end if;
       --  Each buffer's rows, then the page of its frames' damage records
       --  (CuBit.Display_Frame_Damage, LAT-002 multi-rect submit). Lent
       --  slots keep their rows too: a refused first loan copies instead.
       Pages := (DP.Byte_Length (Layout) + 4095) / 4096 + FD.Record_Bytes / 4096;
       for B in BP.Live_Slot loop
-         allocatePixelStorage (Pages, Raw, P.Targets (B).Allocation);
-         if Raw = Unsigned_64'Last then closeOutput (Output); return; end if;
-         P.Targets (B).Address := To_Address (Integer_Address (Raw));
-         MG.Create_Via_Capability
-           (Desktop_Endpoints.Display_Service, P.Targets (B).Address, Natural (Pages), False,
-            P.Targets (B).Grant, Granted);
+         CuBit.Memory_Loans.Create_Mapped (Pages, P.Targets (B).Slot_Loan, Granted);
          P.Targets (B).Granted := Granted;
          if not Granted then closeOutput (Output); return; end if;
+         P.Targets (B).Address := P.Targets (B).Slot_Loan.Base;
          Response := CuBit.Desktop_Messages.From_Wire (DSP.With_Output
-           ((if P.Lent then PW.Encode_Lend_Request (PW.Attachment'(B, (P.Targets (B).Grant, Layout)))
-             else PW.Encode (PW.Attachment'(B, (P.Targets (B).Grant, Layout)))), Output));
-         if P.Lent and then B = BP.Live_Slot'First then
-            --  The first loan request offers Display a read-only endpoint to
-            --  this process: what the kernel needs to derive the loans for
-            --  it, and no more (no send right: Display cannot call Desktop).
-            Response.tag := CuBit.Handles.IPC.Call_Offering
-              (Desktop_Endpoints.Display_Service, Response,
-               CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms),
-               CuBit.Handles.Copy (Self_Offer, CuBit.Handles.Read_Only));
-         else
-            Response.tag := capCall (Desktop_Endpoints.Display_Service, Response, CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
-         end if;
+           ((if P.Lent then PW.Encode_Lend_Request (PW.Attachment'(B, (Unsigned_64 (B), Layout)))
+             else PW.Encode (PW.Attachment'(B, (Unsigned_64 (B), Layout)))), Output));
          if P.Lent then
             declare
-               Loan : constant PW.Loan_Decoding :=
-                 PW.Decode_Loan (CuBit.Desktop_Messages.To_Wire (Response));
+               package HIPC renames CuBit.Handles.IPC;
+               Res : HIPC.Call_Result;
+               Loan : PW.Loan_Decoding;
                Mapped : System.Address;
+               Mapped_Bytes : Unsigned_64;
                Acquired : Boolean;
                use type DP.Buffer_Layout;
             begin
-               if (not Loan.Valid or else Loan.Value.Buffer /= B or else Loan.Value.Source.Layout /= Layout)
+               Res := HIPC.Call_With
+                 (Desktop_Endpoints.Display_Service, Response,
+                  CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms),
+                  [1 => CuBit.Memory_Loans.Lend (P.Targets (B).Slot_Loan, Writable => False)],
+                  Capacity => 1);
+               Response.tag := Res.Tag;
+               Loan := PW.Decode_Loan (CuBit.Desktop_Messages.To_Wire (Response));
+               if (not Res.Answered or else not Loan.Valid or else Loan.Value.Buffer /= B or else
+                   Loan.Value.Source.Layout /= Layout or else Res.Received.Count = 0)
                  and then B = BP.Live_Slot'First
                then
                   --  Nothing lent yet: copy frames to Display instead.
                   debugPrint ("desktop: display lent no scanout buffer; copying frames" & LF);
                   P.Lent := False;
                   Response := CuBit.Desktop_Messages.From_Wire (DSP.With_Output
-                    (PW.Encode (PW.Attachment'(B, (P.Targets (B).Grant, Layout))), Output));
-                  Response.tag := capCall (Desktop_Endpoints.Display_Service, Response,
-                    CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
+                    (PW.Encode (PW.Attachment'(B, (Unsigned_64 (B), Layout))), Output));
+                  Response.tag := CuBit.Memory_Loans.Call_Lending
+                    (Desktop_Endpoints.Display_Service, Response, P.Targets (B).Slot_Loan,
+                     Writable => False,
+                     Deadline => CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
                   if Response.tag.label /= PW.Attach_Buffer or else Response.tag.length /= 1 or else
                     Response.tag.protocol /= 0 or else Response.tag.reserved /= 0 or else Response.words (0) /= 0
                   then closeOutput (Output); return; end if;
                   goto Next_Slot;
                end if;
-               if not Loan.Valid or else Loan.Value.Buffer /= B or else Loan.Value.Source.Layout /= Layout then
+               if not Res.Answered or else not Loan.Valid or else Loan.Value.Buffer /= B or else
+                 Loan.Value.Source.Layout /= Layout or else Res.Received.Count = 0
+               then
                   debugPrint ("desktop: display lent no scanout buffer for slot" & B'Image & LF);
                   closeOutput (Output); return;
                end if;
-               --  Display's derived grant (it owns and revokes the loan).
-               MG.Acquire_Via_Capability (Desktop_Endpoints.Display_Service, Loan.Value.Source.Grant, 0,
-                           DP.Byte_Length (Layout), MG.Write_Access, Mapped, Acquired);
+               CuBit.Memory_Loans.Map_Carried
+                 (HIPC.Carried_At (Res.Received, 1), DP.Byte_Length (Layout),
+                  Writable => True, Mem => P.Targets (B).Loan_Mem, Base => Mapped,
+                  Mapped_Bytes => Mapped_Bytes, OK => Acquired);
                if not Acquired then
-                  debugPrint ("desktop: lent scanout buffer not acquired, slot" & B'Image & LF);
+                  debugPrint ("desktop: lent scanout buffer not mapped, slot" & B'Image & LF);
                   closeOutput (Output); return;
                end if;
                P.Targets (B).Lent := True;
-               P.Targets (B).Loan := Loan.Value.Source.Grant;
                --  Slot 1's own rows become the private composition buffer.
                if B = BP.Live_Slot'First and then Desktop_Composition_Settings.Scanout = Desktop_Composition_Settings.Staged then
-                  P.Composed := P.Targets (B).Address;
+                  P.Composed := P.Targets (B).Slot_Loan.Base;
                   P.Staged := True;
                end if;
                P.Targets (B).Address := Mapped;
                if Loan.Value.On_Screen then On_Screen := B; end if;
-               --  Grant mappings are write-back: the kernel maps every
-               --  acquired grant with PG_USERDATA (PAT entry 0), whatever
-               --  the owner's own mapping is. Said once.
                if not lentMappingReported then
                   lentMappingReported := True;
-                  debugPrint ("desktop: lent buffer mapped WB (kernel grant mappings are PAT 0, write-back)" & LF);
+                  debugPrint ("desktop: lent buffer mapped WB (CAP_MEMORY mappings are PAT 0, write-back)" & LF);
                end if;
                if not Loan.Value.On_Screen then
                   Desktop_Memory_Bench.Run_Once (Mapped, Natural (DP.Byte_Length (Layout)));
                end if;
             end;
-         elsif Response.tag.label /= PW.Attach_Buffer or else Response.tag.length /= 1 or else
-           Response.tag.protocol /= 0 or else Response.tag.reserved /= 0 or else Response.words (0) /= 0
-         then closeOutput (Output); return; end if;
+         else
+            Response.tag := CuBit.Memory_Loans.Call_Lending
+              (Desktop_Endpoints.Display_Service, Response, P.Targets (B).Slot_Loan,
+               Writable => False,
+               Deadline => CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
+            if Response.tag.label /= PW.Attach_Buffer or else Response.tag.length /= 1 or else
+              Response.tag.protocol /= 0 or else Response.tag.reserved /= 0 or else Response.words (0) /= 0
+            then closeOutput (Output); return; end if;
+         end if;
          <<Next_Slot>> null;
       end loop;
       Response := CuBit.Desktop_Messages.From_Wire (DSP.With_Output (PW.Encode_Open, Output));
@@ -14828,18 +15744,65 @@ procedure main is
    end setupDisplayBuffer;
 
    procedure armOutputWatch is
-      Token : Unsigned_64;
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
+      Waker : N.Waker := N.No_Waker;
+      Msg : Message;
+      Res : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
    begin
-      if outputWatchToken /= 0 or else not outputWatchUsable or else
-        not backBufferReady or else outputDrainRequested or else outputReopenPending
+      if not outputWatchUsable or else not backBufferReady
+        or else outputDrainRequested or else outputReopenPending
       then
          return;
       end if;
-      CR.Allocate (requestSequence, Token);
-      if Token /= 0 and then capSubmit (Desktop_Endpoints.Display_Service, CuBit.Desktop_Messages.From_Wire
-           (OM.Encode_Watch (CuBit.Output_Discovery.Display_Broker, outputRevisionSeen)), Token)
+      if outputWatchArmed then
+         if N.Valid (outputWatchNotif) and then N.Wait (outputWatchNotif, N.Now) /= 0 then
+            outputChangeNoticed := True;
+         end if;
+         return;
+      end if;
+      if not N.Valid (outputWatchNotif) then
+         if N.Create (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
+                      outputWatchNotif) = N.ABI.Ok
+         then
+            if N.Bind_Leaf_To_Thread (outputWatchNotif, 16#80#) /= N.ABI.Ok then
+               Ignore_Close := N.Close (outputWatchNotif);
+               outputWatchNotif := N.No_Waitable;
+            end if;
+         end if;
+      end if;
+      if not N.Valid (outputWatchNotif)
+        or else N.Mint_Waker (outputWatchNotif, 1, Grant => False, Result => Waker) /= N.ABI.Ok
       then
-         outputWatchToken := Token;
+         return;
+      end if;
+      Msg := CuBit.Desktop_Messages.From_Wire
+        (OM.Encode_Watch (CuBit.Output_Discovery.Display_Broker, outputRevisionSeen));
+      Res := HIPC.Call_With
+        (Desktop_Endpoints.Display_Service, Msg, Deadline_After (1_000),
+         [1 => HIPC.Moved (Waker)], 0);
+      if not Res.Sent_Taken then
+         Ignore_Close := N.Close (Waker);
+      end if;
+      if Res.Answered then
+         declare
+            Answer : constant OM.Revision_Decoding :=
+              OM.Decode_Watch (CuBit.Output_Discovery.Display_Broker,
+                               CuBit.Desktop_Messages.To_Wire (Msg));
+         begin
+            if Answer.Valid then
+               outputWatchArmed := True;
+               if Answer.Value /= outputRevisionSeen then
+                  outputChangeNoticed := True;
+               end if;
+            else
+               outputWatchUsable := False;
+               debugPrint ("desktop: output mode watch unavailable" & LF);
+            end if;
+         end;
       end if;
    end armOutputWatch;
 
@@ -15628,6 +16591,15 @@ procedure main is
                          else "desktop: software rendering (GPU not started; bootstrap unconfirmed)") & LF);
          end if;
       end if;
+      --  GPU-014: the output's path in devmgr's renderer report.
+      Desktop_Renderer_Report.Post (Desktop_Renderer_Report.Output_Entry
+        ((Full_Output => Desktop_Compositor.Full_Output,
+          CPU_Policy => uiComposition = Selection.CPU_Composition,
+          Abandoned => Abandoned, Allowed => Allow_GPU, Evidence => Evidence,
+          VK_Result => (if Diagnostic_Pipeline_Valid then Desktop_Renderer_Report.GR.Detail_Value'Max
+                          (-Desktop_Renderer_Report.GR.Maximum_Detail, Diagnostic_Pipeline_Result)
+                        else 0)),
+         0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
    end Start_Renderer;
 
    ret      : Unsigned_64;
@@ -15637,6 +16609,7 @@ procedure main is
    running  : Boolean := True;
    displayInfoOk : Boolean := False;
 begin
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: Desktop's debug text (every debugPrint, this program's
    --  and the runtime's) goes into its logstore ring from here on, never
    --  to the kernel console; Desktop_Logs' records share that ring.
@@ -15678,16 +16651,28 @@ begin
    Load_Key_Repeat;
    Load_GPU_Power;
    Load_Composition;
+   --  GPU-014: composing on the CPU by policy is known now, before any
+   --  frame: the report has Desktop's path even if Desktop dies early.
+   if Desktop_Renderer_Report.Composes_On_CPU (uiComposition) then
+      Desktop_Renderer_Report.Post (Desktop_Renderer_Report.Output_Entry
+        ((CPU_Policy => True, others => <>), 0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
+   end if;
    Load_Display_Scale;
    Load_Display_Modeset;
    Desktop_Launch_Refresh.Initialize;
 
-   ret := setLatencyContract
-      (LATENCY_INTERACTIVE,
-       4_167,   --  Advisory 240 Hz target; presentation follows the output.
-       4_000);  --  Budget hint for input dispatch and compositor drawing.
-   if ret = Unsigned_64'Last then
-      debugPrint ("desktop: latency contract rejected" & LF);
+   --  Urgency for the input path (SCHED-001): the urgent turns Desktop's
+   --  replies and events lend the apps they wake are paid from this
+   --  budget, which procmgr granted as the manifest's "urgency".
+   if Startup.Urgency.Present then
+      ret := CuBit.Handles.Devices.Reserve_Interactive
+        (Period_Us => Urgency_Period_Us, Budget_Us => Urgency_Budget_Us,
+         Authority => Startup.Urgency.Value);
+      debugPrint ((if ret = Unsigned_64'Last
+                   then "desktop: urgency refused (input wakes are ordinary)"
+                   else "desktop: urgency reserved for the input path") & LF);
+   else
+      debugPrint ("desktop: no urgency grant (input wakes are ordinary)" & LF);
    end if;
 
    --  Validate the initial output before acquiring presentation buffers and
@@ -15886,9 +16871,9 @@ begin
                end if;
             end;
          end if;
-         --  The next look for windows nothing would signal the end of.
+         --  Periodic dead-client check while any client-owned surface exists.
          if (for some S of store.Surfaces =>
-               S.used and then S.owner /= No_Process and then not clientHoldsRing (S.owner))
+               S.used and then S.owner /= No_Process)
          then
             if ringlessReapDueMs = 0 or else nowMs >= ringlessReapDueMs then
                ringlessReapDueMs := nowMs + Ringless_Reap_Interval_Ms;
@@ -15900,7 +16885,9 @@ begin
          --  this turn's drawing.
          Rings.Wake;
          phaseMark (Phase_Events);
+         checkLaunchDeadline;
          Desktop_Launch_Refresh.Pump (requestSequence);
+         pumpDescribe;
 
          -- Count and elapsed-time admission both yield a paint opportunity
          -- under a busy request stream. A handler already running can overrun
@@ -15987,7 +16974,10 @@ begin
          phaseMark (Phase_Retire);
          recordTransferWork;
          expireInputWaiters;
+         loadSuperKeys;
          tickTip (nowMs);
+         noteSuperReveal (nowMs);
+         tickCard (nowMs);
          --  Secrets are wiped at their deadline, not only on the next paste.
          if Desktop_Clipboard.Next_Deadline (Unsigned_64'Last) /= Unsigned_64'Last
            and then Desktop_Clipboard.Expire (nowMs) and then clipboardMenuOpen
@@ -16032,10 +17022,12 @@ begin
                null;
             elsif not framePending and then not cursorPresentPending and then
               nextInputDeadline = 0 and then statusDueMs = 0 and then ringlessReapDueMs = 0 and then
+              not CR.Busy (launchRequest) and then
               Desktop_Clipboard.Next_Deadline (Unsigned_64'Last) = Unsigned_64'Last and then
               DN.Toast_Due (notifications) = DN.Never and then
               not Desktop_Capture.Marked and then
               TTP.Next_Deadline (tipState) = TTP.NEVER and then
+              MR.Next_Deadline (superReveal, nowMs) = MR.NEVER and then
               modeTrial.Current = Desktop_Mode_Trial.Idle and then
               not KR.Armed (keyRepeat) and then
               not renderingPending and then
@@ -16069,6 +17061,10 @@ begin
                   if ringlessReapDueMs /= 0 and then
                     (nextDueMs = 0 or else ringlessReapDueMs < nextDueMs)
                   then nextDueMs := ringlessReapDueMs; end if;
+                  --  A launch's answer is waited for only so long.
+                  if CR.Busy (launchRequest) and then
+                    (nextDueMs = 0 or else Desktop_Launch_Request.Due (launchSubmittedMs) < nextDueMs)
+                  then nextDueMs := Desktop_Launch_Request.Due (launchSubmittedMs); end if;
                   --  The memory bar, the open panel's scan refresh and a
                   --  join's address wait (refreshNetwork).
                   if trayDueMs /= 0 and then
@@ -16094,6 +17090,14 @@ begin
                   if TTP.Next_Deadline (tipState) /= TTP.NEVER and then
                     (nextDueMs = 0 or else TTP.Next_Deadline (tipState) < nextDueMs)
                   then nextDueMs := TTP.Next_Deadline (tipState); end if;
+                  --  Holding Super: when its hints show (Modifier_Reveal).
+                  if MR.Next_Deadline (superReveal, nowMs) /= MR.NEVER and then
+                    (nextDueMs = 0 or else MR.Next_Deadline (superReveal, nowMs) < nextDueMs)
+                  then nextDueMs := MR.Next_Deadline (superReveal, nowMs); end if;
+                  --  The hover card's next thumbnail band or newer frame.
+                  if cardDueMs /= 0 and then
+                    (nextDueMs = 0 or else cardDueMs < nextDueMs)
+                  then nextDueMs := cardDueMs; end if;
                   --  "Keep this display mode?": its countdown and deadline.
                   if modeTrial.Current = Desktop_Mode_Trial.Asking then
                      declare

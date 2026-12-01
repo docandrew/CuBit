@@ -5,6 +5,7 @@
 --  CuBit.Handles.Boot_Roots - implementation
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Bootstrap_Client;
 with CuBit.Handles.Kernel;
 with CuBit.Launch_Configurations;
 
@@ -28,6 +29,7 @@ package body CuBit.Handles.Boot_Roots is
            (Valid             => True,
             Self              => K.To_Endpoint (H.Self),
             Self_Process      => K.To_Process (H.Self_Process),
+            Self_Recv         => H.Self_Recv,
             Self_Grantable    => K.To_Endpoint (H.Self_Grantable),
             Process_Root      => K.To_Process (H.Process_Root),
             PCI_Ports         => K.To_IO_Ports (H.PCI_Ports),
@@ -69,30 +71,58 @@ package body CuBit.Handles.Boot_Roots is
       end if;
       declare
          H : Launch_Configuration.Process_Manager_Handles renames Configuration.Handles;
+         Words : CuBit.Bootstrap_Client.Word_Array (1 .. 20) :=
+           [1  => H.Self_Grantable,
+            2  => H.Process_Root,
+            3  => H.Registration,
+            4  => H.Notifications,
+            5  => H.Filesystem,
+            6  => H.Config,
+            7  => H.Netstack,
+            8  => H.Network_Policy,
+            9  => H.Mixer,
+            10 => H.Device_Manager,
+            11 => H.Ready,
+            12 => H.Framebuffer,
+            13 => H.Device_Inspection,
+            14 => H.Firmware_Snapshot,
+            15 => H.Platform_Power,
+            16 => H.Trace,
+            17 => H.Process_List,
+            18 => H.Test_Console,
+            19 => H.VM_Create,
+            20 => H.Scheduling];
+         OK : Boolean;
       begin
+         CuBit.Bootstrap_Client.Receive_Words (H.Self_Recv, Words, OK);
+         if not OK then
+            return (others => <>);
+         end if;
          return
            (Valid          => True,
             Self           => K.To_Endpoint (H.Self),
             Self_Process   => K.To_Process (H.Self_Process),
-            Self_Grantable => K.To_Endpoint (H.Self_Grantable),
-            Process_Root   => K.To_Process (H.Process_Root),
-            Registration   => K.To_Notification (H.Registration),
-            Notifications  => K.To_Notification (H.Notifications),
-            Filesystem     => K.To_Endpoint (H.Filesystem),
-            Config         => K.To_Endpoint (H.Config),
-            Netstack       => K.To_Endpoint (H.Netstack),
-            Network_Policy => K.To_Endpoint (H.Network_Policy),
-            Mixer          => K.To_Endpoint (H.Mixer),
-            Device_Manager => K.To_Endpoint (H.Device_Manager),
-            Ready          => K.To_Endpoint (H.Ready),
-            Framebuffer    => K.To_Device_Memory (H.Framebuffer),
-            Device_Inspection => K.To_Endpoint (H.Device_Inspection),
-            Firmware_Snapshot_Reader => K.To_Firmware_Snapshot (H.Firmware_Snapshot),
-            Platform_Power_Object    => K.To_Platform_Power (H.Platform_Power),
-            Trace_Object             => K.To_Trace (H.Trace),
-            Process_List_Object      => K.To_Process_Listing (H.Process_List),
-            Test_Console_Object      => K.To_Test_Console (H.Test_Console),
-            VM_Create_Authority      => K.To_VM_Create (H.VM_Create));
+            Self_Recv      => H.Self_Recv,
+            Self_Grantable => K.To_Endpoint (Words (1)),
+            Process_Root   => K.To_Process (Words (2)),
+            Registration   => K.To_Notification (Words (3)),
+            Notifications  => K.To_Notification (Words (4)),
+            Filesystem     => K.To_Endpoint (Words (5)),
+            Config         => K.To_Endpoint (Words (6)),
+            Netstack       => K.To_Endpoint (Words (7)),
+            Network_Policy => K.To_Endpoint (Words (8)),
+            Mixer          => K.To_Endpoint (Words (9)),
+            Device_Manager => K.To_Endpoint (Words (10)),
+            Ready          => K.To_Endpoint (Words (11)),
+            Framebuffer    => K.To_Device_Memory (Words (12)),
+            Device_Inspection => K.To_Endpoint (Words (13)),
+            Firmware_Snapshot_Reader => K.To_Firmware_Snapshot (Words (14)),
+            Platform_Power_Object    => K.To_Platform_Power (Words (15)),
+            Trace_Object             => K.To_Trace (Words (16)),
+            Process_List_Object      => K.To_Process_Listing (Words (17)),
+            Test_Console_Object      => K.To_Test_Console (Words (18)),
+            VM_Create_Authority      => K.To_VM_Create (Words (19)),
+            Program_Scheduling       => K.To_Scheduling (Words (20)));
       end;
    end Process_Manager;
 

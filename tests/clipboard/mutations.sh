@@ -81,11 +81,11 @@ mutant "ticket ignores surface" clipboard_gestures.adb \
   "      Granted := Fresh (S (Kind), Surface, Now);" \
   "      Granted := S (Kind).Live;" kill
 mutant "Enter issues a paste ticket" clipboard_chords.adb \
-  "            return (if Is_Activation_Key (Code, Modifiers) then Copy_Ticket" \
-  "            return (if Is_Activation_Key (Code, Modifiers) then Paste_Ticket" kill
+  "            return (if Is_Activation_Key (Item) then Copy_Ticket" \
+  "            return (if Is_Activation_Key (Item) then Paste_Ticket" kill
 mutant "Ctrl+Shift+Delete cuts" clipboard_chords.adb \
-  "        (Shift and then not Ctrl and then Code = Key_Delete)" \
-  "        (Shift and then Code = Key_Delete)" kill
+  "        (Shift and then not Ctrl and then Item.Pressed = Keys.Delete)" \
+  "        (Shift and then Item.Pressed = Keys.Delete)" kill
 mutant "single line keeps control bytes" clipboard_text.adb \
   "         if Is_Printable (Text (I)) then" \
   "         if Text (I) /= ASCII.LF then" kill

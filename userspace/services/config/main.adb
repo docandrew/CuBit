@@ -19,7 +19,8 @@ with System; use System;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Events;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with CuBit.Handles.IPC;
 with Startup;
 with CuBit.Config_Inspection;
@@ -141,9 +142,10 @@ procedure main is
       use type Config_Authority.Install_Result;
       Candidate : Config_Authority.Rule_Set;
       Result : Config_Authority.Install_Result;
-      Accepted, Acquired, Returned : Boolean;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Accepted, Acquired : Boolean;
+      Mem : CuBit.Handles.Memory_Objects.Memory;
       Address : System.Address;
+      Mapped_Bytes : Unsigned_64;
       Count : Natural;
    begin
       if not isAdmin (sender) then
@@ -160,13 +162,10 @@ procedure main is
          end if;
          Config_Authority.Append (Candidate, "", Config_Authority.Read_Write, Accepted);
       else
-         if msg.words (2) > CuBit.Memory_Grants.MAXIMUM_GLOBAL_SLOT or else
-           msg.words (3) not in CuBit.Memory_Grants.Grant_Generation
-         then sendReply (sender, REPLY_ERR, 0); return; end if;
-         Reference := (slot => msg.words (2), generation => msg.words (3));
-         CuBit.Memory_Grants.Acquire
-           (Reference, sender, 0, Unsigned_64 (Count * Config_Authority_Wire.Entry_Bytes),
-            CuBit.Memory_Grants.Read_Access, Address, Acquired);
+         CuBit.Memory_Loans.Map_Offered
+           (sender, Unsigned_64 (Count * Config_Authority_Wire.Entry_Bytes),
+            Writable => False, Mem => Mem, Base => Address,
+            Mapped_Bytes => Mapped_Bytes, OK => Acquired);
          if not Acquired then sendReply (sender, REPLY_ERR, 0); return; end if;
          declare
             Shared : String (1 .. Count * Config_Authority_Wire.Entry_Bytes)
@@ -174,8 +173,7 @@ procedure main is
             -- Snapshot once; subsequent authorization never rereads client bytes.
             Data : constant String := Shared;
          begin
-            CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
-            if not Returned then sendReply (sender, REPLY_ERR, 0); return; end if;
+            CuBit.Memory_Loans.Close_Mapped (Mem);
             Config_Authority_Wire.Decode (Data, Candidate, Accepted);
             if not Accepted then sendReply (sender, REPLY_ERR, 0); return; end if;
          end;
@@ -224,13 +222,14 @@ procedure main is
              key (key'First + 6) = '/';
    end isSystemKey;
 
-   --  Inspector protocol: bounded owned text, no raw slot-to-address math.
-   --  words = (slot, generation, key length, context).
+   --  Inspector protocol: bounded owned text over offered CAP_MEMORY page.
+   --  words = (0, 0, key length, context).
    procedure handleInspection (sender : Process_ID; msg : Message) is
       use CuBit.Config_Inspection;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Mem : CuBit.Handles.Memory_Objects.Memory;
       Address : System.Address;
-      Acquired, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Acquired : Boolean;
       Result : Status := OK;
       Output : Text;
       Key_Length : Natural;
@@ -249,18 +248,16 @@ procedure main is
          Respond ((if checkAccess (sender, "", ACL_READ) then OK else Denied));
          return;
       end if;
-      if msg.words (0) > CuBit.Memory_Grants.MAXIMUM_GLOBAL_SLOT or else
-        msg.words (1) not in CuBit.Memory_Grants.Grant_Generation or else
-        msg.words (2) > MAX_KEY_LEN
-      then Respond (Invalid_Request); return; end if;
+      if msg.words (2) > MAX_KEY_LEN then
+         Respond (Invalid_Request); return;
+      end if;
       Key_Length := Natural (msg.words (2));
       if msg.tag.label = Operation'Enum_Rep (Read_Value) and Key_Length = 0 then
          Respond (Invalid_Request); return;
       end if;
-      Reference := (slot => msg.words (0), generation => msg.words (1));
-      CuBit.Memory_Grants.Acquire
-        (Reference, sender, 0, PAGE_SIZE, CuBit.Memory_Grants.Write_Access,
-         Address, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (sender, PAGE_SIZE, Writable => True,
+         Mem => Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then Respond (Invalid_Request); return; end if;
       declare
          Buffer : String (1 .. PAGE_SIZE) with Import, Address => Address;
@@ -313,21 +310,21 @@ procedure main is
          end if;
          if Result = OK then Buffer (1 .. Output.Length) := Output.Data (1 .. Output.Length); end if;
       end;
-      CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
-      if not Returned then Result := Unavailable; end if;
+      CuBit.Memory_Loans.Close_Mapped (Mem);
       Respond (Result, (if Result = OK then Output.Length else 0));
    end handleInspection;
 
-   -- All data messages carry an owned, generation-bearing grant reference.
+   -- All data messages carry an offered CAP_MEMORY buffer.
    procedure Handle_Data
      (Sender : Process_ID; Msg : Message; Op : CuBit.Config_Protocol.Operation)
    is
       use CuBit.Config_Protocol;
       use type Config_Store.Update_Result;
       Bounds : Request_Bounds;
-      Valid, Acquired, Returned : Boolean;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Valid, Acquired : Boolean;
+      Mem : CuBit.Handles.Memory_Objects.Memory;
       Address : System.Address;
+      Mapped_Bytes : Unsigned_64;
       Input : String (1 .. Maximum_Key + Maximum_Value);
       Output : String (1 .. Maximum_Value) := [others => ASCII.NUL];
       Output_Length, Count : Natural := 0;
@@ -338,22 +335,20 @@ procedure main is
       Writes_Output : constant Boolean := Op in Get_Value | List_Keys;
    begin
       Decode (Op, Natural (Msg.tag.length), Msg.words (2), Msg.words (3), Bounds, Valid);
-      if not Valid or else Msg.words (0) > CuBit.Memory_Grants.MAXIMUM_GLOBAL_SLOT or else
-        Msg.words (1) not in CuBit.Memory_Grants.Grant_Generation
-      then sendReply (Sender, REPLY_ERR, 0); return; end if;
-      Reference := (slot => Msg.words (0), generation => Msg.words (1));
-      CuBit.Memory_Grants.Acquire
-        (Reference, Sender, 0, Unsigned_64 (Bounds.Mapping_Bytes),
-         (if Writes_Output then CuBit.Memory_Grants.Write_Access else CuBit.Memory_Grants.Read_Access),
-         Address, Acquired);
+      if not Valid then
+         sendReply (Sender, REPLY_ERR, 0); return;
+      end if;
+      CuBit.Memory_Loans.Map_Offered
+        (Sender, Unsigned_64 (Bounds.Mapping_Bytes),
+         Writable => Writes_Output, Mem => Mem, Base => Address,
+         Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then sendReply (Sender, REPLY_ERR, 0); return; end if;
       declare
          Shared : String (1 .. Bounds.Mapping_Bytes) with Import, Address => Address;
       begin
          Input (1 .. Bounds.Input_Bytes) := Shared (1 .. Bounds.Input_Bytes);
          if not Writes_Output then
-            CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
-            if not Returned then sendReply (Sender, REPLY_ERR, 0); return; end if;
+            CuBit.Memory_Loans.Close_Mapped (Mem);
          end if;
          declare
             Key : constant String := Input (1 .. Bounds.Key);
@@ -421,8 +416,7 @@ procedure main is
          end;
          if Writes_Output then
             if Status = REPLY_OK then Shared (1 .. Output_Length) := Output (1 .. Output_Length); end if;
-            CuBit.Memory_Grants.Return_Acquisition (Reference, Returned);
-            if not Returned then Status := REPLY_ERR; end if;
+            CuBit.Memory_Loans.Close_Mapped (Mem);
          end if;
       end;
       sendReply (Sender, Status,
@@ -436,6 +430,9 @@ procedure main is
    sender : Process_ID;
    msg    : Message;
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: debug text into its logstore ring, never the kernel console;
    --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
    CuBit.Console_Route.Route_Named ("logstore");
@@ -468,15 +465,9 @@ begin
    --  Main IPC message loop
    loop
       declare
-         Completion : aliased CompletionEntry;
          Found : Boolean;
          Activity : Activity_Result;
       begin
-         --  One completion and one client per turn: neither queue can starve
-         --  the other. Database waits execute in the separate worker only.
-         if Poll_Completion (Completion'Address) = 1 then
-            Config_Typed_Service.Complete (Typed_Objects, Authorities, Completion);
-         end if;
          Poll_Service_Request (sender, msg, Found);
          if not Found then
             Activity := Wait_For_Activity_Until (Unsigned_64'Last);
@@ -506,7 +497,7 @@ begin
                         declare
                            Offered : constant CuBit.Handles.IPC.Accepted_Endpoint :=
                              CuBit.Handles.IPC.Accept_Endpoint
-                               (CuBit.Handles.IPC.Accept_Offered (sender));
+                               (CuBit.Handles.IPC.Carried_At (CuBit.Handles.IPC.Take_Offered (sender, 1), 1));
                         begin
                            if Offered.OK then
                               Config_Typed_Service.Attach (Typed_Objects,

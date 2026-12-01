@@ -5,7 +5,6 @@
 --  @summary
 --  Minimal desktop-surface harness for native CuBit UI applications
 ------------------------------------------------------------------------------
-with CuBit.Readiness;
 with System; use type System.Address;
 with System.Storage_Elements; use System.Storage_Elements;
 
@@ -15,7 +14,6 @@ with CuBit.Process_Events;
 with CuBit.Process_IDs;
 with CuBit.Desktop_Protocol;
 with CuBit.Desktop_Messages;
-with CuBit.Memory_Grants;
 with CuBit.UI.Theme_Data;
 with CuBit.UI.Window_Chrome;
 with CuBit.Deadlines;
@@ -31,7 +29,6 @@ with CuBit.Monotonic;
 package body CuBit.UI.App is
    use ASCII;
    package DP renames CuBit.Desktop_Protocol;
-   package MG renames CuBit.Memory_Grants;
    package FP renames Client_Frame_Pair;
    package IP renames Client_Input_Provenance;
    use type DP.Status_Code;
@@ -71,14 +68,6 @@ package body CuBit.UI.App is
       Activity_Unavailable,  --  the process's activity wait failed
       Wait_Not_Reserved,     --  no input wait could be reserved (one is pending)
       Wait_Not_Submitted);   --  the input request could not be submitted
-
-   function Completion_Image (Status : Unsigned_64) return String is
-     (case Status is
-        when COMPLETION_OK => "ok",
-        when COMPLETION_TARGET_DIED => "target-died",
-        when COMPLETION_CANCELLED => "cancelled",
-        when COMPLETION_QUEUE_OVERFLOW => "queue-overflow",
-        when others => "code" & Unsigned_64'Image (Status));
 
    procedure Report_Stop
      (win : in out Window; Reason : Stop_Reason; Detail : String := "")
@@ -226,10 +215,9 @@ package body CuBit.UI.App is
    procedure Ensure_Buffer
       (win : in out Window; width, height : Natural; ok : out Boolean)
    is
-      raw, pages : Unsigned_64;
-      created, revoked : Boolean;
-      candidateAddr : System.Address := win.bufferAddr;
-      candidateGrant : MG.Grant_Reference := win.bufferGrant;
+      pages : Unsigned_64;
+      created : Boolean;
+      candidateLoan : CuBit.Memory_Loans.Buffer := win.bufferLoan;
       replacing : Boolean := False;
       request : Message;
       config : FP.Pub.Configuration_Result;
@@ -259,25 +247,24 @@ package body CuBit.UI.App is
       then return; end if;
       pages := (Unsigned_64 (width) * 4 * Unsigned_64 (height) + 4095) / 4096;
       if win.bufferPages = 0 or else pages > win.bufferPages then
-         raw := syscall (SYSCALL_SBRK, pages * 4096 + 4096);
-         if raw = Unsigned_64'Last then return; end if;
-         candidateAddr := To_Address (Integer_Address (Align_Up_Page (raw)));
-         MG.Create_Via_Capability (UI_Desktop_Service.Endpoint, candidateAddr, Natural (pages), False,
-                                   candidateGrant, created);
+         CuBit.Memory_Loans.Create_Mapped (pages, candidateLoan, created);
          if not created then return; end if;
          replacing := True;
       end if;
       request := CuBit.Desktop_Messages.From_Wire
-        (DP.Encode_Attachment ((DP.Live_Surface_Name (win.surfaceId), candidateGrant,
+        (DP.Encode_Attachment ((DP.Live_Surface_Name (win.surfaceId), 1,
            (DP.Positive_Extent (width), DP.Positive_Extent (height), width * 4))));
-      request.tag := capCall (UI_Desktop_Service.Endpoint, request, CuBit.Messages.Wait_Forever);
+      request.tag := CuBit.Memory_Loans.Call_Lending
+        (UI_Desktop_Service.Endpoint, request, candidateLoan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       ok := DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (request), DP.Attach_Buffer) = DP.Success;
       if ok then
-         if replacing and win.bufferPages /= 0 then MG.Revoke (win.bufferGrant, revoked); end if;
-         win.bufferAddr := candidateAddr; win.bufferGrant := candidateGrant;
+         if replacing and win.bufferPages /= 0 then CuBit.Memory_Loans.Close (win.bufferLoan); end if;
+         win.bufferLoan := candidateLoan;
+         win.bufferAddr := candidateLoan.Base;
          if replacing then win.bufferPages := pages; end if;
          win.width := width; win.height := height; win.pitch := width * 4;
-      elsif replacing then MG.Revoke (candidateGrant, revoked);
+      elsif replacing then CuBit.Memory_Loans.Close (candidateLoan);
       end if;
    end Ensure_Buffer;
 
@@ -375,7 +362,7 @@ package body CuBit.UI.App is
       end Fail;
    begin
       Result := Window_Busy;
-      if Input_Wait_Pending (win) then Fail (Window_Busy); return; end if;
+      --  Open proceeds directly without legacy async input waits.
       if Is_Open (win) then Close (win); end if;
       if Is_Open (win) then Fail (Window_Busy); return; end if;
       FP.Reset (win.frames, attached);
@@ -649,11 +636,12 @@ package body CuBit.UI.App is
          return;
       end if;
 
-      event :=
-        (kind     => DP.Input_Event_Kind'Enum_Rep (decoded.Value.Kind),
-         serial   => decoded.Value.Serial,
-         payload0 => decoded.Value.Payload0,
-         payload1 => decoded.Value.Payload1);
+      event := CuBit.UI.Input.Decode
+        ((kind     => DP.Input_Event_Kind'Enum_Rep (decoded.Value.Kind),
+          serial   => decoded.Value.Serial,
+          payload0 => decoded.Value.Payload0,
+          payload1 => decoded.Value.Payload1,
+          others   => <>));
       if event.kind = INPUT_CONFIGURE then
          Refresh_Theme;
          win.configStale := True;
@@ -674,69 +662,6 @@ package body CuBit.UI.App is
       end if;
       found := True;
    end Apply_Input_Result;
-
-   function Input_Wait_Pending (win : Window) return Boolean is
-      use type CuBit.Async_Requests.Phase;
-   begin
-      return CuBit.Async_Requests.State (win.inputRequest) /= CuBit.Async_Requests.Idle;
-   end Input_Wait_Pending;
-
-   procedure Submit_Input_Wait
-     (win : in out Window; token : Unsigned_64; accepted : out Boolean;
-      deadline : Unsigned_64 := 0)
-   is
-      request : Message;
-   begin
-      accepted := False;
-      if win.surfaceId = 0 or else win.inputStopped or else win.sentBye or else
-        Ring.Outstanding (win.ring, Wire.Receive_Input) > 0 or else win.ringNext < win.ringCount
-      then return; end if;
-      if not CuBit.Async_Requests.Can_Reserve (win.inputRequest, token) then
-         Report_Stop (win, Wait_Not_Reserved, "token=" & Unsigned_64'Image (token));
-         return;
-      end if;
-      request := CuBit.Desktop_Messages.From_Wire
-        (DP.Encode_Input_Request ((DP.Wait_Input, DP.Live_Surface_Name (win.surfaceId), win.lastEvent, deadline)));
-      CuBit.Async_Requests.Reserve (win.inputRequest, token, accepted);
-      if not accepted then
-         Report_Stop (win, Wait_Not_Reserved, "token=" & Unsigned_64'Image (token));
-         return;
-      end if;
-      accepted := capSubmit (UI_Desktop_Service.Endpoint, request, token);
-      if accepted then
-         win.inputStallReported := False;
-      else
-         Report_Stop (win, Wait_Not_Submitted);
-      end if;
-      CuBit.Async_Requests.Submitted (win.inputRequest, accepted);
-   end Submit_Input_Wait;
-
-   procedure Complete_Input_Wait
-     (win : in out Window; receipt : CompletionEntry;
-      event : out Input_Event; found, consumed, healthy : out Boolean)
-   is
-      decoded : DP.Input_Result;
-   begin
-      event := (others => <>); found := False; healthy := True;
-      CuBit.Async_Requests.Capture (win.inputRequest, receipt.token, receipt.valid, consumed);
-      if not consumed then return; end if;
-      CuBit.Async_Requests.Release (win.inputRequest);
-      --  After Close the window ended by the program's own choice: no report.
-      if win.sentBye then healthy := False; return; end if;
-      healthy := receipt.status = COMPLETION_OK;
-      if not healthy then
-         Report_Stop (win, Reply_Failed, "status=" & Completion_Image (receipt.status));
-         return;
-      end if;
-      decoded := DP.Decode_Input_Result (CuBit.Desktop_Messages.To_Wire (receipt.msg), DP.Wait_Input);
-      healthy := decoded.Status = DP.Success;
-      --  Bad_Object is reported by Apply_Input_Result, which stops input.
-      if not healthy and then decoded.Status /= DP.Bad_Object then
-         Report_Stop (win, Reply_Rejected, "status=ok verdict=" & DP.Status_Code'Image (decoded.Status) &
-           " label=" & Unsigned_32'Image (receipt.msg.tag.label));
-      end if;
-      Apply_Input_Result (win, decoded, event, found);
-   end Complete_Input_Wait;
 
    procedure Add_Input_Count (Value : in out Unsigned_64; Amount : Unsigned_64 := 1) is
    begin
@@ -842,7 +767,7 @@ package body CuBit.UI.App is
       Ignore : Ring.Token;
    begin
       if win.surfaceId = 0 or else win.inputStopped or else win.ringNext < win.ringCount or else
-        Input_Wait_Pending (win) or else Ring.Outstanding (win.ring, Wire.Receive_Input) > 0
+        Ring.Outstanding (win.ring, Wire.Receive_Input) > 0
       then return; end if;
       --  Parking the next request needs no wake: Desktop answers it from
       --  input yet to come, and that input wakes Desktop. Unless Desktop
@@ -885,7 +810,7 @@ package body CuBit.UI.App is
    is
    begin
       event := (others => <>); found := False;
-      if win.surfaceId = 0 or else win.inputStopped or else Input_Wait_Pending (win) then return; end if;
+      if win.surfaceId = 0 or else win.inputStopped then return; end if;
       Ring_Pump (win);
       Take_Ring_Input (win, event, found);
       Request_Ring_Input (win);
@@ -907,7 +832,7 @@ package body CuBit.UI.App is
    EVENT_POLL_MS : constant := 50;
    --  KERN-013: the completions this loop consumed, against the kernel's
    --  readiness page (CuBit.Readiness); events have their one reader.
-   Completions_Read : CuBit.Readiness.Tracker;
+   --  Readiness tracking (unused once completions are gone).
    Events_Polled_At : Unsigned_64 := 0;
 
    --  Sleep until this process has activity (a ring answer Desktop rang
@@ -966,7 +891,7 @@ package body CuBit.UI.App is
       loop
          Poll_Input (win, event, found);
          exit when found or else win.surfaceId = 0 or else win.inputStopped or else
-           Input_Wait_Pending (win) or else not Ring.Is_Open (win.ring);
+           not Ring.Is_Open (win.ring);
          exit when deadline /= 0 and then CuBit.Published_Clock.Milliseconds >= deadline;
          Sleep_For_Activity (win, (if deadline = 0 then Wait_Forever else deadline), Woke);
          if Woke = Unavailable then
@@ -1060,6 +985,9 @@ package body CuBit.UI.App is
       Ring.Flush (win.ring);
    end Present;
 
+   function Wheel_Taken (interaction : Pointer_Interaction; event : Input_Event) return Boolean is
+     (event.kind = INPUT_POINTER_WHEEL and then interaction.wheelTaken);
+
    procedure Apply_Pointer_Event
       (interaction : in out Pointer_Interaction;
        ui : in out CuBit.UI.State.UI_State;
@@ -1109,6 +1037,7 @@ package body CuBit.UI.App is
          end if;
       end Update_Cursor;
    begin
+      interaction.wheelTaken := False;
       if event.kind = INPUT_RESYNC then
          x := Natural (event.payload0 and 16#FFFF_FFFF#);
          y := Natural (Shift_Right (event.payload0, 32));
@@ -1249,21 +1178,19 @@ package body CuBit.UI.App is
          CuBit.UI.State.Set_Pointer (ui, x, y, ui.pointer.down);
          Mark_Hover_Transition (hit);
          Update_Cursor (hit);
+         --  UI-035: the scroll container under the pointer takes the
+         --  wheel; the app sees it only when none does.
+         declare
+            wheelDamage : CuBit.UI.Rect;
+         begin
+            CuBit.UI.Controls.Route_Wheel
+              (controls, x, y, CuBit.UI.Input.Pointer_Wheel_Delta (event), interaction.wheelTaken, wheelDamage);
+            if not CuBit.UI.Is_Empty (wheelDamage) then
+               dirty := CuBit.UI.Union_Rect (dirty, wheelDamage);
+            end if;
+         end;
       end if;
    end Apply_Pointer_Event;
-
-   procedure No_Completion
-      (win : in out Window;
-       receipt : CuBit.Messages.CompletionEntry;
-       consumed : out Boolean;
-       dirty : in out CuBit.UI.Rect;
-       running : in out Boolean)
-   is
-      pragma Unreferenced (win, receipt, dirty, running);
-   begin
-      consumed := False;
-   end No_Completion;
-
 
    procedure Run (win : in out Window)
    is
@@ -1273,6 +1200,7 @@ package body CuBit.UI.App is
       pointer : Pointer_Interaction;
       pendingEvent : Input_Event;
       hasPendingEvent : Boolean := False;
+      pendingActivity : Boolean := False;
       --  Run stopped the window for a reason it reported (Report_Stop).
       abnormal : Boolean := False;
       procedure Paint (Damage : CuBit.UI.Rect) is
@@ -1408,7 +1336,10 @@ package body CuBit.UI.App is
                   Apply_Pointer_Event
                     (pointer, ui, controls, win, event, dirty,
                      pointerRepaint);
-                  Handle_Event (win, event, dirty, running);
+                  --  A wheel a scroll container took is not the app's too.
+                  if not Wheel_Taken (pointer, event) then
+                     Handle_Event (win, event, dirty, running);
+                  end if;
                   Finish_Input_Event (win, event);
                   exit when not running;
                   --  Keyboard, wheel, configuration, and application-defined
@@ -1468,10 +1399,11 @@ package body CuBit.UI.App is
                         Frame_Pending (win) and then Ring.Outstanding (win.ring, Wire.Present) = 0));
                   timerDirty : CuBit.UI.Rect := (others => 0);
                   woke : Wake_Result;
-                  consumed : Boolean;
-                  receipt : CompletionEntry;
                begin
-                  if appDeadline /= 0 and then now >= appDeadline and then not blocked then
+                  if Activity_Wait and then pendingActivity and then not blocked then
+                     pendingActivity := False;
+                     On_Activity (win, timerDirty, running);
+                  elsif appDeadline /= 0 and then now >= appDeadline and then not blocked then
                      On_Deadline (win, timerDirty, running);
                   else
                      Request_Ring_Input (win);
@@ -1486,25 +1418,13 @@ package body CuBit.UI.App is
                         abnormal := True;
                         running := False;
                      end if;
-                     if Activity_Wait and then
-                       CuBit.Readiness.Pending (Completions_Read, CuBit.Readiness.Completions)
-                     then
-                        declare
-                           Seen : CuBit.Readiness.Count;
-                        begin
-                           while running and then
-                             CuBit.Readiness.Pending (Completions_Read, CuBit.Readiness.Completions)
-                           loop
-                              Seen := CuBit.Readiness.Produced (CuBit.Readiness.Completions);
-                              if Poll_Completion (receipt'Address) = 0 then
-                                 CuBit.Readiness.Caught_Up
-                                   (Completions_Read, CuBit.Readiness.Completions, Seen);
-                                 exit;
-                              end if;
-                              CuBit.Readiness.Took (Completions_Read, CuBit.Readiness.Completions);
-                              On_Completion (win, receipt, consumed, timerDirty, running);
-                           end loop;
-                        end;
+                     if Activity_Wait and then running and then woke = Work_Available then
+                        if not blocked then
+                           pendingActivity := False;
+                           On_Activity (win, timerDirty, running);
+                        else
+                           pendingActivity := True;
+                        end if;
                      end if;
                      if running and then appDeadline /= 0 and then
                        CuBit.Published_Clock.Milliseconds >= appDeadline and then not blocked
@@ -1543,7 +1463,7 @@ package body CuBit.UI.App is
          return;
       end if;
       if win.protectedFrames then FP.Close (win.frames, revoked);
-      elsif win.bufferPages /= 0 then MG.Revoke (win.bufferGrant, revoked);
+      elsif win.bufferPages /= 0 then CuBit.Memory_Loans.Close (win.bufferLoan);
       end if;
       win.bufferPages := 0;
       win.bufferAddr := System.Null_Address;

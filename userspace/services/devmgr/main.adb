@@ -9,6 +9,7 @@
 --  and startup ordering. Replaces the kernel-side policy in modules.adb.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with ACPI_CMOS_Handover_Protocol;
 with CuBit.Waits;
 with Devmgr_Children;
 with Devmgr_PCI_Broker;
@@ -25,7 +26,11 @@ with CuBit.Channels;
 with CuBit.Process_Events;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Control;
+with CuBit.Handles.Devices;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
+with System_Publications;
 with CuBit.Service_Exchange;
 with CuBit.ACPI_Window_Exchange;
 with CuBit.ACPI_Memory_Classes;
@@ -47,7 +52,6 @@ with CuBit.Child_Specs;
 with CuBit.Child_Starts;
 with GPIO_Admin_Wire;
 with GPIO_Control_Wire;
-with CuBit.Grant_References;
 with GPIO_Bootstrap_Payload;
 with Platform_Quirks.GPIO_Bootstrap_Admission;
 with CuBit.Handles.Platform_Pools;
@@ -72,6 +76,9 @@ with CuBit.Startup_Tables;
 with Devmgr_Authority;
 with Devmgr_Launches;
 with Fs_Attachments;
+with Devmgr_USB_Disks;
+with CuBit.Disk_Presence;
+with CuBit.Block_Unit_Badges;
 with Native_GPU_Probe_Protocol;
 with Boot_RTC;
 with CCL.Configurations;
@@ -99,6 +106,9 @@ with Device_Vector_ABI;
 with CCL.Resource_Sections;
 with Driver_Manifests;
 with Devmgr_Bindings;
+with Devmgr_Graphics_Report;
+with CuBit.Process_IDs;
+with CuBit.Graphics_Report;
 with Devmgr_Windows;
 with CCL.Device_Sections;
 with CCL.Device_Index;
@@ -109,7 +119,6 @@ with PCI_Message_Functions;
 with PCI_Capabilities;
 with PCI_BAR_Extents;
 with CuBit.Filesystems;
-with CuBit.Memory_Grants;
 with CuBit.File_Access;
 with Cpio;
 with Deferred_Warnings;
@@ -121,7 +130,8 @@ with CuBit.Log_Sources;
 with XHCI_DMA_Layout;
 with Contiguous_Memory;
 with XHCI_Capabilities;
-with XHCI_Configure_Reply;
+with XHCI_Legacy;
+with XHCI_Bring_Up_Report;
 with XHCI_Controller_Identity;
 with Intel_GPU_Probe;
 with Intel_GPU_Display_Pages;
@@ -148,7 +158,9 @@ with Intel_GPU_MSI_Enable;
 with Intel_GPU_PCI_IRQ_Disable;
 with Intel_GPU_GGTT_Access;
 with Intel_GPU_Broker_Request;
+with Intel_Render_Admission;
 with Intel_Render_Broker;
+with CuBit.Handles.Notifications;
 with CuBit.System_Stops;
 with Devmgr_Driver_Stops;
 with CuBit.Monotonic;
@@ -274,6 +286,10 @@ procedure main is
    package Ledgers renames Devmgr_Authority.Ledgers;
    use type Ledgers.Port_Store.Growth_Status;
    Port_Claims : Ledgers.Port_Ledger;
+   package CMOS_Wire renames ACPI_CMOS_Handover_Protocol;
+   CMOS_History : Boot_RTC.Handover_History;
+   CMOS_Claimed, CMOS_Offered, CMOS_Bootstrap_Open : Boolean := False;
+
 
    --  A ledger or record store that could not grow: named, with the
    --  demand and the capacity kept.
@@ -349,10 +365,43 @@ procedure main is
    package GPU_Launch is new Intel_Render_Broker
      (Intel_Driver, Intel_Driver_PID, Intel_Render_Source, 16#4750_1000#, 16#4750_1FFF#);
    GPU_Launches : GPU_Launch.Broker;
-   Launch_Receipt : aliased CompletionEntry;
-   Request_Found, Receipt_Consumed : Boolean;
+   Request_Found : Boolean;
    Launch_Now : Unsigned_64;
    Launch_Activity : Activity_Result;
+   --  IPC rev 2 inverted pull wakers and pending slots:
+   --  devmgr never calls or submits to procmgr or intel-gpu.
+   Procmgr_Action_Waker : CuBit.Handles.Notifications.Waker :=
+     CuBit.Handles.Notifications.No_Waker;
+   Pending_HID_Kind  : Unsigned_64 := 0;
+   Pending_HID_Word1 : Unsigned_64 := 0;
+   Pending_HID_Word2 : Unsigned_64 := 0;
+   Pending_HID_Token : Unsigned_64 := 0;
+   Pending_HID_Taken : Boolean := False;
+
+   Intel_Control_Waker : CuBit.Handles.Notifications.Waker :=
+     CuBit.Handles.Notifications.No_Waker;
+   Intel_Control_Slot_Count : constant Protocol_Flags := 15;
+   Intel_Control_Tokens : array (Protocol_Flags range 1 .. Intel_Control_Slot_Count) of Unsigned_64 :=
+     [others => 0];
+   Intel_Control_Cursor : Protocol_Flags := 1;
+
+   procedure Ring_Procmgr_Actions is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if CuBit.Handles.Notifications.Valid (Procmgr_Action_Waker) then
+         Ignore := CuBit.Handles.Notifications.Wake (Procmgr_Action_Waker);
+      end if;
+   end Ring_Procmgr_Actions;
+
+   procedure Ring_Intel_Control is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if CuBit.Handles.Notifications.Valid (Intel_Control_Waker) then
+         Ignore := CuBit.Handles.Notifications.Wake (Intel_Control_Waker);
+      end if;
+   end Ring_Intel_Control;
    GPU_Viewer_PID : Process_ID := No_Process;
    GPU_Viewer_Child : DL.Child := DL.No_Child;
    GPU_Viewer_Ready, GPU_Viewer_Desktop_Bound : Boolean := False;
@@ -511,6 +560,9 @@ procedure main is
    netmgrPID     : Process_ID := No_Process;
    wifiPID       : Process_ID := No_Process;
    virtioGpuPID  : Process_ID := No_Process;
+   --  GPU-014: the renderer report (Devmgr_Graphics_Report).
+   graphicsReport : Devmgr_Graphics_Report.Report := Devmgr_Graphics_Report.Empty;
+   graphicsHalves : Devmgr_Graphics_Report.Pending := Devmgr_Graphics_Report.No_Pending;
    virtioInputPID : Process_ID := No_Process;
    --  Their launches (Devmgr_Launches).
    filesystemChild, ataChild, ramdiskChild, netstackChild,
@@ -1377,8 +1429,32 @@ procedure main is
    -- Returns new PID, or 0 on failure.
    ---------------------------------------------------------------------------
    Optical_Storage_Ready : Boolean := False;
+
+   --  An xHCI driver's bring-up report (XHCI_Bring_Up_Report), wherever
+   --  devmgr receives: True when From is an xhci.drv instance whose report
+   --  is pending and Msg is it (answered and acted on here).
+   function XHCI_Report (From : Process_ID; Msg : Message) return Boolean;
+   --  An xhci.drv instance's USB disk report (CuBit.Disk_Presence, FS-034),
+   --  wherever devmgr receives: noted and answered. Its boot disks report
+   --  after its bring-up report, while devmgr's startup may still be
+   --  waiting on other drivers; taken there too, each is attached once
+   --  devmgr's loop runs (Pump_USB_Disks).
+   procedure Take_Disk_Report (From : Process_ID; Msg : Message);
+   --  Before devmgr needs what USB storage may hold (a boot image missing
+   --  from the initrd, intel-gpu's firmware, procmgr's programs): receive
+   --  until every accepted xHCI controller has reported, answering what
+   --  arrives meanwhile as waitReady does, for at most
+   --  XHCI_Bring_Up_Wait_Ms. The controllers come up side by side while
+   --  devmgr starts everything else.
+   procedure Await_XHCI_Bring_Ups;
+   --  A ceiling, not an expected time: a controller enumerating several
+   --  devices that each run into a control-transfer timeout (5 s, as
+   --  Linux's USB_CTRL_GET_TIMEOUT). Past it boot goes on, and the
+   --  controller's devices attach when its report arrives.
+   XHCI_Bring_Up_Wait_Ms : constant := 10_000;
+
    Boot_Buffer : System.Address := System.Null_Address;
-   Boot_Grant : CuBit.Memory_Grants.Grant_Reference;
+   Boot_Loan : CuBit.Memory_Loans.Buffer;
    Boot_Granted : Boolean := False;
    Boot_Read_Policy : Boolean := False;
    Boot_Buffer_Bytes : constant Unsigned_64 := 8 * 1024 * 1024;
@@ -1390,22 +1466,16 @@ procedure main is
    function Read_Boot_Image (Name : String) return Unsigned_64 is
       Request : Message;
       Tag : MessageTag;
-      Raw, Size, Read_Bytes : Unsigned_64;
+      Size, Read_Bytes : Unsigned_64;
       Handle : CuBit.Filesystems.File_Handle;
    begin
       if not Optical_Storage_Ready or else Name'Length not in 1 .. 256 then
          return 0;
       end if;
-      if Boot_Buffer = System.Null_Address then
-         Raw := syscall (SYSCALL_SBRK, Boot_Buffer_Bytes + 4096);
-         if Raw = reterr then return 0; end if;
-         Boot_Buffer := To_Address (Integer_Address ((Raw + 4095) and not 4095));
-      end if;
       if not Boot_Granted then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Filesystem_Endpoint, Boot_Buffer, Natural (Boot_Buffer_Bytes / 4096), True,
-            Boot_Grant, Boot_Granted);
+         CuBit.Memory_Loans.Create_Mapped (Boot_Buffer_Bytes / 4096, Boot_Loan, Boot_Granted);
          if not Boot_Granted then return 0; end if;
+         Boot_Buffer := Boot_Loan.Base;
       end if;
       if not Boot_Read_Policy then
          declare
@@ -1419,10 +1489,10 @@ procedure main is
            (tag => (label => CuBit.Filesystems.OP_SET_ACL,
                     length => 4, protocol => 0, ipc => <>, reserved => 0),
             authorityTag => 0,
-            words => [To_Word (Registered_Driver (DRIVER_DEVMGR)), 1,
-                      Unsigned_64 (Boot_Grant.slot),
-                      Unsigned_64 (Boot_Grant.generation)]);
-         Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+            words => [To_Word (Registered_Driver (DRIVER_DEVMGR)), 1, 0, 0]);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
+            Deadline => CuBit.Messages.Wait_Forever);
          if Tag.label /= REPLY_OK then return 0; end if;
          Boot_Read_Policy := True;
       end if;
@@ -1432,15 +1502,19 @@ procedure main is
          Path := Name;
       end;
       Request := CuBit.Filesystems.Open_Request
-        (Boot_Grant, CuBit.Filesystems.Nonempty_Path_Byte_Count (Name'Length));
-      Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+        (CuBit.Filesystems.Nonempty_Path_Byte_Count (Name'Length));
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       if Tag.label /= REPLY_OK or else Tag.length /= 2 then return 0; end if;
       Handle := CuBit.Filesystems.File_Handle (Request.words (0));
       Size := Request.words (1);
       Read_Bytes := 0;
       if Size in 1 .. Boot_Buffer_Bytes then
-         Request := CuBit.Filesystems.Read_Request (Handle, Boot_Grant, Size);
-         Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+         Request := CuBit.Filesystems.Read_Request (Handle, Size);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Filesystem_Endpoint, Request, Boot_Loan, Writable => True,
+            Deadline => CuBit.Messages.Wait_Forever);
          if Tag.label = REPLY_OK and then Tag.length >= 1 and then
            Request.words (0) = Size
          then Read_Bytes := Size; end if;
@@ -1468,8 +1542,7 @@ procedure main is
    --  filesystem) suspended: No_Child on failure. What it is given is
    --  decided before it runs (Devmgr_Launches).
    ---------------------------------------------------------------------------
-   function spawnFromBootStorage (name     : String;
-                                  priority : Unsigned_64) return DL.Child
+   function spawnFromBootStorage (name : String) return DL.Child
    is
       idx  : Natural;
       addr : Unsigned_64;
@@ -1478,6 +1551,9 @@ procedure main is
    begin
       idx := Cpio.findFile (cpioArchive, name);
       if idx >= cpioArchive.count then
+         --  Not in the initrd: it may be on the USB storage a controller
+         --  is still bringing up.
+         Await_XHCI_Bring_Ups;
          size := Read_Boot_Image (name);
          if size = 0 then
             debugPrint ("devmgr: boot image unavailable: " & name & LF);
@@ -1490,7 +1566,7 @@ procedure main is
                  Unsigned_64 (cpioArchive.files (idx).dataOff);
          size := Unsigned_64 (cpioArchive.files (idx).dataSize);
       end if;
-      Spawned := DL.Spawn (name, To_Address (Integer_Address (addr)), size, priority);
+      Spawned := DL.Spawn (name, To_Address (Integer_Address (addr)), size);
       --  A driver's own .cubit.devices must say what the image's driver
       --  index bound it by (HW-002): an index cannot bind a driver to a
       --  device the driver never declared.
@@ -1533,6 +1609,50 @@ procedure main is
    --  The kernel's "kernel: process killed" record says why when it faulted.
    Exit_Check_Interval_Ms : constant := 250;
    Next_Exit_Check : Unsigned_64 := 0;
+   --  An xhci.drv instance ended: its USB disks go (FS-034).
+   procedure USB_Driver_Ended (Child : Process_ID);
+
+   --  GPU-014: devmgr's own entry in the renderer report, the GPU and its
+   --  driver, once the GPU drivers have started (Devmgr_Graphics_Report).
+   procedure Report_GPU is
+      package DGR renames Devmgr_Graphics_Report;
+      Facts : DGR.GPU_Facts;
+      Bound : constant PCIDeviceInfo := (if intelDev.found then intelDev else gpuDev);
+      Location : PCIDeviceInfo;
+   begin
+      Facts.Since := CuBit.Graphics_Report.Milliseconds'Min
+        (CuBit.Monotonic.Milliseconds, CuBit.Graphics_Report.Maximum_Milliseconds);
+      if intelDev.found then
+         Facts.Driver := DGR.Intel_GPU;
+         Facts.Running := Intel_Inspection_PID /= No_Process;
+      elsif gpuDev.found then
+         Facts.Driver := DGR.Virtio_GPU;
+         Facts.Running := virtioGpuPID /= No_Process;
+      end if;
+      for I in 1 .. inventoryCount loop
+         if inventory (I).kind = CuBit.Devices.Display_Controller
+           and then (not Facts.Display_Present or else Same_Location (inventory (I).location, Bound))
+         then
+            Facts.Display_Present := True;
+            Facts.Vendor := inventory (I).vendorID;
+            Facts.Device := inventory (I).deviceID;
+            Location := inventory (I).location;
+            Facts.Location := Shift_Left (CuBit.Graphics_Report.Subject_Id (Location.bus), 8)
+              or Shift_Left (CuBit.Graphics_Report.Subject_Id (Location.slot), 3)
+              or CuBit.Graphics_Report.Subject_Id (Location.func);
+         end if;
+      end loop;
+      declare
+         Item : constant CuBit.Graphics_Report.Report_Entry := DGR.GPU_Entry (Facts);
+      begin
+         DGR.Post (graphicsReport, Item, DGR.No_Poster);
+         debugPrint ("devmgr: renderer report gpu " & CuBit.Graphics_Report.Image (Item.Subject) & " "
+                     & CuBit.Graphics_Report.Image (Item.Device) & " "
+                     & CuBit.Graphics_Report.Path_Name (Item.Path) & " "
+                     & CuBit.Graphics_Report.Reason_Name (Item.Why) & LF);
+      end;
+   end Report_GPU;
+
    procedure Log_Child_Exits (Now : Unsigned_64) is
       Child  : Process_ID;
       Name   : Devmgr_Children.Child_Name;
@@ -1550,6 +1670,7 @@ procedure main is
          Devmgr_Children.Take_Next_Exit (Child, Name, Length, Report, Found);
          exit when not Found;
          Sources.Exited (Child);
+         USB_Driver_Ended (Child);
          DL.Forget_Introductions (Child);
          declare
             Line : constant String :=
@@ -1839,10 +1960,10 @@ procedure main is
 
 
    ---------------------------------------------------------------------------
-   -- Assign CPU affinity based on service type
+   -- Interrupt steering by driver role
    ---------------------------------------------------------------------------
-   --  The CPU a service or driver is pinned to. A driver's message
-   --  interrupts are delivered to the same CPU (docs/msi-interrupts.md).
+   --  The CPU a driver's message interrupts are delivered to
+   --  (docs/msi-interrupts.md), spread by role. No thread is pinned there.
    function cpuFor (name : String) return Natural is
       cpu : Unsigned_64 := 0;
    begin
@@ -1850,7 +1971,7 @@ procedure main is
          return 0;
       end if;
 
-      --  Storage/FS/input services pinned to CPU 0
+      --  Storage and input interrupts on CPU 0
       if strEq (name, "filesystem.svc") or strEq (name, "ata.drv") or
          strEq (name, "nvme.drv") or strEq (name, "ramdisk.drv") or
          strEq (name, "procmgr.svc") or
@@ -1889,8 +2010,7 @@ procedure main is
       return Natural (cpu);
    end cpuFor;
 
-   --  Where each placed process was pinned, so its device vectors can be
-   --  delivered to the same CPU (cpuOf).
+   --  The CPU each driver's device vectors are steered to (cpuOf).
    type Placement is record
       PID : Process_ID := No_Process;
       CPU : Natural := 0;
@@ -1899,10 +2019,12 @@ procedure main is
    placements : array (1 .. MAX_PLACEMENTS) of Placement;
    placementCount : Natural range 0 .. MAX_PLACEMENTS := 0;
 
-   procedure assignCPU (child : DL.Child;
-                        name  : String)
+   --  The CPU a driver's message interrupts are steered to, spread over the
+   --  CPUs by role (cpuFor). The driver's threads are not pinned there: the
+   --  scheduler places every thread (docs/scheduler.md: no devmgr pinning).
+   procedure steerInterrupts (child : DL.Child;
+                              name  : String)
    is
-      ignore : Boolean;
       cpu : Natural;
       pid : constant Process_ID := PID_Of (child);
    begin
@@ -1910,14 +2032,13 @@ procedure main is
          return;
       end if;
       cpu := cpuFor (name);
-      ignore := HC.Set_CPU (pid, DL.Control (child), Unsigned_64 (cpu));
       if placementCount < MAX_PLACEMENTS then
          placementCount := placementCount + 1;
          placements (placementCount) := (pid, cpu);
       end if;
-   end assignCPU;
+   end steerInterrupts;
 
-   --  The CPU pid was pinned to; CPU 0 for an unplaced process.
+   --  The CPU pid's vectors are steered to; CPU 0 when none was chosen.
    function cpuOf (pid : Process_ID) return Natural is
    begin
       for I in reverse 1 .. placementCount loop
@@ -1932,10 +2053,35 @@ procedure main is
    --  IPC ready protocol constants
    OP_READY       : constant Unsigned_32 := CuBit.Driver_Readiness.Ready_Label;
    OP_NOT_PRESENT : constant Unsigned_32 := CuBit.Driver_Readiness.Not_Present_Label;
-   --  mixer.svc may reserve real-time CPU for one audio period: 1.5 ms of
-   --  every 5 ms (docs/scheduler.md, "Soft real time").
-   MIXER_REALTIME_BUDGET_US : constant Unsigned_64 := 1_500;
-   MIXER_REALTIME_PERIOD_US : constant Unsigned_64 := 5_000;
+   --  The most one program's real-time reservation may take (procmgr's
+   --  copy of the scheduling root, SCHED-001): a quarter of one CPU, as
+   --  mixer.svc's 1.5 ms of 5 ms is three tenths. An app's audio thread
+   --  asks for less (Neon Blast's synthesizer: 2 ms of every 10 ms).
+   Program_Realtime_Budget_Us : constant := 250_000;
+   Program_Realtime_Period_Us : constant := 1_000_000;
+
+   --  Real-time CPU for the audio pair (docs/scheduler.md, "Soft real
+   --  time"): the reservation its manifest's (scheduling ...) request
+   --  declares, narrowed from devmgr's root; the kernel's admission still
+   --  bounds the system total. mixer.svc mixes each period in it, and
+   --  hda.drv takes each period interrupt in it, so neither waits behind
+   --  ordinary work for a slice to end. False: it declares none.
+   function Give_Declared_Scheduling (Item : DL.Child) return Boolean is
+      package RS renames CCL.Resource_Sections;
+      use type RS.Resource_Kind;
+      Plan : constant RS.Section_Plan := DL.Resources_Of (Item);
+   begin
+      for I in 1 .. Plan.Count loop
+         if Plan.Entries (I).Kind = RS.Scheduling then
+            return DL.Give_First
+              (Item, ST.Scheduling,
+               H.Narrowed (Root.Scheduling_Root,
+                           Budget => Plan.Entries (I).Amount,
+                           Period => Plan.Entries (I).Extra));
+         end if;
+      end loop;
+      return False;
+   end Give_Declared_Scheduling;
 
    --  Our PID (discovered via registerDriver)
    myPID : Process_ID := No_Process;
@@ -1947,6 +2093,35 @@ procedure main is
    --  A request whose tag carries this flag accepts a capability in the reply.
    Accepting : constant IPC_Flags := (Accepts_Capability => True, others => False);
 
+   procedure Give_Boot_CMOS (From : Process_ID);
+
+   --  What devmgr's startup waits (waitReady, Await_XHCI_Bring_Ups) do
+   --  with a message that is not the one they wait for.
+   procedure Answer_Startup_Message (sender : Process_ID; msg : Message) is
+      ignore : Unsigned_64;
+   begin
+      if msg.tag.label = CuBit.Late_Introduction.Await_Request
+        and then msg.authorityTag = CuBit.Late_Introduction.Introducer_Tag
+      then
+         --  A child's introduction thread (the driver awaited may be the
+         --  one asking): never its ready message.
+         DL.Await (sender, msg);
+      elsif XHCI_Report (sender, msg) then
+         null;
+      elsif msg.tag.label = CuBit.Disk_Presence.Report_Label then
+         Take_Disk_Report (sender, msg);
+      elsif sender = Intel_Inspection_PID and then sender /= No_Process and then
+        msg.authorityTag = Intel_Ready_Tag
+      then
+         --  intel-gpu's runtime requests wait for the service loop: busy.
+         ignore := reply (sender,
+           (tag => (label => 16#F002#, length => 0,
+                    protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0]));
+      else
+         ignore := reply (sender, NULL_MESSAGE);
+      end if;
+   end Answer_Startup_Message;
+
    function waitReady (driverPID : Process_ID) return Boolean is
       sender : Process_ID;
       rdyMsg : Message;
@@ -1954,24 +2129,22 @@ procedure main is
    begin
       loop
          receive (sender, rdyMsg);
-         if rdyMsg.tag.label = CuBit.Late_Introduction.Await_Request
-           and then rdyMsg.authorityTag = CuBit.Late_Introduction.Introducer_Tag
+         if CMOS_Bootstrap_Open and then driverPID = procmgrPID
+           and then sender = procmgrPID and then procmgrPID /= No_Process
+           and then rdyMsg.tag = (label => CMOS_Wire.Request_Label,
+             length => CMOS_Wire.Request_Words, protocol => 0, ipc => Accepting, reserved => 0)
          then
-            --  A child's introduction thread (the driver awaited may be the
-            --  one asking): never its ready message.
-            DL.Await (sender, rdyMsg);
-         elsif sender = driverPID then
+            -- Bootstrap receive/reply only. No outbound procmgr call is
+            -- possible here; its startup plan and driver launches start later.
+            Give_Boot_CMOS (sender);
+         elsif sender = driverPID and then not
+           (rdyMsg.tag.label = CuBit.Late_Introduction.Await_Request
+            and then rdyMsg.authorityTag = CuBit.Late_Introduction.Introducer_Tag)
+         then
             ignore := reply (sender, NULL_MESSAGE);
             return rdyMsg.tag.label = OP_READY;
-         elsif sender = Intel_Inspection_PID and then sender /= No_Process and then
-           rdyMsg.authorityTag = Intel_Ready_Tag
-         then
-            --  intel-gpu's runtime requests wait for the service loop: busy.
-            ignore := reply (sender,
-              (tag => (label => 16#F002#, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0]));
          else
-            ignore := reply (sender, NULL_MESSAGE);
+            Answer_Startup_Message (sender, rdyMsg);
          end if;
       end loop;
    end waitReady;
@@ -2006,9 +2179,10 @@ procedure main is
       end;
       Request.tag := (label => CuBit.Filesystems.OP_SET_ACL, length => 4,
                       protocol => 0, ipc => <>, reserved => 0);
-      Request.words := [To_Word (Child), 1, Unsigned_64 (Boot_Grant.slot),
-                        Unsigned_64 (Boot_Grant.generation)];
-      Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+      Request.words := [To_Word (Child), 1, 0, 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       if Tag = (label => CuBit.Filesystems.REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0) and then
         Request.words = [0, 0, 0, 0]
       then
@@ -2073,40 +2247,43 @@ procedure main is
 
    procedure sendDeclaredConfigScopes (Item : DL.Child; Name : String) is
       Count : constant Natural := DL.Config_Total (Item);
-      Grant : CuBit.Memory_Grants.Grant_Reference;
-      Lent, Revoked : Boolean;
+      Buf : CuBit.Memory_Loans.Buffer;
+      Lent : Boolean;
       aclMsg : Message := NULL_MESSAGE;
       Tag : MessageTag;
    begin
       if configPID = No_Process or else Count = 0 then
          return;
       end if;
-      ACL_Buffer := [others => 0];
-      for I in 1 .. Count loop
-         declare
-            Scope : constant Driver_Manifests.Config_Scope := DL.Config_Scope (Item, I);
-            Base : constant Natural := (I - 1) * ACL_ENTRY_BYTES;
-         begin
-            ACL_Buffer (Base + ACL_RIGHTS_BYTE) := Scope.Rights;
-            ACL_Buffer (Base + ACL_LENGTH_BYTE) := Unsigned_8 (Scope.Length);
-            for J in 1 .. Scope.Length loop
-               ACL_Buffer (Base + ACL_PREFIX_FIRST + J - 1) := Scope.Prefix (J);
-            end loop;
-         end;
-      end loop;
-      CuBit.Memory_Grants.Create_Via_Capability (Config_Endpoint, ACL_Buffer'Address, 1, False, Grant, Lent);
+      CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
       if not Lent then
          debugPrint ("devmgr: config scopes not installed (no grant): " & Name & LF);
          return;
       end if;
+      declare
+         Shared : ACL_Page with Import, Address => Buf.Base;
+      begin
+         Shared := [others => 0];
+         for I in 1 .. Count loop
+            declare
+               Scope : constant Driver_Manifests.Config_Scope := DL.Config_Scope (Item, I);
+               Base : constant Natural := (I - 1) * ACL_ENTRY_BYTES;
+            begin
+               Shared (Base + ACL_RIGHTS_BYTE) := Scope.Rights;
+               Shared (Base + ACL_LENGTH_BYTE) := Unsigned_8 (Scope.Length);
+               for J in 1 .. Scope.Length loop
+                  Shared (Base + ACL_PREFIX_FIRST + J - 1) := Scope.Prefix (J);
+               end loop;
+            end;
+         end loop;
+      end;
       aclMsg.tag := (label => OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      aclMsg.words := [0 => To_Word (DL.PID (Item)), 1 => Unsigned_64 (Count),
-                       2 => Grant.slot, 3 => Grant.generation];
-      Tag := capCall (Config_Endpoint, aclMsg, CuBit.Messages.Wait_Forever);
+      aclMsg.words := [0 => To_Word (DL.PID (Item)), 1 => Unsigned_64 (Count), 2 => 0, 3 => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending (Config_Endpoint, aclMsg, Buf, Writable => False);
       if Tag.label /= REPLY_OK then
          debugPrint ("devmgr: config.svc refused the declared config scopes of " & Name & LF);
       end if;
-      CuBit.Memory_Grants.Revoke (Grant, Revoked);
+      CuBit.Memory_Loans.Close (Buf);
    end sendDeclaredConfigScopes;
 
    ---------------------------------------------------------------------------
@@ -2144,6 +2321,29 @@ procedure main is
       return Attach_Storage_With (Which, Ordinal, H.Copy (DL.Mailbox (Driver), H.Read_Write));
    end Attach_Storage;
 
+   --  The attach call itself, waiting until Deadline at most.
+   function Offer_Storage
+     (Which : Fs_Attachments.Device; Ordinal : Fs_Attachments.Device_Ordinal;
+      Copy : H.Derivation; System_Disk : Boolean; Deadline : Unsigned_64)
+      return Devmgr_USB_Disks.Call_Outcome
+   is
+      Request : Message :=
+        (tag => (label => Fs_Attachments.Attach_Label, length => Fs_Attachments.Attach_Words,
+                 protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words => [Fs_Attachments.Device_Code (Which), Unsigned_64 (Ordinal),
+                   (if System_Disk then Fs_Attachments.System_Disk else Fs_Attachments.Data_Disk), 0]);
+      Reply : MessageTag;
+   begin
+      Reply := IPC.Call_With (Filesystem_Endpoint, Request, Deadline, [IPC.Copied (Copy)], 0).Tag;
+      return (case Ending_Of (Reply) is
+                when Call_Answered =>
+                  (if Reply.label = REPLY_OK then Devmgr_USB_Disks.Answered_OK
+                   else Devmgr_USB_Disks.Answered_Refused),
+                when Call_Timed_Out | Call_Revoked | Call_Not_Delivered | Call_Ended =>
+                  Devmgr_USB_Disks.Not_Answered);
+   end Offer_Storage;
+
    function Attach_Storage_With
      (Which : Fs_Attachments.Device; Ordinal : Fs_Attachments.Device_Ordinal;
       Copy : H.Derivation; System_Disk : Boolean := False) return Boolean
@@ -2159,8 +2359,8 @@ procedure main is
       if not H.Valid (Filesystem_Endpoint) then
          return False;
       end if;
-      Reply := IPC.Call_Offering
-        (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever, Copy);
+      Reply := IPC.Call_With
+        (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever, [IPC.Copied (Copy)], 0).Tag;
       if Reply.label /= REPLY_OK then
          debugPrint ("devmgr: filesystem refused a block device" & LF);
          return False;
@@ -2236,7 +2436,8 @@ procedure main is
    is
       Result : constant IPC.Reply_Result := IPC.Reply_With
         (From, (tag => (label => REPLY_OK, length => Length,
-                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => Words), Copy);
+                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => Words),
+         [IPC.Copied (Copy)]);
    begin
       case Result.Outcome is
          when IPC.Transferred => return True;
@@ -2265,7 +2466,7 @@ procedure main is
    --  in the slot the manifest named. devmgr then programs the function:
    --  every MSI-X entry written masked with the function masked, then
    --  unmasked once the driver is ready (PCI_Message_Functions). Vectors go
-   --  to the local APIC of the CPU the driver is pinned to (cpuOf). A block
+   --  to the local APIC of the CPU the driver's vectors are steered to (cpuOf). A block
    --  is released only after the function is masked and disabled.
    ---------------------------------------------------------------------------
    --  Memory BARs up to Limit bytes (xHCI's arena bound by default).
@@ -2485,7 +2686,7 @@ procedure main is
                else
                   nextTableWindow := nextTableWindow + 1;
                   F.Vectors := CuBit.Device_Interrupts.Allocate
-                    (DL.PID (owner), DL.Space (owner), count, cpu, Root.Vector_Authority);
+                    (DL.PID (owner), DL.Control (owner), count, cpu, Root.Vector_Authority);
                   if not F.Vectors.Valid then
                      refused := True;
                      why := F.Vectors.Why;
@@ -2506,7 +2707,7 @@ procedure main is
 
       if F.Mode = Polled and then msi /= 0 then
          F.Vectors := CuBit.Device_Interrupts.Allocate
-           (DL.PID (owner), DL.Space (owner), 1, cpu, Root.Vector_Authority);
+           (DL.PID (owner), DL.Control (owner), 1, cpu, Root.Vector_Authority);
          if not F.Vectors.Valid then
             refused := True;
             why := F.Vectors.Why;
@@ -2570,6 +2771,10 @@ procedure main is
       Child      : DL.Child := DL.No_Child;
       PID        : Process_ID := No_Process;
       Interrupts : Message_Function;
+      --  xhci.drv: configure accepted, its bring-up report still to come
+      --  (XHCI_Bring_Up_Report), and when devmgr sent the configuration.
+      Bring_Up_Pending : Boolean := False;
+      Configured_At    : Unsigned_64 := 0;
    end record;
    instances : array (Inventory_Index) of Driver_Instance;
 
@@ -2607,6 +2812,155 @@ procedure main is
    --  "<name> <bus:dev.fn>": how devmgr's lines name one instance.
    function Instance_Text (I : Inventory_Index; Name : String) return String is
      (Name & " " & Location_Text (inventory (I).location));
+
+   ---------------------------------------------------------------------------
+   --  USB disks (FS-034). Each xhci.drv instance reports the disks it
+   --  serves as they come and go (CuBit.Disk_Presence, submitted, never a
+   --  call: devmgr calls the drivers). Each disk is the filesystem's
+   --  @usb:N (Devmgr_USB_Disks), attached with a copy of its driver's
+   --  endpoint badged with the disk's unit (CuBit.Block_Unit_Badges): the
+   --  write grant for that disk alone, which also routes its requests. The
+   --  boot medium has no unit and stays the read-only optical volume.
+   --  Calls to the filesystem carry a short deadline and are tried again
+   --  later if unanswered, so a filesystem busy with a slow stick never
+   --  holds devmgr's loop.
+   ---------------------------------------------------------------------------
+   USB_Disks : Devmgr_USB_Disks.Table;
+
+   function USB_Name (Name : Fs_Attachments.Device_Ordinal) return String is
+     ("@usb:" & Natural'Image (Name) (2 .. Natural'Image (Name)'Last));
+
+   procedure Note_Disk_Report (From : Process_ID; Msg : Message; Taken : out Boolean) is
+      package DP renames CuBit.Disk_Presence;
+      package DU renames Devmgr_USB_Disks;
+      Driver : constant Natural := Instance_Of (From, "xhci.drv");
+      Item : DP.Report;
+      Valid : Boolean;
+      Placed : DU.Placement;
+      Found : Boolean;
+      Name : DU.Ordinal;
+   begin
+      DP.Decode (Natural (Msg.tag.length), [Msg.words (DP.Unit_Word), Msg.words (DP.State_Word)],
+                 Item, Valid);
+      Taken := Driver /= 0 and then Valid and then DU.Valid (USB_Disks);
+      if not Taken then
+         Warnings.Warn ("devmgr: disk report refused (not an xhci.drv instance, or malformed)");
+         return;
+      end if;
+      case Item.State is
+         when DP.Present =>
+            DU.Note_Present (USB_Disks, Driver, Item.Unit, Item.Write_Protected, Placed, Name);
+            case Placed is
+               when DU.Placed =>
+                  Warnings.Inform ("devmgr: " & Instance_Text (Driver, "xhci.drv") & " disk unit" &
+                                   Item.Unit'Image & " is " & USB_Name (Name) &
+                                   (if Item.Write_Protected then " (write protected)" else ""));
+               when DU.Already_Known => null;
+               when DU.No_Free_Name =>
+                  Warnings.Warn ("devmgr: " & Instance_Text (Driver, "xhci.drv") & " disk unit" &
+                                 Item.Unit'Image & " not attached: CAPACITY USB disk names: all" &
+                                 Natural'Image (DU.Maximum_Disks) & " in use");
+            end case;
+         when DP.Gone =>
+            DU.Note_Gone (USB_Disks, Driver, Item.Unit, Found, Name);
+            if Found then
+               Warnings.Inform ("devmgr: " & USB_Name (Name) & " gone (" &
+                                Instance_Text (Driver, "xhci.drv") & " unit" & Item.Unit'Image & ")");
+            end if;
+      end case;
+   end Note_Disk_Report;
+
+   --  Submitted with a completion: answered, so the driver knows the report
+   --  arrived (REPLY_OK), or that devmgr refused it (REPLY_ERR).
+   procedure Take_Disk_Report (From : Process_ID; Msg : Message) is
+      Taken : Boolean;
+      Ignore : Unsigned_64;
+   begin
+      Note_Disk_Report (From, Msg, Taken);
+      Refuse (From, Answered => Taken);
+      if Taken then
+         Ignore := reply (From, (tag => (label => REPLY_OK, length => 0, protocol => 0,
+                                         ipc => <>, reserved => 0),
+                                 authorityTag => 0, words => [others => 0]));
+      end if;
+   end Take_Disk_Report;
+
+   --  One owed attach or detach call per turn.
+   procedure Pump_USB_Disks (Now : Unsigned_64) is
+      package DU renames Devmgr_USB_Disks;
+      Found : Boolean;
+      Name : DU.Ordinal;
+      Outcome : DU.Call_Outcome;
+   begin
+      if not DU.Valid (USB_Disks) then
+         return;
+      end if;
+      DU.Next_Due (USB_Disks, Now, Found, Name);
+      if not Found then
+         return;
+      end if;
+      if not H.Valid (Filesystem_Endpoint) then
+         DU.Postpone (USB_Disks, Name, Now);
+         return;
+      end if;
+      declare
+         D : constant DU.Disk := USB_Disks (Name);
+      begin
+         case D.State is
+            when DU.Attach_Owed =>
+               if D.Driver not in 1 .. inventoryCount or else instances (D.Driver).Child = DL.No_Child
+                 or else D.Unit = CuBit.Block_Unit_Badges.No_Unit
+               then
+                  DU.Postpone (USB_Disks, Name, Now);
+                  return;
+               end if;
+               Outcome := Offer_Storage
+                 (Fs_Attachments.USB_Disk_Device, Name,
+                  H.Badged (DL.Mailbox (instances (D.Driver).Child), H.Read_Write,
+                            CuBit.Block_Unit_Badges.Badge (D.Unit)),
+                  System_Disk => False,
+                  Deadline => Deadline_After (DU.Call_Deadline_Ms));
+               DU.Attach_Done (USB_Disks, Name, Outcome, CuBit.Monotonic.Milliseconds);
+               Warnings.Inform ("devmgr: " & USB_Name (Name) &
+                                (case Outcome is
+                                   when DU.Answered_OK => " attached",
+                                   when DU.Answered_Refused => " refused by the filesystem",
+                                   when DU.Not_Answered => " attach not answered in time; trying again"));
+            when DU.Detach_Owed =>
+               declare
+                  Request : Message :=
+                    (tag => (label => Fs_Attachments.Detach_Label, length => Fs_Attachments.Detach_Words,
+                             protocol => 0, ipc => <>, reserved => 0),
+                     authorityTag => 0,
+                     words => [Fs_Attachments.Device_Code (Fs_Attachments.USB_Disk_Device),
+                               Unsigned_64 (Name), 0, 0]);
+                  Reply : constant MessageTag :=
+                    capCall (Filesystem_Endpoint, Request, Deadline_After (DU.Call_Deadline_Ms));
+               begin
+                  Outcome := (case Ending_Of (Reply) is
+                                when Call_Answered =>
+                                  (if Reply.label = REPLY_OK then DU.Answered_OK else DU.Answered_Refused),
+                                when others => DU.Not_Answered);
+                  DU.Detach_Done (USB_Disks, Name, Outcome, CuBit.Monotonic.Milliseconds);
+                  Warnings.Inform ("devmgr: " & USB_Name (Name) &
+                                   (case Outcome is
+                                      when DU.Answered_OK => " detached",
+                                      when DU.Answered_Refused => " detach refused; trying again",
+                                      when DU.Not_Answered => " detach not answered in time; trying again"));
+               end;
+            when others =>
+               null;
+         end case;
+      end;
+   end Pump_USB_Disks;
+
+   procedure USB_Driver_Ended (Child : Process_ID) is
+      Driver : constant Natural := Instance_Of (Child, "xhci.drv");
+   begin
+      if Driver /= 0 and then Devmgr_USB_Disks.Valid (USB_Disks) then
+         Devmgr_USB_Disks.Driver_Ended (USB_Disks, Driver);
+      end if;
+   end USB_Driver_Ended;
 
    NVME_REGISTER_BYTES : constant Unsigned_64 := 16#4000#;
    HDA_REGISTER_BYTES  : constant Unsigned_64 := 16#4000#;
@@ -2815,6 +3169,30 @@ procedure main is
    --  procmgr asks for one ACPI I/O window for a program its startup plan
    --  approved (CuBit.ACPI_Window_Exchange): claimed for ACPI for the rest
    --  of the boot, never ports a driver, devmgr or the kernel holds.
+   procedure Give_Boot_CMOS (From : Process_ID) is
+   begin
+      if not CMOS_Bootstrap_Open or else From /= procmgrPID
+        or else not CMOS_Claimed or else CMOS_Offered
+        or else not CMOS_History.Selector_Completed or else not CMOS_History.Legacy_Validated
+      then Refuse (From, Answered => False); return; end if;
+      -- Latch before carriage: even an unaccepted/unknown reply is not replayed.
+      CMOS_Offered := True;
+      declare
+         Frame : constant CMOS_Wire.Words := CMOS_Wire.Encode
+           ((CMOS_Wire.Legacy_64, CMOS_History.NMI_Disabled));
+         Delivery : constant IPC.Reply_Result := IPC.Reply_With
+           (From, (tag => (label => CMOS_Wire.Reply_Label,
+                     length => CMOS_Wire.Reply_Words, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0, words => [Frame (0), Frame (1), Frame (2), Frame (3)]),
+            [IPC.Copied (H.Narrowed (Root.IO_Ports_Root, Read_Write_Grant, CMOS_Wire.First_Port, 2))]);
+      begin
+         case Delivery.Outcome is
+            when IPC.Transferred => debugPrint ("devmgr: cmos bootstrap grant sent ports70/71" & LF);
+            when others => debugPrint ("devmgr: cmos bootstrap grant not accepted" & LF);
+         end case;
+      end;
+   end Give_Boot_CMOS;
+
    procedure Give_ACPI_Window (From : Process_ID; Msg : Message) is
       package AX renames CuBit.ACPI_Window_Exchange;
       First : constant Unsigned_64 := Msg.words (AX.First_Word);
@@ -3497,8 +3875,8 @@ procedure main is
       --  The boot-adapter handoff precedes starting its native driver: the
       --  kernel retires its firmware renderer now, and display.svc reads
       --  the handoff from the system facts publication.
-      if gpuIsPrimary and then not CuBit.System_Facts.Publish
-        (CuBit.System_Facts.SP.Boot_Display_Native, 1)
+      if gpuIsPrimary and then not CuBit.Handles.Devices.Publish
+        (Root.Registration, System_Publications.Boot_Display_Native, 1)
       then
          debugPrint ("devmgr: boot display handoff refused" & LF);
       end if;
@@ -3631,6 +4009,10 @@ procedure main is
         (virtioInputChild, LC.Encode (LC.Queue_Configuration'(DMA => dmaPhys), LC.Virtio_Input));
       Give_Registers (virtioInputChild, "virtio-input.drv", modernBar, inputModernBytes,
                       H.Read_Write);
+      --  Its input urgency (SCHED-001), as it declares.
+      if not Give_Declared_Scheduling (virtioInputChild) then
+         debugPrint ("devmgr: virtio-input.drv declares no input urgency" & LF);
+      end if;
       inputTransportReady := True;
       debugPrint ("devmgr: virtio-input setup complete" & LF);
    end setupVirtioInput;
@@ -3655,6 +4037,10 @@ procedure main is
       Give_Ports (ps2Child, "command", PS2_COMMAND, 1);
       Give_ISA_Line (ps2Child, "keyboard-line", KEYBOARD_IRQ);
       Give_ISA_Line (ps2Child, "mouse-line", MOUSE_IRQ);
+      --  Its urgency for the input path (SCHED-001), if it declares one.
+      if not Give_Declared_Scheduling (ps2Child) then
+         debugPrint ("devmgr: ps2.drv declares no urgency" & LF);
+      end if;
       debugPrint ("devmgr: PS/2 setup complete" & LF);
    end setupPS2;
 
@@ -4026,6 +4412,140 @@ procedure main is
    -- Setup xHCI: grant the driver only its precisely sized BAR and a bounded
    -- DMA arena, then send the physical configuration over a private endpoint.
    ---------------------------------------------------------------------------
+   --  Linux's quirk_usb_handoff_xhci order (drivers/usb/host/pci-quirks.c,
+   --  xHCI 1.2 section 4.22.1): take the controller from the firmware and
+   --  halt it before devmgr's first DMA grant for it, which ends its
+   --  pass-through in the kernel (Handoff_Contexts). Until then the
+   --  firmware's legacy-USB DMA reaches its own memory; once the controller
+   --  has its own domain the firmware no longer drives it. On the N150 the
+   --  handoff, done later by xhci.drv behind a translating IOMMU, held the
+   --  whole machine in SMM for ~10 s (image 34b, ms=9966).
+   --  On a timeout, as Linux: BIOS ownership cleared, SMIs off, logged.
+   XHCI_HANDOFF_WINDOW_BASE  : constant Unsigned_64 := 16#0000_6000_3000_0000#;
+   XHCI_HANDOFF_WINDOW_BYTES : constant Unsigned_64 := 16#10_0000#;   -- 256 pages, the BAR ceiling
+   XHCI_Handoff_Wait_Ms      : constant := 1_000;   -- Linux: 1 s for BIOS release
+   XHCI_Ready_Wait_Ms        : constant := 1_000;   -- Linux: 1 s for CNR to clear
+   XHCI_Halt_Wait_Ms         : constant := 16;      -- Linux: XHCI_MAX_HALT_USEC
+   XHCI_CAPLENGTH_MASK       : constant Unsigned_32 := 16#FF#;
+   XHCI_HCCPARAMS1_OFFSET    : constant Unsigned_64 := 16#10#;
+   XHCI_USBCMD_OFFSET        : constant Unsigned_64 := 0;
+   XHCI_USBSTS_OFFSET        : constant Unsigned_64 := 4;
+   XHCI_CMD_RUN              : constant Unsigned_32 := 16#0000_0001#;
+   XHCI_CMD_IRQS             : constant Unsigned_32 := 16#0000_040C#;   -- INTE, HSEE, EWE
+   XHCI_STS_HALTED           : constant Unsigned_32 := 16#0000_0001#;
+   XHCI_STS_NOT_READY        : constant Unsigned_32 := 16#0000_0800#;
+   XHCI_CAP_ID_MASK          : constant Unsigned_32 := 16#FF#;
+   XHCI_ABSENT_REGISTER      : constant Unsigned_32 := 16#FFFF_FFFF#;
+
+   procedure Early_XHCI_Handoff
+     (I : Inventory_Index; Phys, Pages : Unsigned_64; Name : String)
+   is
+      Window : constant Unsigned_64 :=
+        XHCI_HANDOFF_WINDOW_BASE + Unsigned_64 (I - Inventory_Index'First) * XHCI_HANDOFF_WINDOW_BYTES;
+      Mapped : constant Unsigned_64 := Pages * PAGE_BYTES;
+      Started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Mapping : Unsigned_64;
+
+      function Read32 (Offset : Unsigned_64) return Unsigned_32 is
+         Register : Unsigned_32 with Import, Volatile,
+           Address => To_Address (Integer_Address (Window + Offset));
+      begin
+         return Register;
+      end Read32;
+
+      procedure Write32 (Offset : Unsigned_64; Value : Unsigned_32) is
+         Register : Unsigned_32 with Import, Volatile,
+           Address => To_Address (Integer_Address (Window + Offset));
+      begin
+         Register := Value;
+      end Write32;
+
+      --  Until (Read32 (Offset) and Mask) = Expected, at most Limit_Ms.
+      function Wait_For (Offset : Unsigned_64; Mask, Expected : Unsigned_32;
+                         Limit_Ms : Unsigned_64; Waited : out Unsigned_64) return Boolean
+      is
+         Begun : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      begin
+         loop
+            Waited := CuBit.Monotonic.Milliseconds - Begun;
+            if (Read32 (Offset) and Mask) = Expected then
+               return True;
+            elsif Waited >= Limit_Ms then
+               return False;
+            end if;
+            CuBit.Waits.Sleep_For (1);
+         end loop;
+      end Wait_For;
+
+      HCC, Header, Before : Unsigned_32 := 0;
+      Offset, Distance, Released_Ms, Ready_Ms, Halt_Ms : Unsigned_64 := 0;
+      Op : Unsigned_64;
+      Legacy : Unsigned_64 := 0;   --  the USBLEGSUP offset, 0: none
+      Firmware_Owned, Released, Ready, Halted : Boolean := False;
+   begin
+      if Pages = 0 or else Mapped > XHCI_HANDOFF_WINDOW_BYTES then
+         return;
+      end if;
+      Mapping := mapInto (myPID, Phys, Window, Pages, MAP_INTO_DEVICE,
+                          Root.Process_Root, Devmgr_Authority.Device_Region (Phys, Mapped));
+      if Mapping = reterr then
+         Warnings.Warn ("devmgr: " & Name & " firmware handoff skipped: register map refused");
+         return;
+      end if;
+      HCC := Read32 (XHCI_HCCPARAMS1_OFFSET);
+      Op := Unsigned_64 (Read32 (0) and XHCI_CAPLENGTH_MASK);
+      Offset := XHCI_Legacy.First_Offset (HCC);
+      for Entry_Number in 1 .. Natural (Mapped / 4) loop
+         exit when Offset = 0 or else not XHCI_Legacy.Fits (Offset, 8, Mapped);
+         Header := Read32 (Offset);
+         exit when Header = XHCI_ABSENT_REGISTER or else (Header and XHCI_CAP_ID_MASK) = 0;
+         if (Header and XHCI_CAP_ID_MASK) = XHCI_Legacy.LEGACY_ID then
+            Legacy := Offset;
+            exit;
+         end if;
+         Distance := XHCI_Legacy.Next_Distance (Header);
+         Offset := (if Distance = 0 then 0 else Offset + Distance);
+      end loop;
+      if Legacy /= 0 then
+         Before := Read32 (Legacy);
+         Firmware_Owned := (Before and XHCI_Legacy.BIOS_OWNED) /= 0;
+         if Firmware_Owned then
+            Write32 (Legacy, Before or XHCI_Legacy.OS_OWNED);
+            Released := Wait_For (Legacy, XHCI_Legacy.BIOS_OWNED, 0,
+                                  XHCI_Handoff_Wait_Ms, Released_Ms);
+            if not Released then
+               --  Linux: "xHCI BIOS handoff failed (BIOS bug ?)"; take it.
+               Write32 (Legacy, (Read32 (Legacy) and not XHCI_Legacy.BIOS_OWNED)
+                                or XHCI_Legacy.OS_OWNED);
+            end if;
+         end if;
+         Write32 (Legacy + 4, XHCI_Legacy.Disable_SMIs (Read32 (Legacy + 4)));
+      end if;
+      --  Halted, so no schedule of the firmware's runs once the domain is
+      --  the controller's own.
+      if XHCI_Legacy.Fits (Op, 8, Mapped) then
+         Ready := Wait_For (Op + XHCI_USBSTS_OFFSET, XHCI_STS_NOT_READY, 0,
+                            XHCI_Ready_Wait_Ms, Ready_Ms);
+         Write32 (Op + XHCI_USBCMD_OFFSET,
+                  Read32 (Op + XHCI_USBCMD_OFFSET) and not (XHCI_CMD_RUN or XHCI_CMD_IRQS));
+         Halted := Wait_For (Op + XHCI_USBSTS_OFFSET, XHCI_STS_HALTED, XHCI_STS_HALTED,
+                             XHCI_Halt_Wait_Ms, Halt_Ms);
+      end if;
+      Warnings.Inform
+        ("devmgr: " & Name & " firmware handoff " &
+         (if Legacy = 0 then "legacy=absent"
+          elsif not Firmware_Owned then "legacy=os-owned"
+          elsif Released then "legacy=released in" & Unsigned_64'Image (Released_Ms) & " ms"
+          else "legacy=TIMEOUT after" & Unsigned_64'Image (Released_Ms) &
+               " ms, firmware ownership cleared") &
+         (if Legacy /= 0 then "; SMIs off" else "") &
+         "; " & (if not Ready then "not ready after" & Unsigned_64'Image (Ready_Ms) & " ms"
+                 elsif Halted then "halted in" & Unsigned_64'Image (Halt_Ms) & " ms"
+                 else "did not halt in" & Unsigned_64'Image (Halt_Ms) & " ms") &
+         "; took" & Unsigned_64'Image (CuBit.Monotonic.Milliseconds - Started) &
+         " ms, before its first DMA grant");
+   end Early_XHCI_Handoff;
+
    procedure setupXHCI (I : Inventory_Index) is
       dev       : constant PCIDeviceInfo := inventory (I).location;
       child     : constant DL.Child := instances (I).Child;
@@ -4061,7 +4581,10 @@ procedure main is
         CAPABILITY_PROBE_BASE + Unsigned_64 (I - Inventory_Index'First) * PAGE_BYTES;
       OP_XHCI_CONFIGURE : constant Unsigned_32 := 16#0220#;
       Name : constant String := Instance_Text (I, "xhci.drv");
-      storage : Boolean := False;
+      --  A ceiling on devmgr's wait for the answer, which needs only the
+      --  message check (tests/xhci-bringup sees a few milliseconds).
+      XHCI_Configure_Answer_Ms : constant := 1_000;
+      Asked, Answered : Unsigned_64;
    begin
       if instances (I).PID = No_Process then
          return;
@@ -4100,7 +4623,7 @@ procedure main is
       --  driver block on event-ring changes instead of polling on the
       --  millisecond tick. MSI-X (QEMU's controller) stays masked until the
       --  driver has enabled its interrupter.
-      assignCPU (child, "xhci.drv");
+      steerInterrupts (child, "xhci.drv");
       Setup_Message_Interrupts (dev, child, Name, instances (I).Interrupts);
       interruptMode :=
         (case instances (I).Interrupts.Mode is
@@ -4156,6 +4679,9 @@ procedure main is
          end if;
          dmaLayout := XHCI_DMA_Layout.Plan (scratchpads, Fitting);
       end;
+      --  Before the first grant: the grant ends the controller's
+      --  pass-through (Early_XHCI_Handoff).
+      Early_XHCI_Handoff (I, bar0Phys, barPages, Name);
       dmaPhys := allocDeviceDma (instances (I).PID, Unsigned_64 (dmaLayout.Order), DMA_VIRT_BASE,
                            DL.Control (child), dev.bus, dev.slot, dev.func);
       if dmaPhys = reterr then
@@ -4168,6 +4694,10 @@ procedure main is
       --  registering or replacing them) and its endpoint to devmgr come
       --  from its manifest too.
       Give_Registers (child, "xhci.drv", bar0Phys, barPages * PAGE_BYTES, H.Read_Write);
+      --  Its keyboards' and mice's urgency (SCHED-001), as it declares.
+      if not Give_Declared_Scheduling (child) then
+         Warnings.Inform ("devmgr: " & Name & " declares no input urgency");
+      end if;
       --  Its lines (logstore tells instances apart by their process).
       Give_Logstore (child, Next_Log_Issuance);
       --  Its location, which names it in its log lines; the registers and
@@ -4202,31 +4732,23 @@ procedure main is
                (Vendor   => inventory (I).vendorID,
                 Device   => inventory (I).deviceID,
                 Revision => pciReadConfig8 (dev.bus, dev.slot, dev.func, PCI_REVISION_ID)))]);
-      replyTag := capCall (DL.Mailbox (child), cfgMsg, CuBit.Messages.Wait_Forever);
+      --  The driver answers once it has checked the message; its bring-up
+      --  follows, and its outcome is its report (XHCI_Report). devmgr never
+      --  waits on the hardware: the driver's threads call devmgr (its
+      --  report, its logstore introduction), so a call spanning the
+      --  bring-up held devmgr, and every driver calling it, for the
+      --  controller's whole enumeration (IPC DAG).
+      Asked := CuBit.Monotonic.Milliseconds;
+      replyTag := capCall (DL.Mailbox (child), cfgMsg,
+                           CuBit.Messages.Deadline_After (XHCI_Configure_Answer_Ms));
+      Answered := CuBit.Monotonic.Milliseconds;
+      --  How long devmgr itself waited on this driver, named by its
+      --  location: the boot regression (tests/xhci-bringup) bounds it.
+      Warnings.Inform ("devmgr: " & Name & " configure answered in" &
+        Unsigned_64'Image (Answered - Asked) & " ms");
       if replyTag.label = REPLY_OK then
-         --  The interrupter is enabled: unmask the entry and the function.
-         Open_Message_Interrupts (instances (I).Interrupts);
-         declare
-            package R renames XHCI_Configure_Reply;
-            Devices : constant Unsigned_64 :=
-              (if replyTag.length >= R.Reply_Words then cfgMsg.words (R.Devices_Word) else 0);
-         begin
-            --  What this controller enumerated, named by its location.
-            Warnings.Inform ("devmgr: " & Name & " started; root ports" &
-              Unsigned_64'Image (cfgMsg.words (R.Ports_Word)) & ", connected" &
-              Unsigned_64'Image (cfgMsg.words (R.Connected_Word)) & "; devices keyboard=" &
-              (if R.Has (Devices, R.Keyboard_Bit) then "1" else "0") & " mouse=" &
-              (if R.Has (Devices, R.Mouse_Bit) then "1" else "0") & " storage=" &
-              (if R.Has (Devices, R.Storage_Bit) then "1" else "0"));
-            storage := R.Has (Devices, R.Storage_Bit);
-         end;
-         --  Read-only optical block endpoint; no raw controller authority.
-         --  The filesystem has one optical volume (@cd:0): the first
-         --  controller with a USB storage device serves it.
-         if filesystemPID /= No_Process and then not Optical_Storage_Ready and then storage then
-            Optical_Storage_Ready :=
-              Attach_Storage (Fs_Attachments.Optical_Device, child, Ordinal_Of (I, "xhci.drv"));
-         end if;
+         instances (I).Bring_Up_Pending := True;
+         instances (I).Configured_At := Asked;
       else
          Warnings.Inform ("devmgr: " & Name & " rejected setup (no device or a fault; " &
                           "see its lines)");
@@ -4234,6 +4756,107 @@ procedure main is
          instances (I).PID := No_Process;
       end if;
    end setupXHCI;
+
+   function XHCI_Report (From : Process_ID; Msg : Message) return Boolean is
+      package R renames XHCI_Bring_Up_Report;
+      I : constant Natural := Instance_Of (From, "xhci.drv");
+      Ignore : Unsigned_64;
+   begin
+      if I = 0 or else not instances (I).Bring_Up_Pending
+        or else Msg.tag.label not in R.Ready_Label | R.Failed_Label
+      then
+         return False;
+      end if;
+      instances (I).Bring_Up_Pending := False;
+      --  Answered first: the driver then serves its devices, and the
+      --  filesystem's mount below reads through it.
+      Ignore := reply (From, NULL_MESSAGE);
+      declare
+         Name : constant String := Instance_Text (I, "xhci.drv");
+         Took : constant Unsigned_64 := CuBit.Monotonic.Milliseconds - instances (I).Configured_At;
+         Devices : constant Unsigned_64 := Msg.words (R.Devices_Word);
+      begin
+         if Msg.tag.label = R.Ready_Label and then Msg.tag.length >= R.Report_Words then
+            --  The interrupter is enabled: unmask the entry and the function.
+            Open_Message_Interrupts (instances (I).Interrupts);
+            --  What this controller enumerated, named by its location, and
+            --  how long its bring-up took from devmgr's configuration.
+            Warnings.Inform ("devmgr: " & Name & " started; root ports" &
+              Unsigned_64'Image (Msg.words (R.Ports_Word)) & ", connected" &
+              Unsigned_64'Image (Msg.words (R.Connected_Word)) & "; devices keyboard=" &
+              (if R.Has (Devices, R.Keyboard_Bit) then "1" else "0") & " mouse=" &
+              (if R.Has (Devices, R.Mouse_Bit) then "1" else "0") & " storage=" &
+              (if R.Has (Devices, R.Storage_Bit) then "1" else "0") & "; bring-up" &
+              Unsigned_64'Image (Took) & " ms");
+            --  Read-only optical block endpoint; no raw controller authority.
+            --  The filesystem has one optical volume (@cd:0): the first
+            --  controller whose USB storage holds the boot medium (ISO 9660)
+            --  serves it.
+            if filesystemPID /= No_Process and then not Optical_Storage_Ready and then
+              R.Has (Devices, R.Storage_Bit)
+            then
+               Optical_Storage_Ready :=
+                 Attach_Storage (Fs_Attachments.Optical_Device, instances (I).Child,
+                                 Ordinal_Of (I, "xhci.drv"));
+            end if;
+            --  USB disks (never the boot medium) are not in this report:
+            --  the driver reports each as it comes and goes, at boot too,
+            --  after this one (Note_Disk_Report, FS-034).
+         else
+            Warnings.Inform ("devmgr: " & Name & " rejected setup (no device or a fault; " &
+                             "see its lines); result" &
+                             Unsigned_64'Image (Msg.words (R.Failure_Word)) &
+                             " (XHCI.Init_Result position) after" & Unsigned_64'Image (Took) & " ms");
+            Close_Message_Interrupts (instances (I).Interrupts);
+            instances (I).PID := No_Process;
+         end if;
+      end;
+      return True;
+   end XHCI_Report;
+
+   --  The first Await_XHCI_Bring_Ups after a controller was accepted logs
+   --  devmgr's wait, also when every report came in before it (0 ms): one
+   --  line per boot (tests/xhci-bringup).
+   XHCI_Wait_Logged : Boolean := False;
+
+   procedure Await_XHCI_Bring_Ups is
+      Started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Deadline : constant Unsigned_64 := CuBit.Messages.Deadline_After (XHCI_Bring_Up_Wait_Ms);
+      Sender : Process_ID;
+      Msg : Message;
+      Received : Boolean;
+   begin
+      if not (for some I in 1 .. inventoryCount => instances (I).Bring_Up_Pending) then
+         if not XHCI_Wait_Logged
+           and then (for some I in 1 .. inventoryCount => instances (I).Configured_At /= 0)
+         then
+            XHCI_Wait_Logged := True;
+            Warnings.Inform ("devmgr: xHCI bring-ups reported; devmgr waited 0 ms");
+         end if;
+         return;
+      end if;
+      --  Each report taken (XHCI_Report) clears its controller's pending
+      --  mark, so the wait ends with the last report: Deadline matters only
+      --  when a controller never reports.
+      while (for some I in 1 .. inventoryCount => instances (I).Bring_Up_Pending) loop
+         receiveUntil (Deadline, Sender, Msg, Received);
+         if Received then
+            Answer_Startup_Message (Sender, Msg);
+         elsif CuBit.Monotonic.Milliseconds >= Deadline then
+            Warnings.Warn ("devmgr: an xHCI bring-up was not reported within" &
+              Natural'Image (XHCI_Bring_Up_Wait_Ms) & " ms; boot goes on, and its devices " &
+              "attach when it reports");
+            return;
+         end if;
+         --  Otherwise woken with nothing to take before Deadline: wait on.
+      end loop;
+      --  How long devmgr's boot waited on the bring-ups (tests/xhci-bringup).
+      if not XHCI_Wait_Logged then
+         XHCI_Wait_Logged := True;
+         Warnings.Inform ("devmgr: xHCI bring-ups reported; devmgr waited" &
+           Unsigned_64'Image (CuBit.Monotonic.Milliseconds - Started) & " ms");
+      end if;
+   end Await_XHCI_Bring_Ups;
 
    ---------------------------------------------------------------------------
    --  The generic PCI launch (HW-002, docs/device-matching.md "Generic PCI
@@ -4299,7 +4922,7 @@ procedure main is
       end Refuse;
    begin
       Launch_Deferred := False;
-      Child := spawnFromBootStorage (Name, 5);
+      Child := spawnFromBootStorage (Name);
       if Child = DL.No_Child then
          Warnings.Warn ("devmgr: " & Name & " bound to " & Location_Text (dev) & " but not spawned");
          return;
@@ -4316,7 +4939,7 @@ procedure main is
       Config.Class_Code := Shift_Left (Unsigned_64 (Item.classCode), 8) or Unsigned_64 (Item.progIf);
       pciWriteConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND,
         pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND) or PCI_COMMAND_MEMORY_BUS_MASTER);
-      assignCPU (Child, Name);
+      steerInterrupts (Child, Name);
       if H.Valid (Logstore_Endpoint) then
          DL.Give_Service (Child, Unsigned_32 (DRIVER_LOGSTORE),
            H.Badged (Logstore_Endpoint, H.Read_Write,
@@ -4436,8 +5059,17 @@ procedure main is
                   end if;
                when RS.IO_Ports =>
                   Refuse ("I/O port BARs are not given by the generic launch");
-               when RS.Interrupt | RS.Scheduling =>
+               when RS.Interrupt =>
                   null;
+               when RS.Scheduling =>
+                  --  Real-time CPU, exactly as its manifest declares
+                  --  (budget, period); the kernel's admission caps the total.
+                  if not DL.Give_First
+                    (Child, ST.Scheduling,
+                     H.Narrowed (Root.Scheduling_Root, Budget => R.Amount, Period => R.Extra))
+                  then
+                     Refuse ("its scheduling request has no binding");
+                  end if;
             end case;
          end;
       end loop;
@@ -4810,7 +5442,7 @@ procedure main is
       if FDX.Granted (A.Answer) and then H.Valid (A.Grant) then
          declare
             Result : constant IPC.Reply_Result :=
-              IPC.Reply_With (From, Msg, H.Copy (A.Grant, H.Read_Write));
+              IPC.Reply_With (From, Msg, [IPC.Copied (H.Copy (A.Grant, H.Read_Write))]);
          begin
             case Result.Outcome is
                when IPC.Transferred => null;
@@ -5363,7 +5995,7 @@ procedure main is
          declare
             Result : constant IPC.Reply_Result :=
               IPC.Reply_With (From, Reply_Message (PX.Granted),
-                              H.Copy (Devmgr_Authority.Platform_Pool_Root, H.Read_Write));
+                              [IPC.Copied (H.Copy (Devmgr_Authority.Platform_Pool_Root, H.Read_Write))]);
          begin
             case Result.Outcome is
                when IPC.Transferred =>
@@ -5570,6 +6202,15 @@ procedure main is
       function History_Note (Item : GP.Request) return String is
         (" initializers=" & Unsigned_32'Image (Item.Initializer_Invocations) &
          " history=" & Hex (Item.Initializer_Ordered_Digest));
+      procedure Discard_Offered is
+         Rec : constant IPC.Received_Handles := IPC.Take_Offered (From, 4);
+         Ignore : IPC.Close_Result;
+         pragma Unreferenced (Ignore);
+      begin
+         for K in 1 .. Rec.Count loop
+            Ignore := IPC.Close (IPC.Carried_At (Rec, K));
+         end loop;
+      end Discard_Offered;
    begin
       --  A repeated request id: the original answer, never a second admission.
       for K in 1 .. Bootstrap_Answer_Store.Length (Bootstrap_Answers) loop
@@ -5577,22 +6218,24 @@ procedure main is
             Before : constant Bootstrap_Answer := Bootstrap_Answer_Store.Element_At (Bootstrap_Answers, K);
          begin
             if Before.Owner = Owner and then Before.Request = Request then
+               Discard_Offered;
                Answer (Before);
                return;
             end if;
          end;
       end loop;
       if Msg.authorityTag /= FDX.Authority_Tag then
+         Discard_Offered;
          A.Answer := GX.Not_Approved;
          Settle (A, Gate_Line (A) & " (no acpi-firmware-data approval)");
          return;
-      elsif Request = 0 or else not CuBit.Grant_References.Valid_Wire (Ref_Word)
-        or else Length = 0
-      then
+      elsif Request = 0 or else Length = 0 or else not Msg.tag.ipc.Capability_Offered then
+         Discard_Offered;
          A.Answer := GX.Malformed;
          Settle (A, Gate_Line (A) & " (request words)");
          return;
       elsif Length > GP.Max_Payload_Bytes then
+         Discard_Offered;
          A.Answer := GX.Capacity;
          A.Detail := Length;
          Settle (A, Gate_Line (A) & " (payload over Max_Payload_Bytes)");
@@ -5600,19 +6243,21 @@ procedure main is
       end if;
       declare
          Bytes : GP.Byte_Array (0 .. Natural (Length) - 1) := [others => 0];
-         Grant : constant CuBit.Grant_References.Reference := CuBit.Grant_References.Decode (Ref_Word);
+         Loan_Mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
          Address : System.Address;
-         Acquired, Returned : Boolean;
+         Mapped_Bytes : Unsigned_64;
+         Acquired : Boolean;
          R : GP.Request;
          Decoded : GP.Decode_Result;
          D : GA.Decision;
       begin
          --  Copy before validate: the requester's pages are read once.
-         CuBit.Memory_Grants.Acquire
-           (Grant, From, 0, Length, CuBit.Memory_Grants.Read_Access, Address, Acquired);
+         CuBit.Memory_Loans.Map_Offered
+           (From, Length, Writable => False,
+            Mem => Loan_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
          if not Acquired then
             A.Answer := GX.Copy_Failed;
-            Settle (A, Gate_Line (A) & " (grant not acquired)");
+            Settle (A, Gate_Line (A) & " (memory loan not mapped)");
             return;
          end if;
          declare
@@ -5623,12 +6268,7 @@ procedure main is
                Bytes (K) := Shared (K);
             end loop;
          end;
-         CuBit.Memory_Grants.Return_Acquisition (Grant, Returned);
-         if not Returned then
-            A.Answer := GX.Copy_Failed;
-            Settle (A, Gate_Line (A) & " (acquisition not returned)");
-            return;
-         end if;
+         CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
          GP.Decode (Bytes, R, Decoded);
          if Decoded.Status /= GP.Decoded then
             A.Answer := GX.Malformed;
@@ -6146,7 +6786,7 @@ procedure main is
             Refuse ("devmgr has a dedicated setup for it, not an ACPI launch");
             return;
          end if;
-         Child := spawnFromBootStorage (Name, 5);
+         Child := spawnFromBootStorage (Name);
          if Child = DL.No_Child then
             Refuse ("not spawned");
             return;
@@ -6241,12 +6881,17 @@ procedure main is
             DL.Abandon (Child);
             return;
          end if;
-         assignCPU (Child, Name);
+         steerInterrupts (Child, Name);
          if H.Valid (Logstore_Endpoint) then
             DL.Give_Service (Child, Unsigned_32 (DRIVER_LOGSTORE),
               H.Badged (Logstore_Endpoint, H.Read_Write,
                 CuBit.Log_Protocol.Publisher_Tag
                   (Driver_Log_Budget, Next_Log_Issuance)));
+         end if;
+         --  The real-time or urgency share its manifest declares, if any
+         --  (hid-i2c.drv's input urgency, SCHED-001).
+         if Give_Declared_Scheduling (Child) then
+            Warnings.Inform ("devmgr: " & Name & " given its declared scheduling share");
          end if;
          DL.Set_Payload (Child, LC.Encode (Config));
          --  PWR-003: a driver of a device acpi.svc reported serves its AML
@@ -6453,33 +7098,47 @@ procedure main is
          end loop;
          return Result;
       end Frame_Words;
+      procedure Discard_Offered is
+         Rec : constant IPC.Received_Handles := IPC.Take_Offered (From, 4);
+         Ignore : IPC.Close_Result;
+         pragma Unreferenced (Ignore);
+      begin
+         for K in 1 .. Rec.Count loop
+            Ignore := IPC.Close (IPC.Carried_At (Rec, K));
+         end loop;
+      end Discard_Offered;
    begin
       --  The frame first, before any receipt lookup or approval.
       if not HO.Canonical
-        (Natural (Msg.tag.length), Unsigned_8 (Msg.tag.protocol), Msg.tag.ipc = No_IPC_Flags,
+        (Natural (Msg.tag.length), Unsigned_8 (Msg.tag.protocol),
+         Msg.tag.ipc = (Capability_Offered => True, others => False),
          Msg.tag.reserved, Frame_Words)
       then
+         Discard_Offered;
          Refuse (HX.Malformed, 0, " (frame: length" & Natural'Image (Natural (Msg.tag.length)) &
-                 (if Msg.tag.ipc.Capability_Offered then ", a capability offered" else "") & ")");
+                 (if not Msg.tag.ipc.Capability_Offered then ", no capability offered" else "") & ")");
          return;
       elsif Msg.authorityTag /= FDX.Authority_Tag then
+         Discard_Offered;
          Refuse (HX.Not_Approved, 0, " (no acpi-firmware-data approval)");
          return;
       end if;
       declare
          Words : constant HO.Words_Verdict :=
-           HO.Check_Words (Request, CuBit.Grant_References.Valid_Wire (Ref_Word), Length);
+           HO.Check_Words (Request, Msg.tag.ipc.Capability_Offered, Length);
       begin
          if not Words.Valid then
+            Discard_Offered;
             Refuse (HX.Malformed, Words.Detail, " (request words: length" & Unsigned_64'Image (Length) & ")");
             return;
          end if;
       end;
       declare
          Bytes : HP.Byte_Array (0 .. Natural (Length) - 1) := [others => 0];
-         Grant : constant CuBit.Grant_References.Reference := CuBit.Grant_References.Decode (Ref_Word);
+         Loan_Mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
          Address : System.Address;
-         Acquired, Returned : Boolean;
+         Mapped_Bytes : Unsigned_64;
+         Acquired : Boolean;
          R : HP.Request;
          Decoded : HP.Decode_Result;
          Before : Natural;
@@ -6487,10 +7146,11 @@ procedure main is
          A : HO.Receipt;
       begin
          --  Copy before validate: the sender's page is read once.
-         CuBit.Memory_Grants.Acquire
-           (Grant, From, 0, Length, CuBit.Memory_Grants.Read_Access, Address, Acquired);
+         CuBit.Memory_Loans.Map_Offered
+           (From, Length, Writable => False,
+            Mem => Loan_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
          if not Acquired then
-            Refuse (HX.Copy_Failed, 0, " (grant not acquired)");
+            Refuse (HX.Copy_Failed, 0, " (memory loan not mapped)");
             return;
          end if;
          declare
@@ -6501,11 +7161,7 @@ procedure main is
                Bytes (K) := Shared (K);
             end loop;
          end;
-         CuBit.Memory_Grants.Return_Acquisition (Grant, Returned);
-         if not Returned then
-            Refuse (HX.Copy_Failed, 0, " (acquisition not returned)");
-            return;
-         end if;
+         CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
          HP.Decode (Bytes, R, Decoded);
          if Decoded.Status /= HP.Decoded then
             Refuse (HX.Malformed, Unsigned_64 (Decoded.At_Byte), " (payload byte" &
@@ -6696,10 +7352,8 @@ procedure main is
    --  graph stays a DAG); the GPIO driver never calls devmgr after its
    --  readiness report.
    HID_Sink_Admission_Ms : constant := 1_500;
-   --  The driver's graceful-stop window, and its priority (as the generic
-   --  ACPI launch's drivers).
+   --  The driver's graceful-stop window.
    HID_Stop_Grace_Ms : constant CuBit.Child_Specs.Grace_Ms := 5_000;
-   HID_Driver_Priority : constant CuBit.Child_Specs.Priority_Value := 5;
    --  The fact and binding names hid-i2c's manifest declares
    --  (HID_Parameters.descriptor_register; (service "i2c" "i2c"),
    --  (service "gpio" "gpio")).
@@ -6801,7 +7455,7 @@ procedure main is
    procedure Start_HID_Driver (Item : in out HID_Offer; K : Positive; Name : String; Who : String) is
       package CST renames CuBit.Child_Starts;
       Spec : CuBit.Child_Specs.Spec :=
-        CST.Child (Name, CuBit.Child_Specs.Temporary, HID_Stop_Grace_Ms, HID_Driver_Priority);
+        CST.Child (Name, CuBit.Child_Specs.Temporary, HID_Stop_Grace_Ms);
       Sent : Boolean := False;
       I2C_Provider : constant Unsigned_64 := Controller_Provider (Item.Controller);
       GPIO_Driver : constant Unsigned_64 := GPIO_Provider (Item.GPIO);
@@ -6827,9 +7481,22 @@ procedure main is
       CST.Hold (Spec);
       CST.Want_Sink (Spec, Item.GPIO_Badge);
       Item.Token := HID_Start_Token_Base + Unsigned_64 (K);
-      if H.Valid (Procmgr_Endpoint) then
-         CST.Submit (CST.Using_Endpoint (Procmgr_Endpoint), Spec, Item.Token, Sent);
-      end if;
+      declare
+         Grant_Word, Spec_Bytes : Unsigned_64 := 0;
+      begin
+         if H.Valid (Procmgr_Endpoint) and then Pending_HID_Kind = 0 then
+            CST.Encode_Request
+              (CST.Using_Endpoint (Procmgr_Endpoint), Spec, Grant_Word, Spec_Bytes, Sent);
+         end if;
+         if Sent then
+            Pending_HID_Kind := CuBit.Child_Specs.Action_Start;
+            Pending_HID_Word1 := Grant_Word;
+            Pending_HID_Word2 := Spec_Bytes;
+            Pending_HID_Token := Item.Token;
+            Pending_HID_Taken := False;
+            Ring_Procmgr_Actions;
+         end if;
+      end;
       if Sent then
          Item.State := Offer_Starting;
          HID_Start_Outstanding := True;
@@ -6868,7 +7535,9 @@ procedure main is
       end if;
       Request.tag := (label => GA.OP_GPIO_ADMIT_SINK, length => 0,
                       protocol => Protocol_Flags (GA.Protocol_Version), ipc => <>, reserved => 0);
-      Tag := IPC.Call_Offering (Target, Request, Now + HID_Sink_Admission_Ms, H.Copy (Sink, H.Write_Only));
+      Tag := IPC.Call_With
+        (Target, Request, Now + HID_Sink_Admission_Ms,
+         [IPC.Copied (H.Copy (Sink, H.Write_Only))], 0).Tag;
       declare
          Words : GPIO_Control_Wire.Message_Words (0 .. Natural (Tag.length) - 1);
       begin
@@ -6894,23 +7563,35 @@ procedure main is
       end;
    end Admit_GPIO_Sink;
 
-   --  procmgr's receipt for a HID start or release, if Completion is one.
-   function HID_Start_Receipt (Completion : CompletionEntry) return Boolean is
+   --  procmgr's receipt for a HID start or release (delivered via inverted pull).
+   procedure HID_Start_Receipt
+     (Token : Unsigned_64; Label : Unsigned_32; Word0, Word1 : Unsigned_64;
+      Sink : H.Endpoint)
+   is
       package CST renames CuBit.Child_Starts;
+      procedure Drop_Sink is
+         Ignore : IPC.Close_Result;
+         pragma Unreferenced (Ignore);
+      begin
+         if H.Valid (Sink) then
+            Ignore := IPC.Close (Sink);
+         end if;
+      end Drop_Sink;
    begin
-      if Completion.token > HID_Release_Token_Base
-        and then Completion.token - HID_Release_Token_Base <= Unsigned_64 (HID_Offer_Store.Length (HID_Offers))
+      if Token > HID_Release_Token_Base
+        and then Token - HID_Release_Token_Base <= Unsigned_64 (HID_Offer_Store.Length (HID_Offers))
       then
+         Drop_Sink;
          declare
-            K : constant Positive := Positive (Completion.token - HID_Release_Token_Base);
+            K : constant Positive := Positive (Token - HID_Release_Token_Base);
             Item : HID_Offer := HID_Offer_Store.Element_At (HID_Offers, K);
-            Answer : constant CST.Release_Receipt := CST.Release_Receipt_Of (Completion);
+            Answer : constant CST.Release_Receipt := CST.Decode_Release_Receipt (Label, Word0);
             Who : constant String := "devmgr: hid offer " & Canonical_Path_Text (Item.Offer.Device_Path) &
                                      " (request" & Unsigned_64'Image (Item.Request) & ")";
             use type CST.Release_Kind;
          begin
             if Item.State /= Offer_Releasing then
-               return True;   --  ours, but stale
+               return;   --  ours, but stale
             end if;
             HID_Start_Outstanding := False;
             if Answer.Kind = CST.Released and then Item.Admitted then
@@ -6925,32 +7606,34 @@ procedure main is
                                else " withdrawn (" & CST.Image (Answer) & ")"));
             end if;
             HID_Offer_Store.Set_At (HID_Offers, K, Item);
-            return True;
+            return;
          end;
       end if;
-      if Completion.token <= HID_Start_Token_Base
-        or else Completion.token - HID_Start_Token_Base > Unsigned_64 (HID_Offer_Store.Length (HID_Offers))
+      if Token <= HID_Start_Token_Base
+        or else Token - HID_Start_Token_Base > Unsigned_64 (HID_Offer_Store.Length (HID_Offers))
       then
-         return False;
+         Drop_Sink;
+         return;
       end if;
       declare
-         K : constant Positive := Positive (Completion.token - HID_Start_Token_Base);
+         K : constant Positive := Positive (Token - HID_Start_Token_Base);
          Item : HID_Offer := HID_Offer_Store.Element_At (HID_Offers, K);
-         Answer : constant CST.Receipt := CST.Receipt_Of (Completion);
+         Answer : constant CST.Receipt := CST.Decode_Receipt (Label, Word0, Word1, Sink);
          Who : constant String := "devmgr: hid offer " & Canonical_Path_Text (Item.Offer.Device_Path) &
                                   " (request" & Unsigned_64'Image (Item.Request) & ")";
          B : DI.Binding;
          use type CST.Receipt_Kind;
       begin
-         if Item.State /= Offer_Starting or else Item.Token /= Completion.token then
+         if Item.State /= Offer_Starting or else Item.Token /= Token then
             if H.Valid (Answer.Sink) then
                declare
                   Ignore : constant IPC.Close_Result := IPC.Close (Answer.Sink);
+                  pragma Unreferenced (Ignore);
                begin
                   null;
                end;
             end if;
-            return True;   --  ours, but stale: nothing waits for it
+            return;   --  ours, but stale: nothing waits for it
          end if;
          Devmgr_Bindings.Bind_ACPI (HID_Offer_Payload.Compatible_ID, B);
          declare
@@ -6970,15 +7653,20 @@ procedure main is
                if H.Valid (Answer.Sink) then
                   declare
                      Ignore : constant IPC.Close_Result := IPC.Close (Answer.Sink);
+                     pragma Unreferenced (Ignore);
                   begin
                      null;
                   end;
                end if;
-               if H.Valid (Procmgr_Endpoint) then
-                  CST.Submit_Release
-                    (CST.Using_Endpoint (Procmgr_Endpoint), Answer.Child,
-                     (if Item.Admitted then CuBit.Child_Specs.Run else CuBit.Child_Specs.Withdraw),
-                     HID_Release_Token_Base + Unsigned_64 (K), Sent);
+               if H.Valid (Procmgr_Endpoint) and then Pending_HID_Kind = 0 then
+                  Pending_HID_Kind := CuBit.Child_Specs.Action_Release;
+                  Pending_HID_Word1 := To_Word (Answer.Child);
+                  Pending_HID_Word2 := CuBit.Child_Specs.Release_Decision'Enum_Rep
+                    (if Item.Admitted then CuBit.Child_Specs.Run else CuBit.Child_Specs.Withdraw);
+                  Pending_HID_Token := HID_Release_Token_Base + Unsigned_64 (K);
+                  Pending_HID_Taken := False;
+                  Ring_Procmgr_Actions;
+                  Sent := True;
                end if;
                if Sent then
                   Item.State := Offer_Releasing;
@@ -6999,7 +7687,6 @@ procedure main is
          HID_Early_Reporter := No_Process;
          HID_Early_Ready := False;
          HID_Offer_Store.Set_At (HID_Offers, K, Item);
-         return True;
       end;
    end HID_Start_Receipt;
 
@@ -7122,6 +7809,9 @@ procedure main is
    from         : Process_ID;
 
 begin
+   --  A request may bring handles (IPC revision 2, S2): they arrive at
+   --  the meeting, within what the receive takes (Take_Offered names them).
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: this process's debug text goes into its logstore ring, never
    --  the kernel console. It starts before logstore: the lines wait in the
    --  route's queue until logstore is known (Warnings binds it), and the
@@ -7138,6 +7828,8 @@ begin
       return;
    end if;
    Root := Devmgr_Authority.Roots;
+   HC.Use_Self_Process (Root.Self_Process);
+   CuBit.Handles.IPC.Use_Own_Endpoint (Root.Self_Recv);
    declare
       Report : Ledgers.Capacity_Report;
    begin
@@ -7224,7 +7916,7 @@ begin
    --  A writable live image is served by a separate Block.Device.V1 driver.
    --  It starts before FS, so FS never calls a not-yet-running provider.
    if Cpio.findFile (cpioArchive, "live-rw.ext2") < cpioArchive.count then
-      ramdiskChild := spawnFromBootStorage ("ramdisk.drv", 5);
+      ramdiskChild := spawnFromBootStorage ("ramdisk.drv");
       ramdiskPID := PID_Of (ramdiskChild);
       if ramdiskPID /= No_Process then
          initrdPages := (initrdSize + 4095) / 4096;
@@ -7250,7 +7942,6 @@ begin
          end;
          DL.Set_Payload
            (ramdiskChild, LC.Encode (LC.Boot_Image_Configuration'(Boot_Image => initrdSize)));
-         assignCPU (ramdiskChild, "ramdisk.drv");
          Give_Logstore (ramdiskChild, Next_Log_Issuance);
          if not DL.Start (ramdiskChild) or else not waitReady (ramdiskPID) then
             ret := syscall (SYSCALL_EXIT);
@@ -7344,7 +8035,7 @@ begin
    -----------------------------------------------------------------------
    -- Phase 1: Spawn filesystem server (auto-assign PID)
    -----------------------------------------------------------------------
-   filesystemChild := spawnFromBootStorage ("filesystem.svc", 5);
+   filesystemChild := spawnFromBootStorage ("filesystem.svc");
    filesystemPID := PID_Of (filesystemChild);
    if filesystemPID = No_Process then
       debugPrint ("devmgr: filesystem.svc spawn failed" & LF);
@@ -7403,7 +8094,6 @@ begin
       else
          DL.Withhold (filesystemChild, "ramdisk");
       end if;
-      assignCPU (filesystemChild, "filesystem.svc");
       Give_Logstore (filesystemChild, DLI.Fixed (DLI.Filesystem));
       if DL.Start (filesystemChild) then
          debugPrint ("devmgr: filesystem server started" & LF);
@@ -7428,12 +8118,12 @@ begin
 
    --  ATA driver, for a present primary channel it declares.
    if ataPrimaryPresent and then Platform_Bound ("ata.drv", CCL.Resource_Sections.ATA_Primary) then
-      ataChild := spawnFromBootStorage ("ata.drv", 5);
+      ataChild := spawnFromBootStorage ("ata.drv");
    end if;
    ataPID := PID_Of (ataChild);
    if ataPID /= No_Process then
       setupAta;
-      assignCPU (ataChild, "ata.drv");
+      steerInterrupts (ataChild, "ata.drv");
       Give_Logstore (ataChild, Next_Log_Issuance);
       if DL.Start (ataChild) then
          debugPrint ("devmgr: ATA driver started" & LF);
@@ -7466,13 +8156,13 @@ begin
                child : DL.Child;
                PID : Process_ID;
             begin
-               child := spawnFromBootStorage ("nvme.drv", 5);
+               child := spawnFromBootStorage ("nvme.drv");
                instances (I).Child := child;
                instances (I).PID := PID_Of (child);
                PID := instances (I).PID;
                if PID /= No_Process then
-                  --  Placed first: its completion vectors go to the CPU it runs on.
-                  assignCPU (child, "nvme.drv");
+                  --  Chosen first: its completion vectors are steered to that CPU.
+                  steerInterrupts (child, "nvme.drv");
                   setupNvme (I);
                   if Role_Taken then
                      DL.Withhold (child, "registration");
@@ -7535,12 +8225,12 @@ begin
    -- Phase 2b: Spawn PS/2 keyboard + mouse driver
    -----------------------------------------------------------------------
    if ps2Present and then Platform_Bound ("ps2.drv", CCL.Resource_Sections.PS2_Controller) then
-      ps2Child := spawnFromBootStorage ("ps2.drv", 5);
+      ps2Child := spawnFromBootStorage ("ps2.drv");
    end if;
    ps2PID := PID_Of (ps2Child);
    if ps2PID /= No_Process then
       setupPS2;
-      assignCPU (ps2Child, "ps2.drv");
+      steerInterrupts (ps2Child, "ps2.drv");
       Give_Logstore (ps2Child, DLI.Fixed (DLI.PS2));
       if DL.Start (ps2Child) then
          debugPrint ("devmgr: PS/2 driver started" & LF);
@@ -7556,11 +8246,11 @@ begin
    -- Phase 2b': Spawn the virtio-input driver for a virtio tablet.
    -----------------------------------------------------------------------
    if inputDev.found then
-      virtioInputChild := spawnFromBootStorage ("virtio-input.drv", 5);
+      virtioInputChild := spawnFromBootStorage ("virtio-input.drv");
       virtioInputPID := PID_Of (virtioInputChild);
       if virtioInputPID /= No_Process then
-         --  Placed first: its vector goes to the CPU it runs on.
-         assignCPU (virtioInputChild, "virtio-input.drv");
+         --  Chosen first: its vector is steered to that CPU.
+         steerInterrupts (virtioInputChild, "virtio-input.drv");
          setupVirtioInput;
          Give_Logstore (virtioInputChild, Next_Log_Issuance);
       end if;
@@ -7608,7 +8298,7 @@ begin
    -----------------------------------------------------------------------
    for I in 1 .. inventoryCount loop
       if Bound_To (I, "xhci.drv") then
-         instances (I).Child := spawnFromBootStorage ("xhci.drv", 5);
+         instances (I).Child := spawnFromBootStorage ("xhci.drv");
          instances (I).PID := PID_Of (instances (I).Child);
          if instances (I).PID /= No_Process then
             setupXHCI (I);
@@ -7619,10 +8309,9 @@ begin
    -----------------------------------------------------------------------
    -- Phase 2d: Spawn config store service
    -----------------------------------------------------------------------
-   configChild := spawnFromBootStorage ("config.svc", 5);
+   configChild := spawnFromBootStorage ("config.svc");
    configPID := PID_Of (configChild);
    if configPID /= No_Process then
-      assignCPU (configChild, "config.svc");
       Give_Logstore (configChild, DLI.Fixed (DLI.Config));
       if DL.Start (configChild) then
          debugPrint ("devmgr: config server started" & LF);
@@ -7658,7 +8347,6 @@ begin
             cfgRawAddr : Unsigned_64;
             cfgAligned : Unsigned_64;
             cfgBufAddr : System.Address;
-            Config_Grant : CuBit.Memory_Grants.Grant_Reference;
             cfgOk      : Boolean;
             cfgMsg     : Message;
          begin
@@ -7703,15 +8391,11 @@ begin
                   end if;
                end loop;
 
-               --  Allocate 3 pages for a 2-page aligned payload buffer.
-               cfgRawAddr := syscall (SYSCALL_SBRK, 3 * 4096);
-               if cfgRawAddr /= Unsigned_64'Last then
-                  cfgAligned := (cfgRawAddr + 4095) and
-                    not Unsigned_64 (4095);
-                  cfgBufAddr := To_Address (Integer_Address (cfgAligned));
-
-                  CuBit.Memory_Grants.Create_Via_Capability
-                    (Config_Endpoint, cfgBufAddr, 2, True, Config_Grant, cfgOk);
+               --  Allocate a 2-page CAP_MEMORY buffer to seed config.
+               declare
+                  Seed_Buf : CuBit.Memory_Loans.Buffer;
+               begin
+                  CuBit.Memory_Loans.Create_Mapped (2, Seed_Buf, cfgOk);
 
                   if cfgOk then
                      --  Only checked, owned entries reach the IPC adapter.
@@ -7720,7 +8404,7 @@ begin
                            Key_Length : constant Natural := Item.Key.Length;
                            Value_Length : constant Natural := Item.Value.Length;
                            Buffer : String (1 .. Key_Length + Value_Length)
-                             with Import, Address => cfgBufAddr;
+                             with Import, Address => Seed_Buf.Base;
                         begin
                            Buffer (1 .. Key_Length) := Item.Key.Data (1 .. Key_Length);
                            Buffer (Key_Length + 1 .. Buffer'Last) :=
@@ -7729,11 +8413,12 @@ begin
                              (tag => (label => OP_CONFIG_SET, length => 4,
                                       protocol => 0, ipc => <>, reserved => 0),
                               authorityTag => 0,
-                              words => [0 => Config_Grant.slot,
-                                        1 => Config_Grant.generation,
+                              words => [0 => 0,
+                                        1 => 0,
                                         2 => Unsigned_64 (Key_Length),
                                         3 => Unsigned_64 (Value_Length)]);
-                           cfgMsg.tag := capCall (Config_Endpoint, cfgMsg, CuBit.Messages.Wait_Forever);
+                           cfgMsg.tag := CuBit.Memory_Loans.Call_Lending
+                             (Config_Endpoint, cfgMsg, Seed_Buf, Writable => False);
                            if cfgMsg.tag.label /= CONFIG_REPLY_OK then
                               debugPrint ("devmgr: config seed failed; boot denied" & LF);
                               ret := syscall (SYSCALL_EXIT);
@@ -7753,19 +8438,31 @@ begin
                         Valid : Boolean;
                         Key : constant String := "clock.boot-sample";
                      begin
-                        Boot_RTC.Read (Root.IO_Ports_Root, UTC, Mono, Valid);
+                        Boot_RTC.Read (Root.IO_Ports_Root, UTC, Mono, Valid, CMOS_History);
+                        if CMOS_History.Selector_Completed and then CMOS_History.Legacy_Validated then
+                           declare
+                              Result : Devmgr_Port_Claims.CMOS_Handover_Result;
+                              use type Devmgr_Port_Claims.CMOS_Handover_Result;
+                           begin
+                              Ledgers.Handover_CMOS (Port_Claims, Extended => False, Intel_Aliases => False, Result => Result);
+                              CMOS_Claimed := Result in Devmgr_Port_Claims.Transferred | Devmgr_Port_Claims.Already_Held;
+                              debugPrint ("devmgr: cmos ledger handover " & Result'Image &
+                                " nmi-disabled=" & CMOS_History.NMI_Disabled'Image & LF);
+                           end;
+                        end if;
                         declare
                            Value : constant String :=
                              (if Valid then UTC'Image & Mono'Image else "unavailable");
                            Buffer : String (1 .. Key'Length + Value'Length)
-                             with Import, Address => cfgBufAddr;
+                             with Import, Address => Seed_Buf.Base;
                         begin
                            Buffer := Key & Value;
                            cfgMsg :=
                              (tag => (label => OP_CONFIG_SET, length => 4,
                                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                              words => [Config_Grant.slot, Config_Grant.generation, Key'Length, Value'Length]);
-                           cfgMsg.tag := capCall (Config_Endpoint, cfgMsg, CuBit.Messages.Wait_Forever);
+                              words => [0, 0, Key'Length, Value'Length]);
+                           cfgMsg.tag := CuBit.Memory_Loans.Call_Lending
+                             (Config_Endpoint, cfgMsg, Seed_Buf, Writable => False);
                            if cfgMsg.tag.label /= CONFIG_REPLY_OK then
                               debugPrint ("devmgr: clock seed rejected; boot denied" & LF);
                               ret := syscall (SYSCALL_EXIT);
@@ -7774,17 +8471,13 @@ begin
                            debugPrint ("devmgr: RTC seed " & Value & LF);
                         end;
                      end;
-                     CuBit.Memory_Grants.Revoke (Config_Grant, cfgOk);
+                     CuBit.Memory_Loans.Close (Seed_Buf);
                   else
                      debugPrint ("devmgr: config seed grant failed; boot denied" & LF);
                      ret := syscall (SYSCALL_EXIT);
                      return;
                   end if;
-               else
-                  debugPrint ("devmgr: config seed allocation failed; boot denied" & LF);
-                  ret := syscall (SYSCALL_EXIT);
-                  return;
-               end if;
+               end;
             else
                debugPrint (
                  "devmgr: system.ccl not found in CPIO; boot denied" & LF);
@@ -7801,12 +8494,12 @@ begin
    --  Only for a device PCI discovery found: with nothing to give its
    --  required "registers", a launch would only be refused.
    if gpuDev.found then
-      virtioGpuChild := spawnFromBootStorage ("virtio-gpu.drv", 5);
+      virtioGpuChild := spawnFromBootStorage ("virtio-gpu.drv");
    end if;
    virtioGpuPID := PID_Of (virtioGpuChild);
    if virtioGpuPID /= No_Process then
-      --  Placed first: its vector goes to the CPU it runs on.
-      assignCPU (virtioGpuChild, "virtio-gpu.drv");
+      --  Chosen first: its vector is steered to that CPU.
+      steerInterrupts (virtioGpuChild, "virtio-gpu.drv");
       setupVirtioGpu;
       Give_Logstore (virtioGpuChild, DLI.Fixed (DLI.Virtio_GPU));
       if DL.Start (virtioGpuChild) then
@@ -7828,10 +8521,9 @@ begin
 
    --  Netstack service. Drivers attach to it whenever they come up
    --  (docs/net-link.md); it holds no endpoint to any of them.
-   netstackChild := spawnFromBootStorage ("netstack.svc", 5);
+   netstackChild := spawnFromBootStorage ("netstack.svc");
    netstackPID := PID_Of (netstackChild);
    if netstackPID /= No_Process then
-      assignCPU (netstackChild, "netstack.svc");
       Give_Logstore (netstackChild, DLI.Fixed (DLI.Netstack));
       if DL.Start (netstackChild) then
          debugPrint ("devmgr: netstack started" & LF);
@@ -7852,13 +8544,13 @@ begin
             virtioNetChild : DL.Child;
             virtioNetPID : Process_ID;
          begin
-            virtioNetChild := spawnFromBootStorage ("virtio-net.drv", 5);
+            virtioNetChild := spawnFromBootStorage ("virtio-net.drv");
             virtioNetPID := PID_Of (virtioNetChild);
             instances (I).Child := virtioNetChild;
             instances (I).PID := virtioNetPID;
             if virtioNetPID /= No_Process then
-               --  Placed first: its vector goes to the CPU it runs on.
-               assignCPU (virtioNetChild, "virtio-net.drv");
+               --  Chosen first: its vector is steered to that CPU.
+               steerInterrupts (virtioNetChild, "virtio-net.drv");
                setupVirtioNet (I);
 
                --  The driver reaches netstack through an endpoint badged as
@@ -7919,7 +8611,7 @@ begin
    -----------------------------------------------------------------------
    -- Phase 3b: Spawn network manager service
    -----------------------------------------------------------------------
-   netmgrChild := spawnFromBootStorage ("netmgr.svc", 5);
+   netmgrChild := spawnFromBootStorage ("netmgr.svc");
    netmgrPID := PID_Of (netmgrChild);
    if netmgrPID /= No_Process then
       --  Its endpoint to netstack (configuration and raw UDP), badged as
@@ -7935,7 +8627,6 @@ begin
       --  Its declared Config scope (net., read only).
       sendDeclaredConfigScopes (netmgrChild, "netmgr.svc");
 
-      assignCPU (netmgrChild, "netmgr.svc");
       Give_Logstore (netmgrChild, Netmgr_Log_Issuance);
       if DL.Start (netmgrChild) then
          debugPrint ("devmgr: netmgr started" & LF);
@@ -7956,11 +8647,10 @@ begin
    -- drivers (generic launch, later) attach to it; the console calls it.
    -- Its Config scope is the Secret family wifi.secret. (passphrases).
    -----------------------------------------------------------------------
-   wifiChild := spawnFromBootStorage ("wifi.svc", 5);
+   wifiChild := spawnFromBootStorage ("wifi.svc");
    wifiPID := PID_Of (wifiChild);
    if wifiPID /= No_Process then
       sendDeclaredConfigScopes (wifiChild, "wifi.svc");
-      assignCPU (wifiChild, "wifi.svc");
       Give_Logstore (wifiChild, Wifi_Log_Issuance);
       if DL.Start (wifiChild) then
          debugPrint ("devmgr: wifi started" & LF);
@@ -8028,7 +8718,7 @@ begin
          if Plan.Status = Intel_GPU_Resources.Admitted and then
            Power = Intel_GPU_PCI_Power.D0
          then
-            Intel_Child := spawnFromBootStorage ("intel-gpu.drv", 4);
+            Intel_Child := spawnFromBootStorage ("intel-gpu.drv");
             if Intel_Child /= DL.No_Child then
                Child := DL.PID (Intel_Child);
                Intel_Inspection_PID := Child;
@@ -8044,6 +8734,8 @@ begin
                --  driver recognizes configuration and admission by it.
                Intel_Broker := HC.Derive
                  (H.Badged (Intel_Mailbox, H.Read_Write, Intel_GPU_Boot.Broker_Tag));
+               --  Its firmware may be on USB storage (the live images' @cd:0).
+               Await_XHCI_Bring_Ups;
                Grant_Intel_Firmware (Intel_Child);
                --  The display executor registers as the GPU service so
                --  display.svc's (request-service gpu) reaches it, unless
@@ -8067,7 +8759,7 @@ begin
                -- Optional boot diagnostic, created suspended. It reaches the
                -- driver and devmgr only through endpoints badged with the
                -- viewer tag; the desktop endpoint comes later by request.
-               GPU_Viewer_Child := spawnFromBootStorage ("gpu-viewer.app", 5);
+               GPU_Viewer_Child := spawnFromBootStorage ("gpu-viewer.app");
                if GPU_Viewer_Child /= DL.No_Child then
                   GPU_Viewer_PID := DL.PID (GPU_Viewer_Child);
                   DL.Give (GPU_Viewer_Child, "gpu-probe",
@@ -8105,7 +8797,7 @@ begin
                   Enable_MSI => False);
                Intel_Config_Frozen := True;
                if DL.Start (Intel_Child) then
-                  Submitted := capSubmit (Intel_Broker, Request, NO_COMPLETION_TOKEN);
+                  Submitted := IPC."=" (IPC.Send_One_Way (Intel_Broker, Request, Deadline_After (5_000)), IPC.Taken);
                else
                   Submitted := False;
                   Intel_Inspection_PID := No_Process;
@@ -8134,7 +8826,7 @@ begin
    end if;
 
    --  Mixer service
-   mixerChild := spawnFromBootStorage ("mixer.svc", 5);
+   mixerChild := spawnFromBootStorage ("mixer.svc");
    mixerPID := PID_Of (mixerChild);
    if mixerPID /= No_Process then
       --  hda.drv reaches the mixer through the mixer's role.
@@ -8152,11 +8844,15 @@ begin
             declare
                Name : constant String := Instance_Text (I, "hda.drv");
             begin
-               instances (I).Child := spawnFromBootStorage ("hda.drv", 5);
+               instances (I).Child := spawnFromBootStorage ("hda.drv");
                instances (I).PID := PID_Of (instances (I).Child);
                if instances (I).PID /= No_Process then
-                  --  Placed first: its vector goes to the CPU it runs on.
-                  assignCPU (instances (I).Child, "hda.drv");
+                  --  Chosen first: its vector is steered to that CPU.
+                  steerInterrupts (instances (I).Child, "hda.drv");
+                  --  Each period interrupt is taken in real time.
+                  if not Give_Declared_Scheduling (instances (I).Child) then
+                     Warnings.Warn ("devmgr: " & Name & " declares no real-time reservation");
+                  end if;
                   setupHDA (I);
                   if Mixer_Output /= 0 then
                      DL.Withhold (instances (I).Child, "registration");
@@ -8195,11 +8891,10 @@ begin
    end;
 
    if mixerPID /= No_Process then
-      --  mixer.svc may reserve real-time CPU for one audio period: 1.5 ms
-      --  of every 5 ms (docs/scheduler.md, "Soft real time").
-      DL.Give (mixerChild, "scheduling",
-        H.Narrowed (Root.Scheduling_Root, MIXER_REALTIME_BUDGET_US, MIXER_REALTIME_PERIOD_US));
-      assignCPU (mixerChild, "mixer.svc");
+      --  mixer.svc may reserve real-time CPU for one audio period.
+      if not Give_Declared_Scheduling (mixerChild) then
+         Warnings.Warn ("devmgr: mixer.svc declares no real-time reservation");
+      end if;
       Give_Logstore (mixerChild, DLI.Fixed (DLI.Mixer));
       if DL.Start (mixerChild) then
          debugPrint ("devmgr: mixer started" & LF);
@@ -8225,7 +8920,9 @@ begin
    -- Phase 5: Spawn procmgr
    -- Disk drivers already waited in Phase 2, no duplicate wait needed.
    -----------------------------------------------------------------------
-   procmgrChild := spawnFromBootStorage ("procmgr.svc", 5);
+   --  procmgr's programs may be on USB storage (the live images' @cd:0).
+   Await_XHCI_Bring_Ups;
+   procmgrChild := spawnFromBootStorage ("procmgr.svc");
    procmgrPID := PID_Of (procmgrChild);
    if procmgrPID /= No_Process then
       --  procmgr's handles (Launch_Configuration.Process_Manager_Handles),
@@ -8242,6 +8939,7 @@ begin
          Handles : constant LC.Process_Manager_Handles :=
            (Self           => HC.Table_Word (DL.Child_Self (C)),
             Self_Process   => HC.Table_Word (DL.Child_Self_Process (C)),
+            Self_Recv      => HC.Table_Word (DL.Child_Self_Recv (C)),
             Self_Grantable => DL.Place (C, H.Copy (DL.Mailbox (C), Read_Write_Grant)),
             Process_Root   => DL.Place (C, H.Copy (Root.Process_Root,
                                 (Read | Write | Execute | Grant => True, others => False))),
@@ -8309,7 +9007,16 @@ begin
             --  approves a declared request. devmgr never calls it.
             VM_Create =>
               DL.Place (C, H.Copy (Root.VM_Create_Root,
-                                   (Write | Grant => True, others => False))));
+                                   (Write | Grant => True, others => False))),
+            --  Real-time CPU for programs (SCHED-001, app audio threads):
+            --  devmgr's root narrowed to the most one program's reservation
+            --  may take, with Grant. procmgr installs a narrower copy where
+            --  a manifest declares a (request-scheduling ...) within it;
+            --  the kernel's admission still bounds the system total.
+            Scheduling =>
+              DL.Place (C, H.Narrowed (Root.Scheduling_Root, (Grant => True, others => False),
+                                       Budget => Program_Realtime_Budget_Us,
+                                       Period => Program_Realtime_Period_Us)));
       begin
          if not LC.Process_Handles_Well_Formed (Handles) then
             debugPrint ("devmgr: procmgr handles incomplete; boot denied" & LF);
@@ -8326,12 +9033,13 @@ begin
    if procmgrPID /= No_Process then
       sendWildcardACL (procmgrPID);
       sendWildcardACLConfig (procmgrPID);
-      assignCPU (procmgrChild, "procmgr.svc");
       if DL.Start (procmgrChild) then
          debugPrint ("devmgr: procmgr started" & LF);
+         CMOS_Bootstrap_Open := True;
          if not waitReady (procmgrPID) then
             procmgrPID := No_Process;
          end if;
+         CMOS_Bootstrap_Open := False;
       else
          procmgrPID := No_Process;
       end if;
@@ -8342,6 +9050,7 @@ begin
       DL.Abandon (GPU_Viewer_Child);
       GPU_Viewer_Ready := False;
    end if;
+   Report_GPU;
    debugPrint ("devmgr: startup complete, entering service loop" & LF);
 
    loop
@@ -8372,16 +9081,11 @@ begin
          --  the offer's request.
          Launch_Pending_HID;
       end if;
-      if Poll_Completion (Launch_Receipt'Address) = 1 and then not HID_Start_Receipt (Launch_Receipt) then
-         GPU_Launch.Complete
-           (GPU_Launches, Launch_Receipt, Launch_Now, Receipt_Consumed);
-         if not Receipt_Consumed then
-            -- This is currently devmgr's only completion-token owner;
-            -- hardware bootstrap submits with NO_COMPLETION_TOKEN.
-            debugPrint ("devmgr: unexpected async completion" & LF);
-         end if;
-      end if;
       GPU_Launch.Step (GPU_Launches, Launch_Now);
+      if GPU_Launch.Has_Pending_Command (GPU_Launches) then
+         Ring_Intel_Control;
+      end if;
+      Pump_USB_Disks (Launch_Now);
       Intel_Allocation_Growth.Step (Intel_Allocations);
       declare
          Windows_Changed : Boolean;
@@ -8397,13 +9101,15 @@ begin
            not Intel_Allocation_Growth.Pending (Intel_Allocations) and then Host_Bridge.Arm then
             Launch_Activity := Wait_For_Activity_Until
               (Unsigned_64'Min
+                 (Devmgr_USB_Disks.Next_Wake (USB_Disks),
+                  Unsigned_64'Min
                  ((if Devmgr_Driver_Stops.Wake_At = 0 then Unsigned_64'Last
                    else Devmgr_Driver_Stops.Wake_At),
                   (if Warnings.Pending and then
                       Launch_Now <= Unsigned_64'Last - Warnings.Pump_Interval_Ms
                    then Unsigned_64'Min (GPU_Launch.Next_Deadline (GPU_Launches),
                                          Launch_Now + Warnings.Pump_Interval_Ms)
-                   else GPU_Launch.Next_Deadline (GPU_Launches))));
+                   else GPU_Launch.Next_Deadline (GPU_Launches)))));
             if Launch_Activity = Unavailable then
                -- Exceptional kernel failure, not periodic broker polling.
                ret := CuBit.Waits.Sleep_For (1);
@@ -8411,10 +9117,238 @@ begin
          end if;
       elsif Generic_Report (from, msg) then
          null;
+      elsif XHCI_Report (from, msg) then
+         null;
       elsif ACPI_Report (from, msg) then
          null;
       elsif HID_Report (from, msg) then
          null;
+      elsif msg.tag.label = CuBit.Child_Specs.Watch_Actions_Operation
+        and then procmgrPID /= No_Process and then from = procmgrPID
+        and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
+      then
+         declare
+            package N renames CuBit.Handles.Notifications;
+            Taken : constant IPC.Received_Handles := IPC.Take_Offered (from, 1);
+            Accepted : IPC.Accepted_Waker;
+            Ignore_Close : Boolean;
+            Ignore_C : IPC.Close_Result;
+            pragma Unreferenced (Ignore_Close, Ignore_C);
+         begin
+            if Taken.Count = 1 then
+               Accepted := IPC.Accept_Waker (IPC.Carried_At (Taken, 1));
+               if Accepted.OK then
+                  if N.Valid (Procmgr_Action_Waker) then
+                     Ignore_Close := N.Close (Procmgr_Action_Waker);
+                  end if;
+                  Procmgr_Action_Waker := Accepted.Value;
+                  ret := reply (from, (tag => (label => REPLY_OK, length => 0,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0, words => [others => 0]));
+                  if Pending_HID_Kind /= 0 and then not Pending_HID_Taken then
+                     Ring_Procmgr_Actions;
+                  end if;
+               else
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, 1));
+                  ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0, words => [others => 0]));
+               end if;
+            else
+               for J in 1 .. Taken.Count loop
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, J));
+               end loop;
+               ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
+      elsif msg.tag.label = CuBit.Child_Specs.Take_Action_Operation
+        and then procmgrPID /= No_Process and then from = procmgrPID
+        and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
+      then
+         if Pending_HID_Kind /= 0 and then not Pending_HID_Taken then
+            Pending_HID_Taken := True;
+            declare
+               Rep : constant Message :=
+                 (tag => (label => REPLY_OK, length => 4,
+                          protocol => 0, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [Pending_HID_Kind, Pending_HID_Word1,
+                            Pending_HID_Word2, Pending_HID_Token]);
+               Saved : IPC.Saved_Reply;
+            begin
+               if Pending_HID_Kind = CuBit.Child_Specs.Action_Start
+                 and then CuBit.Handles.Memory_Objects.Valid (CuBit.Child_Starts.Request_Memory)
+               then
+                  Saved := IPC.Save_Reply;
+                  if Saved.Saved then
+                     declare
+                        Rep_Res : constant IPC.Reply_Result := IPC.Reply_Saved_With
+                          (Saved.Handle, Rep,
+                           [1 => IPC.Copied
+                             (CuBit.Handles.Memory_Objects.Copy
+                                (CuBit.Child_Starts.Request_Memory, H.Read_Only))]);
+                        pragma Unreferenced (Rep_Res);
+                     begin
+                        null;
+                     end;
+                  else
+                     ret := reply (from, Rep);
+                  end if;
+               else
+                  ret := reply (from, Rep);
+               end if;
+            end;
+         else
+            ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                         protocol => 0, ipc => <>, reserved => 0),
+                                 authorityTag => 0, words => [others => 0]));
+         end if;
+      elsif msg.tag.label = CuBit.Child_Specs.Action_Receipt_Operation
+        and then procmgrPID /= No_Process and then from = procmgrPID
+        and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
+      then
+         declare
+            Taken : constant IPC.Received_Handles := IPC.Take_Offered (from, 1);
+            Sink : H.Endpoint := H.No_Endpoint;
+            Ignore_C : IPC.Close_Result;
+            pragma Unreferenced (Ignore_C);
+         begin
+            if Taken.Count = 1 then
+               declare
+                  Accepted : constant IPC.Accepted_Endpoint :=
+                    IPC.Accept_Endpoint (IPC.Carried_At (Taken, 1));
+               begin
+                  if Accepted.OK then
+                     Sink := Accepted.Value;
+                  else
+                     Ignore_C := IPC.Close (IPC.Carried_At (Taken, 1));
+                  end if;
+               end;
+            else
+               for J in 1 .. Taken.Count loop
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, J));
+               end loop;
+            end if;
+            Pending_HID_Kind := 0;
+            Pending_HID_Taken := False;
+            HID_Start_Receipt
+              (Token => msg.words (0),
+               Label => Unsigned_32 (msg.words (1) and 16#FFFF_FFFF#),
+               Word0 => msg.words (2),
+               Word1 => msg.words (3),
+               Sink  => Sink);
+            ret := reply (from, (tag => (label => REPLY_OK, length => 0,
+                                         protocol => 0, ipc => <>, reserved => 0),
+                                 authorityTag => 0, words => [others => 0]));
+         end;
+      elsif msg.tag.label = Intel_GPU_Broker_Request.Watch_Control_Label
+        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
+        and then msg.authorityTag = Intel_Ready_Tag
+      then
+         declare
+            package N renames CuBit.Handles.Notifications;
+            Taken : constant IPC.Received_Handles := IPC.Take_Offered (from, 1);
+            Accepted : IPC.Accepted_Waker;
+            Ignore_Close : Boolean;
+            Ignore_C : IPC.Close_Result;
+            pragma Unreferenced (Ignore_Close, Ignore_C);
+         begin
+            if Taken.Count = 1 then
+               Accepted := IPC.Accept_Waker (IPC.Carried_At (Taken, 1));
+               if Accepted.OK then
+                  if N.Valid (Intel_Control_Waker) then
+                     Ignore_Close := N.Close (Intel_Control_Waker);
+                  end if;
+                  Intel_Control_Waker := Accepted.Value;
+                  ret := reply (from, (tag => (label => REPLY_OK, length => 0,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0, words => [others => 0]));
+                  if GPU_Launch.Has_Pending_Command (GPU_Launches) then
+                     Ring_Intel_Control;
+                  end if;
+               else
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, 1));
+                  ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0, words => [others => 0]));
+               end if;
+            else
+               for J in 1 .. Taken.Count loop
+                  Ignore_C := IPC.Close (IPC.Carried_At (Taken, J));
+               end loop;
+               ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
+      elsif msg.tag.label = Intel_GPU_Broker_Request.Take_Control_Label
+        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
+        and then msg.authorityTag = Intel_Ready_Tag
+      then
+         declare
+            Cmd_Token : Unsigned_64 := 0;
+            Cmd_Words : Intel_Render_Admission.Words := [others => 0];
+            Found : Boolean := False;
+            Slot : Protocol_Flags := 0;
+         begin
+            for Attempt in Natural range 0 .. Natural (Intel_Control_Slot_Count) - 1 loop
+               declare
+                  Candidate : constant Protocol_Flags :=
+                    Protocol_Flags (((Natural (Intel_Control_Cursor) - 1 + Attempt)
+                      mod Natural (Intel_Control_Slot_Count)) + 1);
+               begin
+                  if Intel_Control_Tokens (Candidate) = 0 then
+                     Slot := Candidate;
+                     Intel_Control_Cursor :=
+                       Protocol_Flags ((Natural (Candidate) mod Natural (Intel_Control_Slot_Count)) + 1);
+                     exit;
+                  end if;
+               end;
+            end loop;
+            if Slot /= 0 then
+               GPU_Launch.Take_Command (GPU_Launches, Cmd_Token, Cmd_Words, Found);
+            end if;
+            if Found and then Slot /= 0 then
+               Intel_Control_Tokens (Slot) := Cmd_Token;
+               ret := reply (from,
+                 (tag => (label => Intel_GPU_Broker_Request.Control_Label, length => 4,
+                          protocol => Slot, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [Cmd_Words (0), Cmd_Words (1), Cmd_Words (2), Cmd_Words (3)]));
+            else
+               ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
+      elsif msg.tag.label = Intel_GPU_Broker_Request.Answer_Control_Label
+        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
+        and then msg.authorityTag = Intel_Ready_Tag
+      then
+         declare
+            Slot : constant Protocol_Flags := msg.tag.protocol;
+            Tok : Unsigned_64 := 0;
+            Consumed : Boolean := False;
+         begin
+            if Slot in Intel_Control_Tokens'Range and then Intel_Control_Tokens (Slot) /= 0 then
+               Tok := Intel_Control_Tokens (Slot);
+               Intel_Control_Tokens (Slot) := 0;
+               GPU_Launch.Complete
+                 (GPU_Launches, Tok, To_Word (from), True,
+                  [msg.words (0), msg.words (1), msg.words (2), msg.words (3)],
+                  CuBit.Monotonic.Milliseconds, Consumed);
+               pragma Unreferenced (Consumed);
+               ret := reply (from, (tag => (label => REPLY_OK, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            else
+               ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
+                                            protocol => 0, ipc => <>, reserved => 0),
+                                    authorityTag => 0, words => [others => 0]));
+            end if;
+         end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Label then
          declare
             ID : GPU_Launch.Ticket;
@@ -8606,7 +9540,7 @@ begin
             Offered : IPC.Accepted_Endpoint;
          begin
             if Role in DRIVER_LOGSTORE | DRIVER_DESKTOP and then IPC.Offers (msg) then
-               Taken := IPC.Accept_Offered (from);
+               Taken := IPC.Carried_At (IPC.Take_Offered (from, 1), 1);
                Offered := IPC.Accept_Endpoint (Taken);
                if Offered.OK then
                   if Role = DRIVER_LOGSTORE then
@@ -8654,7 +9588,7 @@ begin
             if not Is_Open then
                Answer := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Not_Admitted);
             end if;
-            ret := reply (from, Answer);
+            ret := CuBit.Channels.Reply_Open (from, Answer);
          end;
       elsif msg.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
          declare
@@ -8704,7 +9638,8 @@ begin
                   declare
                      Result : constant IPC.Reply_Result := IPC.Reply_With
                        (from, CuBit.Channels.Introduction_Reply,
-                        H.Badged (Desktop_Endpoint, Read_Write_Grant, CuBit.Input.Source_Ring_Tag));
+                        [IPC.Copied (H.Badged (Desktop_Endpoint, Read_Write_Grant,
+                                               CuBit.Input.Source_Ring_Tag))]);
                   begin
                      Replied := Result.Outcome /= IPC.Refused;
                   end;
@@ -8734,7 +9669,7 @@ begin
                        (from, (tag => (label => GP.Desktop_Binding_Label, length => 4,
                                        protocol => 0, ipc => <>, reserved => 0),
                                authorityTag => 0, words => [0, 1, 0, 0]),
-                        H.Copy (Desktop_Endpoint, H.Read_Write));
+                        [IPC.Copied (H.Copy (Desktop_Endpoint, H.Read_Write))]);
                   begin
                      Replied := Result.Outcome /= IPC.Refused;
                      GPU_Viewer_Desktop_Bound := Result.Outcome = IPC.Transferred;
@@ -9313,6 +10248,26 @@ begin
               (tag => (label => 16#F001#, length => 0,
                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0])));
          end if;
+      elsif CuBit.Graphics_Report.Is_Report_Label (msg.tag.label) then
+         --  GPU-014: posts (sends: no reply), observers' reads, and
+         --  procmgr's Gone notices.
+         declare
+            Result : Devmgr_Graphics_Report.Answer;
+            Handled : Boolean;
+         begin
+            Devmgr_Graphics_Report.Handle
+              (graphicsReport, graphicsHalves, msg.tag.label, Natural (msg.tag.length),
+               Devmgr_Graphics_Report.Words (msg.words), msg.authorityTag,
+               Devmgr_Graphics_Report.Poster_Id (CuBit.Process_IDs.To_Word (from)),
+               procmgrPID /= No_Process and then from = procmgrPID, Result, Handled);
+            if Handled and then Result.Reply then
+               ret := Unsigned_64
+                 (reply (from,
+                   (tag => (label => Result.Label, length => Unsigned_8 (Result.Length),
+                            protocol => 0, ipc => <>, reserved => 0),
+                    authorityTag => 0, words => MessageWords (Result.Values))));
+            end if;
+         end;
       elsif msg.tag.label = CuBit.Devices.OP_INVENTORY_COUNT then
          ret := Unsigned_64
            (reply
@@ -9425,6 +10380,8 @@ begin
                       2 => (if F.Mode = Polled then 0 else Unsigned_64 (F.Vectors.Count)),
                       3 => delivered])));
          end;
+      elsif msg.tag.label = CuBit.Disk_Presence.Report_Label then
+         Take_Disk_Report (from, msg);
       elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_XHCI_STATS and then
             Instance_Of (from, "xhci.drv") /= 0 and then msg.tag.length >= 3
       then

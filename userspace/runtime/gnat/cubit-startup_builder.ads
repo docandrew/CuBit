@@ -56,10 +56,10 @@ package CuBit.Startup_Builder with Pure, SPARK_Mode is
    end record;
 
    --  Room for the self entries after the declared ones.
-   Self_Entries : constant := 2;
+   Self_Entries : constant := 3;
 
    --  Built carries Declared's limit and, in order, its names, kinds and
-   --  needs; every required one is Granted; then the two self entries.
+   --  needs; every required one is Granted; then the three self entries.
    function Follows (Declared, Built : Table) return Boolean is
      (Declared.Count <= Maximum_Entries - Self_Entries
       and then Built.Count = Declared.Count + Self_Entries
@@ -73,7 +73,9 @@ package CuBit.Startup_Builder with Pure, SPARK_Mode is
       and then Built.Entries (Declared.Count + 1).Label = To_Name (Self_Text)
       and then Built.Entries (Declared.Count + 1).Kind = Endpoint
       and then Built.Entries (Declared.Count + 2).Label = To_Name (Self_Process_Text)
-      and then Built.Entries (Declared.Count + 2).Kind = Process);
+      and then Built.Entries (Declared.Count + 2).Kind = Process
+      and then Built.Entries (Declared.Count + 3).Label = To_Name (Self_Recv_Text)
+      and then Built.Entries (Declared.Count + 3).Kind = Endpoint_Recv);
 
    generic
       type Context is limited private;
@@ -85,7 +87,7 @@ package CuBit.Startup_Builder with Pure, SPARK_Mode is
          Outcome : Mint_Outcome);
    procedure Build
      (Into : in out Context; Declared : Table;
-      Self_Handle, Self_Process_Handle : Unsigned_64;
+      Self_Handle, Self_Process_Handle, Self_Recv_Handle : Unsigned_64;
       Built : out Table; Result : out Build_Result)
    with Pre  => Valid_Table (Declared),
         Post => (if Result.Status = Ready

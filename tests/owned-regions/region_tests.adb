@@ -1,6 +1,6 @@
 --  ABI-002 owned regions: a hosted model of the kernel's run bookkeeping
 --  (kernel/src/process-owned_memory.adb: Commit, Decommit, Set_Access,
---  Release, Drop) built on the proved policy (Owned_Reservation_Policy:
+--  Discard, Release, Drop) built on the proved policy (Owned_Reservation_Policy:
 --  Within, Commit_Admitted, Overlaps, Adjoins, Split, Decode, Access_Of),
 --  checked after every operation against a page-bitmap oracle.
 --
@@ -27,7 +27,8 @@ with Interfaces; use Interfaces;
 with Owned_Reservation_Policy; use Owned_Reservation_Policy;
 with Ada.Text_IO;
 procedure Region_Tests is
-   Checks : Natural := 0;
+   --  More than Natural holds once Discard joined the operations.
+   Checks : Unsigned_64 := 0;
    procedure Check (Good : Boolean; What : String) is
    begin
       Checks := Checks + 1;
@@ -86,13 +87,16 @@ procedure Region_Tests is
       end loop;
    end Prepend;
 
-   --  The kernel's Inventory_Valid: Count nodes from First, descending.
-   function Inventory_Valid (W : World; R : Run_Record) return Boolean is
+   --  The kernel's Inventory_Valid: the Pages pages below the run's
+   --  highest Skip, nodes from First, descending (0, Count: the whole run).
+   function Inventory_Valid (W : World; R : Run_Record; Skip, Pages : Natural) return Boolean is
    begin
-      if R.Count = 0 or else R.First = 0 or else R.First + R.Count - 1 > W.Length then
+      if R.Count = 0 or else R.First = 0 or else R.First + R.Count - 1 > W.Length
+        or else Pages = 0 or else Skip > R.Count or else Pages > R.Count - Skip
+      then
          return False;
       end if;
-      for I in 0 .. R.Count - 1 loop
+      for I in Skip .. Skip + Pages - 1 loop
          if W.List (R.First + I) /= Page_Of (R.Base) + R.Count - 1 - I
            or else not W.Present (Page_Of (R.Base) + R.Count - 1 - I)
          then
@@ -119,7 +123,8 @@ procedure Region_Tests is
       Drop_At : constant Natural := Old.First + Cut.Upper;
       Drop_Page : constant Natural := Page_Of (Old.Base) + Cut.Lower;
    begin
-      Check (Cut.Lower + Cut.Dropped + Cut.Upper = Old.Count and then Inventory_Valid (W, Old),
+      Check (Cut.Lower + Cut.Dropped + Cut.Upper = Old.Count
+             and then Inventory_Valid (W, Old, Cut.Upper, Cut.Dropped),
              "drop of a valid run");
       for P in Drop_Page .. Drop_Page + Cut.Dropped - 1 loop
          W.Present (P) := False;
@@ -158,9 +163,9 @@ procedure Region_Tests is
    function Cuts (R : Run_Record; Address, Bytes : Unsigned_64) return Boolean is
      (R.Used and then R.Count > 0 and then Overlaps (R.Base, Page_Count (R.Count), Address, Bytes));
 
-   --  The kernel's Change_Range on one region, after Decode.
-   function Change (W : in out World; Address, Bytes : Unsigned_64;
-                    Operation : Range_Operation) return Boolean is
+   --  One locked step of the kernel's Change_Range on one region.
+   function Change_Step (W : in out World; Address, Bytes : Unsigned_64;
+                         Operation : Range_Operation) return Boolean is
    begin
       if not Within (Region_Base, Region_Bytes (W), Address, Bytes) then
          return False;
@@ -218,7 +223,9 @@ procedure Region_Tests is
             begin
                for R of W.Runs loop
                   if Cuts (R, Address, Bytes) then
-                     Check (Inventory_Valid (W, R), "access over a valid run");
+                     Check (Inventory_Valid (W, R, Cut_Of (R, Address, Bytes).Upper,
+                                             Cut_Of (R, Address, Bytes).Dropped),
+                            "access over a valid run");
                      Covered := Covered + Cut_Of (R, Address, Bytes).Dropped;
                   end if;
                end loop;
@@ -229,7 +236,91 @@ procedure Region_Tests is
                end loop;
                return True;
             end;
+         when Discard =>
+            --  MEM-007 (K12), as the kernel's Discard_Range: the range's
+            --  backed pages are decommitted, then each run of them with one
+            --  access is committed again (fresh frames) and given that
+            --  access back; unbacked pages stay unbacked.
+            declare
+               Saved : constant Access_Array := W.Modes;
+               Was : constant Bits := W.Present;
+               First_Page : constant Natural := Page_Of (Address);
+               Last_Page : constant Natural := First_Page + Natural (Bytes / Page_Bytes) - 1;
+               P, Q : Natural;
+            begin
+               if not Change_Step (W, Address, Bytes, Decommit) then
+                  return False;
+               end if;
+               P := First_Page;
+               while P <= Last_Page loop
+                  if Was (P) then
+                     Q := P;
+                     while Q < Last_Page and then Was (Q + 1) and then Saved (Q + 1) = Saved (P) loop
+                        Q := Q + 1;
+                     end loop;
+                     if not Change_Step (W, Region_Base + Unsigned_64 (P) * Page_Bytes,
+                                         Unsigned_64 (Q - P + 1) * Page_Bytes, Commit)
+                     then
+                        return False;
+                     end if;
+                     if Saved (P) /= Read_Write and then not Change_Step
+                       (W, Region_Base + Unsigned_64 (P) * Page_Bytes, Unsigned_64 (Q - P + 1) * Page_Bytes,
+                        (case Saved (P) is
+                           when Inaccessible => Make_Inaccessible,
+                           when Read_Only => Make_Read_Only,
+                           when Read_Write => Make_Read_Write))
+                     then
+                        return False;
+                     end if;
+                     P := Q + 1;
+                  else
+                     P := P + 1;
+                  end if;
+               end loop;
+               return True;
+            end;
       end case;
+   end Change_Step;
+
+   --  The kernel's Change_Range: a decommit or access change of more than
+   --  Step_Pages pages goes in steps, highest first, after a check of the
+   --  whole range (Range_Acceptable). The kernel's step is 512 pages; the
+   --  model's is small so that its regions take several steps.
+   Step_Pages : constant := 3;
+   function Change (W : in out World; Address, Bytes : Unsigned_64;
+                    Operation : Range_Operation) return Boolean is
+      Step_Bytes : constant Unsigned_64 := Step_Pages * Page_Bytes;
+      Top, Step_Base : Unsigned_64;
+      Covered : Natural := 0;
+   begin
+      --  A commit and a discard take their own steps (Change_Step).
+      if Operation in Commit | Discard or else Bytes <= Step_Bytes
+        or else Address > Unsigned_64'Last - Bytes
+        or else Address mod Page_Bytes /= 0 or else Bytes mod Page_Bytes /= 0
+      then
+         return Change_Step (W, Address, Bytes, Operation);
+      end if;
+      if not Within (Region_Base, Region_Bytes (W), Address, Bytes) then
+         return False;
+      end if;
+      if Operation /= Decommit then
+         for R of W.Runs loop
+            if Cuts (R, Address, Bytes) then
+               Covered := Covered + Cut_Of (R, Address, Bytes).Dropped;
+            end if;
+         end loop;
+         if Unsigned_64 (Covered) * Page_Bytes /= Bytes then return False; end if;
+      end if;
+      Top := Address + Bytes;
+      loop
+         Step_Base := (if Top - Address > Step_Bytes then Top - Step_Bytes else Address);
+         if not Change_Step (W, Step_Base, Top - Step_Base, Operation) then
+            return False;
+         end if;
+         exit when Step_Base = Address;
+         Top := Step_Base;
+      end loop;
+      return True;
    end Change;
 
    --  The oracle's answer, and its effect when the call succeeds.
@@ -262,6 +353,12 @@ procedure Region_Tests is
                if W.Backed (P) then W.Oracle_Freed := W.Oracle_Freed + 1; end if;
                W.Backed (P) := False;
             end loop;
+         when Discard =>
+            --  Backed pages stay backed, on fresh frames (the old ones
+            --  freed), with their access; unbacked ones stay unbacked.
+            for P in First .. Last loop
+               if W.Backed (P) then W.Oracle_Freed := W.Oracle_Freed + 1; end if;
+            end loop;
          when Make_Inaccessible | Make_Read_Only | Make_Read_Write =>
             if not All_Backed then return False; end if;
             for P in First .. Last loop
@@ -282,7 +379,7 @@ procedure Region_Tests is
       for R of W.Runs loop
          if R.Used then
             Check (R.Count > 0, What & ": no empty run");
-            Check (Inventory_Valid (W, R), What & ": run inventory");
+            Check (Inventory_Valid (W, R, 0, R.Count), What & ": run inventory");
             for P in Page_Of (R.Base) .. Page_Of (R.Base) + R.Count - 1 loop
                Check (not Covered (P), What & ": runs disjoint (no double mapping)");
                Covered (P) := True;
@@ -392,7 +489,7 @@ begin
          Valid : Boolean;
       begin
          Decode (Raw, Operation, Valid);
-         Check (Valid = (Raw <= 4), "decode accepts 0 .. 4 only");
+         Check (Valid = (Raw <= 5), "decode accepts 0 .. 5 only (Discard is 5, MEM-007)");
          if Valid then Check (Range_Operation'Pos (Operation) = Raw, "decode position"); end if;
       end;
    end loop;

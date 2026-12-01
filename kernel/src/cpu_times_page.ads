@@ -8,7 +8,7 @@
 --
 -- @description
 -- One frame, written only here, mapped read-only and non-executable into a
--- process only when its launcher grants it (SYSCALL_INSTALL_LAUNCH_ARGUMENTS
+-- process only when its launcher grants it (SYSCALL_RESUME_PROCESS
 -- arg4, System_Publications.Granted_Publication). Like the other
 -- publication frames it is the kernel's: not tracked, charged or freed with
 -- any process. Each CPU writes only its own record, from

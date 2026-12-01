@@ -1,18 +1,16 @@
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Filesystems; use CuBit.Filesystems;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Handles;
+with CuBit.Process_Calls;
 with Startup;
 
 procedure Main is
    --  The filesystem endpoint, scoped by the manifest's filesystem-scope.
    Filesystem : constant CuBit.Handles.Endpoint := Startup.Filesystem;
-   Page_Size : constant Unsigned_64 := 4096;
-   Raw, Address, Ignored : Unsigned_64;
-   Loan : CuBit.Memory_Grants.Grant_Reference;
+   Loan : CuBit.Memory_Loans.Buffer;
    OK : Boolean;
    Failures : Natural := 0;
    Msg : Message;
@@ -30,7 +28,7 @@ procedure Main is
 
    procedure Put (Value : String) is
       View : String (Value'Range)
-        with Import, Address => To_Address (Integer_Address (Address));
+        with Import, Address => Loan.Base;
    begin
       View := Value;
    end Put;
@@ -40,8 +38,9 @@ procedure Main is
    is
    begin
       Put (Name);
-      Msg := Open_Request (Loan, Name'Length, Options);
-      Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
+      Msg := Open_Request (Name'Length, Options);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
       return (if Tag.label = REPLY_OK then File_Handle (Msg.words (0))
               else INVALID_FILE_HANDLE);
    end Open_File;
@@ -56,8 +55,9 @@ procedure Main is
    procedure Reject_Rename (Before, After : String) is
    begin
       Put (Before & After);
-      Msg := Rename_Request (Loan, Before'Length, After'Length);
-      Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
+      Msg := Rename_Request (Before'Length, After'Length);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
       Check (Tag.label = REPLY_ACCESS_DENIED, "rename requires both scopes");
       File := Open_File (Before);
       Check (File /= INVALID_FILE_HANDLE, "denied rename preserves source");
@@ -68,34 +68,28 @@ procedure Main is
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
-   Raw := syscall (SYSCALL_SBRK, 2 * Page_Size);
-   if Raw = Unsigned_64'Last then
-      debugPrint ("FILESYSTEM-SCOPE-CHECK: FAIL allocation" & ASCII.LF);
-      Ignored := syscall (SYSCALL_EXIT, 1);
-      return;
-   end if;
-   Address := (Raw + Page_Size - 1) and not (Page_Size - 1);
-   CuBit.Memory_Grants.Create_Via_Capability
-     (Filesystem, To_Address (Integer_Address (Address)), 1, True, Loan, OK);
+   CuBit.Memory_Loans.Create_Mapped (1, Loan, OK);
    if not OK then
       debugPrint ("FILESYSTEM-SCOPE-CHECK: FAIL grant" & ASCII.LF);
-      Ignored := syscall (SYSCALL_EXIT, 1);
-      return;
+      CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
    end if;
 
    Put ("@nvme:0/");
-   Msg := Open_Directory_Request (Loan, 8);
-   Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
+   Msg := Open_Directory_Request (8);
+   Tag := CuBit.Memory_Loans.Call_Lending
+     (Filesystem, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
    Check (Tag.label = REPLY_ACCESS_DENIED, "root denied");
 
    File := Open_File ("@nvme:0/scope-allowed/readme");
    Check (File /= INVALID_FILE_HANDLE, "read authorized despite ext2 mode 000");
    if File /= INVALID_FILE_HANDLE then
-      Msg := Read_Request (File, Loan, 16);
-      Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
+      Msg := Read_Request (File, 16);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem, Msg, Loan, Writable => True, Deadline => CuBit.Messages.Wait_Forever);
       Check (Tag.label = REPLY_OK and then Msg.words (0) = 16, "read content");
-      Msg := Write_Request (File, Loan, 1);
-      Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
+      Msg := Write_Request (File, 1);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
       Check (Tag.label = REPLY_ACCESS_DENIED, "read handle cannot write");
       Close_File (File);
    end if;
@@ -109,8 +103,9 @@ begin
    Check (File /= INVALID_FILE_HANDLE, "scoped create");
    if File /= INVALID_FILE_HANDLE then
       Put ("CuBit");
-      Msg := Write_Request (File, Loan, 5);
-      Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
+      Msg := Write_Request (File, 5);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
       Check (Tag.label = REPLY_OK and then Msg.words (0) = 5, "scoped write");
       Close_File (File);
    end if;
@@ -126,14 +121,16 @@ begin
      ("@nvme:0/scope-work/new", "@nvme:0/scope-allowed-other/injected");
 
    Put ("@nvme:0/scope-allowed");
-   Msg := Open_Directory_Request (Loan, 21);
-   Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
+   Msg := Open_Directory_Request (21);
+   Tag := CuBit.Memory_Loans.Call_Lending
+     (Filesystem, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
    Check (Tag.label = REPLY_OK, "scoped directory");
    if Tag.label = REPLY_OK then
       Directory := Directory_Handle (Msg.words (0));
       Put ("nested");
-      Msg := Open_Child_Directory_Request (Directory, Loan, 6);
-      Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
+      Msg := Open_Child_Directory_Request (Directory, 6);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Filesystem, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
       Check (Tag.label = REPLY_OK, "derive child within scope");
       if Tag.label = REPLY_OK then
          Child := Directory_Handle (Msg.words (0));
@@ -159,10 +156,9 @@ begin
       Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
       Check (Tag.label = REPLY_OK, "close directory");
    end if;
-   CuBit.Memory_Grants.Revoke (Loan, OK);
-   Check (OK, "revoke loan");
+   CuBit.Memory_Loans.Close (Loan);
    if Failures = 0 then
       debugPrint ("FILESYSTEM-SCOPE-CHECK: PASS" & ASCII.LF);
    end if;
-   Ignored := syscall (SYSCALL_EXIT, Unsigned_64 (Failures));
+   CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Code_Of (Unsigned_64 (Failures)));
 end Main;

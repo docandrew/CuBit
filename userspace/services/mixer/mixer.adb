@@ -8,6 +8,7 @@
 with Ada.Unchecked_Conversion;
 with System.Storage_Elements; use System.Storage_Elements;
 
+with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
 
 package body Mixer is
@@ -54,15 +55,11 @@ package body Mixer is
    is
       slotIdx   : Integer := -1;
       grantAddr : Unsigned_64;
-      grant     : CuBit.Memory_Grants.Grant_Reference;
-      grantOK   : Boolean;
    begin
-      --  Find a free slot whose ring no earlier client can still reach.
+      --  Find a free slot. CAP_MEMORY Revoke swaps peer mappings synchronously
+      --  in closeStream, so inactive slots are immediately safe to reuse.
       for i in streams'Range loop
-         if not streams (i).active and then
-           (not streams (i).granted or else
-            CuBit.Memory_Grants.Retirement_Confirmed (streams (i).grant))
-         then
+         if not streams (i).active then
             slotIdx := i;
             exit;
          end if;
@@ -72,29 +69,15 @@ package body Mixer is
          return -1;
       end if;
 
-      --  Use pre-allocated ring buffer for this slot
+      --  Use pre-allocated CAP_MEMORY ring buffer for this slot
       grantAddr := ringBufBase (slotIdx);
-      if grantAddr = 0 then
-         return -1;
-      end if;
-
-      --  Create grant to client (2 pages, read/write)
-      CuBit.Memory_Grants.Create_For_Process
-        (grantee   => From_Word (clientPID),
-         localAddr => To_Address (Integer_Address (grantAddr)),
-         numPages  => Natural (RING_PAGES),
-         readWrite => True,
-         reference => grant,
-         success   => grantOK);
-
-      if not grantOK then
+      if grantAddr = 0 or else not CuBit.Handles.Memory_Objects.Valid (ringBufMem (slotIdx)) then
          return -1;
       end if;
 
       streams (slotIdx) := (active    => True,
                              pid       => clientPID,
-                             grant     => grant,
-                             granted   => True,
+                             mem       => ringBufMem (slotIdx),
                              ringAddr  => grantAddr,
                              vol       => 1.0,
                              panPos    => 0.5,
@@ -125,16 +108,16 @@ package body Mixer is
    --  closeStream
    ---------------------------------------------------------------------------
    procedure closeStream (streamIdx : Natural) is
-      revoked : Boolean;
+      use type Memory_Object_ABI.Outcome;
    begin
       if streamIdx > streams'Last or else not streams (streamIdx).active then
          return;
       end if;
 
-      --  Revoke the grant. While the client still holds it, revocation is
-      --  pending and openStream keeps this ring out of use.
-      CuBit.Memory_Grants.Revoke (streams (streamIdx).grant, revoked);
-      if not revoked then
+      --  Revoke the peer copy synchronously (swaps client PTEs to zero page).
+      if CuBit.Handles.Memory_Objects.Revoke (streams (streamIdx).mem)
+           /= Memory_Object_ABI.Done
+      then
          debugPrint ("mixer: stream grant revoke refused" & ASCII.LF);
       end if;
 

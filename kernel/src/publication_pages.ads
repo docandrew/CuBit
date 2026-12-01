@@ -36,6 +36,9 @@ is
     procedure Set_Registered (Role     : System_Publications.Service_Role;
                               Identity : Unsigned_64);
 
+    -- Clear every registry entry naming Identity (process teardown).
+    procedure Clear_Identity (Identity : Unsigned_64);
+
     -- UTC milliseconds at monotonic zero, or 0 for unknown.
     procedure Set_Wall_Clock (Offset_Ms : Unsigned_64);
 

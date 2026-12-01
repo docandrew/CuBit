@@ -10,6 +10,8 @@ pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with CuBit.Channel_Servers;
+with CuBit.Channels;
+with CuBit.Handles.IPC;
 with CuBit.Control_Events;
 with CuBit.Deadlines;
 with CuBit.Logging;
@@ -115,12 +117,13 @@ procedure Main is
       end loop;
    end Take_Events;
 
-   Configured, Found, Is_Open, Opened, Ended : Boolean;
+   Configured, Found, Is_Open, Is_Close, Opened, Ended : Boolean;
    I : Servers.Index;
    Reply_Msg : Message;
    Woke : Servers.Wake := (Kind => Servers.Work_Waiting, others => <>);
    Ignore : Unsigned_64;
 begin
+   CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    debugPrint ("lexicon: starting" & LF);
@@ -155,14 +158,19 @@ begin
                   Servers.Handle_Event (S, Event, Ended, I);
                end;
             else
-               Servers.Handle_Open (S, Woke.From, Woke.Msg, Is_Open, Reply_Msg, Opened, I);
-               if not Is_Open then
-                  Reply_Msg := NULL_MESSAGE;
-                  Reply_Msg.tag := (label => REPLY_UNKNOWN, length => 1, protocol => 0, ipc => <>,
-                                    reserved => 0);
-                  Reply_Msg.words (0) := Unsigned_64 (Woke.Msg.tag.label);
+               Servers.Handle_Close (S, Woke.From, Woke.Msg, Is_Close, Ended, I);
+               if not Is_Close then
+                  Servers.Handle_Open (S, Woke.From, Woke.Msg, Is_Open, Reply_Msg, Opened, I);
+                  if Is_Open then
+                     Ignore := CuBit.Channels.Reply_Open (Woke.From, Reply_Msg);
+                  else
+                     Reply_Msg := NULL_MESSAGE;
+                     Reply_Msg.tag := (label => REPLY_UNKNOWN, length => 1, protocol => 0, ipc => <>,
+                                       reserved => 0);
+                     Reply_Msg.words (0) := Unsigned_64 (Woke.Msg.tag.label);
+                     Ignore := reply (Woke.From, Reply_Msg);
+                  end if;
                end if;
-               Ignore := reply (Woke.From, Reply_Msg);
             end if;
          when others =>
             null;

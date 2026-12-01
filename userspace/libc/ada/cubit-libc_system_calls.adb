@@ -3,7 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Wait_ABI;
+with Notification_ABI;
+with Notification_ABI;
 with Interfaces; use Interfaces;
 with Ada.Unchecked_Conversion;
 with System.Machine_Code; use System.Machine_Code;
@@ -12,6 +13,7 @@ with CuBit.Published_Clock;
 with CuBit.Hardware_Random;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
+with Owned_Memory_ABI;
 with CuBit.System_Facts;
 with CuBit.Process_IDs;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
@@ -40,8 +42,11 @@ package body CuBit.Libc_System_Calls is
 
    NUL : constant Character := Character'Val (0);
 
-   --  The main thread's tid (threads THREAD_CREATE makes are 1 .. 1023).
-   Main_Thread_Id : constant := 16#3FFF_FFFF#;
+   --  The main thread's tid: past the ids of the threads THREAD_CREATE
+   --  makes (1 .. 1023). Not musl's 16#3FFF_FFFF#, which in a mutex's
+   --  owner bits marks it not recoverable (another thread locking an
+   --  owner-tracked mutex the main thread held got ENOTRECOVERABLE).
+   Main_Thread_Id : constant := 1_024;
    --  Until the kernel reports its CPU count: four.
    Default_CPU_Mask : constant Unsigned_64 := 16#F#;
    CPU_Mask_Bytes : constant := 8;
@@ -328,22 +333,20 @@ package body CuBit.Libc_System_Calls is
    ---------------------------------------------------------------------------
    --  Memory.
    ---------------------------------------------------------------------------
+   --  SYSCALL_SBRK removed in S4b.2; musl falls back to mmap (owned regions)
+   --  and CuAlloc supplies malloc.
    function Grow_Break (Wanted : Unsigned_64) return long;
    function Grow_Break (Wanted : Unsigned_64) return long is
-      Current : constant Unsigned_64 := Kernel (K.Grow_Heap, 0);
+      pragma Unreferenced (Wanted);
    begin
-      if Wanted <= Current then
-         return To_Long (Current);              --  CuBit's heap only grows
-      elsif Kernel (K.Grow_Heap, Wanted - Current) = K.Failed then
-         return To_Long (Current);
-      end if;
-      return To_Long (Wanted);
+      return 0;
    end Grow_Break;
 
    --  mmap's memory is one owned region (kernel Process.Owned_Memory,
-   --  ABI-002) per mapping: Length rounded up to pages, committed whole.
+   --  ABI-002) per mapping: Length rounded up to pages, committed whole in
+   --  one call (MEM-007; the kernel refuses what it cannot give).
    function Region_Bytes (Length : Unsigned_64) return Unsigned_64 is
-     (if Length = 0 or else Length > K.Maximum_Owned_Region_Bytes then 0
+     (if Length = 0 or else Length > Unsigned_64'Last - Page_Mask then 0
       else (Length + Page_Mask) and not Page_Mask);
 
    function Change_Range (Base, Length : Unsigned_64;
@@ -364,26 +367,21 @@ package body CuBit.Libc_System_Calls is
    function Allocate_Region (Length : Unsigned_64) return Unsigned_64 is
       Size : constant Unsigned_64 := Region_Bytes (Length);
       Base : Unsigned_64;
-      Done, Step : Unsigned_64 := 0;
    begin
       if Size = 0 then
          return 0;
       end if;
       Base := Kernel (K.Reserve_Owned_Region, Size, 0);
-      if Base = 0 or else Base = K.Failed then
+      if Owned_Memory_ABI.Is_Refusal_Word (Base) then
          return 0;
       end if;
-      while Done < Size loop
-         Step := Unsigned_64'Min (Size - Done, K.Maximum_Owned_Commit_Bytes);
-         if not Change_Range (Base + Done, Step, K.Commit) then
-            declare
-               Ignore : constant Boolean := Release_Region (Base, Size);
-            begin
-               return 0;
-            end;
-         end if;
-         Done := Done + Step;
-      end loop;
+      if not Change_Range (Base, Size, K.Commit) then
+         declare
+            Ignore : constant Boolean := Release_Region (Base, Size);
+         begin
+            return 0;
+         end;
+      end if;
       return Base;
    end Allocate_Region;
 
@@ -413,24 +411,96 @@ package body CuBit.Libc_System_Calls is
       return To_Long (Base);
    end Protect_Or_Release;
 
-   function Map (Length : Unsigned_64; Protection, Flags : long; Fd : int;
+   --  MAP_FIXED over a range of a region this process already has (a
+   --  reservation it made with mmap): the range's pages are replaced by
+   --  fresh ones, as on Linux. Its committed pages go back (decommit);
+   --  then, unless the new protection is PROT_NONE, it is committed whole
+   --  (zero, read/write) in one kernel commit (MEM-007) and given that
+   --  protection. On a refused commit the range is decommitted again, so
+   --  it is left inaccessible rather than partly backed. The kernel places
+   --  regions itself: an address outside every region of this process is
+   --  refused, never mapped.
+   function Replace_Pages (Address, Length : Unsigned_64; Protection : long) return long;
+   function Replace_Pages (Address, Length : Unsigned_64; Protection : long) return long is
+      Size : constant Unsigned_64 := Region_Bytes (Length);
+      Ignore : Boolean;
+   begin
+      if Size = 0 or else (Address and Page_Mask) /= 0 then
+         return Error (EINVAL);
+      elsif not Change_Range (Address, Size, K.Decommit) then
+         return Error (ENOMEM);
+      elsif Protection = PROT_NONE then
+         return To_Long (Address);
+      elsif not Change_Range (Address, Size, K.Commit) then
+         --  All or nothing: the kernel left nothing committed.
+         return Error (ENOMEM);
+      end if;
+      if Protection = PROT_READ and then not Change_Range (Address, Size, K.Make_Read_Only) then
+         Ignore := Change_Range (Address, Size, K.Decommit);
+         return Error (ENOMEM);
+      end if;
+      return To_Long (Address);
+   end Replace_Pages;
+
+   --  mprotect to PROT_READ or read/write over a range of a reservation that
+   --  is not all committed (a MAP_NORESERVE mapping opened in place, as
+   --  SpiderMonkey and V8 do): its uncommitted pages are committed (zero)
+   --  and committed ones keep their bytes, then the whole range is given
+   --  Protection, as on Linux. A kernel commit is refused when any page of
+   --  its range is committed (all or nothing), so when the whole range's
+   --  commit is refused it is committed page by page. False when the range
+   --  is not inside one region of this process.
+   function Open_Reserved (Address, Length : Unsigned_64; Protection : long) return Boolean;
+   function Open_Reserved (Address, Length : Unsigned_64; Protection : long) return Boolean is
+      Size : constant Unsigned_64 := Region_Bytes (Length);
+      Page : Unsigned_64 := 0;
+      Ignore : Boolean;
+   begin
+      if Size = 0 or else (Address and Page_Mask) /= 0 then
+         return False;
+      end if;
+      if not Change_Range (Address, Size, K.Commit) then
+         while Page < Size loop
+            Ignore := Change_Range (Address + Page, K.Page_Bytes, K.Commit);
+            Page := Page + K.Page_Bytes;
+         end loop;
+      end if;
+      return Change_Range (Address, Size, Access_Operation (Protection));
+   end Open_Reserved;
+
+   function Map (Address, Length : Unsigned_64; Protection, Flags : long; Fd : int;
                  Offset : long) return long;
-   function Map (Length : Unsigned_64; Protection, Flags : long; Fd : int;
+   function Map (Address, Length : Unsigned_64; Protection, Flags : long; Fd : int;
                  Offset : long) return long
    is
       Allowed_Flags : constant Unsigned_64 :=
         Bits (MAP_PRIVATE) or Bits (MAP_ANONYMOUS) or Bits (MAP_STACK)
-        or Bits (MAP_NORESERVE);
+        or Bits (MAP_NORESERVE) or Bits (MAP_FIXED);
       Base : Unsigned_64;
    begin
       if Length = 0 then
          return Error (EINVAL);
       elsif Protection not in PROT_NONE | PROT_READ | PROT_READ + PROT_WRITE
-        or else Has (Flags, MAP_FIXED)
         or else (Bits (Flags) and Bits (MAP_TYPE)) /= Bits (MAP_PRIVATE)
         or else (Bits (Flags) and not Allowed_Flags) /= 0
+        or else (Has (Flags, MAP_FIXED) and then not Has (Flags, MAP_ANONYMOUS))
       then
          return Error (ENOTSUP);
+      elsif Has (Flags, MAP_FIXED) then
+         return Replace_Pages (Address, Length, Protection);
+      elsif Protection = PROT_NONE and then Has (Flags, MAP_NORESERVE)
+        and then Has (Flags, MAP_ANONYMOUS)
+      then
+         --  Address space only (VirtualAlloc's MEM_RESERVE): no page is
+         --  committed or charged until MAP_FIXED commits part of it.
+         --  Without MAP_NORESERVE a PROT_NONE mapping stays committed, so
+         --  that mprotect can open it (musl's guarded thread stacks).
+         if Region_Bytes (Length) = 0 then
+            return Error (ENOMEM);
+         end if;
+         Base := Kernel (K.Reserve_Owned_Region, Region_Bytes (Length), 0);
+         return (if Owned_Memory_ABI.Is_Refusal_Word (Base) then Error (ENOMEM)
+                 else To_Long (Base));
       end if;
       Base := Allocate_Region (Length);
       if Base = 0 then
@@ -521,16 +591,23 @@ package body CuBit.Libc_System_Calls is
          if not Valid_Time then
             return Error (EINVAL);
          end if;
-         Result := Kernel (K.Wait, Wait_ABI.Futex_Sources, Deadline,
-                           Unsigned_64 (To_Integer (Word)), Unsigned_64 (Unsigned_32'Mod (Value)));
-         return (case Result is
-                   when K.Futex_Woken     => 0,
-                   when K.Futex_Retry     => Error (EAGAIN),
-                   when K.Futex_Timed_Out => Error (ETIMEDOUT),
-                   when others            => Error (EFAULT));
+         --  A word of this process's own memory: its private futex table
+         --  (IPC revision 2; process-shared futexes do not exist), with a
+         --  microsecond deadline.
+         Result := Kernel (K.Wait_One, Notification_ABI.Private_Word,
+                           Unsigned_64 (To_Integer (Word)), Unsigned_64 (Unsigned_32'Mod (Value)),
+                           (if Deadline = Forever then Notification_ABI.Forever
+                            elsif Deadline > (Forever - 1) / 1_000 then Notification_ABI.Forever
+                            else Deadline * 1_000));
+         return (if Result = Notification_ABI.Woken then 0
+                 elsif Result = Notification_ABI.Retry then Error (EAGAIN)
+                 elsif Result = Notification_ABI.Timed_Out then Error (ETIMEDOUT)
+                 else Error (EFAULT));
       elsif Command = FUTEX_WAKE or else Command = Futex_Wake_Bitset then
-         return To_Long (Kernel (K.Futex_Wake, Unsigned_64 (To_Integer (Word)),
-                                  (if Value < 0 then 0 else Unsigned_64 (Value))));
+         Result := Kernel (K.Wake, Notification_ABI.Private_Word,
+                           Unsigned_64 (To_Integer (Word)),
+                           (if Value < 0 then 0 else Unsigned_64 (Value)));
+         return (if Notification_ABI.Is_Status (Result) then Error (EINVAL) else To_Long (Result));
       elsif Command = FUTEX_CMP_REQUEUE or else Command = FUTEX_REQUEUE then
          if Command = FUTEX_CMP_REQUEUE then
             declare
@@ -544,8 +621,9 @@ package body CuBit.Libc_System_Calls is
          --  No requeue: wake every waiter; they recheck and contend.
          --  Correct for condition variables (spurious wakeups are
          --  allowed), only less efficient.
-         return To_Long (Kernel (K.Futex_Wake, Unsigned_64 (To_Integer (Word)),
-                                  K.Forever));
+         Result := Kernel (K.Wake, Notification_ABI.Private_Word,
+                           Unsigned_64 (To_Integer (Word)), K.Forever);
+         return (if Notification_ABI.Is_Status (Result) then Error (EINVAL) else To_Long (Result));
       end if;
       return Error (ENOSYS);
    end Futex;
@@ -581,7 +659,7 @@ package body CuBit.Libc_System_Calls is
       Ignore : Unsigned_64;
    begin
       while Now_Microseconds < Deadline loop
-         Ignore := Kernel (K.Wait, Wait_ABI.Timer_Sources, Wait_ABI.Forever, Deadline);
+         Ignore := Kernel (K.Wait_One, Notification_ABI.Timer, 0, 0, Deadline);
       end loop;
       return 0;
    end Sleep_Until;
@@ -1040,9 +1118,12 @@ package body CuBit.Libc_System_Calls is
          when SYS_brk =>
             return Grow_Break (Bits (A));
          when SYS_mmap =>
-            return Map (Bits (B), C, D, Low (E), F);
+            return Map (Bits (A), Bits (B), C, D, Low (E), F);
          when SYS_munmap =>
-            --  A whole mapping only: its region goes back.
+            --  The kernel's munmap semantics (MEM-007): every page of the
+            --  range that lies in a mapping goes back, whole mappings, a
+            --  head, a tail or a middle, across mappings and holes. A range
+            --  that touches no mapping is refused (EINVAL; Linux returns 0).
             return (if Release_Region (Bits (A), Bits (B)) then 0 else Error (EINVAL));
          when SYS_madvise =>
             --  Advisory no-ops only. In particular no fork-related mapping
@@ -1058,6 +1139,7 @@ package body CuBit.Libc_System_Calls is
                return Error (ENOSYS);
             end if;
             return (if Change_Range (Bits (A), Bits (B), Access_Operation (C))
+                      or else (C /= PROT_NONE and then Open_Reserved (Bits (A), Bits (B), C))
                     then 0 else Error (EINVAL));
          when SYS_mremap =>
             return Error (ENOMEM);                 --  musl falls back to copying

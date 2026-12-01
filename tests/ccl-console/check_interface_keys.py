@@ -47,6 +47,10 @@ CHECKS = [
       'PASSAGE_KEY': 'Passage', 'VERSE_QUERY_KEY': 'Verse_Query', 'PASSAGE_QUERY_KEY': 'Passage_Query',
       'SEARCH_QUERY_KEY': 'Search_Query'}),
     (SRC / 'ccl-interfaces-machine.ads', {'DIGEST': None, 'ANSWER_KEY': 'Power_Answer'}),
+    (SRC / 'ccl-interfaces-power.ads',
+     {'DIGEST': None, 'SOURCE_KEY': 'Power_Source', 'SOURCES_KEY': 'List-Power_Source'}),
+    (SRC / 'ccl-interfaces-graphics.ads',
+     {'DIGEST': None, 'ENTRY_KEY': 'Gfx_Entry', 'ENTRIES_KEY': 'List-Gfx_Entry'}),
     (SRC / 'ccl-interfaces-metrics.ads',
      {'DIGEST': None, 'SERIES_KEY': 'List-Metric_Series', 'ITEMS_KEY': 'List-Metric_Item',
       'SELECTOR_KEY': 'Metric_Selector', 'RANGE_KEY': 'Metric_Range', 'WINDOW_KEY': 'Metric_Window',
@@ -59,7 +63,13 @@ CHECKS = [
       'GRAPH_KEY': 'Debug_Graph', 'MEMORY_QUERY_KEY': 'Memory_Query', 'MEMORY_KEY': 'Debug_Memory'}),
     (SRC / 'ccl-interfaces-agent.ads',
      {'DIGEST': None, 'REQUEST_KEY': 'Agent_Request', 'SESSION_KEY': 'Agent_Session',
-      'REPLY_KEY': 'Agent_Reply'})]
+      'REPLY_KEY': 'Agent_Reply'}),
+    (SRC / 'ccl-interfaces-net.ads',
+     {'DIGEST': None, 'REQUEST_KEY': 'Fetch_Request', 'FETCH_KEY': 'Fetch', 'REPLY_KEY': 'Fetch_Reply'}),
+    (SRC / 'ccl-interfaces-archive.ads',
+     {'DIGEST': None, 'REQUEST_KEY': 'Unpack_Request', 'REPLY_KEY': 'Unpack_Reply'}),
+    (SRC / 'ccl-interfaces-git.ads',
+     {'DIGEST': None, 'REQUEST_KEY': 'Clone_Request', 'CLONE_KEY': 'Git_Clone', 'REPLY_KEY': 'Git_Reply'})]
 
 
 def constant(text, name):

@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with CuBit.Logging;
 with CuBit.Log_Records;
-with CuBit.Messages;
 with Startup;
 package body I2C_Log is
    use type Interfaces.Unsigned_64;
@@ -13,7 +12,6 @@ package body I2C_Log is
          (if Failed then CuBit.Log_Records.Warning else CuBit.Log_Records.Information));
       Submitted : Boolean;
    begin
-      CuBit.Messages.debugPrint ("i2c-dw: " & Text & ASCII.LF);
       if Enabled and then Made.Success then CuBit.Logging.Emit (Publisher, Made.Value, Submitted); end if;
    end Line;
    procedure Stage (Name : String; OK : Boolean; Reason : String; Details : String := "") is
@@ -35,8 +33,6 @@ package body I2C_Log is
       -- not expose which channel grants it currently owns. Serial remains.
       Enabled := False;
       CuBit.Logging.Disconnect (Publisher, Done);
-      CuBit.Messages.debugPrint ("i2c-dw: logging disabled " & Reason &
-        (if Done then " closed" else " pending") & ASCII.LF);
    end Disable;
    function Hex (Key : String; Value : Interfaces.Unsigned_64) return String is
       Hex_Alphabet : constant String := "0123456789abcdef";

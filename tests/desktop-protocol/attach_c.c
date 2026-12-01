@@ -16,10 +16,11 @@ static long query_generation(long op, uint64_t slot)
 }
 static const cubit_endpoint desktop = { (UINT64_C(7) << 32) | 21 };
 static long call_desktop(long op, uint64_t handle, cubit_async_message_t *m,
-                         uint64_t deadline)
+                         uint64_t list, uint64_t deadline)
 {
-    assert(op == SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY);
+    assert(op == SYSCALL_CALL);
     assert(handle == desktop.opaque);
+    assert(list == 0);
     assert(deadline == CUBIT_WAIT_FOREVER);
     assert(m->tag.label == 0x814 && m->tag.length == 4);
     assert(m->words[0] == 3 && m->words[1] == expected_slot);
@@ -30,9 +31,9 @@ static long call_desktop(long op, uint64_t handle, cubit_async_message_t *m,
     return 0;
 }
 #undef syscall1
-#undef syscall3
+#undef syscall4
 #define syscall1 query_generation
-#define syscall3 call_desktop
+#define syscall4 call_desktop
 #include "../../userspace/c/cubit_desktop.h"
 int main(void)
 {

@@ -2,12 +2,18 @@
 -- ghost invariant is quadratic in the capacity, too slow to execute there.
 -- Results are checked against the reference model instead.
 project Geometry is
-   for Source_Dirs use (".", "../../kernel/src");
+   for Source_Dirs use
+     (".", "../../kernel/src", "../../shared/capabilities", "../../shared/interrupts");
    for Source_Files use
      ("geometry.adb", "checks.ads", "checks.adb",
       "differential.ads", "differential.adb", "test_tables.ads", "fake_pages.ads", "fake_pages.adb",
       "capabilities.ads",
-      "capability_tables.ads", "capability_tables.adb");
+      "capability_tables.ads", "capability_tables.adb",
+      --  The kernel instance's in-place rule (May_Replace).
+      "realtime_admission.ads", "realtime_admission.adb",
+      "device_vector_abi.ads", "device_vector_abi.adb",
+      "capability_abi.ads", "capability_abi.adb",
+      "capability_derivation.ads", "capability_derivation.adb");
    for Object_Dir use "build/geometry-obj";
    for Exec_Dir use "build";
    for Main use ("geometry.adb");

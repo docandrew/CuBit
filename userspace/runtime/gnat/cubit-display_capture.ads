@@ -26,13 +26,13 @@
 --    as text, Peer_Text_Bytes bytes, NUL padded (empty when not paired).
 --    Reply: label Status; words (0) 1 when capture is allowed now, else 0.
 --  Capture (one frame into the caller's buffer):
---    words (0) a memory grant reference (CuBit.Grant_References.Encode) of
---    the caller's own writable buffer, (1) its length in bytes, (2) the
+--    words (0) reserved (0); the caller lends a writable CAP_MEMORY handle
+--    on the IPC transfer list, (1) its length in bytes, (2) the
 --    output number, (3) the area: x | y << 16 | width << 32 | height << 48
 --    in the output's pixels (all zero: the whole output).
 --    Desktop maps the buffer, copies the area of the newest frame it
 --    completed for that output as BGRA 8888 rows of width * 4 bytes (no
---    padding), returns the mapping, and replies: label Status; words (0)
+--    padding), closes its mapping, and replies: label Status; words (0)
 --    width | height << 32, (1) the bytes written, (2) the capture's serial
 --    number (from 1, per Desktop run). Nothing of the frame is kept.
 --    Buffer_Too_Small carries the same words (0) and (1): the size and the

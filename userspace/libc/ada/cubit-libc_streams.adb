@@ -3,12 +3,16 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Wait_ABI;
+with Capability_ABI;
+with Endpoint_ABI;
+with Memory_Object_ABI;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Channel_Rings;
 with CuBit.Child_Exits;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
+with CuBit.Libc_Startup;
+with CuBit.Startup_Tables;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
 with CuBit.Control_Events;
@@ -50,6 +54,7 @@ package body CuBit.Libc_Streams is
       Id     : Unsigned_16 := 0;
       Pages  : Natural := 0;              --  declared
       Base   : Unsigned_64 := 0;          --  the region
+      Mem    : Unsigned_64 := 0;          --  CAP_MEMORY handle (0 if adopted)
       Writer : Rings.Producer;
       Element : Unsigned_16 := 0;         --  CuBit.Stream_Rings.ELEMENT_*
       Subscribers : Subscriber_Array;
@@ -87,7 +92,7 @@ package body CuBit.Libc_Streams is
          return;
       end if;
       Streams (Slot) := (Active => True, Id => Stream, Pages => Natural (Pages),
-                         Base => Address,
+                         Base => Address, Mem => 0,
                          Writer => Regions.Writer_Of (Address, Natural (Pages)),
                          Element => Regions.Element (Address),
                          Subscribers => [others => <>]);
@@ -97,34 +102,71 @@ package body CuBit.Libc_Streams is
                      Type_Tag : Unsigned_16)
    is
       Slot : constant Integer := Free_Stream;
-      Bytes : constant Unsigned_64 := Regions.Region_Bytes (Natural (Pages));
-      Break, Base : Unsigned_64;
+      Region_Pages : constant Unsigned_64 :=
+        Unsigned_64 (SR.Region_Pages (Regions.Declared (Natural (Pages))));
+      Self_Proc : constant Unsigned_64 := CuBit.Libc_Startup.Granted
+        (CuBit.Startup_Tables.Self_Process_Text, CuBit.Startup_Tables.Process);
+      M : aliased K.Message := (others => <>);
+      Tag, Mem, Base, Ignore : Unsigned_64 := 0;
    begin
-      if Find (Stream) >= 0 or else Slot < 0 then   --  two descriptors may share a port
+      if Find (Stream) >= 0 or else Slot < 0 or else Self_Proc = 0 then
          return;
       end if;
-      --  A page more than the region: grants are whole pages, and the break
-      --  need not be page aligned.
-      Break := CuBit.Kernel_Calls.Call (K.Grow_Heap, Bytes + SR.PAGE_BYTES);
-      if Break = K.Failed then
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Create_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Create_Words),
+            Words => [Region_Pages,
+                      Memory_Object_ABI.Right_Read + Memory_Object_ABI.Right_Write
+                      + Memory_Object_ABI.Right_Grant, 0, 0],
+            others => <>);
+      Tag := CuBit.Kernel_Calls.Call
+        (K.Call_Endpoint, Self_Proc, Unsigned_64 (To_Integer (M'Address)), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed
+        or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
          return;
       end if;
-      Base := (Break + SR.PAGE_BYTES - 1) / SR.PAGE_BYTES * SR.PAGE_BYTES;
+      Mem := M.Words (Memory_Object_ABI.Value_Word);
+      M := (Label => Unsigned_32 (Memory_Object_ABI.Map_Label),
+            Length => Unsigned_8 (Memory_Object_ABI.Map_Words),
+            Words => [Memory_Object_ABI.Map_Read_Write, 0, 0, 0],
+            others => <>);
+      Tag := CuBit.Kernel_Calls.Call
+        (K.Call_Endpoint, Mem, Unsigned_64 (To_Integer (M'Address)), 0, K.Forever);
+      if Tag = 0 or else Tag = K.Failed
+        or else Natural (M.Length) /= Memory_Object_ABI.Reply_Words
+        or else M.Words (Memory_Object_ABI.Outcome_Word)
+                /= Memory_Object_ABI.Outcome_Word_Of (Memory_Object_ABI.Done)
+      then
+         Ignore := CuBit.Kernel_Calls.Call (K.Close_Handle, Mem);
+         return;
+      end if;
+      Base := M.Words (Memory_Object_ABI.Value_Word);
+      if Base = 0 then
+         Ignore := CuBit.Kernel_Calls.Call (K.Close_Handle, Mem);
+         return;
+      end if;
       Regions.Initialize (Base, Type_Tag);
-      Streams (Slot) := (Active => True, Id => Stream, Pages => Natural (Pages), Base => Base,
+      Streams (Slot) := (Active => True, Id => Stream, Pages => Natural (Pages),
+                         Base => Base, Mem => Mem,
                          Writer => SR.New_Writer (SR.Ring_Bytes (Regions.Declared (Natural (Pages)))),
                          Element => Type_Tag,
                          Subscribers => [others => <>]);
    end Create;
 
-   --  SYSCALL_REPLY: the tag (label, as the message's first word) and words.
+   --  REPLY_RECV, answering only (Endpoint_ABI): the label and words.
    procedure Reply (To : Interfaces.C.long; Label : Unsigned_32;
                     W0, W1, W2, W3 : Unsigned_64 := 0);
    procedure Reply (To : Interfaces.C.long; Label : Unsigned_32;
                     W0, W1, W2, W3 : Unsigned_64 := 0)
    is
+      pragma Unreferenced (To);
+      Answer : aliased K.Message :=
+        (Label => Label, Words => [W0, W1, W2, W3], others => <>);
       Ignore : constant Unsigned_64 := CuBit.Kernel_Calls.Call
-        (K.Reply, Unsigned_64'Mod (To), Unsigned_64 (Label), W0, W1, W2, W3);
+        (K.Reply_Recv, Endpoint_ABI.Reply_Current, Unsigned_64 (To_Integer (Answer'Address)),
+         0, 0, 0, 0, Endpoint_ABI.Now);
    begin
       null;
    end Reply;
@@ -164,25 +206,35 @@ package body CuBit.Libc_Streams is
       declare
          S : Stream_State renames Streams (Index);
          Ring_Pages : constant Positive := SR.Ring_Pages (Regions.Declared (S.Pages));
-         Slot, Generation : Unsigned_64;
+         Answer : aliased K.Message := (others => <>);
+         Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64 := [others => 0];
+         Header : Capability_ABI.Transfer_Header with Import, Address => Raw_List'Address;
+         Entries : array (1 .. Capability_ABI.Max_Message_Handles) of Capability_ABI.Derivation
+           with Import, Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Entries_Offset);
+         Ignore : Unsigned_64;
       begin
+         if S.Mem = 0 then
+            Reply_Refused (From, CP.No_Room);
+            return;
+         end if;
          for Reader in Subscriber_Slot loop
             if S.Subscribers (Reader).Process = 0 then
-               Slot := CuBit.Kernel_Calls.Call
-                 (K.Create_Shared_Memory_Grant_For_Process_Id, Who, S.Base,
-                  Unsigned_64 (SR.Region_Pages (Regions.Declared (S.Pages))),
-                  K.Grant_Read_Only + K.Grant_Notify);
-               Generation := (if Slot = K.Failed then 0
-                              else CuBit.Kernel_Calls.Call
-                                     (K.Get_Owned_Shared_Memory_Grant_Generation, Slot));
-               if Slot = K.Failed or else Generation = K.Failed or else Generation = 0 then
-                  Reply_Refused (From, CP.No_Room);
-                  return;
-               end if;
-               S.Subscribers (Reader) := (Process => Who, Grant => Slot, Generation => Generation);
-               Reply (From, K.Reply_OK, Number_Of (Index, Reader),
-                      Shift_Left (Generation, K.Generation_Shift) or Slot,
-                      Unsigned_64 (Ring_Pages));
+               S.Subscribers (Reader) := (Process => Who, Grant => 0, Generation => 0);
+               Answer := (Label => K.Reply_OK, Length => CP.Reply_Words,
+                          Words => [Number_Of (Index, Reader), 0, Unsigned_64 (Ring_Pages), 0],
+                          others => <>);
+               Header (Capability_ABI.Sent_Count) := 1;
+               Entries (1) :=
+                 [Capability_ABI.Source => S.Mem,
+                  Capability_ABI.Rights => Capability_ABI.Right_Read,
+                  Capability_ABI.Flags  => Capability_ABI.Copy_Handle,
+                  Capability_ABI.Tag    => 0,
+                  Capability_ABI.Base   => 0,
+                  Capability_ABI.Length => 0];
+               Ignore := CuBit.Kernel_Calls.Call
+                 (K.Reply_Recv, Endpoint_ABI.Reply_Current,
+                  Unsigned_64 (To_Integer (Answer'Address)),
+                  Unsigned_64 (To_Integer (Raw_List'Address)), 0, 0, 0, Endpoint_ABI.Now);
                return;
             end if;
          end loop;
@@ -192,10 +244,7 @@ package body CuBit.Libc_Streams is
 
    procedure Let_Go (Item : in out Subscriber);
    procedure Let_Go (Item : in out Subscriber) is
-      Ignore : Unsigned_64;
    begin
-      Ignore := CuBit.Kernel_Calls.Call
-        (K.Revoke_Shared_Memory_Grant_Reference, Item.Grant, Item.Generation);
       Item := (others => <>);
    end Let_Go;
 
@@ -215,30 +264,13 @@ package body CuBit.Libc_Streams is
                Item : Subscriber renames Streams (Natural (Number / Maximum_Subscribers))
                                           .Subscribers (Natural (Number mod Maximum_Subscribers));
             begin
-               --  Word 1 names the reader's grant: a slot reused since
-               --  (the kernel's event freed it first) is another channel.
                if Item.Process /= 0 and then Item.Process = Unsigned_64'Mod (From)
                  and then M.Length = CP.Close_Words
-                 and then M.Words (1) = (Shift_Left (Item.Generation, K.Generation_Shift) or Item.Grant)
                then
                   Let_Go (Item);
                end if;
             end;
          end if;
-         return 1;
-      elsif M.Label = CuBit.Control_Events.Grant_Returned_Label and then From = 0 then
-         --  The kernel's event (no sender): a client's call with this label
-         --  is not one.
-         --  A reader's grant came back (it closed, or died): its slot is free.
-         for S of Streams loop
-            for Item of S.Subscribers loop
-               if Item.Process /= 0 and then Item.Grant = M.Words (0)
-                 and then Item.Generation = M.Words (1)
-               then
-                  Item := (others => <>);
-               end if;
-            end loop;
-         end loop;
          return 1;
       end if;
       return 0;                         --  not a stream request
@@ -249,16 +281,17 @@ package body CuBit.Libc_Streams is
    procedure Note_Event (Item : System.Address)
    with Import, Convention => C, External_Name => "__cubit_note_event";
 
-   --  POLL_ANY_IPC answers the sender, and an event's sender is 0, the
-   --  same as "nothing waiting": the message (zeroed first) tells them
-   --  apart, since every message has a label.
+   --  A look (REPLY_RECV, deadline Now) answers the sender, an event's
+   --  sender is 0, and Nothing when nothing waits.
    procedure Poll_Subscription is
       M : aliased K.Message := (others => <>);
       From : constant Unsigned_64 := CuBit.Kernel_Calls.Call
-        (K.Wait, Wait_ABI.Messages_Sources, Wait_ABI.Now, Unsigned_64 (To_Integer (M'Address)));
+        (K.Reply_Recv, Endpoint_ABI.No_Reply, 0, 0,
+         CuBit.Libc_Startup.Own_Recv_Handle, Unsigned_64 (To_Integer (M'Address)),
+         0, Endpoint_ABI.Now);
       Ignore : Interfaces.C.int;
    begin
-      if From = K.Failed or else (From = 0 and then M.Label = 0) then
+      if not Endpoint_ABI.Received (From) or else (From = 0 and then M.Label = 0) then
          return;
       elsif From = 0 and then (M.Label = CuBit.Child_Exits.Event_Label
                                or else M.Label = CuBit.Child_Exits.Notice_Label

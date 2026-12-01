@@ -1,0 +1,6 @@
+# Memory objects (IPC revision 2, S3a): Create, Describe, Close, the limit,
+# a 1 GiB object's cost, and an exit that lands mid-Close.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "memory-objects-check.app")
+)

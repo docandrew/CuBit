@@ -28,8 +28,8 @@ is
     -- Per-thread reply authority (docs/threads.md). The reply capability for
     -- the request a thread is serving lives in that thread's record, so two
     -- threads of one process serving requests at once cannot overwrite each
-    -- other's reply authority. MOVE_REPLY_CAPABILITY places it in the
-    -- process's table as an ordinary kernel-placed handle.
+    -- other's reply authority. REPLY_RECV's Save_Current places it in the
+    -- process's table as an ordinary kernel-placed handle (a saved reply).
     ---------------------------------------------------------------------------
 
     -- Consume a thread's current reply capability, if present.

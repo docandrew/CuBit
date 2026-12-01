@@ -48,6 +48,16 @@ is
    function Granted (Label : String; Kind : Capability_Kind) return Unsigned_64
    with Global => Loaded_Table;
 
+   --  Cached own receive-right handle ("self-recv") from Load, or No_Handle.
+   --  Scalar read only: callers on bare-syscall receive paths (XMM preserved)
+   --  may read it without touching vector registers.
+   function Self_Recv return Unsigned_64
+   with Global => Loaded_Table;
+
+   --  Cached own process handle ("self-process") from Load, or No_Handle.
+   function Self_Process return Unsigned_64
+   with Global => Loaded_Table;
+
    ---------------------------------------------------------------------------
    --  Checking a program's declaration against the loaded table.
    ---------------------------------------------------------------------------

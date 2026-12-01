@@ -1,0 +1,170 @@
+# IPC-013 (ipc-model agent): names each step removed. One per line, then the step.
+SYSCALL_REPLY_SAVED_WITH_CAPABILITY   # H1: number 142 folded into 139 (Reply_Target)
+SYSCALL_REPLY_WITH_CAPABILITY         # H1: 139 is REPLY_WITH_HANDLES
+SYSCALL_CALL_OFFERING_CAPABILITY      # H1: 140 is CALL_WITH_HANDLES
+replyWithCapability                   # H1: Process.IPC.replyWithHandles
+replySavedWithCapability              # H1: Process.IPC.replySavedWithHandles
+capCallOffering                       # H1: Process.IPC.capCallWithHandles
+acceptOffered                         # H1: Process.IPC.takeOffered
+offeredCap                            # H1: ThreadEntry.callTransfer
+handleReplyWithCap                    # H1: Syscall.IPC.handleReplyWithHandles
+handleReplySavedWithCap               # H1: folded into handleReplyWithHandles
+handleCapCallOffering                 # H1: Syscall.Admin.handleCallWithHandles
+claimDelegation                       # H1: Syscall.Handle_Lists.Claim
+Call_Offering                         # H1: CuBit.Handles.IPC.Call_With (n handles)
+Accept_Offered                        # H1: CuBit.Handles.IPC.Take_Offered
+Reply_With_Capability                 # H1: runtime binding is Reply_With_Handles (139)
+Call_Offering_Capability              # H1: runtime binding is Call_With_Handles (140)
+Reply_Saved_With_Capability           # H1: number 142 removed
+finishReplyMoves                      # H1 (review HC-1): delivery decided before Transfer_Direct; nothing to undo
+boundMove                             # H1 (review HC-2): Capability_Tables Bound bit, checked in Check_Batch
+deviceMapped                          # H1 (review HC-2): per-handle Bound bit (Process_Capabilities.Bind)
+# IPC revision 2, S2: synchronous calls meet at endpoints (Endpoint_ABI:
+# CALL 152, SEND 153, REPLY_RECV 154); the mailbox's synchronous path and
+# H1's queued handle path are gone.
+SYSCALL_REPLY                         # S2: REPLY_RECV (18 retired)
+SYSCALL_REPLY_WAIT                    # S2: REPLY_RECV (48 retired)
+SYSCALL_MOVE_REPLY_CAPABILITY         # S2: REPLY_RECV's Save_Current (51 retired)
+SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY # S2: REPLY_RECV's Saved_Reply (52 retired)
+SYSCALL_CALL_VIA_ENDPOINT_CAPABILITY  # S2: CALL (128 retired)
+SYSCALL_SEND_VIA_ENDPOINT_CAPABILITY  # S2: CALL, or SEND for one way (129 retired)
+SYSCALL_REPLY_WITH_HANDLES            # S2: REPLY_RECV with a reply list (139 retired)
+SYSCALL_CALL_WITH_HANDLES             # S2: CALL with a list (140 retired)
+Call_Via_Endpoint_Capability          # S2: Kernel_ABI.Call_Endpoint
+Call_Via_Endpoint                     # S2: Handles.Kernel.Call_Endpoint
+Send_Via_Endpoint                     # S2: Handles.Kernel.Send_Endpoint
+Move_Reply                            # S2: REPLY_RECV's Save_Current
+Reply_And_Consume                     # S2: REPLY_RECV's Saved_Reply
+Reply_With_Handles                    # S2: REPLY_RECV with a reply list
+Call_With_Handles                     # S2: CALL with a list
+Messages_Sources                      # S2: WAIT's message forms retired (REPLY_RECV)
+Requests_Sources                      # S2: WAIT's requests form retired (REPLY_RECV, Requests_Only)
+Offered_Sources                       # S2: WAIT's Offered form retired (handles arrive at the meeting)
+Offered_Capability_Bit                # S2: WAIT's Offered source retired
+Messages_Forever                      # S2: Wait_Policy form retired
+Requests_Now                          # S2: Wait_Policy form retired
+sendQueue                             # S2: callers wait at the endpoint (Endpoints)
+receiveAnyIpcNB                       # S2: Process.IPC.receiveRequest
+receiveServiceRequestNB               # S2: Process.IPC.receiveRequest
+takeOffered                           # S2: handles arrive at the meeting
+handleTakeOffered                     # S2: handles arrive at the meeting
+handleReplyWait                       # S2: Syscall.Calls.handleReplyRecv
+handleSaveReplyCap                    # S2: Syscall.Calls (Save_Current)
+handleCapCall                         # S2: Syscall.Calls.handleCall
+handleCapSend                         # S2: Syscall.Calls.handleCall
+handleCallWithHandles                 # S2: Syscall.Calls.handleCall
+handleReplyWithHandles                # S2: Syscall.Calls.handleReplyRecv
+Reserve_Moves                         # S2: no handle waits in flight (Transfer_Direct at the meeting)
+Settle_Moves                          # S2: Close_Moves inside Transfer_Direct
+Restore_Moves                         # S2: nothing to restore
+In_Flight_Moves                       # S2: no in-flight state
+Moves_Reserved                        # S2: no in-flight state
+Travelling                            # S2: Capability_Tables has no in-flight state
+Record_Entries                        # S2: ThreadEntry.callEntries
+Send_Then_End                         # S2: Message_Path.Meet
+drainRingSenders                      # S2: no call is queued in the mailbox
+# IPC revision 2, E0: process-shared futexes deleted; endpoint receive rights do not move.
+"Process.Futex"                       # E0: process-shared futexes removed (private futexes use Process.Private_Futex)
+Futex_Keys                            # E0: process-shared futex keys removed
+Futex_Queues                          # E0: process-shared futex queues removed
+Shared_Futex                          # E0: WAIT shared-futex modifier removed
+Wake_First                            # E0: WAIT wake-plus-wait modifier removed
+Wake_Shared                           # E0: WAIT shared-wake modifier removed
+Shared_Space                          # E0: FUTEX_WAKE shared space removed
+Load_Shared_Word32                    # E0: shared-futex cross-grant user word read removed
+Take_Receive_Rights                   # E0: endpoint receive rights do not move
+Receive_Rights_Not_Accepted           # E0: endpoint receive rights do not move
+# IPC revision 2, E2: IRQ lines & device vectors signal badged notifications directly.
+notifyIRQ                             # E2: Interrupt_Lines.Signal -> Process.Notifications.Signal_Kernel
+notifyDeviceVector                    # E2: Device_Interrupts.deliver -> Process.Notifications.Signal_Kernel
+takeIRQDoorbell                       # E2: mailbox IRQ doorbell lane removed
+irqNotificationPending                # E2: mailbox IRQ doorbell removed
+irqPendingVectors                     # E2: per-vector notification badges replace pending bitset
+# IPC revision 2, E3: controls, exits and faults move to CAP_PROCESS Calls & badged notifications.
+SYSCALL_SEND_CONTROL                  # E3: CAP_PROCESS Call (Process_Event_ABI.Send_Control_Label, 127 retired)
+Kernel_Controls                       # E3: per-process control slots in Process.Reports
+handleSendControl                     # E3: Process.Reports.Call
+sendControl                           # E3: Process.Reports.Call
+ringReport                            # E3: Process.Notifications.Signal_Kernel
+controlLock                           # E3: merged into Process.Reports.reportLock
+# IPC revision 2, E4: event publication moves to notifications + Call fetch / rings.
+SYSCALL_SEND_EVENT                    # E4: number 19 retired
+handleSendEvent                       # E4: deleted
+Event_Class                           # E4: mailbox event ring removed
+RING_EVENT                            # E4: mailbox event entry kind removed
+trySendEvent                          # E4: deleted (no kernel event publication)
+# IPC revision 2, E5: channel peer wakes move to badged notifications + SYSCALL_WAKE.
+SYSCALL_FUTEX_WAKE                    # E5: number 93 retired (notifications & private futexes use SYSCALL_WAKE 151)
+Futex_ABI                             # E5: deleted (urgency flag moved to Notification_ABI.Wake_Urgent)
+Wake_Peer                             # E5: CuBit.Channels.Signal uses Notifications.Wake
+wakePeer                              # E5: deleted
+noteWakeWord                          # E5: deleted
+Ready_Word_Sources                    # E5: WAIT Ready_Word form retired
+Ready_Word                            # E5: WAIT Ready_Word form retired
+Wake_Words                            # E5: CuBit.Wake_Words deleted (per-thread Thread_Root notifications)
+# IPC revision 2, E6: async kernel submit & kernel completion/message queues deleted (pure rendezvous).
+SYSCALL_SUBMIT_VIA_ENDPOINT_CAPABILITY # E6: number 42 retired
+handleCapSubmit                       # E6: deleted
+capSubmit                             # E6: deleted (sync capCall / Send_One_Way / rings)
+Submit_Accepting                      # E6: deleted
+waitCompletion                        # E6: deleted
+Poll_Completion                       # E6: deleted
+CompletionEntry                       # E6: deleted
+Completions_Sources                   # E6: WAIT Completions form retired
+Completions_Wait                      # E6: Wait_Policy form retired
+Completions_Now                       # E6: Wait_Policy form retired
+IPC_Request_Ids                       # E6: deleted
+Kernel_Credits                        # E6: kernel per-sender message ring deleted (pure rendezvous)
+submitResolvedEndpoint                # E6: deleted
+enqueueCompletion                     # E6: deleted
+dequeueCompletion                     # E6: deleted
+WAITINGFORCOMPLETION                  # E6: deleted
+WAITINGFOREVENT                       # E6: deleted
+RING_ASYNC_REQUEST                    # E6: deleted
+notifyQueue                           # E6: deleted
+enqueueRing                           # E6: deleted
+# IPC revision 2, E7a: grant notices on CAP_PROCESS, WAIT Events form deleted.
+Events_Sources                        # E7a: WAIT Events form retired
+Events_Now                            # E7a: Wait_Policy form retired
+receiveEventNB                        # E7a: deleted
+ringNoticeDoorbell                    # E7a: deleted
+noticeAvailableLocked                 # E7a: deleted
+kernelNoticePending                   # E7a: deleted
+# IPC revision 2, E7b: created endpoints only, ReplyRecv 155, entire mailbox deleted.
+mailtab                               # E7b: default process mailboxes deleted
+retireMailboxes                       # E7b: replaced by Created_Endpoints.Retire_Process
+takeMailboxWork                       # E7b: deleted (no mailbox lanes)
+ringDoorbell                          # E7b: replaced by Wake_Bound_Thread / Wake_Process_Event
+doorbellPending                       # E7b: deleted
+activityQueue                         # E7b: deleted
+Receive_Lane                          # E7b: deleted
+RingEntry                             # E7b: deleted
+handoffValid                          # E7b: deleted
+expireReceiveDeadlines                # E7b: replaced by Wait_Timers Call_Wait/Recv_Wait
+# IPC revision 2, E8: capability & role syscalls moved to Calls; Service_Registry deleted.
+Service_Registry                      # E8: replaced by Publication_Pages + Process.Reports.Manager
+handleRegisterDriver                  # E8: replaced by Syscall.Admin.callRoleAuthority (Publish_Role_Label)
+handlePublish                         # E8: replaced by Syscall.Admin.callRoleAuthority (Publish_Label)
+handleInspectCap                      # E8: replaced by Syscall.Admin.inspectCap (Capability_ABI.Inspect_Label)
+handleDeriveCap                       # E8: replaced by Syscall.Admin.deriveCap (Capability_ABI.Derive_Label)
+# IPC revision 2, E9: SYSCALL_WAIT (149) folded into SYSCALL_WAIT_ONE (150),
+# and SYSCALL_INSTALL_CAPABILITY (138) + CAP_CSPACE replaced by bootstrap ReplyRecv.
+Wait_Policy                           # E9: deleted with SYSCALL_WAIT
+Wait_ABI                              # E9: deleted (Timer & Endpoint_Activity live in Notification_ABI)
+CAP_CSPACE                            # E9: deleted (capabilities move in the child's bootstrap meeting)
+Capability_Install                    # E9: deleted (replaced by Bootstrap_ABI)
+handleInstallCap                      # E9: deleted with SYSCALL_INSTALL_CAPABILITY
+SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID  # M2: replaced by CAP_MEMORY
+SYSCALL_REVOKE_SHARED_MEMORY_GRANT                 # M2: replaced by CAP_MEMORY
+SYSCALL_CREATE_SHARED_MEMORY_GRANT_VIA_CAPABILITY  # M2: replaced by CAP_MEMORY
+SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION   # M2: replaced by CAP_MEMORY
+SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT                # M2: replaced by CAP_MEMORY
+SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE       # M2: replaced by CAP_MEMORY
+SYSCALL_RETURN_SHARED_MEMORY_GRANT_ACQUISITION     # M2: replaced by CAP_MEMORY
+SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT_VIA_CAPABILITY # M2: replaced by CAP_MEMORY
+SYSCALL_DERIVE_SHARED_MEMORY_GRANT_VIA_CAPABILITY  # M2: replaced by CAP_MEMORY
+Take_Grant_Notice_Label                            # M2: deleted with grants
+# IPC revision 2, M3: launch envelope moves to bootstrap CAP_MEMORY Batch 0 (33 syscalls / exact 6 IPC).
+SYSCALL_INSTALL_LAUNCH_ARGUMENTS                   # M3: number 126 retired; bootstrap Batch 0 CAP_MEMORY
+handleInstallLaunchArguments                       # M3: deleted
+Install_Launch_Block                               # M3: replaced by Make_Envelope_Memory + Deliver_Bootstrap Batch 0

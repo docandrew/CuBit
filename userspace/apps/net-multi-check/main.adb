@@ -16,6 +16,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
+with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -69,17 +70,11 @@ procedure Main is
    function Open (S : in out Channels.Stream; Slot : CuBit.Handles.Endpoint;
                   Target : String) return Boolean
    is
-      T : constant Unsigned_64 := Next_Token;
-      Submitted, OK : Boolean;
-      Reply : Message;
+      OK : Boolean;
    begin
       Channels.Reset (S);
-      Channels.Submit_Open (S, Slot, Target, T, Submitted);
-      if not Submitted then
-         return False;
-      end if;
-      Channels.Wait_For (T, Reply, OK);
-      return OK and then Channels.Opened (S, Reply);
+      Channels.Open (S, Slot, Target, Wait_Forever, OK);
+      return OK;
    end Open;
 
    Received : Unsigned_64 := 0;
@@ -91,7 +86,7 @@ procedure Main is
       Chunk : array (1 .. 4_096) of Unsigned_8;
    begin
       Channels.Await (Stream, Startup.Stream, Layout.Want_Readable,
-                      Now + Poll_MS, Next_Token, Ready);
+                      Now + Poll_MS, Ready);
       loop
          Channels.Read (Stream, Chunk'Address, Chunk'Length, Got);
          exit when Got = 0;
@@ -113,16 +108,9 @@ begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    declare
-      Raw : constant Unsigned_64 :=
-        syscall (SYSCALL_SBRK, Unsigned_64 (Buffers * Channels.Buffer_Bytes (Ring_Size, Ring_Size)) + Page_Bytes);
-      Aligned : constant Unsigned_64 := (Raw + Page_Bytes - 1) / Page_Bytes * Page_Bytes;
       OK : Boolean;
    begin
-      if Raw = Unsigned_64'Last then
-         Say ("no memory for the arena FAIL");
-         return;
-      end if;
-      Channels.Create_Arena (Arena, Startup.Stream, To_Address (Integer_Address (Aligned)),
+      Channels.Create_Arena (Arena, Startup.Stream,
                              Ring_Size, Ring_Size, Buffers, OK);
       Check (OK, "arena lent");
       if not OK then

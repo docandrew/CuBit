@@ -10,6 +10,7 @@
 pragma Ada_2022;
 with System;
 with Interfaces; use Interfaces;
+with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
@@ -335,6 +336,7 @@ procedure Main is
    Granted_Request : Unsigned_64 := 0;
    First_Grant : Device_Memory := No_Device_Memory;
 begin
+   CuBit.Console_Route.Route_To (Startup.Logstore);
    debugPrint ("acpi-data-check: starting" & LF);
 
    if not Data_Endpoint.Present then

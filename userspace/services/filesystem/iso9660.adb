@@ -1,7 +1,7 @@
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.String;
 with CuBit.Shared_Copies;
 
@@ -18,7 +18,7 @@ package body ISO9660 is
       end if;
    end Attach;
    Buffer : System.Address := System.Null_Address;
-   Grant : CuBit.Memory_Grants.Grant_Reference;
+   Loan : CuBit.Memory_Loans.Buffer;
    Granted, Mounted : Boolean := False;
    Failed : Boolean := False;
    function Media_Failed return Boolean is (Failed);
@@ -26,19 +26,20 @@ package body ISO9660 is
    Root, Apps : ISO_Records.File_Record;
 
    function Fetch (First, Blocks : Unsigned_64) return Boolean is
-      Request : Message :=
+      Request : constant Message :=
         (tag => (label => OP_READ_BLOCKS, length => 4, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [First, Unsigned_64 (Grant.slot), Blocks,
-                   Unsigned_64 (Grant.generation)]);
-      Tag : MessageTag;
+         words => [First, 0, Blocks, 0]);
+      Reply : Message;
+      OK : Boolean;
    begin
       if Failed or else not Granted or else Blocks not in 1 .. 16 or else
         First >= Volume_Blocks or else Blocks > Volume_Blocks - First
       then return False; end if;
-      Tag := capCall (Optical_Endpoint, Request, CuBit.Messages.Wait_Forever);
-      if Tag.label /= REPLY_OK or else Tag.length /= 1 or else
-        Request.words (0) /= Blocks * 2048
+      CuBit.Memory_Loans.Call_Lending
+        (Optical_Endpoint, Loan, Writable => True, Request => Request, Reply => Reply, OK => OK);
+      if not OK or else Reply.tag.label /= REPLY_OK or else Reply.tag.length /= 1 or else
+        Reply.words (0) /= Blocks * 2048
       then
          Failed := True;
          return False;
@@ -95,7 +96,6 @@ package body ISO9660 is
          authorityTag => 0, words => [others => 0]);
       Tag : MessageTag;
       Description : Device_Description;
-      Raw : Unsigned_64;
       Valid : Boolean;
    begin
       if Failed then return False; end if;
@@ -109,15 +109,10 @@ package body ISO9660 is
         or else Description.maxTransferBlocks < 16
       then return False; end if;
       Volume_Blocks := Description.blockCount;
-      if Buffer = System.Null_Address then
-         Raw := syscall (SYSCALL_SBRK, 9 * 4096);
-         if Raw = Unsigned_64'Last then return False; end if;
-         Buffer := To_Address (Integer_Address ((Raw + 4095) and not 4095));
-      end if;
       if not Granted then
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Optical_Endpoint, Buffer, 8, True, Grant, Granted);
+         CuBit.Memory_Loans.Create_Mapped (8, Loan, Granted);
          if not Granted then return False; end if;
+         Buffer := Loan.Base;
       end if;
       --  Bounded descriptor set; boot records may precede the PVD.
       for Block in Unsigned_64 range 16 .. 47 loop

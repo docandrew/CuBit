@@ -10,6 +10,7 @@
 pragma Ada_2022;
 with System;
 with Interfaces; use Interfaces;
+with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
@@ -175,6 +176,7 @@ procedure Main is
    PCI_Count : Natural := 0;
    Write_Back_Others : Boolean := True;
 begin
+   CuBit.Console_Route.Route_To (Startup.Logstore);
    debugPrint ("acpi-pci-check: starting" & LF);
    for K in 1 .. G.Memory_Used loop
       if G.Memory (K).Kind = AMC.PCI_Config then

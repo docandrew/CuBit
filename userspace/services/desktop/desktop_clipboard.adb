@@ -1,5 +1,6 @@
 with System;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with CuBit.Desktop_Messages;
 with CuBit.Desktop_Protocol;
 with Clipboard_Gestures;
@@ -14,7 +15,7 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
    use type K.Ticket;
    package P renames Compositor_Clipboard_Protocol;
    package DP renames CuBit.Desktop_Protocol;
-   package MG renames CuBit.Memory_Grants;
+   package MO renames CuBit.Handles.Memory_Objects;
    use type CS.Entry_Name, CS.Sensitivity, CS.Offer_Outcome,
      CS.Paste_Outcome, CS.Payload_Length, CS.Millisecond;
    use type P.Sensitivity;
@@ -36,11 +37,12 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
      (Label = P.Offer_Label or else Label = P.Paste_Label);
 
    procedure Note_Key
-     (Surface : Unsigned_64; Code : Unsigned_8; Modifiers : Unsigned_64;
+     (Surface : Unsigned_64; Key : CuBit.Keys.Key; Modifiers : Unsigned_64;
       Now : Unsigned_64)
    is
       Kind : constant K.Ticket :=
-        K.Ticket_Of (K.Key_Code (Code), K.Modifier_Bits (Modifiers));
+        K.Ticket_Of ((Modifiers => CuBit.Keys.Modifiers_Of (Modifiers),
+                      Pressed   => Key));
    begin
       if Surface = 0 then
          return;
@@ -136,8 +138,10 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
       Decoded : constant P.Offer_Decoding :=
         P.Decode_Offer (CuBit.Desktop_Messages.To_Wire (Request));
       Why : DP.Status_Code;
+      Buf_Mem : MO.Memory := MO.No_Memory;
       Mapped : System.Address;
-      Acquired, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Acquired : Boolean;
       Name : CS.Entry_Name;
       Outcome : CS.Offer_Outcome;
       Shape : CS.Layout;
@@ -155,8 +159,9 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
                 Text_Length => CS.Payload_Length (Decoded.Value.Shape.Text_Length),
                 CCL_Length  => CS.Payload_Length (Decoded.Value.Shape.CCL_Length));
       Count := Shape.Type_Length + Shape.Text_Length + Shape.CCL_Length;
-      MG.Acquire (Decoded.Value.Window, From, 0, Unsigned_64 (Count),
-                  MG.Read_Access, Mapped, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (From => From, Min_Bytes => Unsigned_64 (Count), Writable => False,
+         Mem => Buf_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired or else Mapped = System.Null_Address then
          Desktop_Logs.Write ("desktop: clipboard offer denied reason=window" & LF);
          return Offer_Reply ((Status => DP.Denied));
@@ -171,12 +176,7 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
             Staging (I) := Window (I);
          end loop;
       end;
-      MG.Return_Acquisition (Decoded.Value.Window, Returned);
-      if not Returned then
-         Staging := [others => 0];
-         Desktop_Logs.Write ("desktop: clipboard offer refused reason=return" & LF);
-         return Offer_Reply ((Status => DP.Bad_State));
-      end if;
+      CuBit.Memory_Loans.Close_Mapped (Buf_Mem);
       CS.Offer (History, CS.Source_Identity (CuBit.Messages.To_Word (From)),
                 CS.Millisecond (Now), To_Store (Decoded.Value.Kind), Shape,
                 Staging, Name, Outcome);
@@ -208,8 +208,10 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
       Decoded : constant P.Paste_Decoding :=
         P.Decode_Paste (CuBit.Desktop_Messages.To_Wire (Request));
       Why : DP.Status_Code;
+      Buf_Mem : MO.Memory := MO.No_Memory;
       Mapped : System.Address;
-      Acquired, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Acquired : Boolean;
       Meta : CS.Metadata;
       Outcome : CS.Paste_Outcome;
       Count : CS.Payload_Length;
@@ -224,8 +226,9 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
       end if;
       --  Map the whole window first: a window too small for any entry is
       --  refused before an entry (maybe a secret) is consumed.
-      MG.Acquire (Decoded.Value.Window, From, 0, P.Maximum_Payload,
-                  MG.Write_Access, Mapped, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (From => From, Min_Bytes => P.Maximum_Payload, Writable => True,
+         Mem => Buf_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired or else Mapped = System.Null_Address then
          Desktop_Logs.Write ("desktop: clipboard paste denied reason=window" & LF);
          return Paste_Reply ((Status => DP.Denied));
@@ -246,11 +249,7 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
          end;
       end if;
       Staging := [others => 0];
-      MG.Return_Acquisition (Decoded.Value.Window, Returned);
-      if not Returned then
-         Desktop_Logs.Write ("desktop: clipboard paste refused reason=return" & LF);
-         return Paste_Reply ((Status => DP.Bad_State));
-      end if;
+      CuBit.Memory_Loans.Close_Mapped (Buf_Mem);
       case Outcome is
          when CS.Delivered =>
             Desktop_Logs.Write ("desktop: clipboard paste entry=" &

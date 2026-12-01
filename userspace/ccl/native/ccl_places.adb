@@ -5,8 +5,9 @@ with CuBit.Filesystem_Queues;
 with CuBit.Directory_Pages;
 with CuBit.Channel_Protocol;
 with CuBit.Channels;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CCL_Native_Bindings;
+with CuBit.Volume_Ejection;
 
 --  Places through the filesystem's request queue (docs/filesystem-data-
 --  plane.md): one queue and arena lent once, then a listing is a handful of
@@ -29,7 +30,6 @@ package body CCL_Places is
    PAGES_PER_REQUEST : constant := 16;
    ARENA_BYTES : constant := PAGES_PER_REQUEST * PAGE_BYTES;
    ARENA_PAGES : constant := ARENA_BYTES / PAGE_BYTES;
-   MAXIMUM_REQUESTS : constant := 64;   --  per listing: 512 pages
    ANSWER_SPINS : constant := 256;
 
    --  The queue's channels (FQ): a small transfer arena, then the pair.
@@ -79,7 +79,8 @@ package body CCL_Places is
    --  One request through the queue, waiting for its answer.
    procedure Call
      (Operation : Unsigned_32; Handle, Length : Unsigned_64;
-      Status : out Unsigned_32; Value : out Unsigned_64; Options : Unsigned_32 := 0)
+      Status : out Unsigned_32; Value : out Unsigned_64; Options : Unsigned_32 := 0;
+      Position : Unsigned_64 := 0)
    is
       --  The rings are written and read only inside the proved Submit and
       --  Reap; the shared header words are volatile.
@@ -103,7 +104,7 @@ package body CCL_Places is
       Next_Tag := Next_Tag + 1;
       Q.Submit (Client, Requests, Next_Tag,
                 (Operation => Operation, Options => Options, Handle => Handle, Length => Length,
-                 others => <>));
+                 Position => Position, others => <>));
       Submitted := Unsigned_32 (Client.Requests.Produced);
       --  The count before the wake word: kick only a service that sleeps.
       Armed := Wake;
@@ -179,9 +180,11 @@ package body CCL_Places is
    end Home;
 
    --  Take one Directory.Page.V2 from the arena: copied, then checked.
+   --  On_Page: the entries it carries.
    procedure Take_Page
      (Index : Natural; Entries : in out Listing; Count : in out Listed_Count;
-      Total : in out Natural; Valid, At_End : out Boolean)
+      Total : in out Natural; Valid, At_End : out Boolean;
+      On_Page : out CuBit.Directory_Pages.Entry_Count)
    is
       package DP renames CuBit.Directory_Pages;
       Shared : constant DP.Page
@@ -198,6 +201,7 @@ package body CCL_Places is
       OK : Boolean;
    begin
       DP.Check (Copy, Valid, Entry_Count, Used, At_End, Resume, Stamp);
+      On_Page := (if Valid then Entry_Count else 0);
       if not Valid then return; end if;
       for Ordinal in 1 .. Entry_Count loop
          DP.Get (Copy, At_Entry, Used, Item, Name, Length, Next, OK);
@@ -239,6 +243,7 @@ package body CCL_Places is
       Status : Unsigned_32;
       Filled : Unsigned_64;
       Valid, At_End : Boolean := False;
+      On_Page : CuBit.Directory_Pages.Entry_Count;
    begin
       Entries := [others => <>];
       Count := 0;
@@ -246,18 +251,27 @@ package body CCL_Places is
       if not Initialize then Result := Unavailable; return; end if;
       Open (Path, Directory, Result);
       if Result /= Listed_All then return; end if;
-      for Request in 1 .. MAXIMUM_REQUESTS loop
+      --  Only a page with Page_End ends the listing (BUG-006). A reply may
+      --  carry fewer pages than asked for without ending the directory (the
+      --  service stops at a page it could not read once it has filled
+      --  some): the next request goes on from the service's cursor, and
+      --  reports that failure if it stays. Every page but the last lists at
+      --  least one entry (the service ends a page only when the next record
+      --  does not fit, and any one record fits an empty page), so an empty
+      --  page that does not end, or a reply of no pages, is the service's
+      --  failure: each round makes progress, and the directory is finite.
+      loop
          Call (FQ.Queue_Read_Directory, Directory, ARENA_BYTES, Status, Filled,
                Options => FQ.Directory_Metadata);
          Result := Outcome (Status);
          exit when Result /= Listed_All;
-         if Filled > PAGES_PER_REQUEST then Result := Failed; exit; end if;
+         if Filled = 0 or else Filled > PAGES_PER_REQUEST then Result := Failed; exit; end if;
          for Index in 0 .. Natural (Filled) - 1 loop
-            Take_Page (Index, Entries, Count, Total, Valid, At_End);
-            if not Valid then Result := Failed; end if;
-            exit when not Valid or else At_End;
+            Take_Page (Index, Entries, Count, Total, Valid, At_End, On_Page);
+            if not Valid or else (On_Page = 0 and then not At_End) then Result := Failed; end if;
+            exit when Result /= Listed_All or else At_End;
          end loop;
-         exit when Result /= Listed_All or else At_End or else Filled < PAGES_PER_REQUEST;
+         exit when Result /= Listed_All or else At_End;
       end loop;
       Close (Directory);
    end List;
@@ -267,26 +281,22 @@ package body CCL_Places is
    --  (a file's bytes a page at a time; never a path outside the scopes the
    --  service checks on every open).
    ---------------------------------------------------------------------------
-   File_Loan : CuBit.Memory_Grants.Grant_Reference;
-   File_Page : Unsigned_64 := 0;
+   File_Loan : CuBit.Memory_Loans.Buffer;
+   File_Page : System.Address := System.Null_Address;
    File_Ready : Boolean := False;
 
    function File_Initialize return Boolean is
-      Raw : Unsigned_64;
    begin
       if File_Ready then return True; end if;
-      if File_Page = 0 then
-         Raw := syscall (SYSCALL_SBRK, 2 * PAGE_BYTES);
-         if Raw = Unsigned_64'Last then return False; end if;
-         File_Page := (Raw + PAGE_BYTES - 1) and not Unsigned_64 (PAGE_BYTES - 1);
+      CuBit.Memory_Loans.Create_Mapped (1, File_Loan, File_Ready);
+      if File_Ready then
+         File_Page := File_Loan.Base;
       end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (CCL_Native_Bindings.Filesystem, To_Address (Integer_Address (File_Page)), 1, True, File_Loan, File_Ready);
       return File_Ready;
    end File_Initialize;
 
    procedure Put_Page (Text : String) is
-      Bytes : String (1 .. Text'Length) with Import, Address => To_Address (Integer_Address (File_Page));
+      Bytes : String (1 .. Text'Length) with Import, Address => File_Page;
    begin
       Bytes := Text;
    end Put_Page;
@@ -297,6 +307,14 @@ package body CCL_Places is
       return (if Request.tag.label = REPLY_ALREADY_EXISTS then Listed_All else Outcome (Request.tag.label));
    end File_Call;
 
+   function File_Call_Lent (Request : in out Message; Writable : Boolean) return Result_Kind is
+   begin
+      Request.tag := CuBit.Memory_Loans.Call_Lending
+        (CCL_Native_Bindings.Filesystem, Request, File_Loan, Writable => Writable,
+         Deadline => CuBit.Messages.Wait_Forever);
+      return (if Request.tag.label = REPLY_ALREADY_EXISTS then Listed_All else Outcome (Request.tag.label));
+   end File_Call_Lent;
+
    procedure Open_File (Path : String; Options : Open_Options; File : out File_Handle; Result : out Result_Kind) is
       Request : Message;
    begin
@@ -304,8 +322,10 @@ package body CCL_Places is
       if not File_Initialize then Result := Unavailable; return; end if;
       if Path'Length = 0 or else Path'Length > PAGE_BYTES then Result := Not_Found; return; end if;
       Put_Page (Path);
-      Request := Open_Request (File_Loan, Path'Length, Options);
-      Request.tag := capCall (CCL_Native_Bindings.Filesystem, Request, CuBit.Messages.Wait_Forever);
+      Request := Open_Request (Path'Length, Options);
+      Request.tag := CuBit.Memory_Loans.Call_Lending
+        (CCL_Native_Bindings.Filesystem, Request, File_Loan, Writable => False,
+         Deadline => CuBit.Messages.Wait_Forever);
       Result := Outcome (Request.tag.label);
       if Result = Listed_All then
          File := File_Handle (Request.words (0));
@@ -333,11 +353,11 @@ package body CCL_Places is
       while Got < Into'Length loop
          declare
             Wanted : constant Natural := Natural'Min (PAGE_BYTES, Into'Length - Got);
-            Bytes : String (1 .. PAGE_BYTES) with Import, Address => To_Address (Integer_Address (File_Page));
+            Bytes : String (1 .. PAGE_BYTES) with Import, Address => File_Page;
             N : Natural;
          begin
-            Request := Read_At_Request (File, File_Loan, Unsigned_64 (Wanted), Unsigned_64 (Offset + Got));
-            Result := File_Call (Request);
+            Request := Read_At_Request (File, Unsigned_64 (Wanted), Unsigned_64 (Offset + Got));
+            Result := File_Call_Lent (Request, Writable => True);
             exit when Result /= Listed_All;
             N := Natural (Unsigned_64'Min (Request.words (0), Unsigned_64 (Wanted)));
             exit when N = 0;
@@ -375,8 +395,8 @@ package body CCL_Places is
             N : constant Natural := Natural'Min (PAGE_BYTES, Text'Length - Done);
          begin
             Put_Page (Text (Text'First + Done .. Text'First + Done + N - 1));
-            Request := Write_At_Request (File, File_Loan, Unsigned_64 (N), Unsigned_64 (Offset + Done));
-            Result := File_Call (Request);
+            Request := Write_At_Request (File, Unsigned_64 (N), Unsigned_64 (Offset + Done));
+            Result := File_Call_Lent (Request, Writable => False);
             if Result = Listed_All and then Request.words (0) /= Unsigned_64 (N) then
                Result := Failed;
             end if;
@@ -386,4 +406,44 @@ package body CCL_Places is
       end loop;
       Close_File (File);
    end Write_At;
+   procedure Eject
+     (Locator : String; Close_Open : Boolean; Outcome : out Eject_Outcome; Open : out Natural)
+   is
+      package VE renames CuBit.Volume_Ejection;
+      Status : Unsigned_32;
+      Value : Unsigned_64;
+      Answer : VE.Answer;
+      Valid : Boolean;
+   begin
+      Outcome := Service_Unavailable;
+      Open := 0;
+      if Locator'Length = 0 or else Locator'Length > ARENA_BYTES or else not Initialize then
+         return;
+      end if;
+      declare
+         Bytes : String (1 .. Locator'Length)
+           with Import, Address => To_Address (Integer_Address (Arena_Address));
+      begin
+         Bytes := Locator;
+      end;
+      Call (FQ.Queue_Eject, 0, ARENA_BYTES, Status, Value,
+            Options => VE.Policy_Code (if Close_Open then VE.Close_Open_Handles else VE.Refuse_If_Open),
+            Position => Locator'Length);
+      if Status /= REPLY_OK then
+         return;
+      end if;
+      VE.Decode (Value, Answer, Valid);
+      if not Valid then
+         return;
+      end if;
+      Open := Natural (Unsigned_32'Min (Answer.Open, Unsigned_32 (Integer'Last)));
+      Outcome := (case Answer.Result is
+                    when VE.Safe_To_Remove => Safe_To_Remove,
+                    when VE.Open_Handles => Open_Handles,
+                    when VE.Not_Removable => Not_Removable,
+                    when VE.Not_Attached => Not_Attached,
+                    when VE.Flush_Failed => Flush_Failed,
+                    when VE.Access_Denied => Access_Denied);
+   end Eject;
+
 end CCL_Places;

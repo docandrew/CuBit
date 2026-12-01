@@ -12,6 +12,12 @@
   (Setting "desktop.input.key-repeat" Shape.Key
     (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Input.TYPE_SOURCE" "Key_Repeat"))
     Class.Declaration_Managed "Desktop_Key_Repeat_Settings")
+  (Setting "desktop.input.show-shortcut-hints" Shape.Key
+    (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Input.SHORTCUT_HINTS_TYPE_SOURCE" "Shortcut_Hints"))
+    Class.Application_State "CuBit.UI.Shortcut_Hint_Settings")
+  (Setting "desktop.input.keymap." Shape.Family
+    (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Input.KEYMAP_OVERRIDE_TYPE_SOURCE" "Keymap_Override"))
+    Class.Application_State "CuBit.UI.Keymap_Settings")
   (Setting "desktop.display.scale" Shape.Key
     (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Display.TYPE_SOURCE" "Display_Scale"))
     Class.Application_State "Desktop_Display_Scale_Settings")

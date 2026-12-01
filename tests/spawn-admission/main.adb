@@ -55,7 +55,7 @@ procedure Main is
    Old_Control : constant CapabilityRights := RWXG;
 
    Kinds : constant array (1 .. 4) of CapabilityType :=
-     [CAP_PROCESS, CAP_ENDPOINT, CAP_CSPACE, CAP_NULL];
+     [CAP_PROCESS, CAP_ENDPOINT, CAP_NOTIFICATION, CAP_NULL];
    Refs  : constant array (1 .. 3) of Unsigned_64 := [Every_Process, Child_Ref, Other_Ref];
 begin
    --  Every authority, exhaustively: rule 1 is exactly "a CAP_PROCESS with
@@ -105,12 +105,13 @@ begin
       A : constant Capability := Process_Cap (RX, Every_Process);
    begin
       Check (Control_Rights (A) = RX, "RX authority: RX control");
-      Check (not Gives_Mailbox (A), "RX authority: no endpoint, no CSPACE");
+      Check (not Gives_Mailbox (A), "RX authority: no endpoint");
       Check (not isSubsetOf (Old_Control, A.rights),
              "the old rule handed an RX authority RWXG control");
       Check (Control_Rights (Process_Cap (XG, Every_Process)) = XG
              and then Gives_Mailbox (Process_Cap (XG, Every_Process))
-             and then Endpoint_Rights (Process_Cap (XG, Every_Process)) = Cspace_Rights,
+             and then Endpoint_Rights (Process_Cap (XG, Every_Process)) =
+               CapabilityRights'(RIGHT_GRANT => True, others => False),
              "XG authority: XG control, a Grant-only endpoint");
       Check (Control_Rights (Process_Cap (ALL_RIGHTS, Every_Process)) = RWXG,
              "Revoke is never passed to the control handle");

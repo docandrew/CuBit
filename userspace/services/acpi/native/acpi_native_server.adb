@@ -18,19 +18,11 @@ package body ACPI_Native_Server is
       pragma Unreferenced(Server);
    begin return True;end Always_Quiet;
    function Reply_Immediately return Boolean is (True);
-   procedure Reject_Completion
-     (Server : in out ACPI_Requests.State; Item : CompletionEntry;
-      Handled : out Boolean) is
-      pragma Unreferenced (Server, Item);
-   begin
-      Handled := False;
-   end Reject_Completion;
    package body With_Dispatch is
       procedure Serve (Server : in out ACPI_Requests.State; Reason : out Stop_Reason) is
          Request, Response : Message;
          From : Process_ID;
-         Completion : CompletionEntry;
-         Found, Completion_Found, Event_Found, Stop, Handled : Boolean;
+         Found, Event_Found, Stop, Handled : Boolean;
          Event : Message;
          Publisher : Process_ID;
          Ignore : Unsigned_64;
@@ -39,22 +31,15 @@ package body ACPI_Native_Server is
          May_Continue : Boolean;
       begin
          loop
-            -- One completion per turn; only its original owner can accept it.
-            -- Unknown completions stop rather than disappearing or spinning.
-            Completion_Found := Poll_Completion (Completion'Address) /= 0;
-            if Completion_Found then
-               Handle_Completion (Server, Completion, Handled);
-               if not Handled then Reason := Unexpected_Completion; return; end if;
-            end if;
-            -- One event and one IPC opportunity per turn. A readable event
-            -- lane must be consumed before another wait; it is also ready work.
+            --  One event and one IPC opportunity per turn. A readable event
+            --  lane must be consumed before another wait; it is also ready work.
             Event_Found := Poll_Event (Event, Publisher);
             if Event_Found then
                Handle_Event (Publisher, Event, Stop, Handled);
                if Stop then Reason := Stop_Requested; return; end if;
             end if;
-            -- Control stop wins before owner work; each bounded batch gives
-            -- IPC a turn,and a pending local queue prevents an idle sleep.
+            --  Control stop wins before owner work; each bounded batch gives
+            --  IPC a turn, and a pending local queue prevents an idle sleep.
             Advance_Owner (Server, Owner_Result);
             if Diagnostics_Quiet(Server) then ACPI_Native_Module_Notes.Observe (ACPI_Requests.Module_Errors (Server));end if;
             if Owner_Result = Owner_Refused then
@@ -64,16 +49,16 @@ package body ACPI_Native_Server is
             if not May_Continue then
                Reason := Owner_Maintenance_Stopped; return;
             end if;
-            -- Keep remaining events on their typed lane for the next turn.
-            -- A mixed receive here could consume a second event as a request.
+            --  Keep remaining events on their typed lane for the next turn.
+            --  A mixed receive here could consume a second event as a request.
             Poll_Service_Request (From, Request, Found);
             if Found then
                Dispatch_Message (Server, From, Request, Response);
                if Diagnostics_Quiet(Server) then ACPI_Native_Module_Notes.Observe (ACPI_Requests.Module_Errors (Server));end if;
-               -- Kernel reply-cap checks decide delivery; a lost/one-way reply
-               -- never replays a dispatch, table import, or AML startup.
+               --  Kernel reply-cap checks decide delivery; a lost/one-way reply
+               --  never replays a dispatch, table import, or AML startup.
                if Reply_Now then Ignore := reply (From, Response); end if;
-            elsif not Completion_Found and then not Event_Found and then Owner_Result = Owner_Idle
+            elsif not Event_Found and then Owner_Result = Owner_Idle
               and then Wait_For_Activity_Until (Owner_Deadline) = Unavailable then
                Reason := Wait_Unavailable; return;
             end if;

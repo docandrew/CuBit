@@ -5,10 +5,14 @@
 -- CuBitOS Processes
 --
 -- Lock ordering (acquire in this order, never reverse):
---   1. mailtab(pid).lock    (per-mailbox, also protects completionTab(pid))
+--   1. Created_Endpoints E.Lock (per-endpoint)
+--   2. Process.ipcLocks(tid)    (per-thread IPC state)
+--   3. Process.admissionLock    (process admission / teardown)
+--   4. Process.tableLock        (capability tables)
 --   2. Process.lock         (global process table)
 --   3. cpuReadyLists.lock   (per-CPU scheduler)
---   4. sleepList.lock       (sleep queue)
+-- A CPU's deadline heap lock (Process.Wait_Timers) comes before any object
+-- lock and Process.lock.
 --
 -- @TODO Model lock ordering in SPARK to get formal guarantees of correctness.
 -------------------------------------------------------------------------------
@@ -32,6 +36,8 @@ with Memory_Accounting;
 with Process_Memory_Budget;
 with Build;
 with Trace;
+with Interrupt_Windows;
+with Latency_Contract_ABI;
 with Interrupt_Lines;
 with Device_Interrupts;
 with DMA_Remapping;
@@ -50,10 +56,16 @@ with Mem_mgr;
 with Page_Admission;
 with User_Page_Walk;
 with PerCPUData;
-with Process.Futex;
+with Process.Charges;
+with Process.Notifications;
+with Process.Created_Endpoints;
+with Process.Memory_Objects;
+with Process.Private_Futex;
+with Process.Wait_Timers;
 with VM_Objects;
 with Process.DMA;
-with Process.IPC;
+with Process.Reports;
+with Process.Teardown;
 with Process.Owned_Memory;
 with Process.User_Memory;
 with Kernel_Window;
@@ -67,7 +79,6 @@ with Scheduling_Budgets;
 with Realtime_Admission;
 with Segment;
 with Spinlocks;
-with Service_Registry;
 with TextIO; use TextIO;
 with x86;
 with CPUID;
@@ -75,6 +86,8 @@ with CPUID;
 -- Ada implementation: custom storage, address overlays or live context state.
 -- Only separately annotated SPARK policy/state routines carry proof obligations.
 package body Process is
+
+    ipcLockName : aliased String := "thread-ipc";
 
     -- Each PID's page tables load under their own tag (PID + 1); tag 0 is
     -- the kernel's.
@@ -140,8 +153,11 @@ package body Process is
 
     -- Real time while budget and switches remain this period, with a guard
     -- left so the budget stop lands before an overrun.
+    -- An INTERACTIVE reservation's budget pays only for the urgent turns
+    -- it lends (lendUrgency); the holder itself runs by ordinary deadline.
     function realtimeEligible (tid : ThreadID) return Boolean is
       (threadtab (tid).rtAdmitted and then
+       threadtab (tid).latency.class = LATENCY_REALTIME and then
        Scheduling_Budgets.Eligible (threadtab (tid).rtLedger) and then
        Scheduling_Budgets.Remaining (threadtab (tid).rtLedger) >
          Scheduler_Timing.Realtime_Guard_Microseconds);
@@ -156,8 +172,10 @@ package body Process is
     end realtimeKey;
 
     function runKeyOf (tid : ThreadID) return Unsigned_64 is
-      (if threadtab (tid).priority < 0 then Virtual_Deadlines.Idle_Key
+      (if threadtab (tid).idle then Virtual_Deadlines.Idle_Key
        elsif realtimeEligible (tid) then realtimeKey (tid)
+       elsif threadtab (tid).loanLender /= NO_THREAD then NORMAL_BAND + Unsigned_64'Min
+              (threadtab (tid).loanDeadline, Virtual_Deadlines.Idle_Key - 1 - NORMAL_BAND)
        else NORMAL_BAND + Unsigned_64'Min
               (threadtab (tid).runDeadline, Virtual_Deadlines.Idle_Key - 1 - NORMAL_BAND));
 
@@ -201,6 +219,64 @@ package body Process is
           Virtual_Deadlines.Refill (nowDeadline, sliceTicks);
     end refillSlice;
 
+    -- End tid's urgent turn, whose unused part is in Turn: repay that to
+    -- the lender (still the same thread, still in the window it lent from),
+    -- and put tid's own slice back in Turn.
+    procedure endLoan (tid : ThreadID; Turn : in out Scheduling_Turns.State) is
+        lender : constant ThreadID := threadtab (tid).loanLender;
+    begin
+        if lender = NO_THREAD then
+            return;
+        end if;
+        if threadtab (lender).rtAdmitted and then
+           threadtab (lender).latency.class = LATENCY_INTERACTIVE and then
+           threadGenerationOf (lender) = threadtab (tid).loanGeneration and then
+           Time.tscPerDuration > 0
+        then
+            Scheduling_Budgets.Repay
+              (threadtab (lender).rtLedger,
+               Scheduling_Budgets.Time_Units (Unsigned_64'Min
+                 (Scheduling_Turns.Remaining (Turn) / Time.tscPerDuration,
+                  Scheduler_Timing.Urgent_Turn_Microseconds)),
+               threadtab (tid).loanWindow);
+        end if;
+        threadtab (tid).loanLender := NO_THREAD;
+        Scheduling_Turns.Move (threadtab (tid).loanOwnTurn, Turn);
+    end endLoan;
+
+    procedure lendUrgency (wakee : ThreadID; input : Boolean := False) is
+        lender : constant ThreadID := PerCPUData.getCurrentThread;
+        accepted : Boolean;
+    begin
+        if lender = NO_THREAD or else lender = wakee or else
+           not threadtab (lender).rtAdmitted or else
+           threadtab (lender).latency.class /= LATENCY_INTERACTIVE or else
+           (Latency_Contract_ABI.Input_Only (Unsigned_64 (threadtab (lender).latency.flags))
+            and then not input) or else
+           threadtab (wakee).idle or else
+           threadtab (wakee).loanLender /= NO_THREAD or else
+           realtimeEligible (wakee) or else
+           Time.tscPerDuration = 0
+        then
+            return;
+        end if;
+        -- Bring the lender's ledger to this window (it is running: the
+        -- waker in its system call); its own running is never charged.
+        accountRealtime (lender, Running => True);
+        Scheduling_Budgets.Lend
+          (threadtab (lender).rtLedger, Scheduler_Timing.Urgent_Turn_Microseconds, accepted);
+        if accepted then
+            threadtab (wakee).loanLender := lender;
+            threadtab (wakee).loanGeneration := threadGenerationOf (lender);
+            threadtab (wakee).loanWindow :=
+              Scheduling_Budgets.Window_Index (threadtab (lender).rtLedger);
+            threadtab (wakee).loanDeadline := nowDeadline;
+            Scheduling_Turns.Move (threadtab (wakee).savedTurn, threadtab (wakee).loanOwnTurn);
+            threadtab (wakee).savedTurn :=
+              Scheduling_Turns.Fresh (ticksOf (Scheduler_Timing.Urgent_Turn_Microseconds));
+        end if;
+    end lendUrgency;
+
     -- While others wait on this CPU, end the running thread's slice on time.
     procedure armSliceAlarm is
         Turn : constant Unsigned_64 := Scheduling_Turns.Remaining
@@ -227,7 +303,10 @@ package body Process is
         CPU_Number : constant Natural := PerCPUData.getCPUNumber;
         CPU : CPU_Accounting_Record renames cpuAccounting (CPU_Number);
         C : Accounting.Charge;
-        Now : constant Unsigned_64 := x86.readOrderedTSC;
+        -- Direct IPC handoffs run under Process.lock after XSAVEOPT/CR3/XRSTOR
+        -- (already serialized); skip the double LFENCE around RDTSC.
+        Now : constant Unsigned_64 :=
+          (if Boundary = IPC_Handoff then x86.rdtsc else x86.readOrderedTSC);
         -- Idle threads have the reserved idle PIDs' numbers.
         function Idle_Thread (PID : ThreadID) return Boolean is
           (Natural (PID) in Config.IDLE_PID_BASE .. Config.IDLE_PID_BASE + Config.MAX_SMP_CPUS - 1);
@@ -297,6 +376,15 @@ package body Process is
                     Trace.Emit (Trace.EVENT_IPC_HANDOFF,
                       Unsigned_64(From_PID), Unsigned_64(To_PID));
                     Accounting.Dispatch (threadtab (To_PID).execution, Accounting.Direct_IPC);
+                    -- The CPU's turn runs on into the thread switched to,
+                    -- except an urgent one: a loan ends as its thread
+                    -- blocks here, and a thread lent one runs that, while
+                    -- the switching thread keeps its own slice.
+                    endLoan (From_PID, CPU.Turn);
+                    if threadtab (To_PID).loanLender /= NO_THREAD then
+                        Scheduling_Turns.Move (CPU.Turn, threadtab (From_PID).savedTurn);
+                        Scheduling_Turns.Move (threadtab (To_PID).savedTurn, CPU.Turn);
+                    end if;
                     accountRealtime (From_PID, Running => False);
                     accountRealtime (To_PID, Running => True);
                 when Scheduler_Stop =>
@@ -310,11 +398,27 @@ package body Process is
                     -- slice is refilled now, moving the deadline on before
                     -- the thread rejoins a ready list.
                     Scheduling_Turns.Move (CPU.Turn, threadtab (From_PID).savedTurn);
+                    -- An urgent turn ends when used up or when its thread
+                    -- blocks; a preempted thread keeps the rest of it.
+                    if threadtab (From_PID).loanLender /= NO_THREAD and then
+                      (Scheduling_Turns.Remaining (threadtab (From_PID).savedTurn) = 0 or else
+                       threadtab (From_PID).state not in READY | RUNNING)
+                    then
+                        endLoan (From_PID, threadtab (From_PID).savedTurn);
+                    end if;
                     if Scheduling_Turns.Remaining (threadtab (From_PID).savedTurn) = 0 then
                         refillSlice (From_PID);
                     end if;
                     accountRealtime (From_PID, Running => False);
                 when Accounting_Checkpoint =>
+                    -- An urgent turn used up while running: on with its
+                    -- own slice and key.
+                    if threadtab (From_PID).loanLender /= NO_THREAD and then
+                       Scheduling_Turns.Remaining (CPU.Turn) = 0
+                    then
+                        endLoan (From_PID, CPU.Turn);
+                        cpuRunningKey (CPU_Number) := runKeyOf (From_PID);
+                    end if;
                     accountRealtime (From_PID, Running => True);
             end case;
             if Build.OneShot_Scheduling and then To_PID /= NO_THREAD then
@@ -445,14 +549,36 @@ package body Process is
 
     procedure publish (pid : ProcessID) is
     begin
-        Spinlocks.enterCriticalSection (mailtab(pid).lock);
+        Spinlocks.enterCriticalSection (admissionLock (pid));
         Spinlocks.enterCriticalSection (lock);
         proctab(pid).admitted := True;
-        mailtab(pid).closed := False;
-        IPC.openNotices (pid);
+        Reports.openReports (pid);
         Spinlocks.exitCriticalSection (lock);
-        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        Spinlocks.exitCriticalSection (admissionLock (pid));
     end publish;
+
+    -- KERN-006: the process's charge for its shared image pages (before its
+    -- account closes), and its use of the image (after its page tables go).
+    procedure forgetImageCharge (pid : ProcessID) is
+        cancelled : Boolean;
+    begin
+        if proctab(pid).imageSharedPages /= 0 then
+            Memory_Accounting.Cancel_Unbound
+              (proctab(pid).imageCharge, proctab(pid).imageSharedPages, cancelled);
+            if not cancelled then raise ProcessException with "Image charge cancel failed"; end if;
+            proctab(pid).imageCharge := 0;
+            proctab(pid).imageSharedPages := 0;
+        end if;
+    end forgetImageCharge;
+
+    procedure forgetImageShare (pid : ProcessID) is
+        use type Image_Shares.Share;
+    begin
+        if proctab(pid).imageShare /= Image_Shares.No_Share then
+            Image_Shares.Release (proctab(pid).imageShare);
+            proctab(pid).imageShare := Image_Shares.No_Share;
+        end if;
+    end forgetImageShare;
 
     procedure discardUnpublished (pid : ProcessID) is
         procedure deleteP4 is new Virtmem.deleteP4 (BuddyAllocator.freeFrame);
@@ -473,6 +599,8 @@ package body Process is
             zeroize (addrtab(pid));
             proctab(pid).pgTable := NO_PROCESS;
         end if;
+        -- Its shared image's frames: its tables reach them no more.
+        forgetImageShare (pid);
         while proctab(pid).frames.length > 0 loop
             BuddyAllocator.freeFrame (FrameLists.front (proctab(pid).frames));
             FrameLists.popFront (proctab(pid).frames);
@@ -487,8 +615,14 @@ package body Process is
         threadOf (pid).kernelStackTop := System.Null_Address;
         threadOf (pid).context := System.Null_Address;
         threadOf (pid).fpu := System.Null_Address;
+        -- Before the table and account go: end its own created endpoint (if
+        -- create reached that step) so its charge comes back.
+        Created_Endpoints.Release_Held (pid);
         -- Before the account closes: the refund goes to it.
+        Spinlocks.enterCriticalSection (tableLock (pid));
         Process_Capabilities.Tables.Release_All (proctab(pid).caps);
+        Spinlocks.exitCriticalSection (tableLock (pid));
+        forgetImageCharge (pid);
         threadOf (pid).state := INVALID;
         -- No access to this slot after returning its PID to the allocator.
         if proctab(pid).memoryAccount /= 0 then
@@ -595,8 +729,8 @@ package body Process is
     threadTableLockName : aliased String := "thread table";
     threadTableLock : Spinlocks.Spinlock;
 
-    tableLockName : aliased String := "process table";
-    tableLock : Spinlocks.Spinlock;
+    processTableLockName : aliased String := "process table";
+    processTableLock : Spinlocks.Spinlock;
 
     procedure setup is
         accountingReady : Boolean;
@@ -608,10 +742,17 @@ package body Process is
         -- Before AP startup / publication; never reinitialize live locks.
         Spinlocks.Initialize (lock, lockname'Access);
         Spinlocks.Initialize (grantLock, grantLockName'Access);
-        Spinlocks.Initialize (tableLock, tableLockName'Access);
+        Spinlocks.Initialize (processTableLock, processTableLockName'Access);
         Spinlocks.Initialize (threadTableLock, threadTableLockName'Access);
+        for t in ThreadID loop
+            Spinlocks.Initialize (ipcLocks (t), ipcLockName'Access);
+        end loop;
         Process_Table.Initialize;
         Thread_Table.Initialize;
+        Charges.Setup;
+        Notifications.Setup;
+        Created_Endpoints.Setup;
+        Memory_Objects.Setup;
         chooseSaveInstruction;
         TextIO.println ("Process: user FP/SIMD state saved with " &
             (case saveWith is
@@ -621,7 +762,6 @@ package body Process is
         TextIO.enableOutputLocking;
         Kernel_Log.Enable_Locking;
         Kernel_Log.Use_Clock (Time.msTicks'Address);
-        Spinlocks.Initialize (sleepList.lock, sleepListLockName'Access);
         -- ProcList.setup (allProcs, Config.MAX_PROCESSES);
         FrameLists.setup (Config.MAX_PROCESSES * Config.PAGES_PER_PROCESS);
         -- MsgQueue.setup (Config.MAX_PROCESSES);
@@ -634,7 +774,7 @@ package body Process is
     function createKernelThread (procStart  : in System.Address;
                                  name       : in ProcessName;
                                  pid        : in ProcessID;
-                                 priority   : in ProcessPriority) return ProcessID
+                                 idle       : in Boolean) return ProcessID
     is
         newPID : ProcessID;
     begin
@@ -658,7 +798,7 @@ package body Process is
             proc.name     := name;
             thr.mode      := KERNEL;
             thr.state     := SUSPENDED;
-            thr.priority  := priority;
+            thr.idle      := idle;
 
             -- One 4-page block: guard, kernel stack, FP/SIMD state page.
             allocGuardedStack : declare
@@ -706,11 +846,11 @@ package body Process is
     procedure startKernelThread (procStart  : in System.Address;
                                  name       : in ProcessName;
                                  pid        : in ProcessID;
-                                 priority   : in ProcessPriority;
+                                 idle       : in Boolean := False;
                                  homeCPU    : in Natural := 0)
     is
         newPID : constant ProcessID :=
-          createKernelThread (procStart, name, pid, priority);
+          createKernelThread (procStart, name, pid, idle);
     begin
         threadOf(newPID).cpu := homeCPU;
         threadOf(newPID).pinned := True;
@@ -721,7 +861,7 @@ package body Process is
     -- retiring application.
     procedure startReaper is
         newPID : constant ProcessID := createKernelThread
-          (retirementWorker'Address, "Reaper          ", NO_PROCESS, 5);
+          (retirementWorker'Address, "Reaper          ", NO_PROCESS, idle => False);
     begin
         threadOf(newPID).cpu := 0;
         threadOf(newPID).pinned := True;
@@ -731,7 +871,7 @@ package body Process is
 
     procedure startWorker (procStart : System.Address; name : ProcessName) is
         newPID : constant ProcessID := createKernelThread
-          (procStart, name, NO_PROCESS, 5);
+          (procStart, name, NO_PROCESS, idle => False);
     begin
         threadOf(newPID).cpu := 0;
         threadOf(newPID).pinned := True;
@@ -779,11 +919,9 @@ package body Process is
         end Forget;
         procedure Claim (Frame : Virtmem.PhysAddress; Accepted : out Boolean) is
         begin
-            BuddyAllocator.claimUserFrame (Frame, BuddyAllocator.Frame_Owner (frameOwner), Accepted);
-            if Accepted then
-                BuddyAllocator.bindFrameCharge (Frame, charge, Accepted);
-                handedOff := Accepted;
-            end if;
+            BuddyAllocator.claimChargedUserFrame
+              (Frame, BuddyAllocator.Frame_Owner (frameOwner), charge, Accepted);
+            handedOff := Accepted;
         end Claim;
         procedure Map (Frame : Virtmem.PhysAddress; Accepted : out Boolean) is
         begin
@@ -916,7 +1054,6 @@ package body Process is
     function create (procStart    : in System.Address;
                      ppid         : in ProcessID;
                      name         : in ProcessName;
-                     priority     : in ProcessPriority;
                      procStack    : in System.Address;
                      stackSize    : in UserStackSize;
                      imageFrames  : in Natural;
@@ -953,12 +1090,6 @@ package body Process is
             return NO_PROCESS;
         end if;
 
-        if not IPC.grantListsEmpty (pid) then
-            -- Retain the reserved identity on an inconsistent lifetime instead
-            -- of erasing records or recycling backing still held by readers.
-            return NO_PROCESS;
-        end if;
-
         -- Clear the proctab entry before populating fields. The entry may
         -- contain stale data from a previously killed process. Preserve the
         -- capability generation counter so recycled PIDs don't reset to
@@ -977,7 +1108,6 @@ package body Process is
                 resetThreadRecord (threadOf(pid).E.all);
                 threadOf(pid).process := pid;
             end;
-            proctab(pid).requestSequence := IPC_Request_Ids.Initial_Sequence;
             threadOf (pid).lifetime := Process_Lifetime.Initial_State;
             threadOf (pid).execution := (others => <>);
             threadOf (pid).savedTurn := Scheduling_Turns.Empty;
@@ -1006,7 +1136,6 @@ package body Process is
             discardUnpublished (pid);
             return NO_PROCESS;
         end if;
-        threadOf (pid).priority     := priority;
         threadOf (pid).latency      :=
             (class    => LATENCY_NORMAL,
              periodUs => 0,
@@ -1040,51 +1169,19 @@ package body Process is
         initializeUserEntry (mainThreadOf (pid), procStart,
                              proctab(pid).stackTop, 0);
 
-        -- Set up the send/recv queues and the address space.
+        -- Set up the address space and handle table.
         proctab(pid).pgTable := pid;
-
-        mailtab(pid).recvQueue := (
-            lock => <>,
-            head => NO_THREAD,
-            tail => NO_THREAD
-        );
-
-        mailtab(pid).sendQueue := (
-            lock => <>,
-            head => NO_THREAD,
-            tail => NO_THREAD
-        );
-
-        mailtab(pid).notifyQueue := (
-            lock => <>,
-            head => NO_THREAD,
-            tail => NO_THREAD
-        );
-
-        Spinlocks.enterCriticalSection (mailtab(pid).lock);
-        mailtab(pid).closed := True;
-        -- The previous life's queue storage was freed when it retired.
-        mailtab(pid).queues := (others => <>);
-        mailtab(pid).nextClass := Request_Class;
-        mailtab(pid).nextReceiveLane := Queued_Messages;
-        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        proctab(pid).eventWakePending := False;
+        proctab(pid).activityWakePending := False;
+        proctab(pid).undelivered := 0;
+        proctab(pid).undeliveredLines := Undelivered_Reports.Closed;
 
         -- The handle table (CAP-002): charged to this process's account,
         -- with the limit its spawner asked for. It starts with the process's
-        -- own endpoint and process capabilities only; everything else is
-        -- installed by its spawner (a CSPACE, before it first runs) or given
-        -- in replies it asked for.
+        -- own created endpoint (receive right + self-send) and process
+        -- capability only; everything else is installed by its spawner
+        -- (a CSPACE, before it first runs) or given in replies it asked for.
         declare
-            selfEndpoint : constant Capabilities.Capability :=
-              (capType  => Capabilities.CAP_ENDPOINT,
-               -- Grant/revoke rights are intentionally absent: this handle
-               -- cannot pass on or construct authority.
-               rights   => Capabilities.READ_WRITE,
-               -- The default sender tag is the holder's identity
-               -- (KERN-003), the same word a receiver gets as the sender.
-               authorityTag => Process_Identities.To_Word (identityOf (pid)),
-               object   => (ref => Unsigned_64 (pid), param => 0),
-               gen      => generationOf (pid));
             -- Self inspection/termination only: EXECUTE, GRANT and REVOKE
             -- are absent, so a process cannot spawn or construct authority
             -- merely because it can control its own lifecycle.
@@ -1094,17 +1191,18 @@ package body Process is
                authorityTag => Capabilities.NO_AUTHORITY_TAG,
                object   => (ref => Unsigned_64 (pid), param => 0),
                gen      => generationOf (pid));
+            epOk : Boolean;
         begin
             Process_Capabilities.Tables.Configure
               (proctab(pid).caps, proctab(pid).memoryAccount, handleLimit);
-            Process_Capabilities.Insert
-              (proctab(pid).caps, selfEndpoint, proctab(pid).selfHandle);
+            Created_Endpoints.Create_Own_Endpoint (pid, epOk);
+            if not epOk then
+                discardUnpublished (pid);
+                return NO_PROCESS;
+            end if;
             Process_Capabilities.Insert
               (proctab(pid).caps, selfProcess, proctab(pid).selfProcessHandle);
-            if not Capability_ABI.Is_Handle_Word (proctab(pid).selfHandle)
-              or else not Capability_ABI.Is_Handle_Word (proctab(pid).selfProcessHandle)
-            then
-                -- A limit below two, or no page for the table.
+            if not Capability_ABI.Is_Handle_Word (proctab(pid).selfProcessHandle) then
                 discardUnpublished (pid);
                 return NO_PROCESS;
             end if;
@@ -1180,12 +1278,25 @@ package body Process is
     function shouldYieldCPU (tid : ThreadID; cpu : Natural) return Boolean is
         Local : constant Unsigned_64 := Queues.headKey (cpuReadyLists (cpu));
     begin
-        if threadtab (tid).priority < 0 then
+        if threadtab (tid).idle then
             return Local /= Virtual_Deadlines.Idle_Key or else
               (Build.Work_Stealing and then stealableWorkElsewhere (cpu));
         end if;
         return Virtual_Deadlines.Preempts (Local, runKeyOf (tid), marginTicks);
     end shouldYieldCPU;
+
+    -- An idle CPU that stays idle runs at Idle_Key. A placement elsewhere
+    -- may have claimed it (placeOn sets the claimed thread's key and sends
+    -- the reschedule IPI) for a thread another CPU then took; the claim
+    -- must not outlive that, or every later wake here compares against
+    -- the claimed key, does not preempt the idle thread and waits for the
+    -- next timer tick (measured: about 1 in 100 hda.drv period interrupts
+    -- waited 0.25-1.8 ms on an idle CPU). Caller holds lock.
+    procedure settleIdleKey (tid : ThreadID; cpu : Natural) is
+    begin
+        cpuRunningKey (cpu) := Virtual_Deadlines.Settled_Key
+          (Keeps_Idle => threadtab (tid).idle, Current => cpuRunningKey (cpu));
+    end settleIdleKey;
 
     procedure serviceReschedule is
         cpuData : PerCPUData.PerCPUData with Import, Volatile,
@@ -1200,6 +1311,8 @@ package body Process is
         then
             cpuAccounting(cpuData.cpuNum).Reason := Higher_Priority;
             Scheduler.enter;
+        elsif cpuData.currentThread /= NO_THREAD then
+            settleIdleKey (cpuData.currentThread, cpuData.cpuNum);
         end if;
         Spinlocks.exitCriticalSection (lock);
     end serviceReschedule;
@@ -1216,7 +1329,9 @@ package body Process is
         if shouldYieldCPU (me, CPU) then
             cpuAccounting(CPU).Reason := Higher_Priority;
             Scheduler.enter;
-        elsif threadtab (me).priority >= 0 and then
+        elsif threadtab (me).idle then
+            settleIdleKey (me, CPU);
+        elsif not threadtab (me).idle and then
           Scheduling_Turns.Remaining (cpuAccounting(CPU).Turn) = 0
         then
             -- Slice used up: the new deadline goes behind anything queued
@@ -1255,7 +1370,7 @@ package body Process is
            Wakee   => Unsigned_64'Min (runKeyOf (tid), VD.Deadline'Last),
            -- A thread still switching out on its CPU (woken as it blocks)
            -- must not run elsewhere before it has stopped there.
-           Pinned  => threadtab (tid).pinned or else threadtab (tid).priority < 0 or else
+           Pinned  => threadtab (tid).pinned or else threadtab (tid).idle or else
                       Process_Lifetime.Executing (threadtab (tid).lifetime),
            Running => Running,
            Queued  => Queued,
@@ -1338,7 +1453,7 @@ package body Process is
         then
             return;
         end if;
-        if threadtab (tid).pinned or else threadtab (tid).priority < 0 or else
+        if threadtab (tid).pinned or else threadtab (tid).idle or else
            Process_Lifetime.Executing (threadtab (tid).lifetime) or else
            not cpuOnline (here)
         then
@@ -1346,10 +1461,15 @@ package body Process is
             return;
         end if;
         accountRealtime (tid, Running => False);
-        threadtab (tid).readyTSC := x86.rdtsc;
-        threadtab (tid).queuedTSC := threadtab (tid).readyTSC;
+        if Trace.IsEnabled then
+            threadtab (tid).readyTSC := x86.rdtsc;
+            threadtab (tid).queuedTSC := threadtab (tid).readyTSC;
+            Trace.Emit (Trace.EVENT_READY, Unsigned_64(tid), Unsigned_64(here));
+        else
+            threadtab (tid).readyTSC := 0;
+            threadtab (tid).queuedTSC := 0;
+        end if;
         threadtab (tid).readiness := Awakened;
-        Trace.Emit (Trace.EVENT_READY, Unsigned_64(tid), Unsigned_64(here));
         threadtab (tid).state := READY;
         -- Queued only: no preemption, no reschedule interrupt and no slice
         -- alarm. The waker blocks next and hands this CPU over
@@ -1359,13 +1479,12 @@ package body Process is
         threadtab (PerCPUData.getCurrentThread).syncWakee := tid;
     end readySync;
 
-    procedure yieldToSyncWakee is
+    procedure yieldToSyncWakeeLocked is
         me : constant ThreadID := PerCPUData.getCurrentThread;
         here : constant Natural := PerCPUData.getCPUNumber;
         wakee : constant ThreadID := threadtab (me).syncWakee;
     begin
         threadtab (me).syncWakee := NO_THREAD;
-        Spinlocks.enterCriticalSection (lock);
         if wakee /= NO_THREAD and then wakee /= me and then
            threadtab (wakee).state = READY and then threadtab (wakee).cpu = here and then
            not Process_Lifetime.Closing (threadtab (wakee).lifetime) and then
@@ -1376,6 +1495,39 @@ package body Process is
         else
             Scheduler.enter;
         end if;
+    end yieldToSyncWakeeLocked;
+
+    procedure handoffDirectLocked (wakee : ThreadID) is
+        me   : constant ThreadID := PerCPUData.getCurrentThread;
+        here : constant Natural := PerCPUData.getCPUNumber;
+    begin
+        threadtab (me).syncWakee := NO_THREAD;
+        if wakee /= NO_THREAD and then wakee /= me and then
+           not threadtab (wakee).pinned and then not threadtab (wakee).idle and then
+           not Process_Lifetime.Executing (threadtab (wakee).lifetime) and then
+           not Process_Lifetime.Closing (threadtab (wakee).lifetime) and then
+           cpuOnline (here) and then
+           threadtab (me).state /= RUNNING
+        then
+            accountRealtime (wakee, Running => False);
+            if Trace.IsEnabled then
+                threadtab (wakee).readyTSC := x86.rdtsc;
+                Trace.Emit (Trace.EVENT_READY, Unsigned_64 (wakee), Unsigned_64 (here));
+            else
+                threadtab (wakee).readyTSC := 0;
+            end if;
+            threadtab (wakee).cpu := here;
+            directSwitch (me, wakee);
+        else
+            ready (wakee);
+            Scheduler.enter;
+        end if;
+    end handoffDirectLocked;
+
+    procedure yieldToSyncWakee is
+    begin
+        Spinlocks.enterCriticalSection (lock);
+        yieldToSyncWakeeLocked;
         Spinlocks.exitCriticalSection (lock);
     end yieldToSyncWakee;
 
@@ -1431,12 +1583,12 @@ package body Process is
     ---------------------------------------------------------------------------
     procedure lockProcessTable is
     begin
-        Spinlocks.enterCriticalSection (tableLock);
+        Spinlocks.enterCriticalSection (processTableLock);
     end lockProcessTable;
 
     procedure unlockProcessTable is
     begin
-        Spinlocks.exitCriticalSection (tableLock);
+        Spinlocks.exitCriticalSection (processTableLock);
     end unlockProcessTable;
 
     ---------------------------------------------------------------------------
@@ -1488,12 +1640,10 @@ package body Process is
 
     function addrtab (pid : ProcessID) return P4_Ref is
       (P => stateOf (pid).rootTable'Access);
-    function mailtab (pid : ProcessID) return Mailbox_Ref is
-      (M => stateOf (pid).inbox'Access);
-    function completionTab (pid : ProcessID) return Completion_Ref is
-      (C => stateOf (pid).completions'Access);
-    function grantsOf (pid : ProcessID) return Grant_State_Ref is
-      (G => stateOf (pid).grants'Access);
+    function admissionLock (pid : ProcessID) return Lock_Ref is
+      (L => stateOf (pid).admission'Access);
+    function tableLock (pid : ProcessID) return Lock_Ref is
+      (L => stateOf (pid).tables'Access);
     function rootPhysical (pid : ProcessID) return Virtmem.PhysAddress is
         root : constant System.Address := stateOf (pid).rootTable'Address;
     begin
@@ -1517,6 +1667,9 @@ package body Process is
 
     -- The creation-time zero state (see create), without any generation:
     -- generations live in the table's ledger.
+    privateFutexLockName : aliased String := "private-futex";
+    listSlotLockName : aliased String := "list-slots";
+
     procedure resetProcessRecord (P : in out Process) is
         ignore : System.Address;
     begin
@@ -1525,11 +1678,12 @@ package body Process is
         -- ends are No_Link). A reset record holds no table page: Release_All
         -- ran when its process ended.
         Process_Capabilities.Tables.Clear (P.caps);
-        P.requestSequence := IPC_Request_Ids.Initial_Sequence;
         P.admitted := False;
         P.mainThread := NO_THREAD;
         -- A zeroed lock would read as held by CPU 0.
         Spinlocks.Initialize (P.addressSpaceLock, addressSpaceLockName'Access);
+        Spinlocks.Initialize (P.privateFutexLock, privateFutexLockName'Access);
+        Spinlocks.Initialize (P.listSlotLock, listSlotLockName'Access);
     end resetProcessRecord;
 
     procedure lockAddressSpace (pid : ProcessID) is
@@ -1570,6 +1724,9 @@ package body Process is
     begin
         Process_Table.Reclaim (cpuOnline);
         Thread_Table.Reclaim (cpuOnline);
+        Notifications.Reclaim;
+        Created_Endpoints.Reclaim;
+        Memory_Objects.Reclaim;
     end reclaimTablePages;
 
     ---------------------------------------------------------------------------
@@ -1591,7 +1748,7 @@ package body Process is
     -- setLatencyContract
     ---------------------------------------------------------------------------
     procedure reserveRealtime
-      (pid      : ProcessID;
+      (tid      : ThreadID;
        authority : Capabilities.Capability;
        budgetUs : Unsigned_32;
        periodUs : Unsigned_32;
@@ -1599,7 +1756,6 @@ package body Process is
     is
         package RA renames Realtime_Admission;
         package SB renames Scheduling_Budgets;
-        tid : constant ThreadID := mainThreadOf (pid);
         covered : Boolean := False;
         onlineCPUs : Natural := 0;
         share : RA.Utilization;
@@ -1651,8 +1807,19 @@ package body Process is
         Spinlocks.exitCriticalSection (lock);
     end reserveRealtime;
 
+    procedure releaseReservation (tid : ThreadID) is
+    begin
+        Spinlocks.enterCriticalSection (lock);
+        if threadtab (tid).rtAdmitted then
+            Realtime_Admission.Release (realtimeAdmitted, threadtab (tid).rtShare);
+            threadtab (tid).rtAdmitted := False;
+            threadtab (tid).rtShare := 0;
+        end if;
+        Spinlocks.exitCriticalSection (lock);
+    end releaseReservation;
+
     procedure setLatencyContract
-        (pid      : ProcessID;
+        (tid      : ThreadID;
          class    : LatencyClass;
          periodUs : Unsigned_32;
          budgetUs : Unsigned_32;
@@ -1660,7 +1827,7 @@ package body Process is
 
     is
     begin
-        threadOf (pid).latency :=
+        threadtab (tid).latency :=
             (class    => class,
              periodUs => periodUs,
              budgetUs => budgetUs,
@@ -1726,9 +1893,7 @@ package body Process is
             Spinlocks.exitCriticalSection (lock);
             return;
         end if;
-        if threadtab (tid).state = WAITINGFOREVENT or else
-           threadtab (tid).state = WAITINGFORREPLY or else
-           threadtab (tid).state = WAITINGFORCOMPLETION or else
+        if threadtab (tid).state = WAITINGFORREPLY or else
            threadtab (tid).state = RECEIVING
         then
             ready (tid);
@@ -1749,58 +1914,11 @@ package body Process is
     end notify;
 
 
-    ---------------------------------------------------------------------------
-    -- sleep
-    ---------------------------------------------------------------------------
-    -- Each CPU arms only for sleepers whose home it is, so a wake is
-    -- handled on the CPU where the thread runs: no IPI, and one interrupt
-    -- per sleeper.
-    procedure armWakeAlarm is
+    procedure sleep (us : Time.Duration) is
         now : constant Unsigned_64 := x86.rdtsc;
-        horizon : constant Unsigned_64 := now + ticksOf (1_000);
-        next : Unsigned_64;
     begin
-        if not Build.OneShot_Scheduling or else Time.tscPerDuration = 0 or else
-          Queues.nextWake > horizon
-        then
-            return;
-        end if;
-        next := Queues.nextWakeOn (PerCPUData.getCPUNumber, horizon);
-        if next = Virtual_Deadlines.Idle_Key then
-            return;
-        elsif next <= now then
-            Scheduler_Alarm.Request_Earlier (1);
-        else
-            Scheduler_Alarm.Request_Earlier
-              (Scheduler_Alarm.Delay_Microseconds
-                 (Unsigned_64'Max (1, (next - now + Time.tscPerDuration - 1) /
-                                        Time.tscPerDuration)));
-        end if;
-    end armWakeAlarm;
-
-    procedure sleep (us : Time.Duration)
-    is
-        me : constant ThreadID := PerCPUData.getCurrentThread;
-        wake : constant Unsigned_64 :=
-          (if ticksOf (us) > Unsigned_64'Last - x86.rdtsc then Unsigned_64'Last - 1
-           else x86.rdtsc + ticksOf (us));
-        ignore : ThreadID;
-    begin
-        -- Publish the blocked state and hand off the running context under
-        -- Process.lock. A remote wakeup cannot enqueue this task before its
-        -- context has been saved by the scheduler.
-        Spinlocks.enterCriticalSection (lock);
-        Spinlocks.enterCriticalSection (sleepList.lock);
-
-        threadtab (me).state := SLEEPING;
-
-        Queues.insertByKeyNoLock (sleepList, me, wake, ignore);
-
-        Spinlocks.exitCriticalSection (sleepList.lock);
-        armWakeAlarm;
-
-        Scheduler.enter;
-        Spinlocks.exitCriticalSection (lock);
+        Wait_Timers.Sleep (if ticksOf (us) > Unsigned_64'Last - 1 - now then Unsigned_64'Last - 1
+                           else now + ticksOf (us));
     end sleep;
 
     ---------------------------------------------------------------------------
@@ -1878,7 +1996,6 @@ package body Process is
         pid := create (procStart   => To_Address(0),
                        ppid        => 1,
                        name        => "init            ",
-                       priority    => 3,
                        procStack   => PROCESS_STACK_TOP_VIRT,
                        stackSize   => INIT_PROCESS_STACK_SIZE,
                        imageFrames => 1,
@@ -1959,23 +2076,21 @@ package body Process is
         accepted : Boolean := False;
     begin
         if pid = NO_PROCESS then return False; end if;
-        -- Close admission and request stop in the same mailbox/process order
-        -- used by producers. No resources are reclaimed by this caller.
-        Spinlocks.enterCriticalSection (mailtab(pid).lock);
+        -- Close admission and request stop in admissionLock -> Process.lock
+        -- order. No resources are reclaimed by this caller.
+        Spinlocks.enterCriticalSection (admissionLock (pid));
         Spinlocks.enterCriticalSection (lock);
         if proctab(pid).admitted and then threadOf (pid).mode = USER and then
            threadOf (pid).state /= INVALID and then
            (expectedGeneration = 0 or else
             expectedGeneration = generationOf (pid))
         then
-            mailtab(pid).closed := True;
             -- A fault in any thread ends the process: stop every thread.
             declare
                 t : ThreadID := mainThreadOf (pid);
             begin
                 while t /= NO_THREAD loop
                     Process_Lifetime.Request_Stop (threadtab (t).lifetime);
-                    threadtab (t).receiveDeadlineActive := False;
                     t := threadtab (t).nextSibling;
                 end loop;
             end;
@@ -1984,7 +2099,7 @@ package body Process is
             accepted := True;
         end if;
         Spinlocks.exitCriticalSection (lock);
-        Spinlocks.exitCriticalSection (mailtab(pid).lock);
+        Spinlocks.exitCriticalSection (admissionLock (pid));
         return accepted;
     end killProcess;
 
@@ -2017,7 +2132,6 @@ package body Process is
         end if;
         threadtab (t).state := INVALID;
         Queues.detach (cpuReadyLists(threadtab (t).cpu), t);
-        Queues.detach (sleepList, t);
         if threadtab (t).rtAdmitted then
             Realtime_Admission.Release (realtimeAdmitted, threadtab (t).rtShare);
             threadtab (t).rtAdmitted := False;
@@ -2029,7 +2143,7 @@ package body Process is
     procedure reclaimThread (t : ThreadID) is
         finished : Boolean;
     begin
-        Futex.cancelWait (t);
+        Wait_Timers.Cancel (t);
         freeGuardedKernelStack (t);
         Spinlocks.enterCriticalSection (lock);
         Process_Lifetime.Finish_Reap (threadtab (t).lifetime, finished);
@@ -2100,7 +2214,7 @@ package body Process is
             DMA.Take_Ready (dmaVictim);
             if dmaVictim /= NO_PROCESS then
                 Spinlocks.exitCriticalSection (lock);
-                IPC.releaseDMAAllocations (dmaVictim);
+                Teardown.releaseDMAAllocations (dmaVictim);
                 -- A claimed process/thread must still be reclaimed below.
                 if victimThread /= NO_THREAD then
                     reclaimThread (victimThread);
@@ -2112,6 +2226,13 @@ package body Process is
                 Spinlocks.exitCriticalSection (lock);
                 reclaimThread (victimThread);
                 yield;
+            elsif victim = NO_PROCESS and then Memory_Objects.Reap_Pending then
+                -- Exits' memory-object frames, a chunk per turn between the
+                -- processes reclaimed (only this worker queues them, so the
+                -- check under this lock loses no wakeup).
+                Spinlocks.exitCriticalSection (lock);
+                Memory_Objects.Reap_Chunk;
+                yield;
             elsif victim = NO_PROCESS then
                 -- No polling and no lost wakeup: request/CPU-stop uses this
                 -- same process lock to ready the suspended worker.
@@ -2121,6 +2242,8 @@ package body Process is
             else
                 Spinlocks.exitCriticalSection (lock);
                 reclaimProcess (victim);
+                -- One chunk of earlier exits' frames between reclamations.
+                Memory_Objects.Reap_Chunk;
                 yield;
             end if;
         end loop;
@@ -2130,6 +2253,9 @@ package body Process is
         procedure deleteP4 is new Virtmem.deleteP4 (BuddyAllocator.freeFrame);
         pidReusable, finished : Boolean;
         grantDeferred : Boolean := False;
+        -- Memory objects of its creation that the reaper frees after this
+        -- (Memory_Objects.Reap_Chunk): their charge is still on its account.
+        memoryDeferred : Boolean := False;
         ownedRetired : Natural := 0;
         parent : constant ProcessID := proctab(pid).ppid;
         parentGen : constant Capabilities.Generation :=
@@ -2140,7 +2266,10 @@ package body Process is
         lifeGeneration : constant Capabilities.Generation := generationOf (pid);
         exitMsg : Message := NULL_MESSAGE;
         manager : ProcessID := NO_PROCESS;
-        ringParent, ringManager : Boolean;
+        exitWakes : Reports.Exit_Wakes;
+        -- Kept for the residue check below (the record's field is cleared
+        -- when the account closes).
+        account : constant Memory_Accounting.Identity := proctab(pid).memoryAccount;
 
         -- EVENT_CHILD_EXIT: the identity of the life that ended (its
         -- generation captured above), termination kind, exit code.
@@ -2161,12 +2290,15 @@ package body Process is
         end setExitReport;
     begin
         println ("Process.reclaimProcess: stopped PID" & Integer'Image (Integer (pid)));
+        -- Barrier against any remote administrative operation (ALLOC_DMA,
+        -- INSTALL_CAPABILITY, ENABLE_IRQ) that passed Closing under
+        -- admissionLock before killProcess set Request_Stop (E1 HIGH-2).
+        Spinlocks.enterCriticalSection (admissionLock (pid));
+        Spinlocks.exitCriticalSection (admissionLock (pid));
         -- Worker owns its own stack and runs on kernel page tables. The
         -- victim's execution presence is zero; cleanup holds no global lock.
-        IPC.retireMailboxes (pid);
-        IPC.closeNotices (pid);
-        IPC.revokeAllGrants (pid);
-        IPC.revokeAllGrantsTo (pid);
+        Created_Endpoints.Retire_Process (pid);
+        Reports.closeReports (pid);
         -- Its debug sessions (DBG-001), as target or viewer: views go while
         -- its page tables still exist, and their pins with them.
         Debug_Sessions.Process_Ended (pid);
@@ -2188,7 +2320,8 @@ package body Process is
         -- Its platform-pool claims (its devices are unbound) and its pool
         -- mapping records (its address space goes next) (ACPI-POOL-001).
         Platform_Pool.Release_Process (pid);
-        Service_Registry.Unregister_Process (pid);
+        Publication_Pages.Clear_Identity (Process_Identities.To_Word (identityOf (pid)));
+        Reports.Clear_Manager (pid);
 
         -- Bump the generation counter to invalidate caps held by others.  A
         -- PID whose generation space is exhausted must never be reused: doing
@@ -2205,7 +2338,7 @@ package body Process is
         -- PID (and therefore its authoritative grant records) until every
         -- borrower has returned.  The address space itself can still be torn
         -- down now; BuddyAllocator defers freeing the pinned data frames.
-        IPC.prepareGrantProtectedTeardown
+        Teardown.prepareGrantProtectedTeardown
           (pid         => pid,
            pidReusable => pidReusable,
            deferred    => grantDeferred);
@@ -2213,9 +2346,45 @@ package body Process is
         -- DMA cleanup is deferred until CPU address-space teardown and all
         -- acquired grants have retired, then serviced in bounded worker steps.
 
+        -- The notifications it holds the Wait right of end first (their
+        -- waiters return Ended, their charge comes back).
+        Notifications.Release_Held (pid);
+        -- The endpoints it holds the receive right of end too (its threads
+        -- are stopped: nothing can move a right out of its table now), and
+        -- their charge comes back (IPC revision 2, S2b).
+        Created_Endpoints.Release_Held (pid);
+        -- Its memory objects (IPC revision 2, S3a; Process.Memory_Objects):
+        -- (1) what its threads had in flight, from where they stopped; (2)
+        -- its handles, each counted out; (3) its creations' creator exit.
+        -- Before the table and the account go: their refunds go to it.
+        Memory_Objects.Release_Held (pid, memoryDeferred);
         -- Release the capability table (every page), before the memory
         -- account closes: the refund goes to it.
+        Spinlocks.enterCriticalSection (tableLock (pid));
         Process_Capabilities.Tables.Release_All (proctab(pid).caps);
+        Spinlocks.exitCriticalSection (tableLock (pid));
+        -- Every endpoint and notification charge came back with its
+        -- object's end (the charge follows the handle that ends it). Close
+        -- the account: no refund or charge changes it after this, and the
+        -- PID's next process starts with its own. One left over is an
+        -- object orphaned without that handle, and that is a kernel bug:
+        -- the console names it and each orphan, and every headless test
+        -- fails on the line (tests/headless/run.sh). A release kernel goes
+        -- on: the orphan's id stays taken, nothing else is lost.
+        declare
+            left : Object_Charges.Held_Counts;
+            who : Charges.Payer;
+        begin
+            Charges.Close (pid, left, who);
+            if Object_Charges.Leaked (left) then
+                println ("TEARDOWN-CHARGE-LEAK: pid" & pid'Image & " endpoints" &
+                         left (Object_Charges.Endpoint_Object)'Image & " notifications" &
+                         left (Object_Charges.Notification_Object)'Image);
+                Created_Endpoints.Report_Orphans (who);
+                Notifications.Report_Orphans (who);
+            end if;
+        end;
+        forgetImageCharge (pid);
         if proctab(pid).memoryAccount /= 0 then
             declare
                 closed : Boolean;
@@ -2227,19 +2396,31 @@ package body Process is
         end if;
 
         if threadOf (pid).mode = USER then
-            -- Physical-mapping admission may inspect owned-region inventory.
-            -- Keep its lock until all corresponding frame nodes and region
-            -- descriptors are retired, so that traversal never sees stale nodes.
-            Owned_Memory.Lock;
-            while proctab(pid).frames.length > 0 loop
-                BuddyAllocator.freeFrame (FrameLists.front(proctab(pid).frames));
-                FrameLists.popFront (proctab(pid).frames);
-
-            end loop;
-
-            FrameLists.delete (proctab(pid).frames);
-            Owned_Memory.Forget_Exited (pid, ownedRetired);
-            Owned_Memory.Unlock;
+            declare
+                -- The frames, taken off the process under the lock.
+                retiring : FrameLists.List;
+                pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
+            begin
+                -- Physical-mapping admission walks owned-region inventory
+                -- (frame nodes reached through region descriptors) under
+                -- Owned_Memory's lock: the descriptors go under it together
+                -- with the list, so no traversal reaches a node freed below.
+                Owned_Memory.Lock;
+                retiring := proctab(pid).frames;
+                proctab(pid).frames := (head => null, tail => null,
+                                        capacity => retiring.capacity, length => 0);
+                Owned_Memory.Forget_Exited (pid, ownedRetired);
+                Owned_Memory.Unlock;
+                -- No lock held now: a large process's frames take
+                -- milliseconds to free, so this CPU's interrupts get windows.
+                while retiring.length > 0 loop
+                    BuddyAllocator.freeFrame (FrameLists.front (retiring));
+                    FrameLists.popFront (retiring);
+                    Interrupt_Windows.Point (pace);
+                end loop;
+                FrameLists.delete (retiring);
+                FrameLists.delete (proctab(pid).frames);
+            end;
             if ownedRetired /= 0 then
                 println ("Process.reclaimProcess: owned regions retired" &
                          Natural'Image (ownedRetired));
@@ -2255,6 +2436,9 @@ package body Process is
             Readiness_Pages.Release (proctab(pid).readinessFrame,
                                      proctab(pid).threadCountFrames);
             proctab(pid).pgTable := NO_PROCESS;
+            -- Its shared image's frames (KERN-006): the last process to
+            -- map them frees them.
+            forgetImageShare (pid);
         end if;
 
         -- Every thread: withdraw futex waits, then free its kernel stack
@@ -2263,11 +2447,28 @@ package body Process is
             t : ThreadID := mainThreadOf (pid);
         begin
             while t /= NO_THREAD loop
-                Futex.cancelWait (t);
+                Wait_Timers.Cancel (t);
                 freeGuardedKernelStack (t);
                 t := threadtab (t).nextSibling;
             end loop;
         end;
+
+        -- Every page charged to the account has come back by now, unless
+        -- grant teardown was deferred (IPC-013 H1, review MC-2: a page a
+        -- thread held in a call it never returned from stayed charged, and
+        -- the closed account was never reclaimed). Say so if one has not.
+        if account /= 0 and then not grantDeferred and then not memoryDeferred then
+            declare
+                live, inspected : Boolean;
+                pages, limitPages : Memory_Accounting.Identity;
+            begin
+                Memory_Accounting.Inspect (account, live, pages, limitPages, inspected);
+                if inspected and then pages /= 0 then
+                    println ("Process.reclaimProcess: PID" & Integer'Image (Integer (pid)) &
+                             " account still charged" & pages'Image & " pages");
+                end if;
+            end;
+        end if;
 
         -- Keep the exit report for the parent and the process manager before
         -- the PID can be published: the PID is not reused until both have
@@ -2275,10 +2476,10 @@ package body Process is
         -- retirement, whoever launched the process: it releases what
         -- services hold for it (netstack's channels and scopes).
         setExitReport;
-        manager := Service_Registry.Registered (Service_Registry.DRIVER_PROCMGR);
-        IPC.reportExit
+        manager := Reports.Manager;
+        Reports.recordExit
           (pid, exitMsg, parent, (if parent = NO_PROCESS then 0 else parentGen),
-           manager, generationOf (manager), ringParent, ringManager);
+           manager, generationOf (manager), exitWakes);
 
         -- Retire before either immediate or grant-deferred PID publication.
         -- No access to proctab(pid) is allowed after publishing the PID free.
@@ -2307,20 +2508,15 @@ package body Process is
         end;
         proctab(pid).admitted := False;
         if not grantDeferred and then pidReusable then
-            IPC.releaseRetiredPID (pid);
+            Reports.releaseRetiredPID (pid);
         end if;
         Spinlocks.exitCriticalSection (lock);
 
         if grantDeferred then
-            IPC.finishGrantProtectedTeardown (pid);
+            Teardown.finishGrantProtectedTeardown (pid);
         end if;
 
-        if ringParent then
-            IPC.ringReport (parent);
-        end if;
-        if ringManager then
-            IPC.ringReport (manager);
-        end if;
+        Reports.wakeExit (exitWakes);
     end reclaimProcess;
 
     ---------------------------------------------------------------------------
@@ -2440,7 +2636,7 @@ package body Process is
         main := mainThreadOf (pid);
         threadtab (tid).process := pid;
         threadtab (tid).mode := USER;
-        threadtab (tid).priority := threadtab (main).priority;
+        threadtab (tid).idle := False;
         threadtab (tid).latency := threadtab (main).latency;
         -- Start on this CPU; an idle CPU may steal it once it has aged.
         threadtab (tid).cpu := PerCPUData.getCPUNumber;
@@ -2500,14 +2696,16 @@ package body Process is
         Thread_Slots.Give_Back (proctab(pid).threadSlots, threadtab (me).countSlot);
         Spinlocks.exitCriticalSection (lock);
 
-        -- Join support: clear the word, then wake whoever waits on it.
+        -- Join support: clear the word, then wake whoever waits on it (its
+        -- process's private futex table).
         if addr /= 0 then
             User_Memory.Store_Word32 (pid, addr, 0, ok);
             if ok then
-                ignore := Futex.wakeFor (pid, addr, Unsigned_64'Last);
+                ignore := Private_Futex.wake (pid, addr, Unsigned_64'Last);
             end if;
         end if;
-        IPC.retireThread (me);
+        Notifications.Unbind_Thread_Of (me);
+        Created_Endpoints.Clean_Thread (me);
 
         Spinlocks.enterCriticalSection (lock);
         threadtab (me).exiting := True;
@@ -2665,7 +2863,7 @@ package body Process is
                         print (" "); println (proctab (Holder).name);
                     end if;
                 end loop;
-                IPC.notifySupervisor
+                Reports.notifySupervisor
                   (pid => pid, faultLabel => IPC_Labels.EVENT_PROCESS_FAULT,
                    detail0 => 14, detail1 => Unsigned_64 (To_Integer (addr)),
                    detail2 => Unsigned_64 (Page_Allocation_Result'Pos (result)));
@@ -2697,7 +2895,7 @@ package body Process is
             print (" heapStart "); print (Proctab(pid).heapStart);
             print (" heapEnd "); println (Proctab(pid).heapEnd);
             TextIO.endPrivate;
-            IPC.notifySupervisor (
+            Reports.notifySupervisor (
                 pid        => pid,
                 faultLabel => IPC_Labels.EVENT_PROCESS_FAULT,
                 detail0    => 14,  -- #PF vector
@@ -2726,11 +2924,8 @@ package body Process is
         pid : constant ProcessID := PerCPUData.getCurrentPID;
         perCPUAddr : constant System.Address := PerCPUData.getPerCPUDataAddr;
     begin
-        -- Clear CR0.TS before eager FXRSTOR64. CR4.OSFXSR and
-        -- CR4.OSXMMEXCPT are set globally in boot.asm. CLTS avoids a full
-        -- CR0 read/modify/write sequence on every userspace transition.
-        x86.clearTaskSwitched;
-
+        -- CR0.TS is cleared once per CPU during boot (kmain) and never set
+        -- under eager FPU switching, avoiding a serializing CLTS on every switch.
         -- Record which eagerly-restored state is live for diagnostics.
         setOwner : declare
             cpuData : PerCPUData.PerCPUData with
@@ -2757,7 +2952,12 @@ package body Process is
             -- The IPC fast path bypasses Scheduler.enter, so it must perform
             -- the same eager state transition explicitly.
             if threadtab (fromT).mode = USER then
-                saveUserCPUState (fromT);
+                case saveWith is
+                    when Use_XSAVEOPT => x86.xsaveopt (threadtab (fromT).fpu);
+                    when Use_XSAVE    => x86.xsave (threadtab (fromT).fpu);
+                    when Use_FXSAVE   => x86.fxsave (threadtab (fromT).fpu);
+                end case;
+                threadtab (fromT).fsBase := x86.rdfsbase;
             end if;
 
             -- Update per-CPU state (what scheduler normally does)
@@ -2766,14 +2966,36 @@ package body Process is
             cpuData.savedKernelRSP := threadtab (toT).kernelStackTop;
             cpuData.tss.rsp0       := threadtab (toT).kernelStackTop;
 
-            -- Switch address space if target is user process
+            -- Switch address space and eagerly restore FPU/FS/GS if user
             if threadtab (toT).mode = USER then
-                switchAddressSpace (processOf (toT));
-                restoreUserCPUState (toT);
+                declare
+                    toPID : constant ProcessID := processOf (toT);
+                begin
+                    switchAddressSpace (toPID);
+                    cpuData.fpuOwner := toPID;
+                    if saveWith = Use_FXSAVE then
+                        x86.fxrstor (threadtab (toT).fpu);
+                    else
+                        x86.xrstor (threadtab (toT).fpu);
+                    end if;
+                    x86.wrfsbase (threadtab (toT).fsBase);
+                    x86.clearUserGSBase;
+                end;
+            else
+                cpuData.fpuOwner := NO_PROCESS;
             end if;
 
             threadtab (toT).state := RUNNING;
             threadtab (toT).readiness := Rescheduled;
+
+            if threadtab (toT).readyTSC /= 0 then
+                if Trace.IsEnabled then
+                    Trace.ObserveDuration
+                        (Trace.EVENT_READY_LATENCY,
+                         x86.rdtsc - threadtab (toT).readyTSC);
+                end if;
+                threadtab (toT).readyTSC := 0;
+            end if;
 
             -- The lock is transferred with the stack. No reaper can observe
             -- Leave_CPU until asm_switch_to has stopped using fromT's stack.
@@ -2830,9 +3052,10 @@ package body Process is
             end if;
             x86.wrfsbase (threadtab (tid).fsBase);
             -- KERNEL_GS_BASE is swapped in as the user GS base on return to
-            -- ring 3. User GS is not supported; zero it so a value written by
-            -- the previous process (WRGSBASE) cannot leak into this one.
-            x86.wrmsr (x86.MSRs.KERNEL_GS_BASE, 0);
+            -- ring 3. User GS is not supported; zero it via FSGSBASE (IF = 0
+            -- under Process.lock, NMI/#DB/#DF save MSR_GS_BASE in istCommon)
+            -- so a value written by the previous process cannot leak.
+            x86.clearUserGSBase;
         end if;
     end restoreUserCPUState;
 

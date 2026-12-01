@@ -32,8 +32,8 @@ package body CuBit.Handles.Debug is
       Msg.words (1) := W1;
       Msg.words (2) := W2;
       --  A kernel object answers at once; the deadline is the Call's own.
-      Result := K.Call (K.Call_Via_Endpoint, Word, Address_Word (Msg'Address),
-                        CuBit.Messages.Wait_Forever);
+      Result := K.Call (K.Call_Endpoint, Word, Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
       Readable := Result /= 0 and then Result /= Unsigned_64'Last
         and then Unsigned_64 (Msg.tag.label) = Label
         and then Msg.tag.length = ABI.Reply_Words;

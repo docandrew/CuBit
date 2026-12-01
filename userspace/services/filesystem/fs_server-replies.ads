@@ -27,24 +27,16 @@ private package Fs_Server.Replies is
    procedure answerEntry
      (label : Unsigned_32; word0, word1 : Unsigned_64; rights : Unsigned_32 := 0);
 
-   --  Decode an untrusted wire reference only after checking that both fields
-   --  fit the strongly typed userspace representation.  The kernel then
-   --  authenticates the owner, current grantee, generation, access, and full
-   --  byte range before returning an address. A queue entry's data is the
-   --  arena range already checked.
+   --  Map an offered CAP_MEMORY loan from the current direct request, or
+   --  return the checked transfer arena range on the client queue path.
    procedure acquireClientMemory
-     (sender        : Process_ID;
-      rawSlot       : Unsigned_64;
-      rawGeneration : Unsigned_64;
-      byteLength    : Unsigned_64;
-      requiredAccess : CuBit.Memory_Grants.Required_Access;
-      address       : out System.Address;
-      success       : out Boolean);
+     (sender     : Process_ID;
+      byteLength : Unsigned_64;
+      writable   : Boolean;
+      address    : out System.Address;
+      success    : out Boolean);
 
-   procedure returnClientMemory
-     (rawSlot       : Unsigned_64;
-      rawGeneration : Unsigned_64;
-      success       : out Boolean);
+   procedure returnClientMemory (success : out Boolean);
 
    --  Send a reply with the given label and word0 value (on the entry's
    --  queue while one is handled).

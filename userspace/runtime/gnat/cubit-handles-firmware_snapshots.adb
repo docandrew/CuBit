@@ -27,9 +27,9 @@ package body CuBit.Handles.Firmware_Snapshots is
       Msg.words (1) := Words.Offset;
       Msg.words (2) := Words.Destination;
       Msg.words (3) := Words.Capacity;
-      Result := K.Call (K.Call_Via_Endpoint, K.Word (Authority),
+      Result := K.Call (K.Call_Endpoint, K.Word (Authority),
                         Unsigned_64 (System.Storage_Elements.To_Integer (Msg'Address)),
-                        CuBit.Messages.Wait_Forever);
+                        0, CuBit.Messages.Wait_Forever);
       Outcome := Unsigned_64 (Msg.tag.label);
       if Result = 0 or else Result = Unsigned_64'Last
         or else Msg.tag.length /= ABI.Message_Words

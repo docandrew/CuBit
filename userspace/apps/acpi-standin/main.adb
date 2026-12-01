@@ -10,6 +10,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 with ACPI_Protocol;
 with Startup;
@@ -25,6 +26,7 @@ procedure Main is
    Request, Answer : Message;
    Ignore : Unsigned_64;
 begin
+   CuBit.Console_Route.Route_To (Startup.Logstore);
    if registerDriver (DRIVER_ACPI, Startup.Registration) = Unsigned_64'Last then
       debugPrint ("acpi-standin: registration failed" & LF);
       return;

@@ -76,11 +76,13 @@ for unit in "$here/../runtime/gnat/cubit-channel_rings.adb" "$here/../runtime/gn
     "$here/ada/cubit-libc_descriptors.adb" "$here/ada/cubit-libc_file_cache.adb" \
     "$here/ada/cubit-libc_dirty_map.adb" "$here/ada/cubit-libc_park_table.adb" \
     "$here/ada/cubit-libc_files.adb" "$here/../runtime/gnat/cubit-filesystem_queues.ads" \
+    "$here/../runtime/gnat/cubit-volume_ejection.adb" \
     "$here/../runtime/gnat/cubit-submission_queues.adb" "$here/../runtime/gnat/cubit-slot_rings.adb" \
     "$here/ada/cubit-libc_net_addresses.adb" "$here/ada/cubit-libc_net_targets.adb" \
     "$here/ada/cubit-libc_net_names.adb" "$here/ada/cubit-libc_net.adb" \
     "$here/../runtime/gnat/cubit-net_control_queues.ads" "$here/ada/cubit-libc_threads.adb" \
     "$here/../runtime/gnat/cubit-stream_rings.adb" "$here/../runtime/gnat/cubit-stream_regions.adb" \
+    "$here/../runtime/gnat/cubit-inlet_rings.adb" \
     "$here/../runtime/gnat/cubit-channel_contracts.adb" \
     "$here/ada/cubit-libc_streams.adb" \
     "$here/../allocator/src/heap_classes.adb" "$here/../allocator/src/heap_bitmap.adb" \
@@ -92,6 +94,7 @@ for unit in "$here/../runtime/gnat/cubit-channel_rings.adb" "$here/../runtime/gn
     "$here/../../shared/capabilities/capability_abi.adb" \
     "$here/../runtime/gnat/cubit-log_records.adb" "$here/../runtime/gnat/cubit-console_lines.adb" \
     "$here/../runtime/gnat/cubit-log_publish_rings.ads" "$here/ada/cubit-libc_log.adb" \
+    "$here/../runtime/gnat/cubit-bootstrap_client.adb" \
     "$here/ada/cubit-libc_startup.adb"; do
     (cd "$ada_obj" && "$gnat_gcc" -c -O2 -g "$prefix_map" -gnatp -gnatn -fno-pic -ffunction-sections \
         -gnat2022 -gnatwa -gnatys -gnatec=../../libc-ada.adc \

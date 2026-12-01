@@ -5,7 +5,7 @@
 --  @summary
 --  The manifest request for a kernel publication page (KERN-002):
 --  (request-publication NAME). A request, never a grant: procmgr grants a
---  declared one by passing its bit to SYSCALL_INSTALL_LAUNCH_ARGUMENTS, and
+--  declared one by passing its bit to SYSCALL_RESUME_PROCESS, and
 --  the child's startup table then holds the page's address.
 ------------------------------------------------------------------------------
 pragma Ada_2022;

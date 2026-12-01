@@ -4,9 +4,8 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Log_Protocol;
 with CuBit.Log_Records;
@@ -20,7 +19,7 @@ package body Log_Persistence is
    File_Name : constant String := "logstore.log";
    Maximum_Volume : constant := 32;
    Loan_Pages : constant := 4;
-   Loan_Bytes : constant := Loan_Pages * CuBit.Memory_Grants.PAGE_SIZE;
+   Loan_Bytes : constant := Loan_Pages * CuBit.Memory_Loans.Page_Bytes;
    --  A line: time, source, severity, text (one record's text is bounded
    --  by the log protocol), newline.
    Maximum_Line : constant := 1024;
@@ -29,7 +28,7 @@ package body Log_Persistence is
    Volume_Name : String (1 .. Maximum_Volume) := [others => ' '];
    Volume_Length : Natural := 0;
 
-   Loan : CuBit.Memory_Grants.Grant_Reference;
+   Loan : CuBit.Memory_Loans.Buffer;
    Buffer : System.Address := System.Null_Address;
    Loan_Ready : Boolean := False;
    Handle : File_Handle := 0;
@@ -53,6 +52,13 @@ package body Log_Persistence is
       return Request.tag.label = REPLY_OK;
    end Call;
 
+   function Call_Lending (Request : in out Message; Writable : Boolean) return Boolean is
+   begin
+      Request.tag := CuBit.Memory_Loans.Call_Lending
+        (Startup.Filesystem, Request, Loan, Writable => Writable, Deadline => Wait_Forever);
+      return Request.tag.label = REPLY_OK;
+   end Call_Lending;
+
    function Decimal (Value : Unsigned_64) return String is
       Image : constant String := Unsigned_64'Image (Value);
    begin
@@ -68,30 +74,23 @@ package body Log_Persistence is
    procedure Try_Open (Now_Ms : Unsigned_64) is
       Path : constant String := "@" & Volume_Name (1 .. Volume_Length) & "/" & File_Name;
       Request : Message;
-      Raw : Unsigned_64;
    begin
       Last_Attempt := Now_Ms;
       Attempted := True;
       if not Loan_Ready then
-         Raw := syscall (SYSCALL_SBRK, (Loan_Pages + 1) * CuBit.Memory_Grants.PAGE_SIZE);
-         if Raw = 0 or else Raw = Unsigned_64'Last then
-            return;
-         end if;
-         Buffer := To_Address (Integer_Address
-           ((Raw + CuBit.Memory_Grants.PAGE_SIZE - 1) and not (CuBit.Memory_Grants.PAGE_SIZE - 1)));
-         CuBit.Memory_Grants.Create_Via_Capability
-           (Startup.Filesystem, Buffer, Loan_Pages, True, Loan, Loan_Ready);
+         CuBit.Memory_Loans.Create_Mapped (Loan_Pages, Loan, Loan_Ready);
          if not Loan_Ready then
             return;
          end if;
+         Buffer := Loan.Base;
       end if;
       declare
          Text : String (1 .. Path'Length) with Import, Address => Buffer;
       begin
          Text := Path;
       end;
-      Request := Open_Request (Loan, Path'Length, OPEN_READ_WRITE + OPEN_CREATE);
-      if not Call (Request) then
+      Request := Open_Request (Path'Length, OPEN_READ_WRITE + OPEN_CREATE);
+      if not Call_Lending (Request, Writable => False) then
          return;   --  the volume is not attached yet: try again later
       end if;
       Handle := File_Handle (Request.words (0));
@@ -120,9 +119,10 @@ package body Log_Persistence is
       begin
          Target := Text;
       end;
-      Request := Write_Request (Handle, Loan, Unsigned_64 (Text'Length));
+      Request := Write_Request (Handle, Unsigned_64 (Text'Length));
       Unflushed := True;
-      return Call (Request) and then Request.words (0) = Unsigned_64 (Text'Length);
+      return Call_Lending (Request, Writable => False)
+        and then Request.words (0) = Unsigned_64 (Text'Length);
    end Append;
 
    procedure Flush (Now_Ms : Unsigned_64) is

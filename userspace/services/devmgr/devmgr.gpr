@@ -21,6 +21,8 @@ project Devmgr is
        "source_notices.ads", "source_notices.adb",
        --  Children by name, for their exit lines.
        "devmgr_children.ads", "devmgr_children.adb",
+       --  The renderer report (GPU-014): devmgr's copy (the wire is the runtime's).
+       "devmgr_graphics_report.ads", "devmgr_graphics_report.adb",
        --  The root stop's driver stage (PWR-003).
        "devmgr_driver_stops.ads", "devmgr_driver_stops.adb",
        --  Message-signaled interrupts (docs/msi-interrupts.md).
@@ -38,7 +40,7 @@ project Devmgr is
        "devmgr_host_bridge_consumer.ads", "devmgr_host_bridge_consumer.adb",
        "acpi_host_bridge_snapshot.ads", "acpi_host_bridge_snapshot.adb",
        "acpi_host_bridge_wire.ads",
-       "xhci_configure_reply.ads", "xhci_controller_identity.ads",
+       "xhci_bring_up_report.ads", "xhci_controller_identity.ads",
        "driver_manifests.ads", "driver_manifests.adb",
        --  Devices bound by their drivers' declared matches (HW-002).
        "devmgr_bindings.ads", "devmgr_bindings.adb", "devmgr_windows.ads",
@@ -48,6 +50,7 @@ project Devmgr is
        "devmgr_phase_declarations.ads", "devmgr_phase_declarations.adb",
        --  How a HID offer (16#0252#) is decided, and its channel badges.
        "devmgr_hid_offers.ads", "devmgr_hid_offers.adb",
+       "devmgr_usb_disks.ads", "devmgr_usb_disks.adb",
        "hid_offer_payload.ads", "hid_offer_payload.adb",
        "i2c_channel_badges.ads", "i2c_channel_badges.adb",
        "gpio_channel_badges.ads", "gpio_channel_badges.adb",
@@ -87,6 +90,8 @@ project Devmgr is
        "devmgr_pci_broker.adb",
        "acpi_pci_window_exchange.ads",
        "acpi_pci_window_exchange.adb",
+       "acpi_cmos_handover_protocol.ads",
+       "acpi_cmos_handover_protocol.adb",
        "firmware_tables.ads",
        "firmware_tables.adb",
        "firmware_tables-mcfg.ads",
@@ -136,7 +141,7 @@ project Devmgr is
        "intel_gpu_ggtt_access.ads", "intel_gpu_ggtt_access.adb",
        "intel_gpu_ggtt.ads", "intel_gpu_ggtt.adb",
        "xhci_dma_layout.ads", "xhci_dma_layout.adb",
-       "xhci_capabilities.ads", "xhci_capabilities.adb",
+       "xhci_capabilities.ads", "xhci_capabilities.adb", "xhci_legacy.ads",
        "ccl-bounded_stacks.ads", "ccl-bounded_stacks.adb",
        "ccl-checked_arithmetic.ads", "ccl-checked_arithmetic.adb",
        "ccl-execution_budgets.ads", "ccl-execution_budgets.adb",
@@ -159,7 +164,7 @@ project Devmgr is
       "ccl-handler_references.ads", "ccl-handler_references.adb",
        "ccl-catalog.ads", "ccl-catalog.adb",
        "ccl-language.ads", "ccl-language.adb",
-       "ccl-types.ads", "ccl-types.adb",
+       "ccl-types.ads", "ccl-types.adb", "ccl-growing_tables.ads", "ccl-growing_tables.adb",
        "ccl-types-correspondence.ads", "ccl-types-correspondence.adb",
        "ccl-objects.ads", "ccl-objects.adb",
        "ccl-objects-holders.ads", "ccl-objects-holders.adb",

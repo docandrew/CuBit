@@ -4,6 +4,7 @@ with Interfaces;
 with CuBit.Messages; with CuBit.Process_IDs; with CuBit.Driver_Readiness;
 with CuBit.Launch_Configurations; with CuBit.Control_Events;
 with CuBit.Channel_Bells; with CuBit.Deadlines;
+with CuBit.Channels; with CuBit.Handles.IPC;
 with Launch_Configuration; with Startup;
 with DW_I2C_Transfer; with Intel_LPSS_I2C_Profile;
 with I2C_Channel_Controller; with I2C_Native_Channel_Service;
@@ -19,7 +20,7 @@ procedure Main is
    package T renames DW_I2C_Transfer;
    package P renames Intel_LPSS_I2C_Profile;
    package Interrupts renames CuBit.Device_Interrupts;
-   package IRQ is new I2C_Interrupt_Binding (Interrupts.EVENT_IRQ);
+   package IRQ is new I2C_Interrupt_Binding (1);
    package Registers renames I2C_Native_Registers.Window;
    package Device is new I2C_Channel_Controller
      (I2C_Native_Clock.Read, Registers.Reset_Read, Registers.Reset_Write,
@@ -47,6 +48,7 @@ procedure Main is
    Configured, Ready, Reported : Boolean;
    Mapping : Registers.Report;
    IRQ_Block : Interrupts.Interrupt_Block;
+   IRQ_Receiver : Interrupts.Receiver := Interrupts.No_Receiver;
    Binding : IRQ.Selection;
    IRQ_Result : C.Interrupt_Result;
    IRQ_Notices, IRQ_Ignored : Interfaces.Unsigned_64 := 0;
@@ -95,11 +97,6 @@ procedure Main is
         or else Message.authorityTag /= 0
       then return; end if;
       Count (Events_Seen);
-      if Message.tag.label = Interrupts.EVENT_IRQ then
-         if IRQ.Notice (Binding, Publisher, Message) then Count (IRQ_Notices);
-         else Count (IRQ_Ignored); end if;
-         return;
-      end if;
       CuBit.Channel_Bells.Note_Notice (Message.tag.label, Message.tag.length,
         [Message.words (0), Message.words (1), Message.words (2), Message.words (3)], Noted);
       if Noted then return; end if;
@@ -116,6 +113,9 @@ procedure Main is
       Message : M.Message;
       Publisher : PID.Process_ID;
    begin
+      if Interrupts.Poll (IRQ_Receiver) /= 0 then
+         Count (IRQ_Notices);
+      end if;
       for N in 1 .. Events_Per_Turn loop
          exit when not M.Poll_Event (Message, Publisher);
          Event_Message (Publisher, Message);
@@ -127,15 +127,18 @@ procedure Main is
    begin
       Count (Requests_Seen);
       Service.Handle_Open (Caller, Message, Is_Open, Reply, Opened);
-      if not Is_Open then
+      if Is_Open then
+         Ignored := CuBit.Channels.Reply_Open (Caller, Reply);
+      else
          Reply := M.NULL_MESSAGE;
          Reply.tag.label := Unknown_Request_Label;
          Reply.tag.length := 1;
          Reply.words (0) := Interfaces.Unsigned_64 (Message.tag.label);
+         Ignored := M.reply (Caller, Reply);
       end if;
-      Ignored := M.reply (Caller, Reply);
    end Handle_Request;
 begin
+   CuBit.Handles.IPC.Accept_Handles (4);
    CuBit.Launch_Configurations.Get (Config, Configured);
    if not Configured or else Config.Window_Total /= 1
      or else Config.Windows (1).Bytes < Register_Bytes or else not P.Supported (P.PCI_ID (Config.Vendor), P.PCI_ID (Config.Device))
@@ -183,6 +186,7 @@ begin
       Report_Startup (False, Reported); Wait_Retained ("startup-not-quiescent"); return;
    end if;
    if Binding.Delivery = IRQ.MSI then
+      IRQ_Receiver := Interrupts.Open (Startup.Controller.Value);
       declare Now : T.Tick; Available : Boolean; begin
          I2C_Native_Clock.Read (Now, Available);
          if not Available or else Now >= T.Tick'Last - Interrupt_Prepare_Milliseconds then

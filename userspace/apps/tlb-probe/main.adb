@@ -27,8 +27,9 @@ with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with CuBit.Monotonic;
 with CuBit.Waits;
 with Probe_Memory; use Probe_Memory;
@@ -36,7 +37,8 @@ with Startup;
 
 procedure Main is
    use ASCII;
-   package GR renames CuBit.Grant_References;
+   package HIPC renames CuBit.Handles.IPC;
+   package MO renames CuBit.Handles.Memory_Objects;
    --  The protocol (tlb-check's main.adb has the same numbers).
    OP_HELLO  : constant Unsigned_32 := 16#0B10#;
    OP_FRESH  : constant Unsigned_32 := 16#0B11#;
@@ -120,19 +122,24 @@ begin
 
    declare
       package W renames CuBit.Waits;
-      Reference : GR.Reference;
+      M : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+      Carried : HIPC.Carried;
+      Mem : MO.Memory := MO.No_Memory;
+      Mapped_Bytes : Unsigned_64 := 0;
       Ok : Boolean;
       Ignore : Unsigned_64;
       Until_Ms : Unsigned_64;
    begin
-      if not Call (OP_GRANT, 0, 0, Answer) then
+      M.tag := (label => OP_GRANT, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Tag := HIPC.Call_Accepting (Server, M, Deadline_After (Answer_Ms), Carried);
+      if Tag.label /= REPLY_OK then
          debugPrint ("tlb-probe: FAIL no grant" & LF);
          return;
       end if;
-      Reference := GR.Decode (Answer (0));
-      CuBit.Memory_Grants.Acquire_Via_Capability
-        (Server, Reference, 0, Granted_Pages * Page_Bytes,
-         CuBit.Memory_Grants.Read_Access, Probe_Memory.Mapped, Ok);
+      CuBit.Memory_Loans.Map_Carried
+        (Carried, Granted_Pages * Page_Bytes, Writable => False,
+         Mem => Mem, Base => Probe_Memory.Mapped, Mapped_Bytes => Mapped_Bytes, OK => Ok);
       if not Ok then
          debugPrint ("tlb-probe: FAIL grant not mapped" & LF);
          return;
@@ -151,9 +158,10 @@ begin
          debugPrint ("tlb-probe: FAIL the reader did not read" & LF);
          return;
       end if;
-      --  Still mapped after this, until tlb-check revokes the grant.
-      CuBit.Memory_Grants.Return_Acquisition (Reference, Ok);
-      if not Call (OP_REVOKE, Seen_Before, (if Ok then 1 else 0), Answer) then
+      --  Unmap our mapping (shooting down the reader CPU's TLB) and ask
+      --  tlb-check to revoke its root CAP_MEMORY object too.
+      CuBit.Memory_Loans.Close_Mapped (Mem);
+      if not Call (OP_REVOKE, Seen_Before, 1, Answer) then
          debugPrint ("tlb-probe: FAIL no answer to revoke" & LF);
          return;
       end if;

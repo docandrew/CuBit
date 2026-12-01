@@ -46,4 +46,11 @@ package Intel_GPU_Broker_Request with SPARK_Mode is
    Admitted : constant Unsigned_64 := 0;
    Rejected : constant Unsigned_64 := 1;
    Uncertain : constant Unsigned_64 := 2;
+
+   -- Inverted pull (IPC rev 2) for devmgr <-> intel-gpu 16#0A21# control
+   -- commands (matching Intel_GPU_Render_Control).
+   Control_Label        : constant Unsigned_32 := 16#0A21#;
+   Watch_Control_Label  : constant Unsigned_32 := 16#0A25#;
+   Take_Control_Label   : constant Unsigned_32 := 16#0A26#;
+   Answer_Control_Label : constant Unsigned_32 := 16#0A27#;
 end Intel_GPU_Broker_Request;

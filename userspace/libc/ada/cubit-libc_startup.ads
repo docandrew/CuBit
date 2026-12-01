@@ -37,6 +37,9 @@ package CuBit.Libc_Startup is
    --  The Endpoint-kind entry named Name, or the null handle.
    function Endpoint_Named (Name : String) return CuBit.Handles.Endpoint;
 
+   --  This process's own created-endpoint receive right ("self-recv").
+   function Own_Recv_Handle return Unsigned_64;
+
    --  The same for C (cubit_handles.h): Name is NUL-terminated and at most
    --  Startup_Tables.Maximum_Name_Bytes long; a longer or null one finds
    --  nothing.

@@ -2,9 +2,10 @@
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
 project Layout_Tests is
-   for Source_Dirs use (".", "../../userspace/lib/ui", "../../userspace/lib/theme", "../../userspace/lib/display",
+   for Source_Dirs use (".", "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme", "../../userspace/lib/display",
      "../../userspace/lib/compositor", "../../userspace/ccl/tools/ccl-ui-preview/host");
    for Source_Files use ("layout_tests.adb", "box_distribution.ads", "box_distribution.adb",
+     "cubit-keys.ads", "cubit-keys.adb",
      "cubit-ui-boxes.ads", "cubit-ui-boxes.adb", "cubit-ui-text_views.ads", "cubit-ui-text_views.adb",
      "cubit.ads", "cubit-ui.ads", "cubit-ui.adb", "cubit-ui_masking.ads", "cubit-reading_faces.ads",
      "cubit-reading_faces.adb", "icon_edge_choice.ads", "icon_edge_choice.adb", "text_fit.ads", "text_fit.adb",

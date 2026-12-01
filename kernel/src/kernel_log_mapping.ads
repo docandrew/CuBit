@@ -6,9 +6,8 @@
 -- The kernel log ring (Kernel_Log) mapped into its one reader.
 --
 -- @description
--- The registered log service reads the ring (SYSCALL_REGISTER_DRIVER for the
--- logstore role, which needs the logstore notification capability): every
--- page of it read-only and non-executable at
+-- The log service reads the ring (Map_Logstore_Label Call with the logstore
+-- notification capability): every page of it read-only and non-executable at
 -- Kernel_Log_Publication.Page_Address. No other process ever has it: the
 -- ring holds every process's crash output and the kernel's diagnostics.
 -- The frames are the kernel image's: never charged to, tracked with or

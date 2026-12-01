@@ -21,6 +21,11 @@ is
    Lock  : Spinlocks.Spinlock;
    State : R.State;
    Open  : Boolean := False with Atomic;
+   type Slot_Flags is array (R.Process_Slot) of Boolean with Atomic_Components;
+   --  True while a slot's next Received event can still record First_Receive or Ready.
+   Receive_Pending : Slot_Flags := [others => False];
+   --  True once a slot's current process has recorded Ready (startup waits cease).
+   Ready_Recorded  : Slot_Flags := [others => False];
 
    --  The published copy of State.Wire (System_Publications.Boot_Timeline):
    --  whole pages of kernel .bss, mapped read-only into declared readers.
@@ -31,14 +36,21 @@ is
                               "the boot timeline outgrew its publication pages");
    Published : Storage_Array (1 .. Published_Bytes)
      with Alignment => Page_Bytes, Volatile;
+   Published_Image : Layout.Image
+     with Import, Address => Published'Address;
+
+   function Slot_Of (Slot : Natural) return R.Process_Slot is
+     (R.Process_Slot (Slot mod R.Slot_Capacity));
 
    function Recording return Boolean is (Open);
 
+   function Tracks_Startup_Wait (Slot : Natural) return Boolean is
+     (Open and then not Ready_Recorded (Slot_Of (Slot)));
+
    function Now return Unsigned_64 is (x86.rdtsc);
 
-   --  Call with Lock held, after every record: mirror the record's
-   --  recording state and rewrite the published Image (only while the
-   --  window is open, so at most a few hundred times per boot).
+   --  Call with Lock held, after every structural record: mirror the record's
+   --  recording state and rewrite the published Image.
    procedure Publish_State is
       Source : Storage_Array (1 .. Layout.Image_Bytes)
         with Import, Address => State.Wire'Address;
@@ -49,13 +61,21 @@ is
       end if;
    end Publish_State;
 
-   function Slot_Of (Slot : Natural) return R.Process_Slot is
-     (R.Process_Slot (Slot mod R.Slot_Capacity));
+   procedure Publish_Process_Counts (N : Layout.Process_Number) is
+   begin
+      Published_Image.Processes (N).Calls       := State.Wire.Processes (N).Calls;
+      Published_Image.Processes (N).Waits       := State.Wire.Processes (N).Waits;
+      Published_Image.Processes (N).Call_Ticks  := State.Wire.Processes (N).Call_Ticks;
+      Published_Image.Processes (N).Sleep_Ticks := State.Wire.Processes (N).Sleep_Ticks;
+      Published_Image.Processes (N).Wait_Ticks  := State.Wire.Processes (N).Wait_Ticks;
+   end Publish_Process_Counts;
 
    procedure Initialize (Entry_Ticks : Unsigned_64) is
    begin
       Spinlocks.Initialize (Lock);
       R.Initialize (State);
+      Receive_Pending := [others => False];
+      Ready_Recorded := [others => False];
       R.Mark_Stage (State, Layout.Kernel_Entry, Entry_Ticks);
       Open := True;
       Publish_State;
@@ -87,6 +107,8 @@ is
                          Started      : Unsigned_64)
    is
       Text : Layout.Name_Text := [others => ' '];
+      S    : constant R.Process_Slot := Slot_Of (Slot);
+      PS   : constant R.Process_Slot := Slot_Of (Spawner_Slot);
    begin
       if not Open then return; end if;
       for I in 0 .. Natural'Min (Name'Length, Layout.Name_Bytes) - 1 loop
@@ -94,18 +116,48 @@ is
          Text (Text'First + I) := Name (Name'First + I);
       end loop;
       Spinlocks.enterCriticalSection (Lock);
-      R.Note_Spawn (State, Slot_Of (Slot), Identity, Spawner, Slot_Of (Spawner_Slot),
-                    Text, Started, Now);
+      R.Note_Spawn (State, S, Identity, Spawner, PS, Text, Started, Now);
+      Receive_Pending (S) := True;
+      Ready_Recorded (S) := False;
+      if Spawner /= Layout.No_Identity then
+         Receive_Pending (PS) := True;
+         Ready_Recorded (PS) := False;
+      end if;
       Publish_State;
       Spinlocks.exitCriticalSection (Lock);
    end Note_Spawn;
 
    procedure Note_Event (Slot : Natural; Event : Process_Event) is
+      use type R.Process_Event;
+      use type Layout.Process_Count;
+      S : constant R.Process_Slot := Slot_Of (Slot);
+      N : Layout.Process_Count;
    begin
       if not Open then return; end if;
+      if Event = Received and then not Receive_Pending (S) then
+         return;
+      end if;
       Spinlocks.enterCriticalSection (Lock);
-      R.Note_Event (State, Slot_Of (Slot), Event, Now);
-      Publish_State;
+      R.Note_Event (State, S, Event, Now);
+      N := R.Entry_Of (State, S);
+      if not R.Recording (State) then
+         Published_Image.Head := State.Wire.Head;
+         Open := False;
+      elsif N /= 0 then
+         Published_Image.Processes (N) := State.Wire.Processes (N);
+         if Event = Registered then
+            if State.Wire.Processes (N).Ready = Layout.Not_Recorded then
+               Receive_Pending (S) := True;
+            end if;
+         elsif Event = Received then
+            if State.Wire.Processes (N).Ready /= Layout.Not_Recorded then
+               Ready_Recorded (S) := True;
+            end if;
+            Receive_Pending (S) := False;
+         end if;
+      elsif Event = Received then
+         Receive_Pending (S) := False;
+      end if;
       Spinlocks.exitCriticalSection (Lock);
    end Note_Event;
 
@@ -117,11 +169,33 @@ is
                         Started : Unsigned_64)
    is
       use type Layout.Wait_Kind;
+      use type Layout.Process_Count;
+      S        : constant R.Process_Slot := Slot_Of (Slot);
+      Finished : Unsigned_64;
+      N        : Layout.Process_Count;
    begin
       if not Open or else Kind = Layout.No_Wait then return; end if;
+      if Kind in Layout.Receive | Layout.Completion | Layout.Futex
+        and then Ready_Recorded (S)
+      then
+         return;
+      end if;
+      Finished := Now;
       Spinlocks.enterCriticalSection (Lock);
-      R.Note_Wait (State, Slot_Of (Slot), Waiter, Kind, Label, Target, Started, Now);
-      Publish_State;
+      R.Note_Wait (State, S, Waiter, Kind, Label, Target, Started, Finished);
+      if not R.Recording (State) then
+         Published_Image.Head := State.Wire.Head;
+         Open := False;
+      elsif State.Wire.Head.Minimum_Wait /= 0
+        and then R.Elapsed (Started, Finished) >= State.Wire.Head.Minimum_Wait
+      then
+         Publish_State;
+      else
+         N := R.Entry_Of (State, S);
+         if N /= 0 then
+            Publish_Process_Counts (N);
+         end if;
+      end if;
       Spinlocks.exitCriticalSection (Lock);
    end Note_Wait;
 

@@ -4,9 +4,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System.Storage_Elements;
-with CuBit.Channel_Bells;
 with CuBit.Process_Events;
-with CuBit.Memory_Grants;
 
 package body CuBit.Channel_Clients is
 
@@ -15,7 +13,6 @@ package body CuBit.Channel_Clients is
    use type CuBit.Channels.Open_Result;
    use type CP.Open_Refusal;
    use type Tags.Issue_Result, Tags.Match, Tags.Entry_State, Tags.Tag;
-   use type CuBit.Channel_Bells.Watch_Result;
 
    function Channel_Contract return CC.Contract is
      ((Element with delta Kind => CC.Duplex, Policy => CC.Lossless,
@@ -30,7 +27,6 @@ package body CuBit.Channel_Clients is
       Outcome : out Open_Outcome; Refusal : out CP.Open_Refusal)
    is
       Result : CuBit.Channels.Open_Result;
-      Watched : CuBit.Channel_Bells.Watch_Result;
    begin
       C.Table := (others => <>);
       C.Strays := 0;
@@ -38,14 +34,13 @@ package body CuBit.Channel_Clients is
       CuBit.Channels.Open
         (Endpoint, Channel_Contract, CuBit.Channels.Producing, C.Channel, Result, Refusal,
          Deadline => CuBit.Deadlines.Kernel_Word (Deadline));
-      if Result /= CuBit.Channels.Opened and then C.Channel.Closed_Own_Present then
-         C.Last_Retirement := (Owned_Region, CuBit.Messages.Own_Process, C.Channel.Closed_Own_Grant);
+      if Result /= CuBit.Channels.Opened then
+         C.Last_Retirement := (No_Own_Region, CuBit.Messages.Own_Process);
       end if;
       case Result is
          when CuBit.Channels.Opened =>
             RC.Attach_Client (C.Ring, Address_Of (C.Channel.Own_Base), Address_Of (C.Channel.Peer_Base));
-            CuBit.Channel_Bells.Watch (C.Channel.Peer_Grant, Watched);
-            C.Routed := Watched = CuBit.Channel_Bells.Routed;
+            C.Routed := False;
             C.Why := Open_Channel;
             Outcome := Connected;
          when CuBit.Channels.Refused =>
@@ -74,13 +69,8 @@ package body CuBit.Channel_Clients is
       end if;
       case Receipt.Kind is
          when Unknown_Region => return False;
-         when No_Own_Region =>
-            --  No grant was created for this producing client. Any pages
-            --  allocated before that failure were released locally by Open;
-            --  there is no own grant left awaiting kernel retirement.
+         when No_Own_Region | Owned_Region =>
             return True;
-         when Owned_Region =>
-            return CuBit.Memory_Grants.Retirement_Confirmed (Receipt.Reference);
       end case;
    end Retirement_Confirmed;
 
@@ -92,9 +82,8 @@ package body CuBit.Channel_Clients is
       end if;
       C.Last_Retirement :=
         (Kind => (if C.Channel.Has_Own then Owned_Region else No_Own_Region),
-         Owner => CuBit.Messages.Own_Process, Reference => C.Channel.Own_Grant);
+         Owner => CuBit.Messages.Own_Process);
       Tags.Fail_All (C.Table);
-      CuBit.Channel_Bells.Unwatch (C.Channel.Peer_Grant);
       RC.Detach_Client (C.Ring);
       CuBit.Channels.Close (C.Channel);
       C.Why := Why;

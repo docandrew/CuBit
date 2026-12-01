@@ -8,4 +8,6 @@
   version => "0.1.0"
   requests => [
     (Request.Firmware_Snapshot "tables")
-    (Request.ACPI_Hardware "hardware")])
+    (Request.ACPI_Hardware "hardware")
+    (service "logstore" "logstore")]
+  optional => ["logstore"])

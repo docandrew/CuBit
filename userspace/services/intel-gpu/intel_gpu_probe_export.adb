@@ -12,6 +12,9 @@ package body Intel_GPU_Probe_Export is
    end Pixels;
    procedure Share is new V.Share_Completed (Pixels);
 
+   function View_Derivation (Object : Export_State) return CuBit.Handles.Derivation is
+     (V.Derivation (Object.View));
+
    procedure Reject_Delivery (Object : in out Export_State) is
    begin
       V.Retire (Object.View);

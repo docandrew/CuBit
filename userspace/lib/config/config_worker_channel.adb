@@ -1,5 +1,5 @@
 with Config_Worker_Messages;
-with CuBit.Handles;
+with CuBit.Messages;
 
 package body Config_Worker_Channel is
    use CuBit.Messages;
@@ -7,10 +7,8 @@ package body Config_Worker_Channel is
    use type Interfaces.Unsigned_32;
    package P renames Config_Worker_Protocol;
    package T renames Config_Schema_Protocol;
-   package Grants renames CuBit.Memory_Grants;
+   package Loans renames CuBit.Memory_Loans;
    function Status (Object : Channel) return Phase is (Object.Current);
-   function Pending_Token (Object : Channel) return Interfaces.Unsigned_64 is
-     (Object.Active_Token);
 
    procedure Initialize
      (Object : in out Channel; Endpoint : CuBit.Handles.Endpoint; Success : out Boolean) is
@@ -19,20 +17,60 @@ package body Config_Worker_Channel is
       if Object.Current /= Fresh then return; end if;
       Object.Current := Failed;
       Object.Endpoint := Endpoint;
-      Grants.Create_Via_Capability
-        (Endpoint, Object.Loan'Address, Loan_Bytes_Count / 4096,
-         True, Object.Grant, Success);
-      if Success then Object.Has_Grant := True; Object.Current := Ready; end if;
+      Loans.Create_Mapped (Loan_Bytes_Count / 4096, Object.Loan, Success);
+      if Success then Object.Has_Loan := True; Object.Current := Ready; end if;
    end Initialize;
+
+   procedure Exchange (Object : in out Channel; Request : Message) is
+      Msg : Message := NULL_MESSAGE;
+      Sent : Boolean;
+   begin
+      Loans.Call_Lending
+        (Object.Endpoint, Object.Loan,
+         Writable => Object.Active_Operation /= Schema_Provision,
+         Request => Request, Reply => Msg, OK => Sent);
+      Object.Current := Result_Ready;
+      Object.Valid_Response := False;
+      Object.Poisoned := True;
+      if not Sent then return; end if;
+      if Object.Active_Operation = Type_Exchange then
+         if not Config_Worker_Messages.Valid_Type_Acknowledgment (Msg) then return; end if;
+         declare
+            Shared : T.Frame with Import, Volatile, Address => Object.Loan.Base;
+         begin
+            Object.Type_Response := Shared;
+         end;
+         if not T.Valid_Reply (Object.Type_Response, Object.Type_Original) then return; end if;
+         Object.Valid_Response := True;
+         Object.Poisoned := Object.Type_Response.Reply in
+           T.Reply_Kind'Enum_Rep (T.Uncertain) | T.Reply_Kind'Enum_Rep (T.Load_Failed);
+         return;
+      end if;
+      if Object.Active_Operation = Schema_Provision then
+         Object.Valid_Response := Config_Worker_Messages.Valid_Schema_Acknowledgment (Msg);
+         Object.Poisoned := not Object.Valid_Response;
+         return;
+      end if;
+      if not Config_Worker_Messages.Valid_Acknowledgment (Msg) then return; end if;
+      declare
+         Shared : P.Frame with Import, Volatile, Address => Object.Loan.Base;
+      begin
+         Object.Response := Shared;
+      end;
+      if not P.Valid_Reply (Object.Response, Object.Original, Object.Contract) then return; end if;
+      Object.Valid_Response := True;
+      Object.Poisoned := Object.Response.Reply in
+        P.Reply_Kind'Enum_Rep (P.Uncertain) | P.Reply_Kind'Enum_Rep (P.Load_Failed);
+   end Exchange;
 
    procedure Submit
      (Object : in out Channel; Request : P.Frame;
       Contract : CCL.Objects.Binding; Result : out Submission) is
    begin
       Result := Unavailable;
-      if Object.Current in Waiting | Result_Ready then Result := Busy; return; end if;
+      if Object.Current = Result_Ready then Result := Busy; return; end if;
       if Object.Current /= Ready then return; end if;
-      --  Original is NEVER exposed to the worker. A writable response grant
+      --  Original is NEVER exposed to the worker. A writable response loan
       --  cannot change which request/schema we later validate its reply against.
       Object.Original := Request;
       Result := Invalid_Request;
@@ -41,18 +79,13 @@ package body Config_Worker_Channel is
       then return; end if;
       Object.Contract := Contract;
       declare
-         Shared : P.Frame with Import, Volatile, Address => Object.Loan'Address;
+         Shared : P.Frame with Import, Volatile, Address => Object.Loan.Base;
       begin
          Shared := Object.Original;
       end;
       Object.Last_Token := Object.Original.Token;
-      if not capSubmit (Object.Endpoint, Config_Worker_Messages.Request (Object.Grant),
-                        Object.Original.Token)
-      then Result := Not_Submitted; return; end if;
-      Object.Active_Token := Object.Original.Token;
       Object.Active_Operation := Data_Exchange;
-      Object.Valid_Response := False;
-      Object.Current := Waiting;
+      Exchange (Object, Config_Worker_Messages.Request);
       Result := Submitted;
    end Submit;
 
@@ -64,24 +97,21 @@ package body Config_Worker_Channel is
       Valid : Boolean;
    begin
       Result := Unavailable;
-      if Object.Current in Waiting | Result_Ready then Result := Busy; return; end if;
+      if Object.Current = Result_Ready then Result := Busy; return; end if;
       if Object.Current /= Ready then return; end if;
       Result := Invalid_Request;
-      if Token <= Object.Last_Token or else Token = NO_COMPLETION_TOKEN then return; end if;
+      if Token <= Object.Last_Token or else Token = Interfaces.Unsigned_64'Last then return; end if;
       CCL.Objects.Schemas.Write (Contract, Data, Valid);
       if not Valid then return; end if;
       declare
-         Shared : CCL.Objects.Schemas.Image with Import, Volatile, Address => Object.Loan'Address;
+         Shared : CCL.Objects.Schemas.Image with Import, Volatile, Address => Object.Loan.Base;
       begin
          Shared := Data;
       end;
       Object.Last_Token := Token;
-      if not capSubmit (Object.Endpoint, Config_Worker_Messages.Schema_Request (Object.Grant), Token) then
-         Result := Not_Submitted; return;
-      end if;
       Object.Contract := Contract;
-      Object.Active_Token := Token; Object.Active_Operation := Schema_Provision;
-      Object.Valid_Response := False; Object.Current := Waiting;
+      Object.Active_Operation := Schema_Provision;
+      Exchange (Object, Config_Worker_Messages.Schema_Request);
       Result := Submitted;
    end Provision;
 
@@ -90,67 +120,21 @@ package body Config_Worker_Channel is
    is
    begin
       Result := Unavailable;
-      if Object.Current in Waiting | Result_Ready then Result := Busy; return; end if;
+      if Object.Current = Result_Ready then Result := Busy; return; end if;
       if Object.Current /= Ready then return; end if;
       Object.Type_Original := Request;
       Result := Invalid_Request;
       if not T.Valid_Request (Object.Type_Original) or else Object.Type_Original.Token <= Object.Last_Token then return; end if;
       declare
-         Shared : T.Frame with Import, Volatile, Address => Object.Loan'Address;
+         Shared : T.Frame with Import, Volatile, Address => Object.Loan.Base;
       begin
          Shared := Object.Type_Original;
       end;
       Object.Last_Token := Object.Type_Original.Token;
-      if not capSubmit (Object.Endpoint, Config_Worker_Messages.Type_Request (Object.Grant), Object.Type_Original.Token) then
-         Result := Not_Submitted; return;
-      end if;
-      Object.Active_Token := Object.Type_Original.Token; Object.Active_Operation := Type_Exchange;
-      Object.Valid_Response := False; Object.Current := Waiting;
+      Object.Active_Operation := Type_Exchange;
+      Exchange (Object, Config_Worker_Messages.Type_Request);
       Result := Submitted;
    end Submit_Type;
-
-   procedure Complete
-     (Object : in out Channel; Completion : CompletionEntry;
-      Result : out Completion_Result) is
-   begin
-      Result := Ignored;
-      if Object.Current /= Waiting or else not Completion.valid or else
-        Completion.token /= Object.Active_Token
-      then return; end if;
-      Result := Completed;
-      Object.Current := Result_Ready;
-      Object.Valid_Response := False;
-      Object.Poisoned := True;
-      if Completion.requestId = 0 or else Completion.status /= COMPLETION_OK then return; end if;
-      if Object.Active_Operation = Type_Exchange then
-         if not Config_Worker_Messages.Valid_Type_Acknowledgment (Completion.msg) then return; end if;
-         declare
-            Shared : T.Frame with Import, Volatile, Address => Object.Loan'Address;
-         begin
-            Object.Type_Response := Shared;
-         end;
-         if not T.Valid_Reply (Object.Type_Response, Object.Type_Original) then return; end if;
-         Object.Valid_Response := True;
-         Object.Poisoned := Object.Type_Response.Reply in
-           T.Reply_Kind'Enum_Rep (T.Uncertain) | T.Reply_Kind'Enum_Rep (T.Load_Failed);
-         return;
-      end if;
-      if Object.Active_Operation = Schema_Provision then
-         Object.Valid_Response := Config_Worker_Messages.Valid_Schema_Acknowledgment (Completion.msg);
-         Object.Poisoned := not Object.Valid_Response;
-         return;
-      end if;
-      if not Config_Worker_Messages.Valid_Acknowledgment (Completion.msg) then return; end if;
-      declare
-         Shared : P.Frame with Import, Volatile, Address => Object.Loan'Address;
-      begin
-         Object.Response := Shared;
-      end;
-      if not P.Valid_Reply (Object.Response, Object.Original, Object.Contract) then return; end if;
-      Object.Valid_Response := True;
-      Object.Poisoned := Object.Response.Reply in
-        P.Reply_Kind'Enum_Rep (P.Uncertain) | P.Reply_Kind'Enum_Rep (P.Load_Failed);
-   end Complete;
 
    procedure Take_Result
      (Object : in out Channel; Response : out P.Frame; Valid, Taken : out Boolean) is
@@ -161,7 +145,6 @@ package body Config_Worker_Channel is
       if not Taken then return; end if;
       Valid := Object.Valid_Response;
       if Valid then Response := Object.Response; end if;
-      Object.Active_Token := 0;
       Object.Current := (if Object.Poisoned then Failed else Ready);
    end Take_Result;
 
@@ -171,7 +154,6 @@ package body Config_Worker_Channel is
       Taken := Object.Current = Result_Ready and Object.Active_Operation = Schema_Provision;
       if not Taken then return; end if;
       Valid := Object.Valid_Response;
-      Object.Active_Token := 0;
       Object.Current := (if Object.Poisoned then Failed else Ready);
    end Take_Provision_Result;
 
@@ -184,22 +166,17 @@ package body Config_Worker_Channel is
       if not Taken then return; end if;
       Valid := Object.Valid_Response;
       if Valid then Response := Object.Type_Response; end if;
-      Object.Active_Token := 0;
       Object.Current := (if Object.Poisoned then Failed else Ready);
    end Take_Type_Result;
 
    procedure Retire (Object : in out Channel; Confirmed : out Boolean) is
    begin
       Object.Current := Retired;
-      Object.Active_Token := 0;
       Object.Valid_Response := False;
-      Confirmed := not Object.Has_Grant;
-      if Object.Has_Grant then
-         if not Object.Revocation_Requested then
-            Grants.Revoke (Object.Grant, Object.Revocation_Requested);
-         end if;
-         Confirmed := Grants.Retirement_Confirmed (Object.Grant);
-         if Confirmed then Object.Has_Grant := False; end if;
+      if Object.Has_Loan then
+         Loans.Close (Object.Loan);
+         Object.Has_Loan := False;
       end if;
+      Confirmed := True;
    end Retire;
 end Config_Worker_Channel;

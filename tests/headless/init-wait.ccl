@@ -1,7 +1,11 @@
 # WAIT (ABI-002 slice 2) and the readiness page (KERN-013): the forms, the
-# counters, and a store to the read-only page that must fault.
+# counters, and a store to the read-only page that must fault. Created
+# endpoints' charges, and a process ended while its threads close them
+# (endpoint-churn, IPC revision 2 S2b).
 (startup v1
-  (start "logstore.svc" (priority 5) (test-console approve-declared))
-  (start "wait-check.app" (priority 3))
-  (start "readiness-writer.app" (priority 3))
+  (start "logstore.svc" (test-console approve-declared))
+  (start "wait-check.app")
+  (start "readiness-writer.app")
+  (start "notify-check.app")
+  (start "endpoint-churn.app")
 )

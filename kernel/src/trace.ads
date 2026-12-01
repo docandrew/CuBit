@@ -9,7 +9,7 @@ with Interfaces; use Interfaces;
 package Trace with
     SPARK_Mode => Off
 is
-    subtype EventKind is Unsigned_16 range 0 .. 15;
+    subtype EventKind is Unsigned_16 range 0 .. 16;
 
     EVENT_SYSCALL_ENTER  : constant EventKind := 1;
     EVENT_SCHEDULE_RUN   : constant EventKind := 2;
@@ -23,6 +23,14 @@ is
     EVENT_READY         : constant EventKind := 10;
     EVENT_IPC_HANDOFF   : constant EventKind := 11;
     EVENT_SYSCALL_RETURN : constant EventKind := 12;
+    -- The same lock wait and hold, for two classes of lock alone (IPC
+    -- revision 2 S2, measuring contention): a process's endpoint (mailbox)
+    -- lock and its capability-table lock (Spinlocks.Endpoint_Lock_Name,
+    -- Table_Lock_Name).
+    EVENT_ENDPOINT_LOCK_WAIT : constant EventKind := 13;
+    EVENT_ENDPOINT_LOCK_HOLD : constant EventKind := 14;
+    EVENT_TABLE_LOCK_WAIT    : constant EventKind := 15;
+    EVENT_TABLE_LOCK_HOLD    : constant EventKind := 16;
 
     -- The calling CPU's event timeline (Trace_Object; LATENCY_TRACE builds
     -- only). Local recording/freeze touches only the calling CPU, with IRQs

@@ -4,13 +4,12 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
-with CuBit.Memory_Grants;
-with CuBit.Grant_References;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with Desktop_Logs;
 
 package body Desktop_Capture with SPARK_Mode => Off is
-   package MG renames CuBit.Memory_Grants;
-   package GR renames CuBit.Grant_References;
+   package MO renames CuBit.Handles.Memory_Objects;
    package P renames Desktop_Capture_Policy;
    use type System.Address;
    use type P.Decision, P.Session, DC.Status;
@@ -135,9 +134,10 @@ package body Desktop_Capture with SPARK_Mode => Off is
       Wanted : DC.Area;
       Where : DC.Resolution;
       Bytes : Unsigned_64;
-      Grant : GR.Reference;
+      Buf_Mem : MO.Memory := MO.No_Memory;
       Mapped : System.Address;
-      Acquired, Returned : Boolean;
+      Mapped_Bytes : Unsigned_64;
+      Acquired : Boolean;
 
       procedure Refuse (Why : DC.Status) is
       begin
@@ -147,7 +147,7 @@ package body Desktop_Capture with SPARK_Mode => Off is
       end Refuse;
    begin
       Changed := False;
-      if Request.tag.length /= DC.Request_Words or else not GR.Valid_Wire (Request.words (0)) then
+      if Request.tag.length /= DC.Request_Words or else Request.words (0) /= 0 then
          Refuse (DC.Invalid_Request);
          return;
       end if;
@@ -181,8 +181,9 @@ package body Desktop_Capture with SPARK_Mode => Off is
          when P.Refuse_Rate => Refuse (DC.Rate_Limited); return;
          when P.None | P.Capture => null;
       end case;
-      Grant := GR.Decode (Request.words (0));
-      MG.Acquire (Grant, From, 0, Bytes, MG.Write_Access, Mapped, Acquired);
+      CuBit.Memory_Loans.Map_Offered
+        (From => From, Min_Bytes => Bytes, Writable => True,
+         Mem => Buf_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired or else Mapped = System.Null_Address then
          Refuse (DC.Buffer_Refused);
          Changed := True;   --  the policy counted it (the mark shows an attempt that took effect)
@@ -201,7 +202,7 @@ package body Desktop_Capture with SPARK_Mode => Off is
                Row_Bytes);
          end loop;
       end;
-      MG.Return_Acquisition (Grant, Returned);
+      CuBit.Memory_Loans.Close_Mapped (Buf_Mem);
       Serial := Serial + 1;
       Changed := True;
       Desktop_Logs.Write ("desktop: screen captured for " & Process_Text (From) & ": output" &
@@ -209,7 +210,7 @@ package body Desktop_Capture with SPARK_Mode => Off is
         Decimal (Unsigned_64 (Where.Chosen.Height)) &
         (if DC.Is_Whole (Wanted) then "" else " at " & Decimal (Unsigned_64 (Where.Chosen.X)) & "," &
                                                   Decimal (Unsigned_64 (Where.Chosen.Y))) &
-        " (capture" & Serial'Image & ")" & (if Returned then "" else "; mapping return uncertain") & LF);
+        " (capture" & Serial'Image & ")" & LF);
       Reply := Answer (DC.Captured, DC.Encode_Size (Where.Chosen.Width, Where.Chosen.Height), Bytes, Serial);
    end Capture;
 

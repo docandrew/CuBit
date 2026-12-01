@@ -1,19 +1,19 @@
 with CCL_Application;
 with CCL_Workspace_Names;
 with Interfaces; use Interfaces;
-with System.Storage_Elements; use System.Storage_Elements;
+with System;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Directory_Pages;
-with CuBit.Memory_Grants;
+with CuBit.Memory_Loans;
 with CCL_Native_Bindings;
 
 package body CCL_Workspace is
    use CCL_Workspace_Names;
    type Workspace_Kind is (Not_Selected, NVMe_Workspace, Live_Workspace);
    Selected : Workspace_Kind := Not_Selected;
-   Loan : CuBit.Memory_Grants.Grant_Reference;
-   Buffer_Address : Unsigned_64 := 0;
+   Loan : CuBit.Memory_Loans.Buffer;
+   Buffer_Address : System.Address := System.Null_Address;
    Ready : Boolean := False;
    Maximum_Directory_Pages : constant := 64;
 
@@ -39,7 +39,7 @@ package body CCL_Workspace is
 
    procedure Put (Text : String) is
       Bytes : String (1 .. Text'Length)
-        with Import, Address => To_Address (Integer_Address (Buffer_Address));
+        with Import, Address => Buffer_Address;
    begin
       Bytes := Text;
    end Put;
@@ -50,34 +50,32 @@ package body CCL_Workspace is
       return Outcome (Request.tag.label);
    end Call;
 
+   function Call_Lent (Request : in out Message; Writable : Boolean) return Storage_Result is
+   begin
+      Request.tag := CuBit.Memory_Loans.Call_Lending
+        (CCL_Native_Bindings.Filesystem, Request, Loan, Writable => Writable,
+         Deadline => CuBit.Messages.Wait_Forever);
+      return Outcome (Request.tag.label);
+   end Call_Lent;
+
    procedure Shutdown is
-      OK : Boolean;
    begin
       if Ready then
-         CuBit.Memory_Grants.Revoke (Loan, OK);
-         if OK then
-            Ready := False;
-         end if;
+         CuBit.Memory_Loans.Close (Loan);
+         Buffer_Address := System.Null_Address;
+         Ready := False;
       end if;
    end Shutdown;
 
    function Initialize return Boolean is
-      Raw : Unsigned_64;
    begin
       if Ready then
          return True;
       end if;
-      if Buffer_Address = 0 then
-         Raw := syscall (SYSCALL_SBRK, 2 * DIRECTORY_PAGE_BYTES);
-         if Raw = Unsigned_64'Last then
-            return False;
-         end if;
-         Buffer_Address := (Raw + DIRECTORY_PAGE_BYTES - 1) and
-           not Unsigned_64 (DIRECTORY_PAGE_BYTES - 1);
+      CuBit.Memory_Loans.Create_Mapped (1, Loan, Ready);
+      if Ready then
+         Buffer_Address := Loan.Base;
       end if;
-      CuBit.Memory_Grants.Create_Via_Capability
-        (CCL_Native_Bindings.Filesystem, To_Address (Integer_Address (Buffer_Address)), 1,
-         True, Loan, Ready);
       return Ready;
    end Initialize;
 
@@ -92,7 +90,7 @@ package body CCL_Workspace is
       procedure Pages is
          package DP renames CuBit.Directory_Pages;
          Shared : constant DP.Page
-           with Import, Address => To_Address (Integer_Address (Buffer_Address));
+           with Import, Address => Buffer_Address;
          Copy : DP.Page;
          Valid, Ended, OK : Boolean;
          Count : DP.Entry_Count;
@@ -108,8 +106,8 @@ package body CCL_Workspace is
          Accepted : Boolean;
       begin
          for Page in 1 .. Maximum_Directory_Pages loop
-            Request := Read_Directory_Page_Request (Directory, Loan);
-            Result := Call (Request);
+            Request := Read_Directory_Page_Request (Directory);
+            Result := Call_Lent (Request, Writable => True);
             if Result /= Succeeded then return; end if;
             Copy := Shared;   --  copied, then checked
             DP.Check (Copy, Valid, Count, Used, Ended, Resume, Stamp);
@@ -161,8 +159,8 @@ package body CCL_Workspace is
       for Kind in NVMe_Workspace .. Live_Workspace loop
          if Selected = Not_Selected or else Selected = Kind then
             Put (Root (Kind));
-            Request := Open_Directory_Request (Loan, Root (Kind)'Length);
-            Result := Call (Request);
+            Request := Open_Directory_Request (Root (Kind)'Length);
+            Result := Call_Lent (Request, Writable => False);
             if Result = Succeeded then
                Selected := Kind;
                Directory := Directory_Handle (Request.words (0));
@@ -193,25 +191,25 @@ package body CCL_Workspace is
       File : File_Handle;
       Close_Result : Storage_Result;
       Bytes : Source_Buffer
-        with Import, Address => To_Address (Integer_Address (Buffer_Address));
+        with Import, Address => Buffer_Address;
    begin
       Text := [others => ' '];
       Length := 0;
       Put (Path);
-      Request := Open_Request (Loan, Path'Length);
-      Result := Call (Request);
+      Request := Open_Request (Path'Length);
+      Result := Call_Lent (Request, Writable => False);
       if Result /= Succeeded then return; end if;
       File := File_Handle (Request.words (0));
-      Request := Read_Request (File, Loan, Maximum_Source_Bytes);
-      Result := Call (Request);
+      Request := Read_Request (File, Maximum_Source_Bytes);
+      Result := Call_Lent (Request, Writable => True);
       if Result = Succeeded then
          if Request.words (0) > Maximum_Source_Bytes then
             Result := IO_Failed;
          else
             Length := Natural (Request.words (0));
             Text (1 .. Length) := Bytes (1 .. Length);
-            Request := Read_Request (File, Loan, 1);
-            Result := Call (Request);
+            Request := Read_Request (File, 1);
+            Result := Call_Lent (Request, Writable => True);
             if Result = Succeeded and then Request.words (0) /= 0 then
                Result := Limit_Reached;
             elsif Result = Succeeded and then not Valid_Text (Text (1 .. Length)) then
@@ -238,14 +236,14 @@ package body CCL_Workspace is
       begin
          Put (Pending_Path);
          Request := Open_Request
-           (Loan, Pending_Path'Length, OPEN_READ_WRITE or OPEN_CREATE or OPEN_EXCLUSIVE);
-         Result := Call (Request);
+           (Pending_Path'Length, OPEN_READ_WRITE or OPEN_CREATE or OPEN_EXCLUSIVE);
+         Result := Call_Lent (Request, Writable => False);
          if Result /= Succeeded then return; end if;
          File := File_Handle (Request.words (0));
          if Text'Length > 0 then
             Put (Text);
-            Request := Write_Request (File, Loan, Text'Length);
-            Result := Call (Request);
+            Request := Write_Request (File, Text'Length);
+            Result := Call_Lent (Request, Writable => False);
             if Result = Succeeded and then Request.words (0) /= Text'Length then
                Result := IO_Failed;
             end if;
@@ -261,8 +259,8 @@ package body CCL_Workspace is
             return;
          end if;
          Put (Pending_Path & Final_Path);
-         Request := Rename_Request (Loan, Pending_Path'Length, Final_Path'Length);
-         Result := Call (Request);
+         Request := Rename_Request (Pending_Path'Length, Final_Path'Length);
+         Result := Call_Lent (Request, Writable => False);
       end;
    end Publish;
 
@@ -353,20 +351,20 @@ package body CCL_Workspace is
       if Result /= Succeeded then return; end if;
       declare
          Bytes : String (1 .. Maximum_Chunk)
-           with Import, Address => To_Address (Integer_Address (Buffer_Address));
+           with Import, Address => Buffer_Address;
       begin
          declare
             Path : constant String := Root (Selected) & "/" & Name;
          begin
             Put (Path);
-            Request := Open_Request (Loan, Path'Length);
+            Request := Open_Request (Path'Length);
          end;
-         Result := Call (Request);
+         Result := Call_Lent (Request, Writable => False);
          if Result /= Succeeded then return; end if;
          File := File_Handle (Request.words (0));
          while Keep_Going loop
-            Request := Read_Request (File, Loan, Maximum_Chunk);
-            Result := Call (Request);
+            Request := Read_Request (File, Maximum_Chunk);
+            Result := Call_Lent (Request, Writable => True);
             exit when Result /= Succeeded or else Request.words (0) = 0;
             if Request.words (0) > Maximum_Chunk or else
               Total + Natural (Request.words (0)) > Maximum_Binary_Bytes

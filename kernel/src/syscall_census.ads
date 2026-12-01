@@ -10,6 +10,11 @@
 -- (cumulative, final=0), and a process's last line comes when it is
 -- reclaimed (final=1), before its PID can be reused:
 --   CENSUS: id=<identity word> name=<16 chars> final=<0|1> <number>=<count>...
+--     [unknown:<number>=<count>...] [unknown:other=<count>]
+-- The unknown: entries are numbers the kernel does not have (never
+-- assigned, or removed: tests/removed-abi/removed-calls.txt), counted per
+-- number (Unknown_Kinds distinct numbers per process, the rest as other),
+-- so a census run shows directly whether any was issued.
 -- tests/syscall-census/census.py merges the lines of many runs.
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
@@ -23,6 +28,12 @@ package Syscall_Census is
 
     -- The dispatcher, for each valid call. Lock-free.
     procedure Note (S : Slot; C : Call; Number : Unsigned_64) with Inline;
+
+    -- Distinct unknown numbers counted apart per process.
+    Unknown_Kinds : constant := 8;
+
+    -- The dispatcher, for each number it does not have (rare: a lock).
+    procedure Note_Unknown (S : Slot; Number : Unsigned_64);
 
     -- Process.reclaimProcess, before the PID can be reused.
     procedure Report_Exit (S : Slot);

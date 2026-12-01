@@ -12,6 +12,7 @@ with CCL.Format;
 with CuBit.Protocols;
 with CCL.Ownership;
 with CCL.VM; use CCL.VM;
+with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 
 procedure Main is
@@ -32,6 +33,7 @@ procedure Main is
    Source_Result : CCL.Language.Interpretation_Result;
    All_Passed : Boolean := True;
 begin
+   CuBit.Console_Route.Route_To (Startup.Logstore);
    debugPrint ("ccl-vm: starting" & LF);
 
    Candidate.Length := 4;
@@ -171,10 +173,7 @@ begin
       REPLY_OK : constant Unsigned_32 := 16#F000#;
       State : Machine_State;
       Request : Message := NULL_MESSAGE;
-      Completions : CompletionRing := [others => NULL_COMPLETION];
-      Completion_Count : Unsigned_64;
-      Submit_OK : Boolean;
-      IMPORT_TOKEN : constant Unsigned_64 := 16#CC10_0001#;
+      Tag : MessageTag;
    begin
       Candidate := Empty_Program;
       Candidate.Imports_Length := 1;
@@ -206,20 +205,11 @@ begin
          Request.tag :=
            (label => OP_INCREMENT, length => 1, protocol => 0, ipc => <>, reserved => 0);
          Request.words (0) := Unsigned_64 (VM_Result.Request_Argument.Integer);
-         Submit_OK := capSubmit (Import_Service, Request, IMPORT_TOKEN);
-         if Submit_OK then
-            Completion_Count :=
-              waitCompletion (Completions'Address, max => 1, min => 1);
-         else
-            Completion_Count := 0;
-         end if;
+         Tag := capCall (Import_Service, Request, Wait_Forever);
          Complete_Host_Call
            (Checked, State,
-            Integer_Constant (Integer_64 (Completions (0).msg.words (0))),
-            Completion_Count = 1 and then Completions (0).valid and then
-            Completions (0).status = COMPLETION_OK and then
-            Completions (0).token = IMPORT_TOKEN and then
-            Completions (0).msg.tag.label = REPLY_OK);
+            Integer_Constant (Integer_64 (Request.words (0))),
+            Tag /= NULL_TAG and then Request.tag.label = REPLY_OK);
          Continue_Execution (Checked, State, VM_Result);
 
          if VM_Result.Status = Completed and then VM_Result.Has_Value and then
@@ -252,10 +242,7 @@ begin
       Pipeline_Valid : Boolean := False;
       State : Machine_State;
       Request : Message := NULL_MESSAGE;
-      Completions : CompletionRing := [others => NULL_COMPLETION];
-      Completion_Count : Unsigned_64;
-      Submit_OK : Boolean;
-      IMPORT_TOKEN : constant Unsigned_64 := 16#CC10_0002#;
+      Tag : MessageTag;
       Response_Valid : Boolean;
    begin
       --  Native CuBit path: make an explicitly visible descriptor catalog,
@@ -316,25 +303,17 @@ begin
            (label => CuBit.Protocols.CLOCK_OP_MONOTONIC_MS, length => 1,
             protocol => 0, ipc => <>, reserved => 0);
          Request.words (0) := 0;
-         Submit_OK := capSubmit (Clock_Service, Request, IMPORT_TOKEN);
-         if Submit_OK then
-            Completion_Count :=
-              waitCompletion (Completions'Address, max => 1, min => 1);
-         else
-            Completion_Count := 0;
-         end if;
+         Tag := capCall (Clock_Service, Request, Wait_Forever);
          Response_Valid :=
-           Completion_Count = 1 and then Completions (0).valid and then
-           Completions (0).status = COMPLETION_OK and then
-           Completions (0).token = IMPORT_TOKEN and then
-           Completions (0).msg.tag.label = REPLY_OK and then
-           Completions (0).msg.tag.length = 1 and then
-           Completions (0).msg.words (0) <= Unsigned_64 (Integer_64'Last);
+           Tag /= NULL_TAG and then
+           Request.tag.label = REPLY_OK and then
+           Request.tag.length = 1 and then
+           Request.words (0) <= Unsigned_64 (Integer_64'Last);
          Complete_Host_Call
            (Checked, State,
             Integer_Constant
               ((if Response_Valid then
-                   Integer_64 (Completions (0).msg.words (0))
+                   Integer_64 (Request.words (0))
                 else 0)),
             Response_Valid);
          Continue_Execution (Checked, State, VM_Result);
@@ -366,9 +345,9 @@ begin
       Import_Isolate : CCL.Scheduler.Isolate_Index;
       Plain_Isolate : CCL.Scheduler.Isolate_Index;
       Request : Message := NULL_MESSAGE;
-      Completions : CompletionRing := [others => NULL_COMPLETION];
-      Completion_Count : Unsigned_64;
-      Submitted : Boolean;
+      Tag : MessageTag;
+      Host_Token : Unsigned_64;
+      Host_Arg : Unsigned_64;
       Matched : Boolean;
    begin
       Import_Program.Imports_Length := 1;
@@ -405,28 +384,25 @@ begin
          debugPrint ("ccl-vm: scheduler FAIL" & LF);
          All_Passed := False;
       else
-         Request.tag :=
-           (label => OP_INCREMENT, length => 1, protocol => 0, ipc => <>, reserved => 0);
-         Request.words (0) := Unsigned_64 (Event.Argument.Integer);
-         Submitted := capSubmit (Import_Service, Request, Event.Token);
+         Host_Token := Event.Token;
+         Host_Arg := Unsigned_64 (Event.Argument.Integer);
 
-         --  Prove useful work can run before harvesting this completion.
+         --  Prove useful work can run before fulfilling the host call.
          CCL.Scheduler.Dispatch_One (Scheduler, Event);
-         if not Submitted or else
-           Event.Kind /= CCL.Scheduler.Isolate_Completed or else
+         if Event.Kind /= CCL.Scheduler.Isolate_Completed or else
            Event.Isolate /= Plain_Isolate or else Event.Value.Integer /= 7
          then
             debugPrint ("ccl-vm: scheduler FAIL" & LF);
             All_Passed := False;
          else
-            Completion_Count :=
-              waitCompletion (Completions'Address, max => 1, min => 1);
+            Request.tag :=
+              (label => OP_INCREMENT, length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Request.words (0) := Host_Arg;
+            Tag := capCall (Import_Service, Request, Wait_Forever);
             CCL.Scheduler.Complete
-              (Scheduler, Completions (0).token,
-               Integer_Constant (Integer_64 (Completions (0).msg.words (0))),
-               Completion_Count = 1 and then Completions (0).valid and then
-               Completions (0).status = COMPLETION_OK and then
-               Completions (0).msg.tag.label = REPLY_OK,
+              (Scheduler, Host_Token,
+               Integer_Constant (Integer_64 (Request.words (0))),
+               Tag /= NULL_TAG and then Request.tag.label = REPLY_OK,
                Matched);
             CCL.Scheduler.Dispatch_One (Scheduler, Event);
             if Matched and then

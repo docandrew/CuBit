@@ -198,7 +198,7 @@ is
     ---------------------------------------------------------------------------
     -- Get the current value of the rflags register.
     ---------------------------------------------------------------------------
-    function getFlags return RFlags;
+    function getFlags return RFlags with Inline;
 
     ---------------------------------------------------------------------------
     -- Get/Set the current value of the CR0 register
@@ -246,9 +246,9 @@ is
     --  at saveArea: 64-byte aligned and at least CPUID 0Dh.0 EBX bytes.
     --  XSAVEOPT skips components in their initial state or unchanged since
     --  the last XRSTOR from the same area.
-    procedure xsave (saveArea : System.Address);
-    procedure xsaveopt (saveArea : System.Address);
-    procedure xrstor (saveArea : System.Address);
+    procedure xsave (saveArea : System.Address) with Inline;
+    procedure xsaveopt (saveArea : System.Address) with Inline;
+    procedure xrstor (saveArea : System.Address) with Inline;
     procedure setCR4 (cr4 : Unsigned_64);
 
     procedure stac with Inline;  -- Set AC flag (allow user access)
@@ -270,6 +270,7 @@ is
     -- TODO: add pre-condition here to make sure IDT is loaded before calling
     ---------------------------------------------------------------------------
     procedure sti with
+        Inline,
         Global => (Output => interruptsEnabled),
         Post => (interruptsEnabled);
     
@@ -277,6 +278,7 @@ is
     -- Disable Interrupts
     ---------------------------------------------------------------------------
     procedure cli with
+        Inline,
         Global => (Output => interruptsEnabled),
         Post => (not interruptsEnabled);
 
@@ -744,8 +746,12 @@ is
     -- User FS base (CR4.FSGSBASE is enabled on every CPU). The kernel does not
     -- use FS, so the live register always holds the running thread's value.
     ---------------------------------------------------------------------------
-    function rdfsbase return Unsigned_64;
-    procedure wrfsbase (val : Unsigned_64);
+    function rdfsbase return Unsigned_64 with Inline;
+    procedure wrfsbase (val : Unsigned_64) with Inline;
+    -- Clear the inactive (user) GS base via SWAPGS + WRGSBASE 0 + SWAPGS
+    -- (requires IF = 0; NMI/#DB/#DF run through istCommon which saves/restores
+    -- MSR_GS_BASE directly from the IST stack).
+    procedure clearUserGSBase with Inline;
 
     ---------------------------------------------------------------------------
     -- PAT (Page Atribute Table)

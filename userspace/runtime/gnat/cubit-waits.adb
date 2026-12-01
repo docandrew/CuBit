@@ -9,12 +9,14 @@ package body CuBit.Waits is
 
    Microseconds_Per_Millisecond : constant := 1_000;
 
-   function Wait (Sources, Deadline : Unsigned_64; A, B, C : Unsigned_64 := 0)
-     return Unsigned_64 is
-     (CuBit.Kernel_Calls.Call (CuBit.Kernel_ABI.Wait, Sources, Deadline, A, B, C));
+   function Wait_Activity
+     (Deadline : Unsigned_64; Notice_Address : Unsigned_64 := 0) return Unsigned_64 is
+     (CuBit.Kernel_Calls.Call
+        (CuBit.Kernel_ABI.Wait_One, NA.Endpoint_Activity, 0, Notice_Address, Deadline));
 
    procedure Sleep_Until (Instant : Unsigned_64) is
-      Ignore : constant Unsigned_64 := Wait (W.Timer_Sources, W.Forever, Instant);
+      Ignore : constant Unsigned_64 :=
+        CuBit.Kernel_Calls.Call (CuBit.Kernel_ABI.Wait_One, NA.Timer, 0, 0, Instant);
    begin
       null;
    end Sleep_Until;
@@ -37,10 +39,31 @@ package body CuBit.Waits is
       null;
    end Sleep_For;
 
+   --  A private word waits in its process's own table (IPC revision 2,
+   --  Notification_ABI): the Wait and Wake calls, deadline in microseconds.
+   function To_Microseconds (Deadline : Unsigned_64) return Unsigned_64 is
+     (if Deadline = Now or else Deadline = Forever then Deadline
+      elsif Deadline > (Forever - 1) / Microseconds_Per_Millisecond then Forever
+      else Deadline * Microseconds_Per_Millisecond);
+
+   function Private_Result (Result : Unsigned_64) return Unsigned_64 is
+     (if Result = NA.Woken then Futex_Woken
+      elsif Result = NA.Retry then Futex_Retry
+      elsif Result = NA.Timed_Out then Futex_Timed_Out
+      else Futex_Fault);
+
+   function Private_Wait (Word, Expected, Deadline : Unsigned_64) return Unsigned_64 is
+     (Private_Result
+        (CuBit.Kernel_Calls.Call (CuBit.Kernel_ABI.Wait_One, NA.Private_Word, Word, Expected,
+                                  To_Microseconds (Deadline))));
+
+   --  A private Wake: how many, or Wake_Refused for a malformed word.
+   function Private_Wake_Result (Result : Unsigned_64) return Unsigned_64 is
+     (if NA.Is_Status (Result) then Wake_Refused else Result);
+
    function Futex_Wait (Word : System.Address; Expected, Deadline : Unsigned_64)
      return Unsigned_64 is
-     (Wait (W.Futex_Sources, Deadline,
-            Unsigned_64 (System.Storage_Elements.To_Integer (Word)), Expected));
+     (Private_Wait (Unsigned_64 (System.Storage_Elements.To_Integer (Word)), Expected, Deadline));
 
    --  The kernel's limit, read once (the facts page does not change it
    --  after boot but to withdraw it).
@@ -89,29 +112,13 @@ package body CuBit.Waits is
         and then System."/=" (Name.Where, System.Null_Address)
         and then Paused_Change (Name.Where, Expected, Unsigned_64'Min (Pause_Cycles, Pause_Limit))
       then
-         return W.Futex_Retry;
+         return Futex_Retry;
       end if;
-      return Wait (W.Futex_Sources + (if Name.Shared then W.Shared_Futex else 0), Deadline,
-                   Name.Word, Expected);
+      return Private_Wait (Name.Word, Expected, Deadline);
    end Futex_Wait;
 
    function Futex_Wake (Name : Futex_Name; Count : Unsigned_64) return Unsigned_64 is
-     (CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Futex_Wake, Name.Word, Count,
-         (if Name.Shared then FA.Shared_Space else FA.Private_Space)));
-
-   function Hand_Off (Peer, Mine : Futex_Name; Expected, Deadline : Unsigned_64)
-     return Unsigned_64 is
-     (CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Wait,
-         W.Futex_Sources + W.Wake_First
-           + (if Mine.Shared then W.Shared_Futex else 0)
-           + (if Peer.Shared then W.Wake_Shared else 0),
-         Deadline, Mine.Word, Expected, 0, Peer.Word));
-
-   function Wake_Peer (Grant : GR.Reference; Sync : Boolean := False) return Boolean is
-     (CuBit.Kernel_Calls.Call
-        (CuBit.Kernel_ABI.Futex_Wake, GR.Encode (Grant), 1, FA.Peer_Space,
-         (if Sync then FA.Sync_Hint else 0)) /= FA.Wake_Refused);
+     (Private_Wake_Result
+        (CuBit.Kernel_Calls.Call (CuBit.Kernel_ABI.Wake, NA.Private_Word, Name.Word, Count)));
 
 end CuBit.Waits;

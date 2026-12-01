@@ -5,7 +5,9 @@
 --  The children devmgr launches - implementation
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Bootstrap_ABI;
 with CuBit.Handles.Control;
+with CuBit.Monotonic;
 with CuBit.Input;
 with CuBit.Launch_Arguments;
 with CuBit.Launch_Envelopes;
@@ -58,7 +60,11 @@ package body Devmgr_Launches is
          when H.ABI.Target_Gone         => "target gone",
          when H.ABI.Not_Accepted        => "not accepted",
          when H.ABI.Invalid_Argument    => "invalid argument",
-         when H.ABI.Not_Permitted       => "not permitted");
+         when H.ABI.Not_Permitted       => "not permitted",
+         when H.ABI.Named_Twice         => "named twice",
+         when H.ABI.Bound_To_Holder     => "bound to its holder",
+         when H.ABI.Write_With_Execute  => "write with execute",
+         when H.ABI.Adoption_Not_Accepted => "adoption not accepted");
    function Text (Outcome : SB.Mint_Outcome) return String is
      (case Outcome is
          when SB.Granted           => "granted",
@@ -119,18 +125,22 @@ package body Devmgr_Launches is
       Label  : ST.Name;
       Kind   : Answer_Kind := Copy_Answer;
       Copy   : H.Derivation;
-      Placed : H.Foreign_Handle;
+      Placed : H.Interrupt := H.No_Interrupt;
    end record;
    subtype Prepared_Count is Natural range 0 .. ST.Maximum_Entries;
    type Prepared_Array is array (1 .. ST.Maximum_Entries) of Prepared;
 
    type Launch is record
-      Used        : Boolean := False;
-      Spawned     : HC.Spawned_Child;
-      Manifest    : Driver_Manifests.Manifest;
-      Answers     : Prepared_Array;
-      Answer_Total : Prepared_Count := 0;
-      Payload     : LC.Encoded;
+      Used            : Boolean := False;
+      Spawned         : HC.Spawned_Child;
+      Manifest        : Driver_Manifests.Manifest;
+      Answers         : Prepared_Array;
+      Answer_Total    : Prepared_Count := 0;
+      Bootstrap_Words : HC.Bootstrap_Words (1 .. ST.Maximum_Entries) := [others => 0];
+      Bootstrap_Count : Natural range 0 .. ST.Maximum_Entries := 0;
+      Envelope_Mem    : Unsigned_64 := H.ABI.No_Handle;
+      Envelope_Bytes  : Unsigned_64 := 0;
+      Payload         : LC.Encoded;
       Name        : String (1 .. Devmgr_Children.Name_Bytes) := [others => ' '];
       Name_Length : Natural range 0 .. Devmgr_Children.Name_Bytes := 0;
       --  PWR-003: its declared root-stop stage is Power_Tail.
@@ -172,7 +182,7 @@ package body Devmgr_Launches is
      (if Role <= Maximum_Role then Services (Role) else H.No_Endpoint);
 
    function Spawn
-     (Name : String; Image : System.Address; Bytes, Priority : Unsigned_64) return Child
+     (Name : String; Image : System.Address; Bytes : Unsigned_64) return Child
    is
       Slot : Child := No_Child;
    begin
@@ -203,7 +213,7 @@ package body Devmgr_Launches is
          end if;
          declare
             Answer : constant HC.Spawn_Result :=
-              HC.Spawn (Spawner, Image, Bytes, Priority, Name, CuBit.Process_IDs.No_Process,
+              HC.Spawn (Spawner, Image, Bytes, Name, CuBit.Process_IDs.No_Process,
                         L.Manifest.Declared.Limit);
          begin
             if not Answer.Spawned then
@@ -224,11 +234,12 @@ package body Devmgr_Launches is
    function PID (Item : Child) return Process_ID is (Launches (Item).Spawned.Child);
    function Control (Item : Child) return H.Process is (Launches (Item).Spawned.Control);
    function Mailbox (Item : Child) return H.Endpoint is (Launches (Item).Spawned.Mailbox);
-   function Space (Item : Child) return H.Cspace is (Launches (Item).Spawned.Space);
    function Child_Self (Item : Child) return H.Foreign_Handle is
      (Launches (Item).Spawned.Child_Self);
    function Child_Self_Process (Item : Child) return H.Foreign_Handle is
      (Launches (Item).Spawned.Child_Self_Process);
+   function Child_Self_Recv (Item : Child) return H.Foreign_Handle is
+     (Launches (Item).Spawned.Child_Self_Recv);
 
    function Config_Total (Item : Child) return Driver_Manifests.Scope_Count is
      (Launches (Item).Manifest.Config_Total);
@@ -290,7 +301,7 @@ package body Devmgr_Launches is
       end if;
    end Withhold;
 
-   procedure Give_Placed (Item : Child; Name : String; Placed : H.Foreign_Handle) is
+   procedure Give_Placed (Item : Child; Name : String; Placed : H.Interrupt) is
    begin
       if Declared (Item, Name) then
          Remember_Answer (Item, (Label => ST.To_Name (Name), Kind => Placed_Answer,
@@ -401,7 +412,7 @@ package body Devmgr_Launches is
          if Late (S).Way = LIL.Saved_Reply then
             declare
                Sent : constant IPC.Reply_Result := IPC.Reply_Saved_With
-                 (Late_Replies (S), Answer (LI.Introduced), Late_Copy (Late (S), Service));
+                 (Late_Replies (S), Answer (LI.Introduced), [IPC.Copied (Late_Copy (Late (S), Service))]);
             begin
                CuBit.Messages.debugPrint
                  ("devmgr: pid" & CuBit.Process_IDs.Text.Image (CuBit.Process_IDs.From_Word (Late (S).Holder)) &
@@ -439,7 +450,8 @@ package body Devmgr_Launches is
       then
          declare
             Sent : constant IPC.Reply_Result := IPC.Reply_With
-              (From, Answer (LI.Introduced), Late_Copy (Late (S), Service_Of (Unsigned_32 (Late (S).Role))));
+              (From, Answer (LI.Introduced),
+               [IPC.Copied (Late_Copy (Late (S), Service_Of (Unsigned_32 (Late (S).Role))))]);
          begin
             if Sent.Outcome = IPC.Refused then
                Ignore := CuBit.Messages.reply (From, Answer (LI.Withdrawn));
@@ -494,7 +506,7 @@ package body Devmgr_Launches is
    end Give_First;
 
    function Give_First_Placed
-     (Item : Child; Kind : ST.Capability_Kind; Placed : H.Foreign_Handle) return Boolean
+     (Item : Child; Kind : ST.Capability_Kind; Placed : H.Interrupt) return Boolean
    is
       Label : constant ST.Name := First_Of (Item, Kind);
    begin
@@ -505,11 +517,34 @@ package body Devmgr_Launches is
       return True;
    end Give_First_Placed;
 
-   function Place (Item : Child; Copy : H.Derivation) return Unsigned_64 is
-      Result : constant H.Install_Result := HC.Install (Launches (Item).Spawned.Space, Copy);
+   function Enqueue_Word (Item : Child; Word : Unsigned_64) return Unsigned_64;
+   function Enqueue_Word (Item : Child; Word : Unsigned_64) return Unsigned_64 is
+      L : Launch renames Launches (Item);
    begin
-      if Result.Installed then
-         return HC.Table_Word (Result.Placed);
+      if L.Bootstrap_Count >= ST.Maximum_Entries then
+         return 0;
+      end if;
+      L.Bootstrap_Count := L.Bootstrap_Count + 1;
+      L.Bootstrap_Words (L.Bootstrap_Count) := Word;
+      return Bootstrap_ABI.Pending_Word (Unsigned_64 (L.Bootstrap_Count));
+   end Enqueue_Word;
+
+   function Place (Item : Child; Copy : H.Derivation) return Unsigned_64 is
+      Result : constant HC.Derive_Result := HC.Derive_Handle (Copy);
+      Pending : Unsigned_64;
+   begin
+      if Result.Derived then
+         Pending := Enqueue_Word (Item, Result.Word);
+         if Pending /= 0 then
+            return Pending;
+         end if;
+         declare
+            Ignore : CuBit.Handles.IPC.Close_Result;
+         begin
+            Ignore := CuBit.Handles.IPC.Close_Word (Result.Word);
+         end;
+         Refusal ("devmgr: bootstrap queue full for " & Name_Of (Item));
+         return 0;
       end if;
       Refusal ("devmgr: install refused for " & Name_Of (Item) & " (" &
                Text (Result.Why) & ")");
@@ -544,15 +579,36 @@ package body Devmgr_Launches is
      (Item : Child; Copy : H.Derivation; Handle : out Unsigned_64;
       Outcome : out SB.Mint_Outcome)
    is
-      Result : constant H.Install_Result := HC.Install (Launches (Item).Spawned.Space, Copy);
+      L : Launch renames Launches (Item);
+      use type ST.Limit_Kind;
    begin
-      if Result.Installed then
-         Handle := HC.Table_Word (Result.Placed);
-         Outcome := (if Handle = 0 then SB.Refused_By_Policy else SB.Granted);
-      else
-         Handle := 0;
-         Outcome := Outcome_Of (Result.Why);
+      Handle := 0;
+      if L.Manifest.Startup_Found
+        and then L.Manifest.Declared.Limit.Kind = ST.At_Most
+        and then Unsigned_32 (3 + L.Bootstrap_Count) >= ST.Effective_Limit (L.Manifest.Declared.Limit)
+      then
+         Outcome := SB.Limit_Reached;
+         return;
       end if;
+      declare
+         Result : constant HC.Derive_Result := HC.Derive_Handle (Copy);
+      begin
+         if Result.Derived then
+            Handle := Enqueue_Word (Item, Result.Word);
+            if Handle /= 0 then
+               Outcome := SB.Granted;
+            else
+               declare
+                  Ignore : CuBit.Handles.IPC.Close_Result;
+               begin
+                  Ignore := CuBit.Handles.IPC.Close_Word (Result.Word);
+               end;
+               Outcome := SB.Limit_Reached;
+            end if;
+         else
+            Outcome := Outcome_Of (Result.Why);
+         end if;
+      end;
    end Install_Copy;
 
    procedure Mint
@@ -572,8 +628,13 @@ package body Devmgr_Launches is
                when Copy_Answer =>
                   Install_Copy (Into.Item, L.Answers (I).Copy, Handle, Outcome);
                when Placed_Answer =>
-                  Handle := HC.Table_Word (L.Answers (I).Placed);
-                  Outcome := (if Handle = 0 then SB.Not_Available else SB.Granted);
+                  if H.Valid (L.Answers (I).Placed) then
+                     Handle := Enqueue_Word (Into.Item, HC.Interrupt_Word (L.Answers (I).Placed));
+                     Outcome := (if Handle = 0 then SB.Limit_Reached else SB.Granted);
+                  else
+                     Handle := 0;
+                     Outcome := SB.Not_Available;
+                  end if;
                when Withheld =>
                   Handle := 0;
                   Outcome := SB.Not_Available;
@@ -677,7 +738,8 @@ package body Devmgr_Launches is
       if L.Manifest.Startup_Found then
          Build (Into, L.Manifest.Declared,
                 HC.Table_Word (L.Spawned.Child_Self),
-                HC.Table_Word (L.Spawned.Child_Self_Process), Built, Result);
+                HC.Table_Word (L.Spawned.Child_Self_Process),
+                HC.Table_Word (L.Spawned.Child_Self_Recv), Built, Result);
          if Result.Status /= SB.Ready then
             Refusal ("devmgr: launch of " & Name_Of (Item) & " refused: startup table " &
                      Text (Result.Status) &
@@ -727,30 +789,70 @@ package body Devmgr_Launches is
             return False;
          end if;
       end if;
+      L.Envelope_Mem := H.ABI.No_Handle;
+      L.Envelope_Bytes := 0;
       if Length = 0 then
          return True;
       end if;
-      if not HC.Install_Launch_Block
-        (L.Spawned.Child, L.Spawned.Control, Envelope'Address, Unsigned_64 (Length))
-      then
-         Refusal ("devmgr: launch of " & Name_Of (Item) &
-                  " refused: the kernel took no launch block");
-         return False;
-      end if;
+      declare
+         Made : Boolean := False;
+      begin
+         HC.Make_Envelope_Memory
+           (Envelope'Address, Unsigned_64 (Length), L.Envelope_Mem, Made);
+         if not Made then
+            Refusal ("devmgr: launch of " & Name_Of (Item) &
+                     " refused: could not pack launch envelope memory");
+            return False;
+         end if;
+         L.Envelope_Bytes := Unsigned_64 (Length);
+      end;
       return True;
    end Install;
 
    Unlimited : constant Unsigned_64 := 0;
 
    function Resume (Item : Child) return Boolean is
-     (HC.Resume (Launches (Item).Spawned.Child, Launches (Item).Spawned.Control,
-                 Unlimited, Unlimited));
+      L : Launch renames Launches (Item);
+      OK : Boolean;
+      Count : constant Natural := L.Bootstrap_Count;
+   begin
+      if not HC.Resume
+        (L.Spawned.Child, L.Spawned.Control, Unlimited, Unlimited,
+         Expect_Envelope => True)
+      then
+         HC.Close_Envelope_Memory (L.Envelope_Mem);
+         L.Envelope_Bytes := 0;
+         return False;
+      end if;
+      OK := HC.Deliver_Bootstrap
+        (Target          => L.Spawned.Mailbox,
+         Words           => L.Bootstrap_Words,
+         Count           => Count,
+         Deadline_Ms     => CuBit.Monotonic.Milliseconds + 5_000,
+         Max_Batch       =>
+           (if L.Manifest.Startup_Found
+            then Bootstrap_ABI.Max_Batch_Handles
+              (Unsigned_64 (ST.Effective_Limit (L.Manifest.Declared.Limit)))
+            else H.ABI.Max_Message_Handles),
+         Envelope_Mem    => L.Envelope_Mem,
+         Envelope_Bytes  => L.Envelope_Bytes,
+         Expect_Envelope => True);
+      L.Bootstrap_Count := 0;
+      HC.Close_Envelope_Memory (L.Envelope_Mem);
+      L.Envelope_Bytes := 0;
+      return OK;
+   end Resume;
 
    procedure Abandon (Item : Child) is
+      L : Launch renames Launches (Item);
       Ignore : Boolean;
    begin
+      HC.Close_Bootstrap (L.Bootstrap_Words, L.Bootstrap_Count);
+      L.Bootstrap_Count := 0;
+      HC.Close_Envelope_Memory (L.Envelope_Mem);
+      L.Envelope_Bytes := 0;
       Forget_Introductions (PID (Item));
-      Ignore := HC.Kill (Launches (Item).Spawned.Child, Launches (Item).Spawned.Control);
+      Ignore := HC.Kill (L.Spawned.Child, L.Spawned.Control);
    end Abandon;
 
    function Start (Item : Child) return Boolean is

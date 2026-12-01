@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Display_Protocol;
-with CuBit.Grant_References;
 with CuBit.Display_Planes;
 with CuBit.Display_Pool_Protocol;
 
@@ -101,14 +100,11 @@ package CuBit.Display_Plane_Protocol with Pure, SPARK_Mode is
                      Encode_Destroy (Decode_Destroy'Result.Value) = Wire);
 
    --  Set_Cursor_Image: premultiplied ARGB8888, rows tightly packed (pitch =
-   --  4 * Width) from byte zero of the granted range. Image and hotspot
-   --  change together, so a shape change never shows a stale hotspot. The
-   --  grant is NOT authority: display acquires it against the authenticated
-   --  sender and copies the pixels before replying.
+   --  4 * Width) from byte zero of the offered CAP_MEMORY buffer. Image and
+   --  hotspot change together, so a shape change never shows a stale hotspot.
    Bytes_Per_Pixel : constant := 4;
    type Cursor_Image is record
       Request : DPL.Request_Id := DPL.Request_Id'First;
-      Grant   : CuBit.Grant_References.Reference;
       Width, Height : DPL.Cursor_Extent := DPL.Cursor_Extent'First;
       Hot_X, Hot_Y  : DPL.Hotspot_Coordinate := 0;
    end record;

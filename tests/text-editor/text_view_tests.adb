@@ -5,6 +5,7 @@ with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Appearance;
 with CuBit.UI;
+with CuBit.Keys;
 with CuBit.UI.Menus;
 with Text_Commands; use Text_Commands;
 with Text_Cursors;
@@ -293,12 +294,12 @@ begin
       CTRL_SCAN_CODE : constant Unsigned_64 := 16#1D#;
       PRIMARY_BUTTON : constant Unsigned_64 := 1;
       Ctrl_Down : constant Input_Event := (kind => INPUT_KEY_DOWN, serial => 0, payload0 => CTRL_SCAN_CODE,
-                                           payload1 => CTRL_BIT);
+                                           payload1 => CTRL_BIT, others => <>);
       Plain_Click : constant Input_Event :=
-        (kind => INPUT_POINTER_DOWN, serial => 0, payload0 => 0, payload1 => PRIMARY_BUTTON);
+        (kind => INPUT_POINTER_DOWN, serial => 0, payload0 => 0, payload1 => PRIMARY_BUTTON, others => <>);
       Ctrl_Click : constant Input_Event :=
         (kind => INPUT_POINTER_DOWN, serial => 0, payload0 => 0,
-         payload1 => PRIMARY_BUTTON or Shift_Left (CTRL_BIT, POINTER_MODIFIERS_SHIFT));
+         payload1 => PRIMARY_BUTTON or Shift_Left (CTRL_BIT, POINTER_MODIFIERS_SHIFT), others => <>);
       X, Y0 : Natural := 0;
       Shown : Boolean;
 
@@ -470,8 +471,11 @@ begin
                Wrong_Menu := Wrong_Menu or else not In_Menu (C)
                  or else Bar.Items (K).Parent /= Menu_Name'Pos (Menu_Of (C)) + 1;
                Wrong_Keys := Wrong_Keys or else
-                 (if Keys'Length = 0 then Bar.Items (K).Shortcut /= null
-                  else Bar.Items (K).Shortcut = null or else Bar.Items (K).Shortcut.all /= Keys);
+                 (if Keys'Length = 0 then CuBit.Keys.Is_Chord (Bar.Items (K).Hint)
+                  else not CuBit.Keys.Is_Chord (Bar.Items (K).Hint)
+                    or else Bar.Items (K).Hint.Modifiers (CuBit.Keys.Ctrl) /= Binding (C).Control
+                    or else Bar.Items (K).Hint.Modifiers (CuBit.Keys.Shift) /= Binding (C).Shift
+                    or else Bar.Items (K).Hint.Modifiers (CuBit.Keys.Alt) /= Binding (C).Alt);
             end;
          end if;
       end loop;

@@ -289,8 +289,12 @@ is
     begin
         -- Mask before reading GS: an interrupt may schedule/migrate this
         -- context, so a per-CPU address obtained before CLI can be stale.
+        -- When IF is already clear (syscall entry via FMASK or nested lock),
+        -- skip the redundant serializing CLI instruction.
         priorFlags := x86.getFlags;
-        x86.cli;
+        if priorFlags.interrupt then
+            x86.cli;
+        end if;
         declare
             cpuData : PerCPUData with
                 Import, Volatile, Address => getPerCPUDataAddr;

@@ -185,14 +185,13 @@ package body CuBit.Desktop_Protocol.Publication with SPARK_Mode is
    function Decode_Stage (Wire : Wire_Message) return Stage_Decoding is
      (if not Header (Wire, Stage_Label) or else Wire.Words (0) = 0 or else
         Wire.Words (1) not in Identity or else Wire.Words (3) /= 0 or else
-        not CuBit.Grant_References.Valid_Wire (Wire.Words (2))
+        Wire.Words (2) not in Identity
       then (Valid => False)
       else (True, (Live_Surface_Name (Wire.Words (0)), Wire.Words (1),
-        CuBit.Grant_References.Decode (Wire.Words (2)))));
+        Wire.Words (2))));
    function Encode_Stage (Item : Stage_Request) return Wire_Message is
      (Stage_Label, 4, 0, 0,
-      [Unsigned_64 (Item.Surface), Item.Epoch,
-       CuBit.Grant_References.Encode (Item.Grant), 0]);
+      [Unsigned_64 (Item.Surface), Item.Epoch, Item.Buffer_Id, 0]);
 
    function Decode_Receipt (Wire : Wire_Message; Expected : Receipt_Label)
       return Receipt is

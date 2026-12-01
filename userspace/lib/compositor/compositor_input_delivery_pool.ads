@@ -9,23 +9,21 @@ generic
    with package Delivery is new Compositor_Input_Delivery (<>);
 package Compositor_Input_Delivery_Pool with SPARK_Mode is
    package W renames Delivery.W;
-   package GR renames Delivery.GR;
    use type W.Word;
-   use type GR.Reference;
    use type Delivery.Outcome;
    subtype Slot is Positive;
    type State (Maximum : Slot) is private;
    function Pending (S : State; I : Slot) return Boolean with Pre => I <= S.Maximum;
    function Owner (S : State; I : Slot) return W.Word with Pre => I <= S.Maximum;
    function Surface (S : State; I : Slot) return W.Word with Pre => I <= S.Maximum;
-   function Reference (S : State; I : Slot) return GR.Reference with Pre => I <= S.Maximum;
+   function Reference (S : State; I : Slot) return W.Word with Pre => I <= S.Maximum;
    function Cursor (S : State) return Slot with Post => Cursor'Result <= S.Maximum;
    function Next (S : State; I : Slot) return Slot is (if I >= S.Maximum then 1 else I + 1)
      with Post => Next'Result <= S.Maximum;
 
    procedure Publish
      (S : in out State; Sender, Target : W.Identity;
-      Grant : GR.Reference; Payload : W.Snapshot_Words;
+      Loan_Id : W.Word; Payload : W.Snapshot_Words;
       Result : out Delivery.Outcome)
    with Post => Cursor (S) = Cursor (S'Old) and then
      (for all I in 1 .. S.Maximum =>
@@ -73,6 +71,6 @@ private
    function Pending (S : State; I : Slot) return Boolean is (Delivery.Pending (S.Items (I).Loan));
    function Owner (S : State; I : Slot) return W.Word is (S.Items (I).Owner);
    function Surface (S : State; I : Slot) return W.Word is (S.Items (I).Surface);
-   function Reference (S : State; I : Slot) return GR.Reference is (Delivery.Reference (S.Items (I).Loan));
+   function Reference (S : State; I : Slot) return W.Word is (Delivery.Reference (S.Items (I).Loan));
    function Cursor (S : State) return Slot is (S.Current);
 end Compositor_Input_Delivery_Pool;

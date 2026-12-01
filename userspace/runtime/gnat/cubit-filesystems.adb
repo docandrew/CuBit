@@ -2,8 +2,6 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
-with CuBit.Grant_References;
-
 package body CuBit.Filesystems with
    SPARK_Mode => On
 is
@@ -12,27 +10,25 @@ is
      OPEN_ACCESS_MASK or OPEN_CREATE or OPEN_TRUNCATE or OPEN_EXCLUSIVE or
      OPEN_DENY_SHARING;
 
-   function Grant_Message
-     (label      : Unsigned_32;
-      word0      : Unsigned_64;
-      loan       : CuBit.Memory_Grants.Grant_Reference;
-      byteCount  : Unsigned_64) return CuBit.Messages.Message;
+   function Transfer_Message
+     (label     : Unsigned_32;
+      word0     : Unsigned_64;
+      byteCount : Unsigned_64) return CuBit.Messages.Message;
 
-   function Grant_Message
-     (label      : Unsigned_32;
-      word0      : Unsigned_64;
-      loan       : CuBit.Memory_Grants.Grant_Reference;
-      byteCount  : Unsigned_64) return CuBit.Messages.Message
+   function Transfer_Message
+     (label     : Unsigned_32;
+      word0     : Unsigned_64;
+      byteCount : Unsigned_64) return CuBit.Messages.Message
    is
    begin
       return
         (tag      => (label => label, length => 4, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words    => (0 => word0,
-                      1 => loan.slot,
+                      1 => 0,
                       2 => byteCount,
-                      3 => loan.generation));
-   end Grant_Message;
+                      3 => 0));
+   end Transfer_Message;
 
    function Valid_Open_Options (options : Open_Options) return Boolean is
       accessMode : constant Open_Options := options and OPEN_ACCESS_MASK;
@@ -60,8 +56,7 @@ is
    end Requests_Read;
 
    function Open_Request
-     (loan       : CuBit.Memory_Grants.Grant_Reference;
-      pathLength : Nonempty_Path_Byte_Count;
+     (pathLength : Nonempty_Path_Byte_Count;
       options    : Open_Options := OPEN_READ_ONLY)
       return CuBit.Messages.Message
    is
@@ -70,10 +65,10 @@ is
         (tag      => (label => OP_OPEN, length => 4,
                       protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words    => (0 => loan.slot,
+         words    => (0 => 0,
                       1 => Unsigned_64 (pathLength),
                       2 => Unsigned_64 (options),
-                      3 => loan.generation));
+                      3 => 0));
    end Open_Request;
 
    function Close_Request
@@ -111,25 +106,22 @@ is
 
    function Read_Request
      (handle : File_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference;
       count  : Unsigned_64) return CuBit.Messages.Message
    is
    begin
-      return Grant_Message (OP_READ, Unsigned_64 (handle), loan, count);
+      return Transfer_Message (OP_READ, Unsigned_64 (handle), count);
    end Read_Request;
 
    function Write_Request
      (handle : File_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference;
       count  : Unsigned_64) return CuBit.Messages.Message
    is
    begin
-      return Grant_Message (OP_WRITE, Unsigned_64 (handle), loan, count);
+      return Transfer_Message (OP_WRITE, Unsigned_64 (handle), count);
    end Write_Request;
 
    function Read_At_Request
      (handle : File_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference;
       count  : Unsigned_64;
       offset : Unsigned_64) return CuBit.Messages.Message
    is
@@ -138,18 +130,17 @@ is
         (tag => (label => OP_READ_AT, length => 4, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => (0 => Unsigned_64 (handle),
-                   1 => CuBit.Grant_References.Encode (loan),
+                   1 => 0,
                    2 => count, 3 => offset));
    end Read_At_Request;
 
    function Write_At_Request
      (handle : File_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference;
       count  : Unsigned_64;
       offset : Unsigned_64) return CuBit.Messages.Message
    is
       Result : CuBit.Messages.Message :=
-        Read_At_Request (handle, loan, count, offset);
+        Read_At_Request (handle, count, offset);
    begin
       Result.tag.label := OP_WRITE_AT;
       return Result;
@@ -172,23 +163,21 @@ is
    end Seek_Request;
 
    function Open_Directory_Request
-     (loan       : CuBit.Memory_Grants.Grant_Reference;
-      pathLength : Path_Byte_Count) return CuBit.Messages.Message
+     (pathLength : Path_Byte_Count) return CuBit.Messages.Message
    is
    begin
       return
         (tag      => (label => OP_OPEN_DIRECTORY, length => 3,
                        protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words    => (0 => loan.slot,
+         words    => (0 => 0,
                       1 => Unsigned_64 (pathLength),
-                      2 => loan.generation,
+                      2 => 0,
                       3 => 0));
    end Open_Directory_Request;
 
    function Read_Directory_Page_Request
-     (handle : Directory_Handle;
-      loan   : CuBit.Memory_Grants.Grant_Reference)
+     (handle : Directory_Handle)
       return CuBit.Messages.Message
    is
    begin
@@ -197,9 +186,9 @@ is
                        protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words    => (0 => Unsigned_64 (handle),
-                      1 => loan.slot,
+                      1 => 0,
                       2 => Unsigned_64 (PROTOCOL_VERSION),
-                      3 => loan.generation));
+                      3 => 0));
    end Read_Directory_Page_Request;
 
    function Close_Directory_Request
@@ -215,7 +204,6 @@ is
 
    function Open_Child_Directory_Request
      (parent : Directory_Handle;
-      loan : CuBit.Memory_Grants.Grant_Reference;
       nameLength : Nonempty_Path_Byte_Count) return CuBit.Messages.Message
    is
    begin
@@ -225,7 +213,7 @@ is
          authorityTag => 0,
          words => (0 => Unsigned_64 (parent),
                    1 => Unsigned_64 (nameLength),
-                   2 => loan.slot, 3 => loan.generation));
+                   2 => 0, 3 => 0));
    end Open_Child_Directory_Request;
 
    function Rewind_Directory_Request
@@ -240,8 +228,7 @@ is
    end Rewind_Directory_Request;
 
    function Rename_Request
-     (loan          : CuBit.Memory_Grants.Grant_Reference;
-      oldPathLength : Nonempty_Path_Byte_Count;
+     (oldPathLength : Nonempty_Path_Byte_Count;
       newPathLength : Nonempty_Path_Byte_Count)
       return CuBit.Messages.Message
    is
@@ -250,9 +237,9 @@ is
         (tag      => (label => OP_RENAME, length => 4,
                        protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words    => (0 => loan.slot,
+         words    => (0 => 0,
                       1 => Unsigned_64 (oldPathLength),
                       2 => Unsigned_64 (newPathLength),
-                      3 => loan.generation));
+                      3 => 0));
    end Rename_Request;
 end CuBit.Filesystems;

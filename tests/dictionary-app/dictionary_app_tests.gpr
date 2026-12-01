@@ -5,7 +5,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
 project Dictionary_App_Tests is
    for Source_Dirs use (".", "build/source", "../../userspace/apps/dictionary", "../../userspace/lib/lexicon",
-                        "../lexicon", "../../userspace/lib/ui", "../../userspace/lib/theme",
+                        "../lexicon", "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme",
                         "../../userspace/lib/compositor", "../../userspace/lib/display");
    --  The native entry points are not hosted; the core tests' mains neither.
    for Excluded_Source_Files use ("dictionary_main.adb", "dictionary_app.ads", "dictionary_app.adb",

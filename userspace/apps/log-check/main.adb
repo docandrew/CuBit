@@ -7,6 +7,7 @@
 --  model.md 7.5), and runs the publisher's checks: a forged observer tag on its
 --  publisher endpoint, a burst, a disconnect and its collector's death.
 with CuBit.Console_Route;
+with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
@@ -14,13 +15,13 @@ with CuBit.Log_Protocol;
 with CuBit.Log_Records;
 with CuBit.Log_Records.Texts;
 with CuBit.Logging;
-with CuBit.Memory_Grants;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
-with CuBit.Grant_References;
 with CuBit.Kernel_ABI;
 with CuBit.Log_Publish_Rings;
 with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Services;
 with CuBit.Launch_Arguments;
 with CuBit.Launching;
@@ -31,7 +32,6 @@ with CuBit.Monotonic;
 procedure Main is
    package P renames CuBit.Log_Protocol;
    package L renames CuBit.Log_Records;
-   package G renames CuBit.Memory_Grants;
    use type P.Status;
    --  Records published in the delivery check, all read back in order.
    Delivered : constant := 19;
@@ -53,24 +53,27 @@ procedure Main is
    Lost, Ignore : Unsigned_64;
    Msg : Message;
    Tag : MessageTag;
-   Submitted, Drained, Created : Boolean;
-   type Page is array (Positive range 1 .. 4096) of Unsigned_8
-     with Alignment => 4096;
-   Buffer : Page := [others => 0];
-   Grant : G.Grant_Reference;
+   Submitted, Drained : Boolean;
    Never_Issued_Handle : constant Unsigned_64 := 16#DEAD_0000#;
    --  The one argument the trusted instance launches its child with.
    Launched_Argument : constant String := "launched";
    Saw_Clock : Boolean := False;
 
    procedure Check (Condition : Boolean; Name : String) is
+      Ignore_Sleep : Unsigned_64;
+      Warn_Rec : constant L.Decoded := L.Make ("TEST: FAIL log-authority: " & Name, L.Warning);
+      Warn_Sent : Boolean;
+      pragma Unreferenced (Ignore_Sleep, Warn_Sent);
    begin
       if not Condition then
+         if Warn_Rec.Success then
+            CuBit.Logging.Emit (Writer, Warn_Rec.Value, Warn_Sent);
+            CuBit.Logging.Flush (Writer, Warn_Sent);
+         end if;
          debugPrint ("TEST: FAIL log-authority: " & Name & ASCII.LF);
-         Ignore := syscall (SYSCALL_EXIT, 1);
-         loop
-            Ignore := CuBit.Waits.Sleep_For (1000);
-         end loop;
+         CuBit.Console_Route.Flush;
+         Ignore_Sleep := CuBit.Waits.Sleep_For (100);
+         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
       end if;
    end Check;
 
@@ -211,16 +214,24 @@ begin
    CuBit.Logging.Subscribe (Reader, Result);
    Check (Result = P.OK, "trusted startup observes");
 
-   loop
-      CuBit.Logging.Read_Next (Reader, Value, Lost, Result);
-      exit when Result = P.Empty;
-      Check (Result = P.OK, "initial retained records");
-      if L.Texts.Text (Value.Data) = "clock: service ready" then
-         Saw_Clock := Value.Source =
-           To_Word (Registered_Driver (DRIVER_CLOCK)) and then
-           P.Is_Publisher (Value.Publication_Tag);
-      end if;
-   end loop;
+   declare
+      Wait_Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 500;
+   begin
+      loop
+         CuBit.Logging.Read_Next (Reader, Value, Lost, Result);
+         if Result = P.Empty then
+            exit when Saw_Clock or else CuBit.Monotonic.Milliseconds >= Wait_Deadline;
+            Ignore := CuBit.Waits.Sleep_For (5);
+         else
+            Check (Result = P.OK, "initial retained records");
+            if L.Texts.Text (Value.Data) = "clock: service ready" then
+               Saw_Clock := Value.Source =
+                 To_Word (Registered_Driver (DRIVER_CLOCK)) and then
+                 P.Is_Publisher (Value.Publication_Tag);
+            end if;
+         end if;
+      end loop;
+   end;
    Check (Saw_Clock, "native clock emitted authenticated diagnostics");
 
    Msg := Request (P.Subscribe);
@@ -236,22 +247,31 @@ begin
    Check (Result = P.OK, "idempotent subscribe");
 
    --  A region that is not the channel's: refused before it is used.
-   G.Create_Via_Capability
-     (Logstore, Buffer'Address, 1, False, Grant, Created);
-   Check (Created, "malformed-input grant created");
-   Msg := Open_Publishing (CuBit.Grant_References.Encode (Grant));
-   Tag := capCall (Logstore, Msg, CuBit.Messages.Wait_Forever);
-   Check (Tag.label = CuBit.Kernel_ABI.Reply_Error
-          and then Msg.words (0) = CP.Open_Refusal'Enum_Rep (CP.Bad_Grant),
-          "a one-page region is not the channel's ring");
-   Msg := Open_Publishing
-     (CuBit.Grant_References.Encode ((Grant.slot, Grant.generation + 1)));
-   Tag := capCall (Logstore, Msg, CuBit.Messages.Wait_Forever);
-   Check (Tag.label = CuBit.Kernel_ABI.Reply_Error
-          and then Msg.words (0) = CP.Open_Refusal'Enum_Rep (CP.Bad_Grant),
-          "wrong grant generation rejected");
-   G.Revoke (Grant, Created);
-   Check (Created, "malformed-input grant revoked");
+   declare
+      package HIPC renames CuBit.Handles.IPC;
+      package MO renames CuBit.Handles.Memory_Objects;
+      use type MO.ABI.Outcome;
+      Small : MO.Memory;
+      Res : HIPC.Call_Result;
+      Closed_OK : Boolean;
+   begin
+      Check (MO.Create (MO.Own_Process, 1, True, Small, Grant => True) = MO.ABI.Done,
+             "malformed-input memory object created");
+      Msg := Open_Publishing (0);
+      Res := HIPC.Call_With
+        (Logstore, Msg, CuBit.Messages.Wait_Forever,
+         [1 => HIPC.Copied (MO.Copy (Small, CuBit.Handles.Read_Only))], Capacity => 2);
+      Check (Res.Answered and then Res.Tag.label = CuBit.Kernel_ABI.Reply_Error
+             and then Msg.words (0) = CP.Open_Refusal'Enum_Rep (CP.Bad_Grant),
+             "a one-page region is not the channel's ring");
+      Msg := Open_Publishing (0);
+      Tag := capCall (Logstore, Msg, CuBit.Messages.Wait_Forever);
+      Check (Tag.label = CuBit.Kernel_ABI.Reply_Error
+             and then Msg.words (0) = CP.Open_Refusal'Enum_Rep (CP.Bad_Grant),
+             "missing memory handle rejected");
+      Closed_OK := MO.Close (Small);
+      Check (Closed_OK, "malformed-input memory object closed");
+   end;
 
    Msg := Request (P.Subscribe);
    Msg.tag.length := 3;
@@ -300,6 +320,8 @@ begin
       use type CuBit.Launching.Launch_Result;
    begin
       LA.Start (Arguments);
+      LA.Add_Argument (Arguments, "log-check.app", Added);
+      Check (Added, "child program name added");
       LA.Add_Argument (Arguments, Launched_Argument, Added);
       LA.Finish (Arguments, Length, Finished);
       Check (Added and then Finished, "child launch block built");

@@ -3,7 +3,6 @@ with Config_Worker_Protocol;
 package body Config_Object_Messages with SPARK_Mode is
    use type CuBit.Messages.Protocol_Flags;
    use type CCL.Objects.Schema_Key;
-   package Grants renames CuBit.Grant_References;
 
    function Allowed_Error (Action : Operation; Code : Status) return Boolean is
      (case Action is
@@ -34,18 +33,18 @@ package body Config_Object_Messages with SPARK_Mode is
    end Describe;
 
    function Request
-     (Action : Operation; Grant : Grants.Reference;
+     (Action : Operation;
       Handle : Unsigned_64 := 0; Revision : Unsigned_64 := 0) return CuBit.Messages.Message
    is
       Item : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
    begin
       Item.tag.label := Operation'Enum_Rep (Action);
       case Action is
-         when Open_Collection | Create_Collection => Item.tag.length := 1; Item.words (0) := Grants.Encode (Grant);
-         when Get_Object => Item.tag.length := 2; Item.words (0) := Handle; Item.words (1) := Grants.Encode (Grant);
+         when Open_Collection | Create_Collection => Item.tag.length := 1; Item.words (0) := 0;
+         when Get_Object => Item.tag.length := 2; Item.words (0) := Handle; Item.words (1) := 0;
          when Set_Object =>
             Item.tag.length := 3; Item.words (0) := Handle;
-            Item.words (1) := Grants.Encode (Grant); Item.words (2) := Revision;
+            Item.words (1) := 0; Item.words (2) := Revision;
          when Close_Collection => Item.tag.length := 1; Item.words (0) := Handle;
       end case;
       return Item;
@@ -55,12 +54,12 @@ package body Config_Object_Messages with SPARK_Mode is
      (Item.tag.label = Operation'Enum_Rep (Action) and then Item.tag.protocol = 0 and then Item.tag.reserved = 0 and then
       Item.words (3) = 0 and then
       (case Action is
-         when Open_Collection | Create_Collection => Item.tag.length = 1 and then Grants.Valid_Wire (Item.words (0)) and then
+         when Open_Collection | Create_Collection => Item.tag.length = 1 and then Item.words (0) = 0 and then
            Item.words (1) = 0 and then Item.words (2) = 0,
          when Get_Object => Item.tag.length = 2 and then Item.words (0) /= 0 and then
-           Grants.Valid_Wire (Item.words (1)) and then Item.words (2) = 0,
+           Item.words (1) = 0 and then Item.words (2) = 0,
          when Set_Object => Item.tag.length = 3 and then Item.words (0) /= 0 and then
-           Grants.Valid_Wire (Item.words (1)) and then Item.words (2) < Maximum_Revision,
+           Item.words (1) = 0 and then Item.words (2) < Maximum_Revision,
          when Close_Collection => Item.tag.length = 1 and then Item.words (0) /= 0 and then
            Item.words (1) = 0 and then Item.words (2) = 0));
 

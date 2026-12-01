@@ -693,6 +693,16 @@ is
             Volatile => True);
     end wrfsbase;
 
+    procedure clearUserGSBase is
+    begin
+        Asm("swapgs" & ASCII.LF &
+            "xor %%eax, %%eax" & ASCII.LF &
+            "wrgsbase %%rax" & ASCII.LF &
+            "swapgs",
+            Clobber => "rax",
+            Volatile => True);
+    end clearUserGSBase;
+
     --  EDX:EAX all ones: every component enabled in XCR0.
     procedure xsave (saveArea : System.Address) is
     begin

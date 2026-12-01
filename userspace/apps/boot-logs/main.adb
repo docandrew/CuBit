@@ -1,5 +1,6 @@
 with CuBit.UI_Metrics;
 with Interfaces; use Interfaces;
+with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Logging;
 with Startup;
@@ -71,9 +72,6 @@ procedure Main is
    Bring_Up_Sources : constant array (1 .. 4) of access constant String :=
      [new String'("devmgr"), new String'("intel-gpu"), new String'("procmgr"),
       new String'("xhci")];
-   --  Set-1 scancodes (the desktop protocol's key payload).
-   KEY_TAB : constant := 16#0F#;
-   KEY_B   : constant := 16#30#;
 
    --  Who each source is (LOG-003): what logstore's launchers recorded,
    --  so a source that has exited keeps its name. logstore lists the live
@@ -467,8 +465,12 @@ procedure Main is
 
    procedure Handle_Event (Win : in out CuBit.UI.App.Window;
      Event : CuBit.UI.App.Input_Event; Dirty : in out Rect; Running : in out Boolean) is
+      package Keys renames CuBit.Keys;
+      use type Keys.Key;
       use type Clipboard_Chords.Command;
       Box : constant Rect := View_Box (Win);
+      Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
       Handled : Boolean;
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
@@ -477,7 +479,7 @@ procedure Main is
         CuBit.UI.Clipboard.Command_Of (Event.payload0, Event.payload1) = Clipboard_Chords.Copy_Command
       then
          Copy_Shown (Win);
-      elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN and then Event.payload0 = KEY_TAB then
+      elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN and then Pressed = Keys.Tab then
          --  All, then each source in the order seen, then all again.
          if Filter = One_Source and then Filter_Source < Source_Total then
             Filter_Source := Filter_Source + 1;
@@ -488,13 +490,13 @@ procedure Main is
             Filter := All_Sources;
          end if;
          Refilter (Win, Dirty);
-      elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN and then Event.payload0 = KEY_B then
+      elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN and then Pressed = Keys.B then
          Filter := (if Filter = Bring_Up then All_Sources else Bring_Up);
          Refilter (Win, Dirty);
       elsif Event.kind = CuBit.UI.Input.INPUT_KEY_DOWN then
-         TV.Key (View, View_Text.all, Box, Natural (Event.payload0 and 16#FFFF#),
-                 Shift => (Event.payload1 and CuBit.UI.App.KEYMOD_SHIFT) /= 0,
-                 Ctrl => (Event.payload1 and CuBit.UI.App.KEYMOD_CTRL) /= 0, Handled => Handled);
+         TV.Key (View, View_Text.all, Box, Pressed,
+                 Shift => Mods (Keys.Shift),
+                 Ctrl => Mods (Keys.Ctrl), Handled => Handled);
          if Handled then
             Dirty := Union_Rect (Dirty, Changes (Win));
          end if;
@@ -514,7 +516,7 @@ procedure Main is
                         Down => Down,
                         Pressed => Event.kind = CuBit.UI.Input.INPUT_POINTER_DOWN,
                         Released => Event.kind = CuBit.UI.Input.INPUT_POINTER_UP,
-                        Shift => (CuBit.UI.Input.Pointer_Modifiers (Event) and CuBit.UI.App.KEYMOD_SHIFT) /= 0);
+                        Shift => Mods (Keys.Shift));
             Dirty := Union_Rect (Dirty, Changes (Win));
          end;
       elsif Event.kind = CuBit.UI.Input.INPUT_CONFIGURE then

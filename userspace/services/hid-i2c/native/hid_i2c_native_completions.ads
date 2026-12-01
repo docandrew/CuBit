@@ -1,5 +1,5 @@
 pragma Ada_2022;
-with CuBit.Messages;
+with HID_Native_Queues;
 with HID_GPIO_Reset;
 with HID_I2C_Device;
 with HID_GPIO_Input;
@@ -21,7 +21,7 @@ package HID_I2C_Native_Completions is
       GPIO_Result : Reset.Controls.Receive_Result := Reset.Controls.Unrelated;
       I2C_Result : Device.T.Completion_Result := Device.T.Unrelated;
    end record;
-   procedure Receive (S : in out Device.State; Input_State : in out Input.State; Entry_Value : CuBit.Messages.CompletionEntry;
+   procedure Receive (S : in out Device.State; Input_State : in out Input.State; Entry_Value : HID_Native_Queues.Reply_Record;
       Now : W.Word; Clock_Available : Boolean; Result : out Report);
    -- The owning native loop polls the completion queue ONCE and routes here.
    -- GPIO and I2C must use one process-global fresh token allocator. No polling

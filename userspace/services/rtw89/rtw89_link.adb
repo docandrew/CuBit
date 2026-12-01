@@ -9,25 +9,28 @@ with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
-with CuBit.Grant_References;
-with CuBit.Memory_Grants;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Memory_Loans;
 with Startup;
 
 package body RTW89_Link is
    package NL renames CuBit.Net_Link;
    package WS renames CuBit.Wifi_Scan;
    package Frames renames CuBit.Frame_Rings;
+   package HIPC renames CuBit.Handles.IPC;
+   package N renames CuBit.Handles.Notifications;
 
    --  netstack's answer labels (as every client spells them).
    REPLY_OK : constant Unsigned_32 := 16#F000#;
-   --  A message's protocol field: one-way (a doorbell, no reply).
-   ONE_WAY : constant := 1;
    use type System.Address;
 
    --  The Wireless MTU: Ethernet's (docs/wifi.md, "Integration").
    Wireless_MTU : constant := 1_500;
 
    Netstack   : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+   Netstack_Waker : N.Waker := N.No_Waker;
    Handle     : NL.Interface_Handle;
    Grant_Base : System.Address := System.Null_Address;
    Link_Generation : NL.Generation := NL.Never_Reported;
@@ -55,24 +58,20 @@ package body RTW89_Link is
       Cell := Value;
    end Store;
 
-   --  One receive doorbell per netstack wake epoch (docs/net-link.md 2).
+   --  One wake per netstack wake epoch (docs/net-link.md 2).
    procedure Ring is
       Epoch_Cell : Unsigned_32 with Volatile, Import,
         Address => Grant_Base + Storage_Offset (Frames.Receive_Header_At + Frames.Wake_At);
       Epoch : Unsigned_32;
-      Message_Out : constant Message :=
-        (tag => (label => NL.Label (NL.Receive_Doorbell),
-                 length => Unsigned_8 (NL.Request_Words (NL.Receive_Doorbell)),
-                 protocol => ONE_WAY, ipc => <>, reserved => 0),
-         authorityTag => 0,
-         words => [0 => NL.Handle_Word (Handle), others => 0]);
-      Ignore : Boolean;
+      Ignore : Unsigned_64;
    begin
       Fence;
       Epoch := Epoch_Cell;
       if Epoch /= 0 and then Epoch /= Rung_Epoch then
          Rung_Epoch := Epoch;
-         Ignore := capSubmit (Netstack, Message_Out, NO_COMPLETION_TOKEN);
+         if N.Valid (Netstack_Waker) then
+            Ignore := N.Wake (Netstack_Waker);
+         end if;
       end if;
    end Ring;
 
@@ -103,8 +102,17 @@ package body RTW89_Link is
          authorityTag => 0,
          words => [0 => Words (0), 1 => Words (1), 2 => Words (2), others => 0]);
       Answer : MessageTag;
-      Grant : CuBit.Memory_Grants.Grant_Reference;
+      Own_Waker : N.Waker := N.No_Waker;
+      Waker_Out : N.ABI.Outcome;
+      Result    : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      use type N.ABI.Outcome;
+      Frame_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      Mem_Carried : HIPC.Carried;
+      Has_Mem : Boolean := False;
       Mapped : System.Address;
+      Mapped_Bytes : Unsigned_64;
       OK : Boolean;
    begin
       Own_Name := NL.Name_Of (Request.Identity, Address);
@@ -113,21 +121,64 @@ package body RTW89_Link is
          return;
       end if;
       Netstack := Startup.Netstack.Value;
-      Answer := capCall (Netstack, Call, Wait_Forever);
-      if Answer.label /= REPLY_OK or else not NL.Valid_Handle_Word (Call.words (0))
-        or else not CuBit.Grant_References.Valid_Wire (Call.words (1))
-      then
+      Waker_Out := N.Mint_Thread_Waker (Badge => 2, Grant => False, Result => Own_Waker);
+      if Waker_Out = N.ABI.Ok then
+         Result := HIPC.Call_With
+           (Netstack, Call, Wait_Forever, [1 => HIPC.Moved (Own_Waker)], Capacity => 2);
+         if not Result.Sent_Taken then
+            Ignore_Close := N.Close (Own_Waker);
+         end if;
+      else
+         Result := HIPC.Call_With
+           (Netstack, Call, Wait_Forever, HIPC.Sent_Handles'(1 .. 0 => <>), Capacity => 2);
+      end if;
+      Answer := (if Result.Answered then Result.Tag else NULL_TAG);
+      if Answer.label /= REPLY_OK or else not NL.Valid_Handle_Word (Call.words (0)) then
+         for K in 1 .. Result.Received.Count loop
+            declare
+               Ignored : constant HIPC.Close_Result :=
+                 HIPC.Close (HIPC.Carried_At (Result.Received, K));
+               pragma Unreferenced (Ignored);
+            begin
+               null;
+            end;
+         end loop;
          Status := Refused;
          return;
       end if;
+      for K in 1 .. Result.Received.Count loop
+         declare
+            Carried : constant HIPC.Carried := HIPC.Carried_At (Result.Received, K);
+            Taken : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if Taken.OK and then not N.Valid (Netstack_Waker) then
+               Netstack_Waker := Taken.Value;
+            elsif not Has_Mem then
+               Mem_Carried := Carried;
+               Has_Mem := True;
+            else
+               declare
+                  Ignored : constant HIPC.Close_Result := HIPC.Close (Carried);
+                  pragma Unreferenced (Ignored);
+               begin
+                  null;
+               end;
+            end if;
+         end;
+      end loop;
+      if not Has_Mem then
+         Status := Grant_Refused;
+         return;
+      end if;
       Handle := NL.Handle_Of (Call.words (0));
-      Grant := CuBit.Grant_References.Decode (Call.words (1));
-      CuBit.Memory_Grants.Acquire_Via_Capability
-        (Netstack, Grant, 0, Frames.Grant_Bytes, CuBit.Memory_Grants.Write_Access, Mapped, OK);
+      CuBit.Memory_Loans.Map_Carried
+        (Mem_Carried, Frames.Grant_Bytes, Writable => True,
+         Mem => Frame_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => OK);
       if not OK then
          Status := Grant_Refused;
          return;
       end if;
+      pragma Unreferenced (Frame_Mem);
       Grant_Base := Mapped;
       Status := Attached;
       Publish_Link ((Condition => NL.Down, Reason => NL.Not_Associated));
@@ -151,11 +202,8 @@ package body RTW89_Link is
    Receive_Producer : Frame_Ring.Producer := Frame_Ring.New_Producer;
    Transmit_Consumer : Frame_Ring.Consumer := Frame_Ring.New_Consumer;
    Delivered_Since_Ring : Boolean := False;
-   Parked : Boolean := False;
    Wake_Epoch : Unsigned_32 := 0;
    Counted : Statistics;
-   --  The Transmit_Wait's completion token (RTW89_Wifi_Link has its own).
-   Transmit_Token : constant Unsigned_64 := 16#4E45_5453#;   --  "NETS"
 
    function Load (Offset : Natural) return Unsigned_32 is
       Cell : Unsigned_32 with Volatile, Import, Address => Grant_Base + Storage_Offset (Offset);
@@ -235,32 +283,16 @@ package body RTW89_Link is
       Store (Frames.Transmit_Header_At + Frames.Consumed_At, Unsigned_32 (Transmit_Consumer.Consumed));
    end Next_Frame;
 
-   function Take (Entry_Found : CuBit.Messages.CompletionEntry) return Boolean is
-   begin
-      if Entry_Found.token /= Transmit_Token then
-         return False;
-      end if;
-      Parked := False;
-      return True;
-   end Take;
-
    procedure Park is
    begin
-      if not Is_Attached or else Parked then
+      if not Is_Attached then
          return;
       end if;
-      --  A new wake epoch: netstack answers this wait when it queues
-      --  frames after seeing it (docs/net-link.md).
+      --  A new wake epoch: netstack wakes us when it queues frames after
+      --  seeing it (docs/net-link.md).
       Wake_Epoch := (if Wake_Epoch = Unsigned_32'Last then 1 else Wake_Epoch + 1);
       Store (Frames.Transmit_Header_At + Frames.Wake_At, Wake_Epoch);
       Fence;
-      Parked := capSubmit
-        (Netstack,
-         (tag => (label => NL.Label (NL.Transmit_Wait),
-                  length => Unsigned_8 (NL.Request_Words (NL.Transmit_Wait)),
-                  protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0, words => [0 => NL.Handle_Word (Handle), others => 0]),
-         Transmit_Token);
    end Park;
 
    function Counts return Statistics is (Counted);

@@ -141,4 +141,10 @@ package Platform_Pool_ABI with Pure, SPARK_Mode is
    type Refusal_Record is array (Refusal_Field) of Unsigned_64;
    Refusal_Record_Bytes : constant := 7 * 8;
 
+   --  Pool declaration / member insertion Call on CAP_DEVICE_MEM with
+   --  Platform_Pool_Tag (IPC revision 2, E8; moved off INSTALL_CAPABILITY).
+   --  Request words(0) = address of Capability_ABI.Derivation; Reply
+   --  words(0) = 0 or Capability_ABI.Refusal_Word.
+   Pool_Call_Label : constant Unsigned_32 := 16#1312#;
+
 end Platform_Pool_ABI;

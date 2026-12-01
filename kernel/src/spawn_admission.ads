@@ -21,7 +21,7 @@
 --    and may send it control messages (SEND_CONTROL), so naming one is
 --    giving it authority.
 --
--- Pure decisions over capability snapshots; syscall-ipc.adb's handleSpawn
+-- Pure decisions over capability snapshots; syscall-processes.adb's handleSpawn
 -- applies them. Proved with tests/spawn-admission.
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
@@ -38,8 +38,6 @@ package Spawn_Admission with SPARK_Mode is
          others => False);
     Endpoint_Ceiling : constant CapabilityRights :=
         (RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT => True, others => False);
-    Cspace_Rights : constant CapabilityRights :=
-        (RIGHT_GRANT => True, others => False);
 
     ---------------------------------------------------------------------------
     -- Rule 1
@@ -90,8 +88,7 @@ package Spawn_Admission with SPARK_Mode is
     function Within_Authority (Authority : Capability) return Boolean is
         (isSubsetOf (Control_Rights (Authority), Authority.rights)
          and then (if Gives_Mailbox (Authority) then
-                      isSubsetOf (Endpoint_Rights (Authority), Authority.rights)
-                      and then isSubsetOf (Cspace_Rights, Authority.rights)));
+                      isSubsetOf (Endpoint_Rights (Authority), Authority.rights)));
 
     -- Stated for the prover: every authority's handles are within it.
     procedure Lemma_Within (Authority : Capability)

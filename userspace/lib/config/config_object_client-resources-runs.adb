@@ -89,17 +89,22 @@ package body Config_Object_Client.Resources.Runs is
       end if;
    end Retire_Run;
 
+   procedure Finish_Pending (Host : in out Runner; Tokens : in out Number);
+
    procedure Maintain (Host : in out Runner; Tokens : in out Number) is
       Result : Cleanup_Result;
    begin
       if Host.Pending /= No_IO or State (Host.Object) in Vacant | Quarantined then return; end if;
-      -- A completed close can retire its storage during an otherwise live
-      -- run. An available collection must remain usable until Stop/termination.
+      --  A completed close can retire its storage during an otherwise live
+      --  run. An available collection must remain usable until Stop/termination.
       if Host.Running and State (Host.Object) = Available then return; end if;
       Cleanup (Host.Object, Host.Owner, Next_Token (Tokens), Result);
-      if Result = Close_Submitted then Host.Pending := Cleanup_Call; end if;
-      -- Uncertain acquisition/close remains quarantined; Can_Replace stays
-      -- false. Never reset the registry just to make a subsequent Run succeed.
+      if Result = Close_Submitted then
+         Host.Pending := Cleanup_Call;
+         Finish_Pending (Host, Tokens);
+      end if;
+      --  Uncertain acquisition/close remains quarantined; Can_Replace stays
+      --  false. Never reset the registry just to make a subsequent Run succeed.
    end Maintain;
 
    procedure Observe (Host : in out Runner; Tokens : in out Number) is
@@ -161,6 +166,8 @@ package body Config_Object_Client.Resources.Runs is
                end if;
                N.Complete_Scalar (Host.Program, Host.Machine, V.Integer_Constant (0), False);
                Observe (Host, Tokens);
+            else
+               Finish_Pending (Host, Tokens);
             end if;
          end if;
       end if;
@@ -169,29 +176,21 @@ package body Config_Object_Client.Resources.Runs is
       Result := Host.Last;
    end Advance;
 
-   procedure Complete
-     (Host : in out Runner; Receipt : CuBit.Messages.CompletionEntry;
-      Tokens : in out Number; Accepted : out Boolean)
-   is
-      Done : Completion_Result;
+   procedure Finish_Pending (Host : in out Runner; Tokens : in out Number) is
       Answer : Response;
       Taken, Good : Boolean;
       Resumed : Calls.Resume_State;
    begin
-      Accepted := False;
       if Host.Pending = No_IO then return; end if;
-      Complete (Host.Object, Host.Owner, Receipt, Done);
-      if Done /= Completed then return; end if;
-      Accepted := True;
       if not Host.Running or Host.Pending = Cleanup_Call then
          if Host.Pending = Data_Call then
             Calls.Drain (Host.Call, Host.Object, Host.Owner, Answer, Taken);
          else Take_Result (Host.Object, Host.Owner, Answer, Taken); end if;
          if not Taken then return; end if;
       elsif Host.Pending = Data_Call then
-         -- The client has already validated the receipt against its retained
-         -- operation. Track the last observed revision; conflicts are returned
-         -- to the script, not transparently retried with a newer revision.
+         --  The client has already validated the reply against its retained
+         --  operation. Track the last observed revision; conflicts are returned
+         --  to the script, not transparently retried with a newer revision.
          if Host.Object.Backend.Output.Valid and then
            Host.Object.Backend.Output.Code in W.Success | W.Stale | W.Missing
          then Host.Revision := Host.Object.Backend.Output.Revision; end if;
@@ -216,7 +215,7 @@ package body Config_Object_Client.Resources.Runs is
       end if;
       Host.Pending := No_IO;
       if Host.Running then Observe (Host, Tokens); else Maintain (Host, Tokens); end if;
-   end Complete;
+   end Finish_Pending;
 
    procedure Stop (Host : in out Runner; Tokens : in out Number) is
       Position : V.Machine_Snapshot;

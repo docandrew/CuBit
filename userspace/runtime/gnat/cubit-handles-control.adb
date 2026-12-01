@@ -6,8 +6,18 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System.Storage_Elements;
+with Bootstrap_ABI;
+with CuBit.Handles.IPC;
 with CuBit.Handles.Kernel;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
+with CuBit.Startup_State;
+with CuBit.Kernel_ABI;
+with CuBit.Launch_Handles;
 with DMA_Allocation_ABI;
+with Interrupt_Binding_ABI;
+with Memory_Object_ABI;
+with Process_Event_ABI;
 with Process_List_ABI;
 with CuBit.Messages;
 
@@ -28,7 +38,6 @@ package body CuBit.Handles.Control is
      (Authority : Process;
       Image     : System.Address;
       Bytes     : Unsigned_64;
-      Priority  : Unsigned_64;
       Name      : String;
       Parent    : Process_ID;
       Limit     : CuBit.Startup_Tables.Handle_Limit) return Spawn_Result
@@ -44,7 +53,6 @@ package body CuBit.Handles.Control is
       Request :=
         [ABI.Image       => Address_Word (Image),
          ABI.Image_Bytes => Bytes,
-         ABI.Priority    => Priority,
          ABI.Name        => (if Name'Length = 0 then 0 else Address_Word (Text'Address)),
          ABI.Parent      => CuBit.Process_IDs.To_Word (Parent),
          ABI.Limit       =>
@@ -54,8 +62,21 @@ package body CuBit.Handles.Control is
          ABI.Limit_Count =>
            (if Limit.Kind = ST.Kernel_Limit then 0
             else Unsigned_64 (ST.Effective_Limit (Limit)))];
-      Answer := K.Call (K.Spawn, K.Word (Authority),
-                        Address_Word (Request'Address), Address_Word (Result'Address));
+      declare
+         Msg : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+         Tag : Unsigned_64;
+      begin
+         Msg.tag.label := ABI.Spawn_Process_Label;
+         Msg.tag.length := 2;
+         Msg.words := [Address_Word (Request'Address), Address_Word (Result'Address), 0, 0];
+         Tag := K.Call_Registers (K.Word (Authority), Msg'Address);
+         if Tag = 0 or else Tag = Unsigned_64'Last
+           or else Msg.tag.label /= ABI.Spawn_Process_Label
+         then
+            return (Spawned => False, Why => ABI.Not_Permitted);
+         end if;
+         Answer := Msg.words (0);
+      end;
       if Answer /= 0 then
          return (Spawned => False, Why => K.Refusal_Of (Answer));
       end if;
@@ -65,34 +86,206 @@ package body CuBit.Handles.Control is
            (Child              => CuBit.Process_IDs.From_Word (Result (ABI.Child)),
             Control            => K.To_Process (Result (ABI.Process)),
             Mailbox            => K.To_Endpoint (Result (ABI.Endpoint)),
-            Space              => K.To_Cspace (Result (ABI.Cspace)),
             Child_Self         => K.To_Foreign (Result (ABI.Child_Self)),
-            Child_Self_Process => K.To_Foreign (Result (ABI.Child_Self_Process))));
+            Child_Self_Process => K.To_Foreign (Result (ABI.Child_Self_Process)),
+            Child_Self_Recv    => K.To_Foreign (Result (ABI.Child_Self_Recv))));
    end Spawn;
 
-   function Install (Space : Cspace; Copy : Derivation) return Install_Result is
-      Words  : aliased ABI.Derivation := K.Derivation_Words (Copy);
-      Answer : constant Unsigned_64 :=
-        K.Call (K.Install_Capability, K.Word (Space), Address_Word (Words'Address));
-   begin
-      if ABI.Is_Handle_Word (Answer) then
-         return (Installed => True, Placed => K.To_Foreign (Answer));
-      end if;
-      return (Installed => False, Why => K.Refusal_Of (Answer));
-   end Install;
+   --  The handle word Derive_Label placed, or the refusal.
+   function Self_Process_Word return Unsigned_64;
 
-   --  The handle word DERIVE_CAPABILITY placed, or the null word.
+   function Derive_Handle (Copy : Derivation) return Derive_Result is
+      Self_Word : constant Unsigned_64 := Self_Process_Word;
+      Words     : aliased ABI.Derivation := K.Derivation_Words (Copy);
+      Msg       : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Tag       : Unsigned_64;
+   begin
+      if not ABI.Is_Handle_Word (Self_Word) then
+         return (Derived => False, Why => ABI.Invalid_Handle);
+      end if;
+      Msg.tag.label := ABI.Derive_Label;
+      Msg.tag.length := 1;
+      Msg.words := [Address_Word (Words'Address), 0, 0, 0];
+      Tag := K.Call (K.Call_Endpoint, Self_Word, Address_Word (Msg'Address),
+                     0, CuBit.Messages.Wait_Forever);
+      if Tag = 0 or else Tag = Unsigned_64'Last or else Msg.tag.label /= ABI.Derive_Label then
+         return (Derived => False, Why => ABI.Invalid_Handle);
+      end if;
+      if ABI.Is_Handle_Word (Msg.words (0)) then
+         return (Derived => True, Word => Msg.words (0));
+      end if;
+      return (Derived => False, Why => K.Refusal_Of (Msg.words (0)));
+   end Derive_Handle;
+
+   procedure Make_Envelope_Memory
+     (Block    : System.Address;
+      Bytes    : Unsigned_64;
+      Mem_Word : out Unsigned_64;
+      OK       : out Boolean)
+   is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      use type MA.Outcome;
+      Pages  : Unsigned_64;
+      Mem    : MO.Memory := MO.No_Memory;
+      Mapped : System.Address := System.Null_Address;
+      Ignore_Unmap : MA.Outcome;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Unmap, Ignore_Close);
+   begin
+      Mem_Word := ABI.No_Handle;
+      OK := False;
+      if Bytes = 0 then
+         OK := True;
+         return;
+      end if;
+      Pages := (Bytes + MA.Page_Bytes - 1) / MA.Page_Bytes;
+      if Pages not in MA.Page_Count then
+         return;
+      end if;
+      if MO.Create (MO.Own_Process, MA.Page_Count (Pages), Writable => True,
+                    Item => Mem, Grant => True) /= MA.Done
+        or else not MO.Valid (Mem)
+      then
+         return;
+      end if;
+      if MO.Map (Mem, Writable => True, Address => Mapped) /= MA.Done
+        or else System."=" (Mapped, System.Null_Address)
+      then
+         Ignore_Close := MO.Close (Mem);
+         return;
+      end if;
+      declare
+         type Byte_Array is array (1 .. Natural (Bytes)) of Unsigned_8;
+         Src : constant Byte_Array with Import, Address => Block;
+         Dst : Byte_Array with Import, Address => Mapped;
+      begin
+         Dst := Src;
+      end;
+      Ignore_Unmap := MO.Unmap (Mem);
+      Mem_Word := MO.Word_Of (Mem);
+      OK := True;
+   end Make_Envelope_Memory;
+
+   procedure Close_Envelope_Memory (Mem_Word : in out Unsigned_64) is
+      Ignore : CuBit.Handles.IPC.Close_Result;
+      pragma Unreferenced (Ignore);
+   begin
+      if ABI.Is_Handle_Word (Mem_Word) then
+         Ignore := CuBit.Handles.IPC.Close_Word (Mem_Word);
+         Mem_Word := ABI.No_Handle;
+      end if;
+   end Close_Envelope_Memory;
+
+   procedure Close_Bootstrap (Words : in out Bootstrap_Words; Count : Natural) is
+      Ignore : CuBit.Handles.IPC.Close_Result;
+   begin
+      for I in 1 .. Count loop
+         if ABI.Is_Handle_Word (Words (Words'First + I - 1)) then
+            Ignore := CuBit.Handles.IPC.Close_Word (Words (Words'First + I - 1));
+            Words (Words'First + I - 1) := ABI.No_Handle;
+         end if;
+      end loop;
+   end Close_Bootstrap;
+
+   function Deliver_Bootstrap
+     (Target          : Endpoint;
+      Words           : in out Bootstrap_Words;
+      Count           : Natural;
+      Deadline_Ms     : Unsigned_64;
+      Max_Batch       : Positive := ABI.Max_Message_Handles;
+      Envelope_Mem    : Unsigned_64 := ABI.No_Handle;
+      Envelope_Bytes  : Unsigned_64 := 0;
+      Expect_Envelope : Boolean := False) return Boolean
+   is
+      package MO renames CuBit.Handles.Memory_Objects;
+      Offset : Natural := 0;
+      Step   : constant Positive := Positive'Min (Max_Batch, ABI.Max_Message_Handles);
+      Batch  : Natural;
+   begin
+      if Expect_Envelope then
+         declare
+            Msg : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+            Res : CuBit.Handles.IPC.Call_Result;
+         begin
+            Msg.tag.label := Bootstrap_ABI.Envelope_Label;
+            Msg.tag.length := 1;
+            Msg.words := [Envelope_Bytes, 0, 0, 0];
+            if Envelope_Bytes > 0 and then ABI.Is_Handle_Word (Envelope_Mem) then
+               Res := CuBit.Handles.IPC.Call_With
+                 (Target   => Target,
+                  Msg      => Msg,
+                  Deadline => Deadline_Ms,
+                  Handles  =>
+                    [1 => CuBit.Handles.IPC.Copied
+                       (MO.Copy (MO.From_Word (Envelope_Mem), Read_Only))],
+                  Capacity => 0);
+            else
+               Res := CuBit.Handles.IPC.Call_With
+                 (Target   => Target,
+                  Msg      => Msg,
+                  Deadline => Deadline_Ms,
+                  Handles  => CuBit.Handles.IPC.Sent_Handles'(1 .. 0 => <>),
+                  Capacity => 0);
+            end if;
+            if not Res.Answered
+              or else (Envelope_Bytes > 0 and then not Res.Sent_Taken)
+              or else Res.Tag.label /= Bootstrap_ABI.Envelope_Label
+            then
+               Close_Bootstrap (Words, Count);
+               return False;
+            end if;
+         end;
+      end if;
+      if Count = 0 then
+         return True;
+      end if;
+      while Offset < Count loop
+         Batch := Natural'Min (Count - Offset, Step);
+         declare
+            Handles : CuBit.Handles.IPC.Sent_Handles (1 .. Batch);
+            Msg     : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+            Res     : CuBit.Handles.IPC.Call_Result;
+         begin
+            for K in 1 .. Batch loop
+               Handles (K) := CuBit.Handles.IPC.Moved_Word
+                 (Words (Words'First + Offset + K - 1));
+            end loop;
+            Msg.tag.label := Bootstrap_ABI.Bootstrap_Label;
+            Msg.tag.length := 2;
+            Msg.words := [Unsigned_64 (Offset + 1), Unsigned_64 (Batch), 0, 0];
+            Res := CuBit.Handles.IPC.Call_With
+              (Target => Target, Msg => Msg, Deadline => Deadline_Ms,
+               Handles => Handles, Capacity => 0);
+            if Res.Sent_Taken then
+               for K in 1 .. Batch loop
+                  Words (Words'First + Offset + K - 1) := ABI.No_Handle;
+               end loop;
+            end if;
+            if not Res.Answered or else not Res.Sent_Taken
+              or else Res.Tag.label /= Bootstrap_ABI.Bootstrap_Label
+            then
+               Close_Bootstrap (Words, Count);
+               return False;
+            end if;
+         end;
+         Offset := Offset + Batch;
+      end loop;
+      return True;
+   end Deliver_Bootstrap;
+
+   function Interrupt_Word (Item : Interrupt) return Unsigned_64 is (K.Word (Item));
+
    function Derived_Word (Copy : Derivation; Expected : ABI.Kind) return Unsigned_64;
    function Derived_Word (Copy : Derivation; Expected : ABI.Kind) return Unsigned_64 is
       use type ABI.Kind;
-      Words  : aliased ABI.Derivation := K.Derivation_Words (Copy);
-      Answer : Unsigned_64;
+      Res : Derive_Result;
    begin
       if Kind_Of (Copy) /= Expected then
          return ABI.No_Handle;
       end if;
-      Answer := K.Call (K.Derive_Capability, Address_Word (Words'Address));
-      return (if ABI.Is_Handle_Word (Answer) then Answer else ABI.No_Handle);
+      Res := Derive_Handle (Copy);
+      return (if Res.Derived then Res.Word else ABI.No_Handle);
    end Derived_Word;
 
    function Derive (Copy : Derivation) return Endpoint is
@@ -113,48 +306,347 @@ package body CuBit.Handles.Control is
    function Table_Word (Item : Foreign_Handle) return Unsigned_64 is (K.Word (Item));
 
    function Resume
-     (Target : Process_ID; Authority : Process;
-      Max_Frames, CPU_Quota : Unsigned_64) return Boolean is
-     (K.Call (K.Resume, CuBit.Process_IDs.To_Word (Target), K.Word (Authority),
-              Max_Frames, CPU_Quota) = 0);
+     (Target          : Process_ID;
+      Authority       : Process;
+      Max_Frames, CPU_Quota : Unsigned_64;
+      Publications    : Unsigned_64 := System_Publications.No_Publications;
+      Expect_Envelope : Boolean := False) return Boolean
+   is
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := ABI.Resume_Process_Label;
+      Msg.tag.length := 4;
+      Msg.words :=
+        [CuBit.Process_IDs.To_Word (Target),
+         Max_Frames,
+         CPU_Quota,
+         Publications or (if Expect_Envelope then ABI.Resume_Envelope_Bit else 0)];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      return Result /= 0 and then Result /= Unsigned_64'Last
+        and then Msg.tag.label = ABI.Resume_Process_Label
+        and then Msg.words (0) = 0;
+   end Resume;
 
    function Kill (Target : Process_ID; Authority : Process) return Boolean is
-     (K.Call (K.Kill, CuBit.Process_IDs.To_Word (Target), K.Word (Authority)) = 0);
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := ABI.Kill_Process_Label;
+      Msg.tag.length := 1;
+      Msg.words := [CuBit.Process_IDs.To_Word (Target), 0, 0, 0];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      return Result /= 0 and then Result /= Unsigned_64'Last
+        and then Msg.tag.label = ABI.Kill_Process_Label
+        and then Msg.words (0) = 0;
+   end Kill;
 
-   function Install_Launch_Block
-     (Target : Process_ID; Authority : Process;
-      Block : System.Address; Bytes : Unsigned_64;
-      Publications : Unsigned_64 := System_Publications.No_Publications) return Boolean is
-     (K.Call (K.Install_Launch_Arguments, CuBit.Process_IDs.To_Word (Target),
-              Address_Word (Block), Bytes, K.Word (Authority), Publications) = 0);
+   Cached_Self_Word : Unsigned_64 := Capability_ABI.No_Handle;
 
-   function Set_CPU (Target : Process_ID; Authority : Process; CPU : Unsigned_64)
-     return Boolean is
-     (K.Call (K.Set_CPU, CuBit.Process_IDs.To_Word (Target), CPU, K.Word (Authority)) = 0);
+   procedure Use_Self_Process (Authority : Process) is
+   begin
+      if Valid (Authority) then
+         Cached_Self_Word := K.Word (Authority);
+         CuBit.Handles.IPC.Use_Self_Process (Cached_Self_Word);
+         CuBit.Handles.Notifications.Use_Self_Process (Authority);
+         CuBit.Handles.Memory_Objects.Use_Self_Process (Authority);
+      end if;
+   end Use_Self_Process;
+
+   function Self_Process_Word return Unsigned_64 is
+   begin
+      if not Capability_ABI.Is_Handle_Word (Cached_Self_Word) then
+         Cached_Self_Word := CuBit.Startup_State.Self_Process;
+      end if;
+      return Cached_Self_Word;
+   end Self_Process_Word;
 
    function Send_Control
-     (Target : Process_ID; Kind : Unsigned_64; Authority : Process) return Unsigned_64 is
-     (K.Call (K.Send_Control, CuBit.Process_IDs.To_Word (Target), Kind, K.Word (Authority)));
+     (Target : Process_ID; Kind : Unsigned_64; Authority : Process) return Unsigned_64
+   is
+      Auth_Word : Unsigned_64 := K.Word (Authority);
+      Msg       : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Status    : Unsigned_64;
+   begin
+      if not Capability_ABI.Is_Handle_Word (Auth_Word) then
+         Auth_Word := Self_Process_Word;
+      end if;
+      if not Capability_ABI.Is_Handle_Word (Auth_Word) then
+         return Unsigned_64'Last;
+      end if;
+      Msg.tag.label := Unsigned_32 (Process_Event_ABI.Send_Control_Label);
+      Msg.tag.length := 4;
+      Msg.words := [CuBit.Process_IDs.To_Word (Target), Kind, 0, 0];
+      Status := K.Call (K.Call_Endpoint, Auth_Word, Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
+      if Status = 0 or else Status = Unsigned_64'Last or else Msg.tag.length /= 4 then
+         return Unsigned_64'Last;
+      end if;
+      case Process_Event_ABI.To_Outcome (Msg.words (0)) is
+         when Process_Event_ABI.Ok   => return 0;
+         when Process_Event_ABI.Busy => return Busy_Word;
+         when others                 => return Unsigned_64'Last;
+      end case;
+   end Send_Control;
+
+   procedure Take_Control
+     (Kind   : out Unsigned_64;
+      Sender : out Process_ID;
+      Found  : out Boolean)
+   is
+      Self_Word : constant Unsigned_64 := Self_Process_Word;
+      Msg       : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Status    : Unsigned_64;
+   begin
+      Kind := 0;
+      Sender := CuBit.Process_IDs.No_Process;
+      Found := False;
+      if not Capability_ABI.Is_Handle_Word (Self_Word) then
+         return;
+      end if;
+      Msg.tag.label := Unsigned_32 (Process_Event_ABI.Take_Control_Label);
+      Msg.tag.length := 0;
+      Status := K.Call (K.Call_Endpoint, Self_Word, Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
+      if Status /= 0 and then Status /= Unsigned_64'Last
+        and then Msg.tag.length = 4 and then Msg.words (0) = 1
+      then
+         Kind := Msg.words (1);
+         Sender := CuBit.Process_IDs.From_Word (Msg.words (2));
+         Found := True;
+      end if;
+   end Take_Control;
+
+   procedure Take_Next_Report
+     (Label          : out Unsigned_32;
+      Length         : out Unsigned_8;
+      W0, W1, W2, W3 : out Unsigned_64;
+      Found          : out Boolean)
+   is
+      Self_Word : constant Unsigned_64 := Self_Process_Word;
+      Msg       : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Status    : Unsigned_64;
+   begin
+      Label := 0;
+      Length := 0;
+      W0 := 0; W1 := 0; W2 := 0; W3 := 0;
+      Found := False;
+      if not Capability_ABI.Is_Handle_Word (Self_Word) then
+         return;
+      end if;
+      Msg.tag.label := Unsigned_32 (Process_Event_ABI.Take_Next_Report_Label);
+      Msg.tag.length := 0;
+      Status := K.Call (K.Call_Endpoint, Self_Word, Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
+      if Status /= 0 and then Status /= Unsigned_64'Last
+        and then Msg.tag.label /= 0 and then Msg.tag.length > 0
+      then
+         Label := Msg.tag.label;
+         Length := Msg.tag.length;
+         W0 := Msg.words (0);
+         W1 := Msg.words (1);
+         W2 := Msg.words (2);
+         W3 := Msg.words (3);
+         Found := True;
+      end if;
+   end Take_Next_Report;
+
+   function Bind_Process_Notification (Label, Waker_Word : Unsigned_64) return Boolean;
+   function Bind_Process_Notification (Label, Waker_Word : Unsigned_64) return Boolean is
+      Self_Word : constant Unsigned_64 := Self_Process_Word;
+      Msg       : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Status    : Unsigned_64;
+   begin
+      if not Capability_ABI.Is_Handle_Word (Self_Word) then
+         return False;
+      end if;
+      Msg.tag.label := Unsigned_32 (Label);
+      Msg.tag.length := 4;
+      Msg.words := [Waker_Word, 0, 0, 0];
+      Status := K.Call (K.Call_Endpoint, Self_Word, Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
+      return Status /= 0 and then Status /= Unsigned_64'Last
+        and then Msg.tag.length = 4
+        and then Msg.words (0) = Process_Event_ABI.Outcome_Word (Process_Event_ABI.Ok);
+   end Bind_Process_Notification;
+
+   function Bind_Control_Notification (Waker_Word : Unsigned_64) return Boolean is
+     (Bind_Process_Notification (Process_Event_ABI.Bind_Control_Notification_Label, Waker_Word));
+
+   function Bind_Reports_Notification (Waker_Word : Unsigned_64) return Boolean is
+     (Bind_Process_Notification (Process_Event_ABI.Bind_Reports_Notification_Label, Waker_Word));
+
+   Notice_Service  : Endpoint := No_Endpoint;
+   Notice_Waitable : CuBit.Handles.Notifications.Waitable :=
+     CuBit.Handles.Notifications.No_Waitable;
+   Notice_Wake_Bound : Boolean := False;
+
+   procedure Bind_Launch_Notices (Service : Endpoint; With_Wake : Boolean := False) is
+      package N renames CuBit.Handles.Notifications;
+      package LH renames CuBit.Launch_Handles;
+      use type N.ABI.Outcome;
+   begin
+      if not Valid (Service) then
+         return;
+      end if;
+      Notice_Service := Service;
+      if With_Wake and then not Notice_Wake_Bound then
+         declare
+            Self_P : constant Process := K.To_Process (Self_Process_Word);
+            Waker  : N.Waker := N.No_Waker;
+            Msg    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+            Res    : CuBit.Handles.IPC.Call_Result;
+            OK     : Boolean;
+         begin
+            if Valid (Self_P)
+              and then N.Create (Self_P, Notice_Waitable) = N.ABI.Ok
+              and then N.Bind_Leaf_To_Thread (Notice_Waitable, N.Notice_Root_Badge) = N.ABI.Ok
+              and then N.Mint_Waker (Notice_Waitable, 1, Grant => False, Result => Waker) = N.ABI.Ok
+            then
+               Msg.tag := (label => LH.Bind_Notice_Wake_Op, length => 0, protocol => 0,
+                           ipc => CuBit.Messages.No_IPC_Flags, reserved => 0);
+               Res := CuBit.Handles.IPC.Call_With
+                 (Service, Msg, CuBit.Messages.Deadline_After (2_000),
+                  [CuBit.Handles.IPC.Moved (Waker)], 0);
+               if Res.Tag.label = CuBit.Kernel_ABI.Reply_OK then
+                  Notice_Wake_Bound := True;
+               else
+                  OK := N.Close (Waker);
+                  pragma Unreferenced (OK);
+               end if;
+            end if;
+         end;
+      end if;
+   end Bind_Launch_Notices;
+
+   function Has_Launch_Notices return Boolean is
+   begin
+      if not Valid (Notice_Service) then
+         declare
+            Found : Unsigned_64 :=
+              CuBit.Startup_State.Granted ("launch", ST.Endpoint);
+         begin
+            if not Capability_ABI.Is_Handle_Word (Found) then
+               Found := CuBit.Startup_State.Granted ("process-manager", ST.Endpoint);
+            end if;
+            if Capability_ABI.Is_Handle_Word (Found) then
+               Notice_Service := K.To_Endpoint (Found);
+            end if;
+         end;
+      end if;
+      return Valid (Notice_Service);
+   end Has_Launch_Notices;
+
+   procedure Take_Exit_Notice
+     (Label      : out Unsigned_32;
+      Length     : out Unsigned_8;
+      Tag        : out Unsigned_64;
+      W0, W1, W2 : out Unsigned_64;
+      Found      : out Boolean)
+   is
+      package N renames CuBit.Handles.Notifications;
+      package LH renames CuBit.Launch_Handles;
+      Msg    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Reply  : CuBit.Messages.MessageTag;
+      Ignore : Unsigned_64;
+   begin
+      Label := 0; Length := 0; Tag := 0; W0 := 0; W1 := 0; W2 := 0;
+      Found := False;
+      if not Has_Launch_Notices then
+         return;
+      end if;
+      if N.Valid (Notice_Waitable) then
+         Ignore := N.Wait (Notice_Waitable, N.Now);
+         pragma Unreferenced (Ignore);
+      end if;
+      Msg.tag := (label => LH.Take_Exit_Notice_Op, length => 0, protocol => 0,
+                  ipc => CuBit.Messages.No_IPC_Flags, reserved => 0);
+      Reply := CuBit.Handles.IPC.Call
+        (Notice_Service, Msg, CuBit.Messages.Deadline_After (2_000));
+      if Reply.label = CuBit.Kernel_ABI.Reply_OK and then Msg.words (0) = 1 then
+         Label := LH.Exit_Notice_Label;
+         Length := 3;
+         Tag := LH.Notice_Tag;
+         W0 := Msg.words (1);
+         W1 := Msg.words (2);
+         W2 := Msg.words (3);
+         Found := True;
+      end if;
+   end Take_Exit_Notice;
+
+   function Allocate_DMA_Call
+     (Authority : Process; Req_Addr : Unsigned_64) return Unsigned_64;
+   function Allocate_DMA_Call
+     (Authority : Process; Req_Addr : Unsigned_64) return Unsigned_64
+   is
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := ABI.Allocate_DMA_Label;
+      Msg.tag.length := 1;
+      Msg.words := [Req_Addr, 0, 0, 0];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      if Result = 0 or else Result = Unsigned_64'Last
+        or else Msg.tag.label /= ABI.Allocate_DMA_Label
+      then
+         return Unsigned_64'Last;
+      end if;
+      return Msg.words (0);
+   end Allocate_DMA_Call;
 
    function Allocate_DMA
      (Target : Process_ID; Authority : Process;
-      Order, Virtual, Mode, Ceiling : Unsigned_64) return Unsigned_64 is
-     (K.Call (K.Allocate_DMA, CuBit.Process_IDs.To_Word (Target), Order, Virtual,
-              Mode, Ceiling, K.Word (Authority)));
+      Order, Virtual, Mode, Ceiling : Unsigned_64) return Unsigned_64
+   is
+      Req : aliased constant ABI.DMA_Request :=
+        [ABI.DMA_Target       => CuBit.Process_IDs.To_Word (Target),
+         ABI.DMA_Order        => Order,
+         ABI.DMA_Virtual      => Virtual,
+         ABI.DMA_Mode         => Mode,
+         ABI.DMA_Ceiling      => Ceiling,
+         ABI.DMA_Config_Ports => 0];
+   begin
+      return Allocate_DMA_Call (Authority, Address_Word (Req'Address));
+   end Allocate_DMA;
 
    function Allocate_Device_DMA
      (Target : Process_ID; Authority : Process;
       Order, Virtual, Mode, Ceiling : Unsigned_64;
-      Requester : Unsigned_16; Config : IO_Ports) return Unsigned_64 is
-     (K.Call (K.Allocate_DMA, CuBit.Process_IDs.To_Word (Target), Order, Virtual,
-              DMA_Allocation_ABI.Device_Mode (Mode, Requester), Ceiling,
-              K.Word (Authority), K.Word (Config)));
+      Requester : Unsigned_16; Config : IO_Ports) return Unsigned_64
+   is
+      Req : aliased constant ABI.DMA_Request :=
+        [ABI.DMA_Target       => CuBit.Process_IDs.To_Word (Target),
+         ABI.DMA_Order        => Order,
+         ABI.DMA_Virtual      => Virtual,
+         ABI.DMA_Mode         => DMA_Allocation_ABI.Device_Mode (Mode, Requester),
+         ABI.DMA_Ceiling      => Ceiling,
+         ABI.DMA_Config_Ports => K.Word (Config)];
+   begin
+      return Allocate_DMA_Call (Authority, Address_Word (Req'Address));
+   end Allocate_Device_DMA;
 
    function Map_Into
      (Target : Process_ID; Authority : Process; Region : Device_Memory;
-      Source, Virtual, Pages, Kind : Unsigned_64) return Boolean is
-     (K.Call (K.Map_Into, CuBit.Process_IDs.To_Word (Target), Source, Virtual, Pages,
-              Kind, K.Word (Authority), K.Word (Region)) = 0);
+      Source, Virtual, Pages, Kind : Unsigned_64) return Boolean
+   is
+      Req : aliased constant ABI.Map_Into_Request :=
+        [ABI.Map_Target     => CuBit.Process_IDs.To_Word (Target),
+         ABI.Map_Source     => Source,
+         ABI.Map_Virtual    => Virtual,
+         ABI.Map_Pages      => Pages,
+         ABI.Map_Kind       => Kind,
+         ABI.Map_Device_Mem => K.Word (Region)];
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := ABI.Map_Into_Label;
+      Msg.tag.length := 1;
+      Msg.words := [Address_Word (Req'Address), 0, 0, 0];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      return Result /= 0 and then Result /= Unsigned_64'Last
+        and then Msg.tag.label = ABI.Map_Into_Label
+        and then Msg.words (0) = 0;
+   end Map_Into;
 
    function Process_List
      (Authority : Process_Listing; Buffer : System.Address; Bytes : Unsigned_64)
@@ -170,8 +662,8 @@ package body CuBit.Handles.Control is
       Msg.words (PL.Capacity_Word) := Bytes;
       --  The one Call: the kernel resolves the handle, writes the entries
       --  into Buffer and answers in Msg.
-      Result := K.Call (K.Call_Via_Endpoint, K.Word (Authority), Address_Word (Msg'Address),
-                        CuBit.Messages.Wait_Forever);
+      Result := K.Call (K.Call_Endpoint, K.Word (Authority), Address_Word (Msg'Address),
+                        0, CuBit.Messages.Wait_Forever);
       if Result = 0 or else Result = Unsigned_64'Last
         or else Msg.tag.label /= PL.Operation'Enum_Rep (PL.List)
         or else Msg.tag.length /= PL.Reply_Words
@@ -183,27 +675,84 @@ package body CuBit.Handles.Control is
    end Process_List;
 
    function Allocate_Vectors
-     (Owner : Process_ID; Space : Cspace; Count, CPU : Unsigned_64;
+     (Owner : Process_ID; Control : Process; Count, CPU : Unsigned_64;
       Authority : Interrupt) return Vector_Block
    is
-      Result : aliased ABI.Vector_Allocation := [others => 0];
-      Answer : constant Unsigned_64 :=
-        K.Call (K.Allocate_Device_Vectors, CuBit.Process_IDs.To_Word (Owner), Count,
-                K.Word (Space), CPU, K.Word (Authority), Address_Word (Result'Address));
+      package IB renames Interrupt_Binding_ABI;
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
    begin
-      if Answer /= 0 then
-         return (Allocated => False, Why => K.Refusal_Of (Answer));
+      if Count > Unsigned_64 (Unsigned_32'Last)
+        or else CPU > Unsigned_64 (Unsigned_32'Last)
+      then
+         return (Allocated => False, Why => ABI.Invalid_Argument);
+      end if;
+      Msg.tag.label := IB.Allocate_Vectors_Label;
+      Msg.tag.length := 3;
+      Msg.words :=
+        [CuBit.Process_IDs.To_Word (Owner),
+         (Count and 16#FFFF_FFFF#) or Shift_Left (CPU, 32),
+         K.Word (Control),
+         0];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      if Result = 0 or else Result = Unsigned_64'Last
+        or else Msg.tag.label /= IB.Allocate_Vectors_Label
+      then
+         return (Allocated => False, Why => ABI.Not_Permitted);
+      end if;
+      if Msg.words (0) /= 0 then
+         return (Allocated => False, Why => K.Refusal_Of (Msg.words (0)));
       end if;
       return (Allocated  => True,
-              Allocation => Result (ABI.Allocation),
-              Owner      => K.To_Foreign (Result (ABI.Owner_Handle)));
+              Allocation => Msg.words (1),
+              Owner      => K.To_Interrupt (Msg.words (2)));
    end Allocate_Vectors;
 
    function Release_Vectors (First : Unsigned_64; Authority : Interrupt) return Boolean is
-     (K.Call (K.Release_Device_Vectors, First, K.Word (Authority)) = 0);
+      package IB renames Interrupt_Binding_ABI;
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := IB.Release_Vectors_Label;
+      Msg.tag.length := 1;
+      Msg.words := [First, 0, 0, 0];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      return Result /= 0 and then Result /= Unsigned_64'Last
+        and then Msg.tag.label = IB.Release_Vectors_Label
+        and then Msg.words (0) = 0;
+   end Release_Vectors;
 
    function Read_Vector (Vector, Field : Unsigned_64; Authority : Interrupt)
-     return Unsigned_64 is
-     (K.Call (K.Read_Device_Vector, Vector, Field, K.Word (Authority)));
+     return Unsigned_64
+   is
+      package IB renames Interrupt_Binding_ABI;
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := IB.Read_Vector_Label;
+      Msg.tag.length := 2;
+      Msg.words := [Vector, Field, 0, 0];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      if Result = 0 or else Result = Unsigned_64'Last
+        or else Msg.tag.label /= IB.Read_Vector_Label
+      then
+         return Unsigned_64'Last;
+      end if;
+      return Msg.words (0);
+   end Read_Vector;
+
+   procedure Probe_Request (Text : String) is
+      Self_Word : constant Unsigned_64 := Self_Process_Word;
+      Msg       : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Ignore    : Unsigned_64;
+   begin
+      if not ABI.Is_Handle_Word (Self_Word) or else Text'Length = 0 then
+         return;
+      end if;
+      Msg.tag.label := ABI.Probe_Request_Label;
+      Msg.tag.length := 2;
+      Msg.words := [Address_Word (Text'Address), Unsigned_64 (Text'Length), 0, 0];
+      Ignore := K.Call_Registers (Self_Word, Msg'Address);
+   end Probe_Request;
 
 end CuBit.Handles.Control;

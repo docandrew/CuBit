@@ -3,8 +3,8 @@ with Interfaces;
 
 --  Private Config/procmgr startup control. Only the registered process
 --  manager may call this; the call offers Config an endpoint to the worker
---  procmgr started (CuBit.Handles.IPC.Call_Offering), which Config takes
---  with Accept_Offered while answering it. No binary self-nominates.
+--  procmgr started (CuBit.Handles.IPC.Call_With), which Config takes
+--  with Take_Offered while answering it. No binary self-nominates.
 package Config_Worker_Startup with SPARK_Mode is
    type Operation is (Attach_Worker);
    for Operation use (Attach_Worker => 16#0616#);

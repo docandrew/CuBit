@@ -26,19 +26,29 @@
 --   page to the owner's memory quota). Pages are added on demand and kept
 --   until Release_All: generations live in the leaves, and returning a leaf
 --   early would forget them and let a stale handle resolve again.
+-- * Reservations (IPC revision 2 S2, review N4): Reserve sets slots aside
+--   for inserts to come (a receive's declared capacity), growing the table
+--   first, so Insert_Reserved never allocates and never fails. Reserved
+--   slots count against the limit, and Insert never uses them: past the
+--   room that is not reserved it grows the table, or refuses.
 --
 -- Proved (gnatprove, see tests/capability-tables/README.md): absence of
 -- run-time errors; Valid (the table invariant) is preserved by every
 -- operation; Insert never overwrites a live entry and changes no other
 -- entry; a handle resolves only with the live entry's own generation; every
 -- slot's generation only grows, strictly before reuse; the live count equals
--- the number of live entries and never exceeds the limit; growth, close and
--- revoke preserve every other entry; pages charged equal pages held, and
--- Release_All returns every page (SPARK ownership: none is dropped).
+-- the number of live entries, and with the reserved count never exceeds the
+-- limit, and the reserved ones never pass a quarter of it (Reserve_Budget);
+-- the reserved slots are never-used slots of pages already held, so
+-- Insert_Reserved succeeds without allocating, and Insert, Close, Revoke and
+-- Bind leave the reservation as it was; growth, close and revoke preserve
+-- every other entry; pages charged equal pages held, and Release_All returns
+-- every page (SPARK ownership: none is dropped).
 --
 -- Assumed (not proved): Allocate_Page/Release_Page honour their contract
 -- (a fresh, page-aligned 4 KiB page, or OK = False); the caller serializes
--- every operation on one table (the kernel holds the owner's mailbox lock).
+-- every operation on one table (the kernel holds the owner's table lock,
+-- Process.tableLock, its own lock since IPC revision 2 S2).
 -- Regression-tested: LRF reuse order and free-list completeness.
 --
 -- Instantiate from a unit with `pragma Ada_2022` (the kernel defaults to
@@ -68,6 +78,11 @@ generic
        OK    : out Boolean);
     -- Return a page from Allocate_Page; refunds its charge.
     with procedure Release_Page (Page : System.Address);
+    -- What Replace may write over the live item Old_Item: the element's
+    -- rule for in-place rewrites, part of Replace's precondition so that
+    -- every caller proves it (Capability_Derivation.Replaceable in the
+    -- kernel: S3A-DESIGN.md 2, #9).
+    with function May_Replace (New_Item, Old_Item : Element) return Boolean;
 package Capability_Tables with
     SPARK_Mode => On
 is
@@ -133,16 +148,24 @@ is
       (Kind => Bounded, Most => Default_Handle_Count);
     Kernel_Limit_Handles    : constant Handle_Limit := (Kind => Kernel_Limit);
 
-    -- A bounded limit with Live entries is reached. (A Kernel_Limit table
-    -- never reaches a limit of its own; at its capacity it is Table_Full.)
-    function At_Limit (L : Handle_Limit; Live : Slot_Count) return Boolean is
-      (L.Kind = Bounded and then Live >= L.Most);
+    -- A bounded limit with Live entries and Held reserved slots is reached.
+    -- (A Kernel_Limit table never reaches a limit of its own; at its
+    -- capacity it is Table_Full.)
+    function At_Limit (L : Handle_Limit; Live, Held : Slot_Count) return Boolean is
+      (L.Kind = Bounded and then Natural (Live) + Natural (Held) >= Natural (L.Most));
 
     -- The most live entries a table with this limit may hold.
     function Bound (L : Handle_Limit) return Slot_Count is
       (case L.Kind is
          when Bounded   => Slot_Count (Slot_Base'Min (L.Most, Max_Slots)),
          when Kernel_Limit => Max_Slots);
+
+    -- The most slots a table with this limit holds reserved, all threads'
+    -- receives together: a quarter of its bound (S2 review), so ordinary
+    -- inserts always have three quarters of the limit.
+    Reserve_Divisor : constant := 4;
+    function Reserve_Budget (L : Handle_Limit) return Slot_Count is
+      (Bound (L) / Reserve_Divisor);
 
     ---------------------------------------------------------------------------
     -- Handles: slot plus generation. No constructor from a slot number;
@@ -166,24 +189,36 @@ is
     -- Entries (visible for contracts; only this package builds a table)
     ---------------------------------------------------------------------------
     -- Free: vacant and on the free list. Retired: vacant at Last_Generation,
-    -- never reused.
+    -- never reused. (A handle in a message never leaves its slot while the
+    -- message travels: messages do not travel, they meet, and the move is
+    -- one critical section: Capability_Transfer.Moves.Transfer_Direct.)
     type Slot_State is (Free, Live, Retired);
     -- Why the last occupant left; tells Stale from Revoked.
     type Vacancy_Cause is (Closed, Revoked);
 
+    -- Bound (IPC-013 H1, review HC-2): the occupant's use is bound to this
+    -- table's holder (it mapped device memory with it, a line is routed to
+    -- it, it holds a reservation or a registration made with it), so it
+    -- never moves (Capability_Transfer refuses with Bound_To_Holder). Set
+    -- by Bind, cleared when the slot is vacated; never set on a vacant slot.
     type Slot_Entry is record
         State : Slot_State    := Free;
         -- Generation of the current, or most recent, occupant.
         Gen   : Generation    := No_Generation;
         Cause : Vacancy_Cause := Closed;
         Next  : Slot_Link     := No_Link;
+        Bound : Boolean       := False;
         Item  : Element       := Empty_Element;
     end record;
+
+    -- The slot holds an entry (counted in Live_Count).
+    function Occupied (E : Slot_Entry) return Boolean is
+      (E.State = Live);
 
     -- A slot never used since its page was obtained.
     Unused_Entry : constant Slot_Entry :=
       (State => Free, Gen => No_Generation, Cause => Closed, Next => No_Link,
-       Item => Empty_Element);
+       Bound => False, Item => Empty_Element);
 
     ---------------------------------------------------------------------------
     -- Results. Callers must examine them; there is no Boolean to ignore.
@@ -238,14 +273,18 @@ is
     function High_Water (T : Table) return Slot_Count;
     function Live_Count (T : Table) return Slot_Count;
     function Pages_Held (T : Table) return Page_Count;
+    -- Slots set aside by Reserve for Insert_Reserved.
+    function Reserved (T : Table) return Slot_Count;
 
     -- The entry in slot S (Unused_Entry if its page is not held).
     function Entry_Of (T : Table; S : Slot_Index) return Slot_Entry;
 
     type Model_Array is array (Slot_Index) of Slot_Entry with Ghost;
-    function Model (T : Table) return Model_Array with Ghost;
+    function Model (T : Table) return Model_Array with
+        Ghost,
+        Post => (for all S in Slot_Index => Model'Result (S) = Entry_Of (T, S));
 
-    -- Number of Live entries among M (0 .. N - 1).
+    -- Number of occupied (Live) entries among M (0 .. N - 1).
     function Count_Live (M : Model_Array; N : Slot_Count) return Slot_Count
     with
         Ghost,
@@ -273,6 +312,10 @@ is
     function Item_At (T : Table; S : Slot_Index) return Element is
       (Entry_Of (T, S).Item)
     with Pre => Is_Live_At (T, S);
+
+    -- Slot S's occupant is bound to the holder (see Slot_Entry).
+    function Is_Bound (T : Table; S : Slot_Index) return Boolean is
+      (Entry_Of (T, S).Bound);
 
     function Handle_At (T : Table; S : Slot_Index) return Handle with
         Pre  => Valid (T) and then Is_Live_At (T, S),
@@ -315,14 +358,63 @@ is
                     and then Entry_Of (T, Slot_Of (H)).Gen = Generation_Of (H)
                     and then Lookup'Result.Item = Entry_Of (T, Slot_Of (H)).Item);
 
-    -- Place Item in a slot the table chooses and return its handle.
+    -- Place Item in a slot the table chooses and return its handle. A
+    -- reserved slot is never used: Limit_Reached counts them, and past the
+    -- room that is not reserved the table grows (or is full).
     procedure Insert (T : in out Table; Item : Element; Result : out Insert_Result)
     with
         Pre  => Valid (T) and then not Result'Constrained,
         Post => Insertion_Done (T, Item, Result,
                   Model (T)'Old, Live_Count (T)'Old, High_Water (T)'Old,
                   Pages_Held (T)'Old, Owner (T)'Old, Limit (T)'Old)
-                and then Valid (T);
+                and Reserved (T) = Reserved (T)'Old
+                and Valid (T);
+
+    -- Reserve's outcome: Held, or nothing reserved because the limit
+    -- (live plus reserved) or the reservation budget (Reserve_Budget)
+    -- would pass (Past_Limit), the structural capacity would, or
+    -- Allocate_Page refused a page (pages it gave stay held, unused).
+    type Reserve_Status is (Held, Past_Limit, No_Room, No_Memory);
+
+    -- Set N slots aside for Insert_Reserved: the table grows first, so
+    -- they need no allocation later. Nothing else changes.
+    procedure Reserve (T : in out Table; N : Slot_Count; Status : out Reserve_Status)
+    with
+        Pre  => Valid (T),
+        Post => Valid (T)
+                and Unchanged (Model (T)'Old, Model (T))
+                and Live_Count (T) = Live_Count (T)'Old
+                and High_Water (T) = High_Water (T)'Old
+                and Pages_Held (T) >= Pages_Held (T)'Old
+                and Configuration_Kept (T, Owner (T)'Old, Limit (T)'Old)
+                and Natural (Reserved (T)) =
+                    Natural (Reserved (T)'Old) + (if Status = Held then Natural (N) else 0);
+
+    -- Give back N reserved slots (a receive ended without using them).
+    procedure Unreserve (T : in out Table; N : Slot_Count)
+    with
+        Pre  => Valid (T) and then N <= Reserved (T),
+        Post => Valid (T)
+                and Unchanged (Model (T)'Old, Model (T))
+                and Reserved (T) = Reserved (T)'Old - N
+                and Live_Count (T) = Live_Count (T)'Old
+                and High_Water (T) = High_Water (T)'Old
+                and Pages_Held (T) = Pages_Held (T)'Old
+                and Configuration_Kept (T, Owner (T)'Old, Limit (T)'Old);
+
+    -- Insert into a reserved slot: it always opens, allocates nothing, and
+    -- the reservation falls by one.
+    procedure Insert_Reserved
+      (T : in out Table; Item : Element; Result : out Insert_Result)
+    with
+        Pre  => Valid (T) and then Reserved (T) >= 1 and then not Result'Constrained,
+        Post => Insertion_Done (T, Item, Result,
+                  Model (T)'Old, Live_Count (T)'Old, High_Water (T)'Old,
+                  Pages_Held (T)'Old, Owner (T)'Old, Limit (T)'Old)
+                and Result.Status = Opened
+                and Pages_Held (T) = Pages_Held (T)'Old
+                and Reserved (T) = Reserved (T)'Old - 1
+                and Valid (T);
 
     -- Remove the entry a handle names (the process gave it up). Afterwards
     -- the handle is Stale; the slot is reused least-recently-freed first, or
@@ -334,7 +426,8 @@ is
                   Model (T)'Old, Check (T, H)'Old, Live_Count (T)'Old,
                   High_Water (T)'Old, Pages_Held (T)'Old,
                   Owner (T)'Old, Limit (T)'Old)
-                and then Valid (T);
+                and Reserved (T) = Reserved (T)'Old
+                and Valid (T);
 
     -- Remove the entry from outside (revocation). Afterwards the handle is
     -- Revoked until the slot is reused, then Stale.
@@ -345,7 +438,8 @@ is
                   Model (T)'Old, Check (T, H)'Old, Live_Count (T)'Old,
                   High_Water (T)'Old, Pages_Held (T)'Old,
                   Owner (T)'Old, Limit (T)'Old)
-                and then Valid (T);
+                and Reserved (T) = Reserved (T)'Old
+                and Valid (T);
 
     -- Release every page (process exit). Handles die with the process.
     procedure Release_All (T : in out Table) with
@@ -368,8 +462,9 @@ is
       (Before, After : Model_Array; S : Slot_Index; Item : Element)
        return Boolean
     is
-      (Before (S).State /= Live
+      (not Occupied (Before (S))
        and then After (S).State = Live
+       and then not After (S).Bound
        and then After (S).Item = Item
        and then After (S).Gen > Before (S).Gen
        and then (for all J in Slot_Index =>
@@ -379,7 +474,7 @@ is
     -- Two entries agree except possibly their free-list link.
     function Same_But_Link (A, B : Slot_Entry) return Boolean is
       (A.State = B.State and then A.Gen = B.Gen and then A.Cause = B.Cause
-       and then A.Item = B.Item)
+       and then A.Bound = B.Bound and then A.Item = B.Item)
     with Ghost;
 
     -- Close/Revoke's effect on a live slot S: vacated with its generation
@@ -390,11 +485,12 @@ is
       (Before, After : Model_Array; S : Slot_Index; Cause : Vacancy_Cause)
        return Boolean
     is
-      (Before (S).State = Live
-       and then After (S).State /= Live
+      (Occupied (Before (S))
+       and then not Occupied (After (S))
        and then (After (S).State = Retired) = (Before (S).Gen = Last_Generation)
        and then After (S).Gen = Before (S).Gen
        and then After (S).Cause = Cause
+       and then not After (S).Bound
        and then After (S).Item = Empty_Element
        and then (for all J in Slot_Index =>
                    (if J /= S then Same_But_Link (After (J), Before (J)))))
@@ -436,6 +532,76 @@ is
     is (Owner (T) = Old_Owner and then Limit (T) = Old_Limit)
     with Ghost;
 
+    -- Bind (IPC-013 H1, review HC-2): occupied slot S is bound to the
+    -- holder from now on; nothing else changes. The kernel binds under the
+    -- holder's table lock in the same critical section as the lookup
+    -- that authorises the use (a map, a route, a reservation, a
+    -- registration), and Capability_Transfer checks it under the same lock
+    -- when a meeting moves it: the use and the move never both happen.
+    function Bound_Set (Before, After : Model_Array; S : Slot_Index) return Boolean is
+      (After (S) = (Before (S) with delta Bound => True)
+       and then (for all J in Slot_Index =>
+                   (if J /= S then After (J) = Before (J))))
+    with Ghost;
+
+    function Bound_Done
+      (T         : Table;
+       S         : Slot_Index;
+       Old_Model : Model_Array;
+       Old_Live  : Slot_Count;
+       Old_High  : Slot_Count;
+       Old_Pages : Page_Count;
+       Old_Owner : Unsigned_64;
+       Old_Limit : Handle_Limit) return Boolean
+    is
+      (Bound_Set (Old_Model, Model (T), S)
+       and then Is_Bound (T, S)
+       and then Live_Count (T) = Old_Live
+       and then High_Water (T) = Old_High
+       and then Pages_Held (T) = Old_Pages
+       and then Owner (T) = Old_Owner and then Limit (T) = Old_Limit)
+    with Ghost;
+
+    -- Replace (IPC revision 2, S3a): the live entry H names is rewritten in
+    -- place, its slot and generation kept, so H (and its word) stays
+    -- current; only its item and its Bound bit change, nothing else in the
+    -- table. Close then Insert would give a new word and leave a moment with
+    -- the slot free. Item must be May_Replace for the item it replaces
+    -- (Memory_Objects.In_Place builds every one the kernel writes).
+    function Replaced
+      (Before, After : Model_Array; S : Slot_Index; Item : Element; Bound : Boolean)
+       return Boolean
+    is
+      (After (S) = (Before (S) with delta Item => Item, Bound => Bound)
+       and then (for all J in Slot_Index =>
+                   (if J /= S then After (J) = Before (J))))
+    with Ghost;
+
+    procedure Replace (T : in out Table; H : Handle; Item : Element; Bound : Boolean)
+    with
+        Pre  => Valid (T) and then Check (T, H) = Current
+                and then May_Replace (Item, Item_At (T, Slot_Of (H))),
+        Post => Valid (T)
+                and Replaced (Model (T)'Old, Model (T), Slot_Of (H), Item, Bound)
+                and Check (T, H) = Current
+                and Item_At (T, Slot_Of (H)) = Item
+                and Is_Bound (T, Slot_Of (H)) = Bound
+                and Live_Count (T) = Live_Count (T)'Old
+                and High_Water (T) = High_Water (T)'Old
+                and Pages_Held (T) = Pages_Held (T)'Old
+                and Reserved (T) = Reserved (T)'Old
+                and Configuration_Kept (T, Owner (T)'Old, Limit (T)'Old);
+
+    procedure Bind (T : in out Table; S : Slot_Index)
+    with
+        Pre  => Valid (T) and then S < High_Water (T)
+                and then Occupied (Entry_Of (T, S)),
+        Post => Bound_Done
+                  (T, S, Model (T)'Old, Live_Count (T)'Old, High_Water (T)'Old,
+                   Pages_Held (T)'Old, Owner (T)'Old, Limit (T)'Old)
+                and Reserved (T) = Reserved (T)'Old
+                and Valid (T);
+
     function Insertion_Done
       (T          : Table;
        Item       : Element;
@@ -462,13 +628,13 @@ is
             and then High_Water (T) >= Old_High
             and then Pages_Held (T) >= Old_Pages,
           when Limit_Reached =>
-            At_Limit (Old_Limit, Old_Live)
+            At_Limit (Old_Limit, Old_Live, Reserved (T))
             and then Unchanged (Old_Model, Model (T))
             and then Live_Count (T) = Old_Live
             and then High_Water (T) = Old_High
             and then Pages_Held (T) = Old_Pages,
           when Table_Full | Out_Of_Memory =>
-            not At_Limit (Old_Limit, Old_Live)
+            not At_Limit (Old_Limit, Old_Live, Reserved (T))
             and then Unchanged (Old_Model, Model (T))
             and then Live_Count (T) = Old_Live
             and then High_Water (T) = Old_High
@@ -530,6 +696,8 @@ private
         Free_Tail  : Slot_Link        := No_Link;
         -- Pages obtained from Allocate_Page and not yet released.
         Charged    : Page_Count       := 0;
+        -- Never-used slots of held leaves set aside for Insert_Reserved.
+        Reserved   : Slot_Count       := 0;
     end record;
 
     function Leaf_Of (S : Slot_Index) return Leaf_Index is
@@ -539,7 +707,7 @@ private
 
     function Is_Empty (T : Table) return Boolean is
       (T.Dir = null and then T.High_Water = 0 and then T.Leaves = 0
-       and then T.Live = 0 and then T.Charged = 0
+       and then T.Live = 0 and then T.Charged = 0 and then T.Reserved = 0
        and then T.Free_Head = No_Link and then T.Free_Tail = No_Link);
 
     function Owner (T : Table) return Unsigned_64 is (T.Owner);
@@ -547,10 +715,11 @@ private
     function High_Water (T : Table) return Slot_Count is (T.High_Water);
     function Live_Count (T : Table) return Slot_Count is (T.Live);
     function Pages_Held (T : Table) return Page_Count is (T.Charged);
+    function Reserved (T : Table) return Slot_Count is (T.Reserved);
 
     function Count_Live (M : Model_Array; N : Slot_Count) return Slot_Count is
       (if N = 0 then 0
-       else Count_Live (M, N - 1) + (if M (N - 1).State = Live then 1 else 0));
+       else Count_Live (M, N - 1) + (if Occupied (M (N - 1)) then 1 else 0));
 
     ---------------------------------------------------------------------------
     -- The invariant, in parts.
@@ -568,11 +737,13 @@ private
        and then T.Charged = (if T.Dir = null then 0 else T.Leaves + 1))
     with Ghost;
 
-    -- And no leaf is held before it is needed: the last one is in use.
+    -- And the reserved slots are never-used slots of the leaves held.
+    -- (Reserve may hold leaves ahead of use; a reservation given back
+    -- leaves them held, for later inserts, until Release_All.)
     function Storage_Valid (T : Table) return Boolean is
       (Storage_Shape (T)
-       and then (T.Leaves = 0
-                 or else T.High_Water > (T.Leaves - 1) * Entries_Per_Leaf))
+       and then Natural (T.High_Water) + Natural (T.Reserved)
+                <= Natural (T.Leaves) * Entries_Per_Leaf)
     with Ghost;
 
     -- Per-slot rules: used slots have been issued a generation; a free slot
@@ -626,5 +797,6 @@ private
        and then Free_List_Valid
                   (Model (T), T.High_Water, T.Free_Head, T.Free_Tail)
        and then T.Live = Count_Live (Model (T), T.High_Water)
-       and then T.Live <= Bound (T.Limit));
+       and then Natural (T.Live) + Natural (T.Reserved) <= Natural (Bound (T.Limit))
+       and then T.Reserved <= Reserve_Budget (T.Limit));
 end Capability_Tables;

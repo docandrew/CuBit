@@ -3,19 +3,19 @@ with Interfaces; use Interfaces;
 with Boot_Timeline;
 with Boot_Timeline_Layout;
 with Process_Identities;
-with Service_Registry;
+with System_Publications;
 
 package body Boot_Timeline_Marks is
     package BT renames Boot_Timeline_Layout;
+    package SP renames System_Publications;
 
-    -- The driver role whose registration authority may mark each
-    -- milestone: the service that owns the event.
-    Owner : constant array (BT.Milestone) of Service_Registry.DriverID :=
-      [BT.Startup_Profile_Started  => Service_Registry.DRIVER_PROCMGR,
-       BT.Startup_Profile_Launched => Service_Registry.DRIVER_PROCMGR,
-       BT.Display_Leased           => Service_Registry.DRIVER_DISPLAY,
-       BT.First_Frame_Presented    => Service_Registry.DRIVER_DESKTOP,
-       BT.First_Input_Accepted     => Service_Registry.DRIVER_DESKTOP];
+    -- The service role whose authority may mark each milestone.
+    Owner : constant array (BT.Milestone) of SP.Service_Role :=
+      [BT.Startup_Profile_Started  => SP.Role_Procmgr,
+       BT.Startup_Profile_Launched => SP.Role_Procmgr,
+       BT.Display_Leased           => SP.Role_Display,
+       BT.First_Frame_Presented    => SP.Role_Desktop,
+       BT.First_Input_Accepted     => SP.Role_Desktop];
 
     function Is_Mark (Request : Process.Message) return Boolean is
       (Request.tag.label = BT.Mark_Label);

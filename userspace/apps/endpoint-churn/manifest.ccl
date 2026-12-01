@@ -1,0 +1,9 @@
+# Created endpoints (IPC revision 2, S2b): charges and ids come back on every
+# close, and a process ended while its threads close endpoints leaves none
+# behind. No authority beyond the program's own self and self-process
+# handles.
+(executable-manifest v1
+  (identity "com.cubit.endpoint-churn")
+  (version "0.1.0")
+  # ABI-002: its debug text (CuBit.Console_Route).
+  (request-service-optional logstore read-write logstore))

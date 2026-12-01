@@ -35,7 +35,16 @@ is
     --  A process identity word (Process.ProcessID); 0 is no owner.
     subtype Owner_Word is Unsigned_64;
 
-    type Recipient_List is array (Interrupt_Line_Policy.Owner_Slot) of Owner_Word;
+    --  Bound notification target for one line owner (IPC revision 2, E2).
+    type Notification_Target is record
+        Bound : Boolean     := False;
+        Id    : Unsigned_32 := 0;
+        Gen   : Unsigned_32 := 0;
+        Badge : Unsigned_64 := 0;
+    end record;
+    Unbound_Target : constant Notification_Target := (others => <>);
+
+    type Target_List is array (Interrupt_Line_Policy.Owner_Slot) of Notification_Target;
 
     ---------------------------------------------------------------------------
     --  Set_IO_APIC: once at boot, the mapped register window of the driven
@@ -58,11 +67,32 @@ is
     with Pre => Owner /= Interrupt_Line_Policy.No_Owner;
 
     ---------------------------------------------------------------------------
-    --  Deliver: the interrupt handler took Vector. A level line is masked
-    --  here, before the caller's EOI; Recipients are the owners to notify
-    --  (zero slots are none).
+    --  Bind_Notification: bind (or unbind when Target.Bound is False) Owner's
+    --  notification target on Vector. Accepted is False when Owner is not
+    --  routed the line. Was_Pending is True when an interrupt arrived for
+    --  Owner before binding and Target.Bound is True: the caller must signal
+    --  Target after this call returns (Lines_Lock is already released).
     ---------------------------------------------------------------------------
-    procedure Deliver (Vector : Line_Vector; Recipients : out Recipient_List);
+    procedure Bind_Notification
+      (Vector      : Line_Vector;
+       Owner       : Owner_Word;
+       Target      : Notification_Target;
+       Accepted    : out Boolean;
+       Was_Pending : out Boolean)
+    with Pre => Owner /= Interrupt_Line_Policy.No_Owner;
+
+    ---------------------------------------------------------------------------
+    --  Deliver: the interrupt handler took Vector. A level line is masked
+    --  here, before the caller's EOI; Targets are the bound notifications to
+    --  signal after EOI (unbound owners latch pending until Bind_Notification).
+    ---------------------------------------------------------------------------
+    procedure Deliver (Vector : Line_Vector; Targets : out Target_List);
+
+    ---------------------------------------------------------------------------
+    --  Signal: signal every bound target in Targets from IRQ context (called
+    --  after EOI with Lines_Lock released).
+    ---------------------------------------------------------------------------
+    procedure Signal (Targets : Target_List);
 
     ---------------------------------------------------------------------------
     --  Acknowledge: Owner has cleared its source. Unmasks a held level line

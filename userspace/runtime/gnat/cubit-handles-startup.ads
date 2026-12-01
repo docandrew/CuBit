@@ -163,4 +163,9 @@ package CuBit.Handles.Startup with SPARK_Mode is
    with Global => CuBit.Startup_State.Loaded_Table,
         Pre    => Kind in ST.VM_Create;
 
+   --  The process's own created-endpoint receive right handle word (IPC rev 2,
+   --  E7): "self-recv" in the startup table, or ABI.No_Handle on pre-E7b boots.
+   function Own_Endpoint_Word return Unsigned_64
+   with Global => CuBit.Startup_State.Loaded_Table;
+
 end CuBit.Handles.Startup;

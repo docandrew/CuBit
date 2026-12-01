@@ -67,8 +67,20 @@ they showed us.
 - **ACPICA**, for the ACPI behaviour CuBit's AML interpreter is checked
   against.
 - **QEMU**, as the machine almost every CuBit test runs on.
-- **Con Kolivas's BFS and MuQSS schedulers**, for virtual-deadline
-  scheduling.
+- **Con Kolivas**, whose BFS (2009) and MuQSS schedulers showed that a
+  small, simple rule keeps a desktop responsive under load: run the thread
+  with the earliest virtual deadline. CuBit's scheduler is built on his
+  ideas:
+  - `kernel/src/virtual_deadlines.ads` follows MuQSS's earliest-deadline
+    rule, and BFS's rule that a sleeper keeps its deadline but gets no more
+    than the rest of its slice;
+  - `kernel/src/realtime_admission.ads` caps admitted real time at a share of
+    each CPU, as his SCHED_ISO did.
+
+  He put the desktop and its users first, and he measured what they feel,
+  at a time when mainline Linux would not. His work never got the welcome
+  in mainline it deserved, and CuBit owes it a great deal. No code of his is
+  in CuBit; the ideas are his.
 - **seL4 and the capability-system tradition**, for capability handles and
   CSpaces.
 - **BeOS and Haiku**, for the desktop's look and its Deskbar.
@@ -80,3 +92,34 @@ they showed us.
   2014), for why process memory leaves the kernel's map.
 - The **Intel, AMD, ACPI, xHCI, NVMe, UFS, PCI and HID** specifications,
   which come first wherever they say enough.
+
+### Neon Blast's sound
+
+Neon Blast (`userspace/apps/neon-blast`) synthesizes its soundtrack with our
+own Ada code. These are the designs it follows:
+
+- **Freeverb** by Jezar at Dreampoint, released into the public domain in
+  June 2000. The game's reverb (`neon_dsp`) is Freeverb's design: eight
+  lowpass-feedback combs and four allpasses per channel, with Freeverb's
+  delay tunings and stereo spread, scaled from 44.1 kHz to 48 kHz.
+- **Vadim Zavalishin, "The Art of VA Filter Design"** (Native Instruments,
+  2012), for the topology-preserving state-variable filter.
+- **John Chowning, "The Synthesis of Complex Audio Spectra by Means of
+  Frequency Modulation"** (Journal of the Audio Engineering Society, 1973),
+  for the two-operator FM of the electric piano and the bells.
+- **Vesa Valimaki and Antti Huovilainen, "Antialiasing Oscillators in
+  Subtractive Synthesis"** (IEEE Signal Processing Magazine, 2007), for the
+  polynomial band-limited step (polyBLEP) of the saw and pulse oscillators.
+- **Melissa O'Neill, "PCG: A Family of Simple Fast Space-Efficient
+  Statistically Good Algorithms for Random Number Generation"** (2014), for
+  the seeded generator behind the composer and the game.
+- **Gordon Reid, "Synth Secrets"** (Sound On Sound, 1999-2004), the article
+  series on analogue synthesis, for the drum recipes the kit follows: the
+  kick as a sine swept down in pitch with a click, the snare as tuned body
+  modes over filtered noise, and the cymbal as inharmonic square waves
+  summed and high-passed. Articles only; no code.
+- **Sebastiano Vigna, SplitMix64** (public domain, 2015), whose first
+  multiplier and shift mix a playlist seed and a stage number into the
+  stage's style seed.
+- **Olinde Rodrigues** (1840), for the rotation about the grey axis that
+  turns a stage palette's hue.

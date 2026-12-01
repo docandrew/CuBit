@@ -52,25 +52,9 @@ PER_CPU_STACK_SIZE      equ (STACK_TOP - STACK_BOTTOM) / MAX_CPUS
 ; Make sure this matches s-parame.ads in the runtime
 SEC_STACK_SIZE          equ 2048
 
-; Syscall numbers (rax) - make sure this matches syscall.ads
-SYSCALL_EXIT            equ 0
-SYSCALL_KILL            equ 7
-SYSCALL_SBRK            equ 8
-SYSCALL_WRITE           equ 12
-
-SYSCALL_INFO            equ 15
-SYSCALL_REPLY           equ 18
-SYSCALL_SEND_EVENT      equ 19
-SYSCALL_RECEIVE_EVENT   equ 20
-SYSCALL_SET_LATENCY_CONTRACT equ 81
-SYSCALL_REPLY_AND_CONSUME_REPLY_CAPABILITY equ 52
-
-SYSCALL_CREATE_SHARED_MEMORY_GRANT_FOR_PROCESS_ID equ 102
-SYSCALL_REVOKE_SHARED_MEMORY_GRANT equ 103
-SYSCALL_GET_OWNED_SHARED_MEMORY_GRANT_GENERATION equ 108
-SYSCALL_ACQUIRE_SHARED_MEMORY_GRANT equ 109
-SYSCALL_REVOKE_SHARED_MEMORY_GRANT_REFERENCE equ 110
-SYSCALL_RETURN_SHARED_MEMORY_GRANT_ACQUISITION equ 111
+; Syscall numbers (rax) - make sure this matches syscall.ads (contiguous 1..14)
+SYSCALL_EXIT            equ 7
+SYSCALL_SET_LATENCY_CONTRACT equ 14
 
 ; Useful constants for init.asm
 STDIN                   equ 0

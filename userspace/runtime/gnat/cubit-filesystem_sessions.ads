@@ -26,11 +26,9 @@ pragma Ada_2022;
 with CuBit.Handles;
 with Interfaces; use Interfaces;
 with System;
-with CuBit.Async_Requests;
 with CuBit.Channels;
 with CuBit.Filesystem_Events;
 with CuBit.Filesystem_Queues;
-with CuBit.Messages;
 
 package CuBit.Filesystem_Sessions is
 
@@ -85,24 +83,13 @@ package CuBit.Filesystem_Sessions is
       Name : out CuBit.Filesystem_Events.Name_Bytes;
       Length : out CuBit.Filesystem_Events.Name_Length; Result : out Event_Result);
 
-   --  The wake: OP_FS_WAKE submitted with Wake_Token (process-wide unique,
-   --  increasing; CuBit.Async_Requests). The service answers it once
-   --  answers or event records wait (at once if some do). Accepted False: not sent (one is
-   --  armed already, the token is not fresh, or the kernel refused it).
+   --  Answers and events wake this thread's bound notification automatically
+   --  via the queue channel's waker (IPC revision 2, E6).
    function Wake_Armed (S : Session) return Boolean;
-   procedure Arm_Wake
-     (S : in out Session; Wake_Token : CuBit.Async_Requests.Token; Accepted : out Boolean);
-   --  A completion-queue entry: Consumed when it answers the armed wake
-   --  (then it is no longer armed); Woken when the service said answers
-   --  wait. Consumed and not Woken: the queue ended, or the transport
-   --  failed. Others' entries are left alone (Consumed False).
-   procedure Complete_Wake
-     (S : in out Session; Receipt : CuBit.Messages.CompletionEntry;
-      Consumed, Woken : out Boolean);
+   procedure Arm_Wake (S : in out Session; Accepted : out Boolean);
 
    --  Block until an answer waits, or until Deadline (an absolute monotonic
-   --  millisecond, or CuBit.Messages.Wait_Forever). Do not mix with an armed
-   --  wake: the call supersedes it (its completion then says Woken).
+   --  millisecond, or CuBit.Messages.Wait_Forever).
    type Wait_Result is (Answer_Waiting, Deadline_Reached, Queue_Ended);
    procedure Wait_Answer
      (S : in out Session; Deadline : Unsigned_64; Result : out Wait_Result);
@@ -117,6 +104,5 @@ private
       Client    : Q.Client;
       Next_Tag  : Token := 0;
       Kicked    : Unsigned_32 := 0;
-      Wake      : CuBit.Async_Requests.Tracker;
    end record;
 end CuBit.Filesystem_Sessions;

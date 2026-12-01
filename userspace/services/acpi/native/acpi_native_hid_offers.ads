@@ -2,8 +2,8 @@ pragma Ada_2022;
 with Interfaces;
 with System;
 with CuBit.Messages;
-with CuBit.Memory_Grants;
 with CuBit.Handles;
+with CuBit.Handles.Memory_Objects;
 with CuBit.HID_Offer_Exchange;
 with HID_Offer_Payload;
 generic
@@ -61,7 +61,7 @@ private
    type Session is limited record
       View : Report;
       Buffer_Address : System.Address := System.Null_Address;
-      Reference : CuBit.Memory_Grants.Grant_Reference;
+      Loan_Mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
       Saved_Target : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
       Original_Message : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
       Original_Deadline : Interfaces.Unsigned_64 := 0;

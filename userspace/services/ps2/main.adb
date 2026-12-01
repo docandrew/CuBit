@@ -15,13 +15,16 @@
 --    Mouse:    label=2, words(0) = packed(buttons|dx|dy|dz|flags)
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
+with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System; use System;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Control_Events;
+with CuBit.Device_Interrupts;
 with CuBit.Handles;
+with Input_Urgency;
 with Startup;
 with PS2_Boot_Probe;
 with Pointer_Pending;
@@ -290,6 +293,8 @@ procedure main is
    status : Unsigned_8;
    code   : Unsigned_8;
    ignore : Unsigned_64;
+   irqReceiver : CuBit.Device_Interrupts.Receiver;
+   irqBound    : Boolean;
 
    --  An IRQ notification means "controller work may be pending", not
    --  "consume exactly one byte". Work is drained in bounded decode batches;
@@ -305,6 +310,11 @@ begin
    --  the process when a receive returns it (CuBit.Messages).
    CuBit.Messages.Exit_On_Stop;
    debugPrint ("ps2: starting" & LF);
+   --  The input path's urgency (SCHED-001): each report wakes Desktop with
+   --  an urgent turn, paid from devmgr's grant (manifest "urgency").
+   if Startup.Urgency.Present and then Input_Urgency.Reserve (Startup.Urgency.Value) then
+      debugPrint ("ps2: urgency reserved for the input path" & LF);
+   end if;
 
    --  Discard firmware/bootloader residue before enabling live reports.  A
    --  flush after F4 could consume only the first byte of a packet and leave
@@ -326,13 +336,17 @@ begin
            (tag => (label => OP_NOT_PRESENT, length => 0,
                     protocol => 0, ipc => <>, reserved => 0),
             authorityTag => 0, words => (others => 0)), CuBit.Messages.Wait_Forever);
-         ignore := syscall (SYSCALL_EXIT);
-         return;
+         CuBit.Process_Calls.Exit_Process;
       end if;
    end;
 
    --  Initialize PS/2 mouse
    initMouse;
+
+   --  Bind keyboard and mouse legacy IRQ lines to a thread-bound notification.
+   irqReceiver := CuBit.Device_Interrupts.Open (Startup.Keyboard_Line);
+   irqBound := CuBit.Device_Interrupts.Attach (irqReceiver, Startup.Mouse_Line, Badge => 2);
+   pragma Unreferenced (irqBound);
 
    --  Signal devmgr that we are ready
    declare
@@ -383,6 +397,7 @@ begin
             exit when not Poll_Event (event);
             noteEvent (event);
          end loop;
+         ignore := CuBit.Device_Interrupts.Poll (irqReceiver);
       end;
 
       serviceSources;

@@ -52,6 +52,21 @@ package body Intel_GPU_Replies is
       return Delivered;
    end Answer;
 
+   function Answer_With_Derivation
+     (Item : in out Owed; Msg : Message; Deriv : CuBit.Handles.Derivation) return Unsigned_64 is
+      use type IPC.Reply_Outcome;
+      Res : IPC.Reply_Result;
+   begin
+      if not Valid (Item.Handle) then
+         return 0;
+      end if;
+      Res := IPC.Reply_Saved_With (Item.Handle, Msg, [1 => IPC.Copied (Deriv)]);
+      if Res.Outcome /= IPC.Refused then
+         Item.Handle := No_Reply;
+      end if;
+      return (if Res.Outcome = IPC.Transferred then 1 else 0);
+   end Answer_With_Derivation;
+
    function Grantee (Item : Owed) return Reply is (Item.Handle);
 
    procedure Dispatch (Item : in out Owed) is
@@ -72,6 +87,22 @@ package body Intel_GPU_Replies is
       end if;
       return CuBit.Messages.reply (From, Msg);
    end Respond;
+
+   function Respond_With_Derivation
+     (From : Process_ID; Msg : Message; Item : CuBit.Handles.Derivation) return Unsigned_64 is
+      use type IPC.Reply_Outcome;
+      Res : IPC.Reply_Result;
+   begin
+      if Valid (Dispatched) then
+         Res := IPC.Reply_Saved_With (Dispatched, Msg, [1 => IPC.Copied (Item)]);
+         if Res.Outcome /= IPC.Refused then
+            Dispatched := No_Reply;
+         end if;
+         return (if Res.Outcome = IPC.Transferred then 1 else 0);
+      end if;
+      Res := IPC.Reply_With (From, Msg, [1 => IPC.Copied (Item)]);
+      return (if Res.Outcome = IPC.Transferred then 1 else 0);
+   end Respond_With_Derivation;
 
    procedure Settle (Msg : Message) is
       Delivered : Unsigned_64;

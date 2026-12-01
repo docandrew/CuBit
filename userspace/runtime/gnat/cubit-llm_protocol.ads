@@ -12,9 +12,8 @@
 --  request's header, which it wipes once written. Clients never see it.
 --
 --  @description
---  Every call but Pull is answered at once; Pull is submitted (capSubmit)
---  and answered when the exchange has news, so a client never blocks on
---  the model. The IPC graph stays a DAG: llm.svc never calls a client.
+--  Every call but Pull is answered at once; Pull is answered when the
+--  exchange has news. The IPC graph stays a DAG: llm.svc never calls a client.
 --  - Status (call) -> OK [exchanges in flight].
 --  - Ask (call: grant slot, grant generation, request bytes, window
 --    bytes): an encoded request (Request layout below) at offset 0. OK [exchange], or ERR

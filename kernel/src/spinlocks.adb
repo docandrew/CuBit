@@ -75,6 +75,13 @@ package body Spinlocks with SPARK_Mode => Off is
             S.Hold_Started := x86.rdtsc;
             Trace.ObserveDuration (Trace.EVENT_LOCK_WAIT,
                                    S.Hold_Started - Wait_Started);
+            if S.Name = Endpoint_Lock_Name then
+                Trace.ObserveDuration (Trace.EVENT_ENDPOINT_LOCK_WAIT,
+                                       S.Hold_Started - Wait_Started);
+            elsif S.Name = Table_Lock_Name then
+                Trace.ObserveDuration (Trace.EVENT_TABLE_LOCK_WAIT,
+                                       S.Hold_Started - Wait_Started);
+            end if;
         end if;
     end enterCriticalSection;
 
@@ -105,13 +112,24 @@ package body Spinlocks with SPARK_Mode => Off is
             raise SpinLockException with "Spinlock release without CPU ownership";
         end if;
         if S.Measure_Hold then
-            Trace.ObserveDuration (Trace.EVENT_LOCK_HOLD,
-                                   x86.rdtsc - S.Hold_Started);
+            declare
+                Held : constant Interfaces.Unsigned_64 := x86.rdtsc - S.Hold_Started;
+            begin
+                Trace.ObserveDuration (Trace.EVENT_LOCK_HOLD, Held);
+                if S.Name = Endpoint_Lock_Name then
+                    Trace.ObserveDuration (Trace.EVENT_ENDPOINT_LOCK_HOLD, Held);
+                elsif S.Name = Table_Lock_Name then
+                    Trace.ObserveDuration (Trace.EVENT_TABLE_LOCK_HOLD, Held);
+                end if;
+            end;
             S.Measure_Hold := False;
         end if;
-        if not Compare_Exchange (S, Before, After) then
-            raise SpinLockException with "Spinlock ownership changed during release";
-        end if;
+        -- x86-64 TSO: a 32-bit aligned store with a compiler memory barrier
+        -- has full release semantics; ownership was already verified above.
+        Asm ("movl %1, %0",
+             Outputs => Locks.State'Asm_Output ("=m", S.Owner),
+             Inputs  => Locks.State'Asm_Input ("r", After),
+             Clobber => "memory", Volatile => True);
         PerCPUData.popCLI;
     end exitCriticalSection;
 end Spinlocks;

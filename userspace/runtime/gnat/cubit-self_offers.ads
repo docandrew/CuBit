@@ -14,7 +14,7 @@
 --  with Read and Grant and nothing else. Read without Write cannot call
 --  (a call needs READ_WRITE): a holder can only derive or create grants
 --  for the program. Grant lets the program offer one Read-only copy
---  (CuBit.Handles.IPC.Call_Offering). A launched child may declare it only
+--  (CuBit.Handles.IPC.Call_With). A launched child may declare it only
 --  if its launcher holds one (attenuation).
 ------------------------------------------------------------------------------
 pragma Ada_2022;

@@ -37,6 +37,7 @@ with CuBit.Control_Events;
 with CuBit.Virtio_Input_Control;
 with CuBit.Device_Interrupts;
 with Startup;
+with Input_Urgency;
 with Absolute_Pointer;
 with Input_Sources;
 with CuBit.Monotonic;
@@ -288,6 +289,11 @@ begin
    --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
    --  the process when a receive returns it (CuBit.Messages).
    CuBit.Messages.Exit_On_Stop;
+   --  Its keyboards' and mice's urgency (SCHED-001, Input_Urgency): their
+   --  report signals lend Desktop urgent turns, nothing else it does.
+   if Startup.Urgency.Present and then Input_Urgency.Reserve (Startup.Urgency.Value) then
+      debugPrint ("virtio-input: urgency reserved for the input path" & ASCII.LF);
+   end if;
    debugPrint ("virtio-input: starting" & LF);
 
    --  Startup is bound to the registered device manager's kernel-supplied
@@ -434,35 +440,39 @@ begin
      (CuBit.Device_Interrupts.Block_Of (Startup.Device).Head));
    debugPrint (LF & "");
 
-   Ignore_Tag := capSend (Startup.Ready,
-     (tag => (label => OP_READY, length => 0, protocol => 0, ipc => <>, reserved => 0),
-      authorityTag => 0, words => [others => 0]), CuBit.Messages.Wait_Forever);
+   declare
+      IRQ_Receiver : constant CuBit.Device_Interrupts.Receiver :=
+        CuBit.Device_Interrupts.Open (Startup.Device);
+      Ignore_IRQ : Unsigned_64;
+   begin
+      Ignore_Tag := capSend (Startup.Ready,
+        (tag => (label => OP_READY, length => 0, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0, words => [others => 0]), CuBit.Messages.Wait_Forever);
 
-   loop
-      declare
-         Event : Message;
-         Progress : Boolean;
-         --  A source without a ring looks for Desktop again by then;
-         --  Desktop wakes one waiting for room.
-         Deadline : constant Unsigned_64 := Pointers.Next_Deadline (Source);
-         Ended : Boolean;
-      begin
-         --  Interrupt notifications carry no payload this driver needs:
-         --  the used ring is the state. Consume them (a source ring's end
-         --  goes to the source), then drain.
-         while Poll_Event (Event) loop
-            Pointers.Note_Event
-              (Source, CuBit.Control_Events.Decode
-                 (Event.tag.label, Event.tag.length, Event.words (0), Event.words (1), Event.words (2)),
-               Ended);
-         end loop;
-         Pointers.Service (Source, Startup.Ready);
-         Drain (Progress);
-         if not Progress then
-            if Wait_For_Activity_Until (Deadline) = Unavailable then
-               Ignore := CuBit.Waits.Sleep_For (1);
+      loop
+         declare
+            Event : Message;
+            Progress : Boolean;
+            --  A source without a ring looks for Desktop again by then;
+            --  Desktop wakes one waiting for room.
+            Deadline : constant Unsigned_64 := Pointers.Next_Deadline (Source);
+            Ended : Boolean;
+         begin
+            while Poll_Event (Event) loop
+               Pointers.Note_Event
+                 (Source, CuBit.Control_Events.Decode
+                    (Event.tag.label, Event.tag.length, Event.words (0), Event.words (1), Event.words (2)),
+                  Ended);
+            end loop;
+            Ignore_IRQ := CuBit.Device_Interrupts.Poll (IRQ_Receiver);
+            Pointers.Service (Source, Startup.Ready);
+            Drain (Progress);
+            if not Progress then
+               if Wait_For_Activity_Until (Deadline) = Unavailable then
+                  Ignore := CuBit.Waits.Sleep_For (1);
+               end if;
             end if;
-         end if;
-      end;
-   end loop;
+         end;
+      end loop;
+   end;
 end main;

@@ -1,12 +1,10 @@
-with Compositor_Requests;
 with Desktop_GPU_Wake_Hook;
 with Desktop_Logs;
 package body Desktop_GPU_Wake is
    package Hook renames Desktop_GPU_Wake_Hook;
-   package CR renames Compositor_Requests;
    use Interfaces;
 
-   Armed_Token : Unsigned_64 := 0;
+   Armed : Boolean := False;
    Waitboost_On : Boolean := True;
    Policy_Pending : Boolean := False;
    --  Without GPU work of Desktop's own (CPU composition), the policy is
@@ -73,7 +71,7 @@ package body Desktop_GPU_Wake is
    procedure Prepare_Wait
      (Rendering : Boolean; Sequence : in out Unsigned_64; Now_Ms : Unsigned_64; Mode : out Wait_Mode)
    is
-      Token : Unsigned_64;
+      pragma Unreferenced (Sequence);
    begin
       Report (Now_Ms);
       Mode := Timer;
@@ -97,14 +95,18 @@ package body Desktop_GPU_Wake is
          Looked_Again := False;
          return;
       end if;
-      if Armed_Token /= 0 then
-         Mode := Event;
-         return;
+      if Armed then
+         if Hook.Collect then
+            Armed := False;
+            Period.Woken := Period.Woken + 1;
+         else
+            Mode := Event;
+            return;
+         end if;
       end if;
-      CR.Allocate (Sequence, Token);
-      case Hook.Arm (Token) is
+      case Hook.Arm is
          when Hook.Armed =>
-            Armed_Token := Token;
+            Armed := True;
             Period.Armed := Period.Armed + 1;
             Looked_Again := False;
             Mode := Event;
@@ -124,13 +126,15 @@ package body Desktop_GPU_Wake is
    procedure Woke (Mode : Wait_Mode; Slept_At_Ms, Now_Ms : Unsigned_64) is
       Slept : constant Unsigned_64 := (if Now_Ms >= Slept_At_Ms then Now_Ms - Slept_At_Ms else 0);
    begin
+      if Armed and then Hook.Collect then
+         Armed := False;
+         Period.Woken := Period.Woken + 1;
+      end if;
       case Mode is
          when Event =>
             Period.Event_Sleeps := Period.Event_Sleeps + 1;
             Period.Event_Sleep_Max_Ms := Unsigned_64'Max (Period.Event_Sleep_Max_Ms, Slept);
-            --  Ended by the fallback with the wake still armed: the GPU
-            --  stage outlasted it (an answer ends the sleep early).
-            if Slept >= Event_Fallback_Ms and then Armed_Token /= 0 then
+            if Slept >= Event_Fallback_Ms and then Armed then
                Period.Event_Capped := Period.Event_Capped + 1;
             end if;
          when Timer =>
@@ -138,6 +142,7 @@ package body Desktop_GPU_Wake is
             Period.Timer_Sleep_Max_Ms := Unsigned_64'Max (Period.Timer_Sleep_Max_Ms, Slept);
          when Look_Again => null;
       end case;
+      Report (Now_Ms);
    end Woke;
 
    procedure Set_Waitboost (On : Boolean) is
@@ -161,20 +166,4 @@ package body Desktop_GPU_Wake is
       Disabled := True;
       Policy_Pending := False;
    end Disable;
-
-   function Matches (Token : Unsigned_64) return Boolean is
-     (Token /= 0 and then Token = Armed_Token);
-
-   procedure Collect (C : CuBit.Messages.CompletionEntry; Now_Ms : Unsigned_64) is
-   begin
-      if not Matches (C.token) then
-         return;
-      end if;
-      --  Answered (reached, failed or ended): the loop looks at its fences.
-      if Hook.Collect (C) then
-         Period.Woken := Period.Woken + 1;
-      end if;
-      Armed_Token := 0;
-      Report (Now_Ms);
-   end Collect;
 end Desktop_GPU_Wake;

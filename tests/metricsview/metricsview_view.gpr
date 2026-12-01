@@ -11,7 +11,7 @@ project Metricsview_View is
    Mode : Build_Mode := external ("VIEW_MODE", "checked");
    for Languages use ("Ada");
    for Source_Dirs use ("view", "build/source", "../../userspace/apps/metricsview",
-                        "../../userspace/lib/charts", "../../userspace/lib/ui", "../../userspace/lib/theme",
+                        "../../userspace/lib/charts", "../../userspace/lib/ui", "../../userspace/lib/input", "../../userspace/lib/theme",
                         "../../userspace/lib/compositor", "../../userspace/lib/display", "../../userspace/ccl/src");
    --  The native entry point and the store's feed are not hosted.
    for Excluded_Source_Files use ("main.adb", "dash_query_feeds.ads", "dash_query_feeds.adb");

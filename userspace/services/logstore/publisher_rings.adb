@@ -204,13 +204,15 @@ package body Publisher_Rings is
          return;
       end if;
       declare
-         R : Ring renames Ring_At (Item, Chosen).all;
+         R     : Ring renames Ring_At (Item, Chosen).all;
+         Fresh : Channels.Channel;
       begin
-         if R.Link.Active then
-            Finish (R, Store, Budgets, Minimum, Now_Ms);
-         end if;
-         Channels.Accept_Open (From, Request, Unsigned_64 (Chosen), R.Link, Reply);
-         if R.Link.Active then
+         Channels.Accept_Open (From, Request, Unsigned_64 (Chosen), Fresh, Reply);
+         if Fresh.Active then
+            if R.Link.Active then
+               Finish (R, Store, Budgets, Minimum, Now_Ms);
+            end if;
+            R.Link := Fresh;
             R.Owner := From;
             R.Authority := Authority;
             R.Shed_Seen := Channels.Shed_Count (R.Link);
@@ -257,6 +259,9 @@ package body Publisher_Rings is
          for R of Item.Chunks (C).all loop
             if R.Link.Active then
                Drain_One (R, Store, Budgets, Minimum, Now_Ms, Pending);
+               if R.Link.Active and then Channels.Peer_Gone (R.Link) then
+                  Finish (R, Store, Budgets, Minimum, Now_Ms);
+               end if;
             end if;
          end loop;
       end loop;

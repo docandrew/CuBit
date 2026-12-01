@@ -5,6 +5,7 @@ with Fs_Server.Access_Control; use Fs_Server.Access_Control;
 with Fs_Server.Handles; use Fs_Server.Handles;
 with Fs_Server.Replies; use Fs_Server.Replies;
 with Fs_Server.Storage; use Fs_Server.Storage;
+with Fs_Volumes;
 
 package body Fs_Server.Directory_Requests is
 
@@ -39,9 +40,7 @@ package body Fs_Server.Directory_Requests is
       end if;
 
       if pathLen > 0 then
-         acquireClientMemory
-           (sender, msg.words (0), msg.words (2), pathLen,
-            CuBit.Memory_Grants.Read_Access, grantAddr, grantOk);
+         acquireClientMemory (sender, pathLen, False, grantAddr, grantOk);
          if not grantOk then
             sendReply (sender, REPLY_ACCESS_DENIED, 0);
             return;
@@ -52,7 +51,7 @@ package body Fs_Server.Directory_Requests is
          begin
             pathBuffer (1 .. Natural (pathLen)) := grantedPath;
          end;
-         returnClientMemory (msg.words (0), msg.words (2), returned);
+         returnClientMemory (returned);
          if not returned then
             sendReply (sender, REPLY_ERR, 0);
             return;
@@ -109,7 +108,7 @@ package body Fs_Server.Directory_Requests is
                end if;
             end;
             filesystemKind := EXT2_FILESYSTEM;
-            Ext2.resolvePath
+            Fs_Volumes.resolvePath
               (Contexts (selectedVolume).Fs, path (relStart .. path'Last),
                inodeNum, pathStatus);
          elsif selection in Unknown_Volume | Invalid_Path then
@@ -129,7 +128,7 @@ package body Fs_Server.Directory_Requests is
       if filesystemKind /= CPIO_ARCHIVE then
          case filesystemKind is
             when EXT2_FILESYSTEM =>
-               Ext2.readInode (Contexts (selectedVolume).Fs, inodeNum, dirIno, inodeStatus);
+               Fs_Volumes.readInode (Contexts (selectedVolume).Fs, inodeNum, dirIno, inodeStatus);
             when CPIO_ARCHIVE | ISO_FILESYSTEM => null;
          end case;
          if inodeStatus /= Ext2.Read_Complete then
@@ -197,13 +196,13 @@ package body Fs_Server.Directory_Requests is
       identity : Unsigned_64;
       lookupReply : Unsigned_32 := REPLY_ERR;
 
-      procedure Lookup (fs : Ext2.Filesystem) is
+      procedure Lookup (fs : Fs_Volumes.Store) is
          parentInode : Ext2.Inode;
          readStatus : Ext2.Read_Status;
          lookupStatus : Ext2.Directory_Lookup_Status;
       begin
          --  Refresh metadata: directory contents may have grown since open.
-         Ext2.readInode (fs, files (parent).inodeNum, parentInode, readStatus);
+         Fs_Volumes.readInode (fs, files (parent).inodeNum, parentInode, readStatus);
          if readStatus /= Ext2.Read_Complete then
             lookupReply := Labels.Read_Label (readStatus);
             return;
@@ -211,11 +210,11 @@ package body Fs_Server.Directory_Requests is
             lookupReply := REPLY_WRONG_OBJECT_TYPE;
             return;
          end if;
-         Ext2.lookupInDir
+         Fs_Volumes.lookupInDir
            (fs, parentInode, nameBuffer (1 .. Natural (nameLength)),
             inodeNum, lookupStatus);
          if lookupStatus = Ext2.Lookup_Found then
-            Ext2.readInode (fs, inodeNum, ino, readStatus);
+            Fs_Volumes.readInode (fs, inodeNum, ino, readStatus);
             lookupReply := Labels.Read_Label (readStatus);
             if readStatus /= Ext2.Read_Complete then
                inodeNum := 0;
@@ -238,9 +237,7 @@ package body Fs_Server.Directory_Requests is
          return;
       end if;
 
-      acquireClientMemory
-        (sender, msg.words (2), msg.words (3), nameLength,
-         CuBit.Memory_Grants.Read_Access, address, ok);
+      acquireClientMemory (sender, nameLength, False, address, ok);
       if not ok then
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
@@ -251,7 +248,7 @@ package body Fs_Server.Directory_Requests is
       begin
          nameBuffer (name'Range) := name;
       end;
-      returnClientMemory (msg.words (2), msg.words (3), ok);
+      returnClientMemory (ok);
       if not ok then
          sendReply (sender, REPLY_ERR, 0);
          return;
@@ -314,7 +311,7 @@ package body Fs_Server.Directory_Requests is
       end if;
       case files (handle).filesystemKind is
          when EXT2_FILESYSTEM =>
-            Ext2.readInode (Contexts (files (handle).volume).Fs, files (handle).inodeNum, candidate, status);
+            Fs_Volumes.readInode (Contexts (files (handle).volume).Fs, files (handle).inodeNum, candidate, status);
          when CPIO_ARCHIVE | ISO_FILESYSTEM => null;
       end case;
       if status /= Ext2.Read_Complete then
@@ -450,7 +447,7 @@ package body Fs_Server.Directory_Requests is
       else
          case files (handle).filesystemKind is
             when EXT2_FILESYSTEM =>
-               Ext2.readDirectoryPage
+               Fs_Volumes.readDirectoryPage
                  (Contexts (files (handle).volume).Fs, extras (handle).directoryInode,
                   files (handle).offset, records, count, nextCursor, readStatus);
             when CPIO_ARCHIVE | ISO_FILESYSTEM => null;
@@ -472,7 +469,7 @@ package body Fs_Server.Directory_Requests is
                         inodeStatus : Ext2.Read_Status;
                         described : Entry_Inspection;
                      begin
-                        Ext2.readInode
+                        Fs_Volumes.readInode
                           (Contexts (files (handle).volume).Fs, item.inode, ino, inodeStatus);
                         if inodeStatus = Ext2.Read_Complete then
                            described := inspectionOf (ino, files (handle).volume, item.inode);
@@ -524,14 +521,13 @@ package body Fs_Server.Directory_Requests is
          return;
       end if;
       acquireClientMemory
-        (sender, msg.words (1), msg.words (3), Unsigned_64 (DIRECTORY_PAGE_BYTES),
-         CuBit.Memory_Grants.Write_Access, grantAddr, grantOk);
+        (sender, Unsigned_64 (DIRECTORY_PAGE_BYTES), True, grantAddr, grantOk);
       if not grantOk then
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
       end if;
       readDirectoryInto (handle, grantAddr, True, label, listed, ended);
-      returnClientMemory (msg.words (1), msg.words (3), returned);
+      returnClientMemory (returned);
       if not returned then
          sendReply (sender, REPLY_ERR, 0);
          return;
