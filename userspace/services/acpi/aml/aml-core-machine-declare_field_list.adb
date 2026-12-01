@@ -73,6 +73,8 @@ is
               C    => Packed_Flags (Current, Form),
               N1   => First,
               N2   => Second,
+              G1   => (if First = No_Node then 0 else Names.Generation_Of (D.Space, First)),
+              G2   => (if Second = No_Node then 0 else Names.Generation_Of (D.Space, Second)),
               Held => Integer_Value (Bank),
               others => <>));
         Item := (Kind => Field_Unit_Kind, Object => Object, others => <>);

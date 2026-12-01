@@ -47,7 +47,12 @@ procedure Run_AML is
 
     --  Opcode budget for module-level code and for MN00 (ASLTS's biggest
     --  collections run hundreds of millions of steps).
-    Fuel : constant Natural := 2_000_000_000;
+    --  Steps an evaluation runs a turn before the runner gives it another;
+    --  a runaway While ends by its deadline (Loop_Timeout), not by this.
+    Fuel : constant Natural := 1_000_000;
+
+    --  asltsrun runs acpiexec with -to 60: a While times out after 60 s.
+    Loop_Timeout : constant := 60;
 
     Record_Length_Limit : constant := 4_096;
 
@@ -212,9 +217,11 @@ begin
             use type AML.Exceptions.Exception_Kind;
             use type AML.Value_Kind;
 
-            type Machine_Access is access Machines.Machine;
+            type Data_Access is access Machines.Data_State;
+            type Context_Access is access Machines.Execution;
 
-            M      : constant Machine_Access := new Machines.Machine;
+            D      : constant Data_Access := new Machines.Data_State;
+            C      : constant Context_Access := new Machines.Execution;
             Table  : Machines.Text.Byte_String (1 .. Length);
             Raw    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (Length));
             Last   : Ada.Streams.Stream_Element_Offset;
@@ -249,10 +256,10 @@ begin
             --  The status, and for Unsupported the opcode the machine refused.
             function Reason (Item : Machines.Status) return String is
                  (AML.Exceptions.Name (Item)
-                 & (if Item = AML.Exceptions.Not_Implemented then " opcode" & Natural'Image (M.Fault) else ""));
+                 & (if Item = AML.Exceptions.Not_Implemented then " opcode" & Natural'Image (C.Fault) else ""));
 
-            --  While a Sleep, Stall or Wait has the machine blocked, waits for
-            --  its wake time and resumes it. Like acpiexec's AcpiOsStall
+            --  Gives the evaluation turns until it ends. While a Sleep, Stall,
+            --  Wait or Acquire has it blocked, waits for its wake time first. Like acpiexec's AcpiOsStall
             --  (usleep), this host sleeps for a Stall too rather than spin,
             --  and ASLTS's Stall timings assume that overshoot. With one
             --  evaluation at a time nothing else can signal an Event, so a
@@ -260,18 +267,20 @@ begin
             procedure Finish (Item : in out Core.Value; Result : in out Machines.Status) is
                 Wake : AML.Word;
             begin
-                while Result = AML.Exceptions.Ok and then Machines.Blocked (M.all) loop
-                    Wake := Machines.Wake_Time (M.all);
+                while Result = AML.Exceptions.Ok and then not Machines.Idle (C.all) loop
+                    if Machines.Blocked (C.all) then
+                        Wake := Machines.Wake_Time (C.all);
 
-                    if Wake = AML.Word'Last then
-                        Result := AML.Exceptions.Time;
-                        exit;
+                        if Wake = AML.Word'Last then
+                            Result := AML.Exceptions.Time;
+                            exit;
+                        end if;
+
+                        delay until Started + Ada.Real_Time.To_Time_Span (Duration (Wake) / Ticks_Per_Second);
                     end if;
 
-                    delay until Started + Ada.Real_Time.To_Time_Span (Duration (Wake) / Ticks_Per_Second);
-
-                    Machines.Release (M.all, Item);
-                    Machines.Resume (M.all, Fuel, Item, Result);
+                    Machines.Release (D.all, Item);
+                    Machines.Resume (D.all, C.all, Fuel, Item, Result);
                 end loop;
             end Finish;
 
@@ -280,9 +289,9 @@ begin
                 Module_Result : Core.Value := Core.Uninitialized_Value;
                 Rebased       : constant Machines.Text.Byte_String (1 .. Bytes'Length) := Bytes;
             begin
-                Machines.Load_Table (M.all, Rebased, Fuel, Result);
+                Machines.Load_Table (D.all, C.all, Rebased, Fuel, Result);
                 Finish (Module_Result, Result);
-                Machines.Release (M.all, Module_Result);
+                Machines.Release (D.all, Module_Result);
             end Load;
 
             function Bytes_Of (Table : Acpiexec_Tables.Table_Bytes) return Machines.Text.Byte_String is
@@ -297,7 +306,7 @@ begin
 
             --  An integer-valued name, or 0 if absent.
             function Integer_Of (Name : String) return AML.Word is
-                Found  : constant Core.Node_Index := Machines.Find (M.all, Path (Name));
+                Found  : constant Core.Node_Index := Machines.Find (D.all, Path (Name));
                 Held   : Core.Value;
                 Result : Machines.Status;
                 Number : AML.Word := 0;
@@ -306,20 +315,20 @@ begin
                     return 0;
                 end if;
 
-                Machines.Evaluate (M.all, Found, None, 0, Fuel, Held, Result);
+                Machines.Evaluate (D.all, C.all, Found, None, 0, Fuel, Held, Result);
                 Finish (Held, Result);
 
                 if Result = AML.Exceptions.Ok and then Held.Kind = AML.Integer_Kind then
                     Number := Held.Number;
                 end if;
 
-                Machines.Release (M.all, Held);
+                Machines.Release (D.all, Held);
                 return Number;
             end Integer_Of;
 
             procedure Read_Records is
                 Stored  : constant AML.Word := Integer_Of ("RMRC");
-                Found   : constant Core.Node_Index := Machines.Find (M.all, Path ("RP0P"));
+                Found   : constant Core.Node_Index := Machines.Find (D.all, Path ("RP0P"));
                 Package_Value : Core.Value;
                 Result  : Machines.Status;
                 Element : Core.Value;
@@ -329,20 +338,20 @@ begin
                     return;
                 end if;
 
-                Machines.Evaluate (M.all, Found, None, 0, Fuel, Package_Value, Result);
+                Machines.Evaluate (D.all, C.all, Found, None, 0, Fuel, Package_Value, Result);
                 Finish (Package_Value, Result);
 
                 if Result /= AML.Exceptions.Ok or else Package_Value.Kind /= AML.Package_Kind then
-                    Machines.Release (M.all, Package_Value);
+                    Machines.Release (D.all, Package_Value);
                     return;
                 end if;
 
                 for I in 0 .. Natural (AML.Word'Min (Stored, 65_536)) - 1 loop
-                    exit when I >= Machines.Pool.Element_Count (M.Data.Objects, Package_Value.Object);
-                    Element := Machines.Pool.Element_At (M.Data.Objects, Package_Value.Object, I);
+                    exit when I >= Machines.Pool.Element_Count (D.Objects, Package_Value.Object);
+                    Element := Machines.Pool.Element_At (D.Objects, Package_Value.Object, I);
 
                     if Element.Kind = AML.String_Kind and then Element.Object /= Core.No_Object then
-                        Length := Natural'Min (Machines.Pool.Byte_Length (M.Data.Objects, Element.Object),
+                        Length := Natural'Min (Machines.Pool.Byte_Length (D.Objects, Element.Object),
                                                Record_Length_Limit);
 
                         declare
@@ -351,7 +360,7 @@ begin
                             for J in 0 .. Length - 1 loop
                                 Text (J + 1) := Character'Val
                                     (Machines.Pool.Byte_At
-                                        (M.Data.Objects.Bytes.Data, M.Data.Objects.Records (Element.Object).Bytes, J));
+                                        (D.Objects.Bytes.Data, D.Objects.Records (Element.Object).Bytes, J));
                             end loop;
 
                             Ada.Text_IO.Put_Line ("ASLTS_RECORD " & Escape (Text));
@@ -368,7 +377,7 @@ begin
                     end if;
                 end loop;
 
-                Machines.Release (M.all, Package_Value);
+                Machines.Release (D.all, Package_Value);
             end Read_Records;
 
         begin
@@ -379,7 +388,8 @@ begin
                 Table (I) := AML.Byte (Raw (Ada.Streams.Stream_Element_Offset (I)));
             end loop;
 
-            Machines.Initialize (M.all, Status);
+            Machines.Initialize (D.all, C.all, Status);
+            Machines.Set_Loop_Timeout (D.all, Loop_Timeout);
 
             if Status /= AML.Exceptions.Ok then
                 Emit ("BLOCKED", "harness", "machine capacities too small: " & Reason (Status));
@@ -387,7 +397,7 @@ begin
             end if;
 
             if Error_Method then
-                Machines.Enable_Error_Method (M.all);
+                Machines.Enable_Error_Method (D.all);
             end if;
 
             --  Every table in the file, one after another, as acpiexec loads
@@ -455,11 +465,11 @@ begin
 
             --  And OEM1 and OEMX, installed for LoadTable to find, not loaded.
             if Test_Tables and then Status = AML.Exceptions.Ok then
-                Machines.Install_Table (M.all, Bytes_Of (Acpiexec_Tables.Oem1), Status);
+                Machines.Install_Table (D.all, Bytes_Of (Acpiexec_Tables.Oem1), Status);
             end if;
 
             if Test_Tables and then Status = AML.Exceptions.Ok then
-                Machines.Install_Table (M.all, Bytes_Of (Acpiexec_Tables.Oemx), Status);
+                Machines.Install_Table (D.all, Bytes_Of (Acpiexec_Tables.Oemx), Status);
             end if;
 
             if Status /= AML.Exceptions.Ok then
@@ -467,14 +477,14 @@ begin
                 return;
             end if;
 
-            Node := Machines.Find (M.all, Path ("MN00"));
+            Node := Machines.Find (D.all, Path ("MN00"));
 
             if Node = Core.No_Node then
                 Emit ("BLOCKED", "entry", "payload has no MN00 entry");
                 return;
             end if;
 
-            Machines.Evaluate (M.all, Node, None, 0, Fuel, Item, Status);
+            Machines.Evaluate (D.all, C.all, Node, None, 0, Fuel, Item, Status);
             Finish (Item, Status);
             Read_Records;
 
@@ -495,7 +505,7 @@ begin
                 end if;
             end;
 
-            Machines.Release (M.all, Item);
+            Machines.Release (D.all, Item);
         end;
     end;
 

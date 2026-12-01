@@ -1,0 +1,187 @@
+# acpi.svc on the new AML core (design draft 1, 2026-11-30)
+
+User decisions (2026-11-30): leaf server (clients pull after a Wake; no
+calls from acpi.svc to devmgr/power/procmgr); EC accesses yield the AML
+context while the EC is busy; the Inspect role reads the namespace and
+evaluates a policy-listed set of side-effect-free methods.
+Concurrency (user, 2026-11-30): one thread; executions interleave only at
+blocking points (Sleep, Wait, Acquire of a held Mutex, a busy Serialized
+method, an EC transaction), as ACPICA's interpreter lock does; never by time
+slice. A Running execution whose turn ended is resumed before any other
+(scheduler rule, proved). Name-creating NotSerialized methods are
+auto-serialized at load (ACPICA AcpiDsAutoSerializeMethod); node references
+carry generations so a reference to a returned method's node never names a
+reused one.
+
+Goal (user, 2026-11-29/30): the userspace ACPI service, rewritten as needed, at
+least as correct as ACPICA (ASLTS parity or better), 100% SPARK AoRTE (no
+`pragma Assume`, no `SPARK_Mode => Off` except direct hardware access through
+Import/Address), and at least as fast as ACPICA, natively. Services reach it
+only through the standard library, on IPC revision 2 (rendezvous endpoints,
+badged notifications, memory objects; PLAN-V2, CUTOVER.md).
+
+## 1. What is wrong with the current service
+
+- **The facade is built on the old interpreter's types.** `ACPI_Service_Core`
+  (86 operations) exposes `Node_Descriptor` (147 files), `Access_Status`
+  (122), `Namespace.Node_ID` (80), `AML_Execute.Execution_Status` (73),
+  `AML_Identity` (50), retained-result handles, storage capacities and
+  import phases. Most of the consumer code (about 60k lines across native/,
+  backend/, ec/, power/, hid-i2c/, passive/, resource-consumer/,
+  field-client/) exists to manage that interpreter's lifetimes: freshness
+  checks on descriptors (`Current_Node` 135 sites, `Current_Binding` 19),
+  retained roots, context keys, admission phases. The new core's nodes are
+  stable until their table is unloaded, and a result is an owned `Value`,
+  so almost none of that is needed.
+- **Evaluation is synchronous and can stall the service.** EC field access
+  polls the EC in line (`ec/acpi_local_ec_field_provider.adb`); a client read
+  waits behind GPE and query work; Sleep and Stall block the only thread.
+- **The IPC graph points up.** acpi.svc calls devmgr (GPIO bootstrap
+  admission, consumer-initialization report, HID offers, host bridges):
+  against [[ipc-dag]]. About a dozen bespoke runtime exchanges carry what is
+  one service's protocol.
+- **Proof stops at the facade.** Runtime checks are on (`checks =>
+  Checks.Enabled`), and the generic layers crash GNATprove.
+
+## 2. Shape
+
+```
+             devmgr   procmgr   power.svc   CCL/agents (inspection)
+                \        |        /            /
+                 Call (badged send capabilities; replies may be saved)
+                                 |
+   +------------------------- acpi.svc ---------------------------------+
+   | Service loop (one thread): ReplyRecv + bound notification          |
+   |   (SCI line, EC, timer).  Requests -> Work; Work -> Machine turns.  |
+   |                                                                    |
+   | Machine: AML.Core.Machine, one instance, N execution contexts      |
+   |   (client evaluations, GPE _Lxx/_Exx, EC _Qxx, init walk).         |
+   |   Blocked contexts (Sleep, Wait, Acquire, EC wait) yield.           |
+   |                                                                    |
+   | Platform: region dispatch by space (SystemMemory, SystemIO,         |
+   |   PCI_Config, EmbeddedControl, CMOS, table data); fixed hardware   |
+   |   (PM1/GPE blocks, SCI, Global Lock in FACS, PM timer, sleep entry)|
+   |                                                                    |
+   | Devices: built once after _INI: path, _HID/_CID/_UID/_ADR/_STA,    |
+   |   _CRS decoded (resource-data), _DEP; refreshed on Notify/Bus Check |
+   | Power: AC/battery/lid/buttons/sleep objects (power/ decoders kept)  |
+   +--------------------------------------------------------------------+
+                 Wake (badged notification) to subscribers
+```
+
+acpi.svc becomes a **leaf server**: everything it needs from above (I/O
+windows, firmware data, ECAM, the SCI line, platform-pool memory) arrives in
+its bootstrap meeting; afterwards it only answers calls and wakes
+subscribers. It never calls another service, so the graph stays a DAG.
+
+## 3. The protocol (one runtime package, `CuBit.ACPI`)
+
+Replaces the query client, field client and the ACPI-to-devmgr/power
+exchanges (`hid_offer_exchange`, `gpio_bootstrap_exchange`,
+`consumer_initialization_exchange`, `host_bridge_windows` publication,
+`power_event_exchange`'s ACPI half). The launch-time hardware handoffs
+(`acpi_window_exchange`, `acpi_fixed_windows`, `acpi_sci_route`,
+`firmware_data_exchange`) stay as the bootstrap meeting's contents.
+
+- **Authority is the badge.** Each client holds a send capability minted from
+  acpi.svc's receive right, with a badge naming its role, granted by the
+  manifest: `Devices` (devmgr: enumerate, resources, _STA, _DSM for drivers
+  it binds, GPIO/HID facts), `Power` (power.svc: battery, AC, lid, buttons,
+  Prepare_To_Sleep, Enter_Sleep_State), `Inspect` (CCL/agents: read-only
+  namespace walk, evaluate methods marked side-effect-free by policy),
+  `Platform` (procmgr: S5/reboot). A request outside its badge's role is
+  refused, typed.
+- **Calls.** Requests are synchronous `Call`s with words: a node id + generation
+  or a path, an operation, up to 7 typed arguments. Small results come back in
+  the reply words; larger ones (`_CRS`, `_BIX`, device lists, packages) are
+  written into a memory object the client lends with the call
+  (`Memory_Loans.Call_Lending`), length and type in the reply. acpi.svc never
+  maps client memory except for the duration of the call that lent it.
+- **Slow evaluations don't hold the loop.** A request whose AML blocks
+  (Sleep, EC transaction, Acquire with timeout) saves its reply; the loop
+  serves other clients and events and answers when the context finishes.
+  Each client has at most K outstanding requests (a manifest bound); the
+  client's deadline covers the whole call.
+- **Events.** A client subscribes with a `Waker` (its badge bit says
+  "acpi") and a mask (Notify on devices it names, power-button, lid, AC,
+  battery, device-check). acpi.svc queues records per subscriber in a
+  bounded ring it owns and Wakes; the client fetches with a `Call`
+  (`Take_Events`). Nothing is lost silently: a full ring coalesces by
+  (device, value) and counts what it merged; the count is in the next fetch.
+- **Devices.** `Enumerate (from, max)` returns device records (node id,
+  path, HID/CID/UID/ADR, STA, flags) in the lent buffer; `Resources (node)`
+  returns the decoded `_CRS`; device-check/bus-check Notify refreshes them
+  and raises an event. devmgr pulls; acpi.svc never pushes.
+
+## 4. Inside
+
+- **Machine.** One `AML.Core.Machine` instance, capacities fixed at launch
+  from the manifest. Execution contexts (synchronization plan step 2): each
+  is a control state (pending/blocks/frames/position) over the shared data.
+  Scheduling: event contexts before client contexts, then round robin; a
+  turn is bounded by fuel, so a client's long method can't starve GPEs.
+- **Regions.** `Read_Region`/`Write_Region` dispatch by space to the
+  platform providers (kept from backend/, restyled): named registers and
+  NVS, ports from the launch grant, ECAM, CMOS, table data. **EC** becomes a
+  state machine: an EC access that must wait yields the context (Blocked on
+  the EC), and the EC's GPE wakes it, instead of polling in line. This needs
+  a core change: region access that may return "pending" and is retried on
+  resume (the core already retries Sleep/Wait the same way).
+- **Global Lock.** `\_GL` is a mutex in the core plus the FACS lock through
+  the platform (pending bit, GBL_RLS), contexts block on it like any mutex.
+- **Notify.** The core queues (node, value) in order (bounded; a full queue
+  blocks the notifying context rather than dropping); the service routes them
+  to subscribers and to its own device/power models.
+- **Startup.** Load DSDT + SSDTs (from firmware data), `_REG` for the spaces
+  provided, `\_INI`, `\_SB._INI`, `_STA`/`_INI` walk (ACPICA order), build
+  the device table, arm SCI, then serve. Each step is a context, so a stuck
+  `_INI` times out (AE_AML_LOOP_TIMEOUT, Stall bounds) instead of hanging
+  the boot.
+
+## 5. What is kept, what goes
+
+- **Kept, restyled as touched:** `Firmware_Tables.*` (MADT, DMAR, SRAT, MCFG,
+  SLIT, FADT), `acpi_fadt*`, PCI ECAM/config readers, CMOS, `resource-data/`
+  decoders, the EC command engine (as a state machine), power decoders
+  (`_BST`/`_BIX`/`_BIF`/`_PSR`/`_LID`/sleep objects), HID-I2C `_DSM` and GPIO
+  identification logic, backend hardware windows and sleep entry.
+- **Deleted:** `acpi_service_core*`, `lib/aml_*` (old interpreter, about 37k
+  lines), the old field provider stack (field-client/, the pooled-field
+  bindings), `passive/`, the query client, the retained-result/descriptor
+  machinery in every consumer, the ACPI exchanges listed in section 3, and
+  the tests that exist only for those (`tests/acpi-*` that instantiate the
+  facade; each regression they hold is re-expressed against the new service
+  first if it still applies).
+
+## 6. Verification
+
+- Hosted: the whole service (machine + platform providers mocked + protocol
+  codec + loop logic) runs on Linux against recorded tables: ASLTS corpus,
+  QEMU/NUC/laptop DSDTs (private ones stay private), a hosted scheduler for
+  the mt collection.
+- Proof: every unit SPARK level 2, AoRTE, 0 unproved; native build with
+  checks off once the reached units are proved. Hardware access only in the
+  platform's Import/Address leaf units.
+- Native: startup-health, acpi-one-service, acpi-hardware, acpi-sci,
+  acpi-shutdown, acpi-firmware-data, acpi-pci-config (rewritten against the
+  new protocol where they speak it), on Chungus with KVM; laptop and NUC
+  boots.
+- Performance: native table load + `_INI` walk, `_BST` poll round trip,
+  GPE-to-handler latency, EC field read, against Linux's in-kernel ACPICA on
+  the same machine (dmesg timings, `/sys` reads) and acpiexec hosted.
+
+## 7. Order
+
+1. Core: execution contexts; Notify queue; blocking mutex/event across
+   contexts; Global Lock; loop timeout; region access that can be pending.
+   (Hosted, proved, ASLTS + mt.)
+2. Service core, hosted: machine + region dispatch + startup walk + device
+   table + power models + event routing + protocol codec, against mocked
+   platform. Regression fixtures from today's tests/acpi-* re-expressed.
+3. `CuBit.ACPI` client library and the native loop, on the post-cutover
+   runtime (Handles.IPC ReplyRecv/Save_Reply, Notifications, Memory_Loans),
+   after ipc-cutover lands.
+4. Consumers move (devmgr, procmgr, power.svc, desktop/CCL), the old service
+   and its exchanges are deleted in the same series; native gates; checks
+   off.
+5. Benchmarks native vs. Linux ACPICA; AoRTE sweep closed.

@@ -148,10 +148,25 @@ package AML.Core.Machine with SPARK_Mode is
         Kind       : Block_Kind := Body_Block;
         Extent     : Code_Span  := Empty_Span;
         Loop_Start : Code_Cursor := 1;    --  While: the While opcode
+        Deadline   : Word       := 0;     --  While: when the loop times out
         Scope      : Node_Id    := Names.Root;
     end record;
 
     type Block_Stack is array (Block_Index range 1 .. Block_Depth) of Block;
+
+    --  A While's block ends with each pass and is pushed again when its
+    --  predicate is tested again; its deadline, set when the loop began,
+    --  waits here in between, at the block's depth: the loop's opcode, the
+    --  call it runs in (owner tags are never reused), and the deadline.
+    --  Nothing else pushes a While at that depth in between: a method its
+    --  predicate calls has its body block there.
+    type Loop_Mark is record
+        Start    : Code_Cursor     := 1;
+        Owner    : Names.Owner_Tag := Names.No_Owner;
+        Deadline : Word            := 0;
+    end record;
+
+    type Loop_Mark_Stack is array (Block_Index range 1 .. Block_Depth) of Loop_Mark;
 
     --  What a frame's statements change: its Args and Locals, and the chain
     --  of nodes the call created. Kept apart from the frames themselves,
@@ -180,6 +195,15 @@ package AML.Core.Machine with SPARK_Mode is
     type Frame_Stack is array (Frame_Index) of Frame;
     type Slot_Stack  is array (Frame_Index) of Frame_Slots;
 
+    --  The Timer counts 100 ns ticks (ACPI 6.5, 19.6.141).
+    Ticks_Per_Second : constant := 10_000_000;
+
+    --  ACPICA's default While timeout (ACPI_MAX_LOOP_TIMEOUT); acpiexec's
+    --  -to sets it, up to 16 bits of seconds.
+    Default_Loop_Seconds : constant := 30;
+
+    subtype Loop_Seconds is Word range 1 .. 16#FFFF#;
+
     --  The machine's data: objects, names, loaded code, and the settings
     --  every value operation needs. Value, field and store operations take
     --  only this part, so they cannot disturb execution state, and callers
@@ -191,18 +215,31 @@ package AML.Core.Machine with SPARK_Mode is
         Width      : Integer_Width := Bits_64;
         Tables     : Object_Index := No_Object;   --  newest loaded table's handle
         Predefined : Node_Index   := No_Node;     --  the predefined root objects' owner chain
+        Next_Owner : Names.Owner_Tag := 1;        --  the next table's or call's owner tag
+        Loop_Ticks : Word := Default_Loop_Seconds * Ticks_Per_Second;   --  a While's longest run
+        Handle_Errors : Boolean := False;         --  route exceptions through \_ERR (hosted tests)
     end record;
+
+    --  How long a While may run before it fails with AE_AML_LOOP_TIMEOUT
+    --  (ACPICA's AcpiGbl_MaxLoopIterations, in seconds).
+    procedure Set_Loop_Timeout (D : in out Data_State; Seconds : Loop_Seconds);
 
     function Data_Valid (D : Data_State) return Boolean is
         (Pool.Valid (D.Objects));
 
-    --  Running: no wait under way. Waiting: blocked (Blocked). Due: the
-    --  wait is over and the waiting operator runs next.
+    --  Running: no wait under way (an execution whose turn ended before it
+    --  finished is Running too: Resume goes on). Waiting: blocked (Blocked).
+    --  Due: the wait is over and the waiting operator runs next.
     type Wait_State is (Running, Waiting, Due);
 
-    type Machine is record
-        Data        : Data_State;
-        Next_Owner  : Names.Owner_Tag := 1;
+    --  One execution context: an evaluation's control state over the
+    --  shared data. Several contexts can be under way at once (a client's
+    --  evaluation, a GPE handler, an EC query), each blocked or running;
+    --  the service picks which one runs next.
+    type Execution is record
+        --  Which execution this is: what owns the locks it takes. Distinct
+        --  for every execution over the same data.
+        Id          : Execution_Id    := Execution_Id'First;
 
         --  Execution state; empty between evaluations.
         Pending     : Pending_Stack;
@@ -210,6 +247,7 @@ package AML.Core.Machine with SPARK_Mode is
         Pending_Top : Pending_Index   := 0;
         Blocks      : Block_Stack;
         Block_Top   : Block_Index     := 0;
+        Loop_Marks  : Loop_Mark_Stack;
         Frames      : Frame_Stack;
         Slots       : Slot_Stack;
         Frame_Top   : Frame_Index     := 0;
@@ -217,7 +255,6 @@ package AML.Core.Machine with SPARK_Mode is
         Span        : Code_Span       := Empty_Span;
         Final       : Value           := Uninitialized_Value;   --  an evaluation's result
         Fault       : AML.Opcodes.Opcode := 0;      --  the opcode behind the last Unsupported
-        Handle_Errors : Boolean := False;           --  route exceptions through \_ERR (hosted tests)
         Handling      : Boolean := False;           --  a \_ERR call is under way
         Operand_Failed : Boolean := False;          --  it is for an operand's own reading
 
@@ -236,20 +273,20 @@ package AML.Core.Machine with SPARK_Mode is
     end record;
 
     --  Waiting for time to pass or an Event's signal; Resume goes on.
-    function Blocked (M : Machine) return Boolean is
-        (M.Wait = Waiting);
+    function Blocked (C : Execution) return Boolean is
+        (C.Wait = Waiting);
 
     --  When a blocked machine is due to go on, on the Timer's clock.
-    function Wake_Time (M : Machine) return Word is
-        (M.Wake_At);
+    function Wake_Time (C : Execution) return Word is
+        (C.Wake_At);
 
     --  Whether a blocked machine is in a Stall, which busy-waits.
-    function Spinning (M : Machine) return Boolean is
-        (M.Spin);
+    function Spinning (C : Execution) return Boolean is
+        (C.Spin);
 
     --  Between evaluations: no frame or pending operator is open.
-    function Idle (M : Machine) return Boolean is
-        (M.Frame_Top = 0 and then M.Pending_Top = 0);
+    function Idle (C : Execution) return Boolean is
+        (C.Frame_Top = 0 and then C.Pending_Top = 0);
 
     --  The pending stack's invariant: every operator below the top is
     --  waiting on the one above it, so has room for its next operand; and a
@@ -317,24 +354,24 @@ package AML.Core.Machine with SPARK_Mode is
          and then Starts_Framed (Frames, Frame_Top, Started, Pending_Top)
          and then Above_Base_Fresh (Frames, Frame_Top, Started, Pending_Top));
 
-    function Valid (M : Machine) return Boolean is
-        (Data_Valid (M.Data) and then Stack_Valid (M.Pending, M.Started, M.Pending_Top)
-         and then Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
+    function Valid (D : Data_State; C : Execution) return Boolean is
+        (Data_Valid (D) and then Stack_Valid (C.Pending, C.Started, C.Pending_Top)
+         and then Frames_Valid (C.Frames, C.Frame_Top, C.Started, C.Pending_Top));
 
     --  Prepares a freshly allocated (default-initialized) machine. Works in
     --  place: a machine is large and is never copied.
     --  Result is No_Memory if the capacities cannot hold even the
     --  predefined root objects.
-    procedure Initialize (M : in out Machine; Result : out Status)
-        with Pre => Valid (M), Post => Valid (M) and then Idle (M);
+    procedure Initialize (D : in out Data_State; C : in out Execution; Result : out Status)
+        with Pre => Valid (D, C), Post => Valid (D, C) and then Idle (C);
 
     --  Hosted test runs only: an AML exception calls \_ERR (code, name,
     --  thread) as acpiexec's handler does for ASLTS, and \_ERR returning 0
     --  lets execution go on past the failed operator. Off by default; the
     --  ACPI service never enables it, so there an exception aborts the
     --  method, as in ACPICA without a handler.
-    procedure Enable_Error_Method (M : in out Machine)
-        with Pre => Valid (M) and then Idle (M), Post => Valid (M) and then Idle (M);
+    procedure Enable_Error_Method (D : in out Data_State)
+        with Pre => Data_Valid (D), Post => Data_Valid (D);
 
     ---------------------------------------------------------------------------
     --  Use
@@ -343,49 +380,61 @@ package AML.Core.Machine with SPARK_Mode is
     --  Loads a DefinitionBlock (DSDT or SSDT, header included) and runs its
     --  module-level code. The first table loaded sets the integer width.
     procedure Load_Table
-        (M      : in out Machine;
+        (D      : in out Data_State;
+         C      : in out Execution;
          Table  : Text.Byte_String;
          Fuel   : Natural;
          Result : out Status)
-        with Pre  => Valid (M) and then Idle (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
-             Post => Valid (M) and then (Idle (M) or else Blocked (M));
+        with Pre  => Valid (D, C) and then Idle (C) and then Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => Valid (D, C);
 
     --  Records a table without loading it, for LoadTable to find (as the
     --  host's table list has tables firmware loads only on request).
-    procedure Install_Table (M : in out Machine; Table : Text.Byte_String; Result : out Status)
-        with Pre  => Valid (M) and then Idle (M) and then Table'First = 1 and then Table'Length <= Code_Bytes,
-             Post => Valid (M) and then Idle (M);
+    procedure Install_Table (D : in out Data_State; Table : Text.Byte_String; Result : out Status)
+        with Pre  => Data_Valid (D) and then Table'First = 1 and then Table'Length <= Code_Bytes,
+             Post => Data_Valid (D);
 
     --  Runs the method at Node with Args (Count of them), or reads the
     --  object at Node if it is not a method. Value is owned by the caller
     --  (release it through Release).
     procedure Evaluate
-        (M      : in out Machine;
+        (D      : in out Data_State;
+         C      : in out Execution;
          Node   : Node_Id;
          Args   : Arg_Values;
          Count  : Arg_Count;
          Fuel   : Natural;
          Item   : out Value;
          Result : out Status)
-        with Pre  => Valid (M) and then Idle (M),
-             Post => Valid (M) and then (Idle (M) or else Blocked (M));
+        with Pre  => Valid (D, C) and then Idle (C),
+             Post => Valid (D, C);
 
-    --  A Load_Table or Evaluate can stop Blocked in a Sleep, Stall or Wait:
-    --  the machine never waits itself. Once the clock reaches Wake_Time (or
-    --  sooner, for a Wait whose Event is signalled), Resume goes on; until
-    --  then it returns at once, still blocked. Item is the evaluation's
-    --  result once it finishes.
-    procedure Resume (M : in out Machine; Fuel : Natural; Item : out Value; Result : out Status)
-        with Pre  => Valid (M) and then Blocked (M),
-             Post => Valid (M) and then (Idle (M) or else Blocked (M));
+    --  A Load_Table or Evaluate runs for at most Fuel steps a turn, and can
+    --  stop sooner, Blocked in a Sleep, Stall, Wait, Acquire, or a call of a
+    --  Serialized method another execution is in: the machine never waits
+    --  itself. Resume gives it another turn: at once if its turn just ran
+    --  out; once the clock reaches Wake_Time, or sooner when what it waits
+    --  on is released, if Blocked (until then it returns at once, still
+    --  blocked). Item is the evaluation's result once it is Idle.
+    --  Executions interleave only where one blocks: a caller holding several
+    --  resumes a Running one (whose turn merely ran out) before any other,
+    --  as ACPICA's interpreter lock allows a switch only at those points.
+    procedure Resume
+        (D      : in out Data_State;
+         C      : in out Execution;
+         Fuel   : Natural;
+         Item   : out Value;
+         Result : out Status)
+        with Pre  => Valid (D, C) and then not Idle (C),
+             Post => Valid (D, C);
 
-    procedure Release (M : in out Machine; Item : in out Value)
-        with Pre  => Valid (M),
-             Post => Valid (M) and then Item = Uninitialized_Value;
+    procedure Release (D : in out Data_State; Item : in out Value)
+        with Pre  => Data_Valid (D),
+             Post => Data_Valid (D) and then Item = Uninitialized_Value;
 
     --  Finds a node by its absolute path, as name segments from the root.
     type Segment_List is array (Positive range <>) of Name_Segment;
 
-    function Find (M : Machine; Path : Segment_List) return Node_Index;
+    function Find (D : Data_State; Path : Segment_List) return Node_Index;
 
 end AML.Core.Machine;

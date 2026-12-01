@@ -55,16 +55,50 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Frame and block context
     ---------------------------------------------------------------------------
 
-    function Pending_Base (M : Machine) return Pending_Index is
-        (if M.Frame_Top = 0 then 0 else M.Frames (M.Frame_Top).Pending_Base);
+    function Pending_Base (C : Execution) return Pending_Index is
+        (if C.Frame_Top = 0 then 0 else C.Frames (C.Frame_Top).Pending_Base);
 
-    function Block_Base (M : Machine) return Block_Index is
-        (if M.Frame_Top = 0 then 0 else M.Frames (M.Frame_Top).Block_Base);
+    function Block_Base (C : Execution) return Block_Index is
+        (if C.Frame_Top = 0 then 0 else C.Frames (C.Frame_Top).Block_Base);
+
+    --  The node a value names, if it is still the one the value was made
+    --  for: else No_Node, as if the name had never resolved.
+    function Node_Of (D : Data_State; Item : Value) return Node_Index is
+        (if Item.Node /= No_Node and then Names.Is_Live (D.Space, Item.Node)
+            and then Names.Generation_Of (D.Space, Item.Node) = Item.Generation
+         then Item.Node else No_Node);
+
+    --  A field's region or index node (N1) and its data or bank node (N2),
+    --  if still the ones it was declared with: else No_Node.
+    function Link_1 (D : Data_State; Object : Object_Id) return Node_Index is
+        (if D.Objects.Records (Object).N1 /= No_Node
+            and then Names.Is_Live (D.Space, D.Objects.Records (Object).N1)
+            and then Names.Generation_Of (D.Space, D.Objects.Records (Object).N1) = D.Objects.Records (Object).G1
+         then D.Objects.Records (Object).N1 else No_Node);
+
+    function Link_2 (D : Data_State; Object : Object_Id) return Node_Index is
+        (if D.Objects.Records (Object).N2 /= No_Node
+            and then Names.Is_Live (D.Space, D.Objects.Records (Object).N2)
+            and then Names.Generation_Of (D.Space, D.Objects.Records (Object).N2) = D.Objects.Records (Object).G2
+         then D.Objects.Records (Object).N2 else No_Node);
+
+    --  A value of Kind naming Node, as it is now.
+    function Named (D : Data_State; Kind : Value_Kind; Node : Node_Index) return Value is
+        (if Node = No_Node then (Kind => Kind, others => <>)
+         else (Kind => Kind, Node => Node, Generation => Names.Generation_Of (D.Space, Node), others => <>));
+
+    --  The call the execution's code runs in, as its owner tag.
+    function Current_Owner (C : Execution) return Names.Owner_Tag is
+        (if C.Frame_Top = 0 then Names.No_Owner else C.Frames (C.Frame_Top).Owner);
+
+    --  The time Ticks after Now, or the end of time.
+    function Later (Now, Ticks : Word) return Word is
+        (if Now > Word'Last - Ticks then Word'Last else Now + Ticks);
 
     --  The scope names resolve in: the innermost block's, else the frame's.
-    function Current_Scope (M : Machine) return Node_Id is
-        (if M.Block_Top > Block_Base (M) then M.Blocks (M.Block_Top).Scope
-         elsif M.Frame_Top > 0 then M.Frames (M.Frame_Top).Scope
+    function Current_Scope (C : Execution) return Node_Id is
+        (if C.Block_Top > Block_Base (C) then C.Blocks (C.Block_Top).Scope
+         elsif C.Frame_Top > 0 then C.Frames (C.Frame_Top).Scope
          else Names.Root);
 
     --  What an operator's body may read of the machine besides the data: the
@@ -79,12 +113,12 @@ package body AML.Core.Machine with SPARK_Mode is
         Owner     : Names.Owner_Tag := Names.No_Owner;
     end record;
 
-    function Context_Of (M : Machine) return Context is
-        (Span      => M.Span,
-         Scope     => Current_Scope (M),
-         In_Method => M.Frame_Top > 0,
-         Frame     => M.Frame_Top,
-         Owner     => (if M.Frame_Top > 0 then M.Frames (M.Frame_Top).Owner else Names.No_Owner));
+    function Context_Of (C : Execution) return Context is
+        (Span      => C.Span,
+         Scope     => Current_Scope (C),
+         In_Method => C.Frame_Top > 0,
+         Frame     => C.Frame_Top,
+         Owner     => (if C.Frame_Top > 0 then C.Frames (C.Frame_Top).Owner else Names.No_Owner));
 
     --  X as a Natural, or Limit if X is Limit or more: an AML-supplied
     --  count or index, bounded by what it indexes.
@@ -533,9 +567,9 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Resolve;
 
-    procedure Resolve (M : Machine; Path : Text.Name_Path; Node : out Node_Index) is
+    procedure Resolve (D : Data_State; C : Execution; Path : Text.Name_Path; Node : out Node_Index) is
     begin
-        Resolve (M.Data, Context_Of (M), Path, Node);
+        Resolve (D, Context_Of (C), Path, Node);
     end Resolve;
 
     --  Resolves all but the last segment of a declaration's name: the new
@@ -593,9 +627,9 @@ package body AML.Core.Machine with SPARK_Mode is
         Site.Owner := Ctx.Owner;
     end Locate;
 
-    procedure Locate (M : Machine; Path : Text.Name_Path; Site : out Declaration_Site) is
+    procedure Locate (D : Data_State; C : Execution; Path : Text.Name_Path; Site : out Declaration_Site) is
     begin
-        Locate (M.Data, Context_Of (M), Path, Site);
+        Locate (D, Context_Of (C), Path, Site);
     end Locate;
 
     --  Adds the node Site names, holding Item (whose reference it takes); in
@@ -824,8 +858,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
         for Hop in 1 .. Alias_Hops loop
             Held := Names.Value_Of (D.Space, Current);
-            exit when Held.Kind /= Alias_Kind or else Held.Node = No_Node;
-            Current := Held.Node;
+            exit when Held.Kind /= Alias_Kind or else Node_Of (D, Held) = No_Node;
+            Current := Node_Of (D, Held);
         end loop;
 
         case Held.Kind is
@@ -1290,12 +1324,14 @@ package body AML.Core.Machine with SPARK_Mode is
                 then
                     Ref := Slots (Frame).Args (Arg_Number (Target.Number)).Object;
 
-                    if Ref = No_Object and then Slots (Frame).Args (Arg_Number (Target.Number)).Node /= No_Node then
+                    if Ref = No_Object
+                      and then Node_Of (D, Slots (Frame).Args (Arg_Number (Target.Number))) /= No_Node
+                    then
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                         Store_Unconverted
-                            (D, Slots (Frame).Args (Arg_Number (Target.Number)).Node, Work, Checked, Result);
+                            (D, Node_Of (D, Slots (Frame).Args (Arg_Number (Target.Number))), Work, Checked, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                         return;
                     elsif Ref /= No_Object and then D.Objects.Records (Ref).Class = Pool.Named_Reference
@@ -1334,7 +1370,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             when Name_Target =>
-                if Target.Node = No_Node then
+                if Node_Of (D, Target) = No_Node then
                     Result := Not_Found;
                     pragma Warnings
                         (GNATprove, Off, "* is set by * but not used after the call",
@@ -1345,7 +1381,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     pragma Warnings
                         (GNATprove, Off, "* is set by * but not used after the call",
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Store_To_Node (D, Target.Node, Work, Result);
+                    Store_To_Node (D, Node_Of (D, Target), Work, Result);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
 
@@ -1354,7 +1390,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
                 if Ref = No_Object then
                     --  A plain reference to a named object.
-                    if Target.Node = No_Node then
+                    if Node_Of (D, Target) = No_Node then
                         Result := AML_Operand_Type;
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
@@ -1365,7 +1401,7 @@ package body AML.Core.Machine with SPARK_Mode is
                         pragma Warnings
                             (GNATprove, Off, "* is set by * but not used after the call",
                              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                        Store_To_Node (D, Target.Node, Work, Result);
+                        Store_To_Node (D, Node_Of (D, Target), Work, Result);
                         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                     end if;
 
@@ -1491,10 +1527,10 @@ package body AML.Core.Machine with SPARK_Mode is
                 end if;
 
             when Name_Target =>
-                if Target.Node = No_Node then
+                if Node_Of (D, Target) = No_Node then
                     Result := Not_Found;
                 else
-                    Read_Node (D, Target.Node, Item, Result);
+                    Read_Node (D, Node_Of (D, Target), Item, Result);
                 end if;
 
             when others =>
@@ -1706,8 +1742,9 @@ package body AML.Core.Machine with SPARK_Mode is
     --  if any, was waiting on the one above it, so has room for a result.
     ---------------------------------------------------------------------------
     --  Locks (ACPI 6.5, 19.6.2 Acquire, 19.6.117 Release; 19.6.85 Method's
-    --  SyncLevel), one evaluation at a time, as ACPICA's exmutex.c and
-    --  dsmethod.c apply them
+    --  SyncLevel), as ACPICA's exmutex.c and dsmethod.c apply them. A lock
+    --  is owned by one execution; another that wants it waits (Begin_Wait)
+    --  until it is free.
     ---------------------------------------------------------------------------
 
     Sync_Level_Mask   : constant Word := 16#0F#;
@@ -1717,26 +1754,39 @@ package body AML.Core.Machine with SPARK_Mode is
     function Deeper (Depth : Word) return Word is
         (if Depth = Word'Last then Depth else Depth + 1);
 
-    --  Acquire of a Mutex: refused when the evaluation's sync level is above
-    --  the Mutex's; again by its holder, one deeper; else taken, remembering
-    --  the level to go back to and raising the evaluation's to the Mutex's.
+    --  Acquire of a Mutex by Owner: refused when the evaluation's sync level
+    --  is above the Mutex's; again by its holder, one deeper; held by another
+    --  execution, not Taken; else taken, remembering the level to go back to
+    --  and raising the evaluation's to the Mutex's.
     procedure Take_Mutex
-        (D : in out Data_State; Sync_Level : in out Word; Held : in out Object_Index; Mutex : Object_Id;
-         Result : in out Status)
+        (D          : in out Data_State;
+         Owner      : Execution_Id;
+         Sync_Level : in out Word;
+         Held       : in out Object_Index;
+         Mutex      : Object_Id;
+         Taken      : out Boolean;
+         Result     : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Level : constant Word := D.Objects.Records (Mutex).A and Sync_Level_Mask;
         Depth : constant Word := Pool.Lock_Depth (D.Objects, Mutex);
     begin
+        Taken := False;
+
         if Sync_Level > Level then
             Result := AML_Mutex_Order;
+        elsif Depth > 0 and then Pool.Lock_Owner (D.Objects, Mutex) /= Owner then
+            return;
         elsif Depth > 0 then
             Pool.Set_Lock (D.Objects, Mutex, Deeper (Depth), Pool.Lock_Origin (D.Objects, Mutex),
                            Pool.Lock_Next (D.Objects, Mutex));
+            Taken := True;
         else
             Pool.Set_Lock (D.Objects, Mutex, 1, Sync_Level, Held);
+            Pool.Set_Owner (D.Objects, Mutex, Owner);
             Held := Mutex;
             Sync_Level := Level;
+            Taken := True;
         end if;
     end Take_Mutex;
 
@@ -1745,8 +1795,12 @@ package body AML.Core.Machine with SPARK_Mode is
     --  shallower, and let go at depth 0, the evaluation's level going back
     --  to what the newest held Mutex remembered.
     procedure Give_Mutex
-        (D : in out Data_State; Sync_Level : in out Word; Held : in out Object_Index; Mutex : Object_Id;
-         Result : in out Status)
+        (D          : in out Data_State;
+         Owner      : Execution_Id;
+         Sync_Level : in out Word;
+         Held       : in out Object_Index;
+         Mutex      : Object_Id;
+         Result     : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Level    : constant Word := D.Objects.Records (Mutex).A and Sync_Level_Mask;
@@ -1757,6 +1811,9 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         if Depth = 0 then
             Result := AML_Mutex_Not_Acquired;
+            return;
+        elsif Pool.Lock_Owner (D.Objects, Mutex) /= Owner then
+            Result := AML_Not_Owner;
             return;
         elsif Level /= Sync_Level then
             Result := AML_Mutex_Order;
@@ -1817,9 +1874,23 @@ package body AML.Core.Machine with SPARK_Mode is
     --  evaluation's level is above the method's SyncLevel; the outermost
     --  call (from Evaluate) is not checked and does not raise the level,
     --  as in ACPICA's AcpiDsBeginMethodExecution without a walk state.
+    --  A Serialized method whose lock another execution holds: the caller
+    --  waits for it (Begin_Wait).
+    function Method_Busy (D : Data_State; Owner : Execution_Id; Method : Node_Index) return Boolean is
+        (Method /= No_Node
+         and then Names.Value_Of (D.Space, Method).Kind = Method_Kind
+         and then Names.Value_Of (D.Space, Method).Object /= No_Object
+         and then (D.Objects.Records (Names.Value_Of (D.Space, Method).Object).A and Method_Serialized) /= 0
+         and then Pool.Lock_Depth (D.Objects, Names.Value_Of (D.Space, Method).Object) > 0
+         and then Pool.Lock_Owner (D.Objects, Names.Value_Of (D.Space, Method).Object) /= Owner);
+
     procedure Enter_Method
-        (D : in out Data_State; Sync_Level : in out Word; Method : Object_Id; Outermost : Boolean;
-         Result : in out Status)
+        (D          : in out Data_State;
+         Owner      : Execution_Id;
+         Sync_Level : in out Word;
+         Method     : Object_Id;
+         Outermost  : Boolean;
+         Result     : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Flags : constant Word := D.Objects.Records (Method).A;
@@ -1830,10 +1901,14 @@ package body AML.Core.Machine with SPARK_Mode is
             return;
         elsif not Outermost and then Sync_Level > Level then
             Result := AML_Mutex_Order;
+        elsif Depth > 0 and then Pool.Lock_Owner (D.Objects, Method) /= Owner then
+            --  Begin_Wait let the call start only once the lock was free.
+            Result := AML_Internal;
         elsif Depth > 0 then
             Pool.Set_Lock (D.Objects, Method, Deeper (Depth), Pool.Lock_Origin (D.Objects, Method), No_Object);
         else
             Pool.Set_Lock (D.Objects, Method, 1, (if Outermost then Level else Sync_Level), No_Object);
+            Pool.Set_Owner (D.Objects, Method, Owner);
 
             if not Outermost then
                 Sync_Level := Level;
@@ -1865,36 +1940,36 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Leave_Method;
 
-    procedure Pop_Frame (M : in out Machine)
-        with Pre  => Valid (M) and then M.Frame_Top > 0,
-             Post => Valid (M) and then M.Frame_Top = M.Frame_Top'Old - 1
-                     and then Has_Room (M.Pending, M.Pending_Top)
+    procedure Pop_Frame (D : in out Data_State; C : in out Execution)
+        with Pre  => Valid (D, C) and then C.Frame_Top > 0,
+             Post => Valid (D, C) and then C.Frame_Top = C.Frame_Top'Old - 1
+                     and then Has_Room (C.Pending, C.Pending_Top)
     is
-        Top    : constant Frame_Index := M.Frame_Top;
-        Base   : constant Pending_Index := M.Frames (Top).Pending_Base;
-        Ending : constant Frame := M.Frames (Top);
-        Held   : constant Frame_Slots := M.Slots (Top);
+        Top    : constant Frame_Index := C.Frame_Top;
+        Base   : constant Pending_Index := C.Frames (Top).Pending_Base;
+        Ending : constant Frame := C.Frames (Top);
+        Held   : constant Frame_Slots := C.Slots (Top);
     begin
         --  Pending operators left by an abrupt exit.
-        while M.Pending_Top > Base loop
-            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = Top and then M.Frames (Top).Pending_Base = Base);
-            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+        while C.Pending_Top > Base loop
+            pragma Loop_Invariant (Valid (D, C) and then C.Frame_Top = Top and then C.Frames (Top).Pending_Base = Base);
+            Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
         end loop;
 
-        M.Block_Top := Natural'Min (M.Block_Top, Ending.Block_Base);
-        M.Position := Ending.Return_At;
-        M.Span := Ending.Return_Span;
-        M.Frames (Top) := (others => <>);
-        M.Slots (Top) := (others => <>);
-        M.Frame_Top := Top - 1;
+        C.Block_Top := Natural'Min (C.Block_Top, Ending.Block_Base);
+        C.Position := Ending.Return_At;
+        C.Span := Ending.Return_Span;
+        C.Frames (Top) := (others => <>);
+        C.Slots (Top) := (others => <>);
+        C.Frame_Top := Top - 1;
 
         --  The starting invocation, now on top; its operands went to Args.
         if Base > 0 then
-            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+            Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
         end if;
 
-        Release_Frame (M.Data, Held, Ending.Temporary);
-        Leave_Method (M.Data, M.Sync_Level, Ending.Method);
+        Release_Frame (D, Held, Ending.Temporary);
+        Leave_Method (D, C.Sync_Level, Ending.Method);
     end Pop_Frame;
 
     --  Moves an invocation's operands into a new frame's Args.
@@ -1915,32 +1990,32 @@ package body AML.Core.Machine with SPARK_Mode is
     --  returns. An invocation of no method that names a table (Built) runs
     --  that table's module-level code instead, under the node Partner names,
     --  for LoadTable: its nodes are the table's, and go if the load fails.
-    procedure Call (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind = Invocation,
-             Post => Valid (M)
+    procedure Call (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind = Invocation,
+             Post => Valid (D, C)
     is
-        Top      : constant Pending_Index := M.Pending_Top;
-        Method   : constant Node_Index := M.Pending (Top).Method;
-        Invoked  : Pending_Operator := M.Pending (Top);
+        Top      : constant Pending_Index := C.Pending_Top;
+        Method   : constant Node_Index := C.Pending (Top).Method;
+        Invoked  : Pending_Operator := C.Pending (Top);
         Callee_Slots : Frame_Slots;
         Held     : Value;
         Callee   : Frame;
         Body_Of  : Code_Span;
         Scope    : Node_Id := Names.Root;
-        Table    : constant Object_Index := (if Method = No_Node then M.Pending (Top).Built else No_Object);
+        Table    : constant Object_Index := (if Method = No_Node then C.Pending (Top).Built else No_Object);
     begin
-        if M.Frame_Top = Call_Depth then
+        if C.Frame_Top = Call_Depth then
             Result := AML_Method_Limit;
             return;
         elsif Table /= No_Object then
             --  A table's body: what follows its header in the code arena.
             declare
-                First  : constant Word := M.Data.Objects.Records (Table).B;
-                Length : constant Word := M.Data.Objects.Records (Table).C;
+                First  : constant Word := D.Objects.Records (Table).B;
+                Length : constant Word := D.Objects.Records (Table).C;
                 Start  : Natural;
             begin
-                if M.Data.Objects.Records (Table).Kind /= Table_Handle_Kind
+                if D.Objects.Records (Table).Kind /= Table_Handle_Kind
                   or else First = 0 or else First > Word (Code_Bytes)
                   or else Length < Header_Bytes or else Length - 1 > Word (Code_Bytes) - First
                 then
@@ -1952,37 +2027,37 @@ package body AML.Core.Machine with SPARK_Mode is
                 Body_Of := (First => Start + Header_Bytes, Last => Start + Clamp (Length, Code_Bytes) - 1);
             end;
 
-            if M.Pending (Top).Partner /= No_Node then
-                Scope := M.Pending (Top).Partner;
+            if C.Pending (Top).Partner /= No_Node then
+                Scope := C.Pending (Top).Partner;
             end if;
         elsif Method = No_Node then
             Result := Not_Found;
             return;
         else
-            Held := Names.Value_Of (M.Data.Space, Method);
+            Held := Names.Value_Of (D.Space, Method);
 
             if Held.Kind /= Method_Kind or else Held.Object = No_Object then
                 Result := AML_Operand_Type;
                 return;
             end if;
 
-            Enter_Method (M.Data, M.Sync_Level, Held.Object, M.Frame_Top = 0, Result);
+            Enter_Method (D, C.Id, C.Sync_Level, Held.Object, C.Frame_Top = 0, Result);
 
             if Result /= Ok then
                 return;
             end if;
 
-            Body_Of := M.Data.Objects.Records (Held.Object).Code;
+            Body_Of := D.Objects.Records (Held.Object).Code;
             Scope := Method;
         end if;
 
         Callee :=
             (Method       => Method,
              Scope        => Scope,
-             Return_At    => M.Position,
-             Return_Span  => M.Span,
-             Owner        => M.Next_Owner,
-             Block_Base   => M.Block_Top,
+             Return_At    => C.Position,
+             Return_Span  => C.Span,
+             Owner        => D.Next_Owner,
+             Block_Base   => C.Block_Top,
              Pending_Base => Top,
              Table        => Table,
              others       => <>);
@@ -1998,19 +2073,19 @@ package body AML.Core.Machine with SPARK_Mode is
         --  popping the invocation must not let it go.
         Invoked.Built := No_Object;
 
-        if M.Next_Owner < Names.Owner_Tag'Last then
-            M.Next_Owner := M.Next_Owner + 1;
+        if D.Next_Owner < Names.Owner_Tag'Last then
+            D.Next_Owner := D.Next_Owner + 1;
         end if;
 
-        M.Frame_Top := M.Frame_Top + 1;
-        M.Frames (M.Frame_Top) := Callee;
-        M.Slots (M.Frame_Top) := Callee_Slots;
-        M.Pending (Top) := Invoked;
-        M.Started (Top) := M.Frame_Top;
-        M.Span := Body_Of;
-        M.Position := Body_Of.First;
+        C.Frame_Top := C.Frame_Top + 1;
+        C.Frames (C.Frame_Top) := Callee;
+        C.Slots (C.Frame_Top) := Callee_Slots;
+        C.Pending (Top) := Invoked;
+        C.Started (Top) := C.Frame_Top;
+        C.Span := Body_Of;
+        C.Position := Body_Of.First;
         Push_Block
-            (M.Blocks, M.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Scope, others => <>), Result);
+            (C.Blocks, C.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Scope, others => <>), Result);
     end Call;
 
     --  Takes a loaded table's nodes away again, newest first, and leaves it
@@ -2043,27 +2118,27 @@ package body AML.Core.Machine with SPARK_Mode is
     --  the load, or Load's True into its target. Data and Target (a
     --  target's form, as an operator's operand is) are what is left to
     --  store, once the frame is gone.
-    procedure Finish_Table (M : in out Machine; Data : out Value; Target : out Value)
-        with Pre  => Valid (M) and then M.Frame_Top > 0 and then M.Frames (M.Frame_Top).Table /= No_Object,
-             Post => Valid (M) and then M.Frame_Top = M.Frame_Top'Old
+    procedure Finish_Table (D : in out Data_State; C : in out Execution; Data : out Value; Target : out Value)
+        with Pre  => Valid (D, C) and then C.Frame_Top > 0 and then C.Frames (C.Frame_Top).Table /= No_Object,
+             Post => Valid (D, C) and then C.Frame_Top = C.Frame_Top'Old
     is
-        Top : constant Frame_Index := M.Frame_Top;
+        Top : constant Frame_Index := C.Frame_Top;
     begin
         Pool.Set_Loaded
-            (M.Data.Objects, M.Frames (Top).Table, M.Frames (Top).Scope, M.Slots (Top).Owned);
-        M.Slots (Top).Owned := No_Node;
-        Data := M.Slots (Top).Args (0);
-        M.Slots (Top).Args (0) := Uninitialized_Value;
-        Target := (if Is_Pooled (M.Slots (Top).Args (1)) then (Kind => No_Target, others => <>)
-                   else M.Slots (Top).Args (1));
-        pragma Assert (Valid (M));   --  proof step
+            (D.Objects, C.Frames (Top).Table, C.Frames (Top).Scope, C.Slots (Top).Owned);
+        C.Slots (Top).Owned := No_Node;
+        Data := C.Slots (Top).Args (0);
+        C.Slots (Top).Args (0) := Uninitialized_Value;
+        Target := (if Is_Pooled (C.Slots (Top).Args (1)) then (Kind => No_Target, others => <>)
+                   else C.Slots (Top).Args (1));
+        pragma Assert (Valid (D, C));   --  proof step
     end Finish_Table;
 
     --  Returns from the top frame with Item. A table LoadTable loaded
     --  yields True instead, once its ParameterData is stored; a store that
     --  fails takes the table's nodes away again and fails the LoadTable.
-    procedure Return_From (M : in out Machine; Item : in out Value; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M) and then Item = Uninitialized_Value
+    procedure Return_From (D : in out Data_State; C : in out Execution; Item : in out Value; Result : in out Status)
+        with Pre => Valid (D, C), Post => Valid (D, C) and then Item = Uninitialized_Value
     is
         --  A method that returns nothing yields no value: using it is
         --  AE_AML_NO_RETURN_VALUE, as in ACPICA without interpreter slack.
@@ -2075,46 +2150,46 @@ package body AML.Core.Machine with SPARK_Mode is
         --  Returned holds the reference now.
         Item := Uninitialized_Value;
 
-        if M.Frame_Top > 0 and then M.Frames (M.Frame_Top).Table /= No_Object
-          and then M.Frames (M.Frame_Top).Pending_Base > 0
+        if C.Frame_Top > 0 and then C.Frames (C.Frame_Top).Table /= No_Object
+          and then C.Frames (C.Frame_Top).Pending_Base > 0
         then
-            Table := M.Frames (M.Frame_Top).Table;
-            Finish_Table (M, Data, Target);
+            Table := C.Frames (C.Frame_Top).Table;
+            Finish_Table (D, C, Data, Target);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Drop (M.Data, Returned);
+            Drop (D, Returned);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-            Returned := Truth_Value (M.Data);
+            Returned := Truth_Value (D);
         end if;
 
         --  Module-level code finishing has nowhere to send a value.
-        if M.Frame_Top = 0 or else M.Frames (M.Frame_Top).Pending_Base = 0 then
-            if M.Frame_Top > 0 then
-                Pop_Frame (M);
+        if C.Frame_Top = 0 or else C.Frames (C.Frame_Top).Pending_Base = 0 then
+            if C.Frame_Top > 0 then
+                Pop_Frame (D, C);
             end if;
 
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Drop (M.Data, Returned);
+            Drop (D, Returned);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             return;
         end if;
 
         --  The frame and the invocation that started it are gone; the result
         --  goes straight to what was waiting for the invocation.
-        Pop_Frame (M);
+        Pop_Frame (D, C);
 
         if Table /= No_Object and then Target.Kind in Name_Target | Local_Slot | Arg_Slot then
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Store_To (M.Data, M.Slots, M.Frame_Top, Target, Data, Result);
+            Store_To (D, C.Slots, C.Frame_Top, Target, Data, Result);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
             if Result /= Ok then
-                Unload_Table (M.Data, Table);
+                Unload_Table (D, Table);
                 Returned := Missing_Value;
             end if;
         end if;
@@ -2122,31 +2197,31 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Drop (M.Data, Data);
+        Drop (D, Data);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Returned);
+        Push_Result (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Returned);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         --  Proof steps: the frame invariant, part by part, so the prover
         --  carries it across the pop and the push.
-        pragma Assert (Bases_Ordered (M.Frames, M.Frame_Top, M.Pending_Top));
-        pragma Assert (Bases_Invoked (M.Frames, M.Frame_Top, M.Started));
-        pragma Assert (Starts_Framed (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
+        pragma Assert (Bases_Ordered (C.Frames, C.Frame_Top, C.Pending_Top));
+        pragma Assert (Bases_Invoked (C.Frames, C.Frame_Top, C.Started));
+        pragma Assert (Starts_Framed (C.Frames, C.Frame_Top, C.Started, C.Pending_Top));
     end Return_From;
 
     --  Returns from a method that ends without a Return.
-    procedure Return_Nothing (M : in out Machine; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Return_Nothing (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre => Valid (D, C), Post => Valid (D, C)
     is
         Nothing : Value := Uninitialized_Value;
     begin
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Return_From (M, Nothing, Result);
+        Return_From (D, C, Nothing, Result);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Return_Nothing;
 
@@ -2154,6 +2229,8 @@ package body AML.Core.Machine with SPARK_Mode is
     --  (re-test its predicate).
     procedure Leave_Loop
         (Blocks   : Block_Stack;
+         Marks    : in out Loop_Mark_Stack;
+         Owner    : Names.Owner_Tag;
          Top      : in out Block_Index;
          Base     : Block_Index;
          Position : in out Code_Cursor;
@@ -2171,6 +2248,9 @@ package body AML.Core.Machine with SPARK_Mode is
                 Position :=
                     (if Again then Blocks (Top).Loop_Start
                      else Code_Cursor'Min (Code_Cursor'Last, Blocks (Top).Extent.Last + 1));
+                Marks (Top) :=
+                    (if Again then (Start => Blocks (Top).Loop_Start, Owner => Owner, Deadline => Blocks (Top).Deadline)
+                     else (others => <>));
                 Top := Top - 1;
                 return;
             end if;
@@ -2183,15 +2263,15 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Reading code
     ---------------------------------------------------------------------------
 
-    function Next_Byte_Is (M : Machine; Datum : Byte) return Boolean is
-        (Text.In_Span (M.Position, M.Span) and then M.Data.Code.Data (M.Position) = Datum);
+    function Next_Byte_Is (D : Data_State; C : Execution; Datum : Byte) return Boolean is
+        (Text.In_Span (C.Position, C.Span) and then D.Code.Data (C.Position) = Datum);
 
     --  Whether an Else follows at Position for the If just finished: it
     --  must lie inside the innermost enclosing block, since an Else just
     --  past that block's end belongs to an If further out.
-    function Else_Follows (M : Machine) return Boolean is
-        (Next_Byte_Is (M, Byte (Else_Op))
-         and then (M.Block_Top = 0 or else M.Position <= M.Blocks (M.Block_Top).Extent.Last));
+    function Else_Follows (D : Data_State; C : Execution) return Boolean is
+        (Next_Byte_Is (D, C, Byte (Else_Op))
+         and then (C.Block_Top = 0 or else C.Position <= C.Blocks (C.Block_Top).Extent.Last));
 
     --  Position holds the two-byte Debug opcode.
     function Next_Is_Debug (Code : Text.Code_Arena; Span : Code_Span; Position : Code_Cursor) return Boolean is
@@ -2587,31 +2667,31 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  Reads a TermArg at Position, then hands its value to whatever waits
     --  or starts its operator or method call: the one change to the stacks.
-    procedure Begin_Term (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then (M.Pending_Top <= Pending_Base (M)
-                               or else M.Pending (M.Pending_Top).Kind = Package_Build
-                               or else M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed),
-             Post => Valid (M)
+    procedure Begin_Term (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C)
+                     and then (C.Pending_Top <= Pending_Base (C)
+                               or else C.Pending (C.Pending_Top).Kind = Package_Build
+                               or else C.Pending (C.Pending_Top).Collected < C.Pending (C.Pending_Top).Needed),
+             Post => Valid (D, C)
     is
         Found : Scanned;
-        Fault : Opcode := M.Fault;
+        Fault : Opcode := C.Fault;
         Built : Value;
     begin
-        if Text.In_Span (M.Position, M.Span) and then Text.Starts_Name (M.Data.Code.Data (M.Position))
-          and then M.Data.Code.Data (M.Position) /= 0
+        if Text.In_Span (C.Position, C.Span) and then Text.Starts_Name (D.Code.Data (C.Position))
+          and then D.Code.Data (C.Position) /= 0
         then
-            Scan_Name_Term (M.Data, Context_Of (M), M.Position, Found, Result);
+            Scan_Name_Term (D, Context_Of (C), C.Position, Found, Result);
         else
-            Scan_Opcode_Term (M.Data, M.Slots (M.Frame_Top), Context_Of (M), M.Position, Fault, Found, Result);
-            M.Fault := Fault;
+            Scan_Opcode_Term (D, C.Slots (C.Frame_Top), Context_Of (C), C.Position, Fault, Found, Result);
+            C.Fault := Fault;
         end if;
 
         if Result /= Ok then
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Drop (M.Data, Found.Item);
+            Drop (D, Found.Item);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             return;
         end if;
@@ -2622,16 +2702,16 @@ package body AML.Core.Machine with SPARK_Mode is
                     (GNATprove, Off, "* is set by * but not used after the call",
                      Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Push_Result
-                    (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top,
-                     Pending_Base (M), M.Frame_Top = 0, Found.Item);
+                    (D, C.Final, C.Pending, C.Started, C.Pending_Top,
+                     Pending_Base (C), C.Frame_Top = 0, Found.Item);
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 --  Proof steps: each part of the invariant, on this branch.
-                pragma Assert (Data_Valid (M.Data));
-                pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
-                pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
+                pragma Assert (Data_Valid (D));
+                pragma Assert (Stack_Valid (C.Pending, C.Started, C.Pending_Top));
+                pragma Assert (Frames_Valid (C.Frames, C.Frame_Top, C.Started, C.Pending_Top));
 
             when Term_Start =>
-                Push_Start (M.Pending, M.Started, M.Pending_Top, Found.Start, Result);
+                Push_Start (C.Pending, C.Started, C.Pending_Top, Found.Start, Result);
 
                 --  A package that could not start is let go.
                 if Result /= Ok and then Found.Start.Kind = Package_Build then
@@ -2639,13 +2719,13 @@ package body AML.Core.Machine with SPARK_Mode is
                     pragma Warnings
                         (GNATprove, Off, "* is set by * but not used after the call",
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Drop (M.Data, Built);
+                    Drop (D, Built);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
                 --  Proof steps: each part of the invariant, on this branch.
-                pragma Assert (Data_Valid (M.Data));
-                pragma Assert (Stack_Valid (M.Pending, M.Started, M.Pending_Top));
-                pragma Assert (Frames_Valid (M.Frames, M.Frame_Top, M.Started, M.Pending_Top));
+                pragma Assert (Data_Valid (D));
+                pragma Assert (Stack_Valid (C.Pending, C.Started, C.Pending_Top));
+                pragma Assert (Frames_Valid (C.Frames, C.Frame_Top, C.Started, C.Pending_Top));
         end case;
     end Begin_Term;
 
@@ -2694,7 +2774,7 @@ package body AML.Core.Machine with SPARK_Mode is
             Resolve (D, Ctx, Path, Node);
 
             if Node /= No_Node and then Names.Value_Of (D.Space, Node).Kind = Method_Kind and then Simple then
-                Item := (Kind => Name_Target, Node => Node, others => <>);
+                Item := Named (D, Name_Target, Node);
             elsif Node /= No_Node and then Names.Value_Of (D.Space, Node).Kind = Method_Kind then
                 --  A method call: read again from its name, as a term.
                 Position := Name_Start;
@@ -2704,7 +2784,7 @@ package body AML.Core.Machine with SPARK_Mode is
             elsif Node = No_Node then
                 Result := Not_Found;
             else
-                Item := (Kind => Name_Target, Node => Node, others => <>);
+                Item := Named (D, Name_Target, Node);
             end if;
         elsif Lead in Byte (Local0_Op) .. Byte (Local7_Op) then
             Position := Position + 1;
@@ -2753,54 +2833,62 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  A SuperName or Target operand: a target value for the top operator,
     --  or a reference-producing expression read as a term.
-    procedure Read_Target_Operand (M : in out Machine; Simple : Boolean; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind /= Package_Build
-                     and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
-             Post => Valid (M)
+    procedure Read_Target_Operand
+        (D      : in out Data_State;
+         C      : in out Execution;
+         Simple : Boolean;
+         Result : in out Status)
+        with Pre  => Valid (D, C)
+                     and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind /= Package_Build
+                     and then C.Pending (C.Pending_Top).Collected < C.Pending (C.Pending_Top).Needed,
+             Post => Valid (D, C)
     is
         Item    : Value;
         Is_Term : Boolean;
     begin
         Scan_Target
-            (M.Data, Context_Of (M), M.Position, M.Pending (M.Pending_Top).Op = Cond_Ref_Of_Op, Simple, Item, Is_Term,
+            (D, Context_Of (C), C.Position, C.Pending (C.Pending_Top).Op = Cond_Ref_Of_Op, Simple, Item, Is_Term,
              Result);
 
         if Result /= Ok then
             return;
         elsif Is_Term then
-            Begin_Term (M, Result);
+            Begin_Term (D, C, Result);
         else
             pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Push_Result
-                (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Item);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end if;
     end Read_Target_Operand;
 
     --  A NameString (kept as the code position it starts at) or a data
     --  operand of the given width, for the top operator.
-    procedure Read_Literal_Operand (M : in out Machine; Class : Operand_Class; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind /= Package_Build
-                     and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
-             Post => Valid (M)
+    procedure Read_Literal_Operand
+        (D      : in out Data_State;
+         C      : in out Execution;
+         Class  : Operand_Class;
+         Result : in out Status)
+        with Pre  => Valid (D, C)
+                     and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind /= Package_Build
+                     and then C.Pending (C.Pending_Top).Collected < C.Pending (C.Pending_Top).Needed,
+             Post => Valid (D, C)
     is
-        Start  : constant Code_Cursor := M.Position;
+        Start  : constant Code_Cursor := C.Position;
         Path   : Text.Name_Path;
         Number : Word;
         Item   : Value;
     begin
         if Class = Name_String then
-            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
+            Read_Name (D.Code.Data, C.Span, C.Position, Path, Result);
             Item := (Kind => Path_Literal, Number => Word (Start), others => <>);
         else
             Read_Data
-                (M.Data.Code.Data, M.Span, M.Position,
+                (D.Code.Data, C.Span, C.Position,
                  (case Class is when Byte_Data => 1, when Word_Data => 2, when others => 4), Number, Result);
             Item := Integer_Value (Number);
         end if;
@@ -2810,46 +2898,46 @@ package body AML.Core.Machine with SPARK_Mode is
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Push_Result
-                (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Item);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end if;
     end Read_Literal_Operand;
 
     --  Reads the next operand of the top pending operator, by the class its
     --  signature gives that operand.
-    procedure Read_Operand (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind /= Package_Build
-                     and then M.Pending (M.Pending_Top).Collected < M.Pending (M.Pending_Top).Needed,
-             Post => Valid (M)
+    procedure Read_Operand (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C)
+                     and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind /= Package_Build
+                     and then C.Pending (C.Pending_Top).Collected < C.Pending (C.Pending_Top).Needed,
+             Post => Valid (D, C)
     is
-        Top   : constant Pending_Index := M.Pending_Top;
+        Top   : constant Pending_Index := C.Pending_Top;
         Class : Operand_Class := Term;
     begin
-        if M.Pending (Top).Kind = Operator and then M.Pending (Top).Collected < AML.Opcodes.Max_Operands then
-            Class := Signatures (M.Pending (Top).Op).Operands (M.Pending (Top).Collected + 1);
+        if C.Pending (Top).Kind = Operator and then C.Pending (Top).Collected < AML.Opcodes.Max_Operands then
+            Class := Signatures (C.Pending (Top).Op).Operands (C.Pending (Top).Collected + 1);
         end if;
 
         case Class is
             when Term =>
-                Begin_Term (M, Result);
+                Begin_Term (D, C, Result);
 
             when Super_Name | Target | Simple_Name =>
-                Read_Target_Operand (M, Class = Simple_Name, Result);
+                Read_Target_Operand (D, C, Class = Simple_Name, Result);
 
             when Slot_Or_Term =>
-                if Text.In_Span (M.Position, M.Span)
-                  and then M.Data.Code.Data (M.Position) in Byte (Local0_Op) .. Byte (Local7_Op)
+                if Text.In_Span (C.Position, C.Span)
+                  and then D.Code.Data (C.Position) in Byte (Local0_Op) .. Byte (Local7_Op)
                                                             | Byte (Arg0_Op) .. Byte (Arg6_Op)
                 then
-                    Read_Target_Operand (M, False, Result);
+                    Read_Target_Operand (D, C, False, Result);
                 else
-                    Begin_Term (M, Result);
+                    Begin_Term (D, C, Result);
                 end if;
 
             when Name_String | Byte_Data | Word_Data | DWord_Data =>
-                Read_Literal_Operand (M, Class, Result);
+                Read_Literal_Operand (D, C, Class, Result);
         end case;
     end Read_Operand;
 
@@ -2859,46 +2947,46 @@ package body AML.Core.Machine with SPARK_Mode is
     --  a reference to its object, so an element naming data reads that
     --  object as it is then (ACPICA shares the object itself). An Alias
     --  names its target.
-    procedure Begin_Element (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M)
-                     and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind = Package_Build,
-             Post => Valid (M)
+    procedure Begin_Element (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C)
+                     and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind = Package_Build,
+             Post => Valid (D, C)
     is
         Path : Text.Name_Path;
         Node : Node_Index;
         Item : Value;
         Held : Value;
     begin
-        if Text.In_Span (M.Position, M.Span) and then M.Data.Code.Data (M.Position) /= 0
-          and then Text.Starts_Name (M.Data.Code.Data (M.Position))
+        if Text.In_Span (C.Position, C.Span) and then D.Code.Data (C.Position) /= 0
+          and then Text.Starts_Name (D.Code.Data (C.Position))
         then
-            Read_Name (M.Data.Code.Data, M.Span, M.Position, Path, Result);
+            Read_Name (D.Code.Data, C.Span, C.Position, Path, Result);
 
             if Result = Ok then
-                Resolve (M, Path, Node);
-                Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (M.Data.Space, Node));
+                Resolve (D, C, Path, Node);
+                Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (D.Space, Node));
 
                 if Held.Kind = Alias_Kind then
-                    Node := Held.Node;
-                    Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (M.Data.Space, Node));
+                    Node := Node_Of (D, Held);
+                    Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (D.Space, Node));
                 end if;
 
                 if Node /= No_Node and then Held.Kind in Field_Unit_Kind | Buffer_Field_Kind then
-                    Read_Node (M.Data, Node, Item, Result);
+                    Read_Node (D, Node, Item, Result);
                 else
                     Item := (if Node = No_Node then Uninitialized_Value
-                             else (Kind => Reference_Kind, Node => Node, others => <>));
+                             else Named (D, Reference_Kind, Node));
                 end if;
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
                      Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                 Push_Result
-                    (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+                    (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Item);
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             end if;
         else
-            Begin_Term (M, Result);
+            Begin_Term (D, C, Result);
         end if;
     end Begin_Element;
 
@@ -2937,37 +3025,41 @@ package body AML.Core.Machine with SPARK_Mode is
          Extent   : Code_Span;
          Result   : in out Status) is separate;
 
-    procedure Begin_Statement (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M) and then M.Pending_Top <= Pending_Base (M),
-             Post => Valid (M);
+    procedure Begin_Statement (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C) and then C.Pending_Top <= Pending_Base (C),
+             Post => Valid (D, C);
 
-    procedure Begin_Statement (M : in out Machine; Result : in out Status) is separate;
+    procedure Begin_Statement (D : in out Data_State; C : in out Execution; Result : in out Status) is separate;
 
     --  Ends the innermost block when Position has passed its end.
-    procedure End_Block (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M) and then M.Block_Top > Block_Base (M) and then M.Pending_Top <= Pending_Base (M),
-             Post => Valid (M)
+    procedure End_Block (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C) and then C.Block_Top > Block_Base (C) and then C.Pending_Top <= Pending_Base (C),
+             Post => Valid (D, C)
     is
-        Ending : constant Block := M.Blocks (M.Block_Top);
+        Ending : constant Block := C.Blocks (C.Block_Top);
         Extent : Code_Span;
     begin
-        M.Block_Top := M.Block_Top - 1;
+        C.Block_Top := C.Block_Top - 1;
 
         case Ending.Kind is
             when Body_Block =>
-                Return_Nothing (M, Result);
+                Return_Nothing (D, C, Result);
 
             when While_Block =>
-                M.Position := Ending.Loop_Start;
+                --  A pass ends: the predicate is tested again, keeping the
+                --  loop's deadline (Loop_Mark).
+                C.Position := Ending.Loop_Start;
+                C.Loop_Marks (C.Block_Top + 1) :=
+                    (Start => Ending.Loop_Start, Owner => Current_Owner (C), Deadline => Ending.Deadline);
 
             when If_Block =>
                 --  A taken If skips its Else.
-                if Else_Follows (M) then
-                    M.Position := M.Position + 1;
-                    Read_Package (M.Data.Code.Data, M.Span, M.Position, Extent, Result);
+                if Else_Follows (D, C) then
+                    C.Position := C.Position + 1;
+                    Read_Package (D.Code.Data, C.Span, C.Position, Extent, Result);
 
                     if Result = Ok then
-                        M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
+                        C.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
                     end if;
                 end if;
 
@@ -2981,33 +3073,33 @@ package body AML.Core.Machine with SPARK_Mode is
     ---------------------------------------------------------------------------
 
     --  Runs the top pending operator, whose operands are all in.
-    procedure Execute (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind = Operator,
-             Post => Valid (M);
+    procedure Execute (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind = Operator,
+             Post => Valid (D, C);
 
     --  Reads a table for Load (below, with the other table routines).
     procedure Stage_Table (D : in out Data_State; Source : Value; Load_Of : out Object_Index; Result : in out Status)
         with Pre => Data_Valid (D), Post => Data_Valid (D);
 
-    procedure Execute (M : in out Machine; Result : in out Status) is separate;
+    procedure Execute (D : in out Data_State; C : in out Execution; Result : in out Status) is separate;
 
     --  A finished Package or VarPackage: its object goes to whatever waits.
-    procedure Finish_Package (M : in out Machine)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind = Package_Build,
-             Post => Valid (M)
+    procedure Finish_Package (D : in out Data_State; C : in out Execution)
+        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind = Package_Build,
+             Post => Valid (D, C)
     is
-        Top  : constant Pending_Index := M.Pending_Top;
-        Item : Value := (Kind => Package_Kind, Object => M.Pending (Top).Built, others => <>);
+        Top  : constant Pending_Index := C.Pending_Top;
+        Item : Value := (Kind => Package_Kind, Object => C.Pending (Top).Built, others => <>);
     begin
-        M.Pending (Top).Built := No_Object;
-        M.Position := Code_Cursor'Min (Code_Cursor'Last, M.Pending (Top).Extent.Last + 1);
-        Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+        C.Pending (Top).Built := No_Object;
+        C.Position := Code_Cursor'Min (Code_Cursor'Last, C.Pending (Top).Extent.Last + 1);
+        Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+        Push_Result (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end Finish_Package;
 
@@ -3033,8 +3125,8 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Handler waits for \_ERR's answer on top of whatever waited for the
     --  failed operator, and \_ERR (code, name, thread) is started. Result is
     --  Ok again if the call is under way; otherwise the failure stands.
-    procedure Divert (M : in out Machine; Result : in out Status; In_Operand : Boolean)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Divert (D : in out Data_State; C : in out Execution; Result : in out Status; In_Operand : Boolean)
+        with Pre => Valid (D, C), Post => Valid (D, C)
     is
         Node    : Node_Index;
         Failure : constant Status := Result;
@@ -3042,54 +3134,54 @@ package body AML.Core.Machine with SPARK_Mode is
         Text    : Value;
         Made    : Status := Ok;
     begin
-        if not M.Handle_Errors or else M.Handling or else Failure in Ok | AML_Loop_Timeout then
+        if not D.Handle_Errors or else C.Handling or else Failure in Ok | AML_Loop_Timeout then
             return;
         end if;
 
-        Node := Names.Child (M.Data.Space, Names.Root, Segment_Of (Error_Method_Name));
+        Node := Names.Child (D.Space, Names.Root, Segment_Of (Error_Method_Name));
 
-        if Node = No_Node or else Names.Value_Of (M.Data.Space, Node).Kind /= Method_Kind then
+        if Node = No_Node or else Names.Value_Of (D.Space, Node).Kind /= Method_Kind then
             return;
         end if;
 
         --  Hosted diagnostics: what failed and where, before \_ERR sees it.
         Debug_Output
             ("[exception] " & Name & " opcode"
-             & (if M.Pending_Top > 0 then AML.Opcodes.Opcode'Image (M.Pending (M.Pending_Top).Op) else " none")
-             & " at" & Code_Cursor'Image (M.Position));
+             & (if C.Pending_Top > 0 then AML.Opcodes.Opcode'Image (C.Pending (C.Pending_Top).Op) else " none")
+             & " at" & Code_Cursor'Image (C.Position));
 
         --  A Handler and the \_ERR call go on top of whatever waits for the
         --  failed operator (which is gone, or never completed); without room
         --  for both, the failure stands.
-        if not Has_Room (M.Pending, M.Pending_Top) or else M.Pending_Top > Pending_Depth - 2 then
+        if not Has_Room (C.Pending, C.Pending_Top) or else C.Pending_Top > Pending_Depth - 2 then
             return;
         end if;
 
-        New_Bytes (M.Data, String_Kind, Name'Length, Text, Made);
+        New_Bytes (D, String_Kind, Name'Length, Text, Made);
 
-        if Made /= Ok or else not Is_Bytes (Text) or else Byte_Length (M.Data, Text) /= Name'Length then
+        if Made /= Ok or else not Is_Bytes (Text) or else Byte_Length (D, Text) /= Name'Length then
             pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Drop (M.Data, Text);
+            Drop (D, Text);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             return;
         end if;
 
         for I in 0 .. Name'Length - 1 loop
             pragma Loop_Invariant
-                (Valid (M) and then Is_Bytes (Text) and then Byte_Length (M.Data, Text) = Name'Length);
-            Pool.Set_Byte (M.Data.Objects.Bytes.Data, Payload (M.Data, Text), I, Character'Pos (Name (Name'First + I)));
+                (Valid (D, C) and then Is_Bytes (Text) and then Byte_Length (D, Text) = Name'Length);
+            Pool.Set_Byte (D.Objects.Bytes.Data, Payload (D, Text), I, Character'Pos (Name (Name'First + I)));
         end loop;
 
         --  The call is under way: with space for both entries the pushes keep
         --  Result as it is.
         Result := Ok;
-        M.Handling := True;
-        M.Operand_Failed := In_Operand;
-        Push_Pending (M.Pending, M.Started, M.Pending_Top, (Kind => Handler, Needed => 1, others => <>), Result);
+        C.Handling := True;
+        C.Operand_Failed := In_Operand;
+        Push_Pending (C.Pending, C.Started, C.Pending_Top, (Kind => Handler, Needed => 1, others => <>), Result);
         Push_Pending
-            (M.Pending, M.Started, M.Pending_Top,
+            (C.Pending, C.Started, C.Pending_Top,
              (Kind      => Invocation,
               Method    => Node,
               Needed    => 3,
@@ -3103,20 +3195,20 @@ package body AML.Core.Machine with SPARK_Mode is
     --  \_ERR has answered: 0 lets execution go on, the failed operator's
     --  waiter getting nothing (an uninitialized value); anything else is the
     --  status the failure becomes.
-    procedure Finish_Handler (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M)
-                     and then M.Pending (M.Pending_Top).Kind = Handler,
-             Post => Valid (M)
+    procedure Finish_Handler (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
+                     and then C.Pending (C.Pending_Top).Kind = Handler,
+             Post => Valid (D, C)
     is
-        Answer  : Value := M.Pending (M.Pending_Top).Operands (1);
-        Nothing : Value := (if M.Operand_Failed then Failed_Value else Missing_Value);
+        Answer  : Value := C.Pending (C.Pending_Top).Operands (1);
+        Nothing : Value := (if C.Operand_Failed then Failed_Value else Missing_Value);
     begin
-        M.Pending (M.Pending_Top).Operands (1) := Uninitialized_Value;
-        Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
-        M.Handling := False;
+        C.Pending (C.Pending_Top).Operands (1) := Uninitialized_Value;
+        Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
+        C.Handling := False;
 
         if Answer.Kind = Integer_Kind and then Answer.Number = 0
-          and then M.Pending_Top > Pending_Base (M) and then not Has_Room (M.Pending, M.Pending_Top)
+          and then C.Pending_Top > Pending_Base (C) and then not Has_Room (C.Pending, C.Pending_Top)
         then
             --  Divert left room in the waiter; anything else is a machine fault.
             Result := AML_Internal;
@@ -3125,7 +3217,7 @@ package body AML.Core.Machine with SPARK_Mode is
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
             Push_Result
-                (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Nothing);
+                (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Nothing);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         else
             Result := (if Answer.Kind = Integer_Kind then AML.Exceptions.From_Code (Answer.Number) else Error);
@@ -3134,26 +3226,26 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Drop (M.Data, Answer);
+        Drop (D, Answer);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-        pragma Assert (Valid (M));   --  proof step
+        pragma Assert (Valid (D, C));   --  proof step
     end Finish_Handler;
 
     --  Finishes the top pending operator.
-    procedure Complete (M : in out Machine; Result : in out Status)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M),
-             Post => Valid (M)
+    procedure Complete (D : in out Data_State; C : in out Execution; Result : in out Status)
+        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C),
+             Post => Valid (D, C)
     is
-        Top : constant Pending_Index := M.Pending_Top;
+        Top : constant Pending_Index := C.Pending_Top;
     begin
         --  An operand whose reading failed and was handled: the operator or
         --  call fails with it, already reported, and its waiter gets nothing.
-        if M.Pending (Top).Kind in Operator | Invocation
-          and then (for some I in 1 .. M.Pending (Top).Collected => Is_Failed (M.Pending (Top).Operands (I)))
+        if C.Pending (Top).Kind in Operator | Invocation
+          and then (for some I in 1 .. C.Pending (Top).Collected => Is_Failed (C.Pending (Top).Operands (I)))
         then
-            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+            Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
 
-            if M.Pending_Top > Pending_Base (M) then
+            if C.Pending_Top > Pending_Base (C) then
                 declare
                     Nothing : Value := Missing_Value;
                 begin
@@ -3161,51 +3253,51 @@ package body AML.Core.Machine with SPARK_Mode is
                         (GNATprove, Off, "* is set by * but not used after the call",
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
                     Push_Result
-                        (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0,
+                        (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0,
                          Nothing);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end;
             end if;
 
-            pragma Assert (Valid (M));   --  proof step
+            pragma Assert (Valid (D, C));   --  proof step
             return;
         end if;
 
         --  An operand a handled exception left missing: the operator or call
         --  cannot run, and its own waiter is left missing in turn. A Return
         --  still returns, with nothing, and reports nothing, as in ACPICA.
-        if M.Pending (Top).Kind in Operator | Invocation
-          and then not (M.Pending (Top).Kind = Operator and then M.Pending (Top).Op = Return_Op)
-          and then (for some I in 1 .. M.Pending (Top).Collected => Is_Missing (M.Pending (Top).Operands (I)))
+        if C.Pending (Top).Kind in Operator | Invocation
+          and then not (C.Pending (Top).Kind = Operator and then C.Pending (Top).Op = Return_Op)
+          and then (for some I in 1 .. C.Pending (Top).Collected => Is_Missing (C.Pending (Top).Operands (I)))
         then
-            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+            Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
             Result := AML_No_Return_Value;
-            pragma Assert (Valid (M));   --  proof step
+            pragma Assert (Valid (D, C));   --  proof step
             return;
         end if;
 
-        case M.Pending (M.Pending_Top).Kind is
+        case C.Pending (C.Pending_Top).Kind is
             when Package_Build =>
-                Finish_Package (M);
+                Finish_Package (D, C);
 
             when Invocation =>
                 --  Above the frame's base no invocation has started yet.
-                Call (M, Result);
+                Call (D, C, Result);
 
                 --  A call refused before it started (no such method, a sync
                 --  level too high) goes, as a failed operator does, so its
                 --  waiter is on top for what comes next.
-                if Result /= Ok and then M.Pending_Top = Top and then M.Started (Top) = 0 then
-                    Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+                if Result /= Ok and then C.Pending_Top = Top and then C.Started (Top) = 0 then
+                    Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
                 end if;
 
-                pragma Assert (Valid (M));   --  proof step
+                pragma Assert (Valid (D, C));   --  proof step
 
             when Operator =>
-                Execute (M, Result);
+                Execute (D, C, Result);
 
             when Handler =>
-                Finish_Handler (M, Result);
+                Finish_Handler (D, C, Result);
         end case;
     end Complete;
 
@@ -3214,21 +3306,21 @@ package body AML.Core.Machine with SPARK_Mode is
     ---------------------------------------------------------------------------
 
     --  Abandons an evaluation: every frame, block and pending operator.
-    procedure Unwind (M : in out Machine)
-        with Pre => Valid (M), Post => Valid (M) and then M.Frame_Top = 0 and then M.Pending_Top = 0
+    procedure Unwind (D : in out Data_State; C : in out Execution)
+        with Pre => Valid (D, C), Post => Valid (D, C) and then C.Frame_Top = 0 and then C.Pending_Top = 0
     is
     begin
-        while M.Frame_Top > 0 loop
-            pragma Loop_Invariant (Valid (M));
-            Pop_Frame (M);
+        while C.Frame_Top > 0 loop
+            pragma Loop_Invariant (Valid (D, C));
+            Pop_Frame (D, C);
         end loop;
 
-        while M.Pending_Top > 0 loop
-            pragma Loop_Invariant (Valid (M) and then M.Frame_Top = 0);
-            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+        while C.Pending_Top > 0 loop
+            pragma Loop_Invariant (Valid (D, C) and then C.Frame_Top = 0);
+            Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
         end loop;
 
-        M.Block_Top := 0;
+        C.Block_Top := 0;
     end Unwind;
 
     --  The Timer counts 100 ns ticks (ACPI 6.5, 19.6.141).
@@ -3243,135 +3335,165 @@ package body AML.Core.Machine with SPARK_Mode is
     Timeout_Mask   : constant Word := 16#FFFF#;
     Wait_For_Ever  : constant Word := 16#FFFF#;
 
-    --  The time Delay ticks after Now, or the end of time.
-    function Later (Now, Ticks : Word) return Word is
-        (if Now > Word'Last - Ticks then Word'Last else Now + Ticks);
-
     --  Decides whether the top operator, a Sleep, Stall or Wait with all
     --  its operands in, must wait, and until when: Blocked if so, else Due,
     --  so it runs at once (an operand it cannot use is refused when it runs).
-    procedure Begin_Wait (M : in out Machine)
-        with Pre  => Valid (M) and then M.Pending_Top > 0,
-             Post => Valid (M) and then M.Pending_Top = M.Pending_Top'Old
+    --  Whether what an execution waits on lets it go on: an Event with a
+    --  signal to take; a lock that is free or its own; anything else at
+    --  once. A Mutex whose level is below the execution's lets it go on
+    --  too, to be refused (AE_AML_MUTEX_ORDER) rather than waited for.
+    function Released (D : Data_State; C : Execution; Object : Object_Id) return Boolean is
+        (case D.Objects.Records (Object).Kind is
+             when Event_Kind => Pool.Signals (D.Objects, Object) > 0,
+             when Mutex_Kind =>
+                 Pool.Lock_Depth (D.Objects, Object) = 0
+                 or else Pool.Lock_Owner (D.Objects, Object) = C.Id
+                 or else C.Sync_Level > (D.Objects.Records (Object).A and Sync_Level_Mask),
+             when Method_Kind =>
+                 Pool.Lock_Depth (D.Objects, Object) = 0 or else Pool.Lock_Owner (D.Objects, Object) = C.Id,
+             when others => True);
+
+    --  Whether the top pending entry must first wait: a Sleep, Stall, Wait
+    --  or Acquire; or a call of a Serialized method another execution is in.
+    function Must_Wait (D : Data_State; C : Execution) return Boolean is
+        (C.Pending_Top > 0
+         and then (case C.Pending (C.Pending_Top).Kind is
+                       when Operator =>
+                           C.Pending (C.Pending_Top).Op in Sleep_Op | Stall_Op | Wait_Op | Acquire_Op,
+                       when Invocation =>
+                           Method_Busy (D, C.Id, C.Pending (C.Pending_Top).Method),
+                       when others => False));
+
+    procedure Begin_Wait (D : in out Data_State; C : in out Execution)
+        with Pre  => Valid (D, C) and then C.Pending_Top > 0,
+             Post => Valid (D, C) and then C.Pending_Top = C.Pending_Top'Old
     is
-        Op       : constant Opcode := M.Pending (M.Pending_Top).Op;
-        First    : constant Value := M.Pending (M.Pending_Top).Operands (1);
-        Second   : constant Value := M.Pending (M.Pending_Top).Operands (2);
+        Op       : constant Opcode := C.Pending (C.Pending_Top).Op;
+        First    : constant Value := C.Pending (C.Pending_Top).Operands (1);
+        Second   : constant Value := C.Pending (C.Pending_Top).Operands (2);
         Now      : constant Word := Read_Timer;
         Amount   : Word;
         Outcome  : Status := Ok;
         Event    : Value;
     begin
-        M.Wait := Due;
-        M.Wake_At := Now;
-        M.Wait_On := No_Object;
-        M.Spin := Op = Stall_Op;
+        C.Wait := Due;
+        C.Wake_At := Now;
+        C.Wait_On := No_Object;
+        C.Spin := C.Pending (C.Pending_Top).Kind = Operator and then Op = Stall_Op;
+
+        --  A Serialized method's call waits, for as long as it takes, until
+        --  its lock is free (ACPICA's AcpiDsBeginMethodExecution).
+        if C.Pending (C.Pending_Top).Kind = Invocation then
+            if Method_Busy (D, C.Id, C.Pending (C.Pending_Top).Method) then
+                C.Wait_On := Names.Value_Of (D.Space, C.Pending (C.Pending_Top).Method).Object;
+                C.Wake_At := Word'Last;
+                C.Wait := Waiting;
+            end if;
+
+            return;
+        end if;
 
         case Op is
             when Sleep_Op =>
-                To_Integer (M.Data, First, Amount, Outcome);
-                M.Wake_At := Later (Now, Word'Min (Amount, Longest_Sleep) * Ticks_Per_Millisecond);
+                To_Integer (D, First, Amount, Outcome);
+                C.Wake_At := Later (Now, Word'Min (Amount, Longest_Sleep) * Ticks_Per_Millisecond);
 
             when Stall_Op =>
-                To_Integer (M.Data, First, Amount, Outcome);
+                To_Integer (D, First, Amount, Outcome);
 
                 if Amount <= Longest_Stall then
-                    M.Wake_At := Later (Now, Amount * Ticks_Per_Microsecond);
+                    C.Wake_At := Later (Now, Amount * Ticks_Per_Microsecond);
                 end if;
 
             when others =>
-                Read_Target (M.Data, M.Slots, M.Frame_Top, First, Event, Outcome);
-                To_Integer (M.Data, Second, Amount, Outcome);
+                Read_Target (D, C.Slots, C.Frame_Top, First, Event, Outcome);
+                To_Integer (D, Second, Amount, Outcome);
                 Amount := Amount and Timeout_Mask;
 
-                if Outcome = Ok and then Event.Kind = Event_Kind and then Event.Object /= No_Object
-                  and then Pool.Signals (M.Data.Objects, Event.Object) = 0 and then Amount > 0
+                if Outcome = Ok and then Event.Kind in Event_Kind | Mutex_Kind and then Event.Object /= No_Object
+                  and then not Released (D, C, Event.Object) and then Amount > 0
                 then
-                    M.Wait_On := Event.Object;
-                    M.Wake_At :=
+                    C.Wait_On := Event.Object;
+                    C.Wake_At :=
                         (if Amount = Wait_For_Ever then Word'Last else Later (Now, Amount * Ticks_Per_Millisecond));
                 end if;
 
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
                      Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                Drop (M.Data, Event);
+                Drop (D, Event);
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         end case;
 
-        if Outcome = Ok and then M.Wake_At > Now then
-            M.Wait := Waiting;
+        if Outcome = Ok and then C.Wake_At > Now then
+            C.Wait := Waiting;
         end if;
     end Begin_Wait;
 
-    procedure Run (M : in out Machine; Fuel : Natural; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M) and then (if Result = Ok then Idle (M) or else Blocked (M))
+    procedure Run (D : in out Data_State; C : in out Execution; Fuel : Natural; Result : in out Status)
+        with Pre => Valid (D, C), Post => Valid (D, C) and then (if Result = Ok then Idle (C) or else Blocked (C))
     is
         Steps      : Natural := Fuel;
         Top        : Pending_Index;
         In_Operand : Boolean;   --  this step reads an operand of the top operator
     begin
         while Result = Ok loop
-            pragma Loop_Invariant (Valid (M));
+            pragma Loop_Invariant (Valid (D, C));
 
-            exit when M.Frame_Top = 0 and then M.Pending_Top = 0;
-            exit when M.Wait = Waiting;
+            exit when C.Frame_Top = 0 and then C.Pending_Top = 0;
+            exit when C.Wait = Waiting;
             In_Operand := False;
 
-            if Steps = 0 then
-                Result := AML_Loop_Timeout;
-                exit;
-            end if;
+            --  The turn is over; Resume goes on.
+            exit when Steps = 0;
 
             Steps := Steps - 1;
 
-            if M.Pending_Top > Pending_Base (M) then
-                Top := M.Pending_Top;
+            if C.Pending_Top > Pending_Base (C) then
+                Top := C.Pending_Top;
 
-                if M.Pending (Top).Kind = Package_Build then
-                    if M.Position <= M.Pending (Top).Extent.Last then
-                        Begin_Element (M, Result);
+                if C.Pending (Top).Kind = Package_Build then
+                    if C.Position <= C.Pending (Top).Extent.Last then
+                        Begin_Element (D, C, Result);
                     else
-                        Complete (M, Result);
+                        Complete (D, C, Result);
                     end if;
-                elsif M.Pending (Top).Kind = Handler and then M.Pending (Top).Collected < M.Pending (Top).Needed then
+                elsif C.Pending (Top).Kind = Handler and then C.Pending (Top).Collected < C.Pending (Top).Needed then
                     --  \_ERR's answer arrives from its call, never from the code.
                     Result := AML_Internal;
-                elsif M.Pending (Top).Collected < M.Pending (Top).Needed then
+                elsif C.Pending (Top).Collected < C.Pending (Top).Needed then
                     In_Operand := True;
-                    Read_Operand (M, Result);
-                elsif M.Wait = Running and then M.Pending (Top).Kind = Operator
-                  and then M.Pending (Top).Op in Sleep_Op | Stall_Op | Wait_Op
-                then
-                    Begin_Wait (M);
+                    Read_Operand (D, C, Result);
+                elsif C.Wait = Running and then Must_Wait (D, C) then
+                    Begin_Wait (D, C);
                 else
-                    M.Wait := Running;
-                    Complete (M, Result);
+                    C.Wait := Running;
+                    Complete (D, C, Result);
                 end if;
-            elsif M.Block_Top > Block_Base (M) then
-                if M.Position > M.Blocks (M.Block_Top).Extent.Last then
-                    End_Block (M, Result);
+            elsif C.Block_Top > Block_Base (C) then
+                if C.Position > C.Blocks (C.Block_Top).Extent.Last then
+                    End_Block (D, C, Result);
                 else
-                    Begin_Statement (M, Result);
+                    Begin_Statement (D, C, Result);
                 end if;
             else
-                Return_Nothing (M, Result);
+                Return_Nothing (D, C, Result);
             end if;
 
             --  Hosted test runs may route the failure through \_ERR.
             if Result /= Ok then
-                Divert (M, Result, In_Operand);
+                Divert (D, C, Result, In_Operand);
             end if;
         end loop;
 
-        if Result /= Ok or else (not Idle (M) and then M.Wait /= Waiting) then
-            M.Wait := Running;
-            Unwind (M);
+        if Result /= Ok then
+            C.Wait := Running;
+            Unwind (D, C);
         end if;
 
         --  An evaluation that has ended holds nothing.
-        if Idle (M) then
-            Give_All (M.Data, M.Sync_Level, M.Held);
+        if Idle (C) then
+            Give_All (D, C.Sync_Level, C.Held);
         end if;
     end Run;
 
@@ -3389,8 +3511,8 @@ package body AML.Core.Machine with SPARK_Mode is
 
     --  The root objects ACPI predefines (ACPI 6.5, 5.3.1), owned by no
     --  table, so no Unload removes them.
-    procedure Predefine (M : in out Machine; Result : in out Status)
-        with Pre => Valid (M), Post => Valid (M)
+    procedure Predefine (D : in out Data_State; C : Execution; Result : in out Status)
+        with Pre => Valid (D, C), Post => Valid (D, C)
     is
         Head   : Node_Index := No_Node;
         Item   : Value;
@@ -3399,19 +3521,19 @@ package body AML.Core.Machine with SPARK_Mode is
 
         --  Adds a root object, taking Held's reference either way.
         procedure Add (Name : String; Held : Value)
-            with Pre => Name'Length = 4 and then Valid (M), Post => Valid (M)
+            with Pre => Name'Length = 4 and then Valid (D, C), Post => Valid (D, C)
         is
             Added : Names.Add_Status;
             Owned : Value := Held;
         begin
-            Names.Add (M.Data.Space, Names.Root, Segment_Of (Name), Owned, Names.No_Owner, Head, Added);
+            Names.Add (D.Space, Names.Root, Segment_Of (Name), Owned, Names.No_Owner, Head, Added);
 
             if Added /= Names.Added then
                 Result := No_Memory;
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
                      Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                Drop (M.Data, Owned);
+                Drop (D, Owned);
                 pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
             end if;
         end Add;
@@ -3424,7 +3546,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Add ("_TZ_", (Kind => Device_Kind, others => <>));
         Add ("_REV", Integer_Value (Supported_Revision));
 
-        Pool.Create (M.Data.Objects, Mutex_Kind, Object, Done);
+        Pool.Create (D.Objects, Mutex_Kind, Object, Done);
 
         if Done then
             Add ("_GL_", (Kind => Mutex_Kind, Object => Object, others => <>));
@@ -3432,14 +3554,14 @@ package body AML.Core.Machine with SPARK_Mode is
             Result := No_Memory;
         end if;
 
-        New_Bytes (M.Data, String_Kind, Operating_System_Name'Length, Item, Result);
+        New_Bytes (D, String_Kind, Operating_System_Name'Length, Item, Result);
 
-        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (M.Data, Item) = Operating_System_Name'Length then
+        if Result = Ok and then Is_Bytes (Item) and then Byte_Length (D, Item) = Operating_System_Name'Length then
             for I in 0 .. Operating_System_Name'Length - 1 loop
-                pragma Loop_Invariant (Valid (M) and then Is_Bytes (Item)
-                                       and then Byte_Length (M.Data, Item) = Operating_System_Name'Length);
+                pragma Loop_Invariant (Valid (D, C) and then Is_Bytes (Item)
+                                       and then Byte_Length (D, Item) = Operating_System_Name'Length);
                 Pool.Set_Byte
-                    (M.Data.Objects.Bytes.Data, Payload (M.Data, Item), I,
+                    (D.Objects.Bytes.Data, Payload (D, Item), I,
                      Character'Pos (Operating_System_Name (Operating_System_Name'First + I)));
             end loop;
 
@@ -3447,19 +3569,19 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         --  The predefined objects' owner chain, newest first.
-        M.Data.Predefined := Head;
+        D.Predefined := Head;
     end Predefine;
 
-    procedure Initialize (M : in out Machine; Result : out Status) is
+    procedure Initialize (D : in out Data_State; C : in out Execution; Result : out Status) is
     begin
         Result := Ok;
-        Names.Initialize (M.Data.Space);
-        M.Data.Width := Bits_64;
-        M.Next_Owner := 1;
-        M.Pending_Top := 0;
-        M.Block_Top := 0;
-        M.Frame_Top := 0;
-        Predefine (M, Result);
+        Names.Initialize (D.Space);
+        D.Width := Bits_64;
+        D.Next_Owner := 1;
+        C.Pending_Top := 0;
+        C.Block_Top := 0;
+        C.Frame_Top := 0;
+        Predefine (D, C, Result);
     end Initialize;
 
     --  Records a table for DataTableRegion and LoadTable: a Table_Handle
@@ -3679,18 +3801,19 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Append_Table;
 
-    procedure Install_Table (M : in out Machine; Table : Text.Byte_String; Result : out Status) is
+    procedure Install_Table (D : in out Data_State; Table : Text.Byte_String; Result : out Status) is
         Span : Code_Span;
     begin
-        Append_Table (M.Data.Code, Table, Span, Result);
+        Append_Table (D.Code, Table, Span, Result);
 
         if Result = Ok then
-            Register_Table (M.Data, Table (1 .. Signature_Bytes), Span, No_Node, Result);
+            Register_Table (D, Table (1 .. Signature_Bytes), Span, No_Node, Result);
         end if;
     end Install_Table;
 
     procedure Load_Table
-        (M      : in out Machine;
+        (D      : in out Data_State;
+         C      : in out Execution;
          Table  : Text.Byte_String;
          Fuel   : Natural;
          Result : out Status)
@@ -3698,17 +3821,17 @@ package body AML.Core.Machine with SPARK_Mode is
         Span    : Code_Span;
         Body_Of : Code_Span;
     begin
-        Append_Table (M.Data.Code, Table, Span, Result);
+        Append_Table (D.Code, Table, Span, Result);
 
         if Result /= Ok then
             return;
         end if;
 
-        if M.Next_Owner = 1 then
-            M.Data.Width := (if Table (Revision_Offset + 1) < Wide_Revision then Bits_32 else Bits_64);
+        if D.Next_Owner = 1 then
+            D.Width := (if Table (Revision_Offset + 1) < Wide_Revision then Bits_32 else Bits_64);
         end if;
 
-        Register_Table (M.Data, Table (1 .. Signature_Bytes), Span, Names.Root, Result);
+        Register_Table (D, Table (1 .. Signature_Bytes), Span, Names.Root, Result);
 
         if Result /= Ok then
             return;
@@ -3716,29 +3839,30 @@ package body AML.Core.Machine with SPARK_Mode is
 
         Body_Of := (First => Span.First + Header_Bytes, Last => Span.Last);
 
-        M.Frame_Top := 1;
-        M.Frames (1) := (Owner => M.Next_Owner, Temporary => False, Return_At => M.Position,
-                         Return_Span => M.Span, others => <>);
-        M.Slots (1) := (Owner => M.Next_Owner, others => <>);
+        C.Frame_Top := 1;
+        C.Frames (1) := (Owner => D.Next_Owner, Temporary => False, Return_At => C.Position,
+                         Return_Span => C.Span, others => <>);
+        C.Slots (1) := (Owner => D.Next_Owner, others => <>);
 
-        if M.Next_Owner < Names.Owner_Tag'Last then
-            M.Next_Owner := M.Next_Owner + 1;
+        if D.Next_Owner < Names.Owner_Tag'Last then
+            D.Next_Owner := D.Next_Owner + 1;
         end if;
 
-        M.Span := Body_Of;
-        M.Position := Body_Of.First;
+        C.Span := Body_Of;
+        C.Position := Body_Of.First;
         Push_Block
-            (M.Blocks, M.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Names.Root, others => <>), Result);
+            (C.Blocks, C.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Names.Root, others => <>), Result);
 
         if Result = Ok then
-            Run (M, Fuel, Result);
+            Run (D, C, Fuel, Result);
         else
-            Unwind (M);
+            Unwind (D, C);
         end if;
     end Load_Table;
 
     procedure Evaluate
-        (M      : in out Machine;
+        (D      : in out Data_State;
+         C      : in out Execution;
          Node   : Node_Id;
          Args   : Arg_Values;
          Count  : Arg_Count;
@@ -3746,78 +3870,89 @@ package body AML.Core.Machine with SPARK_Mode is
          Item   : out Value;
          Result : out Status)
     is
-        Held    : constant Value := Names.Value_Of (M.Data.Space, Node);
+        Held    : constant Value := Names.Value_Of (D.Space, Node);
         Call_Of : Pending_Operator;
         Needed  : Operand_Count;
     begin
         Result := Ok;
 
         if Held.Kind /= Method_Kind or else Held.Object = No_Object then
-            Read_Node (M.Data, Node, Item, Result);
+            Read_Node (D, Node, Item, Result);
             return;
         end if;
 
-        Needed := Operand_Count (M.Data.Objects.Records (Held.Object).A and Method_Arg_Mask);
+        Needed := Operand_Count (D.Objects.Records (Held.Object).A and Method_Arg_Mask);
         Call_Of := (Kind => Invocation, Method => Node, Needed => Needed, Collected => Needed, others => <>);
 
         for I in 1 .. Needed loop
             if I <= Count then
                 Call_Of.Operands (I) := Args (I - 1);
-                Pool.Retain (M.Data.Objects.Refs, Call_Of.Operands (I));
+                Pool.Retain (D.Objects.Refs, Call_Of.Operands (I));
             end if;
         end loop;
 
-        Item := M.Final;
-        M.Final := Uninitialized_Value;
+        Item := C.Final;
+        C.Final := Uninitialized_Value;
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Drop (M.Data, Item);
+        Drop (D, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-        Push_Pending (M.Pending, M.Started, M.Pending_Top, Call_Of, Result);
+        Push_Pending (C.Pending, C.Started, C.Pending_Top, Call_Of, Result);
 
         if Result = Ok then
-            Run (M, Fuel, Result);
+            Run (D, C, Fuel, Result);
         end if;
 
-        Item := M.Final;
-        M.Final := Uninitialized_Value;
+        Item := C.Final;
+        C.Final := Uninitialized_Value;
     end Evaluate;
 
-    procedure Resume (M : in out Machine; Fuel : Natural; Item : out Value; Result : out Status) is
+    procedure Resume
+        (D      : in out Data_State;
+         C      : in out Execution;
+         Fuel   : Natural;
+         Item   : out Value;
+         Result : out Status)
+    is
     begin
         Item := Uninitialized_Value;
         Result := Ok;
 
-        if Read_Timer >= M.Wake_At
-          or else (M.Wait_On /= No_Object and then Pool.Signals (M.Data.Objects, M.Wait_On) > 0)
-        then
-            M.Wait := Due;
-            Run (M, Fuel, Result);
+        if C.Wait /= Waiting then
+            Run (D, C, Fuel, Result);
+        elsif Read_Timer >= C.Wake_At or else (C.Wait_On /= No_Object and then Released (D, C, C.Wait_On)) then
+            C.Wait := Due;
+            Run (D, C, Fuel, Result);
         end if;
 
-        if Idle (M) then
-            Item := M.Final;
-            M.Final := Uninitialized_Value;
+        if Idle (C) then
+            Item := C.Final;
+            C.Final := Uninitialized_Value;
         end if;
     end Resume;
 
-    procedure Enable_Error_Method (M : in out Machine) is
+    procedure Set_Loop_Timeout (D : in out Data_State; Seconds : Loop_Seconds) is
     begin
-        M.Handle_Errors := True;
+        D.Loop_Ticks := Seconds * Ticks_Per_Second;
+    end Set_Loop_Timeout;
+
+    procedure Enable_Error_Method (D : in out Data_State) is
+    begin
+        D.Handle_Errors := True;
     end Enable_Error_Method;
 
-    procedure Release (M : in out Machine; Item : in out Value) is
+    procedure Release (D : in out Data_State; Item : in out Value) is
     begin
-        Drop (M.Data, Item);
+        Drop (D, Item);
     end Release;
 
-    function Find (M : Machine; Path : Segment_List) return Node_Index is
+    function Find (D : Data_State; Path : Segment_List) return Node_Index is
         Node : Node_Index := Names.Root;
     begin
         for Segment of Path loop
             exit when Node = No_Node;
-            Node := Names.Child (M.Data.Space, Node, Segment);
+            Node := Names.Child (D.Space, Node, Segment);
         end loop;
 
         return (if Node = Names.Root then No_Node else Node);

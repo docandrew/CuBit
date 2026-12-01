@@ -33,7 +33,9 @@ package AML.Core.Space with SPARK_Mode is
 
     --  Who created a node: a table load or a method invocation. The caller
     --  assigns these; the namespace only compares them.
-    type Owner_Tag is new Natural;
+    --  Never reused in practice: at a million calls a second, 2 ** 63 tags
+    --  last some 290 000 years.
+    type Owner_Tag is range 0 .. 2 ** 63 - 1;
 
     No_Owner : constant Owner_Tag := 0;
 
@@ -50,6 +52,7 @@ package AML.Core.Space with SPARK_Mode is
         Hash_Next    : Node_Index   := No_Node;
         Hash_Prev    : Node_Index   := No_Node;
         Owner_Next   : Node_Index   := No_Node;   --  also the free-list link
+        Generation   : Node_Generation := 0;    --  removals of nodes from this slot
     end record;
 
     type Node_Array   is array (Node_Id) of Node_Record;
@@ -77,6 +80,9 @@ package AML.Core.Space with SPARK_Mode is
 
     function Value_Of (Space : Namespace; Node : Node_Id) return Value is
         (Space.Nodes (Node).Item);
+
+    function Generation_Of (Space : Namespace; Node : Node_Id) return Node_Generation is
+        (Space.Nodes (Node).Generation);
 
     function Owner_Of (Space : Namespace; Node : Node_Id) return Owner_Tag is
         (Space.Nodes (Node).Owner);

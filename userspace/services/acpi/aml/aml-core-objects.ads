@@ -71,10 +71,12 @@ package AML.Core.Objects with SPARK_Mode is
         Elements : Element_Payload;
         A, B, C  : Word            := 0;
         N1, N2   : Node_Index      := No_Node;
+        G1, G2   : Node_Generation := 0;                    --  N1's and N2's generations
         Target   : Object_Index    := No_Object;
         Class    : Reference_Class := Named_Reference;
         Held     : Value           := Uninitialized_Value;
         Code     : Code_Span;                               --  a Method's body
+        Owner    : Execution_Index := No_Execution;         --  a held lock's execution
     end record;
 
     type Object_Array is array (Object_Id) of Object_Record;
@@ -152,6 +154,7 @@ package AML.Core.Objects with SPARK_Mode is
     type Description is record
         A, B, C : Word            := 0;
         N1, N2  : Node_Index      := No_Node;
+        G1, G2  : Node_Generation := 0;
         Target  : Object_Index    := No_Object;
         Class   : Reference_Class := Named_Reference;
         Held    : Value           := Uninitialized_Value;
@@ -183,7 +186,15 @@ package AML.Core.Objects with SPARK_Mode is
     function Lock_Next (P : Pool; Object : Object_Id) return Object_Index is
         (P.Records (Object).Target);
 
+    --  At Depth 0 the lock is free and owned by no execution.
     procedure Set_Lock (P : in out Pool; Object : Object_Id; Depth, Origin : Word; Next : Object_Index)
+        with Pre => Valid (P), Post => Valid (P);
+
+    --  The execution holding a lock (No_Execution: free).
+    function Lock_Owner (P : Pool; Object : Object_Id) return Execution_Index is
+        (P.Records (Object).Owner);
+
+    procedure Set_Owner (P : in out Pool; Object : Object_Id; Owner : Execution_Index)
         with Pre => Valid (P), Post => Valid (P);
 
     --  A table's record, once loaded: the node it was loaded under (its

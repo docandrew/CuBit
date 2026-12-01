@@ -150,6 +150,8 @@ package body AML.Core.Objects with SPARK_Mode is
                 C      => Facts.C,
                 N1     => Facts.N1,
                 N2     => Facts.N2,
+                G1     => Facts.G1,
+                G2     => Facts.G2,
                 Target => Facts.Target,
                 Class  => Facts.Class,
                 Held   => Facts.Held,
@@ -166,7 +168,16 @@ package body AML.Core.Objects with SPARK_Mode is
         P.Records (Object).B := Depth;
         P.Records (Object).C := Origin;
         P.Records (Object).Target := Next;
+
+        if Depth = 0 then
+            P.Records (Object).Owner := No_Execution;
+        end if;
     end Set_Lock;
+
+    procedure Set_Owner (P : in out Pool; Object : Object_Id; Owner : Execution_Index) is
+    begin
+        P.Records (Object).Owner := Owner;
+    end Set_Owner;
 
     procedure Set_Loaded (P : in out Pool; Object : Object_Id; Under, Owned : Node_Index) is
     begin

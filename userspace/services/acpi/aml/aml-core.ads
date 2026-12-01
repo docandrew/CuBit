@@ -61,9 +61,17 @@ package AML.Core with SPARK_Mode is
 
     --  From_Constant: an Integer that Zero, One, Ones or Revision made in
     --  the AML (ACPICA's AOPOBJ_AML_CONSTANT): a store to it does nothing.
+    --  How many times a namespace slot has been given back: a value that
+    --  names a node carries its generation, so once the node is removed
+    --  (its method returned, its table unloaded) the value names nothing,
+    --  never the node that reuses the slot. A slot at the last generation
+    --  is retired, not reused.
+    type Node_Generation is range 0 .. 2 ** 32 - 1;
+
     type Value is record
         Kind          : Value_Kind   := Uninitialized;
         From_Constant : Boolean      := False;
+        Generation    : Node_Generation := 0;   --  of Node, when it names one
         Number        : Word         := 0;
         Object        : Object_Index := No_Object;
         Node          : Node_Index   := No_Node;

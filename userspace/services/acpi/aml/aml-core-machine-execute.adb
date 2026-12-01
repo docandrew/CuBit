@@ -11,7 +11,7 @@ with AML_BCD;
 with AML.Resource_Rules;
 
 separate (AML.Core.Machine)
-procedure Execute (M : in out Machine; Result : in out Status) is
+procedure Execute (D : in out Data_State; C : in out Execution; Result : in out Status) is
 
     use type AML_BCD.Conversion_Status;
 
@@ -25,18 +25,18 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     --  What the current frame's Local or Arg that Target names holds.
     function Slot_Kind (Target : Value) return Value_Kind is
-        (if M.Frame_Top = 0 then Uninitialized
+        (if C.Frame_Top = 0 then Uninitialized
          elsif Target.Kind = Local_Slot and then Target.Number <= Word (Local_Number'Last)
-         then M.Slots (M.Frame_Top).Locals (Local_Number (Target.Number)).Kind
+         then C.Slots (C.Frame_Top).Locals (Local_Number (Target.Number)).Kind
          elsif Target.Kind = Arg_Slot and then Target.Number <= Word (Arg_Number'Last)
-         then M.Slots (M.Frame_Top).Args (Arg_Number (Target.Number)).Kind
+         then C.Slots (C.Frame_Top).Args (Arg_Number (Target.Number)).Kind
          else Uninitialized);
 
     --  The top operator's operands, moved out once so the operator's body
     --  works on them and the data without touching the machine's stacks; the
     --  context it may read; and the opcode to record if it is unsupported.
-    Ops   : Operand_Values := M.Pending (M.Pending_Top).Operands;
-    Ctx   : constant Context := Context_Of (M);
+    Ops   : Operand_Values := C.Pending (C.Pending_Top).Operands;
+    Ctx   : constant Context := Context_Of (C);
     Fault : Opcode := 0;
 
     --  Takes operand I.
@@ -483,10 +483,10 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         end if;
 
         if Object = No_Object then
-            if Ref.Node = No_Node then
+            if Node_Of (D, Ref) = No_Node then
                 Result := AML_Operand_Type;
             else
-                Read_Node (D, Ref.Node, Item, Result);
+                Read_Node (D, Node_Of (D, Ref), Item, Result);
             end if;
 
             return;
@@ -509,7 +509,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                     Result := AML_Uninitialized_Element;
                 elsif Is_Kept_Name (Held) then
                     --  A name kept in a package: its object.
-                    Read_Node (D, Held.Node, Item, Result);
+                    Read_Node (D, Node_Of (D, Held), Item, Result);
                 else
                     Item := Held;
                     Pool.Retain (D.Objects.Refs, Item);
@@ -551,8 +551,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         case Target.Kind is
             when Name_Target =>
-                if Target.Node /= No_Node then
-                    Item := Names.Value_Of (D.Space, Target.Node);
+                if Node_Of (D, Target) /= No_Node then
+                    Item := Names.Value_Of (D.Space, Node_Of (D, Target));
                 end if;
 
             when Local_Slot =>
@@ -575,8 +575,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
             exit when Item.Kind not in Alias_Kind | Reference_Kind;
 
             if Item.Kind = Alias_Kind or else Item.Object = No_Object then
-                exit when Item.Node = No_Node;
-                Item := Names.Value_Of (D.Space, Item.Node);
+                exit when Node_Of (D, Item) = No_Node;
+                Item := Names.Value_Of (D.Space, Node_Of (D, Item));
             else
                 Ref := Item.Object;
 
@@ -788,10 +788,10 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Result := Not_Found;
     end Declare_Table_Region;
 
-    Op       : constant Opcode := M.Pending (M.Pending_Top).Op;
-    Extent   : constant Code_Span := M.Pending (M.Pending_Top).Extent;
-    Restart  : constant Code_Cursor := M.Pending (M.Pending_Top).Restart;
-    A, B, C  : Value := Uninitialized_Value;
+    Op       : constant Opcode := C.Pending (C.Pending_Top).Op;
+    Extent   : constant Code_Span := C.Pending (C.Pending_Top).Extent;
+    Restart  : constant Code_Cursor := C.Pending (C.Pending_Top).Restart;
+    A, B, Third  : Value := Uninitialized_Value;
     Item     : Value := Uninitialized_Value;
     Left     : Word;
     Object   : Object_Index;
@@ -844,14 +844,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         Pool.Retain (D.Objects.Refs, Item);
         B := Ops (2);
 
-        if B.Kind = Name_Target and then B.Node /= No_Node then
+        if B.Kind = Name_Target and then Node_Of (D, B) /= No_Node then
             --  No conversion: the target takes the source's type, except a
             --  field or buffer field, which is written through (ACPICA's
             --  AcpiExStoreObjectToNode).
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Store_Unconverted (D, B.Node, A, False, Result);
+            Store_Unconverted (D, Node_Of (D, B), A, False, Result);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
         else
             Store_To (D, Slots, Ctx.Frame, B, A, Result, Checked => False);
@@ -979,7 +979,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
         case A.Kind is
             when Name_Target =>
-                Item := (Kind => Reference_Kind, Node => A.Node, Number => Ref_Of_Marker, others => <>);
+                Item := (Named (D, Reference_Kind, Node_Of (D, A)) with delta Number => Ref_Of_Marker);
 
             when Reference_Kind =>
                 Item := A;
@@ -1098,14 +1098,14 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         --  Mid (Source, Index, Length, Result).
         Take_Op (1, A);
         Take_Op (2, B);
-        Take_Op (3, C);
+        Take_Op (3, Third);
 
         if A.Kind = Integer_Kind then
             Convert (D, A, Buffer_Kind, Result);
         end if;
 
         To_Integer (D, B, Left, Result);
-        To_Integer (D, C, Right, Result);
+        To_Integer (D, Third, Right, Result);
 
         if Result = Ok and then Is_Bytes (A) then
             Formats.Middle (D, A, Left, Right, Item, Result);
@@ -1154,7 +1154,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         --  Match (Package, Op1, Object1, Op2, Object2, StartIndex).
         Take_Op (1, A);
         Take_Op (3, B);
-        Take_Op (5, C);
+        Take_Op (5, Third);
         Left := Ops (2).Number;
         Right := Ops (4).Number;
         Item := Integer_Value (Width_Mask (D));
@@ -1190,7 +1190,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                         First, Second : Boolean;
                     begin
                         Element_Matches (D, Element, Left, B, First);
-                        Element_Matches (D, Element, Right, C, Second);
+                        Element_Matches (D, Element, Right, Third, Second);
 
                         if First and then Second then
                             Item := Integer_Value (Word (I));
@@ -1279,7 +1279,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                 Result := Not_Found;
             else
                 Path_Of (D, Ctx, Ops (2), Path, Result);
-                A := (Kind => Alias_Kind, Node => Node, others => <>);
+                A := Named (D, Alias_Kind, Node);
                 Locate (D, Ctx, Path, Site);
                 Declare_At (D, Slots (Ctx.Frame), Site, A, Result);
             end if;
@@ -1347,23 +1347,23 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
     --  BankField, once its BankValue has been evaluated: declares the field list.
     procedure Do_Bank_Field (Op : Opcode)
-        with Pre  => Valid (M) and then M.Pending_Top > Pending_Base (M) and then Op in Bank_Field_Op,
-             Post => Valid (M) and then M.Pending_Top > Pending_Base (M)
+        with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C) and then Op in Bank_Field_Op,
+             Post => Valid (D, C) and then C.Pending_Top > Pending_Base (C)
     is
         Left  : Word;
         Right : Word := 0;
     begin
         Take_Op (1, A);
-        To_Integer (M.Data, A, Left, Result);
+        To_Integer (D, A, Left, Result);
 
         if Result = Ok then
-            Read_Data (M.Data.Code.Data, M.Span, M.Position, 1, Right, Result);
+            Read_Data (D.Code.Data, C.Span, C.Position, 1, Right, Result);
         end if;
 
         if Result = Ok then
             Declare_Field_List
-                (M.Data, M.Slots (M.Frame_Top), Ctx, M.Position, Fault, Bank_Field, M.Pending (M.Pending_Top).Method,
-                 M.Pending (M.Pending_Top).Partner, Left, Right, Extent, Result);
+                (D, C.Slots (C.Frame_Top), Ctx, C.Position, Fault, Bank_Field, C.Pending (C.Pending_Top).Method,
+                 C.Pending (C.Pending_Top).Partner, Left, Right, Extent, Result);
         end if;
 
         Produces := False;
@@ -1586,8 +1586,8 @@ procedure Execute (M : in out Machine; Result : in out Status) is
         To_Integer (D, B, Left, Result);
 
         if Op = Create_Field_Op then
-            Take_Op (3, C);
-            To_Integer (D, C, Right, Result);
+            Take_Op (3, Third);
+            To_Integer (D, Third, Right, Result);
             Path_Of (D, Ctx, Ops (4), Path, Result);
         else
             Path_Of (D, Ctx, Ops (3), Path, Result);
@@ -1870,6 +1870,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
     procedure Run_Sync_Operator
         (Op         : Opcode;
          D          : in out Data_State;
+         Owner      : Execution_Id;
          Slots      : Slot_Stack;
          Sync_Level : in out Word;
          Held       : in out Object_Index)
@@ -1894,7 +1895,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                 Check_Sync_Object (Op, D, Slots);
 
                 if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
-                    Give_Mutex (D, Sync_Level, Held, A.Object, Result);
+                    Give_Mutex (D, Owner, Sync_Level, Held, A.Object, Result);
                 end if;
 
             when Signal_Op | Reset_Op =>
@@ -1911,17 +1912,22 @@ procedure Execute (M : in out Machine; Result : in out Status) is
                 end if;
 
             when Acquire_Op =>
-                --  One evaluation at a time: a Mutex is free or already its own,
-                --  so an Acquire never waits and yields 0 unless refused.
+                --  Run waited while another execution held the Mutex, until it
+                --  was free or the timeout passed (Begin_Wait): taken, Acquire
+                --  yields 0; still held, it timed out (True).
                 Check_Sync_Object (Op, D, Slots);
 
-                if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
-                    Take_Mutex (D, Sync_Level, Held, A.Object, Result);
-                end if;
+                declare
+                    Taken : Boolean := False;
+                begin
+                    if Result = Ok and then A.Kind = Mutex_Kind and then A.Object /= No_Object then
+                        Take_Mutex (D, Owner, Sync_Level, Held, A.Object, Taken, Result);
+                    end if;
 
-                if Result = Ok then
-                    Item := Integer_Value (0);
-                end if;
+                    if Result = Ok then
+                        Item := (if Taken then Integer_Value (0) else Truth (D, True));
+                    end if;
+                end;
 
             when Wait_Op =>
                 --  Run waited until a signal or the timeout (Begin_Wait): a signal
@@ -1944,7 +1950,7 @@ procedure Execute (M : in out Machine; Result : in out Status) is
 
 begin
     --  The operands are Ops now.
-    M.Pending (M.Pending_Top).Operands := [others => Uninitialized_Value];
+    C.Pending (C.Pending_Top).Operands := [others => Uninitialized_Value];
 
     case Op is
         when Add_Op | Subtract_Op | Multiply_Op | Shift_Left_Op | Shift_Right_Op | And_Op | NAnd_Op | Or_Op | NOr_Op
@@ -1955,29 +1961,29 @@ begin
            | Concat_Res_Op | To_Integer_Op | To_Buffer_Op | Name_Op | Alias_Op | Mutex_Op | Event_Op | External_Op
            | Region_Op | Data_Region_Op | Create_Bit_Field_Op | Create_Byte_Field_Op | Create_Word_Field_Op
            | Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op =>
-            Run_Data_Operator (Op, M.Data, M.Slots);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            Run_Data_Operator (Op, D, C.Slots);
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Object_Type_Op =>
             declare
                 Code : Word;
             begin
-                Type_Of (M.Data, M.Slots, M.Frame_Top, Ops (1), Code);
+                Type_Of (D, C.Slots, C.Frame_Top, Ops (1), Code);
                 Item := Integer_Value (Code);
             end;
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Bank_Field_Op =>
             Do_Bank_Field (Op);
 
         when Buffer_Op =>
             Take_Op (1, A);
-            To_Integer (M.Data, A, Left, Result);
+            To_Integer (D, A, Left, Result);
 
             if Result = Ok then
-                Build_Buffer (M.Data, M.Position, Left, Extent, Item, Result);
+                Build_Buffer (D, C.Position, Left, Extent, Item, Result);
             end if;
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Load_Op =>
             --  Load (Object, Target), as ACPICA's AcpiExLoadOp: Target must
@@ -1993,71 +1999,71 @@ begin
             begin
                 if not (case Target.Kind is
                             when Name_Target =>
-                                Target.Node /= No_Node
-                                and then Names.Value_Of (M.Data.Space, Target.Node).Kind = Integer_Kind,
+                                Node_Of (D, Target) /= No_Node
+                                and then Names.Value_Of (D.Space, Node_Of (D, Target)).Kind = Integer_Kind,
                             when Local_Slot | Arg_Slot =>
                                 Slot_Kind (Target) in Integer_Kind | Uninitialized,
                             when others => False)
                 then
                     Result := AML_Operand_Type;
                 else
-                    Path_Of (M.Data, Ctx, Ops (1), Path, Result);
+                    Path_Of (D, Ctx, Ops (1), Path, Result);
 
                     if Result = Ok then
-                        Resolve (M.Data, Ctx, Path, Source);
+                        Resolve (D, Ctx, Path, Source);
 
                         if Source = No_Node then
                             Result := Not_Found;
                         else
-                            Read_Node (M.Data, Source, Held, Result);
+                            Read_Node (D, Source, Held, Result);
                         end if;
                     end if;
 
                     if Result = Ok then
-                        Stage_Table (M.Data, Held, Load_Of, Result);
+                        Stage_Table (D, Held, Load_Of, Result);
                     end if;
 
                     pragma Warnings
                         (GNATprove, Off, "* is set by * but not used after the call",
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Drop (M.Data, Held);
+                    Drop (D, Held);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
                 end if;
 
                 if Result = Ok and then Load_Of /= No_Object then
                     --  The operator becomes the table's invocation in place.
-                    M.Pending (M.Pending_Top) :=
+                    C.Pending (C.Pending_Top) :=
                         (Kind      => Invocation,
                          Op        => Load_Op,
                          Needed    => 2,
                          Collected => 2,
-                         Operands  => [1      => Truth (M.Data, True),
+                         Operands  => [1      => Truth (D, True),
                                        2      => Target,
                                        others => Uninitialized_Value],
                          Built     => Load_Of,
                          Partner   => Names.Root,
                          others    => <>);
-                    pragma Assert (Valid (M));   --  proof step
+                    pragma Assert (Valid (D, C));   --  proof step
                     return;
                 end if;
             end;
 
             Produces := False;
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Unload_Op =>
             --  Unload (DDBHandle): only a table's handle can be unloaded, and
             --  Load gives none, as in ACPICA, where Unload is unsupported.
             Produces := False;
-            Read_Target (M.Data, M.Slots, M.Frame_Top, Ops (1), A, Result);
+            Read_Target (D, C.Slots, C.Frame_Top, Ops (1), A, Result);
 
             if Result = Ok and then A.Kind = Table_Handle_Kind and then A.Object /= No_Object then
-                Unload_Table (M.Data, A.Object);
+                Unload_Table (D, A.Object);
             elsif Result = Ok then
                 Result := AML_Operand_Type;
             end if;
 
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Load_Table_Op =>
             declare
@@ -2065,61 +2071,61 @@ begin
                 Under     : Node_Index;
                 Parameter : Node_Index;
             begin
-                Do_Load_Table (Op, M.Data, Load_Of, Under, Parameter);
+                Do_Load_Table (Op, D, Load_Of, Under, Parameter);
 
                 if Result = Ok and then Load_Of /= No_Object then
                     --  The operator becomes the table's invocation in place
                     --  (Call runs its code); it yields True when that ends.
                     --  ParameterData moves from Ops into the invocation.
-                    M.Pending (M.Pending_Top) :=
+                    C.Pending (C.Pending_Top) :=
                         (Kind      => Invocation,
                          Op        => Load_Table_Op,
                          Needed    => 2,
                          Collected => 2,
                          Operands  => [1      => Ops (6),
                                        2      => (if Parameter = No_Node then (Kind => No_Target, others => <>)
-                                                  else (Kind => Name_Target, Node => Parameter, others => <>)),
+                                                  else Named (D, Name_Target, Parameter)),
                                        others => Uninitialized_Value],
                          Built     => Load_Of,
                          Partner   => Under,
                          others    => <>);
-                    pragma Assert (Valid (M));   --  proof step
+                    pragma Assert (Valid (D, C));   --  proof step
                     return;
                 end if;
             end;
 
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Var_Package_Op =>
             Take_Op (1, A);
-            To_Integer (M.Data, A, Left, Result);
+            To_Integer (D, A, Left, Result);
 
             if Result = Ok and then Left > Word (Natural'Last) then
                 Result := No_Memory;
             end if;
 
             if Result = Ok then
-                Pool.Create_Package (M.Data.Objects, Natural (Left), Object, Done);
+                Pool.Create_Package (D.Objects, Natural (Left), Object, Done);
 
                 if Done then
                     --  Now collect the elements, like Package: the operator
                     --  becomes the package's builder in place. Its operands
                     --  were moved to Ops, so it holds nothing to release, and
                     --  the stacks' shape does not change.
-                    M.Pending (M.Pending_Top) :=
+                    C.Pending (C.Pending_Top) :=
                         (Kind => Package_Build, Op => Var_Package_Op, Built => Object, Extent => Extent, others => <>);
                     pragma Warnings
                         (GNATprove, Off, "* is set by * but not used after the call",
                          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-                    Drop (M.Data, A);
+                    Drop (D, A);
                     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-                    pragma Assert (Valid (M));   --  proof step
+                    pragma Assert (Valid (D, C));   --  proof step
                     return;
                 end if;
 
                 Result := No_Memory;
             end if;
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when If_Op | While_Op =>
             pragma Warnings
@@ -2127,53 +2133,82 @@ begin
                  Reason => "the branch returns before the tail; its one operand is taken, the rest are empty");
             Take_Op (1, A);
             pragma Warnings (GNATprove, On, "unused assignment");
-            To_Integer (M.Data, A, Left, Result);
+            To_Integer (D, A, Left, Result);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Drop (M.Data, A);
+            Drop (D, A);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+            Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
 
             if Result /= Ok then
-                pragma Assert (Valid (M));   --  proof step
+                pragma Assert (Valid (D, C));   --  proof step
                 return;
             end if;
 
             if Left /= 0 then
                 --  Malformed AML can end the body before it starts.
-                if Extent.Last < M.Position - 1 then
+                if Extent.Last < C.Position - 1 then
                     Result := AML_Bad_Opcode;
-                    pragma Assert (Valid (M));   --  proof step
+                    pragma Assert (Valid (D, C));   --  proof step
                     return;
                 end if;
 
-                Push_Block
-                    (M.Blocks, M.Block_Top, (Kind => (if Op = If_Op then If_Block else While_Block),
-                         Extent => (First => M.Position, Last => Extent.Last),
-                         Loop_Start => Restart, Scope => Current_Scope (M)),
-                     Result);
+                --  A While's deadline: set when the loop begins, kept from
+                --  pass to pass (Loop_Mark); a pass that starts after it is
+                --  AE_AML_LOOP_TIMEOUT, as ACPICA's AcpiDsExecEndControlOp.
+                declare
+                    Depth    : constant Block_Index := (if C.Block_Top < Block_Depth then C.Block_Top + 1 else 0);
+                    Now      : constant Word := Read_Timer;
+                    Deadline : Word := Later (Now, D.Loop_Ticks);
+                begin
+                    if Op = While_Op and then Depth /= 0
+                      and then C.Loop_Marks (Depth).Start = Restart
+                      and then C.Loop_Marks (Depth).Owner = Current_Owner (C)
+                      and then Current_Owner (C) /= Names.No_Owner
+                    then
+                        Deadline := C.Loop_Marks (Depth).Deadline;
+
+                        if Now > Deadline then
+                            C.Loop_Marks (Depth) := (others => <>);
+                            Result := AML_Loop_Timeout;
+                            pragma Assert (Valid (D, C));   --  proof step
+                            return;
+                        end if;
+                    end if;
+
+                    Push_Block
+                        (C.Blocks, C.Block_Top, (Kind => (if Op = If_Op then If_Block else While_Block),
+                             Extent => (First => C.Position, Last => Extent.Last),
+                             Loop_Start => Restart, Deadline => Deadline, Scope => Current_Scope (C)),
+                         Result);
+                end;
             else
-                M.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
+                --  A While whose predicate fails is over: its mark goes.
+                if Op = While_Op and then C.Block_Top < Block_Depth then
+                    C.Loop_Marks (C.Block_Top + 1) := (others => <>);
+                end if;
 
-                if Op = If_Op and then Else_Follows (M) then
+                C.Position := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
+
+                if Op = If_Op and then Else_Follows (D, C) then
                     --  A not-taken If runs its Else.
-                    M.Position := M.Position + 1;
-                    Read_Package (M.Data.Code.Data, M.Span, M.Position, Else_Extent, Result);
+                    C.Position := C.Position + 1;
+                    Read_Package (D.Code.Data, C.Span, C.Position, Else_Extent, Result);
 
-                    if Result = Ok and then Else_Extent.Last < M.Position - 1 then
+                    if Result = Ok and then Else_Extent.Last < C.Position - 1 then
                         Result := AML_Bad_Opcode;
                     elsif Result = Ok then
                         Push_Block
-                            (M.Blocks, M.Block_Top,
-                             (Kind => Else_Block, Extent => (First => M.Position, Last => Else_Extent.Last),
-                                 Scope => Current_Scope (M), others => <>),
+                            (C.Blocks, C.Block_Top,
+                             (Kind => Else_Block, Extent => (First => C.Position, Last => Else_Extent.Last),
+                                 Scope => Current_Scope (C), others => <>),
                              Result);
                     end if;
                 end if;
             end if;
 
-            pragma Assert (Valid (M));   --  proof step
+            pragma Assert (Valid (D, C));   --  proof step
             return;
 
         when Return_Op =>
@@ -2182,82 +2217,82 @@ begin
                  Reason => "the branch returns before the tail; its one operand is taken, the rest are empty");
             Take_Op (1, A);
             pragma Warnings (GNATprove, On, "unused assignment");
-            Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
+            Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
             pragma Warnings
                 (GNATprove, Off, "* is set by * but not used after the call",
                  Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Return_From (M, A, Result);
+            Return_From (D, C, A, Result);
             pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-            pragma Assert (Valid (M));   --  proof step
+            pragma Assert (Valid (D, C));   --  proof step
             return;
 
         when Notify_Op | Sleep_Op =>
             --  A Sleep's time has passed: Run waited for it (Begin_Wait).
             Produces := False;
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Stall_Op | Release_Op | Signal_Op | Reset_Op | Acquire_Op | Wait_Op =>
-            Run_Sync_Operator (Op, M.Data, M.Slots, M.Sync_Level, M.Held);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            Run_Sync_Operator (Op, D, C.Id, C.Slots, C.Sync_Level, C.Held);
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when Fatal_Op =>
-            Do_Fatal (Op, M.Data);
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            Do_Fatal (Op, D);
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
 
         when others =>
             Result := Not_Implemented;
-            M.Fault := Op;
-            pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));   --  proof step
+            C.Fault := Op;
+            pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));   --  proof step
     end case;
 
     if Fault /= 0 then
-        M.Fault := Fault;
+        C.Fault := Fault;
     end if;
 
     --  Proof step: the invariant, carried out of the case.
-    pragma Assert (Valid (M) and then M.Pending_Top > Pending_Base (M));
+    pragma Assert (Valid (D, C) and then C.Pending_Top > Pending_Base (C));
 
     --  Whatever operands the operator did not take.
     for I in Operand_Slot loop
-        pragma Loop_Invariant (Valid (M) and then M.Pending_Top > Pending_Base (M));
+        pragma Loop_Invariant (Valid (D, C) and then C.Pending_Top > Pending_Base (C));
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Drop (M.Data, Ops (I));
+        Drop (D, Ops (I));
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     end loop;
 
     pragma Warnings
         (GNATprove, Off, "* is set by * but not used after the call",
          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-    Drop (M.Data, A);
+    Drop (D, A);
     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     pragma Warnings
         (GNATprove, Off, "* is set by * but not used after the call",
          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-    Drop (M.Data, B);
+    Drop (D, B);
     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
     pragma Warnings
         (GNATprove, Off, "* is set by * but not used after the call",
          Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-    Drop (M.Data, C);
+    Drop (D, Third);
     pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-    Pop_Pending (M.Data, M.Pending, M.Started, M.Pending_Top);
-    pragma Assert (Valid (M));   --  proof step
+    Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
+    pragma Assert (Valid (D, C));   --  proof step
 
     if Result = Ok and then Produces then
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Push_Result (M.Data, M.Final, M.Pending, M.Started, M.Pending_Top, Pending_Base (M), M.Frame_Top = 0, Item);
+        Push_Result (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-        pragma Assert (Valid (M));   --  proof step
+        pragma Assert (Valid (D, C));   --  proof step
     else
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-        Drop (M.Data, Item);
+        Drop (D, Item);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-        pragma Assert (Valid (M));   --  proof step
+        pragma Assert (Valid (D, C));   --  proof step
     end if;
 end Execute;

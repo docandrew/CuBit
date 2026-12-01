@@ -108,6 +108,7 @@ package body AML.Core.Space with SPARK_Mode is
              Prev_Sibling => Last,
              Hash_Next    => Head,
              Owner_Next   => Owner_Head,
+             Generation   => Space.Nodes (Node).Generation,
              others       => <>);
 
         if Last /= No_Node then
@@ -216,8 +217,16 @@ package body AML.Core.Space with SPARK_Mode is
             Child := Next;
         end loop;
 
-        Space.Nodes (Node) := (Owner_Next => Space.Free_Head, others => <>);
-        Space.Free_Head := Node;
+        --  The slot's next generation; one at the last is retired, so no
+        --  value naming a node from it can ever name another.
+        if Space.Nodes (Node).Generation < Node_Generation'Last then
+            Space.Nodes (Node) :=
+                (Owner_Next => Space.Free_Head, Generation => Space.Nodes (Node).Generation + 1, others => <>);
+            Space.Free_Head := Node;
+        else
+            Space.Nodes (Node) := (Generation => Node_Generation'Last, others => <>);
+        end if;
+
         Removed := True;
     end Remove_Newest;
 

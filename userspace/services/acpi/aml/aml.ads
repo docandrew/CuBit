@@ -84,4 +84,14 @@ package AML with SPARK_Mode, Pure is
     subtype Granule_Capacity is Positive range 1 .. 2 ** 26;   --  * Granule fits Positive
     subtype Code_Capacity    is Positive range 1 .. 2 ** 30;   --  loaded AML table bytes
 
+    --  Executions under way at once over one machine's data (a client's
+    --  evaluation, a GPE handler, an EC query): each has its own id, which
+    --  is what owns a Mutex or a Serialized method's lock.
+    Max_Executions : constant := 255;
+
+    type Execution_Index is range 0 .. Max_Executions;
+    subtype Execution_Id is Execution_Index range 1 .. Max_Executions;
+
+    No_Execution : constant Execution_Index := 0;
+
 end AML;

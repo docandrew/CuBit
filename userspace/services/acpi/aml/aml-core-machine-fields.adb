@@ -287,7 +287,7 @@ package body Fields is
         with Pre => Data_Valid (D), Post => Data_Valid (D)
     is
         Form  : constant Field_Form := Form_Of (D.Objects.Records (Field).C);
-        Data  : constant Object_Index := Unit_Of (D, D.Objects.Records (Field).N2);
+        Data  : constant Object_Index := Unit_Of (D, Link_2 (D, Field));
         Item  : Value;
     begin
         if Form /= Index_Field then
@@ -307,7 +307,7 @@ package body Fields is
             return;
         end if;
 
-        Select_With (D, D.Objects.Records (Field).N1, Offset, Depth, Result);
+        Select_With (D, Link_1 (D, Field), Offset, Depth, Result);
 
         if Result /= Ok then
             return;
@@ -344,7 +344,7 @@ package body Fields is
                 Region := (Space => 0, Base => 0, Length => Word'Last);
 
             when Ordinary_Field | Bank_Field =>
-                Region_Of (D, D.Objects.Records (Field).N1, Region, Found);
+                Region_Of (D, Link_1 (D, Field), Region, Found);
 
                 if not Found then
                     Result := AML_Operand_Type;
@@ -352,7 +352,7 @@ package body Fields is
                 end if;
 
                 if Form_Of (D.Objects.Records (Field).C) = Bank_Field then
-                    Select_With (D, D.Objects.Records (Field).N2, D.Objects.Records (Field).Held.Number, Depth,
+                    Select_With (D, Link_2 (D, Field), D.Objects.Records (Field).Held.Number, Depth,
                                  Result);
                 end if;
         end case;
