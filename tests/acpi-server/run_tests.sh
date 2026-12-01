@@ -44,6 +44,7 @@ compile events
 compile ec_events
 compile ec_events_glk
 compile cmos
+compile power
 compile routes_irq -f   # forced: one _PRT row is malformed on purpose
 compile sleep
 compile requests
@@ -209,6 +210,22 @@ loaded: AE_OK
 \TCSS: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
 \TCCE: AE_NOT_EXIST UNINITIALIZED 0x0000000000000000
 firmware releases: 0, GBL_RLS signals: 0, lock word: 0, EC writes: 0' --cmos --startup "$out/cmos.aml" '\TCRD' '\TCWR' '\TCSS' '\TCCE'
+
+power_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+             timeout 60 "$here/bin/server_smoke" --startup --power "$out/power.aml" 2>&1 \
+             | grep -E '^(power|lid|ac |batter)')
+power_expected='power generation 1
+lid AVAILABLE OPEN
+ac AVAILABLE ONLINE
+batteries AVAILABLE 3
+battery 1 SAMPLED NO_FAILURE EXTENDED_REPORTED ENERGY_AND_POWER design 50000 full 48000 DISCHARGING remaining 36500 rate 10000
+battery 2 KNOWN_ABSENT ABSENT NONE_REPORTED UNSPECIFIED_UNIT design 0 full 0 NEITHER remaining 0 rate 0
+battery 3 SAMPLED NO_FAILURE LEGACY_REPORTED CHARGE_AND_CURRENT design 4000 full 3900 CHARGING remaining 3000 rate 500'
+if [ "$power_got" = "$power_expected" ]; then
+    echo "PASS power: lid, AC, batteries (_BIX, absent, _BIF), one pass"
+else
+    echo "FAIL power"; diff <(echo "$power_expected") <(echo "$power_got") | sed 's/^/    /'; fail=1
+fi
 
 routes_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
               timeout 60 "$here/bin/server_smoke" --startup --routes "$out/routes_irq.aml" 2>&1 \

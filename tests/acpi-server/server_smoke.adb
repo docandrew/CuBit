@@ -44,6 +44,9 @@ with ACPI_Server.Encoding;
 with ACPI_Server.Requests;
 with ACPI_Server.Routes;
 with ACPI_Server.Interrupt_Routes;
+with ACPI_Server.Power_Sources;
+with ACPI_Cached_Battery_Values;
+with ACPI_Cached_Power_Values;
 with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
 with ACPI_Server_Platform;
@@ -193,6 +196,7 @@ procedure Server_Smoke is
 
     Show_Devices : Boolean := False;
     Show_Routes  : Boolean := False;
+    Show_Power   : Boolean := False;
     Show_Events  : Boolean := False;
     EC_Events    : Boolean := False;
     Sleep_State  : Integer := -1;   --  none
@@ -261,6 +265,11 @@ begin
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--devices" then
             Show_Devices := True;
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--power" then
+            --  The device table, then one power-source pass.
+            Show_Devices := True;
+            Show_Power := True;
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--routes" then
             --  The device table, then the PCI interrupt routes.
@@ -381,6 +390,45 @@ begin
                     Ada.Text_IO.Put_Line (To_String (Line));
                 end;
             end loop;
+        end;
+    end if;
+
+    if Show_Power then
+        declare
+            package PS renames ACPI_Server.Power_Sources;
+            package BV renames ACPI_Cached_Battery_Values;
+            Ran : Boolean;
+        begin
+            PS.Discover;
+
+            while PS.Busy loop
+                PS.Advance;
+                X.Step (Fuel, Ran);
+            end loop;
+
+            declare
+                Power : constant ACPI_Cached_Power_Values.Snapshot := PS.Power;
+                Bats  : constant BV.View := PS.Batteries;
+            begin
+                Ada.Text_IO.Put_Line ("power generation" & PS.Generation'Image);
+                Ada.Text_IO.Put_Line ("lid " & Power.Lid.Status'Image & " " & Power.Lid.Value.State'Image);
+                Ada.Text_IO.Put_Line ("ac " & Power.Source.Status'Image & " " & Power.Source.Value.State'Image);
+                Ada.Text_IO.Put_Line ("batteries " & Bats.Status'Image & Bats.Count'Image);
+
+                for I in 1 .. Bats.Count loop
+                    declare
+                        E : constant BV.Entry_Value := Bats.Items (I);
+                    begin
+                        Ada.Text_IO.Put_Line
+                            ("battery" & I'Image & " " & E.Status'Image & " " & E.Reason'Image & " "
+                             & E.Value.Source'Image & " " & E.Value.Units'Image & " design"
+                             & E.Value.Design_Capacity.Value'Image & " full" & E.Value.Last_Full_Capacity.Value'Image
+                             & " " & E.Value.Dynamic.Flow'Image & " remaining"
+                             & E.Value.Dynamic.Remaining_Capacity.Value'Image & " rate"
+                             & E.Value.Dynamic.Rate.Value'Image);
+                    end;
+                end loop;
+            end;
         end;
     end if;
 

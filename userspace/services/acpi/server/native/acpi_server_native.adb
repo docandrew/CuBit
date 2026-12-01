@@ -25,6 +25,16 @@ with ACPI_Server.Devices;
 with ACPI_Server.Events;
 with ACPI_Server.Executions;
 with ACPI_Server.Interrupt_Routes;
+with ACPI_Server.Power_Sources;
+with ACPI_Battery_Observation_Protocol;
+with ACPI_Cached_Battery_Codec;
+with ACPI_Cached_Battery_Dispatch;
+with ACPI_Cached_Battery_Values;
+with ACPI_Cached_Power_Codec;
+with ACPI_Cached_Power_Dispatch;
+with ACPI_Cached_Power_Values;
+with ACPI_Power_Observation_Protocol;
+with ACPI_Protocol;
 with ACPI_Server.Routes;
 with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
@@ -358,6 +368,94 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
 
     Ready : Boolean := False;   --  the namespace is up (startup done)
 
+    ---------------------------------------------------------------------------
+    --  Power sources (power.svc): the lid, AC and battery pages on the
+    --  observer's Read_Metrics (the existing page codecs, over
+    --  ACPI_Server.Power_Sources' published views), and the watch.
+    ---------------------------------------------------------------------------
+
+    package PS renames ACPI_Server.Power_Sources;
+    package PV renames ACPI_Cached_Power_Values;
+    package BV renames ACPI_Cached_Battery_Values;
+
+    type Owner is null record;
+
+    Server_State : constant Owner := (null record);
+
+    Microseconds_Per_Tick : constant := 10;   --  Platform.Read_Timer counts 100 ns
+
+    function Now_Microseconds return PV.Microseconds is
+        (PV.Microseconds (Platform.Read_Timer / Microseconds_Per_Tick));
+
+    --  A view older than Maximum_Age is Too_Old (and a new pass is wanted).
+    function Aged (Time : PV.Sample_Time; Maximum_Age : PV.Microseconds) return Boolean is
+        (Time.Known and then Now_Microseconds > Time.Value and then Now_Microseconds - Time.Value > Maximum_Age);
+
+    procedure Read_Power (Server : Owner; Maximum_Age : PV.Microseconds; Value : out PV.Snapshot) is
+        pragma Unreferenced (Server);
+    begin
+        Value := PS.Power;
+
+        if Aged (Value.Source.Time, Maximum_Age) or else Aged (Value.Lid.Time, Maximum_Age) then
+            PS.Want_Pass;
+
+            if Value.Source.Status = PV.Available then
+                Value.Source.Status := PV.Too_Old;
+            end if;
+
+            if Value.Lid.Status = PV.Available then
+                Value.Lid.Status := PV.Too_Old;
+            end if;
+        end if;
+    end Read_Power;
+
+    procedure Read_Batteries (Server : Owner; Maximum_Age : PV.Microseconds; Value : out BV.View) is
+        pragma Unreferenced (Server);
+    begin
+        Value := PS.Batteries;
+
+        if Aged (Value.Time, Maximum_Age) then
+            PS.Want_Pass;
+
+            if Value.Status = PV.Available then
+                Value.Status := PV.Too_Old;
+            end if;
+        end if;
+    end Read_Batteries;
+
+    package Power_Codec is new ACPI_Cached_Power_Codec
+        (ACPI_Power_Observation_Protocol.Read_Metrics_Label, ACPI_Power_Observation_Protocol.Lid_Page,
+         ACPI_Power_Observation_Protocol.Source_Page);
+    package Power_Pages is new ACPI_Cached_Power_Dispatch (Owner, Power_Codec, Read_Power);
+    package Battery_Codec is new ACPI_Cached_Battery_Codec
+        (ACPI_Battery_Observation_Protocol.Read_Metrics_Label, ACPI_Battery_Observation_Protocol.Battery_Page);
+    package Battery_Pages is new ACPI_Cached_Battery_Dispatch (Owner, Battery_Codec, Read_Batteries);
+
+    --  The replies (ACPI_Endpoint's envelope): OK with four words, or an
+    --  error with the outcome's position (ACPI_Requests.Outcome: Denied 1,
+    --  Malformed 2, Stale 3, Index_Out_Of_Range 10).
+    Reply_Error : constant Unsigned_32 := 16#F001#;
+    Denied_Outcome    : constant Unsigned_64 := 1;
+    Malformed_Outcome : constant Unsigned_64 := 2;
+    Stale_Outcome     : constant Unsigned_64 := 3;
+    Range_Outcome     : constant Unsigned_64 := 10;
+    Page_Words        : constant := 4;
+
+    type Words_4 is array (0 .. Page_Words - 1) of Unsigned_64;
+
+    --  The power-source watch (Power_ACPI_Watch: label 29, [id, seen]),
+    --  answered [id, status, generation, schema]: Changed at once when seen
+    --  is behind, else kept and answered when a pass publishes.
+    Watch_Label  : constant Unsigned_32 := 29;
+    Watch_Schema : constant Unsigned_64 := 1;
+    type Watch_Status is (Changed, Superseded, Unavailable, Stopping, Exhausted, Denied, Malformed, Full,
+                          Future_Generation);
+
+    Power_Watch_Kept  : Boolean := False;
+    Power_Watch_Reply : CuBit.Handles.Reply;
+    Power_Watch_Id    : Unsigned_64 := 0;
+    Power_Watch_Seen  : Unsigned_64 := 0;
+
     --  The metrics request (label 0) and its reply (REPLY_OK, four words),
     --  as acpi-metrics-check reads them.
     Read_Metrics     : constant Unsigned_32 := 0;
@@ -424,7 +522,112 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         Now := True;
         Answer := Reply_Message (Label, 0, Words);
 
-        if Label = Read_Metrics then
+        if Label = Read_Metrics and then Request.words (0) in ACPI_Power_Observation_Protocol.Lid_Page
+                                                                | ACPI_Power_Observation_Protocol.Source_Page
+                                                                | ACPI_Battery_Observation_Protocol.Battery_Page
+        then
+            declare
+                Stamp  : constant ACPI_Protocol.Role_Tag := ACPI_Protocol.Role_Tag (Request.authorityTag);
+                Data   : Words_4 := [others => 0];
+                Error  : Unsigned_64 := 0;
+                Is_OK  : Boolean := False;
+            begin
+                if Request.words (0) = ACPI_Battery_Observation_Protocol.Battery_Page then
+                    declare
+                        Result : Battery_Pages.Reply;
+                    begin
+                        Battery_Pages.Dispatch
+                            (Server_State, Stamp,
+                             (Label => Label, Length => Request.tag.length, Flags => M.Flag_Byte (Request.tag),
+                              Reserved => Request.tag.reserved,
+                              Data => Battery_Codec.Words (Request.words (0 .. 3))),
+                             Result, Read_Allowed => True);
+
+                        case Result.Status is
+                            when Battery_Pages.OK =>
+                                Is_OK := True;
+                                Data := [for I in 0 .. 3 => Unsigned_64 (Result.Data (I))];
+                            when Battery_Pages.Denied => Error := Denied_Outcome;
+                            when Battery_Pages.Stale => Error := Stale_Outcome;
+                            when Battery_Pages.Index_Out_Of_Range => Error := Range_Outcome;
+                            when Battery_Pages.Malformed | Battery_Pages.Not_Handled => Error := Malformed_Outcome;
+                        end case;
+                    end;
+                else
+                    declare
+                        Result : Power_Pages.Reply;
+                    begin
+                        Power_Pages.Dispatch
+                            (Server_State, Stamp,
+                             (Label => Label, Length => Request.tag.length, Flags => M.Flag_Byte (Request.tag),
+                              Reserved => Request.tag.reserved,
+                              Data => Power_Codec.Words (Request.words (0 .. 3))),
+                             Result, Read_Allowed => True);
+
+                        case Result.Status is
+                            when Power_Pages.OK =>
+                                Is_OK := True;
+                                Data := [for I in 0 .. 3 => Unsigned_64 (Result.Data (I))];
+                            when Power_Pages.Denied => Error := Denied_Outcome;
+                            when Power_Pages.Stale => Error := Stale_Outcome;
+                            when Power_Pages.Malformed | Power_Pages.Not_Handled => Error := Malformed_Outcome;
+                        end case;
+                    end;
+                end if;
+
+                if Is_OK then
+                    for I in Data'Range loop
+                        Words (I) := Data (I);
+                    end loop;
+
+                    Answer := Reply_Message (Reply_OK, Page_Words, Words);
+                else
+                    Words (0) := Error;
+                    Answer := Reply_Message (Reply_Error, Page_Words, Words);
+                end if;
+            end;
+
+        elsif Label = Watch_Label then
+            Id_Of_Watch : declare
+                Id   : constant Unsigned_64 := Request.words (0);
+                Seen : constant Unsigned_64 := Request.words (1);
+                Gen  : constant Unsigned_64 := Unsigned_64 (PS.Generation);
+
+                function Watch_Answer (Status : Watch_Status) return M.Message is
+                    (Reply_Message (Watch_Label, Page_Words,
+                                    [0 => Id, 1 => Unsigned_64 (Watch_Status'Pos (Status)), 2 => Gen,
+                                     3 => Watch_Schema, others => 0]));
+            begin
+                if Id = 0 or else Natural (Request.tag.length) /= Page_Words then
+                    Answer := Watch_Answer (Malformed);
+                elsif Request.authorityTag /= Unsigned_64 (ACPI_Protocol.Observer_Tag) then
+                    Answer := Watch_Answer (Denied);
+                elsif Seen > Gen then
+                    Answer := Watch_Answer (Future_Generation);
+                elsif Seen < Gen then
+                    Answer := Watch_Answer (Changed);
+                else
+                    if Power_Watch_Kept then
+                        Answer_Kept (Power_Watch_Reply,
+                                     Reply_Message (Watch_Label, Page_Words,
+                                                    [0 => Power_Watch_Id,
+                                                     1 => Unsigned_64 (Watch_Status'Pos (Superseded)),
+                                                     2 => Gen, 3 => Watch_Schema, others => 0]));
+                        Power_Watch_Kept := False;
+                    end if;
+
+                    if Keep (Power_Watch_Reply) then
+                        Power_Watch_Kept := True;
+                        Power_Watch_Id := Id;
+                        Power_Watch_Seen := Seen;
+                        Now := False;
+                    else
+                        Answer := Watch_Answer (Unavailable);
+                    end if;
+                end if;
+            end Id_Of_Watch;
+
+        elsif Label = Read_Metrics then
             --  The observer's census (acpi-metrics-check): a revision that
             --  stays the same between reads, the phase (complete once the
             --  service serves), the snapshot's tables and those read.
@@ -563,6 +766,10 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                 when ACPI_Server.Events.Sleep_Button =>
                     Fixed.Sleep := True;
                 when ACPI_Server.Events.Notify =>
+                    if PS.Is_Source (Item.Node) then
+                        PS.Want_Pass;   --  a lid, adapter or battery changed
+                    end if;
+
                     if Item.Value = Button_Notify and then Is_Device (Item.Node, "PNP0C0C") then
                         Note_Press (PE.Control_Method);
                     elsif Item.Value = Intel_Power and then Is_Device (Item.Node, "INTC1070") then
@@ -749,11 +956,24 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                                   & (if Have_FADT and then FADT.SMI_Command /= 0 then "SMI" else "NONE")
                                   & (if Has_Button then " fixed=[POWER_BUTTON]" else " fixed=[]"));
                         Ready := True;
+                        PS.Discover;   --  the lid, adapter and batteries; a first pass
                         Now_Phase := Serving;
                     end if;
 
                 when Serving =>
                     ACPI_Server.Events.Advance;
+                    ACPI_Server.Power_Sources.Advance;
+
+                    --  A pass published: the kept power-source watch learns it.
+                    if Power_Watch_Kept and then Unsigned_64 (PS.Generation) > Power_Watch_Seen then
+                        Answer_Kept (Power_Watch_Reply,
+                                     Reply_Message (Watch_Label, Page_Words,
+                                                    [0 => Power_Watch_Id,
+                                                     1 => Unsigned_64 (Watch_Status'Pos (Changed)),
+                                                     2 => Unsigned_64 (PS.Generation), 3 => Watch_Schema,
+                                                     others => 0]));
+                        Power_Watch_Kept := False;
+                    end if;
 
                     declare
                         Fixed : Fixed_Seen;
@@ -791,7 +1011,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                 if Answer_Now then
                     Ignore := M.reply (From, Answer);
                 end if;
-            elsif not Ran and then Now_Phase = Serving then
+            elsif not Ran and then Now_Phase = Serving and then not PS.Busy then
                 declare
                     Clock_Now : constant Unsigned_64 := Platform.Read_Timer;
                     Next      : constant Unsigned_64 := Unsigned_64'Min (X.Next_Wake, Platform.Next_Poll);
