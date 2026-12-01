@@ -508,8 +508,13 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
                 if Held.Kind = Uninitialized then
                     Result := AML_Uninitialized_Element;
                 elsif Is_Kept_Name (Held) then
-                    --  A name kept in a package: its object.
-                    Read_Node (D, Node_Of (D, Held), Item, Result);
+                    --  A name kept in a package: its object, unless the node
+                    --  it named is gone.
+                    if Node_Of (D, Held) = No_Node then
+                        Result := AML_Operand_Type;
+                    else
+                        Read_Node (D, Node_Of (D, Held), Item, Result);
+                    end if;
                 else
                     Item := Held;
                     Pool.Retain (D.Objects.Refs, Item);

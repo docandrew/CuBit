@@ -51,6 +51,8 @@ ACPIEXEC_OPTIONS = ["-ef", "-el", "-to", "60"]
 ACPIEXEC_ENTRY = "MN00"
 ACPIEXEC_THREADED_COMMAND = "thr,6,1"
 ACPIEXEC_COMMAND = "ex"
+THREADED_COLLECTION = "mt/"   # asltsrun's mt_* test cases (settings: mt_mutex = collections/mt/mutex)
+THREADS = 6
 
 COMPILE_TIMEOUT_SECONDS = 30
 MAKE_QUERY_TIMEOUT_SECONDS = 15
@@ -124,6 +126,11 @@ def parse_records(text):
             if TEST_STATUSES.index(status) > TEST_STATUSES.index(seen[key]):
                 seen[key] = status
     return [dict(test=k, status=v) for k, v in seen.items()]
+
+
+def threaded(source):
+    """Whether asltsrun runs a payload threaded (its mt_* test cases)."""
+    return collection_of(source).startswith(THREADED_COLLECTION)
 
 
 def collection_of(source):
@@ -274,11 +281,13 @@ class Corpus:
 
     # -- Execution -----------------------------------------------------------
 
-    def run_cubit(self, aml, folder):
+    def run_cubit(self, row, aml, folder):
         # --error-method routes exceptions through \_ERR, as acpiexec's handler
-        # does for ASLTS; the hosted runner only, never the service.
-        receipt = run_command([self.args.runner, "--error-method", "--test-tables", aml], folder, folder / "cubit.log",
-                              CUBIT_TIMEOUT_SECONDS)
+        # does for ASLTS; the hosted runner only, never the service. The mt_*
+        # cases run in THREADS executions, as acpiexec's thr,6,1.
+        threads = ["--threads", str(THREADS)] if threaded(row["source"]) else []
+        receipt = run_command([self.args.runner, "--error-method", "--test-tables", *threads, aml], folder,
+                              folder / "cubit.log", CUBIT_TIMEOUT_SECONDS)
         text = pathlib.Path(receipt["log"]).read_text(errors="replace")
         outcome = dict(elapsed=receipt["elapsed"], tests=parse_records(text))
 
@@ -301,8 +310,7 @@ class Corpus:
         return outcome
 
     def run_acpica(self, row, aml, folder):
-        command = ACPIEXEC_THREADED_COMMAND if collection_of(row["source"]).split("/")[-1].startswith("mt_") \
-            else ACPIEXEC_COMMAND
+        command = ACPIEXEC_THREADED_COMMAND if threaded(row["source"]) else ACPIEXEC_COMMAND
         argv = [self.args.acpiexec, *ACPIEXEC_OPTIONS, f"-b{command},{ACPIEXEC_ENTRY}", aml]
         receipt = run_command(argv, folder, folder / "acpica.log", ACPICA_TIMEOUT_SECONDS)
         text = pathlib.Path(receipt["log"]).read_text(errors="replace")
@@ -331,7 +339,7 @@ class Corpus:
             return row
 
         engines = self.args.engines
-        row["cubit"] = self.run_cubit(aml, folder) if "cubit" in engines else None
+        row["cubit"] = self.run_cubit(row, aml, folder) if "cubit" in engines else None
         row["acpica"] = self.run_acpica(row, aml, folder) if "acpica" in engines else None
         row["status"] = row["cubit"]["status"] if row["cubit"] else "NOT_RUN"
         save_json(folder / "case.json", row)

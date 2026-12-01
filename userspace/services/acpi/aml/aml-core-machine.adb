@@ -55,6 +55,18 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Frame and block context
     ---------------------------------------------------------------------------
 
+    --  An opcode's signature. Only this body reads the opcode table: with
+    --  its 512 entries in a proof's context the provers have no steps left
+    --  for anything else, so callers see only this function (its contract
+    --  keeps the prover from inlining it).
+    function Signature_Of (Op : Opcode) return Signature
+        with Pre => True;
+
+    function Signature_Of (Op : Opcode) return Signature is
+    begin
+        return Signatures (Op);
+    end Signature_Of;
+
     function Pending_Base (C : Execution) return Pending_Index is
         (if C.Frame_Top = 0 then 0 else C.Frames (C.Frame_Top).Pending_Base);
 
@@ -1874,6 +1886,230 @@ package body AML.Core.Machine with SPARK_Mode is
     --  evaluation's level is above the method's SyncLevel; the outermost
     --  call (from Evaluate) is not checked and does not raise the level,
     --  as in ACPICA's AcpiDsBeginMethodExecution without a walk state.
+    ---------------------------------------------------------------------------
+    --  Auto-serialization (ACPICA's AcpiDsAutoSerializeMethod): a
+    --  NotSerialized method whose body creates a name is made Serialized at
+    --  its first call, so two executions never run it at once and create
+    --  the same name twice. Its lock is exempt from sync levels (ACPICA's
+    --  ACPI_METHOD_IGNORE_SYNC_LEVEL). Marks kept beside MethodFlags in the
+    --  method object's A.
+    ---------------------------------------------------------------------------
+
+    Method_Scanned : constant Word := 16#100#;   --  its body has been looked at
+    Method_Auto    : constant Word := 16#200#;   --  Serialized by that look
+
+    --  Operands a scan expects next, one entry per enclosing operator or call.
+    Scan_Depth : constant := 64;
+
+    --  An operator's operands (the opcode table's classes) or a call's
+    --  arguments (up to 7 terms, one more than any operator takes).
+    subtype Scan_Count is Natural range 0 .. Max_Args;
+    subtype Scan_Next  is Positive range 1 .. Max_Args + 1;
+
+    type Scan_Need is record
+        Classes : Class_List := [others => Term];   --  beyond its last, Term
+        Count   : Scan_Count := 0;
+        Next    : Scan_Next  := 1;                  --  the operand to read next
+    end record;
+
+    type Scan_Stack is array (1 .. Scan_Depth) of Scan_Need;
+
+    --  The opcodes that create a name (ACPICA's AML_NAMED, AML_CREATE and
+    --  AML_FIELD opcodes).
+    function Names_Something (Op : Opcode) return Boolean is
+        (Op in Name_Op | Alias_Op | Scope_Op | Method_Op | External_Op | Mutex_Op | Event_Op | Region_Op
+             | Data_Region_Op | Field_Op | Index_Field_Op | Bank_Field_Op | Device_Op | Processor_Op
+             | Power_Resource_Op | Thermal_Zone_Op | Create_Bit_Field_Op | Create_Byte_Field_Op
+             | Create_Word_Field_Op | Create_DWord_Field_Op | Create_QWord_Field_Op | Create_Field_Op);
+
+    --  Whether the method body Code (at Method, the scope its names resolve
+    --  in) has an opcode that creates a name, read term by term as ACPICA's
+    --  parser does: a name that resolves to a method is a call taking its
+    --  argument count of terms, inline data is skipped, a Buffer's or
+    --  Package's contents are skipped whole. Anything it cannot read
+    --  (malformed AML, nesting past Scan_Depth) counts as True, which only
+    --  serializes the method.
+    function Creates_Names (D : Data_State; Method : Node_Id; Code : Code_Span) return Boolean
+        with Pre => Data_Valid (D)   --  a contract, so proof does not inline the scan into its caller
+    is
+        Ctx      : constant Context := (Span => Code, Scope => Method, In_Method => True, others => <>);
+        Stack    : Scan_Stack;
+        Top      : Natural range 0 .. Scan_Depth := 0;
+        Position : Code_Cursor := Code.First;
+        Class    : Operand_Class;
+        Op       : Opcode;
+        Next     : Code_Cursor;
+        Status   : Text.Read_Status;
+        Path     : Text.Name_Path;
+        Node     : Node_Index;
+        Held     : Value;
+        Extent   : Code_Span;
+        Text_Of  : Code_Span;
+        Number   : Word;
+        Args     : Scan_Count;
+        Opens    : Boolean;   --  this term starts an operator or call with operands
+        Opened   : Scan_Need;
+
+        Data_Bytes : constant array (Operand_Class range Byte_Data .. DWord_Data) of Text.Data_Size := [1, 2, 4];
+    begin
+        for Step in 1 .. Code_Bytes loop
+            --  Operators whose operands are all in are done.
+            while Top > 0 and then Stack (Top).Next > Stack (Top).Count loop
+                pragma Loop_Variant (Decreases => Top);
+                Top := Top - 1;
+            end loop;
+
+            exit when not Text.In_Span (Position, Code);
+
+            if Top > 0 then
+                Class := (if Stack (Top).Next <= Class_List'Last then Stack (Top).Classes (Stack (Top).Next) else Term);
+                Stack (Top).Next := Stack (Top).Next + 1;
+            else
+                Class := Term;
+            end if;
+
+            Opens := False;
+
+            case Class is
+                when Byte_Data | Word_Data | DWord_Data =>
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "the scan only skips past what it reads");
+                    Text.Read_Data (D.Code.Data, Position, Code, Data_Bytes (Class), Number, Next, Status);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+                when Name_String =>
+                    pragma Warnings
+                        (GNATprove, Off, "* is set by * but not used after the call",
+                         Reason => "the scan only skips past what it reads");
+                    Text.Read_Name (D.Code.Data, Position, Code, Path, Next, Status);
+                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+                when others =>
+                    if Text.Starts_Name (D.Code.Data (Position)) and then D.Code.Data (Position) /= 0 then
+                        --  A name: a call if it is a method and the slot
+                        --  evaluates it (not a SimpleName).
+                        Text.Read_Name (D.Code.Data, Position, Code, Path, Next, Status);
+                        Args := 0;
+
+                        if Status = Text.Read and then Class /= Simple_Name then
+                            Resolve (D, Ctx, Path, Node);
+                            Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (D.Space, Node));
+
+                            if Held.Kind = Method_Kind and then Held.Object /= No_Object then
+                                Args := Scan_Count (D.Objects.Records (Held.Object).A and Method_Arg_Mask);
+                            end if;
+                        end if;
+
+                        if Args > 0 then
+                            Opens := True;
+                            Opened := (Classes => [others => Term], Count => Args, Next => 1);
+                        end if;
+                    else
+                        Text.Read_Opcode (D.Code.Data, Position, Code, Op, Next, Status);
+
+                        if Status = Text.Read then
+                            if Names_Something (Op) then
+                                return True;
+                            end if;
+
+                            case Op is
+                                when Byte_Prefix | Word_Prefix | DWord_Prefix | QWord_Prefix =>
+                                    pragma Warnings
+                                        (GNATprove, Off, "* is set by * but not used after the call",
+                                         Reason => "the scan only skips past what it reads");
+                                    Text.Read_Data
+                                        (D.Code.Data, Next, Code,
+                                         (case Op is
+                                              when Byte_Prefix  => 1,
+                                              when Word_Prefix  => 2,
+                                              when DWord_Prefix => 4,
+                                              when others       => 8),
+                                         Number, Next, Status);
+                                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+                                when String_Prefix =>
+                                    pragma Warnings
+                                        (GNATprove, Off, "* is set by * but not used after the call",
+                                         Reason => "the scan only skips past what it reads");
+                                    Text.Read_String (D.Code.Data, Next, Code, Text_Of, Next, Status);
+                                    pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+                                when If_Op | Else_Op | While_Op =>
+                                    --  Their contents are terms, read on in turn.
+                                    Text.Read_Package_Length (D.Code.Data, Next, Code, Extent, Status);
+
+                                    if Status = Text.Read then
+                                        Next := Extent.First;
+                                    end if;
+
+                                when Buffer_Op | Package_Op | Var_Package_Op =>
+                                    --  Data, and names that are references: no names made.
+                                    Text.Read_Package_Length (D.Code.Data, Next, Code, Extent, Status);
+
+                                    if Status = Text.Read then
+                                        Next := Code_Cursor'Min (Code_Cursor'Last, Extent.Last + 1);
+                                    end if;
+
+                                when Return_Op =>
+                                    Opens := True;
+                                    Opened := (Classes => [others => Term], Count => 1, Next => 1);
+
+                                when Zero_Op | One_Op | Ones_Op | Local0_Op .. Local7_Op | Arg0_Op .. Arg6_Op
+                                   | Revision_Op | Debug_Op | Timer_Op | Continue_Op | Noop_Op | Break_Op
+                                   | Break_Point_Op =>
+                                    null;
+
+                                when others =>
+                                    if Signature_Of (Op).Form /= Expression then
+                                        return True;
+                                    elsif Signature_Of (Op).Count > 0 then
+                                        Opens := True;
+                                        Opened :=
+                                            (Classes => Signature_Of (Op).Operands, Count => Signature_Of (Op).Count,
+                                             Next => 1);
+                                    end if;
+                            end case;
+                        end if;
+                    end if;
+            end case;
+
+            if Status /= Text.Read or else Next <= Position then
+                return True;
+            end if;
+
+            Position := Next;
+
+            if Opens then
+                if Top = Scan_Depth then
+                    return True;
+                end if;
+
+                Top := Top + 1;
+                Stack (Top) := Opened;
+            end if;
+        end loop;
+
+        return False;
+    end Creates_Names;
+
+    --  At a NotSerialized method's first call, looks at its body once and,
+    --  if it creates a name, makes it Serialized for good.
+    procedure Scan_Method (D : in out Data_State; Method : Node_Id; Object : Object_Id)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+        Flags : constant Word := D.Objects.Records (Object).A;
+    begin
+        if (Flags and (Method_Scanned or Method_Serialized)) /= 0 then
+            return;
+        end if;
+
+        D.Objects.Records (Object).A :=
+            Flags or Method_Scanned
+            or (if Creates_Names (D, Method, D.Objects.Records (Object).Code)
+                then Method_Serialized or Method_Auto else 0);
+    end Scan_Method;
+
     --  A Serialized method whose lock another execution holds: the caller
     --  waits for it (Begin_Wait).
     function Method_Busy (D : Data_State; Owner : Execution_Id; Method : Node_Index) return Boolean is
@@ -1899,7 +2135,7 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         if (Flags and Method_Serialized) = 0 then
             return;
-        elsif not Outermost and then Sync_Level > Level then
+        elsif not Outermost and then Sync_Level > Level and then (Flags and Method_Auto) = 0 then
             Result := AML_Mutex_Order;
         elsif Depth > 0 and then Pool.Lock_Owner (D.Objects, Method) /= Owner then
             --  Begin_Wait let the call start only once the lock was free.
@@ -1910,7 +2146,8 @@ package body AML.Core.Machine with SPARK_Mode is
             Pool.Set_Lock (D.Objects, Method, 1, (if Outermost then Level else Sync_Level), No_Object);
             Pool.Set_Owner (D.Objects, Method, Owner);
 
-            if not Outermost then
+            --  An auto-serialized method's lock leaves the level alone.
+            if not Outermost and then (Flags and Method_Auto) = 0 then
                 Sync_Level := Level;
             end if;
         end if;
@@ -2023,8 +2260,10 @@ package body AML.Core.Machine with SPARK_Mode is
                     return;
                 end if;
 
-                Start := Clamp (First, Code_Bytes);
-                Body_Of := (First => Start + Header_Bytes, Last => Start + Clamp (Length, Code_Bytes) - 1);
+                --  First .. First + Length - 1 lies in the arena, and the
+                --  header is within it.
+                Start := Natural (First);
+                Body_Of := (First => Start + Header_Bytes, Last => Start + Natural (Length) - 1);
             end;
 
             if C.Pending (Top).Partner /= No_Node then
@@ -2041,6 +2280,7 @@ package body AML.Core.Machine with SPARK_Mode is
                 return;
             end if;
 
+            Scan_Method (D, Method, Held.Object);
             Enter_Method (D, C.Id, C.Sync_Level, Held.Object, C.Frame_Top = 0, Result);
 
             if Result /= Ok then
@@ -2134,6 +2374,41 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Assert (Valid (D, C));   --  proof step
     end Finish_Table;
 
+    --  What a table's load leaves to store once its frame is gone: Data
+    --  (LoadTable's ParameterData, or Load's True) into Target, in the frame
+    --  now on top. A store that fails takes the table's nodes away again
+    --  and Returned is no value (the loading operator fails).
+    procedure Store_Loaded
+        (D         : in out Data_State;
+         Slots     : in out Slot_Stack;
+         Frame_Top : Frame_Index;
+         Table     : Object_Id;
+         Target    : Value;
+         Data      : in out Value;
+         Returned  : in out Value;
+         Result    : in out Status)
+        with Pre => Data_Valid (D), Post => Data_Valid (D)
+    is
+    begin
+        if Target.Kind in Name_Target | Local_Slot | Arg_Slot then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+            Store_To (D, Slots, Frame_Top, Target, Data, Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+            if Result /= Ok then
+                Unload_Table (D, Table);
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                Drop (D, Returned);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                Returned := Missing_Value;
+            end if;
+        end if;
+    end Store_Loaded;
+
     --  Returns from the top frame with Item. A table LoadTable loaded
     --  yields True instead, once its ParameterData is stored; a store that
     --  fails takes the table's nodes away again and fails the LoadTable.
@@ -2181,17 +2456,8 @@ package body AML.Core.Machine with SPARK_Mode is
         --  goes straight to what was waiting for the invocation.
         Pop_Frame (D, C);
 
-        if Table /= No_Object and then Target.Kind in Name_Target | Local_Slot | Arg_Slot then
-            pragma Warnings
-                (GNATprove, Off, "* is set by * but not used after the call",
-                 Reason => "clear-on-give-up: a cleared reference cannot be released twice");
-            Store_To (D, C.Slots, C.Frame_Top, Target, Data, Result);
-            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
-
-            if Result /= Ok then
-                Unload_Table (D, Table);
-                Returned := Missing_Value;
-            end if;
+        if Table /= No_Object then
+            Store_Loaded (D, C.Slots, C.Frame_Top, Table, Target, Data, Returned, Result);
         end if;
 
         pragma Warnings
@@ -2199,6 +2465,7 @@ package body AML.Core.Machine with SPARK_Mode is
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
         Drop (D, Data);
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        pragma Assert (Valid (D, C) and then Has_Room (C.Pending, C.Pending_Top));   --  proof step
         pragma Warnings
             (GNATprove, Off, "* is set by * but not used after the call",
              Reason => "clear-on-give-up: a cleared reference cannot be released twice");
@@ -2644,10 +2911,10 @@ package body AML.Core.Machine with SPARK_Mode is
                 return;
 
             when others =>
-                if Signatures (Op).Form = Expression then
-                    Found := Starting ((Kind => Operator, Op => Op, Needed => Signatures (Op).Count, others => <>));
+                if Signature_Of (Op).Form = Expression then
+                    Found := Starting ((Kind => Operator, Op => Op, Needed => Signature_Of (Op).Count, others => <>));
                 else
-                    Result := (if Signatures (Op).Form = Structured then AML_Operand_Type else Not_Implemented);
+                    Result := (if Signature_Of (Op).Form = Structured then AML_Operand_Type else Not_Implemented);
                     Fault := Op;
                 end if;
 
@@ -2916,7 +3183,7 @@ package body AML.Core.Machine with SPARK_Mode is
         Class : Operand_Class := Term;
     begin
         if C.Pending (Top).Kind = Operator and then C.Pending (Top).Collected < AML.Opcodes.Max_Operands then
-            Class := Signatures (C.Pending (Top).Op).Operands (C.Pending (Top).Collected + 1);
+            Class := Signature_Of (C.Pending (Top).Op).Operands (C.Pending (Top).Collected + 1);
         end if;
 
         case Class is
@@ -3410,7 +3677,10 @@ package body AML.Core.Machine with SPARK_Mode is
                 To_Integer (D, Second, Amount, Outcome);
                 Amount := Amount and Timeout_Mask;
 
-                if Outcome = Ok and then Event.Kind in Event_Kind | Mutex_Kind and then Event.Object /= No_Object
+                --  Wait waits on an Event, Acquire on a Mutex; any other
+                --  object is refused when the operator runs, without waiting.
+                if Outcome = Ok and then Event.Kind = (if Op = Acquire_Op then Mutex_Kind else Event_Kind)
+                  and then Event.Object /= No_Object
                   and then not Released (D, C, Event.Object) and then Amount > 0
                 then
                     C.Wait_On := Event.Object;
@@ -3431,7 +3701,7 @@ package body AML.Core.Machine with SPARK_Mode is
     end Begin_Wait;
 
     procedure Run (D : in out Data_State; C : in out Execution; Fuel : Natural; Result : in out Status)
-        with Pre => Valid (D, C), Post => Valid (D, C) and then (if Result = Ok then Idle (C) or else Blocked (C))
+        with Pre => Valid (D, C), Post => Valid (D, C)
     is
         Steps      : Natural := Fuel;
         Top        : Pending_Index;

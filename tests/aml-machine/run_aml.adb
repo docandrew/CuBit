@@ -160,9 +160,17 @@ procedure Run_AML is
         Acpiexec_Tables.Local_Dsdt'Length + Acpiexec_Tables.Ssdt1'Length + Acpiexec_Tables.Ssdt2'Length
         + Acpiexec_Tables.Oem1'Length + Acpiexec_Tables.Oemx'Length;
 
-    Usage        : constant String := "usage: run_aml [--error-method] [--test-tables] TABLE.aml";
+    Usage        : constant String := "usage: run_aml [--error-method] [--test-tables] [--threads N] TABLE.aml";
     Error_Method : Boolean := False;
     Test_Tables  : Boolean := False;
+
+    --  acpiexec's thr,N,1 (asltsrun's mt_* cases): N executions each call
+    --  MN00 (N, id, index) once.
+    Max_Threads : constant := 32;
+
+    subtype Thread_Count is Positive range 1 .. Max_Threads;
+
+    Threads : Thread_Count := 1;
 
 begin
     --  run_aml [--error-method] [--test-tables] TABLE.aml. --error-method
@@ -173,16 +181,25 @@ begin
         return;
     end if;
 
-    for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-        if Ada.Command_Line.Argument (I) = "--error-method" then
-            Error_Method := True;
-        elsif Ada.Command_Line.Argument (I) = "--test-tables" then
-            Test_Tables := True;
-        else
-            Emit ("BLOCKED", "harness", Usage);
-            return;
-        end if;
-    end loop;
+    declare
+        I : Positive := 1;
+    begin
+        while I < Ada.Command_Line.Argument_Count loop
+            if Ada.Command_Line.Argument (I) = "--error-method" then
+                Error_Method := True;
+            elsif Ada.Command_Line.Argument (I) = "--test-tables" then
+                Test_Tables := True;
+            elsif Ada.Command_Line.Argument (I) = "--threads" and then I + 1 < Ada.Command_Line.Argument_Count then
+                I := I + 1;
+                Threads := Thread_Count'Value (Ada.Command_Line.Argument (I));
+            else
+                Emit ("BLOCKED", "harness", Usage);
+                return;
+            end if;
+
+            I := I + 1;
+        end loop;
+    end;
 
     Streams.Open (File, Streams.In_File, Ada.Command_Line.Argument (Ada.Command_Line.Argument_Count));
 
@@ -283,6 +300,92 @@ begin
                     Machines.Resume (D.all, C.all, Fuel, Item, Result);
                 end loop;
             end Finish;
+
+            --  Runs MN00 (Threads, id, index) in Threads executions over the
+            --  one namespace, as acpiexec's thr command does under ACPICA's
+            --  interpreter lock: an execution runs until it blocks or ends
+            --  (a Stall spins in place, as AcpiOsStall does with the lock
+            --  held), then the next ready one runs. When every one is
+            --  blocked the runner sleeps until the earliest wake time; when
+            --  none can ever wake, that is a deadlock (AE_TIME). Status is
+            --  the first failure.
+            procedure Run_Threads (Node : Core.Node_Id; Status : out Machines.Status) is
+                type Execution_Array is array (Thread_Count range <>) of Context_Access;
+                type Value_Array is array (Thread_Count range <>) of Core.Value;
+                type Status_Array is array (Thread_Count range <>) of Machines.Status;
+
+                Runs     : constant Execution_Array (1 .. Threads) := [others => new Machines.Execution];
+                Results  : Value_Array (1 .. Threads) := [others => Core.Uninitialized_Value];
+                Outcomes : Status_Array (1 .. Threads) := [others => AML.Exceptions.Ok];
+                Args     : Machines.Arg_Values := [others => Core.Uninitialized_Value];
+                Wake     : AML.Word;
+                Moved    : Boolean;
+
+                --  Runs execution I until it blocks (not in a Stall) or ends.
+                procedure Turn (I : Thread_Count) is
+                begin
+                    while Outcomes (I) = AML.Exceptions.Ok and then not Machines.Idle (Runs (I).all) loop
+                        if Machines.Blocked (Runs (I).all) then
+                            exit when not Machines.Spinning (Runs (I).all);
+                            delay until Started + Ada.Real_Time.To_Time_Span
+                                (Duration (Machines.Wake_Time (Runs (I).all)) / Ticks_Per_Second);
+                        end if;
+
+                        Machines.Release (D.all, Results (I));
+                        Machines.Resume (D.all, Runs (I).all, Fuel, Results (I), Outcomes (I));
+                    end loop;
+                end Turn;
+            begin
+                for I in Runs'Range loop
+                    Runs (I).Id := AML.Execution_Id (I);
+                    Args (0) := (Kind => AML.Integer_Kind, Number => AML.Word (Threads), others => <>);
+                    Args (1) := (Kind => AML.Integer_Kind, Number => AML.Word (I), others => <>);
+                    Args (2) := (Kind => AML.Integer_Kind, Number => AML.Word (I - 1), others => <>);
+                    Machines.Evaluate (D.all, Runs (I).all, Node, Args, 3, Fuel, Results (I), Outcomes (I));
+                    Turn (I);
+                end loop;
+
+                loop
+                    Moved := False;
+                    Wake := AML.Word'Last;
+
+                    for I in Runs'Range loop
+                        if Outcomes (I) = AML.Exceptions.Ok and then not Machines.Idle (Runs (I).all) then
+                            Machines.Release (D.all, Results (I));
+                            Machines.Resume (D.all, Runs (I).all, Fuel, Results (I), Outcomes (I));
+
+                            if not Machines.Blocked (Runs (I).all) then
+                                Moved := True;
+                                Turn (I);
+                            elsif Outcomes (I) = AML.Exceptions.Ok then
+                                Wake := AML.Word'Min (Wake, Machines.Wake_Time (Runs (I).all));
+                            end if;
+                        end if;
+                    end loop;
+
+                    exit when (for all I in Runs'Range =>
+                                   Outcomes (I) /= AML.Exceptions.Ok or else Machines.Idle (Runs (I).all));
+
+                    if not Moved then
+                        if Wake = AML.Word'Last then
+                            Outcomes (Outcomes'First) := AML.Exceptions.Time;
+                            exit;
+                        end if;
+
+                        delay until Started + Ada.Real_Time.To_Time_Span (Duration (Wake) / Ticks_Per_Second);
+                    end if;
+                end loop;
+
+                Status := AML.Exceptions.Ok;
+
+                for I in Runs'Range loop
+                    if Status = AML.Exceptions.Ok then
+                        Status := Outcomes (I);
+                    end if;
+
+                    Machines.Release (D.all, Results (I));
+                end loop;
+            end Run_Threads;
 
             --  Loads a table and runs its module-level code to the end.
             procedure Load (Bytes : Machines.Text.Byte_String; Result : out Machines.Status) is
@@ -484,8 +587,13 @@ begin
                 return;
             end if;
 
-            Machines.Evaluate (D.all, C.all, Node, None, 0, Fuel, Item, Status);
-            Finish (Item, Status);
+            if Threads = 1 then
+                Machines.Evaluate (D.all, C.all, Node, None, 0, Fuel, Item, Status);
+                Finish (Item, Status);
+            else
+                Run_Threads (Node, Status);
+            end if;
+
             Read_Records;
 
             declare
