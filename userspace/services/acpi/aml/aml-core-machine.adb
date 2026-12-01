@@ -534,11 +534,11 @@ package body AML.Core.Machine with SPARK_Mode is
     --  Names
     ---------------------------------------------------------------------------
 
-    --  Resolves a NameString read at Path to an existing node.
-    procedure Resolve (D : Data_State; Ctx : Context; Path : Text.Name_Path; Node : out Node_Index)
+    --  Resolves a NameString read at Path, from Scope, to an existing node.
+    procedure Resolve_From (D : Data_State; Scope : Node_Id; Path : Text.Name_Path; Node : out Node_Index)
         with No_Inline   --  keeps proof from copying it into every caller
     is
-        Start : Node_Index := (if Path.Absolute then Names.Root else Ctx.Scope);
+        Start : Node_Index := (if Path.Absolute then Names.Root else Scope);
     begin
         Node := No_Node;
 
@@ -577,6 +577,15 @@ package body AML.Core.Machine with SPARK_Mode is
                 Node := Current;
             end;
         end if;
+    end Resolve_From;
+
+    --  Resolves a NameString read at Path to an existing node, from the
+    --  scope the code runs in.
+    procedure Resolve (D : Data_State; Ctx : Context; Path : Text.Name_Path; Node : out Node_Index)
+        with No_Inline
+    is
+    begin
+        Resolve_From (D, Ctx.Scope, Path, Node);
     end Resolve;
 
     procedure Resolve (D : Data_State; C : Execution; Path : Text.Name_Path; Node : out Node_Index) is
@@ -1949,8 +1958,6 @@ package body AML.Core.Machine with SPARK_Mode is
     function Creates_Names (D : Data_State; Method : Node_Id; Code : Code_Span) return Boolean
         with Pre => Data_Valid (D)   --  a contract, so proof does not inline the scan into its caller
     is
-        Ctx      : constant Context :=
-            (Span => Code, Scope => Method, In_Method => True, Frame => 0, Owner => Names.No_Owner);
         Stack    : Scan_Stack;
         Top      : Natural range 0 .. Scan_Depth := 0;
         Position : Code_Cursor := Code.First;
@@ -2011,7 +2018,7 @@ package body AML.Core.Machine with SPARK_Mode is
                         Args := 0;
 
                         if Status = Text.Read and then Class /= Simple_Name then
-                            Resolve (D, Ctx, Path, Node);
+                            Resolve_From (D, Method, Path, Node);
                             Held := (if Node = No_Node then Uninitialized_Value else Names.Value_Of (D.Space, Node));
 
                             if Held.Kind = Method_Kind and then Held.Object /= No_Object then

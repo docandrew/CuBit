@@ -2129,6 +2129,8 @@ begin
 
                 if Result = Ok and then Load_Of /= No_Object then
                     --  The operator becomes the table's invocation in place.
+                    pragma Assert (Stack_Valid (C.Pending, C.Started, C.Pending_Top));   --  proof step
+                    pragma Assert (C.Started (C.Pending_Top) = 0);   --  proof step: above the frame's base
                     Replace_Top
                         (C.Pending, C.Started, C.Pending_Top,
                          (Kind      => Invocation,
@@ -2211,6 +2213,8 @@ begin
                     --  becomes the package's builder in place. Its operands
                     --  were moved to Ops, so it holds nothing to release, and
                     --  the stacks' shape does not change.
+                    pragma Assert (Stack_Valid (C.Pending, C.Started, C.Pending_Top));   --  proof step
+                    pragma Assert (C.Started (C.Pending_Top) = 0);   --  proof step: above the frame's base
                     Replace_Top
                         (C.Pending, C.Started, C.Pending_Top,
                          (Kind   => Package_Build,
