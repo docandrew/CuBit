@@ -682,7 +682,8 @@ package body Fields is
                   and then (Locks (D, Unit_Of (D, Link_1 (D, Field)))
                             or else Locks (D, Unit_Of (D, Link_2 (D, Field)))))
          or else (Form_Of (D.Objects.Records (Field).C) = Bank_Field
-                  and then Locks (D, Unit_Of (D, Link_2 (D, Field)))));
+                  and then Locks (D, Unit_Of (D, Link_2 (D, Field)))))
+        with Pre => Data_Valid (D);
 
     --  A field access ends: done or failed, its log goes, and \_GL if it held
     --  it; waiting, both stay.

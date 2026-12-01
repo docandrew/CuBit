@@ -3914,19 +3914,6 @@ package body AML.Core.Machine with SPARK_Mode is
         pragma Assert (Valid (D, C));   --  proof step
     end Finish_Handler;
 
-    --  An operator dropped before it ran, its operand having failed: a
-    --  Buffer's initializer or a BankField's field list after its operands
-    --  is data, not terms, so execution going on (\_ERR, module-level code)
-    --  goes on past it.
-    procedure Skip_Payload (D : Data_State; C : in out Execution; Top : Pending_Index)
-        with Pre => Valid (D, C), Post => Valid (D, C)
-    is
-    begin
-        if C.Pending (Top).Kind = Operator and then C.Pending (Top).Op in Buffer_Op | Bank_Field_Op then
-            C.Position := Code_Cursor'Min (Code_Cursor'Last, C.Pending (Top).Extent.Last + 1);
-        end if;
-    end Skip_Payload;
-
     --  Finishes the top pending operator.
     procedure Complete (D : in out Data_State; C : in out Execution; Result : in out Status)
         with Pre  => Valid (D, C) and then C.Pending_Top > Pending_Base (C),
@@ -3939,7 +3926,12 @@ package body AML.Core.Machine with SPARK_Mode is
         if C.Pending (Top).Kind in Operator | Invocation
           and then (for some I in 1 .. C.Pending (Top).Collected => Is_Failed (C.Pending (Top).Operands (I)))
         then
-            Skip_Payload (D, C, Top);
+            --  A Buffer's initializer or a BankField's field list after its
+            --  operands is data, not terms: execution going on (\_ERR,
+            --  module-level code) goes on past it.
+            if C.Pending (Top).Kind = Operator and then C.Pending (Top).Op in Buffer_Op | Bank_Field_Op then
+                C.Position := Code_Cursor'Min (Code_Cursor'Last, C.Pending (Top).Extent.Last + 1);
+            end if;
             Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
 
             if C.Pending_Top > Pending_Base (C) then
@@ -3967,7 +3959,12 @@ package body AML.Core.Machine with SPARK_Mode is
           and then not (C.Pending (Top).Kind = Operator and then C.Pending (Top).Op = Return_Op)
           and then (for some I in 1 .. C.Pending (Top).Collected => Is_Missing (C.Pending (Top).Operands (I)))
         then
-            Skip_Payload (D, C, Top);
+            --  A Buffer's initializer or a BankField's field list after its
+            --  operands is data, not terms: execution going on (\_ERR,
+            --  module-level code) goes on past it.
+            if C.Pending (Top).Kind = Operator and then C.Pending (Top).Op in Buffer_Op | Bank_Field_Op then
+                C.Position := Code_Cursor'Min (Code_Cursor'Last, C.Pending (Top).Extent.Last + 1);
+            end if;
 
             --  Module-level code: a Name whose value failed is not declared,
             --  and the table load goes on, the failure already reported

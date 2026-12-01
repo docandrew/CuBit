@@ -821,24 +821,24 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
         with Pre => Data_Valid (D);
 
     --  Whether the table's header field at Offset, Size bytes, is ID (an
-    --  empty ID matches any).
+    --  empty ID, or no text at all, matches any).
     function Matches (D : Data_State; Start : Word; Offset : Header_Offset; Size : ID_Size; ID : Value)
         return Boolean
     is
-        (Byte_Length (D, ID) = 0
+        (not Is_Bytes (ID) or else Byte_Length (D, ID) = 0
          or else (Offset + Size <= Code_Bytes
                   and then Start in 1 .. Word (Code_Bytes - (Offset + Size))
                   and then (for all I in 0 .. Size - 1 =>
                                 D.Code.Data (Clamp (Start, Code_Bytes - (Offset + Size)) + Offset + I)
                                 = Text_Byte (D, ID, I))))
-        with Pre => Data_Valid (D) and then Is_Bytes (ID);
+        with Pre => Data_Valid (D);
 
     --  The oldest installed table with this signature, OEM ID and OEM table
     --  ID (an empty ID matching any), as ACPICA's AcpiTbFindTable searches
-    --  its table list in order; No_Object if none. The texts are Strings.
+    --  its table list in order; No_Object if none (an ID that is no text
+    --  matches any).
     function Find_Table (D : Data_State; Signature, OEM, OEM_Table : Value) return Object_Index
-        with Pre => Data_Valid (D) and then Is_Bytes (Signature) and then Is_Bytes (OEM)
-                    and then Is_Bytes (OEM_Table)
+        with Pre => Data_Valid (D)
     is
         Wanted : constant Word :=
             Word (Text_Byte (D, Signature, 0)) or Interfaces.Shift_Left (Word (Text_Byte (D, Signature, 1)), 8)
@@ -978,7 +978,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
 
     --  LAnd, LOr, LNot on integer operands.
     procedure Do_Logical (Op : Opcode; D : Data_State)
-        with Pre => Op in LAnd_Op | LOr_Op | LNot_Op
+        with Pre => Op in LAnd_Op | LOr_Op | LNot_Op and then Data_Valid (D)
     is
         Left  : Word;
         Right : Word := 0;
@@ -1778,7 +1778,7 @@ procedure Execute (D : in out Data_State; C : in out Execution; Result : in out 
 
     --  Fatal.
     procedure Do_Fatal (Op : Opcode; D : Data_State)
-        with Pre => Op in Fatal_Op
+        with Pre => Op in Fatal_Op and then Data_Valid (D)
     is
         Right  : Word;
     begin
