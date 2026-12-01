@@ -311,6 +311,10 @@ begin
          if Mapped then
             debugPrint ("acpi-pci-check: attempting forbidden write at " &
                         Hex (Window_Virtual, 16) & LF);
+            --  The lines go through logstore's ring: let logstore take
+            --  them before the fault stops this program (else the last
+            --  checks' lines are lost with it).
+            CuBit.Console_Route.Flush;
             declare
                Target : Unsigned_32 with Import, Volatile,
                  Address => System'To_Address (Window_Virtual + Vendor_Offset);
