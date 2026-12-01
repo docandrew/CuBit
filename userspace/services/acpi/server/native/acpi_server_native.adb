@@ -579,6 +579,8 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     type Phase is (Starting, Building, Routing, Arming, Serving);
 
     --  A name segment's four characters (trailing underscores kept).
+    use type AML.Name_Segment;
+
     Byte_Range : constant := 256;
 
     function Segment_Text (Name : AML.Name_Segment) return String is
