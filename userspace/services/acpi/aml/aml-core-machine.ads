@@ -44,21 +44,27 @@ generic
     --  The platform clock, in the 100 ns units AML's Timer returns.
     with function Read_Timer return Word;
 
-    --  Operation region access, one datum at a time: Space is the region's
-    --  ACPI address space ID, Address the datum's address within it.
+    --  Operation region access, one datum at a time: Region is the
+    --  OperationRegion's node (No_Node for a Load from a region's bytes),
+    --  through which the service finds what a space needs beyond an address
+    --  (a PCI_Config region's segment, bus, device and function, from
+    --  _SEG, _BBN and _ADR: until it has them it answers Busy); Space is the
+    --  region's ACPI address space ID, Address the datum's address within it.
     --  Outcome Refused fails the access; Busy means nothing was done yet
     --  (the field access waits and goes on from that datum later).
     --  Assumed, not proved here: every provider returns, within a bounded
     --  time, and does not re-enter the machine.
     with procedure Read_Region
-        (Space   : Byte;
+        (Region  : Node_Index;
+         Space   : Byte;
          Address : Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out Word;
          Outcome : out Region_Outcome);
 
     with procedure Write_Region
-        (Space   : Byte;
+        (Region  : Node_Index;
+         Space   : Byte;
          Address : Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : Word;

@@ -151,7 +151,8 @@ procedure Run_AML is
     end Global_Lock;
 
     procedure Read_Region
-        (Space   : AML.Byte;
+        (Region  : Natural;   --  the region's node: unused here
+         Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out AML.Word;
@@ -159,6 +160,7 @@ procedure Run_AML is
     is
         Octets : constant Positive := ACPI_FADT.Transactions.Octets (Width);
         Found  : Memories.Cursor;
+        pragma Unreferenced (Region);   --  no route needed here
     begin
         Datum := 0;
 
@@ -188,13 +190,15 @@ procedure Run_AML is
     end Read_Region;
 
     procedure Write_Region
-        (Space   : AML.Byte;
+        (Region  : Natural;   --  the region's node: unused here
+         Space   : AML.Byte;
          Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : AML.Word;
          Outcome : out AML.Region_Outcome)
     is
         Rest : AML.Word := Datum;
+        pragma Unreferenced (Region);   --  no route needed here
     begin
         if Busy_Now (Space) then
             Outcome := AML.Busy;

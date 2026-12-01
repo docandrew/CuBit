@@ -43,6 +43,7 @@ package body Fields is
     subtype Selector_Depth is Natural range 0 .. Max_Selector_Depth;
 
     type Geometry is record
+        Node   : Node_Index := No_Node;   --  the OperationRegion's node
         Space  : Byte := 0;
         Base   : Word := 0;
         Length : Word := 0;
@@ -81,7 +82,8 @@ package body Fields is
         end if;
 
         Region :=
-            (Space  => Byte (D.Objects.Records (Held.Object).A and 16#FF#),
+            (Node   => Node,
+             Space  => Byte (D.Objects.Records (Held.Object).A and 16#FF#),
              Base   => D.Objects.Records (Held.Object).B,
              Length => D.Objects.Records (Held.Object).C);
         Found := True;
@@ -262,7 +264,7 @@ package body Fields is
         Replay (D, Region.Space, Region.Base + Offset, Width, False, Datum, Taken, Result);
 
         if not Taken and then Result = Ok then
-            Read_Region (Region.Space, Region.Base + Offset, Width, Datum, Outcome);
+            Read_Region (Region.Node, Region.Space, Region.Base + Offset, Width, Datum, Outcome);
             Record_Outcome (D, Region.Space, Region.Base + Offset, Width, False, Datum, Outcome, Result);
         end if;
     end Read_Datum;
@@ -299,7 +301,7 @@ package body Fields is
         pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
 
         if not Taken and then Result = Ok then
-            Write_Region (Region.Space, Region.Base + Offset, Width, Datum, Outcome);
+            Write_Region (Region.Node, Region.Space, Region.Base + Offset, Width, Datum, Outcome);
             Record_Outcome (D, Region.Space, Region.Base + Offset, Width, True, Datum, Outcome, Result);
         end if;
     end Write_Datum;
@@ -442,7 +444,7 @@ package body Fields is
 
         case Form_Of (D.Objects.Records (Field).C) is
             when Index_Field =>
-                Region := (Space => 0, Base => 0, Length => Word'Last);
+                Region := (Node => No_Node, Space => 0, Base => 0, Length => Word'Last);
 
             when Ordinary_Field | Bank_Field =>
                 Region_Of (D, Link_1 (D, Field), Region, Found);

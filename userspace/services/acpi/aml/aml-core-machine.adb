@@ -4364,7 +4364,7 @@ package body AML.Core.Machine with SPARK_Mode is
             if Is_Region then
                 --  SystemMemory, which never waits: Busy fails like Refused.
                 Read_Region
-                    (Byte (D.Objects.Records (Source.Object).A and Space_Mask),
+                    (No_Node, Byte (D.Objects.Records (Source.Object).A and Space_Mask),
                      D.Objects.Records (Source.Object).B + Word (Offset), ACPI_FADT.Transactions.Byte_Access,
                      Word_Read, Outcome);
                 Read := Outcome = AML.Done;
