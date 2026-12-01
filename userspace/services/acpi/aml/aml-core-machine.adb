@@ -363,7 +363,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     Start := Start + 1;
                 end loop;
 
-                for I in Start .. Natural'Min (Count, Start + Width_Bits (D) / Bits_Per_Hex_Digit) - 1 loop
+                for I in Start .. Start + Natural'Min (Count - Start, Width_Bits (D) / Bits_Per_Hex_Digit) - 1 loop
                     exit when I >= Byte_Length (D, Item);
                     Digit := Hex_Digit (Byte_Of (D, Item, I));
                     exit when Digit < 0;
@@ -931,6 +931,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
             if Outcome = Busy then
                 D.Busy_On := No_Object;
+                D.Busy_Space := Global_Lock_Space;
                 Result := (if D.Step_Accesses = 0 then Region_Busy else AML_Internal);
                 return;
             end if;
@@ -1969,6 +1970,7 @@ package body AML.Core.Machine with SPARK_Mode is
 
                     if Outcome = Busy then
                         D.Busy_On := No_Object;
+                        D.Busy_Space := Global_Lock_Space;
                         Result := (if Patient then Region_Busy else Ok);
                         return;
                     end if;
@@ -4176,6 +4178,7 @@ package body AML.Core.Machine with SPARK_Mode is
                     --  A field access waiting for \_GL's Mutex, which
                     --  another execution holds: it waits on that Mutex.
                     C.Wait_On := D.Busy_On;
+                    C.Wait_Space := D.Busy_Space;
                     D.Busy_On := No_Object;
                     Result := Ok;
                 else
@@ -4510,15 +4513,90 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
     end Append_Table;
 
-    procedure Install_Table (D : in out Data_State; Table : Text.Byte_String; Result : out Status) is
+    procedure Install_Table
+        (D      : in out Data_State;
+         Table  : Text.Byte_String;
+         Handle : out Object_Index;
+         Result : out Status)
+    is
         Span : Code_Span;
     begin
+        Handle := No_Object;
         Append_Table (D.Code, Table, Span, Result);
 
         if Result = Ok then
             Register_Table (D, Table (1 .. Signature_Bytes), Span, No_Node, Result);
         end if;
+
+        if Result = Ok then
+            Handle := D.Tables;
+        end if;
     end Install_Table;
+
+    --  Begins a table's module-level code (its body, Code) in C, loaded
+    --  under the root, and runs it for a turn.
+    procedure Begin_Module
+        (D      : in out Data_State;
+         C      : in out Execution;
+         Code   : Code_Span;
+         Fuel   : Natural;
+         Result : in out Status)
+        with Pre  => Valid (D, C) and then Idle (C),
+             Post => Valid (D, C)
+    is
+    begin
+        C.Frame_Top := 1;
+        C.Frames (1) := (Owner => D.Next_Owner, Temporary => False, Return_At => C.Position,
+                         Return_Span => C.Span, others => <>);
+        C.Slots (1) := (Owner => D.Next_Owner, others => <>);
+
+        if D.Next_Owner < Names.Owner_Tag'Last then
+            D.Next_Owner := D.Next_Owner + 1;
+        end if;
+
+        C.Span := Code;
+        C.Position := Code.First;
+        Push_Block
+            (C.Blocks, C.Block_Top, (Kind => Body_Block, Extent => Code, Scope => Names.Root, others => <>), Result);
+
+        if Result = Ok then
+            Run (D, C, Fuel, Result);
+        else
+            Unwind (D, C);
+        end if;
+    end Begin_Module;
+
+    procedure Load_Installed
+        (D      : in out Data_State;
+         C      : in out Execution;
+         Handle : Object_Id;
+         Fuel   : Natural;
+         Result : out Status)
+    is
+        Start : constant Natural := Clamp (D.Objects.Records (Handle).B, Code_Bytes);
+        Count : constant Natural := Clamp (D.Objects.Records (Handle).C, Code_Bytes);
+    begin
+        Result := Ok;
+
+        if D.Objects.Records (Handle).Kind /= Table_Handle_Kind
+          or else Word (Start) /= D.Objects.Records (Handle).B or else Word (Count) /= D.Objects.Records (Handle).C
+          or else Start = 0 or else Count <= Header_Bytes or else Count - 1 > Code_Bytes - Start
+        then
+            Result := AML_Internal;
+            return;
+        elsif D.Objects.Records (Handle).N1 /= No_Node then
+            Result := Already_Exists;
+            return;
+        end if;
+
+        --  The first table loaded sets the integer width (its revision).
+        if D.Next_Owner = 1 then
+            D.Width := (if D.Code.Data (Start + Revision_Offset) < Wide_Revision then Bits_32 else Bits_64);
+        end if;
+
+        Pool.Set_Loaded (D.Objects, Handle, Names.Root, No_Node);
+        Begin_Module (D, C, (First => Start + Header_Bytes, Last => Start + Count - 1), Fuel, Result);
+    end Load_Installed;
 
     procedure Load_Table
         (D      : in out Data_State;
@@ -4547,26 +4625,7 @@ package body AML.Core.Machine with SPARK_Mode is
         end if;
 
         Body_Of := (First => Span.First + Header_Bytes, Last => Span.Last);
-
-        C.Frame_Top := 1;
-        C.Frames (1) := (Owner => D.Next_Owner, Temporary => False, Return_At => C.Position,
-                         Return_Span => C.Span, others => <>);
-        C.Slots (1) := (Owner => D.Next_Owner, others => <>);
-
-        if D.Next_Owner < Names.Owner_Tag'Last then
-            D.Next_Owner := D.Next_Owner + 1;
-        end if;
-
-        C.Span := Body_Of;
-        C.Position := Body_Of.First;
-        Push_Block
-            (C.Blocks, C.Block_Top, (Kind => Body_Block, Extent => Body_Of, Scope => Names.Root, others => <>), Result);
-
-        if Result = Ok then
-            Run (D, C, Fuel, Result);
-        else
-            Unwind (D, C);
-        end if;
+        Begin_Module (D, C, Body_Of, Fuel, Result);
     end Load_Table;
 
     procedure Evaluate
@@ -4683,6 +4742,13 @@ package body AML.Core.Machine with SPARK_Mode is
     begin
         D.Loop_Ticks := Seconds * Ticks_Per_Second;
     end Set_Loop_Timeout;
+
+    function Can_Go_On (D : Data_State; C : Execution; Now : Word) return Boolean is
+        (C.Wait /= Waiting
+         or else C.Wait_Region
+         or else Now >= C.Wake_At
+         or else (C.Wait_On /= No_Object and then Released (D, C, C.Wait_On))
+         or else (C.Wait_Notice and then D.Waiting_Notices < Notice_Depth));
 
     procedure Enable_Error_Method (D : in out Data_State) is
     begin

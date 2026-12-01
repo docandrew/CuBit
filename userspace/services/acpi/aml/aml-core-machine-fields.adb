@@ -194,6 +194,8 @@ package body Fields is
                 Result := Error;
 
             when Busy =>
+                D.Busy_Space := Space;
+
                 --  Only the running execution's one field access of this
                 --  step can wait: one done before it in the same step would
                 --  be done again when the step is taken up.

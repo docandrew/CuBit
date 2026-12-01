@@ -312,6 +312,7 @@ package AML.Core.Machine with SPARK_Mode is
         Logs       : Access_Logs;                 --  each execution's field access in progress
         Step_Accesses : Natural := 0;             --  field accesses the running step has completed
         Busy_On    : Object_Index := No_Object;   --  a field access waits for this Mutex (\_GL), not a provider
+        Busy_Space : Byte := 0;                   --  else the space whose provider was Busy
         Global_Lock : Object_Index := No_Object;  --  \_GL's Mutex
         Notices    : Notice_Ring;                 --  Notify requests not yet taken, from Oldest on
         Oldest     : Notice_Slot  := Notice_Slot'First;
@@ -370,6 +371,7 @@ package AML.Core.Machine with SPARK_Mode is
         Spin          : Boolean      := False;
         Wait_Notice   : Boolean      := False;   --  a Notify waits for room in the queue
         Wait_Region   : Boolean      := False;   --  a field access waits for its provider (Busy)
+        Wait_Space    : Byte         := 0;       --  that provider's space
         Stores        : Storing_Phase;           --  the open storing phase, if any
         Acquire_By    : Word         := Word'Last;   --  an Acquire's timeout, on the Timer's clock
         Gave_Up       : Boolean      := False;   --  that timeout passed while \_GL's firmware half was held
@@ -388,6 +390,13 @@ package AML.Core.Machine with SPARK_Mode is
     --  provider says the space is ready.
     function On_Region (C : Execution) return Boolean is
         (C.Wait = Waiting and then C.Wait_Region);
+
+    --  The space whose provider an execution On_Region waits for (Global_Lock
+    --  waits name no space: Global_Lock_Space).
+    Global_Lock_Space : constant Byte := 16#FF#;
+
+    function Region_Space (C : Execution) return Byte is
+        (C.Wait_Space);
 
     --  Whether a blocked machine is in a Stall, which busy-waits.
     function Spinning (C : Execution) return Boolean is
@@ -499,9 +508,24 @@ package AML.Core.Machine with SPARK_Mode is
 
     --  Records a table without loading it, for LoadTable to find (as the
     --  host's table list has tables firmware loads only on request).
-    procedure Install_Table (D : in out Data_State; Table : Text.Byte_String; Result : out Status)
+    procedure Install_Table
+        (D      : in out Data_State;
+         Table  : Text.Byte_String;
+         Handle : out Object_Index;
+         Result : out Status)
         with Pre  => Data_Valid (D) and then Table'First = 1 and then Table'Length <= Code_Bytes,
              Post => Data_Valid (D);
+
+    --  Loads a table Install_Table recorded (Handle): runs its module-level
+    --  code, as Load_Table does, in C. AE_ALREADY_EXISTS if it is loaded.
+    procedure Load_Installed
+        (D      : in out Data_State;
+         C      : in out Execution;
+         Handle : Object_Id;
+         Fuel   : Natural;
+         Result : out Status)
+        with Pre  => Valid (D, C) and then Idle (C),
+             Post => Valid (D, C);
 
     --  Runs the method at Node with Args (Count of them), or reads the
     --  object at Node if it is not a method. Value is owned by the caller
@@ -547,6 +571,13 @@ package AML.Core.Machine with SPARK_Mode is
     --  full waits (Blocked) until one is taken, so none is ever dropped.
     procedure Take_Notice (D : in out Data_State; Node : out Node_Index; Notified : out Word; Found : out Boolean)
         with Pre => Data_Valid (D), Post => Data_Valid (D);
+
+    --  Whether a blocked execution would go on if resumed now: its wake time
+    --  came, or what it waits on (an Event's signal, a lock, room in the
+    --  Notify queue) is there. A region wait goes on when its provider says
+    --  the space is ready (the service asks it): this says True for one.
+    function Can_Go_On (D : Data_State; C : Execution; Now : Word) return Boolean
+        with Pre => Data_Valid (D);
 
     --  Finds a node by its absolute path, as name segments from the root.
     type Segment_List is array (Positive range <>) of Name_Segment;

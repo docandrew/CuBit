@@ -350,6 +350,7 @@ begin
             Status : Machines.Status;
             Item   : Core.Value;
             Node   : Core.Node_Index;
+            Installed : Core.Object_Index;   --  acpiexec's installed tables: LoadTable finds them by name
             None   : constant Machines.Arg_Values := [others => Core.Uninitialized_Value];
 
             Records, Passed, Failed, Skipped : Natural := 0;
@@ -721,11 +722,11 @@ begin
 
             --  And OEM1 and OEMX, installed for LoadTable to find, not loaded.
             if Test_Tables and then Status = AML.Exceptions.Ok then
-                Machines.Install_Table (D.all, Bytes_Of (Acpiexec_Tables.Oem1), Status);
+                Machines.Install_Table (D.all, Bytes_Of (Acpiexec_Tables.Oem1), Installed, Status);
             end if;
 
             if Test_Tables and then Status = AML.Exceptions.Ok then
-                Machines.Install_Table (D.all, Bytes_Of (Acpiexec_Tables.Oemx), Status);
+                Machines.Install_Table (D.all, Bytes_Of (Acpiexec_Tables.Oemx), Installed, Status);
             end if;
 
             if Status /= AML.Exceptions.Ok then
