@@ -369,6 +369,24 @@ _DSM, _SEG/_BBN, and the power objects.
 5. **Events**: SCI dispatch (GPE _Lxx/_Exx, EC _Qxx through the stepped
    engine, fixed events incl. GBL_STS and power button), Notify routing to
    subscribers' rings; power models (battery, AC, lid, buttons, sleep).
+   *5a landed (2026-12-01), hosted:* ACPI_Server.Events (proved, level 2),
+   as ACPICA's evgpe.c/evgpeblk.c/evevent.c: arming clears every status and
+   enable, then enables the fixed events the FADT says are fixed hardware
+   (power, sleep button; GBL with a FACS lock) and each GPE with a \_GPE
+   _Lxx/_Exx method that no _PRW names (wake GPEs: _PRW data or method,
+   integer form). On an SCI a fixed event is cleared and recorded (GBL_STS
+   releases the platform's Global Lock wait); a GPE is disabled, an edge
+   one cleared at once, its method run as Event_Work one at a time, a level
+   one cleared after, then enabled again; one with no method stays
+   disabled. Notify goes into a 256-record ring (merging same kind, node,
+   value when full, counting what it cannot), a Bus or Device Check asks
+   for a device table rebuild. Platform: Set_Event_Block and byte access
+   to the FADT's PM1 and GPE blocks (SystemIO or SystemMemory).
+   Executions.Take_Notice keeps the scheduler's invariant. Test:
+   fixtures/events.asl over simulated write-1-to-clear registers; four
+   mutants caught. *Not yet:* EC queries (_Qxx on the EC's _GPE, 5b),
+   GPE block devices (_PRW package form), the power models.
+
 6. **Protocol + loop** (CuBit.ACPI, the native loop on IPC revision 2).
 7. Cutover: consumers moved, old service deleted, Chungus gates.
 

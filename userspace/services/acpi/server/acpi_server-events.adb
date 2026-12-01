@@ -1,0 +1,609 @@
+-------------------------------------------------------------------------------
+-- CuBitOS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- @summary
+-- acpi.svc's events (see the spec for the rules, ACPICA's).
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+
+with AML.Exceptions;
+with ACPI_Server.Walks;
+
+package body ACPI_Server.Events
+    with SPARK_Mode,
+         Refined_State => (Event_State => (Gpes, Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Arming, Prw_At,
+                                           Prw_Waiting, Running, Running_Gpe, Ring, Ring_Head, Ring_Count,
+                                           Lost_Count, Rebuild))
+is
+
+    use type AML.Byte;
+    use type AML.Value_Kind;
+    use type AML.Exceptions.Exception_Kind;
+    use type Executions.Slot_Index;
+    use type ACPI_Server_Platform.Event_Block;
+
+    package Platform renames ACPI_Server_Platform;
+    package Names renames Walks.Names;
+
+    ---------------------------------------------------------------------------
+    --  The hardware's bits (ACPI 6.5, 4.8.3.1: PM1 status and enable).
+    ---------------------------------------------------------------------------
+
+    Bits_Per_Byte : constant := 8;
+
+    Global_Lock_Bit  : constant AML.Byte := 16#20#;   --  GBL_STS/GBL_EN: bit 5, byte 0
+    Power_Button_Bit : constant AML.Byte := 16#01#;   --  PWRBTN: bit 8, byte 1
+    Sleep_Button_Bit : constant AML.Byte := 16#02#;   --  SLPBTN: bit 9, byte 1
+    All_Bits         : constant AML.Byte := 16#FF#;
+
+    --  Notify values that change what devices there are (ACPI 6.5, 5.6.6).
+    Bus_Check    : constant AML.Word := 0;
+    Device_Check : constant AML.Word := 1;
+
+    ---------------------------------------------------------------------------
+    --  The state.
+    ---------------------------------------------------------------------------
+
+    type Gpe_State is record
+        Method  : Core.Node_Index := Core.No_Node;
+        Edge    : Boolean := False;
+        Wake    : Boolean := False;
+        Enabled : Boolean := False;
+        Pending : Boolean := False;   --  fired, its method not yet started
+    end record;
+
+    type Gpe_Table is array (Gpe_Number) of Gpe_State;
+
+    Gpes       : Gpe_Table := [others => (others => <>)];
+    Gpe1_First : Gpe_Number := 0;
+
+    Fixed_Power : Boolean := False;
+    Fixed_Sleep : Boolean := False;
+    Fixed_Lock  : Boolean := False;
+
+    type Arm_Phase is (Unarmed, Methods, Wake_Scan, Enabling, Armed);
+
+    Arming      : Arm_Phase := Unarmed;
+    Prw_At      : Devices.Device_Count := 0;   --  devices whose _PRW was read
+    Prw_Waiting : Executions.Slot_Index := Executions.No_Slot;
+
+    Running     : Executions.Slot_Index := Executions.No_Slot;
+    Running_Gpe : Gpe_Number := 0;
+
+    Ring_Size : constant := 256;
+
+    subtype Ring_Index is Natural range 0 .. Ring_Size - 1;
+    subtype Ring_Count_Type is Natural range 0 .. Ring_Size;
+
+    type Ring_Array is array (Ring_Index) of Event;
+
+    Ring       : Ring_Array := [others => (others => <>)];
+    Ring_Head  : Ring_Index := 0;
+    Ring_Count : Ring_Count_Type := 0;
+    Lost_Count : Natural := 0;
+    Rebuild    : Boolean := False;
+
+    ---------------------------------------------------------------------------
+    --  GPE registers.
+    ---------------------------------------------------------------------------
+
+    --  GPEs a block holds: 8 per status byte, half the block status.
+    function Block_Gpes (Which : Platform.Event_Block) return Natural is
+        (Platform.Length_Of (Which) / 2 * Bits_Per_Byte)
+        with Global => (Input => Platform.Hardware);
+
+    --  Where GPE Number is (Found False: in no block).
+    procedure Locate
+        (Number : Gpe_Number;
+         Which  : out Platform.Event_Block;
+         Index  : out Natural;
+         Found  : out Boolean)
+        with Global => (Input => (Platform.Hardware, Gpe1_First)),
+             Post   => (if Found then Index < Platform.Length_Of (Which) / 2 * Bits_Per_Byte)
+    is
+    begin
+        Which := Platform.GPE0_Block;
+        Index := 0;
+        Found := False;
+
+        if Number < Block_Gpes (Platform.GPE0_Block) then
+            Index := Number;
+            Found := True;
+        elsif Number >= Gpe1_First and then Number - Gpe1_First < Block_Gpes (Platform.GPE1_Block) then
+            Which := Platform.GPE1_Block;
+            Index := Number - Gpe1_First;
+            Found := True;
+        end if;
+    end Locate;
+
+    function Bit_Of (Index : Natural) return AML.Byte is
+        (AML.Byte (2 ** (Index mod Bits_Per_Byte)));
+
+    --  Sets or clears a GPE's enable bit.
+    procedure Set_Enable (Number : Gpe_Number; On : Boolean)
+        with Global => (In_Out => (Platform.Hardware, Gpes), Input => Gpe1_First)
+    is
+        Which : Platform.Event_Block;
+        Index : Natural;
+        Found : Boolean;
+        Byte  : AML.Byte;
+        Done  : Boolean;
+        Half  : Natural;
+    begin
+        Locate (Number, Which, Index, Found);
+
+        if not Found then
+            return;
+        end if;
+
+        Half := Platform.Length_Of (Which) / 2;
+        Platform.Read_Event_Byte (Which, Half + Index / Bits_Per_Byte, Byte, Done);
+
+        if Done then
+            Byte := (if On then Byte or Bit_Of (Index) else Byte and not Bit_Of (Index));
+            Platform.Write_Event_Byte (Which, Half + Index / Bits_Per_Byte, Byte, Done);
+            Gpes (Number).Enabled := On and then Done;
+        end if;
+    end Set_Enable;
+
+    --  Clears a GPE's status (writing its bit, which clears it alone).
+    procedure Clear_Status (Number : Gpe_Number)
+        with Global => (In_Out => Platform.Hardware, Input => Gpe1_First)
+    is
+        Which : Platform.Event_Block;
+        Index : Natural;
+        Found : Boolean;
+        Done  : Boolean;
+    begin
+        Locate (Number, Which, Index, Found);
+
+        if Found then
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "a status not cleared fires again: nothing is lost");
+            Platform.Write_Event_Byte (Which, Index / Bits_Per_Byte, Bit_Of (Index), Done);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+        end if;
+    end Clear_Status;
+
+    --  Every GPE status cleared, every enable off; every PM1 status cleared
+    --  (ACPICA's AcpiHwClearAcpiStatus, AcpiHwDisableAllGpes).
+    procedure Clear_All
+        with Global => (In_Out => Platform.Hardware)
+    is
+        Done : Boolean;
+    begin
+        for Which in Platform.Event_Block loop
+            for Offset in 0 .. Platform.Length_Of (Which) / 2 - 1 loop
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "a register that cannot be written is the firmware's own");
+                Platform.Write_Event_Byte (Which, Offset, All_Bits, Done);
+
+                if Which in Platform.GPE0_Block | Platform.GPE1_Block then
+                    Platform.Write_Event_Byte (Which, Platform.Length_Of (Which) / 2 + Offset, 0, Done);
+                end if;
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            end loop;
+        end loop;
+    end Clear_All;
+
+    ---------------------------------------------------------------------------
+    --  PM1 fixed events: status in the first half of PM1a and PM1b, enable
+    --  in the second; a and b are read as one (ORed) and written alike.
+    ---------------------------------------------------------------------------
+
+    procedure Read_PM1 (Offset : Natural; Datum : out AML.Byte)
+        with Global => (In_Out => Platform.Hardware)
+    is
+        A, B           : AML.Byte;
+        A_Done, B_Done : Boolean;
+    begin
+        Platform.Read_Event_Byte (Platform.PM1A, Offset, A, A_Done);
+        Platform.Read_Event_Byte (Platform.PM1B, Offset, B, B_Done);
+        Datum := (if A_Done then A else 0) or (if B_Done then B else 0);
+    end Read_PM1;
+
+    procedure Write_PM1 (Offset : Natural; Datum : AML.Byte)
+        with Global => (In_Out => Platform.Hardware)
+    is
+        A_Done, B_Done : Boolean;
+    begin
+        pragma Warnings
+            (GNATprove, Off, "* is set by * but not used after the call",
+             Reason => "PM1b is often absent; a status not cleared fires again");
+        Platform.Write_Event_Byte (Platform.PM1A, Offset, Datum, A_Done);
+        Platform.Write_Event_Byte (Platform.PM1B, Offset, Datum, B_Done);
+        pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+    end Write_PM1;
+
+    function PM1_Half return Natural is
+        (Platform.Length_Of (Platform.PM1A) / 2)
+        with Global => (Input => Platform.Hardware);
+
+    ---------------------------------------------------------------------------
+    --  The ring.
+    ---------------------------------------------------------------------------
+
+    procedure Put (Item : Event)
+        with Global => (In_Out => (Ring, Ring_Count, Lost_Count), Input => Ring_Head)
+    is
+        At_Slot : Ring_Index;
+    begin
+        if Ring_Count < Ring_Size then
+            Ring ((Ring_Head + Ring_Count) mod Ring_Size) := Item;
+            Ring_Count := Ring_Count + 1;
+            return;
+        end if;
+
+        for K in Ring_Index loop
+            At_Slot := (Ring_Head + K) mod Ring_Size;
+
+            if Ring (At_Slot).Kind = Item.Kind and then Ring (At_Slot).Node = Item.Node
+              and then Ring (At_Slot).Value = Item.Value
+            then
+                if Ring (At_Slot).Merged < Natural'Last then
+                    Ring (At_Slot).Merged := Ring (At_Slot).Merged + 1;
+                end if;
+
+                return;
+            end if;
+        end loop;
+
+        if Lost_Count < Natural'Last then
+            Lost_Count := Lost_Count + 1;
+        end if;
+    end Put;
+
+    ---------------------------------------------------------------------------
+    --  Arming.
+    ---------------------------------------------------------------------------
+
+    Hex : constant String := "0123456789ABCDEF";
+
+    function Gpe_Method_Name (Kind : Character; Number : Gpe_Number) return AML.Name_Segment is
+        (Segment_Of ("_" & Kind & Hex (1 + Number / 16) & Hex (1 + Number mod 16)));
+
+    --  Each GPE's method under \_GPE: _Lxx (level) or _Exx (edge).
+    procedure Find_Methods
+        with Global => (Input => Executions.Data, In_Out => Gpes)
+    is
+        Scope : constant Core.Node_Index := Walks.Child (Names.Root, Segment_Of ("_GPE"));
+        Level : Core.Node_Index;
+        Edge  : Core.Node_Index;
+    begin
+        for N in Gpe_Number loop
+            Level := Walks.Child (Scope, Gpe_Method_Name ('L', N));
+            Edge := Walks.Child (Scope, Gpe_Method_Name ('E', N));
+
+            if Walks.Live (Level) then
+                Gpes (N).Method := Level;
+                Gpes (N).Edge := False;
+            elsif Walks.Live (Edge) then
+                Gpes (N).Method := Edge;
+                Gpes (N).Edge := True;
+            else
+                Gpes (N).Method := Core.No_Node;
+            end if;
+        end loop;
+    end Find_Methods;
+
+    --  A _PRW value: its first element names the wake GPE (an integer: a
+    --  GPE of the FADT's blocks; a GPE block device's is not handled).
+    procedure Mark_Wake (Item : Core.Value)
+        with Global => (Input => Executions.Data, In_Out => Gpes),
+             Pre    => Machine.Data_Valid (Executions.Data)
+    is
+        First : Core.Value;
+    begin
+        if Item.Kind = AML.Package_Kind and then Item.Object /= Core.No_Object
+          and then Machine.Pool.Element_Count (Executions.Data.Objects, Item.Object) > 0
+        then
+            First := Machine.Pool.Element_At (Executions.Data.Objects, Item.Object, 0);
+
+            if First.Kind = AML.Integer_Kind and then First.Number < Max_Gpes then
+                Gpes (Gpe_Number (First.Number)).Wake := True;
+            end if;
+        end if;
+    end Mark_Wake;
+
+    procedure Configure (Gpe1_Base : Gpe_Number; Power_Button, Sleep_Button, Global_Lock : Boolean)
+        with Refined_Global => (Output => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock))
+    is
+    begin
+        Gpe1_First := Gpe1_Base;
+        Fixed_Power := Power_Button;
+        Fixed_Sleep := Sleep_Button;
+        Fixed_Lock := Global_Lock;
+    end Configure;
+
+    --  Enables the fixed events and the runtime GPEs.
+    procedure Enable_All
+        with Global => (In_Out => (Platform.Hardware, Gpes),
+                        Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock))
+    is
+        Low  : AML.Byte := 0;
+        High : AML.Byte := 0;
+    begin
+        if Fixed_Lock then
+            Low := Low or Global_Lock_Bit;
+        end if;
+
+        if Fixed_Power then
+            High := High or Power_Button_Bit;
+        end if;
+
+        if Fixed_Sleep then
+            High := High or Sleep_Button_Bit;
+        end if;
+
+        Write_PM1 (PM1_Half, Low);
+        Write_PM1 (PM1_Half + 1, High);
+
+        for N in Gpe_Number loop
+            if Gpes (N).Method /= Core.No_Node and then not Gpes (N).Wake then
+                Set_Enable (N, True);
+            end if;
+        end loop;
+    end Enable_All;
+
+    procedure Arm (Finished : out Boolean)
+        with Refined_Global => (In_Out => (Executions.Execution_State, Executions.Data, Platform.Hardware, Gpes,
+                                           Arming, Prw_At, Prw_Waiting),
+                                Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Devices.Device_State))
+    is
+        Result  : Core.Value;
+        Outcome : Executions.Status;
+        Prw     : Core.Node_Index;
+        Taken   : Executions.Slot_Index;
+    begin
+        Finished := False;
+
+        if Arming = Unarmed then
+            Clear_All;
+            Arming := Methods;
+        end if;
+
+        if Arming = Methods then
+            Find_Methods;
+            Prw_At := 0;
+            Arming := Wake_Scan;
+        end if;
+
+        if Arming = Wake_Scan and then Prw_Waiting /= Executions.No_Slot then
+            if not Executions.Ended (Prw_Waiting) then
+                return;
+            end if;
+
+            Executions.Take (Prw_Waiting, Result, Outcome);
+
+            if Outcome = AML.Exceptions.Ok then
+                Mark_Wake (Result);
+            end if;
+
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "Release clears what it lets go");
+            Executions.Release (Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+            Prw_Waiting := Executions.No_Slot;
+        end if;
+
+        while Arming = Wake_Scan loop
+            pragma Loop_Invariant (Executions.Consistent and then Prw_Waiting = Executions.No_Slot);
+            pragma Loop_Variant (Increases => Prw_At);
+
+            if Prw_At >= Devices.Count then
+                Arming := Enabling;
+            else
+                Prw_At := Prw_At + 1;
+                Prw := Walks.Child (Devices.Get (Prw_At).Node, Segment_Of ("_PRW"));
+
+                if Walks.Live (Prw) and then Machine.Kind_Of (Executions.Data, Prw) = AML.Method_Kind then
+                    Executions.Submit
+                        ((Kind => Executions.Setup_Work, Does => Executions.Evaluate_Node, Node => Prw,
+                          Args => [others => Core.Uninitialized_Value], Count => 0, Table => Core.No_Object),
+                         Taken);
+
+                    if Taken = Executions.No_Slot then
+                        Prw_At := Prw_At - 1;   --  no execution free: this device again next time
+                    else
+                        Prw_Waiting := Taken;
+                    end if;
+
+                    return;
+                elsif Walks.Live (Prw) then
+                    Mark_Wake (Names.Value_Of (Executions.Data.Space, Prw));
+                end if;
+            end if;
+        end loop;
+
+        if Arming = Enabling then
+            Enable_All;
+            Arming := Armed;
+        end if;
+
+        Finished := Arming = Armed;
+    end Arm;
+
+    ---------------------------------------------------------------------------
+    --  An SCI.
+    ---------------------------------------------------------------------------
+
+    procedure Handle_SCI
+        with Refined_Global => (In_Out => (Platform.Hardware, Gpes, Ring, Ring_Count, Lost_Count),
+                                Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Ring_Head))
+    is
+        Low      : AML.Byte;
+        High     : AML.Byte;
+        Status   : AML.Byte;
+        Enable   : AML.Byte;
+        Done     : Boolean;
+        Fired    : AML.Byte;
+        Number   : Natural;
+        Half     : Natural;
+        First_Of : Natural;
+    begin
+        --  Fixed events.
+        Read_PM1 (0, Low);
+        Read_PM1 (1, High);
+
+        if Fixed_Lock and then (Low and Global_Lock_Bit) /= 0 then
+            Write_PM1 (0, Global_Lock_Bit);
+            Platform.Firmware_Released;
+        end if;
+
+        if Fixed_Power and then (High and Power_Button_Bit) /= 0 then
+            Write_PM1 (1, Power_Button_Bit);
+            Put ((Kind => Power_Button, others => <>));
+        end if;
+
+        if Fixed_Sleep and then (High and Sleep_Button_Bit) /= 0 then
+            Write_PM1 (1, Sleep_Button_Bit);
+            Put ((Kind => Sleep_Button, others => <>));
+        end if;
+
+        --  GPEs.
+        for Which in Platform.GPE0_Block .. Platform.GPE1_Block loop
+            Half := Platform.Length_Of (Which) / 2;
+            First_Of := (if Which = Platform.GPE0_Block then 0 else Gpe1_First);
+
+            for Offset in 0 .. Half - 1 loop
+                Platform.Read_Event_Byte (Which, Offset, Status, Done);
+
+                if Done then
+                    Platform.Read_Event_Byte (Which, Half + Offset, Enable, Done);
+                    Fired := (if Done then Status and Enable else 0);
+
+                    for Bit in 0 .. Bits_Per_Byte - 1 loop
+                        Number := First_Of + Offset * Bits_Per_Byte + Bit;
+
+                        if (Fired and AML.Byte (2 ** Bit)) /= 0 and then Number < Max_Gpes then
+                            Set_Enable (Number, False);
+
+                            if Gpes (Number).Method /= Core.No_Node then
+                                if Gpes (Number).Edge then
+                                    Clear_Status (Number);
+                                end if;
+
+                                Gpes (Number).Pending := True;
+                            end if;
+                        end if;
+                    end loop;
+                end if;
+            end loop;
+        end loop;
+    end Handle_SCI;
+
+    ---------------------------------------------------------------------------
+    --  The GPE methods, and Notify.
+    ---------------------------------------------------------------------------
+
+    procedure Advance
+        with Refined_Global => (In_Out => (Executions.Execution_State, Executions.Data, Platform.Hardware, Gpes,
+                                           Running, Running_Gpe, Ring, Ring_Count, Lost_Count, Rebuild),
+                                Input  => (Gpe1_First, Ring_Head))
+    is
+        Result  : Core.Value;
+        Outcome : Executions.Status;
+        Taken   : Executions.Slot_Index;
+        Node    : Core.Node_Index;
+        Value   : AML.Word;
+        Found   : Boolean;
+    begin
+        --  A GPE method that ended: a level GPE's status is cleared now
+        --  (the method dealt with its cause), then it is enabled again.
+        if Running /= Executions.No_Slot and then Executions.Ended (Running) then
+            Executions.Take (Running, Result, Outcome);
+            pragma Warnings
+                (GNATprove, Off, "* is set by * but not used after the call",
+                 Reason => "Release clears what it lets go");
+            Executions.Release (Result);
+            pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+
+            if not Gpes (Running_Gpe).Edge then
+                Clear_Status (Running_Gpe);
+            end if;
+
+            Set_Enable (Running_Gpe, True);
+
+            if Outcome /= AML.Exceptions.Ok then
+                Platform.Log ("ACPI: a GPE method failed: " & AML.Exceptions.Name (Outcome));
+            end if;
+
+            Running := Executions.No_Slot;
+        end if;
+
+        --  The next pending GPE's method.
+        if Running = Executions.No_Slot then
+            for N in Gpe_Number loop
+                pragma Loop_Invariant (Executions.Consistent and then Running = Executions.No_Slot);
+
+                if Gpes (N).Pending and then Walks.Live (Gpes (N).Method) then
+                    Executions.Submit
+                        ((Kind => Executions.Event_Work, Does => Executions.Evaluate_Node, Node => Gpes (N).Method,
+                          Args => [others => Core.Uninitialized_Value], Count => 0, Table => Core.No_Object),
+                         Taken);
+
+                    if Taken /= Executions.No_Slot then
+                        Gpes (N).Pending := False;
+                        Running := Taken;
+                        Running_Gpe := N;
+                    end if;
+
+                    exit;
+                end if;
+            end loop;
+        end if;
+
+        --  Notify requests, in order.
+        for Turn in 1 .. Notice_Depth loop
+            pragma Loop_Invariant (Executions.Consistent);
+            Executions.Take_Notice (Node, Value, Found);
+            exit when not Found;
+
+            Put ((Kind => Notify, Node => Node,
+                  Generation =>
+                      (if Walks.Live (Node) then AML.Word (Names.Generation_Of (Executions.Data.Space, Node)) else 0),
+                  Value => Value, Merged => 0));
+
+            if Value in Bus_Check | Device_Check then
+                Rebuild := True;
+            end if;
+        end loop;
+    end Advance;
+
+    ---------------------------------------------------------------------------
+
+    procedure Take_Event (Item : out Event; Found : out Boolean)
+        with Refined_Global => (In_Out => (Ring_Head, Ring_Count), Input => Ring)
+    is
+    begin
+        Found := Ring_Count > 0;
+        Item := (if Found then Ring (Ring_Head) else (others => <>));
+
+        if Found then
+            Ring_Head := (Ring_Head + 1) mod Ring_Size;
+            Ring_Count := Ring_Count - 1;
+        end if;
+    end Take_Event;
+
+    function Lost return Natural is (Lost_Count)
+        with Refined_Global => (Input => Lost_Count);
+
+    procedure Take_Rebuild (Wanted : out Boolean)
+        with Refined_Global => (In_Out => Rebuild)
+    is
+    begin
+        Wanted := Rebuild;
+        Rebuild := False;
+    end Take_Rebuild;
+
+    function Enabled (Number : Gpe_Number) return Boolean is (Gpes (Number).Enabled)
+        with Refined_Global => (Input => Gpes);
+
+    function Wakes (Number : Gpe_Number) return Boolean is (Gpes (Number).Wake)
+        with Refined_Global => (Input => Gpes);
+
+end ACPI_Server.Events;

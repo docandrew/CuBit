@@ -15,6 +15,7 @@ project Prove_Server is
          "acpi_server-startup.ads", "acpi_server-startup.adb",
          "acpi_server-routes.ads", "acpi_server-routes.adb",
          "acpi_server-walks.ads", "acpi_server-walks.adb", "acpi_server-devices.ads", "acpi_server-devices.adb",
+         "acpi_server-events.ads", "acpi_server-events.adb",
          "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
          "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
          "aml-core-code.ads", "aml-core-code.adb", "aml-resource_rules.ads",

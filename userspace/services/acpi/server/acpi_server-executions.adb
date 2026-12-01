@@ -229,6 +229,11 @@ is
         Machine.Release (Data, Item);
     end Release;
 
+    procedure Take_Notice (Node : out Core.Node_Index; Value : out AML.Word; Found : out Boolean) is
+    begin
+        Machine.Take_Notice (Data, Node, Value, Found);
+    end Take_Notice;
+
     function Next_Wake return AML.Word is
         Earliest : AML.Word := AML.Word'Last;
     begin

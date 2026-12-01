@@ -16,7 +16,9 @@
 -- the service runs its executions), results in submission order;
 -- --startup: the table is loaded and the namespace initialized by the
 -- startup walk (ACPI_Server.Startup) instead of a plain load; --devices:
--- then the device table is built and printed.
+-- then the device table is built and printed; --events: then the event
+-- hardware (PM1a at 16#400#, GPE0 at 16#420#, 32 GPEs) is armed, GPEs 3, 5
+-- and 7 and the power button fire, and what came of it is printed.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -30,6 +32,7 @@ with AML.Exceptions;
 with ACPI_Server;
 with ACPI_Server.Executions;
 with ACPI_Server.Devices;
+with ACPI_Server.Events;
 with ACPI_Server.Routes;
 with ACPI_Server.Startup;
 with ACPI_Server_Platform;
@@ -156,6 +159,28 @@ procedure Server_Smoke is
     Startup  : Boolean := False;
 
     Show_Devices : Boolean := False;
+    Show_Events  : Boolean := False;
+
+    --  Runs executions until none can go on for a while (Quiet_Turns idle
+    --  turns in a row), moving events on each turn.
+    procedure Settle_All is
+        Quiet_Turns : constant := 50;
+        Idle        : Natural := 0;
+        Ran         : Boolean;
+    begin
+        while Idle < Quiet_Turns loop
+            ACPI_Server.Events.Advance;
+            X.Step (Fuel, Ran);
+
+            if Ran then
+                Idle := 0;
+            else
+                Idle := Idle + 1;
+                ACPI_Server_Platform.Poll;
+                ACPI_Server.Routes.Advance;
+            end if;
+        end loop;
+    end Settle_All;
 
     --  A turn's length when running together: short, so turns interleave.
     Small_Fuel : constant := 50;
@@ -175,6 +200,10 @@ begin
             Startup := True;
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--devices" then
+            Show_Devices := True;
+            First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--events" then
+            Show_Events := True;
             Show_Devices := True;
             First := First + 1;
         elsif Ada.Command_Line.Argument (First) = "--together" then
@@ -277,6 +306,81 @@ begin
                     Ada.Text_IO.Put_Line (To_String (Line));
                 end;
             end loop;
+        end;
+    end if;
+
+    if Show_Events then
+        declare
+            package E renames ACPI_Server.Events;
+            package S renames Simulated_Hardware;
+            PM1_Port : constant := 16#400#;
+            GPE_Port : constant := 16#420#;
+            PM1_Length : constant := 4;
+            GPE_Length : constant := 8;
+            Finished : Boolean := False;
+            Ran      : Boolean;
+            Item     : E.Event;
+            Found    : Boolean;
+            Wanted   : Boolean;
+            Line     : Ada.Strings.Unbounded.Unbounded_String;
+            use Ada.Strings.Unbounded;
+        begin
+            for I in 0 .. 1 loop
+                S.Status_Byte (PM1_Port - S.Event_Base + I) := True;
+            end loop;
+
+            for I in 0 .. GPE_Length / 2 - 1 loop
+                S.Status_Byte (GPE_Port - S.Event_Base + I) := True;
+            end loop;
+
+            ACPI_Server_Platform.Set_Event_Block (ACPI_Server_Platform.PM1A, True, PM1_Port, PM1_Length);
+            ACPI_Server_Platform.Set_Event_Block (ACPI_Server_Platform.GPE0_Block, True, GPE_Port, GPE_Length);
+            E.Configure (0, Power_Button => True, Sleep_Button => False, Global_Lock => True);
+
+            while not Finished loop
+                E.Arm (Finished);
+                X.Step (Fuel, Ran);
+            end loop;
+
+            for N in 0 .. 31 loop
+                if E.Enabled (N) then
+                    Append (Line, " " & Hex (AML.Word (N)) (18 .. 19));
+                end if;
+            end loop;
+
+            Ada.Text_IO.Put_Line ("enabled:" & To_String (Line));
+            Line := Null_Unbounded_String;
+
+            for N in 0 .. 31 loop
+                if E.Wakes (N) then
+                    Append (Line, " " & Hex (AML.Word (N)) (18 .. 19));
+                end if;
+            end loop;
+
+            Ada.Text_IO.Put_Line ("wake:" & To_String (Line));
+
+            --  GPEs 3, 5 and 7 and the power button fire.
+            S.Event_Ports (GPE_Port - S.Event_Base) := 16#A8#;
+            S.Event_Ports (PM1_Port - S.Event_Base + 1) := 16#01#;
+            E.Handle_SCI;
+            Settle_All;
+
+            loop
+                E.Take_Event (Item, Found);
+                exit when not Found;
+                Ada.Text_IO.Put_Line
+                    ("event " & E.Event_Kind'Image (Item.Kind)
+                     & (if Item.Node /= Core.No_Node
+                        then " " & Segment_Text (Machine.Names.Name_Of (X.Data.Space, Item.Node)) else "")
+                     & Hex (Item.Value));
+            end loop;
+
+            E.Take_Rebuild (Wanted);
+            Ada.Text_IO.Put_Line ("rebuild: " & Wanted'Image);
+            Ada.Text_IO.Put_Line
+                ("gpe status:" & Hex (AML.Word (S.Event_Ports (GPE_Port - S.Event_Base)))
+                 & ", enables:" & Hex (AML.Word (S.Event_Ports (GPE_Port - S.Event_Base + GPE_Length / 2)))
+                 & ", pm1 status:" & Hex (AML.Word (S.Event_Ports (PM1_Port - S.Event_Base + 1))));
         end;
     end if;
 

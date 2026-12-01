@@ -91,6 +91,11 @@ is
     procedure Release (Item : in out Core.Value)
         with Pre => Consistent, Post => Consistent;
 
+    --  The oldest Notify request AML made (Found False: none), which makes
+    --  room for an execution waiting to Notify.
+    procedure Take_Notice (Node : out Core.Node_Index; Value : out AML.Word; Found : out Boolean)
+        with Pre => Consistent, Post => Consistent;
+
     --  The earliest time a blocked execution's wait ends on its own
     --  (AML.Word'Last if none): the service's loop sleeps until then, or
     --  until an interrupt, a request, or a provider's readiness.

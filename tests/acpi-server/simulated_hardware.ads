@@ -31,6 +31,17 @@ package Simulated_Hardware is
     --  Idle turns firmware keeps the FACS lock for (0: it does not hold it).
     Firmware_Lock_Turns : Natural := 0;
 
+    --  The fixed event registers (PM1 event and GPE blocks) as ports
+    --  Event_Base ..: a status byte clears the bits written as 1 (ACPI 6.5,
+    --  4.8.1); others hold what is written. Tests raise status bits here.
+    Event_Base : constant := 16#400#;
+    Event_Size : constant := 16#40#;
+
+    subtype Event_Offset is Natural range 0 .. Event_Size - 1;
+
+    Event_Ports : array (Event_Offset) of AML.Byte := [others => 0];
+    Status_Byte : array (Event_Offset) of Boolean := [others => False];
+
     --  The PCI-to-PCI bridges: their place, and the bus below them.
     type Bridge is record
         Bus, Device, Func : Natural;

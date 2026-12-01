@@ -30,7 +30,7 @@ with ACPI_Server_Platform.EC_Ports;
 package body ACPI_Server_Platform
     with SPARK_Mode,
          Refined_State =>
-             (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Devices.State, EC_Ports.Pair))
+             (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Blocks, Devices.State, EC_Ports.Pair))
 is
 
     use type AML.Word;
@@ -121,6 +121,17 @@ is
     type Lock_Stage is (Free, Holding, Waiting, Uncertain);
 
     Lock : Lock_Stage := Free;
+
+    --  The fixed event blocks, as the FADT gives them.
+    type Block_Place is record
+        In_IO  : Boolean := True;
+        Base   : AML.Word := 0;
+        Length : Block_Length := 0;
+    end record;
+
+    type Block_Places is array (Event_Block) of Block_Place;
+
+    Blocks : Block_Places;
 
     ---------------------------------------------------------------------------
     --  PCI routes.
@@ -728,5 +739,65 @@ is
             EC_Request.Active := False;
         end if;
     end Forget;
+
+    procedure Set_Event_Block (Which : Event_Block; In_IO : Boolean; Base : AML.Word; Length : Block_Length)
+        with Refined_Global => (In_Out => Blocks)
+    is
+    begin
+        if Length >= 2 and then Length mod 2 = 0 and then Base <= AML.Word'Last - AML.Word (Length)
+          and then (not In_IO or else Base + AML.Word (Length) - 1 <= Max_Port)
+        then
+            Blocks (Which) := (In_IO => In_IO, Base => Base, Length => Length);
+        else
+            Blocks (Which) := (others => <>);
+        end if;
+    end Set_Event_Block;
+
+    function Length_Of (Which : Event_Block) return Block_Length is (Blocks (Which).Length)
+        with Refined_Global => (Input => Blocks);
+
+    --  Where a block's byte is (Fits False: past the block or a port's range).
+    function Fits (Which : Event_Block; Offset : Natural) return Boolean is
+        (Offset < Blocks (Which).Length
+         and then Blocks (Which).Base <= AML.Word'Last - AML.Word (Offset)
+         and then (not Blocks (Which).In_IO or else Blocks (Which).Base + AML.Word (Offset) <= Max_Port))
+        with Global => (Input => Blocks);
+
+    procedure Read_Event_Byte (Which : Event_Block; Offset : Natural; Datum : out AML.Byte; Done : out Boolean)
+        with Refined_Global => (Input => Blocks, In_Out => Devices.State)
+    is
+        Word : AML.Word := 0;
+    begin
+        Done := False;
+
+        if Fits (Which, Offset) then
+            if Blocks (Which).In_IO then
+                Devices.Read_Port
+                    (Devices.Port_Number (Blocks (Which).Base + AML.Word (Offset)), Widths.Byte_Access, Word, Done);
+            else
+                Devices.Read_Memory (Blocks (Which).Base + AML.Word (Offset), Widths.Byte_Access, Word, Done);
+            end if;
+        end if;
+
+        Datum := AML.Byte (Word mod 2 ** 8);
+    end Read_Event_Byte;
+
+    procedure Write_Event_Byte (Which : Event_Block; Offset : Natural; Datum : AML.Byte; Done : out Boolean)
+        with Refined_Global => (Input => Blocks, In_Out => Devices.State)
+    is
+    begin
+        Done := False;
+
+        if Fits (Which, Offset) then
+            if Blocks (Which).In_IO then
+                Devices.Write_Port
+                    (Devices.Port_Number (Blocks (Which).Base + AML.Word (Offset)), Widths.Byte_Access,
+                     AML.Word (Datum), Done);
+            else
+                Devices.Write_Memory
+                    (Blocks (Which).Base + AML.Word (Offset), Widths.Byte_Access, AML.Word (Datum), Done);
+            end if;
+        end if;
+    end Write_Event_Byte;
 
 end ACPI_Server_Platform;

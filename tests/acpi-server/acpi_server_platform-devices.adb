@@ -29,6 +29,10 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
 
     Started : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
 
+    function Is_Event_Port (Port : Port_Number) return Boolean is
+        (Natural (Port) in Simulated_Hardware.Event_Base
+                           .. Simulated_Hardware.Event_Base + Simulated_Hardware.Event_Size - 1);
+
     Ticks_Per_Second : constant := 10_000_000;
 
     type Place is (Memory_Bytes, Port_Bytes);
@@ -104,7 +108,9 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
     begin
         Done := True;
 
-        if Port = EC_Command_Port then
+        if Is_Event_Port (Port) then
+            Datum := AML.Word (Simulated_Hardware.Event_Ports (Natural (Port) - Simulated_Hardware.Event_Base));
+        elsif Port = EC_Command_Port then
             Datum := (if EC_Full then Output_Full else 0) + (if EC_Busy > 0 then Input_Full else 0);
 
             if EC_Busy > 0 then
@@ -130,6 +136,19 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
 
         if Port in EC_Command_Port | EC_Data_Port then
             EC_Busy := Simulated_Hardware.EC_Slowness;
+        end if;
+
+        if Is_Event_Port (Port) then
+            declare
+                At_Byte : constant Simulated_Hardware.Event_Offset := Natural (Port) - Simulated_Hardware.Event_Base;
+            begin
+                Simulated_Hardware.Event_Ports (At_Byte) :=
+                    (if Simulated_Hardware.Status_Byte (At_Byte)
+                     then Simulated_Hardware.Event_Ports (At_Byte) and not Value
+                     else Value);
+            end;
+
+            return;
         end if;
 
         if Port = EC_Command_Port then

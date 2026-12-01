@@ -142,4 +142,33 @@ is
     procedure Forget (Who : AML.Execution_Index)
         with Global => (In_Out => Hardware);
 
+    ---------------------------------------------------------------------------
+    --  The fixed event hardware (ACPI 6.5, 4.8.1, 4.8.4.1): the PM1 event
+    --  blocks and the GPE blocks, each a status half then an enable half,
+    --  as the FADT describes them (ACPI_FADT.Registers). Status bits clear
+    --  by writing 1.
+    ---------------------------------------------------------------------------
+
+    type Event_Block is (PM1A, PM1B, GPE0_Block, GPE1_Block);
+
+    Max_Block_Length : constant := 255;
+
+    subtype Block_Length is Natural range 0 .. Max_Block_Length;
+
+    --  Describes a block (Length 0: absent); In_IO: SystemIO, else
+    --  SystemMemory. Only an even length of at least 2 is taken.
+    procedure Set_Event_Block (Which : Event_Block; In_IO : Boolean; Base : AML.Word; Length : Block_Length)
+        with Global => (In_Out => Hardware);
+
+    function Length_Of (Which : Event_Block) return Block_Length
+        with Global => (Input => Hardware);
+
+    --  A byte of a block (Done False: absent, out of the block, or the
+    --  access failed).
+    procedure Read_Event_Byte (Which : Event_Block; Offset : Natural; Datum : out AML.Byte; Done : out Boolean)
+        with Global => (In_Out => Hardware);
+
+    procedure Write_Event_Byte (Which : Event_Block; Offset : Natural; Datum : AML.Byte; Done : out Boolean)
+        with Global => (In_Out => Hardware);
+
 end ACPI_Server_Platform;
