@@ -300,7 +300,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     --  the launcher handed over; served only with the CMOS port grant.
     procedure Configure_CMOS is
         package CP renames ACPI_CMOS_Profiles;
-        Declared : constant Parameters.ACPI_Firmware_Profile := Parameters.Value;
+        Declared : constant Parameters.ACPI_Firmware_Profile_Value := Parameters.Value;
         Profile  : CP.Profile;
         Century  : constant AML.Byte := (if Have_FADT then AML.Byte (FADT.Century) else 0);
         Accepted : Boolean;
