@@ -209,6 +209,63 @@ Here, with one thread:
   GPE-to-handler latency, EC field read, against Linux's in-kernel ACPICA on
   the same machine (dmesg timings, `/sys` reads) and acpiexec hosted.
 
+## 6a. What the existing providers give (survey, 2026-12-01)
+
+- **Composition today:** one mux stack (backend/native/acpi_local_hardware-
+  pooled_fields: named registers, PCI, NVS, platform pool, then EC, then
+  CMOS), addressed by opaque targets resolved per whole region through the
+  old interpreter's Field_IO hooks (Resolve_*, Authorize, Describe,
+  Begin_Field/End_Field). Every provider's types come from the old
+  interpreter (AML_Field_Access, AML_Field_Layout, AML_Identity): the
+  per-space access code is reusable, the plumbing is not.
+- **Per space:** SystemMemory through the platform pool (MMIO mapped at
+  setup), named WB-NVS records, or an ECAM alias; SystemIO only through the
+  named-register catalog, which holds just the PM timer (arbitrary AML
+  SystemIO fields are refused today: a policy to settle, see below); PCI
+  config read-only through ECAM windows devmgr grants at startup; EC through
+  the SPARK EC engine (ec/acpi_ec_transactions: one register access a step,
+  already resumable, but driven in line with stalls today); CMOS through the
+  SPARK transaction protocol (read-only RTC/century cells, NMI bit kept).
+- **PCI routes:** the old interpreter computed (segment, bus, device,
+  function) from _SEG/_BBN/_ADR inside itself. The new core passes the
+  region's node; the service routes per node, answering Busy until it has
+  evaluated those (separate executions), as ACPICA sets a region up on first
+  use.
+- **Global Lock:** ACPI_Global_Lock_Owner (SPARK) already answers "held by
+  firmware" without spinning (it sets pending); nothing handles GBL_STS on
+  the SCI today, so nothing would wake a waiter: the service must.
+- **_REG:** sent for PCI_Config, EC (when the EC is ready) and CMOS (when
+  ready), after each group's nearest ancestor with _INI.
+
+Open policy (for the user when the dispatch lands): arbitrary SystemIO
+fields. ACPICA allows any port but a fixed list of legacy ones
+(AcpiHwValidateIoRequest); today's service allows none but the PM timer.
+The jerk posture suggests: allowed only within the launch grant's IO
+windows (procmgr computes them from the tables), refused otherwise.
+
+## 6b. Build steps for the service core (hosted first, SPARK)
+
+1. **Executions** (ACPI_Executions): the service's set of executions over one
+   machine data (client, GPE, EC query, init walk, route setup), each with a
+   kind and priority; the scheduler rule (a Running one resumes first; event
+   executions before client ones; FIFO among waiters on one object; region
+   waits resumed when their provider says ready). Proved.
+2. **Platform** (ACPI_Platform): Read_Region/Write_Region/Global_Lock by space
+   onto the existing per-space access code (CMOS protocol, EC engine stepped
+   with Busy, ECAM reads, pool MMIO, NVS, IO within the grant), each check of
+   section 2 kept; PCI routes per region node. Hosted: a simulated platform.
+3. **Startup** (ACPI_Startup): tables from the firmware snapshot, _REG per
+   space as handlers become ready, \_INI, \_SB._INI, the _STA/_INI walk
+   (ACPICA's order), each a normal evaluation that can wait. Hosted test:
+   the q35 DSDT (tests capture), and the user's machines privately.
+4. **Devices** (ACPI_Devices): the device table (path, _HID/_CID/_UID/_ADR,
+   _STA, decoded _CRS), refreshed on Bus/Device Check.
+5. **Events**: SCI dispatch (GPE _Lxx/_Exx, EC _Qxx through the stepped
+   engine, fixed events incl. GBL_STS and power button), Notify routing to
+   subscribers' rings; power models (battery, AC, lid, buttons, sleep).
+6. **Protocol + loop** (CuBit.ACPI, the native loop on IPC revision 2).
+7. Cutover: consumers moved, old service deleted, Chungus gates.
+
 ## 7. Order
 
 1. Core: execution contexts; Notify queue; blocking mutex/event across
