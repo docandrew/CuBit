@@ -41,6 +41,7 @@ compile ec_orphan
 compile devices
 compile events
 compile ec_events
+compile sleep
 
 ec_expected='loaded: AE_OK
 \TBYT: AE_OK INTEGER_KIND 0x0000000000005AA5
@@ -156,6 +157,28 @@ if [ "$ec_events_got" = "$ec_events_expected" ]; then
 else
     echo "FAIL ec_events"; diff <(echo "$ec_events_expected") <(echo "$ec_events_got") | sed 's/^/    /'; fail=1
 fi
+
+sleep_check() {   # state expected
+    local got
+    got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
+          timeout 60 "$here/bin/server_smoke" --startup --events --sleep "$1" "$out/sleep.aml" 2>&1 \
+          | grep -E '^(TTS|PTS|prepare|entered|pm1 control|enabled after)')
+    if [ "$got" = "$2" ]; then
+        echo "PASS sleep S$1"
+    else
+        echo "FAIL sleep S$1"; diff <(echo "$2") <(echo "$got") | sed 's/^/    /'; fail=1
+    fi
+}
+sleep_check 5 'TTS 0x5
+PTS 0x5
+prepare: READY
+entered: TRUE
+pm1 control write 0x0000000000000404 0x0000000000001400
+pm1 control write 0x0000000000000404 0x0000000000003400
+enabled after: 07'
+sleep_check 3 'prepare: NOT_SUPPORTED
+entered: FALSE
+enabled after: 03'
 
 # Startup order. The oracle is acpiexec's own device initialization (its
 # Debug lines between "Initializing Device" and "Executed"), less _REG:

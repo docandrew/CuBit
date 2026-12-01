@@ -20,7 +20,9 @@
 -- hardware (PM1a at 16#400#, GPE0 at 16#420#, 32 GPEs) is armed, GPEs 3, 5
 -- and 7 and the power button fire, and what came of it is printed;
 -- --ec-events: with --events, the EC holds events 16#20# and 16#31# and
--- its GPE (16#16#) fires too.
+-- its GPE (16#16#) fires too; --sleep N: with --events, sleep state N is
+-- prepared and entered (PM1a control at 16#404#), and the PM1 control
+-- writes and the GPE enables after are printed.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -36,6 +38,7 @@ with ACPI_Server.Executions;
 with ACPI_Server.Devices;
 with ACPI_Server.Events;
 with ACPI_Server.Routes;
+with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
 with ACPI_Server_Platform;
 with Simulated_Hardware;
@@ -163,6 +166,7 @@ procedure Server_Smoke is
     Show_Devices : Boolean := False;
     Show_Events  : Boolean := False;
     EC_Events    : Boolean := False;
+    Sleep_State  : Integer := -1;   --  none
 
     --  Runs executions until none can go on for a while (Quiet_Turns idle
     --  turns in a row), moving events on each turn.
@@ -209,6 +213,9 @@ begin
             Show_Events := True;
             Show_Devices := True;
             First := First + 1;
+        elsif Ada.Command_Line.Argument (First) = "--sleep" then
+            Sleep_State := Natural'Value (Ada.Command_Line.Argument (First + 1));
+            First := First + 2;
         elsif Ada.Command_Line.Argument (First) = "--ec-events" then
             EC_Events := True;
             First := First + 1;
@@ -392,6 +399,47 @@ begin
                 Ada.Text_IO.Put_Line
                     ("ec: queries left" & S.EC_Query_Count'Image & ", gpe 16 enabled " & E.Enabled (16#16#)'Image
                      & ", gpe 16 status" & Hex (AML.Word (S.Event_Ports (GPE_Port - S.Event_Base + 2))));
+            end if;
+
+            if Sleep_State in ACPI_Server.Sleep.Sleep_Number then
+                declare
+                    Control_Port : constant := 16#404#;
+                    Control_Bytes : constant := 2;
+                    Result  : ACPI_Server.Sleep.Preparation;
+                    Entered : Boolean;
+                    Ran_Now : Boolean;
+                    use type ACPI_Server.Sleep.Preparation;
+                begin
+                    ACPI_Server_Platform.Set_Event_Block
+                        (ACPI_Server_Platform.PM1A_Control, True, Control_Port, Control_Bytes);
+                    ACPI_Server.Sleep.Begin_Prepare (Sleep_State);
+
+                    loop
+                        ACPI_Server.Sleep.Advance (Result);
+                        exit when Result /= ACPI_Server.Sleep.Preparing;
+                        X.Step (Fuel, Ran_Now);
+                    end loop;
+
+                    Ada.Text_IO.Put_Line ("prepare: " & Result'Image);
+                    ACPI_Server.Sleep.Enter (Entered);
+                    Ada.Text_IO.Put_Line ("entered: " & Entered'Image);
+
+                    for I in 1 .. S.Word_Count loop
+                        Ada.Text_IO.Put_Line
+                            ("pm1 control write" & Hex (AML.Word (S.Word_Writes (I).Port))
+                             & Hex (S.Word_Writes (I).Datum));
+                    end loop;
+
+                    Line := Null_Unbounded_String;
+
+                    for N in 0 .. 31 loop
+                        if E.Enabled (N) then
+                            Append (Line, " " & Hex (AML.Word (N)) (18 .. 19));
+                        end if;
+                    end loop;
+
+                    Ada.Text_IO.Put_Line ("enabled after:" & To_String (Line));
+                end;
             end if;
 
             E.Take_Rebuild (Wanted);

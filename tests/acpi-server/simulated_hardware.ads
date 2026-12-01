@@ -49,6 +49,18 @@ package Simulated_Hardware is
     Event_Ports : array (Event_Offset) of AML.Byte := [others => 0];
     Status_Byte : array (Event_Offset) of Boolean := [others => False];
 
+    --  Word writes to the event ports, in order (PM1 control: the sleep
+    --  entry's two writes).
+    Max_Word_Writes : constant := 16;
+
+    type Word_Write is record
+        Port  : Natural := 0;
+        Datum : AML.Word := 0;
+    end record;
+
+    Word_Writes : array (1 .. Max_Word_Writes) of Word_Write;
+    Word_Count  : Natural range 0 .. Max_Word_Writes := 0;
+
     --  The PCI-to-PCI bridges: their place, and the bus below them.
     type Bridge is record
         Bus, Device, Func : Natural;

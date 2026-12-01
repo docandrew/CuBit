@@ -155,7 +155,9 @@ is
     --  by writing 1.
     ---------------------------------------------------------------------------
 
-    type Event_Block is (PM1A, PM1B, GPE0_Block, GPE1_Block);
+    type Event_Block is (PM1A, PM1B, GPE0_Block, GPE1_Block, PM1A_Control, PM1B_Control);
+
+    subtype Status_Block is Event_Block range PM1A .. GPE1_Block;   --  a status half, then an enable half
 
     Max_Block_Length : constant := 255;
 
@@ -175,6 +177,14 @@ is
         with Global => (In_Out => Hardware);
 
     procedure Write_Event_Byte (Which : Event_Block; Offset : Natural; Datum : AML.Byte; Done : out Boolean)
+        with Global => (In_Out => Hardware);
+
+    --  A 16-bit register of a block at Offset (PM1 control is written whole,
+    --  as ACPI 6.5, 4.8.3.2.1 asks).
+    procedure Read_Event_Word (Which : Event_Block; Offset : Natural; Datum : out AML.Word; Done : out Boolean)
+        with Global => (In_Out => Hardware);
+
+    procedure Write_Event_Word (Which : Event_Block; Offset : Natural; Datum : AML.Word; Done : out Boolean)
         with Global => (In_Out => Hardware);
 
 end ACPI_Server_Platform;

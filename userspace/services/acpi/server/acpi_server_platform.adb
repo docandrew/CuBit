@@ -827,4 +827,41 @@ is
         end if;
     end Write_Event_Byte;
 
+    Word_Bytes : constant := 2;
+
+    procedure Read_Event_Word (Which : Event_Block; Offset : Natural; Datum : out AML.Word; Done : out Boolean)
+        with Refined_Global => (Input => Blocks, In_Out => Devices.State)
+    is
+    begin
+        Datum := 0;
+        Done := False;
+
+        if Offset < Max_Block_Length and then Fits (Which, Offset + (Word_Bytes - 1)) then
+            if Blocks (Which).In_IO then
+                Devices.Read_Port
+                    (Devices.Port_Number (Blocks (Which).Base + AML.Word (Offset)), Widths.Word_Access, Datum, Done);
+            else
+                Devices.Read_Memory (Blocks (Which).Base + AML.Word (Offset), Widths.Word_Access, Datum, Done);
+            end if;
+        end if;
+    end Read_Event_Word;
+
+    procedure Write_Event_Word (Which : Event_Block; Offset : Natural; Datum : AML.Word; Done : out Boolean)
+        with Refined_Global => (Input => Blocks, In_Out => Devices.State)
+    is
+    begin
+        Done := False;
+
+        if Offset < Max_Block_Length and then Fits (Which, Offset + (Word_Bytes - 1)) then
+            if Blocks (Which).In_IO then
+                Devices.Write_Port
+                    (Devices.Port_Number (Blocks (Which).Base + AML.Word (Offset)), Widths.Word_Access,
+                     Datum mod 2 ** 16, Done);
+            else
+                Devices.Write_Memory
+                    (Blocks (Which).Base + AML.Word (Offset), Widths.Word_Access, Datum mod 2 ** 16, Done);
+            end if;
+        end if;
+    end Write_Event_Word;
+
 end ACPI_Server_Platform;

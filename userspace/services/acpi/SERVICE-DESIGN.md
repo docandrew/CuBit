@@ -393,8 +393,17 @@ _DSM, _SEG/_BBN, and the power objects.
    is enabled again. An answered query whose method cannot start yet is
    held, never dropped (QR_EC consumed it). Test: fixtures/ec_events.asl
    with the simulated EC holding two events; two mutants caught.
-   *Not yet:* GPE block devices (_PRW package form, a method _GPE), the
-   power models.
+   *Sleep entry landed (2026-12-01), hosted:* ACPI_Server.Sleep (proved):
+   \_Sn read first (absent: not supported, nothing runs), then \_TTS (n)
+   and \_PTS (n) if present; entering arms events for sleep (statuses
+   cleared, only wake GPEs on: Events.Arm_For_Sleep) and writes PM1a/b
+   control twice, SLP_TYP then SLP_TYP with SLP_EN (ACPICA's
+   AcpiHwLegacySleep); platform PM1 control blocks and 16-bit register
+   access. Tests: S5 (method order, the two writes, wake GPE left) and S3
+   (no \_S3: not supported).
+   *Not yet:* GPE block devices (_PRW package form, a method _GPE); the
+   power objects (_PSR, _BST, _BIX/_BIF) are plain evaluations the protocol
+   serves, decoded by the kept power/ decoders.
 
 6. **Protocol + loop** (CuBit.ACPI, the native loop on IPC revision 2).
 7. Cutover: consumers moved, old service deleted, Chungus gates.

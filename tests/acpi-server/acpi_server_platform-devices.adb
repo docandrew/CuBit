@@ -24,6 +24,7 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
 
     use type AML.Word;
     use type AML.Byte;
+    use type ACPI_FADT.Transactions.Access_Width;
     use type Ada.Real_Time.Time;
     use type Interfaces.Unsigned_32;
 
@@ -111,7 +112,12 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
         Done := True;
 
         if Is_Event_Port (Port) then
-            Datum := AML.Word (Simulated_Hardware.Event_Ports (Natural (Port) - Simulated_Hardware.Event_Base));
+            Datum := 0;
+
+            for I in reverse 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
+                Datum := Datum * 256
+                    + AML.Word (Simulated_Hardware.Event_Ports (Natural (Port) - Simulated_Hardware.Event_Base + I));
+            end loop;
         elsif Port = EC_Command_Port then
             Datum := (if EC_Full then Output_Full else 0) + (if EC_Busy > 0 then Input_Full else 0)
                      + (if Simulated_Hardware.EC_Query_Count > 0 then Event_Pending else 0);
@@ -142,14 +148,25 @@ package body ACPI_Server_Platform.Devices with SPARK_Mode => Off is
         end if;
 
         if Is_Event_Port (Port) then
-            declare
-                At_Byte : constant Simulated_Hardware.Event_Offset := Natural (Port) - Simulated_Hardware.Event_Base;
-            begin
-                Simulated_Hardware.Event_Ports (At_Byte) :=
-                    (if Simulated_Hardware.Status_Byte (At_Byte)
-                     then Simulated_Hardware.Event_Ports (At_Byte) and not Value
-                     else Value);
-            end;
+            if Width /= ACPI_FADT.Transactions.Byte_Access
+              and then Simulated_Hardware.Word_Count < Simulated_Hardware.Max_Word_Writes
+            then
+                Simulated_Hardware.Word_Count := Simulated_Hardware.Word_Count + 1;
+                Simulated_Hardware.Word_Writes (Simulated_Hardware.Word_Count) := (Natural (Port), Datum);
+            end if;
+
+            for I in 0 .. ACPI_FADT.Transactions.Octets (Width) - 1 loop
+                declare
+                    At_Byte : constant Simulated_Hardware.Event_Offset :=
+                        Natural (Port) - Simulated_Hardware.Event_Base + I;
+                    Part    : constant AML.Byte := AML.Byte (Datum / 256 ** I mod 256);
+                begin
+                    Simulated_Hardware.Event_Ports (At_Byte) :=
+                        (if Simulated_Hardware.Status_Byte (At_Byte)
+                         then Simulated_Hardware.Event_Ports (At_Byte) and not Part
+                         else Part);
+                end;
+            end loop;
 
             return;
         end if;

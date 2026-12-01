@@ -186,7 +186,7 @@ is
     is
         Done : Boolean;
     begin
-        for Which in Platform.Event_Block loop
+        for Which in Platform.Status_Block loop
             for Offset in 0 .. Platform.Length_Of (Which) / 2 - 1 loop
                 pragma Warnings
                     (GNATprove, Off, "* is set by * but not used after the call",
@@ -484,6 +484,21 @@ is
 
         Finished := Arming = Armed;
     end Arm;
+
+    procedure Arm_For_Sleep
+        with Refined_Global => (In_Out => (Platform.Hardware, Gpes), Input => Gpe1_First)
+    is
+    begin
+        Clear_All;
+
+        for N in Gpe_Number loop
+            Gpes (N).Enabled := False;
+
+            if Gpes (N).Wake then
+                Set_Enable (N, True);
+            end if;
+        end loop;
+    end Arm_For_Sleep;
 
     ---------------------------------------------------------------------------
     --  An SCI.
