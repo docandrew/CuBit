@@ -27,12 +27,12 @@ for profile in checked release; do
  for unit in hid_i2c_descriptors descriptor_tests; do
   ali="$build/obj/$unit.ali"
   if test "$profile" = checked; then
-   rg --quiet --fixed-strings --line-regexp 'A -gnata' "$ali"
-   rg --quiet --fixed-strings --line-regexp 'A -gnato' "$ali"
-   ! rg --quiet --fixed-strings --line-regexp 'A -gnatp' "$ali"
+   grep -qFx 'A -gnata' "$ali"
+   grep -qFx 'A -gnato' "$ali"
+   ! grep -qFx 'A -gnatp' "$ali"
   else
-   rg --quiet --fixed-strings --line-regexp 'A -gnatp' "$ali"
-   ! rg --quiet --fixed-strings --line-regexp 'A -gnata' "$ali"
+   grep -qFx 'A -gnatp' "$ali"
+   ! grep -qFx 'A -gnata' "$ali"
   fi
  done
  sha256sum "$build/bin/descriptor_tests" "$build/obj/"*.ali \

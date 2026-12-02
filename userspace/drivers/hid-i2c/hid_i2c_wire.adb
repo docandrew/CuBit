@@ -1,8 +1,13 @@
 pragma Ada_2022;
+with Interfaces;
 package body HID_I2C_Wire with SPARK_Mode is
+   use type Interfaces.Unsigned_8;
    use type D.Register_Number;
    Reset_Opcode : constant D.Byte := 16#01#;
+   Set_Report_Opcode : constant D.Byte := 16#03#;
    Power_Opcode : constant D.Byte := 16#08#;
+   Feature_Report_Type : constant D.Byte := 16#30#;
+   Extended_ID_Marker : constant D.Byte := 16#0F#;
    Awake_Value : constant D.Byte := 0;
    Sleep_Value : constant D.Byte := 1;
    Byte_Radix : constant D.Register_Number := 256;
@@ -16,6 +21,42 @@ package body HID_I2C_Wire with SPARK_Mode is
         (if Kind = Sleep then Sleep_Value else Awake_Value),
         (if Kind = Reset then Reset_Opcode else Power_Opcode)];
    end Encode_Control;
+   procedure Encode_Set_Feature
+     (Command_Register, Data_Register : D.Register_Number;
+      Request : Feature_Request;
+      Buffer  : out Set_Feature_Buffer;
+      Length  : out Natural)
+   is
+      Cmd_Reg  : constant Register_Selector := Select_Register (Command_Register);
+      Data_Reg : constant Register_Selector := Select_Register (Data_Register);
+      ID_Low   : constant D.Byte :=
+        (if Request.Report_ID < Extended_ID_Marker then Request.Report_ID else Extended_ID_Marker);
+      Data_Len : constant Natural := 2 + (if Request.Report_ID /= 0 then 1 else 0) + Request.Length;
+      Pos      : Natural;
+   begin
+      Buffer := [others => 0];
+      Pos := 1; Buffer (Pos) := Cmd_Reg (0);
+      Pos := 2; Buffer (Pos) := Cmd_Reg (1);
+      Pos := 3; Buffer (Pos) := Feature_Report_Type or ID_Low;
+      Pos := 4; Buffer (Pos) := Set_Report_Opcode;
+      if Request.Report_ID >= Extended_ID_Marker then
+         Pos := Pos + 1; Buffer (Pos) := Request.Report_ID;
+      end if;
+      Pos := Pos + 1; Buffer (Pos) := Data_Reg (0);
+      Pos := Pos + 1; Buffer (Pos) := Data_Reg (1);
+      Pos := Pos + 1; Buffer (Pos) := D.Byte (Data_Len mod 256);
+      Pos := Pos + 1; Buffer (Pos) := D.Byte (Data_Len / 256);
+      if Request.Report_ID /= 0 then
+         Pos := Pos + 1; Buffer (Pos) := Request.Report_ID;
+      end if;
+      for I in 1 .. Request.Length loop
+         pragma Loop_Invariant (Pos = (if Request.Report_ID >= Extended_ID_Marker then 10
+                                       elsif Request.Report_ID /= 0 then 9 else 8) + I - 1);
+         Pos := Pos + 1;
+         Buffer (Pos) := Request.Payload (I);
+      end loop;
+      Length := Pos;
+   end Encode_Set_Feature;
    function Buffer_Capacity (Data : D.Bytes) return D.Byte_Count is
    begin
       if Data'Last < Data'First then return 0;

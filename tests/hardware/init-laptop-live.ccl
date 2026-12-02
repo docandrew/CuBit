@@ -54,7 +54,7 @@
       facts => ["descriptor_register"]
       policy => (HID_Parameters
         x => (HID_Axis numerator => 1 denominator => 1 direction => HID_Direction.As_Reported)
-        y => (HID_Axis numerator => 1 denominator => 1 direction => HID_Direction.As_Reported)
+        y => (HID_Axis numerator => 1 denominator => 1 direction => HID_Direction.Reversed)
         confidence => HID_Confidence.Require_Confident
         buttons => (HID_Buttons button_1 => HID_Button.Primary_Button
           button_2 => HID_Button.Secondary_Button button_3 => HID_Button.Middle_Button)

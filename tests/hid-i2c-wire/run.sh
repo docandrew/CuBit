@@ -33,7 +33,7 @@ for profile in checked release; do
  mkdir -p "$build/obj" "$build/bin"
  nice -n 19 timeout --kill-after=2s 180 gprbuild -p -v -j1 -P "$here/$profile.gpr" "-XHID_I2C_WIRE_BUILD=$build" 2>&1 | head -c 1048576 > "$out/$profile-build.log"
  nice -n 19 timeout --kill-after=2s 30 "$build/bin/wire_tests" 2>&1 | head -c 1048576 > "$out/$profile-test.log"
- grep -Fx 'HID I2C wire checks 1045601' "$out/$profile-test.log"
+ grep -Fx 'HID I2C wire checks 1045609' "$out/$profile-test.log"
  test "$(find "$build/obj" -maxdepth 1 -name '*.ali' ! -name 'b__*' | wc -l)" = 3
  for ali in "$build/obj/"*.ali; do
   case "$ali" in */b__*) continue;; esac

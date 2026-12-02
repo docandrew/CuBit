@@ -1,5 +1,5 @@
 tests/hid-i2c-wire/wire_tests.adb
-userspace/services/acpi/hid-i2c/hid_i2c_descriptors.adb
-userspace/services/acpi/hid-i2c/hid_i2c_descriptors.ads
-userspace/services/acpi/hid-i2c/hid_i2c_wire.adb
-userspace/services/acpi/hid-i2c/hid_i2c_wire.ads
+userspace/drivers/hid-i2c/hid_i2c_descriptors.adb
+userspace/drivers/hid-i2c/hid_i2c_descriptors.ads
+userspace/drivers/hid-i2c/hid_i2c_wire.adb
+userspace/drivers/hid-i2c/hid_i2c_wire.ads

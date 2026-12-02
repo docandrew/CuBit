@@ -34,6 +34,26 @@
     (replace graceful)
     # The root stop keeps it for the firmware's last step (PWR-003).
     (stop-stage power-tail))
+  # PWR-003/PWR-004: power.svc, the power manager. After acpi.svc and before
+  # Desktop and the CCL console so their requester badges resolve at launch.
+  (start "power.svc"
+    (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
+                                 driver_grace_ms => 1000 button => Button_Policy.Power_Off
+                                 reading_age_ms => 60000)))
+  # The touchpad (SUP-001): devmgr starts hid-i2c.drv for each PNP0C50 device
+  # acpi.svc offers, through procmgr's Start_Child.
+  (driver-class "PNP0C50"
+    (Device_Class_Launch
+      facts => ["descriptor_register"]
+      policy => (HID_Parameters
+        x => (HID_Axis numerator => 1 denominator => 1 direction => HID_Direction.As_Reported)
+        y => (HID_Axis numerator => 1 denominator => 1 direction => HID_Direction.Reversed)
+        confidence => HID_Confidence.Require_Confident
+        buttons => (HID_Buttons button_1 => HID_Button.Primary_Button
+          button_2 => HID_Button.Secondary_Button button_3 => HID_Button.Middle_Button)
+        contact_limit => 5 binding_budget => 65536
+        timing => (HID_Timing startup => 10000 control => 1000 read => 250
+          cleanup => 1000 idle_backoff => 1))))
   # Dictionary, thesaurus and spelling (docs/lexicon.md).
   (start "lexicon.svc")
   # GPU rendering is a settings grant (desktop.render.gpu, default on);
