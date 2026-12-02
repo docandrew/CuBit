@@ -21,6 +21,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 with System.Machine_Code;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Readiness;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with CuBit.Handles.Memory_Objects;
@@ -2247,6 +2248,8 @@ procedure main is
    from : Process_ID;
    msg : Message;
    found : Boolean;
+   GPU_Ready : CuBit.Readiness.Tracker;
+   Seen_Count : CuBit.Readiness.Count;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console;
    --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
@@ -2351,15 +2354,31 @@ begin
       if displayEventPending and then commandsIdle then
          readDisplayEvent;
       end if;
-      for Count in 1 .. 8 loop
-         Poll_Service_Request (from, msg, found);
-         exit when not found;
-         handleRequest (from, msg);
-      end loop;
+      if CuBit.Readiness.Pending (GPU_Ready, CuBit.Readiness.Requests) then
+         for Count in 1 .. 8 loop
+            Seen_Count := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
+            Poll_Service_Request (from, msg, found);
+            if found then
+               CuBit.Readiness.Took (GPU_Ready, CuBit.Readiness.Requests);
+               handleRequest (from, msg);
+            else
+               CuBit.Readiness.Caught_Up (GPU_Ready, CuBit.Readiness.Requests, Seen_Count);
+               exit;
+            end if;
+         end loop;
+      end if;
 
-      while Poll_Event (eventMsg) loop
-         null;
-      end loop;
+      if CuBit.Readiness.Pending (GPU_Ready, CuBit.Readiness.Events) then
+         loop
+            Seen_Count := CuBit.Readiness.Produced (CuBit.Readiness.Events);
+            if Poll_Event (eventMsg) then
+               CuBit.Readiness.Took (GPU_Ready, CuBit.Readiness.Events);
+            else
+               CuBit.Readiness.Caught_Up (GPU_Ready, CuBit.Readiness.Events, Seen_Count);
+               exit;
+            end if;
+         end loop;
+      end if;
       declare
          irqBits : constant Unsigned_64 := CuBit.Device_Interrupts.Poll (irqReceiver);
       begin

@@ -8,6 +8,7 @@
 pragma Ada_2022;
 with Ext2_Support; use type Ext2_Support.File_Admission;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
+with CuBit.Block_Ring_Client;
 with CuBit.Messages; use CuBit.Messages;
 with Ext2.Block_Cache; use Ext2.Block_Cache;
 
@@ -55,8 +56,9 @@ package body Ext2.Device_IO is
          maxSectors    : constant Unsigned_64 := Unsigned_64'Min
            (Unsigned_64 (fs.device.grantBytes) / deviceBlockSize,
             Unsigned_64 (fs.device.description.maxTransferBlocks));
-         msg           : Message;
-         ignore        : MessageTag;
+         Moved_Bytes   : Unsigned_64;
+         Transfer_OK   : Boolean;
+         Timed_Out     : Boolean;
       begin
          while remaining > 0 loop
             lba    := byteOff / deviceBlockSize;
@@ -82,25 +84,23 @@ package body Ext2.Device_IO is
                return;
             end if;
 
-            --  Read multiple sectors from driver
-            msg.tag := (label  => OP_READ_BLOCKS,
-                        length => 4,
-                        protocol  => 0, ipc => <>,
-                        reserved  => 0);
-            msg.authorityTag := 0;
-            msg.words := [0 => fs.device.firstBlock + lba,
-                          1 => 0,
-                          2 => sectorsNeeded,
-                          3 => 0];
-
+            --  Read multiple sectors from driver via persistent block ring
+            --  (or legacy CAP_MEMORY loan fallback).
             deviceCalls := deviceCalls + 1;
-            ignore := CuBit.Memory_Loans.Call_Lending
-              (fs.device.endpoint, msg, fs.device.loan, Writable => True);
+            CuBit.Block_Ring_Client.Transfer
+              (Endpoint     => fs.device.endpoint,
+               Ring_Slot    => fs.device.Ring_Slot,
+               Loan         => fs.device.loan,
+               Write        => False,
+               First_Block  => fs.device.firstBlock + lba,
+               Block_Count  => sectorsNeeded,
+               Logical_Size => fs.device.description.logicalBlockSize,
+               Moved        => Moved_Bytes,
+               OK           => Transfer_OK,
+               Timed_Out    => Timed_Out);
 
-            if msg.tag.label /= REPLY_OK or else
-               msg.tag.length /= 1 or else
-               msg.tag.protocol /= 0 or else msg.tag.reserved /= 0 or else
-               msg.words (0) /= sectorsNeeded * deviceBlockSize
+            if not Transfer_OK or else Timed_Out
+              or else Moved_Bytes /= sectorsNeeded * deviceBlockSize
             then
                debugPrint ("Ext2: read reply not OK." & ASCII.LF);
                return;
@@ -114,9 +114,9 @@ package body Ext2.Device_IO is
             end if;
 
             declare
-               srcSlice : String (1 .. Natural (copyLen))
+               srcSlice : constant String (1 .. Natural (copyLen))
                  with Import,
-                      Address => fs.device.grantBuffer +
+                      Address => fs.device.Read_Buffer +
                         Storage_Offset (secOff);
                dstSlice : String (1 .. Natural (copyLen))
                  with Import,
@@ -169,8 +169,9 @@ package body Ext2.Device_IO is
          copyLen   : Unsigned_64;
          deviceBlockSize : constant Unsigned_64 :=
            Unsigned_64 (fs.device.description.logicalBlockSize);
-         msg       : Message;
-         ignore    : MessageTag;
+         Moved_Bytes     : Unsigned_64;
+         Transfer_OK     : Boolean;
+         Timed_Out       : Boolean;
          fromCache, cacheReadFailed : Boolean;
       begin
          while remaining > 0 loop
@@ -197,27 +198,38 @@ package body Ext2.Device_IO is
                   debugPrint ("Ext2: write RMW read failed." & ASCII.LF);
                   return;
                elsif not fromCache then
-                  msg.tag := (label  => OP_READ_BLOCKS,
-                              length => 4,
-                              protocol  => 0, ipc => <>,
-                              reserved  => 0);
-                  msg.authorityTag := 0;
-                  msg.words := [0 => fs.device.firstBlock + lba,
-                                1 => 0,
-                                2 => 1,
-                                3 => 0];
-            deviceCalls := deviceCalls + 1;
-            ignore := CuBit.Memory_Loans.Call_Lending
-              (fs.device.endpoint, msg, fs.device.loan, Writable => True);
+                  deviceCalls := deviceCalls + 1;
+                  CuBit.Block_Ring_Client.Transfer
+                    (Endpoint     => fs.device.endpoint,
+                     Ring_Slot    => fs.device.Ring_Slot,
+                     Loan         => fs.device.loan,
+                     Write        => False,
+                     First_Block  => fs.device.firstBlock + lba,
+                     Block_Count  => 1,
+                     Logical_Size => fs.device.description.logicalBlockSize,
+                     Moved        => Moved_Bytes,
+                     OK           => Transfer_OK,
+                     Timed_Out    => Timed_Out);
 
-                  if msg.tag.label /= REPLY_OK or else
-                     msg.tag.length /= 1 or else
-                     msg.tag.protocol /= 0 or else msg.tag.reserved /= 0 or else
-                     msg.words (0) /= deviceBlockSize
+                  if not Transfer_OK or else Timed_Out
+                    or else Moved_Bytes /= deviceBlockSize
                   then
                      debugPrint
                        ("Ext2: write RMW read failed." & ASCII.LF);
                      return;
+                  end if;
+
+                  --  Copy the read-only server sector into the client's write
+                  --  arena before overlaying the modified bytes.
+                  if System."/=" (fs.device.Read_Buffer, fs.device.grantBuffer) then
+                     declare
+                        Read_Sector : constant String (1 .. Natural (deviceBlockSize))
+                          with Import, Address => fs.device.Read_Buffer;
+                        Write_Sector : String (1 .. Natural (deviceBlockSize))
+                          with Import, Address => fs.device.grantBuffer;
+                     begin
+                        Write_Sector := Read_Sector;
+                     end;
                   end if;
                end if;
 
@@ -235,23 +247,21 @@ package body Ext2.Device_IO is
                end;
 
                --  Write the modified sector back
-               msg.tag := (label  => OP_WRITE_BLOCKS,
-                           length => 4,
-                           protocol  => 0, ipc => <>,
-                           reserved  => 0);
-               msg.authorityTag := 0;
-               msg.words := [0 => fs.device.firstBlock + lba,
-                             1 => 0,
-                             2 => 1,
-                             3 => 0];
-            deviceCalls := deviceCalls + 1;
-            ignore := CuBit.Memory_Loans.Call_Lending
-              (fs.device.endpoint, msg, fs.device.loan, Writable => False);
+               deviceCalls := deviceCalls + 1;
+               CuBit.Block_Ring_Client.Transfer
+                 (Endpoint     => fs.device.endpoint,
+                  Ring_Slot    => fs.device.Ring_Slot,
+                  Loan         => fs.device.loan,
+                  Write        => True,
+                  First_Block  => fs.device.firstBlock + lba,
+                  Block_Count  => 1,
+                  Logical_Size => fs.device.description.logicalBlockSize,
+                  Moved        => Moved_Bytes,
+                  OK           => Transfer_OK,
+                  Timed_Out    => Timed_Out);
 
-               if msg.tag.label /= REPLY_OK or else
-                  msg.tag.length /= 1 or else
-                  msg.tag.protocol /= 0 or else msg.tag.reserved /= 0 or else
-                  msg.words (0) /= deviceBlockSize
+               if not Transfer_OK or else Timed_Out
+                 or else Moved_Bytes /= deviceBlockSize
                then
                   debugPrint
                     ("Ext2: write RMW write failed." & ASCII.LF);
@@ -295,23 +305,22 @@ package body Ext2.Device_IO is
                   end;
 
                   --  Write sectors
-                  msg.tag := (label  => OP_WRITE_BLOCKS,
-                              length => 4,
-                              protocol  => (if fua then WRITE_FLAG_FUA else 0), ipc => <>,
-                              reserved  => 0);
-                  msg.authorityTag := 0;
-                  msg.words := [0 => fs.device.firstBlock + lba,
-                                1 => 0,
-                                2 => sectorsNeeded,
-                                3 => 0];
-            deviceCalls := deviceCalls + 1;
-            ignore := CuBit.Memory_Loans.Call_Lending
-              (fs.device.endpoint, msg, fs.device.loan, Writable => False);
+                  deviceCalls := deviceCalls + 1;
+                  CuBit.Block_Ring_Client.Transfer
+                    (Endpoint          => fs.device.endpoint,
+                     Ring_Slot         => fs.device.Ring_Slot,
+                     Loan              => fs.device.loan,
+                     Write             => True,
+                     First_Block       => fs.device.firstBlock + lba,
+                     Block_Count       => sectorsNeeded,
+                     Logical_Size      => fs.device.description.logicalBlockSize,
+                     Force_Unit_Access => fua,
+                     Moved             => Moved_Bytes,
+                     OK                => Transfer_OK,
+                     Timed_Out         => Timed_Out);
 
-                  if msg.tag.label /= REPLY_OK or else
-                     msg.tag.length /= 1 or else
-                     msg.tag.protocol /= 0 or else msg.tag.reserved /= 0 or else
-                     msg.words (0) /= copyLen
+                  if not Transfer_OK or else Timed_Out
+                    or else Moved_Bytes /= copyLen
                   then
                      debugPrint
                        ("Ext2: batch write failed." & ASCII.LF);
@@ -329,20 +338,23 @@ package body Ext2.Device_IO is
    end deviceWrite;
 
    procedure barrier (fs : in out Filesystem; ok : out Boolean) is
-      msg : Message := NULL_MESSAGE;
+      Timed_Out : Boolean;
    begin
       ok := True;
       if not Has_Volatile_Cache (fs.device.description) then
          Home_Writes_Pending := False;
          return;
       end if;
-      msg.tag := (label => OP_FLUSH_DEVICE, length => 0, protocol => 0, ipc => <>, reserved => 0);
       deviceCalls := deviceCalls + 1;
       deviceFlushes := deviceFlushes + 1;
-      msg.tag := capCall (fs.device.endpoint, msg, CuBit.Messages.Wait_Forever);
-      ok := msg.tag.label = CuBit.Block_Devices.REPLY_OK and then
-        msg.tag.length = 1 and then msg.tag.protocol = 0 and then
-        msg.tag.reserved = 0 and then msg.words (0) = 0;
+      CuBit.Block_Ring_Client.Flush
+        (Endpoint  => fs.device.endpoint,
+         Ring_Slot => fs.device.Ring_Slot,
+         Durable   => ok,
+         Timed_Out => Timed_Out);
+      if Timed_Out then
+         ok := False;
+      end if;
       if ok then
          Home_Writes_Pending := False;
       else

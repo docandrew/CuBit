@@ -27,7 +27,9 @@ package body CuBit.Libc_File_Cache with SPARK_Mode is
          exit when Link = No_Link;
          if C.Pages (Link - 1).File = File + 1 and then C.Pages (Link - 1).Page = Page then
             if Is_Current (C, Link - 1) then
-               C.Pages (Link - 1).Referenced := True;
+               if not C.Pages (Link - 1).Referenced then
+                  C.Pages (Link - 1).Referenced := True;
+               end if;
                Found := Link;
             end if;
             return;
@@ -35,6 +37,28 @@ package body CuBit.Libc_File_Cache with SPARK_Mode is
          Link := C.Pages (Link - 1).Next;
       end loop;
    end Find;
+
+   procedure Find_Hint
+     (C     : in out Cache;
+      File  : File_Slot;
+      Page  : Unsigned_64;
+      Hint  : Page_Link;
+      Found : out Page_Link)
+   is
+   begin
+      if Hint /= No_Link
+        and then C.Pages (Hint - 1).File = File + 1
+        and then C.Pages (Hint - 1).Page = Page
+        and then Is_Current (C, Hint - 1)
+      then
+         if not C.Pages (Hint - 1).Referenced then
+            C.Pages (Hint - 1).Referenced := True;
+         end if;
+         Found := Hint;
+         return;
+      end if;
+      Find (C, File, Page, Found);
+   end Find_Hint;
 
    --  Take slot S out of its hash chain and free it.
    procedure Unlink (C : in out Cache; S : Page_Slot)
@@ -66,6 +90,43 @@ package body CuBit.Libc_File_Cache with SPARK_Mode is
       end if;
       C.Pages (S).File := No_Link;
    end Unlink;
+
+   procedure Lookup_File
+     (C : in out Cache; Inode, Version : Unsigned_64;
+      File : out File_Slot; Found : out Boolean)
+   is
+      Bucket : constant File_Bucket := File_Bucket_Of (Inode);
+      Link : File_Link := C.File_Chains (Bucket);
+   begin
+      File := 0;
+      Found := False;
+      for Steps in 1 .. Cached_Files loop
+         exit when Link = No_Link;
+         if C.Files (Link - 1).Inode = Inode then
+            File := Link - 1;
+            if C.Files (File).Version /= Version then
+               C.Files (File).Epoch := C.Files (File).Epoch + 1;
+               C.Files (File).Version := Version;
+               C.Stale_Possible := True;
+            end if;
+            Found := True;
+            return;
+         end if;
+         Link := C.Files (Link - 1).Next;
+      end loop;
+
+      if C.File_Used < Cached_Files then
+         File := C.File_Used;
+         C.File_Used := C.File_Used + 1;
+         C.Files (File).Inode := Inode;
+         C.Files (File).Version := Version;
+         C.Files (File).Epoch := C.Files (File).Epoch + 1;
+         C.Files (File).Next := C.File_Chains (Bucket);
+         C.File_Chains (Bucket) := File + 1;
+         C.Stale_Possible := True;
+         Found := True;
+      end if;
+   end Lookup_File;
 
    procedure File_For
      (C : in out Cache; Inode, Version : Unsigned_64; In_Use : File_Uses;

@@ -31,6 +31,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 with System.Machine_Code;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Readiness;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with CuBit.Control_Events;
@@ -443,7 +444,8 @@ begin
    declare
       IRQ_Receiver : constant CuBit.Device_Interrupts.Receiver :=
         CuBit.Device_Interrupts.Open (Startup.Device);
-      Ignore_IRQ : Unsigned_64;
+      Input_Ready  : CuBit.Readiness.Tracker;
+      Ignore_IRQ   : Unsigned_64;
    begin
       Ignore_Tag := capSend (Startup.Ready,
         (tag => (label => OP_READY, length => 0, protocol => 0, ipc => <>, reserved => 0),
@@ -452,25 +454,37 @@ begin
       loop
          declare
             Event : Message;
+            Seen  : CuBit.Readiness.Count;
             Progress : Boolean;
             --  A source without a ring looks for Desktop again by then;
             --  Desktop wakes one waiting for room.
             Deadline : constant Unsigned_64 := Pointers.Next_Deadline (Source);
             Ended : Boolean;
          begin
-            while Poll_Event (Event) loop
-               Pointers.Note_Event
-                 (Source, CuBit.Control_Events.Decode
-                    (Event.tag.label, Event.tag.length, Event.words (0), Event.words (1), Event.words (2)),
-                  Ended);
-            end loop;
+            if CuBit.Readiness.Pending (Input_Ready, CuBit.Readiness.Events) then
+               loop
+                  Seen := CuBit.Readiness.Produced (CuBit.Readiness.Events);
+                  if Poll_Event (Event) then
+                     CuBit.Readiness.Took (Input_Ready, CuBit.Readiness.Events);
+                     Pointers.Note_Event
+                       (Source, CuBit.Control_Events.Decode
+                          (Event.tag.label, Event.tag.length,
+                           Event.words (0), Event.words (1), Event.words (2)),
+                        Ended);
+                  else
+                     CuBit.Readiness.Caught_Up (Input_Ready, CuBit.Readiness.Events, Seen);
+                     exit;
+                  end if;
+               end loop;
+            end if;
             Ignore_IRQ := CuBit.Device_Interrupts.Poll (IRQ_Receiver);
             Pointers.Service (Source, Startup.Ready);
-            Drain (Progress);
-            if not Progress then
-               if Wait_For_Activity_Until (Deadline) = Unavailable then
-                  Ignore := CuBit.Waits.Sleep_For (1);
-               end if;
+            loop
+               Drain (Progress);
+               exit when not Progress;
+            end loop;
+            if Wait_For_Activity_Until (Deadline) = Unavailable then
+               Ignore := CuBit.Waits.Sleep_For (1);
             end if;
          end;
       end loop;

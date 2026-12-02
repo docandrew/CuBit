@@ -67,8 +67,13 @@ package CuBit.Block_Client is
    function Transfer_Limit (Item : Session) return Unsigned_64
      with Pre => Item.Open;
 
-   --  The shared buffer: a read's data lands here, a write's comes from here.
-   function Buffer (Item : Session) return System.Address
+   --  Producer-owned transfer arenas: writes come from Write_Buffer (client RW,
+   --  driver RO) and reads land in Read_Buffer (driver RW, client RO). When
+   --  running on a legacy driver without persistent rings, both return the
+   --  shared loan buffer.
+   function Write_Buffer (Item : Session) return System.Address
+     with Pre => Item.Open;
+   function Read_Buffer (Item : Session) return System.Address
      with Pre => Item.Open;
 
    type Transfer_Result is (Transferred, Refused, Short_Transfer, Timed_Out);

@@ -180,6 +180,9 @@ package body CuBit.Request_Channels is
       end if;
    end Disarm_For_Completions;
 
+   function Armed_For_Completions (C : Client) return Boolean is
+     (Client_Attached (C) and then Load (C.Own, Client_Waiting_At) /= 0);
+
    function Arm_For_Room (C : in out Client) return Boolean is
    begin
       if not Client_Attached (C) then
@@ -201,6 +204,9 @@ package body CuBit.Request_Channels is
          Store (C.Own, Room_Waiting_At, 0);
       end if;
    end Disarm_For_Room;
+
+   function Armed_For_Room (C : Client) return Boolean is
+     (Client_Attached (C) and then Load (C.Own, Room_Waiting_At) /= 0);
 
    function Client_State (C : Client) return System.Address is (At_Offset (C.Own, Client_State_At));
    function Server_Status (C : Client) return System.Address is (At_Offset (C.Peer, Status_At));
@@ -305,6 +311,9 @@ package body CuBit.Request_Channels is
          Store (S.Own, Server_Waiting_At, 0);
       end if;
    end Disarm_For_Requests;
+
+   function Armed_For_Requests (S : Server) return Boolean is
+     (Server_Attached (S) and then Load (S.Own, Server_Waiting_At) /= 0);
 
    function Status_Block (S : Server) return System.Address is (At_Offset (S.Own, Status_At));
    function Peer_Client_State (S : Server) return System.Address is (At_Offset (S.Peer, Client_State_At));

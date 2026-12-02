@@ -1177,6 +1177,10 @@ build/gpr/ipctest-client.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/apps/
 bench-storage: isodir/boot/bench-storage.app
 $(eval $(call ccl_program,../userspace/apps/bench-storage,bench-storage.app,))
 
+.PHONY : fs-bench-ada
+fs-bench-ada: isodir/boot/fs-bench-ada.app
+$(eval $(call ccl_program,../userspace/apps/fs-bench-ada,fs-bench-ada.app,))
+
 bench-load: user_runtime ccl-manifest
 	mkdir -p ../userspace/apps/bench-load/build
 	$(call compile_ccl_manifest,../userspace/apps/bench-load)

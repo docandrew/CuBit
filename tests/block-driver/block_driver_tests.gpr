@@ -13,6 +13,12 @@ project Block_Driver_Tests is
       "capability_abi.ads", "capability_abi.adb",
       "cubit-grant_references.ads", "cubit-block_devices.ads", "cubit-block_devices.adb",
       "cubit-block_requests.ads", "cubit-block_requests.adb",
+      "cubit-block_ring_layout.ads", "cubit-block_ring_layout.adb",
+      "cubit-block_ring_channel.ads",
+      "cubit-request_channels.ads", "cubit-request_channels.adb",
+      "cubit-submission_queues.ads", "cubit-submission_queues.adb",
+      "cubit-channel_rings.ads", "cubit-channel_rings.adb",
+      "cubit-slot_rings.ads", "cubit-slot_rings.adb",
       "cubit-block_work.ads", "cubit-block_driver.ads", "cubit-block_driver.adb",
       "cubit-device_identities.ads", "cubit-device_identities.adb");
    for Object_Dir use "build";

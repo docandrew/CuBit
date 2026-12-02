@@ -284,16 +284,31 @@ is
     -- in and out (the linear-map detach, the TLB round, zeroing through the
     -- kernel window); these primitives keep the books under the allocator
     -- lock. A frame of a joined region freed through freeFrame, unpinFrame
-    -- or free (DMA runs up to order 9) returns to the pool, dirty.
+    -- or free (DMA runs of any order) returns to the pool, dirty.
     ---------------------------------------------------------------------------
     -- An order-9 block of the kernel's lists, zeroed through the linear map
     -- (it is still mapped), for Process_Pool to detach; 0 if none.
     procedure takeRegion
       (base : out Virtmem.PhysAddress; ceiling : Interfaces.Unsigned_64 := 0)
       with SPARK_Mode => Off;
+    -- A contiguous run of 2**(Ord - 9) regions (Ord > 9) taken from the
+    -- kernel's lists, zeroed through the linear map, and split down to
+    -- committed order-9 descriptors for Process_Pool to detach in one batch;
+    -- 0 if none.
+    procedure Take_Large_Regions
+      (Ord     : Order;
+       Base    : out Virtmem.PhysAddress;
+       Ceiling : Interfaces.Unsigned_64 := 0)
+      with SPARK_Mode => Off, Pre => Ord > 9;
     -- After its linear-map entry is cleared (Saved) and a TLB round has
     -- completed: every frame free and clean, in the pool.
     procedure joinPool (base : Virtmem.PhysAddress; Saved : Virtmem.PageTableEntry)
+      with SPARK_Mode => Off;
+    -- Like joinPool, for a region detached as part of an already-allocated
+    -- multi-region run (Ord > 9): joined with no free frames until the run
+    -- is freed back into the pool.
+    procedure Join_Pool_Allocated
+      (Base : Virtmem.PhysAddress; Saved : Virtmem.PageTableEntry)
       with SPARK_Mode => Off;
     -- An aligned run of 2**ord frames of the pool below ceiling (0: any);
     -- base 0 if none. With onlyClean, only a run of clean frames: zeroed
@@ -320,6 +335,8 @@ is
       with SPARK_Mode => Off;
     -- Clean frames in the pool now (poolCleanFrameCount).
     function poolCleanFrames return Natural with SPARK_Mode => Off;
+    -- Regions currently in the process pool (synchronized under allocator lock).
+    function getPoolRegions return Natural with SPARK_Mode => Off;
     -- Called (outside the lock) when a kernel allocation finds no block:
     -- give at most Regions wholly free pool regions back (enough for the
     -- allocation that failed, no more: the caller may hold spinlocks with

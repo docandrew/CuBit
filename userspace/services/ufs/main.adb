@@ -158,7 +158,6 @@ procedure Main is
    Version_Info : Interface_Version;
    Device : UFS_Identify.Identity;
    Progressed : Boolean;
-   Ignored_Activity : Activity_Result;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
@@ -284,7 +283,7 @@ begin
          end if;
       end;
       if not Progressed then
-         Ignored_Activity := Wait_For_Activity_Until
+         UFS_Service.Wait_For_Work
            (if UFS_Service.Outstanding
             then Deadline_After (Poll_Interval_Milliseconds)
             else Wait_Forever);

@@ -167,6 +167,20 @@ package CuBit.Directory_Pages with Pure, SPARK_Mode is
    with Post => (if OK then Length >= 1 and then Next = Offset + Record_Bytes (Length)
                    and then Next <= Limit and then Next <= Page_Bytes);
 
+   --  Lightweight entry read for name/kind/object listings (readdir) on a
+   --  private copy of P: returns the entry's Object, Kind, and name slice
+   --  position inside P without zeroing or copying a 255-byte Name_Bytes.
+   procedure Get_Entry_Meta
+     (P : Page; Offset : Natural; Limit : Natural;
+      Object : out Unsigned_64; Kind : out Unsigned_8;
+      Name_Offset : out Natural; Length : out Name_Length;
+      Next : out Natural; OK : out Boolean)
+   with Post => (if OK then Length >= 1
+                   and then Name_Offset = Offset + Name_At
+                   and then Name_Offset + Length <= Page_Bytes
+                   and then Next = Offset + Record_Bytes (Length)
+                   and then Next <= Limit and then Next <= Page_Bytes);
+
    --  Whether the page is a well-formed Directory.Page.V2: version and
    --  header size, Count entries walking from Header_Bytes, each well-formed
    --  (Get), with a valid name and a known kind, ending exactly at Used,

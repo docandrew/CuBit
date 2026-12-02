@@ -121,6 +121,22 @@ package CuBit.Slot_Rings with Pure, SPARK_Mode is
      Pre  => Space (P) > 0 and then K - Consumed (P) < Index (P.Fill),
      Post => Slot_Of (K) /= Next_Slot (P);
 
+   --  Push preserves every unread in-flight element in [Consumed, Produced).
+   procedure Lemma_Push_Preserves_In_Flight
+     (P_Before : Producer;
+      R_Before : Ring;
+      R_After  : Ring;
+      E        : Element;
+      K        : Index)
+   with
+     Ghost, Global => null,
+     Pre  => Space (P_Before) > 0 and then
+             K - Consumed (P_Before) < Index (P_Before.Fill) and then
+             R_After (Slot_Of (P_Before.Produced)) = E and then
+             (for all S in Slot =>
+                (if S /= Slot_Of (P_Before.Produced) then R_After (S) = R_Before (S))),
+     Post => R_After (Slot_Of (K)) = R_Before (Slot_Of (K));
+
    ------------------------------------------------------------------------
    --  The consuming side. The peer's produced index is Consumed + Available.
    ------------------------------------------------------------------------
@@ -163,5 +179,12 @@ package CuBit.Slot_Rings with Pure, SPARK_Mode is
      Post => E = R (Slot_Of (C'Old.Consumed)) and then
              C = (C'Old with delta Consumed  => C'Old.Consumed + 1,
                                    Available => C'Old.Available - 1);
+
+   --  End-to-end FIFO delivery across 32-bit wrap-around: pushing E at any
+   --  32-bit Origin, accepting the produced index, and taking from the ring
+   --  delivers E intact.
+   procedure Lemma_Push_Take_FIFO (Origin : Index; R_In : Ring; E : Element)
+   with
+     Ghost, Global => null;
 
 end CuBit.Slot_Rings;

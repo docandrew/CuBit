@@ -998,25 +998,34 @@ is
 
         -- no blocks found that can satisfy the request
         addr := NO_BLOCK_AVAILABLE;
-        Spinlocks.exitCriticalSection (lock);
-        -- The kernel's lists are empty: wholly free process-pool regions go
-        -- back (KERN-014), then one more try. Not for the pool's own growth.
-        if May_Reclaim and then poolReclaim /= null and then not reclaiming then
-            declare
-                released : Boolean;
-            begin
+        declare
+            Do_Reclaim : constant Boolean :=
+              May_Reclaim and then poolReclaim /= null and then not reclaiming;
+        begin
+            if Do_Reclaim then
                 reclaiming := True;
-                -- A region is an order-9 block: what a larger order needs,
-                -- if the regions are neighbours; one for anything smaller.
-                poolReclaim
-                  ((if ord > Pool_Region_Order then 2 ** Natural (ord - Pool_Region_Order) else 1),
-                   released);
-                reclaiming := False;
-                if released then
-                    allocBlock (ord, addr, Zero_It, May_Reclaim => False);
-                end if;
-            end;
-        end if;
+            end if;
+            Spinlocks.exitCriticalSection (lock);
+            -- The kernel's lists are empty: wholly free process-pool regions go
+            -- back (KERN-014), then one more try. Not for the pool's own growth.
+            if Do_Reclaim then
+                declare
+                    released : Boolean;
+                begin
+                    -- A region is an order-9 block: what a larger order needs,
+                    -- if the regions are neighbours; one for anything smaller.
+                    poolReclaim
+                      ((if ord > Pool_Region_Order then 2 ** Natural (ord - Pool_Region_Order) else 1),
+                       released);
+                    Spinlocks.enterCriticalSection (lock);
+                    reclaiming := False;
+                    Spinlocks.exitCriticalSection (lock);
+                    if released then
+                        allocBlock (ord, addr, Zero_It, May_Reclaim => False);
+                    end if;
+                end;
+            end if;
+        end;
     end allocBlock;
 
     procedure allocBelow
@@ -1129,6 +1138,92 @@ is
         base := (if vaddr = NO_BLOCK_AVAILABLE then 0 else Virtmem.V2P (vaddr));
     end takeRegion;
 
+    procedure Take_Large_Regions
+      (Ord     : Order;
+       Base    : out Virtmem.PhysAddress;
+       Ceiling : Interfaces.Unsigned_64 := 0)
+      with SPARK_Mode => Off
+    is
+        Vaddr    : System.Address := NO_BLOCK_AVAILABLE;
+        Regions  : constant Positive := 2 ** Natural (Ord - Pool_Region_Order);
+        Step     : Storage_Offset;
+        Count    : Natural;
+        Sub_Addr : System.Address;
+    begin
+        Base := 0;
+        if Ceiling = 0 then
+            allocBlock (Ord, Vaddr, Zero_It => True, May_Reclaim => True);
+        else
+            allocBelow (Ord, Ceiling, Vaddr);
+            if Vaddr = NO_BLOCK_AVAILABLE and then poolReclaim /= null then
+                declare
+                    Do_Reclaim : Boolean := False;
+                    Released   : Boolean := False;
+                begin
+                    Spinlocks.enterCriticalSection (lock);
+                    if not reclaiming then
+                        reclaiming := True;
+                        Do_Reclaim := True;
+                    end if;
+                    Spinlocks.exitCriticalSection (lock);
+                    if Do_Reclaim then
+                        poolReclaim (Regions, Released);
+                        Spinlocks.enterCriticalSection (lock);
+                        reclaiming := False;
+                        Spinlocks.exitCriticalSection (lock);
+                        if Released then
+                            allocBelow (Ord, Ceiling, Vaddr);
+                        end if;
+                    end if;
+                end;
+            end if;
+        end if;
+        if Vaddr = NO_BLOCK_AVAILABLE then
+            return;
+        end if;
+
+        -- Split Allocated(Ord) into 2**(Ord - 9) Allocated(9) descriptors.
+        -- Every sub-block stays allocated, so sub-order XOR buddy bits stay 0
+        -- (both-allocated pairs), and reclaiming each order-9 region coalesces
+        -- back up to Ord.
+        Spinlocks.enterCriticalSection (lock);
+        moveBlock (Ord, Vaddr, Buddy_Blocks.Release_Block);
+        for Cur_Ord in reverse Pool_Region_Order + 1 .. Ord loop
+            Count := 2 ** Natural (Ord - Cur_Ord);
+            Step := Storage_Offset (blockSize (Cur_Ord));
+            for Idx in 0 .. Count - 1 loop
+                Sub_Addr := Vaddr + Storage_Offset (Idx) * Step;
+                declare
+                    Parent : constant Buddy_Geometry.Block := geometryBlock (Cur_Ord, Sub_Addr);
+                    Left_Range, Right_Range : Buddy_Geometry.Block;
+                begin
+                    Buddy_Geometry.Split (Parent, Left_Range, Right_Range);
+                    declare
+                        Left : Buddy_Blocks.Descriptor with Import,
+                          Address => descriptorAddress (Cur_Ord - 1, blockAddress (Left_Range));
+                        Right : Buddy_Blocks.Descriptor with Import,
+                          Address => descriptorAddress (Cur_Ord - 1, blockAddress (Right_Range));
+                        Success : Boolean;
+                    begin
+                        Buddy_Blocks.Split (Left, Right, Buddy_Blocks.Order (Cur_Ord), Success);
+                        if not Success then
+                            Spinlocks.exitCriticalSection (lock);
+                            raise AllocatorException with "Invalid large-region buddy split";
+                        end if;
+                    end;
+                end;
+            end loop;
+        end loop;
+        Step := Storage_Offset (blockSize (Pool_Region_Order));
+        for Idx in 0 .. Regions - 1 loop
+            moveBlock (Pool_Region_Order, Vaddr + Storage_Offset (Idx) * Step,
+                       Buddy_Blocks.Commit);
+        end loop;
+        Spinlocks.exitCriticalSection (lock);
+
+        Base := Virtmem.V2P (Vaddr);
+    end Take_Large_Regions;
+
     procedure joinPool (base : Virtmem.PhysAddress; Saved : Virtmem.PageTableEntry)
       with SPARK_Mode => Off
     is
@@ -1161,6 +1256,35 @@ is
         poolRegions := poolRegions + 1;
         Spinlocks.exitCriticalSection (lock);
     end joinPool;
+
+    procedure Join_Pool_Allocated (Base : Virtmem.PhysAddress; Saved : Virtmem.PageTableEntry)
+      with SPARK_Mode => Off
+    is
+        Region : constant Unsigned_64 := Unsigned_64 (Virtmem.addrToPFN (Base)) / Region_Frames;
+        Item   : Pool_Record with Import, Address => poolRecordAddress (Region);
+    begin
+        if Base mod Virtmem.BIG_FRAME_SIZE /= 0 or else Region > maxRegion then
+            raise AllocatorException with "Invalid process-pool region";
+        end if;
+        Spinlocks.enterCriticalSection (lock);
+        if Item.Joined then
+            Spinlocks.exitCriticalSection (lock);
+            raise AllocatorException with "Process-pool region joined twice";
+        end if;
+        for Frame in Pool_Region_Maps.Frame_Offset loop
+            Item.Map.Free (Frame) := False;
+            Item.Map.Clean (Frame) := False;
+        end loop;
+        Item.Free_Frames := 0;
+        Item.Clean_Frames := 0;
+        Item.Hint := 0;
+        Item.Joined := True;
+        Item.Listed := False;
+        Item.Next := No_Region;
+        Item.Saved := Saved;
+        poolRegions := poolRegions + 1;
+        Spinlocks.exitCriticalSection (lock);
+    end Join_Pool_Allocated;
 
     procedure allocFromPool
       (ord : Order; ceiling : Interfaces.Unsigned_64; onlyClean : Boolean;
@@ -1335,6 +1459,15 @@ is
 
     function poolCleanFrames return Natural is
       (poolCleanFrameCount) with SPARK_Mode => Off;
+
+    function getPoolRegions return Natural with SPARK_Mode => Off is
+        Count : Natural;
+    begin
+        Spinlocks.enterCriticalSection (lock);
+        Count := poolRegions;
+        Spinlocks.exitCriticalSection (lock);
+        return Count;
+    end getPoolRegions;
 
     function poolFrameClean (addr : Virtmem.PhysAddress) return Boolean with SPARK_Mode => Off is
         pfn : constant Unsigned_64 := Unsigned_64 (Virtmem.addrToPFN (addr));
@@ -1698,23 +1831,41 @@ is
                     end if;
                 end;
             end loop;
-            if not inPool (Unsigned_64 (pfn)) then
-                moveBlock (ord, addr, Buddy_Blocks.Release_Block);
-            end if;
-            for i in pins'Range loop
-                declare
-                    ignored : constant Unsigned_64 := detachCharge (Unsigned_64 (pfn) + Unsigned_64 (i));
-                    pragma Unreferenced (ignored);
-                begin
-                    null;
-                end;
-            end loop;
-            if inPool (Unsigned_64 (pfn)) then
-                -- A process-pool run (DMA, KERN-014) goes back to the pool.
-                poolGive (Unsigned_64 (pfn), ord);
-            else
-                freeLocked (ord, addr);
-            end if;
+            declare
+                pooled : constant Boolean := inPool (Unsigned_64 (pfn));
+            begin
+                if ord > Pool_Region_Order then
+                    for r in Unsigned_64 range 1 .. 2 ** Natural (ord - Pool_Region_Order) - 1 loop
+                        if inPool (Unsigned_64 (pfn) + r * Region_Frames) /= pooled then
+                            Spinlocks.exitCriticalSection (lock);
+                            raise AllocatorException with "Mixed pool membership in buddy block free";
+                        end if;
+                    end loop;
+                end if;
+                if not pooled then
+                    moveBlock (ord, addr, Buddy_Blocks.Release_Block);
+                end if;
+                for i in pins'Range loop
+                    declare
+                        ignored : constant Unsigned_64 := detachCharge (Unsigned_64 (pfn) + Unsigned_64 (i));
+                        pragma Unreferenced (ignored);
+                    begin
+                        null;
+                    end;
+                end loop;
+                if pooled then
+                    -- A process-pool run (DMA, KERN-014) goes back to the pool.
+                    if ord <= Pool_Region_Order then
+                        poolGive (Unsigned_64 (pfn), ord);
+                    else
+                        for r in Unsigned_64 range 0 .. 2 ** Natural (ord - Pool_Region_Order) - 1 loop
+                            poolGive (Unsigned_64 (pfn) + r * Region_Frames, Pool_Region_Order);
+                        end loop;
+                    end if;
+                else
+                    freeLocked (ord, addr);
+                end if;
+            end;
         end;
 
         Spinlocks.exitCriticalSection (lock);

@@ -23,10 +23,13 @@
 --  Proved (tests/channel-rings): every slice lies inside the ring; the
 --  fill never exceeds the size; private indices only move forward, by
 --  exactly the bytes committed or consumed; a rejected peer index changes
---  nothing. Tested, not proved: that the byte stream arrives in order and
---  intact, including across wrap-around (host tests). Memory ordering
---  between the processes belongs to the callers' volatile accesses and
---  fences, which SPARK does not model.
+--  nothing; Write stores every committed byte at its exact wrapped ring
+--  position without modifying any unread in-flight byte; Read recovers the
+--  exact bytes at Consumed across wrap-around without modifying the tail of
+--  Data; and Write followed by Accept_Produced and Read preserves the byte
+--  stream in FIFO order across 32-bit index and ring-size wrap-around
+--  (Lemma_Write_Read_FIFO). Memory ordering between the processes belongs
+--  to the callers' volatile accesses and fences, which SPARK does not model.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -53,9 +56,53 @@ package CuBit.Channel_Rings with Pure, SPARK_Mode is
 
    type Bytes is array (Natural range <>) of Unsigned_8;
 
-   --  Where Value falls in a ring of Size bytes.
-   function Position (Value : Index; Size : Ring_Size) return Natural
+   --  Where Value falls in a ring of Size bytes (sizes are powers of two).
+   function Position (Value : Index; Size : Ring_Size) return Natural is
+     (Natural (Value and Index (Size - 1)))
    with Post => Position'Result < Size;
+
+   --  Ring index (0 .. Size - 1) reached by stepping Offset bytes forward
+   --  from Base_Pos with wrap-around at Size.
+   function Wrapped_Position
+     (Base_Pos, Offset : Natural; Size : Ring_Size) return Natural
+   is
+     (if Offset < Size - Base_Pos then Base_Pos + Offset
+      else Offset - (Size - Base_Pos))
+   with
+     Pre  => Base_Pos < Size and then Offset < Size,
+     Post => Wrapped_Position'Result < Size;
+
+   --  Pure bit-vector modular ring-position step across 32-bit wrap-around:
+   --  for any Offset < Size, the wrapped bit-mask position of Base + Offset
+   --  matches advancing Base's position by Offset modulo Size.
+   procedure Lemma_Position_Step (Base, Offset : Index; Size : Ring_Size)
+   with
+     Ghost, Global => null,
+     Pre  => Offset < Index (Size),
+     Post => ((Base + Offset) and Index (Size - 1)) =
+               (if (Base and Index (Size - 1)) + Offset < Index (Size)
+                then (Base and Index (Size - 1)) + Offset
+                else (Base and Index (Size - 1)) + Offset - Index (Size));
+
+   --  Indices less than a ring apart map to distinct ring positions.
+   procedure Lemma_Position_Distinct (I, J : Index; Size : Ring_Size)
+   with
+     Ghost, Global => null,
+     Pre  => J - I in 1 .. Index (Size - 1),
+     Post => Position (I, Size) /= Position (J, Size);
+
+   --  Adding one full ring period leaves the wrapped position unchanged.
+   procedure Lemma_Position_Wrap (Base : Index; Size : Ring_Size)
+   with
+     Ghost, Global => null,
+     Post => Position (Base + Index (Size), Size) = Position (Base, Size);
+
+   --  For any non-negative N <= Maximum_Size, Distance (Origin, Origin + Index (N)) = Count (N).
+   procedure Lemma_Distance_Step (Origin : Index; N : Natural)
+   with
+     Ghost, Global => null,
+     Pre  => N <= Maximum_Size,
+     Post => Distance (Origin, Origin + Index (N)) = Count (N);
 
    ------------------------------------------------------------------------
    --  The producing side: it writes into free space and commits; the
@@ -131,7 +178,13 @@ package CuBit.Channel_Rings with Pure, SPARK_Mode is
              Written = Natural'Min (Data'Length, Space (P'Old)) and then
              P = (P'Old with delta
                     Produced => P'Old.Produced + Index (Written),
-                    Fill     => P'Old.Fill + Written);
+                    Fill     => P'Old.Fill + Written) and then
+             (for all K in 0 .. Written - 1 =>
+                Ring (Wrapped_Position (Position (P'Old.Produced, P.Size), K, P.Size)) =
+                  Data (Data'First + K)) and then
+             (for all K in Written .. P.Size - 1 =>
+                Ring (Wrapped_Position (Position (P'Old.Produced, P.Size), K, P.Size)) =
+                  Ring'Old (Wrapped_Position (Position (P'Old.Produced, P.Size), K, P.Size)));
 
    ------------------------------------------------------------------------
    --  The consuming side: the peer produces; it reads and releases. The
@@ -192,6 +245,19 @@ package CuBit.Channel_Rings with Pure, SPARK_Mode is
              C = (C'Old with delta Consumed  => C'Old.Consumed + Index (N),
                                    Available => C'Old.Available - N);
 
+   --  Release all remaining bytes to the end of the ring (e.g. a trailing pad),
+   --  advancing Consumed to ring position 0 in pure modular arithmetic.
+   procedure Consume_To_End (C : in out Consumer)
+   with
+     Pre  => Valid (C) and then
+             C.Available >= C.Size - Position (C.Consumed, C.Size),
+     Post => Valid (C) and then
+             C.Size = C'Old.Size and then
+             Position (C.Consumed, C.Size) = 0 and then
+             C.Available = C'Old.Available - (C.Size - Position (C'Old.Consumed, C.Size)) and then
+             C.Consumed =
+               C'Old.Consumed + (Index (C.Size) - (C'Old.Consumed and Index (C.Size - 1)));
+
    --  Copy up to Data'Length bytes out and release them.
    procedure Read
      (C : in out Consumer; Ring : Bytes; Data : in out Bytes;
@@ -203,6 +269,36 @@ package CuBit.Channel_Rings with Pure, SPARK_Mode is
              Copied = Natural'Min (Data'Length, C'Old.Available) and then
              C = (C'Old with delta
                     Consumed  => C'Old.Consumed + Index (Copied),
-                    Available => C'Old.Available - Copied);
+                    Available => C'Old.Available - Copied) and then
+             (for all K in 0 .. Copied - 1 =>
+                Data (Data'First + K) =
+                  Ring (Wrapped_Position (Position (C'Old.Consumed, C.Size), K, C.Size))) and then
+             (for all K in Copied .. Data'Length - 1 =>
+                Data (Data'First + K) = Data'Old (Data'First + K));
+
+   --  End-to-end FIFO functional-correctness theorem across 32-bit index and
+   --  ring-size wrap-around: writing Source into an empty synchronized ring
+   --  at any 32-bit Origin (including straddling Index'Last -> 0), accepting
+   --  the new produced index, and reading into Dest delivers every byte of
+   --  Source in exact FIFO order and leaves every byte in Dest's unread tail
+   --  unchanged.
+   procedure Lemma_Write_Read_FIFO
+     (Size       : Ring_Size;
+      Origin     : Index;
+      Ring_In    : Bytes;
+      Source     : Bytes;
+      Dest_In    : Bytes;
+      Byte_Index : Natural;
+      Copied     : out Natural;
+      Dest_Byte  : out Unsigned_8)
+   with
+     Ghost, Global => null,
+     Pre  => Ring_In'First = 0 and then Ring_In'Last = Size - 1 and then
+             Source'Last < Natural'Last and then Dest_In'Last < Natural'Last and then
+             Byte_Index < Dest_In'Length,
+     Post => Copied = Natural'Min (Dest_In'Length, Natural'Min (Source'Length, Size)) and then
+             (if Byte_Index < Copied
+              then Dest_Byte = Source (Source'First + Byte_Index)
+              else Dest_Byte = Dest_In (Dest_In'First + Byte_Index));
 
 end CuBit.Channel_Rings;

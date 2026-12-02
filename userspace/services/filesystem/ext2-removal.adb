@@ -80,12 +80,20 @@ package body Ext2.Removal is
       ino.singleIndirectBlock = 0 and then ino.doubleIndirectBlock = 0 and then
       ino.tripleIndirectBlock = 0);
 
+   --  A file whose blocks (if any) are all direct pointers (no indirect tree).
+   function Direct_Only_File (Ino : Inode) return Boolean is
+     (Ino.singleIndirectBlock = 0 and then Ino.doubleIndirectBlock = 0 and then
+      Ino.tripleIndirectBlock = 0);
+
    procedure removeEntry
      (fs : in out Filesystem; dir : Inode; name : String;
-      expected : Unsigned_32; status : out Remove_Status)
+      expected : Unsigned_32; status : out Remove_Status;
+      Hint_Block : Integer := -1)
    is
-      original : Directory_Blocks.Block_Data := [others => 0];
+      original : Directory_Blocks.Block_Data;
+      pragma Suppress_Initialization (original);
       candidate : Directory_Blocks.Block_Data;
+      pragma Suppress_Initialization (candidate);
       prepared : Directory_Blocks.Prepare_Result;
       removed : Unsigned_32;
       kind : Unsigned_8;
@@ -106,18 +114,27 @@ package body Ext2.Removal is
       end Write_Block;
       package Committer is new Directory_Commit (Write_Block);
       result : Committer.Commit_Result;
-      --  The block holding the name, if the cached scan finds it: only it
-      --  is prepared (the others hold no such record). Anything else scans
-      --  every block, fully checked.
-      found : Unsigned_32;
-      holder : Natural;
-      lookup : Directory_Lookup_Status;
-      clean : Boolean;
+      --  The block holding the name, if the caller or cached scan found it:
+      --  only it is prepared (the others hold no such record). Anything else
+      --  scans every block, fully checked.
+      found : Unsigned_32 := 0;
+      holder : Natural := 0;
+      lookup : Directory_Lookup_Status := Lookup_Not_Found;
+      clean : Boolean := False;
       first, last : Natural;
    begin
       first := 0;
       last := Natural (dir.sizeLo / fs.blkSize);
-      scanCachedDirectory (fs, dir, name, found, holder, lookup, clean);
+      if Hint_Block >= 0 and then Hint_Block < last
+        and then Hint_Block < NUM_DIRECT_BLOCKS
+      then
+         clean  := True;
+         lookup := Lookup_Found;
+         found  := expected;
+         holder := Hint_Block;
+      else
+         scanCachedDirectory (fs, dir, name, found, holder, lookup, clean);
+      end if;
       if clean and then lookup = Lookup_Found and then found = expected and then
         holder < last
       then
@@ -494,29 +511,69 @@ package body Ext2.Removal is
       --  The last name: a crash before the inode is freed leaves a linked,
       --  unnamed inode (e2fsck moves it to lost+found), or journaled, an
       --  orphan that recovery frees.
-      --  An unheld inode with no blocks, on a journaled volume: it is freed
-      --  under the same handle as its name, so the transaction holds both
-      --  or neither and it never needs the orphan list (Linux's unlink and
-      --  eviction in one transaction). Blocks would need a truncate, which
-      --  takes its own handle: those go the general way below.
+      --  An unheld direct-only inode (0 .. 12 direct blocks, no indirect
+      --  tree) on a journaled volume: detach its direct blocks via
+      --  deferRelease and free the inode under the same handle as its name,
+      --  so the transaction holds all or none and never needs the orphan
+      --  list or extra reclaim handles (Remove_Credits already covers up to
+      --  12 direct blocks). Indirect-tree files take the general path below.
       if fs.journal.Active and then removal = Ext2_Support.Freed_Now and then
-        emptyFile (ino)
+        Direct_Only_File (ino)
       then
-         ino.deletedTime := deletionTime (fs);
-         writeInode (fs, target, ino, writeStatus, Exact_Inode);
-         if writeStatus = Write_Complete then
-            freeInode (fs, target, False, writeStatus);
-         end if;
-         stopHandle (fs);
-         if writeStatus /= Write_Complete then
-            fs.writeQuarantined := True;
-            status := Remove_Recovery_Required;
-            return;
-         end if;
-         inodeNum := target;
-         unlinked := ino;
-         status := Remove_Complete;
-         return;
+         declare
+            Retired       : Release_List (1 .. NUM_DIRECT_BLOCKS) := [others => 0];
+            Retired_Count : Natural := 0;
+            Sectors       : constant Unsigned_32 := fs.blkSize / 512;
+            Direct_Valid  : Boolean :=
+              Sectors /= 0 and then ino.numDiskSectors mod Sectors = 0;
+         begin
+            if Direct_Valid then
+               for Ptr of ino.directBlocks loop
+                  if Ptr /= 0 then
+                     if Ptr < fs.sb.firstDataBlock or else Ptr >= fs.sb.blockCount then
+                        Direct_Valid := False;
+                        exit;
+                     end if;
+                     for Prev in 1 .. Retired_Count loop
+                        if Unsigned_32 (Retired (Prev)) = Ptr then
+                           Direct_Valid := False;
+                           exit;
+                        end if;
+                     end loop;
+                     exit when not Direct_Valid;
+                     Retired_Count := Retired_Count + 1;
+                     Retired (Retired_Count) := Block_Number (Ptr);
+                  end if;
+               end loop;
+            end if;
+            if Direct_Valid
+              and then Unsigned_32 (Retired_Count) = ino.numDiskSectors / Sectors
+              and then fs.pendingCount + Retired_Count <= Maximum_Pending_Releases
+            then
+               ino.sizeLo := 0;
+               ino.sizeHi_DirACL := 0;
+               ino.numDiskSectors := 0;
+               ino.directBlocks := [others => 0];
+               ino.deletedTime := deletionTime (fs);
+               writeInode (fs, target, ino, writeStatus, Exact_Inode);
+               if writeStatus = Write_Complete and then Retired_Count > 0 then
+                  deferRelease (fs, Retired (1 .. Retired_Count), writeStatus);
+               end if;
+               if writeStatus = Write_Complete then
+                  freeInode (fs, target, False, writeStatus);
+               end if;
+               stopHandle (fs);
+               if writeStatus /= Write_Complete then
+                  fs.writeQuarantined := True;
+                  status := Remove_Recovery_Required;
+                  return;
+               end if;
+               inodeNum := target;
+               unlinked := ino;
+               status := Remove_Complete;
+               return;
+            end if;
+         end;
       end if;
       writeInode (fs, target, ino, writeStatus);
       if writeStatus = Write_Complete and then fs.journal.Active then
@@ -583,67 +640,80 @@ package body Ext2.Removal is
             status := Remove_Unsupported;
             return;
          end if;
-         Ext2.Lookup.lookupInDir (fs, dir, leaf, target, lookup);
-         if lookup /= Lookup_Found then
-            status := removeLookupFailure (lookup);
-            return;
-         end if;
-         Ext2.Metadata.readInode (fs, target, ino, readStatus);
-         if readStatus /= Read_Complete then
-            status := removeReadFailure (readStatus);
-            return;
-         elsif inodeType (ino) = INODE_DIRECTORY then
-            status := Remove_Wrong_Type;
-            return;
-         elsif Ext2_Support.Check_File (ino) /= Ext2_Support.File_Allowed or else
-           ino.fileACL /= 0
-         then
-            status := Remove_Unsupported;
-            return;
-         end if;
-         --  Check the block tree before the last name goes, so that
-         --  reclaim cannot then refuse it and strand an orphan. A file
-         --  with other names keeps its blocks.
-         if ino.numHardLinks = 1 then
-            validateBlockTree (fs, ino, treeStatus);
-         else
-            treeStatus := Truncate_Complete;
-         end if;
-         if treeStatus /= Truncate_Complete then
-            status := (if treeStatus = Truncate_IO_Error then Remove_IO_Error
-                       else Remove_Unsupported);
-            return;
-         end if;
-         startHandle (fs, Remove_Credits + Orphan_Credits);
-         forgetName (fs, parentNum, leaf);
-         unindexDirectory (fs, parentNum, dir, writeStatus);
-         if writeStatus /= Write_Complete then
-            fs.writeQuarantined := True;
-            status := Remove_Recovery_Required;
-            stopHandle (fs);
-            return;
-         end if;
-         removeEntry (fs, dir, leaf, target, status);
-         if status /= Remove_Complete then
-            uncertainDirectory (fs, parentNum);
-            stopHandle (fs);
-            return;
-         end if;
-         --  The parent lost an entry: its content changed.
          declare
-            timeStatus : Write_Status := Write_Complete;
-            changed : Boolean;
+            Holder_Block : Natural := 0;
+            Clean_Hit    : Boolean := False;
+            Hint         : Integer := -1;
          begin
-            Stamp (dir, Content_Changed, changed);
-            if changed then
-               writeInode (fs, parentNum, dir, timeStatus);
+            scanCachedDirectory (fs, dir, leaf, target, Holder_Block, lookup, Clean_Hit);
+            if Clean_Hit then
+               if lookup = Lookup_Found then
+                  Hint := Holder_Block;
+               end if;
+            elsif lookup in Lookup_Found | Lookup_Not_Found then
+               Ext2.Lookup.lookupInDir (fs, dir, leaf, target, lookup);
             end if;
-            if timeStatus /= Write_Complete then
+            if lookup /= Lookup_Found then
+               status := removeLookupFailure (lookup);
+               return;
+            end if;
+            Ext2.Metadata.readInode (fs, target, ino, readStatus);
+            if readStatus /= Read_Complete then
+               status := removeReadFailure (readStatus);
+               return;
+            elsif inodeType (ino) = INODE_DIRECTORY then
+               status := Remove_Wrong_Type;
+               return;
+            elsif Ext2_Support.Check_File (ino) /= Ext2_Support.File_Allowed or else
+              ino.fileACL /= 0
+            then
+               status := Remove_Unsupported;
+               return;
+            end if;
+            --  Check the block tree before the last name goes, so that
+            --  reclaim cannot then refuse it and strand an orphan. A file
+            --  with other names keeps its blocks.
+            if ino.numHardLinks = 1 then
+               validateBlockTree (fs, ino, treeStatus);
+            else
+               treeStatus := Truncate_Complete;
+            end if;
+            if treeStatus /= Truncate_Complete then
+               status := (if treeStatus = Truncate_IO_Error then Remove_IO_Error
+                          else Remove_Unsupported);
+               return;
+            end if;
+            startHandle (fs, Remove_Credits + Orphan_Credits);
+            forgetName (fs, parentNum, leaf);
+            unindexDirectory (fs, parentNum, dir, writeStatus);
+            if writeStatus /= Write_Complete then
                fs.writeQuarantined := True;
                status := Remove_Recovery_Required;
                stopHandle (fs);
                return;
             end if;
+            removeEntry (fs, dir, leaf, target, status, Hint_Block => Hint);
+            if status /= Remove_Complete then
+               uncertainDirectory (fs, parentNum);
+               stopHandle (fs);
+               return;
+            end if;
+            --  The parent lost an entry: its content changed.
+            declare
+               timeStatus : Write_Status := Write_Complete;
+               changed : Boolean;
+            begin
+               Stamp (dir, Content_Changed, changed);
+               if changed then
+                  writeInode (fs, parentNum, dir, timeStatus);
+               end if;
+               if timeStatus /= Write_Complete then
+                  fs.writeQuarantined := True;
+                  status := Remove_Recovery_Required;
+                  stopHandle (fs);
+                  return;
+               end if;
+            end;
          end;
       end;
       releaseUnlinked (fs, target, ino, keepOrphan, inodeNum, unlinked, status);

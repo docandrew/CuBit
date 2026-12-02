@@ -46,4 +46,22 @@ private package Ext2.Lookup is
      --  A scan never moves backwards (lookupInDir relies on progress).
      with Post => nextCursor >= cursor;
 
+   --  Fast multi-page Directory.Page.V2 streaming (no per-inode metadata)
+   --  directly from cached direct directory blocks into Target, keeping each
+   --  cached block open across page boundaries. Used_Fast False means the
+   --  caller must use the general per-page path.
+   procedure Read_Directory_Batch
+     (Fs              : Filesystem;
+      Dir_Ino         : Inode;
+      Object_Prefix   : Unsigned_64;
+      Resume_Prefix   : Unsigned_64;
+      Namespace_Stamp : Unsigned_64;
+      Cursor          : in out Unsigned_64;
+      Target          : System.Address;
+      Max_Pages       : Positive;
+      Filled          : out Natural;
+      Ended           : out Boolean;
+      Used_Fast       : out Boolean;
+      Status          : out Directory_Read_Status);
+
 end Ext2.Lookup;

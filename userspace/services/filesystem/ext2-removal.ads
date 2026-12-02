@@ -38,7 +38,8 @@ private package Ext2.Removal is
    --  directory: one block rewritten, restored if that write fails.
    procedure removeEntry
      (fs : in out Filesystem; dir : Inode; name : String;
-      expected : Unsigned_32; status : out Remove_Status);
+      expected : Unsigned_32; status : out Remove_Status;
+      Hint_Block : Integer := -1);
 
    --  Return an inode to its group's bitmap. Counts are checked before the
    --  first write; a failed write quarantines the volume.

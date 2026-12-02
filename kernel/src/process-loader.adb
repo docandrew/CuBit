@@ -240,6 +240,7 @@ package body Process.Loader is
         why : Image_Shares.Fallback := Image_Shares.No_Room;
         procedure eachPage (Good : out Boolean) is
             index : Natural := 0;
+            Pool_Frame : Process_Frames.Process_Frame;
             frame : Virtmem.PhysAddress;
             count : Storage_Count;
             window : System.Address;
@@ -251,23 +252,27 @@ package body Process.Loader is
                     Interrupt_Windows.Point (pace);
                     fileSpan (key.Segments (k), i, count);
                     if fresh then
-                        Process_Pool.Alloc_Frame (frame);
-                        if frame = 0 then why := Image_Shares.Frame_Refused; return; end if;
+                        Process_Pool.Alloc_Frame (Pool_Frame);
+                        if not Process_Frames.Is_Frame (Pool_Frame) then
+                            why := Image_Shares.Frame_Refused;
+                            return;
+                        end if;
                         if count > 0 then
-                            Kernel_Window.Open (Process_Frames.Make (Unsigned_64 (frame)), window);
+                            Kernel_Window.Open (Pool_Frame, window);
                             readSource (elfAddr, key.Segments (k).Offset + i * Policy.Page_Bytes,
                                         count, window, sourcePID, copied);
                             Kernel_Window.Close;
                             if not copied then
-                                BuddyAllocator.freeFrame (frame);
+                                Process_Pool.Free_Frame (Pool_Frame);
                                 why := Image_Shares.Source_Unreadable;
                                 return;
                             end if;
                         end if;
-                        Image_Shares.Set_Frame (S, index, frame, bound);
+                        Image_Shares.Set_Frame
+                          (S, index, Virtmem.PhysAddress (Process_Frames.Base (Pool_Frame)), bound);
                         if not bound then
                             why := Image_Shares.Charge_Refused;
-                            BuddyAllocator.freeFrame (frame);
+                            Process_Pool.Free_Frame (Pool_Frame);
                             return;
                         end if;
                     else

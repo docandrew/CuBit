@@ -165,6 +165,39 @@ package body Ext2.Mapping is
          status := Truncate_Unsupported;
          return;
       end if;
+      --  Fast path for direct-only files (<= 12 blocks): avoid allocating
+      --  four 4 KiB indirect-pointer buffers on the stack.
+      if ino.singleIndirectBlock = 0
+        and then ino.doubleIndirectBlock = 0
+        and then ino.tripleIndirectBlock = 0
+      then
+         declare
+            Direct : array (1 .. NUM_DIRECT_BLOCKS) of Unsigned_32 := [others => 0];
+            Count  : Natural := 0;
+         begin
+            if claimed > Unsigned_32 (NUM_DIRECT_BLOCKS) then
+               return;
+            end if;
+            for Number of ino.directBlocks loop
+               if Number /= 0 then
+                  if Number < fs.sb.firstDataBlock or else Number >= fs.sb.blockCount then
+                     return;
+                  end if;
+                  for Prev in 1 .. Count loop
+                     if Direct (Prev) = Number then
+                        return;
+                     end if;
+                  end loop;
+                  Count := Count + 1;
+                  Direct (Count) := Number;
+               end if;
+            end loop;
+            if Unsigned_32 (Count) = claimed then
+               status := Truncate_Complete;
+            end if;
+            return;
+         end;
+      end if;
       declare
          blocks : Block_Inventory.Block_Array (1 .. Natural (claimed));
          count : Block_Inventory.Block_Count := 0;

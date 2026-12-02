@@ -476,10 +476,11 @@ package body CuBit.Handles.Control is
    function Bind_Reports_Notification (Waker_Word : Unsigned_64) return Boolean is
      (Bind_Process_Notification (Process_Event_ABI.Bind_Reports_Notification_Label, Waker_Word));
 
-   Notice_Service  : Endpoint := No_Endpoint;
-   Notice_Waitable : CuBit.Handles.Notifications.Waitable :=
+   Notice_Service       : Endpoint := No_Endpoint;
+   Notice_Waitable      : CuBit.Handles.Notifications.Waitable :=
      CuBit.Handles.Notifications.No_Waitable;
-   Notice_Wake_Bound : Boolean := False;
+   Notice_Wake_Bound    : Boolean := False;
+   Notice_Drain_Pending : Boolean := False;
 
    procedure Bind_Launch_Notices (Service : Endpoint; With_Wake : Boolean := False) is
       package N renames CuBit.Handles.Notifications;
@@ -490,6 +491,7 @@ package body CuBit.Handles.Control is
          return;
       end if;
       Notice_Service := Service;
+      Notice_Drain_Pending := True;
       if With_Wake and then not Notice_Wake_Bound then
          declare
             Self_P : constant Process := K.To_Process (Self_Process_Word);
@@ -537,27 +539,44 @@ package body CuBit.Handles.Control is
       return Valid (Notice_Service);
    end Has_Launch_Notices;
 
+   function Launch_Notice_Wake_Bound return Boolean is (Notice_Wake_Bound);
+
+   function Launch_Notice_Drain_Pending return Boolean is (Notice_Drain_Pending);
+
    procedure Take_Exit_Notice
-     (Label      : out Unsigned_32;
-      Length     : out Unsigned_8;
-      Tag        : out Unsigned_64;
-      W0, W1, W2 : out Unsigned_64;
-      Found      : out Boolean)
+     (Label           : out Unsigned_32;
+      Length          : out Unsigned_8;
+      Tag             : out Unsigned_64;
+      W0, W1, W2      : out Unsigned_64;
+      Found           : out Boolean;
+      From_Wake_Badge : Boolean := False)
    is
       package N renames CuBit.Handles.Notifications;
       package LH renames CuBit.Launch_Handles;
       Msg    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
       Reply  : CuBit.Messages.MessageTag;
-      Ignore : Unsigned_64;
+      Bits   : Unsigned_64;
    begin
       Label := 0; Length := 0; Tag := 0; W0 := 0; W1 := 0; W2 := 0;
       Found := False;
       if not Has_Launch_Notices then
          return;
       end if;
-      if N.Valid (Notice_Waitable) then
-         Ignore := N.Wait (Notice_Waitable, N.Now);
-         pragma Unreferenced (Ignore);
+      if Notice_Wake_Bound and then N.Valid (Notice_Waitable) then
+         if From_Wake_Badge then
+            --  Drain the leaf notification so future signals re-ring, then fetch.
+            declare
+               Drained : constant Unsigned_64 := N.Wait (Notice_Waitable, N.Now);
+               pragma Unreferenced (Drained);
+            begin
+               null;
+            end;
+         elsif not Notice_Drain_Pending then
+            Bits := N.Wait (Notice_Waitable, N.Now);
+            if Bits = 0 then
+               return;
+            end if;
+         end if;
       end if;
       Msg.tag := (label => LH.Take_Exit_Notice_Op, length => 0, protocol => 0,
                   ipc => CuBit.Messages.No_IPC_Flags, reserved => 0);
@@ -571,6 +590,9 @@ package body CuBit.Handles.Control is
          W1 := Msg.words (2);
          W2 := Msg.words (3);
          Found := True;
+         Notice_Drain_Pending := True;
+      else
+         Notice_Drain_Pending := False;
       end if;
    end Take_Exit_Notice;
 

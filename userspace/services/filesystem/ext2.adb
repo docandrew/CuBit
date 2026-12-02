@@ -70,6 +70,21 @@ package body Ext2 is
       status      : out Directory_Read_Status)
      renames Ext2.Lookup.readDirectoryPage;
 
+   procedure Read_Directory_Batch
+     (Fs              : Filesystem;
+      Dir_Ino         : Inode;
+      Object_Prefix   : Unsigned_64;
+      Resume_Prefix   : Unsigned_64;
+      Namespace_Stamp : Unsigned_64;
+      Cursor          : in out Unsigned_64;
+      Target          : System.Address;
+      Max_Pages       : Positive;
+      Filled          : out Natural;
+      Ended           : out Boolean;
+      Used_Fast       : out Boolean;
+      Status          : out Directory_Read_Status)
+     renames Ext2.Lookup.Read_Directory_Batch;
+
    function dirtyBlocks (fs : Filesystem) return Boolean
      renames Ext2.Journal.dirtyBlocks;
 

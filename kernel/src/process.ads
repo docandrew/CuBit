@@ -558,6 +558,7 @@ package Process is
         waitEndpoint            : Unsigned_64 := 0;
         waitActivityOnly        : Boolean := False;
         boundPending            : Boolean := False;
+        Bound_Badges            : Unsigned_64 := 0;
         recvOutcome             : Recv_Outcome := Recv_Pending;
         recvMsg                 : Message := NULL_MESSAGE;
         recvExpectedFrom        : ProcessID := NO_PROCESS;
@@ -754,6 +755,7 @@ package Process is
         -- Interim Wait_Activity wake flag for sibling threads pumping a shared
         -- channel when the bound thread is blocked elsewhere (deleted in E9).
         activityWakePending : Boolean := False;
+        Activity_Wake_Badges : Unsigned_64 := 0;
         -- Requests taken here that could not be written to the receiver
         -- (endUndelivered): counted and logged within Undelivered_Reports.
         undelivered      : Unsigned_64 := 0;

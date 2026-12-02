@@ -2,7 +2,9 @@ with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Console_Route;
+with CuBit.Handles;
 with CuBit.Handles.Control;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Owned_Reservations;
 
@@ -69,6 +71,43 @@ procedure Main is
       Request ("KERN014-PROBE-WRITE " & Hex (16#FFFF_8000_0010_0000#));
       Request ("KERN014-PROBE-FAULTS");
    end Kernel_Stores;
+
+   --  Verify IPC rev 2 Memory Object backing frames are also unmapped from the
+   --  kernel's linear direct-map (Process_Pool, not kernel buddy lists).
+   procedure Probe_Memory_Object is
+      package MO renames CuBit.Handles.Memory_Objects;
+      use type MO.ABI.Outcome;
+      Obj_Marker : constant Unsigned_64 := 16#4D45_4D4F_424A_3031#;
+      Self : constant CuBit.Handles.Process := MO.Own_Process;
+      Obj  : MO.Memory := MO.No_Memory;
+      Base : System.Address := Null_Address;
+      Ignore_Close : Boolean;
+      Ignore_Unmap : MO.ABI.Outcome;
+   begin
+      if MO.Create (Self, Pages => 2, Writable => True, Item => Obj) /= MO.ABI.Done then
+         debugPrint ("kernel-map-probe: FAIL memory-object create" & LF);
+         return;
+      end if;
+      if MO.Map (Obj, Writable => True, Address => Base) /= MO.ABI.Done
+        or else Base = Null_Address
+      then
+         debugPrint ("kernel-map-probe: FAIL memory-object map" & LF);
+         Ignore_Close := MO.Close (Obj);
+         return;
+      end if;
+      declare
+         Word : Unsigned_64 with Import, Volatile, Address => Base + 64;
+      begin
+         Word := Obj_Marker;
+         debugPrint ("kernel-map-probe: memory-object marker 0x" & Hex (Obj_Marker) & LF);
+         Request ("KERN014-PROBE-READ " & Hex (Unsigned_64 (To_Integer (Word'Address))));
+         if Word /= Obj_Marker then
+            debugPrint ("kernel-map-probe: FAIL memory-object marker changed" & LF);
+         end if;
+      end;
+      Ignore_Unmap := MO.Unmap (Obj);
+      Ignore_Close := MO.Close (Obj);
+   end Probe_Memory_Object;
 begin
    CuBit.Console_Route.Route_Named ("logstore");
    Buffer.all := (others => 0);
@@ -81,6 +120,7 @@ begin
    if Buffer (Probed) /= Marker then
       debugPrint ("kernel-map-probe: FAIL marker changed" & LF);
    end if;
+   Probe_Memory_Object;
    Kernel_Stores;
    debugPrint ("kernel-map-probe: done" & LF);
 end Main;

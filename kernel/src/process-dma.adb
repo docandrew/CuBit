@@ -1,6 +1,8 @@
 pragma Ada_2022;
 with Spinlocks;
 with BuddyAllocator;
+with Process_Frames;
+with Process_Pool;
 with Virtmem;
 with TextIO;
 with DMA_Remapping;
@@ -60,7 +62,7 @@ package body Process.DMA is
    end Release_Owner;
    procedure Free_Block (Physical : Unsigned_64; Order : Natural) is
    begin
-      BuddyAllocator.free (BuddyAllocator.Order (Order), Virtmem.P2Va (Virtmem.PhysAddress (Physical)));
+      Process_Pool.Free_Run (Process_Frames.Make (Physical), Order);
    end Free_Block;
    procedure Reserve
      (PID : ProcessID; Order : Natural; Retained : Boolean;

@@ -197,11 +197,13 @@ package body Process.Notifications is
     -- A signal of a bound notification with no waiter wakes the bound thread's
     -- endpoint receive (E7b: Process.lock only, never takes an endpoint lock).
     procedure ringBound
-      (t : ThreadID; fromIRQ : Boolean := False; urgent : Boolean := False)
+      (t : ThreadID; Badge : Unsigned_64;
+       fromIRQ : Boolean := False; urgent : Boolean := False)
     is
     begin
         if t /= NO_THREAD then
-            Created_Endpoints.Wake_Bound_Thread (t, fromIRQ => fromIRQ, urgent => urgent);
+            Created_Endpoints.Wake_Bound_Thread
+              (t, Badge => Badge, fromIRQ => fromIRQ, urgent => urgent);
         end if;
     end ringBound;
 
@@ -269,8 +271,8 @@ package body Process.Notifications is
                 end;
             end if;
         end if;
-        ringBound (ring1, fromIRQ => fromIRQ, urgent => urgent);
-        ringBound (ring2, fromIRQ => fromIRQ, urgent => urgent);
+        ringBound (ring1, Badge => badge, fromIRQ => fromIRQ, urgent => urgent);
+        ringBound (ring2, Badge => r1.To_Badge, fromIRQ => fromIRQ, urgent => urgent);
         return result;
     end signal;
 
@@ -625,7 +627,7 @@ package body Process.Notifications is
             answer (reply, why);
             return;
         end if;
-        ringBound (ring);
+        ringBound (ring, Badge => root.Badge);
         answer (reply, outcomeOf (outcome));
     end bindLeaf;
 
@@ -767,6 +769,7 @@ package body Process.Notifications is
                 told : NO.Signal_Result;
                 removed : Boolean := False;
                 ring : ThreadID := NO_THREAD;
+                Pending_Bits : Unsigned_64 := 0;
                 ended : Boolean := False;
                 why : NA.Outcome := NA.Ended_Object;
             begin
@@ -791,6 +794,7 @@ package body Process.Notifications is
                         end if;
                         if told.What = NO.Ring_Bound then
                             ring := me;
+                            Pending_Bits := ER.E.State.Bits;
                         end if;
                     end if;
                 else
@@ -806,7 +810,7 @@ package body Process.Notifications is
                 if ended then
                     answer (reply, why);
                 else
-                    ringBound (ring);
+                    ringBound (ring, Badge => Pending_Bits);
                     answer (reply, outcomeOf (outcome));
                 end if;
             end;

@@ -12,6 +12,7 @@ with Jbd2_Recovery;
 with Jbd2_Revokes;
 with Dentry_Cache;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
+with CuBit.Block_Ring_Client;
 with CuBit.Messages; use CuBit.Messages;
 with System.Storage_Elements; use System.Storage_Elements;
 with Ext2.Block_Cache; use Ext2.Block_Cache;
@@ -435,14 +436,20 @@ package body Ext2.Admission is
       end if;
 
       tmpFs := fs;   --  nothing kept from an earlier admission
-      tmpFs.device :=
-        (endpoint     => endpoint,
-         volumeKey    => volume,
-         loan         => loan,
-         grantBuffer  => grantBuf,
-         grantBytes   => grantBytes,
-         firstBlock   => window.First,
-         description  => description);
+      declare
+         Slot : constant Unsigned_32 := CuBit.Block_Ring_Client.Slot_For (endpoint);
+      begin
+         tmpFs.device :=
+           (endpoint     => endpoint,
+            volumeKey    => volume,
+            loan         => loan,
+            grantBuffer  => grantBuf,
+            Read_Buffer  => CuBit.Block_Ring_Client.Read_Buffer_For (Slot, grantBuf),
+            grantBytes   => grantBytes,
+            firstBlock   => window.First,
+            description  => description,
+            Ring_Slot    => Slot);
+      end;
 
       --  Completion must mean the grant is usable. Do not hide a failed read
       --  (or malformed reply) with a speculative second admission attempt.
