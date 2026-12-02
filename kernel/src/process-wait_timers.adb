@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with Build;
+with Clock_Page;
 with Config;
 with PerCPUData;
 with Scheduler_Alarm;
@@ -33,29 +34,28 @@ package body Process.Wait_Timers is
        else Time.tscPerDuration * us);
 
     function later (tsc, delta_ticks : Unsigned_64) return Unsigned_64 is
-      (if delta_ticks > Unsigned_64'Last - 1 - tsc then Unsigned_64'Last - 1
+      (if tsc >= Unsigned_64'Last - 1 or else delta_ticks > Unsigned_64'Last - 1 - tsc
+       then Unsigned_64'Last - 1
        else tsc + delta_ticks);
 
-    procedure Deadline_Of (deadlineUs : Unsigned_64; tsc : out Unsigned_64; passed : out Boolean) is
+    procedure Deadline_Of (deadlineUs : Unsigned_64; deltaTicks : out Unsigned_64; passed : out Boolean) is
         nowUs : Unsigned_64;
         ok : Boolean;
-        stamp : constant Unsigned_64 := x86.rdtsc;
     begin
         Time.Read_User_Monotonic (nowUs, ok);
         passed := ok and then deadlineUs <= nowUs;
-        tsc := (if passed then stamp
-                elsif not ok then later (stamp, ticksOf (1_000))
-                else later (stamp, ticksOf (deadlineUs - nowUs)));
+        deltaTicks := (if passed then 0
+                       elsif not ok then ticksOf (1_000)
+                       else ticksOf (deadlineUs - nowUs));
     end Deadline_Of;
 
-    procedure Deadline_Of_Ms (deadlineMs : Unsigned_64; tsc : out Unsigned_64; passed : out Boolean) is
+    procedure Deadline_Of_Ms (deadlineMs : Unsigned_64; deltaTicks : out Unsigned_64; passed : out Boolean) is
         nowMs : constant Unsigned_64 := Time.msTicks;
-        stamp : constant Unsigned_64 := x86.rdtsc;
     begin
         passed := deadlineMs <= nowMs;
-        tsc := (if passed then stamp
-                elsif deadlineMs - nowMs > Unsigned_64'Last / 1_000 then Unsigned_64'Last - 1
-                else later (stamp, ticksOf ((deadlineMs - nowMs) * 1_000)));
+        deltaTicks := (if passed then 0
+                       elsif deadlineMs - nowMs > Unsigned_64'Last / 1_000 then Unsigned_64'Last - 1
+                       else ticksOf ((deadlineMs - nowMs) * 1_000));
     end Deadline_Of_Ms;
 
     -- Caller holds heapLocks (cpu), on cpu: the alarm for its earliest
@@ -89,19 +89,27 @@ package body Process.Wait_Timers is
         alarmFor (earliest (cpu));
     end armFor;
 
-    procedure Arm (me : ThreadID; tsc : Unsigned_64) is
-        cpu : CPU_Index;
+    procedure Arm (me : ThreadID; deltaTicks : Unsigned_64) is
+        cpu     : CPU_Index;
+        tsc     : Unsigned_64;
+        deltaMs : Unsigned_64;
+        nowMs   : Unsigned_64;
     begin
-        -- Interrupts off before the CPU is read: the thread stays on it, so
-        -- the heap is this CPU's and the alarm armed below is its own.
+        -- Interrupts off before the CPU and its TSC are read: the thread stays
+        -- on it, so the deadline belongs to this CPU's counter epoch, joins
+        -- this CPU's heap, and arms this CPU's alarm.
         PerCPUData.pushCLI;
         cpu := PerCPUData.getCPUNumber;
+        tsc := later (x86.rdtsc, deltaTicks);
+        deltaMs := (if Time.tscPerDuration = 0 then 0
+                    else deltaTicks / Time.tscPerDuration / 1_000);
+        nowMs := Time.msTicks;
         Spinlocks.enterCriticalSection (heapLocks (cpu));
         threadtab (me).oneWaitCPU := cpu;
         threadtab (me).oneWaitTimed := True;
         threadtab (me).oneWaitDeadlineMs :=
-          (if Time.tscPerDuration = 0 or else tsc <= x86.rdtsc then Time.msTicks
-           else Time.msTicks + (tsc - x86.rdtsc) / Time.tscPerDuration / 1_000);
+          (if deltaMs > Unsigned_64'Last - nowMs then Unsigned_64'Last
+           else nowMs + deltaMs);
         WD.Insert (heaps (cpu), WD.Thread_Ref (me), tsc);
         if WD.Earliest (heaps (cpu)) = WD.Thread_Ref (me) then
             armFor (cpu);
@@ -141,12 +149,12 @@ package body Process.Wait_Timers is
         Spinlocks.exitCriticalSection (lock);
     end Finish;
 
-    procedure Sleep (tsc : Unsigned_64) is
+    procedure Sleep (deltaTicks : Unsigned_64) is
         me : constant ThreadID := PerCPUData.getCurrentThread;
     begin
         threadtab (me).oneWaitKind := Sleep_Wait;
         threadtab (me).oneWaitStatus := Wait_Pending;
-        Arm (me, tsc);
+        Arm (me, deltaTicks);
         -- Published and handed off under Process.lock: the timeout (which
         -- needs it) finds SLEEPING, or Wait_Timed_Out already set.
         Spinlocks.enterCriticalSection (lock);
@@ -233,17 +241,22 @@ package body Process.Wait_Timers is
         -- Another CPU whose timer has not run its deadlines (masked, in
         -- SMM, its timer lost): this one times them out, late by at most
         -- the grace, as the old global lists did for any CPU's tick.
-        for c in CPU_Index loop
-            if c /= cpu and then earliest (c) < Unsigned_64'Last - grace
-              and then earliest (c) + grace <= now
-            then
-                Spinlocks.tryEnterCriticalSection (heapLocks (c), taken);
-                if taken then
-                    expireOn (c, now);
-                    Spinlocks.exitCriticalSection (heapLocks (c));
+        -- Only valid when all CPUs share one synchronized TSC
+        -- (Clock_Page.Shared); otherwise each heap's keys belong to its
+        -- own CPU's raw TSC epoch and cannot be compared against now.
+        if Clock_Page.Shared then
+            for c in CPU_Index loop
+                if c /= cpu and then earliest (c) < Unsigned_64'Last - grace
+                  and then earliest (c) + grace <= now
+                then
+                    Spinlocks.tryEnterCriticalSection (heapLocks (c), taken);
+                    if taken then
+                        expireOn (c, now);
+                        Spinlocks.exitCriticalSection (heapLocks (c));
+                    end if;
                 end if;
-            end if;
-        end loop;
+            end loop;
+        end if;
     end Expire;
 
     procedure Cancel (t : ThreadID) is

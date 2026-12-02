@@ -537,12 +537,7 @@ is
         SPARK_Mode => Off
     is
     begin
-        Asm ("cpuid",
-        Inputs =>   (Unsigned_32'Asm_Input ("a", leaf)),
-        Outputs =>  (Unsigned_32'Asm_Output ("=a", eax),
-                     Unsigned_32'Asm_Output ("=b", ebx),
-                     Unsigned_32'Asm_Output ("=c", ecx),
-                     Unsigned_32'Asm_Output ("=d", edx)));
+        cpuid (leaf, 0, eax, ebx, ecx, edx);
     end cpuid;
 
     ---------------------------------------------------------------------------
@@ -560,7 +555,8 @@ is
         Outputs =>  (Unsigned_32'Asm_Output ("=a", eax),
                      Unsigned_32'Asm_Output ("=b", ebx),
                      Unsigned_32'Asm_Output ("=c", ecx),
-                     Unsigned_32'Asm_Output ("=d", edx)));
+                     Unsigned_32'Asm_Output ("=d", edx)),
+        Volatile => True);
     end cpuid;
 
 end cpuid;

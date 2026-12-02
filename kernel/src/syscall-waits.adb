@@ -14,21 +14,21 @@ package body Syscall.Waits is
     package NA renames Notification_ABI;
 
     procedure handleWait (arg0, arg1, arg2, arg3 : Unsigned_64; retval : out Unsigned_64) is
-        tsc : Unsigned_64 := 0;
+        deltaTicks : Unsigned_64 := 0;
         passed : Boolean := False;
     begin
         if arg0 = NA.Notification then
             retval := Process.Notifications.wait (arg1, arg3);
         elsif arg0 = NA.Private_Word then
             if arg3 /= NA.Now and then arg3 /= NA.Forever then
-                Process.Wait_Timers.Deadline_Of (arg3, tsc, passed);
+                Process.Wait_Timers.Deadline_Of (arg3, deltaTicks, passed);
             end if;
             retval := Process.Private_Futex.wait
-              (address  => arg1,
-               expected => arg2,
-               timed    => arg3 /= NA.Forever,
-               passed   => arg3 = NA.Now or else passed,
-               tsc      => tsc);
+              (address    => arg1,
+               expected   => arg2,
+               timed      => arg3 /= NA.Forever,
+               passed     => arg3 = NA.Now or else passed,
+               deltaTicks => deltaTicks);
         elsif arg0 = NA.Timer then
             declare
                 nowUs : Unsigned_64;

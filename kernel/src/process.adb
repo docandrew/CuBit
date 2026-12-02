@@ -1915,10 +1915,8 @@ package body Process is
 
 
     procedure sleep (us : Time.Duration) is
-        now : constant Unsigned_64 := x86.rdtsc;
     begin
-        Wait_Timers.Sleep (if ticksOf (us) > Unsigned_64'Last - 1 - now then Unsigned_64'Last - 1
-                           else now + ticksOf (us));
+        Wait_Timers.Sleep (ticksOf (us));
     end sleep;
 
     ---------------------------------------------------------------------------

@@ -29,24 +29,28 @@ package Process.Wait_Timers is
     -- times it out (that CPU's timer is not running its clock work).
     Steal_After_Us : constant := 2_000;
 
-    -- The TSC value of an absolute deadline on the user monotonic clock
-    -- (microseconds); Passed when it is not in the future.
-    procedure Deadline_Of (deadlineUs : Unsigned_64; tsc : out Unsigned_64; passed : out Boolean);
+    -- Relative TSC tick duration until an absolute deadline on the user
+    -- monotonic clock (microseconds); Passed when it is not in the future.
+    -- Anchored to a CPU's TSC only inside Arm with interrupts disabled so a
+    -- migration cannot mix two CPUs' unsynchronized counters.
+    procedure Deadline_Of (deadlineUs : Unsigned_64; deltaTicks : out Unsigned_64; passed : out Boolean);
 
     -- The same for an absolute deadline on the kernel's millisecond clock
     -- (the old WAIT's futex form).
-    procedure Deadline_Of_Ms (deadlineMs : Unsigned_64; tsc : out Unsigned_64; passed : out Boolean);
+    procedure Deadline_Of_Ms (deadlineMs : Unsigned_64; deltaTicks : out Unsigned_64; passed : out Boolean);
 
     -- The calling thread, its oneWait fields set (status Wait_Pending),
-    -- joins this CPU's heap. No object lock held.
-    procedure Arm (me : ThreadID; tsc : Unsigned_64);
+    -- anchors deltaTicks to this CPU's TSC and joins this CPU's heap.
+    -- No object lock held.
+    procedure Arm (me : ThreadID; deltaTicks : Unsigned_64);
 
     -- The calling thread, its wait over, leaves the heap it joined, if its
     -- deadline has not taken it out already. No object lock held.
     procedure Disarm (me : ThreadID);
 
     -- This CPU's timer: time out the waits that are due by now (TSC), and
-    -- another CPU's that are Steal_After_Us overdue.
+    -- (when all CPUs share one synchronized TSC) another CPU's that are
+    -- Steal_After_Us overdue.
     procedure Expire (cpu : Natural; now : Unsigned_64);
 
     -- Caller holds the lock of the object t waits on (or waited on): its
@@ -56,9 +60,9 @@ package Process.Wait_Timers is
     procedure Finish (t : ThreadID; how : One_Wait_Status; bits : Unsigned_64 := 0;
                       sync : Boolean := False);
 
-    -- The calling thread sleeps (SLEEPING) until TSC tsc, or until
+    -- The calling thread sleeps (SLEEPING) for deltaTicks TSC ticks, or until
     -- Wake_Sleeper. No lock held.
-    procedure Sleep (tsc : Unsigned_64);
+    procedure Sleep (deltaTicks : Unsigned_64);
 
     -- t, asleep in Sleep, runs again now (woken); else nothing. Caller
     -- does not hold Process.lock.

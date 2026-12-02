@@ -26,11 +26,11 @@ package Process.Private_Futex is
     -- Bad_Argument).
 
     -- The calling thread sleeps while its process's word at address holds
-    -- expected. timed: until the TSC deadline tsc (passed: already gone, so
+    -- expected. timed: for deltaTicks TSC ticks (passed: already gone, so
     -- the word is only checked); else until woken. handOff: switch to this
     -- thread's sync wakee on sleeping (the old WAIT's wake-plus-wait).
     function wait (address, expected : Unsigned_64; timed, passed : Boolean;
-                   tsc : Unsigned_64; handOff : Boolean := False) return Unsigned_64;
+                   deltaTicks : Unsigned_64; handOff : Boolean := False) return Unsigned_64;
 
     -- Wake up to count of pid's waiters on address, oldest first (every
     -- one, in batches, when count covers them all); the first placed on
