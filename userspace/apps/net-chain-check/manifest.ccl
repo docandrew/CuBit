@@ -1,0 +1,20 @@
+# NET-001's regression test (tests/headless --test net-chain): a network
+# scope passed down a three-deep launch chain reserves once, at its root.
+# The trusted instance (the startup plan approves its network) launches
+# itself as the middle, which launches two leaves: one only holds its scope,
+# the other opens connections. Each declares 32 connections, so four holders
+# reserving apart (128) could never fit netstack's 64 channels; within the
+# root's grant they share its 32.
+# Its role in the chain, from its launcher (the plan starts the root).
+(type Net_Chain_Role (enum Root Middle Hold Open))
+(type Net_Chain_Parameters (record (role Net_Chain_Role)))
+(Executable_Manifest
+  identity => "com.cubit.net-chain-check"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "process-manager" "process-manager") (service "launch" "launch")
+    (network Network_Action.TCP_Connect "10.0.2.2" 128 18490 18490 false 32 "network")]
+  optional => ["logstore"]
+  may_launch => [(Launch "net-chain-check.app")]
+  parameters => (Parameter_Signature.Declared "Net_Chain_Parameters"))

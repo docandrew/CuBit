@@ -56,9 +56,9 @@ pub const SMALL_EM_DENOMINATOR: u32 = 4;
 const FIRST_CODE: u32 = 32;
 const LAST_CODE: u32 = 126;
 const CHARACTERS: usize = (LAST_CODE - FIRST_CODE + 1) as usize;
-/// The reading face also draws 16#80# .. 16#FF# as Windows-1252: curly
-/// quotes, dashes, the ellipsis, the pilcrow and the Latin-1 letters
-/// (Bible_Text maps UTF-8 to these).
+/// Every face also draws 16#80# .. 16#FF# as Windows-1252: curly quotes,
+/// dashes, the ellipsis, the euro sign, the pilcrow and the Latin-1 letters
+/// (the toolkit's Client_Text_Encoding and Bible_Text map UTF-8 to these).
 const FIRST_EXTENDED: u32 = 0x80;
 const LAST_EXTENDED: u32 = 0xFF;
 pub const EXTENDED: usize = (LAST_EXTENDED - FIRST_EXTENDED + 1) as usize;
@@ -154,15 +154,15 @@ pub(crate) fn face_bytes(face: usize) -> Option<&'static [u8]> {
     }
 }
 
-/// The face draws 16#80# .. 16#FF# (Windows-1252).
+/// The face draws 16#80# .. 16#FF# (Windows-1252): every face does.
 pub(crate) fn extended(face: usize) -> bool {
-    slot(face).is_some()
+    face < FACES
 }
 
-/// Characters a face draws: printable ASCII, and for the reading face the
-/// Windows-1252 upper half.
-const fn repertoire(face: usize) -> usize {
-    if face >= BUNDLED_FACES { CHARACTERS + EXTENDED } else { CHARACTERS }
+/// Characters a face draws: printable ASCII and the Windows-1252 upper
+/// half.
+const fn repertoire(_face: usize) -> usize {
+    CHARACTERS + EXTENDED
 }
 
 /// The code a face draws for `code`: itself, or '?'.
@@ -345,8 +345,10 @@ const CACHE_ENTRIES: usize = face_base(FACES);
 static CACHE: [Entry; CACHE_ENTRIES] = [const { Entry::new() }; CACHE_ENTRIES];
 
 /// Returns a permanent, read-only cell, or null for unsupported
-/// face/size/phase or an unregistered face. Unknown characters map to '?';
-/// UTF-8 shaping is separate.
+/// face/size/phase or an unregistered face. Unknown characters map to '?',
+/// and so does a glyph too large for the cell (a few wide Windows-1252
+/// signs, per mille or the trade mark, at twice the em); UTF-8 shaping is
+/// separate.
 #[unsafe(no_mangle)]
 pub extern "C" fn cubit_font_glyph(face: u32, size: u32, code: u32, phase: u32) -> *const Cell {
     if face as usize >= FACES || size as usize >= SIZES || phase >= PHASES {
@@ -371,16 +373,21 @@ pub extern "C" fn cubit_font_glyph(face: u32, size: u32, code: u32, phase: u32) 
                         }
                         None => {
                             entry.cell.store(FAILED, Ordering::Release);
-                            return ptr::null();
+                            return fallback(face, size, code, phase);
                         }
                     }
                 }
             }
             BUILDING => core::hint::spin_loop(),
-            FAILED => return ptr::null(),
+            FAILED => return fallback(face, size, code, phase),
             address => return address as *const Cell,
         }
     }
+}
+
+/// What a code that cannot be drawn shows: '?' (null if '?' itself fails).
+fn fallback(face: usize, size: u32, code: u32, phase: u32) -> *const Cell {
+    if code == FALLBACK_CODE { ptr::null() } else { cubit_font_glyph(face as u32, size, FALLBACK_CODE, phase) }
 }
 
 /// Registers a reading face slot (`FACE_SERIF` + 0 .. READING_SLOTS - 1):
@@ -869,8 +876,6 @@ mod tests {
         assert_ne!(quote, cubit_font_glyph(FACE_SERIF, 0, b'?' as u32, 0));
         assert_ne!(quote, cubit_font_glyph(FACE_SERIF, 0, b'"' as u32, 0));
         assert_eq!(cubit_font_glyph(FACE_SERIF, 0, 0x81, 0), cubit_font_glyph(FACE_SERIF, 0, b'?' as u32, 0));
-        // The bundled faces keep printable ASCII.
-        assert_eq!(cubit_font_glyph(FACE_SANS, 0, 0x93, 0), cubit_font_glyph(FACE_SANS, 0, b'?' as u32, 0));
         let layout = unsafe { &*cubit_font_layout(FACE_SERIF) };
         let em_dash = unsafe { &*cubit_font_glyph(FACE_SERIF, 0, 0x97, 0) };
         assert_eq!(layout.extended_advance[0x97 - 0x80], em_dash.advance);
@@ -880,6 +885,41 @@ mod tests {
         let small = unsafe { &*cubit_font_glyph(FACE_SERIF, SIZE_SMALL, b'M' as u32, 0) };
         assert!((small.advance as f32 - normal.advance as f32 * 0.75).abs() <= 1.0);
         assert!(small.height < normal.height && small.ink_height < normal.ink_height);
+    }
+
+    /// The UI faces draw the Windows-1252 upper half too (the toolkit's
+    /// UTF-8 labels: page titles, file names): every glyph fits its cell,
+    /// has its own ink (not '?'), and lays out at its own advance; an
+    /// unassigned code is '?'.
+    #[test]
+    fn bundled_faces_draw_windows_1252() {
+        let assigned = |code: u32| char_of(code).is_some() && code != 0xA0 && code != 0xAD;
+        for face in [FACE_SANS, FACE_MONO, FACE_SANS_SEMIBOLD] {
+            let question = cubit_font_glyph(face, 0, b'?' as u32, 0);
+            let layout = unsafe { &*cubit_font_layout(face) };
+            for size in 0..SIZES as u32 {
+                for code in FIRST_EXTENDED..=LAST_EXTENDED {
+                    let pointer = cubit_font_glyph(face, size, code, 2);
+                    assert!(!pointer.is_null(), "face {face} size {size} code {code:#x} drawn");
+                    let cell = unsafe { &*pointer };
+                    assert!(cell.height <= HEIGHT as u32 && cell.baseline < cell.height);
+                    assert!(cell.ink_left + cell.ink_width <= WIDTH as u32);
+                    assert!(cell.ink_top + cell.ink_height <= cell.height);
+                    // At the base em every assigned code has a glyph of its own.
+                    if size == SIZE_NORMAL && assigned(code) {
+                        assert_ne!(cubit_font_glyph(face, 0, code, 0), question, "face {face} code {code:#x}");
+                        assert!(cell.ink_width > 0, "face {face} code {code:#x} has ink");
+                        assert_eq!(layout.extended_advance[(code - FIRST_EXTENDED) as usize],
+                                   unsafe { &*cubit_font_glyph(face, 0, code, 0) }.advance);
+                    }
+                }
+            }
+            assert_eq!(cubit_font_glyph(face, 0, 0x81, 0), question);
+            // An accented capital stands above the plain one, inside the cell.
+            let plain = unsafe { &*cubit_font_glyph(face, 0, b'E' as u32, 0) };
+            let acute = unsafe { &*cubit_font_glyph(face, 0, 0xC9, 0) };
+            assert!(acute.ink_top < plain.ink_top && acute.ink_height > plain.ink_height);
+        }
     }
 
     #[test]

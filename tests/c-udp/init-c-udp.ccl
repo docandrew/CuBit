@@ -1,0 +1,6 @@
+# NET-002: connected UDP sockets from C (tests/c-udp).
+(startup v1
+  # ABI-002: services' debug text reaches serial only through logstore's mirror.
+  (start "logstore.svc" (test-console approve-declared))
+  (start "udp-check.app" (network approve-declared))
+)

@@ -1,0 +1,10 @@
+# The launched program of tests/c-channels: its way to its launcher (the
+# launch channel and every meeting go through it), and its offerable self,
+# so its launcher can introduce it to its sibling; logstore for its verdicts
+# (the console). Nothing else.
+(Executable_Manifest
+  identity => "com.cubit.channels-child"
+  version => "0.1.0"
+  requests => [(service "launcher" "launcher") (Request.Offerable_Self "self-offer")
+    (service "logstore" "logstore")]
+  optional => ["logstore"])

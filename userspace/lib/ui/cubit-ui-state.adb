@@ -1,4 +1,3 @@
-with CuBit.Fonts;
 with CuBit.Keys;
 ------------------------------------------------------------------------------
 --  CuBit
@@ -41,7 +40,7 @@ package body CuBit.UI.State is
       textX : constant Natural := bounds.x + 6;
    begin
       return (if x <= textX then 0
-              else CuBit.Fonts.Boundary_At (CuBit.Fonts.Sans, text, x - textX));
+              else UI_Text_Position_At (text, x - textX));
    end Text_Index_At_X;
 
    procedure Clamp_Text_State (st : in out UI_State; len : Natural) is

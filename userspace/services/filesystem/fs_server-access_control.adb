@@ -71,6 +71,25 @@ package body Fs_Server.Access_Control is
       return False;
    end checkAccess;
 
+   function enclosesScope (sender : Process_ID; path : String) return Boolean is
+      other : String (1 .. path'Length + Volume_Lists_Spare);
+      otherLength : Natural;
+      spelled : Boolean := False;
+   begin
+      for profile of aclProfiles loop
+         if profile.active and then profile.pid = sender then
+            if CuBit.File_Access.Encloses_Scope (profile.policy, path) then
+               return True;
+            end if;
+            if path'Last < Positive'Last then
+               Other_Spelling (Volumes, path, other, otherLength, spelled);
+            end if;
+            return spelled and then CuBit.File_Access.Encloses_Scope (profile.policy, other (1 .. otherLength));
+         end if;
+      end loop;
+      return False;
+   end enclosesScope;
+
    procedure handleSetACL (sender : Process_ID; msg : Message) is
       targetPID     : constant Process_ID := From_Word (msg.words (0));
       entryCountRaw : constant Unsigned_64 := msg.words (1);

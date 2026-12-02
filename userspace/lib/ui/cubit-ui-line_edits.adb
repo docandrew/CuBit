@@ -1,8 +1,57 @@
-package body CuBit.UI.Editor with SPARK_Mode is
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--  SPDX-License-Identifier: GPL-3.0-or-later
+------------------------------------------------------------------------------
+package body CuBit.UI.Line_Edits with SPARK_Mode is
+   --  UTF-8: the cursor, a selection's ends and a cut never split a
+   --  character (a byte 16#80# .. 16#BF# continues one).
+   function Is_Continuation (Value : Character) return Boolean is
+     (Character'Pos (Value) in 16#80# .. 16#BF#);
+   --  Any byte of a non-ASCII character is part of a word.
+   FIRST_NON_ASCII : constant := 16#80#;
+
    function Is_Word_Character (Value : Character) return Boolean is
      ((Value >= 'a' and then Value <= 'z') or else
       (Value >= 'A' and then Value <= 'Z') or else
-      (Value >= '0' and then Value <= '9') or else Value = '_');
+      (Value >= '0' and then Value <= '9') or else Value = '_' or else
+      Character'Pos (Value) >= FIRST_NON_ASCII);
+
+   --  Position on a character's start: back over continuation bytes.
+   function Character_Start (State : Edit_State; Position : Text_Position) return Text_Position
+     with Pre => Position <= State.Last + 1,
+          Post => Character_Start'Result <= Position
+   is
+      Result : Text_Position := Position;
+   begin
+      while Result > 1 and then Result <= State.Last and then Is_Continuation (State.Data (Result)) loop
+         pragma Loop_Invariant (Result <= Position);
+         pragma Loop_Variant (Decreases => Result);
+         Result := Result - 1;
+      end loop;
+      return Result;
+   end Character_Start;
+
+   --  The position after the character at Position.
+   function Next_Character (State : Edit_State; Position : Text_Position) return Text_Position
+     with Pre => Position <= State.Last,
+          Post => Next_Character'Result in Position + 1 .. State.Last + 1
+   is
+      Result : Text_Position := Position + 1;
+   begin
+      while Result <= State.Last and then Is_Continuation (State.Data (Result)) loop
+         pragma Loop_Invariant (Result in Position + 1 .. State.Last);
+         pragma Loop_Variant (Increases => Result);
+         Result := Result + 1;
+      end loop;
+      return Result;
+   end Next_Character;
+
+   --  The position of the character before Position.
+   function Previous_Character (State : Edit_State; Position : Text_Position) return Text_Position is
+     (Character_Start (State, Position - 1))
+     with Pre => Position in 2 .. State.Last + 1,
+          Post => Previous_Character'Result < Position;
 
    function Is_Whitespace (Value : Character) return Boolean is
      (Value = ' ' or else Value = ASCII.HT or else
@@ -85,6 +134,11 @@ package body CuBit.UI.Editor with SPARK_Mode is
       Delete_Selection (State, Removed);
       Room := MAX_TEXT_LENGTH - State.Last;
       Count := Natural'Min (Room, Text'Length);
+      --  Short of room: keep whole characters only.
+      while Count > 0 and then Count < Text'Length and then Is_Continuation (Text (Text'First + Count)) loop
+         pragma Loop_Invariant (Count <= Natural'Min (Room, Text'Length));
+         Count := Count - 1;
+      end loop;
       Changed := Removed or else Count > 0;
       if Count > 0 then
          if State.Point <= State.Last then
@@ -112,9 +166,9 @@ package body CuBit.UI.Editor with SPARK_Mode is
    begin
       case Direction is
          when Move_Left =>
-            if Target > 1 then Target := Target - 1; end if;
+            if Target > 1 then Target := Previous_Character (State, Target); end if;
          when Move_Right =>
-            if Target <= State.Last then Target := Target + 1; end if;
+            if Target <= State.Last then Target := Next_Character (State, Target); end if;
          when Move_Start =>
             Target := 1;
          when Move_End =>
@@ -180,7 +234,7 @@ package body CuBit.UI.Editor with SPARK_Mode is
       Extend_Selection : Boolean := False)
    is
       Target : constant Text_Position :=
-        Text_Position'Min (Position, State.Last + 1);
+        Character_Start (State, Text_Position'Min (Position, State.Last + 1));
    begin
       State.Point := Target;
       if not Extend_Selection then State.Anchor := Target; end if;
@@ -223,7 +277,7 @@ package body CuBit.UI.Editor with SPARK_Mode is
    begin
       Delete_Selection (State, Changed);
       if not Changed and then State.Point > 1 then
-         State.Anchor := State.Point - 1;
+         State.Anchor := Previous_Character (State, State.Point);
          Delete_Selection (State, Changed);
       end if;
    end Backspace;
@@ -234,7 +288,7 @@ package body CuBit.UI.Editor with SPARK_Mode is
    begin
       Delete_Selection (State, Changed);
       if not Changed and then State.Point <= State.Last then
-         State.Anchor := State.Point + 1;
+         State.Anchor := Next_Character (State, State.Point);
          Delete_Selection (State, Changed);
       end if;
    end Delete_Forward;
@@ -244,4 +298,4 @@ package body CuBit.UI.Editor with SPARK_Mode is
       State.Anchor := 1;
       State.Point := State.Last + 1;
    end Select_All;
-end CuBit.UI.Editor;
+end CuBit.UI.Line_Edits;

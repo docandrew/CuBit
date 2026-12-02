@@ -22,7 +22,9 @@
 --
 --  An entry, little-endian (a notice and a listing entry alike):
 --     0  u8  kind (Started or Exited; listed: whether it has exited)
---     1  u8  identity length     2  u8  name length     3..7  zero
+--     1  u8  identity length     2  u8  name length
+--     3  u8  outcome (an Exited notice: Normal, Failed or Stopped; else
+--            Normal)              4  u8  exit code (Failed only)   5..7  zero
 --     8  u64 source (the process word CuBit.Log_Protocol carries)
 --    16  u64 when logstore learned of it (monotonic ms; zero in a notice)
 --    24  identity (Identity_Bytes)    88  name (Name_Bytes)   120..127 zero
@@ -121,23 +123,47 @@ package CuBit.Log_Sources with Pure, SPARK_Mode is
    type Entry_Kind is (Started, Exited);
    for Entry_Kind use (Started => 1, Exited => 2);
 
+   --  How an exited process ended (an Exited notice; anything else says
+   --  Normal): it exited with code 0, it exited with another code (Failed),
+   --  or it was Stopped (killed, faulted, or its main thread ended; the
+   --  kernel's exit notice says no more, CuBit.Child_Exits, and a fault's
+   --  own report is among the process's records, LOG-004).
+   type Exit_Outcome is (Normal, Failed, Stopped);
+   for Exit_Outcome use (Normal => 0, Failed => 1, Stopped => 2);
+   Exit_Code_Limit : constant := 256;
+   subtype Exit_Code is Natural range 0 .. Exit_Code_Limit - 1;
+   type Ending is record
+      Outcome : Exit_Outcome := Normal;
+      Code    : Exit_Code := 0;
+   end record;
+   --  A code is there exactly when it Failed.
+   function Consistent (Item : Ending) return Boolean is
+     ((Item.Outcome = Failed) = (Item.Code /= 0));
+   --  It ended in a way a person should hear about.
+   function Abnormal (Item : Ending) return Boolean is (Item.Outcome /= Normal);
+
    type Source_Entry is record
       Kind    : Entry_Kind := Started;
       Who     : Source_Identity;
       Seen_Ms : Unsigned_64 := 0;
+      Ended   : Ending;
    end record;
+   --  Only an Exited entry says how it ended.
+   function Well_Ended (Item : Source_Entry) return Boolean is
+     (Consistent (Item.Ended)
+      and then (if Item.Kind = Started then Item.Ended.Outcome = Normal));
 
    Entry_Bytes : constant := 128;
    subtype Entry_Position is Natural range 0 .. Entry_Bytes - 1;
    type Entry_Buffer is array (Entry_Position) of Unsigned_8;
 
    procedure Encode (Item : Source_Entry; Into : out Entry_Buffer)
-   with Pre => Valid (Item.Who);
+   with Pre => Valid (Item.Who) and then Well_Ended (Item);
 
    --  The entry in From, which is untrusted: Accepted only when it decodes
    --  exactly as Encode writes a valid entry, and a Started one is Named.
    procedure Decode (From : Entry_Buffer; Item : out Source_Entry; Accepted : out Boolean)
-   with Post => (if Accepted then Valid (Item.Who)
+   with Post => (if Accepted then Valid (Item.Who) and then Well_Ended (Item)
                    and then (if Item.Kind = Started then Named (Item.Who)));
 
    --  A registrar's channel: notices, in the order the launcher saw them.

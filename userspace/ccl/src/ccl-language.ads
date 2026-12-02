@@ -485,7 +485,8 @@ is
 
    --  An analysis whose storage holds Source_Room bytes of source (and of
    --  its literals' text) and Last_Node + 1 syntax nodes. Analysis_Result is
-   --  the default room; Analysis_Of sizes one by its source.
+   --  the default room; Analysis_Of sizes one by its source (and grows the
+   --  room for the text of filled-in String defaults it does not spell).
    type Sized_Analysis (Source_Room : CCL.Language.Source_Room; Last_Node : Node_Index) is private;
    subtype Analysis_Result is Sized_Analysis
      (Source_Room => DEFAULT_SOURCE_ROOM, Last_Node => DEFAULT_NODE_ROOM - 1);

@@ -19,7 +19,7 @@
     (service "mixer" "mixer")
     # Wall-clock time (certificate validity, Date headers).
     (service "clock" "clock")
-    (network Network_Action.TCP_Connect "0.0.0.0" 0 1 65535 true 32 "network")]
+    (network Network_Action.TCP_Connect "0.0.0.0" 96 1 65535 true 32 "network")]
   scopes => [
     # Only these folders may be modified; no writable profile/cache directory.
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/Bookmarks")

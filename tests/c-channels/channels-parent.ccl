@@ -1,0 +1,11 @@
+# The c-channels launcher (tests/c-channels): starts channels-child.app
+# twice, each with a launch channel (<cubit/channels.h>), and is the broker
+# of its children's meetings. Its offerable self lets its children declare
+# theirs (attenuation).
+(Executable_Manifest
+  identity => "com.cubit.channels-parent"
+  version => "0.1.0"
+  requests => [(service "process-manager" "process-manager") (service "launch" "launch")
+    (service "logstore" "logstore") (Request.Offerable_Self "self-offer")]
+  optional => ["logstore"]
+  may_launch => [(Launch "channels-child.app")])

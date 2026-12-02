@@ -1,0 +1,22 @@
+# The Ladybird headless page test's launcher (tests/ladybird/page): runs
+# ladybird-sandbox-check.app (the helpers' sandbox refuses extra grants),
+# then ladybird-cubit-browser-smoke.app, which starts Ladybird's Hub and its
+# helpers, loads the test's pages and saves each as PNG, and shows what it
+# writes on the kernel console. It holds everything the smoke declares (a
+# child may declare only what its launcher has), and the three places it
+# delegates: the bundle (read-only), the profile and the PNG files' place
+# (read-write). Its network scope is the smoke's (8 connections: netstack
+# reserves them again for every holder on the way down, from one pool).
+(Executable_Manifest
+  identity => "com.cubit.ladybird-page-check"
+  version => "0.1.0"
+  requests => [(service "process-manager" "process-manager") (service "launch" "launch")
+    (service "logstore" "logstore") (Request.Offerable_Self "self-offer")
+    (service "filesystem" "filesystem")
+    (network Network_Action.TCP_Connect "0.0.0.0" 96 1 65535 true 8 "network")]
+  optional => ["logstore"]
+  scopes => [
+    (filesystem [File_Right.Read] "@system/ladybird")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/ladybird-profile")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/ladybird-page")]
+  may_launch => [(Launch "ladybird-cubit-browser-smoke.app") (Launch "ladybird-sandbox-check.app")])

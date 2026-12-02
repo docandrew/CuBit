@@ -108,6 +108,9 @@ for pattern in ("include/**/*.h", "arch/x86_64/bits/*.h*", "arch/generic/bits/*.
                 "src/internal/futex.h", "src/network/lookup.h", "src/process/fdop.h"):
     for f in musl.glob(pattern):
         headers += f.read_text(errors="ignore") + "\n"
+# On x86_64 (LP64), __LONG_MAX is 0x7fffffffffffffffL, so drop 32-bit-only
+# branches (#if __LONG_MAX == 0x7fffffffL ... #else) before scanning macros.
+headers = re.sub(r"#if[ \t]+__LONG_MAX[ \t]*==[ \t]*0x7fffffffL\b.*?#else\b", "", headers, flags=re.S)
 defines = {}
 for m in re.finditer(r"^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(\S.*?)[ \t]*(?:/\*.*)?$", headers, re.M):
     defines.setdefault(m.group(1), m.group(2))

@@ -11,7 +11,8 @@
 --  mapped address.
 --
 --  Proved (tests/locators): prefix matching and containment are exact over
---  the 128 bits, and mapping IPv4 in and out round-trips.
+--  the 128 bits, and mapping IPv4 in and out round-trips. Tested: the
+--  message-word form round-trips (From_Words of the two Words).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -47,6 +48,24 @@ package CuBit.Net_Address with Pure, SPARK_Mode is
       15 => Unsigned_8 (IPv4 and 16#FF#)]
    with Post => Is_Mapped (Mapped'Result) and then
                 IPv4_Of (Mapped'Result) = IPv4;
+
+   --  An address in two 64-bit message words, as it lies in memory: byte
+   --  0 is the low byte of word 0, byte 8 the low byte of word 1 (the
+   --  layout of OP_NET_SCOPE and OP_INSTALL_SCOPE).
+   subtype Word_Half is Natural range 0 .. 1;
+   function Word (A : Address; Half : Word_Half) return Unsigned_64 is
+     (Unsigned_64 (A (8 * Half)) or
+      Shift_Left (Unsigned_64 (A (8 * Half + 1)), 8) or
+      Shift_Left (Unsigned_64 (A (8 * Half + 2)), 16) or
+      Shift_Left (Unsigned_64 (A (8 * Half + 3)), 24) or
+      Shift_Left (Unsigned_64 (A (8 * Half + 4)), 32) or
+      Shift_Left (Unsigned_64 (A (8 * Half + 5)), 40) or
+      Shift_Left (Unsigned_64 (A (8 * Half + 6)), 48) or
+      Shift_Left (Unsigned_64 (A (8 * Half + 7)), 56));
+   function Byte_Of (W : Unsigned_64; I : Natural) return Unsigned_8 is
+     (Unsigned_8 (Shift_Right (W, 8 * (I mod 8)) and 16#FF#));
+   function From_Words (Low, High : Unsigned_64) return Address is
+     [for I in Byte_Index => Byte_Of ((if I < 8 then Low else High), I)];
 
    --  Byte I's bits that a prefix of Length covers, as a mask.
    function Byte_Mask

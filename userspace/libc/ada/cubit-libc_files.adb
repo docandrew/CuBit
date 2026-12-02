@@ -24,6 +24,7 @@ with CuBit.Path_Names_C;
 with CuBit.Libc_Startup;
 with CuBit.Startup_Tables;
 with CuBit.Volume_Ejection;
+with CuBit.File_Access;
 package body CuBit.Libc_Files is
 
    package K renames CuBit.Kernel_ABI;
@@ -2125,5 +2126,31 @@ package body CuBit.Libc_Files is
       end if;
       return long (VE.Outcome'Enum_Rep (Answer.Result));
    end Volume_Eject;
+
+   Scopes_Bytes : constant :=
+     CuBit.File_Access.Maximum_Entries * CuBit.File_Access.Wire_Entry_Bytes;
+   pragma Compile_Time_Error (Scopes_Bytes > Arena_Bytes, "a whole profile must fit the arena");
+
+   function List_Scopes (Target : System.Address; Count : out Natural) return long is
+      Label : Unsigned_32;
+      Value, Ignore_Spare : Unsigned_64;
+   begin
+      Count := 0;
+      Lock;
+      if not Queue_Ready then
+         Unlock;
+         return Error (ENOSYS);
+      end if;
+      Label := Request (FQ.Queue_List_Scopes, 0, 0, 0, Scopes_Bytes, Value, Ignore_Spare);
+      if Label = K.Reply_OK and then Value <= CuBit.File_Access.Maximum_Entries then
+         Count := Natural (Value);
+         Copy (Value_Of (Target), Arena, Count * CuBit.File_Access.Wire_Entry_Bytes);
+      end if;
+      Unlock;
+      if Label /= K.Reply_OK then
+         return To_Errno (Label);
+      end if;
+      return (if Value > CuBit.File_Access.Maximum_Entries then Error (EPROTO) else 0);
+   end List_Scopes;
 
 end CuBit.Libc_Files;

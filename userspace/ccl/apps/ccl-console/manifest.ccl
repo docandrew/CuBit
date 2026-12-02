@@ -39,8 +39,12 @@
     # no operation reads a value back.
     (service "secrets" "secrets")
     # (net.fetch ...): HTTPS through tls.svc, to the hosts the tls scope
-    # below names (SELF-003); the console holds no network scope itself.
+    # below names (SELF-003); the console connects nowhere itself.
     (service "tls" "tls")
+    # (net.dns.lookup ...): may ask netstack's resolver, and connects
+    # nowhere (NET-003): no network, no ports, no connections. Installed
+    # only with network approval, like the tls scope.
+    (network Network_Action.Resolve "::" 0 0 0 true 0 "resolver")
     # (power-off), (halt): power.svc, as the console's own requester badge
     # (PWR-003; startup plan only).
     (service "power-console" "power")
@@ -56,7 +60,7 @@
   # Without these the console runs; lexicon.*, system.*, wifi.*, llm.*,
   # secrets.*, net.* and machine.* say why not (machine.*, power.* and
   # graphics.* are then absent).
-  optional => ["series" "lexicon" "installer" "network-stack" "wifi" "llm" "secrets" "tls" "power" "power-sources"
+  optional => ["series" "lexicon" "installer" "network-stack" "wifi" "llm" "secrets" "tls" "resolver" "power" "power-sources"
                "graphics-observer" "debug-session"]
   scopes => [
     (config-all [File_Right.Read])

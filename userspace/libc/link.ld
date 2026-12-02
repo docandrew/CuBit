@@ -101,6 +101,7 @@ SECTIONS
     .cubit.channels (INFO) : ALIGN(4) { KEEP(*(.cubit.channels)) }
     .cubit.resources (INFO) : ALIGN(4) { KEEP(*(.cubit.resources)) }
     .cubit.devices (INFO) : ALIGN(4) { KEEP(*(.cubit.devices)) }
+    .cubit.network (INFO) : ALIGN(4) { KEEP(*(.cubit.network)) }
     .cubit.launch (INFO) : ALIGN(4) { KEEP(*(.cubit.launch)) }
     .cubit.description (INFO) : ALIGN(4) { KEEP(*(.cubit.description)) }
 

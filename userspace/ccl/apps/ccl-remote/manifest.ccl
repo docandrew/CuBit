@@ -41,7 +41,7 @@ requests => [
 (service "network-stack" "network-stack")
 # Port 8445 on this machine's addresses (a listen scope is one port):
 # one listener per interface (at most four) and its connection.
-(network Network_Action.TCP_Listen "0.0.0.0" 0 8445 8445 false 8 "network")
+(network Network_Action.TCP_Listen "0.0.0.0" 96 8445 8445 false 8 "network")
 # Builds: ccl-build.app, below.
 (service "process-manager" "process-manager") (service "launch-remote" "launch")
 # The pairing window (display => Window).

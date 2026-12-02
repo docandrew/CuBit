@@ -76,6 +76,12 @@ package body CuBit.Libc_Startup is
 
    function Entry_Count return Natural is (if Loaded then Natural (Current.Count) else 0);
 
+   procedure Loaded_Table (Item : out CuBit.Startup_Tables.Table; Present : out Boolean) is
+   begin
+      Present := Loaded;
+      Item := (if Loaded then Current else ST.Empty_Table);
+   end Loaded_Table;
+
    function Handle_At
      (I : Positive; Kind : CuBit.Startup_Tables.Capability_Kind) return Unsigned_64 is
      (if I <= Entry_Count
@@ -190,6 +196,12 @@ package body CuBit.Libc_Startup is
       end loop;
       return CuBit.Handles.C_ABI.No_C_Endpoint;
    end Startup_Endpoint;
+
+   function Startup_Self_Process return CuBit.Handles.C_ABI.C_Process is
+      H : constant Unsigned_64 := Granted ("self-process", ST.Process);
+   begin
+      return (if H = 0 then CuBit.Handles.C_ABI.No_C_Process else (Opaque => H));
+   end Startup_Self_Process;
 
    --  sysexits.h's EX_CONFIG, as CuBit.Startup_Check.Startup_Refused.
    Startup_Refused : constant := 78;

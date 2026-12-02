@@ -255,7 +255,14 @@ package CuBit.UI is
       (c : Canvas; x, y : Natural; ch : Character; fg, bg : Color);
    procedure Draw_Text
       (c : Canvas; x, y : Natural; text : String; fg, bg : Color);
+   --  Text is UTF-8: the faces draw Latin-1 and Windows-1252's
+   --  punctuation; anything else folds to a stand-in, '?' at worst
+   --  (Client_Text_Encoding). Positions and counts are in bytes of text.
    function UI_Text_Width (text : String) return Natural;
+   --  Where the caret after text's first count bytes is, from text's start;
+   --  and the byte count before the caret boundary nearest x.
+   function UI_Text_Caret_X (text : String; count : Natural) return Natural;
+   function UI_Text_Position_At (text : String; x : Natural) return Natural;
    function UI_Text_Height return Natural;
    procedure Draw_UI_Text
       (c : Canvas; x, y : Natural; text : String; fg, bg : Color);

@@ -114,19 +114,27 @@ package CuBit.Launch_Grants with Pure, SPARK_Mode is
                 and then Name_Last <= Item'Last
                 and then Position = Name_Last + 1;
 
-   --  OP_LAUNCH's fourth word: the low half reserved (zero); in the high
-   --  half, the length of the grants region (after the name and the launch
-   --  block in the lent grant) in bits 32 .. 47, and the length of the connector
+   --  OP_LAUNCH's fourth word: the length of the program's typed parameter
+   --  value (its canonical source, docs/ccl-launch-parameters.md) in bits
+   --  0 .. 15, after the ring table in the lent grant; bits 16 .. 31
+   --  reserved (zero); the length of the grants region (after the name and
+   --  the launch block) in bits 32 .. 47, and the length of the connector
    --  ring table after it (CuBit.Outlet_Rings) in bits 48 .. 63. Zero grant
-   --  bytes: no delegation; zero ring bytes: no launcher-owned rings.
+   --  bytes: no delegation; zero ring bytes: no launcher-owned rings; zero
+   --  parameter bytes: no value (a program that declares parameters is then
+   --  refused).
    pragma Compile_Time_Error (Maximum_Bytes > 16#FFFF#, "grants length exceeds 16 bits");
    function Request_Word
-     (Grant_Bytes : Byte_Count; Ring_Bytes : Natural := 0) return Unsigned_64 is
-     (Shift_Left (Unsigned_64 (Grant_Bytes), 32) or Shift_Left (Unsigned_64 (Ring_Bytes), 48))
-   with Pre => Ring_Bytes <= 16#FFFF#;
-   --  The reserved low half is zero (a request with any bit set is refused).
+     (Grant_Bytes : Byte_Count; Ring_Bytes : Natural := 0; Parameter_Bytes : Natural := 0)
+      return Unsigned_64 is
+     (Shift_Left (Unsigned_64 (Grant_Bytes), 32) or Shift_Left (Unsigned_64 (Ring_Bytes), 48)
+      or Unsigned_64 (Parameter_Bytes))
+   with Pre => Ring_Bytes <= 16#FFFF# and then Parameter_Bytes <= 16#FFFF#;
+   --  The reserved bits are zero (a request with any set is refused).
    function Request_Reserved_Clear (Word : Unsigned_64) return Boolean is
-     ((Word and 16#FFFF_FFFF#) = 0);
+     ((Word and 16#FFFF_0000#) = 0);
+   function Request_Parameter_Bytes (Word : Unsigned_64) return Unsigned_64 is
+     (Word and 16#FFFF#);
    function Request_Grant_Bytes (Word : Unsigned_64) return Unsigned_64 is
      (Shift_Right (Word, 32) and 16#FFFF#);
    function Request_Ring_Bytes (Word : Unsigned_64) return Unsigned_64 is

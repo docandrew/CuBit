@@ -26,8 +26,12 @@ package Source_Notices is
    --  Process started: its package identity (from its image) and its
    --  program's file name. Nothing is noted when both are empty.
    procedure Started (Process : CuBit.Process_IDs.Process_ID; Identity, Name : String);
-   --  Process exited (or a launch was withdrawn).
-   procedure Exited (Process : CuBit.Process_IDs.Process_ID);
+   --  Process exited (or a launch was withdrawn), and how: logstore tells
+   --  of an abnormal ending with the process's last records.
+   procedure Exited
+     (Process : CuBit.Process_IDs.Process_ID;
+      Ended : CuBit.Log_Sources.Ending := (others => <>))
+   with Pre => CuBit.Log_Sources.Consistent (Ended);
    --  Call from the launcher's loop; cheap when nothing is pending.
    procedure Pump;
    --  Notices wait for logstore or for room: the caller should wake within

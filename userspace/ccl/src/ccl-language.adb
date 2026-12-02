@@ -282,9 +282,94 @@ is
          Ok := True;
       end Read_Integer_Value;
 
+      --  A string literal's text (after its opening quote, escapes
+      --  resolved) appended to the tree's literal text: First .. Last.
+      procedure Read_String_Text (First, Last : out Natural) is
+         Start  : constant Natural := Tree.Text_Bytes_Used;
+         Closed : Boolean := False;
+         Item   : Character;
+
+         procedure Append (Value : Character) is
+         begin
+            if Tree.Text_Bytes_Used >= Tree.Text_Room then
+               Diagnostic := Text_Storage_Full;
+            else
+               Tree.Text_Bytes_Used := Tree.Text_Bytes_Used + 1;
+               Tree.Text_Data (Tree.Text_Bytes_Used) := Value;
+            end if;
+         end Append;
+      begin
+         First := Start + 1;
+         while Cursor < Source'Length and then
+           Diagnostic = No_Diagnostic
+         loop
+            Item := Source (Source'First + Cursor);
+            if Item = '"' then
+               Cursor := Cursor + 1;
+               Closed := True;
+               exit;
+            elsif Item = '\' then
+               Cursor := Cursor + 1;
+               if Cursor >= Source'Length then
+                  Diagnostic := Unterminated_String;
+               else
+                  Item := Source (Source'First + Cursor);
+                  case Item is
+                     when '"' | '\' => Append (Item);
+                     when 'n' => Append (ASCII.LF);
+                     when 'r' => Append (ASCII.CR);
+                     when 't' => Append (ASCII.HT);
+                     when others => Diagnostic := Invalid_String_Escape;
+                  end case;
+                  Cursor := Cursor + 1;
+               end if;
+            elsif Item = ASCII.LF or else Item = ASCII.CR then
+               Diagnostic := Unterminated_String;
+            else
+               Append (Item);
+               Cursor := Cursor + 1;
+            end if;
+         end loop;
+         Last := Tree.Text_Bytes_Used;
+
+         if Diagnostic = No_Diagnostic and then not Closed then
+            Diagnostic := Unterminated_String;
+         end if;
+      end Read_String_Text;
+
+      --  Text among the tree's literal text, First .. Last: where it already
+      --  is (a String default's own literal, from its declaration), else
+      --  appended.
+      procedure Place_Text (Text : String; First, Last : out Natural) is
+      begin
+         First := 1;
+         Last := 0;
+         if Text'Length = 0 then
+            return;
+         end if;
+         for At_Byte in 1 .. Tree.Text_Bytes_Used loop
+            exit when Tree.Text_Bytes_Used - At_Byte + 1 < Text'Length;
+            if Tree.Text_Data (At_Byte .. At_Byte + Text'Length - 1) = Text then
+               First := At_Byte;
+               Last := At_Byte + Text'Length - 1;
+               return;
+            end if;
+         end loop;
+         if Tree.Text_Room - Tree.Text_Bytes_Used < Text'Length then
+            Diagnostic := Text_Storage_Full;
+            return;
+         end if;
+         First := Tree.Text_Bytes_Used + 1;
+         Last := Tree.Text_Bytes_Used + Text'Length;
+         Tree.Text_Data (First .. Last) := Text;
+         Tree.Text_Bytes_Used := Last;
+      end Place_Text;
+
       --  A record field's default: an integer, true or false, a qualified
-      --  nullary alternative (Color.Red), or [] for an empty list. Define
-      --  checks that it is a constant of the field's type.
+      --  nullary alternative (Color.Red), [] for an empty list, or a string
+      --  literal ("text", valid UTF-8 within the default text bound, held by
+      --  the registry). Define checks that it is a constant of the field's
+      --  type.
       procedure Read_Default (Payload : Static_Type; Default : out CCL.Types.Field_Default) is
          Value : Integer_64;
          Item : Name;
@@ -293,7 +378,23 @@ is
          Choice : CCL.Types.Component_Count;
       begin
          Default := CCL.Types.No_Field_Default;
-         if Source (Source'First + Cursor) = '[' then
+         if Source (Source'First + Cursor) = '"' then
+            Cursor := Cursor + 1;
+            declare
+               First, Last : Natural;
+               Held : CCL.Types.Default_Result;
+            begin
+               Read_String_Text (First, Last);
+               if Diagnostic = No_Diagnostic then
+                  CCL.Types.Hold_Default_Text (Tree.Types, Tree.Text_Data (First .. Last), Default, Held);
+                  if CCL.Types."=" (Held, CCL.Types.Default_Registry_Full) then
+                     Diagnostic := Type_Registry_Full;
+                  elsif CCL.Types."/=" (Held, CCL.Types.Default_Set) then
+                     Diagnostic := Invalid_Field_Default;
+                  end if;
+               end if;
+            end;
+         elsif Source (Source'First + Cursor) = '[' then
             Cursor := Cursor + 1;
             Expect (']', Ok);
             if Ok then
@@ -355,59 +456,15 @@ is
       end Parse_Integer;
 
       procedure Parse_String (Index : out Node_Reference) is
-         Start  : constant Natural := Tree.Text_Bytes_Used;
-         Closed : Boolean := False;
-         Item   : Character;
-
-         procedure Append (Value : Character) is
-         begin
-            if Tree.Text_Bytes_Used >= Tree.Text_Room then
-               Diagnostic := Text_Storage_Full;
-            else
-               Tree.Text_Bytes_Used := Tree.Text_Bytes_Used + 1;
-               Tree.Text_Data (Tree.Text_Bytes_Used) := Value;
-            end if;
-         end Append;
+         First, Last : Natural;
       begin
          Index := NO_NODE;
-         while Cursor < Source'Length and then
-           Diagnostic = No_Diagnostic
-         loop
-            Item := Source (Source'First + Cursor);
-            if Item = '"' then
-               Cursor := Cursor + 1;
-               Closed := True;
-               exit;
-            elsif Item = '\' then
-               Cursor := Cursor + 1;
-               if Cursor >= Source'Length then
-                  Diagnostic := Unterminated_String;
-               else
-                  Item := Source (Source'First + Cursor);
-                  case Item is
-                     when '"' | '\' => Append (Item);
-                     when 'n' => Append (ASCII.LF);
-                     when 'r' => Append (ASCII.CR);
-                     when 't' => Append (ASCII.HT);
-                     when others => Diagnostic := Invalid_String_Escape;
-                  end case;
-                  Cursor := Cursor + 1;
-               end if;
-            elsif Item = ASCII.LF or else Item = ASCII.CR then
-               Diagnostic := Unterminated_String;
-            else
-               Append (Item);
-               Cursor := Cursor + 1;
-            end if;
-         end loop;
-
-         if Diagnostic = No_Diagnostic and then not Closed then
-            Diagnostic := Unterminated_String;
-         elsif Diagnostic = No_Diagnostic then
+         Read_String_Text (First, Last);
+         if Diagnostic = No_Diagnostic then
             Add_Node
               ((Kind => String_Literal,
-                Text_First => Start + 1,
-                Text_Last => Tree.Text_Bytes_Used,
+                Text_First => First,
+                Text_Last => Last,
                 others => <>),
                Index);
          end if;
@@ -1143,6 +1200,18 @@ is
                            when CCL.Types.Empty_List_Default =>
                               Add_Node ((Kind => List_Construct, Element_Count => 0,
                                          Declared_Kind => Shape.Parts (P).Payload, others => <>), Components (P));
+                           when CCL.Types.String_Default =>
+                              declare
+                                 First, Last : Natural;
+                              begin
+                                 Place_Text (CCL.Types.Default_Text
+                                               (Tree.Types, CCL.Types.Default_Of (Tree.Types, Record_Type, P)),
+                                             First, Last);
+                                 if Diagnostic = No_Diagnostic then
+                                    Add_Node ((Kind => String_Literal, Text_First => First, Text_Last => Last,
+                                               others => <>), Components (P));
+                                 end if;
+                              end;
                         end case;
                         if Diagnostic /= No_Diagnostic then return; end if;
                      end if;
@@ -2623,7 +2692,8 @@ is
       Tree := (Last_Node => Tree.Last_Node, Text_Room => Tree.Text_Room, others => <>);
       Tree.Types := CCL.Catalog.Visible_Types (Visible_Interfaces);
       Visible_Types := CCL.Types.Last (Tree.Types);
-      --  Its literals' text fits the tree's text room when the source does.
+      --  Its literals' text fits the tree's text room when the source does
+      --  (filled-in defaults of imported types aside: Analysis_Of grows it).
       if Source'Length > Tree.Text_Room then
          Result.Diagnostic := Source_Too_Long;
          Result.Diagnostic_Position := To_Diagnostic_Position (Tree.Text_Room);
@@ -2700,15 +2770,24 @@ is
       end if;
    end Analyze;
 
-   --  Source analysed with a node room of Last + 1 (Last a parameter, so
-   --  it may constrain the storage); Grow says the room filled up on a
-   --  failure, which a larger one may not have.
+   --  Source analysed with a node room of Last + 1 and a source and text
+   --  room of Room (parameters, so they may constrain the storage); a
+   --  failure with a room full may be that room's, which a larger one may
+   --  not have. The text room starts at the source's length (each literal's
+   --  text is no longer than its spelling) and grows when a filled-in
+   --  default appends text the source does not spell (an imported type's
+   --  String default).
    function Room_For (Source : String) return CCL.Language.Source_Room is
      (if Source'Length = 0 then 1 elsif Source'Length > SOURCE_CEILING then SOURCE_CEILING
       else Source'Length);
-   function Outgrew (Attempt : Sized_Analysis) return Boolean is
+   function Outgrew_Nodes (Attempt : Sized_Analysis) return Boolean is
      (Attempt.Status /= Analysis_Succeeded and then Attempt.Tree.Length > Attempt.Last_Node
       and then Attempt.Last_Node < NODE_CEILING - 1);
+   function Outgrew_Text (Attempt : Sized_Analysis) return Boolean is
+     (Attempt.Status /= Analysis_Succeeded and then Attempt.Diagnostic = Text_Storage_Full
+      and then Attempt.Source_Room < SOURCE_CEILING);
+   function Grown_Text_Room (Room : CCL.Language.Source_Room) return CCL.Language.Source_Room is
+     (if Room >= SOURCE_CEILING / 2 then SOURCE_CEILING else 2 * Room);
 
    --  A convenience over Analyze (whose recursion over the source need not
    --  terminate): not itself proved; With_Analysis is the proved route.
@@ -2716,52 +2795,67 @@ is
      (Source : String; Visible_Interfaces : CCL.Catalog.Interface_Catalog) return Sized_Analysis
      with SPARK_Mode => Off
    is
-      function Attempt_With (Last : Node_Index) return Sized_Analysis
-        with Post => Attempt_With'Result.Last_Node = Last;
-      function Attempt_With (Last : Node_Index) return Sized_Analysis is
-         Attempt : Sized_Analysis (Source_Room => Room_For (Source), Last_Node => Last);
+      function Attempt_With (Room : CCL.Language.Source_Room; Last : Node_Index) return Sized_Analysis
+        with Post => Attempt_With'Result.Last_Node = Last and then Attempt_With'Result.Source_Room = Room;
+      function Attempt_With (Room : CCL.Language.Source_Room; Last : Node_Index) return Sized_Analysis is
+         Attempt : Sized_Analysis (Source_Room => Room, Last_Node => Last);
       begin
          Analyze (Source, Visible_Interfaces, Attempt);
          return Attempt;
       end Attempt_With;
       Last : Node_Index := DEFAULT_NODE_ROOM - 1;
+      Room : CCL.Language.Source_Room := Room_For (Source);
    begin
       loop
-         pragma Loop_Variant (Increases => Last);
+         pragma Loop_Variant (Increases => Last, Increases => Room);
          declare
-            Attempt : constant Sized_Analysis := Attempt_With (Last);
+            Attempt : constant Sized_Analysis := Attempt_With (Room, Last);
          begin
             --  A failure with its node room full may be that room's (the
             --  parser can report AST_Full as the error it leads to): grow.
-            if not Outgrew (Attempt) then
+            if Outgrew_Nodes (Attempt) then
+               Last := Grown_Node_Room (Last);
+            elsif Outgrew_Text (Attempt) then
+               Room := Grown_Text_Room (Room);
+            else
                return Attempt;
             end if;
          end;
-         Last := Grown_Node_Room (Last);
       end loop;
    end Analysis_Of;
 
    procedure With_Analysis (Source : String; Visible_Interfaces : CCL.Catalog.Interface_Catalog) is
-      --  One attempt with a node room of Last + 1, handed on unless it outgrew it.
-      procedure Attempt_With (Last : Node_Index; Grow : out Boolean)
-        with Post => (if Grow then Last < NODE_CEILING - 1);
-      procedure Attempt_With (Last : Node_Index; Grow : out Boolean) is
-         Attempt : Sized_Analysis (Source_Room => Room_For (Source), Last_Node => Last);
+      --  One attempt with a node room of Last + 1 and a text room of Room,
+      --  handed on unless it outgrew one.
+      procedure Attempt_With
+        (Room : CCL.Language.Source_Room; Last : Node_Index; Grow_Nodes, Grow_Text : out Boolean)
+        with Post => (if Grow_Nodes then Last < NODE_CEILING - 1) and then
+                     (if Grow_Text then Room < SOURCE_CEILING) and then not (Grow_Nodes and Grow_Text);
+      procedure Attempt_With
+        (Room : CCL.Language.Source_Room; Last : Node_Index; Grow_Nodes, Grow_Text : out Boolean)
+      is
+         Attempt : Sized_Analysis (Source_Room => Room, Last_Node => Last);
       begin
          Analyze (Source, Visible_Interfaces, Attempt);
-         Grow := Outgrew (Attempt);
-         if not Grow then
+         Grow_Nodes := Outgrew_Nodes (Attempt);
+         Grow_Text := not Grow_Nodes and then Outgrew_Text (Attempt);
+         if not Grow_Nodes and then not Grow_Text then
             Use_Analysis (Attempt);
          end if;
       end Attempt_With;
       Last : Node_Index := DEFAULT_NODE_ROOM - 1;
-      Grow : Boolean;
+      Room : CCL.Language.Source_Room := Room_For (Source);
+      Grow_Nodes, Grow_Text : Boolean;
    begin
       loop
-         pragma Loop_Variant (Increases => Last);
-         Attempt_With (Last, Grow);
-         exit when not Grow;
-         Last := Grown_Node_Room (Last);
+         pragma Loop_Variant (Increases => Last, Increases => Room);
+         Attempt_With (Room, Last, Grow_Nodes, Grow_Text);
+         exit when not Grow_Nodes and then not Grow_Text;
+         if Grow_Nodes then
+            Last := Grown_Node_Room (Last);
+         else
+            Room := Grown_Text_Room (Room);
+         end if;
       end loop;
    end With_Analysis;
 

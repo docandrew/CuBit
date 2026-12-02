@@ -1,0 +1,16 @@
+# Display timing publication (WEB-006, LAT-002): run-desktop's session
+# (init-desktop-session.ccl) and display-timing-check.app, which asks for
+# Desktop's display timing page by its manifest (Request.Publication
+# "display-timing"): Desktop offers it to procmgr, procmgr derives a
+# read-only grant of it for the check.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "config-storage.svc" (role config-storage))
+  (start "tls.svc" (network approve-declared))
+  (start "display.svc")
+  (start "lexicon.svc")
+  (start "metrics.svc")
+  (start "desktop.svc")
+  (start "display-timing-check.app")
+)

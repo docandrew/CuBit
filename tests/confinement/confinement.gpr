@@ -1,0 +1,16 @@
+--  Hosted tests and proofs for <cubit/confinement.h>'s view
+--  (CuBit.Libc_Confinement_Views; run.sh).
+project Confinement is
+   for Source_Dirs use (".", "../../userspace/runtime/gnat", "../../userspace/libc/ada");
+   for Source_Files use ("cubit.ads", "cubit-startup_tables.ads", "cubit-startup_tables.adb",
+                         "cubit-file_access.ads", "cubit-file_access.adb",
+                         "cubit-libc_confinement_views.ads", "cubit-libc_confinement_views.adb",
+                         "main.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-O1", "-gnata", "-gnato", "-gnatwa", "-I-");
+   end Compiler;
+end Confinement;

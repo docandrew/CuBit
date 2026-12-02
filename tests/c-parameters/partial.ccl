@@ -1,0 +1,12 @@
+# Typed parameters with one default missing (tests/c-parameters): data_file
+# has none, so a launch without a value is still refused (Parameters_Missing).
+(type Check_Mode (enum Quick Thorough))
+(type Param_Partial (record
+  (mode Check_Mode Check_Mode.Thorough)
+  (data_file String)))
+(Executable_Manifest
+  identity => "com.cubit.param-partial"
+  version => "0.1.0"
+  optional => ["logstore"]
+  requests => [(service "logstore" "logstore")]
+  parameters => (Parameter_Signature.Declared "Param_Partial"))

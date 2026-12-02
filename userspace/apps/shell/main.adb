@@ -90,7 +90,6 @@ procedure main is
    REPLY_ERR  : constant Unsigned_32 := 16#F001#;
 
    --  Network IPC labels
-   OP_NET_RESOLVE    : constant Unsigned_32 := 16#0410#;
 
    --  GPU mode renders into owned RAM granted read-only to display.svc.
    --  Linear framebuffer mode still draws directly into the device mapping.
@@ -757,7 +756,6 @@ procedure main is
       putStr ("  logs             - show recent log entries" & LF);
       putStr ("  ls [path]        - list directory contents" & LF);
       putStr ("  mem              - show memory usage" & LF);
-      putStr ("  nslookup <host>  - DNS lookup" & LF);
       putStr ("  ping <ip>        - send ICMP echo requests" & LF);
       putStr ("  volumes          - show storage volumes" & LF);
       putStr ("  ps               - list running processes" & LF);
@@ -3099,53 +3097,6 @@ procedure main is
    end cmdPing;
 
    ---------------------------------------------------------------------------
-   --  cmdNslookup - DNS lookup
-   ---------------------------------------------------------------------------
-   procedure cmdNslookup (hostname : String) is
-      msg : Message;
-      tag : MessageTag;
-      nameLen : constant Natural := hostname'Length;
-   begin
-      if not netstackReady then
-         putStr ("error: netstack not available" & LF);
-         return;
-      end if;
-
-      if nameLen = 0 or nameLen > 32 then
-         putStr ("hostname too long (max 32)" & LF);
-         return;
-      end if;
-
-      msg := NULL_MESSAGE;
-      msg.tag := (label  => OP_NET_RESOLVE,
-                  length => Unsigned_8 (nameLen),
-                  protocol  => 0, ipc => <>, reserved => 0);
-
-      --  Pack hostname bytes into message words
-      declare
-         raw : array (0 .. 31) of Unsigned_8 with
-            Import, Address => msg.words'Address;
-      begin
-         for i in 0 .. 31 loop
-            raw (i) := 0;
-         end loop;
-         for i in 0 .. nameLen - 1 loop
-            raw (i) := Character'Pos (hostname (hostname'First + i));
-         end loop;
-      end;
-
-      tag := capCall (Network_Service, msg, CuBit.Messages.Wait_Forever);
-
-      if tag.label = REPLY_OK then
-         putStr ("Address: ");
-         putIP (msg.words (0));
-         putChar (LF);
-      else
-         putStr ("lookup failed" & LF);
-      end if;
-   end cmdNslookup;
-
-   ---------------------------------------------------------------------------
    --  cmdStreams - query a process for its active streams
    ---------------------------------------------------------------------------
    procedure cmdStreams (args : String) is
@@ -3291,10 +3242,6 @@ procedure main is
          cmdPing (line (6 .. lineLen));
       elsif strEqual (line, "ping") then
          putStr ("usage: ping <ip>" & LF);
-      elsif startsWith (line, "nslookup ") and lineLen > 9 then
-         cmdNslookup (line (10 .. lineLen));
-      elsif strEqual (line, "nslookup") then
-         putStr ("usage: nslookup <hostname>" & LF);
       elsif startsWith (line, "streams ") and lineLen > 8 then
          cmdStreams (line (9 .. lineLen));
       elsif strEqual (line, "streams") then

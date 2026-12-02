@@ -16,6 +16,7 @@ with CuBit.Kernel_Calls;
 with Owned_Memory_ABI;
 with CuBit.System_Facts;
 with CuBit.Process_IDs;
+with CuBit.Libc_Process;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
 with CuBit.Libc_Time; use CuBit.Libc_Time;
 with CuBit.Libc_Select;
@@ -125,28 +126,42 @@ package body CuBit.Libc_System_Calls is
    function Fd_Accept (Fd : int; Address, Length : System.Address; Flags : int)
      return long
    with Import, Convention => C, External_Name => "__cubit_fd_accept";
-   function Fd_Socket_Tcp (Flags : int) return long
-   with Import, Convention => C, External_Name => "__cubit_fd_socket_tcp";
-   function Fd_Tcp (Fd : int; Nonblocking : System.Address) return System.Address
-   with Import, Convention => C, External_Name => "__cubit_fd_tcp";
+   function Fd_Socket (Kind, Family, Flags : int) return long
+   with Import, Convention => C, External_Name => "__cubit_fd_socket";
+   function Fd_Net_Socket (Fd : int; Nonblocking : System.Address) return System.Address
+   with Import, Convention => C, External_Name => "__cubit_fd_net_socket";
    function Fd_Is_Socket (Fd : int) return int
    with Import, Convention => C, External_Name => "__cubit_fd_is_socket";
-   function Tcp_Connect (Socket, Address : System.Address;
+   function Socket_Connect (Socket, Address : System.Address;
                          Length : Interfaces.C.unsigned; Nonblocking : int) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_connect";
-   function Tcp_So_Error (Socket : System.Address) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_so_error";
-   function Tcp_Peer (Socket, Address, Length : System.Address) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_peer";
-   function Tcp_Local (Socket, Address, Length : System.Address) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_local";
-   function Tcp_Bind (Socket, Address : System.Address;
+   with Import, Convention => C, External_Name => "__cubit_socket_connect";
+   function Socket_So_Error (Socket : System.Address) return long
+   with Import, Convention => C, External_Name => "__cubit_socket_so_error";
+   function Socket_Peer (Socket, Address, Length : System.Address) return long
+   with Import, Convention => C, External_Name => "__cubit_socket_peer";
+   function Socket_Local (Socket, Address, Length : System.Address) return long
+   with Import, Convention => C, External_Name => "__cubit_socket_local";
+   function Socket_Bind (Socket, Address : System.Address;
                       Length : Interfaces.C.unsigned) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_bind";
-   function Tcp_Listen (Socket : System.Address; Backlog : int) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_listen";
-   function Tcp_Shutdown (Socket : System.Address; How : int) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_shutdown";
+   with Import, Convention => C, External_Name => "__cubit_socket_bind";
+   function Socket_Listen (Socket : System.Address; Backlog : int) return long
+   with Import, Convention => C, External_Name => "__cubit_socket_listen";
+   function Socket_Shutdown (Socket : System.Address; How : int) return long
+   with Import, Convention => C, External_Name => "__cubit_socket_shutdown";
+   function Socket_Send_Messages
+     (Socket, Messages : System.Address; Count : Interfaces.C.unsigned; Flags : int;
+      Nonblocking : int) return long
+   with Import, Convention => C, External_Name => "__cubit_socket_sendmmsg";
+   function Socket_Receive_Messages
+     (Socket, Messages : System.Address; Count : Interfaces.C.unsigned; Flags : int;
+      Nonblocking : int) return long
+   with Import, Convention => C, External_Name => "__cubit_socket_recvmmsg";
+   function Socket_Kind_Of (Socket : System.Address) return int
+   with Import, Convention => C, External_Name => "__cubit_socket_kind";
+   procedure Socket_Report_Drops (Socket : System.Address; On : int)
+   with Import, Convention => C, External_Name => "__cubit_socket_report_drops";
+   function Socket_Reports_Drops (Socket : System.Address) return int
+   with Import, Convention => C, External_Name => "__cubit_socket_reports_drops";
 
    --  file.c's struct cubit_inspection: Valid and Mode, then 56 bytes.
    type Inspection is record
@@ -904,8 +919,59 @@ package body CuBit.Libc_System_Calls is
      (int ((if Has (Type_Bits, SOCK_NONBLOCK) then O_NONBLOCK else 0)
            + (if Has (Type_Bits, SOCK_CLOEXEC) then O_CLOEXEC else 0)));
 
-   function Tcp_Of (Fd : long) return System.Address is
-     (Fd_Tcp (Low (Fd), System.Null_Address));
+   function Socket_Of (Fd : long) return System.Address is
+     (Fd_Net_Socket (Low (Fd), System.Null_Address));
+
+   --  The datagram socket Fd is (and whether it is nonblocking), or null.
+   function Datagram_Of (Fd : long; Nonblocking : access int) return System.Address;
+   function Datagram_Of (Fd : long; Nonblocking : access int) return System.Address is
+      Socket : constant System.Address := Fd_Net_Socket (Low (Fd), Nonblocking.all'Address);
+   begin
+      return (if Socket /= System.Null_Address and then Socket_Kind_Of (Socket) = int (SOCK_DGRAM)
+              then Socket else System.Null_Address);
+   end Datagram_Of;
+
+   --  struct msghdr and mmsghdr as the libc's socket calls take them.
+   type Message_Header is record
+      Name           : Unsigned_64 := 0;
+      Name_Length    : Interfaces.C.unsigned := 0;
+      Pad_1          : Interfaces.C.unsigned := 0;
+      Vectors        : Unsigned_64 := 0;
+      Vector_Count   : Unsigned_64 := 0;
+      Control        : Unsigned_64 := 0;
+      Control_Length : Unsigned_64 := 0;
+      Flags          : int := 0;
+      Pad_2          : int := 0;
+   end record with Convention => C;
+   type Multiple_Header is record
+      Header : Message_Header;
+      Length : Interfaces.C.unsigned := 0;
+      Pad    : Interfaces.C.unsigned := 0;
+   end record with Convention => C;
+
+   --  send, sendto, sendmsg: one datagram through the batch call.
+   function Send_One (Socket : System.Address; H : Message_Header; Flags, Nonblocking : int)
+     return long;
+   function Send_One (Socket : System.Address; H : Message_Header; Flags, Nonblocking : int)
+     return long is
+      M : aliased Multiple_Header := (Header => H, others => <>);
+      R : constant long := Socket_Send_Messages (Socket, M'Address, 1, Flags, Nonblocking);
+   begin
+      return (if R = 1 then long (M.Length) else R);
+   end Send_One;
+
+   --  recv, recvfrom, recvmsg: one datagram; Into gets back its name
+   --  length, control length and flags.
+   function Receive_One (Socket : System.Address; Into : access Message_Header; Flags, Nonblocking : int)
+     return long;
+   function Receive_One (Socket : System.Address; Into : access Message_Header; Flags, Nonblocking : int)
+     return long is
+      M : aliased Multiple_Header := (Header => Into.all, others => <>);
+      R : constant long := Socket_Receive_Messages (Socket, M'Address, 1, Flags, Nonblocking);
+   begin
+      Into.all := M.Header;
+      return (if R = 1 then long (M.Length) else R);
+   end Receive_One;
 
    function Socket_Error (Fd : long; Socket_Code, Other_Code : int) return long is
      (if Fd_Is_Socket (Low (Fd)) /= 0 then Error (Socket_Code) else Error (Other_Code));
@@ -915,7 +981,7 @@ package body CuBit.Libc_System_Calls is
    function Get_Socket_Option (Fd, Level, Name : long;
                                Value, Length : System.Address) return long
    is
-      Socket : constant System.Address := Tcp_Of (Fd);
+      Socket : constant System.Address := Socket_Of (Fd);
       Size : Interfaces.C.unsigned with Import, Address => Length;
       Option : int := 0;
       Socket_Receive_Buffer : constant int := 32_768;
@@ -927,9 +993,12 @@ package body CuBit.Libc_System_Calls is
       end if;
       if Level = SOL_SOCKET and then Name = SO_ERROR then
          Option := (if Socket /= System.Null_Address
-                    then Low (Tcp_So_Error (Socket)) else 0);
+                    then Low (Socket_So_Error (Socket)) else 0);
       elsif Level = SOL_SOCKET and then Name = SO_TYPE then
-         Option := int (SOCK_STREAM);
+         Option := (if Socket /= System.Null_Address then Socket_Kind_Of (Socket)
+                    else int (SOCK_STREAM));
+      elsif Level = SOL_SOCKET and then Name = SO_RXQ_OVFL then
+         Option := (if Socket /= System.Null_Address then Socket_Reports_Drops (Socket) else 0);
       elsif Level = SOL_SOCKET and then Name in SO_RCVBUF | SO_SNDBUF then
          Option := Socket_Receive_Buffer;
       elsif not (Level = IPPROTO_TCP and then Name = TCP_NODELAY)
@@ -949,13 +1018,13 @@ package body CuBit.Libc_System_Calls is
 
    function Get_Socket_Name (Fd : long; Address, Length : System.Address) return long;
    function Get_Socket_Name (Fd : long; Address, Length : System.Address) return long is
-      Socket : constant System.Address := Tcp_Of (Fd);
+      Socket : constant System.Address := Socket_Of (Fd);
       --  struct sockaddr_in: family, port, address, zero padding.
       Sockaddr_In_Bytes : constant := 16;
       Size : Interfaces.C.unsigned with Import, Address => Length;
    begin
       if Socket /= System.Null_Address then
-         return Tcp_Local (Socket, Address, Length);
+         return Socket_Local (Socket, Address, Length);
       elsif Fd_Is_Socket (Low (Fd)) = 0 then
          return Error (ENOTSOCK);
       end if;
@@ -982,24 +1051,110 @@ package body CuBit.Libc_System_Calls is
       R : long;
    begin
       case N is
-         when SYS_write | SYS_sendto =>
-            if N = SYS_sendto and then E /= 0 then
-               return Error (EOPNOTSUPP);          --  connected pairs only
-            end if;
+         when SYS_write =>
             declare
                V : aliased constant Io_Vector := (Bits (B), Bits (C));
             begin
+               return Fd_Writev (Low (A), V'Address, 1);
+            end;
+         when SYS_sendto =>
+            declare
+               Nonblocking : aliased int := 0;
+               Socket : constant System.Address := Datagram_Of (A, Nonblocking'Access);
+               V : aliased constant Io_Vector := (Bits (B), Bits (C));
+            begin
+               if Socket /= System.Null_Address then
+                  return Send_One
+                    (Socket, (Name => Bits (E), Name_Length => Interfaces.C.unsigned'Mod (F),
+                              Vectors => Unsigned_64 (To_Integer (V'Address)), Vector_Count => 1, others => <>),
+                     Low (D), Nonblocking);
+               elsif E /= 0 then
+                  return Error (EISCONN);       --  a stream socket has its peer
+               end if;
                return Fd_Writev (Low (A), V'Address, 1);
             end;
          when SYS_writev =>
             return Fd_Writev (Low (A), Address_Of (B), Low (C));
          when SYS_read =>
             return Fd_Read (Low (A), Address_Of (B), size_t'Mod (C));
-         when SYS_recvfrom =>                      --  connected pairs only
-            if E /= 0 then
-               return Error (EOPNOTSUPP);
-            end if;
-            return Fd_Read (Low (A), Address_Of (B), size_t'Mod (C));
+         when SYS_recvfrom =>
+            declare
+               Nonblocking : aliased int := 0;
+               Socket : constant System.Address := Datagram_Of (A, Nonblocking'Access);
+               V : aliased constant Io_Vector := (Bits (B), Bits (C));
+               H : aliased Message_Header :=
+                 (Vectors => Unsigned_64 (To_Integer (V'Address)), Vector_Count => 1, others => <>);
+               R : long;
+            begin
+               if Socket = System.Null_Address then
+                  if E /= 0 then
+                     return Error (EOPNOTSUPP);  --  connected pairs only
+                  end if;
+                  return Fd_Read (Low (A), Address_Of (B), size_t'Mod (C));
+               elsif E /= 0 and then F /= 0 then
+                  declare
+                     Name_Length : Interfaces.C.unsigned with Import, Address => Address_Of (F);
+                  begin
+                     H.Name := Bits (E);
+                     H.Name_Length := Name_Length;
+                     R := Receive_One (Socket, H'Access, Low (D), Nonblocking);
+                     if R >= 0 then
+                        Name_Length := H.Name_Length;
+                     end if;
+                     return R;
+                  end;
+               end if;
+               return Receive_One (Socket, H'Access, Low (D), Nonblocking);
+            end;
+         when SYS_sendmsg | SYS_recvmsg =>
+            declare
+               Nonblocking : aliased int := 0;
+               Socket : constant System.Address := Datagram_Of (A, Nonblocking'Access);
+               H : Message_Header with Import, Address => Address_Of (B);
+            begin
+               if Socket = System.Null_Address then
+                  --  A stream (TCP or a pair): the vectors, no name or control.
+                  if H.Vector_Count > IOV_MAX then
+                     return Error (EMSGSIZE);
+                  end if;
+                  if N = SYS_sendmsg then
+                     return Fd_Writev (Low (A), To_Address (Integer_Address (H.Vectors)),
+                                       int (H.Vector_Count));
+                  end if;
+                  H.Control_Length := 0;
+                  H.Flags := 0;
+                  return Read_Vectors (Low (A), To_Address (Integer_Address (H.Vectors)),
+                                       long (H.Vector_Count));
+               end if;
+               if N = SYS_sendmsg then
+                  return Send_One (Socket, H, Low (C), Nonblocking);
+               end if;
+               declare
+                  Copy : aliased Message_Header := H;
+                  R : constant long := Receive_One (Socket, Copy'Access, Low (C), Nonblocking);
+               begin
+                  H.Name_Length := Copy.Name_Length;
+                  H.Control_Length := Copy.Control_Length;
+                  H.Flags := Copy.Flags;
+                  return R;
+               end;
+            end;
+         when SYS_sendmmsg | SYS_recvmmsg =>
+            declare
+               Nonblocking : aliased int := 0;
+               Socket : constant System.Address := Datagram_Of (A, Nonblocking'Access);
+            begin
+               if Socket = System.Null_Address then
+                  return Socket_Error (A, EOPNOTSUPP, ENOTSOCK);
+               end if;
+               --  recvmmsg's timeout (E) is not taken: deadlines through
+               --  poll, or MSG_DONTWAIT.
+               return (if N = SYS_sendmmsg
+                       then Socket_Send_Messages (Socket, Address_Of (B), Interfaces.C.unsigned'Mod (C),
+                                                  Low (D), Nonblocking)
+                       else Socket_Receive_Messages (Socket, Address_Of (B), Interfaces.C.unsigned'Mod (C),
+                                                     Low (D), Nonblocking));
+            end;
          when SYS_readv =>
             return Read_Vectors (Low (A), Address_Of (B), C);
          when SYS_pread64 =>
@@ -1270,25 +1425,30 @@ package body CuBit.Libc_System_Calls is
             end if;
             return Fd_Socketpair (Address_Of (D), Socket_Flags (B));
          when SYS_socket =>
-            if A = AF_INET
-              and then To_Long (Bits (B) and Bits (Socket_Type_Mask)) = SOCK_STREAM
-              and then (C = 0 or else C = IPPROTO_TCP)
-            then
-               return Fd_Socket_Tcp (Socket_Flags (B));
-            elsif A = AF_INET then
+            declare
+               Kind : constant long := To_Long (Bits (B) and Bits (Socket_Type_Mask));
+            begin
+               if A not in AF_INET | AF_INET6 then
+                  return Error (EAFNOSUPPORT);
+               elsif Kind = SOCK_STREAM and then A = AF_INET and then (C = 0 or else C = IPPROTO_TCP) then
+                  return Fd_Socket (int (SOCK_STREAM), int (A), Socket_Flags (B));
+               elsif Kind = SOCK_DGRAM and then (C = 0 or else C = IPPROTO_UDP) then
+                  return Fd_Socket (int (SOCK_DGRAM), int (A), Socket_Flags (B));
+               elsif Kind = SOCK_STREAM and then A = AF_INET6 then
+                  return Error (EAFNOSUPPORT);   --  TCP over IPv6: not yet
+               end if;
                return Error (EPROTONOSUPPORT);
-            end if;
-            return Error (EAFNOSUPPORT);
+            end;
          when SYS_connect =>
             declare
                Nonblocking : aliased int := 0;
                Socket : constant System.Address :=
-                 Fd_Tcp (Low (A), Nonblocking'Address);
+                 Fd_Net_Socket (Low (A), Nonblocking'Address);
             begin
                if Socket = System.Null_Address then
                   return Socket_Error (A, EISCONN, ENOTSOCK);
                end if;
-               return Tcp_Connect (Socket, Address_Of (B),
+               return Socket_Connect (Socket, Address_Of (B),
                                    Interfaces.C.unsigned'Mod (C), Nonblocking);
             end;
          when SYS_getsockopt =>
@@ -1297,6 +1457,15 @@ package body CuBit.Libc_System_Calls is
             --  netstack chooses these; the common tuning options are accepted.
             if Fd_Is_Socket (Low (A)) = 0 then
                return Error (ENOTSOCK);
+            elsif B = SOL_SOCKET and then C = SO_RXQ_OVFL and then D /= 0
+              and then Socket_Of (A) /= System.Null_Address
+            then
+               declare
+                  On : constant int with Import, Address => Address_Of (D);
+               begin
+                  Socket_Report_Drops (Socket_Of (A), On);
+               end;
+               return 0;
             elsif (B = IPPROTO_TCP and then C = TCP_NODELAY)
               or else (B = SOL_SOCKET and then C in SO_KEEPALIVE | SO_REUSEADDR
                                                | SO_RCVBUF | SO_SNDBUF | SO_LINGER)
@@ -1307,25 +1476,25 @@ package body CuBit.Libc_System_Calls is
             return Error (ENOPROTOOPT);
          when SYS_getpeername =>
             declare
-               Socket : constant System.Address := Tcp_Of (A);
+               Socket : constant System.Address := Socket_Of (A);
             begin
                if Socket = System.Null_Address then
                   return Socket_Error (A, ENOTCONN, ENOTSOCK);
                end if;
-               return Tcp_Peer (Socket, Address_Of (B), Address_Of (C));
+               return Socket_Peer (Socket, Address_Of (B), Address_Of (C));
             end;
          when SYS_getsockname =>
             return Get_Socket_Name (A, Address_Of (B), Address_Of (C));
          when SYS_bind | SYS_listen =>
             declare
-               Socket : constant System.Address := Tcp_Of (A);
+               Socket : constant System.Address := Socket_Of (A);
             begin
                if Socket = System.Null_Address then
                   return Socket_Error (A, EOPNOTSUPP, ENOTSOCK);
                end if;
                return (if N = SYS_bind
-                       then Tcp_Bind (Socket, Address_Of (B), Interfaces.C.unsigned'Mod (C))
-                       else Tcp_Listen (Socket, Low (B)));
+                       then Socket_Bind (Socket, Address_Of (B), Interfaces.C.unsigned'Mod (C))
+                       else Socket_Listen (Socket, Low (B)));
             end;
          when SYS_accept =>
             return Fd_Accept (Low (A), Address_Of (B), Address_Of (C), 0);
@@ -1342,10 +1511,10 @@ package body CuBit.Libc_System_Calls is
             return Fd_Dup (Low (A), 0, Low (B), (if Has (C, O_CLOEXEC) then 1 else 0));
          when SYS_shutdown =>
             declare
-               Socket : constant System.Address := Tcp_Of (A);
+               Socket : constant System.Address := Socket_Of (A);
             begin
                if Socket /= System.Null_Address then
-                  return Tcp_Shutdown (Socket, Low (B));
+                  return Socket_Shutdown (Socket, Low (B));
                end if;
                return (if Fd_Is_Socket (Low (A)) /= 0 then 0 else Error (ENOTSOCK));
             end;
@@ -1365,15 +1534,44 @@ package body CuBit.Libc_System_Calls is
                Zero (Address_Of (C), Signal_Action_Bytes);
             end if;
             return 0;
-         when SYS_kill | SYS_tkill | SYS_tgkill =>
+         when SYS_tkill | SYS_tgkill =>
+            --  A thread of this process (raise, abort): CuBit has no
+            --  signal handlers, so a signal ends the process.
             declare
                Signal : constant long := (if N = SYS_tgkill then C else B);
             begin
                if Signal = 0 then
                   return 0;
                end if;
-               --  No handlers: a signal ends the process.
                Exit_Process (Low (Signal_Exit_Base + Signal));
+            end;
+         when SYS_kill =>
+            --  This process (its pid, or 0: CuBit has no process groups):
+            --  no handlers, so a signal ends it. A child it launched: through
+            --  its launch handle (CuBit.Libc_Process.Signal_Child). Anyone
+            --  else: not there for this process (ESRCH), never "alive".
+            declare
+               Own_Identity : Unsigned_64
+                 with Import, Volatile, Atomic,
+                      Address => System.Storage_Elements.To_Address
+                        (Readiness_Publication.Identity_Address);
+               Self : constant CuBit.Process_IDs.Process_ID :=
+                 CuBit.Process_IDs.From_Word (Own_Identity);
+               Own : constant Boolean :=
+                 A = 0 or else (CuBit.Process_IDs.Is_Process (Self)
+                                and then A = long (CuBit.Process_IDs.POSIX_Of (Self)));
+               Result : int;
+            begin
+               if Own then
+                  if B = 0 then
+                     return 0;
+                  end if;
+                  Exit_Process (Low (Signal_Exit_Base + B));
+               elsif A < 0 or else A > long (int'Last) or else B < 0 or else B > long (int'Last) then
+                  return Error (if A < 0 then ESRCH else EINVAL);
+               end if;
+               Result := CuBit.Libc_Process.Signal_Child (int (A), int (B));
+               return (if Result = 0 then 0 else Error (Result));
             end;
 
          when SYS_getuid | SYS_geteuid | SYS_getgid | SYS_getegid =>
@@ -1420,5 +1618,20 @@ package body CuBit.Libc_System_Calls is
             return Error (ENOSYS);
       end case;
    end Dispatch;
+
+   function Send_Multiple
+     (Fd : Interfaces.C.int; Messages : System.Address; Count : Interfaces.C.unsigned;
+      Flags : Interfaces.C.int) return Interfaces.C.int
+   is
+      R : constant long := Dispatch
+        (SYS_sendmmsg, long (Fd), To_Long (Unsigned_64 (To_Integer (Messages))), long (Count),
+         long (Flags), 0, 0);
+   begin
+      if R < 0 then
+         CuBit.Libc_Imports.Errno_Location.all := Interfaces.C.int (-R);
+         return -1;
+      end if;
+      return Interfaces.C.int (R);
+   end Send_Multiple;
 
 end CuBit.Libc_System_Calls;

@@ -7,6 +7,8 @@ project CCL_Manifest_ABI is
       "cubit-acpi_hardware_authority.ads",
       --  Kernel publication requests (KERN-002) and the layouts they name.
       "cubit-publication_grants.ads", "system_publications.ads", "cpu_times_publication.ads",
+      --  Service-owned publication requests (Desktop's display timing).
+      "cubit-service_publication_catalog.ads",
       --  The offerable self endpoint (UI-020).
       "cubit-self_offers.ads",
       --  The platform power object (KERN-004).
@@ -18,7 +20,9 @@ project CCL_Manifest_ABI is
       --  The VM creation authority (VMM-001).
       "cubit-vm_create_authority.ads",
       "clock_publication.ads", "clock_publication.adb",
+      "cubit-net_address.ads", "cubit-locators.ads", "cubit-locators.adb",
       "cubit-network_authority.ads", "cubit-network_authority.adb",
+      "cubit-network_sections.ads", "cubit-network_sections.adb",
       "cubit-tls_scopes.ads", "cubit-tls_scopes.adb",
       "cubit-failures.ads", "cubit-failures.adb",
       --  The canonical-source readers the generated decoders use.

@@ -515,6 +515,29 @@ package body Log_Fanout with SPARK_Mode is
         Item.Kept (S).In_Use and then Item.Kept (S).Source = Source
         and then Held (Item.Kept (S)) > 0);
 
+   procedure Recent_Record
+     (Item : Broker; Source : Unsigned_64; Back : Natural;
+      Value : out Event; Gap_Before : out Unsigned_64; Found : out Boolean) is
+   begin
+      Value := (others => <>);
+      Gap_Before := 0;
+      Found := False;
+      for S in Source_Slot loop
+         if Item.Kept (S).In_Use and then Item.Kept (S).Source = Source then
+            if Back < Held (Item.Kept (S)) then
+               declare
+                  Taken : constant Retained := Entry_At (Item.Kept (S), Held (Item.Kept (S)) - 1 - Back);
+               begin
+                  Value := Taken.Value;
+                  Gap_Before := Taken.Gap_Before;
+                  Found := True;
+               end;
+            end if;
+            return;
+         end if;
+      end loop;
+   end Recent_Record;
+
    function Tally (Item : Broker; Source : Unsigned_64) return Source_Tally is
    begin
       for S in Source_Slot loop

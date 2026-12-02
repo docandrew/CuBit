@@ -36,6 +36,7 @@
 --    ready        -> devmgr (ready signal)
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Name_Provenance;
 with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -290,7 +291,17 @@ procedure main is
    Used_From : NMR.DNS_Source := NMR.None;
 
    procedure Set_DNS (Primary, Secondary : NM.IPv4_Word; From : NMR.DNS_Source) is
-      M : Message := Request (NM.Set_DNS, [Unsigned_64 (Primary), Unsigned_64 (Secondary), 0, 0]);
+      --  Where they came from, as netstack's provenance and net.dns.explain
+      --  name it (CuBit.Name_Provenance.Server_Origin).
+      Origin : constant CuBit.Name_Provenance.Server_Origin :=
+        (case From is
+            when NMR.Lease => CuBit.Name_Provenance.Lease,
+            when NMR.Settings => CuBit.Name_Provenance.Settings,
+            when NMR.Override => CuBit.Name_Provenance.Override,
+            when NMR.None => CuBit.Name_Provenance.Unknown);
+      M : Message := Request
+        (NM.Set_DNS, [Unsigned_64 (Primary), Unsigned_64 (Secondary),
+                      Unsigned_64 (CuBit.Name_Provenance.Server_Origin'Enum_Rep (Origin)), 0]);
    begin
       if Call (M) then
          Say ("netmgr: DNS " & IPv4_Image (Primary));

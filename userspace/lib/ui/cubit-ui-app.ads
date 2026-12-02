@@ -91,6 +91,19 @@ package CuBit.UI.App is
    function Last_Wake return Wake_Record;
    function Last_Publish return Publish_Record;
 
+   -- Inputs the app handed on to another process (a browser's page) whose
+   -- effect is not in its frames yet: from First on (an input serial; 0:
+   -- none), a frame's input watermark stops short of them, so Desktop's
+   -- latency counts to the frame that shows them. The watermark never
+   -- moves back. Call it whenever First changes.
+   procedure Hold_Inputs_From (win : in out Window; First : Unsigned_64);
+
+   -- Wake Run from another thread of the program (one with work for the
+   -- window: a page frame, a state change): Run's activity wait ends and it
+   -- calls the deadline and tick hooks at once. Uses a Wake capability to
+   -- the UI thread's bound notification; safe from any thread.
+   procedure Wake_UI;
+
    --  What Open did: Opened, or why the window is not open.
    type Open_Result is
      (Opened,

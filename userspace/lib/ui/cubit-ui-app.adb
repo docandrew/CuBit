@@ -24,6 +24,7 @@ with Client_Frame_Wakeup;
 with UI_Desktop_Service;
 with CuBit.Log;
 with CuBit.Handles;
+with CuBit.Handles.Notifications;
 with CuBit.Monotonic;
 
 package body CuBit.UI.App is
@@ -274,6 +275,36 @@ package body CuBit.UI.App is
       or else not CuBit.UI.Is_Empty (win.presentBacklog));
 
    procedure Ring_Pump (win : in out Window);
+   UI_Waker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker
+     with Volatile;
+
+   procedure Ensure_UI_Waker is
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
+      W : N.Waker;
+   begin
+      if not N.Valid (UI_Waker) then
+         if N.Mint_Thread_Waker (Badge => 1, Grant => False, Result => W) = N.ABI.Ok then
+            UI_Waker := W;
+         end if;
+      end if;
+   end Ensure_UI_Waker;
+
+   procedure Hold_Inputs_From (win : in out Window; First : Unsigned_64) is
+   begin
+      IP.Hold_From (win.provenance, First);
+   end Hold_Inputs_From;
+
+   procedure Wake_UI is
+      package N renames CuBit.Handles.Notifications;
+      W : constant N.Waker := UI_Waker;
+      Ignore : Unsigned_64;
+   begin
+      if N.Valid (W) then
+         Ignore := N.Wake (W);
+      end if;
+   end Wake_UI;
+
    procedure Begin_Input_Event (win : in out Window; event : Input_Event) is
       Accepted : Boolean;
    begin
@@ -847,6 +878,7 @@ package body CuBit.UI.App is
       Notice : aliased Message;
       Slept : constant Unsigned_64 := (if Trace_Wakes then CuBit.Monotonic.Microseconds else 0);
    begin
+      Ensure_UI_Waker;
       if not Ring.Arm (win.ring, Skip_Frames => not Need_Frames) then
          Woke := Work_Available;
          if Trace_Wakes then

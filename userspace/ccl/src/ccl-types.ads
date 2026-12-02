@@ -253,18 +253,46 @@ package CCL.Types with SPARK_Mode is
    --  leave out a field that has one. Defaults are kept beside the type, not
    --  in its description: they are not part of its layout or encoding.
    type Default_Kind is
-     (No_Default, Integer_Default, Boolean_Default, Alternative_Default, Empty_List_Default);
+     (No_Default, Integer_Default, Boolean_Default, Alternative_Default, Empty_List_Default,
+      String_Default);
    type Field_Default is record
       Kind : Default_Kind := No_Default;
       --  Integer_Default: the value (an Integer or range field).
       --  Boolean_Default: 1 for true, 0 for false.
       --  Alternative_Default: the position of a nullary alternative of the
       --  field's enum or variant.
+      --  String_Default: the position of its text among the registry's
+      --  (Hold_Default_Text; read with Default_Text), so a default stays a
+      --  small value however long its text.
       Value : Interfaces.Integer_64 := 0;
    end record;
    No_Field_Default : constant Field_Default := (Kind => No_Default, Value => 0);
+
+   --  A String default's text: valid UTF-8 of at most this many bytes, the
+   --  bound of a host-owned text (CCL.Host_Values.Maximum_Text_Length,
+   --  checked there), so a filled-in default is a text every host can hold.
+   Maximum_Default_Text_Length : constant := 1_024;
+   subtype Default_Text_Length is Natural range 0 .. Maximum_Default_Text_Length;
+   --  String defaults one registry may hold: a named ceiling, not a size
+   --  (the texts' storage grows from what is declared, as the types' does).
+   Default_Text_Ceiling : constant := Declaration_Ceiling;
+   --  Well-formed UTF-8 (RFC 3629): no overlong forms, surrogates or code
+   --  points past U+10FFFF.
+   function Valid_UTF_8 (Text : String) return Boolean;
+   function Valid_Default_Text (Text : String) return Boolean is
+     (Text'Length <= Maximum_Default_Text_Length and then Valid_UTF_8 (Text));
+   --  The String defaults Item holds.
+   function Default_Texts (Item : Registry) return Natural
+     with Post => Default_Texts'Result <= Default_Text_Ceiling;
+   --  A String default's text; "" for any other default.
+   function Default_Text (Item : Registry; Default : Field_Default) return String
+     with Post => Default_Text'Result'Length <= Maximum_Default_Text_Length;
    --  Whether Default is a constant of the field's type (Payload).
    function Default_Fits (Item : Registry; Payload : Type_Reference; Default : Field_Default) return Boolean;
+   --  Whether two defaults (each of its own registry) are the same constant.
+   function Same_Default
+     (Left : Registry; Left_Default : Field_Default; Right : Registry; Right_Default : Field_Default)
+      return Boolean;
    --  Default_Registry_Full: the registry's storage is shared and a private
    --  copy could not be made (memory ran out).
    type Default_Result is (Default_Set, Not_A_Field, Default_Mismatch, Default_Registry_Full);
@@ -273,6 +301,17 @@ package CCL.Types with SPARK_Mode is
       Default : Field_Default; Result : out Default_Result)
    with Global => null, Post => (if Result /= Default_Set then Item = Item'Old);
    function Default_Of (Item : Registry; Ref : Type_Reference; Field : Component_Index) return Field_Default;
+   --  A String default of text Text, held by Item for Set_Default: refused
+   --  (Default_Mismatch) unless Valid_Default_Text, and Default_Registry_Full
+   --  past Default_Text_Ceiling or when memory runs out.
+   procedure Hold_Default_Text
+     (Item : in out Registry; Text : String; Default : out Field_Default; Result : out Default_Result)
+   with Global => null,
+     Post =>
+       (if Result = Default_Set then
+          Default.Kind = String_Default and then Last (Item) = Last (Item'Old) and then
+          Default_Fits (Item, String_Type, Default) and then Default_Text (Item, Default) = Text
+        else Item = Item'Old and then Default = No_Field_Default);
 
    type Import_Result is
      (Imported, Invalid_Root, Conflicting_Definition, Import_Full);
@@ -295,11 +334,20 @@ private
       Defaults : Field_Defaults := [others => No_Field_Default];
    end record;
    package Slot_Tables is new CCL.Growing_Tables (Element => Slot, Ceiling => Declaration_Ceiling);
+   --  A held String default's text.
+   type Default_Text_Slot is record
+      Length : Default_Text_Length := 0;
+      Data : String (1 .. Maximum_Default_Text_Length) := [others => ' '];
+   end record;
+   package Text_Tables is new CCL.Growing_Tables (Element => Default_Text_Slot, Ceiling => Default_Text_Ceiling);
    --  Declared type Ref is slot Ref - Unit_Type: the registry holds only
    --  what has been declared, shared with its copies until one changes.
+   --  String default N's text is Texts' element N.
    type Registry is record
       Slots : Slot_Tables.Table;
+      Texts : Text_Tables.Table;
    end record;
    function Last (Item : Registry) return Registry_Bound is
      (Unit_Type + Type_Reference (Slot_Tables.Length (Item.Slots)));
+   function Default_Texts (Item : Registry) return Natural is (Text_Tables.Length (Item.Texts));
 end CCL.Types;

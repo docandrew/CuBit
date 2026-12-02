@@ -17,8 +17,8 @@ with CuBit.Datagram_Rings;
 with CuBit.Net_Channel_Layout;
 with CuBit.Net_Control_Queues;
 with CuBit.Libc_Net_Addresses; use CuBit.Libc_Net_Addresses;
-with CuBit.Libc_Net_Names;
 with CuBit.Libc_Net_Targets;
+with CuBit.Libc_Socket_Addresses;
 
 with CuBit.Libc_Startup;
 with CuBit.Startup_Tables;
@@ -31,7 +31,6 @@ package body CuBit.Libc_Net is
    package Rings renames CuBit.Channel_Rings;
    package Layout renames CuBit.Net_Channel_Layout;
    package NCQ renames CuBit.Net_Control_Queues;
-   package Names renames CuBit.Libc_Net_Names;
    package Targets renames CuBit.Libc_Net_Targets;
 
    use type Interfaces.C.int;
@@ -193,6 +192,26 @@ package body CuBit.Libc_Net is
       Unlock (Waker_Lock'Access);
       return Result;
    end Mint_Net_Waker;
+
+   function Mint_Poll_Waker return Unsigned_64 is
+      M : aliased K.Message;
+      Tag : Unsigned_64;
+      Result : Unsigned_64 := 0;
+   begin
+      Ensure_Net_Wait;
+      Lock (Waker_Lock'Access);
+      if Net_Wait_Handle /= 0 then
+         --  Badge 4, Grant => 1 so the waker can be transferred to a channel peer.
+         M := (Label => Unsigned_32 (Notification_ABI.Mint_Wake_Label), Length => 2,
+               Words => [4, 1, 0, 0], others => <>);
+         Tag := Kernel (K.Call_Endpoint, Net_Wait_Handle, Value_Of (M'Address), 0, K.Forever);
+         if Tag /= 0 and then Tag /= K.Failed and then M.Words (0) = 0 and then M.Words (1) /= 0 then
+            Result := M.Words (1);
+         end if;
+      end if;
+      Unlock (Waker_Lock'Access);
+      return Result;
+   end Mint_Poll_Waker;
 
    procedure Remember_Netstack_Waker (W : Unsigned_64);
    procedure Remember_Netstack_Waker (W : Unsigned_64) is
@@ -398,63 +417,24 @@ package body CuBit.Libc_Net is
       return (if Scope_Count > 0 then Scopes (1).Slot else No_Endpoint);
    end Any_Slot;
 
-   ---------------------------------------------------------------------------
-   --  Host names behind placeholder addresses.
-   ---------------------------------------------------------------------------
-   Name_Table : Names.Table;
-   pragma Suppress_Initialization (Name_Table);
-   Names_Lock : aliased Lock_Word := 0;
-
-   --  The placeholder (network order, as in sin_addr) for the C string
-   --  Name of Length bytes; 0 if the table is full.
-   function Name_Address (Name : String) return Unsigned_32;
-   function Name_Address (Name : String) return Unsigned_32 is
-      Index : Names.Name_Count;
+   --  The endpoint of a scope allowing Action to Port at Target: one whose
+   --  prefix covers it, else one that may name hosts (netstack then checks
+   --  the address was resolved under a name: its name bindings), or
+   --  No_Endpoint.
+   function Connect_Slot (Action : Unsigned_8; Target : Address; Port : Unsigned_16) return Unsigned_64;
+   function Connect_Slot (Action : Unsigned_8; Target : Address; Port : Unsigned_16) return Unsigned_64 is
+      Slot : constant Unsigned_64 := Scope_Slot (Action, False, Target, Port);
    begin
-      if Name'Length not in Names.Name_Length then
-         return 0;
-      end if;
-      Lock (Names_Lock'Access);
-      Names.Index_Of (Name_Table, Name, Index);
-      Unlock (Names_Lock'Access);
-      if Index = 0 then
-         return 0;
-      end if;
-      declare
-         Host : constant Unsigned_32 := Names.Placeholder (Index);
-      begin
-         --  To network order: the bytes of the host-order value, reversed.
-         return Shift_Left (Host and 16#FF#, 24) or Shift_Left (Shift_Right (Host, 8) and 16#FF#, 16)
-           or Shift_Left (Shift_Right (Host, 16) and 16#FF#, 8) or Shift_Right (Host, 24);
-      end;
-   end Name_Address;
-
-   --  The IPv4 bytes as a host-order value.
-   function Host_Order (IPv4 : Octets) return Unsigned_32 is
-     (Shift_Left (Unsigned_32 (IPv4 (1)), 24) or Shift_Left (Unsigned_32 (IPv4 (2)), 16)
-      or Shift_Left (Unsigned_32 (IPv4 (3)), 8) or Unsigned_32 (IPv4 (4)));
-
-   --  The name a placeholder address stands for: its index, or 0.
-   function Name_Index (IPv4 : Octets) return Natural;
-   function Name_Index (IPv4 : Octets) return Natural is
-      Index : constant Natural := Names.Index_From (Host_Order (IPv4));
-   begin
-      if Index = 0 then
-         return 0;
-      end if;
-      Lock (Names_Lock'Access);
-      declare
-         Known : constant Boolean := Index <= Name_Table.Count;
-      begin
-         Unlock (Names_Lock'Access);
-         return (if Known then Index else 0);
-      end;
-   end Name_Index;
+      return (if Slot /= No_Endpoint then Slot else Scope_Slot (Action, True, Target, Port));
+   end Connect_Slot;
 
    ---------------------------------------------------------------------------
    --  Sockets.
    ---------------------------------------------------------------------------
    type Tcp_State is (Idle, Connecting, Open, Failed);
+   --  A byte stream (TCP) or connected datagrams (UDP): the same channel,
+   --  arena buffer and wait bit; only what the rings carry differs.
+   type Socket_Kind is (Stream, Datagram);
 
    --  struct sockaddr_in.
    type Sockaddr_In is record
@@ -495,6 +475,15 @@ package body CuBit.Libc_Net is
       Offered     : Offered_Sockets := [others => 0];
       Target      : Targets.Target;
       Target_Length : Targets.Target_Length := 0;
+      Kind        : Socket_Kind := Stream;
+      --  A datagram socket's family (it answers in it), and its peer.
+      Family      : CuBit.Libc_Socket_Addresses.Family := CuBit.Libc_Socket_Addresses.IPv4;
+      Remote      : CuBit.Libc_Socket_Addresses.Endpoint;
+      Report_Drops : Boolean := False;          --  SO_RXQ_OVFL
+      --  Not a socket: getaddrinfo's RESOLVE, its buffer holding the answer.
+      Resolving   : Boolean := False;
+      --  Visibility (<cubit/net.h>): datagrams moved, and KICKs sent.
+      Sent, Received, Kicks : Unsigned_64 := 0;
    end record;
    Socket_Bytes : constant size_t := Socket_Object'Size / 8;
 
@@ -531,11 +520,14 @@ package body CuBit.Libc_Net is
 
    function Bit_Of (B : Wait_Bit) return Unsigned_64 is (Shift_Left (1, B));
 
-   procedure Kick (S : Socket_Object; Flags : Unsigned_64);
-   procedure Kick (S : Socket_Object; Flags : Unsigned_64) is
-      pragma Unreferenced (S, Flags);
+   procedure Kick (S : in out Socket_Object; Flags : Unsigned_64);
+   procedure Kick (S : in out Socket_Object; Flags : Unsigned_64) is
+      pragma Unreferenced (Flags);
    begin
-      Wake_Netstack;
+      if S.Slot /= No_Endpoint and then S.Bit >= 0 then
+         S.Kicks := S.Kicks + 1;
+         Wake_Netstack;
+      end if;
    end Kick;
 
    function Status_Error (Status : Unsigned_32) return int is
@@ -833,6 +825,15 @@ package body CuBit.Libc_Net is
    begin
       Lock (S.Lock'Access);
       S.Open_Token := 0;
+      if S.Resolving then
+         --  Its answers are in its buffer; the value is their count, or
+         --  why there are none (Layout's Resolve_* codes).
+         S.Channel := Channel;
+         S.State := (if OK then Open else Failed);
+         Unlock (S.Lock'Access);
+         Release (Address);
+         return;
+      end if;
       if OK then
          S.Channel := Channel;
          S.State := Open;
@@ -977,11 +978,11 @@ package body CuBit.Libc_Net is
       end if;
    end Net_Interrupt;
 
-   function Tcp_Mask (Socket : System.Address) return Unsigned_64 is
+   function Socket_Mask (Socket : System.Address) return Unsigned_64 is
       S : Socket_Object with Import, Address => Socket;
    begin
       return (if S.Bit >= 0 then Bit_Of (S.Bit) else 0);
-   end Tcp_Mask;
+   end Socket_Mask;
 
    function Deadline_Microseconds (Deadline : unsigned_long) return Unsigned_64;
    function Deadline_Microseconds (Deadline : unsigned_long) return Unsigned_64 is
@@ -1037,13 +1038,16 @@ package body CuBit.Libc_Net is
       Release_Collector;
    end Net_Wait;
 
-   function Tcp_New return System.Address is
+   function Socket_New (Kind, Family : int) return System.Address is
       Memory : constant System.Address := Calloc (1, Socket_Bytes);
    begin
       if Memory /= System.Null_Address then
          declare
             S : Socket_Object with Import, Address => Memory;
          begin
+            S.Kind := (if long (Kind) = SOCK_DGRAM then Datagram else Stream);
+            S.Family := (if long (Family) = AF_INET6 then CuBit.Libc_Socket_Addresses.IPv6
+                         else CuBit.Libc_Socket_Addresses.IPv4);
             S.Refs := 1;
             S.Bit := -1;
             S.Slot := No_Endpoint;
@@ -1053,7 +1057,7 @@ package body CuBit.Libc_Net is
          end;
       end if;
       return Memory;
-   end Tcp_New;
+   end Socket_New;
 
    function Free_Bit (Address : Unsigned_64) return Integer;
    function Free_Bit (Address : Unsigned_64) return Integer is
@@ -1160,17 +1164,64 @@ package body CuBit.Libc_Net is
       end loop;
    end Open_Channel;
 
-   --  The text of the C string of a host name, as the names table keeps it.
-   procedure Name_Text (Index : Positive; Result : out String; Length : out Natural);
-   procedure Name_Text (Index : Positive; Result : out String; Length : out Natural) is
-   begin
-      Lock (Names_Lock'Access);
-      Length := Name_Table.Entries (Index).Length;
-      Result (Result'First .. Result'First + Length - 1) := Name_Table.Entries (Index).Text (1 .. Length);
-      Unlock (Names_Lock'Access);
-   end Name_Text;
 
-   function Tcp_Connect (Socket, Address : System.Address; Length : unsigned;
+   ---------------------------------------------------------------------------
+   --  Datagram sockets (NET-002): connected UDP over a netstack datagram
+   --  channel, whose rings carry CuBit.Datagram_Rings records. A datagram
+   --  is copied once, between the program's vectors and the ring, in place
+   --  (Reserve/Publish, Peek/Release); a batch (sendmmsg, recvmmsg) moves
+   --  the ring's index once and wakes netstack at most once (reduce IPC).
+   ---------------------------------------------------------------------------
+   package SA renames CuBit.Libc_Socket_Addresses;
+
+   --  struct msghdr and struct mmsghdr (x86-64): name, its length, the
+   --  vectors and their count, the control buffer and its length, flags;
+   --  mmsghdr adds the length moved.
+   type Message_Header is record
+      Name           : Unsigned_64;
+      Name_Length    : unsigned;
+      Pad_1          : unsigned;
+      Vectors        : Unsigned_64;
+      Vector_Count   : Unsigned_64;
+      Control        : Unsigned_64;
+      Control_Length : Unsigned_64;
+      Flags          : int;
+      Pad_2          : int;
+   end record with Convention => C;
+   Message_Header_Bytes : constant := 56;
+   pragma Compile_Time_Error (Message_Header'Size /= Message_Header_Bytes * 8, "msghdr");
+   type Multiple_Header is record
+      Header : Message_Header;
+      Length : unsigned;
+      Pad    : unsigned;
+   end record with Convention => C;
+   Multiple_Header_Bytes : constant := 64;
+   pragma Compile_Time_Error (Multiple_Header'Size /= Multiple_Header_Bytes * 8, "mmsghdr");
+   --  A control message (struct cmsghdr) of one 32-bit value: its length,
+   --  level and type, the value, padded to 8 (CMSG_LEN (4), CMSG_SPACE (4)).
+   Control_Header_Bytes : constant := 16;
+   Control_Value_Bytes : constant := 4;
+   Control_Length : constant := Control_Header_Bytes + Control_Value_Bytes;
+   Control_Space : constant := 24;
+
+
+   function Has_Flag (Flags, Flag : int) return Boolean is
+     ((Unsigned_32'Mod (Flags) and Unsigned_32'Mod (Flag)) /= 0);
+
+   --  Datagram sockets' operations (bodies below, after the rings' helpers).
+   function Datagram_Connect (Socket, Address : System.Address; Length : unsigned;
+                              Nonblocking : int) return long;
+   function Datagram_Usable (S : in out Socket_Object; Sending : Boolean) return long;
+   function Datagram_Room (S : in out Socket_Object) return Boolean;
+   function Datagram_Waiting (S : in out Socket_Object) return Boolean;
+   function Names_Peer (S : Socket_Object; H : Message_Header) return Boolean;
+   function Put_Datagram (S : in out Socket_Object; H : Message_Header) return long;
+   procedure Publish_Sends (S : in out Socket_Object);
+   function Take_Datagram
+     (S : in out Socket_Object; H : in out Message_Header; Flags : int) return long;
+   procedure Publish_Receives (S : in out Socket_Object);
+
+   function Socket_Connect (Socket, Address : System.Address; Length : unsigned;
                          Nonblocking : int) return long
    is
       S : Socket_Object with Import, Address => Socket;
@@ -1178,13 +1229,15 @@ package body CuBit.Libc_Net is
       Fits : Boolean;
       R : long;
    begin
+      if S.Kind = Datagram then
+         return Datagram_Connect (Socket, Address, Length, Nonblocking);
+      end if;
       if Address = System.Null_Address or else Length < Sockaddr_In_Bytes then
          return Error (EINVAL);
       end if;
       declare
          Peer : constant Sockaddr_In with Import, Address => Address;
-         Index : constant Natural := Name_Index (Peer.IPv4);
-         Host : String (1 .. Names.Name_Bytes);
+         Host : String (1 .. Targets.Dotted_Bytes);
          Host_Length : Natural;
       begin
          if Unsigned_32 (Peer.Family) /= Unsigned_32 (AF_INET) then
@@ -1200,18 +1253,14 @@ package body CuBit.Libc_Net is
          elsif State = Failed then
             return Error (S.Error);
          end if;
-         if Index /= 0 then
-            Name_Text (Index, Host, Host_Length);
-         else
-            Targets.Dotted (Peer.IPv4, Host, Host_Length);
-         end if;
+         Targets.Dotted (Peer.IPv4, Host, Host_Length);
          Targets.Format (Targets.Connect_Prefix, Host (1 .. Host_Length), Port_Of (Peer),
                          S.Target, S.Target_Length, Fits);
          if not Fits then
             return Error (ENAMETOOLONG);
          end if;
          S.Peer := Peer;
-         S.Slot := Scope_Slot (Connect_TCP, Index /= 0, Mapped (Peer.IPv4), Port_Of (Peer));
+         S.Slot := Connect_Slot (Connect_TCP, Mapped (Peer.IPv4), Port_Of (Peer));
          if S.Slot = No_Endpoint then
             return Error (EACCES);      --  no scope allows it
          end if;
@@ -1222,7 +1271,7 @@ package body CuBit.Libc_Net is
          return R;
       end if;
       return Open_Channel (Value_Of (Socket), Nonblocking);
-   end Tcp_Connect;
+   end Socket_Connect;
 
    --  Receive-ring bytes available now, as the ring rules allow (0 if
    --  netstack broke them). Read_Lock is held.
@@ -1291,10 +1340,21 @@ package body CuBit.Libc_Net is
       Full_Fence;
    end Want;
 
-   function Tcp_Read (Socket, Buffer : System.Address; Count : size_t;
+   function Socket_Read (Socket, Buffer : System.Address; Count : size_t;
                       Nonblocking : int) return long
    is
       S : Socket_Object with Import, Address => Socket;
+      function One_Datagram return long;
+      function One_Datagram return long is
+         V : aliased Io_Vector := (Value_Of (Buffer), Unsigned_64 (Count));
+         M : aliased Multiple_Header :=
+           (Header => (Name => 0, Name_Length => 0, Pad_1 => 0, Vectors => Value_Of (V'Address),
+                       Vector_Count => 1, Control => 0, Control_Length => 0, Flags => 0, Pad_2 => 0),
+            Length => 0, Pad => 0);
+         R : constant long := Socket_Receive_Messages (Socket, M'Address, 1, 0, Nonblocking);
+      begin
+         return (if R = 1 then long (M.Length) else R);
+      end One_Datagram;
       Sequence : int;
       State : Tcp_State;
       Err : int;
@@ -1302,6 +1362,9 @@ package body CuBit.Libc_Net is
       Status : Unsigned_32;
       Ready : Natural;
    begin
+      if S.Kind = Datagram then
+         return One_Datagram;
+      end if;
       loop
          Sequence := Readiness_Sequence;
          Collect;
@@ -1335,15 +1398,15 @@ package body CuBit.Libc_Net is
             Ready := Receivable (S);
             Unlock (S.Read_Lock'Access);
             if Ready = 0 and then Word_At (S, Layout.Status_At) < Layout.Status_Peer_Finished then
-               Net_Wait (Sequence, Forever, Tcp_Mask (Socket));
+               Net_Wait (Sequence, Forever, Socket_Mask (Socket));
             end if;
          elsif Nonblocking /= 0 then
             return Error (EAGAIN);
          else
-            Net_Wait (Sequence, Forever, Tcp_Mask (Socket));
+            Net_Wait (Sequence, Forever, Socket_Mask (Socket));
          end if;
       end loop;
-   end Tcp_Read;
+   end Socket_Read;
 
    --  Send-ring free space, as the ring rules allow. Write_Lock is held.
    function Sendable (S : in out Socket_Object) return Natural;
@@ -1397,7 +1460,7 @@ package body CuBit.Libc_Net is
       return Put;
    end Ring_Write;
 
-   function Tcp_Write (Socket, Vectors : System.Address; Count : int;
+   function Socket_Write (Socket, Vectors : System.Address; Count : int;
                        Nonblocking : int) return long
    is
       S : Socket_Object with Import, Address => Socket;
@@ -1410,6 +1473,18 @@ package body CuBit.Libc_Net is
    begin
       if Count not in 0 .. IOV_MAX then
          return Error (EINVAL);
+      end if;
+      if S.Kind = Datagram then
+         declare
+            M : aliased Multiple_Header :=
+              (Header => (Name => 0, Name_Length => 0, Pad_1 => 0, Vectors => Value_Of (Vectors),
+                          Vector_Count => Unsigned_64 (Count), Control => 0, Control_Length => 0,
+                          Flags => 0, Pad_2 => 0),
+               Length => 0, Pad => 0);
+            R : constant long := Socket_Send_Messages (Socket, M'Address, 1, 0, Nonblocking);
+         begin
+            return (if R = 1 then long (M.Length) else R);
+         end;
       end if;
       loop
          Sequence := Readiness_Sequence;
@@ -1454,7 +1529,7 @@ package body CuBit.Libc_Net is
                   end if;
                   Want (S, Layout.Want_Writable);
                   if Sendable (S) = 0 then
-                     Net_Wait (Sequence, Forever, Tcp_Mask (Socket));
+                     Net_Wait (Sequence, Forever, Socket_Mask (Socket));
                      Collect;
                   end if;
                end if;
@@ -1463,14 +1538,14 @@ package body CuBit.Libc_Net is
       end loop;
       Unlock (S.Write_Lock'Access);
       return Total;
-   end Tcp_Write;
+   end Socket_Write;
 
    function Has (Events : Integer_16; Mask : Natural) return Integer_16 is
      (Integer_16 (Unsigned_16'Mod (Events) and Unsigned_16 (Mask)));
    function Union (A, B : Integer_16) return Integer_16 is
      (Integer_16 (Unsigned_16'Mod (A) or Unsigned_16'Mod (B)));
 
-   function Tcp_Poll (Socket : System.Address; Events : Integer_16) return Integer_16 is
+   function Socket_Poll (Socket : System.Address; Events : Integer_16) return Integer_16 is
       S : Socket_Object with Import, Address => Socket;
       Result : Integer_16 := 0;
       State : Tcp_State;
@@ -1487,6 +1562,42 @@ package body CuBit.Libc_Net is
          when Failed => return Union (POLLERR + POLLHUP, Has (Events, POLLOUT + POLLIN));
          when Open => null;
       end case;
+      if S.Kind = Datagram then
+         for Look in 1 .. 2 loop
+            declare
+               Status : constant Unsigned_32 := Word_At (S, Layout.Status_At);
+               Readable, Writable : Boolean;
+               Flags : Unsigned_32 := 0;
+            begin
+               Lock (S.Read_Lock'Access);
+               Readable := Datagram_Waiting (S);
+               Unlock (S.Read_Lock'Access);
+               Lock (S.Write_Lock'Access);
+               Writable := Datagram_Room (S);
+               Unlock (S.Write_Lock'Access);
+               Result := 0;
+               if Writable then
+                  Result := Union (Result, Has (Events, POLLOUT + POLLWRNORM));
+               end if;
+               if Readable then
+                  Result := Union (Result, Has (Events, POLLIN + POLLRDNORM));
+               end if;
+               if Status_Error (Status) /= 0 then
+                  Result := Union (Result, POLLERR);
+               end if;
+               exit when Result /= 0 or else Look = 2;
+               if Has (Events, POLLIN + POLLRDNORM) /= 0 then
+                  Flags := Flags or Layout.Want_Readable;
+               end if;
+               if Has (Events, POLLOUT + POLLWRNORM) /= 0 then
+                  Flags := Flags or Layout.Want_Writable;
+               end if;
+               exit when Flags = 0;
+               Want (S, Flags);
+            end;
+         end loop;
+         return Result;
+      end if;
       if S.Listening then
          --  Readable when a connection has arrived.
          for Look in 1 .. 2 loop
@@ -1537,9 +1648,441 @@ package body CuBit.Libc_Net is
          end;
       end loop;
       return Result;
-   end Tcp_Poll;
+   end Socket_Poll;
 
-   function Tcp_Bind (Socket, Address : System.Address; Length : unsigned) return long is
+   --  The send ring has room for a datagram of the largest size (poll's
+   --  POLLOUT: a write of any allowed size would not block).
+   function Datagram_Room (S : in out Socket_Object) return Boolean is
+      Ignore : constant Natural := Sendable (S);
+   begin
+      return CuBit.Datagram_Rings.Room_For (S.Tx, Layout.Datagram_Maximum);
+   end Datagram_Room;
+
+   function Datagram_Waiting (S : in out Socket_Object) return Boolean is
+     (Receivable (S) > 0);
+
+   function Names_Peer (S : Socket_Object; H : Message_Header) return Boolean is
+      Wire : SA.Wire := [others => 0];
+      Given : constant SA.Wire_Length :=
+        SA.Wire_Length (unsigned'Min (H.Name_Length, SA.IPv6_Bytes));
+      Peer : SA.Endpoint;
+      Status : SA.Decode_Status;
+      use type SA.Decode_Status;
+   begin
+      declare
+         Source : constant SA.Bytes (1 .. Given) with Import, Address => To_Address (H.Name);
+      begin
+         Wire (1 .. Given) := Source;
+      end;
+      SA.Decode (Wire, Given, Peer, Status);
+      return Status = SA.Decoded and then Peer.Address = S.Remote.Address
+        and then Peer.Port = S.Remote.Port;
+   end Names_Peer;
+
+   --  Copy the vectors' Total bytes into the send ring as one datagram,
+   --  in place; not yet published to netstack. Write_Lock is held.
+   function Put_Datagram (S : in out Socket_Object; H : Message_Header) return long is
+      type Vector_Array is array (1 .. IOV_MAX) of Io_Vector;
+      V : constant Vector_Array with Import, Address => To_Address (H.Vectors);
+      Total : Unsigned_64 := 0;
+      Item : CuBit.Datagram_Rings.Reservation;
+      Result : CuBit.Datagram_Rings.Put_Result;
+      Ignore : Natural;
+   begin
+      if H.Vector_Count > IOV_MAX then
+         return Error (EMSGSIZE);
+      end if;
+      for I in 1 .. Natural (H.Vector_Count) loop
+         Total := Total + V (I).Length;
+         if Total > Layout.Datagram_Maximum then
+            return Error (EMSGSIZE);    --  refused whole, never cut
+         end if;
+      end loop;
+      Ignore := Sendable (S);
+      declare
+         Ring : Rings.Bytes (0 .. S.Tx.Size - 1)
+         with Import, Address => To_Address (Send_Ring (S));
+      begin
+         CuBit.Datagram_Rings.Reserve (S.Tx, Ring, Natural (Total), Item, Result);
+      end;
+      if Result /= CuBit.Datagram_Rings.Put then
+         return Error (EAGAIN);
+      end if;
+      declare
+         At_Byte : Unsigned_64 := Send_Ring (S) + Unsigned_64 (Item.Payload_At);
+      begin
+         for I in 1 .. Natural (H.Vector_Count) loop
+            declare
+               Target : Storage_Array (1 .. Storage_Offset (V (I).Length))
+               with Import, Address => To_Address (At_Byte);
+               Source : constant Storage_Array (1 .. Storage_Offset (V (I).Length))
+               with Import, Address => To_Address (V (I).Base);
+            begin
+               Target := Source;
+            end;
+            At_Byte := At_Byte + V (I).Length;
+         end loop;
+      end;
+      CuBit.Datagram_Rings.Publish (S.Tx, Item);
+      S.Sent := S.Sent + 1;
+      return long (Total);
+   end Put_Datagram;
+
+   --  Show netstack what was put since, and wake it if it asked.
+   procedure Publish_Sends (S : in out Socket_Object) is
+   begin
+      Compiler_Barrier;
+      Set_Word (S, Layout.Tx_Produced_At, Unsigned_32 (S.Tx.Produced));
+      Full_Fence;
+      if (Word_At (S, Layout.Kick_Wanted_At) and Layout.Kick_On_Send) /= 0 then
+         Kick (S, 0);
+      end if;
+   end Publish_Sends;
+
+   --  The oldest datagram scattered into H's vectors (and its peer into
+   --  H's name); not yet released to netstack. Read_Lock is held. Returns
+   --  its length (its whole length with MSG_TRUNC), 0 .. ; EAGAIN when none
+   --  waits, EPROTO when netstack broke the ring rules.
+   function Take_Datagram
+     (S : in out Socket_Object; H : in out Message_Header; Flags : int) return long
+   is
+      type Vector_Array is array (1 .. IOV_MAX) of Io_Vector;
+      V : constant Vector_Array with Import, Address => To_Address (H.Vectors);
+      Item : CuBit.Datagram_Rings.Record_View;
+      Result : CuBit.Datagram_Rings.Take_Result;
+      Copied : Unsigned_64 := 0;
+      Ignore : Natural;
+   begin
+      if H.Vector_Count > IOV_MAX then
+         return Error (EMSGSIZE);
+      end if;
+      Ignore := Receivable (S);
+      declare
+         Ring : constant Rings.Bytes (0 .. S.Rx.Size - 1)
+         with Import, Address => To_Address (Receive_Ring (S));
+      begin
+         CuBit.Datagram_Rings.Peek (S.Rx, Ring, Item, Result);
+      end;
+      case Result is
+         when CuBit.Datagram_Rings.Empty => return Error (EAGAIN);
+         when CuBit.Datagram_Rings.Malformed => return Error (EPROTO);
+         when CuBit.Datagram_Rings.Taken => null;
+      end case;
+      for I in 1 .. Natural (H.Vector_Count) loop
+         exit when Copied = Unsigned_64 (Item.Length);
+         declare
+            Part : constant Unsigned_64 :=
+              Unsigned_64'Min (V (I).Length, Unsigned_64 (Item.Length) - Copied);
+            Target : Storage_Array (1 .. Storage_Offset (Part))
+            with Import, Address => To_Address (V (I).Base);
+            Source : constant Storage_Array (1 .. Storage_Offset (Part))
+            with Import, Address =>
+              To_Address (Receive_Ring (S) + Unsigned_64 (Item.Payload_At) + Copied);
+         begin
+            Target := Source;
+            Copied := Copied + Part;
+         end;
+      end loop;
+      CuBit.Datagram_Rings.Release (S.Rx, Item);
+      S.Received := S.Received + 1;
+      H.Flags := (if Copied < Unsigned_64 (Item.Length) then MSG_TRUNC else 0);
+      --  The peer, in the socket's family.
+      if H.Name /= 0 then
+         declare
+            Wire : SA.Wire;
+            Length : SA.Wire_Length;
+         begin
+            SA.Encode ((S.Remote with delta Of_Family => S.Family), Wire, Length);
+            declare
+               Count : constant Natural := Natural (unsigned'Min (H.Name_Length, unsigned (Length)));
+               Target : SA.Bytes (1 .. Count) with Import, Address => To_Address (H.Name);
+            begin
+               Target := Wire (1 .. Count);
+            end;
+            H.Name_Length := unsigned (Length);
+         end;
+      end if;
+      --  SO_RXQ_OVFL: how many netstack dropped on this socket so far.
+      if S.Report_Drops and then H.Control /= 0 and then H.Control_Length >= Control_Space then
+         declare
+            type Control_Message is record
+               Length : Unsigned_64;
+               Level, Kind : int;
+               Value : Unsigned_32;
+               Pad : Unsigned_32;
+            end record with Convention => C;
+            M : Control_Message with Import, Address => To_Address (H.Control);
+         begin
+            M := (Control_Length, int (SOL_SOCKET), int (SO_RXQ_OVFL),
+                  Word_At (S, Layout.Rx_Dropped_At), 0);
+            H.Control_Length := Control_Space;
+         end;
+      elsif H.Control /= 0 then
+         if S.Report_Drops then
+            H.Flags := H.Flags + MSG_CTRUNC;    --  no room for the count
+         end if;
+         H.Control_Length := 0;
+      end if;
+      return (if Has_Flag (Flags, MSG_TRUNC) then long (Item.Length) else long (Copied));
+   end Take_Datagram;
+
+   procedure Publish_Receives (S : in out Socket_Object) is
+   begin
+      Compiler_Barrier;
+      Set_Word (S, Layout.Rx_Consumed_At, Unsigned_32 (S.Rx.Consumed));
+      Full_Fence;
+      if (Word_At (S, Layout.Kick_Wanted_At) and Layout.Kick_On_Receive) /= 0 then
+         Kick (S, 0);
+      end if;
+   end Publish_Receives;
+
+   --  Connect a datagram socket: one peer, the channel's whole life. A
+   --  second connect is refused (EISCONN): re-targeting a connected UDP
+   --  socket is not built yet.
+   function Datagram_Connect (Socket, Address : System.Address; Length : unsigned;
+                              Nonblocking : int) return long
+   is
+      S : Socket_Object with Import, Address => Socket;
+      Wire : SA.Wire := [others => 0];
+      Given : constant SA.Wire_Length :=
+        SA.Wire_Length (unsigned'Min (Length, SA.IPv6_Bytes));
+      Peer : SA.Endpoint;
+      Status : SA.Decode_Status;
+      State : Tcp_State;
+      Host : String (1 .. Targets.Bracketed_Bytes);
+      Host_Length : Natural;
+      Fits : Boolean;
+      R : long;
+      use type SA.Decode_Status, SA.Family;
+   begin
+      if Address = System.Null_Address then
+         return Error (EINVAL);
+      end if;
+      declare
+         Source : constant SA.Bytes (1 .. Given) with Import, Address => Address;
+      begin
+         Wire (1 .. Given) := Source;
+      end;
+      SA.Decode (Wire, Given, Peer, Status);
+      case Status is
+         when SA.Decoded => null;
+         when SA.Too_Short => return Error (EINVAL);
+         when SA.Unknown_Family => return Error (EAFNOSUPPORT);
+         when SA.Scoped => return Error (EINVAL);   --  link-local zones: not yet
+      end case;
+      --  An AF_INET socket takes AF_INET addresses; an AF_INET6 one takes
+      --  either form of the one address (IPv4 as ::ffff:a.b.c.d).
+      if S.Family = SA.IPv4 and then Peer.Of_Family /= SA.IPv4 then
+         return Error (EAFNOSUPPORT);
+      end if;
+      if Peer.Port = 0 then
+         return Error (EINVAL);
+      end if;
+      Lock (S.Lock'Access);
+      State := S.State;
+      Unlock (S.Lock'Access);
+      if State = Connecting then
+         return Error (EALREADY);
+      elsif State = Open then
+         return Error (EISCONN);
+      elsif State = Failed then
+         return Error (S.Error);
+      end if;
+      --  The host as netstack's locator takes it: dotted IPv4, or bracketed
+      --  IPv6.
+      if Is_IPv4 (Peer.Address) then
+         Targets.Dotted (IPv4_Of (Peer.Address), Host, Host_Length);
+      else
+         Targets.Bracketed (Peer.Address, Host, Host_Length);
+      end if;
+      Targets.Format (Targets.Datagram_Prefix, Host (1 .. Host_Length), Peer.Port,
+                      S.Target, S.Target_Length, Fits);
+      if not Fits then
+         return Error (ENAMETOOLONG);
+      end if;
+      S.Remote := Peer;
+      S.Slot := Connect_Slot (Connect_UDP, Peer.Address, Peer.Port);
+      if S.Slot = No_Endpoint then
+         return Error (EACCES);      --  no scope allows it
+      end if;
+      R := Prepare_Channel (Value_Of (Socket));
+      if R /= 0 then
+         return R;
+      end if;
+      return Open_Channel (Value_Of (Socket), Nonblocking);
+   end Datagram_Connect;
+
+   --  The datagram socket's state for a send or receive: 0 when open, or
+   --  the error to return.
+   function Datagram_Usable (S : in out Socket_Object; Sending : Boolean) return long is
+      State : Tcp_State;
+      Err : int;
+      Status : Unsigned_32;
+   begin
+      Lock (S.Lock'Access);
+      State := S.State;
+      Err := S.Error;
+      Unlock (S.Lock'Access);
+      case State is
+         when Idle => return (if Sending then Error (EDESTADDRREQ) else Error (ENOTCONN));
+         when Failed => return Error (if Err /= 0 then Err else ECONNREFUSED);
+         when Connecting => return Error (EAGAIN);
+         when Open => null;
+      end case;
+      Status := Word_At (S, Layout.Status_At);
+      if Status_Error (Status) /= 0 then
+         return Error (Status_Error (Status));
+      end if;
+      return 0;
+   end Datagram_Usable;
+
+   --  sendmmsg: each of Count headers as one datagram, in order, until one
+   --  would block (or fails); the ring's index moves once, and netstack is
+   --  woken at most once, for the whole batch. Blocks only for the first.
+   function Socket_Send_Messages
+     (Socket, Messages : System.Address; Count : unsigned; Flags : int;
+      Nonblocking : int) return long
+   is
+      S : Socket_Object with Import, Address => Socket;
+      type Header_Array is array (1 .. IOV_MAX) of Multiple_Header;
+      M : Header_Array with Import, Address => Messages;
+      Dont_Wait : constant Boolean := Nonblocking /= 0 or else Has_Flag (Flags, MSG_DONTWAIT);
+      Sent : Natural := 0;
+      Sequence : int;
+      R : long;
+   begin
+      if S.Kind /= Datagram then
+         return Error (EOPNOTSUPP);
+      elsif Count = 0 then
+         return 0;
+      elsif Count > IOV_MAX then
+         return Error (EINVAL);
+      end if;
+      --  A destination on an unconnected socket connects it: its one peer,
+      --  within the program's scope. Many peers (sendto to each) need an
+      --  unconnected scope (NET-002, later).
+      if M (1).Header.Name /= 0 and then S.State = Idle then
+         R := Datagram_Connect (Socket, To_Address (M (1).Header.Name),
+                                M (1).Header.Name_Length, 0);
+         if R < 0 then
+            return R;
+         end if;
+      end if;
+      loop
+         Sequence := Readiness_Sequence;
+         Collect;
+         R := Datagram_Usable (S, Sending => True);
+         exit when R /= Error (EAGAIN) or else Dont_Wait;
+         --  IPC-012: waits through the process's netstack WAIT (wait bits).
+         Net_Wait (Sequence, Forever, Socket_Mask (Socket));
+      end loop;
+      if R /= 0 then
+         return R;
+      end if;
+      Lock (S.Write_Lock'Access);
+      for I in 1 .. Natural (Count) loop
+         if M (I).Header.Name /= 0 and then not Names_Peer (S, M (I).Header) then
+            R := Error (EISCONN);
+         else
+            loop
+               Sequence := Readiness_Sequence;
+               R := Put_Datagram (S, M (I).Header);
+               exit when R /= Error (EAGAIN) or else Dont_Wait or else Sent > 0;
+               --  The ring is full: what is in it goes, then wait for room.
+               Publish_Sends (S);
+               Want (S, Layout.Want_Writable);
+               if not Datagram_Room (S) then
+                  Unlock (S.Write_Lock'Access);
+                  --  IPC-012: waits through the process's netstack WAIT.
+                  Net_Wait (Sequence, Forever, Socket_Mask (Socket));
+                  Collect;
+                  Lock (S.Write_Lock'Access);
+               end if;
+               R := Datagram_Usable (S, Sending => True);
+               exit when R < 0;
+            end loop;
+         end if;
+         exit when R < 0;
+         M (I).Length := unsigned (R);
+         Sent := Sent + 1;
+      end loop;
+      if Sent > 0 then
+         Publish_Sends (S);
+      end if;
+      Unlock (S.Write_Lock'Access);
+      return (if Sent > 0 then long (Sent) else R);
+   end Socket_Send_Messages;
+
+   --  recvmmsg: up to Count datagrams into the headers, oldest first. With
+   --  MSG_DONTWAIT (or a nonblocking socket) it takes what is there; with
+   --  MSG_WAITFORONE it waits for the first only; otherwise for Count, as
+   --  Linux does. The ring's index moves once for the whole batch.
+   function Socket_Receive_Messages
+     (Socket, Messages : System.Address; Count : unsigned; Flags : int;
+      Nonblocking : int) return long
+   is
+      S : Socket_Object with Import, Address => Socket;
+      type Header_Array is array (1 .. IOV_MAX) of Multiple_Header;
+      M : Header_Array with Import, Address => Messages;
+      Dont_Wait : constant Boolean := Nonblocking /= 0 or else Has_Flag (Flags, MSG_DONTWAIT);
+      For_One : constant Boolean := Has_Flag (Flags, MSG_WAITFORONE);
+      Got : Natural := 0;
+      Sequence : int;
+      R : long;
+   begin
+      if S.Kind /= Datagram then
+         return Error (EOPNOTSUPP);
+      elsif Count = 0 then
+         return 0;
+      elsif Count > IOV_MAX then
+         return Error (EINVAL);
+      end if;
+      loop
+         Sequence := Readiness_Sequence;
+         Collect;
+         R := Datagram_Usable (S, Sending => False);
+         exit when R /= Error (EAGAIN) or else Dont_Wait;
+         --  IPC-012: waits through the process's netstack WAIT (wait bits).
+         Net_Wait (Sequence, Forever, Socket_Mask (Socket));
+      end loop;
+      if R /= 0 then
+         return R;
+      end if;
+      Lock (S.Read_Lock'Access);
+      loop
+         Sequence := Readiness_Sequence;
+         R := Take_Datagram (S, M (Got + 1).Header, Flags);
+         if R >= 0 then
+            M (Got + 1).Length := unsigned (R);
+            Got := Got + 1;
+            exit when Got = Natural (Count);
+         elsif R /= Error (EAGAIN) or else Dont_Wait or else (For_One and then Got > 0) then
+            exit;
+         else
+            --  Nothing waits: release what was taken, then wait.
+            if Got > 0 then
+               Publish_Receives (S);
+            end if;
+            Want (S, Layout.Want_Readable);
+            if not Datagram_Waiting (S) then
+               Unlock (S.Read_Lock'Access);
+               --  IPC-012: waits through the process's netstack WAIT.
+               Net_Wait (Sequence, Forever, Socket_Mask (Socket));
+               Collect;
+               Lock (S.Read_Lock'Access);
+               R := Datagram_Usable (S, Sending => False);
+               exit when R < 0;
+            end if;
+         end if;
+      end loop;
+      if Got > 0 then
+         Publish_Receives (S);
+      end if;
+      Unlock (S.Read_Lock'Access);
+      return (if Got > 0 then long (Got) else R);
+   end Socket_Receive_Messages;
+
+   function Socket_Bind (Socket, Address : System.Address; Length : unsigned) return long is
       S : Socket_Object with Import, Address => Socket;
       Busy : Boolean;
    begin
@@ -1561,14 +2104,14 @@ package body CuBit.Libc_Net is
          Unlock (S.Lock'Access);
       end;
       return (if Busy then Error (EINVAL) else 0);
-   end Tcp_Bind;
+   end Socket_Bind;
 
    --  Offer a new socket to listener L for its next arriving connection:
    --  one offer record in the listener's send ring.
    function Offer (Listener : Unsigned_64; Slot : Positive) return long;
    function Offer (Listener : Unsigned_64; Slot : Positive) return long is
       L : Socket_Object with Import, Address => To_Address (Listener);
-      T_Address : constant Unsigned_64 := Value_Of (Tcp_New);
+      T_Address : constant Unsigned_64 := Value_Of (Socket_New (int (SOCK_STREAM), int (AF_INET)));
       R : long;
       Result : CuBit.Datagram_Rings.Put_Result := CuBit.Datagram_Rings.No_Room;
       Ignore : Natural;
@@ -1636,7 +2179,7 @@ package body CuBit.Libc_Net is
       end loop;
    end Refill_Offers;
 
-   function Tcp_Listen (Socket : System.Address; Backlog : int) return long is
+   function Socket_Listen (Socket : System.Address; Backlog : int) return long is
       pragma Unreferenced (Backlog);   --  netstack keeps the backlog
       S : Socket_Object with Import, Address => Socket;
       State : Tcp_State;
@@ -1693,7 +2236,7 @@ package body CuBit.Libc_Net is
       end if;
       Refill_Offers (Value_Of (Socket));
       return 0;
-   end Tcp_Listen;
+   end Socket_Listen;
 
    --  The next arrival on listener L: the offered socket it opened in. 1 if
    --  one was taken, 0 if none, negative on a broken ring.
@@ -1795,7 +2338,7 @@ package body CuBit.Libc_Net is
       Size := Sockaddr_In_Bytes;
    end Copy_Address;
 
-   function Tcp_Accept (Listener, Result, Address, Length : System.Address;
+   function Socket_Accept (Listener, Result, Address, Length : System.Address;
                         Nonblocking : int) return long
    is
       L : Socket_Object with Import, Address => Listener;
@@ -1840,15 +2383,55 @@ package body CuBit.Libc_Net is
          Ready := Receivable (L);
          Unlock (L.Read_Lock'Access);
          if Ready = 0 then
-            Net_Wait (Sequence, Forever, Tcp_Mask (Listener));
+            Net_Wait (Sequence, Forever, Socket_Mask (Listener));
          end if;
       end loop;
-   end Tcp_Accept;
+   end Socket_Accept;
 
-   function Tcp_Local (Socket, Address, Length : System.Address) return long is
+   --  A datagram socket's endpoint in its family, into a program's
+   --  sockaddr (as much as fits; Length says the whole size).
+   procedure Copy_Endpoint (From : SA.Endpoint; Address, Length : System.Address);
+   procedure Copy_Endpoint (From : SA.Endpoint; Address, Length : System.Address) is
+      Size : unsigned with Import, Address => Length;
+      Wire : SA.Wire;
+      Whole : SA.Wire_Length;
+   begin
+      SA.Encode (From, Wire, Whole);
+      declare
+         Count : constant Natural := Natural (unsigned'Min (Size, unsigned (Whole)));
+         Target : SA.Bytes (1 .. Count) with Import, Address => Address;
+      begin
+         Target := Wire (1 .. Count);
+      end;
+      Size := unsigned (Whole);
+   end Copy_Endpoint;
+
+   --  The unspecified address of a family (:: or 0.0.0.0).
+   function Unspecified (Of_Family : SA.Family) return SA.Endpoint;
+   function Unspecified (Of_Family : SA.Family) return SA.Endpoint is
+     ((Of_Family => Of_Family,
+       Address => (case Of_Family is
+                     when SA.IPv4 => Mapped ([others => 0]),
+                     when SA.IPv6 => [others => 0]),
+       Port => 0));
+
+   function Socket_Local (Socket, Address, Length : System.Address) return long is
       S : Socket_Object with Import, Address => Socket;
       Local : Sockaddr_In := (Family => Unsigned_16 (AF_INET), others => <>);
    begin
+      if S.Kind = Datagram then
+         --  The port netstack chose (the address: whichever interface the
+         --  route takes, not fixed for a connected channel).
+         declare
+            Ours : SA.Endpoint := Unspecified (S.Family);
+         begin
+            if S.State = Open then
+               Ours.Port := Unsigned_16 (Word_At (S, Layout.Local_Port_At) and 16#FFFF#);
+            end if;
+            Copy_Endpoint (Ours, Address, Length);
+         end;
+         return 0;
+      end if;
       Lock (S.Lock'Access);
       if S.Bound then
          Local := S.Local;
@@ -1856,9 +2439,9 @@ package body CuBit.Libc_Net is
       Unlock (S.Lock'Access);
       Copy_Address (Local, Address, Length);
       return 0;
-   end Tcp_Local;
+   end Socket_Local;
 
-   function Tcp_So_Error (Socket : System.Address) return long is
+   function Socket_So_Error (Socket : System.Address) return long is
       S : Socket_Object with Import, Address => Socket;
       Err : int;
       Is_Open : Boolean;
@@ -1871,9 +2454,9 @@ package body CuBit.Libc_Net is
          Err := Status_Error (Word_At (S, Layout.Status_At));
       end if;
       return long (Err);
-   end Tcp_So_Error;
+   end Socket_So_Error;
 
-   function Tcp_Peer (Socket, Address, Length : System.Address) return long is
+   function Socket_Peer (Socket, Address, Length : System.Address) return long is
       S : Socket_Object with Import, Address => Socket;
       State : Tcp_State;
    begin
@@ -1883,11 +2466,68 @@ package body CuBit.Libc_Net is
       if State /= Open then
          return Error (ENOTCONN);
       end if;
+      if S.Kind = Datagram then
+         Copy_Endpoint ((S.Remote with delta Of_Family => S.Family), Address, Length);
+         return 0;
+      end if;
       Copy_Address (S.Peer, Address, Length);
       return 0;
-   end Tcp_Peer;
+   end Socket_Peer;
 
-   function Tcp_Shutdown (Socket : System.Address; How : int) return long is
+   function Socket_Kind_Of (Socket : System.Address) return int is
+      S : Socket_Object with Import, Address => Socket;
+   begin
+      return (case S.Kind is when Stream => int (SOCK_STREAM), when Datagram => int (SOCK_DGRAM));
+   end Socket_Kind_Of;
+
+   procedure Socket_Report_Drops (Socket : System.Address; On : int) is
+      S : Socket_Object with Import, Address => Socket;
+   begin
+      S.Report_Drops := On /= 0;
+   end Socket_Report_Drops;
+
+   function Socket_Reports_Drops (Socket : System.Address) return int is
+      S : Socket_Object with Import, Address => Socket;
+   begin
+      return (if S.Report_Drops then 1 else 0);
+   end Socket_Reports_Drops;
+
+   --  <cubit/net.h>: the socket's datagram, kick and drop counts.
+   type Socket_Counters is record
+      Datagrams_Sent, Datagrams_Received, Kicks : Unsigned_64;
+      Received_Dropped, Send_Dropped : Unsigned_32;
+   end record with Convention => C;
+
+   function Fd_Net_Socket (Fd : int; Nonblocking : System.Address) return System.Address
+   with Import, Convention => C, External_Name => "__cubit_fd_net_socket";
+   function Fd_Is_Socket (Fd : int) return int
+   with Import, Convention => C, External_Name => "__cubit_fd_is_socket";
+   procedure Set_Errno (Value : int);
+   procedure Set_Errno (Value : int) is
+   begin
+      CuBit.Libc_Imports.Errno_Location.all := Value;
+   end Set_Errno;
+
+   function Socket_Counters_Of (Fd : int; Counters : System.Address) return int is
+      Socket : constant System.Address := Fd_Net_Socket (Fd, System.Null_Address);
+      Into : Socket_Counters with Import, Address => Counters;
+   begin
+      if Socket = System.Null_Address then
+         Set_Errno (if Fd_Is_Socket (Fd) /= 0 then ENOTSUP else ENOTSOCK);
+         return -1;
+      end if;
+      declare
+         S : Socket_Object with Import, Address => Socket;
+         Has_Channel : constant Boolean := S.Buffer /= 0 and then S.State = Open;
+      begin
+         Into := (Datagrams_Sent => S.Sent, Datagrams_Received => S.Received, Kicks => S.Kicks,
+                  Received_Dropped => (if Has_Channel then Word_At (S, Layout.Rx_Dropped_At) else 0),
+                  Send_Dropped => (if Has_Channel then Word_At (S, Layout.Tx_Dropped_At) else 0));
+      end;
+      return 0;
+   end Socket_Counters_Of;
+
+   function Socket_Shutdown (Socket : System.Address; How : int) return long is
       S : Socket_Object with Import, Address => Socket;
       First, Is_Open : Boolean;
    begin
@@ -1906,9 +2546,9 @@ package body CuBit.Libc_Net is
          end if;
       end if;
       return 0;
-   end Tcp_Shutdown;
+   end Socket_Shutdown;
 
-   procedure Tcp_Close (Socket : System.Address) is
+   procedure Socket_Close (Socket : System.Address) is
       S : Socket_Object with Import, Address => Socket;
       Is_Open : Boolean;
       Arrived : Unsigned_64;
@@ -1922,7 +2562,7 @@ package body CuBit.Libc_Net is
          --  take back the offers (netstack dropped them with it).
          Send_Shut_Now (S);
          while Take_Arrival (Value_Of (Socket), Arrived) = 1 loop
-            Tcp_Close (To_Address (Arrived));
+            Socket_Close (To_Address (Arrived));
          end loop;
          for I in 1 .. Offers loop
             if S.Offered (I) /= 0 then
@@ -1939,7 +2579,7 @@ package body CuBit.Libc_Net is
          Send_Shut (Value_Of (Socket));
       end if;
       Release (Value_Of (Socket));
-   end Tcp_Close;
+   end Socket_Close;
 
    ---------------------------------------------------------------------------
    --  getaddrinfo's lookup.
@@ -1954,7 +2594,125 @@ package body CuBit.Libc_Net is
    Canonical_Bytes : constant := 256;
    Localhost : constant Octets := [127, 0, 0, 1];
 
-   function Same_Name (A, B : String) return Boolean renames Names.Same;
+   function Lower (C : Character) return Character is
+     (if C in 'A' .. 'Z' then Character'Val (Character'Pos (C) + 32) else C);
+   function Same_Name (A, B : String) return Boolean is
+     (A'Length = B'Length
+      and then (for all K in 0 .. A'Length - 1 =>
+                  Lower (A (A'First + K)) = Lower (B (B'First + K))));
+
+   --  RESOLVE (Layout, "RESOLVE"): Name's addresses, resolved by netstack
+   --  in the scope of an endpoint that may name hosts, which also binds
+   --  them to the name (so a connect to them, from any process whose scope
+   --  covers the name, is allowed). Through the control queue, then the
+   --  usual wait: async inside, this call blocks only getaddrinfo.
+   --  IPC-012: waits through the process's netstack WAIT (wait bits).
+   function Resolve (Name : String; Into : System.Address; Room : Positive) return int;
+   function Resolve (Name : String; Into : System.Address; Room : Positive) return int is
+      type Result_Array is array (1 .. MAXADDRS) of Lookup_Address;
+      Results : Result_Array with Import, Address => Into;
+      Slot : Unsigned_64 := No_Endpoint;
+      Object : constant System.Address := Socket_New (int (SOCK_STREAM), int (AF_INET));
+      R : long;
+      Sequence : int;
+      State : Tcp_State;
+      Count : Natural := 0;
+      Why : Unsigned_64 := Layout.Resolve_Not_Granted;
+   begin
+      Discover_Scopes;
+      for I in 1 .. Scope_Count loop
+         if Scopes (I).Resolve and then Scopes (I).Action in Connect_TCP | Connect_UDP then
+            Slot := Scopes (I).Slot;
+            exit;
+         end if;
+      end loop;
+      if Slot = No_Endpoint or else Object = System.Null_Address then
+         if Object /= System.Null_Address then
+            Release (Value_Of (Object));
+         end if;
+         return EAI_NONAME;      --  no scope may name hosts
+      end if;
+      declare
+         S : Socket_Object with Import, Address => Object;
+      begin
+         S.Resolving := True;
+         S.Slot := Slot;
+         R := Prepare_Channel (Value_Of (Object));
+         if R /= 0 then
+            Release (Value_Of (Object));
+            return EAI_MEMORY;
+         end if;
+         declare
+            Target : String (1 .. Name'Length) with Import,
+              Address => To_Address (S.Buffer + Layout.Target_At);
+         begin
+            Target := Name;
+         end;
+         Lock (Net_Lock'Access);
+         Open_Serial := Open_Serial + 1;
+         S.Open_Token := Shift_Left (Open_Serial, 8) or Unsigned_64 (S.Bit);
+         Opens_Outstanding := Opens_Outstanding + 1;
+         Unlock (Net_Lock'Access);
+         Lock (S.Lock'Access);
+         S.State := Connecting;
+         S.Refs := S.Refs + 1;
+         Unlock (S.Lock'Access);
+         if not Queue_Submit (Slot, S.Open_Token, Layout.Queue_Resolve, Unsigned_32 (Name'Length),
+                              Arenas (S.Arena).Handle, Unsigned_32 (S.Index))
+         then
+            Lock (Net_Lock'Access);
+            Opens_Outstanding := Opens_Outstanding - 1;
+            Unlock (Net_Lock'Access);
+            Release (Value_Of (Object));    --  the RESOLVE's reference
+            Release (Value_Of (Object));
+            return EAI_AGAIN;
+         end if;
+         loop
+            Sequence := Readiness_Sequence;
+            Collect;
+            Lock (S.Lock'Access);
+            State := S.State;
+            Unlock (S.Lock'Access);
+            exit when State in Open | Failed;
+            Net_Wait (Sequence, Forever, 0);
+         end loop;
+         if State = Open then
+            declare
+               At_Byte : constant Unsigned_64 := S.Buffer + Layout.Resolved_At;
+               Stored : constant Unsigned_32 with Import, Address => To_Address (At_Byte);
+               Answers : constant Natural :=
+                 Natural (Unsigned_32'Min (Stored, Unsigned_32'Min (Layout.Resolved_Maximum,
+                                                                     Unsigned_32 (Room))));
+            begin
+               for K in 1 .. Answers loop
+                  declare
+                     Entry_At : constant Unsigned_64 := At_Byte + Layout.Resolved_Count_Bytes +
+                       Unsigned_64 ((K - 1) * Layout.Resolved_Entry_Bytes);
+                     A : constant Address with Import, Address => To_Address (Entry_At);
+                  begin
+                     if Is_IPv4 (A) then
+                        Count := Count + 1;
+                        Results (Count) := (Family => int (AF_INET), others => <>);
+                        Results (Count).Bytes (0 .. 3) := [A (12), A (13), A (14), A (15)];
+                     end if;
+                  end;
+               end loop;
+            end;
+         end if;
+         Why := S.Channel;
+         Release (Value_Of (Object));
+         if State = Failed then
+            --  netstack says why: a name that is not there, a server that
+            --  failed, or one that may answer later.
+            return (case Why is
+                       when Layout.Resolve_Server_Failure | Layout.Resolve_Refused_By_Server => EAI_FAIL,
+                       when Layout.Resolve_Timed_Out | Layout.Resolve_No_Server | Layout.Resolve_Busy =>
+                          EAI_AGAIN,
+                       when others => EAI_NONAME);
+         end if;
+      end;
+      return (if Count > 0 then int (Count) else EAI_NONAME);
+   end Resolve;
 
    function Lookup_Name (Results, Canonical, Name : System.Address;
                          Family, Flags : int) return int
@@ -1998,25 +2756,18 @@ package body CuBit.Libc_Net is
       if Count /= 0 then
          return Count;
       elsif (Unsigned_32'Mod (Flags) and Unsigned_32 (AI_NUMERICHOST)) /= 0
-        or else long (Family) = AF_INET6         --  names are IPv4 placeholders
+        or else long (Family) = AF_INET6         --  netstack resolves A records only, yet
       then
          return EAI_NONAME;
       end if;
       declare
          Text : constant String (1 .. Length) with Import, Address => Name;
-         Placeholder : Unsigned_32;
       begin
          if Same_Name (Text, "localhost") or else Same_Name (Text, "localhost.") then
             Set_IPv4 (Localhost);
             return 1;
          end if;
-         Placeholder := Name_Address (Text);        --  network order
-         if Placeholder = 0 then
-            return EAI_MEMORY;
-         end if;
-         Set_IPv4 ([Unsigned_8 (Placeholder and 16#FF#), Unsigned_8 (Shift_Right (Placeholder, 8) and 16#FF#),
-                    Unsigned_8 (Shift_Right (Placeholder, 16) and 16#FF#), Unsigned_8 (Shift_Right (Placeholder, 24))]);
-         return 1;
+         return Resolve (Text, Results, MAXADDRS);
       end;
    end Lookup_Name;
 

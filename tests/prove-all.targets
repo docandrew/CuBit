@@ -99,7 +99,7 @@ kernel-reports          | kernel   | . | bash tests/kernel-reports/run.sh --prov
 launch-arguments        | process  | . | bash tests/launch-arguments/run.sh --prove
 startup-tables          | process  | kernel | make prove-startup-tables
 launch-grants           | process  | . | bash tests/launch-grants/run.sh --prove
-libc-ada                | runtime  | kernel | alr exec -- gnatprove -P ../tests/libc-ada/libc_ada.gpr -u cubit-child_table.adb -u cubit-libc_time.adb -u cubit-libc_select.adb -u cubit-libc_reports.adb -u cubit-libc_start_layout.adb -u cubit-libc_rings.adb -u cubit-libc_directory_entries.adb -u cubit-libc_descriptor_rules.adb -u cubit-libc_file_cache.adb -u cubit-libc_dirty_map.adb -u cubit-libc_park_table.adb -u cubit-libc_net_addresses.adb -u cubit-libc_net_targets.adb -u cubit-libc_net_names.adb --level=2 -j4 --checks-as-errors=on
+libc-ada                | runtime  | kernel | alr exec -- gnatprove -P ../tests/libc-ada/libc_ada.gpr -u cubit-child_table.adb -u cubit-libc_time.adb -u cubit-libc_select.adb -u cubit-libc_reports.adb -u cubit-libc_start_layout.adb -u cubit-libc_rings.adb -u cubit-libc_directory_entries.adb -u cubit-libc_descriptor_rules.adb -u cubit-libc_file_cache.adb -u cubit-libc_dirty_map.adb -u cubit-libc_park_table.adb -u cubit-libc_net_addresses.adb -u cubit-libc_net_targets.adb -u cubit-libc_socket_addresses.adb --level=2 -j4 --checks-as-errors=on
 multiboot2              | boot     | . | bash tests/multiboot2/run.sh --prove
 outlet-rings            | ipc      | . | bash tests/outlet-rings/run.sh --prove
 path-names              | fs       | . | bash tests/path-names/run.sh --prove
@@ -240,6 +240,7 @@ gpu-cursor-program      | gpu      | . | gnatprove -P tests/intel-gpu/cursor_pro
 gpu-video-decode        | gpu      | kernel | alr exec -- gnatprove -P ../tests/intel-gpu/video_decode.gpr --subdirs=proof -u intel_gpu_media_engines.adb intel_gpu_huc_firmware.adb intel_gpu_huc_registers.ads intel_gpu_adln_video_segment.adb huc_load_proof.ads --level=2 --report=fail --checks-as-errors=on -j4
 gpu-viewer-protocol     | gpu      | . | gnatprove -P tests/gpu-viewer/protocol_proof.gpr --level=2 -j2 --report=fail
 locators                | fs       | tests/locators | gnatprove -P locators_tests.gpr -j2 --checks-as-errors=on
+dns-codec               | net      | kernel | alr exec -- gnatprove -P ../tests/dns-codec/dns_codec_tests.gpr -u dns_message.adb -u name_bindings.adb -u cubit-name_provenance.adb --level=1 -j2 --checks-as-errors=on
 log-viewport            | logging  | . | gnatprove -P tests/log-viewer/log_viewport_proof.gpr --level=1 -j2 --report=fail
 net-tcp                 | net      | tests/net-tcp | gnatprove -P net_tcp_tests.gpr -j4 --level=1 --checks-as-errors=on
 owned-demand            | runtime  | kernel | alr exec -- gnatprove -P ../tests/owned-demand/demand.gpr -u owned_demand_policy.adb --level=2 --report=all -j2

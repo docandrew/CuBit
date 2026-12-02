@@ -1,0 +1,6 @@
+# An abnormal ending's last words (tests/last-words): a C program writes a
+# reason to its standard error and exits with 1; logstore reports it.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "last-words.app")
+)

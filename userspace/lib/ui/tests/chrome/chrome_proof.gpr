@@ -1,0 +1,16 @@
+--  SPARK proof of the browser chrome's toolkit additions: Client_Text_Fold
+--  CuBit.UI.Busy_Bars.Segment, Display_Timing_Publication.Fire_At and
+--  CuBit.UI.Tab_Strip_Layout, level 2, every check. From kernel/:
+--    systemd-run --user --scope -p MemoryMax=24G alr exec -- gnatprove \
+--      -P ../userspace/lib/ui/tests/chrome/chrome_proof.gpr -j2 -u client_text_fold.adb cubit-ui-busy_bars.adb display_timing_publication.adb \
+--      cubit-ui-tab_strip_layout.adb
+project Chrome_Proof is
+   for Source_Dirs use (".", "../..", "../../../theme", "../../../display", "../../../compositor");
+   for Object_Dir use "build/prove";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("--level=2", "--checks-as-errors=on", "--report=fail");
+   end Prove;
+end Chrome_Proof;

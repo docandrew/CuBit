@@ -2,6 +2,8 @@ with Interfaces;
 with CuBit.Failures;
 with CuBit.Channel_Declarations;
 with CuBit.Network_Authority;
+with CuBit.Network_Sections;
+with CuBit.Net_Address;
 with CuBit.Launch_Authority;
 with CuBit.Program_Descriptions;
 with CuBit.Startup_Tables;
@@ -13,6 +15,10 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
 
    --  The startup table holds every request plus the launcher's two self
    --  entries, in a section of the usual size.
+   --  Every request may be a network request.
+   pragma Compile_Time_Error
+     (MAX_REQUESTS > CuBit.Network_Sections.Maximum_Networks,
+      "a manifest's network requests must fit CuBit.Network_Sections");
    pragma Compile_Time_Error
      (MAX_REQUESTS + 2 > ST.Maximum_Entries or else MAX_NAME_TEXT > ST.Maximum_Name_Bytes
       or else ST.Maximum_Table_Bytes > MAX_SECTION_BYTES,
@@ -56,6 +62,7 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
       Cursor : constant Natural := Position;
       Failed : Boolean := False;
       Resource_Count, Capability_Count : Request_Count := 0;
+      Network_Count : Request_Count := 0;
 
       procedure Fail (Code : Diagnostic_Code; At_Position : Natural) is
       begin
@@ -133,14 +140,38 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
          Append (Result.Capabilities, Unsigned_64 (Rights_Kind'Enum_Rep (Item.Rights)), 1);
          Append (Result.Capabilities, 0, 2);   --  reserved
          if Item.Kind = Network_Request then
-            Append (Result.Capabilities, Unsigned_64 (Item.Network.Network), 4);
+            --  Its ordinal; the network is in .cubit.network (below).
+            Append (Result.Capabilities, Unsigned_64 (Network_Count), 4);
             Append (Result.Capabilities, CuBit.Network_Authority.Descriptor (Item.Network), 8);
+            Network_Count := Network_Count + 1;
          else
             Append (Result.Capabilities, Unsigned_64 (Item.Service), 4);
             Append (Result.Capabilities, 0, 8);
          end if;
          end if;
       end loop;
+      end if;
+      --  .cubit.network: each network request's 16-byte network, in the
+      --  order of their .cubit.caps entries (CuBit.Network_Sections).
+      if Network_Count > 0 then
+         declare
+            Networks : CuBit.Network_Sections.Network_List :=
+              [others => CuBit.Net_Address.Unspecified];
+            Next : CuBit.Network_Sections.Network_Count := 0;
+            Bytes : CuBit.Network_Sections.Section_Bytes;
+            Length : CuBit.Network_Sections.Section_Length;
+         begin
+            for Item of Requests (1 .. Count) loop
+               if Item.Kind = Network_Request then
+                  Next := Next + 1;
+                  Networks (Next) := Item.Network.Network;
+               end if;
+            end loop;
+            CuBit.Network_Sections.Encode (Networks, Next, Bytes, Length);
+            for I in 1 .. Length loop
+               Append (Result.Network, Unsigned_64 (Bytes (I)), 1);
+            end loop;
+         end;
       end if;
       --  .cubit.devices: the drives list (CCL.Device_Sections).
       if Decl.Drives.Count > 0 then

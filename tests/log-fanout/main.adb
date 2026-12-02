@@ -712,6 +712,7 @@ begin
       package LS renames CuBit.Log_Sources;
       use type LS.Entry_Kind;
       use type LS.Source_Identity;
+      use type LS.Ending;
       Who : constant LS.Source_Identity := LS.Make (7_001, "com.cubit.acpi", "/boot/acpi.svc");
       Bare : constant LS.Source_Identity := LS.Make (7_002, "com.cubit.wifi", "");
       Long_Identity : constant String (1 .. 100) := [others => 'a'];
@@ -742,7 +743,7 @@ begin
       pragma Assert (not Is_Observer (LS.Registrar_Tag (LS.Device_Manager_Issuance)));
       Put_Line ("PASS: source identities: names from launchers, labels, matching, registrar tags");
 
-      LS.Encode ((Kind => LS.Exited, Who => Who, Seen_Ms => 42), Bytes);
+      LS.Encode ((Kind => LS.Exited, Who => Who, Seen_Ms => 42, Ended => <>), Bytes);
       LS.Decode (Bytes, Back, Accepted);
       pragma Assert (Accepted and then Back.Kind = LS.Exited and then Back.Who = Who
                      and then Back.Seen_Ms = 42);
@@ -754,18 +755,44 @@ begin
       LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
       Broken := Bytes; Broken (24) := Character'Pos (' ');
       LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
-      Broken := Bytes; Broken (3) := 1;
+      Broken := Bytes; Broken (5) := 1;
       LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
       Broken := Bytes; Broken (LS.Entry_Bytes - 1) := 1;
       LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
       Broken := Bytes; Broken (8 .. 15) := [others => 0];
       LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
       --  A start must say who; an exit need not.
-      LS.Encode ((Kind => LS.Started, Who => LS.Make (7_005, "", ""), Seen_Ms => 0), Broken);
+      LS.Encode ((Kind => LS.Started, Who => LS.Make (7_005, "", ""), Seen_Ms => 0, Ended => <>), Broken);
       LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
-      LS.Encode ((Kind => LS.Exited, Who => LS.Make (7_005, "", ""), Seen_Ms => 0), Broken);
+      LS.Encode ((Kind => LS.Exited, Who => LS.Make (7_005, "", ""), Seen_Ms => 0, Ended => <>), Broken);
       LS.Decode (Broken, Back, Accepted); pragma Assert (Accepted and then Back.Who.Source = 7_005);
       Put_Line ("PASS: source notices round-trip and malformed ones are refused");
+
+      --  How it ended (the outcome, LOG-003): each round-trips; a code
+      --  without Failed, Failed without a code, an unknown outcome, and a
+      --  start that says it ended are refused.
+      LS.Encode ((Kind => LS.Exited, Who => Who, Seen_Ms => 0, Ended => (LS.Failed, 1)), Bytes);
+      LS.Decode (Bytes, Back, Accepted);
+      pragma Assert (Accepted and then Back.Ended = (LS.Failed, 1) and then LS.Abnormal (Back.Ended));
+      LS.Encode ((Kind => LS.Exited, Who => Who, Seen_Ms => 0, Ended => (LS.Failed, 255)), Bytes);
+      LS.Decode (Bytes, Back, Accepted); pragma Assert (Accepted and then Back.Ended = (LS.Failed, 255));
+      LS.Encode ((Kind => LS.Exited, Who => Who, Seen_Ms => 0, Ended => (LS.Stopped, 0)), Bytes);
+      LS.Decode (Bytes, Back, Accepted);
+      pragma Assert (Accepted and then Back.Ended = (LS.Stopped, 0) and then LS.Abnormal (Back.Ended));
+      LS.Encode ((Kind => LS.Exited, Who => Who, Seen_Ms => 0, Ended => (LS.Normal, 0)), Bytes);
+      LS.Decode (Bytes, Back, Accepted);
+      pragma Assert (Accepted and then not LS.Abnormal (Back.Ended));
+      Broken := Bytes; Broken (4) := 3;
+      LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
+      LS.Encode ((Kind => LS.Exited, Who => Who, Seen_Ms => 0, Ended => (LS.Failed, 1)), Bytes);
+      Broken := Bytes; Broken (4) := 0;
+      LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
+      Broken := Bytes; Broken (3) := 3;
+      LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
+      LS.Encode ((Kind => LS.Started, Who => Who, Seen_Ms => 0, Ended => <>), Broken);
+      Broken (3) := 2;
+      LS.Decode (Broken, Back, Accepted); pragma Assert (not Accepted);
+      Put_Line ("PASS: an exit notice says how it ended, and only consistently");
 
       Source_Identities.Started (Table, Who, 100);
       Source_Identities.Started (Table, Bare, 200);
@@ -801,5 +828,52 @@ begin
       pragma Assert (Source_Identities.Newest (Table, 1).Who.Source = 8_050);
       pragma Assert (Source_Identities.Lost (Table) = 0);
       Put_Line ("PASS: source identities outlive their process while its records are kept (LOG-003)");
+
+      --  An abnormal ending is due for its report a settling time later,
+      --  once; a normal one never; the entry is kept until it is reported.
+      declare
+         Source : Unsigned_64;
+         Ended : LS.Ending;
+         Found : Boolean;
+         Failing : constant LS.Source_Identity := LS.Make (7_010, "com.cubit.fails", "fails.app");
+         Fine : constant LS.Source_Identity := LS.Make (7_011, "com.cubit.fine", "fine.app");
+         Ended_At : constant := 20_000;
+         Value : CuBit.Log_Protocol.Event;
+         Gap : Unsigned_64;
+      begin
+         pragma Assert (Source_Identities.Next_Report_Ms (Table) = Unsigned_64'Last);
+         Source_Identities.Started (Table, Failing, 10_000);
+         Source_Identities.Started (Table, Fine, 10_000);
+         Source_Identities.Exited (Table, 7_011, Ended_At);
+         Source_Identities.Exited (Table, 7_010, Ended_At, (LS.Failed, 1));
+         pragma Assert (Source_Identities.Next_Report_Ms (Table) = Ended_At + Source_Identities.Last_Words_Settle_Ms);
+         Source_Identities.Take_Report (Table, Ended_At, Source, Ended, Found);
+         pragma Assert (not Found);
+         Source_Identities.Prune (Table, Kept, Ended_At + Source_Identities.Exit_Grace_Ms);
+         pragma Assert (Source_Identities.Knows (Table, 7_010));
+         Source_Identities.Take_Report
+           (Table, Ended_At + Source_Identities.Last_Words_Settle_Ms, Source, Ended, Found);
+         pragma Assert (Found and then Source = 7_010 and then Ended = (LS.Failed, 1));
+         Source_Identities.Take_Report (Table, Unsigned_64'Last, Source, Ended, Found);
+         pragma Assert (not Found);
+         pragma Assert (Source_Identities.Next_Report_Ms (Table) = Unsigned_64'Last);
+         Put_Line ("PASS: an abnormal ending is reported once, after it settles; a normal one never");
+
+         --  Its last records, newest first, with the gaps before them.
+         for I in 1 .. 3 loop
+            Log_Fanout.Publish
+              (Kept, (Source => 7_010, Node => This_Node, Publication_Tag => Publisher_Authority_Tag,
+                      Monotonic_Ms => Unsigned_64 (I), Data => CuBit.Log_Records.Make ("line" & Character'Val (Character'Pos ('0') + I)).Value));
+         end loop;
+         Log_Fanout.Recent_Record (Kept, 7_010, 0, Value, Gap, Found);
+         pragma Assert (Found and then Value.Monotonic_Ms = 3 and then Gap = 0);
+         Log_Fanout.Recent_Record (Kept, 7_010, 2, Value, Gap, Found);
+         pragma Assert (Found and then Value.Monotonic_Ms = 1);
+         Log_Fanout.Recent_Record (Kept, 7_010, 3, Value, Gap, Found);
+         pragma Assert (not Found);
+         Log_Fanout.Recent_Record (Kept, 7_999, 0, Value, Gap, Found);
+         pragma Assert (not Found);
+         Put_Line ("PASS: a source's recent records, newest first (its last words)");
+      end;
    end;
 end Main;

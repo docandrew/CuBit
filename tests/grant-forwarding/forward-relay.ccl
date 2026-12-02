@@ -1,0 +1,10 @@
+# The relay of tests/grant-forwarding: its way to its launcher (the origin),
+# and launching forward-reader.app, to which it passes the origin's pages on.
+(Executable_Manifest
+  identity => "com.cubit.forward-relay"
+  version => "0.1.0"
+  requests => [(service "launcher" "launcher") (Request.Offerable_Self "self-offer")
+    (service "process-manager" "process-manager") (service "launch" "launch")
+    (service "logstore" "logstore")]
+  optional => ["logstore"]
+  may_launch => [(Launch "forward-reader.app")])

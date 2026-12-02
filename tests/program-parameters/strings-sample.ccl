@@ -1,0 +1,20 @@
+# A sample program whose parameter type gives every field a constant
+# default, Strings among them (the Ladybird browser's Browser_Parameters
+# with its launch's paths, UI-062; its signature fits the 2,048-byte
+# descriptor): a launch without a value gets them all. Escapes are kept
+# canonically.
+(type Start_Page (enum Blank Home))
+(type Browser_Sample_Parameters (record
+  (icu_data String "@system/ladybird/data/icudt78l.dat")
+  (certificate String "@system/ladybird/certs/cacert-2026-11-05.pem")
+  (install_root String "@system/ladybird")
+  (profile String "@system/ladybird-profile")
+  (time_zone String "UTC")
+  (start_url String "https://example.org/a \"b\"")
+  (empty String "")
+  (start_page Start_Page Start_Page.Home)
+  (incognito Boolean false)))
+(Executable_Manifest
+  identity => "com.cubit.parameters-strings"
+  version => "1"
+  parameters => (Parameter_Signature.Declared "Browser_Sample_Parameters"))

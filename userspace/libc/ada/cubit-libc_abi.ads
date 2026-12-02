@@ -22,6 +22,7 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    --  <errno.h>
    EPERM           : constant int := 1;
    ENOENT          : constant int := 2;
+   ESRCH           : constant int := 3;
    EINTR           : constant int := 4;
    EIO             : constant int := 5;
    E2BIG           : constant int := 7;
@@ -39,6 +40,7 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    ENOTEMPTY       : constant int := 39;
    EPROTO          : constant int := 71;
    EADDRINUSE      : constant int := 98;
+   EADDRNOTAVAIL   : constant int := 99;
    ECONNRESET      : constant int := 104;
    ENOBUFS         : constant int := 105;
    ECONNREFUSED    : constant int := 111;
@@ -63,6 +65,8 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    EOPNOTSUPP      : constant int := 95;
    EAFNOSUPPORT    : constant int := 97;
    EISCONN         : constant int := 106;
+   EDESTADDRREQ    : constant int := 89;
+   EMSGSIZE        : constant int := 90;
    ENOTCONN        : constant int := 107;
    ETIMEDOUT       : constant int := 110;
 
@@ -105,6 +109,13 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    F_GETFL       : constant int := 3;
    F_SETFL       : constant int := 4;
    F_DUPFD_CLOEXEC : constant int := 1030;
+   --  POSIX record locks: struct flock's l_type, and the three commands.
+   F_GETLK       : constant int := 5;
+   F_SETLK       : constant int := 6;
+   F_SETLKW      : constant int := 7;
+   F_RDLCK       : constant := 0;
+   F_WRLCK       : constant := 1;
+   F_UNLCK       : constant := 2;
    FD_CLOEXEC    : constant long := 1;
    O_RDONLY      : constant long := 0;
    O_WRONLY      : constant long := 1;
@@ -177,6 +188,7 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    AF_INET         : constant long := 2;
    AF_INET6        : constant long := 10;
    SOCK_STREAM     : constant long := 1;
+   SOCK_DGRAM      : constant long := 2;
    SOCK_NONBLOCK   : constant long := 2048;
    SOCK_CLOEXEC    : constant long := 524288;
    --  The socket type in the low bits of socket()'s type argument.
@@ -190,6 +202,16 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    SO_KEEPALIVE    : constant long := 9;
    SO_LINGER       : constant long := 13;
    IPPROTO_TCP     : constant long := 6;
+   IPPROTO_UDP     : constant long := 17;
+   --  Reports a datagram socket's drop count in a control message
+   --  (recvmsg), as Linux does.
+   SO_RXQ_OVFL     : constant long := 40;
+   --  send/recv flags (<sys/socket.h>).
+   MSG_CTRUNC      : constant int := 16#8#;
+   MSG_TRUNC       : constant int := 16#20#;
+   MSG_DONTWAIT    : constant int := 16#40#;
+   MSG_NOSIGNAL    : constant int := 16#4000#;
+   MSG_WAITFORONE  : constant int := 16#1_0000#;
    TCP_NODELAY     : constant long := 1;
    FIONBIO         : constant long := 21537;
 
@@ -200,6 +222,8 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    EAI_NONAME     : constant int := -2;
    EAI_FAMILY     : constant int := -6;
    EAI_MEMORY     : constant int := -10;
+   EAI_AGAIN      : constant int := -3;
+   EAI_FAIL       : constant int := -4;
    MAXADDRS       : constant := 48;
    SHUT_WR        : constant int := 1;
    SHUT_RDWR      : constant int := 2;

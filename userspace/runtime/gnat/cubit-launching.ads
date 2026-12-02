@@ -71,9 +71,16 @@ package CuBit.Launching is
    --  Start Program with the given launch block (Arguments: a finished
    --  Launch_Arguments builder's block, or empty) and delegated places
    --  (Grants: a finished Launch_Grants region, or empty).
+   --  Parameters: the program's typed parameter value, the canonical CCL
+   --  source of its declared record (docs/ccl-launch-parameters.md), or ""
+   --  for a program that declares none; procmgr checks it against the
+   --  program's signature. The launch block's argv is passed as given.
    --  Rings: rings this launcher lends the child for its outlets
    --  (Lend_Ring), which it then reads in place
    --  (CuBit.Stream_Regions.Read_Owned).
+   --  The longest parameter value a launch carries (procmgr's value text).
+   Maximum_Parameter_Bytes : constant := 1_024;
+
    procedure Launch
      (Through   : Launcher;
       Program   : String;
@@ -82,10 +89,12 @@ package CuBit.Launching is
       Started   : out Child;
       Result    : out Launch_Result;
       Failure   : out CuBit.Launch_Arguments.Launch_Failure;
-      Rings     : CuBit.Outlet_Rings.Table := (others => <>))
+      Rings     : CuBit.Outlet_Rings.Table := (others => <>);
+      Parameters : String := "")
    with Pre => Program'Length in 1 .. CuBit.Launch_Arguments.Maximum_Name_Bytes
                and then Arguments'Length <= CuBit.Launch_Arguments.Maximum_Block_Bytes
-               and then Grants'Length <= CuBit.Launch_Grants.Maximum_Bytes;
+               and then Grants'Length <= CuBit.Launch_Grants.Maximum_Bytes
+               and then Parameters'Length <= Maximum_Parameter_Bytes;
 
    --  Launch goes through the program's Launch badge (startup binding
    --  "launch", CAP-012, docs/authority-model.md 7.5) when it has one: the

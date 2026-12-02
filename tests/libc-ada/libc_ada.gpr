@@ -26,7 +26,7 @@ project Libc_Ada is
                          "cubit-path_names.ads", "cubit-path_names.adb",
                          "cubit-libc_net_addresses.ads", "cubit-libc_net_addresses.adb",
                          "cubit-libc_net_targets.ads", "cubit-libc_net_targets.adb",
-                         "cubit-libc_net_names.ads", "cubit-libc_net_names.adb",
+                        "cubit-libc_socket_addresses.ads", "cubit-libc_socket_addresses.adb",
                          "main.adb");
    for Object_Dir use external ("LIBC_ADA_OBJ", "build");
    for Exec_Dir use "build";

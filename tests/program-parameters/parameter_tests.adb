@@ -348,6 +348,39 @@ begin
              "an over-long value is refused with the limit: " & Result.Message (1 .. Result.Message_Length));
    end;
 
+   --  String defaults: a launch without a value checks "(Root)", which
+   --  fills every field's default (procmgr, UI-062). The signature is the
+   --  one ccl-manifest writes for strings-sample.ccl (run.sh checks it).
+   declare
+      Strings : constant String :=
+        "(type Start_Page (enum Blank Home)) " &
+        "(type Browser_Sample_Parameters (record (icu_data String ""@system/ladybird/data/icudt78l.dat"") " &
+        "(certificate String ""@system/ladybird/certs/cacert-2026-11-05.pem"") " &
+        "(install_root String ""@system/ladybird"") (profile String ""@system/ladybird-profile"") " &
+        "(time_zone String ""UTC"") " &
+        "(start_url String ""https://example.org/a \""b\"""") (empty String """") " &
+        "(start_page Start_Page Start_Page.Home) (incognito Boolean false)))";
+      Result : CCL.Typed_Values.Check_Result;
+   begin
+      CCL.Typed_Values.Check (Strings, "Browser_Sample_Parameters", "(Browser_Sample_Parameters)", Result);
+      Check (Result.Success and then Result.Canonical (1 .. Result.Length) =
+               "(Browser_Sample_Parameters icu_data => ""@system/ladybird/data/icudt78l.dat"" " &
+               "certificate => ""@system/ladybird/certs/cacert-2026-11-05.pem"" install_root => ""@system/ladybird"" " &
+               "profile => ""@system/ladybird-profile"" time_zone => ""UTC"" " &
+               "start_url => ""https://example.org/a \""b\"""" empty => """" start_page => Start_Page.Home " &
+               "incognito => false)",
+             "a launch without a value gets the String defaults: " & Result.Canonical (1 .. Result.Length));
+      CCL.Typed_Values.Check
+        (Strings, "Browser_Sample_Parameters", "(Browser_Sample_Parameters profile => ""work"")", Result);
+      Check (Result.Success and then Result.Canonical (1 .. Result.Length) =
+               "(Browser_Sample_Parameters icu_data => ""@system/ladybird/data/icudt78l.dat"" " &
+               "certificate => ""@system/ladybird/certs/cacert-2026-11-05.pem"" install_root => ""@system/ladybird"" " &
+               "profile => ""work"" time_zone => ""UTC"" " &
+               "start_url => ""https://example.org/a \""b\"""" empty => """" start_page => Start_Page.Home " &
+               "incognito => false)",
+             "a value giving one String keeps the other defaults: " & Result.Canonical (1 .. Result.Length));
+   end;
+
    if Failures = 0 then
       Put_Line ("program-parameters: PASS" & Natural'Image (Checks) & " checks");
    else

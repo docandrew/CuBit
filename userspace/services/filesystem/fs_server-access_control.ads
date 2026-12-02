@@ -22,6 +22,11 @@ private package Fs_Server.Access_Control is
       path : String;
       rights : Unsigned_8) return Boolean;
 
+   --  path is one of sender's scope places or a directory above one
+   --  (CuBit.File_Access.Encloses_Scope), either spelling of the system
+   --  volume.
+   function enclosesScope (sender : Process_ID; path : String) return Boolean;
+
    --  OP_SET_ACL: words (0) = target PID, (1) = entry count (0 = wildcard
    --  full access), (2) = grant slot and (3) = grant generation (when the
    --  count is not 0).

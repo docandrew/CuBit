@@ -32,6 +32,16 @@ package CuBit.Net_Channel_Layout with Pure, SPARK_Mode is
    Rx_Produced_At : constant := 68;   --  bytes written into the receive ring
    Kick_Wanted_At : constant := 72;   --  Kick_On_* flags
    Status_At      : constant := 76;   --  a Status_* value
+   --  Connected UDP (NET-002): netstack's counts, free-running and
+   --  wrapping, which the program reads (the libc: SO_RXQ_OVFL and
+   --  <cubit/net.h>). UDP may lose a datagram; netstack never loses one
+   --  without counting it: received ones it dropped because the receive
+   --  ring was full, and ones from the send ring it could not send (longer
+   --  than an unfragmented datagram, or their next hop never answered).
+   Rx_Dropped_At  : constant := 80;
+   Tx_Dropped_At  : constant := 84;
+   --  The channel's local port, once open (getsockname).
+   Local_Port_At  : constant := 88;
 
    --  The target ("@net:tcp:host:port"), written before OPEN.
    Target_At      : constant := 256;
@@ -160,6 +170,79 @@ package CuBit.Net_Channel_Layout with Pure, SPARK_Mode is
    Request_Buffer_At    : constant := 24;
    Queue_Open : constant := 1;
    Queue_Shut : constant := 2;
+   --  RESOLVE (name resolution): the name, Length bytes of text, at
+   --  Target_At of an arena buffer no channel holds (Object and Buffer as
+   --  OPEN's). netstack resolves it (A records; its resolver, through the
+   --  proved DNS_Message), binds each address to the name (the binding a
+   --  connect by address is checked against), and writes into the
+   --  buffer's header at Resolved_At: the count (32 bits), then up to
+   --  Resolved_Maximum entries of an address (16 bytes, the one type) and
+   --  its TTL in seconds (32 bits). The answer's value is the count;
+   --  Answer_Refused for a name the scope may not resolve or no address,
+   --  with a Resolve_Failure code as the value.
+   Queue_Resolve : constant := 3;
+   Resolved_At : constant := 1_024;
+   Resolved_Count_Bytes : constant := 4;
+   Resolved_Entry_Bytes : constant := 20;
+   Resolved_TTL_At : constant := 16;    --  within an entry
+   Resolved_Maximum : constant := 32;
+   --  ... and its provenance (CuBit.Name_Provenance's wire form: the fixed
+   --  record, the canonical name, the CNAME chain) after the header, in
+   --  what would be the send ring.
+   Provenance_At : constant := 4_096;   --  Header_Bytes
+   pragma Compile_Time_Error (Provenance_At /= Header_Bytes, "the provenance follows the header");
+
+   --  Why a RESOLVE has no address: the answer's value with
+   --  Answer_Refused, or OP_NET_RESOLVE's error word.
+   Resolve_Not_Granted        : constant := 0;   --  no scope that may resolve, or no buffer
+   Resolve_Bad_Name           : constant := 1;
+   Resolve_No_Such_Name       : constant := 2;   --  NXDOMAIN
+   Resolve_No_Answer          : constant := 3;   --  the name has no A record
+   Resolve_Server_Failure     : constant := 4;   --  SERVFAIL (or another code)
+   Resolve_Refused_By_Server  : constant := 5;   --  REFUSED
+   Resolve_Timed_Out          : constant := 6;
+   Resolve_No_Server          : constant := 7;   --  netmgr set no server
+   Resolve_Busy               : constant := 8;   --  every pending query is in use
+   Resolve_Failure_Last       : constant := 8;
+
+   --  OP_NET_RESOLVE (the endpoint's form, for a program without an arena:
+   --  the console's net.dns.lookup): words 0 = the name's length, 1 = a
+   --  grant (CuBit.Grant_References) of Resolve_Page_Bytes laid out as a
+   --  RESOLVE buffer (the name at Target_At; the answer at Resolved_At and
+   --  Provenance_At). Needs a scope that may resolve (May_Resolve: a
+   --  Resolve scope, or a connecting one with Resolve_Names). The reply,
+   --  when the resolver has an answer: REPLY_OK with the count, or
+   --  REPLY_ERROR with a Resolve_Failure code. Submit it (never wait for
+   --  it in a loop that must stay live): a query takes up to
+   --  Resolve_Deadline_Ms.
+   OP_NET_RESOLVE : constant := 16#0410#;
+   Resolve_Words : constant := 2;
+   Resolve_Page_Bytes : constant := 8_192;
+   --  netstack's resolver schedule: Resolve_Attempts queries, the first
+   --  wait Resolve_First_Wait_Ms and doubling (RFC 1536 3), all within
+   --  Resolve_Deadline_Ms.
+   Resolve_Attempts : constant := 3;
+   Resolve_First_Wait_Ms : constant := 1_000;
+   Resolve_Deadline_Ms : constant := 5_000;
+
+   --  Name_Explain (CuBit.Net_Management, inspection): the same page,
+   --  the name at Target_At; netstack writes, sending nothing:
+   --  at Resolved_At and Provenance_At the live bindings of the name (the
+   --  cache) as a RESOLVE answer would, count 0 if none;
+   --  at Explain_Servers_At the count (32) and Explain_Servers entries of
+   --  a server's address (16), port (16 bits at 16), origin
+   --  (CuBit.Name_Provenance.Server_Origin at 18) and rule (at 19);
+   --  at Explain_Schedule_At the resolver's attempts, first wait and
+   --  deadline (32 bits each); at Explain_Local_Names_At the count of
+   --  local names declared (32; none yet: NET-004).
+   Explain_Servers_At : constant := 2_048;
+   Explain_Server_Bytes : constant := 20;
+   Explain_Server_Port_At : constant := 16;
+   Explain_Server_Origin_At : constant := 18;
+   Explain_Server_Rule_At : constant := 19;
+   Explain_Servers : constant := 4;
+   Explain_Schedule_At : constant := 2_176;
+   Explain_Local_Names_At : constant := 2_188;
    --  An answer: token (64), status (32: Answer_OK or Answer_Refused),
    --  value (64: the channel handle of an OPEN).
    Answer_Token_At  : constant := 0;

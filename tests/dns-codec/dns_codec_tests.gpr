@@ -1,0 +1,19 @@
+--  Hosted tests and proof of DNS_Message (userspace/net/src), the DNS
+--  codec net.dns.lookup and netstack's resolver use.
+project DNS_Codec_Tests is
+   for Source_Dirs use (".", "../../userspace/net/src", "../../userspace/services/netstack",
+                        "../../userspace/runtime/gnat");
+   for Source_Files use ("dns_tests.adb", "dns_message.ads", "dns_message.adb",
+                         "name_bindings.ads", "name_bindings.adb", "cubit.ads", "cubit-net_address.ads",
+                         "cubit-name_provenance.ads", "cubit-name_provenance.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("dns_tests.adb");
+   package Compiler is
+      --  -I-: not the CuBit runtime's predefined units (as tests/network-authority).
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-I-");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("--level=1");
+   end Prove;
+end DNS_Codec_Tests;

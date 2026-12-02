@@ -789,7 +789,7 @@ test-network-authority:
 
 prove-network-authority:
 	$(ALR) gnatprove -P../tests/network-authority/network_authority_tests.gpr \
-		-u cubit-network_authority.adb network_grants.adb udp_channels.adb --level=1 --report=all --checks-as-errors=on -j2
+		-u cubit-network_authority.adb cubit-network_sections.adb network_grants.adb udp_channels.adb --level=1 --report=all --checks-as-errors=on -j2
 	@cat ../tests/network-authority/build/gnatprove/gnatprove.out
 
 test-timesync:
@@ -811,6 +811,11 @@ prove-timesync:
 .PHONY: network-check test-network-authority prove-network-authority
 network-check: isodir/boot/network-check.app
 $(eval $(call ccl_program,../userspace/apps/network-check,network-check.app,))
+# NET-001's regression test: a network scope passed down a launch chain
+# reserves once (tests/headless --test net-chain).
+.PHONY: net-chain-check
+net-chain-check: isodir/boot/net-chain-check.app
+$(eval $(call ccl_program,../userspace/apps/net-chain-check,net-chain-check.app,))
 
 # The net-link and net-multi headless tests' guests (tests/net-link).
 .PHONY: net-link-check net-multi-check
@@ -958,7 +963,7 @@ PORT_INPUTS = $(LIBC_STAMP) $(CCL_MANIFEST_TOOL) ../userspace/ccl/catalogs/nativ
 	../userspace/libc/libc-ada.adc ../flake.lock ../flake.nix
 .PHONY : doom
 doom: isodir/boot/doom.elf
-$(UNSTAGED)/doom.elf: $(wildcard ../userspace/ports/doom/*) $(PORT_INPUTS) | libc ccl-manifest
+$(UNSTAGED)/doom.elf: $(filter-out %/build,$(wildcard ../userspace/ports/doom/*)) $(PORT_INPUTS) | libc ccl-manifest
 	mkdir -p $(UNSTAGED)
 	bash ../userspace/ports/doom/build.sh $(abspath $@)
 isodir/boot/doom.elf: $(UNSTAGED)/doom.elf
@@ -968,7 +973,7 @@ isodir/boot/doom.elf: $(UNSTAGED)/doom.elf
 # (userspace/ports/sameboy).
 .PHONY : sameboy
 sameboy: isodir/boot/sameboy.app
-$(UNSTAGED)/sameboy.app: $(wildcard ../userspace/ports/sameboy/*) $(PORT_INPUTS) | libc ccl-manifest
+$(UNSTAGED)/sameboy.app: $(filter-out %/build,$(wildcard ../userspace/ports/sameboy/*)) $(PORT_INPUTS) | libc ccl-manifest
 	mkdir -p $(UNSTAGED)
 	bash ../userspace/ports/sameboy/build.sh $(abspath $@)
 isodir/boot/sameboy.app: $(UNSTAGED)/sameboy.app
@@ -1892,11 +1897,19 @@ build/gate/timesync-test.stamp: $(VARIANT_INPUTS) ../userspace/services/timesync
 	test $$(stat -c %s $(TIMESYNC_VARIANT)/caps-test.bin) -eq \
 		$$(stat -c %s $(TIMESYNC_VARIANT)/caps-production.bin)
 	! cmp -s $(TIMESYNC_VARIANT)/caps-test.bin $(TIMESYNC_VARIANT)/caps-production.bin
+	# A network request's network is in .cubit.network (CuBit.Network_Sections),
+	# beside its .cubit.caps entry: the variant replaces both.
+	rm -f $(TIMESYNC_VARIANT)/network-test.bin $(TIMESYNC_VARIANT)/network-installed.bin
+	$(ALR) objcopy --dump-section .cubit.network=$(TIMESYNC_VARIANT)/network-test.bin \
+		$(TIMESYNC_VARIANT)/build/manifest.o
 	$(ALR) objcopy --update-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-test.bin \
+		--update-section .cubit.network=$(TIMESYNC_VARIANT)/network-test.bin \
 		../userspace/services/timesync/build/timesync.svc $(UNSTAGED)/timesync-test.svc
 	$(ALR) objcopy --dump-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-installed.bin \
+		--dump-section .cubit.network=$(TIMESYNC_VARIANT)/network-installed.bin \
 		$(UNSTAGED)/timesync-test.svc
 	cmp $(TIMESYNC_VARIANT)/caps-test.bin $(TIMESYNC_VARIANT)/caps-installed.bin
+	cmp $(TIMESYNC_VARIANT)/network-test.bin $(TIMESYNC_VARIANT)/network-installed.bin
 	$(call stage,$(UNSTAGED)/timesync-test.svc,timesync-test.svc)
 	@mkdir -p $(@D) && touch $@
 
@@ -1952,7 +1965,7 @@ build/gate/logstore-test.stamp: $(VARIANT_INPUTS) ../userspace/services/logstore
 # (test-console approve-declared)) and the device-build test images use
 # it; tests/test-console checks no shipped image has it.
 CCL_REMOTE_VARIANT := ../tests/headless/ccl-remote-test/build/variant
-CCL_REMOTE_SECTIONS_SAME := id access resources devices launch description channels parameters
+CCL_REMOTE_SECTIONS_SAME := id access resources devices network launch description channels parameters
 .PHONY : ccl-remote-test
 ccl-remote-test: build/gate/ccl-remote-test.stamp
 build/gate/ccl-remote-test.stamp: $(VARIANT_INPUTS) $(STAGED)/ccl-remote.app ../userspace/ccl/apps/ccl-remote/manifest.ccl | ccl-remote
@@ -2358,6 +2371,12 @@ $(eval $(call ccl_program,../userspace/apps/clock-check,clock-check.app,))
 .PHONY : cpu-times-check
 cpu-times-check: isodir/boot/cpu-times-check.app
 $(eval $(call ccl_program,../userspace/apps/cpu-times-check,cpu-times-check.app,))
+
+# Display timing publication checks (WEB-006, LAT-002): Desktop's page,
+# mapped through a service-owned publication (CuBit.Service_Publications).
+.PHONY : display-timing-check
+display-timing-check: isodir/boot/display-timing-check.app
+$(eval $(call ccl_program,../userspace/apps/display-timing-check,display-timing-check.app,))
 
 # Boot timeline reader (BOOT-001, docs/boot-timeline.md)
 .PHONY : boot-timeline
@@ -3542,7 +3561,7 @@ $(RUN_ISO): build/isodir.stamp FORCE
 # runs a binary left over from an older ABI (a stale one passes or fails for
 # the wrong reason).
 TEST_PROGRAMS := logs boot-logs timesync-test llm-test ccl-console-fetch-test logstore-test ccl-remote-test console-route-check late-intro-check ccl-console log-check \
-	log-fields-check log-retention-check log-exit-probe crash-probe stack-probe libc-check cxx-check network-check net-link-check \
+	log-fields-check log-retention-check log-exit-probe crash-probe stack-probe libc-check cxx-check network-check net-chain-check net-link-check \
 	net-multi-check timesync-check \
 	tls-probe tls-check config-check desktop-check display-check clipboard-check \
 	metrics-check ccl-control input-stress bench-storage \

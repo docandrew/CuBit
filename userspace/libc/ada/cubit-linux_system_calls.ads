@@ -49,6 +49,8 @@ package CuBit.Linux_System_Calls with Pure, SPARK_Mode is
    SYS_accept              : constant Number := 43;
    SYS_sendto              : constant Number := 44;
    SYS_recvfrom            : constant Number := 45;
+   SYS_sendmsg             : constant Number := 46;
+   SYS_recvmsg             : constant Number := 47;
    SYS_shutdown            : constant Number := 48;
    SYS_bind                : constant Number := 49;
    SYS_listen              : constant Number := 50;
@@ -104,7 +106,9 @@ package CuBit.Linux_System_Calls with Pure, SPARK_Mode is
    SYS_accept4             : constant Number := 288;
    SYS_dup3                : constant Number := 292;
    SYS_pipe2               : constant Number := 293;
+   SYS_recvmmsg            : constant Number := 299;
    SYS_prlimit64           : constant Number := 302;
+   SYS_sendmmsg            : constant Number := 307;
    SYS_renameat2           : constant Number := 316;
    SYS_getrandom           : constant Number := 318;
    SYS_membarrier          : constant Number := 324;

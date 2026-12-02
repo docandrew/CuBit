@@ -34,8 +34,6 @@ package CCL.Parameter_Signatures is
       Unsupported_Type,
       --  An Integer field or payload: use a range type.
       Bare_Integer,
-      --  A default on a field whose value is, or can hold, a number.
-      Defaulted_Number,
       --  A type, field or alternative name the Ada binding cannot use.
       Unusable_Name,
       --  The signature is longer than Maximum_Signature_Bytes.

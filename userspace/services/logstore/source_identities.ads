@@ -19,8 +19,20 @@ package Source_Identities is
    --  entry).
    procedure Started (Item : in out Table; Who : CuBit.Log_Sources.Source_Identity; Now_Ms : Unsigned_64)
    with Pre => CuBit.Log_Sources.Valid (Who) and then CuBit.Log_Sources.Named (Who);
-   --  A registrar said Source exited.
-   procedure Exited (Item : in out Table; Source : Unsigned_64; Now_Ms : Unsigned_64);
+   --  A registrar said Source exited, and how. An abnormal ending is due to
+   --  be reported with its last records (Take_Report) Last_Words_Settle_Ms
+   --  later: its final records may still be in its publisher channel.
+   procedure Exited
+     (Item : in out Table; Source : Unsigned_64; Now_Ms : Unsigned_64;
+      Ended : CuBit.Log_Sources.Ending := (others => <>))
+   with Pre => CuBit.Log_Sources.Consistent (Ended);
+   Last_Words_Settle_Ms : constant := 200;
+   --  When the next report is due (Unsigned_64'Last: none waits).
+   function Next_Report_Ms (Item : Table) return Unsigned_64;
+   --  A source whose abnormal ending is due by Now_Ms, taken once.
+   procedure Take_Report
+     (Item : in out Table; Now_Ms : Unsigned_64;
+      Source : out Unsigned_64; Ended : out CuBit.Log_Sources.Ending; Found : out Boolean);
 
    --  How long an exited source's entry outlives its last retained record
    --  at least: its final records may still be in its publisher channel
@@ -49,6 +61,9 @@ private
    type Known is record
       Listed    : CuBit.Log_Sources.Source_Entry;
       Exited_Ms : Unsigned_64 := 0;
+      --  Its abnormal ending waits to be reported from Report_Due_Ms.
+      Report_Waiting : Boolean := False;
+      Report_Due_Ms  : Unsigned_64 := 0;
    end record;
    type Known_Array is array (Positive range <>) of Known;
    No_Block : constant Unsigned_64 := 0;

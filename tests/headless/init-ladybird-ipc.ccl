@@ -1,0 +1,6 @@
+# Ladybird's LibIPC on CuBit (WEB-006 phase b, tests/ladybird/ipc): the
+# launcher runs Ladybird's TestConnection over TransportCuBit.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "ladybird-ipc-check.app")
+)

@@ -43,4 +43,12 @@ package CuBit.Libc_System_Calls is
    procedure Report_Unsupported (What : System.Address; Value : long)
    with Export, Convention => C, External_Name => "report_unsupported";
 
+   --  sendmmsg (replaces musl's, which on 64-bit loops over sendmsg and so
+   --  would cost one wakeup of netstack per datagram): the batch in one
+   --  call (NET-002). The count sent, or -1 with errno.
+   function Send_Multiple
+     (Fd : Interfaces.C.int; Messages : System.Address; Count : Interfaces.C.unsigned;
+      Flags : Interfaces.C.int) return Interfaces.C.int
+   with Export, Convention => C, External_Name => "sendmmsg";
+
 end CuBit.Libc_System_Calls;
