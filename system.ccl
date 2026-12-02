@@ -43,15 +43,12 @@
   (setting "desktop.launch.30-devices"
     (Launch_Entry label => "Devices" action => (Launch_Action.Program "devices.app") icon => (Launch_Icon "Devices") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 95 green => 184 blue => 72))))
-  (setting "desktop.launch.45-servo"
-    (Launch_Entry label => "Penny" action => (Launch_Action.Program "cubitshell.app") icon => (Launch_Icon "Penny") category => App_Category.Web
-      color => (App_Color.RGB (RGB_Color red => 184 green => 106 blue => 58))))
   # Ladybird (WEB-006), from its bundle at @system/ladybird when one is
   # installed (cubit-ladybird: scripts/stage-frontend.sh); the window's
   # manifest gives every parameter a default (UI-062 stopgap).
   (setting "desktop.launch.46-ladybird"
     (Launch_Entry label => "Ladybird" action => (Launch_Action.Program "ladybird-browser.app") icon => (Launch_Icon "Category_Web") category => App_Category.Web
-      color => (App_Color.RGB (RGB_Color red => 214 green => 48 blue => 49))))
+      color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219))))
   (setting "desktop.launch.50-files"
     (Launch_Entry label => "Files" action => (Launch_Action.Program "files.app") icon => (Launch_Icon "Files") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 224 green => 162 blue => 31))))

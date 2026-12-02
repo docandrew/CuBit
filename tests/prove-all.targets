@@ -250,9 +250,6 @@ procmgr-reads           | process  | kernel | alr exec -- gnatprove -P ../tests/
 region-layout           | kernel   | tests/region-transition | gnatprove -P layout.gpr -u owned_memory_layout.ads --mode=prove --level=2 --report=all -j2
 render-startup          | desktop  | kernel | alr exec -- gnatprove -P ../tests/render-startup/startup.gpr -u cubit-render_startup.ads --mode=all --level=2 --report=all --checks-as-errors=on -j1
 retained-dma            | kernel   | . | gnatprove -P tests/retained-dma/proof.gpr --level=2 --report=all -j2
-servo-frame-copy        | ports    | kernel | alr exec -- gnatprove -P ../tests/servo/frame_copy.gpr -u servo_frame_copy.adb --level=2 --timeout=20 -j2 --report=all
-servo-input-geometry    | ports    | kernel | alr exec -- gnatprove -P ../tests/servo/input_geometry.gpr -u servo_input_geometry.adb --level=2 --timeout=20 -j2 --report=all
-servo-input-admission   | ports    | kernel | alr exec -- gnatprove -P ../tests/servo/input-admission/admission.gpr -u servo_input_admission.ads --level=2 --report=all -j2
 shared-file-objects     | fs       | kernel | alr exec -- gnatprove -P ../tests/shared-file-objects/objects.gpr -u model.ads --level=2 --report=all -j2
 ui-popups               | desktop  | tests/ui-popups | gnatprove -P popups_proof.gpr --level=2 -j2 --report=fail
 usb-configurations      | drivers  | kernel | alr exec -- gnatprove -P ../tests/usb-input-discovery/discovery.gpr -u usb_configurations.adb --level=1 --report=all --checks-as-errors=on -j2

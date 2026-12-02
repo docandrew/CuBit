@@ -45,19 +45,19 @@ procedure Desktop_Launch_Test is
 
    Item : Entry_Info;
    Items : Menu;
-   Penny : constant String :=
-     Stored ("(Launch_Entry label => ""Penny"" action => (Launch_Action.Program ""cubitshell.app"") " &
-             "icon => (Launch_Icon ""Penny"") category => App_Category.Web " &
-             "color => (App_Color.RGB (RGB_Color red => 184 green => 106 blue => 58)))");
+   Ladybird : constant String :=
+     Stored ("(Launch_Entry label => ""Ladybird"" action => (Launch_Action.Program ""ladybird-browser.app"") " &
+             "icon => (Launch_Icon ""Category_Web"") category => App_Category.Web " &
+             "color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219)))");
 begin
-   Check (Penny = "(Launch_Entry label => ""Penny"" action => (Launch_Action.Program ""cubitshell.app"") "
-                  & "icon => (Launch_Icon name => ""Penny"") category => App_Category.Web single_instance => false "
-                  & "color => (App_Color.RGB (RGB_Color red => 184 green => 106 blue => 58)))",
-          "a typed entry compiles to its canonical form: " & Penny);
-   Check (Decodes (Penny, Item) and then Label_Of (Item) = "Penny" and then Program_Of (Item) = "cubitshell.app"
-          and then Item.Kind = Launch_Program and then Item.Icon = Desktop_Icons.Penny
+   Check (Ladybird = "(Launch_Entry label => ""Ladybird"" action => (Launch_Action.Program ""ladybird-browser.app"") "
+                  & "icon => (Launch_Icon name => ""Category_Web"") category => App_Category.Web single_instance => false "
+                  & "color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219)))",
+          "a typed entry compiles to its canonical form: " & Ladybird);
+   Check (Decodes (Ladybird, Item) and then Label_Of (Item) = "Ladybird" and then Program_Of (Item) = "ladybird-browser.app"
+          and then Item.Kind = Launch_Program and then Item.Icon = Desktop_Icons.Category_Web
           and then Item.Group = CCL.Interfaces.Desktop_Launch.Web and then not Item.Single_Instance
-          and then Item.Color = (Declared => True, Value => 16#B86A3A#),
+          and then Item.Color = (Declared => True, Value => 16#6A39DB#),
           "the desktop reads it back, colour included");
    declare
       Doom : constant String :=
@@ -113,9 +113,9 @@ begin
           "the old string form is refused");
    Check (Stored ("42") = "", "a number is refused");
    --  Refused when reading: anything but the canonical form.
-   Check (not Decodes ("(Launch_Entry label => ""Penny"" action => (Launch_Action.Program ""cubitshell.app""))", Item),
+   Check (not Decodes ("(Launch_Entry label => ""Ladybird"" action => (Launch_Action.Program ""ladybird-browser.app""))", Item),
           "a non-canonical spelling is refused by the reader");
-   Check (not Decodes ("(launch v1 (label ""Servo"") (program ""cubitshell.app"") (icon files))", Item),
+   Check (not Decodes ("(launch v1 (label ""Ladybird"") (program ""ladybird-browser.app"") (icon files))", Item),
           "the old format is refused by the reader");
    Check (not Decodes (Stored ("(Launch_Entry label => ""X"" action => (Launch_Action.Program ""a/b.app"") "
                                     & "icon => (Launch_Icon ""Files""))"), Item),
@@ -133,7 +133,7 @@ begin
    Check (Items.Entries (4).Group = CCL.Interfaces.Desktop_Launch.Web, "built-in entries have categories");
    Check ((for all I in 1 .. Items.Count => Items.Entries (I).Color.Declared), "built-in entries have colours");
    --  The two-level menu over the built-in list: System (Devices, Settings,
-   --  Config Inspector), Development (Workbench), Web (Penny), Games (DOOM,
+   --  Config Inspector), Development (Workbench), Web (Ladybird), Games (DOOM,
    --  SameBoy), Tools (Files).
    declare
       package LM renames Desktop_Launch_Menus;
@@ -153,7 +153,7 @@ begin
       LM.Press (S, Items, LM.Right, Result, Chosen);
       Check (S.In_Submenu and then S.Open = 3 and then S.Item = 1, "Down, Down, Right opens Web");
       LM.Press (S, Items, LM.Enter, Result, Chosen);
-      Check (Result = LM.Launch and then Label_Of (Items.Entries (Chosen)) = "Penny", "Enter launches Penny");
+      Check (Result = LM.Launch and then Label_Of (Items.Entries (Chosen)) = "Ladybird", "Enter launches Ladybird");
       LM.Press (S, Items, LM.Left, Result, Chosen);
       Check (not S.In_Submenu and then S.Open = 0, "Left closes the submenu");
       LM.Press (S, Items, LM.Up, Result, Chosen);

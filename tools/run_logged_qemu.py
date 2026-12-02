@@ -13,7 +13,7 @@ import tempfile
 SEGMENT = 8 * 1024 * 1024
 CONTEXT = 512 * 1024
 AFTER = 256 * 1024
-MARKERS = (b"PENNY-ABORT:", b"CUBITSHELL: panic", b"USER-MEMORY-FAULT:", b"KERNEL PANIC")
+MARKERS = (b"USER-MEMORY-FAULT:", b"KERNEL PANIC")
 
 class Capture:
     def __init__(self, directory, limit=SEGMENT):

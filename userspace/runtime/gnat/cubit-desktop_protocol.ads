@@ -9,7 +9,7 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
      (Hello, Goodbye, Get_Information, Create_Surface, Destroy_Surface,
       Present_Surface, Resize_Surface, Attach_Buffer, Set_Pointer_Cursor,
       Poll_Input, Wait_Input, Set_Window_Limits, Set_Window_Title,
-      Get_Appearance);
+      Append_Window_Title, Get_Appearance);
    for Operation use
      (Hello => 16#0800#, Goodbye => 16#0801#, Get_Information => 16#0802#,
       Create_Surface => 16#0810#, Destroy_Surface => 16#0811#,
@@ -17,7 +17,7 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Attach_Buffer => 16#0814#, Set_Pointer_Cursor => 16#0815#,
       Poll_Input => 16#0821#, Wait_Input => 16#0822#,
       Set_Window_Limits => 16#0841#, Set_Window_Title => 16#0842#,
-      Get_Appearance => 16#0850#);
+      Append_Window_Title => 16#0843#, Get_Appearance => 16#0850#);
    function Code (Item : Operation) return Unsigned_32 is
      (Operation'Enum_Rep (Item));
    type Operation_Decoding (Valid : Boolean := False) is record
@@ -381,9 +381,10 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
    function Decode_Cursor (Wire : Wire_Message) return Cursor_Decoding;
    function Encode_Cursor (Item : Cursor_Request) return Wire_Message;
 
-   --  Existing inline wire format: up to 23 bytes, not Unicode characters.
-   --  The discriminant owns the length; there is no separate buffer/count
-   --  invariant for callers or the compositor to maintain.
+   --  Inline wire chunk: up to 23 UTF-8 bytes per message; clients send longer
+   --  titles (up to Maximum_Window_Title bytes) with Set_Window_Title followed
+   --  by Append_Window_Title chunks.
+   Maximum_Window_Title : constant := 128;
    subtype Title_Length is Natural range 0 .. 23;
    type Inline_Title (Length : Title_Length := 0) is record
       Text : String (1 .. Length);
@@ -401,6 +402,8 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
    end record;
    function Decode_Title (Wire : Wire_Message) return Title_Decoding;
    function Encode_Title (Item : Title_Request) return Wire_Message;
+   function Decode_Title_Append (Wire : Wire_Message) return Title_Decoding;
+   function Encode_Title_Append (Item : Title_Request) return Wire_Message;
 
    --  How a window's requested size is taken. Desktop_Sized: as a
    --  preference, the desktop's placement policy may open it larger (a

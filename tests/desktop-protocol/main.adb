@@ -579,6 +579,12 @@ begin
       pragma Assert (not Decode_Title (Wire).Valid);
       Wire := Encode_Title ((1, Make_Title (""))); Wire.Words (1) := 1;
       pragma Assert (not Decode_Title (Wire).Valid);
+      Item := (1, Make_Title ("append chunk"));
+      pragma Assert (Decode_Title_Append (Encode_Title_Append (Item)) = (True, Item));
+      for Op in Operation loop
+         Wire := Encode_Title_Append (Item); Wire.Label := Code (Op);
+         pragma Assert (Decode_Title_Append (Wire).Valid = (Op = Append_Window_Title));
+      end loop;
    end;
    declare
       Greeting : constant Hello_Result := (Success, Session_Identifier'Last, Surface_Capacity'Last);

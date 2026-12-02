@@ -30,7 +30,7 @@ package body Desktop_Launch is
    Workbench_Color : constant RGB := 16#2F4F9E#;
    Doom_Color      : constant RGB := 16#B3261A#;
    Devices_Color   : constant RGB := 16#5FB848#;
-   Penny_Color     : constant RGB := 16#B86A3A#;
+   Ladybird_Color  : constant RGB := 16#D63031#;
    Files_Color     : constant RGB := 16#E0A21F#;
    SameBoy_Color   : constant RGB := 16#74749A#;
    Settings_Color  : constant RGB := 16#3D7CC9#;
@@ -75,7 +75,7 @@ package body Desktop_Launch is
       Append (Items, Make ("CCL Workbench", "ccl-workbench.app", Workbench, DL.Development, Workbench_Color));
       Append (Items, Make ("DOOM", "doom.elf", Doom, DL.Games, Doom_Color, Single => True));
       Append (Items, Make ("Devices", "devices.app", Devices, DL.System, Devices_Color));
-      Append (Items, Make ("Penny", "cubitshell.app", Penny, DL.Web, Penny_Color));
+      Append (Items, Make ("Ladybird", "ladybird-browser.app", Category_Web, DL.Web, Ladybird_Color));
       Append (Items, Make ("Files", "files.app", Files, DL.Tools, Files_Color));
       Append (Items, Make ("SameBoy", "sameboy.app", Gameboy, DL.Games, SameBoy_Color));
       Append (Items, Make ("Settings", "", Settings, DL.System, Settings_Color, Kind => Internal_Settings));

@@ -6,10 +6,10 @@ QEMU's HMP monitor, and photograph it.
 
 Waits for Desktop's outputs, opens the Apps menu (the Meta key), walks to
 the Web category (the third row: System, Development, Web, ...; system.ccl)
-and its second entry, Ladybird (after Penny, desktop.launch.45-servo and
-46-ladybird), photographs the open menu (menu.png), chooses the entry, then
-waits for the window and its title ("Ladybird": about:blank, the default
-start_url) and photographs it (window.png).
+and its first entry, Ladybird (desktop.launch.46-ladybird), photographs the
+open menu (menu.png), chooses the entry, then waits for the window and its
+title ("Ladybird": about:blank, the default start_url) and photographs it
+(window.png).
 """
 import socket
 import sys
@@ -23,8 +23,8 @@ out.mkdir(parents=True, exist_ok=True)
 DESKTOP_READY = "desktop: active outputs="
 WINDOW_READY = "ladybird-browser: window open"
 TITLED = "ladybird-browser: title Ladybird"
-# The Web category's row, then its second entry.
-TO_LADYBIRD = ["down", "down", "right", "down"]
+# The Web category's row, then its first entry.
+TO_LADYBIRD = ["down", "down", "right"]
 
 
 def log_text():

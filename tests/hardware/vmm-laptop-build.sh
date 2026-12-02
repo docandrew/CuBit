@@ -35,9 +35,6 @@ out=${1:?output directory}
 mkdir -p "$out"
 cd "$root"
 make -C kernel world CUBIT_COMPOSITOR_TIMING=on > "$out/world.log" 2>&1
-# Every laptop live image carries the Servo payload (usb-live-iso checks
-# for it); this is a no-op when it is already built.
-make -C kernel servo > "$out/servo.log" 2>&1
 make -C kernel usb-live-vmm-uefi-iso > "$out/iso.log" 2>&1
 cp kernel/cubit_live_uefi_vmm.img "$out/cubit-laptop-vmm.img"
 (cd "$out" && sha256sum cubit-laptop-vmm.img | tee cubit-laptop-vmm.img.sha256)

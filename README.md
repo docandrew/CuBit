@@ -7,7 +7,7 @@ x86-64, written in Ada and SPARK, with formally verified (proved) components.
 Drivers and services run in user space and talk over typed capability IPC and
 shared-memory grants. It boots to a graphical desktop with a CCL (CuBit Control
 Language) workbench and console, a log viewer, ported apps (DOOM, a Game Boy
-emulator, Servo) and a native toolchain (binutils, GCC).
+emulator, Ladybird) and a native toolchain (binutils, GCC).
 
 CuBit is very much a work in progress, but it runs well in QEMU: please give it
 a spin. Contributors welcome!

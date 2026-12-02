@@ -17,8 +17,6 @@ with CuBit.Canonical_Readers;
 with CCL.Setting_Kinds;
 with CCL.Typed_Settings;
 with CCL.Setting_Codecs.Calc_Options;
-with CCL.Setting_Codecs.Browser_User_Agent;
-with CCL.Setting_Codecs.Site_User_Agent;
 with CCL.Setting_Codecs.Display_Mode;
 with CCL.Setting_Codecs.Display_Modeset;
 with CCL.Setting_Codecs.Display_Scale;
@@ -60,18 +58,6 @@ procedure Setting_Codecs_Tests is
                Item : CCL.Setting_Codecs.Calc_Options.Calc_Options_Value;
             begin
                CCL.Setting_Codecs.Calc_Options.Decode (Source, Item, OK);
-            end;
-         when Browser_User_Agent_Setting =>
-            declare
-               Item : CCL.Setting_Codecs.Browser_User_Agent.Browser_User_Agent_Value;
-            begin
-               CCL.Setting_Codecs.Browser_User_Agent.Decode (Source, Item, OK);
-            end;
-         when Site_User_Agent_Setting =>
-            declare
-               Item : CCL.Setting_Codecs.Site_User_Agent.Site_User_Agent_Value;
-            begin
-               CCL.Setting_Codecs.Site_User_Agent.Decode (Source, Item, OK);
             end;
          when Launch_Entry_Setting =>
             declare
@@ -350,36 +336,6 @@ begin
       Check (OK and then Item.path = CPU_Staged, "the staged lent path reads back as CPU_Staged");
       Decode ("(Desktop_Composition path => Composition_Path.CPU_Dir)", Item, OK);
       Check (not OK, "a misspelt path is refused");
-   end;
-   --  Penny's User-Agent presentation, every site's and per host.
-   Differential (Browser_User_Agent_Setting, "(Browser_User_Agent)");
-   Differential (Browser_User_Agent_Setting, "(Browser_User_Agent presentation => Agent_Presentation.Penny)");
-   Differential (Browser_User_Agent_Setting, "(Browser_User_Agent presentation => Agent_Presentation.Linux)");
-   Differential (Browser_User_Agent_Setting, "(Browser_User_Agent presentation => Agent_Presentation.Windows)");
-   Differential (Browser_User_Agent_Setting, "(Browser_User_Agent presentation => Agent_Presentation.Mac)");
-   Differential (Site_User_Agent_Setting, "(Site_User_Agent presentation => Agent_Presentation.Windows)");
-   Differential (Site_User_Agent_Setting, "(Site_User_Agent)");
-   declare
-      Global : CCL.Setting_Codecs.Browser_User_Agent.Browser_User_Agent_Value;
-      Site : CCL.Setting_Codecs.Site_User_Agent.Site_User_Agent_Value;
-      OK : Boolean;
-      use type CCL.Setting_Codecs.Browser_User_Agent.Agent_Presentation_Value;
-      use type CCL.Setting_Codecs.Site_User_Agent.Agent_Presentation_Value;
-   begin
-      CCL.Setting_Codecs.Browser_User_Agent.Decode
-        ("(Browser_User_Agent presentation => Agent_Presentation.Mac)", Global, OK);
-      Check (OK and then Global.presentation = CCL.Setting_Codecs.Browser_User_Agent.Mac,
-             "a Mac presentation reads back as Mac");
-      CCL.Setting_Codecs.Browser_User_Agent.Decode
-        ("(Browser_User_Agent presentation => ""Mozilla/5.0"")", Global, OK);
-      Check (not OK, "a free-text User-Agent is refused");
-      CCL.Setting_Codecs.Site_User_Agent.Decode
-        ("(Site_User_Agent presentation => Agent_Presentation.Windows)", Site, OK);
-      Check (OK and then Site.presentation = CCL.Setting_Codecs.Site_User_Agent.Windows,
-             "a host's Windows presentation reads back as Windows");
-      CCL.Setting_Codecs.Site_User_Agent.Decode
-        ("(Browser_User_Agent presentation => Agent_Presentation.Windows)", Site, OK);
-      Check (not OK, "a host's setting is a Site_User_Agent, not the global type");
    end;
    Differential (Net_Interface_Setting, "Net_Interface.Automatic");
    Differential (Net_Interface_Setting, "Net_Interface.Disabled");

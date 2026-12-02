@@ -65,9 +65,18 @@ package body CuBit.UI.Tab_Strips is
    end Draw_Tab;
 
    procedure Draw_New_Tab
-     (C : Canvas; Strip : Rect; Count : Tab_Count; Colors : Theme; Enabled, Hot, Pressed : Boolean) is
+     (C : Canvas; Strip : Rect; Count : Tab_Count; Colors : Theme; Enabled, Hot, Pressed : Boolean)
+   is
+      Box : Rect := New_Tab_Rect (Strip, Count);
+      Look : Theme := Colors;
    begin
+      --  Keep the 1px horizontal rule drawn by Draw_Tab_Strip along Strip's
+      --  bottom edge intact, and match the strip's panel fill when idle.
+      if Box.h > 1 then
+         Box.h := Box.h - 1;
+      end if;
+      Look.face := Colors.panel;
       CuBit.UI.Icons.Draw_Tool_Button
-        (C, New_Tab_Rect (Strip, Count), Colors, CuBit.UI.Icons.Add, Enabled, Hot, Pressed);
+        (C, Box, Look, CuBit.UI.Icons.Add, Enabled, Hot, Pressed);
    end Draw_New_Tab;
 end CuBit.UI.Tab_Strips;

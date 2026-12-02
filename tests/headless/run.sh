@@ -2330,7 +2330,7 @@ if [ -n "$INIT_PROFILE" ]; then
             BIBLE_ITEMS="cubit-bible/1/kjv.bible cubit-bible/1/bsb.bible cubit-bible/1/web.bible cubit-bible/1/vul.bible cubit-bible/1/BIBLE-NOTICE"
         fi
         for ASSET_ITEM in $WALLPAPER_ITEMS \
-          cubit-icons/5/applications.qoi cubit-lexicon/1/english.lexicon cubit-lexicon/1/LEXICON-NOTICE \
+          cubit-icons/6/applications.qoi cubit-lexicon/1/english.lexicon cubit-lexicon/1/LEXICON-NOTICE \
           $BIBLE_ITEMS; do
             ASSET_PACKAGE="Assets/${ASSET_ITEM%/*}"
             debugfs -w -R "mkdir ${ASSET_PACKAGE%/*}" "$TEMP_DISK" >/dev/null 2>&1
@@ -12528,7 +12528,7 @@ display: session copies frames
 desktop: output 0 copies frames to Display
 desktop: wallpaper catalog @system/Assets/cubit-wallpapers/2/catalog.ccl loaded 1 wallpaper(s)
 desktop: wallpaper loaded @system/Assets/cubit-wallpapers/2/cubes.qoi size= 2048 x 576
-desktop: icons loaded @system/Assets/cubit-icons/5/applications.qoi
+desktop: icons loaded @system/Assets/cubit-icons/6/applications.qoi
 desktop: active outputs= 1 primary= 0
 desktop: internal shell active
 shell: cwd=@nvme:0/

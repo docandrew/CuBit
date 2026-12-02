@@ -1057,7 +1057,7 @@ test-qoi: wallpaper-assets icon-assets
 		--reference ../tests/qoi/build/reference >/dev/null
 	$(ALR) gprbuild -q -p -P ../tests/qoi/qoi.gpr
 	../tests/qoi/build/qoi_tests ../tests/qoi/build/fixtures ../tests/qoi/build/Assets ../tests/qoi/build/reference
-	python3 ../tools/build_icon_assets.py ../tests/qoi/build/Assets/cubit-icons/5 \
+	python3 ../tools/build_icon_assets.py ../tests/qoi/build/Assets/cubit-icons/6 \
 		--reference ../tests/qoi/build/reference >/dev/null
 	python3 ../tests/qoi/make_icon_fixtures.py ../tests/qoi/build/fixtures
 	$(ALR) gprbuild -q -p -P ../tests/qoi/icon_store.gpr
@@ -3022,9 +3022,9 @@ $(WALLPAPER_STAMP): $(WALLPAPER_SOURCES) ../tools/build_wallpaper_assets.py ../t
 # Desktop's application icon atlas (Desktop_Icon_Assets): the CuBit icon
 # PNGs at every exported edge, in Desktop_Icons.Icon_ID order, packed by
 # tools/build_icon_assets.py.
-ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/5
+ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/6
 ICON_ASSETS := build/$(ICON_PACKAGE)/applications.qoi
-ICON_SOURCES := $(wildcard ../assets/desktop-icons/png/*.png) $(wildcard ../assets/penny/penny-*.png)
+ICON_SOURCES := $(wildcard ../assets/desktop-icons/png/*.png)
 ICON_DISK_FILES = --file "$(ICON_PACKAGE)/applications.qoi=$(ICON_ASSETS)"
 
 .PHONY : icon-assets
@@ -3136,10 +3136,13 @@ build/gpr/config-storage.stamp: $(GPR_STEP_INPUTS) ../userspace/runtime/start/cu
 # Disk images rebuild automatically when any of these change.
 DOOM_WAD ?= ../doom1.wad
 
-# Servo (docs/servo-port.md) joins the disk once built (`make servo`; it
-# fetches its pinned Servo checkout into userspace/rust/build/servo-work):
-# cubitshell.app and its start page (servo/pages). Its fonts are linked in.
-SERVO_DISK_CONTENTS := $(wildcard isodir/boot/cubitshell.app)
+# Optional out-of-tree Ladybird stage (from cubit-ladybird/scripts/stage-frontend.sh):
+# when LADYBIRD_STAGE is set, prepare-desktop-disk / run-desktop grow the
+# desktop disk to 2 GiB, install all signed ladybird-*.app binaries + /ladybird/
+# + /ladybird-profile/, and default DESKTOP_MEMORY to 6G.
+LADYBIRD_STAGE ?=
+LADYBIRD_START_HTML ?= ../tests/headless/ladybird-browser-start.html
+LADYBIRD_STAGE_APPS := $(if $(strip $(LADYBIRD_STAGE)),$(sort $(wildcard $(LADYBIRD_STAGE)/ladybird-*.app)))
 DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb \
 	isodir/boot/capability-test.app \
@@ -3155,14 +3158,11 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
 	build/tls-roots.der \
 	../init.ccl ../userspace/motd.txt $(DOOM_WAD) \
-	$(SERVO_DISK_CONTENTS) $(DESKTOP_ASSETS)
+	$(DESKTOP_ASSETS)
 
-SERVO_DISK_FILES = $(if $(SERVO_DISK_CONTENTS), \
-	--file "servo/pages=../userspace/servo/start-pages")
-
-# Guest memory for the interactive desktop targets (Servo needs well over
-# the 128 MB the headless tests use).
-DESKTOP_MEMORY ?= 2G
+# Guest memory for the interactive desktop targets (6G when Ladybird is staged,
+# 2G for the base desktop session).
+DESKTOP_MEMORY ?= $(if $(strip $(LADYBIRD_STAGE)),6G,2G)
 
 # Shared, verified scratch preparation for all desktop launchers. Each invocation
 # resets the scratch disk from the base; this is NOT persistent across launches.
@@ -3178,7 +3178,7 @@ DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/m
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
 	isodir/boot/neon-blast.app isodir/boot/debugger.app isodir/boot/teapots.app \
-	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app $(SERVO_DISK_CONTENTS)
+	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app
 DESKTOP_SAMPLE_ARGS = $(foreach sample,$(DESKTOP_CONFIG_SAMPLES),--file "work/$(notdir $(sample))=$(sample)")
 
 # The session's startup profile (the Bible demo starts the Bible too).
@@ -3194,6 +3194,8 @@ DESKTOP_DISK_ARGS = --boot $(DESKTOP_OVERLAY) \
 prepare-desktop-disk: $(DESKTOP_ASSETS)
 	python3 ../tools/prepare_desktop_disk.py "$(DESKTOP_BASE_DISK)" "$(DESKTOP_SCRATCH_DISK)" --replace \
 		$(DESKTOP_DISK_ARGS)
+	$(if $(strip $(LADYBIRD_STAGE)),python3 ../tools/install_ladybird_stage.py \
+		"$(LADYBIRD_STAGE)" "$(DESKTOP_SCRATCH_DISK)" --start-html "$(LADYBIRD_START_HTML)")
 
 # run-desktop (BLD-001): the same overlay, made once into
 # DESKTOP_PREPARED_DISK and again only when the base, a payload or the
@@ -3203,21 +3205,18 @@ prepare-desktop-disk: $(DESKTOP_ASSETS)
 DESKTOP_PREPARED_DISK ?= $(basename $(DESKTOP_SCRATCH_DISK))-prepared.img
 build/desktop-disk.args: FORCE $(DESKTOP_ASSETS)
 	@mkdir -p build
-	@printf '%s\n' '$(DESKTOP_BASE_DISK) $(strip $(DESKTOP_DISK_ARGS))' > $@.new
+	@printf '%s\n' '$(DESKTOP_BASE_DISK) $(strip $(DESKTOP_DISK_ARGS)) LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 $(DESKTOP_PREPARED_DISK): $(DESKTOP_BASE_DISK) $(DESKTOP_OVERLAY) $(DESKTOP_INIT) $(DESKTOP_CONFIG_SAMPLES) \
-		$(DESKTOP_ASSETS) ../tools/prepare_desktop_disk.py build/desktop-disk.args
+		$(DESKTOP_ASSETS) $(LADYBIRD_STAGE_APPS) ../tools/prepare_desktop_disk.py ../tools/install_ladybird_stage.py build/desktop-disk.args
 	python3 ../tools/prepare_desktop_disk.py "$(DESKTOP_BASE_DISK)" "$@" --replace $(DESKTOP_DISK_ARGS)
+	$(if $(strip $(LADYBIRD_STAGE)),python3 ../tools/install_ladybird_stage.py \
+		"$(LADYBIRD_STAGE)" "$@" --start-html "$(LADYBIRD_START_HTML)")
 .PHONY : desktop-disk-reset
 desktop-disk-reset: $(DESKTOP_PREPARED_DISK)
 	cp --sparse=always $(DESKTOP_PREPARED_DISK) $(DESKTOP_SCRATCH_DISK).new
 	mv $(DESKTOP_SCRATCH_DISK).new $(DESKTOP_SCRATCH_DISK)
 	@echo "Desktop scratch disk: reset from $(DESKTOP_PREPARED_DISK)"
-
-.PHONY : servo
-servo: libc ccl-manifest
-	bash ../userspace/servo/build-cubitshell.sh
-	cp ../userspace/rust/build/cubitshell.app isodir/boot/cubitshell.app
 
 # Programs still staged by a phony target (gprbuild or a build script, not
 # ccl-build; BLD-001): each staged file names its target, with an empty
@@ -3271,7 +3270,6 @@ ata_disk.img nvme_disk.img: $(DISK_CONTENTS) $(DESKTOP_CONFIG_SAMPLES) ../tools/
 		--file "init.ccl=../init.ccl" \
 		--file "Documents/notes.txt=../userspace/apps/text/notes.txt" \
 		$(DESKTOP_SAMPLE_ARGS) \
-		$(SERVO_DISK_FILES) \
 		$(DESKTOP_ASSET_DISK_FILES)
 
 # Convenience aliases for manual rebuilds (e.g. make ata_disk)
@@ -3343,7 +3341,6 @@ CCL_WORKSPACE_SAMPLES := $(sort $(wildcard ../userspace/ccl/samples/*.ccl))
 # an independent fallback.
 .PHONY: usb-live-iso run-usb-live run-usb-live-fast
 usb-live-iso: ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu config-storage teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
-	@test -s isodir/boot/cubitshell.app || (echo "missing Servo payload; run make -C kernel servo first" && false)
 	$(SIGN_PROGRAMS)
 	CUBIT_SIGNING=$(CUBIT_SIGNING) bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
 
@@ -3722,7 +3719,7 @@ run-desktop-fast:
 	$(MAKE) prepare-desktop-disk
 	GDK_BACKEND=x11 python3 ../tools/run_logged_qemu.py \
 		--log-root desktop-logs --latest serial_output.log \
-		--hash isodir/boot/cubitshell.app --hash isodir/boot/desktop.svc \
+		--hash isodir/boot/desktop.svc \
 		--hash $(RUN_ISO) -- qemu-system-x86_64 \
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \

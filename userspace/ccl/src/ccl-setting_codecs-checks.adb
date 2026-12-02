@@ -2,8 +2,6 @@
 --  ccl-manifest --setting-codecs (CAP-003); do not edit.
 pragma Ada_2022;
 with CCL.Setting_Codecs.Calc_Options;
-with CCL.Setting_Codecs.Browser_User_Agent;
-with CCL.Setting_Codecs.Site_User_Agent;
 with CCL.Setting_Codecs.Appearance;
 with CCL.Setting_Codecs.Launch_Entry;
 with CCL.Setting_Codecs.Key_Repeat;
@@ -33,18 +31,6 @@ package body CCL.Setting_Codecs.Checks with SPARK_Mode is
                Item : Calc_Options.Calc_Options_Value;
             begin
                Calc_Options.Decode (Source, Item, OK);
-            end;
-         when Kinds.Browser_User_Agent_Setting =>
-            declare
-               Item : Browser_User_Agent.Browser_User_Agent_Value;
-            begin
-               Browser_User_Agent.Decode (Source, Item, OK);
-            end;
-         when Kinds.Site_User_Agent_Setting =>
-            declare
-               Item : Site_User_Agent.Site_User_Agent_Value;
-            begin
-               Site_User_Agent.Decode (Source, Item, OK);
             end;
          when Kinds.Appearance_Setting =>
             declare

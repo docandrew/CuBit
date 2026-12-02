@@ -108,7 +108,7 @@ class Images(unittest.TestCase):
                                                 "xhci.drv", "ata.drv", "nvme.drv", "virtio-input.drv",
                                                 "system.ccl", "init.ccl", "live-rw.ext2"})
                     apps = {row[5].removeprefix("apps/") for row in rows if row[5].startswith("apps/")}
-                    self.assertEqual(apps, (stage1 | stage2 | {"sameboy.app", "sameboy/00.gb", "doom1.wad", "config-storage.svc", "cubitshell.app",
+                    self.assertEqual(apps, (stage1 | stage2 | {"sameboy.app", "sameboy/00.gb", "doom1.wad", "config-storage.svc",
                                                             "intel-gpu.drv", "firmware/intel/tgl_guc_70.bin", "teapots.app",
                                                             "neon-blast.app",
                                                             "boot-logs.app", "logs.app", "ccl-console.app", "gpu-viewer.app",
@@ -117,7 +117,7 @@ class Images(unittest.TestCase):
                                                             "tls.svc", "timesync.svc", "secrets.svc", "llm.svc",
                                                             "agent.app", "tls/roots.der",
                                                             "Assets/cubit-wallpapers/2",
-                                                            "Assets/cubit-icons/5/applications.qoi",
+                                                            "Assets/cubit-icons/6/applications.qoi",
                                                             "Assets/cubit-lexicon/1/english.lexicon",
                                                             "Assets/cubit-lexicon/1/LEXICON-NOTICE",
                                                             "Assets/cubit-bible/1"})
