@@ -48,6 +48,10 @@ package RTW89_Receive is
    --  The rings were reprogrammed (PCIe pre-init): both start at slot 0.
    procedure Rings_Reset;
 
+   --  Drain only TX release reports (RPQ) without touching RXQ.
+   procedure Poll_Releases (DMA : RTW89_Bringup.Region; Counts : in out Statistics)
+     with Pre => RTW89_MMIO.Attached;
+
    --  Consume everything the device has filled. Heard_On is the channel
    --  the radio is tuned to (used when a beacon names none).
    procedure Poll (DMA : RTW89_Bringup.Region; Heard_Band : WS.Band;

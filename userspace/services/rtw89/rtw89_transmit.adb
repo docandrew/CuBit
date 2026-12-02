@@ -46,6 +46,9 @@ package body RTW89_Transmit is
 
    function Has_Room (On : Data_Channel) return Boolean is (Free_Slot (On) < TX_Slots);
 
+   function Any_Busy (On : Data_Channel) return Boolean is
+     (for some S in Busy (On)'Range => Busy (On) (S));
+
    function At_Offset (DMA : RTW89_Bringup.Region; Offset : Natural) return System.Address is
      (To_Address (Integer_Address (DMA.Virtual + Unsigned_64 (Offset))));
 

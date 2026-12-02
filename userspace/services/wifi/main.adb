@@ -483,21 +483,29 @@ procedure Main is
    Last_Rung_Generation : Unsigned_32 := 0;
 
    procedure Ring_Waker_Watchers is
-      Ignore : Unsigned_64;
-      pragma Unreferenced (Ignore);
+      package N renames CuBit.Handles.Notifications;
+      Status : Unsigned_64;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
    begin
       if Last_Rung_Generation = Report_Generation then
          return;
       end if;
       Last_Rung_Generation := Report_Generation;
       for W of Waker_Watchers loop
-         if W.Present and then CuBit.Handles.Notifications.Valid (W.Waker) then
-            Ignore := CuBit.Handles.Notifications.Wake (W.Waker);
+         if W.Present and then N.Valid (W.Waker) then
+            Status := N.Wake (W.Waker);
+            if Status /= N.ABI.Signalled then
+               Ignore_Close := N.Close (W.Waker);
+               W := (others => <>);
+            end if;
          end if;
       end loop;
    end Ring_Waker_Watchers;
 
-   function Watched return Boolean is (for some W of Watchers => W.Present);
+   function Watched return Boolean is
+     ((for some W of Watchers => W.Present)
+      or else (for some W of Waker_Watchers => W.Present));
 
    --  Which SSIDs have a stored passphrase: read from Config once per SSID
    --  and kept (set again by Set_Passphrase and Forget). A named ceiling;
@@ -914,6 +922,7 @@ procedure Main is
       package N renames CuBit.Handles.Notifications;
       Taken : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 2);
       Has_Waker : Boolean := False;
+      Offered_Waker : N.Waker := N.No_Waker;
       Mem_Carried : HIPC.Carried;
       Has_Mem : Boolean := False;
       Ignore_Close : Boolean;
@@ -927,27 +936,7 @@ procedure Main is
          begin
             if Accepted.OK and then not Has_Waker then
                Has_Waker := True;
-               declare
-                  Free : Natural := 0;
-               begin
-                  for I in Waker_Watchers'Range loop
-                     if Waker_Watchers (I).Present and then Waker_Watchers (I).Client = From then
-                        if N.Valid (Waker_Watchers (I).Waker) then
-                           Ignore_Close := N.Close (Waker_Watchers (I).Waker);
-                        end if;
-                        Waker_Watchers (I).Waker := Accepted.Value;
-                        Free := I;
-                        exit;
-                     elsif not Waker_Watchers (I).Present and then Free = 0 then
-                        Free := I;
-                     end if;
-                  end loop;
-                  if Free /= 0 and then not Waker_Watchers (Free).Present then
-                     Waker_Watchers (Free) := (Present => True, Client => From, Waker => Accepted.Value);
-                  elsif Free = 0 then
-                     Ignore_Close := N.Close (Accepted.Value);
-                  end if;
-               end;
+               Offered_Waker := Accepted.Value;
             elsif not Has_Mem then
                Mem_Carried := Carried;
                Has_Mem := True;
@@ -957,6 +946,9 @@ procedure Main is
          end;
       end loop;
       if Msg.words (1) > Unsigned_64 (Unsigned_32'Last) or else not Has_Mem then
+         if Has_Waker then
+            Ignore_Close := N.Close (Offered_Waker);
+         end if;
          if Has_Mem then
             Ignore_C := HIPC.Close (Mem_Carried);
          end if;
@@ -965,6 +957,7 @@ procedure Main is
       end if;
       if Has_Waker then
          declare
+            Free : Natural := 0;
             Seen : constant Unsigned_32 := Unsigned_32 (Msg.words (1));
             Page_Mem : MO.Memory := MO.No_Memory;
             Address : System.Address;
@@ -972,6 +965,25 @@ procedure Main is
             Acquired : Boolean;
             R : WR.Report;
          begin
+            --  Validate and install the waker slot before replying.
+            for I in Waker_Watchers'Range loop
+               if Waker_Watchers (I).Present and then Waker_Watchers (I).Client = From then
+                  Free := I;
+                  exit;
+               elsif not Waker_Watchers (I).Present and then Free = 0 then
+                  Free := I;
+               end if;
+            end loop;
+            if Free = 0 then
+               Ignore_Close := N.Close (Offered_Waker);
+               Ignore_C := HIPC.Close (Mem_Carried);
+               Refuse (From, C.Busy);
+               return;
+            end if;
+            if Waker_Watchers (Free).Present and then N.Valid (Waker_Watchers (Free).Waker) then
+               Ignore_Close := N.Close (Waker_Watchers (Free).Waker);
+            end if;
+            Waker_Watchers (Free) := (Present => True, Client => From, Waker => Offered_Waker);
             if Seen = Report_Generation then
                Ignore_C := HIPC.Close (Mem_Carried);
                Answer (From, REPLY_OK, Unsigned_64 (Report_Generation));
