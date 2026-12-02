@@ -401,6 +401,7 @@ package body Fs_Server.Directory_Requests is
       atEnd : Boolean := False;
       readStatus : Ext2.Directory_Read_Status := Ext2.Directory_Malformed;
       records : Ext2.Listed_Records;
+      pragma Suppress_Initialization (records);
       count : Natural := 0;
       shared : DP.Page with Import, Address => target;
    begin
@@ -499,6 +500,54 @@ package body Fs_Server.Directory_Requests is
          ended := atEnd;
       end if;
    end readDirectoryInto;
+
+   procedure Read_Directory_Batch_Into
+     (Handle    : Natural;
+      Target    : System.Address;
+      Max_Pages : Positive;
+      Metadata  : Boolean;
+      Label     : out Unsigned_32;
+      Filled    : out Natural)
+   is
+      Cursor     : Unsigned_64 := files (Handle).offset;
+      Ended      : Boolean := False;
+      Used_Fast  : Boolean := False;
+      Read_Stat  : Ext2.Directory_Read_Status := Ext2.Directory_Malformed;
+      Page_Label : Unsigned_32;
+      Listed     : Natural;
+   begin
+      Label  := REPLY_OK;
+      Filled := 0;
+      if not Metadata and then files (Handle).filesystemKind = EXT2_FILESYSTEM then
+         Fs_Volumes.Read_Directory_Batch
+           (Contexts (files (Handle).volume).Fs,
+            extras (Handle).directoryInode,
+            Codes.Object_Id (files (Handle).volume, 0),
+            Unsigned_64 (Codes.Token_Of (directoryCheck (Handle), 0)),
+            Unsigned_64 (namespaceGeneration),
+            Cursor, Target, Max_Pages, Filled, Ended, Used_Fast, Read_Stat);
+         if Used_Fast then
+            files (Handle).offset := Cursor;
+            if Filled = 0 then
+               Label := Labels.Directory_Read_Label (Read_Stat);
+            end if;
+            return;
+         end if;
+      end if;
+      for P in 0 .. Max_Pages - 1 loop
+         readDirectoryInto
+           (Handle, Target + Storage_Offset (P * DIRECTORY_PAGE_BYTES),
+            Metadata, Page_Label, Listed, Ended);
+         if Page_Label /= REPLY_OK then
+            if Filled = 0 then
+               Label := Page_Label;
+            end if;
+            exit;
+         end if;
+         Filled := Filled + 1;
+         exit when Ended;
+      end loop;
+   end Read_Directory_Batch_Into;
 
    --  OP_READ_DIRECTORY_PAGE: one Directory.Page.V2, with metadata, into a
    --  one-page writable grant.

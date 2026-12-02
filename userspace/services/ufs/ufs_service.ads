@@ -16,6 +16,7 @@
 --  installer's disk-install authority (CuBit.Disk_Install). With it, the
 --  unit offers writes, FUA and a flush (SYNCHRONIZE CACHE).
 ------------------------------------------------------------------------------
+with Interfaces; use Interfaces;
 with UFS_Identify;
 
 package UFS_Service is
@@ -23,6 +24,9 @@ package UFS_Service is
 
    --  Completes finished slots, expires late ones, takes new requests.
    procedure Poll (Progressed : out Boolean);
+
+   --  Sleeps safely until Deadline with all active rings armed under Wait_Guard.
+   procedure Wait_For_Work (Deadline : Unsigned_64);
 
    --  Some request is in flight (the caller should not sleep for long).
    function Outstanding return Boolean;

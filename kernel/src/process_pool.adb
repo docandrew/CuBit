@@ -3,17 +3,18 @@ with BuddyAllocator;
 with Interrupt_Windows;
 with Kernel_Window;
 with Mem_mgr;
-with Process_Frames;
 with TLB_Context;
 with TLB_Shootdown;
+with Virtmem;
 
 package body Process_Pool is
    use type Virtmem.PhysAddress;
 
+   Region_Order  : constant := 9;
    Region_Frames : constant := 512;
-   Pool_Regions : Natural := 0 with Atomic;
+   Max_Large_Regions : constant := 2 ** (Config.MAX_BUDDY_ORDER - Region_Order);
 
-   function Regions return Natural is (Pool_Regions);
+   function Regions return Natural is (BuddyAllocator.getPoolRegions);
 
    procedure Round is
    begin
@@ -45,7 +46,6 @@ package body Process_Pool is
       Mem_mgr.detachLinearRegion (Base, Saved);
       Round;
       BuddyAllocator.joinPool (Base, Saved);
-      Pool_Regions := Pool_Regions + 1;
    end Grow;
 
    -- Zero up to Batch free dirty frames through this CPU's window,
@@ -98,18 +98,49 @@ package body Process_Pool is
       end loop;
    end Prepare;
 
-   procedure Alloc_Run
-     (Order : Natural; Ceiling : Unsigned_64; Base : out Virtmem.PhysAddress)
+   procedure Alloc_Large_Run
+     (Order : Natural; Ceiling : Unsigned_64; Base : out Process_Frames.Process_Frame)
    is
+      Raw_Base : Virtmem.PhysAddress := 0;
+      Count : constant Positive := 2 ** (Order - Region_Order);
+      Saved : array (0 .. Max_Large_Regions - 1) of Virtmem.PageTableEntry :=
+        [others => Virtmem.EMPTY_PTE];
+   begin
+      Base := Process_Frames.No_Frame;
+      BuddyAllocator.Take_Large_Regions (BuddyAllocator.Order (Order), Raw_Base, Ceiling);
+      if Raw_Base = 0 then
+         return;
+      end if;
+      for R in 0 .. Count - 1 loop
+         Mem_mgr.detachLinearRegion
+           (Raw_Base + Virtmem.PhysAddress (R) * Virtmem.BIG_FRAME_SIZE, Saved (R));
+      end loop;
+      Round;
+      for R in 0 .. Count - 1 loop
+         BuddyAllocator.Join_Pool_Allocated
+           (Raw_Base + Virtmem.PhysAddress (R) * Virtmem.BIG_FRAME_SIZE, Saved (R));
+      end loop;
+      Base := Process_Frames.Make (Unsigned_64 (Raw_Base));
+   end Alloc_Large_Run;
+
+   procedure Alloc_Run
+     (Order : Natural; Ceiling : Unsigned_64; Base : out Process_Frames.Process_Frame)
+   is
+      Raw_Base : Virtmem.PhysAddress := 0;
       Clean, More : Boolean;
    begin
+      if Order > Region_Order then
+         Alloc_Large_Run (Order, Ceiling, Base);
+         return;
+      end if;
       -- Clean frames first; else launder dirty ones; else grow. A run of
       -- several frames may need a fresh region (laundering goes frame by
       -- frame), so each step is tried once more after the one before.
       for Attempt in 1 .. 3 loop
          BuddyAllocator.allocFromPool
-           (BuddyAllocator.Order (Order), Ceiling, True, Base, Clean);
-         if Base /= 0 then
+           (BuddyAllocator.Order (Order), Ceiling, True, Raw_Base, Clean);
+         if Raw_Base /= 0 then
+            Base := Process_Frames.Make (Unsigned_64 (Raw_Base));
             return;
          end if;
          exit when Attempt = 3;
@@ -123,13 +154,29 @@ package body Process_Pool is
          end if;
          exit when not More;
       end loop;
-      Base := 0;
+      Base := Process_Frames.No_Frame;
    end Alloc_Run;
 
-   procedure Alloc_Frame (Frame : out Virtmem.PhysAddress) is
+   procedure Alloc_Frame (Frame : out Process_Frames.Process_Frame) is
    begin
       Alloc_Run (0, 0, Frame);
    end Alloc_Frame;
+
+   procedure Free_Frame (Frame : Process_Frames.Process_Frame) is
+   begin
+      BuddyAllocator.freeFrame (Virtmem.PhysAddress (Process_Frames.Base (Frame)));
+   end Free_Frame;
+
+   procedure Free_Run (Base : Process_Frames.Process_Frame; Order : Natural) is
+   begin
+      if Order = 0 then
+         BuddyAllocator.freeFrame (Virtmem.PhysAddress (Process_Frames.Base (Base)));
+      else
+         BuddyAllocator.free
+           (BuddyAllocator.Order (Order),
+            Virtmem.P2Va (Virtmem.PhysAddress (Process_Frames.Base (Base))));
+      end if;
+   end Free_Run;
 
    -- Up to Regions wholly free regions back to the kernel: dirty frames zeroed through
    -- the window first, so the kernel's map never shows process data.
@@ -154,7 +201,6 @@ package body Process_Pool is
          end loop;
          Mem_mgr.attachLinearRegion (Base, Saved);
          BuddyAllocator.free (9, Virtmem.P2Va (Base));
-         Pool_Regions := Pool_Regions - 1;
          Released := True;
       end loop;
    end Reclaim;

@@ -161,15 +161,18 @@ package CuBit.Handles.Control is
    --  notification with procmgr so blocking waits wake immediately on exit.
    procedure Bind_Launch_Notices (Service : Endpoint; With_Wake : Boolean := False);
    function Has_Launch_Notices return Boolean;
+   function Launch_Notice_Wake_Bound return Boolean;
+   function Launch_Notice_Drain_Pending return Boolean;
 
    --  Non-blocking pop of one queued session-child exit notice from procmgr
    --  via Call (CuBit.Launch_Handles.Take_Exit_Notice_Op).
    procedure Take_Exit_Notice
-     (Label      : out Unsigned_32;
-      Length     : out Unsigned_8;
-      Tag        : out Unsigned_64;
-      W0, W1, W2 : out Unsigned_64;
-      Found      : out Boolean);
+     (Label           : out Unsigned_32;
+      Length          : out Unsigned_8;
+      Tag             : out Unsigned_64;
+      W0, W1, W2      : out Unsigned_64;
+      Found           : out Boolean;
+      From_Wake_Badge : Boolean := False);
 
    --  Contiguous DMA pages mapped into Target at Virtual (see the kernel's
    --  ALLOC_DMA): the physical address, or Unsigned_64'Last.

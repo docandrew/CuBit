@@ -21,6 +21,7 @@ with Interfaces; use Interfaces;
 with System; use System;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Readiness;
 with CuBit.Control_Events;
 with CuBit.Device_Interrupts;
 with CuBit.Handles;
@@ -385,42 +386,55 @@ begin
    --  Main event loop: input is interrupt-driven (the interrupt event wakes
    --  the wait); a source without a ring looks for Desktop again by its
    --  deadline, and Desktop wakes a source waiting for room.
-   loop
-      declare
-         activity : Activity_Result;
-      begin
-         activity := Wait_For_Activity_Until (sourcesDeadline);
-         if activity = Unavailable then
-            ignore := CuBit.Waits.Sleep_For (1);
-         end if;
-         for I in 1 .. MAX_INPUT_BYTES_PER_BATCH loop
-            exit when not Poll_Event (event);
-            noteEvent (event);
-         end loop;
-         ignore := CuBit.Device_Interrupts.Poll (irqReceiver);
-      end;
-
-      serviceSources;
-
+   declare
+      PS2_Ready : CuBit.Readiness.Tracker;
+      Seen      : CuBit.Readiness.Count;
+   begin
       loop
-         for i in 1 .. MAX_INPUT_BYTES_PER_BATCH loop
+         declare
+            activity : Activity_Result;
+         begin
+            activity := Wait_For_Activity_Until (sourcesDeadline);
+            if activity = Unavailable then
+               ignore := CuBit.Waits.Sleep_For (1);
+            end if;
+            if CuBit.Readiness.Pending (PS2_Ready, CuBit.Readiness.Events) then
+               for I in 1 .. MAX_INPUT_BYTES_PER_BATCH loop
+                  Seen := CuBit.Readiness.Produced (CuBit.Readiness.Events);
+                  if Poll_Event (event) then
+                     CuBit.Readiness.Took (PS2_Ready, CuBit.Readiness.Events);
+                     noteEvent (event);
+                  else
+                     CuBit.Readiness.Caught_Up (PS2_Ready, CuBit.Readiness.Events, Seen);
+                     exit;
+                  end if;
+               end loop;
+            end if;
+            ignore := CuBit.Device_Interrupts.Poll (irqReceiver);
+         end;
+
+         serviceSources;
+
+         loop
+            for i in 1 .. MAX_INPUT_BYTES_PER_BATCH loop
+               status := inb (STATUS_PORT);
+               exit when (status and 16#01#) = 0;
+
+               --  Read each byte exactly once, then route it according to the
+               --  auxiliary-data bit in the same status sample.
+               code := inb (DATA_PORT);
+               if (status and 16#20#) = 0 then
+                  --  Bit 5 clear: keyboard data
+                  handleKeyboard (code);
+               else
+                  --  Bit 5 set: mouse data
+                  handleMouse (code);
+               end if;
+            end loop;
+
             status := inb (STATUS_PORT);
             exit when (status and 16#01#) = 0;
-
-            --  Read each byte exactly once, then route it according to the
-            --  auxiliary-data bit in the same status sample.
-            code := inb (DATA_PORT);
-            if (status and 16#20#) = 0 then
-               --  Bit 5 clear: keyboard data
-               handleKeyboard (code);
-            else
-               --  Bit 5 set: mouse data
-               handleMouse (code);
-            end if;
          end loop;
-
-         status := inb (STATUS_PORT);
-         exit when (status and 16#01#) = 0;
       end loop;
-   end loop;
+   end;
 end main;

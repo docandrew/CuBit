@@ -521,16 +521,27 @@ procedure main is
       end if;
    end callGpuAccepting;
 
-   function memLive (Mem : MO.Memory) return Boolean is
+   function Memory_Current (Mem : MO.Memory) return Boolean is
       use type MA.Outcome;
-      HDesc, CDesc : MO.Description;
+      H_Desc : MO.Description;
    begin
       if not MO.Valid (Mem) then
          return False;
       end if;
-      if MO.Describe (Mem, MA.Handle_View, HDesc) /= MA.Done
-        or else (HDesc.Flags and MA.Describe_Current) = 0
+      if MO.Describe (Mem, MA.Handle_View, H_Desc) /= MA.Done
+        or else (H_Desc.Flags and MA.Describe_Current) = 0
+        or else (H_Desc.Flags and MA.Describe_Creator_Live) = 0
       then
+         return False;
+      end if;
+      return True;
+   end Memory_Current;
+
+   function memLive (Mem : MO.Memory) return Boolean is
+      use type MA.Outcome;
+      CDesc : MO.Description;
+   begin
+      if not Memory_Current (Mem) then
          return False;
       end if;
       if MO.Describe (Mem, MA.Counts_View, CDesc) /= MA.Done
@@ -2415,7 +2426,7 @@ procedure main is
       --  Attachment is not authority for new work after revocation.
       Source_Mem := (if Slot = 0 then State.srcMem else State.poolMem (Slot));
       mapped := (if Slot = 0 then State.srcAddr else State.poolAddr (Slot));
-      if not memLive (Source_Mem) or else mapped = System.Null_Address or else
+      if not Memory_Current (Source_Mem) or else mapped = System.Null_Address or else
         (Slot /= 0 and then State.poolBytes (Slot) <
            Unsigned_64 (State.srcPitch) * Unsigned_64 (State.srcHeight) + FD.Record_Bytes)
       then
@@ -3834,7 +3845,11 @@ begin
    debugPrint ("display: ready" & LF);
 
    loop
-      pollGpuWatch;
+      if CuBit.Messages.Take_Wake_Badge
+        (CuBit.Handles.Notifications.IRQ_Root_Badge)
+      then
+         pollGpuWatch;
+      end if;
       retryMoves;
       found := False;
       if CuBit.Readiness.Pending (displayReady, CuBit.Readiness.Requests) then

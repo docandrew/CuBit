@@ -4,6 +4,7 @@
 ------------------------------------------------------------------------------
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
+with CuBit.Block_Ring_Client;
 with Partition_Tables; use Partition_Tables;
 with CuBit.Shared_Copies;
 with Fat_Format;
@@ -76,19 +77,29 @@ package body Fs_Partitions is
       Description : Device_Description;
       Msg : Message;
       Ignore : MessageTag;
+      Ring_Slot : constant Unsigned_32 := CuBit.Block_Ring_Client.Slot_For (Endpoint);
+      Read_Buf  : constant System.Address :=
+        CuBit.Block_Ring_Client.Read_Buffer_For (Ring_Slot, Buffer);
 
-      --  Count blocks at First into Buffer. False: refused or short.
+      --  Count blocks at First into Read_Buf. False: refused or short.
       function Read (First, Count : Unsigned_64) return Boolean is
-         Reply : Message;
-         OK : Boolean;
+         Moved     : Unsigned_64;
+         OK        : Boolean;
+         Timed_Out : Boolean;
       begin
-         Msg := (tag => (label => OP_READ_BLOCKS, length => Transfer_Words, protocol => 0,
-                         ipc => <>, reserved => 0),
-                 authorityTag => 0, words => [First, 0, Count, 0]);
-         CuBit.Memory_Loans.Call_Lending
-           (Endpoint, Loan, Writable => True, Request => Msg, Reply => Reply, OK => OK);
-         return OK and then Reply.tag.label = REPLY_OK
-           and then Reply.words (0) = Count * Unsigned_64 (Description.logicalBlockSize);
+         CuBit.Block_Ring_Client.Transfer
+           (Endpoint     => Endpoint,
+            Ring_Slot    => Ring_Slot,
+            Loan         => Loan,
+            Write        => False,
+            First_Block  => First,
+            Block_Count  => Count,
+            Logical_Size => Description.logicalBlockSize,
+            Moved        => Moved,
+            OK           => OK,
+            Timed_Out    => Timed_Out);
+         return OK and then not Timed_Out
+           and then Moved = Count * Unsigned_64 (Description.logicalBlockSize);
       end Read;
    begin
       Window := Ext2.Whole_Device;
@@ -117,7 +128,7 @@ package body Fs_Partitions is
          declare
             Zero_Block : Sector;
          begin
-            Copies.Copy_At (Buffer, Zero_Block);
+            Copies.Copy_At (Read_Buf, Zero_Block);
             case Classify_MBR (Zero_Block) is
                when Protective_GPT =>
                   null;
@@ -141,7 +152,7 @@ package body Fs_Partitions is
          declare
             Header_Block : Bytes (1 .. Block);
          begin
-            Copies.Copy_At (Buffer, Header_Block);
+            Copies.Copy_At (Read_Buf, Header_Block);
             Decode_Header (Header_Block, GPT_Header_LBA, Description.blockCount, Header, Outcome);
          end;
          if Outcome /= Header_Valid then
@@ -168,7 +179,7 @@ package body Fs_Partitions is
                --  16 MiB stack).
                Entries : Bytes (1 .. Natural (Array_Bytes));
             begin
-               Copies.Copy_At (Buffer, Entries);
+               Copies.Copy_At (Read_Buf, Entries);
                if CRC32 (Entries) /= Header.Entries_CRC then
                   Result := No_Root_Partition;
                   return;

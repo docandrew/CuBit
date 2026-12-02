@@ -81,7 +81,7 @@ package body System_Install is
    end Note_Transfer;
 
    procedure Put (Offset : Byte_Offset; Data : Bytes; OK : out Boolean) is
-      View : Byte_View (0 .. Data'Length - 1) with Import, Address => BC.Buffer (Disk);
+      View : Byte_View (0 .. Data'Length - 1) with Import, Address => BC.Write_Buffer (Disk);
       Moved : Unsigned_64;
       Result : BC.Transfer_Result;
    begin
@@ -109,7 +109,7 @@ package body System_Install is
       if not Buffer_Zero then
          declare
             View : Byte_View (0 .. Session_Pages * BC.Page_Bytes - 1)
-              with Import, Address => BC.Buffer (Disk);
+              with Import, Address => BC.Write_Buffer (Disk);
          begin
             View := [others => 0];
             Buffer_Zero := True;
@@ -141,7 +141,8 @@ package body System_Install is
       Note_Transfer (Result, OK);
       if OK then
          declare
-            View : constant Byte_View (0 .. Data'Length - 1) with Import, Address => BC.Buffer (Disk);
+            View : constant Byte_View (0 .. Data'Length - 1)
+              with Import, Address => BC.Read_Buffer (Disk);
          begin
             for I in View'Range loop
                Data (Data'First + I) := View (I);

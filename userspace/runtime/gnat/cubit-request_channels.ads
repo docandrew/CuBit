@@ -121,9 +121,11 @@ package CuBit.Request_Channels is
    --  answer that wakes it).
    function Arm_For_Completions (C : in out Client; Skip : Unsigned_32 := 0) return Boolean;
    procedure Disarm_For_Completions (C : Client);
+   function Armed_For_Completions (C : Client) return Boolean;
    --  Before sleeping for room in the request ring.
    function Arm_For_Room (C : in out Client) return Boolean;
    procedure Disarm_For_Room (C : Client);
+   function Armed_For_Room (C : Client) return Boolean;
 
    --  The protocol's client state words (bytes 256 .. 1023 of the client's
    --  region): this side writes them.
@@ -167,6 +169,7 @@ package CuBit.Request_Channels is
    --  Before sleeping for requests.
    function Arm_For_Requests (S : in out Server) return Boolean;
    procedure Disarm_For_Requests (S : Server);
+   function Armed_For_Requests (S : Server) return Boolean;
 
    function Status_Block (S : Server) return System.Address;
    function Peer_Client_State (S : Server) return System.Address;

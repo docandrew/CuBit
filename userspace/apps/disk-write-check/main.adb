@@ -70,7 +70,7 @@ procedure Main is
    procedure Fill (Item : Session; First, Count : Unsigned_64) is
       Size : constant Natural := Natural (Description (Item).logicalBlockSize);
       View : Byte_View (0 .. Natural (Count) * Size - 1)
-        with Import, Address => Buffer (Item);
+        with Import, Address => Write_Buffer (Item);
    begin
       for I in View'Range loop
          View (I) := Expected (First + Unsigned_64 (I / Size), I mod Size);
@@ -79,8 +79,8 @@ procedure Main is
 
    function Holds_Pattern (Item : Session; First, Count : Unsigned_64) return Boolean is
       Size : constant Natural := Natural (Description (Item).logicalBlockSize);
-      View : Byte_View (0 .. Natural (Count) * Size - 1)
-        with Import, Address => Buffer (Item);
+      View : constant Byte_View (0 .. Natural (Count) * Size - 1)
+        with Import, Address => Read_Buffer (Item);
    begin
       for I in View'Range loop
          if View (I) /= Expected (First + Unsigned_64 (I / Size), I mod Size) then
@@ -92,7 +92,7 @@ procedure Main is
 
    procedure Clear (Item : Session) is
       View : Byte_View (0 .. Session_Pages * Page_Bytes - 1)
-        with Import, Address => Buffer (Item);
+        with Import, Address => Write_Buffer (Item);
    begin
       View := [others => 0];
    end Clear;
@@ -135,8 +135,8 @@ begin
          Check (Is_Read_Only (Description (Item)), "read-only describe");
          Read (Item, 0, 1, Moved, Result);
          declare
-            Signature : Byte_View (0 .. 1)
-              with Import, Address => Buffer (Item) + Storage_Offset (510);
+            Signature : constant Byte_View (0 .. 1)
+              with Import, Address => Read_Buffer (Item) + Storage_Offset (510);
          begin
             Check (Result = Transferred and then Signature = [16#55#, 16#AA#],
                    "read block 0 (protective MBR)");

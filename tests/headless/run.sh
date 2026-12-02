@@ -407,7 +407,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -1049,6 +1049,12 @@ with open(sys.argv[1], "wb") as f:
         # tests/fs-bench: the same program as the Linux reference (linux.sh),
         # with the same memory.
         INIT_PROFILE="$ROOT_DIR/tests/fs-bench/init-bench-fs.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-512M}"
+        ;;
+    bench-fs-ada)
+        # Native Ada filesystem benchmark (userspace/apps/fs-bench-ada) over
+        # CuBit.Filesystem_Sessions directly (QD=1 and QD=32).
+        INIT_PROFILE="$ROOT_DIR/tests/fs-bench/init-bench-fs-ada.ccl"
         QEMU_MEMORY="${QEMU_MEMORY:-512M}"
         ;;
     kern014-bench)
@@ -2993,6 +2999,32 @@ if [ -n "$INIT_PROFILE" ]; then
         # disposable copy.
         for BENCH_FS_DIR in fs-bench fs-bench/r1 fs-bench/r2 fs-bench/r3; do
             # Never mkdir over an existing name (see the Turso case).
+            if [ -z "$(debugfs -R "stat $BENCH_FS_DIR" "$TEMP_DISK" 2>/dev/null)" ]; then
+                debugfs -w -R "mkdir $BENCH_FS_DIR" "$TEMP_DISK" >/dev/null 2>&1
+            fi
+            if ! debugfs -R "stat $BENCH_FS_DIR" "$TEMP_DISK" 2>/dev/null | grep -q 'Type: directory'; then
+                echo "headless: failed to make $BENCH_FS_DIR" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$TEST_NAME" = "bench-fs-ada" ]; then
+        for BENCH_FS_IMAGE in logstore.svc fs-bench-ada.app; do
+            debugfs -w -R "rm $BENCH_FS_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$BENCH_FS_IMAGE $BENCH_FS_IMAGE" \
+                "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $BENCH_FS_IMAGE (make -C kernel fs-bench-ada)" >&2
+                exit 1
+            fi
+        done
+        if [ "${FS_BENCH_FS:-ext3}" = "ext3" ] && \
+           ! dumpe2fs -h "$TEMP_DISK" 2>/dev/null | grep -q has_journal; then
+            if ! tune2fs -j "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to add a journal to the bench-fs-ada disk" >&2
+                exit 1
+            fi
+        fi
+        for BENCH_FS_DIR in fs-bench-ada fs-bench-ada/r1 fs-bench-ada/r2 fs-bench-ada/r3; do
             if [ -z "$(debugfs -R "stat $BENCH_FS_DIR" "$TEMP_DISK" 2>/dev/null)" ]; then
                 debugfs -w -R "mkdir $BENCH_FS_DIR" "$TEMP_DISK" >/dev/null 2>&1
             fi
@@ -7934,12 +7966,14 @@ if [ "$TEST_NAME" = "gnat" ]; then
     INPUT_INJECTOR_PID=$!
 fi
 case "$TEST_NAME" in
-    bench-fs|bench-cualloc|kern014-bench|fs-coherence-*|fat32-volume)
+    bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|fs-coherence-*|fat32-volume)
         # Quit at the program's last line, not the timeout.
         QMP_SOCKET="$(qemu_socket qmp)"
         QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
         if [ "$TEST_NAME" = "bench-fs" ]; then
             FS_TEST_ENDS=("fs-bench: done" "fs-bench: FAIL")
+        elif [ "$TEST_NAME" = "bench-fs-ada" ]; then
+            FS_TEST_ENDS=("fs-bench-ada: done" "fs-bench-ada: FAIL")
         elif [ "$TEST_NAME" = "bench-cualloc" ]; then
             FS_TEST_ENDS=("cualloc-bench: done" "cualloc-bench: FAIL")
         elif [ "$TEST_NAME" = "kern014-bench" ]; then
@@ -8868,6 +8902,16 @@ fs-bench: done
 "
         if grep -qa 'fs-bench: .*FAIL' "$SERIAL_LOG"; then
             echo "headless: fs-bench reported a failure" >&2
+            exit 1
+        fi
+        ;;
+    bench-fs-ada)
+        required_markers="
+fs-bench-ada: start
+fs-bench-ada: done
+"
+        if grep -qa 'fs-bench-ada: .*FAIL' "$SERIAL_LOG"; then
+            echo "headless: fs-bench-ada reported a failure" >&2
             exit 1
         fi
         ;;
@@ -12025,18 +12069,18 @@ alignment-flag-check: done
 KERN014 probe: armed
 KERN014-PROBE: freed frame holds allocator links: no
 kernel-map-probe: marker 0x4b45524e30313421
+kernel-map-probe: memory-object marker 0x4d454d4f424a3031
 KERN014-PROBE: user write stored
 kernel-map-probe: writable page holds the store
 kernel-map-probe: read-only page unchanged
 kernel-map-probe: done
 "
-        # Since KERN-014 slice 4 a process's pages come from regions the
-        # kernel's linear map no longer covers: the probe's read through it
-        # faults ("unmapped"). Before, it read the marker. Since slice 1
-        # the buddy allocator's free-list links live out of the blocks: a
-        # freed frame holds none ("yes" before).
-        KERNEL_MAP_READ=$(grep -a -o 'KERN014-PROBE: process page through the kernel map: [a-z]*[ 0-9a-fx]*' "$SERIAL_LOG" | head -1)
-        echo "headless: kernel-map-probe: ${KERNEL_MAP_READ:-no probe report}"
+        # Since KERN-014 slice 4 a process's pages (heap + IPC rev 2 memory
+        # objects) come from regions the kernel's linear map no longer covers:
+        # every probe read through the linear map must fault ("unmapped").
+        KERNEL_MAP_UNMAPPED=$(grep -a -c 'KERN014-PROBE: process page through the kernel map: unmapped' "$SERIAL_LOG" || true)
+        KERNEL_MAP_READABLE=$(grep -a -c 'KERN014-PROBE: process page through the kernel map: readable' "$SERIAL_LOG" || true)
+        echo "headless: kernel-map-probe: unmapped=${KERNEL_MAP_UNMAPPED} readable=${KERNEL_MAP_READABLE}"
         # Since slice 2 the kernel stores into a process's memory through its
         # own mapping: refused into a read-only page, a reserved page with no
         # frame and the kernel half; the first two fault and are recovered.
@@ -12045,7 +12089,7 @@ kernel-map-probe: done
         echo "headless: kernel-map-probe: stores refused ${KERNEL_MAP_REFUSED}, faults recovered ${KERNEL_MAP_FAULTS:-none}"
         if [ "$KERNEL_MAP_REFUSED" != 3 ] || [ "${KERNEL_MAP_FAULTS:-0}" -lt 2 ] ||
            grep -aqF "KERN-014: user access refused: caller's tables not loaded" "$SERIAL_LOG" ||
-           [ "$KERNEL_MAP_READ" != "KERN014-PROBE: process page through the kernel map: unmapped" ] ||
+           [ "${KERNEL_MAP_UNMAPPED:-0}" -lt 2 ] || [ "${KERNEL_MAP_READABLE:-0}" != 0 ] ||
            grep -aqF 'kernel-map-probe: FAIL' "$SERIAL_LOG" ||
            grep -aqF 'KERNEL PANIC' "$SERIAL_LOG" ||
            grep -aqF 'kernel exception' "$SERIAL_LOG"; then

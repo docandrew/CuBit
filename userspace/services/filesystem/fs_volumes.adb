@@ -191,23 +191,54 @@ package body Fs_Volumes is
      (fs : Store; dirIno : Ext2.Inode; cursor : Unsigned_64; entries : out Ext2.Listed_Records;
       entryCount : out Natural; nextCursor : out Unsigned_64; status : out Ext2.Directory_Read_Status)
    is
-      Fat : Fat32.Volume := fs.Fat;
-      S : Fat32.Status;
-      Listed : Fat32.Listed_Records;
    begin
       case fs.Format is
          when Ext_Format =>
             Ext2.readDirectoryPage (fs.Ext, dirIno, cursor, entries, entryCount, nextCursor, status);
          when Fat32_Format =>
-            entries := [others => (others => <>)];
-            Fat32.Read_Directory_Page (Fat, dirIno, cursor, Listed, entryCount, nextCursor, S);
-            for K in 0 .. entryCount - 1 loop
-               entries (K) := (inode => Listed (K).Number, kind => Listed (K).Kind,
-                               length => Listed (K).Length, name => Listed (K).Name);
-            end loop;
-            status := Directory_Of (S);
+            declare
+               Fat : Fat32.Volume := fs.Fat;
+               S : Fat32.Status;
+               Listed : Fat32.Listed_Records;
+            begin
+               entries := [others => (others => <>)];
+               Fat32.Read_Directory_Page (Fat, dirIno, cursor, Listed, entryCount, nextCursor, S);
+               for K in 0 .. entryCount - 1 loop
+                  entries (K) := (inode => Listed (K).Number, kind => Listed (K).Kind,
+                                  length => Listed (K).Length, name => Listed (K).Name);
+               end loop;
+               status := Directory_Of (S);
+            end;
       end case;
    end readDirectoryPage;
+
+   procedure Read_Directory_Batch
+     (Fs              : Store;
+      Dir_Ino         : Ext2.Inode;
+      Object_Prefix   : Unsigned_64;
+      Resume_Prefix   : Unsigned_64;
+      Namespace_Stamp : Unsigned_64;
+      Cursor          : in out Unsigned_64;
+      Target          : System.Address;
+      Max_Pages       : Positive;
+      Filled          : out Natural;
+      Ended           : out Boolean;
+      Used_Fast       : out Boolean;
+      Status          : out Ext2.Directory_Read_Status)
+   is
+   begin
+      case Fs.Format is
+         when Ext_Format =>
+            Ext2.Read_Directory_Batch
+              (Fs.Ext, Dir_Ino, Object_Prefix, Resume_Prefix, Namespace_Stamp,
+               Cursor, Target, Max_Pages, Filled, Ended, Used_Fast, Status);
+         when Fat32_Format =>
+            Filled    := 0;
+            Ended     := False;
+            Used_Fast := False;
+            Status    := Ext2.Directory_Malformed;
+      end case;
+   end Read_Directory_Batch;
 
    procedure readData
      (fs : Store; ino : Ext2.Inode; offset : Unsigned_64; buf : System.Address; count : Unsigned_64;

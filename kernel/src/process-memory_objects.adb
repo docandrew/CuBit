@@ -12,7 +12,9 @@ with Memory_Objects;
 with Memory_Objects.In_Place;
 with Object_Table;
 with Process_Capabilities;
+with Process_Frames;
 with Process_Memory_Budget;
+with Process_Pool;
 with Quiescent_Reclamation;
 with TextIO;
 with TLB_Shootdown;
@@ -350,7 +352,7 @@ package body Process.Memory_Objects is
        Unlock           => unlockAdoptTable);
 
     procedure Setup is
-        ignore : System.Address;
+        Zero_Handle : Process_Frames.Process_Frame;
     begin
         Spinlocks.Initialize (objectsLock, tableLockName'Access);
         Spinlocks.Initialize (mapTabLock, mapTabLockName'Access);
@@ -359,11 +361,13 @@ package body Process.Memory_Objects is
         Table.Initialize;
         Map_Table.Initialize;
         Adopt_Table.Initialize;
-        BuddyAllocator.allocFrame (zeroFrame);
-        if zeroFrame = 0 then
+        -- From the process pool (KERN-014): already zeroed and outside the
+        -- kernel's linear map.
+        Process_Pool.Alloc_Frame (Zero_Handle);
+        if not Process_Frames.Is_Frame (Zero_Handle) then
             raise ProcessException with "Memory objects: failed to allocate zero frame";
         end if;
-        ignore := Util.memset (Virtmem.P2Va (zeroFrame), 0, MA.Page_Bytes);
+        zeroFrame := Virtmem.PhysAddress (Process_Frames.Base (Zero_Handle));
     end Setup;
 
     procedure Quiescent (cpu : Natural) is
@@ -604,24 +608,45 @@ package body Process.Memory_Objects is
     function totalFor (pages : MO.Page_Count) return Unsigned_64 is
       (Unsigned_64 (pages) + metaFor (pages));
 
-    function fresh (E : in out Kernel_Object) return Virtmem.PhysAddress is
-        f : Virtmem.PhysAddress;
-        bound : Boolean;
-        ignore : System.Address;
+    -- Kernel-mapped metadata page (index root or leaf Frame_Table) charged to E.
+    function Fresh_Meta (E : in out Kernel_Object) return Virtmem.PhysAddress is
+        Frame  : Virtmem.PhysAddress;
+        Bound  : Boolean;
+        Ignore : System.Address;
     begin
-        BuddyAllocator.allocFrame (f);
-        if f = 0 then
+        BuddyAllocator.allocFrame (Frame);
+        if Frame = 0 then
             return 0;
         end if;
-        ignore := Util.memset (Virtmem.P2Va (f), 0, MA.Page_Bytes);
-        BuddyAllocator.bindKernelFrameCharge (f, E.Charge, bound);
-        if not bound then
-            BuddyAllocator.freeFrame (f);
+        Ignore := Util.memset (Virtmem.P2Va (Frame), 0, MA.Page_Bytes);
+        BuddyAllocator.bindKernelFrameCharge (Frame, E.Charge, Bound);
+        if not Bound then
+            BuddyAllocator.freeFrame (Frame);
             return 0;
         end if;
         E.Unbound := E.Unbound - 1;
-        return f;
-    end fresh;
+        return Frame;
+    end Fresh_Meta;
+
+    -- User payload frame charged to E: from Process_Pool (already zeroed and
+    -- detached from the kernel's linear map, KERN-014).
+    function Fresh_Data (E : in out Kernel_Object) return Process_Frames.Process_Frame is
+        Pool_Frame : Process_Frames.Process_Frame;
+        Bound      : Boolean;
+    begin
+        Process_Pool.Alloc_Frame (Pool_Frame);
+        if not Process_Frames.Is_Frame (Pool_Frame) then
+            return Process_Frames.No_Frame;
+        end if;
+        BuddyAllocator.bindKernelFrameCharge
+          (Virtmem.PhysAddress (Process_Frames.Base (Pool_Frame)), E.Charge, Bound);
+        if not Bound then
+            Process_Pool.Free_Frame (Pool_Frame);
+            return Process_Frames.No_Frame;
+        end if;
+        E.Unbound := E.Unbound - 1;
+        return Pool_Frame;
+    end Fresh_Data;
 
     -- Allocate one zeroed page-table frame charged to M's PT_Charge.
     function freshPT (M : in out Kernel_Mapping) return Virtmem.PhysAddress is
@@ -708,32 +733,37 @@ package body Process.Memory_Objects is
     end clearP2Entry;
 
     function build (E : in out Kernel_Object; pages : MO.Page_Count) return Boolean is
-        pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
-        f : Virtmem.PhysAddress;
+        Pace       : Interrupt_Windows.Pace := Interrupt_Windows.Start;
+        Meta_Frame : Virtmem.PhysAddress;
+        Data_Frame : Process_Frames.Process_Frame;
     begin
+        -- Pre-launder or grow Process_Pool in bulk before allocating payload
+        -- frames (no lock held here).
+        Process_Pool.Prepare (pages);
         E.Two_Level := pages > MO.Index_Entries;
-        f := fresh (E);
-        if f = 0 then
+        Meta_Frame := Fresh_Meta (E);
+        if Meta_Frame = 0 then
             return False;
         end if;
-        E.Index := f;
-        for p in 0 .. pages - 1 loop
-            if E.Two_Level and then p mod MO.Index_Entries = 0 then
-                f := fresh (E);
-                if f = 0 then
+        E.Index := Meta_Frame;
+        for P in 0 .. pages - 1 loop
+            if E.Two_Level and then P mod MO.Index_Entries = 0 then
+                Meta_Frame := Fresh_Meta (E);
+                if Meta_Frame = 0 then
                     return False;
                 end if;
-                setEntry (E.Index, p / MO.Index_Entries, f);
+                setEntry (E.Index, P / MO.Index_Entries, Meta_Frame);
                 E.Leaves := E.Leaves + 1;
             end if;
-            f := fresh (E);
-            if f = 0 then
+            Data_Frame := Fresh_Data (E);
+            if not Process_Frames.Is_Frame (Data_Frame) then
                 return False;
             end if;
-            setEntry ((if E.Two_Level then entryOf (E.Index, p / MO.Index_Entries) else E.Index),
-                      p mod MO.Index_Entries, f);
-            E.Built := p + 1;
-            Interrupt_Windows.Point (pace);
+            setEntry ((if E.Two_Level then entryOf (E.Index, P / MO.Index_Entries) else E.Index),
+                      P mod MO.Index_Entries,
+                      Virtmem.PhysAddress (Process_Frames.Base (Data_Frame)));
+            E.Built := P + 1;
+            Interrupt_Windows.Point (Pace);
         end loop;
         return True;
     end build;
@@ -751,14 +781,14 @@ package body Process.Memory_Objects is
         why := MA.No_Memory;
         E.Two_Level := pages > MO.Index_Entries;
         E.Pinned := True;
-        f := fresh (E);
+        f := Fresh_Meta (E);
         if f = 0 then
             return False;
         end if;
         E.Index := f;
         for p in 0 .. pages - 1 loop
             if E.Two_Level and then p mod MO.Index_Entries = 0 then
-                f := fresh (E);
+                f := Fresh_Meta (E);
                 if f = 0 then
                     return False;
                 end if;
@@ -2531,8 +2561,24 @@ package body Process.Memory_Objects is
     procedure toReaper (exiting : Valid_Exiting_PID; id : Object_Id;
                         deferred : in out Boolean) is
         E : Kernel_Object renames recordOf (id).E.all;
+        Is_Pinned : Boolean;
+        Ignore_Freed : Natural := 0;
     begin
         Spinlocks.enterCriticalSection (E.Lock);
+        Is_Pinned := E.Pinned;
+        if Is_Pinned then
+            MO.Note_Exit_Accounting
+              (O        => E.Obj,
+               Creator  => MO.Creator_Id (E.Creator),
+               Exiting  => MO.Valid_Exiting_Id (exiting),
+               Mode     => MO.Sync_Freeing,
+               Deferred => deferred);
+            Spinlocks.exitCriticalSection (E.Lock);
+            --  Pinned (DMA-wrapping) objects must release every frame pin
+            --  synchronously before DMA retirement frees the underlying block.
+            finish (id, Ignore_Freed);
+            return;
+        end if;
         MO.Note_Exit_Accounting
           (O        => E.Obj,
            Creator  => MO.Creator_Id (E.Creator),

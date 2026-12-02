@@ -54,6 +54,19 @@ package Fs_Volumes is
    procedure readDirectoryPage
      (fs : Store; dirIno : Ext2.Inode; cursor : Unsigned_64; entries : out Ext2.Listed_Records;
       entryCount : out Natural; nextCursor : out Unsigned_64; status : out Ext2.Directory_Read_Status);
+   procedure Read_Directory_Batch
+     (Fs              : Store;
+      Dir_Ino         : Ext2.Inode;
+      Object_Prefix   : Unsigned_64;
+      Resume_Prefix   : Unsigned_64;
+      Namespace_Stamp : Unsigned_64;
+      Cursor          : in out Unsigned_64;
+      Target          : System.Address;
+      Max_Pages       : Positive;
+      Filled          : out Natural;
+      Ended           : out Boolean;
+      Used_Fast       : out Boolean;
+      Status          : out Ext2.Directory_Read_Status);
    procedure readData
      (fs : Store; ino : Ext2.Inode; offset : Unsigned_64; buf : System.Address; count : Unsigned_64;
       bytesRead : out Unsigned_64; status : out Ext2.Read_Status);

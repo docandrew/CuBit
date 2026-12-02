@@ -304,7 +304,7 @@ package body Syscall.Memory is
         targetPID : Process.ProcessID;
         hasCap    : Boolean := False;
         order     : BuddyAllocator.Order;
-        dmaAddr   : System.Address;
+        DMA_Base   : Process_Frames.Process_Frame;
         dmaPhys   : Virtmem.PhysAddress;
         virtBase  : Virtmem.VirtAddress;
         ok        : Boolean;
@@ -398,33 +398,17 @@ package body Syscall.Memory is
             println ("ALLOC_DMA: tracking metadata unavailable");
             return;
         end if;
-        if Natural (order) <= 9 then
-            -- From the process pool (KERN-014): outside the kernel's map,
-            -- zeroed through the window. dmaAddr is only the allocator's
-            -- name for the block (its linear-map address, never accessed).
-            declare
-                base : Virtmem.PhysAddress;
-            begin
-                Process_Pool.Alloc_Run (Natural (order), ceiling, base);
-                dmaAddr := (if base = 0 then BuddyAllocator.NO_BLOCK_AVAILABLE
-                            else Virtmem.P2Va (base));
-            end;
-        elsif ceiling = 0 then
-            -- Larger than one region: still the kernel's lists (KERN-014
-            -- follow-up), so the kernel's map still covers these.
-            BuddyAllocator.alloc (order, dmaAddr);
-        else
-            BuddyAllocator.allocBelow (order, ceiling, dmaAddr);
-        end if;
-
-        if System."=" (dmaAddr, BuddyAllocator.NO_BLOCK_AVAILABLE) then
+        -- All DMA orders (including > 2 MiB multi-region runs) come from
+        -- Process_Pool: zeroed and detached from the kernel's linear map.
+        Process_Pool.Alloc_Run (Natural (order), ceiling, DMA_Base);
+        if not Process_Frames.Is_Frame (DMA_Base) then
             Cancel_Unbound_Charge;
             Process.DMA.Cancel (tracking);
             println ("ALLOC_DMA: alloc failed");
             return;
         end if;
 
-        dmaPhys := Virtmem.V2P (dmaAddr);
+        dmaPhys := Virtmem.PhysAddress (Process_Frames.Base (DMA_Base));
         declare
             numPages : constant Natural := 2 ** Natural (order);
             mappingStep : constant Natural := (if largePage then 512 else 1);
@@ -446,7 +430,7 @@ package body Syscall.Memory is
                                BuddyAllocator.Frame_Owner (targetPID));
                         end loop;
                     end if;
-                    BuddyAllocator.free (order, dmaAddr);
+                    Process_Pool.Free_Run (DMA_Base, Natural (order));
                     Cancel_Unbound_Charge;
                     Process.DMA.Cancel (tracking);
                     println ("ALLOC_DMA: ownership tagging failed");
@@ -467,7 +451,7 @@ package body Syscall.Memory is
                           (dmaPhys + Virtmem.PhysAddress (page * Virtmem.PAGE_SIZE),
                            BuddyAllocator.Frame_Owner (targetPID));
                     end loop;
-                    BuddyAllocator.free (order, dmaAddr);
+                    Process_Pool.Free_Run (DMA_Base, Natural (order));
                     Cancel_Unbound_Charge;
                     Process.DMA.Cancel (tracking);
                     println ("ALLOC_DMA: charge binding failed");
@@ -500,7 +484,7 @@ package body Syscall.Memory is
                         -- Refused with a domain: the rollback's invalidation
                         -- did not complete, so the block is never reused.
                         if domain = 0 then
-                            BuddyAllocator.free (order, dmaAddr);
+                            Process_Pool.Free_Run (DMA_Base, Natural (order));
                         else
                             println ("ALLOC_DMA: IOMMU rollback incomplete; block quarantined");
                         end if;
@@ -571,7 +555,7 @@ package body Syscall.Memory is
                               (domain, Unsigned_64 (dmaPhys), Unsigned_64 (numPages), released);
                         end if;
                         if released then
-                            BuddyAllocator.free (order, dmaAddr);
+                            Process_Pool.Free_Run (DMA_Base, Natural (order));
                         else
                             println ("ALLOC_DMA: IOMMU rollback incomplete; block quarantined");
                         end if;

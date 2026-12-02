@@ -405,6 +405,10 @@ package CuBit.Messages is
    function Own_Process return Process_ID;
    function Own_Process_Word return Unsigned_64;
 
+   --  Consume and clear any latched bound-notification root badge bit(s)
+   --  reported by Wait_For_Activity_Or_Event (zero syscalls).
+   function Take_Wake_Badge (Mask : Unsigned_64) return Boolean;
+
    --  Register for a service role, with a notification handle (Write)
    --  covering it. This process's identity word, or -1.
    function registerDriver

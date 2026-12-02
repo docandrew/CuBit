@@ -1,0 +1,8 @@
+# Native Ada filesystem benchmark over CuBit.Filesystem_Sessions
+# (CuBit.Filesystem_Queues, no libc dependency).
+(executable-manifest v1
+  (identity "com.cubit.bench.fs.ada")
+  (version "0.1.0")
+  (request-service-optional logstore read-write logstore)
+  (request-service filesystem read-write filesystem)
+  (filesystem-scope (rights read write create) "@nvme:0/fs-bench-ada"))

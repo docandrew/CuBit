@@ -33,6 +33,15 @@ package CuBit.Block_Devices is
    --  block 0 and a count of 1. Optional: drivers that offer it decode it
    --  with CuBit.Block_Requests.Decode_Identify; others reject it.
    OP_IDENTIFY_DEVICE : constant Unsigned_32 := 16#0214#;
+   --  Persistent zero-copy block ring control plane (CuBit.Request_Channels /
+   --  CuBit.Block_Ring_Layout, producer-owned two-region layout):
+   --  OP_OPEN_RING carries [Client_Region (Client_Ring_Pages + Data_Pages, RO),
+   --  Client_Waker] with words [0 => Data_Pages, 1 .. 3 => 0], and replies
+   --  REPLY_OK carrying [Server_Region (Server_Ring_Pages + Data_Pages, RO),
+   --  Driver_Waker] with word 0 = Arena_Bytes.
+   --  OP_CLOSE_RING tears down the caller's persistent ring (0 words).
+   OP_OPEN_RING       : constant Unsigned_32 := 16#0215#;
+   OP_CLOSE_RING      : constant Unsigned_32 := 16#0216#;
 
    REPLY_OK    : constant Unsigned_32 := 16#F000#;
    REPLY_ERROR : constant Unsigned_32 := 16#F001#;
@@ -141,19 +150,22 @@ package CuBit.Block_Devices is
    --  device write requires Read_Access.
 
    --  A local binding to one already-authorized endpoint.  The endpoint slot
-   --  is transport identity, not device identity.  The buffer is transitional
-   --  until kernel-tracked derived loans can carry client pages end to end.
+   --  is transport identity, not device identity.  When Ring_Slot /= 0,
+   --  transfers and flushes flow through the persistent zero-copy ring owned
+   --  by CuBit.Block_Ring_Client instead of per-request CAP_MEMORY loans.
    type Device_Session is record
       endpoint     : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
       --  The volume the session's endpoint serves (0: the device's own).
       volumeKey    : Unsigned_64 := 0;
       loan         : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       grantBuffer  : System.Address := System.Null_Address;
+      Read_Buffer  : System.Address := System.Null_Address;
       grantBytes   : Unsigned_32 := 0;
       --  The volume's window on the device: its first block (a GPT
       --  partition's start; 0 for a whole device). description.blockCount
       --  is then the window's length.
       firstBlock   : Unsigned_64 := 0;
       description  : Device_Description;
+      Ring_Slot    : Unsigned_32 := 0;
    end record;
 end CuBit.Block_Devices;

@@ -370,12 +370,20 @@ begin
       New_Page (C.all, F, 3, Can_Grow => True, Slot => Slot);
       Find (C.all, F, 3, Again);
       Check (Slot /= No_Link and then Again = Slot, "a page found again");
+      Find_Hint (C.all, F, 3, Slot, Again);
+      Check (Again = Slot, "a page found via exact hint");
+      Find_Hint (C.all, F, 3, No_Link, Again);
+      Check (Again = Slot, "Find_Hint falls back on empty hint");
       Find (C.all, F, 4, Again);
       Check (Again = No_Link, "another page is not there");
+      Find_Hint (C.all, F, 4, Slot, Again);
+      Check (Again = No_Link, "wrong hint does not match another page");
       File_For (C.all, 16#1_0000_0005#, 2, None_Used, G, Found);
       Find (C.all, F, 3, Again);
       Check (Found and then G = F and then Again = No_Link,
              "a new version makes the old pages stale");
+      Find_Hint (C.all, F, 3, Slot, Again);
+      Check (Again = No_Link, "Find_Hint rejects a stale hinted slot");
       New_Page (C.all, F, 9, Can_Grow => False, Slot => Again);
       Check (Again = Slot, "a stale slot is reused before growing");
       for P in 1 .. 100 loop
