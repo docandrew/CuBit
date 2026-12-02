@@ -1,6 +1,7 @@
 pragma Ada_2022;
 with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Busy_Poll;
 with CuBit.Channel_Protocol;
 with CuBit.Messages;
 with CuBit.Published_Clock;
@@ -9,10 +10,6 @@ with CuBit.Filesystems;
 package body CuBit.Filesystem_Sessions is
 
    use type Q.Token;
-
-   --  Spins before a blocking wait: back-to-back answers come within the
-   --  service's poll window.
-   Answer_Spins : constant := 256;
 
    --  The compiler keeps ring writes before the index stores that publish
    --  them (x86 keeps the order in hardware).
@@ -235,18 +232,21 @@ package body CuBit.Filesystem_Sessions is
    procedure Wait_Answer
      (S : in out Session; Deadline : Unsigned_64; Result : out Wait_Result)
    is
-      Request : CuBit.Messages.Message;
-      Reply : CuBit.Messages.MessageTag;
+      Request   : CuBit.Messages.Message;
+      Reply     : CuBit.Messages.MessageTag;
+      Start_TSC : Unsigned_64;
    begin
       Result := Queue_Ended;
       if not S.Opened then
          return;
       end if;
-      for Look in 1 .. Answer_Spins loop
+      Start_TSC := CuBit.Busy_Poll.Now;
+      while CuBit.Busy_Poll.Within (Start_TSC, CuBit.Busy_Poll.Default_Window_Microseconds) loop
          if Answers_Waiting (S) then
             Result := Answer_Waiting;
             return;
          end if;
+         CuBit.Busy_Poll.Relax;
       end loop;
       loop
          if Answers_Waiting (S) then

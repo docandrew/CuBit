@@ -5,9 +5,8 @@ dark outline that holds at 24 pixels, light from the upper left.
 
 Each icon is written as an editable SVG (paths, gradients and circles
 only; no filters, text or embedded rasters) into svg/, then exported with
-rsvg-convert to png/<name>-<size>.png. Penny keeps her own artwork
-(assets/penny). tools/generate_desktop_icons.py builds the desktop atlas
-from these exports.
+rsvg-convert to png/<name>-<size>.png. tools/generate_desktop_icons.py builds
+the desktop atlas from these exports.
 
 Run from the repository root inside nix develop:
   python3 assets/desktop-icons/make.py

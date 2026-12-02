@@ -18,7 +18,7 @@ package Compositor_Text with SPARK_Mode, Pure is
    -- whole pixel less the raster's origin margin; Offset is the pen's
    -- remaining fraction (1/L.Pen_Unit pixel), placed by the mask's phases.
    type Glyph is record
-      Code : Natural range 32 .. 126 := 63;
+      Code : L.Code_Point := L.Fallback_Code;
       Cell : G.Logical_Rectangle := (others => 0);
       Offset : L.Subpixel := 0;
    end record;

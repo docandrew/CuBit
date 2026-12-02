@@ -172,8 +172,10 @@ def convert(text):
             if ipv4[0] != "ipv4" or ports[0] != "ports":
                 raise ValueError("malformed request-network")
             resolve = {"allow": "true", "deny": "false"}[keyed(dns, "dns")]
+            # The typed prefix is over the 128 bits (IPv4 is held mapped).
+            prefix = str(96 + int(render(ipv4[2])))
             requests.append((notes, "(network %s %s %s %s %s %s %s %s)" % (
-                look(ACTION, action), render(ipv4[1]), render(ipv4[2]), render(ports[1]), render(ports[2]),
+                look(ACTION, action), render(ipv4[1]), prefix, render(ports[1]), render(ports[2]),
                 resolve, render(keyed(connections, "connections")), quoted(binding))))
         elif head == "filesystem-scope":
             scopes.append((notes, scope(form, "filesystem")))

@@ -1,4 +1,3 @@
-with CuBit.Fonts;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 
@@ -207,7 +206,7 @@ package body CuBit.UI.File_Dialogs is
          --  The caret boundary nearest the pointer, in the layout the field
          --  is drawn with (kerning, unrounded advances).
          if Event.X > X then
-            Position := Position + CuBit.Fonts.Boundary_At (CuBit.Fonts.Sans, Text, Event.X - X);
+            Position := Position + UI_Text_Position_At (Text, Event.X - X);
          end if;
          Editor.Place_Cursor (State.Name, Position, Extend);
       end Place_Name_Cursor;

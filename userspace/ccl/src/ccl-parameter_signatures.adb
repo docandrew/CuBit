@@ -63,24 +63,6 @@ package body CCL.Parameter_Signatures is
          end if;
       end Refuse;
 
-      --  Whether a value of Ref is, or can hold, a number.
-      function Holds_Number (Ref : T.Type_Reference) return Boolean is
-      begin
-         if Ref = T.Integer_Type then
-            return True;
-         elsif not Declared (Ref) then
-            return False;
-         end if;
-         declare
-            Shape : constant T.Description := T.Describe (Types, Ref);
-         begin
-            return Shape.Form = T.Bounded
-              or else (Shape.Form in T.Product | T.Sum
-                       and then (for some P of Shape.Parts (1 .. Shape.Count) =>
-                                   not Unit_Payload (P.Payload) and then Holds_Number (P.Payload)));
-         end;
-      end Holds_Number;
-
       --  Every type Ref reaches, before Ref.
       procedure Visit (Ref : T.Type_Reference) is
       begin
@@ -121,16 +103,6 @@ package body CCL.Parameter_Signatures is
                   end if;
                end loop;
             end if;
-            if Shape.Form = T.Product then
-               for Part in 1 .. Shape.Count loop
-                  if T.Default_Of (Types, Ref, Part).Kind /= T.No_Default
-                    and then Holds_Number (Shape.Parts (Part).Payload)
-                  then
-                     Refuse (Defaulted_Number, Ref, T.Image (Shape.Parts (Part).Identifier));
-                     return;
-                  end if;
-               end loop;
-            end if;
          end;
          if Item.Why = Accepted then
             Ordered := Ordered + 1;
@@ -150,6 +122,28 @@ package body CCL.Parameter_Signatures is
          Item.Length := Item.Length + Text'Length;
       end Append;
 
+      --  Text as a CCL string literal: quoted, with \", \\, \n, \r and \t
+      --  escaped.
+      function Quoted (Text : String) return String is
+         Spelled : String (1 .. 2 * Text'Length + 2);
+         Length : Natural := 1;
+      begin
+         Spelled (1) := '"';
+         for C of Text loop
+            if C in '"' | '\' | ASCII.LF | ASCII.CR | ASCII.HT then
+               Spelled (Length + 1) := '\';
+               Spelled (Length + 2) :=
+                 (case C is when ASCII.LF => 'n', when ASCII.CR => 'r', when ASCII.HT => 't', when others => C);
+               Length := Length + 2;
+            else
+               Spelled (Length + 1) := C;
+               Length := Length + 1;
+            end if;
+         end loop;
+         Spelled (Length + 1) := '"';
+         return Spelled (1 .. Length + 1);
+      end Quoted;
+
       function Default_Image (Ref : T.Type_Reference; Part : T.Component_Index) return String is
          Shape : constant T.Description := T.Describe (Types, Ref);
          Default : constant T.Field_Default := T.Default_Of (Types, Ref, Part);
@@ -165,8 +159,12 @@ package body CCL.Parameter_Signatures is
                   return " " & T.Image (Alternatives.Identifier) & "." &
                     T.Image (Alternatives.Parts (Positive (Default.Value)).Identifier);
                end;
-            when T.No_Default | T.Integer_Default | T.Empty_List_Default =>
-               --  Numbers and lists were refused above.
+            when T.String_Default =>
+               return " " & Quoted (T.Default_Text (Types, Default));
+            when T.Integer_Default =>
+               return " " & Decimal (Default.Value);
+            when T.No_Default | T.Empty_List_Default =>
+               --  Parameters hold no lists (refused above).
                return "";
          end case;
       end Default_Image;

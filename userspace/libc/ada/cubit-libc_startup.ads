@@ -34,6 +34,11 @@ package CuBit.Libc_Startup is
    function Handle_At
      (I : Positive; Kind : CuBit.Startup_Tables.Capability_Kind) return Unsigned_64;
 
+   --  The whole loaded table (every entry, any kind), for a program that
+   --  checks what it holds (<cubit/confinement.h>); Present False, and
+   --  the empty table, when the launch carried none or it did not load.
+   procedure Loaded_Table (Item : out CuBit.Startup_Tables.Table; Present : out Boolean);
+
    --  The Endpoint-kind entry named Name, or the null handle.
    function Endpoint_Named (Name : String) return CuBit.Handles.Endpoint;
 
@@ -46,6 +51,10 @@ package CuBit.Libc_Startup is
    function Startup_Endpoint
      (Name : System.Address) return CuBit.Handles.C_ABI.C_Endpoint
    with Export, Convention => C, External_Name => "cubit_startup_endpoint";
+
+   --  This process's own self-process handle ("self-process"), or No_C_Process.
+   function Startup_Self_Process return CuBit.Handles.C_ABI.C_Process
+   with Export, Convention => C, External_Name => "cubit_startup_self_process";
 
    --  The Trace-kind entry named Name (the kernel trace object, Trace_ABI),
    --  or the null handle; Name as for Startup_Endpoint.

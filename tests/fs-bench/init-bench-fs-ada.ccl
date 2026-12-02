@@ -1,0 +1,6 @@
+# Native Ada filesystem benchmark (userspace/apps/fs-bench-ada) on the NVMe
+# ext3 volume, exercising CuBit.Filesystem_Sessions directly (QD=1 and QD=32).
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "fs-bench-ada.app")
+)

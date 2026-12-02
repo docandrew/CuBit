@@ -65,10 +65,12 @@ package body CuBit.Libc_Process is
    with Import, Convention => C, External_Name => "__cubit_cwd_name";
 
    --  A launch request: the program name, the block, the delegated places,
-   --  then the child's outlet rings, backed by a CAP_MEMORY object once.
+   --  the child's outlet rings, then the typed parameter value, backed by a
+   --  CAP_MEMORY object once.
+   Maximum_Parameter_Bytes : constant := 4_096;
    Request_Bytes : constant :=
      LA.Maximum_Name_Bytes + LA.Maximum_Block_Bytes + LG.Maximum_Bytes
-     + OR_T.Maximum_Bytes;
+     + OR_T.Maximum_Bytes + Maximum_Parameter_Bytes;
    Request_Pages : constant := (Request_Bytes + Page_Bytes - 1) / Page_Bytes;
    Request : System.Address := System.Null_Address;
    Request_Mem : Unsigned_64 := 0;
@@ -90,6 +92,46 @@ package body CuBit.Libc_Process is
 
    Encoder : LA.Builder;
    pragma Suppress_Initialization (Encoder);
+
+   --  Each started child's launch handle (CAP-012), for kill(2): as many as
+   --  the child table holds, under Child_Lock. Owned: this libc asked for
+   --  the handle (posix_spawn) and closes it when the child is waited for;
+   --  a cubit_launch handle is its caller's (cubit_child) as well.
+   type Child_Handle is record
+      Process : PIDs.Process_ID;
+      Handle  : Unsigned_64;
+      Owned   : Boolean;
+   end record;
+   Handles : array (CuBit.Child_Table.Slot) of Child_Handle;
+   pragma Suppress_Initialization (Handles);
+   Handle_Count : CuBit.Child_Table.Count := 0;
+
+   procedure Note_Handle (Process : PIDs.Process_ID; Handle : Unsigned_64; Owned : Boolean);
+   procedure Note_Handle (Process : PIDs.Process_ID; Handle : Unsigned_64; Owned : Boolean) is
+   begin
+      if Handle_Count < Handles'Length then
+         Handle_Count := Handle_Count + 1;
+         Handles (Handle_Count) := (Process => Process, Handle => Handle, Owned => Owned);
+      end if;
+   end Note_Handle;
+
+   --  The child Found (a pid_t) was waited for: its entry goes, and the
+   --  handle with it when this libc owns it. Child_Lock is held.
+   procedure Forget_Handle (Found : int);
+   procedure Forget_Handle (Found : int) is
+      Ignore : Unsigned_64;
+   begin
+      for K in 1 .. Handle_Count loop
+         if PIDs.POSIX_Of (Handles (K).Process) = Found then
+            if Handles (K).Owned and then Handles (K).Handle /= 0 then
+               Ignore := CuBit.Kernel_Calls.Call (Close_Handle, Handles (K).Handle);
+            end if;
+            Handles (K) := Handles (Handle_Count);
+            Handle_Count := Handle_Count - 1;
+            return;
+         end if;
+      end loop;
+   end Forget_Handle;
 
    --  The places this program's launcher delegated to it (a Launch_Grants
    --  region, Places (1 .. Places_Length)), asked of procmgr once: they do
@@ -325,19 +367,25 @@ package body CuBit.Libc_Process is
    function Spawn_Locked
      (Result : System.Address; Name : String;
       Arguments, Environment : System.Address; Directory : String;
-      Explicit : Boolean; Delegated : LG.Bytes) return int;
+      Explicit : Boolean; Delegated : LG.Bytes;
+      Parameters : String := "";
+      Use_Outlets : Boolean := True;
+      Launched : System.Address := System.Null_Address) return int;
 
    function Spawn_Locked
      (Result : System.Address; Name : String;
       Arguments, Environment : System.Address; Directory : String;
-      Explicit : Boolean; Delegated : LG.Bytes) return int
+      Explicit : Boolean; Delegated : LG.Bytes;
+      Parameters : String := "";
+      Use_Outlets : Boolean := True;
+      Launched : System.Address := System.Null_Address) return int
    is
       Accepted : Boolean;
       Length : LA.Present_Length;
       Rings : OR_T.Table;
-      Slot : CO.Slot_Choice;
+      Slot : CO.Slot_Choice := 0;
       Ring_Table : OR_T.Bytes (1 .. OR_T.Maximum_Bytes);
-      Ring_Length : OR_T.Table_Length;
+      Ring_Length : OR_T.Table_Length := 0;
       Error : int := Lend_Request;
    begin
       if Error = 0 and then not Explicit then
@@ -346,14 +394,17 @@ package body CuBit.Libc_Process is
       if Error /= 0 then
          return Error;
       end if;
+      if Parameters'Length > Maximum_Parameter_Bytes then
+         return E2BIG;
+      end if;
       LA.Start (Encoder);
       Add_Strings (Arguments, Environment => False, Accepted => Accepted);
-      if Accepted then
+      if Accepted and then Environment /= System.Null_Address then
          Add_Strings (Environment, Environment => True, Accepted => Accepted);
       end if;
       if Accepted and then Directory'Length > 0 then
          LA.Add_Directory (Encoder, Directory, Accepted);
-      elsif Accepted then
+      elsif Accepted and then Use_Outlets then
          declare
             Own : String (1 .. Working_Directory_Bytes);
             Chosen : aliased int := 0;
@@ -373,19 +424,23 @@ package body CuBit.Libc_Process is
          return E2BIG;
       end if;
 
-      --  The child's diagnostics come back through this program (D3).
-      CO.Prepare (Name, Rings, Slot);
-      OR_T.Encode (Rings, Ring_Table, Ring_Length);
+      --  The child's diagnostics come back through this program (D3) for
+      --  posix_spawn; cubit_launch children report on their own stderr.
+      if Use_Outlets then
+         CO.Prepare (Name, Rings, Slot);
+         OR_T.Encode (Rings, Ring_Table, Ring_Length);
+      end if;
       declare
          Given : constant LG.Bytes :=
            (if Explicit then Delegated else Places (1 .. Places_Length));
-         Buffer : String (1 .. Name'Length + Length + Given'Length + Ring_Length)
+         Buffer : String (1 .. Name'Length + Length + Given'Length + Ring_Length + Parameters'Length)
          with Import, Address => Request;
          Block : constant LA.Block (1 .. Length) := Encoder.Data (1 .. Length);
          M : aliased Message :=
            (Label => LA.Launch_Operation, Length => LA.Launch_Request_Words,
             Words => [0, Unsigned_64 (Name'Length),
-                      Unsigned_64 (Length), LG.Request_Word (Given'Length, Ring_Length)],
+                      Unsigned_64 (Length),
+                      LG.Request_Word (Given'Length, Ring_Length, Parameters'Length)],
             others => <>);
          Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64 :=
            [others => 0];
@@ -393,7 +448,10 @@ package body CuBit.Libc_Process is
          Entries : array (1 .. Capability_ABI.Max_Message_Handles) of Capability_ABI.Derivation
            with Import,
                 Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Entries_Offset);
-         Ring_H : constant Unsigned_64 := CO.Ring_Handle (Slot);
+         Received_Words : array (1 .. Capability_ABI.Max_Message_Handles) of Unsigned_64
+           with Import,
+                Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Words_Offset);
+         Ring_H : constant Unsigned_64 := (if Use_Outlets then CO.Ring_Handle (Slot) else 0);
          Label : Unsigned_32;
       begin
          Buffer (1 .. Name'Length) := Name;
@@ -407,8 +465,12 @@ package body CuBit.Libc_Process is
             Buffer (Name'Length + Length + Given'Length + K) :=
               Character'Val (Ring_Table (K));
          end loop;
+         for K in Parameters'Range loop
+            Buffer (Name'Length + Length + Given'Length + Ring_Length
+                    + (K - Parameters'First + 1)) := Parameters (K);
+         end loop;
          Header (Capability_ABI.Sent_Count) := (if Ring_H /= 0 then 2 else 1);
-         Header (Capability_ABI.Take_Capacity) := 0;
+         Header (Capability_ABI.Take_Capacity) := 1;
          Entries (1) :=
            [Capability_ABI.Source => Request_Mem,
             Capability_ABI.Rights => Capability_ABI.Right_Read,
@@ -439,9 +501,14 @@ package body CuBit.Libc_Process is
          then
             declare
                Child : constant PIDs.Process_ID := PIDs.From_Word (M.Words (0));
+               Child_H : constant Unsigned_64 :=
+                 (if Header (Capability_ABI.Received_Count) >= 1 then Received_Words (1) else 0);
             begin
                CuBit.Child_Table.Started (Children, Child);
-               CO.Started (Slot, PIDs.POSIX_Of (Child));
+               Note_Handle (Child, Child_H, Owned => Launched = System.Null_Address);
+               if Use_Outlets then
+                  CO.Started (Slot, PIDs.POSIX_Of (Child));
+               end if;
                if Result /= System.Null_Address then
                   declare
                      PID : int with Import, Address => Result;
@@ -449,13 +516,26 @@ package body CuBit.Libc_Process is
                      PID := PIDs.POSIX_Of (Child);
                   end;
                end if;
+               if Launched /= System.Null_Address then
+                  declare
+                     Out_Child : Launched_Child with Import, Address => Launched;
+                  begin
+                     Out_Child := (Identity => M.Words (0),
+                                   Handle   => Child_H,
+                                   Rights   => M.Words (1));
+                  end;
+               end if;
             end;
             return 0;
          elsif Label = Reply_Error then
-            CO.Abandon (Slot);
+            if Use_Outlets then
+               CO.Abandon (Slot);
+            end if;
             return Launch_Error (M.Words (0));
          else
-            CO.Abandon (Slot);
+            if Use_Outlets then
+               CO.Abandon (Slot);
+            end if;
             return EPERM;
          end if;
       end;
@@ -479,7 +559,7 @@ package body CuBit.Libc_Process is
       Error : int;
       On_System : constant String := PN.System_Volume & PN.Separator;
       --  The child's working directory, from addchdir file actions.
-      Directory : PN.Name;
+      Directory : PN.Name := [others => ' '];
       Directory_Length : PN.Name_Length := 0;
    begin
       if File_Actions /= System.Null_Address then
@@ -662,6 +742,113 @@ package body CuBit.Libc_Process is
    is (Spawn (Result, Path, File_Actions, Attributes, Arguments,
                     Environment));
 
+   function Launch_Program
+     (Program : System.Address; Arguments : System.Address;
+      Places_Region : System.Address; Places_Bytes : size_t;
+      Parameters : System.Address; Parameters_Bytes : size_t;
+      Launched : System.Address) return int
+   is
+      Name_Len : Natural;
+      Error : int;
+   begin
+      if Program = System.Null_Address or else Launched = System.Null_Address then
+         return EINVAL;
+      elsif Places_Bytes > size_t (LG.Maximum_Bytes)
+        or else (Places_Bytes > 0 and then Places_Region = System.Null_Address)
+        or else Parameters_Bytes > size_t (Maximum_Parameter_Bytes)
+        or else (Parameters_Bytes > 0 and then Parameters = System.Null_Address)
+      then
+         return EINVAL;
+      end if;
+      Name_Len := C_Length (Program, LA.Maximum_Name_Bytes);
+      if Name_Len = 0 then
+         return ENOENT;
+      elsif Name_Len > LA.Maximum_Name_Bytes then
+         return ENAMETOOLONG;
+      end if;
+      declare
+         Name : constant String (1 .. Name_Len) with Import, Address => Program;
+         Places_Data : constant LG.Bytes (1 .. Natural (Places_Bytes))
+           with Import, Address => Places_Region;
+         Places_Copy : constant LG.Bytes (1 .. Natural (Places_Bytes)) :=
+           (if Places_Bytes > 0 then Places_Data else [1 .. 0 => 0]);
+         Param_Data : constant String (1 .. Natural (Parameters_Bytes))
+           with Import, Address => Parameters;
+         Param_Copy : constant String (1 .. Natural (Parameters_Bytes)) :=
+           (if Parameters_Bytes > 0 then Param_Data else "");
+      begin
+         if Places_Copy'Length > 0 and then not LG.Valid (Places_Copy) then
+            return EINVAL;
+         end if;
+         Lock (Child_Lock'Access);
+         Error := Spawn_Locked
+           (Result => System.Null_Address, Name => Name,
+            Arguments => Arguments, Environment => System.Null_Address,
+            Directory => "", Explicit => True, Delegated => Places_Copy,
+            Parameters => Param_Copy, Use_Outlets => False, Launched => Launched);
+         Unlock (Child_Lock'Access);
+         return Error;
+      end;
+   end Launch_Program;
+
+   function Control_Child (Handle : Unsigned_64; Request : Unsigned_64) return int is
+      package LH renames CuBit.Launch_Handles;
+      M : aliased Message :=
+        (Label => LH.Label_Of (LH.Control_Op),
+         Length => LH.Request_Words (LH.Control_Op),
+         Words => [Request, 0, 0, 0], others => <>);
+      Tag : Unsigned_64;
+   begin
+      if Handle = 0 then
+         return EPERM;
+      end if;
+      Tag := CuBit.Kernel_Calls.Call
+        (Call_Endpoint, Handle, Unsigned_64 (To_Integer (M'Address)), 0,
+         CuBit.Published_Clock.Microseconds_Now + 2_000_000);
+      if (Tag and 16#FFFF_FFFF#) = Unsigned_64 (Reply_OK)
+        and then M.Words (0) = LH.Outcome_Word (LH.Done)
+      then
+         return 0;
+      end if;
+      return EPERM;
+   end Control_Child;
+
+   procedure Drain_Events;
+
+   function Signal_Child (Target : int; Signal : int) return int is
+      Handle : Unsigned_64 := 0;
+      Found : Boolean := False;
+      Running : Boolean := False;
+   begin
+      if Target <= 0 then
+         return ESRCH;
+      end if;
+      Lock (Child_Lock'Access);
+      Drain_Events;
+      Running := CuBit.Child_Table.Has_Child (Children, Target);
+      if Running then
+         for K in 1 .. Handle_Count loop
+            if PIDs.POSIX_Of (Handles (K).Process) = Target then
+               Handle := Handles (K).Handle;
+               Found := True;
+               exit;
+            end if;
+         end loop;
+      end if;
+      Unlock (Child_Lock'Access);
+      if not Running then
+         return ESRCH;
+      end if;
+      case Signal is
+         when 0 => return 0;
+         when SIGKILL =>
+            return (if Found then Control_Child (Handle, End_Now) else EPERM);
+         when SIGTERM | SIGINT =>
+            return (if Found then Control_Child (Handle, Ask_Stop) else EPERM);
+         when others => return EINVAL;
+      end case;
+   end Signal_Child;
+
    --  Exits other threads received (Note_Event), until a waiter moves them
    --  into Children. Under Exit_Lock only, which nests inside Child_Lock.
    Pending_Capacity : constant := 32;
@@ -716,8 +903,6 @@ package body CuBit.Libc_Process is
    --  Move every queued exit event of our children into Children, and take
    --  control messages (Note_Event). Other events are dropped: nothing else
    --  in the libc consumes events. Child_Lock is held.
-   procedure Drain_Events;
-
    procedure Drain_Events is
       M        : aliased Message;
       Self_P   : constant Unsigned_64 :=
@@ -822,6 +1007,7 @@ package body CuBit.Libc_Process is
          CuBit.Child_Table.Take (Children, Process, Found, Found_Status);
          if Found /= 0 then
             CO.Ended (Found);
+            Forget_Handle (Found);
          end if;
          Waiting := CuBit.Child_Table.Has_Child (Children, Process);
          Unlock (Child_Lock'Access);

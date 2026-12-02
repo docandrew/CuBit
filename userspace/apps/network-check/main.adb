@@ -4,6 +4,7 @@ with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Startup;
 with Startup;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -12,6 +13,7 @@ with CuBit.Net_Channels;
 with CuBit.Net_Address;
 with CuBit.Network_Authority; use CuBit.Network_Authority;
 with CuBit.Monotonic;
+with CuBit.Name_Provenance;
 
 procedure Main is
    --  The scopes are optional: launched without network approval, the
@@ -34,7 +36,6 @@ procedure Main is
       return (if Raw = Unsigned_64'Last then Raw
               else (Raw + Page_Bytes - 1) / Page_Bytes * Page_Bytes);
    end Aligned_Allocation;
-   Resolve_Label : constant Unsigned_32 := 16#0410#;
    OK_Label : constant Unsigned_32 := 16#F000#;
    Error_Label : constant Unsigned_32 := 16#F001#;
    Open_Label : constant Unsigned_32 := 16#0420#;
@@ -150,9 +151,9 @@ begin
    Check (Reply_Tag.label = OK_Label, "replacement listener closes");
 
    Request := NULL_MESSAGE; Request.tag.label := OP_INSTALL_SCOPE;
-   Request.tag.length := 3; Request.authorityTag := Policy_Authority_Tag;
+   Request.tag.length := Install_Scope_Words; Request.authorityTag := Policy_Authority_Tag;
    Request.words (0) := Own_Process_Word;
-   Request.words (2) := Descriptor (Broad_Outbound_TCP);
+   Request.words (3) := Descriptor (Broad_Outbound_TCP);
    Reply_Tag := capCall (Inspect_Slot, Request, CuBit.Messages.Wait_Forever);
    Check (Reply_Tag.label = Error_Label, "forged policy tag rejected");
    Request := NULL_MESSAGE; Request.tag.label := 16#0432#;
@@ -504,31 +505,89 @@ begin
    --  The resolver, through QEMU's DNS forwarder (10.0.2.3) to the host's
    --  stub, which answers both names itself: "localhost" has an A record,
    --  and a name under .invalid is NXDOMAIN (RFC 6761), so the lookup must
-   --  fail at once rather than wait out its retries.
+   --  fail at once rather than wait out its retries. The endpoint's form
+   --  of RESOLVE: the name in two lent pages, the answer and its
+   --  provenance written back there (Net_Channel_Layout, OP_NET_RESOLVE).
    declare
-      Localhost : constant Unsigned_64 := 16#0100_007F#;   --  127.0.0.1, byte 0 first
+      package Layout renames Channels.Layout;
+      Loopback_IPv4 : constant CuBit.Net_Address.Address := CuBit.Net_Address.Mapped (16#7F00_0001#);
+      package NP renames CuBit.Name_Provenance;
       First_Retry_MS : constant := 1_000;
+      Page : constant Unsigned_64 := Aligned_Allocation (Layout.Resolve_Page_Bytes);
+      Base : constant System.Address := To_Address (Integer_Address (Page));
       Started, Took : Unsigned_64;
-      procedure Resolve (Name : String) is
-         Bytes : String (1 .. Name'Length) with Import, Address => Request.words'Address;
+      Fields : NP.Record_Fields;
+      Decoded : Boolean;
+      function First_TTL return Unsigned_32 is
+         T : Unsigned_32 with Import, Address => Base + Storage_Offset
+           (Layout.Resolved_At + Layout.Resolved_Count_Bytes + Layout.Resolved_TTL_At);
       begin
-         Request := NULL_MESSAGE; Request.tag.label := Resolve_Label;
-         Request.tag.length := Unsigned_8 (Name'Length);
-         Bytes := Name;
-         Reply_Tag := capCall (Resolve_Slot, Request, CuBit.Messages.Wait_Forever);
+         return T;
+      end First_TTL;
+      Cacheable : Boolean;
+      function First_Address return CuBit.Net_Address.Address is
+         A : CuBit.Net_Address.Address
+           with Import, Address => Base + Storage_Offset (Layout.Resolved_At + Layout.Resolved_Count_Bytes);
+      begin
+         return A;
+      end First_Address;
+      procedure Resolve (Name : String) is
+         package MO renames CuBit.Handles.Memory_Objects;
+         package HIPC renames CuBit.Handles.IPC;
+         use type MO.ABI.Outcome;
+         Text : String (1 .. Name'Length)
+           with Import, Address => Base + Storage_Offset (Layout.Target_At);
+         Loan : MO.Memory := MO.No_Memory;
+         Wrap_Res : MO.ABI.Outcome;
+         Call_Res : HIPC.Call_Result;
+         Closed : Boolean;
+         Fixed : NP.Fixed with Import, Address => Base + Storage_Offset (Layout.Provenance_At);
+      begin
+         Text := Name;
+         Wrap_Res := MO.Wrap_Owned
+           (MO.Own_Process, Base, Layout.Resolve_Page_Bytes / Page_Bytes,
+            True, Loan, Grant => True);
+         Request := NULL_MESSAGE; Request.tag.label := Layout.OP_NET_RESOLVE;
+         Request.tag.length := Layout.Resolve_Words;
+         Request.words (0) := Name'Length;
+         Request.words (1) := 0;
+         if Wrap_Res = MO.ABI.Done and then MO.Valid (Loan) then
+            Call_Res := HIPC.Call_With
+              (Resolve_Slot, Request, CuBit.Messages.Wait_Forever,
+               [1 => HIPC.Copied (MO.Copy (Loan, CuBit.Handles.Read_Write))],
+               Capacity => 0);
+            Reply_Tag := Call_Res.Tag;
+            Closed := MO.Close (Loan);
+            pragma Unreferenced (Closed);
+         else
+            Reply_Tag := capCall (Resolve_Slot, Request, CuBit.Messages.Wait_Forever);
+         end if;
+         NP.Decode (Fixed, Fields, Decoded);
       end Resolve;
+      use type NP.Source_Kind, NP.Server_Origin, CuBit.Net_Address.Address;
    begin
       Resolve ("localhost");
-      Check (Reply_Tag.label = OK_Label and then Request.words (0) = Localhost,
+      Check (Reply_Tag.label = OK_Label and then Request.words (0) >= 1 and then
+             First_Address = Loopback_IPv4,
              "resolver answers an A record");
+      Check (Decoded and then Fields.Source = NP.Upstream and then
+             Fields.Server = CuBit.Net_Address.Mapped (16#0A00_0203#) and then
+             Fields.Origin = NP.Settings,
+             "its provenance: upstream, 10.0.2.3, from the interface's (static) settings");
+      --  An answer with TTL 0 is used once and never cached (RFC 1035 3.2.1).
+      Cacheable := First_TTL > 0;
       Started := CuBit.Monotonic.Milliseconds;
       Resolve ("cubit-check.invalid");
       Took := CuBit.Monotonic.Milliseconds - Started;
-      Check (Reply_Tag.label = Error_Label and then Took < First_Retry_MS,
-             "NXDOMAIN fails at once (" & Decimal (Took) & " ms)");
+      Check (Reply_Tag.label = Error_Label and then Took < First_Retry_MS and then
+             Request.words (0) = Layout.Resolve_No_Such_Name,
+             "NXDOMAIN fails at once, as no such name (" & Decimal (Took) & " ms)");
       Resolve ("localhost");
-      Check (Reply_Tag.label = OK_Label and then Request.words (0) = Localhost,
+      Check (Reply_Tag.label = OK_Label and then First_Address = Loopback_IPv4,
              "resolver still serves after a failure");
+      Check (Decoded and then (Fields.Source = NP.Cache) = Cacheable,
+             (if Cacheable then "the second answer comes from the cache"
+              else "a TTL 0 answer was not cached: the second went upstream"));
    end;
    --  ICMP errors reach their channel: a datagram to a closed port draws a
    --  port unreachable (QEMU relays the host's refusal), and the connected

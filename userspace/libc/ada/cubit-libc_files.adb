@@ -24,6 +24,7 @@ with CuBit.Path_Names_C;
 with CuBit.Libc_Startup;
 with CuBit.Startup_Tables;
 with CuBit.Volume_Ejection;
+with CuBit.File_Access;
 package body CuBit.Libc_Files is
 
    package K renames CuBit.Kernel_ABI;
@@ -160,12 +161,59 @@ package body CuBit.Libc_Files is
 
    procedure Copy (Target, Source : Unsigned_64; Bytes : Natural);
    procedure Copy (Target, Source : Unsigned_64; Bytes : Natural) is
-      To : Storage_Array (1 .. Storage_Offset (Bytes)) with Import, Address => To_Address (Target);
+      To   : Storage_Array (1 .. Storage_Offset (Bytes))
+        with Import, Address => To_Address (Target);
       From : constant Storage_Array (1 .. Storage_Offset (Bytes))
-      with Import, Address => To_Address (Source);
+        with Import, Address => To_Address (Source);
    begin
       To := From;
    end Copy;
+
+   --  128-byte baseline SSE2 movdqu loop with source prefetch for coalesced
+   --  multi-page reads (> 4 KiB), avoiding musl's rep movsq on cold-L3 scans
+   --  while keeping Copy tiny and inlineable for <= 4 KiB paths.
+   procedure Copy_Bulk (Target, Source : Unsigned_64; Bytes : Natural);
+   procedure Copy_Bulk (Target, Source : Unsigned_64; Bytes : Natural) is
+      Dst       : Unsigned_64 := Target;
+      Src       : Unsigned_64 := Source;
+      Remaining : Unsigned_64 := Unsigned_64 (Bytes);
+   begin
+      if Remaining >= 128 then
+         Asm
+           ("1:" & ASCII.LF
+            & "prefetcht0 512(%1)" & ASCII.LF
+            & "prefetcht0 576(%1)" & ASCII.LF
+            & "movdqu    (%1), %%xmm0" & ASCII.LF
+            & "movdqu  16(%1), %%xmm1" & ASCII.LF
+            & "movdqu  32(%1), %%xmm2" & ASCII.LF
+            & "movdqu  48(%1), %%xmm3" & ASCII.LF
+            & "movdqu  64(%1), %%xmm4" & ASCII.LF
+            & "movdqu  80(%1), %%xmm5" & ASCII.LF
+            & "movdqu  96(%1), %%xmm6" & ASCII.LF
+            & "movdqu 112(%1), %%xmm7" & ASCII.LF
+            & "movdqu %%xmm0,    (%0)" & ASCII.LF
+            & "movdqu %%xmm1,  16(%0)" & ASCII.LF
+            & "movdqu %%xmm2,  32(%0)" & ASCII.LF
+            & "movdqu %%xmm3,  48(%0)" & ASCII.LF
+            & "movdqu %%xmm4,  64(%0)" & ASCII.LF
+            & "movdqu %%xmm5,  80(%0)" & ASCII.LF
+            & "movdqu %%xmm6,  96(%0)" & ASCII.LF
+            & "movdqu %%xmm7, 112(%0)" & ASCII.LF
+            & "add $128, %1" & ASCII.LF
+            & "add $128, %0" & ASCII.LF
+            & "sub $128, %2" & ASCII.LF
+            & "cmp $128, %2" & ASCII.LF
+            & "jae 1b",
+            Outputs  => [Unsigned_64'Asm_Output ("+r", Dst),
+                         Unsigned_64'Asm_Output ("+r", Src),
+                         Unsigned_64'Asm_Output ("+r", Remaining)],
+            Clobber  => "xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, cc, memory",
+            Volatile => True);
+      end if;
+      if Remaining > 0 then
+         Copy (Dst, Src, Natural (Remaining));
+      end if;
+   end Copy_Bulk;
 
    procedure Compiler_Barrier;
    procedure Compiler_Barrier is
@@ -831,6 +879,7 @@ package body CuBit.Libc_Files is
       File           : Cache_Model.File_Link := 0; --  0: not cached
       Size           : Unsigned_64 := 0;
       Next_Offset    : Unsigned_64 := 0;          --  where a sequential reader reads next
+      Last_Page_Link : Cache_Model.Page_Link := 0; --  last sequential cache slot hit
       Readahead      : Natural := 0;              --  pages
       Write          : Boolean := False;          --  a write delegation
       Generation     : Unsigned_32 := 0;          --  the namespace generation before its open
@@ -838,8 +887,9 @@ package body CuBit.Libc_Files is
       Service_Parked : Boolean := False;          --  PARK sent
    end record;
    Empty_Handle : constant Handle_State :=
-     (Handle => 0, File => 0, Size => 0, Next_Offset => 0, Readahead => 0, Write => False,
-      Generation => 0, Park_Token => 0, Service_Parked => False);
+     (Handle => 0, File => 0, Size => 0, Next_Offset => 0, Last_Page_Link => 0,
+      Readahead => 0, Write => False, Generation => 0, Park_Token => 0,
+      Service_Parked => False);
    --  Zero-filled (.bss): all-zero is the empty state.
    Handles : array (Handle_Slot) of Handle_State;
    pragma Suppress_Initialization (Handles);
@@ -908,7 +958,10 @@ package body CuBit.Libc_Files is
          return;
       end if;
       Mode := Delegation_Word (Slot, FQ.Delegation_Mode_At);
-      Cache_Model.File_For (Cache, Inode, Version, File_Uses, File, Found);
+      Cache_Model.Lookup_File (Cache, Inode, Version, File, Found);
+      if not Found then
+         Cache_Model.File_For (Cache, Inode, Version, File_Uses, File, Found);
+      end if;
       if not Found then
          return;
       end if;
@@ -960,6 +1013,28 @@ package body CuBit.Libc_Files is
       return Found;
    end Find_Page;
 
+   function Next_Page_Hint (Previous : Cache_Model.Page_Link)
+     return Cache_Model.Page_Link is
+     (if Previous = 0 or else Cache.Pages_Backed = 0 then Cache_Model.No_Link
+      elsif Previous < Cache.Pages_Backed then Previous + 1
+      else 1);
+
+   function Find_Page_Hint
+     (File : Cache_Model.File_Link; Page : Unsigned_64; Hint : Cache_Model.Page_Link)
+     return Cache_Model.Page_Link;
+   function Find_Page_Hint
+     (File : Cache_Model.File_Link; Page : Unsigned_64; Hint : Cache_Model.Page_Link)
+     return Cache_Model.Page_Link
+   is
+      Found : Cache_Model.Page_Link;
+   begin
+      if File = 0 then
+         return 0;
+      end if;
+      Cache_Model.Find_Hint (Cache, File - 1, Page, Hint, Found);
+      return Found;
+   end Find_Page_Hint;
+
    --  A slot for (File, Page), its buffer mapped (in chunks) as the cache
    --  grows; 0 if none.
    function New_Page (File : Cache_Model.File_Link; Page : Unsigned_64)
@@ -1003,9 +1078,12 @@ package body CuBit.Libc_Files is
    function Cache_Read (Slot : Handle_Slot; Buffer : Unsigned_64; Count : Unsigned_64;
                         Offset : Unsigned_64) return long
    is
-      C : Handle_State renames Handles (Slot);
-      Wanted : Unsigned_64 := Count;
-      Done : Unsigned_64 := 0;
+      Max_Coalesced_Bytes : constant Unsigned_64 := 16 * 1024 * 1024;
+      C         : Handle_State renames Handles (Slot);
+      Wanted    : Unsigned_64 := Count;
+      Done      : Unsigned_64 := 0;
+      Last_Link : Cache_Model.Page_Link :=
+        (if Offset = C.Next_Offset then C.Last_Page_Link else Cache_Model.No_Link);
    begin
       if Offset >= C.Size then
          return 0;
@@ -1017,10 +1095,11 @@ package body CuBit.Libc_Files is
       while Done < Wanted loop
          declare
             At_Byte : constant Unsigned_64 := Offset + Done;
-            Page : constant Unsigned_64 := At_Byte / Page_Bytes;
-            Inside : constant Unsigned_64 := At_Byte mod Page_Bytes;
-            Take : constant Unsigned_64 := Unsigned_64'Min (Page_Bytes - Inside, Wanted - Done);
-            P : Cache_Model.Page_Link := Find_Page (C.File, Page);
+            Page    : constant Unsigned_64 := At_Byte / Page_Bytes;
+            Inside  : constant Unsigned_64 := At_Byte mod Page_Bytes;
+            Take    : constant Unsigned_64 := Unsigned_64'Min (Page_Bytes - Inside, Wanted - Done);
+            P       : Cache_Model.Page_Link :=
+              Find_Page_Hint (C.File, Page, Next_Page_Hint (Last_Link));
          begin
             if P = 0 then
                --  Fill from the service: this page and the readahead after it.
@@ -1073,16 +1152,48 @@ package body CuBit.Libc_Files is
                   end if;
                end;
             end if;
-            Copy (Buffer + Done, Data_Of (P) + Inside, Natural (Take));
-            Done := Done + Take;
+            Last_Link := P;
+            declare
+               Run_Source : constant Unsigned_64 := Data_Of (P) + Inside;
+               Run_Bytes  : Unsigned_64 := Take;
+               Next_Page  : Unsigned_64 := Page + 1;
+            begin
+               if Inside = 0 and then Run_Bytes = Page_Bytes then
+                  while Done + Run_Bytes < Wanted
+                    and then Run_Bytes <= Max_Coalesced_Bytes - Page_Bytes
+                  loop
+                     declare
+                        Step   : constant Unsigned_64 :=
+                          Unsigned_64'Min (Page_Bytes, Wanted - (Done + Run_Bytes));
+                        Next_P : constant Cache_Model.Page_Link :=
+                          Find_Page_Hint (C.File, Next_Page, Next_Page_Hint (Last_Link));
+                     begin
+                        exit when Next_P = 0
+                          or else Data_Of (Next_P) /= Run_Source + Run_Bytes;
+                        Last_Link := Next_P;
+                        Run_Bytes := Run_Bytes + Step;
+                        Next_Page := Next_Page + 1;
+                        exit when Step < Page_Bytes;
+                     end;
+                  end loop;
+               end if;
+               if Run_Bytes > Page_Bytes then
+                  Copy_Bulk (Buffer + Done, Run_Source, Natural (Run_Bytes));
+               else
+                  Copy (Buffer + Done, Run_Source, Natural (Run_Bytes));
+               end if;
+               Done := Done + Run_Bytes;
+            end;
          end;
       end loop;
       Compiler_Barrier;                 --  the copies before the second look
       if not Delegation_Valid (Slot) then
          C.File := 0;
+         C.Last_Page_Link := Cache_Model.No_Link;
          return -1;
       end if;
       C.Next_Offset := Offset + Done;
+      C.Last_Page_Link := Last_Link;
       return long (Done);
    end Cache_Read;
 
@@ -1443,13 +1554,37 @@ package body CuBit.Libc_Files is
       Parks.Remove (Park, Slot);
       Written_Size := Handles (Slot).Size;
       Handles (Slot).Next_Offset := 0;
+      Handles (Slot).Last_Page_Link := Cache_Model.No_Link;
       Handles (Slot).Readahead := Readahead_Minimum;
-      Handles (Slot).File := 0;
-      Cache_Delegated (Slot);
-      if Handles (Slot).File = 0 then         --  revoked meanwhile
-         Handle_Close (Slot);
-         return False;
-      end if;
+      declare
+         Version        : constant Unsigned_64 :=
+           Delegation_Long (Slot, FQ.Delegation_Version_At);
+         Delegated_Size : constant Unsigned_64 :=
+           Delegation_Long (Slot, FQ.Delegation_Size_At);
+         Mode           : constant Unsigned_32 :=
+           Delegation_Word (Slot, FQ.Delegation_Mode_At);
+         Cached_File    : constant Cache_Model.File_Slot := Handles (Slot).File - 1;
+      begin
+         Compiler_Barrier;
+         if not Delegation_Valid (Slot) then
+            Handles (Slot).File := 0;
+            Handle_Close (Slot);
+            return False;
+         end if;
+         if Cache.Files (Cached_File).Inode = Inode
+           and then Cache.Files (Cached_File).Version = Version
+         then
+            Handles (Slot).Size := Delegated_Size;
+            Handles (Slot).Write := Mode = FQ.Write_Delegation and then Dirty /= 0;
+         else
+            Handles (Slot).File := 0;
+            Cache_Delegated (Slot);
+            if Handles (Slot).File = 0 then         --  revoked meanwhile
+               Handle_Close (Slot);
+               return False;
+            end if;
+         end if;
+      end;
       --  Still a write delegation: pages we wrote may not have reached the
       --  service yet, so our size is the file's.
       if Handles (Slot).Write and then Written_Size > Handles (Slot).Size then
@@ -2059,12 +2194,18 @@ package body CuBit.Libc_Files is
                declare
                   Pages : constant Directory_Pages with Import, Address => To_Address (Arena);
                begin
-                  Batch (1 .. Natural (Filled)) := Pages (1 .. Natural (Filled));
+                  Target := Pages (1);
+                  if Filled > 1 then
+                     Batch (2 .. Natural (Filled)) := Pages (2 .. Natural (Filled));
+                     Batch_Handle := Handle;
+                     Batch_Count := Natural (Filled);
+                     Batch_Next := 1;
+                  else
+                     Batch_Handle := 0;
+                     Batch_Count := 0;
+                     Batch_Next := 0;
+                  end if;
                end;
-               Batch_Handle := Handle;
-               Batch_Count := Natural (Filled);
-               Batch_Next := 1;
-               Target := Batch (1);
                Unlock;
                return 0;
             end if;
@@ -2125,5 +2266,31 @@ package body CuBit.Libc_Files is
       end if;
       return long (VE.Outcome'Enum_Rep (Answer.Result));
    end Volume_Eject;
+
+   Scopes_Bytes : constant :=
+     CuBit.File_Access.Maximum_Entries * CuBit.File_Access.Wire_Entry_Bytes;
+   pragma Compile_Time_Error (Scopes_Bytes > Arena_Bytes, "a whole profile must fit the arena");
+
+   function List_Scopes (Target : System.Address; Count : out Natural) return long is
+      Label : Unsigned_32;
+      Value, Ignore_Spare : Unsigned_64;
+   begin
+      Count := 0;
+      Lock;
+      if not Queue_Ready then
+         Unlock;
+         return Error (ENOSYS);
+      end if;
+      Label := Request (FQ.Queue_List_Scopes, 0, 0, 0, Scopes_Bytes, Value, Ignore_Spare);
+      if Label = K.Reply_OK and then Value <= CuBit.File_Access.Maximum_Entries then
+         Count := Natural (Value);
+         Copy (Value_Of (Target), Arena, Count * CuBit.File_Access.Wire_Entry_Bytes);
+      end if;
+      Unlock;
+      if Label /= K.Reply_OK then
+         return To_Errno (Label);
+      end if;
+      return (if Value > CuBit.File_Access.Maximum_Entries then Error (EPROTO) else 0);
+   end List_Scopes;
 
 end CuBit.Libc_Files;

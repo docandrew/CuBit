@@ -162,5 +162,7 @@ package body UFS_Service is
 
    procedure Poll (Progressed : out Boolean) renames Driver.Poll;
 
+   procedure Wait_For_Work (Deadline : Unsigned_64) renames Driver.Wait_For_Work;
+
    function Outstanding return Boolean is (Driver.Outstanding);
 end UFS_Service;

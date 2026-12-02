@@ -39,6 +39,14 @@ package CuBit.File_Access with SPARK_Mode => On is
    function Scope_Matches (Scope, Name : String) return Boolean;
    function Allows
      (Item : Policy; Name : String; Requested : Rights_Set) return Boolean;
+   --  Name is one of Item's scope places, or a directory above one ("@nvme:0"
+   --  above "@nvme:0/ladybird-profile"), at a component boundary. Its
+   --  holder knows such a directory exists (its grant lives beneath it),
+   --  so the service may say so (mkdir's EEXIST) without becoming an
+   --  oracle for what exists elsewhere. The empty (bootstrap) scope
+   --  encloses nothing: it allows everything already.
+   function Encloses_Scope (Item : Policy; Name : String) return Boolean
+     with Post => (if Encloses_Scope'Result then Name'Length > 0 and then Valid_Path (Name));
 
    --  Default construction and Clear deny everything. A trusted bootstrap
    --  wildcard is explicit; an empty/malformed serialized policy never grants.

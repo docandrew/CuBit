@@ -1,0 +1,25 @@
+project Block_Ring_Layout is
+   for Languages use ("Ada");
+   for Source_Dirs use
+     (".", "fixture", "../../userspace/runtime/gnat", "../../shared/capabilities");
+   for Source_Files use
+     ("cubit.ads", "cubit-messages.ads", "cubit-process_ids.ads",
+      "cubit-handles.ads", "cubit-memory_loans.ads", "cubit-memory_loans.adb",
+      "cubit-handles-memory_objects.ads", "cubit-handles-memory_objects.adb",
+      "cubit-handles-ipc.ads", "cubit-handles-notifications.ads",
+      "capability_abi.ads", "capability_abi.adb",
+      "memory_object_abi.ads", "endpoint_abi.ads", "notification_abi.ads",
+      "cubit-block_devices.ads", "cubit-block_devices.adb",
+      "cubit-block_requests.ads", "cubit-block_requests.adb",
+      "cubit-block_ring_layout.ads", "cubit-block_ring_layout.adb",
+      "cubit-channel_rings.ads", "cubit-channel_rings.adb",
+      "cubit-slot_rings.ads", "cubit-slot_rings.adb",
+      "cubit-submission_queues.ads", "cubit-submission_queues.adb");
+   for Object_Dir use "build";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-I-");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("--level=2", "--checks-as-errors=on");
+   end Prove;
+end Block_Ring_Layout;

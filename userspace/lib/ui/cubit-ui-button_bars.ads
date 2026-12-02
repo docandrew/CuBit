@@ -72,8 +72,10 @@ package CuBit.UI.Button_Bars is
    type Face is (Caption_With_Keycap, Icon_Only);
    type Alignment is (Align_Left, Align_Right);
    --  Key_Bar_Style: a panel with a rule above (a function-key bar);
-   --  Toolbar_Style: the toolbar face, separators between clusters;
-   --  Plain_Style: no background (a dialog's buttons).
+   --  Toolbar_Style: the toolbar face and its rule along the area's bottom,
+   --  separators between clusters: the bar IS the whole toolbar row;
+   --  Plain_Style: no background (a dialog's buttons; a cluster on a row
+   --  the app draws, beside its own controls).
    type Bar_Style is (Key_Bar_Style, Toolbar_Style, Plain_Style);
 
    --  Geometry (logical pixels, from the em).
@@ -101,6 +103,12 @@ package CuBit.UI.Button_Bars is
      (B : in out Bar; Item : Command; Look : Face := Caption_With_Keycap; Starts_Cluster : Boolean := False);
    procedure Add_Key (B : in out Bar; Item : Keys.Key; Starts_Cluster : Boolean := False);
    function Count (B : Bar) return Button_Count;
+   --  Button K was added by Add_Command (not Add_Key).
+   function Is_Command (B : Bar; K : Button_Index) return Boolean;
+   --  Button K runs Item from now on (a toggle: Reload while idle, Stop
+   --  while loading). Its icon, caption, tooltip and keycap are Item's.
+   procedure Replace_Command (B : in out Bar; K : Button_Index; Item : Command)
+     with Pre => K <= Count (B) and then Is_Command (B, K);
    function Button_ID (B : Bar; K : Button_Index) return Controls.Control_ID;
 
    --  The layer a bar shows for the revealed modifiers (Modifier_Reveal):
@@ -127,10 +135,13 @@ package CuBit.UI.Button_Bars is
 
    --  Draw into Area and register the buttons and their tooltips. Revealed:
    --  Modifier_Reveal.Revealed now. Call Draw_Reveal after everything else.
+   --  Area is at least as tall as the bar needs (Height): a shorter one
+   --  would cut its buttons' frames. Rows sit centred in a taller one.
    procedure Draw
      (C : Canvas; Map : in out Controls.Control_Map; Tips : in out Tooltips.Tip_Table; B : in out Bar;
       Keymap : Commands.Keymap; Area : Rect; Colors : Theme; Pointer : Pointer_State;
-      Revealed : Keys.Modifier_Set; Now_Ms : Unsigned_64);
+      Revealed : Keys.Modifier_Set; Now_Ms : Unsigned_64)
+     with Pre => Area.h >= Height (B, Keymap, Area.w, Revealed);
    --  The reveal labels over icon-only buttons (see above), kept inside
    --  Window; what they cover is Reveal_Area (damage it when the revealed
    --  set changes).

@@ -19,7 +19,7 @@ properly, please open an issue.
 | Intel GuC firmware | `firmware/i915/` | Intel redistribution licence | `firmware/LICENSE.i915` |
 | Realtek RTL8852B firmware | `firmware/rtw89/` | Realtek redistribution licence | `firmware/LICENCE.rtlwifi_firmware.txt` |
 | Bluecurve icons and cursors (interim), as generated atlases | `userspace/services/desktop/desktop_icons.ads`, `desktop_window_icons.ads`, `desktop_cursors.ads` | GPL-3.0 (source repository); Fedora ships them as GPL-2.0-or-later | `userspace/lib/ui/ASSET_LICENSES.md`, `userspace/lib/ui/licenses/BLUECURVE_GPL-3.0.txt` |
-| Patches to Mesa, GStreamer and GCC | `tests/mesa-anv/`, `userspace/servo/media/`, `userspace/ports/gcc/` | The patched project's licence (MIT, LGPL-2.1-or-later, GPL-3.0-or-later) | Upstream's |
+| Patches to Mesa and GCC | `tests/mesa-anv/`, `userspace/ports/gcc/` | The patched project's licence (MIT, GPL-3.0-or-later) | Upstream's |
 
 ## Fetched when CuBit is built (not in this repository)
 
@@ -32,8 +32,7 @@ the build scripts. Images that contain them carry each one's licence; see
 | [doomgeneric](https://github.com/ozkl/doomgeneric) (id Software, Simon Howard) | the DOOM port | GPL-2.0-or-later |
 | [SameBoy](https://github.com/LIJI32/SameBoy) (Lior Halphon), including its own boot ROMs | the Game Boy emulator port | Expat (MIT) |
 | [Mesa](https://mesa3d.org/) | Vulkan (ANV) and software rendering | MIT, plus per-file licences; images carry Mesa's own notice bundle (`userspace/mesa/NOTICE.md`) |
-| [Servo](https://servo.org/) and SpiderMonkey (`mozjs`), as the [penny-servo](https://github.com/docandrew/penny-servo) and [penny-mozjs](https://github.com/docandrew/penny-mozjs) forks | the Penny browser | MPL-2.0, with the dependencies' own licences |
-| GStreamer, GLib, Opus | Penny's media playback | LGPL-2.1-or-later (GStreamer, GLib), BSD-3-Clause (Opus) |
+| [Ladybird](https://ladybird.org/) (out-of-tree in `cubit-ladybird`) | the Ladybird web browser | BSD-2-Clause, with upstream dependencies' own licences |
 | GCC, GNAT and binutils (with musl for the cross toolchain), from nixpkgs | the compilers, both on Linux and on CuBit | GPL-3.0-or-later (GCC Runtime Library Exception for the run-time libraries); musl is MIT |
 | Linux 6.12 and BusyBox, from nixpkgs | the test guest for the VMM | GPL-2.0-only; the corresponding source is described in `tests/vm-linux/LICENCE.guest.txt` |
 | [SPARKNaCl](https://github.com/rod-chapman/SPARKNaCl) (Rod Chapman) | cryptography | BSD-3-Clause |

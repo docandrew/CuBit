@@ -16,7 +16,7 @@
 --  console with its test, then the totals.
 pragma Ada_2022;
 with CuBit.Console_Route;
-with CuBit.Waits;
+with Notification_ABI;
 with Interfaces; use Interfaces;
 with CuBit.Child_Exits;
 with CuBit.Inlet_Rings;
@@ -26,7 +26,8 @@ with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with CuBit.Launching;
 with Startup;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Outlet_Rings;
 with CuBit.Program_Descriptions;
@@ -78,7 +79,7 @@ procedure Main is
    Stderr_Pages : constant := 4;
    Inlet_Pages : constant := 16;
    Inlet_Base : Unsigned_64 := 0;
-   Inlet_Reference : CuBit.Memory_Grants.Grant_Reference;
+   Inlet_Reference : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
 
    --  The list of tests, one path per line (list.S).
    List_Start : constant Character with Import, External_Name => "ladybird_test262_list_start";
@@ -92,9 +93,9 @@ procedure Main is
    Lines : Natural := 0;
    Rings : CuBit.Outlet_Rings.Table;
    Ring_Base : Unsigned_64 := 0;
-   Ring_Reference : CuBit.Memory_Grants.Grant_Reference;
+   Ring_Reference : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
    Stderr_Base : Unsigned_64 := 0;
-   Stderr_Reference : CuBit.Memory_Grants.Grant_Reference;
+   Stderr_Reference : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
    Stderr_Lent : Boolean := False;
    Stderr_Shown : Natural := 0;
    Stderr_Shown_Limit : constant := 200;
@@ -156,7 +157,19 @@ procedure Main is
       Last_Result := CuBit.Monotonic.Microseconds;
    end Count;
 
-   procedure Lend is
+   --  Lent: the runner's unix.stdout and unix.stdin rings (and unix.stderr's
+   --  when it declares one) are lent; False: something was not, and the
+   --  runner must not start (it would read an inlet nobody feeds, and the
+   --  launcher would write to a ring it does not have). Why says what.
+   Lend_Failure : String (1 .. 80);
+   Lend_Failure_Length : Natural := 0;
+   procedure Lend_Failed (Why : String) is
+   begin
+      Lend_Failure_Length := Natural'Min (Why'Length, Lend_Failure'Length);
+      Lend_Failure (1 .. Lend_Failure_Length) := Why (Why'First .. Why'First + Lend_Failure_Length - 1);
+   end Lend_Failed;
+
+   procedure Lend (Lent : out Boolean) is
       Descriptor : PP.Bytes (1 .. PP.Maximum_Descriptor_Bytes);
       Length : PP.Descriptor_Length;
       Result : CuBit.Launching.Launch_Result;
@@ -167,33 +180,41 @@ procedure Main is
       Grant : Unsigned_64;
    begin
       Rings.Count := 0;
+      Lent := False;
       CuBit.Launching.Describe (Launcher, Program, Descriptor, Length, Result, Failure);
       if Result /= CuBit.Launching.Launched or else Length = 0 then
+         Lend_Failed ("procmgr gave no program description");
          return;
       end if;
       PP.Decode (Descriptor (1 .. Length), S, Ok);
       if not Ok then
+         Lend_Failed ("its program description does not decode");
          return;
       end if;
       PP.Find_Connector (S, "unix.stdout", Index, Found);
       if not Found then
+         Lend_Failed ("its manifest declares no unix.stdout outlet");
          return;
       end if;
       CuBit.Launching.Lend_Ring
         (Launcher, Ring_Pages, CuBit.Streams.TYPE_TEXT_LINE, Ring_Base, Grant, Ring_Reference, Ok);
-      if Ok then
-         Rings.Count := 1;
-         Rings.Entries (1) := (Outlet => Index, Grant => Grant);
+      if not Ok then
+         Lend_Failed ("its unix.stdout ring could not be lent");
+         return;
       end if;
+      Rings.Count := 1;
+      Rings.Entries (1) := (Outlet => Index, Grant => Grant);
       PP.Find_Connector (S, "unix.stdin", Index, Found);
-      if not Found or else Rings.Count = 0 then
+      if not Found then
          Rings.Count := 0;
+         Lend_Failed ("its manifest declares no unix.stdin inlet");
          return;
       end if;
       CuBit.Launching.Lend_Ring
         (Launcher, Inlet_Pages, CuBit.Streams.TYPE_TEXT_LINE, Inlet_Base, Grant, Inlet_Reference, Ok);
       if not Ok then
          Rings.Count := 0;
+         Lend_Failed ("its unix.stdin ring could not be lent");
          return;
       end if;
       Rings.Count := 2;
@@ -203,11 +224,19 @@ procedure Main is
       if Found then
          CuBit.Launching.Lend_Ring
            (Launcher, Stderr_Pages, CuBit.Streams.TYPE_TEXT_LINE, Stderr_Base, Grant, Stderr_Reference, Ok);
-         if Ok then
-            Rings.Count := 3;
-            Rings.Entries (3) := (Outlet => Index, Grant => Grant);
-            Stderr_Lent := True;
+         if not Ok then
+            Rings.Count := 0;
+            Lend_Failed ("its unix.stderr ring could not be lent");
+            return;
          end if;
+         Rings.Count := 3;
+         Rings.Entries (3) := (Outlet => Index, Grant => Grant);
+         Stderr_Lent := True;
+      end if;
+      Lent := Inlet_Base /= 0;
+      if not Lent then
+         Rings.Count := 0;
+         Lend_Failed ("its unix.stdin ring has no base");
       end if;
    end Lend;
 
@@ -267,14 +296,18 @@ procedure Main is
 
    procedure Sleep_Milliseconds (Milliseconds : Natural) is
       Microseconds_Per_Millisecond : constant := 1_000;
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
    begin
-      CuBit.Waits.Sleep_Until
-        (CuBit.Monotonic.Microseconds
+      Ignore := CuBit.Kernel_Calls.Call
+        (CuBit.Kernel_ABI.Wait_One, Notification_ABI.Timer, 0, 0,
+         CuBit.Monotonic.Microseconds
            + Unsigned_64 (Milliseconds) * Microseconds_Per_Millisecond);
    end Sleep_Milliseconds;
 
    Not_Started : constant Integer := -2;
    Stalled     : constant Integer := -3;
+   Not_Lent    : constant Integer := -4;   --  its rings could not be lent: not started
    Not_Exited  : constant Integer := -1;
 
    --  The runner over lines First .. First + Batch - 1 of the list: its
@@ -291,7 +324,10 @@ procedure Main is
       Places : LG.Builder;
       Region : LG.Bytes (1 .. LG.Maximum_Bytes);
       Region_Length : LG.Byte_Count;
-      Revoked : Boolean;
+      Lent : Boolean;
+      Revoked : Memory_Object_ABI.Outcome;
+      Closed : Boolean;
+      pragma Unreferenced (Revoked, Closed);
       Ended_By_Us : Boolean := False;
       End_Result : CuBit.Launching.Launch_Result;
       --  The lines given so far, as list indices (from 0), and the end.
@@ -302,11 +338,6 @@ procedure Main is
          LA.Add_Argument (Block, Text, Added);
          Accepted := Accepted and Added;
       end Argument;
-      procedure Environment (Text : String) is
-      begin
-         LA.Add_Environment (Block, Text, Added);
-         Accepted := Accepted and Added;
-      end Environment;
    begin
       Accepted := True;
       LA.Start (Block);
@@ -315,7 +346,6 @@ procedure Main is
       Argument (Suite & "/harness");
       Argument ("-t");
       Argument (Timeout_Seconds);
-      Environment ("LADYBIRD_ICU_DATA=" & Data & "/icudt78l.dat");
       LA.Finish (Block, Length, Added);
       Accepted := Accepted and Added;
       LG.Start (Places);
@@ -327,11 +357,16 @@ procedure Main is
       if not Accepted then
          return Not_Started;
       end if;
-      Lend;
+      Lend (Lent);
+      if not Lent then
+         --  Never started without its rings.
+         return Not_Lent;
+      end if;
       Last_Result := CuBit.Monotonic.Microseconds;
       CuBit.Launching.Launch
         (Launcher, Program, Block.Data (1 .. Length), Region (1 .. Region_Length), Child, Result, Failure,
-         Rings);
+         Rings, "(Ladybird_Parameters icu_data => """ & Data & "/icudt78l.dat"" certificate => """"" &
+           " install_root => """" profile => """" time_zone => """")");
       if Result /= CuBit.Launching.Launched then
          Rings.Count := 0;
          return Not_Started;
@@ -366,10 +401,16 @@ procedure Main is
       end loop;
       Drain;
       if Rings.Count > 0 then
-         CuBit.Memory_Grants.Revoke (Inlet_Reference, Revoked);
-         CuBit.Memory_Grants.Revoke (Ring_Reference, Revoked);
+         Revoked := CuBit.Handles.Memory_Objects.Revoke (Inlet_Reference);
+         Closed := CuBit.Handles.Memory_Objects.Close (Inlet_Reference);
+         Inlet_Reference := CuBit.Handles.Memory_Objects.No_Memory;
+         Revoked := CuBit.Handles.Memory_Objects.Revoke (Ring_Reference);
+         Closed := CuBit.Handles.Memory_Objects.Close (Ring_Reference);
+         Ring_Reference := CuBit.Handles.Memory_Objects.No_Memory;
          if Stderr_Lent then
-            CuBit.Memory_Grants.Revoke (Stderr_Reference, Revoked);
+            Revoked := CuBit.Handles.Memory_Objects.Revoke (Stderr_Reference);
+            Closed := CuBit.Handles.Memory_Objects.Close (Stderr_Reference);
+            Stderr_Reference := CuBit.Handles.Memory_Objects.No_Memory;
             Stderr_Lent := False;
          end if;
          Rings.Count := 0;
@@ -405,6 +446,11 @@ begin
       Code := Run (Next);
       if Code = Not_Started then
          Show ("the runner could not be started at test " & Image (Next));
+         Launch_Failed := True;
+         exit;
+      elsif Code = Not_Lent then
+         Show ("the runner was not started at test " & Image (Next) & ": " &
+               Lend_Failure (1 .. Lend_Failure_Length));
          Launch_Failed := True;
          exit;
       end if;

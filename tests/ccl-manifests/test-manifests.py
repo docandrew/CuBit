@@ -98,7 +98,7 @@ class Manifests(unittest.TestCase):
   requests => [
     (service "config" "config")
     (service "clock" "clock")
-    (network Network_Action.TCP_Connect "0.0.0.0" 0 1 65535 true 8 "tcp")]
+    (network Network_Action.TCP_Connect "0.0.0.0" 96 1 65535 true 8 "tcp")]
   scopes => [
     (filesystem [File_Right.Read] "@nvme:0/tls/")
     (config [File_Right.Read] "tls.")])
@@ -416,6 +416,21 @@ class Manifests(unittest.TestCase):
         self.assertNotIn('.cubit.parameters', self.sections(plain.stdout))
         self.assertIn('declares no typed parameters', (self.directory / 'parameters.ads').read_text())
 
+    def test_typed_parameters_any_constant_default(self):
+        """Any field may have a default (a constant written in the type),
+        numbers and limits included, and Strings: the signature spells each
+        as declared."""
+        source = (self.PARAMETER_TYPES
+                  .replace('(nodes Namespace_Node_Count)', '(nodes Namespace_Node_Count 4096)', 1)
+                  .replace('(deferred ACPI_Deadline)', '(deferred ACPI_Deadline ACPI_Deadline.Forever)', 1)
+                  .replace('(trace Boolean false)', '(trace Boolean false) (label String "a \\"b\\"")', 1)
+                  + self.PARAMETER_MANIFEST)
+        result = self.compile(source, CATALOG)
+        section = self.sections(result.stdout)['.cubit.parameters']
+        signature = section[41 + section[40]:].decode()
+        self.assertIn('(deferred ACPI_Deadline ACPI_Deadline.Forever) (nodes Namespace_Node_Count 4096)', signature)
+        self.assertIn('(label String "a \\"b\\"")', signature)
+
     def test_typed_parameters_refused(self):
         """Strict errors with line and column."""
         for old, new, message in [
@@ -429,10 +444,6 @@ class Manifests(unittest.TestCase):
                  'line 4, column 7: "Namespace_Node_Count": A type of this name is already declared'),
                 ('(range 1 2147483647)', '(range 2147483647 1)',
                  'line 2, column 35: "2147483647": A range\'s low bound is above its high bound'),
-                ('(nodes Namespace_Node_Count)', '(nodes Namespace_Node_Count 4096)',
-                 'line 5, column 1: field nodes of Sample_Parameters has a default, but it holds a number'),
-                ('(deferred ACPI_Deadline)', '(deferred ACPI_Deadline ACPI_Deadline.Forever)',
-                 'field deferred of Sample_Parameters has a default, but it holds a number'),
                 ('(nodes Namespace_Node_Count)', '(nodes Integer)',
                  'field nodes of Sample_Parameters is a bare Integer'),
                 ('(nodes Namespace_Node_Count)', '(nodes (List Mode))',
@@ -863,17 +874,28 @@ class Manifests(unittest.TestCase):
             (ports 80 443) (dns allow) (connections 6) network))'''
         result = self.compile(template)
         self.assertEqual(result.returncode, 0, result.stderr)
-        descriptor = 80 | (443 << 16) | (24 << 32) | (1 << 40) | (1 << 48) | (6 << 49)
-        self.assertEqual(self.sections(result.stdout)['.cubit.caps'],
+        # A network request's .cubit.caps entry carries its ordinal and its
+        # descriptor (prefix over the 128 bits: an IPv4 /24 is 120); its
+        # network is in .cubit.network (CuBit.Network_Sections).
+        def mapped(*octets):
+            return bytes(10) + b'\xff\xff' + bytes(octets)
+        def network_section(*addresses):
+            return struct.pack('<IHH', 0x574E4243, 1, len(addresses)) + b''.join(addresses)
+        descriptor = 80 | (443 << 16) | (120 << 32) | (1 << 40) | (1 << 48) | (6 << 49)
+        sections = self.sections(result.stdout)
+        self.assertEqual(sections['.cubit.caps'],
                          struct.pack('<IHH', 0x43424954, 1, 1) +
-                         struct.pack('<BBHIQ', 10, 3, 0, 0x0a000200, descriptor))
+                         struct.pack('<BBHIQ', 10, 3, 0, 0, descriptor))
+        self.assertEqual(sections['.cubit.network'], network_section(mapped(10, 0, 2, 0)))
         listener = template.replace('tcp-connect', 'tcp-listen').replace(
             '10.0.2.0" 24', '10.0.2.15" 32').replace('80 443', '8080 8080').replace('dns allow', 'dns deny')
         result = self.compile(listener)
         self.assertEqual(result.returncode, 0, result.stderr)
-        descriptor = 8080 | (8080 << 16) | (32 << 32) | (2 << 40) | (6 << 49)
-        self.assertEqual(self.sections(result.stdout)['.cubit.caps'][8:],
-                         struct.pack('<BBHIQ', 10, 3, 0, 0x0a00020f, descriptor))
+        descriptor = 8080 | (8080 << 16) | (128 << 32) | (2 << 40) | (6 << 49)
+        sections = self.sections(result.stdout)
+        self.assertEqual(sections['.cubit.caps'][8:],
+                         struct.pack('<BBHIQ', 10, 3, 0, 0, descriptor))
+        self.assertEqual(sections['.cubit.network'], network_section(mapped(10, 0, 2, 15)))
         broad = template.replace('10.0.2.0" 24', '0.0.0.0" 0').replace('80 443', '1 65535')
         self.assertEqual(self.compile(broad).returncode, 0)
         most = template.replace('connections 6', 'connections 32767')
@@ -882,9 +904,21 @@ class Manifests(unittest.TestCase):
             '10.0.2.0" 24', '10.0.2.2" 32').replace('80 443', '123 123')
         result = self.compile(datagram)
         self.assertEqual(result.returncode, 0, result.stderr)
-        descriptor = 123 | (123 << 16) | (32 << 32) | (3 << 40) | (1 << 48) | (6 << 49)
-        self.assertEqual(self.sections(result.stdout)['.cubit.caps'][8:],
-                         struct.pack('<BBHIQ', 10, 3, 0, 0x0a000202, descriptor))
+        descriptor = 123 | (123 << 16) | (128 << 32) | (3 << 40) | (1 << 48) | (6 << 49)
+        sections = self.sections(result.stdout)
+        self.assertEqual(sections['.cubit.caps'][8:],
+                         struct.pack('<BBHIQ', 10, 3, 0, 0, descriptor))
+        self.assertEqual(sections['.cubit.network'], network_section(mapped(10, 0, 2, 2)))
+        # Two network requests: ordinals 0 and 1, their networks in order.
+        two = template.replace('network))', 'network)\n          (request-network udp-connect (ipv4 "10.0.2.3" 32) '
+                               '(ports 53 53) (dns deny) (connections 1) dns))')
+        result = self.compile(two)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sections = self.sections(result.stdout)
+        caps = sections['.cubit.caps']
+        self.assertEqual([struct.unpack_from('<I', caps, 8 + 16 * i + 4)[0] for i in range(2)], [0, 1])
+        self.assertEqual(sections['.cubit.network'],
+                         network_section(mapped(10, 0, 2, 0), mapped(10, 0, 2, 3)))
         for old, bad in [
                 ('tcp-connect', 'udp-listen'), ('tcp-connect', 'udp'),
                 ('"10.0.2.0"', '123'),

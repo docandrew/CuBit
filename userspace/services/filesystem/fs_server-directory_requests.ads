@@ -34,6 +34,16 @@ private package Fs_Server.Directory_Requests is
      (handle : Natural; target : System.Address; metadata : Boolean;
       label : out Unsigned_32; listed : out Natural; ended : out Boolean);
 
+   --  Write up to Max_Pages consecutive Directory.Page.V2 pages into Target,
+   --  using the cached-block direct-streaming fast path when eligible.
+   procedure Read_Directory_Batch_Into
+     (Handle    : Natural;
+      Target    : System.Address;
+      Max_Pages : Positive;
+      Metadata  : Boolean;
+      Label     : out Unsigned_32;
+      Filled    : out Natural);
+
    --  OP_READ_DIRECTORY_PAGE: one Directory.Page.V2, with metadata, into a
    --  one-page writable grant.
    procedure handleReadDirectoryPage (sender : Process_ID; msg : Message);

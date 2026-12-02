@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!-- Ladybird headless on CuBit (WEB-006 phase d): the page whose frame is
+     compared with the Linux-hosted twin's (tests/ladybird/page). It is
+     still (no animation, no caret, no time), uses only the bundle's fonts
+     (the generic families its fonts.conf names), an image through
+     ImageDecoder (tile.png, make-image.py) and is taller than the window,
+     so that the smoke's scrolling moves it. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CuBit headless page</title>
+<style>
+  body { margin: 0; font: 16px/1.4 sans-serif; color: #1a1a2e; background: #f4f1ea; }
+  header { padding: 24px 32px; background: linear-gradient(90deg, #0f4c81, #2a9d8f); color: white; }
+  header h1 { margin: 0; font-size: 34px; font-weight: bold; }
+  header p { margin: 6px 0 0; font-style: italic; }
+  main { padding: 16px 32px; }
+  .row { display: flex; gap: 16px; margin: 16px 0; }
+  .box { flex: 1; height: 90px; border-radius: 12px; border: 3px solid #1a1a2e; }
+  .a { background: #e63946; } .b { background: #f4a261; } .c { background: #2a9d8f; }
+  .d { background: repeating-linear-gradient(45deg, #264653 0 10px, #e9c46a 10px 20px); }
+  .serif { font-family: serif; font-size: 20px; }
+  pre { font-family: monospace; background: #1a1a2e; color: #e9c46a; padding: 12px; border-radius: 6px; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  td, th { border: 1px solid #888; padding: 4px 10px; }
+  th { background: #ddd8cc; }
+  img { width: 128px; height: 128px; image-rendering: pixelated; border: 2px solid #1a1a2e; }
+  .tall { height: 900px; background: linear-gradient(#f4f1ea, #0f4c81); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ladybird on CuBit</h1>
+  <p>Hub, WebContent, RequestServer, ImageDecoder and the Compositor, headless.</p>
+</header>
+<main>
+  <div class="row"><div class="box a"></div><div class="box b"></div><div class="box c"></div><div class="box d"></div></div>
+  <p>Sans-serif body text: The quick brown fox jumps over the lazy dog. <b>Bold</b>, <i>italic</i>, <b><i>both</i></b>,
+     and a <a href="#end">link</a>. Numbers 0123456789 and punctuation (&amp; &lt; &gt; &ldquo;quoted&rdquo; &mdash; dash).</p>
+  <p class="serif">Serif text: Pack my box with five dozen liquor jugs.</p>
+  <pre>monospace: for (int i = 0; i &lt; 10; ++i) { frame(i); }</pre>
+  <table>
+    <tr><th>Program</th><th>Role</th></tr>
+    <tr><td>Hub</td><td>broker of the browser's processes</td></tr>
+    <tr><td>WebContent</td><td>one site's renderer</td></tr>
+    <tr><td>ImageDecoder</td><td>this image:</td></tr>
+  </table>
+  <img src="tile.png" alt="a generated tile">
+  <div class="tall"></div>
+  <p id="end">The end of the page.</p>
+</main>
+</body>
+</html>

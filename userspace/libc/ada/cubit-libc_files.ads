@@ -88,4 +88,12 @@ package CuBit.Libc_Files is
    function Volume_Eject (Locator : System.Address; Close_Open : int; Open : System.Address) return long
    with Export, Convention => C, External_Name => "__cubit_volume_eject";
 
+   --  The filesystem service's access profile for this process
+   --  (FQ.Queue_List_Scopes): every scope it enforces, the manifest's and
+   --  the delegated ones, as CuBit.File_Access wire entries into Target
+   --  (File_Access.Maximum_Entries of them fit), Count of them. 0, or
+   --  -ENOSYS (no queue: no filesystem endpoint, or the service refused
+   --  it), -EPROTO (an answer of more entries than fit), -errno (refused).
+   function List_Scopes (Target : System.Address; Count : out Natural) return long;
+
 end CuBit.Libc_Files;

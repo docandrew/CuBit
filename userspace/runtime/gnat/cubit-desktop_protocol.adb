@@ -79,10 +79,14 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
       return Result;
    end Make_Title;
 
-   function Decode_Title (Wire : Wire_Message) return Title_Decoding is
+   function Decode_Title_Kind
+     (Wire : Wire_Message; Kind : Operation) return Title_Decoding;
+   function Decode_Title_Kind
+     (Wire : Wire_Message; Kind : Operation) return Title_Decoding
+   is
       Size : constant Unsigned_64 := Shift_Right (Wire.Words (3), 56);
    begin
-      if not Header (Wire, Set_Window_Title) or else
+      if not Header (Wire, Kind) or else
         Wire.Words (0) = 0 or else Size > Unsigned_64 (Title_Length'Last)
       then
          return (Valid => False);
@@ -104,11 +108,15 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
          end loop;
          return (True, (Live_Surface_Name (Wire.Words (0)), Title));
       end;
-   end Decode_Title;
+   end Decode_Title_Kind;
 
-   function Encode_Title (Item : Title_Request) return Wire_Message is
+   function Encode_Title_Kind
+     (Item : Title_Request; Kind : Operation) return Wire_Message;
+   function Encode_Title_Kind
+     (Item : Title_Request; Kind : Operation) return Wire_Message
+   is
       Wire : Wire_Message :=
-        (Code (Set_Window_Title), 4, 0, 0,
+        (Code (Kind), 4, 0, 0,
          [Unsigned_64 (Item.Surface), 0, 0,
           Shift_Left (Unsigned_64 (Item.Title.Length), 56)]);
    begin
@@ -119,7 +127,19 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
                          ((Index - 1) mod 8) * 8);
       end loop;
       return Wire;
-   end Encode_Title;
+   end Encode_Title_Kind;
+
+   function Decode_Title (Wire : Wire_Message) return Title_Decoding is
+     (Decode_Title_Kind (Wire, Set_Window_Title));
+
+   function Encode_Title (Item : Title_Request) return Wire_Message is
+     (Encode_Title_Kind (Item, Set_Window_Title));
+
+   function Decode_Title_Append (Wire : Wire_Message) return Title_Decoding is
+     (Decode_Title_Kind (Wire, Append_Window_Title));
+
+   function Encode_Title_Append (Item : Title_Request) return Wire_Message is
+     (Encode_Title_Kind (Item, Append_Window_Title));
 
    function Decode_Create (Wire : Wire_Message) return Create_Decoding is
      (if not Header (Wire, Create_Surface) or else Wire.Words (3) > 1 or else

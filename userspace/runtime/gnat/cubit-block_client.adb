@@ -3,6 +3,7 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Block_Ring_Client;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Memory_Loans;
 with CuBit.Handles.IPC;
@@ -44,12 +45,19 @@ package body CuBit.Block_Client is
          Result := Describe_Failed;
          return;
       end if;
-      CuBit.Memory_Loans.Create_Mapped (Unsigned_64 (Pages), Item.Device.loan, Granted);
+      CuBit.Block_Ring_Client.Open_For_Endpoint
+        (Endpoint   => Endpoint,
+         Data_Pages => Unsigned_64 (Pages),
+         Loan       => Item.Device.loan,
+         Write_Base => Item.Device.grantBuffer,
+         Read_Base  => Item.Device.Read_Buffer,
+         Ring_Slot  => Item.Device.Ring_Slot,
+         OK         => Granted,
+         Deadline   => Deadline_After (Within_Ms));
       if not Granted then
          Result := No_Memory;
          return;
       end if;
-      Item.Device.grantBuffer := Item.Device.loan.Base;
       Item.Device.endpoint := Endpoint;
       Item.Device.grantBytes := Unsigned_32 (Pages * Page_Bytes);
       Item.Pages := Pages;
@@ -64,8 +72,11 @@ package body CuBit.Block_Client is
          Unsigned_64 (Item.Device.grantBytes) /
            Unsigned_64 (Item.Device.description.logicalBlockSize)));
 
-   function Buffer (Item : Session) return System.Address is
+   function Write_Buffer (Item : Session) return System.Address is
      (Item.Device.grantBuffer);
+
+   function Read_Buffer (Item : Session) return System.Address is
+     (Item.Device.Read_Buffer);
 
    --  One OP_READ_BLOCKS or OP_WRITE_BLOCKS call through the grant.
    procedure Move
@@ -78,24 +89,28 @@ package body CuBit.Block_Client is
       First, Count : Unsigned_64;
       Moved : out Unsigned_64; Result : out Transfer_Result)
    is
-      Expected : constant Unsigned_64 :=
+      Expected    : constant Unsigned_64 :=
         Count * Unsigned_64 (Item.Device.description.logicalBlockSize);
-      Msg : Message := Request
-        (Label, Transfer_Words, Flags,
-         [First, 0, Count, 0]);
-      Ignore : MessageTag;
+      Transfer_OK : Boolean;
+      Did_Timeout : Boolean;
    begin
-      Ignore := CuBit.Memory_Loans.Call_Lending
-        (Item.Device.endpoint, Msg, Item.Device.loan,
-         Writable => Label = OP_READ_BLOCKS,
-         Deadline => Deadline_After (Item.Within));
-      Moved := (if Msg.tag.length = Status_Words then Msg.words (0) else 0);
-      if Ignore.label = REPLY_TIMEOUT then
+      CuBit.Block_Ring_Client.Transfer
+        (Endpoint          => Item.Device.endpoint,
+         Ring_Slot         => Item.Device.Ring_Slot,
+         Loan              => Item.Device.loan,
+         Write             => Label = OP_WRITE_BLOCKS,
+         First_Block       => First,
+         Block_Count       => Count,
+         Logical_Size      => Item.Device.description.logicalBlockSize,
+         Force_Unit_Access => Flags = WRITE_FLAG_FUA,
+         Moved             => Moved,
+         OK                => Transfer_OK,
+         Timed_Out         => Did_Timeout,
+         Deadline          => Deadline_After (Item.Within));
+      if Did_Timeout then
          Moved := 0;
          Result := Timed_Out;
-      elsif Msg.tag.length /= Status_Words then
-         Result := Refused;
-      elsif Msg.tag.label = REPLY_OK and then Moved = Expected then
+      elsif Transfer_OK and then Moved = Expected then
          Result := Transferred;
       elsif Moved = 0 then
          Result := Refused;
@@ -126,20 +141,48 @@ package body CuBit.Block_Client is
       Known : out Boolean)
    is
       package DId renames CuBit.Device_Identities;
-      Msg : Message := Request
+      Msg        : Message := Request
         (OP_IDENTIFY_DEVICE, Transfer_Words, 0,
          [0, 0, 1, 0]);
-      Ignore : MessageTag;
-      Image : DId.Record_Image with Import, Address => Item.Device.grantBuffer;
+      Ignore     : MessageTag;
+      Scratch    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      Scratch_OK : Boolean := False;
    begin
       Identity := (others => <>);
-      Ignore := CuBit.Memory_Loans.Call_Lending
-        (Item.Device.endpoint, Msg, Item.Device.loan,
-         Writable => True,
-         Deadline => Deadline_After (Item.Within));
-      Known := Msg.tag.label = REPLY_OK and then Msg.tag.length = Status_Words;
-      if Known then
-         DId.Decode (Image, Identity, Known);
+      Known := False;
+      if Item.Device.Ring_Slot /= 0 then
+         --  Use a dedicated 1-page loan so OP_IDENTIFY_DEVICE never touches
+         --  page 0 of the persistent ring buffer.
+         CuBit.Memory_Loans.Create_Mapped (1, Scratch, Scratch_OK);
+         if not Scratch_OK then
+            return;
+         end if;
+         Ignore := CuBit.Memory_Loans.Call_Lending
+           (Item.Device.endpoint, Msg, Scratch,
+            Writable => True,
+            Deadline => Deadline_After (Item.Within));
+         Known := Msg.tag.label = REPLY_OK and then Msg.tag.length = Status_Words;
+         if Known then
+            declare
+               Image : DId.Record_Image with Import, Address => Scratch.Base;
+            begin
+               DId.Decode (Image, Identity, Known);
+            end;
+         end if;
+         CuBit.Memory_Loans.Close (Scratch);
+      else
+         declare
+            Image : DId.Record_Image with Import, Address => Item.Device.grantBuffer;
+         begin
+            Ignore := CuBit.Memory_Loans.Call_Lending
+              (Item.Device.endpoint, Msg, Item.Device.loan,
+               Writable => True,
+               Deadline => Deadline_After (Item.Within));
+            Known := Msg.tag.label = REPLY_OK and then Msg.tag.length = Status_Words;
+            if Known then
+               DId.Decode (Image, Identity, Known);
+            end if;
+         end;
       end if;
    end Identify;
 
@@ -147,6 +190,7 @@ package body CuBit.Block_Client is
       Ignore : CuBit.Handles.IPC.Close_Result;
    begin
       if Item.Open then
+         CuBit.Block_Ring_Client.Close_Slot (Item.Device.Ring_Slot);
          CuBit.Memory_Loans.Close (Item.Device.loan);
          Ignore := CuBit.Handles.IPC.Close (Item.Device.endpoint);
       end if;
@@ -154,12 +198,13 @@ package body CuBit.Block_Client is
    end Close;
 
    procedure Flush (Item : Session; Durable : out Boolean; Timed_Out : out Boolean) is
-      Msg : Message := Request (OP_FLUSH_DEVICE, 0, 0, [others => 0]);
-      Reply : MessageTag;
    begin
-      Reply := capCall (Item.Device.endpoint, Msg, Deadline_After (Item.Within));
-      Timed_Out := Reply.label = REPLY_TIMEOUT;
-      Durable := not Timed_Out and then Msg.tag.label = REPLY_OK and then Msg.tag.length = Status_Words;
+      CuBit.Block_Ring_Client.Flush
+        (Endpoint  => Item.Device.endpoint,
+         Ring_Slot => Item.Device.Ring_Slot,
+         Durable   => Durable,
+         Timed_Out => Timed_Out,
+         Deadline  => Deadline_After (Item.Within));
    end Flush;
 
    procedure Flush (Item : Session; Durable : out Boolean) is

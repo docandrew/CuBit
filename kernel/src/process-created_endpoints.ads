@@ -175,7 +175,8 @@ package Process.Created_Endpoints is
 
     -- Bound notification signal wakeup (takes Process.lock (6) only).
     procedure Wake_Bound_Thread
-      (t : ThreadID; fromIRQ : Boolean := False; urgent : Boolean := False);
+      (t : ThreadID; Badge : Unsigned_64 := 0;
+       fromIRQ : Boolean := False; urgent : Boolean := False);
 
     -- Process-level event wakeup (Process.Reports / grant notices; takes Process.lock (6) only).
     procedure Wake_Process_Event

@@ -237,6 +237,81 @@ procedure Main is
       Check (Intact and then Got > 1_000, "datagrams intact, in order, truncation reported");
    end Datagrams;
 
+   --  In place (NET-002): records reserved and published by one side and
+   --  peeked and released by the other interoperate with Put and Take,
+   --  wrapping and padding; Room_For agrees with Reserve; nothing is
+   --  visible before Publish.
+   procedure In_Place_Datagrams (Size : Ring_Size; Origin : Index) is
+      Ring : Bytes (0 .. Size - 1) := [others => 16#EE#];
+      P : Producer := New_Producer (Size, Origin);
+      C : Consumer := New_Consumer (Size, Origin);
+      Sent, Got : Natural := 0;
+      Intact : Boolean := True;
+      Agrees : Boolean := True;
+      Lengths : array (0 .. 1023) of Natural := [others => 0];
+      OK : Boolean;
+   begin
+      for Round in 1 .. 60_000 loop
+         if Random mod 2 = 0 and then Sent - Got < Lengths'Length then
+            declare
+               Len : constant Natural := Below (Natural'Min (Size / 3, 2_000));
+               Room : constant Boolean := Room_For (P, Len);
+               Item : Reservation;
+               PR : Put_Result;
+               Before : constant Index := P.Produced;
+            begin
+               Reserve (P, Ring, Len, Item, PR);
+               Agrees := Agrees and then Room = (PR = Put) and then P.Produced = Before;
+               if PR = Put then
+                  for I in 1 .. Len loop
+                     Ring (Item.Payload_At + I - 1) := Pattern (Unsigned_64 (Sent) * 7 + Unsigned_64 (I));
+                  end loop;
+                  Publish (P, Item);
+                  Lengths (Sent mod Lengths'Length) := Len;
+                  Sent := Sent + 1;
+               end if;
+            end;
+         else
+            Accept_Produced (C, P.Produced, OK);
+            declare
+               Item : Record_View;
+               TR : Take_Result;
+               Want : constant Natural := Lengths (Got mod Lengths'Length);
+               Into : Bytes (1 .. 2_000) := [others => 0];
+               Len : Natural;
+               Trunc : Boolean;
+            begin
+               --  Alternate: in place, or Take.
+               if Random mod 2 = 0 then
+                  Peek (C, Ring, Item, TR);
+                  Check (TR /= Malformed, "in place: honest records are well formed");
+                  if TR = Taken then
+                     Intact := Intact and then Item.Length = Want;
+                     for I in 1 .. Item.Length loop
+                        Intact := Intact and then
+                          Ring (Item.Payload_At + I - 1) = Pattern (Unsigned_64 (Got) * 7 + Unsigned_64 (I));
+                     end loop;
+                     Release (C, Item);
+                     Got := Got + 1;
+                  end if;
+               else
+                  Take (C, Ring, Into, Len, Trunc, TR);
+                  if TR = Taken then
+                     Intact := Intact and then Len = Want and then not Trunc;
+                     for I in 1 .. Len loop
+                        Intact := Intact and then Into (I) = Pattern (Unsigned_64 (Got) * 7 + Unsigned_64 (I));
+                     end loop;
+                     Got := Got + 1;
+                  end if;
+               end if;
+            end;
+            Accept_Consumed (P, C.Consumed, OK);
+         end if;
+      end loop;
+      Check (Agrees, "in place: Room_For agrees with Reserve, which publishes nothing");
+      Check (Intact and then Got > 1_000, "in place: datagrams intact and in order, with Put and Take");
+   end In_Place_Datagrams;
+
    --  A hostile producer's headers: never a read outside the ring or the
    --  buffer (contracts are checked), and bad headers are reported.
    procedure Hostile_Datagrams is
@@ -651,6 +726,8 @@ begin
    Datagrams (4_096, Index'Last - 703);   --  aligned: 2 ** 32 - 704
    Datagrams (65_536, Index'Last - 29_999);   --  aligned: 2 ** 32 - 30_000
    Hostile_Datagrams;
+   In_Place_Datagrams (4_096, 0);
+   In_Place_Datagrams (65_536, Index'Last - 29_999);
    Broadcast_Streams (4_096, 0, 20_000);
    Broadcast_Streams (4_096, Index'Last - 1_023, 20_000);
    Broadcast_Streams (65_536, Index'Last - 40_959, 50_000);

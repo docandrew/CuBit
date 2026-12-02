@@ -98,6 +98,12 @@ package CuBit.Block_Driver is
    procedure Wait_And_Serve
      with Pre => not Outstanding;
 
+   --  Sleeps safely until Deadline (or a ring submission, control request, or
+   --  kernel notice), arming all active rings under Wait_Guard before sleeping
+   --  and disarming them on wake. Use this instead of raw Wait_For_Activity
+   --  in drivers that drive Poll directly (e.g. ufs.drv).
+   procedure Wait_For_Work (Deadline : Unsigned_64);
+
    function Expired_Commands return Unsigned_64;
    function Refused_Writes return Unsigned_64;
 end CuBit.Block_Driver;

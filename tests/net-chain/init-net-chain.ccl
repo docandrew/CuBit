@@ -1,0 +1,8 @@
+# NET-001: the root instance's network scope is approved by the plan; the
+# middle and both leaves it starts get theirs within the root's grant.
+(startup v1
+  # ABI-002: services' debug text reaches serial only through logstore's mirror.
+  (start "logstore.svc" (test-console approve-declared))
+  (start "net-chain-check.app" (network approve-declared)
+    (arguments (Net_Chain_Parameters role => Net_Chain_Role.Root)))
+)

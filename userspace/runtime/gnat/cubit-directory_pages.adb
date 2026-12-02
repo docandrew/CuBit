@@ -65,9 +65,6 @@ package body CuBit.Directory_Pages with SPARK_Mode is
       Base : constant Natural := W.Used;
       Size : constant Record_Size := Record_Bytes (Length);
    begin
-      for I in Base .. Base + Size - 1 loop
-         P (I) := 0;
-      end loop;
       Put_16 (P, Base + Record_Bytes_At, Unsigned_16 (Size));
       Put_8 (P, Base + Name_Length_At, Unsigned_8 (Length));
       Put_8 (P, Base + Kind_At, Item.Kind);
@@ -84,6 +81,10 @@ package body CuBit.Directory_Pages with SPARK_Mode is
       for I in 1 .. Length loop
          pragma Loop_Invariant (Base + Name_At + I - 1 < Page_Bytes);
          P (Base + Name_At + I - 1) := Name (I);
+      end loop;
+      for I in Base + Name_At + Length .. Base + Size - 1 loop
+         pragma Loop_Invariant (I < Page_Bytes);
+         P (I) := 0;
       end loop;
       W := (Count => W.Count + 1, Used => Base + Size);
    end Append;
@@ -148,6 +149,42 @@ package body CuBit.Directory_Pages with SPARK_Mode is
       OK := True;
    end Get;
 
+   procedure Get_Entry_Meta
+     (P : Page; Offset : Natural; Limit : Natural;
+      Object : out Unsigned_64; Kind : out Unsigned_8;
+      Name_Offset : out Natural; Length : out Name_Length;
+      Next : out Natural; OK : out Boolean)
+   is
+      Stored     : Unsigned_16;
+      Raw_Length : Unsigned_8;
+   begin
+      Object      := 0;
+      Kind        := Kind_Unknown;
+      Name_Offset := 0;
+      Length      := 0;
+      Next        := Offset;
+      OK          := False;
+      if Limit > Page_Bytes or else Offset < Header_Bytes or else Offset > Limit
+        or else Limit - Offset < Smallest_Record
+      then
+         return;
+      end if;
+      Stored     := Get_16 (P, Offset + Record_Bytes_At);
+      Raw_Length := P (Offset + Name_Length_At);
+      if Raw_Length = 0
+        or else Natural (Stored) /= Record_Bytes (Natural (Raw_Length))
+        or else Natural (Stored) > Limit - Offset
+      then
+         return;
+      end if;
+      Length      := Natural (Raw_Length);
+      Kind        := P (Offset + Kind_At);
+      Object      := Get_64 (P, Offset + Object_At);
+      Name_Offset := Offset + Name_At;
+      Next        := Offset + Natural (Stored);
+      OK          := True;
+   end Get_Entry_Meta;
+
    procedure Check
      (P : Page; Valid : out Boolean; Count : out Entry_Count; Used : out Used_Bytes;
       Ended : out Boolean; Resume, Stamp : out Unsigned_64)
@@ -156,11 +193,12 @@ package body CuBit.Directory_Pages with SPARK_Mode is
       Stored_Used  : constant Unsigned_16 := Get_16 (P, Used_At);
       Flags        : constant Unsigned_32 := Get_32 (P, Flags_At);
       At_Entry     : Natural := Header_Bytes;
-      Item : Facts;
-      Name : Name_Bytes;
-      Length : Name_Length;
-      Next : Natural;
-      OK : Boolean;
+      Object       : Unsigned_64;
+      Kind         : Unsigned_8;
+      Name_Offset  : Natural;
+      Length       : Name_Length;
+      Next         : Natural;
+      OK           : Boolean;
    begin
       Valid := False;
       Count := 0;
@@ -179,10 +217,24 @@ package body CuBit.Directory_Pages with SPARK_Mode is
       end if;
       for I in 1 .. Natural (Stored_Count) loop
          pragma Loop_Invariant (At_Entry in Header_Bytes .. Natural (Stored_Used));
-         Get (P, At_Entry, Natural (Stored_Used), Item, Name, Length, Next, OK);
-         if not OK or else not Valid_Name (Name, Length) or else Item.Kind > Last_Kind then
+         Get_Entry_Meta
+           (P, At_Entry, Natural (Stored_Used), Object, Kind, Name_Offset, Length, Next, OK);
+         if not OK or else Kind > Last_Kind then
             return;
          end if;
+         if (Length = 1 and then P (Name_Offset) = Character'Pos ('.'))
+           or else (Length = 2
+                    and then P (Name_Offset) = Character'Pos ('.')
+                    and then P (Name_Offset + 1) = Character'Pos ('.'))
+         then
+            return;
+         end if;
+         for K in 0 .. Length - 1 loop
+            pragma Loop_Invariant (Name_Offset + K < Page_Bytes);
+            if P (Name_Offset + K) = 0 or else P (Name_Offset + K) = Character'Pos ('/') then
+               return;
+            end if;
+         end loop;
          At_Entry := Next;
       end loop;
       if At_Entry /= Natural (Stored_Used) then

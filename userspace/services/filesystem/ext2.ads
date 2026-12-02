@@ -355,6 +355,20 @@ package Ext2 is
       nextCursor   : out Unsigned_64;
       status       : out Directory_Read_Status);
 
+   procedure Read_Directory_Batch
+     (Fs              : Filesystem;
+      Dir_Ino         : Inode;
+      Object_Prefix   : Unsigned_64;
+      Resume_Prefix   : Unsigned_64;
+      Namespace_Stamp : Unsigned_64;
+      Cursor          : in out Unsigned_64;
+      Target          : System.Address;
+      Max_Pages       : Positive;
+      Filled          : out Natural;
+      Ended           : out Boolean;
+      Used_Fast       : out Boolean;
+      Status          : out Directory_Read_Status);
+
    --  Read file data from an inode starting at the given offset.  End of file
    --  is Read_Complete with a zero-byte result; failures are distinct.
    procedure readData

@@ -1,0 +1,28 @@
+--  Linux-hosted checks for the browser chrome's toolkit additions
+--  (Client_Text_Fold, CuBit.UI.Busy_Bars), assertions enabled.
+with "../../fonts_host.gpr";
+with "../../../../allocator/allocator_runtime_host.gpr";
+project Chrome_Test is
+   for Languages use ("Ada");
+   for Source_Dirs use (".", "../..", "../../../theme", "../../../compositor", "../../../display");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+   --  The units under test build warning-free; the rest of the toolkit
+   --  as its own projects build it.
+   Strict := ("-O2", "-gnat2022", "-gnatwa", "-gnatwJ", "-gnatwe", "-gnata");
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwJ", "-gnata");
+      for Switches ("main.adb") use Strict;
+      for Switches ("client_text_fold.adb") use Strict;
+      for Switches ("cubit-ui-busy_bars.adb") use Strict;
+      for Switches ("display_timing_publication.adb") use Strict;
+      for Switches ("display_timing_c.adb") use Strict;
+      for Switches ("cubit-ui-message_dialogs.adb") use Strict;
+      for Switches ("client_text_encoding.adb") use Strict;
+      for Switches ("cubit-ui-line_edits.adb") use Strict;
+      for Switches ("client_input_provenance.adb") use Strict;
+      for Switches ("cubit-ui-tab_strip_layout.adb") use Strict;
+      for Switches ("cubit-ui-tab_strips.adb") use Strict;
+   end Compiler;
+end Chrome_Test;

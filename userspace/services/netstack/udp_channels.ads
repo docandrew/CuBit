@@ -1,9 +1,10 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with Network_Channel_Handles;
+with CuBit.Net_Address;
 
---  Bounded state for connected UDP channels. A channel has one remote IPv4
---  address and port, and a service-chosen ephemeral local port. Only
+--  Bounded state for connected UDP channels. A channel has one remote
+--  address (the one 16-byte type: IPv4 mapped) and port, and a service-chosen ephemeral local port. Only
 --  datagrams from exactly that remote endpoint to that local port match
 --  it; they go to its receive ring (CuBit.Datagram_Rings), not a queue
 --  here. Policy admission, grants and packet IO stay in the caller.
@@ -24,7 +25,9 @@ package UDP_Channels with SPARK_Mode is
 
    function Active (Item : Table; Index : Channel_Index) return Boolean;
    function Local_Port (Item : Table; Index : Channel_Index) return Unsigned_16;
-   function Remote_Address (Item : Table; Index : Channel_Index) return Unsigned_32;
+   subtype Address is CuBit.Net_Address.Address;
+   use type CuBit.Net_Address.Address;
+   function Remote_Address (Item : Table; Index : Channel_Index) return Address;
    function Remote_Port (Item : Table; Index : Channel_Index) return Unsigned_16;
    function Port_In_Use (Item : Table; Port : Unsigned_16) return Boolean;
 
@@ -34,13 +37,13 @@ package UDP_Channels with SPARK_Mode is
    --  slot is active, the remote endpoint is unusable, or no port is free.
    procedure Open
      (Item : in out Table; Index : Channel_Index;
-      Address : Unsigned_32; Port : Unsigned_16; Start : Unsigned_16;
+      Remote : Address; Port : Unsigned_16; Start : Unsigned_16;
       Success : out Boolean)
    with
      Post =>
        (if Success then
           Active (Item, Index) and then
-          Remote_Address (Item, Index) = Address and then
+          Remote_Address (Item, Index) = Remote and then
           Remote_Port (Item, Index) = Port and then
           Local_Port (Item, Index) in First_Ephemeral .. Last_Ephemeral and then
           (for all J in Channel_Index =>
@@ -52,7 +55,7 @@ package UDP_Channels with SPARK_Mode is
    --  datagram can be).
    procedure Deliver
      (Item : Table; Destination_Port : Unsigned_16;
-      Source_Address : Unsigned_32; Source_Port : Unsigned_16;
+      Source_Address : Address; Source_Port : Unsigned_16;
       Payload_Bytes : Natural; Index : out Channel_Index; Result : out Delivery)
    with
      Post =>
@@ -69,7 +72,7 @@ private
    type Channel is record
       Active : Boolean := False;
       Local_Port : Unsigned_16 := 0;
-      Remote_Address : Unsigned_32 := 0;
+      Remote_Address : Address := CuBit.Net_Address.Unspecified;
       Remote_Port : Unsigned_16 := 0;
    end record;
    type Channel_Array is array (Channel_Index) of Channel;
@@ -81,7 +84,7 @@ private
      (Item.Channels (Index).Active);
    function Local_Port (Item : Table; Index : Channel_Index) return Unsigned_16 is
      (Item.Channels (Index).Local_Port);
-   function Remote_Address (Item : Table; Index : Channel_Index) return Unsigned_32 is
+   function Remote_Address (Item : Table; Index : Channel_Index) return Address is
      (Item.Channels (Index).Remote_Address);
    function Remote_Port (Item : Table; Index : Channel_Index) return Unsigned_16 is
      (Item.Channels (Index).Remote_Port);

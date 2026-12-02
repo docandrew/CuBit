@@ -983,6 +983,22 @@ def up(c):
     arrow(c, "up")
 
 
+def add(c):
+    """Add: a bold lime plus, extruded (a new tab, a new item; distinct
+    from new-tab's page-with-badge and new-folder's folder)."""
+    s = c.s
+    # (first, last) of the bar across, and of the drawable span.
+    bar, span = {16: ((5, 9), (1, 13)), 24: ((8, 14), (1, 21)),
+                 32: ((10, 18), (2, 26)), 48: ((15, 28), (2, 41))}[s]
+    a, b = bar
+    lo, hi = span
+    pts = [(a, lo), (b, lo), (b, a), (hi, a), (hi, b), (b, b), (b, hi), (a, hi), (a, b), (lo, b), (lo, a), (a, a)]
+    c.shape(poly(pts), "lime", ext=c.e, side="lime:3")
+    if s >= 24:
+        c.hair(line((a, lo), (b, lo)), WHITE, 1, 0.55)
+        c.hair(line((lo, a), (a, a)), WHITE, 1, 0.55)
+
+
 def refresh(c):
     """Clockwise circular arrow, lime, head at the top pointing right."""
     s = c.s
@@ -1128,6 +1144,22 @@ def close(c):
     t = {16: 1.6, 24: 2.2, 32: 3, 48: 4.5}[s]
     c.hair(line((cx - k, cy - k), (cx + k, cy + k)), WHITE, t, cap="round")
     c.hair(line((cx + k, cy - k), (cx - k, cy + k)), WHITE, t, cap="round")
+
+
+def stop(c):
+    """Stop: the red octagon of the road sign, a white bar across it
+    (loading stops; distinct from close's round slate button)."""
+    s = c.s
+    cx = cy = (s - c.e) / 2
+    r = cx - c.w
+    k = round(r * math.tan(math.radians(22.5)))
+    r = round(r)
+    pts = [(cx - k, cy - r), (cx + k, cy - r), (cx + r, cy - k), (cx + r, cy + k),
+           (cx + k, cy + r), (cx - k, cy + r), (cx - r, cy + k), (cx - r, cy - k)]
+    c.shape(poly(pts), "red", ext=c.e, side="red:3")
+    half_w = {16: 3.5, 24: 5, 32: 7, 48: 10}[s]
+    half_h = {16: 1, 24: 1.5, 32: 2, 48: 3}[s]
+    c.detail(rect(cx - half_w, cy - half_h, cx + half_w, cy + half_h), WHITE)
 
 
 def rename(c):
@@ -1358,10 +1390,12 @@ ICONS = {
     "sidebar": sidebar,
     "split": split,
     "new-tab": tab,
+    "add": add,
     "search": search,
     "settings": settings,
     "info": info,
     "close": close,
+    "stop": stop,
 }
 
 

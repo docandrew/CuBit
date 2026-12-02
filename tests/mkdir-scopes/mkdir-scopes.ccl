@@ -1,0 +1,16 @@
+# tests/mkdir-scopes: what mkdir tells a program about places it may and
+# may not touch (filesystem.svc's mkdir rule). Its scopes: a place it may
+# create in, and a place it may only read. The test disk holds
+# @nvme:0/mkdir-scopes/{inside,readonly/sub,sibling}; a third scope,
+# fresh, is not there yet (a profile directory on first run); a fourth,
+# missing/deeper, lies under a directory that does not exist.
+(Executable_Manifest
+  identity => "com.cubit.mkdir-scopes"
+  version => "0.1.0"
+  requests => [(service "filesystem" "filesystem") (service "logstore" "logstore")]
+  optional => ["logstore"]
+  scopes => [
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@nvme:0/mkdir-scopes/inside")
+    (filesystem [File_Right.Read] "@nvme:0/mkdir-scopes/readonly")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@nvme:0/mkdir-scopes/fresh")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@nvme:0/mkdir-scopes/missing/deeper")])

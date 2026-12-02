@@ -24,7 +24,6 @@
   (artifact "hid-launch-check" repository "kernel/isodir/boot/hid-launch-check.drv")
   (artifact "config" repository "kernel/isodir/boot/config.svc")
   (artifact "config-storage" repository "kernel/isodir/boot/config-storage.svc")
-  (artifact "servo" repository "kernel/isodir/boot/cubitshell.app")
   (artifact "netmgr" repository "kernel/isodir/boot/netmgr.svc")
   (artifact "wifi" repository "kernel/isodir/boot/wifi.svc")
   (artifact "acpi" repository "kernel/isodir/boot/acpi.svc")
@@ -124,7 +123,7 @@
   # The wallpaper package as built: its catalog and whatever pictures the
   # source list (assets/wallpapers/wallpapers.ccl) declares.
   (artifact "wallpapers" repository-tree "kernel/build/Assets/cubit-wallpapers/2")
-  (artifact "icons-applications" repository "kernel/build/Assets/cubit-icons/5/applications.qoi")
+  (artifact "icons-applications" repository "kernel/build/Assets/cubit-icons/6/applications.qoi")
   (artifact "lexicon-english" repository "kernel/build/Assets/cubit-lexicon/1/english.lexicon")
   (artifact "lexicon-notice" repository "kernel/build/Assets/cubit-lexicon/1/LEXICON-NOTICE")
   # The Bible's translations and their notices (APP-005, tools/build_bible.py).

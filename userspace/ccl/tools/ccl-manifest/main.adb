@@ -743,6 +743,33 @@ procedure Main is
                 (if Result.Binding_Count > 0 then "cubit_startup_expected" else "0") & ", " &
                 Image (Result.Binding_Count) & ", """ & Identity_Text & """);");
       Put_Line (Output, "}");
+      --  Typed parameters (docs/ccl-launch-parameters.md): the identity of
+      --  the signature this program is built with, and the value's
+      --  canonical source through the libc (<cubit/parameters.h>).
+      if Has_Parameters then
+         declare
+            Identity : constant CuBit.Parameter_Signatures.Identity := Signature_Identity;
+            Hex : constant String := "0123456789abcdef";
+            Line : Ada.Strings.Unbounded.Unbounded_String;
+         begin
+            for B of Identity loop
+               Ada.Strings.Unbounded.Append
+                 (Line, "0x" & Hex (Natural (B / 16) + 1) & Hex (Natural (B mod 16) + 1) & ",");
+            end loop;
+            Put_Line (Output, "");
+            Put_Line (Output, "/* Parameters " & Parameter_Root & ": the signature's identity (SHA-256). */");
+            Put_Line (Output, "#include <cubit/parameters.h>");
+            Put_Line (Output, "static const unsigned char cubit_parameters_identity[32] = {");
+            Put_Line (Output, "    " & Ada.Strings.Unbounded.To_String (Line));
+            Put_Line (Output, "};");
+            Put_Line (Output, "/* The value's canonical source (not terminated), its length, or a");
+            Put_Line (Output, " * negative CUBIT_PARAMETERS_* outcome. */");
+            Put_Line (Output, "static inline long cubit_parameters(char *value, size_t maximum)");
+            Put_Line (Output, "{");
+            Put_Line (Output, "    return cubit_launch_parameters(cubit_parameters_identity, value, maximum);");
+            Put_Line (Output, "}");
+         end;
+      end if;
       Put_Line (Output, "#ifdef __cplusplus");
       Put_Line (Output, "}");
       Put_Line (Output, "#endif");
@@ -1392,6 +1419,7 @@ begin
       Emit (".cubit.access", Result.Access_Scopes);
       Emit (".cubit.resources", Result.Resources);
       Emit (".cubit.devices", Result.Devices);
+      Emit (".cubit.network", Result.Network);
       Emit (".cubit.launch", Result.Launch);
       Emit (".cubit.description", Result.Description);
       Emit (".cubit.startup", Result.Startup);

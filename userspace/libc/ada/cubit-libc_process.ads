@@ -69,6 +69,36 @@ package CuBit.Libc_Process is
       Arguments, Environment : System.Address) return int
    with Export, Convention => C, External_Name => "posix_spawnp";
 
+   --  <cubit/channels.h> cubit_child: identity, procmgr's launch handle and
+   --  its rights word (CuBit.Launch_Handles).
+   type Launched_Child is record
+      Identity : Interfaces.Unsigned_64 := 0;
+      Handle   : Interfaces.Unsigned_64 := 0;
+      Rights   : Interfaces.Unsigned_64 := 0;
+   end record
+   with Convention => C;
+
+   --  Start Program with raw argv, explicit delegated places (optional), and
+   --  typed parameter value (optional), without a launcher-owned stderr ring
+   --  (the child reports on its own stderr, WEB-006). Writes Launched_Child
+   --  into Launched and returns 0 or an errno value.
+   function Launch_Program
+     (Program : System.Address; Arguments : System.Address;
+      Places_Region : System.Address; Places_Bytes : Interfaces.C.size_t;
+      Parameters : System.Address; Parameters_Bytes : Interfaces.C.size_t;
+      Launched : System.Address) return int;
+
+   --  kill(2) aimed at another process (CuBit.Libc_System_Calls' SYS_kill):
+   --  Target is a pid_t this process launched (posix_spawn or cubit_launch).
+   function Signal_Child (Target : int; Signal : int) return int;
+
+   --  A Control request through a child's launch handle (CuBit.Launch_Handles):
+   --  0, or EPERM when the handle is 0 or the request was not done.
+   Ask_Stop : constant Interfaces.Unsigned_64 := 1;
+   End_Now  : constant Interfaces.Unsigned_64 := 4;
+   function Control_Child (Handle : Interfaces.Unsigned_64; Request : Interfaces.Unsigned_64)
+     return int;
+
    function Wait_With_Usage
      (Process : int; Status : System.Address; Options : int;
       Usage : System.Address) return int

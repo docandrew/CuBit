@@ -2567,7 +2567,8 @@ package body Process.Created_Endpoints is
     -- Notification & Process Event Wakeups (Process.lock (6) only!)
     ---------------------------------------------------------------------------
     procedure Wake_Bound_Thread
-      (t : ThreadID; fromIRQ : Boolean := False; urgent : Boolean := False)
+      (t : ThreadID; Badge : Unsigned_64 := 0;
+       fromIRQ : Boolean := False; urgent : Boolean := False)
     is
         pid    : ProcessID;
         s      : ThreadID;
@@ -2578,6 +2579,7 @@ package body Process.Created_Endpoints is
         end if;
         Spinlocks.enterCriticalSection (lock);
         threadtab (t).boundPending := True;
+        threadtab (t).Bound_Badges := threadtab (t).Bound_Badges or Badge;
         if threadtab (t).state = RECEIVING then
             threadtab (t).boundPending := False;
             threadtab (t).recvOutcome := Recv_Notification;
@@ -2598,6 +2600,7 @@ package body Process.Created_Endpoints is
                     if threadtab (s).state = RECEIVING
                       and then threadtab (s).waitActivityOnly
                     then
+                        threadtab (s).Bound_Badges := threadtab (s).Bound_Badges or Badge;
                         threadtab (s).recvOutcome := Recv_Notification;
                         noteWake (pid);
                         if not fromIRQ then
@@ -2610,6 +2613,8 @@ package body Process.Created_Endpoints is
                 end loop;
                 if not wokeAc then
                     proctab (pid).activityWakePending := True;
+                    proctab (pid).Activity_Wake_Badges :=
+                      proctab (pid).Activity_Wake_Badges or Badge;
                 end if;
             end if;
         end if;
@@ -2710,20 +2715,30 @@ package body Process.Created_Endpoints is
                   or else proctab (mypid).eventWakePending
                   or else proctab (mypid).activityWakePending
                 then
-                    threadtab (me).boundPending := False;
-                    proctab (mypid).eventWakePending := False;
-                    proctab (mypid).activityWakePending := False;
-                    Spinlocks.exitCriticalSection (lock);
-                    Spinlocks.exitCriticalSection (E.Lock);
-                    if timed then Wait_Timers.Disarm (me); threadtab (me).oneWaitKind := No_One_Wait; end if;
-                    if takeEvent then
-                        event := NULL_MESSAGE;
-                        event.tag.label := Channel_Wake_ABI.Wake_Label;
-                        result := Activity_Event;
-                    else
-                        result := Activity_Work;
-                    end if;
-                    return;
+                    declare
+                        Badges : constant Unsigned_64 :=
+                          threadtab (me).Bound_Badges or proctab (mypid).Activity_Wake_Badges;
+                    begin
+                        threadtab (me).boundPending := False;
+                        proctab (mypid).eventWakePending := False;
+                        proctab (mypid).activityWakePending := False;
+                        if takeEvent then
+                            threadtab (me).Bound_Badges := 0;
+                            proctab (mypid).Activity_Wake_Badges := 0;
+                        end if;
+                        Spinlocks.exitCriticalSection (lock);
+                        Spinlocks.exitCriticalSection (E.Lock);
+                        if timed then Wait_Timers.Disarm (me); threadtab (me).oneWaitKind := No_One_Wait; end if;
+                        if takeEvent then
+                            event := NULL_MESSAGE;
+                            event.tag.label := Channel_Wake_ABI.Wake_Label;
+                            event.words (0) := Badges;
+                            result := Activity_Event;
+                        else
+                            result := Activity_Work;
+                        end if;
+                        return;
+                    end;
                 elsif Time.msTicks >= deadlineMs
                   or else (timed and then threadtab (me).oneWaitStatus = Wait_Timed_Out)
                 then
@@ -2760,8 +2775,19 @@ package body Process.Created_Endpoints is
                     got := threadtab (me).recvOutcome;
                     if got = Recv_Notification then
                         if takeEvent then
-                            event := NULL_MESSAGE;
-                            event.tag.label := Channel_Wake_ABI.Wake_Label;
+                            declare
+                                Badges : Unsigned_64;
+                            begin
+                                Spinlocks.enterCriticalSection (lock);
+                                Badges := threadtab (me).Bound_Badges
+                                  or proctab (mypid).Activity_Wake_Badges;
+                                threadtab (me).Bound_Badges := 0;
+                                proctab (mypid).Activity_Wake_Badges := 0;
+                                Spinlocks.exitCriticalSection (lock);
+                                event := NULL_MESSAGE;
+                                event.tag.label := Channel_Wake_ABI.Wake_Label;
+                                event.words (0) := Badges;
+                            end;
                             result := Activity_Event;
                         else
                             result := Activity_Work;

@@ -1,0 +1,14 @@
+# The Ladybird window opened from Desktop's Apps menu (UI-062 stopgap;
+# tests/headless/run.sh --test ladybird-menu): display-latency's session
+# with nothing else started. The menu's entry (system.ccl,
+# desktop.launch.46-ladybird) names the program only; procmgr launches it
+# with Browser_Parameters' declared defaults (cubit-ladybird:
+# frontend/native/manifest.ccl), the bundle at @system/ladybird and the
+# profile at @system/ladybird-profile (scripts/stage-frontend.sh, installed
+# by run.sh as for ladybird-browser).
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "display.svc")
+  (start "desktop.svc")
+)

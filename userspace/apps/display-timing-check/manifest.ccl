@@ -1,0 +1,11 @@
+# Display timing publication checks (LAT-002, WEB-006): Desktop's page,
+# offered to procmgr and mapped here read-only because this manifest asks
+# for it (CuBit.Service_Publications).
+(Executable_Manifest
+  identity => "com.cubit.display-timing-check"
+  version => "0.1.0"
+  requests => [
+    # ABI-002: its debug text (CuBit.Console_Route).
+    (service "logstore" "logstore")
+    (Request.Publication "display-timing")]
+  optional => ["logstore"])

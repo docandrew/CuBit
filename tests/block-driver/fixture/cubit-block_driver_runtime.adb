@@ -55,4 +55,82 @@ package body CuBit.Block_Driver_Runtime is
 
    function Within (Since, Micros : Unsigned_64) return Boolean is
      (Clock - Since < Micros);
+
+   procedure Accept_Ring
+     (Sender          : Process_ID;
+      Data_Pages      : Unsigned_64;
+      Client_Base     : out System.Address;
+      Server_Base     : out System.Address;
+      Arena_Bytes     : out Unsigned_64;
+      Client_Mem_Word : out Unsigned_64;
+      Server_Mem_Word : out Unsigned_64;
+      Peer_Waker_Word : out Unsigned_64;
+      Accepted        : out Boolean)
+   is
+      pragma Unreferenced (Sender, Data_Pages);
+   begin
+      Client_Base := System.Null_Address;
+      Server_Base := System.Null_Address;
+      Arena_Bytes := 0;
+      Client_Mem_Word := 0;
+      Server_Mem_Word := 0;
+      Peer_Waker_Word := 0;
+      Accepted := False;
+   end Accept_Ring;
+
+   procedure Reply_Ring_Open
+     (To              : Process_ID;
+      Server_Mem_Word : Unsigned_64;
+      Arena_Bytes     : Unsigned_64;
+      Sent            : out Boolean)
+   is
+      pragma Unreferenced (To, Server_Mem_Word, Arena_Bytes);
+   begin
+      Sent := False;
+   end Reply_Ring_Open;
+
+   procedure Close_Ring
+     (Client_Mem_Word : Unsigned_64;
+      Server_Mem_Word : Unsigned_64;
+      Peer_Waker_Word : Unsigned_64)
+   is
+      pragma Unreferenced (Client_Mem_Word, Server_Mem_Word, Peer_Waker_Word);
+   begin
+      null;
+   end Close_Ring;
+
+   procedure Wake_Ring_Peer (Peer_Waker_Word : Unsigned_64) is
+      pragma Unreferenced (Peer_Waker_Word);
+   begin
+      null;
+   end Wake_Ring_Peer;
+
+   function Ring_Peer_Alive (Client_Mem_Word : Unsigned_64) return Boolean is
+      pragma Unreferenced (Client_Mem_Word);
+   begin
+      return True;
+   end Ring_Peer_Alive;
+
+   procedure Authorize_Wait
+     (Guard  : CuBit.Block_Ring_Layout.Wait_Guard;
+      Permit : out Armed_Wait)
+   is
+   begin
+      Permit.Authorized := CuBit.Block_Ring_Layout.Sleep_Allowed (Guard);
+   end Authorize_Wait;
+
+   procedure Wait_Activity_Until
+     (Permit         : Armed_Wait;
+      Deadline       : Unsigned_64;
+      Consume_Events : Boolean := False)
+   is
+      pragma Unreferenced (Permit, Deadline, Consume_Events);
+   begin
+      null;
+   end Wait_Activity_Until;
+
+   procedure Relax is
+   begin
+      null;
+   end Relax;
 end CuBit.Block_Driver_Runtime;

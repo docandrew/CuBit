@@ -52,16 +52,32 @@ package body CCL.Interfaces.Net with SPARK_Mode is
          Cancel =>
            (Argument => CCL.Host_Values.Object_Value, Argument_Schema => FETCH_KEY,
             Result => CCL.Host_Values.Object_Value, Result_Schema => FETCH_KEY,
-            Authority => CCL.VM.Control_Authority, others => <>)];
+            Authority => CCL.VM.Control_Authority, others => <>),
+         --  A lookup reaches the network (netstack's resolver may ask a
+         --  server): control. Explaining reads netstack's state: observe.
+         Dns_Lookup =>
+           (Argument => CCL.Host_Values.Text_Value, Argument_Text_Limit => MAXIMUM_NAME,
+            Result => CCL.Host_Values.Object_Value, Result_Schema => ANSWER_KEY, Result_Task => True,
+            Authority => CCL.VM.Control_Authority, others => <>),
+         Dns_Explain =>
+           (Argument => CCL.Host_Values.Text_Value, Argument_Text_Limit => MAXIMUM_NAME,
+            Result => CCL.Host_Values.Object_Value, Result_Schema => EXPLANATION_KEY,
+            Authority => CCL.VM.Observe_Authority, others => <>)];
    begin
       Error := CCL.Catalog.Invalid_Host_Contract;
       CCL.Interface_Sources.Declare_Types (TYPE_SOURCE, Types, Accepted);
       if Accepted then CCL.Objects.Bind (Types, Named ("Fetch_Request"), REQUEST_KEY, Bound.Request, Accepted); end if;
       if Accepted then CCL.Objects.Bind (Types, Named ("Fetch"), FETCH_KEY, Bound.Fetch, Accepted); end if;
       if Accepted then CCL.Objects.Bind (Types, Named ("Fetch_Reply"), REPLY_KEY, Bound.Reply, Accepted); end if;
+      if Accepted then CCL.Objects.Bind (Types, Named ("Dns_Answer"), ANSWER_KEY, Bound.Answer, Accepted); end if;
+      if Accepted then
+         CCL.Objects.Bind (Types, Named ("Dns_Explanation"), EXPLANATION_KEY, Bound.Explanation, Accepted);
+      end if;
       Publish_Schema (Bound.Request);
       Publish_Schema (Bound.Fetch);
       Publish_Schema (Bound.Reply);
+      Publish_Schema (Bound.Answer);
+      Publish_Schema (Bound.Explanation);
       if not Accepted then
          return;
       end if;

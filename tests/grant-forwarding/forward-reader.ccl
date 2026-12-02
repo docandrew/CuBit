@@ -1,0 +1,8 @@
+# The reader of tests/grant-forwarding: its way to its launcher (the relay),
+# which passes pages on to it. Nothing else.
+(Executable_Manifest
+  identity => "com.cubit.forward-reader"
+  version => "0.1.0"
+  requests => [(service "launcher" "launcher") (Request.Offerable_Self "self-offer")
+    (service "logstore" "logstore")]
+  optional => ["logstore"])

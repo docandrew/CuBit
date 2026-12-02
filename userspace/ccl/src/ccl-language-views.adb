@@ -575,12 +575,31 @@ package body CCL.Language.Views with SPARK_Mode => On is
                            declare
                               Mark : constant Positive := Cursor;
                            begin
-                              while Cursor <= Input.Length and then Input.Data (Cursor) not in ',' | ')'
+                              if Cursor <= Input.Length and then Input.Data (Cursor) = '"' then
+                                 --  A string, escapes and all, to its closing quote.
+                                 Cursor := Cursor + 1;
+                                 while Cursor <= Input.Length and then Input.Data (Cursor) /= '"' loop
+                                    if Input.Data (Cursor) = '\' then
+                                       Cursor := Cursor + 1;
+                                       exit when Cursor > Input.Length;
+                                    end if;
+                                    Cursor := Cursor + 1;
+                                 end loop;
+                                 if Cursor > Input.Length then
+                                    Failed := True;
+                                 else
+                                    Cursor := Cursor + 1;
+                                 end if;
+                              end if;
+                              while not Failed and then Cursor <= Input.Length
+                                and then Input.Data (Cursor) not in ',' | ')'
                                 and then not White (Input.Data (Cursor))
                               loop
                                  Cursor := Cursor + 1;
                               end loop;
-                              if Cursor = Mark then
+                              if Failed then
+                                 null;
+                              elsif Cursor = Mark then
                                  Failed := True;
                               else
                                  Put (" " & Input.Data (Mark .. Cursor - 1), Mark);
@@ -782,7 +801,25 @@ package body CCL.Language.Views with SPARK_Mode => On is
             Emit_Type (D.Parts (D.Count).Payload, Level + 1);
             if Style = Lisp then Emit (")"); end if;
          end Emit_Type;
-         --  A field default as its constant is written: 3, true, Color.Red, [].
+         --  A string literal of Text: quoted, with \", \\, \n, \r and \t
+         --  escaped.
+         procedure Emit_Quoted (Text : String) is
+         begin
+            Emit ("""");
+            for C of Text loop
+               case C is
+                  when '"' => Emit ("\""");
+                  when '\' => Emit ("\\");
+                  when ASCII.LF => Emit ("\n");
+                  when ASCII.CR => Emit ("\r");
+                  when ASCII.HT => Emit ("\t");
+                  when others => Emit (String'(1 => C));
+               end case;
+            end loop;
+            Emit ("""");
+         end Emit_Quoted;
+         --  A field default as its constant is written: 3, true, Color.Red,
+         --  [], "text".
          procedure Emit_Default (Payload : Static_Type; Default : CCL.Types.Field_Default) is
          begin
             case Default.Kind is
@@ -804,6 +841,8 @@ package body CCL.Language.Views with SPARK_Mode => On is
                      end if;
                   end;
                when CCL.Types.Empty_List_Default => Emit ("[]");
+               when CCL.Types.String_Default =>
+                  Emit_Quoted (CCL.Types.Default_Text (Analysis.Tree.Types, Default));
             end case;
          end Emit_Default;
 
@@ -1097,18 +1136,7 @@ package body CCL.Language.Views with SPARK_Mode => On is
                end;
             when Boolean_Literal => Emit ((if N.Boolean_Value then "true" else "false"));
             when String_Literal =>
-               Emit ("""");
-               for I in N.Text_First .. N.Text_Last loop
-                  case Analysis.Tree.Text_Data (I) is
-                     when '"' => Emit ("\""");
-                     when '\' => Emit ("\\");
-                     when ASCII.LF => Emit ("\n");
-                     when ASCII.CR => Emit ("\r");
-                     when ASCII.HT => Emit ("\t");
-                     when others => Emit (String'(1 => Analysis.Tree.Text_Data (I)));
-                  end case;
-               end loop;
-               Emit ("""");
+               Emit_Quoted (Analysis.Tree.Text_Data (N.Text_First .. N.Text_Last));
             when Name_Reference | Variant_Literal => Identifier (N.Identifier);
             when Let_Form =>
                Emit ((if Style = Lisp then "(let ((" else "LET "));

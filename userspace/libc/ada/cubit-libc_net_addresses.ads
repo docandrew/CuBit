@@ -36,6 +36,10 @@ package CuBit.Libc_Net_Addresses with Pure, SPARK_Mode is
      ([0 .. 9 => 0, 10 | 11 => 16#FF#,
        12 => IPv4 (1), 13 => IPv4 (2), 14 => IPv4 (3), 15 => IPv4 (4)]);
 
+   --  A lies in ::ffff:0:0/96: an IPv4 address.
+   function Is_IPv4 (A : Address) return Boolean is
+     ((for all I in 0 .. 9 => A (I) = 0) and then
+      A (10) = 16#FF# and then A (11) = 16#FF#);
    function IPv4_Of (A : Address) return Octets is
      ([A (12), A (13), A (14), A (15)]);
 

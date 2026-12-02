@@ -79,6 +79,9 @@ package CuBit.Submission_Queues with Pure, SPARK_Mode is
              C.Answers = C'Old.Answers and then
              Ring (Submissions.Slot_Of (C'Old.Requests.Produced)) =
                (Tag => Tag, Item => Item) and then
+             (for all S in Submissions.Slot =>
+                (if S /= Submissions.Slot_Of (C'Old.Requests.Produced)
+                 then Ring (S) = Ring'Old (S))) and then
              C.Requests.Produced = C'Old.Requests.Produced + 1;
 
    --  Take the answer at the head of the completion ring. An answer the
@@ -146,6 +149,9 @@ package CuBit.Submission_Queues with Pure, SPARK_Mode is
              S.Requests = S'Old.Requests and then
              Ring (Completions.Slot_Of (S'Old.Answers.Produced)) =
                (Tag => Tag, Answer => Answer) and then
+             (for all Slot_Idx in Completions.Slot =>
+                (if Slot_Idx /= Completions.Slot_Of (S'Old.Answers.Produced)
+                 then Ring (Slot_Idx) = Ring'Old (Slot_Idx))) and then
              S.Answers.Produced = S'Old.Answers.Produced + 1;
 
    --  Take the client's consumed index for the completion ring. Accepting
@@ -158,5 +164,20 @@ package CuBit.Submission_Queues with Pure, SPARK_Mode is
              S.Requests = S'Old.Requests and then
              Completions.Space (S.Answers) >=
                Completions.Space (S'Old.Answers);
+
+   --  End-to-end round-trip functional-correctness theorem across 32-bit
+   --  index wrap-around: Submit (Tag, Item) -> Accept_Produced -> Take ->
+   --  Complete (Tag, Reply) -> Accept_Produced -> Reap delivers the exact
+   --  (Tag, Item) to the server and exact (Tag, Reply) back to the client.
+   procedure Lemma_Round_Trip_Preserves_Token_And_Payload
+     (Sub_Origin  : Submissions.Index;
+      Comp_Origin : Completions.Index;
+      Sub_Ring_In : Submissions.Ring;
+      Comp_Ring_In : Completions.Ring;
+      Tag         : Token;
+      Item        : Request;
+      Reply       : Result)
+   with
+     Ghost, Global => null;
 
 end CuBit.Submission_Queues;

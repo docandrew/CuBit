@@ -4,7 +4,7 @@ package body UDP_Channels with SPARK_Mode is
 
    procedure Open
      (Item : in out Table; Index : Channel_Index;
-      Address : Unsigned_32; Port : Unsigned_16; Start : Unsigned_16;
+      Remote : Address; Port : Unsigned_16; Start : Unsigned_16;
       Success : out Boolean)
    is
       --  Any Start maps into the ephemeral range, spread evenly.
@@ -12,7 +12,10 @@ package body UDP_Channels with SPARK_Mode is
         First_Ephemeral + Start mod Unsigned_16 (Ephemeral_Count);
    begin
       Success := False;
-      if Item.Channels (Index).Active or else Address = 0 or else Port = 0 then
+      --  Neither :: nor 0.0.0.0 names a peer.
+      if Item.Channels (Index).Active or else Remote = CuBit.Net_Address.Unspecified
+        or else Remote = CuBit.Net_Address.Mapped (0) or else Port = 0
+      then
          return;
       end if;
       for Attempt in 1 .. Ephemeral_Count loop
@@ -21,7 +24,7 @@ package body UDP_Channels with SPARK_Mode is
          if not Port_In_Use (Item, Candidate) then
             Item.Channels (Index) :=
               (Active => True, Local_Port => Candidate,
-               Remote_Address => Address, Remote_Port => Port);
+               Remote_Address => Remote, Remote_Port => Port);
             Success := True;
             return;
          end if;
@@ -32,7 +35,7 @@ package body UDP_Channels with SPARK_Mode is
 
    procedure Deliver
      (Item : Table; Destination_Port : Unsigned_16;
-      Source_Address : Unsigned_32; Source_Port : Unsigned_16;
+      Source_Address : Address; Source_Port : Unsigned_16;
       Payload_Bytes : Natural; Index : out Channel_Index; Result : out Delivery)
    is
    begin

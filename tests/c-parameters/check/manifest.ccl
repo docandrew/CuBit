@@ -1,0 +1,12 @@
+# The C typed-parameters launcher (tests/c-parameters/check): starts
+# param-check.app with a raw argv and a Param_Check value, then without a
+# value (refused: it declares parameters); param-defaults.app without a
+# value (its type's defaults), and param-partial.app without one (refused:
+# a field has no default).
+(Executable_Manifest
+  identity => "com.cubit.param-check-launcher"
+  version => "0.1.0"
+  requests => [(service "process-manager" "process-manager") (service "launch" "launch")
+    (service "logstore" "logstore")]
+  optional => ["logstore"]
+  may_launch => [(Launch "param-check.app") (Launch "param-defaults.app") (Launch "param-partial.app")])

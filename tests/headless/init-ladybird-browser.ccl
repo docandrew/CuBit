@@ -1,0 +1,22 @@
+# The Ladybird window on CuBit (WEB-006 phase c2, tests/headless/run.sh
+# --test ladybird-browser): display-latency's session (Desktop on
+# virtio-vga, key presses at swept refresh phases) with the browser window
+# instead of the Calculator. The window gets its Ladybird_Parameters here:
+# ICU's data and the root certificates in its installation
+# (@system/ladybird, read-only; cubit-ladybird: scripts/stage-frontend.sh)
+# and its profile (@system/ladybird-profile, read-write, empty at first),
+# the two places it delegates to the Hub. CuBit place names: the port's
+# shims give Ladybird their Unix spelling.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "display.svc")
+  (start "desktop.svc")
+  (start "ladybird-browser.app" (network approve-declared)
+    (arguments (Browser_Parameters icu_data => "@system/ladybird/data/icudt78l.dat"
+                                    certificate => "@system/ladybird/certs/cacert-2026-11-05.pem"
+                                    install_root => "@system/ladybird"
+                                    profile => "@system/ladybird-profile"
+                                    time_zone => ""
+                                    start_url => "file:///ladybird-profile/start.html")))
+)

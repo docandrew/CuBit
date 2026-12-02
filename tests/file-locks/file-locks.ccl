@@ -1,0 +1,9 @@
+# tests/file-locks: POSIX record locks (fcntl F_GETLK, F_SETLK, F_SETLKW)
+# in one process, as SQLite takes them. Its one scope, where it makes the
+# file it locks.
+(Executable_Manifest
+  identity => "com.cubit.file-locks"
+  version => "0.1.0"
+  requests => [(service "filesystem" "filesystem") (service "logstore" "logstore")]
+  optional => ["logstore"]
+  scopes => [(filesystem [File_Right.Read File_Right.Write File_Right.Create] "@nvme:0/file-locks")])

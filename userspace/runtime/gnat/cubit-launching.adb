@@ -27,7 +27,7 @@ package body CuBit.Launching is
    Page_Bytes : constant := 4096;
    Request_Bytes : constant :=
      LA.Maximum_Name_Bytes + LA.Maximum_Block_Bytes + LG.Maximum_Bytes +
-     CuBit.Outlet_Rings.Maximum_Bytes;
+     CuBit.Outlet_Rings.Maximum_Bytes + Maximum_Parameter_Bytes;
    Request_Pages : constant := (Request_Bytes + Page_Bytes - 1) / Page_Bytes;
 
    type Request_Area is array (1 .. Request_Pages * Page_Bytes) of Unsigned_8;
@@ -68,7 +68,8 @@ package body CuBit.Launching is
       Started   : out Child;
       Result    : out Launch_Result;
       Failure   : out CuBit.Launch_Arguments.Launch_Failure;
-      Rings     : CuBit.Outlet_Rings.Table := (others => <>))
+      Rings     : CuBit.Outlet_Rings.Table := (others => <>);
+      Parameters : String := "")
    is
       Service : CuBit.Handles.Endpoint renames Through.Service;
       Wire_Rings : CuBit.Outlet_Rings.Table := Rings;
@@ -123,12 +124,16 @@ package body CuBit.Launching is
          Next := Next + 1;
          Request (Next) := B;
       end loop;
+      for C of Parameters loop
+         Next := Next + 1;
+         Request (Next) := Character'Pos (C);
+      end loop;
       Msg.tag := (label => LA.Launch_Operation, length => LA.Launch_Request_Words,
                   protocol => 0, ipc => <>, reserved => 0);
       Msg.words :=
         [1,
          Unsigned_64 (Program'Length), Unsigned_64 (Arguments'Length),
-         LG.Request_Word (Grants'Length, Ring_Bytes)];
+         LG.Request_Word (Grants'Length, Ring_Bytes, Parameters'Length)];
       declare
          Call_Res : constant HIPC.Call_Result := HIPC.Call_With
            ((if Launch_Badge.Present
@@ -381,6 +386,7 @@ package body CuBit.Launching is
       package KA renames CuBit.Kernel_ABI;
       package KC renames CuBit.Kernel_Calls;
       Idle_Pause_Microseconds : constant := 1_000;
+      Wait_Slice_Milliseconds : constant := 20;
       Has_Ended : Boolean;
       Ignore : Unsigned_64;
    begin
@@ -388,9 +394,12 @@ package body CuBit.Launching is
          Poll_Exit (Started, Has_Ended, Ended);
          exit when Has_Ended;
          --  Woken by any traffic, not only events: pause briefly rather
-         --  than spin on someone else's.
+         --  than spin on someone else's. Bound the wait (Endpoint_Activity
+         --  takes an absolute monotonic millisecond deadline) so callers
+         --  without a procmgr notice waker still poll Take_Exit_Notice.
          Ignore := KC.Call
-           (KA.Wait_One, Notification_ABI.Endpoint_Activity, 0, 0, Notification_ABI.Forever);
+           (KA.Wait_One, Notification_ABI.Endpoint_Activity, 0, 0,
+            CuBit.Published_Clock.Milliseconds + Wait_Slice_Milliseconds);
          Ignore := KC.Call
            (KA.Wait_One, Notification_ABI.Timer, 0, 0,
             CuBit.Published_Clock.Microseconds_Now + Idle_Pause_Microseconds);

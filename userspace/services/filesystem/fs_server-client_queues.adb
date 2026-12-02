@@ -17,10 +17,13 @@ with Fs_Server.Delegations; use Fs_Server.Delegations;
 with Fs_Server.Access_Control; use Fs_Server.Access_Control;
 
 with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 package body Fs_Server.Client_Queues is
 
    use ASCII;
    use type FQueues.Submissions.Index;
+   use type Memory_Object_ABI.Outcome;
 
    --  Arenas a client lent before its queue pair: taken in when it opens.
    type Pending_Arenas is record
@@ -52,6 +55,65 @@ package body Fs_Server.Client_Queues is
    CONNECTORS_PER_QUEUE : constant := 8;   --  more than FQ's connectors
    function channelNumber (index : Client_Queue_Index; connector : Unsigned_16) return Unsigned_64 is
      (Unsigned_64 (index) * CONNECTORS_PER_QUEUE + Unsigned_64 (connector));
+
+   --  Exact page count of a valid dirty-arena memory object (1 control page
+   --  plus Dirty_Arena_Pages). Verified before MO.Adopt so a client cannot
+   --  charge an arbitrarily large object to filesystem.svc's memory account.
+   Expected_Dirty_Pages : constant Unsigned_64 := Unsigned_64 (1 + FQ.Dirty_Arena_Pages);
+
+   function Dirty_Arena_Exact_And_Live (Link : CuBit.Channels.Channel) return Boolean is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      Desc  : MO.Description;
+      Pages : Unsigned_64;
+   begin
+      if not Link.Active or else not MO.Valid (Link.Peer_Mem) then
+         return False;
+      end if;
+      if MO.Describe (Link.Peer_Mem, MA.Handle_View, Desc) /= MA.Done then
+         return False;
+      end if;
+      Pages := Desc.Value and (2 ** MA.Half_Bits - 1);
+      return Pages = Expected_Dirty_Pages
+        and then (Desc.Flags and MA.Describe_Current) /= 0
+        and then (Desc.Flags and MA.Describe_Creator_Live) /= 0;
+   end Dirty_Arena_Exact_And_Live;
+
+   --  Sweep pending arenas whose opener has already exited or revoked its
+   --  channel, and release any active queue whose client revoked its adopted
+   --  dirty arena or closed its queue/transfer channel.
+   procedure Reap_Dead_Channels is
+   begin
+      for P of pendingArenas loop
+         if P.owner /= No_Process
+           and then ((P.transferLink.Active and then CuBit.Channels.Peer_Gone (P.transferLink))
+                     or else (P.dirtyLink.Active and then CuBit.Channels.Peer_Gone (P.dirtyLink)))
+         then
+            CuBit.Channels.Close (P.transferLink);
+            CuBit.Channels.Close (P.dirtyLink);
+            P := (others => <>);
+         end if;
+      end loop;
+      for Q in clientQueues'Range loop
+         if clientQueues (Q).owner /= No_Process then
+            if CuBit.Channels.Peer_Gone (clientQueues (Q).queueLink)
+              or else CuBit.Channels.Peer_Gone (clientQueues (Q).transferLink)
+            then
+               --  Recall and harvest from the adopted dirtyLink before closing.
+               releaseClientQueue (clientQueues (Q).owner);
+            elsif clientQueues (Q).dirtyLink.Active
+              and then CuBit.Channels.Peer_Gone (clientQueues (Q).dirtyLink)
+            then
+               --  Live client revoked its dirty arena: drop its write
+               --  delegations and close dirtyLink so the adoption charge is
+               --  refunded immediately.
+               recallOwner (Q);
+               CuBit.Channels.Close (clientQueues (Q).dirtyLink);
+               clientQueues (Q).dirty := System.Null_Address;
+            end if;
+         end if;
+      end loop;
+   end Reap_Dead_Channels;
 
    procedure handleChannelOpen (sender : Process_ID; msg : Message) is
       use type CuBit.Channel_Contracts.Contract;
@@ -109,6 +171,17 @@ package body Fs_Server.Client_Queues is
       if pending = No_Client_Queue then
          pending := free;
       end if;
+      if valid and then pending = No_Client_Queue then
+         Reap_Dead_Channels;
+         for q in pendingArenas'Range loop
+            if pendingArenas (q).owner = No_Process
+              and then clientQueues (q).owner = No_Process
+            then
+               pending := q;
+               exit;
+            end if;
+         end loop;
+      end if;
       if not valid or else pending = No_Client_Queue then
          refuse ((if valid then CuBit.Channel_Protocol.No_Room
                   else CuBit.Channel_Protocol.Unsupported));
@@ -136,7 +209,15 @@ package body Fs_Server.Client_Queues is
             CuBit.Channels.Accept_Open
               (sender, msg, channelNumber (pending, connector), p.dirtyLink, answer);
             if p.dirtyLink.Active then
-               p.owner := sender;
+               --  Verify exact size and liveness now; defer MO.Adopt until
+               --  Queue_Connector opens so a client that never completes
+               --  opening a queue holds no adoption charge.
+               if Dirty_Arena_Exact_And_Live (p.dirtyLink) then
+                  p.owner := sender;
+               else
+                  CuBit.Channels.Close (p.dirtyLink);
+                  answer := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Bad_Grant);
+               end if;
             end if;
             ignore := CuBit.Channels.Reply_Open (sender, answer);
          elsif connector = FQ.Queue_Connector and then offered = FQ.QUEUE_CONTRACT
@@ -159,8 +240,18 @@ package body Fs_Server.Client_Queues is
                   c.server := (others => <>);
                   c.wake := Queue_Wakes.Idle;
                   if p.dirtyLink.Active then
-                     c.dirtyLink := p.dirtyLink;
-                     c.dirty := CuBit.Channels.Buffer_Address (c.dirtyLink, 0);
+                     --  Adopt the exact-sized dirty arena once the queue pair
+                     --  is live so buffered write-delegation pages survive
+                     --  creator exit until handleReleaseOwner harvests them.
+                     if Dirty_Arena_Exact_And_Live (p.dirtyLink)
+                       and then CuBit.Handles.Memory_Objects.Adopt (p.dirtyLink.Peer_Mem) =
+                         Memory_Object_ABI.Done
+                     then
+                        c.dirtyLink := p.dirtyLink;
+                        c.dirty := CuBit.Channels.Buffer_Address (c.dirtyLink, 0);
+                     else
+                        CuBit.Channels.Close (p.dirtyLink);
+                     end if;
                   end if;
                   p := (others => <>);
                   publishNamespace (pending);
@@ -379,29 +470,16 @@ package body Fs_Server.Client_Queues is
                metadata : constant Boolean := (r.Options and FQ.Directory_Metadata) /= 0;
                filled : Natural := 0;
                label : Unsigned_32 := REPLY_OK;
-               pageLabel : Unsigned_32;
-               listed : Natural;
-               ended : Boolean;
             begin
                if handle < 0 then
                   label := REPLY_WRONG_OBJECT_TYPE;
                elsif pages = 0 or else (r.Options and not FQ.Directory_Metadata) /= 0 then
                   label := REPLY_ERR;
                else
-                  for p in 0 .. pages - 1 loop
-                     readDirectoryInto
-                       (handle, clientQueues (q).arena + Storage_Offset (r.Arena_Offset)
-                          + Storage_Offset (p * DIRECTORY_PAGE_BYTES),
-                        metadata, pageLabel, listed, ended);
-                     if pageLabel /= REPLY_OK then
-                        if filled = 0 then
-                           label := pageLabel;
-                        end if;
-                        exit;
-                     end if;
-                     filled := filled + 1;
-                     exit when ended;   --  that page ended the directory
-                  end loop;
+                  Read_Directory_Batch_Into
+                    (handle,
+                     clientQueues (q).arena + Storage_Offset (r.Arena_Offset),
+                     pages, metadata, label, filled);
                end if;
                sendReply (owner, label, Unsigned_64 (filled));
             end;

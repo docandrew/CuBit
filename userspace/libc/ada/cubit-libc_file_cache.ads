@@ -92,6 +92,28 @@ package CuBit.Libc_File_Cache with Pure, SPARK_Mode is
                    and then C.Pages (Found - 1).Page = Page
                    and then Is_Current (C, Found - 1));
 
+   --  Like Find, checking slot Hint (when /= No_Link) first so sequential
+   --  reads over adjacently allocated pages skip the hash table.
+   procedure Find_Hint
+     (C     : in out Cache;
+      File  : File_Slot;
+      Page  : Unsigned_64;
+      Hint  : Page_Link;
+      Found : out Page_Link)
+   with Post => (if Found /= No_Link then
+                   C.Pages (Found - 1).File = File + 1
+                   and then C.Pages (Found - 1).Page = Page
+                   and then Is_Current (C, Found - 1));
+
+   --  Fast path for File_For when the file is already cached or a free entry
+   --  remains (no eviction scan, so callers avoid building In_Use on hits).
+   --  Found is False only when the table is full and the inode is absent.
+   procedure Lookup_File
+     (C : in out Cache; Inode, Version : Unsigned_64;
+      File : out File_Slot; Found : out Boolean)
+   with Post => (if Found then C.Files (File).Inode = Inode
+                   and then C.Files (File).Version = Version);
+
    --  The cached file for Inode at Version (pages of another version go
    --  stale). A new one takes a free entry, or one In_Use leaves free;
    --  Found is False only if every entry is in use.

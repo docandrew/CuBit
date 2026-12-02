@@ -10,7 +10,6 @@ light from the upper left, and a dark outline that holds at 24 pixels.
 - `svg/`: those SVGs. `png/<name>-{16,24,32,48,64}.png`: exports from them.
 - The Apps button shows the CuBit logo (`cubit`): a purple cube with one
   teal face.
-- Penny keeps her own artwork (`assets/penny`).
 
 Regenerate the exports and then the desktop atlas
 (`userspace/services/desktop/desktop_icons.ads`) from the repository root:

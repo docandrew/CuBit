@@ -9,8 +9,8 @@
 # Run inside `nix develop` from the repository root.
 set -u
 cd "$(dirname "$0")/../.."
-# cubitshell.app (Penny) joins the disk only once Servo is built.
-OPTIONAL_ON_DISK="cubitshell.app"
+# ladybird-browser.app joins the disk when LADYBIRD_STAGE is supplied.
+OPTIONAL_ON_DISK="ladybird-browser.app"
 # Granted but launched from elsewhere, not from the Apps menu.
 LAUNCH_ONLY="boot-logs.app"
 menu=$(grep -oE 'Launch_Action\.Program "[^"]+"' system.ccl | cut -d'"' -f2 | sort -u)

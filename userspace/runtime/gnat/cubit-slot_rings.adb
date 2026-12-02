@@ -54,6 +54,19 @@ package body CuBit.Slot_Rings with SPARK_Mode is
       Lemma_Distinct (K, P.Produced);
    end Lemma_Free_Slot;
 
+   procedure Lemma_Push_Preserves_In_Flight
+     (P_Before : Producer;
+      R_Before : Ring;
+      R_After  : Ring;
+      E        : Element;
+      K        : Index)
+   is
+      pragma Unreferenced (R_Before, R_After, E);
+   begin
+      Lemma_Free_Slot (P_Before, K);
+      pragma Assert (Slot_Of (K) /= Slot_Of (P_Before.Produced));
+   end Lemma_Push_Preserves_In_Flight;
+
    procedure Accept_Produced
      (C : in out Consumer; Value : Index; OK : out Boolean) is
       Ahead : constant Count := Distance (C.Consumed, Value);
@@ -75,5 +88,21 @@ package body CuBit.Slot_Rings with SPARK_Mode is
       E := R (Head_Slot (C));
       Release (C);
    end Take;
+
+   procedure Lemma_Push_Take_FIFO (Origin : Index; R_In : Ring; E : Element) is
+      P   : Producer := New_Producer (Origin);
+      C   : Consumer := New_Consumer (Origin);
+      R   : Ring := R_In;
+      Got : Element;
+      OK  : Boolean;
+   begin
+      Push (P, R, E);
+      Accept_Produced (C, P.Produced, OK);
+      pragma Assert (OK);
+      pragma Assert (C.Available = 1);
+      Take (C, R, Got);
+      pragma Assert (Got = E);
+      pragma Assert (C.Consumed = P.Produced);
+   end Lemma_Push_Take_FIFO;
 
 end CuBit.Slot_Rings;

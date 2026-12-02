@@ -89,20 +89,69 @@ package body Source_Identities is
          Data : Known_Array (1 .. Item.Capacity) with Import, Address => Address_Of (Item.Block);
       begin
          Item.Used := Item.Used + 1;
-         Data (Item.Used) := (Listed => (Kind => LS.Started, Who => Who, Seen_Ms => Now_Ms),
-                              Exited_Ms => 0);
+         Data (Item.Used) := (Listed => (Kind => LS.Started, Who => Who, Seen_Ms => Now_Ms, Ended => <>),
+                              others => <>);
       end;
    end Started;
 
-   procedure Exited (Item : in out Table; Source : Unsigned_64; Now_Ms : Unsigned_64) is
+   procedure Exited
+     (Item : in out Table; Source : Unsigned_64; Now_Ms : Unsigned_64;
+      Ended : LS.Ending := (others => <>))
+   is
       Position : constant Natural := Find (Item, Source);
       Data : Known_Array (1 .. Item.Capacity) with Import, Address => Address_Of (Item.Block);
    begin
       if Position /= 0 and then Data (Position).Listed.Kind = LS.Started then
          Data (Position).Listed.Kind := LS.Exited;
+         Data (Position).Listed.Ended := Ended;
          Data (Position).Exited_Ms := Now_Ms;
+         if LS.Abnormal (Ended) then
+            Data (Position).Report_Waiting := True;
+            Data (Position).Report_Due_Ms :=
+              (if Now_Ms > Unsigned_64'Last - Last_Words_Settle_Ms then Unsigned_64'Last
+               else Now_Ms + Last_Words_Settle_Ms);
+         end if;
       end if;
    end Exited;
+
+   function Next_Report_Ms (Item : Table) return Unsigned_64 is
+      Data : constant Known_Array (1 .. Item.Capacity)
+        with Import, Address => Address_Of (Item.Block);
+      Next : Unsigned_64 := Unsigned_64'Last;
+   begin
+      if Item.Block = No_Block then
+         return Next;
+      end if;
+      for I in 1 .. Item.Used loop
+         if Data (I).Report_Waiting then
+            Next := Unsigned_64'Min (Next, Data (I).Report_Due_Ms);
+         end if;
+      end loop;
+      return Next;
+   end Next_Report_Ms;
+
+   procedure Take_Report
+     (Item : in out Table; Now_Ms : Unsigned_64;
+      Source : out Unsigned_64; Ended : out LS.Ending; Found : out Boolean)
+   is
+      Data : Known_Array (1 .. Item.Capacity) with Import, Address => Address_Of (Item.Block);
+   begin
+      Source := LS.No_Source;
+      Ended := (others => <>);
+      Found := False;
+      if Item.Block = No_Block then
+         return;
+      end if;
+      for I in 1 .. Item.Used loop
+         if Data (I).Report_Waiting and then Data (I).Report_Due_Ms <= Now_Ms then
+            Data (I).Report_Waiting := False;
+            Source := Data (I).Listed.Who.Source;
+            Ended := Data (I).Listed.Ended;
+            Found := True;
+            return;
+         end if;
+      end loop;
+   end Take_Report;
 
    procedure Prune (Item : in out Table; Store : Log_Fanout.Broker; Now_Ms : Unsigned_64) is
       Position : Positive := 1;
@@ -111,6 +160,7 @@ package body Source_Identities is
    begin
       while Position <= Item.Used loop
          if Data (Position).Listed.Kind = LS.Exited
+           and then not Data (Position).Report_Waiting
            and then Now_Ms >= Data (Position).Exited_Ms
            and then Now_Ms - Data (Position).Exited_Ms >= Exit_Grace_Ms
            and then not Log_Fanout.Holds_History (Store, Data (Position).Listed.Who.Source)

@@ -482,7 +482,8 @@ package body Ext2.Lookup is
          end if;
       end locateDirectoryBlock;
    begin
-      entries := [others => (others => <>)];
+      --  Only entries (0 .. entryCount - 1) are read by callers; skip
+      --  zeroing the entire Listed_Records buffer (~15 KiB per page).
       entryCount := 0;
       nextCursor := cursor;
       status := Directory_Malformed;
@@ -599,5 +600,176 @@ package body Ext2.Lookup is
       nextCursor := scanCursor;
       status := Directory_End;
    end readDirectoryPage;
+
+   procedure Read_Directory_Batch
+     (Fs              : Filesystem;
+      Dir_Ino         : Inode;
+      Object_Prefix   : Unsigned_64;
+      Resume_Prefix   : Unsigned_64;
+      Namespace_Stamp : Unsigned_64;
+      Cursor          : in out Unsigned_64;
+      Target          : System.Address;
+      Max_Pages       : Positive;
+      Filled          : out Natural;
+      Ended           : out Boolean;
+      Used_Fast       : out Boolean;
+      Status          : out Directory_Read_Status)
+   is
+      package DP renames CuBit.Directory_Pages;
+      Size : constant Unsigned_64 := fileSize (Dir_Ino);
+      Blk_Size : constant Unsigned_64 := Unsigned_64 (Fs.blkSize);
+      Block_Bytes : constant Natural := Natural (Fs.blkSize);
+      Page : DP.Page;
+      Writer : DP.Writer;
+      Name : DP.Name_Bytes;
+      Scan_Cursor : Unsigned_64;
+      Block_Index : Natural;
+      Block_Offset : Natural;
+      Slot : Buffer_Slot := 0;
+      Loaded_Block : Integer := -1;
+      Cached : Boolean := False;
+      Read_Stat : Read_Status;
+
+      procedure Emit_Page (Is_End : Boolean; Resume_Pos : Unsigned_64) is
+         Shared : DP.Page
+           with Import,
+                Address => Target + Storage_Offset (Filled * DP.Page_Bytes);
+      begin
+         DP.Finish
+           (Page, Writer, Is_End,
+            Resume_Prefix or (Resume_Pos and 16#FFFF_FFFF#),
+            Namespace_Stamp);
+         Shared := Page;
+         Filled := Filled + 1;
+         Cursor := Resume_Pos;
+      end Emit_Page;
+   begin
+      Filled    := 0;
+      Ended     := False;
+      Used_Fast := False;
+      Status    := Directory_Malformed;
+
+      if inodeType (Dir_Ino) /= INODE_DIRECTORY
+        or else not cacheable (Fs)
+        or else Dir_Ino.sizeHi_DirACL /= 0
+        or else Size > Unsigned_64 (NUM_DIRECT_BLOCKS) * Blk_Size
+        or else Size mod Blk_Size /= 0
+        or else Cursor > Size
+      then
+         return;
+      end if;
+
+      Scan_Cursor := Cursor - Cursor mod Blk_Size;
+      DP.Start (Page, Writer);
+
+      while Scan_Cursor < Size loop
+         Block_Index  := Natural (Scan_Cursor / Blk_Size);
+         Block_Offset := Natural (Scan_Cursor mod Blk_Size);
+
+         if Loaded_Block /= Block_Index then
+            declare
+               Phys_Block : constant Unsigned_32 := Dir_Ino.directBlocks (Block_Index);
+            begin
+               if Phys_Block = 0 or else Phys_Block >= Fs.sb.blockCount then
+                  if Filled > 0 then
+                     Used_Fast := True;
+                     Status    := Directory_Page_Complete;
+                  end if;
+                  return;
+               end if;
+               cachedBlock (Fs, Phys_Block, Slot, Cached, Read_Stat);
+               if Read_Stat /= Read_Complete then
+                  if Filled > 0 then
+                     Used_Fast := True;
+                     Status    := Directory_Page_Complete;
+                  else
+                     Used_Fast := True;
+                     Status    := (if Read_Stat = Read_Out_Of_Range then Directory_Out_Of_Range
+                                   else Directory_Device_Error);
+                  end if;
+                  return;
+               elsif not Cached then
+                  if Filled > 0 then
+                     Used_Fast := True;
+                     Status    := Directory_Page_Complete;
+                  end if;
+                  return;
+               end if;
+               Loaded_Block := Block_Index;
+            end;
+         end if;
+
+         declare
+            Data : Cached_Block renames Cache_Blocks (Slot).all;
+            Remaining : constant Natural := Block_Bytes - Block_Offset;
+            Item : Record_Header;
+            Name_Len : Natural;
+            Dent_Inode : Unsigned_32;
+            Is_Dot : Boolean;
+            Kind : Unsigned_8;
+            Facts : DP.Facts;
+         begin
+            if Remaining < Record_Header_Bytes then
+               if Filled > 0 then
+                  Used_Fast := True;
+                  Status    := Directory_Page_Complete;
+               end if;
+               return;
+            end if;
+            Item := Header (Data, Block_Offset);
+            if not Fits (Item, Remaining)
+              or else Unsigned_32 (Item.Inode) > Fs.sb.inodeCount
+            then
+               if Filled > 0 then
+                  Used_Fast := True;
+                  Status    := Directory_Page_Complete;
+               end if;
+               return;
+            end if;
+            Dent_Inode := Unsigned_32 (Item.Inode);
+            Name_Len   := Item.Length;
+            if Dent_Inode /= 0 and then Name_Len > 0 then
+               Is_Dot :=
+                 (Name_Len = 1
+                  and then Data (Block_Offset + Record_Header_Bytes) = Character'Pos ('.'))
+                 or else
+                 (Name_Len = 2
+                  and then Data (Block_Offset + Record_Header_Bytes) = Character'Pos ('.')
+                  and then Data (Block_Offset + Record_Header_Bytes + 1) = Character'Pos ('.'));
+               if not Is_Dot and then Scan_Cursor >= Cursor then
+                  if not DP.Fits (Writer, Name_Len) then
+                     Emit_Page (Is_End => False, Resume_Pos => Scan_Cursor);
+                     if Filled = Max_Pages then
+                        Used_Fast := True;
+                        Status    := Directory_Page_Complete;
+                        return;
+                     end if;
+                     DP.Start (Page, Writer);
+                  end if;
+                  Kind :=
+                    (case Item.File_Type is
+                        when FILETYPE_REGULAR   => DP.Kind_File,
+                        when FILETYPE_DIRECTORY => DP.Kind_Directory,
+                        when FILETYPE_SYMLINK   => DP.Kind_Symlink,
+                        when others             => DP.Kind_Unknown);
+                  Facts :=
+                    (Kind => Kind, Valid => DP.Valid_Object,
+                     Object => Object_Prefix or Unsigned_64 (Dent_Inode),
+                     others => <>);
+                  for K in 1 .. Name_Len loop
+                     Name (K) := Data (Block_Offset + Record_Header_Bytes + K - 1);
+                  end loop;
+                  DP.Append (Page, Writer, Facts, Name, Name_Len);
+               end if;
+            end if;
+            Scan_Cursor := Scan_Cursor + Unsigned_64 (Item.Span);
+         end;
+      end loop;
+
+      Emit_Page (Is_End => True, Resume_Pos => Scan_Cursor);
+      Ended     := True;
+      Used_Fast := True;
+      Status    := Directory_End;
+   end Read_Directory_Batch;
 
 end Ext2.Lookup;

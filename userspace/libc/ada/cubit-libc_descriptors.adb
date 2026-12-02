@@ -3,6 +3,7 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Capability_ABI;
 with Endpoint_ABI;
 with Notification_ABI;
 with Ada.Unchecked_Conversion;
@@ -75,27 +76,53 @@ package body CuBit.Libc_Descriptors is
    function Change_Directory (Path : System.Address) return long
    with Import, Convention => C, External_Name => "__cubit_chdir";
 
-   function Tcp_New return System.Address
-   with Import, Convention => C, External_Name => "__cubit_tcp_new";
-   procedure Tcp_Close (Socket : System.Address)
-   with Import, Convention => C, External_Name => "__cubit_tcp_close";
-   function Tcp_Accept (Listener, Result, Address, Length : System.Address;
+   function Socket_New (Kind, Family : int) return System.Address
+   with Import, Convention => C, External_Name => "__cubit_socket_new";
+   procedure Socket_Close (Socket : System.Address)
+   with Import, Convention => C, External_Name => "__cubit_socket_close";
+   function Socket_Accept (Listener, Result, Address, Length : System.Address;
                         Nonblocking : int) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_accept";
-   function Tcp_Read (Socket, Buffer : System.Address; Count : size_t;
+   with Import, Convention => C, External_Name => "__cubit_socket_accept";
+   function Socket_Read (Socket, Buffer : System.Address; Count : size_t;
                       Nonblocking : int) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_read";
-   function Tcp_Write (Socket, Vectors : System.Address; Count : int;
+   with Import, Convention => C, External_Name => "__cubit_socket_read";
+   function Socket_Write (Socket, Vectors : System.Address; Count : int;
                        Nonblocking : int) return long
-   with Import, Convention => C, External_Name => "__cubit_tcp_write";
-   function Tcp_Poll (Socket : System.Address; Events : Integer_16) return Integer_16
-   with Import, Convention => C, External_Name => "__cubit_tcp_poll";
-   function Tcp_Mask (Socket : System.Address) return Unsigned_64
-   with Import, Convention => C, External_Name => "__cubit_tcp_mask";
+   with Import, Convention => C, External_Name => "__cubit_socket_write";
+   function Socket_Poll (Socket : System.Address; Events : Integer_16) return Integer_16
+   with Import, Convention => C, External_Name => "__cubit_socket_poll";
+   function Socket_Mask (Socket : System.Address) return Unsigned_64
+   with Import, Convention => C, External_Name => "__cubit_socket_mask";
    procedure Net_Wait (Sequence : int; Deadline : unsigned_long; Sockets : Unsigned_64)
    with Import, Convention => C, External_Name => "__cubit_net_wait";
    procedure Net_Interrupt
    with Import, Convention => C, External_Name => "__cubit_net_interrupt";
+
+   function Channel_Import_Poll (Ticket, Into : System.Address; Deadline : Unsigned_64) return int
+   with Import, Convention => C, External_Name => "cubit_channel_import_poll";
+   function Channel_Import (Ticket, Into : System.Address; Deadline : Unsigned_64) return int
+   with Import, Convention => C, External_Name => "cubit_channel_import";
+   function Channel_Send (Item, Data : System.Address; Length : size_t) return long
+   with Import, Convention => C, External_Name => "cubit_channel_send";
+   function Channel_Receive (Item, Data : System.Address; Maximum : size_t) return long
+   with Import, Convention => C, External_Name => "cubit_channel_receive";
+   function Channel_Readable (Item : System.Address) return long
+   with Import, Convention => C, External_Name => "cubit_channel_readable";
+   function Channel_Writable (Item : System.Address) return long
+   with Import, Convention => C, External_Name => "cubit_channel_writable";
+   function Channel_Wait
+     (Item : System.Address; Events : Interfaces.C.unsigned; Deadline : Unsigned_64) return int
+   with Import, Convention => C, External_Name => "cubit_channel_wait";
+   procedure Channel_Arm_Wait (Item : System.Address; Events : Interfaces.C.unsigned)
+   with Import, Convention => C, External_Name => "cubit_channel_arm_wait";
+   procedure Channel_Close (Item : System.Address)
+   with Import, Convention => C, External_Name => "cubit_channel_close";
+
+   Channel_Readable_Event : constant Interfaces.C.unsigned := 1;
+   Channel_Writable_Event : constant Interfaces.C.unsigned := 2;
+   Channel_Meet_Ms        : constant Unsigned_64 := 30_000;
+   Channel_Abandon_Ms     : constant Unsigned_64 := 2_000;
+   Channel_Slice_Ms       : constant unsigned_long := 200;
 
    procedure Stream_Create (Stream : Unsigned_16; Pages : Interfaces.C.unsigned;
                             Type_Tag : Unsigned_16)
@@ -152,7 +179,7 @@ package body CuBit.Libc_Descriptors is
    --  onto an outlet is then that connector's stream, any other is free
    --  (Settle). None: closed or free.
    type Kinds is (Unset, None, Stream_Out, Stream_In, File, Directory, Pipe_Read, Pipe_Write,
-                  Socket_Pair, Tcp);
+                  Socket_Pair, Net_Socket, Channel_Read);
 
    --  CuBit.Streams' entry types.
    Type_Raw_Bytes  : constant := CuBit.Stream_Rings.ELEMENT_RAW_BYTES;
@@ -210,7 +237,7 @@ package body CuBit.Libc_Descriptors is
       Name          : Unsigned_64 := 0;     --  Directory: its CuBit name
       Ring          : Unsigned_64 := 0;     --  the ring this end reads
       Peer          : Unsigned_64 := 0;     --  Pair: the ring it writes
-      Socket        : Unsigned_64 := 0;     --  Tcp
+      Socket        : Unsigned_64 := 0;     --  Net_Socket
    end record;
 
    --  Zero-filled (.bss): every entry starts Unset.
@@ -434,11 +461,31 @@ package body CuBit.Libc_Descriptors is
      renames CuBit.Libc_Imports.Unlock;
 
    --  A pipe or socket-pair ring, shared by its ends (calloc'd).
+   --  Once promoted by Bind_Pipe_Channel, writes go straight into
+   --  Direct_Channel's shared-memory ring with zero intermediate copies.
+   --  For a promoted Socket_Pair, Reverse_Ring holds a writer reference on
+   --  the reverse direction so closing the exported end does not prematurely
+   --  signal POLLHUP on the local peer until the remote channel ends.
    type Ring_Object is record
-      Lock : aliased CuBit.Libc_Imports.Lock_Word := 0;
-      R    : Ring;
+      Lock           : aliased CuBit.Libc_Imports.Lock_Word := 0;
+      Direct_Channel : System.Address := System.Null_Address;
+      Reverse_Ring   : Unsigned_64 := 0;
+      R              : Ring;
    end record;
    Ring_Object_Bytes : constant size_t := Ring_Object'Size / 8;
+
+   --  A direct channel-backed reader fd (Channel_Read, calloc'd).
+   type Ticket_Words is array (0 .. 2) of Unsigned_64 with Convention => C;
+   type Channel_Start_State is (Idle, Starting, Ready);
+   type Channel_Pipe_State is record
+      Lock        : aliased CuBit.Libc_Imports.Lock_Word := 0;
+      Channel     : System.Address := System.Null_Address;
+      Ticket      : Ticket_Words := [0, 0, 0];
+      Start_State : Channel_Start_State := Idle;
+      Refs        : Natural := 1;
+   end record;
+   Channel_Pipe_Bytes : constant size_t := Channel_Pipe_State'Size / 8;
+   Ticket_Bytes       : constant size_t := Ticket_Words'Size / 8;
 
    --  A directory being listed: one page and the next entry.
    --  A directory descriptor's current Directory.Page.V2: a checked private
@@ -545,20 +592,30 @@ package body CuBit.Libc_Descriptors is
    procedure Note_Event (Item : System.Address)
    with Import, Convention => C, External_Name => "__cubit_note_event";
 
+   function Channels_Serve (From : Unsigned_64; Msg, Transfer : System.Address) return int
+   with Import, Convention => C, External_Name => "__cubit_channels_serve";
+
    function Dispatcher (Unused : System.Address) return System.Address
    with Convention => C;
    function Dispatcher (Unused : System.Address) return System.Address is
       M : aliased K.Message;
+      Raw_List : aliased array (1 .. Capability_ABI.Transfer_List_Bytes / 8) of Unsigned_64;
+      Header : Capability_ABI.Transfer_Header with Import, Address => Raw_List'Address;
+      Rec_Words : array (1 .. Capability_ABI.Max_Message_Handles) of Unsigned_64
+        with Import,
+             Address => Raw_List'Address + Storage_Offset (Capability_ABI.Transfer_Words_Offset);
       From : Unsigned_64;
-      Ignore : int;
+      Handled : int;
       Ignore_Refused : Unsigned_64;
    begin
       loop
          M := (others => <>);
+         Raw_List := [others => 0];
+         Header (Capability_ABI.Take_Capacity) := 4;
          From := CuBit.Kernel_Calls.Call
            (K.Reply_Recv, Endpoint_ABI.No_Reply, 0, 0,
             CuBit.Libc_Startup.Own_Recv_Handle, Value_Of (M'Address),
-            0, Endpoint_ABI.Forever);
+            Value_Of (Raw_List'Address), Endpoint_ABI.Forever);
          --  Nothing (the receive ended without a request: the process is
          --  ending) and Refused are not senders: nothing to handle or answer
          --  (S2 review).
@@ -576,19 +633,34 @@ package body CuBit.Libc_Descriptors is
          then
             Note_Event (M'Address);
          else
-            Lock (Stream_Lock'Access);
-            Ignore := Stream_Handle_Message (To_Long (From), M'Address);
-            Unlock (Stream_Lock'Access);
-            --  A request this libc does not serve is refused, never left
-            --  waiting for a reply that would not come.
-            if Ignore = 0 and then From /= 0 then
+            Handled := Channels_Serve (From, M'Address, Raw_List'Address);
+            if Handled = 0 then
+               --  Close any unhandled received capabilities.
                declare
-                  Refused : aliased K.Message := (Label => K.Reply_Error, others => <>);
+                  Rec_Count : constant Natural :=
+                    Natural (Unsigned_64'Min (Header (Capability_ABI.Received_Count),
+                                              Capability_ABI.Max_Message_Handles));
                begin
-                  Ignore_Refused := CuBit.Kernel_Calls.Call
-                    (K.Reply_Recv, Endpoint_ABI.Reply_Current, Value_Of (Refused'Address),
-                     0, 0, 0, 0, Endpoint_ABI.Now);
+                  for K_Idx in 1 .. Rec_Count loop
+                     if Rec_Words (K_Idx) /= 0 then
+                        Ignore_Refused := CuBit.Kernel_Calls.Call (K.Close_Handle, Rec_Words (K_Idx));
+                     end if;
+                  end loop;
                end;
+               Lock (Stream_Lock'Access);
+               Handled := Stream_Handle_Message (To_Long (From), M'Address);
+               Unlock (Stream_Lock'Access);
+               --  A request this libc does not serve is refused, never left
+               --  waiting for a reply that would not come.
+               if Handled = 0 and then From /= 0 then
+                  declare
+                     Refused : aliased K.Message := (Label => K.Reply_Error, others => <>);
+                  begin
+                     Ignore_Refused := CuBit.Kernel_Calls.Call
+                       (K.Reply_Recv, Endpoint_ABI.Reply_Current, Value_Of (Refused'Address),
+                        0, 0, 0, 0, Endpoint_ABI.Now);
+                  end;
+               end if;
             end if;
          end if;
          <<Next>>
@@ -600,7 +672,8 @@ package body CuBit.Libc_Descriptors is
    Dispatcher_Started : aliased int := 0 with Volatile;
    function Dispatcher_Running return int is (Dispatcher_Started)
    with Export, Convention => C, External_Name => "__cubit_dispatcher_running";
-   procedure Start_Dispatcher;
+   procedure Start_Dispatcher
+   with Export, Convention => C, External_Name => "__cubit_start_dispatcher";
    procedure Start_Dispatcher is
       Attributes : Storage_Array (1 .. Pthread_Attribute_Bytes);
       Thread : aliased Interfaces.C.unsigned_long := 0;
@@ -647,15 +720,30 @@ package body CuBit.Libc_Descriptors is
    procedure Release_Ring (Address : Unsigned_64; Reader : Boolean) is
       Object : Ring_Object with Import, Address => To_Address (Address);
       Last : Boolean;
+      Close_Ch : System.Address := System.Null_Address;
+      Rev_Ring : Unsigned_64 := 0;
    begin
       Lock (Object.Lock'Access);
       if Reader then
          Object.R.Readers := Object.R.Readers - 1;
       else
          Object.R.Writers := Object.R.Writers - 1;
+         if Object.R.Writers = 0 and then Object.Direct_Channel /= System.Null_Address then
+            Close_Ch := Object.Direct_Channel;
+            Object.Direct_Channel := System.Null_Address;
+            Rev_Ring := Object.Reverse_Ring;
+            Object.Reverse_Ring := 0;
+         end if;
       end if;
-      Last := Object.R.Readers = 0 and then Object.R.Writers = 0;
+      Last := Object.R.Readers = 0 and then Object.R.Writers = 0
+        and then Object.Direct_Channel = System.Null_Address;
       Unlock (Object.Lock'Access);
+      if Close_Ch /= System.Null_Address then
+         Channel_Close (Close_Ch);
+      end if;
+      if Rev_Ring /= 0 then
+         Release_Ring (Rev_Ring, Reader => False);
+      end if;
       if Last then
          Free (To_Address (Address));
       end if;
@@ -788,32 +876,77 @@ package body CuBit.Libc_Descriptors is
          Sequence := Events;
          Done := 0;
          Lock (Object.Lock'Access);
-         if Object.R.Readers = 0 then
-            Unlock (Object.Lock'Access);
-            return Error (EPIPE);
-         end if;
-         --  Copy what fits, in order: a short write is allowed.
-         for I in 1 .. Integer (Count) loop
+         if Object.Direct_Channel /= System.Null_Address then
             declare
-               Chunk : constant Natural :=
-                 Natural (Unsigned_64'Min (V (I).Length, Ring_Bytes));
-               Source : constant Bytes (1 .. Chunk)
-               with Import, Address => To_Address (V (I).Base);
-               Put_Count : Ring_Count;
+               Ch : constant System.Address := Object.Direct_Channel;
+               Sent : long := 0;
+               Ended : Boolean := False;
+               Space : long;
             begin
-               Put (Object.R, Source, Put_Count);
-               Done := Done + Put_Count;
-               exit when Unsigned_64 (Put_Count) < V (I).Length;
+               for I in 1 .. Integer (Count) loop
+                  if V (I).Length > 0 then
+                     Sent := Channel_Send (Ch, To_Address (V (I).Base), size_t (V (I).Length));
+                     if Sent > 0 then
+                        Done := Done + Natural (Sent);
+                        exit when Unsigned_64 (Sent) < V (I).Length;
+                     elsif Sent < 0 then
+                        Ended := True;
+                        exit;
+                     else
+                        exit;
+                     end if;
+                  end if;
+               end loop;
+               if Done > 0 then
+                  Unlock (Object.Lock'Access);
+                  return long (Done);
+               elsif Ended then
+                  Unlock (Object.Lock'Access);
+                  return Error (EPIPE);
+               elsif Has (E.Flags, O_NONBLOCK) then
+                  Unlock (Object.Lock'Access);
+                  return Error (EAGAIN);
+               end if;
+               Channel_Arm_Wait (Ch, Channel_Writable_Event);
+               Space := Channel_Writable (Ch);
+               if Space /= 0 then
+                  Channel_Arm_Wait (Ch, 0);
+                  Unlock (Object.Lock'Access);
+               else
+                  Unlock (Object.Lock'Access);
+                  Net_Wait (Sequence,
+                            unsigned_long (CuBit.Published_Clock.Milliseconds) + Channel_Slice_Ms,
+                            0);
+               end if;
             end;
-         end loop;
-         Unlock (Object.Lock'Access);
-         if Done > 0 then
-            Readiness_Changed;
-            return long (Done);
-         elsif Has (E.Flags, O_NONBLOCK) then
-            return Error (EAGAIN);
+         else
+            if Object.R.Readers = 0 then
+               Unlock (Object.Lock'Access);
+               return Error (EPIPE);
+            end if;
+            --  Copy what fits, in order: a short write is allowed.
+            for I in 1 .. Integer (Count) loop
+               declare
+                  Chunk : constant Natural :=
+                    Natural (Unsigned_64'Min (V (I).Length, Ring_Bytes));
+                  Source : constant Bytes (1 .. Chunk)
+                  with Import, Address => To_Address (V (I).Base);
+                  Put_Count : Ring_Count;
+               begin
+                  Put (Object.R, Source, Put_Count);
+                  Done := Done + Put_Count;
+                  exit when Unsigned_64 (Put_Count) < V (I).Length;
+               end;
+            end loop;
+            Unlock (Object.Lock'Access);
+            if Done > 0 then
+               Readiness_Changed;
+               return long (Done);
+            elsif Has (E.Flags, O_NONBLOCK) then
+               return Error (EAGAIN);
+            end if;
+            Readiness_Wait (Sequence, unsigned_long (K.Forever));
          end if;
-         Readiness_Wait (Sequence, unsigned_long (K.Forever));
       end loop;
    end Ring_Write;
 
@@ -853,18 +986,349 @@ package body CuBit.Libc_Descriptors is
    end Ring_Read;
 
    ---------------------------------------------------------------------------
+   --  Direct channel-backed descriptors (Channel_Read & Bind_Pipe_Channel).
+   ---------------------------------------------------------------------------
+   function Abandon_Ticket_Main (Argument : System.Address) return System.Address
+   with Convention => C;
+   function Abandon_Ticket_Main (Argument : System.Address) return System.Address is
+      End_Ptr : aliased System.Address := System.Null_Address;
+      Deadline : constant Unsigned_64 :=
+        CuBit.Published_Clock.Milliseconds + Channel_Abandon_Ms;
+   begin
+      if Argument /= System.Null_Address then
+         if Channel_Import (Argument, End_Ptr'Address, Deadline) = 0
+           and then End_Ptr /= System.Null_Address
+         then
+            Channel_Close (End_Ptr);
+         end if;
+         Free (Argument);
+      end if;
+      return System.Null_Address;
+   end Abandon_Ticket_Main;
+
+   procedure Spawn_Abandon (Ticket : Ticket_Words);
+   procedure Spawn_Abandon (Ticket : Ticket_Words) is
+      Copy : constant System.Address := Calloc (1, Ticket_Bytes);
+      Attributes : Storage_Array (1 .. Pthread_Attribute_Bytes);
+      Thread : aliased Unsigned_64 := 0;
+      Ignore : int;
+      Started : int;
+   begin
+      if Copy = System.Null_Address then
+         return;
+      end if;
+      declare
+         Dst : Ticket_Words with Import, Address => Copy;
+      begin
+         Dst := Ticket;
+      end;
+      Ignore := Pthread_Attr_Init (Attributes'Address);
+      Ignore := Pthread_Attr_Set_Detach_State (Attributes'Address, PTHREAD_CREATE_DETACHED);
+      Ignore := Pthread_Attr_Set_Stack_Size (Attributes'Address, Dispatcher_Stack_Bytes);
+      Started := Pthread_Create (Thread'Address, Attributes'Address,
+                                 Abandon_Ticket_Main'Access, Copy);
+      Ignore := Pthread_Attr_Destroy (Attributes'Address);
+      if Started /= 0 then
+         Free (Copy);
+      end if;
+   end Spawn_Abandon;
+
+   procedure Ensure_Channel_Started (State_Addr : Unsigned_64);
+   procedure Ensure_Channel_Started (State_Addr : Unsigned_64) is
+      State : Channel_Pipe_State with Import, Address => To_Address (State_Addr);
+      Ticket_Copy : aliased Ticket_Words;
+      Do_Start : Boolean := False;
+      Sequence : int;
+      End_Ptr : aliased System.Address := System.Null_Address;
+      Deadline : Unsigned_64;
+      Go : aliased Unsigned_8 := Character'Pos ('G');
+      Sent : long;
+      Free_Now : Boolean := False;
+   begin
+      loop
+         Sequence := Events;
+         Lock (State.Lock'Access);
+         case State.Start_State is
+            when Ready =>
+               Unlock (State.Lock'Access);
+               return;
+            when Idle =>
+               State.Start_State := Starting;
+               Ticket_Copy := State.Ticket;
+               Do_Start := True;
+               Unlock (State.Lock'Access);
+               exit;
+            when Starting =>
+               Unlock (State.Lock'Access);
+               Readiness_Wait (Sequence, unsigned_long (K.Forever));
+         end case;
+      end loop;
+
+      if Do_Start then
+         Deadline := CuBit.Published_Clock.Milliseconds + Channel_Meet_Ms;
+         if Channel_Import_Poll (Ticket_Copy'Address, End_Ptr'Address, Deadline) = 0
+           and then End_Ptr /= System.Null_Address
+         then
+            Sent := Channel_Send (End_Ptr, Go'Address, 1);
+            if Sent = 0 then
+               if Channel_Wait (End_Ptr, Channel_Writable_Event, Deadline) > 0 then
+                  Sent := Channel_Send (End_Ptr, Go'Address, 1);
+               end if;
+            end if;
+            if Sent /= 1 then
+               Channel_Close (End_Ptr);
+               End_Ptr := System.Null_Address;
+            end if;
+         else
+            End_Ptr := System.Null_Address;
+         end if;
+
+         Lock (State.Lock'Access);
+         State.Start_State := Ready;
+         if State.Refs = 0 then
+            Free_Now := True;
+         else
+            State.Channel := End_Ptr;
+            End_Ptr := System.Null_Address;
+         end if;
+         Unlock (State.Lock'Access);
+
+         if End_Ptr /= System.Null_Address then
+            Channel_Close (End_Ptr);
+         end if;
+         if Free_Now then
+            Free (To_Address (State_Addr));
+         end if;
+         Readiness_Changed;
+      end if;
+   end Ensure_Channel_Started;
+
+   procedure Release_Channel_State (State_Addr : Unsigned_64);
+   procedure Release_Channel_State (State_Addr : Unsigned_64) is
+      State : Channel_Pipe_State with Import, Address => To_Address (State_Addr);
+      Close_Ch : System.Address := System.Null_Address;
+      Do_Abandon : Boolean := False;
+      Ticket_Copy : Ticket_Words := [0, 0, 0];
+      Do_Free : Boolean := False;
+   begin
+      Lock (State.Lock'Access);
+      if State.Refs > 0 then
+         State.Refs := State.Refs - 1;
+      end if;
+      if State.Refs = 0 then
+         case State.Start_State is
+            when Ready =>
+               Close_Ch := State.Channel;
+               State.Channel := System.Null_Address;
+               Do_Free := True;
+            when Idle =>
+               Ticket_Copy := State.Ticket;
+               Do_Abandon := True;
+               Do_Free := True;
+            when Starting =>
+               --  Ensure_Channel_Started frees State and closes End_Ptr once it finishes.
+               null;
+         end case;
+      end if;
+      Unlock (State.Lock'Access);
+
+      if Close_Ch /= System.Null_Address then
+         Channel_Close (Close_Ch);
+      end if;
+      if Do_Abandon then
+         Spawn_Abandon (Ticket_Copy);
+      end if;
+      if Do_Free then
+         Free (To_Address (State_Addr));
+      end if;
+   end Release_Channel_State;
+
+   function Channel_Read_Op (E : Descriptor_Entry; Buffer : System.Address; Count : size_t)
+     return long;
+   function Channel_Read_Op (E : Descriptor_Entry; Buffer : System.Address; Count : size_t)
+     return long
+   is
+      State : Channel_Pipe_State with Import, Address => To_Address (E.Ring);
+      Ch : System.Address;
+      Got : long;
+      Avail : long;
+      Sequence : int;
+   begin
+      if Count = 0 then
+         return 0;
+      end if;
+      Ensure_Channel_Started (E.Ring);
+      Ch := State.Channel;
+      if Ch = System.Null_Address then
+         return 0;
+      end if;
+      loop
+         Sequence := Events;
+         Got := Channel_Receive (Ch, Buffer, Count);
+         if Got > 0 then
+            return Got;
+         elsif Got < 0 then
+            return 0;
+         elsif Has (E.Flags, O_NONBLOCK) then
+            return Error (EAGAIN);
+         end if;
+         Channel_Arm_Wait (Ch, Channel_Readable_Event);
+         Avail := Channel_Readable (Ch);
+         if Avail /= 0 then
+            Channel_Arm_Wait (Ch, 0);
+         else
+            Net_Wait (Sequence,
+                      unsigned_long (CuBit.Published_Clock.Milliseconds) + Channel_Slice_Ms,
+                      0);
+         end if;
+      end loop;
+   end Channel_Read_Op;
+
+   function Channel_Fd_Import (Ticket : System.Address; Flags : int) return int is
+      State_Mem : constant System.Address := Calloc (1, Channel_Pipe_Bytes);
+      Fd : long;
+   begin
+      if Ticket = System.Null_Address then
+         if State_Mem /= System.Null_Address then
+            Free (State_Mem);
+         end if;
+         return int (Error (EINVAL));
+      elsif State_Mem = System.Null_Address then
+         return int (Error (ENOMEM));
+      end if;
+      Fd := Allocate (Channel_Read);
+      if Fd < 0 then
+         Free (State_Mem);
+         return int (Fd);
+      end if;
+      declare
+         Src : Ticket_Words with Import, Address => Ticket;
+         State : Channel_Pipe_State with Import, Address => State_Mem;
+         E : Descriptor_Entry renames Table (Integer (Fd));
+      begin
+         State := (Lock => 0, Channel => System.Null_Address, Ticket => Src,
+                   Start_State => Idle, Refs => 1);
+         E.Ring := Value_Of (State_Mem);
+         E.Flags := To_Long ((Bits (long (Flags)) and Bits (O_NONBLOCK)) or Bits (O_RDONLY));
+         E.Close_On_Exec := Has (long (Flags), O_CLOEXEC);
+      end;
+      return int (Fd);
+   end Channel_Fd_Import;
+
+   procedure Channel_Fd_Ensure_Started (Fd : int) is
+      Addr : Unsigned_64 := 0;
+   begin
+      if not Valid_Descriptor (Fd) then
+         return;
+      end if;
+      Lock (Table_Lock'Access);
+      if Table (Integer (Fd)).Kind = Channel_Read then
+         Addr := Table (Integer (Fd)).Ring;
+      end if;
+      Unlock (Table_Lock'Access);
+      if Addr /= 0 then
+         Ensure_Channel_Started (Addr);
+      end if;
+   end Channel_Fd_Ensure_Started;
+
+   function Bind_Pipe_Channel (Fd : int; Channel : System.Address) return int is
+      Ring_Addr : Unsigned_64 := 0;
+      Peer_Addr : Unsigned_64 := 0;
+      Kind : Kinds := None;
+      Close_Ch : System.Address := System.Null_Address;
+      Hold_Reverse : Boolean := False;
+   begin
+      if not Valid_Descriptor (Fd) or else Channel = System.Null_Address then
+         return -2;
+      end if;
+      Lock (Table_Lock'Access);
+      Kind := Table (Integer (Fd)).Kind;
+      if Kind in Pipe_Read | Socket_Pair then
+         Ring_Addr := Table (Integer (Fd)).Ring;
+         if Kind = Socket_Pair then
+            Peer_Addr := Table (Integer (Fd)).Peer;
+         end if;
+      end if;
+      Unlock (Table_Lock'Access);
+      if Ring_Addr = 0 then
+         return -2;
+      end if;
+
+      if Peer_Addr /= 0 then
+         declare
+            Rev : Ring_Object with Import, Address => To_Address (Peer_Addr);
+         begin
+            Lock (Rev.Lock'Access);
+            Rev.R.Writers := Natural'Min (Rev.R.Writers + 1, Maximum_Ends);
+            Unlock (Rev.Lock'Access);
+            Hold_Reverse := True;
+         end;
+      end if;
+
+      declare
+         Object : Ring_Object with Import, Address => To_Address (Ring_Addr);
+         Chunk : aliased Bytes (1 .. 4_096);
+         Got : Ring_Count;
+         Off : Natural;
+         Sent : long;
+         Already_Bound : Boolean := False;
+      begin
+         Lock (Object.Lock'Access);
+         if Object.Direct_Channel /= System.Null_Address then
+            Already_Bound := True;
+         else
+            --  Drain any bytes buffered in the 64 KiB local ring into the fresh
+            --  256 KiB channel ring (guaranteed to fit without blocking).
+            while Object.R.Length > 0 loop
+               Take (Object.R, Chunk, Got);
+               Off := 0;
+               while Off < Got loop
+                  Sent := Channel_Send (Channel, Chunk (Off + 1)'Address, size_t (Got - Off));
+                  exit when Sent <= 0;
+                  Off := Off + Natural (Sent);
+               end loop;
+               exit when Off < Got;
+            end loop;
+            if Object.R.Writers = 0 then
+               Close_Ch := Channel;
+            else
+               Object.Direct_Channel := Channel;
+               if Hold_Reverse then
+                  Object.Reverse_Ring := Peer_Addr;
+                  Hold_Reverse := False;
+               end if;
+            end if;
+         end if;
+         Unlock (Object.Lock'Access);
+
+         if Hold_Reverse then
+            Release_Ring (Peer_Addr, Reader => False);
+         end if;
+         if Already_Bound then
+            return -1;
+         end if;
+      end;
+
+      if Close_Ch /= System.Null_Address then
+         Channel_Close (Close_Ch);
+      end if;
+      Readiness_Changed;
+      return 0;
+   end Bind_Pipe_Channel;
+
+   ---------------------------------------------------------------------------
    --  Sockets.
    ---------------------------------------------------------------------------
-   function Socket_Tcp (Flags : int) return long is
-      Socket : constant System.Address := Tcp_New;
+   function Socket_Open (Kind, Family, Flags : int) return long is
+      Socket : constant System.Address := Socket_New (Kind, Family);
       Fd : long;
    begin
       if Socket = System.Null_Address then
          return Error (ENOMEM);
       end if;
-      Fd := Allocate (Tcp);
+      Fd := Allocate (Net_Socket);
       if Fd < 0 then
-         Tcp_Close (Socket);
+         Socket_Close (Socket);
          return Fd;
       end if;
       Table (Integer (Fd)).Socket := Value_Of (Socket);
@@ -872,13 +1336,13 @@ package body CuBit.Libc_Descriptors is
         To_Long ((Bits (long (Flags)) and Bits (O_NONBLOCK)) or Bits (O_RDWR));
       Table (Integer (Fd)).Close_On_Exec := Has (long (Flags), O_CLOEXEC);
       return Fd;
-   end Socket_Tcp;
+   end Socket_Open;
 
    function Accept_Connection (Fd : int; Address, Length : System.Address; Flags : int)
      return long
    is
       Blocking : aliased int := 0;
-      Listener : constant System.Address := Tcp_Of (Fd, Blocking'Address);
+      Listener : constant System.Address := Net_Socket_Of (Fd, Blocking'Address);
       Accepted : aliased System.Address := System.Null_Address;
       R : long;
       New_Fd : long;
@@ -886,13 +1350,13 @@ package body CuBit.Libc_Descriptors is
       if Listener = System.Null_Address then
          return (if Is_Socket (Fd) /= 0 then Error (EOPNOTSUPP) else Error (ENOTSOCK));
       end if;
-      R := Tcp_Accept (Listener, Accepted'Address, Address, Length, Blocking);
+      R := Socket_Accept (Listener, Accepted'Address, Address, Length, Blocking);
       if R /= 0 then
          return R;
       end if;
-      New_Fd := Allocate (Tcp);
+      New_Fd := Allocate (Net_Socket);
       if New_Fd < 0 then
-         Tcp_Close (Accepted);
+         Socket_Close (Accepted);
          return New_Fd;
       end if;
       Table (Integer (New_Fd)).Socket := Value_Of (Accepted);
@@ -902,9 +1366,9 @@ package body CuBit.Libc_Descriptors is
       return New_Fd;
    end Accept_Connection;
 
-   function Tcp_Of (Fd : int; Nonblocking : System.Address) return System.Address is
+   function Net_Socket_Of (Fd : int; Nonblocking : System.Address) return System.Address is
    begin
-      if not Valid_Descriptor (Fd) or else Table (Integer (Fd)).Kind /= Tcp then
+      if not Valid_Descriptor (Fd) or else Table (Integer (Fd)).Kind /= Net_Socket then
          return System.Null_Address;
       end if;
       if Nonblocking /= System.Null_Address then
@@ -915,10 +1379,10 @@ package body CuBit.Libc_Descriptors is
          end;
       end if;
       return To_Address (Table (Integer (Fd)).Socket);
-   end Tcp_Of;
+   end Net_Socket_Of;
 
    function Is_Socket (Fd : int) return int is
-     (if Valid_Descriptor (Fd) and then Table (Integer (Fd)).Kind in Tcp | Socket_Pair
+     (if Valid_Descriptor (Fd) and then Table (Integer (Fd)).Kind in Net_Socket | Socket_Pair
       then 1 else 0);
 
    ---------------------------------------------------------------------------
@@ -1357,13 +1821,13 @@ package body CuBit.Libc_Descriptors is
                return File_Writev (E, Vectors, Count);
             when Pipe_Write | Socket_Pair =>
                return Ring_Write (E, Vectors, Count);
-            when Tcp =>
-               return Tcp_Write (To_Address (E.Socket), Vectors, Count, Nonblocking (E));
+            when Net_Socket =>
+               return Socket_Write (To_Address (E.Socket), Vectors, Count, Nonblocking (E));
             when Stream_Out =>
                return Stream_Writev (E, Vectors, Count);
             when Directory =>
                return Error (EISDIR);
-            when Unset | None | Pipe_Read | Stream_In =>
+            when Unset | None | Pipe_Read | Stream_In | Channel_Read =>
                return Error (EBADF);
          end case;
       end;
@@ -1465,8 +1929,10 @@ package body CuBit.Libc_Descriptors is
                return Inlet_Read (E, Buffer, Count);
             when Pipe_Read | Socket_Pair =>
                return Ring_Read (E, Buffer, Count);
-            when Tcp =>
-               return Tcp_Read (To_Address (E.Socket), Buffer, Count, Nonblocking (E));
+            when Channel_Read =>
+               return Channel_Read_Op (E, Buffer, Count);
+            when Net_Socket =>
+               return Socket_Read (To_Address (E.Socket), Buffer, Count, Nonblocking (E));
             when File =>
                Lock (Table_Lock'Access);
                At_Offset := E.Offset;
@@ -1529,8 +1995,11 @@ package body CuBit.Libc_Descriptors is
             when Pipe_Read | Pipe_Write =>
                Release_Ring (E.Ring, Reader => E.Kind = Pipe_Read);
                Readiness_Changed;
-            when Tcp =>
-               Tcp_Close (To_Address (E.Socket));
+            when Channel_Read =>
+               Release_Channel_State (E.Ring);
+               Readiness_Changed;
+            when Net_Socket =>
+               Socket_Close (To_Address (E.Socket));
             when Socket_Pair =>
                Release_Ring (E.Ring, Reader => True);
                Release_Ring (E.Peer, Reader => False);
@@ -1571,9 +2040,9 @@ package body CuBit.Libc_Descriptors is
                if File_Describe (E.Handle, Found'Address) = 0 then
                   Fill_From (S, Found);
                end if;
-            when Pipe_Read | Pipe_Write =>
+            when Pipe_Read | Pipe_Write | Channel_Read =>
                S.Mode := S_IFIFO + 8#600#;
-            when Socket_Pair | Tcp =>
+            when Socket_Pair | Net_Socket =>
                S.Mode := S_IFSOCK + 8#600#;
             when Stream_Out | Stream_In | Unset | None =>
                S.Mode := S_IFIFO + 8#200#;      --  a write-only stream
@@ -1597,7 +2066,7 @@ package body CuBit.Libc_Descriptors is
          return Error (EBADF);
       end if;
       Kind := Table (Integer (Fd)).Kind;
-      if Kind in File | Directory | Tcp then
+      if Kind in File | Directory | Net_Socket then
          return Error (EOPNOTSUPP);
       elsif Target >= Maximum_Descriptors or else Minimum >= Maximum_Descriptors then
          return Error (EINVAL);
@@ -1624,27 +2093,89 @@ package body CuBit.Libc_Descriptors is
       Table (To).Close_On_Exec := Close_On_Exec /= 0;
       Rings := [Table (Integer (Fd)).Ring, (if Kind = Socket_Pair then Table (Integer (Fd)).Peer else 0)];
       Unlock (Table_Lock'Access);
-      for I in Rings'Range loop
-         if Rings (I) /= 0 then
+      if Kind = Channel_Read then
+         if Rings (1) /= 0 then
             declare
-               Object : Ring_Object with Import, Address => To_Address (Rings (I));
+               State : Channel_Pipe_State with Import, Address => To_Address (Rings (1));
             begin
-               Lock (Object.Lock'Access);
-               if Kind = Pipe_Read or else (Kind = Socket_Pair and then I = 1) then
-                  Object.R.Readers := Natural'Min (Object.R.Readers + 1, Maximum_Ends);
-               else
-                  Object.R.Writers := Natural'Min (Object.R.Writers + 1, Maximum_Ends);
-               end if;
-               Unlock (Object.Lock'Access);
+               Lock (State.Lock'Access);
+               State.Refs := State.Refs + 1;
+               Unlock (State.Lock'Access);
             end;
          end if;
-      end loop;
+      else
+         for I in Rings'Range loop
+            if Rings (I) /= 0 then
+               declare
+                  Object : Ring_Object with Import, Address => To_Address (Rings (I));
+               begin
+                  Lock (Object.Lock'Access);
+                  if Kind = Pipe_Read or else (Kind = Socket_Pair and then I = 1) then
+                     Object.R.Readers := Natural'Min (Object.R.Readers + 1, Maximum_Ends);
+                  else
+                     Object.R.Writers := Natural'Min (Object.R.Writers + 1, Maximum_Ends);
+                  end if;
+                  Unlock (Object.Lock'Access);
+               end;
+            end if;
+         end loop;
+      end if;
       return long (To);
    end Dup;
 
    procedure Report_Unsupported (What : System.Address; Value : long)
    with Import, Convention => C, External_Name => "report_unsupported";
    Fcntl_Text : aliased constant String := "fcntl" & Character'Val (0);
+
+   --  POSIX record locks (F_GETLK, F_SETLK, F_SETLKW) for one process.
+   --  POSIX locks belong to the process: its own never conflict with each
+   --  other (a new one replaces the overlap), so within one process every
+   --  request succeeds and F_GETLK finds nothing in the way (F_UNLCK). That
+   --  is exact for a single process; SQLite tracks its own connections'
+   --  locks itself.
+   --
+   --  LIMITATION: no exclusion between processes. Safe today because one
+   --  process writes each database (Ladybird's Hub writes the profile's;
+   --  RequestServer has only <profile>/cache). Cross-process byte-range
+   --  locks belong in filesystem.svc (a backlog item); flock(2) there
+   --  (Queue_Lock) locks whole files, which SQLite's byte ranges are not.
+   --
+   --  Argument is a struct flock* (x86-64: short l_type, short l_whence,
+   --  off_t l_start, off_t l_len, pid_t l_pid).
+   type Lock_Request is record
+      L_Type, L_Whence : Interfaces.Integer_16;
+      L_Start, L_Len : Interfaces.Integer_64;
+      L_Pid : Interfaces.Integer_32;
+   end record with Convention => C;
+   for Lock_Request use record
+      L_Type at 0 range 0 .. 15;
+      L_Whence at 2 range 0 .. 15;
+      L_Start at 8 range 0 .. 63;
+      L_Len at 16 range 0 .. 63;
+      L_Pid at 24 range 0 .. 31;
+   end record;
+   SEEK_SET_WHENCE : constant := 0;
+   SEEK_END_WHENCE : constant := 2;
+
+   function Record_Lock (Command : int; Argument : long) return long is
+   begin
+      if Argument = 0 then
+         return Error (EFAULT);
+      end if;
+      declare
+         Request : Lock_Request with Import, Address => To_Address (Integer_Address (Argument));
+      begin
+         if Request.L_Type not in F_RDLCK | F_WRLCK | F_UNLCK
+           or else Request.L_Whence not in SEEK_SET_WHENCE .. SEEK_END_WHENCE
+         then
+            return Error (EINVAL);
+         elsif Command = F_GETLK then
+            --  Nothing of another process's in the way.
+            Request.L_Type := F_UNLCK;
+         end if;
+         return 0;
+      end;
+   end Record_Lock;
 
    function Fcntl (Fd : int; Command : int; Argument : long) return long is
    begin
@@ -1670,6 +2201,8 @@ package body CuBit.Libc_Descriptors is
          elsif Command = F_DUPFD or else Command = F_DUPFD_CLOEXEC then
             return Dup (Fd, int (long'Max (long'Min (Argument, long (int'Last)), 0)), -1,
                         (if Command = F_DUPFD_CLOEXEC then 1 else 0));
+         elsif Command = F_GETLK or else Command = F_SETLK or else Command = F_SETLKW then
+            return Record_Lock (Command, Argument);
          end if;
          Report_Unsupported (Fcntl_Text'Address, long (Command));
          return Error (EINVAL);
@@ -1744,9 +2277,9 @@ package body CuBit.Libc_Descriptors is
    --  file is always readable; a pipe end is ready when it has data (or
    --  room) or its other end is closed; no object: invalid.
    function Scan (Polls : System.Address; Count : unsigned_long;
-                  Sockets : out Unsigned_64) return long;
+                  Sockets : out Unsigned_64; Has_Channels : out Boolean) return long;
    function Scan (Polls : System.Address; Count : unsigned_long;
-                  Sockets : out Unsigned_64) return long
+                  Sockets : out Unsigned_64; Has_Channels : out Boolean) return long
    is
       Limit : constant Natural := Natural (unsigned_long'Min (Count, Maximum_Descriptors * 4));
       type Poll_Array is array (1 .. Limit) of Poll_Descriptor;
@@ -1755,6 +2288,7 @@ package body CuBit.Libc_Descriptors is
       Got : Integer_16;
    begin
       Sockets := 0;
+      Has_Channels := False;
       for I in P'Range loop
          Got := 0;
          if P (I).Descriptor < 0 then
@@ -1800,26 +2334,66 @@ package body CuBit.Libc_Descriptors is
                         end if;
                         Unlock (Object.Lock'Access);
                      end;
+                  when Channel_Read =>
+                     declare
+                        State : Channel_Pipe_State with Import, Address => To_Address (E.Ring);
+                        Ch : System.Address;
+                        Avail : long;
+                     begin
+                        Ensure_Channel_Started (E.Ring);
+                        Ch := State.Channel;
+                        if Ch = System.Null_Address then
+                           Got := Union (POLLHUP, Flag (Want, POLLIN + POLLRDNORM + POLLRDHUP));
+                        else
+                           Channel_Arm_Wait (Ch, Channel_Readable_Event);
+                           Avail := Channel_Readable (Ch);
+                           if Avail > 0 then
+                              Channel_Arm_Wait (Ch, 0);
+                              Got := Flag (Want, POLLIN + POLLRDNORM);
+                           elsif Avail < 0 then
+                              Channel_Arm_Wait (Ch, 0);
+                              Got := Union (POLLHUP, Flag (Want, POLLIN + POLLRDNORM + POLLRDHUP));
+                           else
+                              Has_Channels := True;
+                           end if;
+                        end if;
+                     end;
                   when Pipe_Write =>
                      declare
                         Object : Ring_Object with Import, Address => To_Address (E.Ring);
+                        Space : long;
                      begin
                         Lock (Object.Lock'Access);
-                        if Object.R.Length < Ring_Bytes then
-                           Got := Flag (Want, POLLOUT + POLLWRNORM);
-                        end if;
-                        if Object.R.Readers = 0 then
-                           Got := Union (Got, POLLERR);
+                        if Object.Direct_Channel /= System.Null_Address then
+                           Channel_Arm_Wait (Object.Direct_Channel, Channel_Writable_Event);
+                           Space := Channel_Writable (Object.Direct_Channel);
+                           if Space > 0 then
+                              Channel_Arm_Wait (Object.Direct_Channel, 0);
+                              Got := Flag (Want, POLLOUT + POLLWRNORM);
+                           elsif Space < 0 then
+                              Channel_Arm_Wait (Object.Direct_Channel, 0);
+                              Got := POLLERR;
+                           else
+                              Has_Channels := True;
+                           end if;
+                        else
+                           if Object.R.Length < Ring_Bytes then
+                              Got := Flag (Want, POLLOUT + POLLWRNORM);
+                           end if;
+                           if Object.R.Readers = 0 then
+                              Got := Union (Got, POLLERR);
+                           end if;
                         end if;
                         Unlock (Object.Lock'Access);
                      end;
-                  when Tcp =>
-                     Got := Tcp_Poll (To_Address (E.Socket), Want);
-                     Sockets := Sockets or Tcp_Mask (To_Address (E.Socket));
+                  when Net_Socket =>
+                     Got := Socket_Poll (To_Address (E.Socket), Want);
+                     Sockets := Sockets or Socket_Mask (To_Address (E.Socket));
                   when Socket_Pair =>
                      declare
                         Incoming : Ring_Object with Import, Address => To_Address (E.Ring);
                         Outgoing : Ring_Object with Import, Address => To_Address (E.Peer);
+                        Space : long;
                      begin
                         Lock (Incoming.Lock'Access);
                         if Incoming.R.Length > 0 then
@@ -1830,7 +2404,29 @@ package body CuBit.Libc_Descriptors is
                         end if;
                         Unlock (Incoming.Lock'Access);
                         Lock (Outgoing.Lock'Access);
-                        if Outgoing.R.Length < Ring_Bytes and then Outgoing.R.Readers > 0 then
+                        if Outgoing.Direct_Channel /= System.Null_Address then
+                           Channel_Arm_Wait (Outgoing.Direct_Channel, Channel_Writable_Event);
+                           Space := Channel_Writable (Outgoing.Direct_Channel);
+                           if Space < 0 then
+                              Channel_Arm_Wait (Outgoing.Direct_Channel, 0);
+                              Got := Union (Got, Union (POLLHUP, Flag (Want, POLLIN + POLLRDHUP)));
+                              if Flag (Want, POLLOUT + POLLWRNORM) /= 0 then
+                                 Got := Union (Got, POLLERR);
+                              end if;
+                           elsif Flag (Want, POLLOUT + POLLWRNORM) /= 0 then
+                              if Space > 0 then
+                                 Channel_Arm_Wait (Outgoing.Direct_Channel, 0);
+                                 Got := Union (Got, Flag (Want, POLLOUT + POLLWRNORM));
+                              else
+                                 Has_Channels := True;
+                              end if;
+                           elsif Flag (Want, POLLIN + POLLRDNORM + POLLRDHUP) /= 0 then
+                              --  Keep Writable_Event armed so remote close wakes POLLHUP watcher.
+                              Has_Channels := True;
+                           else
+                              Channel_Arm_Wait (Outgoing.Direct_Channel, 0);
+                           end if;
+                        elsif Outgoing.R.Length < Ring_Bytes and then Outgoing.R.Readers > 0 then
                            Got := Union (Got, Flag (Want, POLLOUT + POLLWRNORM));
                         end if;
                         Unlock (Outgoing.Lock'Access);
@@ -1853,19 +2449,29 @@ package body CuBit.Libc_Descriptors is
    function Poll (Polls : System.Address; Count, Deadline : unsigned_long) return long is
       Sequence : int;
       Sockets : Unsigned_64;
+      Has_Channels : Boolean;
       Ready : long;
+      Wait_Until : unsigned_long;
+      Slice : unsigned_long;
    begin
       loop
          Sequence := Events;
-         Ready := Scan (Polls, Count, Sockets);
+         Ready := Scan (Polls, Count, Sockets, Has_Channels);
          if Ready /= 0 or else Deadline = 0
            or else (Deadline /= unsigned_long (K.Forever)
                     and then unsigned_long (CuBit.Published_Clock.Milliseconds) >= Deadline)
          then
             return Ready;
          end if;
-         if Sockets /= 0 then
-            Net_Wait (Sequence, Deadline, Sockets);
+         if Sockets /= 0 or else Has_Channels then
+            Wait_Until := Deadline;
+            if Has_Channels then
+               Slice := unsigned_long (CuBit.Published_Clock.Milliseconds) + Channel_Slice_Ms;
+               if Wait_Until = unsigned_long (K.Forever) or else Slice < Wait_Until then
+                  Wait_Until := Slice;
+               end if;
+            end if;
+            Net_Wait (Sequence, Wait_Until, Sockets);
          else
             Readiness_Wait (Sequence, Deadline);
          end if;

@@ -24,9 +24,12 @@
 --    ordinary services, the observation kinds a viewer needs, an offerable
 --    self endpoint, render, outbound TCP connections, and the declared
 --    filesystem, config, TLS and metrics scopes (no context narrows them
---    yet). Never startup-only control (audio, clock, disks, installer,
---    network configuration, display capture, power, ACPI), notifications,
---    the framebuffer, hardware, kernel objects or publications.
+--    yet), and one publication: Desktop's display timing (read-only), by
+--    which a session's compositor paces its frames to Desktop's latches
+--    (Ladybird's Compositor, WEB-006). Never startup-only control (audio,
+--    clock, disks, installer, network configuration, display capture,
+--    power, ACPI), notifications, the framebuffer, hardware, kernel
+--    objects or any other publication.
 --
 --  A request the envelope withholds: optional, the child starts without it;
 --  required, the launch is refused with Request_Withheld naming it.
@@ -80,7 +83,9 @@ package Session_Launch with SPARK_Mode, Pure is
       Kernel_Object,          --  firmware snapshot, trace, test console, power,
                               --  VM creation
       Hardware,               --  devices, ports, interrupts, DMA, ACPI windows
-      Publication);
+      Display_Timing,         --  Desktop's display-timing publication, read-only
+                              --  (CuBit.Service_Publication_Catalog)
+      Publication);           --  any other publication
 
    type Kind_Set is array (Request_Kind) of Boolean;
 
@@ -93,6 +98,10 @@ package Session_Launch with SPARK_Mode, Pure is
    User_Session : constant Envelope :=
      (Allows =>
         [Service | Observation | Offerable_Self | Render | Outbound_Network => True,
+         --  Explicitly: a compositor in the session may read when Desktop
+         --  latches its frames. Read-only by construction (Desktop offers a
+         --  read-only grant); it reveals frame timing, nothing of content.
+         Display_Timing => True,
          others => False],
       Service_Rights => LAtt.Read_Right + LAtt.Write_Right);
 
@@ -109,7 +118,8 @@ package Session_Launch with SPARK_Mode, Pure is
         Pre  => not E.Allows (Launch_Badge),
         Post => not Within (E, Launch_Badge, Asked);
 
-   --  The user session never grants control, hardware or kernel objects.
+   --  The user session never grants control, hardware, kernel objects or
+   --  any publication but display timing.
    procedure Lemma_User_Session_Bounded (K : Request_Kind; Asked : LAtt.Rights_Mask)
    with Ghost, Global => null,
         Pre  => K in Startup_Only_Control | Launch_Badge | Other_Network | Framebuffer

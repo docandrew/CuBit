@@ -32,8 +32,9 @@ with SipHash;
 with TCP_Congestion;
 with TCP_Header;
 with DNS_Name;
-with DNS_Response;
-with DNS_Query;
+with DNS_Message;
+with Name_Bindings;
+with CuBit.Name_Provenance;
 with IPv4_Header;
 with ICMPv4_Error;
 with IPv4_Frame;
@@ -284,6 +285,9 @@ package body Netstack_Service is
    --  The largest TCP segment an IPv4 packet can carry.
    TCP_MAXIMUM_SEGMENT : constant := 65_535 - 20;
    secondaryDNS : Net.IPv4Address := [others => 0];
+   --  Where netmgr took them from (Set_DNS word 2): provenance and
+   --  net.dns.explain say "learned from the DHCP lease" and the like.
+   dnsOrigin : CuBit.Name_Provenance.Server_Origin := CuBit.Name_Provenance.Unknown;
 
    --  Self-test state (removed: netmgr handles config now)
    resolvedIP   : Net.IPv4Address := [others => 0];
@@ -427,7 +431,6 @@ package body Netstack_Service is
 
    --  Application operations (must match kernel ipc_labels.ads). The
    --  driver's operations are CuBit.Net_Link's, netmgr's CuBit.Net_Management's.
-   OP_NET_RESOLVE : constant Unsigned_32 := 16#0410#;
    OP_NET_OPEN    : constant Unsigned_32 := 16#0420#;
    OP_NET_SHUT    : constant Unsigned_32 := 16#0423#;
 
@@ -512,9 +515,30 @@ package body Netstack_Service is
       status    : Unsigned_32 := Layout.Status_Opening;
       kickFlags : Unsigned_32 := 0;
       shutDone  : Boolean := False;
+      --  Connected UDP: the oldest datagram in the send ring waits for its
+      --  next hop's address (since that time, milliseconds); it stays in
+      --  the ring, which is the queue, until the neighbour answers or
+      --  Unresolved_Hold_Ms passes.
+      awaitingNeighbour : Boolean := False;
+      awaitingSince     : Unsigned_64 := 0;
    end record;
 
    channels : array (Network_Channel_Handles.Channel_Index) of NetChannel;
+
+   --  How long a connected UDP channel's datagrams wait for an unresolved
+   --  next hop before they are dropped, and counted (RFC 1122 2.3.2.2:
+   --  queue at least one; Linux holds them for its retransmit time, 3 s).
+   Unresolved_Hold_Ms : constant := 3_000;
+   --  netstack-wide UDP counts (visibility: a datagram is never dropped
+   --  without a count): no channel took it, it failed its checksum, it was
+   --  longer than an unfragmented datagram, its channel's ring was full.
+   udpNoChannel, udpBadChecksum, udpOversized, udpRingFull : Unsigned_64 := 0;
+
+   --  Which name each address was resolved under, from answers this
+   --  resolver accepted (Name_Bindings): a connect by address may be
+   --  allowed by a scope that names hosts, in whichever process connects.
+   bindings : Name_Bindings.Table;
+   bindingEvictionsLogged : Unsigned_64 := 0;
 
    --  Channel arenas: which buffers channels hold (proved bookkeeping), and
    --  beside it each arena's memory handle and where netstack mapped it.
@@ -565,16 +589,70 @@ package body Netstack_Service is
       Network_Channel_Handles.Release (channelHandles, Index);
    end releaseChannel;
 
+   procedure printDec (val : Unsigned_32);
+
+   --  Whether owner's scope under tag allows Action to address:port: its
+   --  prefix covers the address, or it may name hosts and the address was
+   --  resolved by this resolver (Name_Bindings), unless the address is one
+   --  no name authorizes (loopback, private, link-local: no rebinding).
+   --  A connect allowed only in a binding's grace is logged.
+   function allowedConnect
+     (owner : Process_ID; tag : Unsigned_64; action : Network_Authority.Operation;
+      address : CuBit.Net_Address.Address; port : Unsigned_16) return Boolean
+   is
+      verdict : Name_Bindings.Verdict;
+      bound : DNS_Message.Name;
+      slot : Name_Bindings.Slot;
+      use type Name_Bindings.Verdict;
+      --  The binding's name, as text, for the log.
+      procedure sayName is
+         text : String (1 .. DNS_Message.Maximum_Text);
+         length : DNS_Message.Text_Length;
+      begin
+         DNS_Message.To_Text (bound, text, length);
+         debugPrint (" (" & text (1 .. length) & ", resolved upstream by netstack)" & LF);
+      end sayName;
+   begin
+      if Network_Grants.Allows (networkGrants, owner, tag, action, address, port) then
+         return True;
+      elsif not Network_Grants.Allows_Named (networkGrants, owner, tag, action, port) then
+         return False;
+      elsif Name_Bindings.Never_By_Name (address) then
+         debugPrint ("netstack: open: a local address is never allowed by a name" & LF);
+         return False;
+      end if;
+      Name_Bindings.Find (bindings, address, CuBit.Monotonic.Milliseconds, verdict, bound, slot);
+      if verdict = Name_Bindings.Bound_In_Grace then
+         debugPrint ("netstack: open: allowed in its name binding's grace (the TTL passed)");
+         sayName;
+      elsif verdict = Name_Bindings.Bound then
+         debugPrint ("netstack: open: allowed by a name binding");
+         sayName;
+      elsif verdict = Name_Bindings.Unbound then
+         debugPrint ("netstack: open: the address is bound to no name this resolver resolved" & LF);
+      end if;
+      return verdict /= Name_Bindings.Unbound;
+   end allowedConnect;
+
    --  Charge a new channel to the scope it was opened under. A holder may
    --  keep open only as many channels as its scope declared.
    function chargeChannel
      (Index : Network_Channel_Handles.Channel_Index) return Boolean is
+      full : Unsigned_64;
    begin
       Network_Grants.Charge (networkGrants, channels (Index).pid,
                              channels (Index).authorityTag,
-                             channels (Index).charged);
+                             channels (Index).charged, full);
       if not channels (Index).charged then
-         debugPrint ("netstack: open: the scope's declared connections are all in use" & LF);
+         --  Name the grant whose declaration is used up: the holder's own,
+         --  or one it was launched under (NET-001).
+         debugPrint (if full = channels (Index).authorityTag
+                     then "netstack: open: the holder's scope has all its declared connections in use: "
+                     else "netstack: open: a scope it was launched under has all its declared connections in use: ");
+         printDec (Unsigned_32 (Network_Grants.Subtree_In_Use (networkGrants, full)));
+         debugPrint (" of ");
+         printDec (Unsigned_32 (Network_Grants.Limit (networkGrants, full)));
+         debugPrint ("" & LF);
       end if;
       return channels (Index).charged;
    end chargeChannel;
@@ -647,7 +725,7 @@ package body Netstack_Service is
                         PENDING_CONNECT,
                         PENDING_OPEN, PENDING_PING,
                         PENDING_WAIT);
-   DNS_ATTEMPTS : constant := 3;
+   DNS_ATTEMPTS : constant := Layout.Resolve_Attempts;
    subtype DNS_Attempt is Natural range 0 .. DNS_ATTEMPTS;
 
    type PendingRequest is record
@@ -680,20 +758,33 @@ package body Netstack_Service is
       --  Where the answer goes: replySlot, or a control queue, or async arena.
       route        : Reply_Route;
       asyncArena   : Boolean := False;
+      --  A queued RESOLVE: the arena buffer it claimed, which its answers
+      --  go into (Layout, "RESOLVE").
+      resolveClaimed : Boolean := False;
+      resolveArena   : Channel_Arenas.Arena_Index := Channel_Arenas.Arena_Index'First;
+      resolveSlot    : Channel_Arenas.Buffer_Index := 0;
+      --  When the latest attempt went out (the provenance's asked-at and
+      --  round trip).
+      lastSent       : Unsigned_64 := 0;
+      --  OP_NET_RESOLVE's lent pages (bufAddr maps them), closed when
+      --  the answer is written.
+      resolveLent    : Boolean := False;
+      resolveLoan    : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
    end record;
 
    --  How long a resolver query waits for its answer, in all. Within it,
    --  a query is sent up to DNS_ATTEMPTS times, alternating servers, the
    --  wait doubling from DNS_FIRST_WAIT_MS (1 s, then 2 s: RFC 1536 3).
-   DNS_TIMEOUT_MS    : constant Unsigned_64 := 5_000;
-   DNS_FIRST_WAIT_MS : constant Unsigned_64 := 1_000;
+   DNS_TIMEOUT_MS    : constant Unsigned_64 := Layout.Resolve_Deadline_Ms;
+   DNS_FIRST_WAIT_MS : constant Unsigned_64 := Layout.Resolve_First_Wait_Ms;
 
    --  Deferred replies are saved in capability slots 16 .. 16 + MAX_PENDING - 1.
    MAX_PENDING : constant := 32;
    pendingReqs : array (0 .. MAX_PENDING - 1) of PendingRequest;
 
    --  A deferred request's answer, the way it came (defined below).
-   procedure answerError (P : PendingRequest);
+   procedure answerError (P : PendingRequest; why : Unsigned_64 := 0);
    procedure answerOK (P : PendingRequest; w0 : Unsigned_64);
    --  Resolver randomness: transaction IDs and source ports are a keyed
    --  PRF of a counter (unpredictable off-path, RFC 5452), keyed at start.
@@ -724,6 +815,10 @@ package body Netstack_Service is
      (Shift_Left (Unsigned_32 (Address (0)), 24) or
       Shift_Left (Unsigned_32 (Address (1)), 16) or
       Shift_Left (Unsigned_32 (Address (2)), 8) or Unsigned_32 (Address (3)));
+   --  An IPv4 address as the one 16-byte address type (scopes, UDP
+   --  channels): ::ffff:a.b.c.d.
+   function scopeAddress (Address : Net.IPv4Address) return CuBit.Net_Address.Address is
+     (CuBit.Net_Address.Mapped (policyAddress (Address)));
 
    --  Category admission precedes pointer/range decoding in every handler.
    --  A general service endpoint grants inspection, not networking or admin.
@@ -747,11 +842,13 @@ package body Netstack_Service is
       end if;
       case Request.tag.label is
          when Network_Authority.OP_INSTALL_SCOPE |
+              Network_Authority.OP_INSTALL_SCOPE_WITHIN |
+              Network_Authority.OP_PLACE_SCOPE |
               Network_Authority.OP_RELEASE_SCOPE |
               Network_Authority.OP_RELEASE_OWNER =>
             return Request.authorityTag = Network_Authority.Policy_Authority_Tag;
-         when OP_NET_RESOLVE =>
-            return Request.tag.length in 1 .. 32 and then Network_Grants.May_Resolve
+         when Layout.OP_NET_RESOLVE =>
+            return Request.tag.length = Layout.Resolve_Words and then Network_Grants.May_Resolve
               (networkGrants, Owner, Request.authorityTag);
          when OP_NET_OPEN =>
             return Request.tag.protocol = 0 and then
@@ -1561,8 +1658,9 @@ package body Netstack_Service is
                            nameLen : DNS_Name.Wire_Length;
                            txid, port : Unsigned_16;
                            server  : Net.IPv4Address) is
-      query  : DNS_Query.Message;
-      length : Natural;
+      query  : DNS_Message.Query_Buffer;
+      length : Positive;
+      asked  : DNS_Message.Name;
       dnsMAC : Net.MACAddress;
       found  : Boolean;
       via    : Interface_Access;
@@ -1570,8 +1668,15 @@ package body Netstack_Service is
       if nameLen = 0 then
          return;
       end if;
-      --  Built by the proved DNS_Query.
-      DNS_Query.Build (txid, name, nameLen, query, length);
+      --  Built by the proved DNS_Message: A/IN, recursion desired, EDNS(0)
+      --  with its default payload size (answers are not fragmented).
+      asked.Wire (0 .. nameLen - 1) := DNS_Message.Bytes (name (0 .. nameLen - 1));
+      asked.Length := nameLen;
+      DNS_Message.Encode_Query
+        (txid, asked, DNS_Message.Type_A, DNS_Message.Class_IN,
+         Recursion_Desired => True, With_EDNS => True,
+         EDNS_Size => DNS_Message.Default_EDNS_Size, DNSSEC_OK => False,
+         Checking_Disabled => False, Query => query, Length => length);
       --  The server's next hop; unresolved, this attempt is lost and the
       --  next one (or an ARP reply) sends the question again.
       neighbourMAC (server, via, dnsMAC, found);
@@ -1595,6 +1700,7 @@ package body Netstack_Service is
    begin
       sendDNSQuery (P.question, P.questionLen, P.txid, P.queryPort,
                     dnsServer (P.attempts));
+      P.lastSent := Now;
       P.attempts := P.attempts + 1;
       P.nextSend :=
         (if P.attempts < DNS_ATTEMPTS
@@ -1608,13 +1714,30 @@ package body Netstack_Service is
                         dstPort : Unsigned_16) return Integer;
    procedure replyError
      (to   : Process_ID;
-      slot : Reply_Target := Current_Request);
+      slot : Reply_Target := Current_Request;
+      why  : Unsigned_64 := 0);
 
-   --  A query that will not be answered: its requester gets an error, and
-   --  an OPEN's channel is released.
-   procedure failQuery (P : in out PendingRequest) is
+   --  A RESOLVE's buffer goes back: an arena buffer is released, lent
+   --  pages are closed.
+   procedure releaseResolveBuffer (P : in out PendingRequest) is
    begin
-      answerError (P);
+      if P.resolveClaimed then
+         Channel_Arenas.Release (arenas, P.resolveArena, P.resolveSlot);
+         P.resolveClaimed := False;
+      end if;
+      if P.resolveLent then
+         CuBit.Memory_Loans.Close_Mapped (P.resolveLoan);
+         P.resolveLent := False;
+      end if;
+   end releaseResolveBuffer;
+
+   --  A query that will not be answered: its requester gets an error (a
+   --  RESOLVE's says why: Layout's Resolve_* codes), and an OPEN's
+   --  channel is released.
+   procedure failQuery (P : in out PendingRequest; why : Unsigned_64) is
+   begin
+      releaseResolveBuffer (P);
+      answerError (P, why);
       if P.kind = PENDING_OPEN and then P.channelIdx in channels'Range then
          releaseChannel (P.channelIdx);
       end if;
@@ -1633,89 +1756,220 @@ package body Netstack_Service is
    --
    --  Called with raw DNS payload bytes (after UDP header).
    ---------------------------------------------------------------------------
+   --  RESOLVE's answer into the claimed buffer at base (Layout,
+   --  "RESOLVE"): the addresses and their TTLs, then the provenance with
+   --  the canonical name and the chain (CuBit.Name_Provenance's wire form).
+   type Resolved_Addresses is array (1 .. Layout.Resolved_Maximum) of CuBit.Net_Address.Address;
+   type Resolved_TTLs is array (1 .. Layout.Resolved_Maximum) of Unsigned_32;
+   type Name_Chain is array (0 .. CuBit.Name_Provenance.Maximum_Chain) of DNS_Message.Name;
+   procedure writeResolution
+     (base : System.Address; count : Natural; found : Resolved_Addresses; ttls : Resolved_TTLs;
+      provenance : CuBit.Name_Provenance.Record_Fields; canonical : DNS_Message.Name;
+      chain : Name_Chain)
+   is
+      at_byte : constant System.Address := base + Storage_Offset (Layout.Resolved_At);
+      stored : Unsigned_32 with Import, Address => at_byte;
+      fixed : CuBit.Name_Provenance.Fixed;
+      fixed_at : constant System.Address := base + Storage_Offset (Layout.Provenance_At);
+      cursor : Storage_Offset := CuBit.Name_Provenance.Fixed_Bytes;
+      procedure putName (N : DNS_Message.Name) is
+         size : Unsigned_16 with Import, Address => fixed_at + cursor;
+         wire : DNS_Message.Bytes (0 .. N.Length - 1)
+           with Import, Address => fixed_at + cursor + 2;
+      begin
+         size := Unsigned_16 (N.Length);
+         wire := N.Wire (0 .. N.Length - 1);
+         cursor := cursor + 2 + Storage_Offset (N.Length);
+      end putName;
+   begin
+      stored := Unsigned_32 (count);
+      for k in 1 .. count loop
+         declare
+            entry_at : constant System.Address := at_byte +
+              Storage_Offset (Layout.Resolved_Count_Bytes + (k - 1) * Layout.Resolved_Entry_Bytes);
+            address : CuBit.Net_Address.Address with Import, Address => entry_at;
+            ttl : Unsigned_32 with Import, Address => entry_at + Storage_Offset (Layout.Resolved_TTL_At);
+         begin
+            address := found (k);
+            ttl := ttls (k);
+         end;
+      end loop;
+      CuBit.Name_Provenance.Encode (provenance, fixed);
+      declare
+         target : CuBit.Name_Provenance.Fixed with Import, Address => fixed_at;
+      begin
+         target := fixed;
+      end;
+      putName (canonical);
+      for k in 1 .. provenance.Chain_Length loop
+         putName (chain (k));
+      end loop;
+      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+   end writeResolution;
+
    procedure handleDNSResponse (dnsBuf : System.Address;
                                 dnsLen : Natural;
-                                port   : Unsigned_16) is
-      response : DNS_Response.Response;
-      valid    : Boolean;
-      match    : Integer := -1;   --  the one pending query this answers
+                                port   : Unsigned_16;
+                                server : Net.IPv4Address) is
+      --  CNAME links followed from the asked name (docs/dns-service.md).
+      Maximum_Chain : constant := CuBit.Name_Provenance.Maximum_Chain;
+      Most : constant := Layout.Resolved_Maximum;
+      header  : DNS_Message.Header;
+      valid   : Boolean;
+      match   : Integer := -1;   --  the one pending query this answers
+      asked   : DNS_Message.Name;
+      chain   : Name_Chain;
+      links   : Natural range 0 .. Maximum_Chain := 0;
+      found   : Resolved_Addresses := [others => CuBit.Net_Address.Unspecified];
+      ttls    : Resolved_TTLs := [others => 0];
+      answeredAt : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      provenance : CuBit.Name_Provenance.Record_Fields;
+      count   : Natural range 0 .. Most := 0;
+      chainTTL : Unsigned_32 := Unsigned_32'Last;
+      function inChain (N : DNS_Message.Name) return Boolean is
+        (for some K in 0 .. links => DNS_Message.Same (chain (K), N));
    begin
-      if dnsLen > DNS_Response.Maximum_Message then
+      if dnsLen > DNS_Message.Maximum_Message then
          return;
       end if;
-      --  Every byte is read by the proved parser (dns_response.ads).
+      --  Every byte is read by the proved walk (dns_message.ads).
       declare
-         message : constant DNS_Response.Bytes (0 .. dnsLen - 1)
+         message : constant DNS_Message.Bytes (0 .. dnsLen - 1)
            with Import, Address => dnsBuf;
+         cursor : DNS_Message.Cursor;
+         item : DNS_Message.Item;
+         status : DNS_Message.Walk_Status;
+         use type DNS_Message.Walk_Status, DNS_Message.Section, DNS_Message.Type_Code,
+                  DNS_Message.Class_Code, DNS_Message.Data_Kind;
       begin
-         DNS_Response.Parse (message, response, valid);
-      end;
-      if not valid then
-         return;
-      end if;
-
-      --  The pending query with this ID, on this source port, for this name.
-      for i in pendingReqs'Range loop
-         if pendingReqs (i).kind in PENDING_RESOLVE | PENDING_OPEN and then
-           pendingReqs (i).txid = response.Id and then
-           pendingReqs (i).queryPort = port and then
-           nameHashOf (response.Name (0 .. response.Name_Length - 1)) =
-             pendingReqs (i).nameHash
-         then
-            match := i;
-            exit;
+         DNS_Message.Decode_Header (message, header, valid);
+         if not valid or else not header.Is_Response or else header.Questions /= 1 then
+            return;
          end if;
-      end loop;
-      if match < 0 then
-         return;
-      end if;
-      case response.Rcode is
-         when DNS_Response.No_Error =>
+         --  The pending query with this ID, on this source port (RFC 5452).
+         for i in pendingReqs'Range loop
+            if pendingReqs (i).kind in PENDING_RESOLVE | PENDING_OPEN and then
+              pendingReqs (i).txid = header.ID and then
+              pendingReqs (i).queryPort = port
+            then
+               match := i;
+               exit;
+            end if;
+         end loop;
+         if match < 0 then
+            return;
+         end if;
+         asked.Length := pendingReqs (match).questionLen;
+         asked.Wire (0 .. asked.Length - 1) :=
+           DNS_Message.Bytes (pendingReqs (match).question (0 .. asked.Length - 1));
+         --  The question must be the one asked.
+         cursor := DNS_Message.Start (header);
+         DNS_Message.Next (message, cursor, item, status);
+         if status /= DNS_Message.Read or else item.In_Section /= DNS_Message.Question or else
+           not DNS_Message.Same (item.Owner, asked) or else
+           item.Of_Type /= DNS_Message.Type_A or else item.Of_Class /= DNS_Message.Class_IN
+         then
+            return;
+         end if;
+         chain (0) := asked;
+         --  The answer section: CNAMEs from the asked name, and the A
+         --  records of the names on that chain; everything else is ignored.
+         loop
+            DNS_Message.Next (message, cursor, item, status);
+            exit when status /= DNS_Message.Read or else item.In_Section /= DNS_Message.Answer;
+            if item.Of_Class = DNS_Message.Class_IN and then inChain (item.Owner) then
+               if item.Kind = DNS_Message.Domain_Name and then
+                 item.Of_Type = DNS_Message.Type_CNAME and then links < Maximum_Chain and then
+                 not inChain (item.Target)
+               then
+                  links := links + 1;
+                  chain (links) := item.Target;
+                  chainTTL := Unsigned_32'Min (chainTTL, item.TTL);
+               elsif item.Kind = DNS_Message.IPv4_Address and then count < Most then
+                  count := count + 1;
+                  found (count) := CuBit.Net_Address.Mapped
+                    (Shift_Left (Unsigned_32 (item.Address (0)), 24) or
+                     Shift_Left (Unsigned_32 (item.Address (1)), 16) or
+                     Shift_Left (Unsigned_32 (item.Address (2)), 8) or
+                     Unsigned_32 (item.Address (3)));
+                  ttls (count) := item.TTL;
+               end if;
+            end if;
+         end loop;
+      end;
+      case header.Code is
+         when 0 =>
             --  An answer with no A record (NODATA) will not improve.
-            if not response.Has_Address then
-               failQuery (pendingReqs (match));
+            if count = 0 then
+               failQuery (pendingReqs (match), Layout.Resolve_No_Answer);
                return;
             end if;
-         when DNS_Response.Server_Failure | DNS_Response.Refused =>
-            --  This server cannot answer: try the next at once, if any
-            --  attempts remain.
+         when 2 | 5 =>   --  SERVFAIL, REFUSED: this server cannot answer
             if pendingReqs (match).attempts < DNS_ATTEMPTS then
                sendAttempt (pendingReqs (match), CuBit.Monotonic.Milliseconds);
             else
-               failQuery (pendingReqs (match));
+               failQuery (pendingReqs (match),
+                          (if header.Code = 5 then Layout.Resolve_Refused_By_Server
+                           else Layout.Resolve_Server_Failure));
             end if;
             return;
+         when 3 =>
+            failQuery (pendingReqs (match), Layout.Resolve_No_Such_Name);
+            return;
          when others =>
-            --  NXDOMAIN and the rest are final.
-            failQuery (pendingReqs (match));
+            --  The rest are final.
+            failQuery (pendingReqs (match), Layout.Resolve_Server_Failure);
             return;
       end case;
-      resolvedIP := [for k in 0 .. 3 => response.Address (k)];
-
-      --  Complete any pending RESOLVE request matching this TXID
-      for i in pendingReqs'Range loop
-         if i = match and then pendingReqs (i).kind = PENDING_RESOLVE then
-            declare
-               ipPacked : constant Unsigned_64 :=
-                  Unsigned_64 (resolvedIP (0)) or
-                  Shift_Left (Unsigned_64 (resolvedIP (1)), 8) or
-                  Shift_Left (Unsigned_64 (resolvedIP (2)), 16) or
-                  Shift_Left (Unsigned_64 (resolvedIP (3)), 24);
-               replyMsg : constant Message :=
-                 (tag      => (label  => REPLY_OK,
-                               length => 1,
-                               protocol  => 0, ipc => <>,
-                               reserved  => 0),
-                  authorityTag => 0,
-                  words    => [0 => ipPacked, others => 0]);
-               ignore : Unsigned_64;
-            begin
-               ignore := Send_Answer (pendingReqs (i).replySlot, replyMsg);
-            end;
-            pendingReqs (i).kind := PENDING_NONE;
-            exit;
-         end if;
+      --  Where the answer came from (NET-004): upstream, this resolver,
+      --  over UDP, the server netmgr gave, when asked and how long it took.
+      provenance :=
+        (Source => CuBit.Name_Provenance.Upstream, Answered_By => CuBit.Name_Provenance.Netstack,
+         Transport => CuBit.Name_Provenance.UDP, DNSSEC => CuBit.Name_Provenance.Not_Checked,
+         Rule => CuBit.Name_Provenance.Interface_Servers, Origin => dnsOrigin,
+         Chain_Length => links,
+         Server => scopeAddress (server), Server_Port => DNS_SERVER_PORT,
+         Original_TTL => 0, Remaining_TTL => 0,
+         Round_Trip_Milliseconds =>
+           Unsigned_32 (Unsigned_64'Min (answeredAt - Unsigned_64'Min (answeredAt, pendingReqs (match).lastSent),
+                                         Unsigned_64 (Unsigned_32'Last))),
+         Asked_At => pendingReqs (match).lastSent);
+      --  Bind each address to the asked name, for as long as the answer
+      --  (and every CNAME on the way) said, with that provenance.
+      for k in 1 .. count loop
+         declare
+            evicted : Boolean;
+         begin
+            ttls (k) := Unsigned_32'Min (ttls (k), chainTTL);
+            provenance.Original_TTL := ttls (k);
+            provenance.Remaining_TTL := ttls (k);
+            Name_Bindings.Bind (bindings, asked, chain (links), found (k), ttls (k), provenance,
+                                answeredAt, evicted);
+         end;
       end loop;
+      if bindings.Evictions > bindingEvictionsLogged then
+         bindingEvictionsLogged := bindings.Evictions;
+         debugPrint ("netstack: name bindings full: the least recently used was evicted" & LF);
+      end if;
+      --  A queued RESOLVE: every address, into the buffer it lent.
+      --  A RESOLVE: every address, into the buffer it brought (an arena
+      --  buffer from the queue, or the pages lent with OP_NET_RESOLVE).
+      if pendingReqs (match).kind = PENDING_RESOLVE then
+         declare
+            P : PendingRequest renames pendingReqs (match);
+         begin
+            if P.resolveClaimed or else P.resolveLent then
+               writeResolution (P.bufAddr, count, found, ttls, provenance, chain (links), chain);
+               releaseResolveBuffer (P);
+               answerOK (P, Unsigned_64 (count));
+            else
+               answerError (P, Layout.Resolve_Not_Granted);
+            end if;
+            P.kind := PENDING_NONE;
+            return;
+         end;
+      end if;
+      resolvedIP := [found (1) (12), found (1) (13), found (1) (14), found (1) (15)];
 
       --  Complete any pending OPEN request matching this TXID
       --  (DNS phase done → initiate TCP connect, transition to
@@ -1734,10 +1988,10 @@ package body Netstack_Service is
                                 pendingReqs (i).replySlot);
                   pendingReqs (i).kind := PENDING_NONE;
                elsif chIdx >= 0 and then chIdx <= channels'Last and then
-                 Network_Grants.Allows
-                   (networkGrants, pendingReqs (i).sender,
+                 allowedConnect
+                   (pendingReqs (i).sender,
                     channels (chIdx).authorityTag, Network_Authority.Connect_TCP,
-                    policyAddress (resolvedIP), pendingReqs (i).dstPort)
+                    scopeAddress (resolvedIP), pendingReqs (i).dstPort)
                then
                   channels (chIdx).remoteIP := resolvedIP;
                   connIdx := tcpConnect (resolvedIP, pendingReqs (i).dstPort);
@@ -1786,9 +2040,13 @@ package body Netstack_Service is
       use type UDP_Channels.Delivery;
    begin
       UDP_Channels.Deliver
-        (udpChannels, dstPort, policyAddress (srcIP), srcPort, len, index, result);
+        (udpChannels, dstPort, scopeAddress (srcIP), srcPort, len, index, result);
       if result = UDP_Channels.Matched then
          putDatagram (index, payload, len);
+      elsif result = UDP_Channels.Oversized then
+         udpOversized := udpOversized + 1;
+      else
+         udpNoChannel := udpNoChannel + 1;
       end if;
    end deliverDatagram;
 
@@ -1814,6 +2072,7 @@ package body Netstack_Service is
       h : UDP_Header.Header;
    begin
       if udpLen < UDP_Header.Size or else not UDP_Header.Well_Formed (datagram) then
+         udpBadChecksum := udpBadChecksum + 1;   --  malformed: counted with the bad ones
          return;
       end if;
       UDP_Header.Parse (datagram, h);
@@ -1822,6 +2081,7 @@ package body Netstack_Service is
       if h.Length > UDP_Frame.Maximum_Datagram or else
         not UDP_Frame.Checksum_OK (v4 (srcIP), v4 (dstIP), IPv4_Header.Bytes (datagram (0 .. h.Length - 1)))
       then
+         udpBadChecksum := udpBadChecksum + 1;
          return;
       end if;
 
@@ -1843,7 +2103,7 @@ package body Netstack_Service is
       then
          handleDNSResponse
             (pktBuf + Storage_Offset (udpOff + UDP_Header.Size), h.Length - UDP_Header.Size,
-             h.Destination_Port);
+             h.Destination_Port, srcIP);
       else
          deliverDatagram
             (srcIP, h.Source_Port, h.Destination_Port,
@@ -2880,25 +3140,35 @@ package body Netstack_Service is
       end if;
    end pushReceive;
 
-   --  Connected UDP: send the datagrams queued in the send ring. One
-   --  longer than an unfragmented datagram is dropped; a malformed record
+   --  A netstack-written counter word in a channel's header: one more.
+   procedure countWord (chIdx : Network_Channel_Handles.Channel_Index; offset : Natural) is
+   begin
+      setHeaderWord (chIdx, offset, headerWord (chIdx, offset) + 1);
+   end countWord;
+
+   --  Connected UDP: send the datagrams queued in the send ring, in order,
+   --  straight from the ring. A datagram whose next hop is not resolved yet
+   --  stays in the ring (it is the queue) until the neighbour answers
+   --  (neighbourResolved services the channel) or Unresolved_Hold_Ms
+   --  passes; one longer than an unfragmented datagram is dropped. Every
+   --  drop is counted in the channel's Tx_Dropped_At. A malformed record
    --  (the client broke the ring rules) ends the channel.
    procedure pullDatagrams (chIdx : Network_Channel_Handles.Channel_Index) is
       C      : NetChannel renames channels (chIdx);
       ring   : Rings.Bytes (0 .. C.tx.Size - 1)
         with Import, Address => sendRing (chIdx);
-      buffer : Rings.Bytes (1 .. UDP_Channels.Maximum_Payload);
-      len    : Natural;
-      truncated : Boolean;
+      item   : Datagrams.Record_View;
       result : Datagrams.Take_Result;
       took   : Boolean := False;
       use type Datagrams.Take_Result;
    begin
       loop
-         Datagrams.Take (C.tx, ring, buffer, len, truncated, result);
+         Datagrams.Peek (C.tx, ring, item, result);
          exit when result /= Datagrams.Taken;
-         took := True;
-         if not truncated then
+         if item.Length > UDP_Channels.Maximum_Payload then
+            countWord (chIdx, Layout.Tx_Dropped_At);
+            udpOversized := udpOversized + 1;
+         else
             declare
                mac   : Net.MACAddress;
                found : Boolean;
@@ -2906,17 +3176,25 @@ package body Netstack_Service is
             begin
                --  No usable route (no interface Up reaches the peer): the
                --  channel ends Unreachable (docs/net-link.md section 5).
-               --  Unresolved, the datagram is lost, as UDP allows; the
-               --  request sent now resolves the next one.
                neighbourMAC (C.remoteIP, via, mac, found);
                if via = No_Interface then
                   setStatus (chIdx, Layout.Status_Unreachable);
                   exit;
-               elsif found then
-                  sendUDP (via, C.remoteIP, mac, C.localPort, C.remotePort, buffer'Address, len);
+               elsif not found then
+                  --  The request neighbourMAC sent resolves it; keep it.
+                  if not C.awaitingNeighbour then
+                     C.awaitingNeighbour := True;
+                     C.awaitingSince := clockNow;
+                  end if;
+                  exit;
                end if;
+               C.awaitingNeighbour := False;
+               sendUDP (via, C.remoteIP, mac, C.localPort, C.remotePort,
+                        sendRing (chIdx) + Storage_Offset (item.Payload_At), item.Length);
             end;
          end if;
+         Datagrams.Release (C.tx, item);
+         took := True;
       end loop;
       if result = Datagrams.Malformed then
          setStatus (chIdx, Layout.Status_Protocol_Error);
@@ -2925,6 +3203,29 @@ package body Netstack_Service is
          setHeaderWord (chIdx, Layout.Tx_Consumed_At, Unsigned_32 (C.tx.Consumed));
       end if;
    end pullDatagrams;
+
+   --  A channel's datagrams waited too long for their next hop: drop what
+   --  its ring holds, counting each.
+   procedure dropUnresolved (chIdx : Network_Channel_Handles.Channel_Index) is
+      C      : NetChannel renames channels (chIdx);
+      ring   : Rings.Bytes (0 .. C.tx.Size - 1)
+        with Import, Address => sendRing (chIdx);
+      item   : Datagrams.Record_View;
+      result : Datagrams.Take_Result;
+      use type Datagrams.Take_Result;
+   begin
+      C.awaitingNeighbour := False;
+      loop
+         Datagrams.Peek (C.tx, ring, item, result);
+         exit when result /= Datagrams.Taken;
+         countWord (chIdx, Layout.Tx_Dropped_At);
+         Datagrams.Release (C.tx, item);
+      end loop;
+      setHeaderWord (chIdx, Layout.Tx_Consumed_At, Unsigned_32 (C.tx.Consumed));
+      if channelReady (chIdx) then
+         notifyWaiter (C.pid);
+      end if;
+   end dropUnresolved;
 
    --  A datagram for a connected UDP channel: into its receive ring, or
    --  dropped if the ring is full.
@@ -2957,6 +3258,11 @@ package body Netstack_Service is
          if channelReady (chIdx) then
             notifyWaiter (C.pid);
          end if;
+      else
+         --  UDP may lose it, but not silently: the channel's count, which
+         --  its program reads (SO_RXQ_OVFL), and netstack's.
+         countWord (chIdx, Layout.Rx_Dropped_At);
+         udpRingFull := udpRingFull + 1;
       end if;
    end putDatagram;
 
@@ -3615,6 +3921,13 @@ package body Netstack_Service is
       via : Interface_Access;
       next : Net.IPv4Address;
    begin
+      --  Connected UDP datagrams held for a neighbour go now (pullDatagrams
+      --  finds out which: a cheap pass over the few that wait).
+      for I in channels'Range loop
+         if channels (I).awaitingNeighbour then
+            serviceChannel (I);
+         end if;
+      end loop;
       --  Every connection through hop on ifc takes its (possibly new) address.
       for I in tcpConns'Range loop
          if tcpConns (I).inUse and then tcpConns (I).remoteMAC /= mac and then
@@ -3754,7 +4067,7 @@ package body Netstack_Service is
             use type UDP_Channels.Delivery;
          begin
             UDP_Channels.Deliver
-              (udpChannels, e.Source_Port, policyAddress (peer), e.Destination_Port, 0,
+              (udpChannels, e.Source_Port, scopeAddress (peer), e.Destination_Port, 0,
                index, result);
             if result = UDP_Channels.Matched then
                setStatus (index, Layout.Status_Unreachable);
@@ -4104,20 +4417,22 @@ package body Netstack_Service is
    ---------------------------------------------------------------------------
    procedure replyError
      (to   : Process_ID;
-      slot : Reply_Target := Current_Request)
+      slot : Reply_Target := Current_Request;
+      why  : Unsigned_64 := 0)
    is
+      --  why: a reason word (a RESOLVE's Resolve_* code), 0 for none.
       errMsg : constant Message :=
         (tag      => (label  => REPLY_ERR,
-                      length => 0,
+                      length => (if why = 0 then 0 else 1),
                       protocol  => 0, ipc => <>,
                       reserved  => 0),
          authorityTag => 0,
-         words    => [others => 0]);
+         words    => [0 => why, others => 0]);
       ignore : Unsigned_64;
    begin
       pragma Unreferenced (to);
       if not slot.Saved and then curRoute.queue /= No_Queue then
-         answerQueue (curRoute, False, 0);
+         answerQueue (curRoute, False, why);
          return;
       end if;
       ignore := Send_Answer (slot, errMsg);
@@ -4149,10 +4464,10 @@ package body Netstack_Service is
    end replyOKWord;
 
    --  Deferred answers: to the request's queue, async arena, or saved capability.
-   procedure answerError (P : PendingRequest) is
+   procedure answerError (P : PendingRequest; why : Unsigned_64 := 0) is
    begin
       if P.route.queue /= No_Queue then
-         answerQueue (P.route, False, 0);
+         answerQueue (P.route, False, why);
       elsif P.asyncArena then
          if P.bufAddr /= System.Null_Address then
             declare
@@ -4164,7 +4479,7 @@ package body Netstack_Service is
          end if;
          wakeOwner (P.sender);
       else
-         replyError (P.sender, P.replySlot);
+         replyError (P.sender, P.replySlot, why);
       end if;
    end answerError;
 
@@ -4338,7 +4653,7 @@ package body Netstack_Service is
       if not ipOK or else conflict or else not isOurAddress (address) or else
         not Network_Grants.Allows
           (networkGrants, snd, tag, Network_Authority.Listen_TCP,
-           policyAddress (address), scheme.port)
+           scopeAddress (address), scheme.port)
       then
          debugPrint ("netstack: listen: address or port outside the caller's scope" & LF);
          releaseChannel (chIdx);
@@ -4368,6 +4683,13 @@ package body Netstack_Service is
          end if;
       end loop;
       tcpTimers (Now);
+      for I in channels'Range loop
+         if channels (I).awaitingNeighbour and then
+           Now >= deadlineAfter (channels (I).awaitingSince, Unresolved_Hold_Ms)
+         then
+            dropUnresolved (I);
+         end if;
+      end loop;
       TCP_Listeners.Expire (listeners, Now, children);
       for I in children'Range loop
          if children (I) then discardConnection (I); end if;
@@ -4383,7 +4705,7 @@ package body Netstack_Service is
             P.kind := PENDING_NONE;
          elsif P.kind in PENDING_RESOLVE | PENDING_OPEN and then Now >= P.queryDeadline then
             --  An unanswered query: fail it; an OPEN's channel goes too.
-            failQuery (P);
+            failQuery (P, Layout.Resolve_Timed_Out);
          elsif P.kind in PENDING_RESOLVE | PENDING_OPEN and then Now >= P.nextSend then
             sendAttempt (P, Now);
          end if;
@@ -4464,7 +4786,8 @@ package body Netstack_Service is
           waitDeadline  => Unsigned_64'Last,
           waitMask      => 0,
           route         => <>,
-          asyncArena    => False));   --  addPending sets it
+          asyncArena    => False,
+          others        => <>));
       if not ok then
          return;
       end if;
@@ -4478,49 +4801,176 @@ package body Netstack_Service is
       end loop;
    end startQuery;
 
+   --  Why a query could not start: no server, or no free pending slot.
+   function queryRefusal return Unsigned_64 is
+     (if primaryDNS = NO_ADDRESS then Layout.Resolve_No_Server else Layout.Resolve_Busy);
+
+   --  The cache: live bindings of name (within their TTL, never the
+   --  grace), written at base as a RESOLVE answer marked Source => Cache
+   --  with the TTL left; the count (0: none, nothing written).
+   function cachedResolution
+     (base : System.Address; name : DNS_Name.Wire; wireLen : DNS_Name.Wire_Length) return Natural
+   is
+      asked : DNS_Message.Name;
+      now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      at_slot : Name_Bindings.Slot_Count := 0;
+      count : Natural range 0 .. Layout.Resolved_Maximum := 0;
+      found : Resolved_Addresses := [others => CuBit.Net_Address.Unspecified];
+      ttls : Resolved_TTLs := [others => 0];
+      provenance : CuBit.Name_Provenance.Record_Fields;
+      canonical : DNS_Message.Name;
+      chain : Name_Chain;
+   begin
+      asked.Length := wireLen;
+      asked.Wire (0 .. wireLen - 1) := DNS_Message.Bytes (name (0 .. wireLen - 1));
+      loop
+         at_slot := Name_Bindings.Next_For_Name (bindings, asked, at_slot, now);
+         exit when at_slot = 0 or else count = Layout.Resolved_Maximum;
+         declare
+            B : constant Name_Bindings.Binding := Name_Bindings.Entry_Of (bindings, at_slot);
+         begin
+            count := count + 1;
+            found (count) := B.Address;
+            ttls (count) := Unsigned_32 ((B.Expires - now) / 1_000);
+            if count = 1 then
+               provenance := B.Provenance;
+               canonical := B.Canonical;
+            end if;
+         end;
+      end loop;
+      if count > 0 then
+         provenance.Source := CuBit.Name_Provenance.Cache;
+         provenance.Remaining_TTL := ttls (1);
+         provenance.Chain_Length := 0;   --  the cache keeps the canonical name only
+         writeResolution (base, count, found, ttls, provenance, canonical, chain);
+      end if;
+      return count;
+   end cachedResolution;
+
+   --  RESOLVE through the control queue (Layout, "RESOLVE"): the name in an
+   --  arena buffer the caller does not use for a channel, claimed until
+   --  the answer is written into it.
+   procedure queueResolve (owner : Process_ID; arena, buffer : Unsigned_64; len : Natural) is
+      A : Channel_Arenas.Arena_Index;
+      S : Channel_Arenas.Buffer_Index;
+      Offset : Channel_Arenas.Span_Bytes;
+      claimed, valid, ok : Boolean;
+      base : System.Address;
+      name : DNS_Name.Wire;
+      wireLen : DNS_Name.Wire_Length;
+   begin
+      Channel_Arenas.Claim
+        (arenas, To_Word (owner), Channel_Arenas.Handle (arena), buffer, A, S, Offset, claimed);
+      if not claimed then
+         answerQueue (curRoute, False, 0);
+         return;
+      end if;
+      base := arenaBase (A) + Storage_Offset (Offset);
+      declare
+         --  The client can still write its buffer: a private copy.
+         text : String (1 .. Natural'Min (len, DNS_Name.Maximum_Wire));
+      begin
+         Text_Copies.Copy_At (base + Storage_Offset (Layout.Target_At), text);
+         DNS_Name.Encode (text, name, wireLen, valid);
+      end;
+      ok := False;
+      if not valid then
+         Channel_Arenas.Release (arenas, A, S);
+         answerQueue (curRoute, False, Layout.Resolve_Bad_Name);
+         return;
+      end if;
+      --  The cache: live bindings of this name answer at once, saying so.
+      declare
+         count : constant Natural := cachedResolution (base, name, wireLen);
+      begin
+         if count > 0 then
+            Channel_Arenas.Release (arenas, A, S);
+            answerQueue (curRoute, True, Unsigned_64 (count));
+            return;
+         end if;
+      end;
+      startQuery (PENDING_RESOLVE, owner, -1, base, 0, name, wireLen, ok);
+      if not ok then
+         Channel_Arenas.Release (arenas, A, S);
+         answerQueue (curRoute, False, queryRefusal);
+         return;
+      end if;
+      for P of pendingReqs loop
+         if P.kind = PENDING_RESOLVE and then P.sender = owner and then P.bufAddr = base
+           and then not P.resolveClaimed
+         then
+            P.resolveClaimed := True;
+            P.resolveArena := A;
+            P.resolveSlot := S;
+            exit;
+         end if;
+      end loop;
+   end queueResolve;
+
    ---------------------------------------------------------------------------
-   --  handleAppResolve - DNS A-record lookup for an app
-   --
-   --  Request: words(0..3) = hostname bytes (up to 32 chars),
-   --           tag.length = hostname length
-   --  Reply: deferred until DNS response arrives
+   --  handleAppResolve - RESOLVE on the endpoint (Layout, OP_NET_RESOLVE):
+   --  the name in pages the caller lent, the answer written there. Reply
+   --  deferred until the resolver answers (at once from the cache).
    ---------------------------------------------------------------------------
    procedure handleAppResolve (snd : Process_ID; m : Message) is
-      nameLen : constant Natural := Natural (m.tag.length);
-      hostname : String (1 .. 32);
-      ok   : Boolean;
+      nameLen : constant Unsigned_64 := m.words (0);
+      loan : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      mapped : System.Address;
+      mappedBytes : Unsigned_64;
+      acquired, valid, ok : Boolean;
+      name : DNS_Name.Wire;
+      wireLen : DNS_Name.Wire_Length;
    begin
-      if nameLen = 0 or nameLen > 32 then
-         replyError (snd);
+      CuBit.Memory_Loans.Map_Offered
+        (snd, Layout.Resolve_Page_Bytes, Writable => True, Mem => loan,
+         Base => mapped, Mapped_Bytes => mappedBytes, OK => acquired);
+      if nameLen not in 1 .. Layout.Target_Maximum then
+         if acquired then
+            CuBit.Memory_Loans.Close_Mapped (loan);
+         end if;
+         replyError (snd, why => Layout.Resolve_Bad_Name);
          return;
       end if;
-
-      --  Extract hostname from message words (packed as bytes)
+      if not acquired then
+         replyError (snd, why => Layout.Resolve_Not_Granted);
+         return;
+      end if;
       declare
-         raw : array (0 .. 31) of Unsigned_8 with
-            Import, Address => m.words'Address;
+         --  The caller can still write its pages: a private copy.
+         text : String (1 .. Natural (nameLen));
       begin
-         for i in 0 .. nameLen - 1 loop
-            hostname (i + 1) := Character'Val (Natural (raw (i)));
-         end loop;
+         Text_Copies.Copy_At (mapped + Storage_Offset (Layout.Target_At), text);
+         DNS_Name.Encode (text, name, wireLen, valid);
       end;
-
-      declare
-         name : DNS_Name.Wire;
-         wireLen : DNS_Name.Wire_Length;
-         valid : Boolean;
-      begin
-      DNS_Name.Encode (hostname (1 .. nameLen), name, wireLen, valid);
       if not valid then
-         replyError (snd);
+         CuBit.Memory_Loans.Close_Mapped (loan);
+         replyError (snd, why => Layout.Resolve_Bad_Name);
          return;
       end if;
-      startQuery (PENDING_RESOLVE, snd, -1, System.Null_Address, 0, name, wireLen, ok);
-      if not ok then
-         replyError (snd);
-         return;
-      end if;
+      declare
+         count : constant Natural := cachedResolution (mapped, name, wireLen);
+      begin
+         if count > 0 then
+            CuBit.Memory_Loans.Close_Mapped (loan);
+            replyOKWord (snd, Unsigned_64 (count));
+            return;
+         end if;
       end;
+      startQuery (PENDING_RESOLVE, snd, -1, mapped, 0, name, wireLen, ok);
+      if not ok then
+         CuBit.Memory_Loans.Close_Mapped (loan);
+         replyError (snd, why => queryRefusal);
+         return;
+      end if;
+      for P of pendingReqs loop
+         if P.kind = PENDING_RESOLVE and then P.sender = snd and then P.bufAddr = mapped
+           and then not P.resolveClaimed and then not P.resolveLent
+         then
+            P.resolveLent := True;
+            P.resolveLoan := loan;
+            exit;
+         end if;
+      end loop;
    end handleAppResolve;
 
    ---------------------------------------------------------------------------
@@ -4547,13 +4997,13 @@ package body Netstack_Service is
    is
       ok : Boolean := False;
    begin
-      if Network_Grants.Allows
-        (networkGrants, owner, channels (chIdx).authorityTag,
-         Network_Authority.Connect_UDP, policyAddress (dstIP), port)
+      if allowedConnect
+        (owner, channels (chIdx).authorityTag,
+         Network_Authority.Connect_UDP, scopeAddress (dstIP), port)
       then
          udpOpens := udpOpens + 1;
          UDP_Channels.Open
-           (udpChannels, chIdx, policyAddress (dstIP), port,
+           (udpChannels, chIdx, scopeAddress (dstIP), port,
             Unsigned_16 (SipHash.Hash
               (portKey, [dstIP (0), dstIP (1), dstIP (2), dstIP (3),
                          Unsigned_8 (port / 256), Unsigned_8 (port mod 256),
@@ -4570,6 +5020,10 @@ package body Netstack_Service is
       end if;
       channels (chIdx).remoteIP := dstIP;
       channels (chIdx).localPort := UDP_Channels.Local_Port (udpChannels, chIdx);
+      channels (chIdx).awaitingNeighbour := False;
+      setHeaderWord (chIdx, Layout.Local_Port_At, Unsigned_32 (channels (chIdx).localPort));
+      setHeaderWord (chIdx, Layout.Rx_Dropped_At, 0);
+      setHeaderWord (chIdx, Layout.Tx_Dropped_At, 0);
       replyOKWord (owner,
                    Unsigned_64 (Network_Channel_Handles.Value (channelHandles, chIdx)),
                    slot);
@@ -4801,9 +5255,9 @@ package body Netstack_Service is
          begin
             dstIP := scheme.address;
             ipOK := True;
-            if not ipOK or else not Network_Grants.Allows
-              (networkGrants, snd, m.authorityTag, Network_Authority.Connect_TCP,
-               policyAddress (dstIP), scheme.port)
+            if not ipOK or else not allowedConnect
+              (snd, m.authorityTag, Network_Authority.Connect_TCP,
+               scopeAddress (dstIP), scheme.port)
             then
                debugPrint ("netstack: open: address or port outside the caller's scope" & LF);
                releaseChannel (chIdx);
@@ -4984,6 +5438,12 @@ package body Netstack_Service is
                m.words (0) := item.Item.Object;
                m.words (1) := Unsigned_64 (item.Item.Buffer);
                handleNetOpen (owner, m);
+            elsif item.Item.Operation = Layout.Queue_Resolve and then
+              item.Item.Length in 1 .. Layout.Target_Maximum and then
+              Network_Grants.May_Resolve (networkGrants, owner, tag)
+            then
+               queueResolve (owner, item.Item.Object, Unsigned_64 (item.Item.Buffer),
+                             Natural (item.Item.Length));
             elsif item.Item.Operation = Layout.Queue_Shut and then
               Network_Grants.Owned (networkGrants, owner, tag)
             then
@@ -5782,6 +6242,89 @@ package body Netstack_Service is
       end;
    end handleInterfaceDetail;
 
+   --  Name_Explain (inspection, net.dns.explain): what the resolver would
+   --  do for one name, from its state, sending nothing (Net_Channel_
+   --  Layout, "Name_Explain"). Inspection like the interface and route
+   --  listings metrics.* shows: the servers and whether the name is
+   --  cached, never who resolved it.
+   procedure handleNameExplain (sender : Process_ID; m : Message) is
+      nameLen : constant Unsigned_64 := m.words (0);
+      loan : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      mapped : System.Address;
+      mappedBytes : Unsigned_64;
+      acquired, valid : Boolean;
+      name : DNS_Name.Wire;
+      wireLen : DNS_Name.Wire_Length;
+      procedure put32 (at_byte : Natural; value : Unsigned_32) is
+         target : Unsigned_32 with Import, Address => mapped + Storage_Offset (at_byte);
+      begin
+         target := value;
+      end put32;
+      procedure putServer (k : Natural; server : Net.IPv4Address) is
+         base : constant Natural := Layout.Explain_Servers_At + 4 + k * Layout.Explain_Server_Bytes;
+         address : CuBit.Net_Address.Address with Import, Address => mapped + Storage_Offset (base);
+         port : Unsigned_16 with Import,
+           Address => mapped + Storage_Offset (base + Layout.Explain_Server_Port_At);
+         origin : Unsigned_8 with Import,
+           Address => mapped + Storage_Offset (base + Layout.Explain_Server_Origin_At);
+         rule : Unsigned_8 with Import,
+           Address => mapped + Storage_Offset (base + Layout.Explain_Server_Rule_At);
+      begin
+         address := scopeAddress (server);
+         port := DNS_SERVER_PORT;
+         origin := Unsigned_8 (CuBit.Name_Provenance.Server_Origin'Enum_Rep (dnsOrigin));
+         rule := Unsigned_8 (CuBit.Name_Provenance.Server_Rule'Enum_Rep
+                               (CuBit.Name_Provenance.Interface_Servers));
+      end putServer;
+      servers : Natural := 0;
+   begin
+      CuBit.Memory_Loans.Map_Offered
+        (sender, Layout.Resolve_Page_Bytes, Writable => True, Mem => loan,
+         Base => mapped, Mapped_Bytes => mappedBytes, OK => acquired);
+      if nameLen not in 1 .. Layout.Target_Maximum then
+         if acquired then
+            CuBit.Memory_Loans.Close_Mapped (loan);
+         end if;
+         replyError (sender);
+         return;
+      end if;
+      if not acquired then
+         replyError (sender);
+         return;
+      end if;
+      declare
+         text : String (1 .. Natural (nameLen));
+      begin
+         Text_Copies.Copy_At (mapped + Storage_Offset (Layout.Target_At), text);
+         DNS_Name.Encode (text, name, wireLen, valid);
+      end;
+      if not valid then
+         CuBit.Memory_Loans.Close_Mapped (loan);
+         replyError (sender, why => Layout.Resolve_Bad_Name);
+         return;
+      end if;
+      --  The cache, as a RESOLVE answer (count 0: not cached).
+      put32 (Layout.Resolved_At, 0);
+      put32 (Layout.Resolved_At, Unsigned_32 (cachedResolution (mapped, name, wireLen)));
+      --  The servers a query would go to, in the order it tries them.
+      if primaryDNS /= NO_ADDRESS then
+         putServer (servers, primaryDNS);
+         servers := servers + 1;
+         if secondaryDNS /= NO_ADDRESS then
+            putServer (servers, secondaryDNS);
+            servers := servers + 1;
+         end if;
+      end if;
+      put32 (Layout.Explain_Servers_At, Unsigned_32 (servers));
+      put32 (Layout.Explain_Schedule_At, Layout.Resolve_Attempts);
+      put32 (Layout.Explain_Schedule_At + 4, Layout.Resolve_First_Wait_Ms);
+      put32 (Layout.Explain_Schedule_At + 8, Layout.Resolve_Deadline_Ms);
+      put32 (Layout.Explain_Local_Names_At, 0);   --  none yet (NET-004)
+      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Memory_Loans.Close_Mapped (loan);
+      replyOKWord (sender, 0);
+   end handleNameExplain;
+
    --  Scan_Results: an inspector lends one page; the Wireless interface's
    --  scan block is copied into it as read under the block's seqlock. Never
    --  interpreted here: the inspector decodes it (CuBit.Wifi_Scan).
@@ -6343,10 +6886,18 @@ package body Netstack_Service is
          when NM.Set_DNS =>
             primaryDNS := Net.unpackIPv4 (m.words (0));
             secondaryDNS := Net.unpackIPv4 (m.words (1));   --  0.0.0.0: none
+            dnsOrigin :=
+              (case m.words (2) is
+                  when 1 => CuBit.Name_Provenance.Lease,
+                  when 2 => CuBit.Name_Provenance.Settings,
+                  when 3 => CuBit.Name_Provenance.Override,
+                  when others => CuBit.Name_Provenance.Unknown);
             debugPrint ("netstack: DNS set to ");
             printIP (primaryDNS);
             debugPrint ("" & LF);
             replyOKWord (sender, 0);
+         when NM.Name_Explain =>
+            handleNameExplain (sender, m);
          when NM.Route_Add =>
             handleRoutes (sender, m, add => True);
          when NM.Route_Delete =>
@@ -6553,8 +7104,11 @@ package body Netstack_Service is
                   valid, installed : Boolean;
                   authorityTag : Unsigned_64;
                begin
-                  Network_Authority.Decode (msg.words (1), msg.words (2), item, valid);
-                  if msg.tag.length /= 3 or else not valid or else msg.words (0) = 0 then
+                  Network_Authority.Decode
+                    (msg.words (1), msg.words (2), msg.words (3), item, valid);
+                  if msg.tag.length /= Network_Authority.Install_Scope_Words or else not valid
+                    or else msg.words (0) = 0
+                  then
                      replyError (sender);
                   else
                      Network_Grants.Install
@@ -6564,6 +7118,43 @@ package body Netstack_Service is
                      if installed then replyOKWord (sender, authorityTag);
                      else replyError (sender); end if;
                   end if;
+               end;
+
+            when Network_Authority.OP_INSTALL_SCOPE_WITHIN =>
+               --  Passed on within the launcher's grant: it reserves
+               --  nothing more (NET-001). Its network comes next.
+               declare
+                  item : Network_Authority.Scope;
+                  valid, installed : Boolean;
+                  authorityTag : Unsigned_64;
+               begin
+                  --  The descriptor alone: Place_Scope gives the network.
+                  Network_Authority.Decode_Descriptor (msg.words (3), item, valid);
+                  installed := False;
+                  if msg.tag.length = Network_Authority.Install_Within_Words
+                    and then msg.words (0) /= 0 and then Is_Process (From_Word (msg.words (2)))
+                  then
+                     Network_Grants.Install_Within
+                       (networkGrants, From_Word (msg.words (0)),
+                        (if valid then item else Network_Authority.Denied_Scope),
+                        From_Word (msg.words (2)), msg.words (1),
+                        authorityTag, installed);
+                  end if;
+                  if installed and then valid then replyOKWord (sender, authorityTag);
+                  else replyError (sender); end if;
+               end;
+
+            when Network_Authority.OP_PLACE_SCOPE =>
+               declare
+                  placed : Boolean := False;
+               begin
+                  if msg.tag.length = Network_Authority.Place_Scope_Words then
+                     Network_Grants.Place_Network
+                       (networkGrants, From_Word (msg.words (0)), msg.words (1),
+                        CuBit.Net_Address.From_Words (msg.words (2), msg.words (3)), placed);
+                  end if;
+                  if placed then replyOKWord (sender, msg.words (1));
+                  else replyError (sender); end if;
                end;
 
             when Network_Authority.OP_RELEASE_SCOPE =>
@@ -6580,7 +7171,7 @@ package body Netstack_Service is
                   replyOKWord (sender, 0);
                else replyError (sender); end if;
 
-            when OP_NET_RESOLVE =>
+            when Layout.OP_NET_RESOLVE =>
                handleAppResolve (sender, msg);
 
             when OP_NET_OPEN =>
@@ -6594,25 +7185,12 @@ package body Netstack_Service is
                declare
                   item : constant Network_Authority.Scope :=
                     Network_Grants.Scope_Of (networkGrants, sender, msg.authorityTag);
-                  network : constant CuBit.Net_Address.Address :=
-                    CuBit.Net_Address.Mapped (item.Network);
-                  prefixBits : constant Unsigned_64 := Shift_Left (255, 32);
-                  function half (first : Natural) return Unsigned_64 is
-                     w : Unsigned_64 := 0;
-                  begin
-                     for k in reverse 0 .. 7 loop
-                        w := Shift_Left (w, 8) or Unsigned_64 (network (first + k));
-                     end loop;
-                     return w;
-                  end half;
                   answer : constant Message :=
                     (tag => (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0),
                      authorityTag => 0,
-                     words => [half (0), half (8),
-                               (Network_Authority.Descriptor (item) and not prefixBits) or
-                                 Shift_Left (Unsigned_64 (CuBit.Net_Address.Mapped_Prefix +
-                                                          item.Prefix), 32),
-                               0]);
+                     words => [CuBit.Net_Address.Word (item.Network, 0),
+                               CuBit.Net_Address.Word (item.Network, 1),
+                               Network_Authority.Descriptor (item), 0]);
                   ignore : Unsigned_64;
                begin
                   ignore := Send_Answer (Current_Request, answer);

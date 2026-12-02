@@ -19,6 +19,9 @@ with CuBit.Directory_Pages;
 with CuBit.Libc_Descriptor_Rules;
 with CuBit.Libc_File_Cache;
 with CuBit.Libc_Park_Table;
+with CuBit.Libc_Socket_Addresses;
+with CuBit.Libc_Net_Addresses;
+with CuBit.Libc_Net_Targets;
 
 procedure Main is
    Failures : Natural := 0;
@@ -367,12 +370,20 @@ begin
       New_Page (C.all, F, 3, Can_Grow => True, Slot => Slot);
       Find (C.all, F, 3, Again);
       Check (Slot /= No_Link and then Again = Slot, "a page found again");
+      Find_Hint (C.all, F, 3, Slot, Again);
+      Check (Again = Slot, "a page found via exact hint");
+      Find_Hint (C.all, F, 3, No_Link, Again);
+      Check (Again = Slot, "Find_Hint falls back on empty hint");
       Find (C.all, F, 4, Again);
       Check (Again = No_Link, "another page is not there");
+      Find_Hint (C.all, F, 4, Slot, Again);
+      Check (Again = No_Link, "wrong hint does not match another page");
       File_For (C.all, 16#1_0000_0005#, 2, None_Used, G, Found);
       Find (C.all, F, 3, Again);
       Check (Found and then G = F and then Again = No_Link,
              "a new version makes the old pages stale");
+      Find_Hint (C.all, F, 3, Slot, Again);
+      Check (Again = No_Link, "Find_Hint rejects a stale hinted slot");
       New_Page (C.all, F, 9, Can_Grow => False, Slot => Again);
       Check (Again = Slot, "a stale slot is reused before growing");
       for P in 1 .. 100 loop
@@ -402,6 +413,47 @@ begin
       Remove (T.all, 5);
       Find (T.all, "@nvme:0/a", Found);
       Check (Found = No_Link and then T.Oldest = 10 and then T.Count = 1, "park: removal");
+   end;
+
+   --  Socket addresses (NET-002): both families to the one address type
+   --  and back; refusals for short, unknown and scoped ones.
+   declare
+      package SA renames CuBit.Libc_Socket_Addresses;
+      package NA renames CuBit.Libc_Net_Addresses;
+      use type SA.Decode_Status, SA.Family, SA.Endpoint, SA.Bytes, NA.Address;
+      Wire : SA.Wire;
+      Length : SA.Wire_Length;
+      Back : SA.Endpoint;
+      Status : SA.Decode_Status;
+      V4 : constant SA.Endpoint := (SA.IPv4, NA.Mapped ([10, 0, 2, 2]), 18491);
+      V6 : constant SA.Endpoint :=
+        (SA.IPv6, [0 => 16#20#, 1 => 16#01#, 2 => 16#0D#, 3 => 16#B8#, 15 => 1, others => 0], 53);
+      Text : String (1 .. CuBit.Libc_Net_Targets.Bracketed_Bytes);
+      Text_Length : Natural;
+   begin
+      SA.Encode (V4, Wire, Length);
+      Check (Length = SA.IPv4_Bytes and then Wire (1) = 2 and then Wire (3) = 16#48#
+             and then Wire (4) = 16#3B# and then Wire (5 .. 8) = [10, 0, 2, 2],
+             "sockaddr_in: family, port in network order, address");
+      SA.Decode (Wire, Length, Back, Status);
+      Check (Status = SA.Decoded and then Back = V4, "sockaddr_in round trip");
+      Check (NA.Is_IPv4 (Back.Address), "sockaddr_in holds a mapped address");
+      SA.Encode (V6, Wire, Length);
+      Check (Length = SA.IPv6_Bytes and then Wire (1) = 10, "sockaddr_in6: family");
+      SA.Decode (Wire, Length, Back, Status);
+      Check (Status = SA.Decoded and then Back = V6, "sockaddr_in6 round trip");
+      SA.Decode (Wire, SA.IPv6_Bytes - 1, Back, Status);
+      Check (Status = SA.Too_Short, "short sockaddr_in6 refused");
+      Wire (SA.IPv6_Scope_At + 1) := 3;
+      SA.Decode (Wire, Length, Back, Status);
+      Check (Status = SA.Scoped, "scoped sockaddr_in6 refused");
+      Wire (1) := 1;
+      SA.Decode (Wire, Length, Back, Status);
+      Check (Status = SA.Unknown_Family, "AF_UNIX refused");
+      CuBit.Libc_Net_Targets.Bracketed (V6.Address, Text, Text_Length);
+      Check (Text (1 .. Text_Length) = "[2001:0db8:0000:0000:0000:0000:0000:0001]",
+             "IPv6 locator host");
+      Check (not NA.Is_IPv4 (V6.Address), "IPv6 is not mapped");
    end;
 
    if Failures = 0 then

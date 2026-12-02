@@ -26,6 +26,17 @@ package CuBit.Handles.C_ABI with Pure, SPARK_Mode is
    function To_C (Item : Endpoint) return C_Endpoint;
    function To_Endpoint (Item : C_Endpoint) return Endpoint;
 
+   --  struct cubit_process { uint64_t opaque; }
+   type C_Process is record
+      Opaque : Unsigned_64 := ABI.No_Handle;
+   end record
+   with Convention => C_Pass_By_Copy;
+
+   No_C_Process : constant C_Process := (Opaque => ABI.No_Handle);
+
+   function To_C (Item : Process) return C_Process;
+   function To_Process (Item : C_Process) return Process;
+
    --  struct cubit_trace { uint64_t opaque; } (the kernel trace object)
    type C_Trace is record
       Opaque : Unsigned_64 := ABI.No_Handle;
@@ -38,5 +49,9 @@ private
    function To_C (Item : Endpoint) return C_Endpoint is
      ((Opaque => Item.Word));
    function To_Endpoint (Item : C_Endpoint) return Endpoint is
+     ((Word => Item.Opaque));
+   function To_C (Item : Process) return C_Process is
+     ((Opaque => Item.Word));
+   function To_Process (Item : C_Process) return Process is
      ((Word => Item.Opaque));
 end CuBit.Handles.C_ABI;

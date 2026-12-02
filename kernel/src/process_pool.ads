@@ -23,11 +23,15 @@
 -- until laundered: zeroed through the window in a batch, then one round),
 -- so no CPU can still translate it through a window slot.
 --
--- Not yet: DMA blocks larger than 2 MiB still come from the kernel's lists
--- (Syscall.IPC); a pool frame has no kernel address (Process_Frames).
+-- Multi-region runs (Order > 9, up to Config.MAX_BUDDY_ORDER) detach all
+-- 2**(Order - 9) contiguous 2 MiB regions in a single TLB round and join the
+-- pool already allocated; freeing returns each 2 MiB region dirty to the pool.
+-- Every allocated frame or run is returned as Process_Frames.Process_Frame,
+-- which has no conversion to a kernel linear-map address.
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
-with Virtmem;
+with Config;
+with Process_Frames;
 
 package Process_Pool is
    -- After the buddy allocator, before any process frame is allocated.
@@ -40,14 +44,21 @@ package Process_Pool is
    -- first, and Alloc_Frame still launders or grows (one region) then.
    procedure Prepare (Frames : Natural);
 
-   -- One zeroed frame for a process; 0 when memory is exhausted.
-   procedure Alloc_Frame (Frame : out Virtmem.PhysAddress);
+   -- One zeroed frame for a process; Process_Frames.No_Frame when exhausted.
+   procedure Alloc_Frame (Frame : out Process_Frames.Process_Frame);
 
    -- 2**Order zeroed, contiguous frames aligned to their size, below
-   -- Ceiling (0: anywhere); 0 when none. Order at most 9 (one region).
+   -- Ceiling (0: anywhere); Process_Frames.No_Frame when none.
    procedure Alloc_Run
-     (Order : Natural; Ceiling : Unsigned_64; Base : out Virtmem.PhysAddress)
-     with Pre => Order <= 9;
+     (Order : Natural; Ceiling : Unsigned_64; Base : out Process_Frames.Process_Frame)
+     with Pre => Order <= Config.MAX_BUDDY_ORDER;
+
+   -- Free a single process-pool frame or an Order-sized run (DMA) without
+   -- synthesizing a kernel linear-map address at the caller.
+   procedure Free_Frame (Frame : Process_Frames.Process_Frame)
+     with Pre => Process_Frames.Is_Frame (Frame);
+   procedure Free_Run (Base : Process_Frames.Process_Frame; Order : Natural)
+     with Pre => Process_Frames.Is_Frame (Base) and then Order <= Config.MAX_BUDDY_ORDER;
 
    -- Regions in the pool now (diagnostics).
    function Regions return Natural;

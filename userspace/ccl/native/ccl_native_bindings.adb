@@ -22,6 +22,8 @@ package body CCL_Native_Bindings is
    Log_Control_Entry      : constant CuBit.Handles.Endpoint := Named ("log-control");
    Network_Entry          : constant CuBit.Handles.Endpoint :=
      Named ("network", CuBit.Startup_Tables.Network);
+   Resolver_Entry         : constant CuBit.Handles.Endpoint :=
+     Named ("resolver", CuBit.Startup_Tables.Network);
    Lexicon_Entry          : constant CuBit.Handles.Endpoint := Named ("lexicon");
    Installer_Entry        : constant CuBit.Handles.Endpoint := Named ("installer");
    Network_Stack_Entry    : constant CuBit.Handles.Endpoint := Named ("network-stack");
@@ -43,6 +45,7 @@ package body CCL_Native_Bindings is
      (Log_Observer_Entry);
    function Log_Control      return CuBit.Handles.Endpoint is (Log_Control_Entry);
    function Network          return CuBit.Handles.Endpoint is (Network_Entry);
+   function Resolver         return CuBit.Handles.Endpoint is (Resolver_Entry);
    function Lexicon          return CuBit.Handles.Endpoint is (Lexicon_Entry);
    function Installer        return CuBit.Handles.Endpoint is (Installer_Entry);
    function Network_Stack    return CuBit.Handles.Endpoint is (Network_Stack_Entry);

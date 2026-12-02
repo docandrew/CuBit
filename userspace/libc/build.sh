@@ -62,8 +62,10 @@ for unit in "$here/../runtime/gnat/cubit-channel_rings.adb" "$here/../runtime/gn
     "$here/../runtime/gnat/cubit-launch_arguments.adb" "$here/../runtime/gnat/cubit-launch_arguments_c.adb" \
     "$here/../runtime/gnat/cubit-launch_grants.adb" "$here/../runtime/gnat/cubit-program_descriptions.adb" \
     "$here/../runtime/gnat/cubit-outlet_rings.adb" "$here/../runtime/gnat/cubit-parameter_sections.adb" \
+    "$here/../runtime/gnat/cubit-launch_parameter_values.adb" "$here/ada/cubit-libc_parameters.adb" \
     "$here/../runtime/gnat/cubit-path_names.adb" "$here/../runtime/gnat/cubit-path_names_c.adb" \
     "$here/../runtime/gnat/cubit-kernel_calls.adb" "$here/../runtime/gnat/cubit-child_table.adb" \
+    "$here/ada/cubit-libc_activity.adb" "$here/ada/cubit-libc_channels.adb" \
     "$here/../runtime/gnat/cubit-call_census.adb" \
     "$here/../../shared/time/clock_publication.adb" "$here/../runtime/gnat/cubit-published_clock.adb" \
     "$here/../runtime/gnat/cubit-system_facts.adb" "$here/../runtime/gnat/cubit-hardware_random.adb" \
@@ -76,10 +78,12 @@ for unit in "$here/../runtime/gnat/cubit-channel_rings.adb" "$here/../runtime/gn
     "$here/ada/cubit-libc_descriptors.adb" "$here/ada/cubit-libc_file_cache.adb" \
     "$here/ada/cubit-libc_dirty_map.adb" "$here/ada/cubit-libc_park_table.adb" \
     "$here/ada/cubit-libc_files.adb" "$here/../runtime/gnat/cubit-filesystem_queues.ads" \
+    "$here/ada/cubit-libc_confinement_views.adb" "$here/ada/cubit-libc_confinement.adb" \
     "$here/../runtime/gnat/cubit-volume_ejection.adb" \
     "$here/../runtime/gnat/cubit-submission_queues.adb" "$here/../runtime/gnat/cubit-slot_rings.adb" \
     "$here/ada/cubit-libc_net_addresses.adb" "$here/ada/cubit-libc_net_targets.adb" \
-    "$here/ada/cubit-libc_net_names.adb" "$here/ada/cubit-libc_net.adb" \
+    "$here/ada/cubit-libc_socket_addresses.adb" \
+    "$here/ada/cubit-libc_net.adb" \
     "$here/../runtime/gnat/cubit-net_control_queues.ads" "$here/ada/cubit-libc_threads.adb" \
     "$here/../runtime/gnat/cubit-stream_rings.adb" "$here/../runtime/gnat/cubit-stream_regions.adb" \
     "$here/../runtime/gnat/cubit-inlet_rings.adb" \

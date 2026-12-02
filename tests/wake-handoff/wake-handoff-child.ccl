@@ -1,0 +1,8 @@
+# The child of tests/wake-handoff: its way to its launcher, and its
+# offerable self (attenuation); logstore for its records. Nothing else.
+(Executable_Manifest
+  identity => "com.cubit.wake-handoff-child"
+  version => "0.1.0"
+  requests => [(service "launcher" "launcher") (Request.Offerable_Self "self-offer")
+    (service "logstore" "logstore")]
+  optional => ["logstore"])

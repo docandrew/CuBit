@@ -104,15 +104,27 @@ package CuBit.Libc_Descriptors is
    with Export, Convention => C, External_Name => "__cubit_fd_ftruncate";
    function Path_Truncate (Path : System.Address; Length : long) return long
    with Export, Convention => C, External_Name => "__cubit_path_truncate";
-   function Socket_Tcp (Flags : int) return long
-   with Export, Convention => C, External_Name => "__cubit_fd_socket_tcp";
+   function Socket_Open (Kind, Family, Flags : int) return long
+   with Export, Convention => C, External_Name => "__cubit_fd_socket";
    function Accept_Connection (Fd : int; Address, Length : System.Address; Flags : int)
      return long
    with Export, Convention => C, External_Name => "__cubit_fd_accept";
-   function Tcp_Of (Fd : int; Nonblocking : System.Address) return System.Address
-   with Export, Convention => C, External_Name => "__cubit_fd_tcp";
+   function Net_Socket_Of (Fd : int; Nonblocking : System.Address) return System.Address
+   with Export, Convention => C, External_Name => "__cubit_fd_net_socket";
    function Is_Socket (Fd : int) return int
    with Export, Convention => C, External_Name => "__cubit_fd_is_socket";
+
+   --  Direct channel-backed descriptors (<cubit/channels.h>):
+   --  Channel_Fd_Import creates a lazy demand-driven reader fd backed directly
+   --  by a cubit_channel; Bind_Pipe_Channel promotes a local pipe/socketpair's
+   --  ring to write directly into Channel; Channel_Fd_Ensure_Started triggers
+   --  the demand start on a Channel_Read fd.
+   function Channel_Fd_Import (Ticket : System.Address; Flags : int) return int
+   with Export, Convention => C, External_Name => "cubit_fd_channel_import";
+   function Bind_Pipe_Channel (Fd : int; Channel : System.Address) return int
+   with Export, Convention => C, External_Name => "cubit_fd_bind_channel";
+   procedure Channel_Fd_Ensure_Started (Fd : int)
+   with Export, Convention => C, External_Name => "cubit_fd_channel_ensure_started";
 
    --  The readiness futex, shared with net.c: bumped whenever a descriptor
    --  may have become ready; poll and blocking reads and writes wait on it.

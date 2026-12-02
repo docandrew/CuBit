@@ -51,6 +51,12 @@ package body CuBit.File_Access with SPARK_Mode => On is
            (Item.Entries (Index).Prefix (1 .. Item.Entries (Index).Length),
             Name)));
 
+   function Encloses_Scope (Item : Policy; Name : String) return Boolean is
+     (Name'Length > 0 and then Valid_Path (Name) and then
+      (for some Index in 1 .. Item.Count =>
+         Item.Entries (Index).Length > 0 and then
+         Scope_Matches (Name, Item.Entries (Index).Prefix (1 .. Item.Entries (Index).Length))));
+
    procedure Clear (Item : out Policy) is
    begin
       Item := (others => <>);

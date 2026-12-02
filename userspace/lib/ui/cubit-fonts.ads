@@ -17,10 +17,13 @@ with CuBit.UI_Metrics;
 --  face it embeds (ccl-build's pinned `embedded` blob; the font store,
 --  UI-034, later) through CuBit.Reading_Faces, once per slot; until then
 --  its glyphs are Missing and its widths zero. Each slot is its own face
---  number, so switching faces never invalidates a cache. Besides printable
---  ASCII a reading face draws 16#80# .. 16#FF# as Windows-1252 (curly
---  quotes, dashes, the ellipsis, the pilcrow, the Latin-1 letters); the
---  bundled faces draw those as '?'.
+--  number, so switching faces never invalidates a cache.
+--
+--  Every face draws printable ASCII and, above it, 16#80# .. 16#FF# as
+--  Windows-1252 (curly quotes, dashes, the ellipsis, the euro sign, the
+--  pilcrow, the Latin-1 letters); kerning is between ASCII pairs only. The
+--  toolkit's text entry points take UTF-8 and map it here
+--  (Client_Text_Encoding).
 package CuBit.Fonts is
    type Face is (Sans, Monospace, Sans_Semibold, Reading_1, Reading_2, Reading_3);
    subtype Bundled_Face is Face range Sans .. Sans_Semibold;

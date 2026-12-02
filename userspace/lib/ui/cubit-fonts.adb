@@ -65,10 +65,10 @@ package body CuBit.Fonts is
    function Scaled_Pair (Value : Integer; Size : Raster_Size) return Integer is
      (Value * Scale_Of (Size).Numerator / Scale_Of (Size).Denominator);
 
-   --  The code a face draws for Ch (Fallback_Code when it does not).
-   function Code_Of (Font : Face; Ch : Character) return Natural is
+   --  The code the faces draw for Ch (Fallback_Code for a control).
+   function Code_Of (Ch : Character) return Natural is
      (if Character'Pos (Ch) in Code then Character'Pos (Ch)
-      elsif Font in Reading_Face and then Character'Pos (Ch) in Extended_Code then Character'Pos (Ch)
+      elsif Character'Pos (Ch) in Extended_Code then Character'Pos (Ch)
       else Fallback_Code);
 
    function Advance_Of (Table : Layout_Access; Ch : Natural) return Natural is
@@ -84,7 +84,7 @@ package body CuBit.Fonts is
       Current : Natural;
    begin
       for I in Text'Range loop
-         Current := Code_Of (Font, Text (I));
+         Current := Code_Of (Text (I));
          if Table /= null and then I > Text'First and then Previous in Code and then Current in Code then
             Pen := Glyph_Pen.Step
               (Pen, 0, Integer'Max (-Glyph_Pen.Kerning_Limit, Integer'Min
@@ -114,7 +114,7 @@ package body CuBit.Fonts is
             pragma Unreferenced (Index);
          begin
             Last := Glyph_Pen.Step
-              (Pen, Natural'Min (Glyph_Pen.Advance_Limit, Scaled (Advance_Of (Table, Code_Of (Font, Ch)), Size)), 0);
+              (Pen, Natural'Min (Glyph_Pen.Advance_Limit, Scaled (Advance_Of (Table, Code_Of (Ch)), Size)), 0);
          end Note;
          procedure Measure is new Lay_Out (Note);
       begin

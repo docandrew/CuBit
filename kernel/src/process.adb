@@ -927,10 +927,16 @@ package body Process is
         begin
             mapPage (Frame, To_Integer (mapTo), flags, addrtab(proc.pgTable), Accepted);
         end Map;
+        procedure Alloc_Pool_Frame (Candidate : out Virtmem.PhysAddress) is
+            Pool_Frame : Process_Frames.Process_Frame;
+        begin
+            Process_Pool.Alloc_Frame (Pool_Frame);
+            Candidate := Virtmem.PhysAddress (Process_Frames.Base (Pool_Frame));
+        end Alloc_Pool_Frame;
         -- From the process pool, outside the kernel's linear map, zeroed
         -- through this CPU's window before any mapping can show it (KERN-014).
         procedure Acquire is new Page_Allocation.Acquire
-          (Virtmem.PhysAddress, Process_Pool.Alloc_Frame, BuddyAllocator.freeFrame,
+          (Virtmem.PhysAddress, Alloc_Pool_Frame, BuddyAllocator.freeFrame,
            Track, Forget, Claim, Map);
     begin
         frame := Process_Frames.No_Frame;
@@ -1173,6 +1179,7 @@ package body Process is
         proctab(pid).pgTable := pid;
         proctab(pid).eventWakePending := False;
         proctab(pid).activityWakePending := False;
+        proctab(pid).Activity_Wake_Badges := 0;
         proctab(pid).undelivered := 0;
         proctab(pid).undeliveredLines := Undelivered_Reports.Closed;
 

@@ -10,12 +10,14 @@ package body CuBit.Log_Sources with SPARK_Mode is
    KIND_AT            : constant := 0;
    IDENTITY_LENGTH_AT : constant := 1;
    NAME_LENGTH_AT     : constant := 2;
+   OUTCOME_AT         : constant := 3;
+   CODE_AT            : constant := 4;
    SOURCE_AT          : constant := 8;
    SEEN_AT            : constant := 16;
    IDENTITY_AT        : constant := 24;
    NAME_AT            : constant := IDENTITY_AT + Identity_Bytes;
    --  Zero: the header's reserved bytes, and the tail after the name.
-   HEADER_RESERVED_FIRST : constant := NAME_LENGTH_AT + 1;
+   HEADER_RESERVED_FIRST : constant := CODE_AT + 1;
    HEADER_RESERVED_LAST  : constant := SOURCE_AT - 1;
    TAIL_FIRST            : constant := NAME_AT + Name_Bytes;
 
@@ -116,6 +118,8 @@ package body CuBit.Log_Sources with SPARK_Mode is
       Into (KIND_AT) := Unsigned_8 (Entry_Kind'Enum_Rep (Item.Kind));
       Into (IDENTITY_LENGTH_AT) := Unsigned_8 (Item.Who.Identity_Used);
       Into (NAME_LENGTH_AT) := Unsigned_8 (Item.Who.Name_Used);
+      Into (OUTCOME_AT) := Unsigned_8 (Exit_Outcome'Enum_Rep (Item.Ended.Outcome));
+      Into (CODE_AT) := Unsigned_8 (Item.Ended.Code);
       Put_Word (Into, SOURCE_AT, Item.Who.Source);
       Put_Word (Into, SEEN_AT, Item.Seen_Ms);
       for I in 1 .. Item.Who.Identity_Used loop
@@ -130,6 +134,9 @@ package body CuBit.Log_Sources with SPARK_Mode is
       Kind_Byte     : constant Unsigned_8 := From (KIND_AT);
       Identity_Byte : constant Unsigned_8 := From (IDENTITY_LENGTH_AT);
       Name_Byte     : constant Unsigned_8 := From (NAME_LENGTH_AT);
+      Outcome_Byte  : constant Unsigned_8 := From (OUTCOME_AT);
+      Code_Byte     : constant Unsigned_8 := From (CODE_AT);
+      Ended : Ending;
       Who : Source_Identity;
       C : Character;
    begin
@@ -137,6 +144,8 @@ package body CuBit.Log_Sources with SPARK_Mode is
       Accepted := False;
       if Kind_Byte not in Entry_Kind'Enum_Rep (Started) | Entry_Kind'Enum_Rep (Exited)
         or else Identity_Byte > Identity_Bytes or else Name_Byte > Name_Bytes
+        or else Outcome_Byte not in Exit_Outcome'Enum_Rep (Normal) | Exit_Outcome'Enum_Rep (Failed)
+                                  | Exit_Outcome'Enum_Rep (Stopped)
         or else (for some I in HEADER_RESERVED_FIRST .. HEADER_RESERVED_LAST => From (I) /= 0)
         or else (for some I in TAIL_FIRST .. Entry_Position'Last => From (I) /= 0)
       then
@@ -175,13 +184,19 @@ package body CuBit.Log_Sources with SPARK_Mode is
          pragma Loop_Invariant
            (for all J in 1 .. Natural'Min (I, Who.Name_Used) => Text_Character (Who.Name (J)));
       end loop;
+      Ended := (Outcome => (if Outcome_Byte = Exit_Outcome'Enum_Rep (Normal) then Normal
+                            elsif Outcome_Byte = Exit_Outcome'Enum_Rep (Failed) then Failed
+                            else Stopped),
+                Code => Exit_Code (Code_Byte));
       if Who.Source = No_Source
         or else (Kind_Byte = Entry_Kind'Enum_Rep (Started) and then not Named (Who))
+        or else not Consistent (Ended)
+        or else (Kind_Byte = Entry_Kind'Enum_Rep (Started) and then Ended.Outcome /= Normal)
       then
          return;
       end if;
       Item := (Kind => (if Kind_Byte = Entry_Kind'Enum_Rep (Started) then Started else Exited),
-               Who => Who, Seen_Ms => Word (From, SEEN_AT));
+               Who => Who, Seen_Ms => Word (From, SEEN_AT), Ended => Ended);
       Accepted := True;
    end Decode;
 

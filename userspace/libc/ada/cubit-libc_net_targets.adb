@@ -82,4 +82,26 @@ package body CuBit.Libc_Net_Targets with SPARK_Mode is
       Length := Total;
    end Format;
 
+   procedure Bracketed (A : CuBit.Libc_Net_Addresses.Address;
+                        Result : out String; Length : out Natural)
+   is
+      Hex : constant String (1 .. 16) := "0123456789abcdef";
+      Nibble_Bits : constant := 4;
+      Nibble_Mask : constant := 16#F#;
+      At_Char : Positive := 2;
+   begin
+      Result := [others => ' '];
+      Result (1) := '[';
+      for G in 0 .. Group_Count - 1 loop
+         pragma Loop_Invariant (At_Char = 2 + G * (Group_Digits + 1));
+         Result (At_Char) := Hex (Natural (Shift_Right (A (2 * G), Nibble_Bits)) + 1);
+         Result (At_Char + 1) := Hex (Natural (A (2 * G) and Nibble_Mask) + 1);
+         Result (At_Char + 2) := Hex (Natural (Shift_Right (A (2 * G + 1), Nibble_Bits)) + 1);
+         Result (At_Char + 3) := Hex (Natural (A (2 * G + 1) and Nibble_Mask) + 1);
+         Result (At_Char + Group_Digits) := (if G = Group_Count - 1 then ']' else ':');
+         At_Char := At_Char + Group_Digits + 1;
+      end loop;
+      Length := Bracketed_Bytes;
+   end Bracketed;
+
 end CuBit.Libc_Net_Targets;

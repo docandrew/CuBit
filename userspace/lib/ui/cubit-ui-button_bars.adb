@@ -43,6 +43,13 @@ package body CuBit.UI.Button_Bars is
    end Add_Key;
 
    function Count (B : Bar) return Button_Count is (B.Count);
+   function Is_Command (B : Bar; K : Button_Index) return Boolean is
+     (K <= B.Count and then B.Buttons (K).From = Command_Source);
+
+   procedure Replace_Command (B : in out Bar; K : Button_Index; Item : Command) is
+   begin
+      B.Buttons (K).Item := Item;
+   end Replace_Command;
    function Button_ID (B : Bar; K : Button_Index) return Controls.Control_ID is (B.First_ID + K - 1);
 
    procedure Command_Of
@@ -204,6 +211,8 @@ package body CuBit.UI.Button_Bars is
       Rows : Layout.Row_Number;
       Offset : Natural;
       Avail : constant Natural := (if Area.w > 2 * BAR_PADDING then Area.w - 2 * BAR_PADDING else 0);
+      --  The rows' top: centred in an area taller than the bar needs.
+      Top : Natural;
       function Row_End (Row : Natural) return Natural is
          Last : Natural := 0;
       begin
@@ -229,6 +238,12 @@ package body CuBit.UI.Button_Bars is
       end case;
       Arrange (B, Keymap, Area.w, Revealed, Widths, Places, Rows, Offset);
       B.Row_Count := Rows;
+      declare
+         Needed : constant Natural :=
+           (if Rows = 0 then 0 else 2 * BAR_PADDING + Rows * Height_Of_Row + (Rows - 1) * ROW_GAP);
+      begin
+         Top := Area.y + BAR_PADDING + (if Area.h > Needed then (Area.h - Needed) / 2 else 0);
+      end;
       if Offset = 1 then
          --  The layer, once: [Ctrl] before the keys it changes.
          declare
@@ -237,7 +252,7 @@ package body CuBit.UI.Button_Bars is
          begin
             Caps.Draw_Modifiers
               (Inner, Area.x + BAR_PADDING + Row_Shift + BUTTON_INSET,
-               Area.y + BAR_PADDING + (if Height_Of_Row > Caps.Height then (Height_Of_Row - Caps.Height) / 2 else 0),
+               Top + (if Height_Of_Row > Caps.Height then (Height_Of_Row - Caps.Height) / 2 else 0),
                Layer, Colors);
          end;
       end if;
@@ -250,7 +265,7 @@ package body CuBit.UI.Button_Bars is
               (if B.Buttons (K).Look = Icon_Only then ICON_BUTTON_SIZE else CAPTION_BUTTON_HEIGHT);
             Box : constant Rect :=
               (Area.x + BAR_PADDING + Shift + Places (K + Offset).X,
-               Area.y + BAR_PADDING + Row * (Height_Of_Row + ROW_GAP) + (Height_Of_Row - Button_H) / 2,
+               Top + Row * (Height_Of_Row + ROW_GAP) + (Height_Of_Row - Button_H) / 2,
                Widths (K + Offset), Button_H);
             Found : Boolean;
             Item : Command;
@@ -342,7 +357,7 @@ package body CuBit.UI.Button_Bars is
    --  and a label that still collides is nudged right past its neighbour.
    type Label_Form is (Full_Label, Compact_Label);
 
-   function Label_Chord (Item : Keys.Chord; Revealed : Keys.Modifier_Set; Form : Label_Form) return Keys.Chord is
+   function Label_Chord (Item : Keys.Chord; Form : Label_Form) return Keys.Chord is
      (if Form = Full_Label then Item else (Modifiers => Keys.No_Modifiers, Pressed => Item.Pressed));
    function Label_Caption (B : Bar; K : Button_Index; Form : Label_Form) return String is
      (if Form = Full_Label then Caption (B.Buttons (K).Item) else "");
@@ -354,7 +369,7 @@ package body CuBit.UI.Button_Bars is
       Height : constant Natural := Caps.Label_Height;
       function Width_Of (K : Button_Index; F : Label_Form) return Natural is
         (Caps.Label_Width (Label_Caption (B, K, F),
-                           Label_Chord (Commands.Hint (Keymap, B.Buttons (K).Item), Revealed, F)));
+                           Label_Chord (Commands.Hint (Keymap, B.Buttons (K).Item), F)));
       function Left_Of (K : Button_Index; W : Natural) return Natural is
         (if B.Areas (K).x + B.Areas (K).w / 2 > W / 2 then B.Areas (K).x + B.Areas (K).w / 2 - W / 2 else 0);
       --  Whether the labels of form F fit centred, none overlapping.
@@ -412,7 +427,7 @@ package body CuBit.UI.Button_Bars is
          if not Is_Empty (Boxes (K)) then
             Caps.Draw_Label
               (C, Boxes (K).x, Boxes (K).y, Label_Caption (B, K, Form),
-               Label_Chord (Commands.Hint (Keymap, B.Buttons (K).Item), Revealed, Form), Colors,
+               Label_Chord (Commands.Hint (Keymap, B.Buttons (K).Item), Form), Colors,
                Shade (B.Buttons (K).Item));
          end if;
       end loop;

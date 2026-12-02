@@ -62,7 +62,8 @@ package body CCL.Diagnostics with SPARK_Mode is
          when Too_Many_Captures => "A fn body can capture at most 4 enclosing values; pass the rest as parameters",
          when Invalid_Field_Default =>
            "A field's default must be a constant of its type: an Integer within its range, true or false, " &
-           "an enum member such as Color.Red, or [] for a list",
+           "an enum member such as Color.Red, [] for a list, or a string such as ""text"" " &
+           "(valid UTF-8, at most 1,024 bytes)",
          when Unknown_Field_Argument => "This record has no field by that name",
          when Repeated_Field_Argument => "This field is already given, by position or by name",
          when Missing_Field_Argument => "This field has no default, so the construction must give it",

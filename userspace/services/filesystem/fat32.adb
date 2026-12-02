@@ -10,6 +10,7 @@ pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
+with CuBit.Block_Ring_Client;
 with CuBit.Directory_Paths;
 with CuBit.File_Access;
 with CuBit.System_Facts;
@@ -180,9 +181,9 @@ package body Fat32 is
    procedure Device_Call
      (V : Volume; Write : Boolean; Block, Blocks : Unsigned_64; OK : out Boolean)
    is
-      Msg : Message := NULL_MESSAGE;
-      Ignore : MessageTag;
       Block_Bytes : constant Unsigned_64 := Unsigned_64 (V.Device.description.logicalBlockSize);
+      Moved_Bytes : Unsigned_64;
+      Timed_Out   : Boolean;
    begin
       OK := False;
       if Blocks = 0 or else Block >= V.Device.description.blockCount
@@ -190,15 +191,21 @@ package body Fat32 is
       then
          return;
       end if;
-      Msg.tag := (label => (if Write then OP_WRITE_BLOCKS else OP_READ_BLOCKS), length => 4,
-                  protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => V.Device.firstBlock + Block, 1 => 0,
-                    2 => Blocks, 3 => 0];
       Requests_Total := Requests_Total + 1;
-      Ignore := CuBit.Memory_Loans.Call_Lending
-        (V.Device.endpoint, Msg, V.Device.loan, Writable => not Write);
-      OK := Msg.tag.label = REPLY_OK and then Msg.tag.length = 1 and then Msg.tag.protocol = 0
-        and then Msg.tag.reserved = 0 and then Msg.words (0) = Blocks * Block_Bytes;
+      CuBit.Block_Ring_Client.Transfer
+        (Endpoint     => V.Device.endpoint,
+         Ring_Slot    => V.Device.Ring_Slot,
+         Loan         => V.Device.loan,
+         Write        => Write,
+         First_Block  => V.Device.firstBlock + Block,
+         Block_Count  => Blocks,
+         Logical_Size => V.Device.description.logicalBlockSize,
+         Moved        => Moved_Bytes,
+         OK           => OK,
+         Timed_Out    => Timed_Out);
+      if Timed_Out or else Moved_Bytes /= Blocks * Block_Bytes then
+         OK := False;
+      end if;
    end Device_Call;
 
    --  Count volume sectors from First, to or from Data.
@@ -225,12 +232,15 @@ package body Fat32 is
          declare
             N : constant Natural := Natural'Min (Count - Done, Per_Call);
             Bytes : constant Storage_Count := Storage_Count (N * SB);
-            Grant : Byte_Array (0 .. Natural (Bytes) - 1) with Import, Address => V.Device.grantBuffer;
+            Write_Grant : Byte_Array (0 .. Natural (Bytes) - 1)
+              with Import, Address => V.Device.grantBuffer;
+            Read_Grant : constant Byte_Array (0 .. Natural (Bytes) - 1)
+              with Import, Address => V.Device.Read_Buffer;
             Here : Byte_Array (0 .. Natural (Bytes) - 1)
               with Import, Address => Data + Storage_Offset (Done * SB);
          begin
             if Write then
-               Grant := Here;
+               Write_Grant := Here;
             end if;
             Device_Call (V, Write, (Unsigned_64 (First) + Unsigned_64 (Done)) * Per_Sector,
                          Unsigned_64 (N) * Per_Sector, OK);
@@ -241,7 +251,7 @@ package body Fat32 is
                return;
             end if;
             if not Write then
-               Here := Grant;
+               Here := Read_Grant;
             end if;
             Done := Done + N;
          end;
@@ -250,18 +260,22 @@ package body Fat32 is
    end Transfer;
 
    procedure Barrier (V : in out Volume; OK : out Boolean) is
-      Msg : Message := NULL_MESSAGE;
+      Timed_Out : Boolean;
    begin
       OK := True;
       if not Has_Volatile_Cache (V.Device.description) then
          return;
       end if;
-      Msg.tag := (label => OP_FLUSH_DEVICE, length => 0, protocol => 0, ipc => <>, reserved => 0);
       Requests_Total := Requests_Total + 1;
       Barriers_Total := Barriers_Total + 1;
-      Msg.tag := capCall (V.Device.endpoint, Msg, CuBit.Messages.Wait_Forever);
-      OK := Msg.tag.label = REPLY_OK and then Msg.tag.length = 1 and then Msg.tag.protocol = 0
-        and then Msg.tag.reserved = 0 and then Msg.words (0) = 0;
+      CuBit.Block_Ring_Client.Flush
+        (Endpoint  => V.Device.endpoint,
+         Ring_Slot => V.Device.Ring_Slot,
+         Durable   => OK,
+         Timed_Out => Timed_Out);
+      if Timed_Out then
+         OK := False;
+      end if;
       if not OK then
          V.Quarantine := True;
       end if;
@@ -2712,9 +2726,20 @@ package body Fat32 is
          end if;
          Description.blockCount := Window.Blocks;
       end if;
-      Candidate.Device := (endpoint => Endpoint, volumeKey => Key, loan => Loan, grantBuffer => Buffer,
-                           grantBytes => Buffer_Bytes, firstBlock => Window.First,
-                           description => Description);
+      declare
+         Slot : constant Unsigned_32 := CuBit.Block_Ring_Client.Slot_For (Endpoint);
+      begin
+         Candidate.Device :=
+           (endpoint    => Endpoint,
+            volumeKey   => Key,
+            loan        => Loan,
+            grantBuffer => Buffer,
+            Read_Buffer => CuBit.Block_Ring_Client.Read_Buffer_For (Slot, Buffer),
+            grantBytes  => Buffer_Bytes,
+            firstBlock  => Window.First,
+            description => Description,
+            Ring_Slot   => Slot);
+      end;
       --  The boot sector, through one device block.
       Device_Call (Candidate, False, 0, 1, OK);
       if not OK then
@@ -2722,7 +2747,8 @@ package body Fat32 is
          return;
       end if;
       declare
-         Block : Byte_Array (0 .. Boot_Sector_Bytes - 1) with Import, Address => Buffer;
+         Block : constant Byte_Array (0 .. Boot_Sector_Bytes - 1)
+           with Import, Address => Candidate.Device.Read_Buffer;
       begin
          Boot := Block;
       end;

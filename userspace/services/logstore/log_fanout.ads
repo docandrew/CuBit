@@ -110,6 +110,14 @@ package Log_Fanout with SPARK_Mode is
    --  it is (LOG-003, Source_Identities).
    function Holds_History (Item : Broker; Source : Unsigned_64) return Boolean
    with Pre => Accounted (Item);
+   --  Source's retained record Back places before its newest (0: the
+   --  newest), and how many of its records were given up just before it;
+   --  Found False past its oldest retained record, or when it has none (an
+   --  ended source's last words, LOG-003).
+   procedure Recent_Record
+     (Item : Broker; Source : Unsigned_64; Back : Natural;
+      Value : out CuBit.Log_Protocol.Event; Gap_Before : out Unsigned_64; Found : out Boolean)
+   with Pre => Accounted (Item);
    --  Source's accounting (all zero, Source set, when it has no history).
    function Tally (Item : Broker; Source : Unsigned_64) return CuBit.Log_Protocol.Source_Tally
    with Pre => Accounted (Item);
