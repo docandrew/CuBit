@@ -16,6 +16,7 @@ with Client_Glyphs;
 with Client_Glyph_Blend;
 with Compositor_Glyph_Placement;
 with Text_Fit;
+with Client_Text_Encoding;
 
 package body CuBit.UI is
    --  Glyph cells are overlaid as Client_Raster masks: one shape.
@@ -499,10 +500,19 @@ package body CuBit.UI is
 
    --  The one measure (CuBit.Fonts.Width): unrounded advances and kerning,
    --  the same pen positions the drawing below places glyphs at.
+   --  Text is UTF-8, drawn in the faces' encoding (Client_Text_Encoding).
    function UI_Text_Width (text : String) return Natural is
-     (CuBit.Fonts.Width (CuBit.Fonts.Sans, text));
+     (CuBit.Fonts.Width (CuBit.Fonts.Sans, Client_Text_Encoding.Face_Text (text)));
    function Emphasis_Text_Width (text : String) return Natural is
-     (CuBit.Fonts.Width (CuBit.Fonts.Sans_Semibold, text));
+     (CuBit.Fonts.Width (CuBit.Fonts.Sans_Semibold, Client_Text_Encoding.Face_Text (text)));
+
+   function UI_Text_Caret_X (text : String; count : Natural) return Natural is
+     (CuBit.Fonts.Boundary
+        (CuBit.Fonts.Sans, Client_Text_Encoding.Face_Text (text),
+         Client_Text_Encoding.Face_Count (text, Natural'Min (count, text'Length))));
+   function UI_Text_Position_At (text : String; x : Natural) return Natural is
+     (Client_Text_Encoding.Source_Count
+        (text, CuBit.Fonts.Boundary_At (CuBit.Fonts.Sans, Client_Text_Encoding.Face_Text (text), x)));
 
    function UI_Text_Height return Natural is
    begin
@@ -541,7 +551,6 @@ package body CuBit.UI is
       package G renames Client_Canvas_Geometry;
       package F renames Client_Glyphs;
       package P renames Compositor_Glyph_Placement;
-      use type CuBit.Fonts.Face;
       Key : F.C.Key;
       View : F.View;
       Layout : F.L.Layout;
@@ -576,9 +585,9 @@ package body CuBit.UI is
         Pen_X > G.Logical_Edge'Last - c.originX or else y > G.Logical_Edge'Last - c.originY
       then return; end if;
       Key := (CuBit.Fonts.Face'Pos (face),
-        (if Character'Pos (ch) in 32 .. 126
-           or else (face in CuBit.Fonts.Reading_Face and then Character'Pos (ch) in 16#80# .. 16#FF#)
-         then Character'Pos (ch) else 63),
+        --  Every face's repertoire: printable ASCII and Windows-1252 above
+        --  it (an unassigned code draws as '?' there); a control is '?'.
+        (if Character'Pos (ch) in 32 .. 126 | 16#80# .. 16#FF# then Character'Pos (ch) else Character'Pos ('?')),
         (F.L.G.Scale_Component (Em_N), F.L.G.Scale_Component (Em_D)));
       F.Read (Density_Fonts, Key, View);
       if not F.Ready (View) then return; end if;
@@ -1011,8 +1020,12 @@ package body CuBit.UI is
       end if;
       --  One background for the run, then every glyph over it: kerned and
       --  phased glyphs overlap their neighbours' cells.
-      Fill_Rect (c, Run_Box (x, y, UI_Text_Width (text)), bg);
-      Draw_Sans_Glyphs (c, x, y, text, fg, Opaque => True, bg => bg);
+      declare
+         Shown : constant String := Client_Text_Encoding.Face_Text (text);
+      begin
+         Fill_Rect (c, Run_Box (x, y, CuBit.Fonts.Width (CuBit.Fonts.Sans, Shown)), bg);
+         Draw_Sans_Glyphs (c, x, y, Shown, fg, Opaque => True, bg => bg);
+      end;
    end Draw_UI_Text;
 
    procedure Draw_UI_Text_Transparent
@@ -1022,7 +1035,7 @@ package body CuBit.UI is
       if not Run_Visible (c, x, y, text) then
          return;
       end if;
-      Draw_Sans_Glyphs (c, x, y, text, fg);
+      Draw_Sans_Glyphs (c, x, y, Client_Text_Encoding.Face_Text (text), fg);
    end Draw_UI_Text_Transparent;
 
    function Font_Of (face : Text_Face) return CuBit.Fonts.Face is
@@ -1034,8 +1047,12 @@ package body CuBit.UI is
          when Body_Size => CuBit.Fonts.Normal, when Heading_Size => CuBit.Fonts.Double_Size,
          when Superscript_Size => CuBit.Fonts.Small);
 
+   --  A reading face's text is in the faces' encoding already (its
+   --  caller's, Bible_Text.To_Face); the others' is UTF-8.
+   function Styled_Face_Text (text : String; face : Text_Face) return String is
+     (if face = Reading_Face then text else Client_Text_Encoding.Face_Text (text));
    function Styled_Text_Width (text : String; face : Text_Face; size : Text_Size := Body_Size) return Natural is
-     (CuBit.Fonts.Width (Font_Of (face), text, Raster_Of (size)));
+     (CuBit.Fonts.Width (Font_Of (face), Styled_Face_Text (text, face), Raster_Of (size)));
    function Styled_Line_Height (face : Text_Face; size : Text_Size := Body_Size) return Natural is
      (CuBit.Fonts.Line_Height * Size_Numerator (Raster_Of (size)) / Size_Denominator (Raster_Of (size)));
    function Styled_Baseline (face : Text_Face; size : Text_Size := Body_Size) return Natural is
@@ -1052,7 +1069,7 @@ package body CuBit.UI is
       then
          return;
       end if;
-      Draw_Sans_Glyphs (c, x, y, text, fg, Face => Font_Of (face), Size => Raster_Of (size));
+      Draw_Sans_Glyphs (c, x, y, Styled_Face_Text (text, face), fg, Face => Font_Of (face), Size => Raster_Of (size));
    end Draw_Styled_Text_Transparent;
 
    procedure Draw_Emphasis_Text_Transparent
@@ -1062,10 +1079,11 @@ package body CuBit.UI is
       if not Run_Visible (c, x, y, text) then
          return;
       end if;
-      Draw_Sans_Glyphs (c, x, y, text, fg, Face => CuBit.Fonts.Sans_Semibold);
+      Draw_Sans_Glyphs (c, x, y, Client_Text_Encoding.Face_Text (text), fg, Face => CuBit.Fonts.Sans_Semibold);
    end Draw_Emphasis_Text_Transparent;
 
-   procedure Draw_Code_Text_Transparent
+   --  Code text in the faces' encoding: one glyph per byte.
+   procedure Draw_Code_Face_Text_Transparent
       (c : Canvas; x, y : Natural; text : String; fg : Color)
    is
       cx : Natural := x;
@@ -1097,34 +1115,80 @@ package body CuBit.UI is
          Blit_Glyph (c, clipped, glyph, cx, y, fg, False, 0);
          cx := cx + CuBit.Fonts.Mono_Width;
       end loop;
+   end Draw_Code_Face_Text_Transparent;
+
+   procedure Draw_Code_Text_Transparent
+      (c : Canvas; x, y : Natural; text : String; fg : Color) is
+   begin
+      Draw_Code_Face_Text_Transparent (c, x, y, Client_Text_Encoding.Face_Text (text), fg);
    end Draw_Code_Text_Transparent;
 
    function Code_Text_Width (text : String) return Natural is
-     (CuBit.Fonts.Width (CuBit.Fonts.Monospace, text));
+     (CuBit.Fonts.Width (CuBit.Fonts.Monospace, Client_Text_Encoding.Face_Text (text)));
 
    function Code_Text_Height return Natural is
      (CuBit.Fonts.Line_Height);
 
-   function UI_Text_Boundary_At (text : String; x : Natural) return Natural is
+   --  Fitting works on the faces' encoding (one byte, one glyph), then
+   --  cuts the UTF-8 at the same character.
+   function Sans_Width (text : String) return Natural is (CuBit.Fonts.Width (CuBit.Fonts.Sans, text));
+   function Sans_Boundary_At (text : String; x : Natural) return Natural is
      (CuBit.Fonts.Boundary_At (CuBit.Fonts.Sans, text, x));
-   function Code_Text_Boundary_At (text : String; x : Natural) return Natural is
+   function Mono_Width (text : String) return Natural is (CuBit.Fonts.Width (CuBit.Fonts.Monospace, text));
+   function Mono_Boundary_At (text : String; x : Natural) return Natural is
      (CuBit.Fonts.Boundary_At (CuBit.Fonts.Monospace, text, x));
-   package UI_Fit is new Text_Fit (UI_Text_Width, UI_Text_Boundary_At);
-   package Code_Fit is new Text_Fit (Code_Text_Width, Code_Text_Boundary_At);
+   package UI_Fit is new Text_Fit (Sans_Width, Sans_Boundary_At);
+   package Code_Fit is new Text_Fit (Mono_Width, Mono_Boundary_At);
 
-   --  Text past Last_Index (no room to append the ellipsis) is left whole
-   --  for the clip; no label comes near it.
-   function Fit_UI_Text (text : String; width : Natural) return String is
-     (if text'Last > UI_Fit.Last_Index then text else UI_Fit.Fitted (text, width));
-   function Fit_Code_Text (text : String; width : Natural) return String is
-     (if text'Last > Code_Fit.Last_Index then text else Code_Fit.Fitted (text, width));
+   --  The fitted label: text, a prefix of whole characters and "...", or
+   --  "". Text past Last_Index (no room to append the ellipsis) is left
+   --  whole for the clip; no label comes near it.
+   generic
+      with package Fit is new Text_Fit (<>);
+   function Fit_Bytes (text : String; width : Natural) return String;
+   function Fit_Bytes (text : String; width : Natural) return String is
+      Shown : constant String := Client_Text_Encoding.Face_Text (text);
+   begin
+      if Shown'Last > Fit.Last_Index or else Shown'Length = 0 or else Fit.Width (Shown) <= width then
+         return text;
+      elsif not Fit.Prefix_Fits (Shown, Fit.Kept (Shown, width), width) then
+         return "";
+      end if;
+      return text (text'First .. text'First + Client_Text_Encoding.Source_Count (text, Fit.Kept (Shown, width)) - 1)
+        & Fit.Ellipsis;
+   end Fit_Bytes;
+   function Fit_UI_Text_Bytes is new Fit_Bytes (UI_Fit);
+   function Fit_Code_Text_Bytes is new Fit_Bytes (Code_Fit);
+
+   function Fit_UI_Text (text : String; width : Natural) return String renames Fit_UI_Text_Bytes;
+   function Fit_Code_Text (text : String; width : Natural) return String renames Fit_Code_Text_Bytes;
    function Kept_Code_Text (text : String; width : Natural) return Natural is
-     (if text'Last > Code_Fit.Last_Index then text'Length
-      elsif text'Length = 0 or else Code_Text_Width (text) <= width then text'Length
-      elsif Code_Fit.Prefix_Fits (text, Code_Fit.Kept (text, width), width) then Code_Fit.Kept (text, width)
-      else 0);
+      Shown : constant String := Client_Text_Encoding.Face_Text (text);
+   begin
+      if Shown'Last > Code_Fit.Last_Index or else Shown'Length = 0 or else Mono_Width (Shown) <= width then
+         return text'Length;
+      elsif not Code_Fit.Prefix_Fits (Shown, Code_Fit.Kept (Shown, width), width) then
+         return 0;
+      end if;
+      return Client_Text_Encoding.Source_Count (text, Code_Fit.Kept (Shown, width));
+   end Kept_Code_Text;
    function Fit_UI_Text_Tail (text : String; width : Natural) return String is
-     (if text'Last > UI_Fit.Last_Index then text else UI_Fit.Fitted_Tail (text, width));
+      Shown : constant String := Client_Text_Encoding.Face_Text (text);
+      Kept : Natural;
+   begin
+      if Shown'Last > UI_Fit.Last_Index or else Shown'Length = 0 or else Sans_Width (Shown) <= width then
+         return text;
+      end if;
+      Kept := UI_Fit.Kept_Tail (Shown, width);
+      if not UI_Fit.Suffix_Fits (Shown, Kept, width) then
+         return "";
+      end if;
+      declare
+         Start : constant Natural := Client_Text_Encoding.Source_Start (text, Shown'Length - Kept);
+      begin
+         return UI_Fit.Ellipsis & text (text'First + Start .. text'Last);
+      end;
+   end Fit_UI_Text_Tail;
 
    function Room_Right_Of (box : Rect; x : Natural) return Natural is
      (if box.x + box.w > x then box.x + box.w - x else 0);
@@ -1149,11 +1213,11 @@ package body CuBit.UI is
       Draw_Opaque_Glyph (c, x, y, ch, CuBit.Fonts.Monospace, glyph, CuBit.Fonts.Mono_Width, fg, bg);
    end Draw_Code_Glyph;
 
-   procedure Draw_Code_Text
+   procedure Draw_Code_Face_Text
       (c : Canvas; x, y : Natural; text : String; fg, bg : Color)
    is
       cx : Natural := x;
-      width : constant Natural := Code_Text_Width (text);
+      width : constant Natural := Mono_Width (text);
    begin
       if c.densityNumerator /= c.densityDenominator then
          for i in text'Range loop
@@ -1182,6 +1246,12 @@ package body CuBit.UI is
          end if;
          cx := cx + CuBit.Fonts.Mono_Width;
       end loop;
+   end Draw_Code_Face_Text;
+
+   procedure Draw_Code_Text
+      (c : Canvas; x, y : Natural; text : String; fg, bg : Color) is
+   begin
+      Draw_Code_Face_Text (c, x, y, Client_Text_Encoding.Face_Text (text), fg, bg);
    end Draw_Code_Text;
 
    function Content_Rect (R : Rect; X_Pad, Y_Pad : Natural) return Rect is
@@ -1928,10 +1998,8 @@ package body CuBit.UI is
       --  glyphs inked in the selection colour through a clip.
       declare
          Last : constant Natural := text'Length;
-         From : constant Natural := textX + CuBit.Fonts.Boundary
-           (CuBit.Fonts.Sans, text, Natural'Min (selectionStart, Last));
-         To : constant Natural := textX + CuBit.Fonts.Boundary
-           (CuBit.Fonts.Sans, text, Natural'Min (selectionEnd, Last));
+         From : constant Natural := textX + UI_Text_Caret_X (text, Natural'Min (selectionStart, Last));
+         To : constant Natural := textX + UI_Text_Caret_X (text, Natural'Min (selectionEnd, Last));
          Selected : constant Boolean := focused and then selectionStart < selectionEnd and then From < To;
          Line : constant Natural := UI_Text_Height;
       begin
@@ -1946,7 +2014,7 @@ package body CuBit.UI is
          else
             Draw_UI_Text_Transparent (textCanvas, textX, textY, text, colors.text);
          end if;
-         cursorX := textX + CuBit.Fonts.Boundary (CuBit.Fonts.Sans, text, Natural'Min (cursor, Last));
+         cursorX := textX + UI_Text_Caret_X (text, Natural'Min (cursor, Last));
          textX := textX + UI_Text_Width (text);
       end;
 

@@ -84,6 +84,11 @@
   # an entry (Poster_Tag; Desktop for its outputs).
   (service graphics-observer 50 read-write)
   (service graphics-poster 51 read-write)
+  # WEB-006: the program's launcher (CuBit.Launcher_Endpoints), the process
+  # whose launch started it: procmgr's endpoint to it, badged Tag, never
+  # with Grant. The launcher's libc answers channel meetings through it
+  # (<cubit/channels.h>). Absent for a program the boot plan starts.
+  (service launcher 52 read-write)
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)

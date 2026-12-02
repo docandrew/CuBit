@@ -8,6 +8,8 @@ with CCL.Objects.Views;
 with CCL.Resource_Sections;
 with CCL.Scheduling_Limits;
 with CuBit.Network_Authority;
+with CuBit.Net_Address;
+with CuBit.Locators;
 with CuBit.TLS_Scopes;
 with CCL.Manifests.Model;
 with CCL.Manifests.Encoding;
@@ -20,6 +22,7 @@ with CuBit.Program_Descriptions;
 with CuBit.Startup_Tables;
 with CuBit.ACPI_Hardware_Authority;
 with CuBit.Publication_Grants;
+with CuBit.Service_Publication_Catalog;
 
 package body CCL.Manifests.Typed with SPARK_Mode => On is
    use Standard.Interfaces;
@@ -312,36 +315,21 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
          Item.Rights := Requested;
       end Catalogued;
 
-      --  Canonical dotted-decimal IPv4 only: no shorthand, octal or truncation.
-      procedure IPv4 (Address : String; Network : out Unsigned_32) is
-         Octet : Natural range 0 .. 255 := 0;
-         Digits_Seen : Natural range 0 .. 3 := 0;
-         Octets : Natural range 0 .. 4 := 0;
+      --  One address text (RFC 4291 2.2, or dotted IPv4, held mapped): the
+      --  proved CuBit.Locators parser, the one locators use.
+      procedure Network_Address (Address : String; Network : out CuBit.Net_Address.Address) is
+         OK : Boolean := False;
       begin
-         Network := 0;
-         if Address'Length not in 7 .. 15 then Fail (Invalid_Network_Scope); return; end if;
-         for C of Address loop
-            if C = '.' then
-               if Digits_Seen = 0 or else Octets = 3 then Fail (Invalid_Network_Scope); return; end if;
-               Network := Shift_Left (Network, 8) or Unsigned_32 (Octet);
-               Octets := Octets + 1;
-               Octet := 0;
-               Digits_Seen := 0;
-            elsif C in '0' .. '9' then
-               if Digits_Seen = 3 or else (Digits_Seen > 0 and then Octet = 0)
-                 or else Octet * 10 + Character'Pos (C) - Character'Pos ('0') > 255
-               then
-                  Fail (Invalid_Network_Scope); return;
-               end if;
-               Octet := Octet * 10 + Character'Pos (C) - Character'Pos ('0');
-               Digits_Seen := Digits_Seen + 1;
-            else
-               Fail (Invalid_Network_Scope); return;
-            end if;
-         end loop;
-         if Octets /= 3 or else Digits_Seen = 0 then Fail (Invalid_Network_Scope); return; end if;
-         Network := Shift_Left (Network, 8) or Unsigned_32 (Octet);
-      end IPv4;
+         Network := CuBit.Net_Address.Unspecified;
+         if Address'Length in 1 .. CuBit.Locators.Maximum_Length then
+            declare
+               Field : constant String (1 .. Address'Length) := Address;
+            begin
+               CuBit.Locators.Parse_Address (Field, Network, OK);
+            end;
+         end if;
+         if not OK then Fail (Invalid_Network_Scope); end if;
+      end Network_Address;
 
       function In_Range (Value, Low, High : Integer_64) return Boolean is (Value in Low .. High);
 
@@ -418,11 +406,18 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                      Item.Service := CuBit.Publication_Grants.Code (P);
                   end if;
                end loop;
+               --  Or a service-owned one (CuBit.Service_Publications).
+               for P in CuBit.Service_Publication_Catalog.Service_Publication loop
+                  if Text (Body_Cursor) = CuBit.Service_Publication_Catalog.Name (P) then
+                     Item.Service := CuBit.Service_Publication_Catalog.Code (P);
+                  end if;
+               end loop;
                if Item.Service = 0 then
                   Fail (Unknown_Publication,
-                        "no kernel publication is named """ & Text (Body_Cursor) & """",
-                        "name one of CuBit.Publication_Grants, such as """ &
-                        CuBit.Publication_Grants.CPU_Times_Name & """");
+                        "no publication is named """ & Text (Body_Cursor) & """",
+                        "name one of CuBit.Publication_Grants (the kernel's, such as """ &
+                        CuBit.Publication_Grants.CPU_Times_Name & """) or of CuBit.Service_Publications (such as """ &
+                        CuBit.Service_Publication_Catalog.Display_Timing_Name & """)");
                   return;
                end if;
                Binding (Body_Cursor, Item);
@@ -478,20 +473,27 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                Item.Network.Action :=
                  (if Alt (Named (Body_Cursor, "action")) = "TCP_Connect" then CuBit.Network_Authority.Connect_TCP
                   elsif Alt (Named (Body_Cursor, "action")) = "TCP_Listen" then CuBit.Network_Authority.Listen_TCP
+                  elsif Alt (Named (Body_Cursor, "action")) = "Resolve" then CuBit.Network_Authority.Resolve
                   else CuBit.Network_Authority.Connect_UDP);
-               IPv4 (Text (Named (Body_Cursor, "address")), Item.Network.Network);
+               --  The network over the 128 bits (an IPv4 /24 is 120).
+               Network_Address (Text (Named (Body_Cursor, "address")), Item.Network.Network);
+               if Failed then return; end if;
                Number_Value := Number (Named (Body_Cursor, "prefix"));
-               if not In_Range (Number_Value, 0, 32) then Fail (Invalid_Network_Scope); return; end if;
+               if not In_Range (Number_Value, 0, Integer_64 (CuBit.Net_Address.Prefix_Length'Last)) then
+                  Fail (Invalid_Network_Scope); return;
+               end if;
                Item.Network.Prefix := Natural (Number_Value);
+               --  0 only in a Resolve scope (no ports, no connections):
+               --  Valid, below, refuses it in any other.
                Number_Value := Number (Named (Body_Cursor, "first_port"));
-               if not In_Range (Number_Value, 1, 65_535) then Fail (Invalid_Network_Scope); return; end if;
+               if not In_Range (Number_Value, 0, 65_535) then Fail (Invalid_Network_Scope); return; end if;
                Item.Network.First_Port := Unsigned_16 (Number_Value);
                Number_Value := Number (Named (Body_Cursor, "last_port"));
-               if not In_Range (Number_Value, 1, 65_535) then Fail (Invalid_Network_Scope); return; end if;
+               if not In_Range (Number_Value, 0, 65_535) then Fail (Invalid_Network_Scope); return; end if;
                Item.Network.Last_Port := Unsigned_16 (Number_Value);
                Item.Network.Resolve_Names := Flag (Named (Body_Cursor, "resolve_names"));
                Number_Value := Number (Named (Body_Cursor, "connections"));
-               if not In_Range (Number_Value, 1, Integer_64 (CuBit.Network_Authority.Connection_Count'Last)) then
+               if not In_Range (Number_Value, 0, Integer_64 (CuBit.Network_Authority.Connection_Count'Last)) then
                   Fail (Invalid_Network_Scope); return;
                end if;
                Item.Network.Connections := CuBit.Network_Authority.Connection_Count (Number_Value);
@@ -1235,8 +1237,7 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
       --  (Parameter_Signature.Declared "Record") names a record type the
       --  manifest declares ahead of its Executable_Manifest; its fields are
       --  the parameters. CCL.Parameter_Signatures checks what the CCL type
-      --  check cannot (declared here, no bare Integer, no defaulted numbers,
-      --  Ada-usable names) and renders the canonical signature.
+      --  check cannot (declared here, no bare Integer, Ada-usable names) and renders the canonical signature.
       procedure Add_Typed_Parameters (Signature : Views.Cursor) is
          package PS renames CCL.Parameter_Signatures;
          use type PS.Refusal;
@@ -1293,10 +1294,6 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                   when PS.Bare_Integer =>
                      Fail (Invalid_Parameters, Where_Declared (Culprit) & Subject & " is a bare Integer",
                            "declare a range type with its bounds, (type Count (range 1 4096))");
-                  when PS.Defaulted_Number =>
-                     Fail (Invalid_Parameters, Where_Declared (Culprit) & Subject &
-                           " has a default, but it holds a number (a limit, capacity or deadline)",
-                           "remove the default: the launcher gives every limit, capacity and deadline");
                   when PS.Unusable_Name =>
                      Fail (Invalid_Parameters, Where_Declared (Culprit) & """" &
                            (if Field'Length > 0 then Field else Culprit) &

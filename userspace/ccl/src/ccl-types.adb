@@ -558,7 +558,81 @@ package body CCL.Types with SPARK_Mode is
             Describe (Item, Payload).Form = Sum and then
             Default.Value in 1 .. Interfaces.Integer_64 (Describe (Item, Payload).Count) and then
             Describe (Item, Payload).Parts (Component_Index (Default.Value)).Payload = Unit_Type,
-          when Empty_List_Default => Is_List (Item, Payload) and then Default.Value = 0));
+          when Empty_List_Default => Is_List (Item, Payload) and then Default.Value = 0,
+          when String_Default =>
+            Payload = String_Type and then Default.Value in 1 .. Interfaces.Integer_64 (Default_Texts (Item))));
+
+   function Default_Text (Item : Registry; Default : Field_Default) return String is
+     (if Default.Kind = String_Default and then Default.Value in 1 .. Interfaces.Integer_64 (Default_Texts (Item))
+      then Text_Tables.Get (Item.Texts, Text_Tables.Index (Default.Value)).Data
+             (1 .. Text_Tables.Get (Item.Texts, Text_Tables.Index (Default.Value)).Length)
+      else "");
+
+   function Same_Default
+     (Left : Registry; Left_Default : Field_Default; Right : Registry; Right_Default : Field_Default)
+      return Boolean
+   is (Left_Default.Kind = Right_Default.Kind and then
+       (if Left_Default.Kind = String_Default
+        then Default_Text (Left, Left_Default) = Default_Text (Right, Right_Default)
+        else Left_Default.Value = Right_Default.Value));
+
+   function Valid_UTF_8 (Text : String) return Boolean is
+      subtype Byte is Natural range 0 .. 255;
+      --  Byte Offset of Text (from 0), and whether one is a continuation.
+      function At_Offset (Offset : Natural) return Byte is
+        (Character'Pos (Text (Text'First + Offset)))
+      with Pre => Offset < Text'Length;
+      function Follows (Offset : Natural; Low : Byte := 16#80#; High : Byte := 16#BF#) return Boolean is
+        (Offset < Text'Length and then At_Offset (Offset) in Low .. High);
+      Offset : Natural := 0;
+      Lead : Byte;
+   begin
+      while Offset < Text'Length loop
+         pragma Loop_Variant (Increases => Offset);
+         Lead := At_Offset (Offset);
+         if Lead < 16#80# then
+            Offset := Offset + 1;
+         elsif Lead in 16#C2# .. 16#DF# and then Follows (Offset + 1) then
+            Offset := Offset + 2;
+         elsif ((Lead = 16#E0# and then Follows (Offset + 1, Low => 16#A0#))
+                or else (Lead = 16#ED# and then Follows (Offset + 1, High => 16#9F#))
+                or else (Lead in 16#E1# .. 16#EC# | 16#EE# .. 16#EF# and then Follows (Offset + 1)))
+           and then Follows (Offset + 2)
+         then
+            Offset := Offset + 3;
+         elsif ((Lead = 16#F0# and then Follows (Offset + 1, Low => 16#90#))
+                or else (Lead = 16#F4# and then Follows (Offset + 1, High => 16#8F#))
+                or else (Lead in 16#F1# .. 16#F3# and then Follows (Offset + 1)))
+           and then Follows (Offset + 2) and then Follows (Offset + 3)
+         then
+            Offset := Offset + 4;
+         else
+            return False;
+         end if;
+      end loop;
+      return True;
+   end Valid_UTF_8;
+
+   procedure Hold_Default_Text
+     (Item : in out Registry; Text : String; Default : out Field_Default; Result : out Default_Result)
+   is
+      Held : Default_Text_Slot;
+      Done : Boolean;
+   begin
+      Default := No_Field_Default;
+      Result := Default_Mismatch;
+      if not Valid_Default_Text (Text) then
+         return;
+      end if;
+      Held.Length := Text'Length;
+      Held.Data (1 .. Text'Length) := Text;
+      Result := Default_Registry_Full;
+      Text_Tables.Append (Item.Texts, Held, Done);
+      if Done then
+         Default := (Kind => String_Default, Value => Interfaces.Integer_64 (Text_Tables.Length (Item.Texts)));
+         Result := Default_Set;
+      end if;
+   end Hold_Default_Text;
 
    procedure Set_Default
      (Item : in out Registry; Ref : Type_Reference; Field : Component_Index;
@@ -655,9 +729,19 @@ package body CCL.Types with SPARK_Mode is
                   declare
                      Defaulted : Slot := Slot_Of (Staged, Candidate);
                      Changed : Boolean;
+                     Held : Default_Result;
                   begin
                      for Part in 1 .. Translated.Count loop
                         Defaulted.Defaults (Part) := Default_Of (Source, Index, Part);
+                        --  A String default's text is held by its registry.
+                        if Defaulted.Defaults (Part).Kind = String_Default then
+                           Hold_Default_Text (Staged, Default_Text (Source, Defaulted.Defaults (Part)),
+                                              Defaulted.Defaults (Part), Held);
+                           if Held /= Default_Set then
+                              if Held = Default_Registry_Full then Result := Import_Full; end if;
+                              return;
+                           end if;
+                        end if;
                      end loop;
                      Slot_Tables.Replace (Staged.Slots, Position (Candidate), Defaulted, Changed);
                      if not Changed then Result := Import_Full; return; end if;
@@ -675,7 +759,8 @@ package body CCL.Types with SPARK_Mode is
                for Part in 1 .. Translated.Count loop
                   if not Same (Existing.Parts (Part).Identifier, Translated.Parts (Part).Identifier)
                     or else Existing.Parts (Part).Payload /= Translated.Parts (Part).Payload
-                    or else Default_Of (Staged, Candidate, Part) /= Default_Of (Source, Index, Part)
+                    or else not Same_Default (Staged, Default_Of (Staged, Candidate, Part),
+                                              Source, Default_Of (Source, Index, Part))
                   then return; end if;
                end loop;
             end if;

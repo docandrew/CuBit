@@ -9,9 +9,12 @@
 (type Service_Request (record (service String) (binding String) (access Access Access.Read_Write)))
 (type Notification_Request (record (notification String) (access Notify_Access) (binding String)))
 (type Framebuffer_Request (record (binding String) (access Access Access.Read_Write)))
-(type Network_Action (enum TCP_Connect TCP_Listen UDP_Connect))
+(type Network_Action (enum TCP_Connect TCP_Listen UDP_Connect Resolve))
+# The network is one address text (IPv6, or dotted IPv4, held as
+# ::ffff:a.b.c.d) and its prefix over all 128 bits: an IPv4 /24 is 120.
+(type Network_Prefix (range 0 128))
 (type Network_Request (record
-  (action Network_Action) (address String) (prefix Integer)
+  (action Network_Action) (address String) (prefix Network_Prefix)
   (first_port Integer) (last_port Integer) (resolve_names Boolean)
   (connections Integer) (binding String)))
 (type Device_Memory_Request (record
@@ -141,7 +144,7 @@
   (Request.Service (Service_Request name binding)))
 (define (notification (name String) (rights Notify_Access) (binding String)) Request
   (Request.Notification (Notification_Request name rights binding)))
-(define (network (action Network_Action) (address String) (prefix Integer) (first-port Integer)
+(define (network (action Network_Action) (address String) (prefix Network_Prefix) (first-port Integer)
                  (last-port Integer) (dns Boolean) (connections Integer) (binding String)) Request
   (Request.Network (Network_Request action address prefix first-port last-port dns connections binding)))
 (define (framebuffer (binding String)) Request (Request.Framebuffer (Framebuffer_Request binding)))

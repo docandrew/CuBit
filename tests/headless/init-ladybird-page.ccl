@@ -1,0 +1,11 @@
+# Ladybird headless on CuBit (WEB-006 phase d, tests/ladybird/page): the
+# launcher runs the browser core without its window, which starts the Hub,
+# WebContent, RequestServer, ImageDecoder and the Compositor, loads the
+# test's pages and saves each as PNG in @system/ladybird-page. It passes
+# its outbound TCP scope on (the Hub's, for RequestServer), so it is
+# approved here; clock.svc gives the wall clock.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "ladybird-page-check.app" (network approve-declared))
+)

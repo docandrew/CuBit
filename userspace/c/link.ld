@@ -128,6 +128,11 @@ SECTIONS
         KEEP(*(.cubit.devices))
     }
 
+    .cubit.network (INFO) : ALIGN(4)
+    {
+        KEEP(*(.cubit.network))
+    }
+
     .cubit.launch (INFO) : ALIGN(4)
     {
         KEEP(*(.cubit.launch))

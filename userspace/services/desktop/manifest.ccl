@@ -94,7 +94,7 @@
     (Launch "devices.app") (Launch "cubitshell.app") (Launch "files.app") (Launch "text.app")
     (Launch "calculator.app") (Launch "dictionary.app") (Launch "bible.app")
     (Launch "sameboy.app") (Launch "config-inspector.app") (Launch "teapots.app") (Launch "neon-blast.app")
-    (Launch "debugger.app")]
+    (Launch "debugger.app") (Launch "ladybird-browser.app")]
   # LAT-002's display-latency samples and the frame-time series
   # (Desktop_Metrics, CuBit.Metrics), into metrics.svc's store (MET-002).
   outlets => [(Outlet "com.cubit-os.stdmetric" Element.Metric_Records)])

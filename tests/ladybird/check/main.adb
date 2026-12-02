@@ -6,12 +6,13 @@
 --  unmodified Linux/musl js shell, on check.js, with @nvme:0/ladybird
 --  delegated read-only (the script and ICU's data file), and shows each
 --  line it writes to its unix.stdout and unix.stderr outlets, through rings
---  lent for the run. js finds ICU's data by LADYBIRD_ICU_DATA, an
---  environment string of its launch block (Ladybird's own name for it).
+--  lent for the run. js finds ICU's data by its typed launch parameter
+--  icu_data (Ladybird_Parameters, the port's manifest; its install_root,
+--  profile and time_zone are empty here): no environment.
 --  Results go to the kernel console.
 pragma Ada_2022;
 with CuBit.Console_Route;
-with CuBit.Waits;
+with Notification_ABI;
 with Interfaces; use Interfaces;
 with CuBit.Child_Exits;
 with CuBit.Launch_Arguments;
@@ -20,7 +21,8 @@ with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with CuBit.Launching;
 with Startup;
-with CuBit.Memory_Grants;
+with CuBit.Handles.Memory_Objects;
+with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Outlet_Rings;
 with CuBit.Program_Descriptions;
@@ -39,7 +41,9 @@ procedure Main is
    Program : constant String := "ladybird-js.app";
    Place   : constant String := "@nvme:0/ladybird";
    Script  : constant String := Place & "/check.js";
-   ICU_Data : constant String := "LADYBIRD_ICU_DATA=" & Place & "/icudt78l.dat";
+   Parameters : constant String :=
+     "(Ladybird_Parameters icu_data => """ & Place & "/icudt78l.dat"" certificate => """"" &
+     " install_root => """" profile => """" time_zone => """")";
    Pass_Line : constant String := "LADYBIRD-JS: PASS";
 
    Failed : Boolean := False;
@@ -56,7 +60,8 @@ procedure Main is
    Ring_Pages : constant := 4;
    Rings : CuBit.Outlet_Rings.Table;
    Ring_Bases : array (1 .. 2) of Unsigned_64 := [others => 0];
-   Ring_References : array (1 .. 2) of CuBit.Memory_Grants.Grant_Reference;
+   Ring_References : array (1 .. 2) of CuBit.Handles.Memory_Objects.Memory :=
+     [others => CuBit.Handles.Memory_Objects.No_Memory];
    Ring_Of_Entry : array (1 .. 2) of Positive := [others => 1];
    Saw_Pass : Boolean := False;
    Lines : Natural := 0;
@@ -143,20 +148,27 @@ procedure Main is
    end Drain;
 
    procedure Return_Rings is
-      Revoked : Boolean;
+      Revoked : Memory_Object_ABI.Outcome;
+      Closed : Boolean;
+      pragma Unreferenced (Revoked, Closed);
    begin
       Drain;
       for E in 1 .. Rings.Count loop
-         CuBit.Memory_Grants.Revoke (Ring_References (Ring_Of_Entry (E)), Revoked);
+         Revoked := CuBit.Handles.Memory_Objects.Revoke (Ring_References (Ring_Of_Entry (E)));
+         Closed := CuBit.Handles.Memory_Objects.Close (Ring_References (Ring_Of_Entry (E)));
+         Ring_References (Ring_Of_Entry (E)) := CuBit.Handles.Memory_Objects.No_Memory;
       end loop;
       Rings.Count := 0;
    end Return_Rings;
 
    procedure Sleep_Milliseconds (Milliseconds : Natural) is
       Microseconds_Per_Millisecond : constant := 1_000;
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
    begin
-      CuBit.Waits.Sleep_Until
-        (CuBit.Monotonic.Microseconds
+      Ignore := CuBit.Kernel_Calls.Call
+        (CuBit.Kernel_ABI.Wait_One, Notification_ABI.Timer, 0, 0,
+         CuBit.Monotonic.Microseconds
            + Unsigned_64 (Milliseconds) * Microseconds_Per_Millisecond);
    end Sleep_Milliseconds;
 
@@ -182,8 +194,6 @@ procedure Main is
       Accepted := Added;
       LA.Add_Argument (Block, Script, Added);
       Accepted := Accepted and Added;
-      LA.Add_Environment (Block, ICU_Data, Added);
-      Accepted := Accepted and Added;
       LA.Finish (Block, Length, Added);
       Accepted := Accepted and Added;
       LG.Start (Places);
@@ -196,7 +206,7 @@ procedure Main is
       Lend_Rings;
       CuBit.Launching.Launch
         (Launcher, Program, Block.Data (1 .. Length), Region (1 .. Region_Length), Child, Result, Failure,
-         Rings);
+         Rings, Parameters);
       if Result /= CuBit.Launching.Launched then
          Rings.Count := 0;
          return Not_Exited;

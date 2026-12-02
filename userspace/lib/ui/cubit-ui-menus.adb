@@ -1,4 +1,3 @@
-with CuBit.Fonts;
 with CuBit.UI_Metrics;
 
 package body CuBit.UI.Menus is
@@ -33,8 +32,8 @@ package body CuBit.UI.Menus is
          if Lower (Caption (I)) = Lower (Mnemonic) then
             declare
                Before : constant Natural := I - Caption'First;
-               Left : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Caption, Before);
-               Right : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Caption, Before + 1);
+               Left : constant Natural := UI_Text_Caret_X (Caption, Before);
+               Right : constant Natural := UI_Text_Caret_X (Caption, Before + 1);
             begin
                Fill_Rect (C,
                  (X + Left, Y + UM.Ascent + MNEMONIC_DROP,

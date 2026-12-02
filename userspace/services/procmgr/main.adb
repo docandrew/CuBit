@@ -102,10 +102,15 @@ with CuBit.Filesystems;
 with Windowed_Reads;
 with CuBit.File_Access;
 with CuBit.Network_Authority;
+with CuBit.Net_Address;
+with CuBit.Network_Sections;
 with CuBit.Render_Authority;
 with CuBit.Firmware_Snapshot_Authority;
 with CuBit.Publication_Grants;
+with CuBit.Service_Publication_Catalog;
+with Publication_Offers;
 with CuBit.Self_Offers;
+with CuBit.Launcher_Endpoints;
 with CuBit.Platform_Power_Authority;
 with CuBit.Trace_Authority;
 with CuBit.Test_Console_Authority;
@@ -421,6 +426,9 @@ procedure main is
    --  may be given within (at most this many are tracked; more never pass on).
    MAXIMUM_HELD_NETWORK : constant := 4;
    type Held_Network_Array is array (1 .. MAXIMUM_HELD_NETWORK) of CuBit.Network_Authority.Scope;
+   --  netstack's tag for each: a child's scope is installed within it
+   --  (Network_Grants.Install_Within), so a chain reserves only once.
+   type Held_Network_Tags is array (1 .. MAXIMUM_HELD_NETWORK) of Unsigned_64;
    type Launch_State is record
       Table        : LAuth.Table_Bytes (1 .. LAuth.Maximum_Table_Bytes) :=
                        [others => 0];
@@ -430,6 +438,7 @@ procedure main is
       --  it launches may then ask devmgr for a render session too.
       Render_Approved : Boolean := False;
       Network       : Held_Network_Array := [others => CuBit.Network_Authority.Denied_Scope];
+      Network_Tags  : Held_Network_Tags := [others => 0];
       Network_Count : Natural range 0 .. MAXIMUM_HELD_NETWORK := 0;
       Scope_Count  : Natural range 0 .. CuBit.File_Access.Maximum_Entries := 0;
       Scopes       : Held_Scope_Array;
@@ -870,6 +879,49 @@ procedure main is
      (mailboxOf (Registered_Driver (DRIVER_LOGSTORE)));
    function Metrics_Collector return CuBit.Handles.Endpoint is
      (mailboxOf (Registered_Driver (CuBit.Metric_Protocol.Publisher_Service_Role)));
+
+   --  A service-owned publication offered by its owner (Publication_Offers,
+   --  CuBit.Service_Publication_Catalog): words (0) its code, carried handle
+   --  is a read-only+grant CAP_MEMORY of the page. Only the program procmgr
+   --  launched under the publication's owner identity may offer it.
+   procedure handleOfferPublication (sender : Process_ID; msg : Message) is
+      package SPC renames CuBit.Service_Publication_Catalog;
+      use type Publication_Offers.Offer_Result;
+      Known : constant Records.Index := Records.Find (sender);
+      Result : Publication_Offers.Offer_Result := Publication_Offers.Not_The_Owner;
+      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (sender, 1);
+      Mem : MO.Memory := MO.No_Memory;
+      Ignore_C : HIPC.Close_Result;
+      Ignore_M : Boolean;
+   begin
+      if Offered.Count >= 1 then
+         declare
+            Acc : constant HIPC.Accepted_Memory :=
+              HIPC.Accept_Memory (HIPC.Carried_At (Offered, 1));
+         begin
+            if Acc.OK then
+               Mem := Acc.Value;
+            else
+               Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 1));
+            end if;
+         end;
+      end if;
+      if Known /= 0 and then Records.Values (Known).Valid and then msg.tag.length >= 2
+        and then msg.words (0) <= Unsigned_64 (Unsigned_32'Last)
+      then
+         Publication_Offers.Offer
+           (Unsigned_32 (msg.words (0)), Mem, sender,
+            Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length), Result);
+      elsif MO.Valid (Mem) then
+         Ignore_M := MO.Close (Mem);
+      end if;
+      pragma Unreferenced (Ignore_C, Ignore_M);
+      if Result /= Publication_Offers.Accepted then
+         Warnings.Warn ("procmgr: publication offer refused for pid" & Image (sender) & ": " &
+                        Publication_Offers.Offer_Result'Image (Result));
+      end if;
+      sendReply (sender, (if Result = Publication_Offers.Accepted then SPC.Offer_Accepted else SPC.Offer_Refused), 0);
+   end handleOfferPublication;
 
    --  List: the kernel's table joined with Records, written into one
    --  page the caller lends, from the process at First on (PO.List_Label's
@@ -1726,7 +1778,8 @@ procedure main is
 
    --  pid was granted the network scope Item: a child it launches may be
    --  given scopes within it.
-   procedure noteNetwork (pid : Process_ID; Item : CuBit.Network_Authority.Scope) is
+   procedure noteNetwork
+     (pid : Process_ID; Item : CuBit.Network_Authority.Scope; Tag : Unsigned_64) is
    begin
       if launchIndex (pid) /= 0 then
          declare
@@ -1735,24 +1788,40 @@ procedure main is
             if Held.Network_Count < MAXIMUM_HELD_NETWORK then
                Held.Network_Count := Held.Network_Count + 1;
                Held.Network (Held.Network_Count) := Item;
+               Held.Network_Tags (Held.Network_Count) := Tag;
             end if;
          end;
       end if;
    end noteNetwork;
 
-   --  Whether the launcher being attenuated for holds a network scope
-   --  covering Requested's reach: its action, addresses, ports and name
-   --  resolution. Not its channel count: that is a reservation netstack
-   --  makes for each holder against its own capacity (Network_Grants), so
-   --  a launcher need not reserve its children's channels as well.
-   function launcherNetworkCovers (Requested : CuBit.Network_Authority.Scope) return Boolean is
-     (launchIndex (attenuateFor) /= 0
-      and then (for some I in 1 .. Launches.Values (launchIndex (attenuateFor)).Network_Count =>
-                  CuBit.Network_Authority.Includes
-                    (Launches.Values (launchIndex (attenuateFor)).Network (I),
+   --  The launcher being attenuated for holds a network scope covering
+   --  Requested's reach (its action, addresses, ports and name resolution,
+   --  not its channel count): the first such, by its netstack tag, or 0.
+   --  The child's scope is installed within that grant (NET-001): its
+   --  channels are the launcher's, so the chain reserves once, at its root,
+   --  and netstack bounds the whole chain by what the root declared.
+   function launcherNetworkTag (Requested : CuBit.Network_Authority.Scope) return Unsigned_64 is
+   begin
+      if launchIndex (attenuateFor) /= 0 then
+         declare
+            Held : Launch_State renames Launches.Values (launchIndex (attenuateFor));
+         begin
+            for I in 1 .. Held.Network_Count loop
+               if CuBit.Network_Authority.Includes
+                    (Held.Network (I),
                      (Requested with delta Connections =>
-                        Natural'Min (Requested.Connections,
-                                     Launches.Values (launchIndex (attenuateFor)).Network (I).Connections)))));
+                        Natural'Min (Requested.Connections, Held.Network (I).Connections)))
+               then
+                  return Held.Network_Tags (I);
+               end if;
+            end loop;
+         end;
+      end if;
+      return 0;
+   end launcherNetworkTag;
+
+   function launcherNetworkCovers (Requested : CuBit.Network_Authority.Scope) return Boolean is
+     (launcherNetworkTag (Requested) /= 0);
 
    --  Malformed: the image's section headers, its .cubit.caps or its
    --  .cubit.startup cannot be read, or they disagree, so its requests are
@@ -1773,15 +1842,27 @@ procedure main is
       Rights : Unsigned_8 := 0;
       Param0 : Unsigned_32 := 0;
       Param1 : Unsigned_64 := 0;
+      --  A network request's scope, decoded once by readManifest from its
+      --  descriptor (Param1) and its .cubit.network entry (Param0, the
+      --  ordinal); Denied_Scope for any other kind or an invalid scope.
+      Network : CuBit.Network_Authority.Scope := CuBit.Network_Authority.Denied_Scope;
    end record;
    type Caps_Array is array (ST.Entry_Index) of Caps_Request;
    type Request_Map is array (ST.Entry_Index) of ST.Entry_Count;
 
+   --  Every request may be a network request (CuBit.Network_Sections).
+   pragma Compile_Time_Error
+     (CuBit.Network_Sections.Maximum_Networks /= ST.Maximum_Entries,
+      ".cubit.network must hold as many networks as a manifest makes requests");
    type Manifest_View is record
       Declared   : ST.Table := ST.Empty_Table;
       Caps       : Caps_Array;
       Caps_Count : ST.Entry_Count := 0;
       CMOS_Declaration : CMOS_Windows.Declaration;
+      --  .cubit.network: each network request's network, by ordinal.
+      Networks   : CuBit.Network_Sections.Network_List :=
+        [others => CuBit.Net_Address.Unspecified];
+      Network_Count : CuBit.Network_Sections.Network_Count := 0;
       --  Declared entry i's request in Caps; 0 for a resource kind.
       Request_Of : Request_Map := [others => 0];
       --  The manifest's first (request-scheduling NAME realtime ...): Budget
@@ -1803,7 +1884,7 @@ procedure main is
       e_shoff     : Unsigned_64;
       e_shentsize : Unsigned_16;
       e_shnum     : Unsigned_16;
-      Caps_Found, Startup_Found : Boolean := False;
+      Caps_Found, Startup_Found, Network_Found : Boolean := False;
    begin
       View := (others => <>);
       reading := Manifest_Read;
@@ -1865,9 +1946,37 @@ procedure main is
                              (Kind   => readU8 (At_Byte),
                               Rights => readU8 (At_Byte + 1),
                               Param0 => readU32 (At_Byte + 4),
-                              Param1 => readU64 (At_Byte + 8));
+                              Param1 => readU64 (At_Byte + 8),
+                              Network => CuBit.Network_Authority.Denied_Scope);
                         end;
                      end loop;
+                  end;
+               elsif not Network_Found and then
+                 readU32 (sh_offset) = CuBit.Network_Sections.Magic
+               then
+                  Network_Found := True;
+                  if sh_size > CuBit.Network_Sections.Maximum_Bytes then
+                     reading := Manifest_Truncated;
+                     return;
+                  end if;
+                  declare
+                     package NS renames CuBit.Network_Sections;
+                     Length : constant NS.Section_Length := Natural (sh_size);
+                     Source : constant NS.Bytes (1 .. Length)
+                       with Import, Address => imageBuf + Storage_Offset (sh_offset);
+                     --  One read of the image's bytes (single fetch).
+                     Copy : constant NS.Bytes (1 .. Length) := Source;
+                     Status : NS.Decode_Status;
+                     use type NS.Decode_Status;
+                  begin
+                     NS.Decode (Copy, View.Networks, View.Network_Count, Status);
+                     if Status = NS.Bad_Version then
+                        reading := Unknown_Manifest_Version;
+                        return;
+                     elsif Status /= NS.Decoded then
+                        reading := Manifest_Truncated;
+                        return;
+                     end if;
                   end;
                elsif not Startup_Found and then readU32 (sh_offset) = ST.Magic then
                   Startup_Found := True;
@@ -1945,6 +2054,32 @@ procedure main is
             end if;
          end loop;
          if Next /= View.Caps_Count then
+            reading := Requests_Disagree;
+            return;
+         end if;
+      end;
+      --  The network requests name the .cubit.network entries 0, 1, ...
+      --  in order, each exactly once; each scope is decoded here, once.
+      declare
+         Networks : CuBit.Network_Sections.Network_Count := 0;
+         Valid_Scope : Boolean;
+      begin
+         for J in 1 .. View.Caps_Count loop
+            if View.Caps (J).Kind = CuBit.Network_Authority.Manifest_Request then
+               if Networks = View.Network_Count
+                 or else View.Caps (J).Param0 /= Unsigned_32 (Networks)
+               then
+                  reading := Requests_Disagree;
+                  return;
+               end if;
+               Networks := Networks + 1;
+               CuBit.Network_Authority.Decode
+                 (CuBit.Net_Address.Word (View.Networks (Networks), 0),
+                  CuBit.Net_Address.Word (View.Networks (Networks), 1),
+                  View.Caps (J).Param1, View.Caps (J).Network, Valid_Scope);
+            end if;
+         end loop;
+         if Networks /= View.Network_Count then
             reading := Requests_Disagree;
          end if;
       end;
@@ -2093,6 +2228,14 @@ procedure main is
    type Awaited_Access is access Awaited_Services;
    procedure Free is new Ada.Unchecked_Deallocation (Awaited_Services, Awaited_Access);
 
+   --  The service role a service publication's owner registers
+   --  (CuBit.Service_Publication_Catalog.Owner): a launch that asks for the
+   --  publication before it is offered waits for that registration.
+   function Publication_Owner_Role
+     (P : CuBit.Service_Publication_Catalog.Service_Publication) return Service_Role is
+     (case P is
+        when CuBit.Service_Publication_Catalog.Display_Timing => DRIVER_DESKTOP);
+
    --  Where Role's provider is now, for a launch about to wait for it.
    procedure classifyProvider
      (Role : Service_Role; Now : Unsigned_64;
@@ -2100,7 +2243,10 @@ procedure main is
    begin
       Provider := No_Process;
       Deadline := Now;
-      if (Valid (Providers (Role).Service) and then Providers (Role).Holder = No_Process)
+      --  The launcher endpoint's provider is the launch's requester, there
+      --  now or never (Mint_Service): nothing to wait for.
+      if Role = CuBit.Launcher_Endpoints.Service_Role
+        or else (Valid (Providers (Role).Service) and then Providers (Role).Holder = No_Process)
         or else Registered_Driver (Role) /= No_Process
       then
          State := Provider_Registered;
@@ -2164,15 +2310,17 @@ procedure main is
    --  never passed to a launched child.
    ---------------------------------------------------------------------------
    function launcherHolds
-     (reqType : Unsigned_8; Param0 : Unsigned_32; Rights : Unsigned_8; Param1 : Unsigned_64)
+     (reqType : Unsigned_8; Param0 : Unsigned_32; Rights : Unsigned_8; Param1 : Unsigned_64;
+      Requested : CuBit.Network_Authority.Scope := CuBit.Network_Authority.Denied_Scope)
      return Boolean
    is
       Index : constant Launches.Index := launchIndex (attenuateFor);
-      Requested : CuBit.Network_Authority.Scope;
-      Valid_Scope : Boolean;
    begin
       if Index = 0 then
          return False;
+      elsif reqType = REQ_SERVICE and then Unsigned_64 (Param0) = CuBit.Launcher_Endpoints.Service_Role then
+         --  An endpoint to the launcher itself: what it gives is its own.
+         return Rights <= LAtt.Read_Right + LAtt.Write_Right;
       elsif reqType = REQ_SERVICE then
          return Rights <= LAtt.Rights_Mask'Last
            and then LAtt.Service_Held
@@ -2191,8 +2339,7 @@ procedure main is
       elsif reqType = CuBit.Render_Authority.Manifest_Request then
          return Launches.Values (Index).Render_Approved;
       elsif reqType = CuBit.Network_Authority.Manifest_Request then
-         CuBit.Network_Authority.Decode (Unsigned_64 (Param0), Param1, Requested, Valid_Scope);
-         return Valid_Scope and then launcherNetworkCovers (Requested);
+         return CuBit.Network_Authority.Valid (Requested) and then launcherNetworkCovers (Requested);
       end if;
       return False;
    end launcherHolds;
@@ -2202,13 +2349,12 @@ procedure main is
    --  session's envelope is checked against.
    ---------------------------------------------------------------------------
    function sessionKind
-     (reqType : Unsigned_8; Param0 : Unsigned_32; Param1 : Unsigned_64)
+     (reqType : Unsigned_8; Param0 : Unsigned_32;
+      Requested : CuBit.Network_Authority.Scope)
      return Session_Launch.Request_Kind
    is
       package SLK renames Session_Launch;
       Role : constant Unsigned_64 := Unsigned_64 (Param0);
-      Requested : CuBit.Network_Authority.Scope;
-      Valid_Scope : Boolean;
    begin
       if reqType = REQ_SERVICE then
          if Role in SLK.Launch_Role | SLK.Remote_Launch_Role then
@@ -2244,14 +2390,19 @@ procedure main is
       elsif reqType = CuBit.Render_Authority.Manifest_Request then
          return SLK.Render;
       elsif reqType = CuBit.Network_Authority.Manifest_Request then
-         CuBit.Network_Authority.Decode (Role, Param1, Requested, Valid_Scope);
-         return (if Valid_Scope and then CuBit.Network_Authority.Includes
+         return (if CuBit.Network_Authority.Valid (Requested) and then CuBit.Network_Authority.Includes
                    (CuBit.Network_Authority.Broad_Outbound_TCP, Requested)
                  then SLK.Outbound_Network else SLK.Other_Network);
       elsif reqType = REQ_FRAMEBUFFER then
          return SLK.Framebuffer;
       elsif reqType = REQ_NOTIFICATION then
          return SLK.Notification;
+      elsif reqType = CuBit.Publication_Grants.Manifest_Request then
+         --  Only Desktop's display timing is its own kind (in the user
+         --  session's envelope); every other publication stays outside.
+         return (if Param0 = CuBit.Service_Publication_Catalog.Code
+                                (CuBit.Service_Publication_Catalog.Display_Timing)
+                 then SLK.Display_Timing else SLK.Publication);
       end if;
       return SLK.Hardware;
    end sessionKind;
@@ -2274,14 +2425,15 @@ procedure main is
    --  its requester introduces one it holds); within what the supervisor
    --  holds for a supervisor's Start_Child.
    function launchGives
-     (reqType : Unsigned_8; Param0 : Unsigned_32; Rights : Unsigned_8; Param1 : Unsigned_64)
+     (reqType : Unsigned_8; Param0 : Unsigned_32; Rights : Unsigned_8; Param1 : Unsigned_64;
+      Network : CuBit.Network_Authority.Scope := CuBit.Network_Authority.Denied_Scope)
      return Boolean
    is
-      Kind : constant Session_Launch.Request_Kind := sessionKind (reqType, Param0, Param1);
+      Kind : constant Session_Launch.Request_Kind := sessionKind (reqType, Param0, Network);
       use type Session_Launch.Request_Kind;
    begin
       if not launchSession then
-         return launcherHolds (reqType, Param0, Rights, Param1);
+         return launcherHolds (reqType, Param0, Rights, Param1, Network);
       elsif Kind = Session_Launch.Launch_Badge then
          --  Introduced from the requester's own Launch badge, of either kind.
          return Session_Launch."/=" (requesterBadge, Session_Launch.No_Badge)
@@ -3714,6 +3866,10 @@ procedure main is
       --  The kernel publications granted (System_Publications.Bit set),
       --  mapped with the launch block.
       Granted_Publications : Unsigned_64 := System_Publications.No_Publications;
+      --  The service-owned publications derived for it (Publication_Offers),
+      --  listed in its launch block's ring table with the lent rings.
+      Derived_Publications : CuBit.Outlet_Rings.Entry_Array;
+      Derived_Publication_Count : Natural range 0 .. CuBit.Outlet_Rings.Maximum_Entries := 0;
       Render_Ticket : Render_Launch.Ticket := 0;
       --  The launch block payload (arguments, description) built for it.
       Block_Length : LA.Block_Length := pendingArgumentBytes;
@@ -4092,6 +4248,31 @@ procedure main is
          Handle := ST.No_Handle;
          Outcome := SB.Refused_By_Policy;
          Logged := False;
+         --  The launcher endpoint (CuBit.Launcher_Endpoints): a copy of
+         --  procmgr's endpoint to the process whose OP_LAUNCH started this
+         --  child, badged Launcher_Endpoints.Tag, Read and Write at most,
+         --  never Grant (the child cannot pass it on). None for a child the
+         --  boot plan starts (it has no launcher).
+         if Role = CuBit.Launcher_Endpoints.Service_Role then
+            declare
+               Launcher : constant CuBit.Handles.Endpoint := mailboxOf (requester);
+               Rights : constant H.Rights := (Read => Kept.Read, Write => Kept.Write, others => False);
+            begin
+               Outcome := SB.Not_Available;
+               if Valid (Launcher) then
+                  Install (Badged (Launcher, Rights, CuBit.Launcher_Endpoints.Tag), Handle, Outcome);
+               end if;
+               recordAuthority
+                 (newPID, Index, AUTH_SOURCE_MANIFEST,
+                  (if Outcome = SB.Granted then AUTH_REASON_MANIFEST_REQUEST else AUTH_REASON_SERVICE_MISSING),
+                  CAP_TYPE_ENDPOINT, True, Outcome = SB.Granted, Mask (Rights), To_Word (requester),
+                  CuBit.Launcher_Endpoints.Tag);
+               debugPrint ("procmgr: " & name & " pid" & Image (newPID) & ": launcher endpoint """ &
+                           String (Item.Label.Text (1 .. Item.Label.Length)) & """ " &
+                           (if Outcome = SB.Granted then "installed" else "absent: no launcher") & LF);
+            end;
+            return;
+         end if;
          if Startup_Only_Denied (Role, R.Rights) then
             recordAuthority
               (newPID, Index, AUTH_SOURCE_MANIFEST, AUTH_REASON_STARTUP_REQUIRED,
@@ -4333,10 +4514,14 @@ procedure main is
          request : Message := NULL_MESSAGE;
          resultTag : MessageTag;
          Kept : constant H.Rights := Manifest_Rights (Unsigned_64 (R.Rights));
+         --  The launcher's grant this scope is passed on within, or 0.
+         Parent_Tag : Unsigned_64;
       begin
          Handle := ST.No_Handle;
          Outcome := SB.Refused_By_Policy;
-         CuBit.Network_Authority.Decode (Unsigned_64 (R.Param0), R.Param1, scope, valid_Scope);
+         --  Decoded by readManifest (Denied_Scope, never valid, if it was not).
+         scope := R.Network;
+         valid_Scope := CuBit.Network_Authority.Valid (scope);
          --  A launched child's scope lies within one its launcher was
          --  granted (Launch_Attenuation); a plan entry's, as the plan says.
          if not (valid_Scope
@@ -4351,17 +4536,62 @@ procedure main is
             debugPrint ("procmgr: network scope denied (not approved or invalid)" & LF);
             return;
          end if;
-         request.tag.label := CuBit.Network_Authority.OP_INSTALL_SCOPE;
-         request.tag.length := 3;
-         request.words (0) := To_Word (newPID);
-         request.words (1) := Unsigned_64 (scope.Network);
-         request.words (2) := CuBit.Network_Authority.Descriptor (scope);
+         Parent_Tag := (if attenuateFor /= No_Process then launcherNetworkTag (scope) else 0);
+         --  A launched child whose launcher holds a scope covering its own
+         --  (session launches included: Ladybird's Hub and RequestServers)
+         --  is installed within the launcher's grant and reserves nothing
+         --  more (NET-001): netstack makes it under that grant, then gives it
+         --  its network, and the whole chain shares what its root reserved.
+         --  Any other (a plan entry, a launch whose launcher holds no such
+         --  scope) is a root, reserved from netstack's capacity.
+         if Parent_Tag /= 0 then
+            request.tag.label := CuBit.Network_Authority.OP_INSTALL_SCOPE_WITHIN;
+            request.tag.length := CuBit.Network_Authority.Install_Within_Words;
+            request.words (0) := To_Word (newPID);
+            request.words (1) := Parent_Tag;
+            request.words (2) := To_Word (attenuateFor);
+            request.words (3) := CuBit.Network_Authority.Descriptor (scope);
+         else
+            request.tag.label := CuBit.Network_Authority.OP_INSTALL_SCOPE;
+            request.tag.length := CuBit.Network_Authority.Install_Scope_Words;
+            request.words (0) := To_Word (newPID);
+            request.words (1) := CuBit.Net_Address.Word (scope.Network, 0);
+            request.words (2) := CuBit.Net_Address.Word (scope.Network, 1);
+            request.words (3) := CuBit.Network_Authority.Descriptor (scope);
+         end if;
          resultTag := capCall (PH.Network_Policy, request, CuBit.Messages.Wait_Forever);
          if resultTag.label /= REPLY_OK or else request.words (0) not in
            CuBit.Network_Authority.First_Grant_Tag .. CuBit.Network_Authority.Last_Grant_Tag
          then
+            debugPrint ("procmgr: netstack refused the network scope (NOT_AVAILABLE)" & LF);
             Outcome := SB.Not_Available;
             return;
+         end if;
+         if Parent_Tag /= 0 then
+            declare
+               Placed : constant Unsigned_64 := request.words (0);
+            begin
+               request := NULL_MESSAGE;
+               request.tag.label := CuBit.Network_Authority.OP_PLACE_SCOPE;
+               request.tag.length := CuBit.Network_Authority.Place_Scope_Words;
+               request.words (0) := To_Word (newPID);
+               request.words (1) := Placed;
+               request.words (2) := CuBit.Net_Address.Word (scope.Network, 0);
+               request.words (3) := CuBit.Net_Address.Word (scope.Network, 1);
+               resultTag := capCall (PH.Network_Policy, request, CuBit.Messages.Wait_Forever);
+               if resultTag.label /= REPLY_OK then
+                  request := NULL_MESSAGE;
+                  request.tag.label := CuBit.Network_Authority.OP_RELEASE_SCOPE;
+                  request.tag.length := 2;
+                  request.words (0) := To_Word (newPID);
+                  request.words (1) := Placed;
+                  resultTag := capCall (PH.Network_Policy, request, CuBit.Messages.Wait_Forever);
+                  debugPrint ("procmgr: netstack refused the network scope's network" & LF);
+                  Outcome := SB.Not_Available;
+                  return;
+               end if;
+               request.words (0) := Placed;
+            end;
          end if;
          declare
             authorityTag : constant Unsigned_64 := request.words (0);
@@ -4372,7 +4602,7 @@ procedure main is
                CAP_TYPE_ENDPOINT, True, Outcome = SB.Granted, Mask (Kept),
                DRIVER_NETSTACK, authorityTag);
             if Outcome = SB.Granted then
-               noteNetwork (newPID, scope);
+               noteNetwork (newPID, scope, authorityTag);
             end if;
             if Outcome /= SB.Granted then
                request := NULL_MESSAGE;
@@ -4908,7 +5138,25 @@ procedure main is
       begin
          Handle := ST.No_Handle;
          Outcome := SB.Refused_By_Policy;
-         if Manifest_Rights (Unsigned_64 (R.Rights)) /= H.Read_Only or else not PG.Known (R.Param0)
+         if Manifest_Rights (Unsigned_64 (R.Rights)) = H.Read_Only and then R.Param1 = 0
+           and then CuBit.Service_Publication_Catalog.Known (R.Param0)
+         then
+            --  A service-owned page: the read-only memory handle installed
+            --  from its owner's offer before the launch block was built,
+            --  listed in its ring table. Not derived (not offered): not available.
+            declare
+               package SPC renames CuBit.Service_Publication_Catalog;
+               P : constant SPC.Service_Publication := SPC.Publication_Of (R.Param0);
+            begin
+               Outcome := SB.Not_Available;
+               for K in 1 .. Derived_Publication_Count loop
+                  if Derived_Publications (K).Outlet = SPC.Ring_Index (P) then
+                     Handle := Derived_Publications (K).Grant;
+                     Outcome := SB.Granted;
+                  end if;
+               end loop;
+            end;
+         elsif Manifest_Rights (Unsigned_64 (R.Rights)) /= H.Read_Only or else not PG.Known (R.Param0)
            or else R.Param1 /= 0
          then
             Warnings.Warn ("procmgr: publication request malformed for pid" & Image (newPID));
@@ -5089,6 +5337,37 @@ procedure main is
                                     """ (role" & Unsigned_64'Image (Provider_Role) &
                                     ") to register (CAP-003)" & LF);
                      end if;
+                  end if;
+               end;
+            elsif View.Declared.Entries (I).Kind = ST.Publication and then View.Request_Of (I) /= 0
+              and then CuBit.Service_Publication_Catalog.Known (View.Caps (View.Request_Of (I)).Param0)
+              and then not Publication_Offers.Offered
+                (CuBit.Service_Publication_Catalog.Publication_Of (View.Caps (View.Request_Of (I)).Param0))
+            then
+               --  A service publication not offered yet: wait, as for a
+               --  service, for its owner to register (owners offer before
+               --  they register, Desktop_Display_Timing.Offer).
+               declare
+                  Item : ST.Startup_Entry renames View.Declared.Entries (I);
+                  Owner_Role : constant Service_Role :=
+                    Publication_Owner_Role
+                      (CuBit.Service_Publication_Catalog.Publication_Of (View.Caps (View.Request_Of (I)).Param0));
+                  Required : constant Boolean := Item.Requirement = ST.Required;
+               begin
+                  classifyProvider (Owner_Role, Now, State, Provider, Deadline);
+                  if State in Wait_Refusal and then Required then
+                     reportWaitRefusal (name, Item.Label, Owner_Role, State);
+                     Refused := True;
+                     return;
+                  elsif State = Provider_Starting and then mayWait then
+                     Count := Count + 1;
+                     Found (Count) :=
+                       (Label => Item.Label, Role => Owner_Role, Provider => Provider,
+                        Deadline => Deadline, Required => Required, Resolved => False);
+                     debugPrint ("procmgr: launch of " & name & " waits for publication """ &
+                                 String (Item.Label.Text (1 .. Item.Label.Length)) &
+                                 """ from its owner (role" & Unsigned_64'Image (Owner_Role) &
+                                 ") (CAP-003)" & LF);
                   end if;
                end;
             end if;
@@ -5358,13 +5637,28 @@ procedure main is
                   then
                      debugPrint ("procmgr: parameters refused: " & name & ": malformed .cubit.parameters" & LF);
                      Failure := LA.Parameter_Signature_Invalid;
-                  elsif Given'Length = 0 then
-                     debugPrint ("procmgr: parameters refused: " & name & " requires " &
-                                 PS.Root_Of (Descriptor) & " and the launch gave none" & LF);
-                     Failure := LA.Parameters_Missing;
                   else
-                     CCL.Typed_Values.Check (PS.Signature_Of (Descriptor), PS.Root_Of (Descriptor), Given, Checked);
-                     if not Checked.Success then
+                     --  No value: the record's declared defaults, when its
+                     --  type gives every field one ("(Root)" then checks
+                     --  and renders with them all); otherwise refused as
+                     --  Parameters_Missing (UI-062: Desktop's Apps menu
+                     --  launches without typed parameters).
+                     CCL.Typed_Values.Check
+                       (PS.Signature_Of (Descriptor), PS.Root_Of (Descriptor),
+                        (if Given'Length = 0 then "(" & PS.Root_Of (Descriptor) & ")" else Given), Checked);
+                     if Given'Length = 0 and then not Checked.Success then
+                        debugPrint ("procmgr: parameters refused: " & name & " requires " &
+                                    PS.Root_Of (Descriptor) & " and the launch gave none" &
+                                    " (its type does not give every field a default)" & LF);
+                        Failure := LA.Parameters_Missing;
+                     elsif Given'Length = 0 then
+                        debugPrint ("procmgr: " & name & " launched with the declared defaults of " &
+                                    PS.Root_Of (Descriptor) & ": " &
+                                    Checked.Canonical (1 .. Checked.Length) & LF);
+                     end if;
+                     if Given'Length = 0 and then not Checked.Success then
+                        null;
+                     elsif not Checked.Success then
                         debugPrint ("procmgr: parameters refused: " & name & ": " &
                                     Checked.Message (1 .. Checked.Message_Length) & LF);
                         Failure := LA.Parameters_Rejected;
@@ -5417,7 +5711,41 @@ procedure main is
                return No_Process;
             end if;
          end;
-         if Description_Length > 0 or else Parameter_Length > 0 then
+         --  The service-owned publications its manifest asks for, installed
+         --  now as read-only CAP_MEMORY copies so their pending handle words
+         --  go in the trailer below (the startup table, built later, reports
+         --  them in Mint_Publication so Bootstrap_Client resolves them once).
+         for I in 1 .. View.Declared.Count loop
+            if View.Declared.Entries (I).Kind = ST.Publication and then View.Request_Of (I) /= 0
+              and then CuBit.Service_Publication_Catalog.Known (View.Caps (View.Request_Of (I)).Param0)
+              and then Manifest_Rights (Unsigned_64 (View.Caps (View.Request_Of (I)).Rights)) = H.Read_Only
+              and then View.Caps (View.Request_Of (I)).Param1 = 0
+              and then Derived_Publication_Count < CuBit.Outlet_Rings.Maximum_Entries
+            then
+               declare
+                  package SPC renames CuBit.Service_Publication_Catalog;
+                  use type SB.Mint_Outcome;
+                  P : constant SPC.Service_Publication :=
+                    SPC.Publication_Of (View.Caps (View.Request_Of (I)).Param0);
+                  Pub_Mem : constant MO.Memory := Publication_Offers.Memory_Of (P);
+                  Pending_Word : Unsigned_64;
+                  Outcome : SB.Mint_Outcome;
+               begin
+                  if MO.Valid (Pub_Mem)
+                    and then not (for some K in 1 .. Derived_Publication_Count =>
+                                    Derived_Publications (K).Outlet = SPC.Ring_Index (P))
+                  then
+                     Install (MO.Copy (Pub_Mem, H.Read_Only), Pending_Word, Outcome);
+                     if Outcome = SB.Granted then
+                        Derived_Publication_Count := Derived_Publication_Count + 1;
+                        Derived_Publications (Derived_Publication_Count) :=
+                          (Outlet => SPC.Ring_Index (P), Grant => Pending_Word);
+                     end if;
+                  end if;
+               end;
+            end if;
+         end loop;
+         if Description_Length > 0 or else Parameter_Length > 0 or else Derived_Publication_Count > 0 then
             if Block_Length = 0 then
                declare
                   Builder : LA.Builder;
@@ -5438,13 +5766,22 @@ procedure main is
                declare
                   Source : constant LA.Block (1 .. Description_Length)
                     with Import, Address => imageBuf + Storage_Offset (Description_At);
-                  Rings : constant CuBit.Outlet_Rings.Table :=
+                  Rings : CuBit.Outlet_Rings.Table :=
                     (if Description_Length > 0 then deriveRings (Source)
                      else (others => <>));
                   Ring_Table : CuBit.Outlet_Rings.Bytes (1 .. CuBit.Outlet_Rings.Maximum_Bytes);
                   Ring_Length : CuBit.Outlet_Rings.Table_Length;
                   Length : LA.Present_Length := Block_Length;
                begin
+                  --  The service-owned publications derived for it, after its
+                  --  rings, under their own indexes (CuBit.Service_Publications).
+                  for K in 1 .. Derived_Publication_Count loop
+                     if Rings.Count < CuBit.Outlet_Rings.Maximum_Entries then
+                        Rings.Count := Rings.Count + 1;
+                        Rings.Entries (Rings.Count) := Derived_Publications (K);
+                        Rings.Owner := Own_Process_Word;
+                     end if;
+                  end loop;
                   CuBit.Outlet_Rings.Encode (Rings, Ring_Table, Ring_Length);
                   declare
                      --  Rings, then the parameters section, then the description.
@@ -5518,7 +5855,7 @@ procedure main is
                Verdict : constant LAtt.Verdict :=
                  (if attenuateFor = No_Process then LAtt.Given
                   else LAtt.Decide
-                    (launchGives (R.Kind, R.Param0, R.Rights, R.Param1),
+                    (launchGives (R.Kind, R.Param0, R.Rights, R.Param1, R.Network),
                      Optional => View.Declared.Entries (I).Requirement /= ST.Required));
             begin
                if Verdict = LAtt.Refused then
@@ -7189,10 +7526,14 @@ procedure main is
         CuBit.Launch_Grants.Request_Grant_Bytes (msg.words (3));
       Ring_Bytes     : constant Unsigned_64 :=
         CuBit.Launch_Grants.Request_Ring_Bytes (msg.words (3));
+      --  The program's typed parameter value, after the ring table.
+      Parameter_Bytes : constant Unsigned_64 :=
+        CuBit.Launch_Grants.Request_Parameter_Bytes (msg.words (3));
+      Given_Value : CCL.Configurations.Value_Text;
       Request_Mem : MO.Memory := MO.No_Memory;
       Mapped    : System.Address := System.Null_Address;
       Need_Bytes : constant Unsigned_64 :=
-        Name_Bytes + Argument_Bytes + Grant_Bytes + Ring_Bytes;
+        Name_Bytes + Argument_Bytes + Grant_Bytes + Ring_Bytes + Parameter_Bytes;
       newPID    : Process_ID;
       Failure   : LA.Launch_Failure := LA.Spawn_Failed;
       Waits     : Awaited_Access;
@@ -7261,6 +7602,7 @@ procedure main is
         or else not CuBit.Launch_Grants.Request_Reserved_Clear (msg.words (3))
         or else not CuBit.Launch_Grants.Grant_Bytes_Valid (Grant_Bytes)
         or else Ring_Bytes > CuBit.Outlet_Rings.Maximum_Bytes
+        or else Parameter_Bytes > Unsigned_64 (pendingParameters.Data'Length)
       then
          Fail (LA.Malformed_Request);
          return;
@@ -7340,6 +7682,19 @@ procedure main is
                end if;
             end;
          end if;
+         if Parameter_Bytes > 0 then
+            declare
+               Source_Value : constant String (1 .. Natural (Parameter_Bytes))
+                 with Import,
+                      Address => Mapped + Storage_Offset (Name_Length) +
+                                 Storage_Offset (Arguments_Length) +
+                                 Storage_Offset (Grant_Bytes) + Storage_Offset (Ring_Bytes);
+            begin
+               --  Checked against the program's signature at spawn.
+               Given_Value.Length := Natural (Parameter_Bytes);
+               Given_Value.Data (1 .. Natural (Parameter_Bytes)) := Source_Value;
+            end;
+         end if;
          Ignore_Unmap := MO.Unmap (Request_Mem);
          pragma Unreferenced (Ignore_Unmap);
          if Grant_Bytes > 0 then
@@ -7403,6 +7758,7 @@ procedure main is
          withheldLength := 0;
          attenuationRefused := False;
          directoryRefused := False;
+         pendingParameters := Given_Value;
          newPID := spawnByName
            (Name, sender,
             approveRender => Session_Launch.Within
@@ -7412,6 +7768,7 @@ procedure main is
          pendingArgumentBytes := 0;
          pendingGrantBytes := 0;
          pendingRings := (others => <>);
+         pendingParameters := (others => <>);
          attenuateFor := No_Process;
          launchSession := False;
          --  Waiting for a starting provider: served again from this
@@ -10340,6 +10697,8 @@ begin
                handleProgramDescription (sender, msg);
             when CuBit.Process_Observer.List_Label =>
                handleProcessList (sender, msg);
+            when CuBit.Service_Publication_Catalog.Offer_Operation =>
+               handleOfferPublication (sender, msg);
             when LI.Await_Request =>
                if msg.authorityTag = LI.Introducer_Tag then
                   handleAwaitIntroduction (sender, msg);
@@ -10362,6 +10721,8 @@ begin
                      Report : constant CuBit.Child_Exits.Report :=
                        CuBit.Child_Exits.Decode (msg.words (0), msg.words (1), msg.words (2));
                   begin
+                     --  What it offered (a service-owned publication) goes with it.
+                     Publication_Offers.Owner_Ended (Exited);
                      --  Processes procmgr launched, by manifest identity; the
                      --  kernel's "kernel: process killed" record says why when
                      --  one faulted. Others (devmgr's) are devmgr's to log.
@@ -10407,7 +10768,16 @@ begin
                      superviseEnded
                        (Exited, Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0);
                      if Known /= 0 then
-                        Sources.Exited (Exited);
+                        --  How it ended: logstore tells its last records
+                        --  when that was abnormal (LOG-003).
+                        Sources.Exited
+                          (Exited,
+                           (if Report.Kind = CuBit.Child_Exits.Stopped
+                            then (Outcome => CuBit.Log_Sources.Stopped, Code => 0)
+                            elsif Report.Code /= 0
+                            then (Outcome => CuBit.Log_Sources.Failed,
+                                  Code => CuBit.Log_Sources.Exit_Code (Report.Code))
+                            else (Outcome => CuBit.Log_Sources.Normal, Code => 0)));
                         if Records.Values (Known).Metric_Outlet then
                            Metric_Sources.Exited (Exited);
                         end if;

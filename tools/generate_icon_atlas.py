@@ -45,6 +45,9 @@ SETS = {
             ("Document_File", "file-document"), ("Archive_File", "archive"), ("Program_File", "file-executable"),
             ("Trash", "trash-empty"), ("Network", "folder-network"), ("Recent", "folder-recent"),
             ("Favorites", "folder-favorites"), ("Home_Folder", "folder-home"),
+            ("Stop", "stock-media-stop"),
+            #  Bluecurve has no plain "add": the CuBit set's 16-pixel plus.
+            ("Add", "../cubit-icons/16/add"),
         ),
     },
     "cubit": {
@@ -56,7 +59,7 @@ SETS = {
             ("Go_Back", "go-back"), ("Go_Forward", "go-forward"), ("Go_Up", "go-up"),
             ("Refresh", "refresh"), ("New_Folder", "new-folder"), ("Copy", "copy"),
             ("Move", "cut"), ("Delete", "delete"), ("Search", "search"),
-            ("Bookmarks", "bookmark"), ("Home", "home"), ("Drawer", "sidebar"),
+            ("Bookmarks", "file-book"), ("Home", "home"), ("Drawer", "sidebar"),
             ("New_Tab", "new-tab"), ("Columns", "columns"), ("Properties", "info"),
             ("Add_Pane", "split"), ("Close", "close"), ("Paste", "paste"),
             ("Rename", "rename"), ("History", "recent"), ("Folder", "folder"),
@@ -64,6 +67,7 @@ SETS = {
             ("Document_File", "file-document"), ("Archive_File", "file-archive"), ("Program_File", "file-executable"),
             ("Trash", "trash-empty"), ("Network", "network"), ("Recent", "recent"),
             ("Favorites", "bookmark"), ("Home_Folder", "home"),
+            ("Stop", "stop"), ("Add", "add"),
         ),
     },
 }

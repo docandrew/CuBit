@@ -1,0 +1,12 @@
+# tests/last-words: a program that says why it gives up, on its standard
+# error, and exits with 1. logstore must report that line with its ending
+# (LOG-003): its stderr outlet is its records.
+(Executable_Manifest
+  identity => "com.cubit.last-words"
+  version => "0.1.0"
+  requests => [(service "logstore" "logstore")]
+  optional => ["logstore"]
+  outlets => [
+    (Outlet "unix.stdout" Element.Text pages => 1)
+    (Outlet "unix.stderr" Element.Text pages => 1)]
+  descriptors => [(Descriptor 1 "unix.stdout") (Descriptor 2 "unix.stderr")])

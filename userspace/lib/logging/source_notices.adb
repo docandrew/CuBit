@@ -190,19 +190,21 @@ package body Source_Notices is
          Who : constant LS.Source_Identity := LS.Make (Word, Identity, Name);
       begin
          if LS.Named (Who) then
-            Keep ((Kind => LS.Started, Who => Who, Seen_Ms => 0));
+            Keep ((Kind => LS.Started, Who => Who, Seen_Ms => 0, Ended => <>));
             Pump;
          end if;
       end;
    end Started;
 
-   procedure Exited (Process : CuBit.Process_IDs.Process_ID) is
+   procedure Exited
+     (Process : CuBit.Process_IDs.Process_ID;
+      Ended : CuBit.Log_Sources.Ending := (others => <>)) is
       Word : constant Unsigned_64 := CuBit.Process_IDs.To_Word (Process);
    begin
       if State = Failed or else Word = LS.No_Source then
          return;
       end if;
-      Keep ((Kind => LS.Exited, Who => LS.Make (Word, "", ""), Seen_Ms => 0));
+      Keep ((Kind => LS.Exited, Who => LS.Make (Word, "", ""), Seen_Ms => 0, Ended => Ended));
       Pump;
    end Exited;
 end Source_Notices;

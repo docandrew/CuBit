@@ -22,6 +22,10 @@ package CCL.Host_Values with SPARK_Mode => On is
    --  VM's host text bound (also a result's text).
    Maximum_Text_Length : constant := CCL.VM.MAX_HOST_TEXT;
    subtype Text_Length is Natural range 0 .. Maximum_Text_Length;
+   --  A record field's String default is a text a host can hold.
+   pragma Compile_Time_Error
+     (CCL.Types.Maximum_Default_Text_Length > Maximum_Text_Length,
+      "a String default must fit a host-owned text");
    --  An import contract's text limit: at most what a host text value holds.
    --  A distinct type from the VM's CCL.VM.Import_Text_Length (a whole
    --  string): between them only To_Import_Limit and To_Host_Limit convert.

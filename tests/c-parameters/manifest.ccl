@@ -1,0 +1,13 @@
+# Typed parameters for a C program (tests/c-parameters): param-check.app
+# declares Param_Check and reads its value through the libc
+# (cubit_parameters, <cubit/parameters.h>); its argv is raw, as given.
+(type Check_Count (range 1 10))
+(type Param_Check (record
+  (data_file String)
+  (count Check_Count)))
+(Executable_Manifest
+  identity => "com.cubit.param-check"
+  version => "0.1.0"
+  optional => ["logstore"]
+  requests => [(service "logstore" "logstore")]
+  parameters => (Parameter_Signature.Declared "Param_Check"))

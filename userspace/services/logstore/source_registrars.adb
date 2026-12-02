@@ -39,7 +39,7 @@ package body Source_Registrars is
                if Notice.Kind = LS.Started then
                   Source_Identities.Started (Identities, Notice.Who, Now_Ms);
                else
-                  Source_Identities.Exited (Identities, Notice.Who.Source, Now_Ms);
+                  Source_Identities.Exited (Identities, Notice.Who.Source, Now_Ms, Notice.Ended);
                end if;
             end if;
          end if;

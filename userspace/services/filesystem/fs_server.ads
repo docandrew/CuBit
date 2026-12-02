@@ -224,7 +224,7 @@ private
    --  same handler as its message twin, with its data in the arena and its
    --  answer on the queue.
    ---------------------------------------------------------------------------
-   MAX_CLIENT_QUEUES : constant := 16;
+   MAX_CLIENT_QUEUES : constant := 64;
    subtype Client_Queue_Count is Natural range 0 .. MAX_CLIENT_QUEUES;
    subtype Client_Queue_Index is Client_Queue_Count range 1 .. MAX_CLIENT_QUEUES;
    No_Client_Queue : constant Client_Queue_Count := 0;

@@ -15,11 +15,14 @@ is Desktop's emphasis face, with the same hinting, stem darkening, kerning and
 phases as Regular) and two raster sizes are accepted; there is no caller-supplied font parser input or arbitrary
 output pointer. The C calling convention is an ABI, not a C implementation.
 The renderer returns a stable read-only glyph pointer after release/acquire
-publication. A bounded table of 2,280 pointers (three faces x two sizes x four
-subpixel phases x 95 ASCII characters) indexes the cells; a cell (1,184 bytes)
-is allocated the first time it is drawn and is never moved or evicted, so a
-process pays only for the glyphs and phases it uses (the table itself is
-36 KiB of BSS).
+publication. Every face draws printable ASCII and the Windows-1252 upper half
+(16#80# .. 16#FF#: the Latin-1 letters, curly quotes, dashes, the ellipsis,
+the euro sign; the toolkit maps UTF-8 to these, `Client_Text_Encoding`); an
+unassigned code, and a glyph too large for the cell (a few wide signs at
+twice the em), draw '?'. A bounded table of pointers (faces x sizes x four
+subpixel phases x 223 codes) indexes the cells; a cell is allocated the first
+time it is drawn and is never moved or evicted, so a process pays only for
+the glyphs and phases it uses.
 
 Text quality (backlog UI-026), all in this crate except the blend:
 

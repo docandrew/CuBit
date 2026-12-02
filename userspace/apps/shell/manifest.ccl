@@ -16,7 +16,7 @@
     # Broad outbound request, not independent approval. Network commands
     # need policy approval; without it the shell still runs and those
     # commands report the refusal.
-    (network Network_Action.TCP_Connect "0.0.0.0" 0 1 65535 true 8 "network")
+    (network Network_Action.TCP_Connect "0.0.0.0" 96 1 65535 true 8 "network")
     (service "display" "display")
     (notification "keyboard" Notify_Access.Manage "keyboard")
     (notification "mouse" Notify_Access.Manage "mouse")

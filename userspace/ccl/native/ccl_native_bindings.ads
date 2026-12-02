@@ -20,6 +20,8 @@ package CCL_Native_Bindings is
    function Log_Observer     return CuBit.Handles.Services.Log_Observer.Optional_Endpoint;  --  "log-observer"
    function Log_Control      return CuBit.Handles.Endpoint;   --  "log-control"
    function Network          return CuBit.Handles.Endpoint;   --  "network"
+   --  A Resolve scope (net.dns.lookup): netstack's resolver, connecting nowhere.
+   function Resolver         return CuBit.Handles.Endpoint;   --  "resolver"
    --  netstack's endpoint for inspection only (interfaces, wifi.scan): a
    --  plain network-stack service, no network authority.
    function Network_Stack    return CuBit.Handles.Endpoint;   --  "network-stack"

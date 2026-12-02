@@ -1,0 +1,7 @@
+# mkdir's answers by scope (tests/mkdir-scopes): one C program with a
+# create scope and a read-only scope probes places in, above, beside and
+# outside them.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "mkdir-scopes.app")
+)

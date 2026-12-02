@@ -1,0 +1,12 @@
+# dns-console (NET-003, NET-004): net.dns.lookup and net.dns.explain typed
+# in the CCL console, through netstack's one resolver (QEMU's DNS
+# forwarder, then the host's resolver: a live lane, it needs the host's
+# internet for a public name). The console's Resolve scope is approved
+# here; it connects nowhere.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "display.svc")
+  (start "desktop.svc")
+  (start "ccl-console.app" (network approve-declared))
+)

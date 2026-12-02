@@ -1,0 +1,6 @@
+# Channels between C processes (tests/c-channels): channels-parent.app
+# launches channels-child.app twice and drives them over <cubit/channels.h>.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "channels-parent.app")
+)

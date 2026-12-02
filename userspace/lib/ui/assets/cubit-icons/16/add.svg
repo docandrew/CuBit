@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+<defs>
+<linearGradient id="lime" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#d8ff85"/><stop offset="1" stop-color="#8fdc1f"/></linearGradient>
+</defs>
+<g fill="#1d1530" stroke="#1d1530" stroke-width="2" stroke-linejoin="round">
+  <path d="M5 1 L9 1 L9 5 L13 5 L13 9 L9 9 L9 13 L5 13 L5 9 L1 9 L1 5 L5 5Z" transform="translate(1 1)"/>
+  <path d="M5 1 L9 1 L9 5 L13 5 L13 9 L9 9 L9 13 L5 13 L5 9 L1 9 L1 5 L5 5Z"/>
+</g>
+<path d="M5 1 L9 1 L9 5 L13 5 L13 9 L9 9 L9 13 L5 13 L5 9 L1 9 L1 5 L5 5Z" fill="#386b08" transform="translate(1 1)"/>
+<path d="M5 1 L9 1 L9 5 L13 5 L13 9 L9 9 L9 13 L5 13 L5 9 L1 9 L1 5 L5 5Z" fill="url(#lime)"/>
+</svg>

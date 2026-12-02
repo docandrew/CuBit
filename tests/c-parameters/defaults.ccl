@@ -1,0 +1,19 @@
+# Typed parameters with declared defaults (tests/c-parameters): every field
+# of Param_Defaults has one, so a launch that gives no value gets them all
+# (procmgr: "launched with the declared defaults", and their values;
+# UI-062). Any field may have one: a constant written in the type (here an
+# enumeration member, a Boolean, Strings and a number).
+(type Check_Mode (enum Quick Thorough))
+(type Check_Rounds (range 1 100))
+(type Param_Defaults (record
+  (mode Check_Mode Check_Mode.Thorough)
+  (verbose Boolean true)
+  (start_url String "about:blank")
+  (title String "say \"hi\"")
+  (rounds Check_Rounds 3)))
+(Executable_Manifest
+  identity => "com.cubit.param-defaults"
+  version => "0.1.0"
+  optional => ["logstore"]
+  requests => [(service "logstore" "logstore")]
+  parameters => (Parameter_Signature.Declared "Param_Defaults"))

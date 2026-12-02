@@ -143,6 +143,18 @@ with tempfile.TemporaryDirectory(prefix='ccl-migrations.') as temporary:
         # .cubit.caps/.cubit.resources predate that: check the reserved
         # fields and the entry counts' headers, compare the rest exactly.
         actual.pop('.cubit.startup', None)
+        # A network request's network moved from its .cubit.caps entry (an
+        # IPv4 integer) to .cubit.network (16-byte addresses, IPv4 mapped;
+        # CuBit.Network_Sections): derive the expected section from the
+        # recorded entries.
+        recorded_caps = expected.get('.cubit.caps', b'')
+        networks = [struct.unpack_from('<I', recorded_caps, base + 4)[0]
+                    for base in range(8, len(recorded_caps), 16) if recorded_caps[base] == 10]
+        if networks:
+            assert '.cubit.network' not in expected, entry
+            expected['.cubit.network'] = (struct.pack('<IHH', 0x574E4243, 1, len(networks)) +
+                                          b''.join(bytes(10) + b'\xff\xff' + n.to_bytes(4, 'big')
+                                                   for n in networks))
         for section, first, size in (('.cubit.caps', 8, 16), ('.cubit.resources', 24, 24)):
             if section in actual:
                 data = actual[section]

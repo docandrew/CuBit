@@ -407,7 +407,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|image-share|ladybird-js|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|screen-settle)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -426,6 +426,88 @@ fi
 # desktop-launch (BUG-008): desktop-session, then apps launched one after
 # another from the Apps menu by keyboard and by tablet clicks, and closed
 # with the pointer (tests/headless/desktop-launch.py).
+# display-timing (WEB-006, LAT-002): desktop-session with
+# display-timing-check.app, which maps Desktop's display timing page by its
+# manifest (CuBit.Service_Publications) and reads Desktop's latches there.
+DISPLAY_TIMING_CHECK=0
+if [ "$TEST_NAME" = "display-timing" ]; then
+    TEST_NAME=desktop-session
+    DISPLAY_TIMING_CHECK=1
+fi
+# ladybird-browser (WEB-006 phase c2): display-latency's session with the
+# Ladybird window (cubit-ladybird: scripts/stage-frontend.sh
+# $LADYBIRD_BROWSER_STAGE) instead of the Calculator. The window loads a
+# page typed into its location field (ladybird-browser-drive.py, which
+# photographs it), then key presses into the page's text field measure
+# input to photon through the page (Desktop's latency lines).
+LADYBIRD_BROWSER=0
+# ladybird-page's HTTP fixture (tests/ladybird/page/http_server.py) on the
+# host's 127.0.0.1, the guest's 10.0.2.2.
+LADYBIRD_PAGE_HTTP_PORT=18471
+# ladybird-page's and ladybird-sandbox's markers of the helpers' CuBit
+# sandbox (cubit-ladybird compat/sandbox/SandboxCuBit.cpp and
+# compat/tests/sandbox-check.cpp): a WebContent delegated the profile
+# read-write and one packaged with the network are refused, naming the
+# grant; one holding only its own runs and says what it verified.
+LADYBIRD_SANDBOX_MARKERS="
+ladybird-page-check: procmgr launches ladybird-sandbox-check.app PASS
+ladybird-webcontent.app: CuBit sandbox: WebContent: refusing to run: it holds @system/ladybird-profile (
+ladybird-webcontent-network.app: CuBit sandbox: WebContent: refusing to run: it holds 'network' (network
+ladybird-webcontent.app: CuBit sandbox: WebContent: confined (serving): capabilities
+ladybird-sandbox-check.app: LADYBIRD-SANDBOX-CHECK: PASS
+ladybird-page-check: the sandbox check exits with 0 PASS
+logstore: last words of org.ladybird.webcontent, which exited with code
+logstore: last words of org.ladybird.webcontent-network-test, which exited with code"
+# Each refusal is the refused WebContent's own record: its unix.stderr,
+# under its own identity in logstore's last words (LOG-003), not relayed
+# through its launcher.
+ladybird_sandbox_last_words() {
+    local pattern
+    for pattern in \
+        'logstore: last words of org\.ladybird\.webcontent \[[0-9]+/[0-9]+\]: CuBit sandbox: WebContent: refusing to run: it holds @system/ladybird-profile \(' \
+        "logstore: last words of org\\.ladybird\\.webcontent-network-test \\[[0-9]+/[0-9]+\\]: CuBit sandbox: WebContent: refusing to run: it holds 'network' \\(network"; do
+        if ! grep -Eq "$pattern" "$SERIAL_LOG"; then
+            echo "headless: logstore's last words lack: $pattern" >&2
+            return 1
+        fi
+    done
+}
+if [ "$TEST_NAME" = "ladybird-browser" ]; then
+    TEST_NAME=display-latency
+    LADYBIRD_BROWSER=1
+fi
+# ladybird-menu (UI-062 stopgap): the same session and disk, but nothing
+# starts the window: it is opened from Desktop's Apps menu (Web, Ladybird;
+# system.ccl's desktop.launch.46-ladybird), which launches it with no
+# parameter value, so procmgr gives it Browser_Parameters' declared
+# defaults. Pass: it opens on about:blank, titled "Ladybird".
+LADYBIRD_BROWSER_MENU=0
+# ladybird-https: ladybird-page's session over HTTPS, the regression test of
+# RequestServer's root bundle (cubit-ladybird compat/webview/Process.cpp's
+# --certificate). A fresh test PKI (tests/ladybird/page/make-pki.sh): the
+# browser's certificate parameter names a bundle holding only the test's
+# root; the fixture serves the page on LADYBIRD_HTTPS_PORT with a leaf of
+# that root and on LADYBIRD_HTTPS_UNTRUSTED_PORT with one of a root the
+# bundle lacks. Pass: a GET arrives over TLS on the first (verified against
+# the bundle), none on the second, and RequestServer reports that one's
+# verification failed (verification stays on). Whether the page then shows
+# is ladybird-page's business: the navigation body does not reach
+# WebContent until streams move between processes (IPC-013 H5).
+LADYBIRD_HTTPS=0
+LADYBIRD_HTTPS_PORT=18472
+LADYBIRD_HTTPS_UNTRUSTED_PORT=18473
+LADYBIRD_HTTPS_BUNDLE=headless-test-ca.pem
+if [ "$TEST_NAME" = "ladybird-https" ]; then
+    TEST_NAME=ladybird-page
+    LADYBIRD_HTTPS=1
+    export LADYBIRD_PAGE_CERTIFICATE=$LADYBIRD_HTTPS_BUNDLE
+    export LADYBIRD_PAGE_URLS="https://10.0.2.2:$LADYBIRD_HTTPS_PORT/headless.html https://10.0.2.2:$LADYBIRD_HTTPS_UNTRUSTED_PORT/headless.html"
+fi
+if [ "$TEST_NAME" = "ladybird-menu" ]; then
+    TEST_NAME=display-latency
+    LADYBIRD_BROWSER=1
+    LADYBIRD_BROWSER_MENU=1
+fi
 DESKTOP_SESSION_LAUNCH=0
 if [ "$TEST_NAME" = "desktop-launch" ]; then
     TEST_NAME=desktop-session
@@ -942,6 +1024,16 @@ with open(sys.argv[1], "wb") as f:
     network-authority)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-network-authority.ccl"
         ;;
+    c-udp)
+        # NET-002 (tests/c-udp): connected UDP sockets from C against the
+        # host's echo peer (tests/c-udp/echo.py).
+        INIT_PROFILE="$ROOT_DIR/tests/c-udp/init-c-udp.ccl"
+        ;;
+    net-chain)
+        # NET-001 (tests/net-chain): a scope passed down a launch chain
+        # reserves once, at its root.
+        INIT_PROFILE="$ROOT_DIR/tests/net-chain/init-net-chain.ccl"
+        ;;
     net-link)
         INIT_PROFILE="$ROOT_DIR/tests/net-link/init-net-link.ccl"
         ;;
@@ -1327,6 +1419,40 @@ with open(sys.argv[1], "wb") as f:
         # The unix.stdin inlet: descriptor 0 read from a launcher-lent ring.
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-stdin-inlet.ccl"
         ;;
+    c-parameters)
+        # Typed parameters for a C program: one launch carries a raw argv
+        # and a typed value (cubit_launch_parameters).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-c-parameters.ccl"
+        ;;
+    wake-handoff)
+        # A wake of the activity wait reaches the waiting thread while the
+        # libc's mailbox dispatcher runs (IPC-012's acceptance test).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-wake-handoff.ccl"
+        ;;
+    last-words)
+        # A program that exits abnormally: logstore reports its last
+        # records with its ending (procmgr's registrar notice, LOG-003).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-last-words.ccl"
+        ;;
+    file-locks)
+        # POSIX record locks in one process (fcntl F_GETLK/F_SETLK/F_SETLKW).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-file-locks.ccl"
+        ;;
+    mkdir-scopes)
+        # mkdir's answers by scope (filesystem.svc): EEXIST above and at a
+        # scope place, POSIX inside, EACCES outside whether or not it exists.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-mkdir-scopes.ccl"
+        ;;
+    grant-forwarding)
+        # Shared memory passed on, once, between three C processes
+        # (cubit_channel_derive): attenuation, refusals, release.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-grant-forwarding.ccl"
+        ;;
+    c-channels)
+        # Channels between C processes (<cubit/channels.h>): messages,
+        # shared memory and channels handed between launcher and children.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-c-channels.ccl"
+        ;;
     image-share)
         # KERN-006 layer 1: copies of one image share its read-only frames
         # (tests/image-shares/native).
@@ -1338,6 +1464,27 @@ with open(sys.argv[1], "wb") as f:
         # The suite needs a larger disk (TEST262_DISK_BYTES) and a while.
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-ladybird-test262.ccl"
         QEMU_MEMORY="${QEMU_MEMORY:-2G}"
+        ;;
+    ladybird-ipc)
+        # WEB-006 phase b: Ladybird's Tests/LibIPC/TestConnection, built
+        # unmodified for CuBit over TransportCuBit (LADYBIRD_IPC_STAGE).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-ladybird-ipc.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-1G}"
+        ;;
+    ladybird-page|ladybird-sandbox)
+        # WEB-006 phase d: Ladybird headless, the browser core without its
+        # window (the Hub, WebContent, RequestServer, ImageDecoder and the
+        # Compositor) loads pages and saves their frames, compared on the
+        # host with the Linux-hosted twin's (LADYBIRD_PAGE_STAGE,
+        # LADYBIRD_PAGE_TWIN; cubit-ladybird scripts/stage-headless.sh).
+        # Phase e: first the helpers' CuBit sandbox refuses a WebContent
+        # holding more than its own (ladybird-sandbox-check.app); the test
+        # ladybird-sandbox runs only that, from the same stage.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-ladybird-page.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-4G}"
+        if [ "$TEST_NAME" = ladybird-sandbox ]; then
+            export LADYBIRD_SANDBOX_ONLY=1
+        fi
         ;;
     ladybird-js)
         # WEB-006 phase a: Ladybird's js (LibJS, JIT compiled out), built
@@ -1500,6 +1647,12 @@ with open(sys.argv[1], "wb") as f:
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-llm-mock.ccl"
         LLM_MOCK_STATE="$(mktemp -d "${TMPDIR:-/tmp}/cubit-llm-mock.XXXXXX")"
         ;;
+    dns-console)
+        # NET-003/NET-004: (net.dns.lookup ...) and (net.dns.explain ...) in
+        # the console, through netstack's resolver. Live: a public name
+        # needs the host's internet (QEMU's DNS forwards to its resolver).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-dns-console.ccl"
+        ;;
     net-fetch)
         # SELF-003 steps 1 and 2: (net.fetch ...), (archive.unpack ...) and
         # (git.clone ...) in the console, through tls.svc to the host's
@@ -1532,6 +1685,9 @@ with open(sys.argv[1], "wb") as f:
         # its startup profile (DESKTOP_INIT), its disk (prepare-desktop-disk,
         # below), its devices, memory and CPU model (below).
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-desktop-session.ccl"
+        if [ "$DISPLAY_TIMING_CHECK" = 1 ]; then
+            INIT_PROFILE="$ROOT_DIR/tests/headless/init-display-timing.ccl"
+        fi
         ;;
     boot-timeline)
         # docs/boot-timeline.md: the desktop-display boot plus the reader.
@@ -1659,6 +1815,13 @@ with open(sys.argv[1], "wb") as f:
         ;;
     display-latency)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-display-latency.ccl"
+        if [ "$LADYBIRD_BROWSER" = 1 ]; then
+            INIT_PROFILE="$ROOT_DIR/tests/headless/init-ladybird-browser.ccl"
+            if [ "$LADYBIRD_BROWSER_MENU" = 1 ]; then
+                INIT_PROFILE="$ROOT_DIR/tests/headless/init-ladybird-menu.ccl"
+            fi
+            QEMU_MEMORY="${QEMU_MEMORY:-4G}"
+        fi
         # CUBIT_DISPLAY_LATENCY_ANIMATION=1: a window animating every refresh
         # beside the Calculator (frame-ticker.app, as Teapots on the laptop).
         if [ "${CUBIT_DISPLAY_LATENCY_ANIMATION:-0}" = 1 ]; then
@@ -1833,6 +1996,14 @@ if [ -n "$INIT_PROFILE" ]; then
             echo "headless: prepare-desktop-disk failed for $TEST_NAME" >&2
             exit 1
         fi
+        if [ "$DISPLAY_TIMING_CHECK" = 1 ]; then
+            debugfs -w -R "rm display-timing-check.app" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/display-timing-check.app display-timing-check.app" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install display-timing-check.app" >&2
+                exit 1
+            fi
+        fi
     fi
     if [ "$TEST_NAME" = "desktop-live-replace" ]; then
         # The app-replace survey puts every shipped app in the workspace and
@@ -1952,7 +2123,7 @@ if [ -n "$INIT_PROFILE" ]; then
             debugfs -w -R "write $KERNEL_DIR/isodir/boot/$app $app" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         done
     fi
-    if [[ "$TEST_NAME" == grant-forward* ]]; then
+    if [[ "$TEST_NAME" == grant-forward* && "$TEST_NAME" != grant-forwarding ]]; then
         for role in owner reader client intermediary_exit owner_exit desktop; do
             grant_image="$KERNEL_DIR/isodir/boot/grant-forward-$role.app"
             if [ ! -f "$grant_image" ]; then
@@ -2090,7 +2261,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "ccl-workspace" ] ||
        [ "$TEST_NAME" = "ccl-console" ] ||
        [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
-       [ "$TEST_NAME" = "net-fetch" ] ||
+       [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
        [ "$TEST_NAME" = "lexicon" ] ||
        [ "$TEST_NAME" = "dictionary" ] ||
        [ "$TEST_NAME" = "bible" ] ||
@@ -2287,7 +2458,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "ccl-workbench-virtio-vga" ] ||
        [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
        [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
-       [ "$TEST_NAME" = "net-fetch" ] ||
+       [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
        [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
        [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "metricsview" ] || [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ]; then
         if [ "$TEST_NAME" = "ccl-vm" ]; then
@@ -2311,6 +2482,8 @@ if [ -n "$INIT_PROFILE" ]; then
             if [ "$TEST_NAME" = "agent-app" ]; then
                 CCL_IMAGES="agent.app clock.svc desktop.svc display.svc logstore.svc tls.svc secrets.svc llm-test.svc:llm.svc"
             fi
+        elif [ "$TEST_NAME" = "dns-console" ]; then
+            CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc"
         elif [ "$TEST_NAME" = "net-fetch" ]; then
             # ccl-console-fetch-test.app is ccl-console.app with only its tls
             # scope replaced (the fixture's name and port); it is installed
@@ -2915,6 +3088,27 @@ if [ -n "$INIT_PROFILE" ]; then
         if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$NET_LINK_IMAGE $NET_LINK_IMAGE" \
           "$TEMP_DISK" >/dev/null 2>&1; then
             echo "headless: failed to install $NET_LINK_IMAGE" >&2
+            exit 1
+        fi
+    fi
+    if [ "$TEST_NAME" = "c-udp" ]; then
+        if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/c-udp/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the c-udp test" >&2
+            exit 1
+        fi
+        debugfs -w -R "rm udp-check.app" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/udp-check.app udp-check.app" \
+            "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install udp-check.app" >&2
+            exit 1
+        fi
+    fi
+    if [ "$TEST_NAME" = "net-chain" ]; then
+        debugfs -w -R "rm net-chain-check.app" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/net-chain-check.app net-chain-check.app" \
+            "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install net-chain-check.app" >&2
             exit 1
         fi
     fi
@@ -3706,6 +3900,126 @@ if [ -n "$INIT_PROFILE" ]; then
               "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         done
     fi
+    if [ "$TEST_NAME" = "ladybird-ipc" ]; then
+        if [ -z "${LADYBIRD_IPC_STAGE:-}" ] ||
+           ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/ladybird/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the ladybird-ipc test (LADYBIRD_IPC_STAGE)" >&2
+            exit 1
+        fi
+        for LADYBIRD_IMAGE in logstore.svc ladybird-testconnection.app ladybird-ipc-peer.app ladybird-ipc-check.app; do
+            debugfs -w -R "rm $LADYBIRD_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$LADYBIRD_IMAGE $LADYBIRD_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+        # ICU's data file in @nvme:0/ladybird, delegated read-only.
+        debugfs -w -R "mkdir ladybird" "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "rm ladybird/icudt78l.dat" "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "write $ROOT_DIR/tests/ladybird/build/disk/icudt78l.dat ladybird/icudt78l.dat" \
+          "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+    fi
+    if [ "$TEST_NAME" = "ladybird-page" ] || [ "$TEST_NAME" = "ladybird-sandbox" ]; then
+        # The launcher and Ladybird's programs at the root; the bundle
+        # (ICU's data, the root certificates, Ladybird's resources, the
+        # fonts) in @nvme:0/ladybird with the test's pages in pages/; the
+        # profile and the frames' place empty.
+        # The pages: the test's own from the bundle (file:), then the same
+        # page from the host over the network (http_server.py, the
+        # guest's 10.0.2.2), unless LADYBIRD_PAGE_URLS names others.
+        export LADYBIRD_PAGE_URLS="${LADYBIRD_PAGE_URLS:-file:///ladybird/pages/headless.html http://10.0.2.2:$LADYBIRD_PAGE_HTTP_PORT/headless.html}"
+        if [ "$LADYBIRD_HTTPS" = 1 ] && ! bash "$ROOT_DIR/tests/ladybird/page/make-pki.sh" >/dev/null; then
+            echo "headless: could not make the ladybird-https test PKI" >&2
+            exit 1
+        fi
+        if [ -z "${LADYBIRD_PAGE_STAGE:-}" ] || [ ! -f "$LADYBIRD_PAGE_STAGE/ladybird-cubit-browser-smoke.app" ] ||
+           ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/ladybird/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the ladybird-page test (LADYBIRD_PAGE_STAGE: cubit-ladybird scripts/stage-headless.sh)" >&2
+            exit 1
+        fi
+        # Room for them: the programs are about 300 MiB.
+        truncate -s "${LADYBIRD_PAGE_DISK_BYTES:-2147483648}" "$TEMP_DISK" &&
+            e2fsck -fy "$TEMP_DISK" >/dev/null 2>&1; resize2fs "$TEMP_DISK" >/dev/null 2>&1 || {
+            echo "headless: could not grow the disk for the browser" >&2
+            exit 1
+        }
+        LADYBIRD_COMMANDS="$TEMP_DISK.page"
+        {
+            for LADYBIRD_IMAGE in logstore.svc clock.svc ladybird-page-check.app; do
+                echo "rm $LADYBIRD_IMAGE"
+                echo "write $KERNEL_DIR/isodir/boot/$LADYBIRD_IMAGE $LADYBIRD_IMAGE"
+            done
+            for LADYBIRD_IMAGE in "$LADYBIRD_PAGE_STAGE"/*.app; do
+                echo "rm $(basename "$LADYBIRD_IMAGE")"
+                echo "write $LADYBIRD_IMAGE $(basename "$LADYBIRD_IMAGE")"
+            done
+            (cd "$LADYBIRD_PAGE_STAGE" && find ladybird -type d | sort | sed 's/^/mkdir /')
+            echo "mkdir ladybird/pages"
+            echo "mkdir ladybird-profile"
+            echo "mkdir ladybird-page"
+            (cd "$LADYBIRD_PAGE_STAGE" && find ladybird -type f | sort |
+               while read -r LADYBIRD_FILE; do echo "write $LADYBIRD_PAGE_STAGE/$LADYBIRD_FILE $LADYBIRD_FILE"; done)
+            for LADYBIRD_FILE in "$ROOT_DIR/tests/ladybird/build/page-disk/pages/"*; do
+                echo "write $LADYBIRD_FILE ladybird/pages/$(basename "$LADYBIRD_FILE")"
+            done
+            if [ "$LADYBIRD_HTTPS" = 1 ]; then
+                echo "write $ROOT_DIR/tests/ladybird/build/pki/ca.pem ladybird/certs/$LADYBIRD_HTTPS_BUNDLE"
+            fi
+        } > "$LADYBIRD_COMMANDS"
+        debugfs -w -f "$LADYBIRD_COMMANDS" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        rm -f "$LADYBIRD_COMMANDS"
+        for LADYBIRD_CHECK in ladybird-page-check.app ladybird-cubit-browser-smoke.app ladybird-hub.app \
+                              ladybird-sandbox-check.app ladybird-webcontent-network.app \
+                              ladybird/fonts/fonts.conf ladybird/pages/headless.html; do
+            if ! debugfs -R "stat $LADYBIRD_CHECK" "$TEMP_DISK" 2>/dev/null | grep -q "Size:"; then
+                echo "headless: $LADYBIRD_CHECK was not installed" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$LADYBIRD_BROWSER" = 1 ]; then
+        # The window and Ladybird's programs at the root; ICU's data, the
+        # root certificates and Ladybird's resources in @nvme:0/ladybird,
+        # the place the window delegates to the Hub.
+        if [ -z "${LADYBIRD_BROWSER_STAGE:-}" ] || [ ! -f "$LADYBIRD_BROWSER_STAGE/ladybird-browser.app" ]; then
+            echo "headless: no staged browser (LADYBIRD_BROWSER_STAGE: cubit-ladybird scripts/stage-frontend.sh)" >&2
+            exit 1
+        fi
+        # Room for them: the programs are about 300 MiB.
+        truncate -s "${LADYBIRD_BROWSER_DISK_BYTES:-2147483648}" "$TEMP_DISK" &&
+            e2fsck -fy "$TEMP_DISK" >/dev/null 2>&1; resize2fs "$TEMP_DISK" >/dev/null 2>&1 || {
+            echo "headless: could not grow the disk for the browser" >&2
+            exit 1
+        }
+        LADYBIRD_COMMANDS="$TEMP_DISK.browser"
+        {
+            for LADYBIRD_IMAGE in "$LADYBIRD_BROWSER_STAGE"/*.app; do
+                echo "rm $(basename "$LADYBIRD_IMAGE")"
+                echo "write $LADYBIRD_IMAGE $(basename "$LADYBIRD_IMAGE")"
+            done
+            (cd "$LADYBIRD_BROWSER_STAGE" && find ladybird -type d | sort | sed 's/^/mkdir /')
+            echo "mkdir ladybird-profile"
+            # The start page (the window's start_url), in the profile it may
+            # read; and, with LADYBIRD_BROWSER_PROFILE, what an earlier run
+            # left there (a restart on the same profile).
+            echo "write $ROOT_DIR/tests/headless/ladybird-browser-start.html ladybird-profile/start.html"
+            if [ -n "${LADYBIRD_BROWSER_PROFILE:-}" ] && [ -d "$LADYBIRD_BROWSER_PROFILE/ladybird-profile" ]; then
+                (cd "$LADYBIRD_BROWSER_PROFILE" && find ladybird-profile -mindepth 1 -type d | sort | sed 's/^/mkdir /')
+                (cd "$LADYBIRD_BROWSER_PROFILE" && find ladybird-profile -type f ! -name start.html | sort |
+                   while read -r PROFILE_FILE; do echo "write $LADYBIRD_BROWSER_PROFILE/$PROFILE_FILE $PROFILE_FILE"; done)
+            fi
+            (cd "$LADYBIRD_BROWSER_STAGE" && find ladybird -type f | sort |
+               while read -r LADYBIRD_FILE; do echo "write $LADYBIRD_BROWSER_STAGE/$LADYBIRD_FILE $LADYBIRD_FILE"; done)
+        } > "$LADYBIRD_COMMANDS"
+        debugfs -w -f "$LADYBIRD_COMMANDS" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        rm -f "$LADYBIRD_COMMANDS"
+        for LADYBIRD_CHECK in ladybird-browser.app ladybird-hub.app ladybird/data; do
+            if ! debugfs -R "stat $LADYBIRD_CHECK" "$TEMP_DISK" 2>/dev/null | grep -q "Size:"; then
+                echo "headless: $LADYBIRD_CHECK was not installed" >&2
+                exit 1
+            fi
+        done
+    fi
     if [ "$TEST_NAME" = "ladybird-js" ]; then
         # js and the launcher at the root; check.js and ICU's data file in
         # @nvme:0/ladybird, which the launcher delegates to js read-only.
@@ -3756,6 +4070,95 @@ if [ -n "$INIT_PROFILE" ]; then
         for SHARE_IMAGE in logstore.svc image-share-check.app image-share-child.app image-share-twin.app; do
             debugfs -w -R "rm $SHARE_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
             debugfs -w -R "write $KERNEL_DIR/isodir/boot/$SHARE_IMAGE $SHARE_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "c-parameters" ]; then
+        if ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/c-parameters/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the c-parameters test" >&2
+            exit 1
+        fi
+        for PARAMETER_IMAGE in logstore.svc c-parameters-check.app param-check.app param-defaults.app param-partial.app; do
+            debugfs -w -R "rm $PARAMETER_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$PARAMETER_IMAGE $PARAMETER_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "wake-handoff" ]; then
+        if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/wake-handoff/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the wake-handoff test" >&2
+            exit 1
+        fi
+        for WAKE_IMAGE in logstore.svc wake-handoff.app wake-handoff-child.app; do
+            debugfs -w -R "rm $WAKE_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$WAKE_IMAGE $WAKE_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "last-words" ]; then
+        if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/last-words/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the last-words test" >&2
+            exit 1
+        fi
+        for LAST_WORDS_IMAGE in logstore.svc last-words.app; do
+            debugfs -w -R "rm $LAST_WORDS_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$LAST_WORDS_IMAGE $LAST_WORDS_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "file-locks" ]; then
+        if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/file-locks/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the file-locks test" >&2
+            exit 1
+        fi
+        for LOCKS_IMAGE in logstore.svc file-locks.app; do
+            debugfs -w -R "rm $LOCKS_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$LOCKS_IMAGE $LOCKS_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+        debugfs -w -R "mkdir file-locks" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+    fi
+    if [ "$TEST_NAME" = "mkdir-scopes" ]; then
+        if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/mkdir-scopes/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the mkdir-scopes test" >&2
+            exit 1
+        fi
+        for MKDIR_IMAGE in logstore.svc mkdir-scopes.app; do
+            debugfs -w -R "rm $MKDIR_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$MKDIR_IMAGE $MKDIR_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+        for MKDIR_PLACE in mkdir-scopes mkdir-scopes/inside mkdir-scopes/readonly mkdir-scopes/readonly/sub \
+          mkdir-scopes/sibling; do
+            debugfs -w -R "mkdir $MKDIR_PLACE" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "grant-forwarding" ]; then
+        if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/grant-forwarding/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the grant-forwarding test" >&2
+            exit 1
+        fi
+        for FORWARDING_IMAGE in logstore.svc forward-origin.app forward-relay.app forward-reader.app; do
+            debugfs -w -R "rm $FORWARDING_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$FORWARDING_IMAGE $FORWARDING_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+        done
+    fi
+    if [ "$TEST_NAME" = "c-channels" ]; then
+        if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
+           ! bash "$ROOT_DIR/tests/c-channels/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+            echo "headless: failed to build the c-channels test" >&2
+            exit 1
+        fi
+        for CHANNELS_IMAGE in logstore.svc channels-parent.app channels-child.app; do
+            debugfs -w -R "rm $CHANNELS_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            debugfs -w -R "write $KERNEL_DIR/isodir/boot/$CHANNELS_IMAGE $CHANNELS_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         done
     fi
@@ -4582,7 +4985,7 @@ if [ "$TEST_NAME" = "virtio-vga-primary" ] ||
    [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
    [ "$TEST_NAME" = "shutdown-console" ] || [ "$TEST_NAME" = "power-sources" ] ||
    [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
-       [ "$TEST_NAME" = "net-fetch" ] ||
+       [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
    [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "metricsview" ] ||
    [ "$TEST_NAME" = "ccl-workbench-virtio-vga" ] ||
    [ "$TEST_NAME" = "desktop-virtio-vga" ] || [ "$TEST_NAME" = "display-latency" ] ||
@@ -4601,6 +5004,11 @@ fi
 if [ "$TEST_NAME" = "ccl-console" ] && [ "${CCL_CONSOLE_DEMO:-}" = large ]; then
     VIDEO_ARGS=(-vga none -device virtio-vga,xres=1920,yres=1080)
     #  Desktop's 1080p output buffers do not fit the 512M desktop default.
+    QEMU_MEMORY=2G
+fi
+# dns-console: its screenshots at 1080p, where a DNS answer's fields fit.
+if [ "$TEST_NAME" = "dns-console" ]; then
+    VIDEO_ARGS=(-vga none -device virtio-vga,xres=1920,yres=1080)
     QEMU_MEMORY=2G
 fi
 # DBG-001: the Debugger's screenshots at 1080p, or with
@@ -4879,6 +5287,8 @@ if [ "$TEST_NAME" = "desktop-doom" ] || [ "$TEST_NAME" = "bench-audio" ] || [ "$
     AUDIO_KEPT_DIR="$(dirname "$SERIAL_LOG")"
     TEMP_AUDIO="$(mktemp "$AUDIO_CAPTURE_DIR/cubit-${TEST_NAME}-audio.XXXXXX.wav")"
     AUDIO_ARGS=(-audiodev "wav,id=snd0,path=$TEMP_AUDIO")
+elif [ -n "${CUBIT_AUDIO_WAV:-}" ]; then
+    AUDIO_ARGS=(-audiodev "wav,id=snd0,path=$CUBIT_AUDIO_WAV,out.frequency=48000,out.channels=2")
 fi
 
 MONITOR_ARGS=()
@@ -4892,7 +5302,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
    [ "$TEST_NAME" = "desktop-protocol" ] ||
    [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
    [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
-       [ "$TEST_NAME" = "net-fetch" ] ||
+       [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
    [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
    [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ] ||
    [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "scanout-repair" ] || [ "$TEST_NAME" = "metricsview" ] ||
@@ -4946,6 +5356,27 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             # One key as soon as the PS/2 driver serves its consumer: the
             # timeline's First_Input_Accepted is when Desktop takes it.
             printf 'sendkey shift\n' | nc -N -U "$MONITOR_SOCKET" >/dev/null 2>&1
+            exit 0
+        fi
+        if [ "$LADYBIRD_BROWSER_MENU" = 1 ]; then
+            # Desktop's Apps menu opens the window; it is photographed. Then
+            # presses into its focused location field, as display-latency's,
+            # so the inherited latency check has presses to follow.
+            python3 "$ROOT_DIR/tests/headless/ladybird-menu-drive.py" "$SERIAL_LOG" "$MONITOR_SOCKET" \
+              "${LADYBIRD_BROWSER_SHOTS:-${SERIAL_LOG%.log}-browser}" || exit 1
+            sleep 1
+            python3 -I "$ROOT_DIR/tests/headless/display-latency-keys.py" "$MONITOR_SOCKET" \
+              "${DISPLAY_LATENCY_PRESSES:-96}"
+            exit 0
+        fi
+        if [ "$LADYBIRD_BROWSER" = 1 ]; then
+            # The window loads its page and is photographed; then presses
+            # into the page's text field, as display-latency's.
+            python3 "$ROOT_DIR/tests/headless/ladybird-browser-drive.py" "$SERIAL_LOG" "$MONITOR_SOCKET" \
+              "${LADYBIRD_BROWSER_SHOTS:-${SERIAL_LOG%.log}-browser}" || exit 1
+            sleep 1
+            python3 -I "$ROOT_DIR/tests/headless/display-latency-keys.py" "$MONITOR_SOCKET" \
+              "${DISPLAY_LATENCY_PRESSES:-96}"
             exit 0
         fi
         if [ "$TEST_NAME" = "display-latency" ] || [ "$TEST_NAME" = "metrics-latency" ]; then
@@ -5729,6 +6160,67 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             touch "$LLM_MOCK_STATE/stop"
             sleep 1
             fi
+        elif [ "$TEST_NAME" = "dns-console" ]; then
+            # NET-003/NET-004: a lookup (upstream), the explanation, the
+            # same lookup again (from the cache), and a name that does not
+            # exist; a screendump after each.
+            dns_ready=0
+            for ((attempt = 0; attempt < 300; attempt++)); do
+                if grep -aF "ccl-console: first frame presented" "$SERIAL_LOG" >/dev/null &&
+                   grep -aF "netmgr: DNS" "$SERIAL_LOG" >/dev/null; then
+                    dns_ready=1
+                    break
+                fi
+                sleep 0.1
+            done
+            if [ "$dns_ready" -ne 1 ]; then
+                echo "headless: the console did not start, or netmgr set no DNS server" >&2
+                exit 1
+            fi
+            send_text() {
+                python3 -I "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" "$1" 0.03
+            }
+            wait_count() {
+                local tries=0
+                while [ $tries -lt "$3" ]; do
+                    [ "$(grep -acF "$1" "$SERIAL_LOG")" -ge "$2" ] && return 0
+                    sleep 0.1
+                    tries=$((tries + 1))
+                done
+                echo "headless: fewer than $2 '$1' in time" >&2
+                return 1
+            }
+            shot() {
+                sleep 1
+                printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-$1.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            }
+            sleep 0.5
+            send_text '(define a (wait (net.dns.lookup "ladybird.org")))'
+            wait_count "Dns_Source.Upstream" 1 300 || exit 1
+            send_text '(field a records)'
+            wait_count "Dns_Type.A" 2 100 || exit 1
+            send_text '(field a provenance)'
+            wait_count "Dns_Origin.Settings" 2 100 || exit 1
+            send_text '(field (field a provenance) server)'
+            wait_count "REPL completed: Dns_Server" 1 100 || exit 1
+            shot dns-lookup
+            send_text '(field (net.dns.explain "ladybird.org") steps)'
+            wait_count "Dns_Stage.Server" 1 100 || exit 1
+            shot dns-explain
+            # A live answer may come with TTL 0 (used once, never cached):
+            # ask again until one is cached, at most three times.
+            for ((tries = 0; tries < 3; tries++)); do
+                send_text '(field (wait (net.dns.lookup "ladybird.org")) provenance)'
+                wait_count "Dns_Source.Cache" 1 100 && break
+            done
+            wait_count "Dns_Source.Cache" 1 10 || exit 1
+            send_text '(field (field (wait (net.dns.lookup "ladybird.org")) provenance) source)'
+            wait_count "REPL completed: Dns_Source.Cache" 1 100 || exit 1
+            shot dns-cached
+            send_text '(wait (net.dns.lookup "cubit-check.invalid"))'
+            wait_count "Dns_Outcome.No_Such_Name" 1 300 || exit 1
+            shot dns-nxdomain
+            sleep 1
         elif [ "$TEST_NAME" = "net-fetch" ]; then
             # SELF-003 step 1: the console fetches from the HTTPS fixture
             # (tests/net-fetch/server.py) into @system/work and unpacks.
@@ -7319,6 +7811,57 @@ if [ "$TEST_NAME" = "key-repeat" ]; then
     INPUT_INJECTOR_PID=$!
 fi
 
+if [ "$TEST_NAME" = "c-parameters" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "C-PARAMETERS: PASS" "C-PARAMETERS: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+
+if [ "$TEST_NAME" = "wake-handoff" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "WAKE-HANDOFF: PASS" "WAKE-HANDOFF: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "last-words" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "]: last-words: the reason it gave up" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "file-locks" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "FILE-LOCKS: PASS" "FILE-LOCKS: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "mkdir-scopes" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "MKDIR-SCOPES: PASS" "MKDIR-SCOPES: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "grant-forwarding" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "GRANT-FORWARDING: PASS" "GRANT-FORWARDING: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "c-channels" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "C-CHANNELS: PASS" "C-CHANNELS: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+
 if [ "$TEST_NAME" = "stdin-inlet" ]; then
     # Quit QEMU once the launcher reports (the timeout is only the bound).
     QMP_SOCKET="$(qemu_socket qmp)"
@@ -7341,6 +7884,20 @@ if [ "$TEST_NAME" = "ladybird-test262" ]; then
     QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
     python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
         "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "LADYBIRD-TEST262: DONE" "LADYBIRD-TEST262: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "ladybird-ipc" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "LADYBIRD-IPC-CHECK: PASS" "LADYBIRD-IPC-CHECK: FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "ladybird-page" ] || [ "$TEST_NAME" = "ladybird-sandbox" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "LADYBIRD-PAGE-CHECK: PASS" "LADYBIRD-PAGE-CHECK: FAIL" &
     INPUT_INJECTOR_PID=$!
 fi
 if [ "$TEST_NAME" = "ladybird-js" ]; then
@@ -7624,6 +8181,14 @@ if [ "$TEST_NAME" = "network-authority" ]; then
     python3 "$ROOT_DIR/tests/network-authority/peer.py" "$SERIAL_LOG" &
     NETWORK_PEER_PID=$!
 fi
+if [ "$TEST_NAME" = "net-chain" ]; then
+    python3 "$ROOT_DIR/tests/net-chain/peer.py" "$SERIAL_LOG" &
+    NETWORK_PEER_PID=$!
+fi
+if [ "$TEST_NAME" = "c-udp" ]; then
+    python3 "$ROOT_DIR/tests/c-udp/echo.py" &
+    NETWORK_PEER_PID=$!
+fi
 # The NICs' PCI slots, pinned: netmgr names an interface by its location
 # (docs/net-link.md), and the system profiles configure pci-00-10-0.
 NET0_PCI_SLOT=0x10
@@ -7672,6 +8237,17 @@ fi
 if [ "$TEST_NAME" = "net-fetch" ]; then
     python3 -I "$ROOT_DIR/tests/net-fetch/server.py" "$NET_FETCH_STATE" "$TIMEOUT_SECONDS" \
         > "${SERIAL_LOG}.net-fetch.log" 2>&1 &
+    NETWORK_PEER_PID=$!
+fi
+if [ "$TEST_NAME" = "ladybird-page" ]; then
+    LADYBIRD_PAGE_TLS=()
+    if [ "$LADYBIRD_HTTPS" = 1 ]; then
+        LADYBIRD_PKI="$ROOT_DIR/tests/ladybird/build/pki"
+        LADYBIRD_PAGE_TLS=(--tls "$LADYBIRD_HTTPS_PORT" "$LADYBIRD_PKI/good.pem" "$LADYBIRD_PKI/good.key"
+                           --tls "$LADYBIRD_HTTPS_UNTRUSTED_PORT" "$LADYBIRD_PKI/untrusted.pem" "$LADYBIRD_PKI/untrusted.key")
+    fi
+    python3 -I "$ROOT_DIR/tests/ladybird/page/http_server.py" "$ROOT_DIR/tests/ladybird/build/page-disk/pages" \
+        "$LADYBIRD_PAGE_HTTP_PORT" "$TIMEOUT_SECONDS" "${LADYBIRD_PAGE_TLS[@]}" > "${SERIAL_LOG}.ladybird-page-http.log" 2>&1 &
     NETWORK_PEER_PID=$!
 fi
 if [ "$TEST_NAME" = "servo" ]; then
@@ -8100,6 +8676,50 @@ ccl-remote: a host paired
 desktop: screen capture allowed for the remote session
 desktop: screen captured for process
 ccl-remote: host capture output 0
+"
+        ;;
+    c-udp)
+        required_markers="
+udp-check: an AF_INET datagram socket PASS
+udp-check: connect to the scope's peer PASS
+udp-check: a datagram round trip PASS
+udp-check: getpeername names the peer PASS
+udp-check: getsockname names an ephemeral port PASS
+udp-check: SO_TYPE is SOCK_DGRAM PASS
+udp-check: a datagram over the maximum is EMSGSIZE PASS
+udp-check: one at the maximum goes PASS
+udp-check: a truncated receive says how long it was (MSG_TRUNC) PASS
+udp-check: nothing more waits (EAGAIN) PASS
+udp-check: a peer outside the scope is EACCES PASS
+udp-check: a datagram connect to an address in no scope is EACCES PASS
+udp-check: getaddrinfo of a .invalid name is EAI_NONAME PASS
+udp-check: getaddrinfo gives a real address (127.0.0.1), resolved by netstack PASS
+udp-check: a name never authorizes a local address (no rebinding) PASS
+netstack: open: a local address is never allowed by a name
+udp-check: sendto connects an unconnected socket PASS
+udp-check: recvfrom names the peer PASS
+udp-check: connect to the peer as ::ffff:10.0.2.2 PASS
+udp-check: a round trip over the AF_INET6 socket PASS
+udp-check: getpeername answers in the socket's family PASS
+udp-check: sendmmsg sends the whole batch PASS
+udp-check: a batch wakes netstack at most once PASS
+udp-check: recvmmsg takes the echoes back, whole and in order PASS
+udp-check: some of the flood was dropped (the ring overflowed) PASS
+udp-check: kept and counted dropped account for every datagram PASS
+udp-check: readiness ends with the ring empty PASS
+TEST: PASS c-udp
+"
+        ;;
+    net-chain)
+        required_markers="
+net-chain-check: the middle opened 8 connections PASS
+net-chain-check: a leaf that only holds the scope launched PASS
+net-chain-check: a leaf that connects launched PASS
+net-chain-check: the leaf opened the 24 connections its root had left, and the next was refused PASS
+netstack: open: a scope it was launched under has all its declared connections in use: 32 of 32
+net-chain-check: the connecting leaf ended well PASS
+net-chain-check: the middle ended well PASS
+TEST: PASS net-chain
 "
         ;;
     network-authority)
@@ -8654,10 +9274,174 @@ stdin-none: read(0) without a declared inlet is EBADF PASS
 stdin-none: poll reports descriptor 0 not open PASS
 stdin-inlet: stdin-check reads the inlet's stream and exits with 0 PASS
 stdin-inlet: stdin-none finds no descriptor 0 and exits with 0 PASS
+stdin-inlet: every exit of 40 rounds with a lent ring is taken, events never served (40 taken) PASS
 STDIN-INLET: PASS
 "
         if grep -qF 'STDIN-INLET: FAIL' "$SERIAL_LOG"; then
             echo "headless: stdin-inlet test reported a failure" >&2
+            exit 1
+        fi
+        ;;
+    wake-handoff)
+        required_markers="
+wake-handoff: a child runs (the mailbox dispatcher too) PASS
+wake-handoff: 100 of 100 wakes reached the waiting thread within 5000 us
+WAKE-HANDOFF: PASS
+"
+        ;;
+    last-words)
+        required_markers="
+procmgr: process com.cubit.last-words
+exited code 1; why: (logs.recent \"com.cubit.last-words\")
+logstore: last words of com.cubit.last-words, which exited with code 1: 
+]: last-words: the reason it gave up
+"
+        ;;
+    file-locks)
+        required_markers="
+file-locks: the file opens PASS
+file-locks: a read lock is taken (F_SETLK) PASS
+file-locks: a write lock is taken (F_SETLK) PASS
+file-locks: a write lock is waited for and taken (F_SETLKW) PASS
+file-locks: nothing of another process is in the way (F_GETLK: F_UNLCK) PASS
+file-locks: the locks are released (F_UNLCK) PASS
+file-locks: a lock of no known type is refused (EINVAL) PASS
+FILE-LOCKS: PASS
+"
+        ;;
+    mkdir-scopes)
+        required_markers="
+mkdir-scopes: the volume above its scopes exists (@nvme:0: File exists) PASS
+mkdir-scopes: the directory above its scopes exists (@nvme:0/mkdir-scopes: File exists) PASS
+mkdir-scopes: its scope place exists (@nvme:0/mkdir-scopes/inside: File exists) PASS
+mkdir-scopes: inside a scope it may create in, created (@nvme:0/mkdir-scopes/inside/new: created) PASS
+mkdir-scopes: and then it exists (@nvme:0/mkdir-scopes/inside/new: File exists) PASS
+mkdir-scopes: inside a scope it may only read, an existing one exists (@nvme:0/mkdir-scopes/readonly/sub: File exists) PASS
+mkdir-scopes: inside a scope it may only read, a new one is refused (@nvme:0/mkdir-scopes/readonly/new: Permission denied) PASS
+mkdir-scopes: an existing place outside its scopes is refused (@nvme:0/mkdir-scopes/sibling: Permission denied) PASS
+mkdir-scopes: an absent place outside its scopes is refused, not unknown (@nvme:0/mkdir-scopes/absent: Permission denied) PASS
+mkdir-scopes: an absent path elsewhere is refused, not unknown (@nvme:0/nowhere/deeper: Permission denied) PASS
+mkdir-scopes: its scope place not made yet, created (@nvme:0/mkdir-scopes/fresh: created) PASS
+mkdir-scopes: and a directory in it, created (@nvme:0/mkdir-scopes/fresh/data: created) PASS
+mkdir-scopes: an absent path beside its scopes is refused (@nvme:0/not-a-scope: Permission denied) PASS
+mkdir-scopes: a volume's name under the system volume is outside its scopes and absent: refused (@system/@nvme:0: Permission denied) PASS
+mkdir-scopes: a directory above a scope that does not exist is refused, not said to exist (@nvme:0/mkdir-scopes/missing: Permission denied) PASS
+mkdir-scopes: a directory it made in a writable scope may be written (@nvme:0/mkdir-scopes/inside/new: allowed) PASS
+mkdir-scopes: and one in a scope it made itself (@nvme:0/mkdir-scopes/fresh/data: allowed) PASS
+mkdir-scopes: a directory in a read-only scope may not be written (@nvme:0/mkdir-scopes/readonly/sub: Permission denied) PASS
+MKDIR-SCOPES: PASS
+"
+        ;;
+    grant-forwarding)
+        required_markers="
+grant-forwarding origin: launches the relay PASS
+grant-forwarding origin: shares three pages with the relay PASS
+grant-forwarding relay: gets the origin's three pages PASS
+grant-forwarding relay: maps them PASS
+grant-forwarding relay: launches the reader PASS
+grant-forwarding relay: waits until the reader's channel has met (CUBIT_CHANNEL_MET) PASS
+grant-forwarding reader: takes its launch channel PASS
+grant-forwarding relay: passes a forwardable page on, read-only PASS
+grant-forwarding relay: the reader reads the same bytes, and may not map it writable PASS
+grant-forwarding relay: the reader cannot pass the child on again PASS
+grant-forwarding relay: the reader gives the child back PASS
+grant-forwarding relay: a page not made forwardable is not passed on PASS
+grant-forwarding relay: write is not added to a read-only page PASS
+grant-forwarding relay: a read-only page is passed on read-only PASS
+grant-forwarding relay: 24 forwards of one page, each released, all work (more than 16) PASS
+grant-forwarding relay: the 17th child alive at once is refused PASS
+grant-forwarding relay: once they are released, the next is not PASS
+GRANT-FORWARDING: PASS
+"
+        ;;
+    c-channels)
+        required_markers="
+channels-child first: takes its launch channel PASS
+channels-child second: takes its launch channel PASS
+c-channels: launches two children, each with a launch channel PASS
+c-channels: each child has a pid PASS
+c-channels: a message reaches the child and its answer comes back PASS
+c-channels: 1 MiB through a 256 KiB ring arrives whole and in order PASS
+c-channels: a page is shared with the child read-only PASS
+channels-child first: a page its launcher shared maps read-only PASS
+c-channels: the child reads the shared page's bytes PASS
+c-channels: a channel it opens exports to its child PASS
+channels-child first: a ticket its launcher exported imports PASS
+channels-child first: the ticket's channel carries the launcher's answer PASS
+c-channels: the child's import meets it and carries the child's bytes PASS
+channels-child first: an end closed before the meeting still delivers its bytes, then its end PASS
+c-channels: an end closed before the meeting is met by the child, which gets its bytes PASS
+channels-child first: a channel it opens exports up to its launcher PASS
+c-channels: a channel its child exported imports here PASS
+c-channels: bytes the child wrote before the meeting arrive PASS
+channels-child first: the exported channel ends when its launcher closes it PASS
+c-channels: it introduces its two children PASS
+channels-child first: a ticket its launcher introduced meets its sibling PASS
+channels-child second: a ticket its launcher introduced meets its sibling PASS
+channels-child second: bytes from its sibling arrive over the introduced channel PASS
+c-channels: the siblings meet and exchange bytes directly PASS
+channels-child first: a channel it opens exports to its sibling PASS
+channels-child second: a stream its sibling exported over their channel imports PASS
+channels-child first: its stream to its sibling is met and takes every byte PASS
+channels-child second: every byte of its sibling's stream arrives in order, then its end PASS
+c-channels: a sibling's stream to its sibling, opened over their channel, is met and carried PASS
+channels-child first: an end it exports to its sibling and closes before the meeting is sent PASS
+channels-child second: its sibling's end closed before the meeting is met: its bytes, then its end PASS
+channels-child first: ends it exports to its sibling and closes the moment they meet are met PASS
+channels-child second: its sibling's ends closed the moment they meet are met, then end PASS
+c-channels: ends a sibling closes before or right as they meet reach its sibling PASS
+channels-child first: it meets its sibling while their launcher is blocked PASS
+channels-child second: it meets its sibling while their launcher is blocked PASS
+channels-child second: bytes from its sibling arrive while their launcher is blocked PASS
+c-channels: it stays blocked in write() on a full socket pair while its children meet PASS
+c-channels: its children meet while it is blocked, each within BLOCKED_MEETING_MS PASS
+c-channels: the second child ends when its launch channel closes PASS
+c-channels: it launches a replacement child PASS
+channels-child replacement: takes its launch channel PASS
+channels-child replacement: a ticket its launcher introduced meets its sibling PASS
+channels-child replacement: bytes from its sibling arrive over the introduced channel PASS
+c-channels: the replacement meets the first child and they exchange bytes PASS
+channels-child replacement: the launcher's close ends the launch channel PASS
+c-channels: it launches a child to kill PASS
+c-channels: kill(child, 0) says it runs PASS
+c-channels: kill(child, SIGUSR1) is refused with EINVAL (no signal handlers) PASS
+c-channels: kill(child, SIGTERM) asks it to stop PASS
+c-channels: kill(child, SIGKILL) ends it PASS
+c-channels: the killed child has ended PASS
+c-channels: kill(ended child, 0) gives ESRCH PASS
+c-channels: kill(unrelated pid, 0) and kill(unrelated pid, SIGKILL) give ESRCH, and it survives PASS
+channels-child first: the launcher's close ends the launch channel PASS
+channels-child second: the launcher's close ends the launch channel PASS
+c-channels: both children see the end and exit with 0 PASS
+C-CHANNELS: PASS
+"
+        if grep -qF 'C-CHANNELS: FAIL' "$SERIAL_LOG"; then
+            echo "headless: c-channels test reported a failure" >&2
+            exit 1
+        fi
+        ;;
+    c-parameters)
+        required_markers="
+param-check: the launcher's parameter value is found PASS
+param-check: the value carries data_file PASS
+param-check: the value carries count PASS
+param-check: a value longer than the buffer is refused PASS
+param-check: argv is the launcher's, beside the value PASS
+c-parameters: param-check gets its argv and its typed value in one launch, and exits with 0 PASS
+c-parameters: param-check without a value is refused: it declares parameters PASS
+param-defaults: a value is found though the launch gave none PASS
+param-defaults: it carries mode's default PASS
+param-defaults: it carries verbose's default PASS
+param-defaults: it carries start_url's String default PASS
+param-defaults: it carries title's String default, escapes kept PASS
+param-defaults: it carries rounds' number default PASS
+c-parameters: param-defaults without a value runs with its type's defaults, and exits with 0 PASS
+c-parameters: param-partial without a value is refused: a field has no default PASS
+procmgr: param-defaults.app launched with the declared defaults of Param_Defaults: (Param_Defaults mode => Check_Mode.Thorough verbose => true start_url => \"about:blank\" title => \"say \\\"hi\\\"\" rounds => 3)
+C-PARAMETERS: PASS
+"
+        if grep -qF 'C-PARAMETERS: FAIL' "$SERIAL_LOG"; then
+            echo "headless: c-parameters test reported a failure" >&2
             exit 1
         fi
         ;;
@@ -8670,6 +9454,159 @@ LADYBIRD-TEST262: DONE
 "
         python3 "$ROOT_DIR/tests/ladybird/test262/compare.py" "$SERIAL_LOG" \
             ${LADYBIRD_TEST262_REFERENCE:+"$LADYBIRD_TEST262_REFERENCE"} || exit 1
+        ;;
+    ladybird-ipc)
+        required_markers="
+ladybird-ipc-peer: reads its own Ladybird_Parameters PASS
+ladybird-ipc-peer: launches itself with launch_program PASS
+ladybird-ipc-peer child: takes its launch transport PASS
+ladybird-ipc-peer: a message reaches the child and its answer comes back PASS
+ladybird-ipc-peer: 3 MiB arrives whole PASS
+ladybird-ipc-peer child: makes a transport of the handle its parent sent PASS
+ladybird-ipc-peer: a transport handle sent down carries the child's answer PASS
+ladybird-ipc-peer child: makes a pair to send up PASS
+ladybird-ipc-peer: makes a transport of the handle its child sent up PASS
+ladybird-ipc-peer child: hears its parent on the channel it sent up PASS
+ladybird-ipc-peer child: sees its launcher close the launch transport PASS
+ladybird-ipc-peer: makes an AnonymousBuffer PASS
+ladybird-ipc-peer child: maps the AnonymousBuffer its parent sent, with its bytes PASS
+ladybird-ipc-peer: an AnonymousBuffer sent down reaches the child whole PASS
+ladybird-ipc-peer: the child's write into it shows here PASS
+ladybird-ipc-peer child: passes an AnonymousBuffer from its parent on to a child of its own PASS
+ladybird-ipc-peer: an AnonymousBuffer the child passes on reaches its own child whole, 24 times (each released) PASS
+ladybird-ipc-peer child: reads to its end a pipe its parent sent PASS
+ladybird-ipc-peer: a pipe's read end sent down carries its bytes and its end PASS
+ladybird-ipc-peer child: reads to its end a socket pair's end its parent sent, every byte as written PASS
+ladybird-ipc-peer child: closes a socket pair's end its parent sent PASS
+ladybird-ipc-peer: a socket pair's end sent down carries every byte and its end PASS
+ladybird-ipc-peer: the child's close of a socket pair's end reaches its writer PASS
+ladybird-ipc-peer: socket pair bridge:
+ladybird-ipc-peer child: receives an unread dup'd socketpair body intact after discarding the first dup PASS
+ladybird-ipc-peer: a paused unread PipeBridge dup does not drain bytes before export_response handoff PASS
+ladybird-ipc-peer: maps a large file whole (Core::MappedFile) PASS
+ladybird-ipc-peer: sends a read-only file PASS
+ladybird-ipc-peer child: reads and maps a read-only file its parent sent PASS
+ladybird-ipc-peer: a read-only file sent down reaches the child whole, read and mapped PASS
+ladybird-ipc-peer: writes shared memory through its descriptor, grows and seals it PASS
+ladybird-ipc-peer child: reads and maps sealed memory its parent wrote PASS
+ladybird-ipc-peer: written shared memory sent down reaches the child whole, read and mapped PASS
+ladybird-ipc-peer: two threads sending at once: every message reaches the child with its own buffer PASS
+ladybird-ipc-peer: the child exits with 0 PASS
+ladybird-ipc-peer: forger-short's forged frame is refused: the transport ends after the message before it, nothing after PASS
+ladybird-ipc-peer: the forger-short exits with 0 PASS
+ladybird-ipc-peer: forger-grant's forged frame is refused: the transport ends after the message before it, nothing after PASS
+ladybird-ipc-peer: the forger-grant exits with 0 PASS
+ladybird-ipc-peer: forger-kind's forged frame is refused: the transport ends after the message before it, nothing after PASS
+ladybird-ipc-peer: the forger-kind exits with 0 PASS
+LADYBIRD-IPC-PEER: PASS
+ladybird-ipc-check: ladybird-ipc-peer launches itself, talks to its child, and exits with 0 PASS
+ladybird-ipc-check: TestConnection taking_unprocessed_messages_includes_the_current_dispatch_batch exits with 0 PASS
+ladybird-ipc-check: TestConnection taking_unprocessed_messages_includes_the_current_dispatch_batch: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection taking_unprocessed_messages_preserves_nested_batch_order_and_unrelated_messages exits with 0 PASS
+ladybird-ipc-check: TestConnection taking_unprocessed_messages_preserves_nested_batch_order_and_unrelated_messages: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection shutdown_stops_current_dispatch_batch exits with 0 PASS
+ladybird-ipc-check: TestConnection shutdown_stops_current_dispatch_batch: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection shutdown_discards_pending_messages_from_all_batches exits with 0 PASS
+ladybird-ipc-check: TestConnection shutdown_discards_pending_messages_from_all_batches: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection sync_wait_failure_does_not_dispatch_queued_messages exits with 0 PASS
+ladybird-ipc-check: TestConnection sync_wait_failure_does_not_dispatch_queued_messages: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection cancelled_thread_does_not_take_a_late_response exits with 0 PASS
+ladybird-ipc-check: TestConnection cancelled_thread_does_not_take_a_late_response: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection async_posts_from_many_threads_all_arrive exits with 0 PASS
+ladybird-ipc-check: TestConnection async_posts_from_many_threads_all_arrive: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection async_posts_racing_close_are_safe exits with 0 PASS
+ladybird-ipc-check: TestConnection async_posts_racing_close_are_safe: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection messages_sent_before_the_peer_closed_are_dispatched_before_shutdown exits with 0 PASS
+ladybird-ipc-check: TestConnection messages_sent_before_the_peer_closed_are_dispatched_before_shutdown: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection messages_sent_before_a_peer_that_owns_this_process_closed_are_dropped exits with 0 PASS
+ladybird-ipc-check: TestConnection messages_sent_before_a_peer_that_owns_this_process_closed_are_dropped: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection sync_request_to_a_closed_peer_that_owns_this_process_shuts_down exits with 0 PASS
+ladybird-ipc-check: TestConnection sync_request_to_a_closed_peer_that_owns_this_process_shuts_down: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection sync_wait_on_a_closed_peer_that_owns_this_process_shuts_down exits with 0 PASS
+ladybird-ipc-check: TestConnection sync_wait_on_a_closed_peer_that_owns_this_process_shuts_down: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection anonymous_buffer_size_uses_64_bits exits with 0 PASS
+ladybird-ipc-check: TestConnection anonymous_buffer_size_uses_64_bits: LibTest reports it passed PASS
+ladybird-ipc-check: TestConnection payloads_of_any_size_arrive_intact_with_their_attachments exits with 0 PASS
+ladybird-ipc-check: TestConnection payloads_of_any_size_arrive_intact_with_their_attachments: LibTest reports it passed PASS
+LADYBIRD-IPC-CHECK: PASS
+"
+        if grep -qF 'LADYBIRD-IPC-CHECK: FAIL' "$SERIAL_LOG"; then
+            echo "headless: ladybird-ipc test reported a failure" >&2
+            exit 1
+        fi
+        ;;
+    ladybird-sandbox)
+        # The CuBit sandbox (cubit-ladybird compat/sandbox/SandboxCuBit.cpp):
+        # each refusal names the grant, and the WebContent let through says
+        # what it verified.
+        required_markers="$LADYBIRD_SANDBOX_MARKERS
+LADYBIRD-PAGE-CHECK: PASS
+"
+        if grep -qF 'LADYBIRD-PAGE-CHECK: FAIL' "$SERIAL_LOG"; then
+            echo "headless: ladybird-sandbox test reported a failure" >&2
+            exit 1
+        fi
+        ladybird_sandbox_last_words || exit 1
+        ;;
+    ladybird-page)
+        if [ "$LADYBIRD_HTTPS" = 1 ]; then
+            required_markers="$LADYBIRD_SANDBOX_MARKERS
+ladybird-page-check: procmgr launches ladybird-cubit-browser-smoke.app PASS
+Request finished with error: SSL verification failed
+"
+            https_log="${SERIAL_LOG}.ladybird-page-http.log"
+            if ! grep -Eq "^ladybird-page https $LADYBIRD_HTTPS_PORT: [0-9.]+ \"GET /headless.html " "$https_log"; then
+                echo "headless: no GET over TLS on $LADYBIRD_HTTPS_PORT: RequestServer did not accept a leaf of the bundle's root ($https_log)" >&2
+                exit 1
+            fi
+            if grep -q "^ladybird-page https $LADYBIRD_HTTPS_UNTRUSTED_PORT: .*\"GET " "$https_log"; then
+                echo "headless: a GET over TLS on $LADYBIRD_HTTPS_UNTRUSTED_PORT: RequestServer accepted a root outside its bundle ($https_log)" >&2
+                exit 1
+            fi
+            echo "headless: TLS verified against the certificate parameter's bundle; a root outside it refused"
+        else
+        required_markers="$LADYBIRD_SANDBOX_MARKERS
+ladybird-page-check: procmgr launches ladybird-cubit-browser-smoke.app PASS
+ladybird-page-check: the smoke exits with 0 PASS
+ladybird-page-check: the smoke reports every page shown PASS
+LADYBIRD-PAGE-CHECK: PASS
+"
+        if grep -qF 'LADYBIRD-PAGE-CHECK: FAIL' "$SERIAL_LOG"; then
+            echo "headless: ladybird-page test reported a failure" >&2
+            exit 1
+        fi
+        ladybird_sandbox_last_words || exit 1
+        # The pass criterion: each frame, read back from the guest's disk,
+        # against the Linux-hosted twin's of the same page
+        # (tests/ladybird/page/compare.py states the tolerance).
+        page_frames="${SERIAL_LOG%.*}-frames"
+        rm -rf "$page_frames"
+        mkdir -p "$page_frames"
+        debugfs -R "rdump ladybird-page $page_frames" "$TEMP_DISK" >/dev/null 2>&1
+        page_compared=0
+        for page_frame in "$page_frames/ladybird-page/"*.png; do
+            [ -f "$page_frame" ] || continue
+            # The guest reaches the host's fixture as 10.0.2.2, the twin
+            # as 127.0.0.1: the smoke names frames by host.
+            page_twin_name=$(basename "$page_frame" | sed 's/^10-0-2-2\([:-]\)/127-0-0-1\1/')
+            page_twin="${LADYBIRD_PAGE_TWIN:-}/$page_twin_name"
+            if [ -z "${LADYBIRD_PAGE_TWIN:-}" ] || [ ! -f "$page_twin" ]; then
+                echo "headless: no twin frame for $(basename "$page_frame") (LADYBIRD_PAGE_TWIN)" >&2
+                exit 1
+            fi
+            page_result=$(python3 -I "$ROOT_DIR/tests/ladybird/page/compare.py" \
+                "$page_frame" "$page_twin" --diff "${page_frame%.png}.diff.png")
+            page_status=$?
+            echo "headless: $(basename "$page_frame"): $page_result"
+            [ "$page_status" = 0 ] || exit 1
+            page_compared=$((page_compared + 1))
+        done
+        if [ "$page_compared" = 0 ]; then
+            echo "headless: the guest saved no frame in @nvme:0/ladybird-page" >&2
+            exit 1
+        fi
+        echo "headless: $page_compared frame(s) match the twin's; frames and diffs in $page_frames"
+        fi
         ;;
     ladybird-js)
         required_markers="
@@ -10641,6 +11578,17 @@ Llm_Stop.Deadline
             exit 1
         fi
         ;;
+    dns-console)
+        required_markers="
+ccl-console: first frame presented
+Dns_Type.A
+Dns_Source.Upstream
+Dns_Origin.Settings
+Dns_Stage.Server
+Dns_Source.Cache
+Dns_Outcome.No_Such_Name
+"
+        ;;
     net-fetch)
         required_markers="
 ccl-console: first frame presented
@@ -11599,6 +12547,29 @@ procmgr: init launched: desktop.svc
 desktop: active outputs= 1 primary= 0
 desktop: asynchronous frame released
 "
+        if [ "$DISPLAY_TIMING_CHECK" = 1 ]; then
+            required_markers="$required_markers
+display-timing-check: the display timing page is mapped PASS
+display-timing-check: it is Desktop's page (its magic) and readable PASS
+display-timing-check: Desktop published a latch PASS
+display-timing-check: the latches it publishes move forward PASS
+display-timing-check: a renderer can pace by it PASS
+display-timing-check: write to the display timing page armed
+"
+            grep -F 'display-timing-check: ' "$SERIAL_LOG" | grep -F 'latch_us=' || true
+            # Read only: the write faults and retires the check. Its text
+            # reaches the serial through logstore, so "armed" may print
+            # after the kernel's fault line: match the fault by the
+            # check's PID instead of by order.
+            check_pid=$(sed -n 's/.*Loaded module display-timing-c w\/ process ID \([0-9][0-9]*\).*/\1/p' "$SERIAL_LOG" | tail -1)
+            if grep -F 'display-timing-check: ' "$SERIAL_LOG" | grep -qF 'FAIL' ||
+               [ -z "$check_pid" ] ||
+               ! grep -Eq "USER-MEMORY-FAULT: pid $check_pid address [0-9]+ kind=write-protection" "$SERIAL_LOG" ||
+               ! grep -q "reclaimProcess: stopped PID $check_pid\$" "$SERIAL_LOG"; then
+                echo "headless: display timing checks failed, or the page write was not refused" >&2
+                exit 1
+            fi
+        fi
         ;;
     boot-timeline)
         required_markers="
@@ -11798,6 +12769,26 @@ text: closed
 "
         ;;
     display-latency)
+        if [ "$LADYBIRD_BROWSER_MENU" = 1 ]; then
+            required_markers="
+desktop: output 0 composes into the lent scanout buffers (no GPU endpoint held)
+procmgr: ladybird-browser.app launched with the declared defaults of Browser_Parameters
+cubit-browser: the Hub answered initialize
+ladybird-browser: window open
+ladybird-browser: title Ladybird
+"
+        elif [ "$LADYBIRD_BROWSER" = 1 ]; then
+            required_markers="
+display: backend virtio-gpu (3 buffers)
+desktop: output 0 composes into the lent scanout buffers (no GPU endpoint held)
+ladybird-browser: window open
+cubit-browser: start_url file:///ladybird-profile/start.html
+ladybird-browser: page frame presented file:///ladybird-profile/start.html
+ladybird-browser: title CuBit \\xE2\\x80\\x94 Ladybird
+desktop: latency inputs=
+desktop: latency stage=input_to_ready
+"
+        else
         required_markers="
 display: backend virtio-gpu (3 buffers)
 display: session lent scanout
@@ -11817,6 +12808,7 @@ frame-ticker: animating
 desktop: latency inputs=
 desktop: latency stage=input_to_ready
 "
+        fi
         fi
         ;;
     metrics-latency)
@@ -12137,6 +13129,19 @@ if [ "${CUBIT_DISPLAY_TEST_MODE:-production}" = delayed ] && [ "$TEST_NAME" = in
         exit 1
     fi
     echo "headless: input progressed during delayed read; transfer remained stable"
+fi
+# The browser on a profile an earlier run left (LADYBIRD_BROWSER_PROFILE):
+# its history is still there; and the profile is kept for the next run.
+if [ "$LADYBIRD_BROWSER" = 1 ] && [ -n "${LADYBIRD_BROWSER_PROFILE:-}" ]; then
+    if [ -d "$LADYBIRD_BROWSER_PROFILE/ladybird-profile/data" ]; then
+        required_markers="$required_markers
+cubit-browser: history in /ladybird-profile/data/History.db (kept from before; journal mode delete)
+the latest file:///ladybird-profile/start.html"
+    fi
+    rm -rf "$LADYBIRD_BROWSER_PROFILE/ladybird-profile"
+    mkdir -p "$LADYBIRD_BROWSER_PROFILE"
+    debugfs -R "rdump ladybird-profile $LADYBIRD_BROWSER_PROFILE" "$TEMP_DISK" >/dev/null 2>&1 ||
+        echo "headless: could not keep the browser's profile in $LADYBIRD_BROWSER_PROFILE" >&2
 fi
 # A model that names its vendor must boot with that vendor (see QEMU_CPU_VENDOR).
 case "$QEMU_CPU_MODEL" in

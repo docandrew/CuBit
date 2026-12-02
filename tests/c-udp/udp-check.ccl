@@ -1,0 +1,15 @@
+# The c-udp guest test (NET-002): connected UDP sockets from C, over
+# netstack's datagram channels, against the host's echo peer (echo.py on
+# 127.0.0.1:18491, which QEMU user networking shows the guest as
+# 10.0.2.2:18491). One scope: that peer and port only.
+(Executable_Manifest
+  identity => "com.cubit.udp-check"
+  version => "0.1.0"
+  requests => [
+    (network Network_Action.UDP_Connect "10.0.2.2" 128 18491 18491 false 8 "network")
+    # A scope that may name hosts (getaddrinfo's RESOLVE), whose prefix is
+    # one address: a connect to anything else needs a name netstack
+    # resolved.
+    (network Network_Action.TCP_Connect "192.0.2.1" 128 443 443 true 1 "named")
+    (service "logstore" "logstore")]
+  optional => ["logstore"])

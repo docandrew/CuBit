@@ -39,6 +39,29 @@ assert signature.decode() == expected, signature
 assert hashlib.sha256(signature).digest() == identity, 'identity is not the SHA-256 of the signature'
 print('program-parameters: descriptor PASS (canonical signature, SHA-256 identity)')
 EOF
+#  String defaults (constants of their field's type) in a parameter type:
+#  accepted, and written into the signature as the constants they are.
+mkdir -p "$generated/strings"
+"$tool" "$root/userspace/ccl/catalogs/native-runtime-services.ccl" "$here/strings-sample.ccl" \
+    --schema "$root/userspace/ccl/interfaces/executable-manifest.ccl" \
+    --startup-output "$generated/strings/startup.ads" > "$generated/strings/manifest.S"
+gcc -c "$generated/strings/manifest.S" -o "$generated/strings/manifest.o"
+objcopy --dump-section .cubit.parameters="$generated/strings/descriptor.bin" \
+    "$generated/strings/manifest.o" "$generated/strings/manifest-copy.o"
+python3 - "$generated/strings/descriptor.bin" <<'EOF'
+import sys
+data = open(sys.argv[1], 'rb').read()
+root_length = data[40]
+signature = data[41 + root_length:].decode()
+expected = ('(type Start_Page (enum Blank Home)) '
+            '(type Browser_Sample_Parameters (record (icu_data String "@system/ladybird/data/icudt78l.dat") '
+            '(certificate String "@system/ladybird/certs/cacert-2026-11-05.pem") '
+            '(install_root String "@system/ladybird") (profile String "@system/ladybird-profile") (time_zone String "UTC") '
+            '(start_url String "https://example.org/a \\"b\\"") (empty String "") '
+            '(start_page Start_Page Start_Page.Home) (incognito Boolean false)))')
+assert signature == expected, signature
+print('program-parameters: String defaults PASS (accepted, canonical in the signature)')
+EOF
 cd "$root/kernel"
 alr exec -- gprbuild -p -q -j8 -P "$here/parameter_tests.gpr"
 #  The CCL reference path needs a few MiB of stack per check.

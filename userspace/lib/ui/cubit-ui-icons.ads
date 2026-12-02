@@ -11,7 +11,11 @@ package CuBit.UI.Icons is
    type Icon is
      (Go_Back, Go_Forward, Go_Up, Refresh, New_Folder, Copy, Move, Delete, Search, Bookmarks, Home, Drawer,
       New_Tab, Columns, Properties, Add_Pane, Close, Paste, Rename, History, Folder, File, Drive, Image_File,
-      Document_File, Archive_File, Program_File, Trash, Network, Recent, Favorites, Home_Folder);
+      Document_File, Archive_File, Program_File, Trash, Network, Recent, Favorites, Home_Folder,
+      --  Stop loading (a red octagon).
+      Stop,
+      --  Add one more (a lime plus): the tab strip's new tab.
+      Add);
 
    --  An icon's logical size.
    ICON_SIZE : constant := 16;

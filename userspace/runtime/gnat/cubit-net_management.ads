@@ -33,7 +33,7 @@ package CuBit.Net_Management with Pure, SPARK_Mode is
    type Operation is
      (Configure, Set_DNS, Route_Add, Route_Delete, Interface_Next,
       Interface_Detail, Route_List, Ping, Watch, DHCP_Open, DHCP_Send,
-      DHCP_Await, Scan_Results);
+      DHCP_Await, Scan_Results, Name_Explain);
    for Operation use
      (Configure        => 16#0430#,
       Set_DNS          => 16#0432#,
@@ -47,7 +47,8 @@ package CuBit.Net_Management with Pure, SPARK_Mode is
       DHCP_Open        => 16#043A#,
       DHCP_Send        => 16#043B#,
       DHCP_Await       => 16#043C#,
-      Scan_Results     => 16#043D#);
+      Scan_Results     => 16#043D#,
+      Name_Explain     => 16#043E#);
 
    function Label (Op : Operation) return Unsigned_32 is (Operation'Enum_Rep (Op));
 
@@ -61,14 +62,22 @@ package CuBit.Net_Management with Pure, SPARK_Mode is
    function Request_Words (Op : Operation) return Natural is
      (case Op is
          when Configure | Route_Add | Route_Delete => 4,
-         when Set_DNS | DHCP_Open | DHCP_Send | Scan_Results => 2,
+         when DHCP_Open | DHCP_Send | Scan_Results | Name_Explain => 2,
+         when Set_DNS => 3,
          when Ping => 3,
          when Interface_Next | Interface_Detail | Route_List | Watch | DHCP_Await => 1);
 
    --  Who may send it: the manager's badge, or any holder of netstack's
-   --  endpoint (inspection only).
+   --  endpoint (inspection only). Name_Explain is inspection like the
+   --  interface and route listings metrics.* shows: it says which servers
+   --  netstack asks and whether a name is cached (so what some program
+   --  resolved), never who asked.
+   --  Set_DNS: words 0 and 1 = the servers (IPv4 words), 2 = where they
+   --  came from (CuBit.Name_Provenance.Server_Origin).
+   --  Name_Explain: words 0 = the name's length, 1 = a grant of
+   --  Net_Channel_Layout.Resolve_Page_Bytes (Net_Channel_Layout, "Name_Explain").
    function Manager_Only (Op : Operation) return Boolean is
-     (Op not in Interface_Next | Interface_Detail | Route_List | Scan_Results);
+     (Op not in Interface_Next | Interface_Detail | Route_List | Scan_Results | Name_Explain);
 
    ---------------------------------------------------------------------------
    --  IPv4 words and the 16-byte address.

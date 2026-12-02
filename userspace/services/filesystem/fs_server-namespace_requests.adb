@@ -212,10 +212,18 @@ package body Fs_Server.Namespace_Requests is
 
    --  Copy the path, check authority, select and admit its writable volume.
    --  On failure a reply has been sent and ok is False.
+   --
+   --  mkdir's rule (forMkdir) for a caller without write and create rights
+   --  on the path: one of its scope places or a directory above one (whose
+   --  existence it may know: its grant lives beneath), or a path inside a
+   --  scope it may read: ok with mayCreate False, for handleMkdir to say
+   --  EEXIST if the path exists and EACCES if it does not. Anywhere else:
+   --  EACCES, whether or not the path exists (no oracle).
    procedure namespaceRequest
      (sender : Process_ID; msg : Message; pathBuffer : out String;
       pathLen : out Natural; volume : out Volume_Index;
-      relStart : out Natural; ok : out Boolean)
+      relStart : out Natural; ok : out Boolean;
+      forMkdir : Boolean := False; mayCreate : out Boolean)
    is
       rawLength : constant Unsigned_64 := msg.words (1);
       grantAddr : System.Address := System.Null_Address;
@@ -225,6 +233,7 @@ package body Fs_Server.Namespace_Requests is
       admission : Admission_Result;
    begin
       ok := False;
+      mayCreate := True;
       pathLen := 0;
       volume := Volume_Index'First;
       relStart := pathBuffer'First;
@@ -258,8 +267,15 @@ package body Fs_Server.Namespace_Requests is
             sendReply (sender, REPLY_ERR, 0);
             return;
          elsif not checkAccess (sender, path, ACL_WRITE or ACL_CREATE) then
-            sendReply (sender, REPLY_ACCESS_DENIED, 0);
-            return;
+            if not (forMkdir and then
+                    (enclosesScope (sender, path) or else checkAccess (sender, path, ACL_READ)))
+            then
+               --  As opens are (handleOpen): the log says what was refused.
+               debugPrint ("FS: access denied for PID" & Process_ID'Image (sender) & ": " & path & LF);
+               sendReply (sender, REPLY_ACCESS_DENIED, 0);
+               return;
+            end if;
+            mayCreate := False;
          end if;
          Select_Path (Volumes, path, selection, reference, relStart);
       end;
@@ -280,7 +296,9 @@ package body Fs_Server.Namespace_Requests is
          return;
       end if;
       --  unlink, mkdir, rmdir: names change from here on.
-      bumpNamespace;
+      if mayCreate then
+         bumpNamespace;
+      end if;
       ok := True;
    end namespaceRequest;
 
@@ -326,8 +344,9 @@ package body Fs_Server.Namespace_Requests is
       holder : Integer := -1;
       parked : Integer := -1;
       dropping : Boolean := False;
+      Ignored_Create : Boolean;
    begin
-      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok);
+      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok, mayCreate => Ignored_Create);
       if not ok then
          return;
       end if;
@@ -410,9 +429,21 @@ package body Fs_Server.Namespace_Requests is
       created : Unsigned_32;
       lookup : Ext2.Directory_Lookup_Status;
       status : Ext2.Write_Status;
+      mayCreate : Boolean;
    begin
-      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok);
+      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok, forMkdir => True,
+                        mayCreate => mayCreate);
       if not ok then
+         return;
+      elsif not mayCreate then
+         --  Above its scopes, or inside one it may only read: whether the
+         --  path exists is its to know, creating it is not.
+         declare
+            existing : Unsigned_32;
+         begin
+            Fs_Volumes.resolvePath (Contexts (volume).Fs, pathBuffer (relStart .. pathLen), existing, lookup);
+            sendReply (sender, (if lookup = Ext2.Lookup_Found then REPLY_ALREADY_EXISTS else REPLY_ACCESS_DENIED), 0);
+         end;
          return;
       end if;
       Fs_Volumes.makeDirectoryPath
@@ -438,8 +469,9 @@ package body Fs_Server.Namespace_Requests is
       target, removed : Unsigned_32;
       lookup : Ext2.Directory_Lookup_Status;
       status : Ext2.Remove_Status;
+      Ignored_Create : Boolean;
    begin
-      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok);
+      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok, mayCreate => Ignored_Create);
       if not ok then
          return;
       end if;

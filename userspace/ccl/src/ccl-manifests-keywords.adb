@@ -4,7 +4,9 @@ with CCL.Declarations;
 with CCL.Scheduling_Limits;
 with CCL.Resource_Sections;
 with CuBit.Network_Authority;
+with CuBit.Net_Address;
 with CuBit.Publication_Grants;
+with CuBit.Service_Publication_Catalog;
 with CuBit.TLS_Scopes;
 
 with CCL.Manifests.Encoding;
@@ -280,6 +282,13 @@ package body CCL.Manifests.Keywords with SPARK_Mode => On is
                Found := True;
             end if;
          end loop;
+         --  Or a service-owned one (CuBit.Service_Publications).
+         for P in CuBit.Service_Publication_Catalog.Service_Publication loop
+            if Is_Text (Item.Name, CuBit.Service_Publication_Catalog.Name (P)) then
+               Item.Service := CuBit.Service_Publication_Catalog.Code (P);
+               Found := True;
+            end if;
+         end loop;
          if not Found then
             Fail (Unknown_Publication, Cursor);
             return;
@@ -311,6 +320,7 @@ package body CCL.Manifests.Keywords with SPARK_Mode => On is
          Octet : Natural range 0 .. 255 := 0;
          Digit_Count : Natural range 0 .. 3 := 0;
          Octets : Natural range 0 .. 4 := 0;
+         IPv4 : Unsigned_32 := 0;
       begin
          Item.Kind := Network_Request;
          Item.Rights := Read_Write;
@@ -338,7 +348,7 @@ package body CCL.Manifests.Keywords with SPARK_Mode => On is
                if Digit_Count = 0 or else Octets = 3 then
                   Fail (Invalid_Network_Scope, Cursor); return;
                end if;
-               Item.Network.Network := Shift_Left (Item.Network.Network, 8) or Unsigned_32 (Octet);
+               IPv4 := Shift_Left (IPv4, 8) or Unsigned_32 (Octet);
                Octets := Octets + 1;
                Octet := 0;
                Digit_Count := 0;
@@ -357,9 +367,11 @@ package body CCL.Manifests.Keywords with SPARK_Mode => On is
          if Octets /= 3 or else Digit_Count = 0 then
             Fail (Invalid_Network_Scope, Cursor); return;
          end if;
-         Item.Network.Network := Shift_Left (Item.Network.Network, 8) or Unsigned_32 (Octet);
+         IPv4 := Shift_Left (IPv4, 8) or Unsigned_32 (Octet);
+         --  Held as the one address type: a.b.c.d/N is ::ffff:a.b.c.d/(96 + N).
+         Item.Network.Network := CuBit.Net_Address.Mapped (IPv4);
          Network_Integer (0, 32, Number);
-         Item.Network.Prefix := Natural (Number);
+         Item.Network.Prefix := CuBit.Net_Address.Mapped_Prefix + Natural (Number);
          Expect (')');
          Expect ('(');
          Atom (Name);

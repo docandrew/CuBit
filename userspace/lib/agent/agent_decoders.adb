@@ -318,6 +318,15 @@ package body Agent_Decoders with SPARK_Mode is
                            end if;
                         when CCL.Types.Empty_List_Default =>
                            Put (CCL.Objects.Sequence_Cell (0));
+                        when CCL.Types.String_Default =>
+                           declare
+                              Step : CCL.Objects.Build_Result;
+                           begin
+                              CCL.Objects.Append_Text (Image, CCL.Types.Default_Text (Types, Default), Step);
+                              if Step /= CCL.Objects.Added then
+                                 Set_Error (Result, Too_Large, Join (Path, Name));
+                              end if;
+                           end;
                      end case;
                   end if;
                end;

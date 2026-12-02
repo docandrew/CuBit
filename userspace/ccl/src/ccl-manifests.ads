@@ -80,6 +80,9 @@ package CCL.Manifests with SPARK_Mode => On is
       Identity, Capabilities, Access_Scopes, Resources : Section;
       --  .cubit.devices: the devices it drives (CCL.Device_Sections).
       Devices : Section;
+      --  .cubit.network: the networks of its network requests
+      --  (CuBit.Network_Authority).
+      Network : Section;
       --  .cubit.launch: the programs this executable may start (CuBit.Launch_Authority).
       Launch : Section;
       --  .cubit.description: typed parameters and their argv, ports and the

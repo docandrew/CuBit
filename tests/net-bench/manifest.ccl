@@ -10,7 +10,7 @@
   requests => [
     # Its diagnostics (cubit_debug_write, the libc's records: CuBit.Libc_Log).
     (service "logstore" "logstore")
-    (network Network_Action.TCP_Connect "10.0.2.2" 32 18480 18484 false 8 "network")
+    (network Network_Action.TCP_Connect "10.0.2.2" 128 18480 18484 false 8 "network")
                # The serve workload: the host connects in (QEMU forwards to port 8080).
-               (network Network_Action.TCP_Listen "10.0.2.15" 32 8080 8080 false 8 "listen")
+               (network Network_Action.TCP_Listen "10.0.2.15" 128 8080 8080 false 8 "listen")
                (Request.Kernel_Object (Kernel_Object_Request Kernel_Object.Trace "trace"))])

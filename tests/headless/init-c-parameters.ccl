@@ -1,0 +1,6 @@
+# Typed parameters for a C program (tests/c-parameters): one launch carries
+# a raw argv and a typed value; without a value the launch is refused.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "c-parameters-check.app")
+)

@@ -73,7 +73,8 @@ begin
       for Asked in Rights_Mask loop
          declare
             Allowed : constant Boolean :=
-              K in Service | Observation | Offerable_Self | Render | Outbound_Network;
+              K in Service | Observation | Offerable_Self | Render | Outbound_Network
+                   | Display_Timing;
          begin
             Check (Session_Launch.Within (User_Session, K, Asked) = Allowed,
                    "user session envelope " & K'Image & Asked'Image);

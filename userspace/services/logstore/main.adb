@@ -382,6 +382,75 @@ procedure Main is
       end if;
    end Report_Reclaimed;
 
+   --  A process that ended abnormally (its launcher's registrar notice,
+   --  LOG-003): its last records, as logstore's own (mirrored on test
+   --  consoles), so a failed program's reason is seen without asking
+   --  (logs.recent). At most LAST_WORDS records, each cut to
+   --  LAST_WORDS_LINE_BYTES; records given up among them are counted, so
+   --  nothing is silently missing.
+   LAST_WORDS : constant := 8;
+   LAST_WORDS_LINE_BYTES : constant := 200;
+   procedure Report_Last_Words (Source : Unsigned_64; Ended : CuBit.Log_Sources.Ending) is
+      package LS renames CuBit.Log_Sources;
+      use type LS.Exit_Outcome;
+      Who : constant String := Kernel_Source_Name (Source, "source " & Decimal (Source));
+      How : constant String :=
+        (if Ended.Outcome = LS.Stopped then "stopped (killed, faulted or its main thread ended)"
+         else "exited with code" & Natural'Image (Ended.Code));
+      Value : CuBit.Log_Protocol.Event;
+      Gap : Unsigned_64;
+      Found : Boolean;
+      Shown : Natural := 0;
+      Given_Up : Unsigned_64 := 0;
+   begin
+      --  How many there are to show, and the records given up between them.
+      while Shown < LAST_WORDS loop
+         Log_Fanout.Recent_Record (Store, Source, Shown, Value, Gap, Found);
+         exit when not Found;
+         Shown := Shown + 1;
+         if Shown < LAST_WORDS and then Gap > 0 then
+            Given_Up := (if Given_Up > Unsigned_64'Last - Gap then Unsigned_64'Last else Given_Up + Gap);
+         end if;
+      end loop;
+      Note_Console
+        ("logstore: last words of " & Who & ", which " & How & ": " &
+         (if Shown = 0 then "none retained"
+          else Decimal (Unsigned_64 (Shown)) & " of its last " &
+               Decimal (Unsigned_64 (Shown) + Given_Up) & " records retained" &
+               (if Given_Up > 0 then " (" & Decimal (Given_Up) & " given up)" else "")),
+         Logs.Warning);
+      --  Oldest first.
+      for Back in reverse 0 .. Shown - 1 loop
+         Log_Fanout.Recent_Record (Store, Source, Back, Value, Gap, Found);
+         if Found then
+            declare
+               Text : Logs.Text_Buffer;
+               Length : Logs.Text_Count;
+            begin
+               Logs.Text_Into (Value.Data, Text, Length);
+               Note_Console
+                 ("logstore: last words of " & Who & " [" & Decimal (Unsigned_64 (Shown - Back)) & "/" &
+                  Decimal (Unsigned_64 (Shown)) & "]: " &
+                  Text (1 .. Natural'Min (Length, LAST_WORDS_LINE_BYTES)) &
+                  (if Length > LAST_WORDS_LINE_BYTES then " [cut]" else ""),
+                  Logs.Warning);
+            end;
+         end if;
+      end loop;
+   end Report_Last_Words;
+
+   procedure Report_Due_Endings is
+      Source : Unsigned_64;
+      Ended : CuBit.Log_Sources.Ending;
+      Found : Boolean;
+   begin
+      loop
+         Source_Identities.Take_Report (Identities, Now_Ms, Source, Ended, Found);
+         exit when not Found;
+         Report_Last_Words (Source, Ended);
+      end loop;
+   end Report_Due_Endings;
+
    procedure Read_Minimum_Setting is
       use all type CuBit.Settings.Outcome;
       Stored : constant Startup.Settings.Logs_Minimum_Level.Reading := Startup.Settings.Logs_Minimum_Level.Read;
@@ -462,12 +531,15 @@ begin
       end if;
       receiveUntil
         ((if Waiting_Records then Now_Ms
-          else Now_Ms + Unsigned_64'Min
-                 ((if Backlog then BACKLOG_WAKE_MS
-                   elsif Now_Ms >= Started_Ms and then Now_Ms - Started_Ms < STARTUP_WINDOW_MS
-                   then STARTUP_WAKE_MS
-                   else IDLE_WAKE_MS),
-                  Unsigned_64'Last - Now_Ms)),
+          else Unsigned_64'Min
+                 (Now_Ms + Unsigned_64'Min
+                    ((if Backlog then BACKLOG_WAKE_MS
+                      elsif Now_Ms >= Started_Ms and then Now_Ms - Started_Ms < STARTUP_WINDOW_MS
+                      then STARTUP_WAKE_MS
+                      else IDLE_WAKE_MS),
+                     Unsigned_64'Last - Now_Ms),
+                  --  An ended process's last words, when due.
+                  Source_Identities.Next_Report_Ms (Identities))),
          From, Request, Received);
       Publisher_Rings.Disarm (Publishers);
       Source_Registrars.Disarm (Registrars);
@@ -669,6 +741,8 @@ begin
       --  The kernel log still held records after this pass's share.
       Waiting_Records := Waiting_Records or else Kernel_More or else Waiting_Notices;
       Report_Reclaimed;
+      --  After this pass's records: an ended process's last ones are in.
+      Report_Due_Endings;
       Source_Identities.Prune (Identities, Store, Now_Ms);
       Stream_Writers.Drain (Writers, Store, Backlog);
       Log_Persistence.Pump (Store, Now_Ms);
