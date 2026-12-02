@@ -116,7 +116,7 @@ def refuse_stale_programs(payloads):
     if stale:
         raise ValueError(f"no {STARTUP_TABLE_SECTION} startup table, procmgr would refuse to launch: "
                          + ", ".join(stale)
-                         + "; rebuild them (Penny: make -C kernel servo) or leave them out")
+                         + "; rebuild them or leave them out")
 
 
 def build_id(data):

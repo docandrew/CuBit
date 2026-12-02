@@ -5,7 +5,7 @@ project Prove is
      ("ccl.ads", "cubit.ads", "cubit-canonical_readers.ads", "cubit-canonical_readers.adb",
       "cubit-launch_arguments.ads", "cubit-launch_arguments.adb",
       "ccl-setting_codecs.ads", "ccl-setting_kinds.ads", "ccl-interfaces.ads",
-      "ccl-interfaces-calc_types.ads", "ccl-interfaces-browser_agent.ads", "ccl-interfaces-desktop_launch.ads", "ccl-interfaces-desktop_input.ads",
+      "ccl-interfaces-calc_types.ads", "ccl-interfaces-desktop_launch.ads", "ccl-interfaces-desktop_input.ads",
       "ccl-interfaces-desktop_display.ads", "ccl-interfaces-gpu_power.ads", "ccl-interfaces-system_policy.ads", "ccl-interfaces-net_interface.ads",
       "ccl-interfaces-log_retention.ads",
       "ccl-setting_codecs-checks.ads", "ccl-setting_codecs-checks.adb",

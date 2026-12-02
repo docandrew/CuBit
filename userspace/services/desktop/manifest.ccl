@@ -91,7 +91,7 @@
   # The Apps menu's programs (system.ccl desktop.launch.*): nothing else.
   may_launch => [(Launch "ccl-workbench.app") (Launch "ccl-console.app") (Launch "logs.app")
     (Launch "boot-logs.app") (Launch "metricsview.app") (Launch "agent.app") (Launch "doom.elf")
-    (Launch "devices.app") (Launch "cubitshell.app") (Launch "files.app") (Launch "text.app")
+    (Launch "devices.app") (Launch "files.app") (Launch "text.app")
     (Launch "calculator.app") (Launch "dictionary.app") (Launch "bible.app")
     (Launch "sameboy.app") (Launch "config-inspector.app") (Launch "teapots.app") (Launch "neon-blast.app")
     (Launch "debugger.app") (Launch "ladybird-browser.app")]

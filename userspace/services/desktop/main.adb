@@ -277,6 +277,7 @@ procedure main is
    OP_SURFACE_SET_POINTER_CURSOR : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Pointer_Cursor);
    OP_WINDOW_SET_LIMITS : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Window_Limits);
    OP_WINDOW_SET_TITLE  : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Window_Title);
+   OP_WINDOW_APPEND_TITLE : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Append_Window_Title);
    OP_INPUT_POLL       : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Poll_Input);
    OP_INPUT_WAIT       : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Wait_Input);
    INPUT_REPLY_MORE_PENDING : constant Protocol_Flags := 1;
@@ -787,7 +788,8 @@ procedure main is
       maxW      : Natural := 0;
       maxH      : Natural := 0;
       windowFlags : Unsigned_64 := WINDOW_FLAGS_DEFAULT;
-      title : DP.Inline_Title;
+      titleLen   : Natural range 0 .. DP.Maximum_Window_Title := 0;
+      titleBytes : String (1 .. DP.Maximum_Window_Title) := [others => ' '];
       -- Configuration is independent of the currently visible source. Merely
       -- querying it never attaches or withdraws a buffer.
       publicationMode : Boolean := False;
@@ -2834,6 +2836,8 @@ procedure main is
    end launchSeparatorRect;
 
    function uiTextWidth (s : String; face : CuBit.Fonts.Face := CuBit.Fonts.Sans) return Natural;
+   function fitText (s : String; width : Natural;
+                     face : CuBit.Fonts.Face := CuBit.Fonts.Sans) return String;
    function surfaceTitle (s : Surface) return String;
    --  Whether the notification toast shows (defined with the drawing).
    function toastShown return Boolean;
@@ -5452,13 +5456,19 @@ procedure main is
       Desktop_Path_Timing.Leave (0);
    end drawUIText;
 
+   --  The decoded window title (empty when unset).
+   function surfaceRawTitle (s : Surface) return String is
+     (if s.titleLen > 0
+      then Client_Text_Encoding.Face_Text (s.titleBytes (1 .. s.titleLen))
+      else "");
+
    --  What a window is called (title bar and task button).
    function surfaceTitle (s : Surface) return String is
      (case s.appKind is
          when APP_DOOM     => "DOOM",
          when APP_SETTINGS => "Settings",
          when others       =>
-           (if s.title.Length > 0 then s.title.Text else "Application"));
+           (if s.titleLen > 0 then surfaceRawTitle (s) else "Application"));
 
    procedure drawSurfaceTitleUntimed
       (s       : Surface;
@@ -6319,10 +6329,16 @@ procedure main is
       declare
          textY : constant Natural :=
            y + Window_Chrome.Bar_Top + (Window_Chrome.Bar_Height - CuBit.Fonts.Line_Height) / 2;
+         titleX : constant Natural := x + Window_Chrome.Title_Left;
+         minBtn : constant Rect := minimizeButtonRect (frame);
+         titleFace : constant CuBit.Fonts.Face :=
+           (if active then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans);
+         titleRoom : constant Natural :=
+           (if minBtn.x > titleX + 8 then minBtn.x - titleX - 8 else 0);
       begin
-         --  The active window's title in the emphasis face.
-         drawSurfaceTitle (s, x + Window_Chrome.Title_Left, textY, titleText, bar, True,
-                           (if active then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans));
+         --  The active window's title in the emphasis face, fitted before the window buttons.
+         drawUIText (titleX, textY, fitText (surfaceTitle (s), titleRoom, titleFace),
+                     titleText, bar, True, titleFace);
       end;
 
       --  Window controls are compositor-owned because they mutate focus,
@@ -7162,9 +7178,9 @@ procedure main is
       for i in store.Surfaces'Range loop
          if store.Surfaces (i).used and then
            To_Word (store.Surfaces (i).owner) = Unsigned_64 (source) and then
-           store.Surfaces (i).title.Length > 0
+           store.Surfaces (i).titleLen > 0
          then
-            return store.Surfaces (i).title.Text;
+            return surfaceRawTitle (store.Surfaces (i));
          end if;
       end loop;
       return "closed app";
@@ -8868,7 +8884,7 @@ procedure main is
    procedure noteSurfaceEnded (S : Surface; Reason : Surface_End_Reason) is
    begin
       debugPrint ("desktop: surface" & Decimal (S.id) &
-        (if S.title.Text'Length > 0 then " (" & S.title.Text & ")" else "") & " ended: " &
+        (if S.titleLen > 0 then " (" & surfaceRawTitle (S) & ")" else "") & " ended: " &
         (case Reason is
            when User_Closed => "closed by the user",
            when Client_Destroyed => "the client destroyed it",
@@ -9125,7 +9141,8 @@ procedure main is
          maxW => 0,
          maxH => 0,
          windowFlags => WINDOW_FLAGS_DEFAULT,
-         title => (0, ""),
+         titleLen => 0,
+         titleBytes => [others => ' '],
          bufferAttached => False, bufferLoan => Source_Loans.No_Ticket,
          bufferId => 0,
          bufferAddr => System.Null_Address,
@@ -9862,8 +9879,8 @@ procedure main is
                if idx >= 0 then
                   --  A window without a title is named by its surface.
                   debugPrint ("desktop: keys to " &
-                    (if store.Surfaces (SurfaceIndex (idx)).title.Text'Length > 0
-                     then store.Surfaces (SurfaceIndex (idx)).title.Text
+                    (if store.Surfaces (SurfaceIndex (idx)).titleLen > 0
+                     then surfaceRawTitle (store.Surfaces (SurfaceIndex (idx)))
                      else "untitled surface " & Decimal (focusSurface)) & LF);
                end if;
             end;
@@ -10758,6 +10775,15 @@ procedure main is
             ignore := reply (from, replyMsg);
             return;
          end if;
+      elsif request.tag.label = OP_WINDOW_APPEND_TITLE then
+         titleRequest := DP.Decode_Title_Append
+           (CuBit.Desktop_Messages.To_Wire (request));
+         if not titleRequest.Valid then
+            replyMsg := CuBit.Desktop_Messages.From_Wire
+              (DP.Encode_Status (DP.Append_Window_Title, DP.Invalid_Request));
+            ignore := reply (from, replyMsg);
+            return;
+         end if;
       end if;
       if request.tag.label = OP_DESKTOP_HELLO then
          greeting := DP.Decode_Hello (CuBit.Desktop_Messages.To_Wire (request));
@@ -10952,7 +10978,8 @@ procedure main is
                      maxW => 0,
                      maxH => 0,
                      windowFlags => WINDOW_FLAGS_DEFAULT,
-                     title => (0, ""),
+                     titleLen => 0,
+                     titleBytes => [others => ' '],
                      bufferAttached => False, bufferLoan => Source_Loans.No_Ticket,
                      bufferId => 0,
                      bufferAddr => System.Null_Address,
@@ -11165,8 +11192,11 @@ procedure main is
                end if;
             end;
 
-         when OP_WINDOW_SET_TITLE =>
+         when OP_WINDOW_SET_TITLE | OP_WINDOW_APPEND_TITLE =>
             declare
+               isAppend : constant Boolean := request.tag.label = OP_WINDOW_APPEND_TITLE;
+               opKind   : constant DP.Operation :=
+                 (if isAppend then DP.Append_Window_Title else DP.Set_Window_Title);
                idx : constant Integer :=
                  findSurface (Unsigned_64 (titleRequest.Value.Surface));
                result : DP.Status_Code;
@@ -11176,10 +11206,23 @@ procedure main is
                elsif store.Surfaces (SurfaceIndex (idx)).owner /= from then
                   result := DP.Denied;
                else
-                  --  Titles are UTF-8; Desktop keeps what the faces draw.
-                  store.Surfaces (SurfaceIndex (idx)).title :=
-                    DP.Make_Title (Client_Text_Encoding.Face_Text (titleRequest.Value.Title.Text));
-                  store.Surfaces (SurfaceIndex (idx)).dirty := True;
+                  declare
+                     S : Surface renames store.Surfaces (SurfaceIndex (idx));
+                     Chunk : constant String := titleRequest.Value.Title.Text;
+                     Start : constant Natural := (if isAppend then S.titleLen else 0);
+                     Room  : constant Natural := DP.Maximum_Window_Title - Start;
+                     Copy  : constant Natural := Natural'Min (Chunk'Length, Room);
+                  begin
+                     if not isAppend then
+                        S.titleLen := 0;
+                     end if;
+                     if Copy > 0 then
+                        S.titleBytes (Start + 1 .. Start + Copy) :=
+                          Chunk (Chunk'First .. Chunk'First + Copy - 1);
+                        S.titleLen := Start + Copy;
+                     end if;
+                     S.dirty := True;
+                  end;
                   result := DP.Success;
                   scheduleRedrawRect
                     (inflateRect
@@ -11193,7 +11236,7 @@ procedure main is
                   cardContentChanged;
                end if;
                replyMsg := CuBit.Desktop_Messages.From_Wire
-                 (DP.Encode_Status (DP.Set_Window_Title, result));
+                 (DP.Encode_Status (opKind, result));
             end;
 
          when OP_SURFACE_ATTACH_BUFFER =>

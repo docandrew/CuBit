@@ -37,7 +37,6 @@
   (file optical "mixer" "apps/mixer.svc")
   (file optical "config" "apps/config.svc")
   (file optical "config-storage" "apps/config-storage.svc")
-  (file optical "servo" "apps/cubitshell.app")
   (file optical "netmgr" "apps/netmgr.svc")
   (file optical "wifi" "apps/wifi.svc")
   (file optical "procmgr" "apps/procmgr.svc")

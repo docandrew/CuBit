@@ -589,19 +589,41 @@ package body CuBit.UI.App is
 
    procedure Set_Title (win : Window; title : String) is
       request : Message;
+      Limit : constant Natural := Natural'Min (title'Length, DP.Maximum_Window_Title);
+      Offset : Natural := 0;
+      Chunk : Natural;
    begin
       if win.surfaceId = 0 then
          return;
       end if;
+      Chunk := Natural'Min (Limit, DP.Title_Length'Last);
       request := CuBit.Desktop_Messages.From_Wire
         (DP.Encode_Title
-           ((DP.Live_Surface_Name (win.surfaceId), DP.Make_Title (title))));
+           ((DP.Live_Surface_Name (win.surfaceId),
+             DP.Make_Title (if Chunk > 0 then title (title'First .. title'First + Chunk - 1) else ""))));
       request.tag := capCall (UI_Desktop_Service.Endpoint, request, CuBit.Messages.Wait_Forever);
       if DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (request),
                            DP.Set_Window_Title) /= DP.Success
       then
          debugPrint ("ui-app: window title request failed" & LF);
+         return;
       end if;
+      Offset := Chunk;
+      while Offset < Limit loop
+         Chunk := Natural'Min (Limit - Offset, DP.Title_Length'Last);
+         request := CuBit.Desktop_Messages.From_Wire
+           (DP.Encode_Title_Append
+              ((DP.Live_Surface_Name (win.surfaceId),
+                DP.Make_Title (title (title'First + Offset .. title'First + Offset + Chunk - 1)))));
+         request.tag := capCall (UI_Desktop_Service.Endpoint, request, CuBit.Messages.Wait_Forever);
+         if DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (request),
+                              DP.Append_Window_Title) /= DP.Success
+         then
+            debugPrint ("ui-app: window title append failed" & LF);
+            return;
+         end if;
+         Offset := Offset + Chunk;
+      end loop;
    end Set_Title;
 
    procedure Refresh_Theme is

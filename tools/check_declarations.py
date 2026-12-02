@@ -103,8 +103,6 @@ OWN_ENTRY = {
     'tests/binutils/hello.s',
     # Deliberately malformed assembler input for the CCL console's gcc demo.
     'tests/ccl-console/bad.s',
-    # A fake devmgr (the boot root): it has no launch block to keep.
-    'tests/servo/audio-output/start.S',
 }
 ENTRY_SUFFIXES = {'.S', '.s', '.asm', '.rs', '.c'}
 # A definition of _start: its label, or making it global or weak.
