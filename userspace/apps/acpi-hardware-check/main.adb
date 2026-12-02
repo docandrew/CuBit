@@ -53,6 +53,7 @@ with CuBit.Handles.Devices;
 with CuBit.ACPI_Windows; use CuBit.ACPI_Windows;
 with CuBit.ACPI_Windows.Launch;
 with CuBit.ACPI_Fixed_Windows;
+with CuBit.ACPI_IO_Regions;
 with CuBit.ACPI_Memory_Classes;
 with CuBit.Firmware_Snapshot;
 with CuBit.Firmware_Snapshot.Whole_Tables;
@@ -188,11 +189,57 @@ begin
    Check (FADT_Length > 0, "FADT read");
    Check (ECDT_Length = 0, "q35 has no ECDT");
    AF.Compute (FADT (1 .. FADT_Length), ECDT (1 .. ECDT_Length), Expected);
+   --  Match procmgr's launch grant: fixed blocks plus static SystemIO
+   --  OperationRegions scanned from DSDT and SSDT tables.
+   declare
+      package IR renames CuBit.ACPI_IO_Regions;
+      Read_Bytes  : constant := FS.Chunk_Max;
+      Chunk_Bytes : constant := Read_Bytes - IR.Longest_Match;
+      Catalog     : FS.Catalog_Info;
+      Described   : FS.Table_Description;
+      Status      : FS.Outcome;
+      Regions     : IR.Region_List;
+      Taken, Dropped : Natural;
+      function Named (Signature : String) return Boolean is
+        (for all I in FS.Signature_Index =>
+           Described.Signature (I) = Character'Pos (Signature (Signature'First + I - 1)));
+   begin
+      FS.Info (Tables, Catalog, Status);
+      if Status = FS.Ok and then Catalog.Ready then
+         for T in 1 .. FS.Table_ID (Catalog.Table_Count) loop
+            FS.Describe (Tables, T, Described, Status);
+            if Status = FS.Ok and then (Named ("DSDT") or else Named ("SSDT")) then
+               declare
+                  Offset : FS.Byte_Count := 0;
+               begin
+                  while Offset < Described.Extent loop
+                     declare
+                        Wanted : constant Natural :=
+                          Natural (FS.Byte_Count'Min (Described.Extent - Offset, FS.Byte_Count (Read_Bytes)));
+                        Chunk  : FS.Byte_Array (1 .. Wanted);
+                        Copied : FS.Byte_Count;
+                        Data   : IR.Byte_Array (1 .. Wanted);
+                     begin
+                        FS.Copy_Part (Tables, T, Offset, Chunk, Copied, Status);
+                        exit when Status /= FS.Ok or else Copied /= FS.Byte_Count (Wanted);
+                        for I in 1 .. Wanted loop
+                           Data (I) := Chunk (I);
+                        end loop;
+                        IR.Scan (Data, Chunk_Bytes, Regions);
+                     end;
+                     Offset := Offset + Chunk_Bytes;
+                  end loop;
+               end;
+            end if;
+         end loop;
+      end if;
+      AF.Add_Regions (Expected, Regions, Taken, Dropped);
+   end;
    Check (Expected.Count = G.IO_Used
           and then (for all K in 1 .. Expected.Count =>
                       Expected.Windows (K).First = G.IO (K).First
                       and then Expected.Windows (K).Count = G.IO (K).Count),
-          "windows are exactly the FADT fixed blocks");
+          "windows are exactly the FADT fixed blocks and AML I/O regions");
 
    --  The firmware-memory windows.
    for K in 1 .. G.Memory_Used loop
@@ -345,10 +392,20 @@ begin
             return [1 .. 0 => 0];
          end if;
          declare
-            Into : SR.Byte_Array (1 .. Bytes);
+            Into : WT.Byte_Array (1 .. Bytes);
          begin
             WT.Copy (Tables, Table, Into, Status);
-            return (if Status = WT.Found then Into else [1 .. 0 => 0]);
+            if Status /= WT.Found then
+               return [1 .. 0 => 0];
+            end if;
+            declare
+               Result : SR.Byte_Array (1 .. Bytes);
+            begin
+               for I in Result'Range loop
+                  Result (I) := Into (I);
+               end loop;
+               return Result;
+            end;
          end;
       end Whole;
 

@@ -111,4 +111,8 @@ is
     function Wakes (Number : Gpe_Number) return Boolean
         with Global => (Input => Event_State);
 
+    --  Whether GPE Number fired during the latest Handle_SCI call.
+    function Last_SCI_Gpe_Fired (Number : Gpe_Number) return Boolean
+        with Global => (Input => Event_State);
+
 end ACPI_Server.Events;

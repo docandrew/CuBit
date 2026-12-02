@@ -199,6 +199,9 @@ begin
              "memory window labels");
       Check (ST.Valid_Name_Text (AHA.Memory_Label (Longest, AHA.Maximum_Memory_Windows)),
              "the longest binding's memory labels are startup names");
+      Check (ST.Valid_Name_Text (AHA.Pool_Label (Longest))
+             and then AHA.Pool_Label ("hardware") /= AHA.SCI_Label ("hardware"),
+             "the longest binding's pool label is a distinct startup name");
       --  A grant is admitted with a window of either kind: memory-only
       --  (a hardware-reduced platform, no FADT fixed I/O blocks) too; with
       --  neither it is refused. The declared entry holds the first window.

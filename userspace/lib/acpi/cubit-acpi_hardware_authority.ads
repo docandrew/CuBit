@@ -89,6 +89,14 @@ package CuBit.ACPI_Hardware_Authority with Pure, SPARK_Mode is
    with Pre => Binding'Length <= Maximum_Binding_Length
                and then Binding'Last <= Natural'Last - Maximum_Suffix;
 
+   --  "hardware-pool": the platform-register pool's startup name.
+   Pool_Suffix : constant String := "-pool";
+   pragma Compile_Time_Error (Pool_Suffix'Length > Maximum_Suffix,
+                              "Maximum_Suffix must cover the pool label");
+   function Pool_Label (Binding : String) return String is (Binding & Pool_Suffix)
+   with Pre => Binding'Length <= Maximum_Binding_Length
+               and then Binding'Last <= Natural'Last - Maximum_Suffix;
+
    --  "hardware-mem-2": memory window K's startup name.
    function Memory_Label (Binding : String; K : Memory_Window_Number) return String is
      (Binding & Memory_Infix & Digits_Of (K))

@@ -92,4 +92,7 @@ package Proof_Sizes with SPARK_Mode is
         with Import, Convention => C, External_Name => "proof_sizes_report_fatal", Global => null,
              Always_Terminates;
 
+    function Supports_Interface (Name : String) return Boolean
+        with Import, Convention => C, External_Name => "proof_sizes_supports_interface", Global => null;
+
 end Proof_Sizes;

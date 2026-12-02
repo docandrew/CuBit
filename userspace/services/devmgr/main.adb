@@ -30,6 +30,7 @@ with CuBit.Handles.Devices;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
+with CuBit.Owned_Reservations;
 with System_Publications;
 with CuBit.Service_Exchange;
 with CuBit.ACPI_Window_Exchange;
@@ -1461,6 +1462,11 @@ procedure main is
    Boot_Granted : Boolean := False;
    Boot_Read_Policy : Boolean := False;
    Boot_Buffer_Bytes : constant Unsigned_64 := 8 * 1024 * 1024;
+   --  SYSCALL_SPAWN refuses addresses inside the memory-object aperture
+   --  (Process.User_Memory.Admitted), so optical ELF images read through
+   --  Boot_Loan are copied into an owned reservation before DL.Spawn.
+   Boot_Spawn_Base      : Unsigned_64 := 0;
+   Boot_Spawn_Committed : Unsigned_64 := 0;
    --  devmgr's own endpoints to the filesystem and config services (the
    --  SPAWN endpoints of those children).
    Filesystem_Endpoint : H.Endpoint := H.No_Endpoint;
@@ -1525,6 +1531,39 @@ procedure main is
       Request := CuBit.Filesystems.Close_Request (Handle);
       Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
       if Tag.label /= REPLY_OK then return 0; end if;
+      if Read_Bytes > 0 then
+         declare
+            Needed : constant Unsigned_64 := CuBit.Owned_Reservations.Page_Round (Read_Bytes);
+         begin
+            if Needed = 0 or else Needed > Boot_Buffer_Bytes then
+               return 0;
+            end if;
+            if Boot_Spawn_Base = 0 then
+               Boot_Spawn_Base := CuBit.Owned_Reservations.Reserve (Boot_Buffer_Bytes);
+               if Boot_Spawn_Base = 0 then
+                  return 0;
+               end if;
+            end if;
+            if Needed > Boot_Spawn_Committed then
+               if not CuBit.Owned_Reservations.Change
+                 (Boot_Spawn_Base + Boot_Spawn_Committed,
+                  Needed - Boot_Spawn_Committed,
+                  CuBit.Owned_Reservations.Commit)
+               then
+                  return 0;
+               end if;
+               Boot_Spawn_Committed := Needed;
+            end if;
+            CuBit.Memory_Loans.Revoke_Peers (Boot_Loan);
+            declare
+               type Byte_Buf is array (1 .. Natural (Read_Bytes)) of Unsigned_8;
+               Src : Byte_Buf with Import, Address => Boot_Buffer;
+               Dst : Byte_Buf with Import, Address => To_Address (Integer_Address (Boot_Spawn_Base));
+            begin
+               Dst := Src;
+            end;
+         end;
+      end if;
       return Read_Bytes;
    end Read_Boot_Image;
 
@@ -1562,7 +1601,7 @@ procedure main is
             debugPrint ("devmgr: boot image unavailable: " & name & LF);
             return DL.No_Child;
          end if;
-         addr := Unsigned_64 (To_Integer (Boot_Buffer));
+         addr := Boot_Spawn_Base;
          debugPrint ("devmgr: loaded from filesystem: " & name & LF);
       else
          addr := INITRD_BASE +
@@ -3013,9 +3052,17 @@ procedure main is
 
    function Resolve_Line (SCI : Boolean; IRQ : SR.ISA_IRQ := 0) return Firmware_Route is
       package WT renames CuBit.Firmware_Snapshot.Whole_Tables;
-      subtype Bytes_Type is CuBit.ACPI_Fixed_Windows.Byte_Array;
+      subtype Bytes_Type is WT.Byte_Array;
       type Table_Access is access Bytes_Type;
       procedure Free is new Ada.Unchecked_Deallocation (Bytes_Type, Table_Access);
+      function To_SR (Data : Bytes_Type) return SR.Byte_Array is
+         Out_Data : SR.Byte_Array (1 .. Data'Length);
+      begin
+         for I in Out_Data'Range loop
+            Out_Data (I) := Data (Data'First + I - 1);
+         end loop;
+         return Out_Data;
+      end To_SR;
       use type WT.Read_Status;
       Tables : constant CuBit.Firmware_Snapshot.Authority :=
         CuBit.Firmware_Snapshot.Held (Root.Firmware_Snapshot_Root);
@@ -3051,9 +3098,9 @@ procedure main is
       elsif FADT_Status = WT.Too_Large or else MADT_Status = WT.Too_Large then
          Result := (Read => True, Result => (Routed => False, Why => SR.Too_Large, Seen => <>));
       elsif SCI then
-         Result := (Read => True, Result => SR.Resolve_SCI (FADT.all, MADT.all));
+         Result := (Read => True, Result => SR.Resolve_SCI (To_SR (FADT.all), To_SR (MADT.all)));
       else
-         Result := (Read => True, Result => SR.Resolve_ISA (MADT.all, IRQ, SCI => False));
+         Result := (Read => True, Result => SR.Resolve_ISA (To_SR (MADT.all), IRQ, SCI => False));
       end if;
       Free (FADT);
       Free (MADT);
@@ -3361,6 +3408,7 @@ procedure main is
          end;
       end if;
    end Give_ACPI_SCI;
+
 
 
    ---------------------------------------------------------------------------
@@ -6062,6 +6110,27 @@ procedure main is
       ignore := reply (From, Reply_Message (Answer));
    end Serve_Pool;
 
+   --  procmgr asks for the platform-register pool (ACPI-POOL-001) at launch
+   --  for a program approved with acpi-firmware-data: read-write with Grant
+   --  so procmgr installs a read-write copy without Grant into acpi.svc's
+   --  launch grant (acpi.svc never calls devmgr mid-AML for the pool).
+   procedure Give_ACPI_Pool (From : Process_ID) is
+      package AX renames CuBit.ACPI_Window_Exchange;
+   begin
+      if not H.Valid (Devmgr_Authority.Platform_Pool_Root) then
+         Refuse (From, Answered => False);
+      elsif not Answer_With
+        (From, [AX.Pool_Members_Word => Unsigned_64 (Pool_Members), others => 0],
+         AX.Pool_Reply_Words,
+         H.Copy (Devmgr_Authority.Platform_Pool_Root, Read_Write_Grant))
+      then
+         Warnings.Warn ("devmgr: ACPI platform-register pool not transferred");
+      else
+         debugPrint ("devmgr: ACPI platform-register pool granted (members=" &
+                     Natural'Image (Pool_Members) & ")" & LF);
+      end if;
+   end Give_ACPI_Pool;
+
    ---------------------------------------------------------------------------
    --  ACPI-POOL-001 step 1b: the GPIO bootstrap admission
    --  (CuBit.GPIO_Bootstrap_Exchange). When this boot's P2SB discovery ran
@@ -7962,14 +8031,42 @@ procedure main is
       Host_Bridge.Reset;
    end Forget_ACPI;
 
+   --  Whether Pump_ACPI has another step ready right now (multi-step pull
+   --  must not block in Wait_For_Activity_Until between steps).
+   function ACPI_Has_Work (Now : Unsigned_64) return Boolean is
+     (H.Valid (ACPI_Endpoint) and then Now >= ACPI_Not_Before
+      and then ACPI_Process /= No_Process
+      and then (not ACPI_Subscribed
+                or else ACPI_Check
+                or else (ACPI_Seen.GPIO /= DV.None
+                         and then not (ACPI_GPIO_Done and then ACPI_GPIO_Released))
+                or else ACPI_Next_Root <= Natural'Min (ACPI_Seen.Roots, ACPI_Max_Facts)
+                or else (ACPI_Seen.Phase = DV.Complete
+                         and then (ACPI_Next_Offer <= Natural'Min (ACPI_Seen.Offers, ACPI_Max_Facts)
+                                   or else not ACPI_Complete_Done))));
+
+   --  Deadline when a Pump_ACPI backoff expires (Wait_Forever when none).
+   function ACPI_Next_Wake return Unsigned_64 is
+     (if H.Valid (ACPI_Endpoint) and then ACPI_Not_Before /= 0 and then ACPI_Process /= No_Process
+      then ACPI_Not_Before
+      else Unsigned_64'Last);
+
    --  One step a loop turn: at most one call to acpi.svc.
    procedure Pump_ACPI is
       package N renames CuBit.Handles.Notifications;
       Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
    begin
-      if not H.Valid (ACPI_Endpoint) or else Now < ACPI_Not_Before then
+      if not H.Valid (ACPI_Endpoint) then
          return;
       end if;
+      if ACPI_Process = No_Process then
+         Forget_ACPI;
+         return;
+      end if;
+      if Now < ACPI_Not_Before then
+         return;
+      end if;
+      ACPI_Not_Before := 0;
       if not ACPI_Subscribed then
          Subscribe_ACPI;
          return;
@@ -9301,18 +9398,22 @@ begin
       Poll_Service_Request (from, msg, Request_Found);
       if not Request_Found then
          if not GPU_Launch.Runnable (GPU_Launches) and then
-           not Intel_Allocation_Growth.Pending (Intel_Allocations) then
+           not Intel_Allocation_Growth.Pending (Intel_Allocations) and then
+           not ACPI_Has_Work (CuBit.Monotonic.Milliseconds)
+         then
             Launch_Activity := Wait_For_Activity_Until
               (Unsigned_64'Min
-                 (Devmgr_USB_Disks.Next_Wake (USB_Disks),
+                 (ACPI_Next_Wake,
                   Unsigned_64'Min
-                 ((if Devmgr_Driver_Stops.Wake_At = 0 then Unsigned_64'Last
-                   else Devmgr_Driver_Stops.Wake_At),
-                  (if Warnings.Pending and then
-                      Launch_Now <= Unsigned_64'Last - Warnings.Pump_Interval_Ms
-                   then Unsigned_64'Min (GPU_Launch.Next_Deadline (GPU_Launches),
-                                         Launch_Now + Warnings.Pump_Interval_Ms)
-                   else GPU_Launch.Next_Deadline (GPU_Launches)))));
+                    (Devmgr_USB_Disks.Next_Wake (USB_Disks),
+                     Unsigned_64'Min
+                    ((if Devmgr_Driver_Stops.Wake_At = 0 then Unsigned_64'Last
+                      else Devmgr_Driver_Stops.Wake_At),
+                     (if Warnings.Pending and then
+                         Launch_Now <= Unsigned_64'Last - Warnings.Pump_Interval_Ms
+                      then Unsigned_64'Min (GPU_Launch.Next_Deadline (GPU_Launches),
+                                            Launch_Now + Warnings.Pump_Interval_Ms)
+                      else GPU_Launch.Next_Deadline (GPU_Launches))))));
             if Launch_Activity = Unavailable then
                -- Exceptional kernel failure, not periodic broker polling.
                ret := CuBit.Waits.Sleep_For (1);
@@ -9702,6 +9803,13 @@ begin
         and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
       then
          Give_ACPI_SCI (from);
+      elsif msg.tag = (label => CuBit.ACPI_Window_Exchange.Pool_Request,
+                       length => CuBit.ACPI_Window_Exchange.Pool_Request_Words, protocol => 0,
+                       ipc => Accepting, reserved => 0)
+        and then procmgrPID /= No_Process and then from = procmgrPID
+        and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
+      then
+         Give_ACPI_Pool (from);
       elsif msg.tag = (label => FDX.Data_Window_Request,
                        length => FDX.Request_Words, protocol => 0,
                        ipc => Accepting, reserved => 0)

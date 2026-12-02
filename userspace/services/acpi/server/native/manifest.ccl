@@ -22,6 +22,5 @@
     (io-ports "cmos" 0 4)
     # KERN-004: named terminal S5/reset capability, gated by the launch plan.
     (Request.Kernel_Object (Kernel_Object_Request Kernel_Object.Platform_Power "power"))
-    (service "acpi-pci-windows" "pci-windows")
     (notification "acpi" Notify_Access.Manage "registration")]
-  optional => ["pci-windows" "cmos"])
+  optional => ["cmos"])

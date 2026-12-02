@@ -6,12 +6,14 @@ project Interrupt_Lines is
      (".", external ("LINES_SHARED_SRC", "../../shared/interrupts"),
       external ("LINES_KERNEL_SRC", "../../kernel/src"),
       external ("LINES_RUNTIME_SRC", "../../userspace/runtime/gnat"),
+      external ("LINES_ACPI_SRC", "../../userspace/lib/acpi"),
       "../../shared/firmware");
    for Source_Files use
      ("main.adb",
       "interrupt_line_abi.ads", "interrupt_line_abi.adb",
       "interrupt_line_policy.ads", "interrupt_line_policy.adb",
-      "cubit.ads", "cubit-acpi_fixed_windows.ads", "cubit-acpi_fixed_windows.adb",
+      "cubit.ads", "cubit-acpi_io_regions.ads", "cubit-acpi_io_regions.adb",
+      "cubit-acpi_fixed_windows.ads", "cubit-acpi_fixed_windows.adb",
       "cubit-acpi_sci_route.ads", "cubit-acpi_sci_route.adb",
       "firmware_tables.ads", "firmware_tables.adb");
    for Object_Dir use external ("LINES_OBJ", "build/obj");

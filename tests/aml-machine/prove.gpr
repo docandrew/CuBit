@@ -6,7 +6,7 @@
 project Prove is
     for Source_Dirs use
         ("../../userspace/services/acpi/aml", "proof",
-         "../../userspace/services/acpi/lib", "../../shared/firmware");
+         "../../userspace/services/acpi/hardware", "../../shared/firmware");
     for Source_Files use
         ("aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
          "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",

@@ -53,6 +53,7 @@ with GPIO_Bootstrap_Payload;
 with ACPI_Host_Bridge_Wire;
 with ACPI_Cached_Battery_Values;
 with ACPI_Cached_Power_Values;
+with ACPI_Source_Paths;
 with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
 with ACPI_Server_Platform;
@@ -559,12 +560,20 @@ begin
             begin
                 Ada.Text_IO.Put_Line ("power generation" & PS.Generation'Image);
                 Ada.Text_IO.Put_Line ("lid " & Power.Lid.Status'Image & " " & Power.Lid.Value.State'Image);
-                Ada.Text_IO.Put_Line ("ac " & Power.Source.Status'Image & " " & Power.Source.Value.State'Image);
+                declare
+                    AC_P : constant ACPI_Source_Paths.Path := PS.AC_Path;
+                begin
+                    Ada.Text_IO.Put_Line
+                        ("ac " & Power.Source.Status'Image & " " & Power.Source.Value.State'Image
+                         & " path " & AC_P.Text (1 .. AC_P.Length));
+                end;
+
                 Ada.Text_IO.Put_Line ("batteries " & Bats.Status'Image & Bats.Count'Image);
 
                 for I in 1 .. Bats.Count loop
                     declare
                         E : constant BV.Entry_Value := Bats.Items (I);
+                        P : constant ACPI_Source_Paths.Path := PS.Battery_Path (I);
                     begin
                         Ada.Text_IO.Put_Line
                             ("battery" & I'Image & " " & E.Status'Image & " " & E.Reason'Image & " "
@@ -572,7 +581,7 @@ begin
                              & E.Value.Design_Capacity.Value'Image & " full" & E.Value.Last_Full_Capacity.Value'Image
                              & " " & E.Value.Dynamic.Flow'Image & " remaining"
                              & E.Value.Dynamic.Remaining_Capacity.Value'Image & " rate"
-                             & E.Value.Dynamic.Rate.Value'Image);
+                             & E.Value.Dynamic.Rate.Value'Image & " path " & P.Text (1 .. P.Length));
                     end;
                 end loop;
             end;

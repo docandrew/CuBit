@@ -9,14 +9,12 @@
 --  Maximum_Table_Bytes is Too_Large.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.ACPI_Fixed_Windows;
-
 package CuBit.Firmware_Snapshot.Whole_Tables is
 
-   subtype Byte_Array is CuBit.ACPI_Fixed_Windows.Byte_Array;
+   subtype Byte_Array is CuBit.Firmware_Snapshot.Byte_Array;
 
    --  The named ceiling on one table (1 MiB).
-   Maximum_Table_Bytes : constant := CuBit.ACPI_Fixed_Windows.Maximum_Table_Bytes;
+   Maximum_Table_Bytes : constant := 1_048_576;
    subtype Table_Bytes is Natural range 0 .. Maximum_Table_Bytes;
 
    type Read_Status is (Found, Absent, Too_Large, Read_Failed);

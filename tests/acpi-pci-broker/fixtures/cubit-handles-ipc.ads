@@ -8,5 +8,8 @@ package CuBit.Handles.IPC is
  type Reply_Result(Outcome:Reply_Outcome:=Refused) is record case Outcome is when Transferred=>null;when others=>Why:Refusal:=ABI.Not_Accepted;end case;end record;
  Next_Outcome : Reply_Outcome := Transferred;
  Transfers : Natural := 0; Last_Rights : Unsigned_64 := 0;
- function Reply_With(Requester:CuBit.Messages.Process_ID;Msg:CuBit.Messages.Message;Copy:Derivation) return Reply_Result;
+ type Outgoing is record Copy : Derivation; end record;
+ type Outgoing_List is array (Positive range <>) of Outgoing;
+ function Copied(Item:Derivation) return Outgoing is ((Copy => Item));
+ function Reply_With(Requester:CuBit.Messages.Process_ID;Msg:CuBit.Messages.Message;Items:Outgoing_List) return Reply_Result;
 end CuBit.Handles.IPC;

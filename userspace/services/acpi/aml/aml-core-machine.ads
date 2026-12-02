@@ -96,6 +96,10 @@ generic
     --  Fatal (Type, Code, Argument): the AML asks the platform to handle a
     --  fatal firmware error. As in ACPICA, execution continues afterwards.
     with procedure Report_Fatal (Kind : Byte; Code : Word; Argument : Word);
+
+    --  \_OSI (Interface_Name): True when the host supports the named ACPI
+    --  interface string (ACPI 6.5, 5.7.2). Passive.
+    with function Supports_Interface (Name : String) return Boolean;
 package AML.Core.Machine with SPARK_Mode is
 
     package Pool  is new AML.Core.Objects;
@@ -373,6 +377,7 @@ package AML.Core.Machine with SPARK_Mode is
         Busy_On    : Object_Index := No_Object;   --  a field access waits for this Mutex (\_GL), not a provider
         Busy_Space : Byte := 0;                   --  else the space whose provider was Busy
         Global_Lock : Object_Index := No_Object;  --  \_GL's Mutex
+        OSI_Node    : Node_Index   := No_Node;    --  \_OSI built-in
         Notices    : Notice_Ring;                 --  Notify requests not yet taken, from Oldest on
         Oldest     : Notice_Slot  := Notice_Slot'First;
         Waiting_Notices : Notice_Count := 0;

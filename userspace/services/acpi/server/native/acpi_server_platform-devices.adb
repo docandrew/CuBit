@@ -29,11 +29,7 @@ with CuBit.ACPI_Windows;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Power;
 with CuBit.Handles.Startup;
-with CuBit.Handles.IPC;
 with CuBit.Handles.Platform_Pools;
-with CuBit.Firmware_Data_Exchange;
-with CuBit.Messages;
-with CuBit.Platform_Pool_Exchange;
 with Platform_Pool_ABI;
 with CuBit.Firmware_Snapshot;
 with Firmware_Tables;
@@ -185,20 +181,13 @@ is
 
     ---------------------------------------------------------------------------
     --  The platform-register pool (ACPI-POOL-001): the chipset and firmware
-    --  MMIO devmgr discovered (no BAR a bound driver holds), asked for once
-    --  over the firmware-data endpoint (CuBit.Platform_Pool_Exchange) the
-    --  first time AML names memory outside the grant's windows. A page of it
-    --  is mapped when first touched; the kernel checks, at map time, that the
+    --  MMIO devmgr discovered (no BAR a bound driver holds), installed at
+    --  launch in Grant.Pool (no runtime call to devmgr). A page of it is
+    --  mapped when first touched; the kernel checks, at map time, that the
     --  page lies in a member. Pages it refused are remembered too.
     ---------------------------------------------------------------------------
 
-    Pool       : CuBit.Handles.Device_Memory := CuBit.Handles.No_Device_Memory;
-    Pool_Asked : Boolean := False;
-    Pool_Held  : Boolean := False;
-
-    Pool_Request_Id   : constant := 1;
-    Pool_Deadline_Ms  : constant := 2_000;
-    Most_Pool_Pages   : constant := 64;
+    Most_Pool_Pages : constant := 64;
 
     type Pool_Page is record
         Page    : AML.Word := 0;   --  physical page number
@@ -208,79 +197,13 @@ is
     Pool_Pages : array (1 .. Most_Pool_Pages) of Pool_Page;
     Pool_Count : Natural := 0;
 
-    procedure Ask_Pool is
-        package IPC renames CuBit.Handles.IPC;
-        package M renames CuBit.Messages;
-        package X renames CuBit.Platform_Pool_Exchange;
-        use type CuBit.Handles.ABI.Kind;
-        use type CuBit.Handles.Rights;
-        use type M.Call_Ending;
-        Endpoint : constant CuBit.Handles.Startup.Optional_Endpoint := Startup.Hardware_Data;
-        Msg      : M.Message := M.NULL_MESSAGE;
-        Received : IPC.Carried;
-    begin
-        Pool_Asked := True;
-
-        if not Endpoint.Present
-          or else IPC.Describe (Endpoint.Value).Authority_Tag /= CuBit.Firmware_Data_Exchange.Authority_Tag
-        then
-            ACPI_Server_Log.Info ("acpi: no platform-register pool (no firmware-data endpoint)");
-            return;
-        end if;
-
-        Msg.tag.label := X.Pool_Request;
-        Msg.tag.length := X.Request_Words;
-        Msg.words (X.Request_Word) := Pool_Request_Id;
-        Msg.tag := IPC.Call_Accepting
-            (Endpoint.Value, Msg, CuBit.Monotonic.Milliseconds + Pool_Deadline_Ms, Received);
-
-        if M.Ending_Of (Msg.tag) = M.Call_Answered and then Msg.tag.label = X.Pool_Request
-          and then Natural (Msg.tag.length) = X.Reply_Words
-          and then Msg.words (X.Reply_Request_Word) = Pool_Request_Id
-          and then Msg.words (X.Disposition_Word) = X.Disposition'Enum_Rep (X.Granted)
-        then
-            declare
-                Taken : constant IPC.Accepted_Device_Memory := IPC.Accept_Device_Memory (Received);
-            begin
-                if Taken.OK then
-                    declare
-                        D : constant IPC.Description := IPC.Describe (Taken.Value);
-                    begin
-                        if D.Current and then D.Kind = CuBit.Handles.ABI.Device_Memory
-                          and then D.Authority_Tag = Platform_Pool_ABI.Platform_Pool_Tag
-                          and then D.Held = CuBit.Handles.Read_Write
-                        then
-                            Pool := Taken.Value;
-                            Pool_Held := True;
-                            ACPI_Server_Log.Info ("acpi: platform-register pool held, members="
-                                                  & Msg.words (X.Members_Word)'Image);
-                            return;
-                        end if;
-                    end;
-                end if;
-            end;
-        end if;
-
-        declare
-            Closed : constant IPC.Close_Result := IPC.Close (Received);
-            pragma Unreferenced (Closed);
-        begin
-            ACPI_Server_Log.Warning ("acpi: platform-register pool not granted (disposition"
-                                     & Msg.words (X.Disposition_Word)'Image & ")");
-        end;
-    end Ask_Pool;
-
     --  The virtual address of Size bytes at Address in the pool (0: not in
     --  it, or not mappable); an access does not cross a page.
     function Pool_Virtual (Address : AML.Word; Size : Positive) return AML.Word is
         Page : constant AML.Word := Address / Page_Bytes;
         Why  : Platform_Pool_ABI.Refusal_Record;
     begin
-        if not Pool_Asked then
-            Ask_Pool;
-        end if;
-
-        if not Pool_Held or else (Address mod Page_Bytes) + AML.Word (Size) > Page_Bytes then
+        if not Grant.Pool.Present or else (Address mod Page_Bytes) + AML.Word (Size) > Page_Bytes then
             return 0;
         end if;
 
@@ -297,7 +220,8 @@ is
 
         Pool_Count := Pool_Count + 1;
 
-        if CuBit.Handles.Platform_Pools.Map (Pool, Page * Page_Bytes, Next_Free, 1, Read_Only => False, Why => Why) = 0
+        if CuBit.Handles.Platform_Pools.Map
+            (Grant.Pool.Memory, Page * Page_Bytes, Next_Free, 1, Read_Only => False, Why => Why) = 0
         then
             Pool_Pages (Pool_Count) := (Page => Page, Virtual => Next_Free);
             Next_Free := Next_Free + Page_Bytes;
@@ -341,6 +265,9 @@ is
                 (Item.Memory, (Item.First_Page + Done) * Page_Bytes, Next_Free + Done * Page_Bytes, Chunk,
                  Read_Only => not CuBit.ACPI_Memory_Classes.Writable_Of (Item.Kind))
             then
+                --  Advance Next_Free past any already-mapped chunks so later
+                --  mappings never collide with the partial VA range.
+                Next_Free := Next_Free + Done * Page_Bytes;
                 Mappings (Window).Failed := True;
                 ACPI_Server_Log.Warning ("acpi: a firmware memory window could not be mapped; it is not used");
                 return False;
@@ -370,23 +297,40 @@ is
         return Mappings (Window).Virtual + (Address - Grant.Memory (Window).First_Page * Page_Bytes);
     end Virtual_Of;
 
+    function All_Ones (Size : Positive) return AML.Word is
+        (case Size is
+             when 1      => 16#FF#,
+             when 2      => 16#FFFF#,
+             when 4      => 16#FFFF_FFFF#,
+             when others => AML.Word'Last);
+
+    function In_MCFG (Address : AML.Word; Size : Positive) return Boolean;
+
     procedure Read_Memory
         (Address : AML.Word;
          Width   : ACPI_FADT.Transactions.Access_Width;
          Datum   : out AML.Word;
          Done    : out Boolean)
     is
-        Virtual : constant AML.Word := Virtual_Of (Address, Octets_Of (Width), Writing => False);
+        Size    : constant Positive := Octets_Of (Width);
+        Window  : constant Natural := Memory_Window (Address, Size);
+        Virtual : constant AML.Word := Virtual_Of (Address, Size, Writing => False);
     begin
         Datum := 0;
         Done := Virtual /= 0;
 
-        if not Done then
-            Note_Refusal ("memory", Address, Octets_Of (Width));
-        end if;
-
         if Done then
-            ACPI_Server_Memory.Read (Virtual, Octets_Of (Width), Datum);
+            ACPI_Server_Memory.Read (Virtual, Size, Datum);
+        elsif Window = 0 and then In_MCFG (Address, Size) then
+            --  An unpopulated PCIe ECAM bus inside a granted MCFG allocation
+            --  (devmgr grants PCI_Config windows only for buses with
+            --  discovered functions): standard PCIe read semantics return
+            --  all-ones. Granted windows whose mapping failed (Window /= 0)
+            --  do not fall through here.
+            Datum := All_Ones (Size);
+            Done := True;
+        else
+            Note_Refusal ("memory", Address, Size);
         end if;
     end Read_Memory;
 
@@ -441,6 +385,56 @@ is
     Allocation_Count : Natural := 0;
     MCFG_Read : Boolean := False;
 
+    --  True when an MCFG entry has valid, non-wrapping physical bounds and
+    --  intersects at least one granted PCI_Config window (so ungranted or
+    --  malformed MCFG rows can never spoof all-ones for non-ECAM memory).
+    function Valid_Granted_Allocation (Entry_Row : FM.Allocation) return Boolean is
+        use type FM.Bus_Number;
+        Base, First_Addr, Span : AML.Word;
+        Last_Plus_One : AML.Word;
+    begin
+        if Entry_Row.Base = 0
+          or else (AML.Word (Entry_Row.Base) mod Page_Bytes) /= 0
+          or else Entry_Row.First_Bus > Entry_Row.Last_Bus
+        then
+            return False;
+        end if;
+
+        Base := AML.Word (Entry_Row.Base);
+        Last_Plus_One := AML.Word (Natural (Entry_Row.Last_Bus) + 1) * Bus_Bytes;
+
+        if Base > AML.Word'Last - Last_Plus_One then
+            return False;
+        end if;
+
+        First_Addr := Base + AML.Word (Entry_Row.First_Bus) * Bus_Bytes;
+        Span := AML.Word (Natural (Entry_Row.Last_Bus) - Natural (Entry_Row.First_Bus) + 1) * Bus_Bytes;
+
+        for I in 1 .. Grant.Memory_Used loop
+            declare
+                Item : W.Memory_Window renames Grant.Memory (I);
+                W_First : AML.Word;
+                W_Span  : AML.Word;
+            begin
+                if Item.Kind = CuBit.ACPI_Memory_Classes.PCI_Config
+                  and then Item.Pages > 0
+                then
+                    W_First := Item.First_Page * Page_Bytes;
+                    W_Span := Item.Pages * Page_Bytes;
+
+                    if W_First <= AML.Word'Last - W_Span
+                      and then W_First < First_Addr + Span
+                      and then First_Addr < W_First + W_Span
+                    then
+                        return True;
+                    end if;
+                end if;
+            end;
+        end loop;
+
+        return False;
+    end Valid_Granted_Allocation;
+
     --  The MCFG's allocations, from this process's table snapshot.
     procedure Read_MCFG is
         package Snap renames CuBit.Firmware_Snapshot;
@@ -480,11 +474,12 @@ is
                             Meta : constant FM.Table_Metadata := FM.Decode (Data);
                         begin
                             if Meta.Valid then
-                                for K in 1 .. Natural'Min (Meta.Count, Most_MCFG) loop
+                                for K in 1 .. Meta.Count loop
+                                    exit when Allocation_Count = Most_MCFG;
                                     declare
                                         One : constant FM.Allocation_Result := FM.Read_Allocation (Data, K);
                                     begin
-                                        if One.Valid then
+                                        if One.Valid and then Valid_Granted_Allocation (One.Value) then
                                             Allocation_Count := Allocation_Count + 1;
                                             Allocations (Allocation_Count) := One.Value;
                                         end if;
@@ -500,23 +495,53 @@ is
         end loop;
     end Read_MCFG;
 
-    --  A bus's mapped ECAM slice (0: no MCFG allocation for it, or no
-    --  granted PCI_Config window covers it).
-    function Bus_Window (Segment : Segment_Number; Bus : Bus_Number) return AML.Word is
-        use type FM.Segment_Number;
-        use type FM.Bus_Number;
-        Physical : AML.Word := 0;
-        Virtual  : AML.Word := 0;
+    function In_MCFG (Address : AML.Word; Size : Positive) return Boolean is
+        Base, Span : AML.Word;
     begin
-        for I in 1 .. Bus_Count loop
-            if Bus_Rows (I).Segment = Segment and then Bus_Rows (I).Bus = Bus then
-                return Bus_Rows (I).Virtual;
+        if Size not in 1 | 2 | 4 | 8 or else (Address mod Page_Bytes) + AML.Word (Size) > Page_Bytes then
+            return False;
+        end if;
+
+        if not MCFG_Read then
+            Read_MCFG;
+        end if;
+
+        for K in 1 .. Allocation_Count loop
+            Base := AML.Word (Allocations (K).Base) + AML.Word (Allocations (K).First_Bus) * Bus_Bytes;
+            Span := AML.Word (Natural (Allocations (K).Last_Bus) - Natural (Allocations (K).First_Bus) + 1) * Bus_Bytes;
+
+            if Address >= Base and then Address - Base <= Span - AML.Word (Size) then
+                return True;
             end if;
         end loop;
 
-        if Bus_Count = Most_Buses then
-            return 0;
-        end if;
+        return False;
+    end In_MCFG;
+
+    --  A bus's mapped ECAM slice (0: no MCFG allocation for it, or no
+    --  granted PCI_Config window covers it). Unpopulated buses (Virtual = 0)
+    --  are not cached in Bus_Rows so probing many empty buses cannot evict
+    --  or block populated buses.
+    procedure Find_Bus_Window
+        (Segment     : Segment_Number;
+         Bus         : Bus_Number;
+         Virtual     : out AML.Word;
+         Unpopulated : out Boolean)
+    is
+        use type FM.Bus_Number;
+        Physical : AML.Word := 0;
+        Covered  : Boolean := False;
+        Matched_Grant : Boolean := False;
+    begin
+        Virtual := 0;
+        Unpopulated := False;
+
+        for I in 1 .. Bus_Count loop
+            if Bus_Rows (I).Segment = Segment and then Bus_Rows (I).Bus = Bus then
+                Virtual := Bus_Rows (I).Virtual;
+                return;
+            end if;
+        end loop;
 
         if not MCFG_Read then
             Read_MCFG;
@@ -528,27 +553,50 @@ is
               and then FM.Bus_Number (Bus) <= Allocations (K).Last_Bus
             then
                 Physical := AML.Word (Allocations (K).Base) + AML.Word (Bus) * Bus_Bytes;
+                Covered := True;
+                exit;
             end if;
         end loop;
 
-        if Physical /= 0 then
+        if Covered then
             for I in 1 .. Grant.Memory_Used loop
                 declare
-                    Item : W.Memory_Window renames Grant.Memory (I);
-                    First : constant AML.Word := Item.First_Page * Page_Bytes;
+                    Item  : W.Memory_Window renames Grant.Memory (I);
+                    First : AML.Word;
+                    Span  : AML.Word;
                 begin
                     if Item.Kind = CuBit.ACPI_Memory_Classes.PCI_Config
-                      and then Physical >= First
-                      and then Physical - First + Bus_Bytes <= Item.Pages * Page_Bytes
-                      and then CuBit.Handles.Devices.Map_Device
-                                   (Item.Memory, Physical, Next_Free, Pages_Per_Bus, Read_Only => True)
+                      and then Item.Pages > 0
                     then
-                        Virtual := Next_Free;
-                        Next_Free := Next_Free + Bus_Bytes;
-                        exit;
+                        First := Item.First_Page * Page_Bytes;
+                        Span := Item.Pages * Page_Bytes;
+
+                        if Physical >= First
+                          and then Physical - First <= Span
+                          and then Span - (Physical - First) >= Bus_Bytes
+                        then
+                            Matched_Grant := True;
+
+                            if Bus_Count < Most_Buses
+                              and then CuBit.Handles.Devices.Map_Device
+                                           (Item.Memory, Physical, Next_Free, Pages_Per_Bus, Read_Only => True)
+                            then
+                                Virtual := Next_Free;
+                                Next_Free := Next_Free + Bus_Bytes;
+                                Bus_Count := Bus_Count + 1;
+                                Bus_Rows (Bus_Count) := (Segment => Segment, Bus => Bus, Virtual => Virtual);
+                            end if;
+
+                            exit;
+                        end if;
                     end if;
                 end;
             end loop;
+
+            if not Matched_Grant then
+                Unpopulated := True;
+                return;
+            end if;
         end if;
 
         if Virtual = 0 then
@@ -556,14 +604,10 @@ is
                 ("acpi: PCI configuration of segment" & Segment'Image & " bus" & Bus'Image
                  & " is not in the launch grant; its reads are refused");
         end if;
-
-        Bus_Count := Bus_Count + 1;
-        Bus_Rows (Bus_Count) := (Segment => Segment, Bus => Bus, Virtual => Virtual);
-        return Virtual;
-    end Bus_Window;
+    end Find_Bus_Window;
 
     --  A function's configuration space: its bus's slice of the launch
-    --  grant (Bus_Window), 4 KiB a function (PCI Express ECAM).
+    --  grant (Find_Bus_Window), 4 KiB a function (PCI Express ECAM).
     procedure Read_Config
         (Segment : Segment_Number;
          Bus     : Bus_Number;
@@ -576,14 +620,26 @@ is
     is
         Function_Bytes : constant := 4_096;
         Functions      : constant := 8;
-        Window         : constant AML.Word := Bus_Window (Segment, Bus);
+        Size           : constant Positive := Octets_Of (Width);
+        Window         : AML.Word;
+        Unpopulated    : Boolean;
     begin
         Datum := 0;
-        Done := Window /= 0;
+        Done := False;
 
-        if Done then
+        if Offset > Config_Bytes - Size then
+            return;
+        end if;
+
+        Find_Bus_Window (Segment, Bus, Window, Unpopulated);
+
+        if Window /= 0 then
             ACPI_Server_Memory.Read
-                (Window + AML.Word ((Device * Functions + Func) * Function_Bytes + Offset), Octets_Of (Width), Datum);
+                (Window + AML.Word ((Device * Functions + Func) * Function_Bytes + Offset), Size, Datum);
+            Done := True;
+        elsif Unpopulated then
+            Datum := All_Ones (Size);
+            Done := True;
         end if;
     end Read_Config;
 
@@ -660,7 +716,6 @@ is
          Outcome  : out ACPI_CMOS_Transactions.Completion)
     is
         use type ACPI_CMOS_Profiles.Port_Pair;
-        use type Interfaces.Unsigned_64;
         Standard_Index : constant := 16#70#;
         Extended_Index : constant := 16#72#;
         Index : constant Interfaces.Unsigned_16 :=

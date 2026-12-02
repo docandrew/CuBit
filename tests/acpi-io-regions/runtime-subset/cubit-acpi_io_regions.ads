@@ -1,1 +1,1 @@
-../../../userspace/runtime/gnat/cubit-acpi_io_regions.ads
+../../../userspace/lib/acpi/cubit-acpi_io_regions.ads

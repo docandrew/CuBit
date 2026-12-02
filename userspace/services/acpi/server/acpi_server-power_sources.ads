@@ -24,6 +24,7 @@ pragma Ada_2022;
 
 with ACPI_Cached_Battery_Values;
 with ACPI_Cached_Power_Values;
+with ACPI_Source_Paths;
 with ACPI_Server.Devices;
 with ACPI_Server.Executions;
 with ACPI_Server_Platform;
@@ -67,6 +68,14 @@ is
         with Global => (Input => Source_State);
 
     function Generation return ACPI_Cached_Power_Values.Generation
+        with Global => (Input => Source_State);
+
+    --  Canonical namespace paths (e.g. "\_SB_.PCI0.LPCB.EC0_.BAT0") captured
+    --  when the published views were stamped (observer page 23).
+    function AC_Path return ACPI_Source_Paths.Path
+        with Global => (Input => Source_State);
+
+    function Battery_Path (Index : ACPI_Cached_Battery_Values.Slot) return ACPI_Source_Paths.Path
         with Global => (Input => Source_State);
 
 end ACPI_Server.Power_Sources;

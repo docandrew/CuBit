@@ -1,7 +1,7 @@
 --  Host-build only the pure wire-ABI units (and CuBit.Failures), not the
 --  CuBit GNAT runtime.
 project CCL_Manifest_ABI is
-   for Source_Dirs use ("../runtime/gnat", "../../shared/publications", "../../shared/time");
+   for Source_Dirs use ("../runtime/gnat", "../lib/acpi", "../../shared/publications", "../../shared/time");
    for Source_Files use
      ("cubit.ads", "cubit-render_authority.ads", "cubit-firmware_snapshot_authority.ads",
       "cubit-acpi_hardware_authority.ads",

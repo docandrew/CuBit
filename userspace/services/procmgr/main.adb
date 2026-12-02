@@ -117,6 +117,7 @@ with CuBit.ACPI_Fixed_Windows;
 with CuBit.ACPI_IO_Regions;
 with CuBit.ACPI_Window_Exchange;
 with CuBit.Firmware_Data_Exchange;
+with Platform_Pool_ABI;
 with ACPI_Protocol;
 with ACPI_PCI_Window_Exchange;
 with ACPI_PCI_Window_Approval;
@@ -1280,6 +1281,7 @@ procedure main is
    ---------------------------------------------------------------------------
    ACPI_Windows_Read : Boolean := False;
    ACPI_Fixed : CuBit.ACPI_Fixed_Windows.Window_List;
+   ACPI_Fixed_Blocks : CuBit.ACPI_Fixed_Windows.Window_List;
    --  The most of a table read: past the FADT's last 64-bit block (ACPI 6.5's
    --  FADT is 276 bytes) and the ECDT's EC registers.
    ACPI_Table_Read_Bytes : constant := 512;
@@ -1399,6 +1401,7 @@ procedure main is
                Read_Table (Tables, Catalog.Table_Count, AF.ECDT_Signature, ECDT, ECDT_Length);
             end if;
             AF.Compute (FADT (1 .. FADT_Length), ECDT (1 .. ECDT_Length), ACPI_Fixed);
+            ACPI_Fixed_Blocks := ACPI_Fixed;
             if Status = FS.Ok and then Catalog.Ready then
                Add_AML_Regions (Tables, Catalog.Table_Count);
             end if;
@@ -3829,8 +3832,12 @@ procedure main is
       --  Then the SCI line (Mint_ACPI_SCI), appended as SCI_Label
       --  (ACPI_Binding): Granted with this handle, or Absent (refused, and
       --  logged why) when ACPI_SCI_Asked.
-      ACPI_SCI_Word  : Unsigned_64 := ST.No_Handle;
-      ACPI_SCI_Asked : Boolean := False;
+      ACPI_SCI_Word   : Unsigned_64 := ST.No_Handle;
+      ACPI_SCI_Asked  : Boolean := False;
+      --  Then the platform-register pool (Mint_ACPI_Pool), appended as
+      --  Pool_Label (ACPI_Binding) when approveFirmwareData is granted.
+      ACPI_Pool_Word  : Unsigned_64 := ST.No_Handle;
+      ACPI_Pool_Asked : Boolean := False;
       ACPI_Binding : ST.Name;
       use type CuBit.Render_Startup.Requirement, CuBit.Render_Startup.Attempt;
       use type CCL.Configurations.Startup_Role;
@@ -4812,38 +4819,80 @@ procedure main is
                Outcome := SB.Granted;
                for W of Windows.Windows (1 .. Windows.Count) loop
                   declare
-                     Request : Message := NULL_MESSAGE;
-                     Received : HIPC.Carried;
-                     Tag : MessageTag;
-                     Placed : SB.Mint_Outcome := SB.Not_Available;
-                     Word : Unsigned_64 := ST.No_Handle;
+                     procedure Ask_IO_Window
+                       (First : Unsigned_16; Count : Unsigned_32; Placed : out SB.Mint_Outcome)
+                     is
+                        Request : Message := NULL_MESSAGE;
+                        Received : HIPC.Carried;
+                        Tag : MessageTag;
+                        Word : Unsigned_64 := ST.No_Handle;
+                     begin
+                        Placed := SB.Not_Available;
+                        if ACPI_Window_Total >= AHA.Maximum_IO_Windows then
+                           Placed := SB.Limit_Reached;
+                           return;
+                        end if;
+                        Request.tag := (label => AX.Window_Request, length => AX.Request_Words,
+                                        protocol => 0, ipc => <>, reserved => 0);
+                        Request.words (AX.First_Word) := Unsigned_64 (First);
+                        Request.words (AX.Count_Word) := Unsigned_64 (Count);
+                        Tag := HIPC.Call_Accepting
+                          (PH.Device_Manager, Request, CuBit.Messages.Wait_Forever, Received);
+                        if Tag.label = AX.Reply_OK then
+                           declare
+                              Taken : constant HIPC.Accepted_IO_Ports := HIPC.Accept_IO_Ports (Received);
+                              Ignore : HIPC.Close_Result;
+                           begin
+                              if Taken.OK then
+                                 Install (Copy (Taken.Value, H.Read_Write), Word, Placed);
+                                 Ignore := HIPC.Close (Taken.Value);
+                              else
+                                 Ignore := HIPC.Close (Received);
+                              end if;
+                           end;
+                        else
+                           declare
+                              Ignore : constant HIPC.Close_Result := HIPC.Close (Received);
+                              pragma Unreferenced (Ignore);
+                           begin
+                              null;
+                           end;
+                        end if;
+                        if Placed = SB.Granted then
+                           ACPI_Window_Total := ACPI_Window_Total + 1;
+                           ACPI_Window_Words (ACPI_Window_Total) := Word;
+                        end if;
+                     end Ask_IO_Window;
+
+                     Placed : SB.Mint_Outcome;
                   begin
-                     Request.tag := (label => AX.Window_Request, length => AX.Request_Words,
-                                     protocol => 0, ipc => <>, reserved => 0);
-                     Request.words (AX.First_Word) := Unsigned_64 (W.First);
-                     Request.words (AX.Count_Word) := Unsigned_64 (W.Count);
-                     Tag := HIPC.Call_Accepting
-                       (PH.Device_Manager, Request, CuBit.Messages.Wait_Forever, Received);
-                     if Tag.label = AX.Reply_OK then
-                        declare
-                           Taken : constant HIPC.Accepted_IO_Ports := HIPC.Accept_IO_Ports (Received);
-                           Ignore : HIPC.Close_Result;
-                        begin
-                           if Taken.OK then
-                              Install (Copy (Taken.Value, H.Read_Write), Word, Placed);
-                              Ignore := HIPC.Close (Taken.Value);
-                           end if;
-                        end;
-                     end if;
+                     Ask_IO_Window (W.First, W.Count, Placed);
                      if Placed = SB.Granted then
-                        ACPI_Window_Total := ACPI_Window_Total + 1;
-                        ACPI_Window_Words (ACPI_Window_Total) := Word;
+                        null;
                      elsif Placed in SB.Limit_Reached | SB.Out_Of_Memory then
                         Outcome := Placed;   --  the child's table: the launch fails
                      else
                         Warnings.Warn ("procmgr: ACPI window" & Unsigned_16'Image (W.First) & " +" &
                                        Unsigned_32'Image (W.Count) & " left out for " & name &
                                        ": devmgr refused it (its ports are held)");
+                        --  If AML scanning widened a FADT/ECDT fixed block into a range held by
+                        --  another driver (e.g., DSDT 0x60..0x64 swallowing ECDT EC port 0x62
+                        --  while ps2.drv holds 0x60/0x64), still grant the original fixed block.
+                        for F of ACPI_Fixed_Blocks.Windows (1 .. ACPI_Fixed_Blocks.Count) loop
+                           if F.First >= W.First
+                             and then AF.Last_Plus_One (F) <= AF.Last_Plus_One (W)
+                             and then F.Count < W.Count
+                           then
+                              Ask_IO_Window (F.First, F.Count, Placed);
+                              if Placed in SB.Limit_Reached | SB.Out_Of_Memory then
+                                 Outcome := Placed;
+                                 exit;
+                              elsif Placed /= SB.Granted then
+                                 Warnings.Warn ("procmgr: ACPI fixed block" & Unsigned_16'Image (F.First) &
+                                                " +" & Unsigned_32'Image (F.Count) & " also refused for " & name);
+                              end if;
+                           end if;
+                        end loop;
                      end if;
                   end;
                   exit when Outcome /= SB.Granted;
@@ -4872,7 +4921,15 @@ procedure main is
                         Request.words (AX.Window_Word) := Unsigned_64 (K);
                         Tag := HIPC.Call_Accepting
                           (PH.Device_Manager, Request, CuBit.Messages.Wait_Forever, Received);
-                        exit when Tag.label /= AX.Reply_OK;
+                        if Tag.label /= AX.Reply_OK then
+                           declare
+                              Ignore : constant HIPC.Close_Result := HIPC.Close (Received);
+                              pragma Unreferenced (Ignore);
+                           begin
+                              null;
+                           end;
+                           exit;
+                        end if;
                         declare
                            Taken : constant HIPC.Accepted_Device_Memory :=
                              HIPC.Accept_Device_Memory (Received);
@@ -4900,6 +4957,8 @@ procedure main is
                            end if;
                            if Taken.OK then
                               Ignore := HIPC.Close (Taken.Value);
+                           else
+                              Ignore := HIPC.Close (Received);
                            end if;
                            if Placed = SB.Granted and then Skipped_PCI then
                               Skipped_PCI := False;
@@ -4966,9 +5025,69 @@ procedure main is
                   end case;
                end if;
                --  The SCI comes with an admitted grant; its refusal leaves
-               --  the windows as they are.
+               --  the windows as they are. When acpi-firmware-data is also
+               --  approved, install the platform-register pool directly in the
+               --  launch grant so acpi.svc never calls devmgr mid-AML.
                if Outcome = SB.Granted then
                   Mint_ACPI_SCI;
+                  if approveFirmwareData then
+                     declare
+                        Request     : Message := NULL_MESSAGE;
+                        Received    : HIPC.Carried;
+                        Tag         : MessageTag;
+                        Placed      : SB.Mint_Outcome := SB.Not_Available;
+                        Data_Count  : constant Natural := (if ACPI_Data_Word /= ST.No_Handle then 1 else 0);
+                        SCI_Count   : constant Natural := (if ACPI_SCI_Asked then 1 else 0);
+                        Ignore      : HIPC.Close_Result;
+                     begin
+                        if View.Declared.Count + SB.Self_Entries + ACPI_Window_Total + ACPI_Memory_Total
+                             + Data_Count + SCI_Count + 1 > ST.Maximum_Entries
+                        then
+                           Warnings.Warn ("procmgr: ACPI platform-register pool refused for " & name &
+                                          ": STARTUP_TABLE_FULL");
+                        else
+                           ACPI_Pool_Asked := True;
+                           Request.tag := (label => AX.Pool_Request, length => AX.Pool_Request_Words,
+                                           protocol => 0, ipc => <>, reserved => 0);
+                           Tag := HIPC.Call_Accepting
+                             (PH.Device_Manager, Request, Deadline_After (AX.SCI_Request_Deadline_Ms), Received);
+                           if Tag.label = AX.Reply_OK then
+                              declare
+                                 use type H.ABI.Kind;
+                                 Taken : constant HIPC.Accepted_Device_Memory :=
+                                   HIPC.Accept_Device_Memory (Received);
+                                 What  : constant HIPC.Description :=
+                                   (if Taken.OK then HIPC.Describe (Taken.Value)
+                                    else (Current => False, Why => H.ABI.Invalid_Handle));
+                              begin
+                                 if Taken.OK and then What.Current
+                                   and then What.Kind = H.ABI.Device_Memory
+                                   and then What.Authority_Tag = Platform_Pool_ABI.Platform_Pool_Tag
+                                   and then What.Held.Read and then What.Held.Write
+                                 then
+                                    Install (Copy (Taken.Value, H.Read_Write), ACPI_Pool_Word, Placed);
+                                    if Placed = SB.Granted then
+                                       debugPrint ("procmgr: ACPI platform-register pool installed for " & name &
+                                                   " (members=" &
+                                                   Unsigned_64'Image (Request.words (AX.Pool_Members_Word)) & ")" & LF);
+                                    else
+                                       ACPI_Pool_Word := ST.No_Handle;
+                                       Warnings.Warn ("procmgr: ACPI platform-register pool install failed for " &
+                                                      name & ": " & SB.Mint_Outcome'Image (Placed));
+                                    end if;
+                                 end if;
+                                 if Taken.OK then
+                                    Ignore := HIPC.Close (Taken.Value);
+                                 else
+                                    Ignore := HIPC.Close (Received);
+                                 end if;
+                              end;
+                           else
+                              Ignore := HIPC.Close (Received);
+                           end if;
+                        end if;
+                     end;
+                  end if;
                end if;
             end if;
          end if;
@@ -6036,6 +6155,30 @@ procedure main is
                   then (Label => Label, Kind => ST.Interrupt, Requirement => ST.Optional,
                         State => ST.Granted, Handle => ACPI_SCI_Word)
                   else (Label => Label, Kind => ST.Interrupt, Requirement => ST.Optional,
+                        State => ST.Absent, Handle => ST.No_Handle));
+            end;
+         end if;
+         --  The platform-register pool: Granted, or Absent when refused/unavailable.
+         if ACPI_Pool_Asked then
+            declare
+               Label : constant ST.Name := ST.To_Name
+                 (AHA.Pool_Label (String (ACPI_Binding.Text (1 .. ACPI_Binding.Length))));
+            begin
+               if Built.Count = ST.Maximum_Entries or else ST.Find (Built, Label) /= 0
+                 or else not ST.Valid_Name (Label)
+               then
+                  Warnings.Warn ("procmgr: launch of " & name &
+                                 " refused: its ACPI pool name does not fit its startup table");
+                  Failure := LA.Startup_Table_Invalid;
+                  Discard_Authorized_Child;
+                  return No_Process;
+               end if;
+               Built.Count := Built.Count + 1;
+               Built.Entries (Built.Count) :=
+                 (if ACPI_Pool_Word /= ST.No_Handle
+                  then (Label => Label, Kind => ST.Device_Memory, Requirement => ST.Optional,
+                        State => ST.Granted, Handle => ACPI_Pool_Word)
+                  else (Label => Label, Kind => ST.Device_Memory, Requirement => ST.Optional,
                         State => ST.Absent, Handle => ST.No_Handle));
             end;
          end if;

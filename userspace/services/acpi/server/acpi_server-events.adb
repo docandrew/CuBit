@@ -12,9 +12,9 @@ with ACPI_Server.Walks;
 
 package body ACPI_Server.Events
     with SPARK_Mode,
-         Refined_State => (Event_State => (Gpes, Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Arming, Prw_At,
-                                           Prw_Waiting, Running, Running_Gpe, Ring, Ring_Head, Ring_Count,
-                                           Lost_Count, Rebuild, EC_Node, Has_EC_Gpe, EC_Gpe, EC_Wanted,
+         Refined_State => (Event_State => (Gpes, Fired_In_SCI, Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock,
+                                           Arming, Prw_At, Prw_Waiting, Running, Running_Gpe, Ring, Ring_Head,
+                                           Ring_Count, Lost_Count, Rebuild, EC_Node, Has_EC_Gpe, EC_Gpe, EC_Wanted,
                                            EC_Running, EC_Held))
 is
 
@@ -57,8 +57,10 @@ is
     end record;
 
     type Gpe_Table is array (Gpe_Number) of Gpe_State;
+    type Gpe_Mask is array (Gpe_Number) of Boolean with Pack;
 
-    Gpes       : Gpe_Table := [others => (others => <>)];
+    Gpes         : Gpe_Table := [others => (others => <>)];
+    Fired_In_SCI : Gpe_Mask := [others => False];
     Gpe1_First : Gpe_Number := 0;
 
     Fixed_Power : Boolean := False;
@@ -517,6 +519,7 @@ is
 
     procedure Handle_SCI
         with Refined_Global => (In_Out => (Platform.Hardware, Gpes, Ring, Ring_Count, Lost_Count, EC_Wanted),
+                                Output => Fired_In_SCI,
                                 Input  => (Gpe1_First, Fixed_Power, Fixed_Sleep, Fixed_Lock, Ring_Head, Has_EC_Gpe,
                                            EC_Gpe))
     is
@@ -529,6 +532,8 @@ is
         Half     : Natural;
         First_Of : Natural;
     begin
+        Fired_In_SCI := [others => False];
+
         --  Fixed events.
         Read_PM1 (PM1_Status, Fixed_Status);
 
@@ -563,6 +568,7 @@ is
                         Number := First_Of + Offset * Bits_Per_Byte + Bit;
 
                         if (Fired and AML.Byte (2 ** Bit)) /= 0 and then Number < Max_Gpes then
+                            Fired_In_SCI (Number) := True;
                             Set_Enable (Number, False);
 
                             if Has_EC_Gpe and then Number = EC_Gpe then
@@ -639,12 +645,21 @@ is
 
             when AML.Refused =>
                 EC_Wanted := False;
-                Set_Enable (EC_Gpe, Has_EC_Gpe);
+
+                if Has_EC_Gpe then
+                    Clear_Status (EC_Gpe);
+                    Set_Enable (EC_Gpe, True);
+                end if;
 
             when AML.Done =>
                 if Query = 0 then
                     EC_Wanted := False;   --  none left
-                    Set_Enable (EC_Gpe, Has_EC_Gpe);
+
+                    if Has_EC_Gpe then
+                        Clear_Status (EC_Gpe);
+                        Set_Enable (EC_Gpe, True);
+                    end if;
+
                     return;
                 end if;
 
@@ -778,5 +793,8 @@ is
 
     function Wakes (Number : Gpe_Number) return Boolean is (Gpes (Number).Wake)
         with Refined_Global => (Input => Gpes);
+
+    function Last_SCI_Gpe_Fired (Number : Gpe_Number) return Boolean is (Fired_In_SCI (Number))
+        with Refined_Global => (Input => Fired_In_SCI);
 
 end ACPI_Server.Events;

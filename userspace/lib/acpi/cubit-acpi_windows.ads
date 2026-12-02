@@ -95,12 +95,23 @@ package CuBit.ACPI_Windows with SPARK_Mode is
       Vector  : Interrupt_Line_ABI.Line_Vector := Interrupt_Line_ABI.Line_Vector'First;
    end record;
 
+   --  The platform-register pool (ACPI-POOL-001): chipset/firmware MMIO
+   --  devmgr declared, granted at launch when the startup plan approves
+   --  (acpi-firmware-data approve-declared). Read-write without Grant, tagged
+   --  Platform_Pool_ABI.Platform_Pool_Tag. Absent leaves the windows as they
+   --  are.
+   type Platform_Pool is record
+      Present : Boolean := False;
+      Memory  : CuBit.Handles.Device_Memory := CuBit.Handles.No_Device_Memory;
+   end record;
+
    type Grant is record
       IO_Used     : IO_Window_Count := 0;
       IO          : IO_Windows;
       Memory_Used : Memory_Window_Count := 0;
       Memory      : Memory_Windows;
       SCI         : SCI_Line;
+      Pool        : Platform_Pool;
    end record;
    --  Windows are sorted by first port / first page and never overlap;
    --  an empty Grant (both counts 0) means nothing was admitted, and then

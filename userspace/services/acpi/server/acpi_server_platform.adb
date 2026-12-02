@@ -32,7 +32,7 @@ package body ACPI_Server_Platform
     with SPARK_Mode,
          Refined_State =>
              (Hardware => (Routes, Next_Victim, EC_Request, Controller, Lock, Query_Holds, EC_Locked, Fixed,
-                           Blocks, CMOS, Refusals, Devices.State, EC_Ports.Pair))
+                           Blocks, CMOS, Refusals, Devices.State, EC_Ports.Pair, Windows_OSI))
 is
 
     use type AML.Word;
@@ -135,6 +135,7 @@ is
     --  ready to serve): the first are logged, so what AML wanted shows.
     --  SystemMemory and SystemIO refusals are the devices layer's to log.
     Logged_Refusals : constant := 16;
+    Windows_OSI : Boolean := False;
 
     subtype Refusal_Count is Natural range 0 .. Logged_Refusals;
 
@@ -881,6 +882,51 @@ is
     begin
         Devices.Log ("ACPI: AML Fatal (reported, not acted on)");
     end Report_Fatal;
+
+    procedure Set_Known_Windows (Enabled : Boolean)
+        with Refined_Global => (Output => Windows_OSI)
+    is
+    begin
+        Windows_OSI := Enabled;
+    end Set_Known_Windows;
+
+    function Supports_Interface (Name : String) return Boolean
+        with Refined_Global => (Input => Windows_OSI)
+    is
+    begin
+        if not Windows_OSI then
+            return False;
+        end if;
+
+        return Name = "Windows 2000"
+            or else Name = "Windows 2001"
+            or else Name = "Windows 2001 SP1"
+            or else Name = "Windows 2001.1"
+            or else Name = "Windows 2001 SP2"
+            or else Name = "Windows 2001.1 SP1"
+            or else Name = "Windows 2006"
+            or else Name = "Windows 2006 SP1"
+            or else Name = "Windows 2006.1"
+            or else Name = "Windows 2006 SP2"
+            or else Name = "Windows 2009"
+            or else Name = "Windows 2012"
+            or else Name = "Windows 2013"
+            or else Name = "Windows 2015"
+            or else Name = "Windows 2016"
+            or else Name = "Windows 2017"
+            or else Name = "Windows 2017.2"
+            or else Name = "Windows 2018"
+            or else Name = "Windows 2018.2"
+            or else Name = "Windows 2019"
+            or else Name = "Windows 2020"
+            or else Name = "Windows 2021"
+            or else Name = "Windows 2022"
+            or else Name = "Module Device"
+            or else Name = "3.0 Thermal Model"
+            or else Name = "3.0 _SCP Extensions"
+            or else Name = "Processor Device"
+            or else Name = "Processor Aggregator Device";
+    end Supports_Interface;
 
     ---------------------------------------------------------------------------
     --  The service's side.

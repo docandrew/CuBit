@@ -264,11 +264,11 @@ power_got=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=
              | grep -E '^(power|lid|ac |batter)')
 power_expected='power generation 1
 lid AVAILABLE OPEN
-ac AVAILABLE ONLINE
+ac AVAILABLE ONLINE path \_SB_.ADP1
 batteries AVAILABLE 3
-battery 1 SAMPLED NO_FAILURE EXTENDED_REPORTED ENERGY_AND_POWER design 50000 full 48000 DISCHARGING remaining 36500 rate 10000
-battery 2 KNOWN_ABSENT ABSENT NONE_REPORTED UNSPECIFIED_UNIT design 0 full 0 NEITHER remaining 0 rate 0
-battery 3 SAMPLED NO_FAILURE LEGACY_REPORTED CHARGE_AND_CURRENT design 4000 full 3900 CHARGING remaining 3000 rate 500'
+battery 1 SAMPLED NO_FAILURE EXTENDED_REPORTED ENERGY_AND_POWER design 50000 full 48000 DISCHARGING remaining 36500 rate 10000 path \_SB_.BAT0
+battery 2 KNOWN_ABSENT ABSENT NONE_REPORTED UNSPECIFIED_UNIT design 0 full 0 NEITHER remaining 0 rate 0 path \_SB_.BAT1
+battery 3 SAMPLED NO_FAILURE LEGACY_REPORTED CHARGE_AND_CURRENT design 4000 full 3900 CHARGING remaining 3000 rate 500 path \_SB_.BAT2'
 if [ "$power_got" = "$power_expected" ]; then
     echo "PASS power: lid, AC, batteries (_BIX, absent, _BIF), one pass"
 else
@@ -340,7 +340,7 @@ fi
 # acpiexec replaces the default PCI_Config handler with its own, so ACPICA
 # runs no _REG for it there, where under an OS's default handlers it runs
 # right after \_SB._INI (AcpiEvInitializeOpRegions), as ours does.
-oracle=$(cd "$out" && timeout 60 "$acpiexec" -b quit init_order.aml 2>&1 \
+oracle=$(cd "$out" && timeout 60 "$acpiexec" -b quit init_order.aml < /dev/null 2>&1 \
          | sed -n '/^Initializing Device/,/Executed .* _INI methods/p' \
          | sed -n -E 's/^ACPI Debug:  "(.*)"$/\1/p')
 ours=$(systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \

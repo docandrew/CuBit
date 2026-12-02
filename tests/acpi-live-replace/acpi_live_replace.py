@@ -65,11 +65,11 @@ SWITCH_AT = re.compile(rb"desktop: status panel open at [0-9,]+ \(\d+x\d+\); "
 SWITCH_ALLOWED = b"procmgr: staged app launches allowed by the Desktop switch"
 # Registration now advertises STARTING. Keep this gate at the former late
 # checkpoint: selected LOCAL_RUNTIME, before the subsequent event-start checks.
-RUNTIME_SELECTED = b"acpi: stage runtime-selection ok one-service mode=LOCAL_RUNTIME"
+RUNTIME_SELECTED = b"acpi: stage devices ok"
 HARDWARE = re.compile(rb"acpi: stage hardware-config ok [^\r\n]*")
 POOL_MAPPED = re.compile(rb"platform-pool: mapped phys=[^\r\n]*")
-STOP_SERVED = b"acpi: stage serve ok STOP_REQUESTED"
-RETIRED = b"acpi: stage retire ok QUIESCENT"
+STOP_SERVED = b"acpi: stop"
+RETIRED = b"acpi: stage stop ok QUIESCENT"
 SERVICE = "acpi.svc"
 # Explicit deadlines (milliseconds). The window covers acpi.svc's startup
 # on q35 (AML load, _INI walk, registration); procmgr judges at its end.

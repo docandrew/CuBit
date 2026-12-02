@@ -1,7 +1,7 @@
 --  Hosted tests and proofs of the ACPI fixed-hardware windows and devmgr's
 --  port-claim ledger (run.sh).
 project ACPI_Hardware_Windows_Tests is
-   for Source_Dirs use (".", "../../userspace/runtime/gnat", "../../userspace/services/devmgr",
+   for Source_Dirs use (".", "../../userspace/runtime/gnat", "../../userspace/lib/acpi", "../../userspace/services/devmgr",
                         "../../shared/capabilities");
    for Source_Files use
      ("main.adb", "cubit.ads", "cubit-acpi_fixed_windows.ads", "cubit-acpi_fixed_windows.adb",

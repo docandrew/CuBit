@@ -24,4 +24,5 @@ package Proof_Machine is new Proof_Core.Machine
      Read_Region   => Proof_Sizes.Read_Region,
      Write_Region  => Proof_Sizes.Write_Region,
      Debug_Output  => Proof_Sizes.Debug_Output,
-     Report_Fatal  => Proof_Sizes.Report_Fatal);
+     Report_Fatal       => Proof_Sizes.Report_Fatal,
+     Supports_Interface => Proof_Sizes.Supports_Interface);

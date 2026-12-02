@@ -242,6 +242,12 @@ procedure Run_AML is
         Ada.Text_IO.Put_Line ("ACPI Fatal: type" & Kind'Image & " code" & Code'Image & " argument" & Argument'Image);
     end Report_Fatal;
 
+    function Supports_Interface (Name : String) return Boolean is
+        pragma Unreferenced (Name);
+    begin
+        return False;
+    end Supports_Interface;
+
     function Image (Value : Natural) return String is
         (Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Left));
 
@@ -346,7 +352,8 @@ begin
                  Read_Region   => Read_Region,
                  Write_Region  => Write_Region,
                  Debug_Output  => Debug_Output,
-                 Report_Fatal  => Report_Fatal);
+                 Report_Fatal       => Report_Fatal,
+                 Supports_Interface => Supports_Interface);
 
             use type AML.Exceptions.Exception_Kind;
             use type AML.Value_Kind;

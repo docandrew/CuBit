@@ -80,6 +80,14 @@ is
     procedure Report_Fatal (Kind : AML.Byte; Code : AML.Word; Argument : AML.Word)
         with Global => (In_Out => Hardware);
 
+    --  \_OSI (ACPI 6.5, 5.7.2): Known_Windows enables the standard Windows
+    --  interface strings; Neutral answers False to every query.
+    procedure Set_Known_Windows (Enabled : Boolean)
+        with Global => (In_Out => Hardware);
+
+    function Supports_Interface (Name : String) return Boolean
+        with Global => (Input => Hardware);
+
     --  A line for the service's log (not AML's Debug).
     procedure Log (Text : String)
         with Global => (In_Out => Hardware);

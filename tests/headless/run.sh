@@ -9886,7 +9886,7 @@ acpi-hardware-check: window 1 read-write without grant PASS
 acpi-hardware-check: window 1 refuses the next port PASS
 acpi-hardware-check: FADT read PASS
 acpi-hardware-check: q35 has no ECDT PASS
-acpi-hardware-check: windows are exactly the FADT fixed blocks PASS
+acpi-hardware-check: windows are exactly the FADT fixed blocks and AML I/O regions PASS
 acpi-hardware-check: memory window 1 handle covers exactly its pages PASS
 acpi-hardware-check: memory window 1 is firmware memory PASS
 acpi-hardware-check: memory window 1 kind and cache mode from its kernel tag PASS

@@ -91,6 +91,16 @@ package CuBit.ACPI_Window_Exchange with Pure, SPARK_Mode is
       Line_Held_By_Driver,  --  devmgr routed that line to a driver
       Not_Transferred);     --  the reply could not carry the capability
 
+   --  Platform-register pool (ACPI-POOL-001): procmgr asks devmgr at launch
+   --  for a copy of the declared pool root (read-write with Grant; procmgr
+   --  installs a read-write copy without Grant into the approved ACPI program).
+   --  REPLY_OK carries the pool capability and words (Pool_Members_Word) = the
+   --  declared member count; Reply_Error carries nothing when no pool exists.
+   Pool_Request       : constant Unsigned_32 := 16#024F#;
+   Pool_Request_Words : constant := 0;
+   Pool_Reply_Words   : constant := 1;
+   Pool_Members_Word  : constant := 0;
+
    Reply_OK    : constant Unsigned_32 := 16#F000#;
    Reply_Error : constant Unsigned_32 := 16#F001#;
 

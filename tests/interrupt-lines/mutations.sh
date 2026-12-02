@@ -25,8 +25,9 @@ mutate() {
     cp "$root"/shared/interrupts/interrupt_line_abi.ad? "$WORK/shared/"
     cp "$root"/kernel/src/interrupt_line_policy.ad? "$WORK/kernel/"
     cp "$root"/userspace/runtime/gnat/cubit.ads \
-       "$root"/userspace/runtime/gnat/cubit-acpi_fixed_windows.ad? \
-       "$root"/userspace/runtime/gnat/cubit-acpi_sci_route.ad? "$WORK/runtime/"
+       "$root"/userspace/lib/acpi/cubit-acpi_io_regions.ad? \
+       "$root"/userspace/lib/acpi/cubit-acpi_fixed_windows.ad? \
+       "$root"/userspace/lib/acpi/cubit-acpi_sci_route.ad? "$WORK/runtime/"
     if ! python3 - "$WORK/$file" "$from" "$to" <<'PY'
 import sys
 path, old, new = sys.argv[1:4]
@@ -41,7 +42,7 @@ PY
         return
     fi
     local vars=(-XLINES_SHARED_SRC="$WORK/shared" -XLINES_KERNEL_SRC="$WORK/kernel"
-                -XLINES_RUNTIME_SRC="$WORK/runtime" -XLINES_OBJ="$WORK/obj"
+                -XLINES_RUNTIME_SRC="$WORK/runtime" -XLINES_ACPI_SRC="$WORK/runtime" -XLINES_OBJ="$WORK/obj"
                 -XLINES_EXEC="$WORK/obj" -XLINES_ASSERTIONS=-gnatn)
     if ! alr exec -- gprbuild -p -q -P "$here/interrupt_lines.gpr" "${vars[@]}" \
          >"$WORK/build.log" 2>&1; then

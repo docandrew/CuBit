@@ -4,9 +4,9 @@
 project Prove_Server is
     for Source_Dirs use
         (".", "../../userspace/services/acpi/server", "../../userspace/services/acpi/aml",
-         "../../userspace/services/acpi/lib", "../../userspace/services/acpi/ec", "../../userspace/services/acpi/power", "../../userspace/services/acpi/resource-data", "../../userspace/services/acpi/resource-consumer",
+         "../../userspace/services/acpi/hardware", "../../userspace/services/acpi/ec", "../../userspace/services/acpi/power", "../../userspace/services/acpi/resource-data", "../../userspace/services/acpi/resource-consumer",
          "../../userspace/lib/acpi-windows", "runtime-subset",
-         "../../shared/firmware", "../../shared/platform");
+         "../../shared/firmware", "../../shared/platform", "../../shared/acpi");
     for Source_Files use
         ("acpi_server_platform.ads", "acpi_server_platform.adb", "acpi_server_platform-devices.ads", "acpi_server_platform-ec_ports.ads",
          "acpi_server_platform-ec_ports.adb", "acpi_server_platform-ec_engine.ads",
@@ -30,7 +30,8 @@ project Prove_Server is
          "acpi_resource_data.ads", "acpi_resource_data.adb", "acpi_resource_data-basic_descriptors.ads",
          "acpi_resource_data-basic_descriptors.adb", "acpi_resource_data-extended_interrupts.ads",
          "acpi_resource_data-extended_interrupts.adb", "acpi_observation_values.ads",
-         "acpi_cached_power_values.ads", "acpi_cached_battery_values.ads", "acpi_battery_status.ads",
+         "acpi_cached_power_values.ads", "acpi_cached_battery_values.ads",
+         "acpi_source_paths.ads", "acpi_source_paths.adb", "acpi_battery_status.ads",
          "acpi_battery_status.adb", "acpi_battery_information.ads", "acpi_battery_information.adb",
          "acpi_battery_legacy_information.ads", "acpi_battery_legacy_information.adb",
          "acpi_global_lock_policy.ads", "acpi_global_lock_policy.adb",

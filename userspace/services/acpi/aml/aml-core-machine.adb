@@ -2585,6 +2585,41 @@ package body AML.Core.Machine with SPARK_Mode is
         Scope        : Node_Id;
         Tag          : Names.Owner_Tag;
     begin
+        if Method /= No_Node and then Method = D.OSI_Node then
+            declare
+                Answer : Value := Integer_Value (0);
+                Arg    : constant Value := C.Pending (Top).Operands (1);
+                Max_OSI : constant := 64;
+                Buf    : String (1 .. Max_OSI) := [others => ' '];
+                Len    : Natural;
+            begin
+                if Arg.Kind = String_Kind and then Is_Bytes (Arg) then
+                    Len := Byte_Length (D, Arg);
+
+                    if Len <= Max_OSI then
+                        for I in 1 .. Len loop
+                            pragma Loop_Invariant (Data_Valid (D) and then Is_Bytes (Arg)
+                                                   and then Byte_Length (D, Arg) = Len);
+                            Buf (I) := Character'Val (Pool.Byte_At (D.Objects.Bytes.Data, Payload (D, Arg), I - 1));
+                        end loop;
+
+                        if Supports_Interface (Buf (1 .. Len)) then
+                            Answer := Integer_Value ((if D.Width = Bits_32 then 16#FFFF_FFFF# else Word'Last));
+                        end if;
+                    end if;
+                end if;
+
+                Pop_Pending (D, C.Pending, C.Started, C.Pending_Top);
+                pragma Warnings
+                    (GNATprove, Off, "* is set by * but not used after the call",
+                     Reason => "clear-on-give-up: a cleared reference cannot be released twice");
+                Push_Result
+                    (D, C.Final, C.Pending, C.Started, C.Pending_Top, Pending_Base (C), C.Frame_Top = 0, Answer);
+                pragma Warnings (GNATprove, On, "* is set by * but not used after the call");
+                return;
+            end;
+        end if;
+
         if C.Frame_Top = Call_Depth then
             Result := AML_Method_Limit;
             return;
@@ -4415,6 +4450,23 @@ package body AML.Core.Machine with SPARK_Mode is
             end loop;
 
             Add ("_OS_", Item);
+        end if;
+
+        Pool.Create (D.Objects, Method_Kind, Object, Done);
+
+        if Done then
+            declare
+                Prev_Head : constant Node_Index := Head;
+            begin
+                D.Objects.Records (Object).A := 1 or Method_Scanned;
+                Add ("_OSI", (Kind => Method_Kind, Object => Object, others => <>));
+
+                if Head /= Prev_Head then
+                    D.OSI_Node := Head;
+                end if;
+            end;
+        else
+            Result := No_Memory;
         end if;
 
         --  The predefined objects' owner chain, newest first.

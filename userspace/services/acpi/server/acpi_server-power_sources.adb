@@ -19,7 +19,8 @@ package body ACPI_Server.Power_Sources
     with SPARK_Mode,
          Refined_State => (Source_State => (Lid_Node, AC_Node, Battery_Nodes, Battery_Total, Wanted, Step, Current,
                                             Waiting, Work_Power, Work_Batteries, Published_Power,
-                                            Published_Batteries, Published))
+                                            Published_Batteries, Published_AC_Path, Published_Battery_Paths,
+                                            Published))
 is
 
     use type AML.Value_Kind;
@@ -75,9 +76,82 @@ is
 
     Work_Power          : P.Snapshot;
     Work_Batteries      : B.View;
-    Published_Power     : P.Snapshot;
-    Published_Batteries : B.View;
-    Published           : P.Generation := 0;
+    type Path_List is array (B.Slot) of ACPI_Source_Paths.Path;
+
+    Published_Power         : P.Snapshot;
+    Published_Batteries     : B.View;
+    Published_AC_Path       : ACPI_Source_Paths.Path := ACPI_Source_Paths.Empty;
+    Published_Battery_Paths : Path_List := [others => ACPI_Source_Paths.Empty];
+    Published               : P.Generation := 0;
+
+    --  Canonical namespace path for Node ("\_SB_.PCI0.BAT0"), or Unknown/Too_Long.
+    function Canonical_Path (Start : Core.Node_Index) return ACPI_Source_Paths.Path
+        with Global => (Input => Executions.Data),
+             Pre    => Machine.Data_Valid (Executions.Data)
+    is
+        Bits_Per_Byte : constant := 8;
+        Byte_Range    : constant := 256;
+        subtype Seg_Index is Positive range 1 .. ACPI_Source_Paths.Maximum_Segments;
+        type Seg_Text is new String (1 .. 4);
+        type Seg_Array is array (Seg_Index) of Seg_Text;
+        Reverse_Path : Seg_Array := [others => "____"];
+        Count        : Natural := 0;
+        Node         : Core.Node_Index := Start;
+        Result       : ACPI_Source_Paths.Path := ACPI_Source_Paths.Empty;
+        Pos          : Natural;
+
+        function Name_Text (Name : AML.Name_Segment) return Seg_Text is
+            ([for I in 1 .. 4 =>
+                  Character'Val (Natural (AML.Shift_Right (Name, Bits_Per_Byte * (I - 1)) mod Byte_Range))]);
+    begin
+        if Start = Core.No_Node or else not Walks.Live (Start) then
+            return Result;
+        end if;
+
+        for Up in 1 .. ACPI_Source_Paths.Maximum_Segments + 1 loop
+            pragma Loop_Invariant (Count <= ACPI_Source_Paths.Maximum_Segments);
+            exit when Node = Core.No_Node or else Node = Walks.Names.Root or else not Walks.Live (Node);
+
+            if Count = ACPI_Source_Paths.Maximum_Segments then
+                return (State => ACPI_Source_Paths.Too_Long, Length => 0, Text => [others => ' ']);
+            end if;
+
+            Count := Count + 1;
+            Reverse_Path (Count) := Name_Text (Machine.Names.Name_Of (Executions.Data.Space, Node));
+            Node := Machine.Names.Parent_Of (Executions.Data.Space, Node);
+        end loop;
+
+        if Count = 0 or else Node /= Walks.Names.Root then
+            return Result;
+        end if;
+
+        Pos := 1;
+        Result.Text (Pos) := '\';
+
+        for I in 1 .. Count loop
+            pragma Loop_Invariant (Pos = (if I = 1 then 1 else 5 * (I - 1)));
+            pragma Loop_Invariant (Count <= ACPI_Source_Paths.Maximum_Segments);
+
+            if I > 1 then
+                Pos := Pos + 1;
+                Result.Text (Pos) := '.';
+            end if;
+
+            declare
+                Seg : constant Seg_Text := Reverse_Path (Count + 1 - I);
+            begin
+                for C in 1 .. 4 loop
+                    Result.Text (Pos + C) := Seg (C);
+                end loop;
+            end;
+
+            Pos := Pos + 4;
+        end loop;
+
+        Result.State := ACPI_Source_Paths.Known;
+        Result.Length := Pos;
+        return Result;
+    end Canonical_Path;
 
     ---------------------------------------------------------------------------
     --  Values out of a method's result.
@@ -445,6 +519,13 @@ is
     function Generation return ACPI_Cached_Power_Values.Generation is (Published)
         with Refined_Global => (Input => Published);
 
+    function AC_Path return ACPI_Source_Paths.Path is (Published_AC_Path)
+        with Refined_Global => (Input => Published_AC_Path);
+
+    function Battery_Path (Index : ACPI_Cached_Battery_Values.Slot) return ACPI_Source_Paths.Path is
+        (Published_Battery_Paths (Index))
+        with Refined_Global => (Input => Published_Battery_Paths);
+
     --  The node whose method the step reads, and the method.
     procedure Target_Of (Node : out Core.Node_Index; Method : out AML.Name_Segment)
         with Global => (Input => (Step, Current, Lid_Node, AC_Node, Battery_Nodes))
@@ -568,7 +649,8 @@ is
     procedure Advance
         with Refined_Global => (In_Out => (Executions.Execution_State, Executions.Data,
                                            Wanted, Step, Current, Waiting, Work_Power, Work_Batteries,
-                                           Published_Power, Published_Batteries, Published),
+                                           Published_Power, Published_Batteries, Published_AC_Path,
+                                           Published_Battery_Paths, Published),
                                 Input  => (Lid_Node, AC_Node, Battery_Nodes, Battery_Total,
                                            ACPI_Server_Platform.Hardware))
     is
@@ -655,6 +737,13 @@ is
             Work_Batteries.Time := Now;
             Published_Power := Work_Power;
             Published_Batteries := Work_Batteries;
+            Published_AC_Path := Canonical_Path (AC_Node);
+            Published_Battery_Paths := [others => ACPI_Source_Paths.Empty];
+
+            for S in 1 .. Battery_Total loop
+                Published_Battery_Paths (S) := Canonical_Path (Battery_Nodes (S));
+            end loop;
+
             Step := Idle;
         end if;
     end Advance;

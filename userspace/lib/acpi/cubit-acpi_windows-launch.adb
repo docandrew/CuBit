@@ -2,6 +2,7 @@ pragma Ada_2022;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Startup;
 with CuBit.Startup_Tables;
+with Platform_Pool_ABI;
 
 package body CuBit.ACPI_Windows.Launch with SPARK_Mode => Off is
 
@@ -108,6 +109,28 @@ package body CuBit.ACPI_Windows.Launch with SPARK_Mode => Off is
                then
                   Result.SCI := (Present => True, Line => Found.Value,
                                  Vector => Interrupt_Line_ABI.Line_Vector (What.Object));
+               end if;
+            end;
+         end if;
+      end;
+      --  The platform-register pool: a Device_Memory capability tagged with
+      --  Platform_Pool_ABI.Platform_Pool_Tag, read-write without grant.
+      declare
+         use type CuBit.Handles.Rights;
+         Found : constant HS.Optional_Device_Memory :=
+           HS.Optional_Device_Memory_Named (Labels.Pool_Label (Label));
+      begin
+         if Found.Present then
+            declare
+               What : constant CuBit.Handles.IPC.Description :=
+                 CuBit.Handles.IPC.Describe (Found.Value);
+            begin
+               if What.Current
+                 and then What.Kind = CuBit.Handles.ABI.Device_Memory
+                 and then What.Authority_Tag = Platform_Pool_ABI.Platform_Pool_Tag
+                 and then What.Held = CuBit.Handles.Read_Write
+               then
+                  Result.Pool := (Present => True, Memory => Found.Value);
                end if;
             end;
          end if;
