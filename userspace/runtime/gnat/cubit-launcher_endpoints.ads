@@ -33,6 +33,12 @@ package CuBit.Launcher_Endpoints with Pure, SPARK_Mode is
    Cancel_Operation : constant Unsigned_32 := 16#0E04#;
    Cancel_Words     : constant := 2;
 
+   --  Introduce_Operation: words () -> replies words (0 .. 2) = (Broker, Key_Hi, Key_Lo).
+   --    A child without launch capability asks its launcher to broker a pair of tickets
+   --    so its threads, launcher, and siblings can meet through the launcher.
+   Introduce_Operation : constant Unsigned_32 := 16#0E05#;
+   Introduce_Words     : constant := 0;
+
    --  Peer service endpoint operations (on each process's created Service_EP).
    --  Finish_Meet_Operation: words (Local_Token, Peer_Identity); carries
    --    [Peer_Half_Mem, Peer_Waker, Peer_Service_Send].

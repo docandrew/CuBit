@@ -172,6 +172,9 @@ package body CuBit.Libc_Channels is
    function Launcher_Handle return Unsigned_64 is
      (CuBit.Libc_Startup.Granted ("launcher", CuBit.Startup_Tables.Endpoint));
 
+   function Launch_Service_Handle return Unsigned_64 is
+     (CuBit.Libc_Startup.Granted ("launch", CuBit.Startup_Tables.Endpoint));
+
    function Now_Clock_Ms return Monotonic_Ms is
      (Monotonic_Ms (CuBit.Published_Clock.Milliseconds));
 
@@ -1048,8 +1051,10 @@ package body CuBit.Libc_Channels is
       declare
          RE : End_Record with Import, Address => Remote;
       begin
+         --  Already-allocated local ends (e.g. transferred via release_for_transfer
+         --  or swapped from Open's local half on Export_End) are ready to use.
          if RE.Own_Base /= System.Null_Address then
-            return Invalid;
+            return OK;
          end if;
       end;
       Mem_H := Create_Memory (Half_Pages, Writable => True, Grant => False);
@@ -1223,12 +1228,48 @@ package body CuBit.Libc_Channels is
       declare
          RE : End_Record with Import, Address => Remote;
          VE : End_Record with Import, Address => Via;
+         Can_Export : Boolean := False;
       begin
+         Lock (Meet_Lock'Access);
          Local_Ptr := RE.Peer_End;
-         if Local_Ptr = System.Null_Address or else RE.Own_Base /= System.Null_Address then
-            return Invalid;
+         if Local_Ptr /= System.Null_Address then
+            if RE.Own_Base = System.Null_Address then
+               Can_Export := True;
+            elsif RE.In_Process = 0
+              and then Load_32 (RE.Met'Address, Acquire_Order) = 0
+              and then RE.Pending_Refs = 0
+              and then Read_Word (RE.Own_Base, Off_Produced) = 0
+            then
+               --  Unmet, unused local end from Open(&local, &remote) whose remote
+               --  placeholder is still in this process (e.g. MessagePort's
+               --  create_paired_handles): transfer the allocated half to the
+               --  staying placeholder and export this end.
+               declare
+                  PE : End_Record with Import, Address => Local_Ptr;
+               begin
+                  if PE.Own_Base = System.Null_Address
+                    and then Load_32 (PE.Local_Closed'Address, Acquire_Order) = 0
+                  then
+                     PE.Own_Mem := RE.Own_Mem;
+                     PE.Own_Base := RE.Own_Base;
+                     PE.Own_Notif := RE.Own_Notif;
+                     PE.Own_Waker := RE.Own_Waker;
+                     PE.Use_Poll_Notif := RE.Use_Poll_Notif;
+                     RE.Own_Mem := 0;
+                     RE.Own_Base := System.Null_Address;
+                     RE.Own_Notif := 0;
+                     RE.Own_Waker := 0;
+                     RE.Use_Poll_Notif := 0;
+                     Can_Export := True;
+                  end if;
+               end;
+            end if;
          end if;
          Via_Is_Child := VE.Peer_Is_Child /= 0;
+         Unlock (Meet_Lock'Access);
+         if not Can_Export then
+            return Invalid;
+         end if;
       end;
       if not Ensure_Service_EP then
          return No_Memory;
@@ -1344,6 +1385,37 @@ package body CuBit.Libc_Channels is
       if First = System.Null_Address or else Second = System.Null_Address then
          return Invalid;
       end if;
+      --  A child without launch capability cannot broker meetings itself:
+      --  delegate pair introduction to its launcher (e.g. WebContent -> Hub
+      --  for dedicated worker threads or ImageDecoder <-> Compositor channels).
+      if Launch_Service_Handle = 0 and then Launcher_Handle /= 0 then
+         declare
+            M : aliased Message :=
+              (Label => LE.Introduce_Operation, Length => LE.Introduce_Words,
+               others => <>);
+            Tag : Unsigned_64;
+         begin
+            Tag := CuBit.Kernel_Calls.Call
+              (Call_Endpoint, Launcher_Handle, Word_Of (M'Address), 0,
+               CuBit.Published_Clock.Microseconds_Now + 5_000_000);
+            if (Tag and 16#FFFF_FFFF#) /= Unsigned_64 (Reply_OK)
+              or else M.Length /= 3
+            then
+               return Refused_R;
+            end if;
+            declare
+               T1 : Ticket_Words with Import, Address => First;
+               T2 : Ticket_Words with Import, Address => Second;
+               Broker : constant Unsigned_64 := M.Words (0);
+            begin
+               Key_Hi := M.Words (1);
+               Key_Lo := M.Words (2);
+               T1 := [0 => Broker, 1 => Key_Hi, 2 => Key_Lo];
+               T2 := [0 => Broker, 1 => Key_Hi or LE.Side_Bit, 2 => Key_Lo];
+            end;
+            return OK;
+         end;
+      end if;
       if not Ensure_Service_EP then
          return No_Memory;
       end if;
@@ -1423,6 +1495,13 @@ package body CuBit.Libc_Channels is
       return OK;
    end Meet_Remote;
 
+   --  Reply helper for Serve and broker-local Import_Internal.
+   procedure Reply_With_Handles
+     (Target_Reply : Unsigned_64;
+      Peer_Id, Mem_H, Waker_H, Service_H : Unsigned_64;
+      Move_Handles : Boolean;
+      Delivered : out Boolean);
+
    function Import_Internal
      (Ticket, Into : System.Address; Deadline : Unsigned_64; Use_Poll : Boolean) return int;
    function Import_Internal
@@ -1451,44 +1530,76 @@ package body CuBit.Libc_Channels is
       end if;
 
       if Broker = Self_Identity then
-         --  We are the broker: look for a Child_Offered entry for this key!
+         --  We are the broker: match Child_Offered, Sibling_Wait, or Introduced_Empty.
          declare
             Base_Hi : constant Unsigned_64 := Key_Hi and not LE.Side_Bit;
-            Found : Boolean := False;
+            Found_Kind : Meeting_Kind := Empty;
             Child_Id, Child_Tok, Child_Mem, Child_Waker, Child_Srv : Unsigned_64 := 0;
+            Saved_Rep : Unsigned_64 := 0;
             E : End_Record with Import, Address => Item;
+            Delivered : Boolean := False;
          begin
             Lock (Meet_Lock'Access);
             for Slot of Meetings loop
-               if Slot.Kind = Child_Offered and then Slot.Key_Hi = Base_Hi
-                 and then Slot.Key_Lo = Key_Lo
-               then
-                  Child_Id := Slot.Waiter_Id;
-                  Child_Tok := Slot.Local_Token;
-                  Child_Mem := Slot.Mem_H;
-                  Child_Waker := Slot.Waker_H;
-                  Child_Srv := Slot.Service_H;
-                  Slot := (others => <>);
-                  Found := True;
-                  exit;
+               if Slot.Key_Hi = Base_Hi and then Slot.Key_Lo = Key_Lo then
+                  if Slot.Kind = Child_Offered then
+                     Found_Kind := Child_Offered;
+                     Child_Id := Slot.Waiter_Id;
+                     Child_Tok := Slot.Local_Token;
+                     Child_Mem := Slot.Mem_H;
+                     Child_Waker := Slot.Waker_H;
+                     Child_Srv := Slot.Service_H;
+                     Slot := (others => <>);
+                     exit;
+                  elsif Slot.Kind = Sibling_Wait then
+                     Found_Kind := Sibling_Wait;
+                     Child_Id := Slot.Waiter_Id;
+                     Saved_Rep := Slot.Saved_Reply;
+                     Child_Mem := Slot.Mem_H;
+                     Child_Waker := Slot.Waker_H;
+                     Child_Srv := Slot.Service_H;
+                     Slot := (others => <>);
+                     exit;
+                  elsif Slot.Kind = Introduced_Empty then
+                     --  Broker arrived before its child: park as Local_Wait so
+                     --  the child's Meet_Operation completes the channel directly.
+                     Found_Kind := Introduced_Empty;
+                     Slot := (Kind => Local_Wait, Key_Hi => Base_Hi, Key_Lo => Key_Lo,
+                              Side_Mask => 0, Local_End => Item, others => <>);
+                     E.Pending_Refs := E.Pending_Refs + 1;
+                     E.Peer_Is_Child := 1;
+                     exit;
+                  end if;
                end if;
             end loop;
             Unlock (Meet_Lock'Access);
-            if not Found then
+            if Found_Kind = Empty then
                Release_End_Storage (Item);
                return Not_Here;
+            elsif Found_Kind = Introduced_Empty then
+               return Store_End (Into, Item);
             end if;
             E.Peer_Is_Child := 1;
             Attach_Peer_To_End (Item, Child_Id, Child_Mem, Child_Waker, Child_Srv);
-            declare
-               Ignore_Sent : constant Boolean :=
-                 Send_Finish_Meet
-                   (Child_Srv, Child_Tok, Self_Identity,
-                    E.Own_Mem, E.Own_Waker, Service_Send, Move_Handles => False);
-               pragma Unreferenced (Ignore_Sent);
-            begin
-               null;
-            end;
+            if Found_Kind = Child_Offered then
+               declare
+                  Ignore_Sent : constant Boolean :=
+                    Send_Finish_Meet
+                      (Child_Srv, Child_Tok, Self_Identity,
+                       E.Own_Mem, E.Own_Waker, Service_Send, Move_Handles => False);
+                  pragma Unreferenced (Ignore_Sent);
+               begin
+                  null;
+               end;
+            else
+               Reply_With_Handles
+                 (Saved_Rep, Self_Identity,
+                  E.Own_Mem, E.Own_Waker, Service_Send,
+                  Move_Handles => False, Delivered => Delivered);
+               if not Delivered then
+                  Close_If_Valid (Saved_Rep);
+               end if;
+            end if;
             return Store_End (Into, Item);
          end;
       end if;
@@ -1508,11 +1619,6 @@ package body CuBit.Libc_Channels is
      (Import_Internal (Ticket, Into, Deadline, Use_Poll => True));
 
    --  Reply helper for Serve.
-   procedure Reply_With_Handles
-     (Target_Reply : Unsigned_64;
-      Peer_Id, Mem_H, Waker_H, Service_H : Unsigned_64;
-      Move_Handles : Boolean;
-      Delivered : out Boolean);
    procedure Reply_With_Handles
      (Target_Reply : Unsigned_64;
       Peer_Id, Mem_H, Waker_H, Service_H : Unsigned_64;
@@ -1784,6 +1890,41 @@ package body CuBit.Libc_Channels is
                   Reply_Error_Current (LE.Not_Introducible);
                   return 1;
             end case;
+         end;
+
+      elsif M.Label = LE.Introduce_Operation then
+         Close_Received_Handles (List);
+         if M.Length /= LE.Introduce_Words then
+            Reply_Error_Current (LE.Malformed);
+            return 1;
+         end if;
+         declare
+            Key_Hi, Key_Lo : Unsigned_64;
+            Stored : Boolean := False;
+            Reply : aliased CuBit.Kernel_ABI.Message;
+            Ignore : Unsigned_64;
+            pragma Unreferenced (Ignore);
+         begin
+            Generate_Key (Key_Hi, Key_Lo);
+            Lock (Meet_Lock'Access);
+            for Slot of Meetings loop
+               if Slot.Kind = Empty then
+                  Slot := (Kind => Introduced_Empty, Key_Hi => Key_Hi, Key_Lo => Key_Lo,
+                           others => <>);
+                  Stored := True;
+                  exit;
+               end if;
+            end loop;
+            Unlock (Meet_Lock'Access);
+            if not Stored then
+               Reply_Error_Current (LE.Capacity);
+               return 1;
+            end if;
+            Reply := (Label => Reply_OK, Length => 3,
+                      Words => [Self_Identity, Key_Hi, Key_Lo, 0], others => <>);
+            Ignore := CuBit.Kernel_Calls.Call
+              (Reply_Recv, EA.Reply_Current, Word_Of (Reply'Address), 0, 0, 0, 0, EA.Now);
+            return 1;
          end;
 
       elsif M.Label = LE.Cancel_Operation then
