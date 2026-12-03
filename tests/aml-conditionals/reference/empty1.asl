@@ -1,1 +1,0 @@
-DefinitionBlock("", "DSDT", 1, "CUBIT", "TAIL", 1){ Method(TEST,1){If(Arg0){} Else {} Return(3)}}

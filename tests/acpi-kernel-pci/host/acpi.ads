@@ -1,8 +1,12 @@
 with Firmware_Tables;
 with Firmware_Tables.Catalog;
+with Firmware_Tables.Remapping;
 with Firmware_Tables.Snapshots;
 with Virtmem;
 package ACPI is
+   type DMAR_Status is (DMAR_Absent, DMAR_Rejected, DMAR_Accepted);
+   dmarStatus : DMAR_Status := DMAR_Absent;
+   dmarFacts  : Firmware_Tables.Remapping.Facts;
    MAX_IOAPICS : constant := 16;
    lapicAddr, hpetAddr, facsAddr : Virtmem.PhysAddress := 0;
    type IOAPIC_Addresses is array (1 .. MAX_IOAPICS) of Virtmem.PhysAddress;

@@ -3,6 +3,7 @@ with Interfaces;
 with CuBit.Messages;
 with CuBit.Process_IDs;
 with CuBit.Handles;
+with CuBit.Handles.Devices;
 with CuBit.Handles.IPC;
 with CuBit.Driver_Readiness;
 with GPIO_Native_Policy;
@@ -331,7 +332,13 @@ begin
          " resource=" & Launch_Report.At_Resource'Image);
       Decline (False); return;
    end if;
-   Log.Stage (Log.Identify, True, G.Target_HID, " mode=irq-or-polled");
+   Log.Stage (Log.Identify, True, G.Target_HID,
+      " mode=irq-or-polled urgency=" &
+      (if Startup.Urgency.Present
+         and then CuBit.Handles.Devices.Reserve_Realtime
+           (Period_Us => 4_000, Budget_Us => 250, Flags => 0,
+            Authority => Startup.Urgency.Value) /= Interfaces.Unsigned_64'Last
+       then "realtime" else "none"));
    GPIO_Native_Clock.Read (Now, Clock_OK);
    if not Clock_OK then
       Log.Stage (Log.Resources, False, "clock-unavailable"); Decline (False); return;

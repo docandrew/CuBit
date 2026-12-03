@@ -1,7 +1,9 @@
 --  Native QEMU regression for devmgr's named PCI-window broker.
 --  This test-only executable is a validated com.cubit.acpi stand-in.
---  Startup hardware contains no PCI pregrant. With the launch plan's hardware
---  and PCI approvals it requests segment0/bus0, verifies the read-only,
+--  With the launch plan's PCI approval, startup hardware carries the PCI
+--  configuration of the buses devmgr found, read only (user decision
+--  2026-12-01); without it, none. With the hardware and PCI approvals it
+--  also requests segment0/bus0 from the broker, verifies the read-only,
 --  uncached, non-delegable one-bus handle against its own MCFG copy, reads the
 --  host bridge and retains the existing kernel write-protection check.
 --  Without PCI approval it receives no broker endpoint and verifies a real
@@ -186,7 +188,21 @@ begin
       end if;
    end loop;
 
-   Check (PCI_Count = 0, "no PCI configuration startup pregrant");
+   if Broker.Present then
+      Check (PCI_Count >= 1, "the launch grant carries the found buses' PCI configuration");
+      for K in 1 .. G.Memory_Used loop
+         if G.Memory (K).Kind = AMC.PCI_Config then
+            declare
+               D : constant IPC.Description := IPC.Describe (G.Memory (K).Memory);
+            begin
+               Check (D.Current and then D.Held.Read and then not D.Held.Write and then not D.Held.Grant,
+                      "a launch PCI configuration window is read-only without grant");
+            end;
+         end if;
+      end loop;
+   else
+      Check (PCI_Count = 0, "no PCI configuration startup pregrant");
+   end if;
    Check (G.IO_Used > 0 and then G.Memory_Used > 0 and then Write_Back_Others,
           "the rest of the grant is unchanged (I/O and write-back firmware windows)");
    if not Broker.Present then
@@ -311,6 +327,10 @@ begin
          if Mapped then
             debugPrint ("acpi-pci-check: attempting forbidden write at " &
                         Hex (Window_Virtual, 16) & LF);
+            --  The lines go through logstore's ring: let logstore take
+            --  them before the fault stops this program (else the last
+            --  checks' lines are lost with it).
+            CuBit.Console_Route.Flush;
             declare
                Target : Unsigned_32 with Import, Volatile,
                  Address => System'To_Address (Window_Virtual + Vendor_Offset);

@@ -88,6 +88,17 @@
   (file optical "dictionary" "apps/dictionary.app")
   # The Bible reads its texts from the cubit-bible package (APP-005).
   (file optical "bible" "apps/bible.app")
+  # Ladybird browser (LADYBIRD_STAGE): nine signed executables on @cd:0;
+  # /ladybird/ and /ladybird-profile/ live on @system (live-rw.ext2).
+  (file optical "ladybird-browser" "apps/ladybird-browser.app")
+  (file optical "ladybird-hub" "apps/ladybird-hub.app")
+  (file optical "ladybird-webcontent" "apps/ladybird-webcontent.app")
+  (file optical "ladybird-requestserver" "apps/ladybird-requestserver.app")
+  (file optical "ladybird-compositor" "apps/ladybird-compositor.app")
+  (file optical "ladybird-imagedecoder" "apps/ladybird-imagedecoder.app")
+  (file optical "ladybird-mediaserver" "apps/ladybird-mediaserver.app")
+  (file optical "ladybird-videodecoderserver" "apps/ladybird-videodecoderserver.app")
+  (file optical "ladybird-audioserver" "apps/ladybird-audioserver.app")
   (file optical "doom-wad" "apps/doom1.wad")
   (file optical "sameboy-test" "apps/sameboy/00.gb")
   # Asset packages (docs/assets.md); @cd:0 is rooted at apps/.

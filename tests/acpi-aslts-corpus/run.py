@@ -1,141 +1,509 @@
 #!/usr/bin/env python3
-"""Pinned ASLTS runtime census. Original sources are copied, never edited."""
-import argparse, collections, concurrent.futures, hashlib, json, os, pathlib, re, resource, shlex, shutil, subprocess, time
-P=pathlib.Path
-HERE=P(__file__).resolve().parent
-STATUSES=('PASS','FAIL','UNSUPPORTED','BLOCKED','TIMEOUT','NOT_RUN')
-def sha(p): return hashlib.sha256(P(p).read_bytes()).hexdigest()
-def save(p,v):
- p=P(p);p.parent.mkdir(parents=True,exist_ok=True);t=p.with_suffix(p.suffix+'.tmp');t.write_text(json.dumps(v,indent=2)+'\n');t.replace(p)
-def command(argv,cwd,log,seconds):
- started=time.monotonic()
- try:
-  with P(log).open('w') as stream:
-   r=subprocess.run(argv,cwd=cwd,stdout=stream,stderr=subprocess.STDOUT,timeout=seconds)
-  return dict(argv=list(map(str,argv)),returncode=r.returncode,elapsed=time.monotonic()-started,log=str(log),timeout=False)
- except subprocess.TimeoutExpired:
-  return dict(argv=list(map(str,argv)),returncode=None,elapsed=time.monotonic()-started,log=str(log),timeout=True)
-def summary(rows):
- c=collections.Counter(r['status'] for r in rows);done=len(rows)-c['NOT_RUN'];return dict(counts={s:c[s] for s in STATUSES},total=len(rows),completed=done,pass_percent_of_completed=round(100*c['PASS']/done,3) if done else 0,completion_percent=round(100*done/len(rows),3),pass_percent_of_full_grid=round(100*c['PASS']/len(rows),3))
-def line(s): return 'ASLTS '+' '.join(k+'='+str(v) for k,v in s['counts'].items())+' TOTAL='+str(s['total'])+' PASS_RATE='+str(s['pass_percent_of_completed'])+'% COMPLETION='+str(s['completion_percent'])+'%'
+"""Pinned ASLTS runtime corpus, scored per test for CuBit and ACPICA alike.
+
+Every runtime MAIN.asl entrypoint in the pinned ACPICA tree is compiled in
+each of the four ASLTS modes (n32, n64, o32, o64) with the flags the
+upstream Makefiles use. Each compiled payload then runs on:
+
+  * the CuBit hosted runner (run_aml, tests/aml-machine), and
+  * acpiexec built from the same pinned ACPICA tree, invoked exactly as
+    tests/aslts/bin/asltsrun invokes it (-ef -el -to 60, "ex,MN00", or
+    "thr,6,1" for mt_* collections).
+
+The unit of scoring is the ASLTS *test*: one root method, reported as a
+":STST:" (CuBit, from RP0P) or ":CTST:" (acpiexec, from Debug) status line
+with PASS, FAIL, SKIPPED or BLOCKED. Both engines are scored from the same
+records with the same parser, so SKIPPED means the same thing on both
+sides. Payload outcomes are kept as well, as secondary context.
+
+bdemo payloads are demonstrations of historical ACPICA bugs, not
+conformance tests, and are reported separately from the conformance
+collections.
+
+Original sources are copied, never edited.
+"""
+
+import argparse
+import collections
+import concurrent.futures
+import hashlib
+import json
+import os
+import pathlib
+import re
+import resource
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+PAYLOAD_STATUSES = ("PASS", "FAIL", "UNSUPPORTED", "BLOCKED", "TIMEOUT", "NOT_RUN")
+TEST_STATUSES = ("PASS", "FAIL", "SKIPPED", "BLOCKED")
+
+# Upstream install target's common iasl flags.
+COMMON_IASL_FLAGS = ["-of", "-cr", "-vs"]
+
+# asltsrun's acpiexec invocation.
+ACPIEXEC_OPTIONS = ["-ef", "-el", "-to", "60"]
+ACPIEXEC_ENTRY = "MN00"
+ACPIEXEC_THREADED_COMMAND = "thr,6,1"
+ACPIEXEC_COMMAND = "ex"
+THREADED_COLLECTION = "mt/"   # asltsrun's mt_* test cases (settings: mt_mutex = collections/mt/mutex)
+THREADS = 6
+
+COMPILE_TIMEOUT_SECONDS = 30
+MAKE_QUERY_TIMEOUT_SECONDS = 15
+CUBIT_TIMEOUT_SECONDS = 60
+ACPICA_TIMEOUT_SECONDS = 90
+
+# The iasl lint that some upstream namespace fixtures trip with this iasl
+# release; retried with only that diagnostic expected.
+DEVICE_LINT_CODE = "6141"
+DEVICE_LINT_TEXT = "Device object requires a _HID or _ADR"
+
+RUNNER_STACK_BYTES = 128 * 1024 * 1024
+
+# ":STST:collection:case:method:STATUS:..." or the ":CTST:" live form.
+RECORD_PATTERN = re.compile(r":(STST|CTST):([^:\"]*):([^:\"]*):([^:\"]*):(PASS|FAIL|SKIPPED|BLOCKED):")
+
+QUERY_MAKEFILE = (
+    "_cubit_aslts_vars:\n"
+    "\t@printf \"FLAGS=%s\\nEXTRA=%s\\nMODULES=%s\\n\" "
+    "'$(ASLTS_ASLFLAGS)' '$(ADD_ASLFLAGS)' '$(ASLMOD) $(ASLMODADD)'\n"
+)
+
+
+def sha256(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def save_json(path, value):
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2) + "\n")
+    temporary.replace(path)
+
+
+def run_command(argv, cwd, log, seconds):
+    """Runs argv with output to log; returns a receipt with elapsed time."""
+    started = time.monotonic()
+    try:
+        with pathlib.Path(log).open("w") as stream:
+            result = subprocess.run(
+                [str(a) for a in argv], cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, timeout=seconds
+            )
+        return dict(
+            argv=[str(a) for a in argv],
+            returncode=result.returncode,
+            elapsed=time.monotonic() - started,
+            log=str(log),
+            timeout=False,
+        )
+    except subprocess.TimeoutExpired:
+        return dict(
+            argv=[str(a) for a in argv], returncode=None, elapsed=time.monotonic() - started, log=str(log), timeout=True
+        )
+
+
+def parse_records(text):
+    """Returns ASLTS test records as dicts, de-duplicated in first-seen order.
+
+    acpiexec prints each record live (CTST) and again in the final summary
+    (STST); the same test appears once in the result.
+    """
+    seen = collections.OrderedDict()
+    for match in RECORD_PATTERN.finditer(text):
+        _, collection_name, case_name, method, status = match.groups()
+        key = f"{collection_name}:{case_name}:{method}"
+        if key not in seen:
+            seen[key] = status
+        elif seen[key] != status:
+            # A conflicting duplicate (e.g. a method run twice) keeps the worst.
+            if TEST_STATUSES.index(status) > TEST_STATUSES.index(seen[key]):
+                seen[key] = status
+    return [dict(test=k, status=v) for k, v in seen.items()]
+
+
+def threaded(source):
+    """Whether asltsrun runs a payload threaded (its mt_* test cases)."""
+    return collection_of(source).startswith(THREADED_COLLECTION)
+
+
+def collection_of(source):
+    """'tests/aslts/src/runtime/collections/functional/arithmetic/MAIN.asl' -> 'functional/arithmetic'."""
+    parts = pathlib.PurePosixPath(source).parts
+    index = parts.index("collections")
+    return "/".join(parts[index + 1 : -1])
+
+
+def is_bug_demo(source):
+    return "/collections/bdemo/" in source
+
+
+class Corpus:
+    def __init__(self, args):
+        self.args = args
+        self.inventory = json.loads((HERE / "upstream.json").read_text())
+        aggregate = json.loads((HERE / "aggregate-flags.json").read_text())
+        self.aggregate_rows = {row["source"]: row for row in aggregate["rows"]}
+        self.aggregate_evidence = aggregate["aggregate_evidence"]
+        self.query = args.output / "query.mk"
+
+    # -- Sources -------------------------------------------------------------
+
+    def verify_upstream(self):
+        for entry in self.aggregate_evidence:
+            if sha256(self.args.upstream / entry["makefile"]) != entry["makefile_sha256"]:
+                sys.exit("aggregate Makefile drift: " + entry["makefile"])
+
+        for path, digest in self.inventory["source_files"].items():
+            if sha256(self.args.upstream / path) != digest:
+                sys.exit("upstream source drift: " + path)
+
+    def mode_root(self, mode):
+        return self.args.output / "source" / mode
+
+    def stage_sources(self):
+        """Copies the pinned sources into one tree per mode, so outputs never collide."""
+        for mode in self.inventory["modes"]:
+            root = self.mode_root(mode)
+            marker = root / ".complete"
+            if not marker.exists():
+                for path in self.inventory["source_files"]:
+                    target = root / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(self.args.upstream / path, target)
+                marker.write_text(self.inventory["commit"] + "\n")
+        self.query.write_text(QUERY_MAKEFILE)
+
+    # -- Compilation ---------------------------------------------------------
+
+    def compiler_contract(self, row, cwd, folder):
+        """Returns (flags, extra, modules, note) for a case, or raises Blocked."""
+        mode_flags = self.inventory["modes"][row["mode"]]
+        makefile = cwd / "Makefile"
+
+        if not makefile.exists():
+            return mode_flags, [], ["MAIN"], "global mode flags; no local Makefile"
+
+        query = run_command(
+            [
+                "make", "-s", "--no-print-directory", "-f", makefile, "-f", self.query, "_cubit_aslts_vars",
+                "ASLTS_MODE=" + row["mode"], "ASLTS_VER=cubit-corpus", "ASL=" + str(self.args.iasl),
+            ],
+            cwd, folder / "make-vars.log", MAKE_QUERY_TIMEOUT_SECONDS,
+        )
+        if query["timeout"] or query["returncode"] != 0:
+            raise Blocked("upstream Makefile variable query failed")
+
+        values = dict(re.findall(r"^(FLAGS|EXTRA|MODULES)=(.*)$", pathlib.Path(query["log"]).read_text(), re.M))
+        flags = shlex.split(values.get("FLAGS", "").replace('"', ""))
+        extra = shlex.split(values.get("EXTRA", ""))
+        modules = shlex.split(values.get("MODULES", ""))
+
+        if flags != mode_flags or not modules or modules[0] != "MAIN":
+            raise Blocked("unrecognized upstream compiler contract")
+
+        return flags, extra, modules, "upstream Makefile variables"
+
+    def compile_module(self, row, path, flags, extra, prefix, folder, notes):
+        """Compiles one module; applies only expected diagnostics actually emitted."""
+        argv = [self.args.iasl, *flags, *extra, "-p", prefix, path]
+        result = run_command(argv, path.parent, folder / (path.stem + "-compile.log"), COMPILE_TIMEOUT_SECONDS)
+        if result["timeout"] or result["returncode"] == 0:
+            return result
+
+        log_text = pathlib.Path(result["log"]).read_text(errors="replace")
+        emitted = set(re.findall(r"Error\s+(\d+)", log_text))
+
+        mapped = self.aggregate_rows.get(row["source"])
+        has_makefile = (path.parent / "Makefile").exists()
+        if mapped is not None and not has_makefile:
+            expected = sorted(emitted & set(mapped["expected_diagnostic_codes"]))
+            if expected:
+                notes.append("aggregate expected diagnostics " + ",".join(expected))
+                extra = extra + sum((["-vx", code] for code in expected), [])
+                argv = [self.args.iasl, *flags, *extra, "-p", prefix, path]
+                result = run_command(
+                    argv, path.parent, folder / (path.stem + "-aggregate-compile.log"), COMPILE_TIMEOUT_SECONDS
+                )
+                if result["timeout"] or result["returncode"] == 0:
+                    return result
+                log_text = pathlib.Path(result["log"]).read_text(errors="replace")
+                emitted = set(re.findall(r"Error\s+(\d+)", log_text))
+
+        error_lines = [line for line in log_text.splitlines() if re.match(r"^Error\s+\d+", line)]
+        only_device_lint = (
+            not self.args.strict
+            and error_lines
+            and emitted == {DEVICE_LINT_CODE}
+            and all(DEVICE_LINT_TEXT in line for line in error_lines)
+        )
+        if only_device_lint:
+            notes.append("device lint " + DEVICE_LINT_CODE + " expected")
+            argv = [self.args.iasl, *flags, *extra, "-vx", DEVICE_LINT_CODE, "-p", prefix, path]
+            result = run_command(
+                argv, path.parent, folder / (path.stem + "-lint-compile.log"), COMPILE_TIMEOUT_SECONDS
+            )
+
+        return result
+
+    def compile_case(self, row, folder):
+        source = self.mode_root(row["mode"]) / row["source"]
+        cwd = source.parent
+        flags, extra, modules, contract = self.compiler_contract(row, cwd, folder)
+        flags = flags + COMMON_IASL_FLAGS
+        notes = [contract]
+
+        for module in modules:
+            path = cwd / (module + ".asl")
+            if not path.is_file():
+                raise Blocked("upstream auxiliary ASL source missing: " + module)
+
+            result = self.compile_module(row, path, flags, extra, folder / module, folder, notes)
+            if result["timeout"]:
+                raise Blocked("iasl wall limit")
+            if result["returncode"] != 0 or not (folder / (module + ".aml")).is_file():
+                raise Blocked("iasl compile failed")
+
+        aml = folder / "MAIN.aml"
+        expected_revision = 1 if row["mode"].endswith("32") else 2
+        if aml.read_bytes()[8] != expected_revision:
+            raise Blocked("compiler AML revision does not match mode")
+
+        row["compile_notes"] = notes
+        row["aml_sha256"] = sha256(aml)
+        return aml
+
+    # -- Execution -----------------------------------------------------------
+
+    def run_cubit(self, row, aml, folder):
+        # --error-method routes exceptions through \_ERR, as acpiexec's handler
+        # does for ASLTS; the hosted runner only, never the service. The mt_*
+        # cases run in THREADS executions, as acpiexec's thr,6,1.
+        threads = ["--threads", str(THREADS)] if threaded(row["source"]) else []
+        receipt = run_command([self.args.runner, "--error-method", "--test-tables", *threads, aml], folder,
+                              folder / "cubit.log", CUBIT_TIMEOUT_SECONDS)
+        text = pathlib.Path(receipt["log"]).read_text(errors="replace")
+        outcome = dict(elapsed=receipt["elapsed"], tests=parse_records(text))
+
+        if receipt["timeout"]:
+            outcome.update(status="TIMEOUT", reason="hosted runner wall limit")
+            return outcome
+
+        results = [line[len("ASLTS_RESULT "):] for line in text.splitlines() if line.startswith("ASLTS_RESULT ")]
+        if receipt["returncode"] != 0 or len(results) != 1:
+            outcome.update(status="BLOCKED", reason="runner crash or missing result record")
+            return outcome
+
+        try:
+            detail = json.loads(results[0])
+        except ValueError:
+            outcome.update(status="BLOCKED", reason="malformed runner result")
+            return outcome
+
+        outcome.update(status=detail.get("status", "BLOCKED"), reason=detail.get("reason", ""), detail=detail)
+        return outcome
+
+    def run_acpica(self, row, aml, folder):
+        command = ACPIEXEC_THREADED_COMMAND if threaded(row["source"]) else ACPIEXEC_COMMAND
+        argv = [self.args.acpiexec, *ACPIEXEC_OPTIONS, f"-b{command},{ACPIEXEC_ENTRY}", aml]
+        receipt = run_command(argv, folder, folder / "acpica.log", ACPICA_TIMEOUT_SECONDS)
+        text = pathlib.Path(receipt["log"]).read_text(errors="replace")
+        outcome = dict(elapsed=receipt["elapsed"], tests=parse_records(text), returncode=receipt["returncode"])
+
+        if receipt["timeout"]:
+            outcome.update(status="TIMEOUT")
+        elif "TEST ACPICA:" in text and "PASS" in text.split("TEST ACPICA:")[-1].splitlines()[0]:
+            outcome.update(status="PASS")
+        elif "TEST ACPICA:" in text:
+            outcome.update(status="FAIL")
+        else:
+            outcome.update(status="NO_SUMMARY")
+        return outcome
+
+    def run_case(self, row):
+        row = dict(row)
+        folder = pathlib.Path(row["folder"])
+        folder.mkdir(parents=True, exist_ok=True)
+
+        try:
+            aml = self.compile_case(row, folder)
+        except Blocked as blocked:
+            row.update(status="BLOCKED", reason=str(blocked), cubit=None, acpica=None)
+            save_json(folder / "case.json", row)
+            return row
+
+        engines = self.args.engines
+        row["cubit"] = self.run_cubit(row, aml, folder) if "cubit" in engines else None
+        row["acpica"] = self.run_acpica(row, aml, folder) if "acpica" in engines else None
+        row["status"] = row["cubit"]["status"] if row["cubit"] else "NOT_RUN"
+        save_json(folder / "case.json", row)
+        return row
+
+    # -- Orchestration -------------------------------------------------------
+
+    def rows(self):
+        selected = re.compile(self.args.select) if self.args.select else None
+        for entry in self.inventory["entrypoints"]:
+            if selected and not selected.search(entry["path"]):
+                continue
+            for mode in self.inventory["modes"]:
+                ident = hashlib.sha256((entry["path"] + "@" + mode).encode()).hexdigest()[:16]
+                yield dict(
+                    id=ident,
+                    source=entry["path"],
+                    collection=collection_of(entry["path"]),
+                    bug_demo=is_bug_demo(entry["path"]),
+                    mode=mode,
+                    folder=str(self.args.output / "cases" / ident),
+                    status="NOT_RUN",
+                )
+
+    def run(self):
+        self.verify_upstream()
+        self.stage_sources()
+        rows = list(self.rows())
+        if self.args.limit:
+            rows = rows[: self.args.limit]
+
+        todo = []
+        for index, row in enumerate(rows):
+            receipt = pathlib.Path(row["folder"]) / "case.json"
+            if receipt.exists() and not self.args.rerun:
+                rows[index] = json.loads(receipt.read_text())
+            else:
+                todo.append(index)
+
+        started = time.monotonic()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.args.jobs) as pool:
+            futures = {pool.submit(self.run_case, rows[i]): i for i in todo}
+            for done, future in enumerate(concurrent.futures.as_completed(futures), start=1):
+                index = futures[future]
+                try:
+                    rows[index] = future.result()
+                except Exception as error:  # noqa: BLE001 - recorded, never passes
+                    rows[index].update(status="BLOCKED", reason="harness exception: " + repr(error))
+                if done % 50 == 0:
+                    print(f"{done}/{len(todo)} cases, {time.monotonic() - started:.0f}s", flush=True)
+
+        summary = summarize(rows)
+        save_json(self.args.output / "RESULT.json", dict(summary=summary, cases=rows))
+        save_json(self.args.output / "SUMMARY.json", summary)
+        print_summary(summary)
+
+
+class Blocked(Exception):
+    pass
+
+
+# -- Scoring -----------------------------------------------------------------
+
+
+def test_table(rows, engine):
+    """Maps (mode, test) to status for one engine."""
+    table = {}
+    for row in rows:
+        result = row.get(engine)
+        if not result:
+            continue
+        for item in result["tests"]:
+            table[(row["mode"], row["collection"], item["test"])] = item["status"]
+    return table
+
+
+def count_tests(table, bug_demo):
+    counts = collections.Counter()
+    for (_, collection_name, _), status in table.items():
+        if collection_name.startswith("bdemo") == bug_demo:
+            counts[status] += 1
+    return {status: counts[status] for status in TEST_STATUSES} | dict(total=sum(counts.values()))
+
+
+def summarize(rows):
+    cubit = test_table(rows, "cubit")
+    acpica = test_table(rows, "acpica")
+
+    # Tests ACPICA reports, scored for CuBit; a test CuBit never reported is MISSING.
+    gap = collections.Counter()
+    by_collection = collections.defaultdict(collections.Counter)
+    regressions = []
+    for key, acpica_status in acpica.items():
+        cubit_status = cubit.get(key, "MISSING")
+        gap[(acpica_status, cubit_status)] += 1
+        if acpica_status == "PASS" and cubit_status != "PASS":
+            by_collection[key[1]][cubit_status] += 1
+            regressions.append(dict(mode=key[0], collection=key[1], test=key[2], cubit=cubit_status))
+
+    payloads = collections.Counter(row["status"] for row in rows)
+    timing = [
+        (row["cubit"]["elapsed"], row["acpica"]["elapsed"])
+        for row in rows
+        if row.get("cubit") and row.get("acpica")
+        and row["cubit"]["status"] == "PASS" and row["acpica"]["status"] == "PASS"
+    ]
+
+    return dict(
+        tests=dict(
+            conformance=dict(cubit=count_tests(cubit, False), acpica=count_tests(acpica, False)),
+            bug_demos=dict(cubit=count_tests(cubit, True), acpica=count_tests(acpica, True)),
+        ),
+        acpica_versus_cubit={f"{a}->{c}": n for (a, c), n in sorted(gap.items())},
+        acpica_pass_cubit_not_by_collection={k: dict(v) for k, v in sorted(by_collection.items())},
+        acpica_pass_cubit_not=regressions,
+        payloads={status: payloads[status] for status in PAYLOAD_STATUSES},
+        payload_wall_seconds_both_pass=dict(
+            cases=len(timing),
+            cubit=round(sum(t[0] for t in timing), 3),
+            acpica=round(sum(t[1] for t in timing), 3),
+        ),
+    )
+
+
+def print_summary(summary):
+    for group, engines in summary["tests"].items():
+        for engine, counts in engines.items():
+            line = " ".join(f"{k}={v}" for k, v in counts.items())
+            print(f"ASLTS {group} {engine}: {line}")
+    gaps = sum(
+        n for k, n in summary["acpica_versus_cubit"].items() if k.startswith("PASS->") and not k.endswith("->PASS")
+    )
+    print(f"ASLTS tests ACPICA passes and CuBit does not: {gaps}")
+    timing = summary["payload_wall_seconds_both_pass"]
+    print(f"ASLTS wall time where both pass ({timing['cases']} payloads): cubit={timing['cubit']}s "
+          f"acpica={timing['acpica']}s")
+
+
 def main():
- ap=argparse.ArgumentParser();ap.add_argument('--upstream',type=P,required=True);ap.add_argument('--output',type=P,required=True);ap.add_argument('--runner',type=P,required=True);ap.add_argument('--iasl',type=P,required=True);ap.add_argument('--jobs',type=int,choices=(1,2),default=2);ap.add_argument('--case-timeout',type=float,default=12);ap.add_argument('--wall-seconds',type=float,default=1200);ap.add_argument('--limit',type=int);ap.add_argument('--select',help='optional source regex for harness admission only');ap.add_argument('--rerun',action='store_true');ap.add_argument('--compat-6141',action='store_true');ap.add_argument('--source-cache',type=P);ap.add_argument('--reuse-runtime',type=P,action='append',default=[]);a=ap.parse_args()
- a.upstream=a.upstream.resolve();a.output=a.output.resolve();a.runner=a.runner.resolve();a.iasl=a.iasl.resolve();a.output.mkdir(parents=True,exist_ok=True)
- catalog=json.loads((HERE/'sources.json').read_text());assert sha(a.iasl)==catalog['tools']['iasl']['sha256'],'pinned iasl drift'
- aggregate_data=json.loads((HERE/'aggregate-flags.json').read_text());aggregate_map={r['source']:r for r in aggregate_data['rows']}
- for entry in aggregate_data['aggregate_evidence']:
-  if sha(a.upstream/entry['makefile'])!=entry['makefile_sha256']:raise SystemExit('aggregate Makefile drift')
- inventory=json.loads((HERE/'upstream.json').read_text());tools=dict(runner=dict(path=str(a.runner),sha256=sha(a.runner)),iasl=dict(path=str(a.iasl),sha256=sha(a.iasl)));key=hashlib.sha256(json.dumps(dict(inventory=sha(HERE/'upstream.json'),harness=sha(__file__),aggregate_map=sha(HERE/'aggregate-flags.json'),tools=tools,case_timeout=a.case_timeout,common_flags=['-of','-cr','-vs'],compat_6141=a.compat_6141,source_cache=str(a.source_cache.resolve()) if a.source_cache else None),sort_keys=True).encode()).hexdigest()
- sources=inventory['source_files'];sources={r['path']:r['sha256'] for r in sources} if isinstance(sources,list) else sources
- for p,h in sources.items():
-  if sha(a.upstream/p)!=h: raise SystemExit('upstream source drift: '+p)
- save(a.output/'INPUTS.json',dict(cache_key=key,upstream_commit=inventory['commit'],source_files=len(sources),source_manifest_sha256=sha(HERE/'upstream.json'),tools=tools,case_timeout=a.case_timeout,common_flags=['-of','-cr','-vs'],compat_6141=a.compat_6141,profile='release -O1 -gnatp; hosted only',proofs='unchanged packages reused; no proof run'))
- runtime_candidates={}
- for aggregate in a.reuse_runtime:
-  prior=json.loads(aggregate.read_text());inputs=json.loads((aggregate.parent/'INPUTS.json').read_text())
-  if inputs['tools']['runner']['sha256']!=tools['runner']['sha256'] or inputs['case_timeout']!=a.case_timeout:raise SystemExit('runtime reuse input mismatch: '+str(aggregate))
-  for candidate in prior['cases']:
-   if candidate.get('runtime') and candidate.get('aml_sha256') and candidate['status'] in STATUSES[:-1]:
-    runtime_candidates.setdefault(candidate['id'],[]).append(candidate)
- # Every mode has an independent tree, so compiler outputs cannot collide.
- for mode in inventory['modes']:
-  root=(a.source_cache.resolve() if a.source_cache else a.output/'source')/mode
-  if a.source_cache and not (root/'.complete').is_file():raise SystemExit('incomplete source cache: '+str(root))
-  if not (root/'.complete').exists():
-   for p in sources:
-    q=root/p;q.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(a.upstream/p,q)
-   (root/'.complete').write_text(key+'\n')
-  for p,h in sources.items():
-   if sha(root/p)!=h:raise SystemExit('copied upstream source drift: '+p)
- query=a.output/'query.mk';query.write_text('_cubit_aslts_vars:\n\t@printf "FLAGS=%s\\nEXTRA=%s\\nMODULES=%s\\n" \'$(ASLTS_ASLFLAGS)\' \'$(ADD_ASLFLAGS)\' \'$(ASLMOD) $(ASLMODADD)\'\n')
- rows=[]
- for entry in inventory['entrypoints']:
-  for mode,flags in inventory['modes'].items():
-   ident=hashlib.sha256((entry['path']+'@'+mode).encode()).hexdigest()[:16];folder=a.output/'cases'/ident;folder.mkdir(parents=True,exist_ok=True);receipt=folder/'RESULT.json';row=dict(id=ident,source=entry['path'],source_sha256=entry['sha256'],mode=mode,status='NOT_RUN',cache_key=key,receipt=str(receipt))
-   if receipt.exists() and not a.rerun:
-    old=json.loads(receipt.read_text())
-    if old.get('cache_key')==key:row=old
-   rows.append(row)
- def run_case(row):
-  row=dict(row);folder=P(row['receipt']).parent;root=(a.source_cache.resolve() if a.source_cache else a.output/'source')/row['mode'];source=root/row['source'];cwd=source.parent;makefile=cwd/'Makefile'
-  def finish(status,reason,**kw):
-   row.update(status=status,reason=reason,**kw);save(row['receipt'],row);return row
-  if makefile.exists():
-   q=command(['make','-s','--no-print-directory','-f',str(makefile),'-f',str(query),'_cubit_aslts_vars','ASLTS_MODE='+row['mode'],'ASLTS_VER=cubit-corpus','ASL='+str(a.iasl)],cwd,folder/'make-vars.log',15)
-   if q['timeout'] or q['returncode']!=0:return finish('BLOCKED','upstream Makefile variable query failed',make_query=q)
-   vals=dict(re.findall(r'^(FLAGS|EXTRA|MODULES)=(.*)$',P(q['log']).read_text(),re.M));flags=shlex.split(vals.get('FLAGS','').replace('"',''));extra=shlex.split(vals.get('EXTRA',''));modules=shlex.split(vals.get('MODULES',''))
-   if flags!=inventory['modes'][row['mode']] or not modules or modules[0]!='MAIN':return finish('BLOCKED','unrecognized upstream compiler contract',variables=vals,make_query=q)
-   row.update(compiler_contract='upstream install mode/common flags plus per-collection Makefile variables',compiler_flags=flags,upstream_add_aslflags=extra,upstream_modules=modules,make_query=q,makefile_sha256=sha(makefile))
-  else:
-   flags=inventory['modes'][row['mode']];extra=[];modules=['MAIN']
-   row.update(compiler_contract='global Makefile.def mode flags; no local Makefile/overrides in pinned source',compiler_flags=flags,upstream_add_aslflags=extra,upstream_modules=modules,makefile_sha256=None)
-  flags=flags+['-of','-cr','-vs'];row['compiler_flags']=flags;row['compile_lane']='6141_compatibility' if a.compat_6141 else 'strict_upstream_install'
-  builds=[]
-  for module in modules:
-   path=cwd/(module+'.asl')
-   if not path.is_file():return finish('BLOCKED','upstream auxiliary ASL source missing: '+module,compiles=builds)
-   applied_extra=list(extra)
-   prefix=folder/module;r=command([str(a.iasl),*flags,*extra,'-p',str(prefix),str(path)],cwd,folder/(module+'-compile.log'),30);builds.append(r)
-   if r['timeout']:return finish('TIMEOUT','iasl compiler wall limit',compiles=builds)
-   if r['returncode']!=0 and not makefile.exists() and row['source'] in aggregate_map:
-    mapped=aggregate_map[row['source']]
-    if mapped['source_sha256']!=row['source_sha256']:raise RuntimeError('aggregate source pin drift')
-    strict_codes=set(re.findall(r'Error\s+(\d+)',P(r['log']).read_text(errors='replace')))
-    expected=sorted(strict_codes & set(mapped['expected_diagnostic_codes']))
-    if expected:
-     row.setdefault('aggregate_expected_diagnostics',[]).append(dict(codes=expected,strict_preflight=r,preflight_log_sha256=sha(r['log']),upstream_evidence=mapped['aggregates'],scope='configured aggregate includes this leaf DECL and RUN; only emitted upstream expected diagnostics are selected'))
-     applied_extra+=sum((['-vx',code]for code in expected),[])
-     r=command([str(a.iasl),*flags,*applied_extra,'-p',str(prefix),str(path)],cwd,folder/(module+'-aggregate-compile.log'),30);builds.append(r)
-     if r['timeout']:return finish('TIMEOUT','iasl aggregate compiler wall limit',compiles=builds)
-   if a.compat_6141 and r['returncode']!=0:
-    strict_text=P(r['log']).read_text(errors='replace');error_lines=[line for line in strict_text.splitlines() if re.match(r'^Error\s+\d+',line)]
-    exact_lint=bool(error_lines) and set(re.findall(r'Error\s+(\d+)',strict_text))=={'6141'} and all(re.match(r'^Error\s+6141\s*-',line) and 'Device object requires a _HID or _ADR' in line for line in error_lines)
-    if exact_lint:
-     row.setdefault('expected_diagnostics',[]).append(dict(code=6141,meaning='Device object requires a _HID or _ADR',strict_preflight=r,preflight_log_sha256=sha(r['log']),scope='authorized103000expected-diagnostic lane; every other diagnostic remains effective'))
-     r=command([str(a.iasl),*flags,*applied_extra,'-vx','6141','-p',str(prefix),str(path)],cwd,folder/(module+'-compat-compile.log'),30);builds.append(r)
-     if r['timeout']:return finish('TIMEOUT','iasl compatibility compiler wall limit',compiles=builds)
-   if r['returncode']!=0 or not prefix.with_suffix('.aml').is_file():return finish('BLOCKED','iasl compile failed; original flags retained',diagnostic_codes=sorted(set(re.findall(r'(?:Error|Warning)\s+(\d+)',P(r['log']).read_text(errors='replace')))),compiles=builds)
-  aml=folder/'MAIN.aml';row.update(aml_sha256=sha(aml),compiles=builds)
-  row['aml_revision']=aml.read_bytes()[8]
-  if row['aml_revision']!=(1 if row['mode'].endswith('32')else 2):return finish('BLOCKED','compiler AML revision does not match mode')
-  for prior in runtime_candidates.get(row['id'],[]):
-   if prior['source_sha256']==row['source_sha256'] and prior['aml_sha256']==row['aml_sha256']:
-    receipt=P(prior['receipt']);log=P(prior['runtime']['log'])
-    if not receipt.is_file() or not log.is_file():raise RuntimeError('missing runtime reuse evidence')
-    if json.loads(receipt.read_text())!=prior:raise RuntimeError('runtime receipt drift')
-    row['runtime_reuse']=dict(receipt=str(receipt),receipt_sha256=sha(receipt),log_sha256=sha(log),reason='same source/AML/runner hashes and runtime timeout; explicitly reused, not freshly executed')
-    extra_result=dict(runtime=prior['runtime'])
-    if 'result' in prior:extra_result['result']=prior['result']
-    return finish(prior['status'],prior['reason'],**extra_result)
-  r=command([str(a.runner),str(aml)],folder,folder/'runtime.log',a.case_timeout)
-  if r['timeout']:return finish('TIMEOUT','hosted runner wall limit',runtime=r)
-  records=[t[len('ASLTS_RESULT '):] for t in P(r['log']).read_text(errors='replace').splitlines() if t.startswith('ASLTS_RESULT ')]
-  if r['returncode']!=0 or len(records)!=1:return finish('BLOCKED','hosted runner crash or missing/duplicate result record',runtime=r)
-  try:result=json.loads(records[0])
-  except ValueError:return finish('BLOCKED','malformed runner result',runtime=r)
-  if result.get('status') not in STATUSES[:-1]:return finish('BLOCKED','unknown runner result',runtime=r)
-  return finish(result['status'],result['reason'],runtime=r,result=result)
- todo=[i for i,r in enumerate(rows) if r['status']=='NOT_RUN' and (not a.select or re.search(a.select,r['source']))];todo=todo[:a.limit] if a.limit else todo;started=time.monotonic();last=started
- def checkpoint():
-  s=summary(rows);save(a.output/'RESULT.json',dict(summary=s,cache_key=key,cases=rows));print(line(s),flush=True)
- checkpoint()
- with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
-  pending={};it=iter(todo)
-  while True:
-   while len(pending)<a.jobs and time.monotonic()-started<a.wall_seconds:
-    try:i=next(it)
-    except StopIteration:break
-    pending[pool.submit(run_case,rows[i])]=i
-   if not pending:break
-   ready,_=concurrent.futures.wait(pending,timeout=1,return_when=concurrent.futures.FIRST_COMPLETED)
-   for fut in ready:
-    i=pending.pop(fut)
-    try:rows[i]=fut.result()
-    except Exception as e:rows[i].update(status='BLOCKED',reason='harness orchestrator exception: '+repr(e));save(rows[i]['receipt'],rows[i])
-   if time.monotonic()-last>=20:checkpoint();last=time.monotonic()
- checkpoint()
-if __name__=='__main__':
- # Large generic interpreter frames use hosted stack space; never alter shared limits.
- soft,hard=resource.getrlimit(resource.RLIMIT_STACK);target=128*1024*1024
- resource.setrlimit(resource.RLIMIT_STACK,(min(target,hard) if hard!=-1 else target,hard))
- main()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--upstream", type=pathlib.Path, required=True, help="extracted pinned ACPICA tree")
+    parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--runner", type=pathlib.Path, required=True, help="CuBit run_aml (tests/aml-machine)")
+    parser.add_argument("--iasl", type=pathlib.Path, required=True)
+    parser.add_argument("--acpiexec", type=pathlib.Path, required=True, help="acpiexec built from the pinned tree")
+    parser.add_argument("--engines", default="cubit,acpica", help="comma list: cubit, acpica")
+    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    parser.add_argument("--select", help="regex over entrypoint paths")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--rerun", action="store_true")
+    parser.add_argument("--strict", action="store_true", help="do not retry the iasl device lint")
+    args = parser.parse_args()
+
+    for name in ("upstream", "output", "runner", "iasl", "acpiexec"):
+        setattr(args, name, getattr(args, name).resolve())
+    args.engines = set(args.engines.split(","))
+    args.output.mkdir(parents=True, exist_ok=True)
+
+    Corpus(args).run()
+
+
+if __name__ == "__main__":
+    # The runner is a child process and inherits this limit.
+    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    target = RUNNER_STACK_BYTES if hard == resource.RLIM_INFINITY else min(RUNNER_STACK_BYTES, hard)
+    resource.setrlimit(resource.RLIMIT_STACK, (target, hard))
+    main()

@@ -2313,12 +2313,12 @@ $(eval $(call ccl_program,../userspace/apps/secondary-stack-check,secondary-stac
 firmware-check: isodir/boot/firmware-check.app
 $(eval $(call ccl_program,../userspace/apps/firmware-check,firmware-check.app,))
 
-# The one acpi.svc (userspace/services/acpi/native; ACPI-ONE-001): AML plus
-# the hardware it holds itself, and the observer metrics client, for
-# headless --test acpi-one-service.
+# The one acpi.svc (userspace/services/acpi/server/native, on the new AML
+# core; ACPI-ONE-001): AML plus the hardware it holds itself, and the
+# observer metrics client, for headless --test acpi-one-service.
 .PHONY : acpi-native acpi-metrics-check
 acpi-native: isodir/boot/acpi.svc
-$(eval $(call ccl_program,../userspace/services/acpi/native,acpi.svc,))
+$(eval $(call ccl_program,../userspace/services/acpi/server/native,acpi.svc,))
 
 acpi-metrics-check: isodir/boot/acpi-metrics-check.app
 $(eval $(call ccl_program,../userspace/apps/acpi-metrics-check,acpi-metrics-check.app,))
@@ -3346,7 +3346,7 @@ CCL_WORKSPACE_SAMPLES := $(sort $(wildcard ../userspace/ccl/samples/*.ccl))
 .PHONY: usb-live-iso run-usb-live run-usb-live-fast
 usb-live-iso: ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu config-storage teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
 	$(SIGN_PROGRAMS)
-	CUBIT_SIGNING=$(CUBIT_SIGNING) bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
+	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
 
 run-usb-live: usb-live-iso
 	$(MAKE) run-usb-live-fast
@@ -3358,19 +3358,19 @@ run-usb-live: usb-live-iso
 # setting (desktop.render.gpu), not an image variant.
 .PHONY: usb-live-uefi-iso
 usb-live-uefi-iso: usb-live-iso
-	bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi
 
 # RELEASE-001: the public preview image (images/preview.ccl), UEFI. It
 # ships vmm.app (VMM-001, experimental) with its pinned Linux guest.
 .PHONY: preview-uefi-iso
 preview-uefi-iso: check-image-apps usb-live-iso debug-demo debug-demo-rs vmm
-	bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --preview
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --preview
 
 # SYS-001: the UEFI live medium that installs CuBit (installer.svc, the
 # console, and the install payload at @cd:0/install).
 .PHONY: usb-live-install-iso
 usb-live-install-iso: usb-live-iso installer install-efi installed-initrd
-	bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --install
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --install
 
 # SELF-002: the device-build payload, the one tree an image needs to build
 # apps on the device (tests/device-builds/build.sh): the toolchain at
@@ -3380,7 +3380,7 @@ usb-live-install-iso: usb-live-iso installer install-efi installed-initrd
 # (also the Linux reference builds the tests compare with).
 .PHONY: device-build-root
 device-build-root: libc user_runtime ccl-manifest ccl-build ccl-remote
-	bash ../tests/device-builds/build.sh isodir/boot
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/device-builds/build.sh isodir/boot
 
 # SELF-002: the UEFI live medium that builds on the device: its live RAM
 # root (@mem:0, @system) is the device-build payload, ccl-remote listens
@@ -3397,11 +3397,11 @@ check-image-apps:
 # with (vm-create approve-declared) (tests/hardware/vmm-laptop-build.sh).
 .PHONY: usb-live-vmm-uefi-iso
 usb-live-vmm-uefi-iso: usb-live-iso vmm
-	bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --vmm
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --vmm
 usb-live-build-uefi-iso: check-image-apps usb-live-iso installer install-efi installed-initrd device-build-root
-	bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --device-build
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --device-build
 usb-live-build-test-uefi-iso: check-image-apps usb-live-iso installer install-efi installed-initrd device-build-root
-	bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --device-build-test
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --device-build-test
 
 # Match the working desktop frontend: SDL's native Wayland display can leave
 # a running guest without a visible window on the development workstation.
@@ -3419,14 +3419,26 @@ run-usb-live-fast:
 
 # This is the generated boot template, never an attached persistent user disk.
 # Both laptop images copy it into RAM; rebuilding refreshes the demo workspace.
-$(LAPTOP_LIVE_RW_DISK): $(CCL_WORKSPACE_SAMPLES) ../userspace/ccl/samples Makefile
-	dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=8
-	mke2fs -t ext2 -F -m 0 $(LAPTOP_LIVE_RW_DISK)
+# When LADYBIRD_STAGE is set, grow the live RAM root to 128 MiB (4 KiB blocks)
+# and seed /ladybird/ + /ladybird-profile/ (@system/ladybird*) while the nine
+# Ladybird executables stay on @cd:0.
+build/laptop-live-rw.args: FORCE
+	@mkdir -p build
+	@printf '%s\n' 'LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+$(LAPTOP_LIVE_RW_DISK): $(CCL_WORKSPACE_SAMPLES) ../userspace/ccl/samples Makefile build/laptop-live-rw.args ../tools/install_ladybird_stage.py
+	$(if $(strip $(LADYBIRD_STAGE)),\
+		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=128 && \
+		mke2fs -t ext2 -b 4096 -F -m 0 $(LAPTOP_LIVE_RW_DISK),\
+		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=8 && \
+		mke2fs -t ext2 -F -m 0 $(LAPTOP_LIVE_RW_DISK))
 	debugfs -w -R "mkdir work" $(LAPTOP_LIVE_RW_DISK)
 	debugfs -w -R "mkdir tmp" $(LAPTOP_LIVE_RW_DISK)
 	for sample in $(CCL_WORKSPACE_SAMPLES); do \
 		debugfs -w -R "write $$sample /work/$${sample##*/}" $(LAPTOP_LIVE_RW_DISK); \
 	done
+	$(if $(strip $(LADYBIRD_STAGE)),python3 ../tools/install_ladybird_stage.py \
+		"$(LADYBIRD_STAGE)" $(LAPTOP_LIVE_RW_DISK) --data-only --min-size-mib 128 --start-html "$(LADYBIRD_START_HTML)")
 
 test-ccl-images: $(LAPTOP_LIVE_RW_DISK)
 

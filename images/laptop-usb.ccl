@@ -34,6 +34,13 @@
   (file optical "intel-firmware-license" "licenses/Intel-GPU.txt")
   (file optical "hda" "apps/hda.drv")
   (file optical "rtw89" "apps/rtw89.drv")
+  # The touchpad (SUP-001): the GPIO controller driver (ACPI launch), the
+  # I2C controller driver (one per controller, generic PCI launch) and the
+  # HID-over-I2C driver devmgr starts through Start_Child. hid-i2c.drv is
+  # this image's only PNP0C50 driver (never with hid-launch-check.drv).
+  (file optical "gpio" "apps/gpio.drv")
+  (file optical "i2c-dw" "apps/i2c-dw.drv")
+  (file optical "hid-i2c" "apps/hid-i2c.drv")
   (file optical "mixer" "apps/mixer.svc")
   (file optical "config" "apps/config.svc")
   (file optical "config-storage" "apps/config-storage.svc")
@@ -41,6 +48,8 @@
   (file optical "wifi" "apps/wifi.svc")
   # ACPI: the one acpi.svc, AML plus the hardware it holds (ACPI-ONE-001).
   (file optical "acpi" "apps/acpi.svc")
+  # The power manager (PWR-003/PWR-004): battery/AC sources and S5 shutdown.
+  (file optical "power" "apps/power.svc")
   (file optical "procmgr" "apps/procmgr.svc")
   (file optical "logstore" "apps/logstore.svc")
   # The metrics store (MET-002): every declared com.cubit-os.stdmetric outlet's series.
@@ -80,6 +89,17 @@
   (file optical "dictionary" "apps/dictionary.app")
   # The Bible reads its texts from the cubit-bible package (APP-005).
   (file optical "bible" "apps/bible.app")
+  # Ladybird browser (LADYBIRD_STAGE): nine signed executables on @cd:0;
+  # /ladybird/ and /ladybird-profile/ live on @system (live-rw.ext2).
+  (file optical "ladybird-browser" "apps/ladybird-browser.app")
+  (file optical "ladybird-hub" "apps/ladybird-hub.app")
+  (file optical "ladybird-webcontent" "apps/ladybird-webcontent.app")
+  (file optical "ladybird-requestserver" "apps/ladybird-requestserver.app")
+  (file optical "ladybird-compositor" "apps/ladybird-compositor.app")
+  (file optical "ladybird-imagedecoder" "apps/ladybird-imagedecoder.app")
+  (file optical "ladybird-mediaserver" "apps/ladybird-mediaserver.app")
+  (file optical "ladybird-videodecoderserver" "apps/ladybird-videodecoderserver.app")
+  (file optical "ladybird-audioserver" "apps/ladybird-audioserver.app")
   (file optical "doom-wad" "apps/doom1.wad")
   (file optical "sameboy-test" "apps/sameboy/00.gb")
   # Asset packages (docs/assets.md); @cd:0 is rooted at apps/.

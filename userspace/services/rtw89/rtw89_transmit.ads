@@ -31,6 +31,7 @@ package RTW89_Transmit is
    procedure Reset;
 
    function Has_Room (On : Data_Channel) return Boolean;
+   function Any_Busy (On : Data_Channel) return Boolean;
 
    --  Queue Frame. The WD page is filled from R (its Size, Frame_Bus and
    --  Page_Sequence are set here). Sent is False when no slot was free or

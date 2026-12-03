@@ -1,2 +1,0 @@
-tests/hid-i2c-bring-up
-userspace/services/acpi/hid-i2c

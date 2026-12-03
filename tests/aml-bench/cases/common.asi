@@ -1,0 +1,31 @@
+/*
+ * CuBitOS
+ * Copyright (C) 2026 Jon Andrew
+ *
+ * Shared harness for the AML speed suite. Every case defines BRUN (its body,
+ * run once), CHK0 (returns the expected checksum) and stores its checksum in
+ * SUM0. MN00 reports one ASLTS-style record, so the CuBit runner and acpiexec
+ * both confirm the case computed the right answer.
+ */
+Name (ERRS, 0)
+Name (RMRC, 0)
+Name (RP0P, Package (1) {})
+Name (SUM0, 0)
+
+Method (MN00, 0, NotSerialized)
+{
+    BRUN ()
+    If (SUM0 != CHK0 ())
+    {
+        ERRS++
+        RP0P [0] = ":STST:bench:speed:CASE:FAIL:"
+        Debug = ":CTST:bench:speed:CASE:FAIL:"
+    }
+    Else
+    {
+        RP0P [0] = ":STST:bench:speed:CASE:PASS:"
+        Debug = ":CTST:bench:speed:CASE:PASS:"
+    }
+    RMRC = 1
+    Return (ERRS)
+}

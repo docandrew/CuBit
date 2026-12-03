@@ -17,7 +17,7 @@
 -- refused Not_Yet.
 --
 -- The plan (ACPI 6.5, 7.4.2 and 16.1.7; the PM1 bits as
--- userspace/services/acpi/power/acpi_sleep_entry.adb treats them):
+-- userspace/services/acpi/server/acpi_server-sleep.adb treats them):
 --   Drain_Console, Park_CPUs   before any register write, so every line
 --                              queued before the call reaches the console
 --                              (LOG-009) and no other CPU runs during the

@@ -3,17 +3,15 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  devmgr's decision on a HID offer (CuBit.HID_Offer_Exchange, 16#0252#,
---  wire docs/hid-offer-wire.md): its frame, its receipt, its disposition,
+--  devmgr's decision on a HID offer (HID_Offer_Payload, pulled from
+--  acpi.svc's Devices role, CuBit.ACPI_Devices): its receipt, its disposition,
 --  the I2C target and GPIO input badges a queued offer carries, and when
 --  the deferred launch may go on.
 --
 --  @description
---  The caller (devmgr's Serve_HID_Offer) refuses anything not in the
---  canonical frame (Canonical) and anything not through the firmware-data
---  badge before it copies the payload; it copies the read-only grant into
---  a zeroed buffer, returns the acquisition, then decodes it
---  (HID_Offer_Payload.Decode). Only then is the receipt key known:
+--  The caller (devmgr's Take_HID_Offer) has read the offer from acpi.svc
+--  into its own page under the Devices badge, copied it once, and decodes
+--  it (HID_Offer_Payload.Decode). Only then is the receipt key known:
 --  (authenticated sender, payload epoch, request id) (Find_Receipt). A new
 --  key is decided here (Decide), on facts the caller gathers:
 --    * its PCI inventory (segment 0, each function with whether a driver
@@ -55,30 +53,6 @@ package Devmgr_HID_Offers with Pure, SPARK_Mode is
    --  The canonical request frame: exactly Request_Words words, no
    --  protocol or IPC flags (nothing offered, nothing accepted), the
    --  reserved field zero, every word past the request zero.
-   type Word_Array is array (Natural range <>) of Unsigned_64;
-   function Canonical
-     (Length : Natural; Protocol : Unsigned_8; Flags_Clear : Boolean; Reserved : Unsigned_16;
-      Words : Word_Array) return Boolean
-   is (Length = HX.Request_Words and then Protocol = 0 and then Flags_Clear and then Reserved = 0
-       and then (for all K in Words'Range => (if K >= HX.Request_Words then Words (K) = 0)));
-
-   --  The request words, before anything is copied: a nonzero request id,
-   --  a canonical grant reference, and a length the payload can have.
-   --  Detail is the payload field Malformed names (the length field for a
-   --  length past the largest payload, as the codec's own check).
-   type Words_Verdict is record
-      Valid  : Boolean := False;
-      Detail : Unsigned_64 := 0;
-   end record;
-   function Check_Words
-     (Request : Unsigned_64; Reference_Valid : Boolean; Length : Unsigned_64) return Words_Verdict
-   is (if Request = No_Request or else not Reference_Valid or else Length = 0
-       then (Valid => False, Detail => 0)
-       elsif Length > HP.Max_Payload_Bytes
-       then (Valid => False, Detail => HP.Length_Offset)
-       else (Valid => True, Detail => 0));
-
-   --  Which answers are recorded under the receipt key.
    function Recorded (Answer : HX.Disposition) return Boolean is
      (Answer in HX.Queued | HX.Unknown_Controller | HX.Controller_Mismatch
               | HX.GPIO_Not_Admitted | HX.Duplicate_Device);
@@ -194,7 +168,7 @@ package Devmgr_HID_Offers with Pure, SPARK_Mode is
       GPIO_Badge : Unsigned_64 := 0;   --  GPIO_Channel_Badges word (Queued)
    end record;
 
-   --  A decoded offer through the firmware-data badge, whose key has no
+   --  A decoded offer pulled under the Devices badge, whose key has no
    --  receipt yet. Malformed only when its I2C target cannot be a badge
    --  (the codec refuses such an offer first). Never Not_Approved,
    --  Capacity or Copy_Failed: those are the caller's.

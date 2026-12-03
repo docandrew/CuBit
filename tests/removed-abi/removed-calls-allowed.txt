@@ -1,14 +1,4 @@
 # Files that still name a removed system call (removed-calls.sh --check): stale
 # copies of old runtime sources kept as hosted-test fixtures, and hosted mocks
 # of them, outside the image. Their owners refresh them; the list only shrinks.
-tests/acpi-field-remote/fixtures/api/cubit-messages.ads
-tests/acpi-native-entry/fixtures/actual/cubit-handles-ipc.adb
-tests/acpi-native-entry/fixtures/actual/cubit-handles-kernel.ads
-tests/acpi-native-entry/fixtures/actual/cubit-kernel_abi.ads
-tests/acpi-native-entry/fixtures/actual/cubit-messages.adb
-tests/acpi-native-entry/fixtures/actual/cubit-messages.ads
-tests/acpi-native-startup-real/fixtures/cubit-messages.ads
-tests/acpi-power-watch/joined/cubit-handles-kernel.adb
-tests/acpi-provider-native/fixtures/api/cubit-messages.ads
-tests/acpi-register-transport/fixtures/api/cubit-messages.ads
 tests/recipient-mint/handles_kernel_mock.adb

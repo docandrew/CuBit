@@ -17,6 +17,7 @@ with Devmgr_Memory_Claims;
 with CuBit.ACPI_Memory_Classes;
 with Capability_ABI;
 with CuBit.Authority_Policy;
+with CuBit.ACPI_IO_Regions;
 
 procedure Main is
    Failures : Natural := 0;
@@ -198,6 +199,9 @@ begin
              "memory window labels");
       Check (ST.Valid_Name_Text (AHA.Memory_Label (Longest, AHA.Maximum_Memory_Windows)),
              "the longest binding's memory labels are startup names");
+      Check (ST.Valid_Name_Text (AHA.Pool_Label (Longest))
+             and then AHA.Pool_Label ("hardware") /= AHA.SCI_Label ("hardware"),
+             "the longest binding's pool label is a distinct startup name");
       --  A grant is admitted with a window of either kind: memory-only
       --  (a hardware-reduced platform, no FADT fixed I/O blocks) too; with
       --  neither it is refused. The declared entry holds the first window.
@@ -384,6 +388,52 @@ begin
       Check (Result = Granted, "an exited driver's ports can be claimed again");
       Take (Claims, Count, 16#600#, 1, Driver, Driver_A, Result);
       Check (Result = Refused, "owner release retains the ACPI window");
+   end;
+
+   --  Add_Regions: the AML's static SystemIO regions joined to the fixed
+   --  blocks' windows (user decision 2026-12-01: static launch grants).
+   declare
+      package IR renames CuBit.ACPI_IO_Regions;
+      Fixed : Window_List;
+      L : Window_List;
+      R : IR.Region_List;
+      Taken, Dropped : Natural;
+      procedure Region (First : Unsigned_32; Count : IR.Port_Count) is
+      begin
+         R.Count := R.Count + 1;
+         R.Items (R.Count) := (First => First, Count => Count);
+      end Region;
+   begin
+      Fixed.Count := 2;
+      Fixed.Windows (1) := (First => 16#600#, Count => 4);    --  PM1a event
+      Fixed.Windows (2) := (First => 16#608#, Count => 4);    --  PM timer
+      Region (16#604#, 4);    --  apart, between them: inserted (adjacent stays separate)
+      Region (16#600#, 2);    --  inside PM1a: already granted
+      Region (16#60A#, 4);    --  overlaps the timer: widened to 0x608 + 6
+      Region (16#AE00#, 16#14#);   --  apart, after: inserted
+      Region (16#5F0#, 16#20#);    --  overlaps PM1a and would reach the next window: dropped
+      Region (16#700#, 255);       --  apart: inserted
+      Region (16#6FF#, 2);         --  widening 0x700's window past 255 ports: dropped
+      L := Fixed;
+      Add_Regions (L, R, Taken, Dropped);
+      Check (Well_Formed (L), "regions: the windows stay ascending and apart");
+      Check (Taken = 5 and then Dropped = 2, "regions: five taken, two dropped");
+      Check (L.Count = 5
+             and then L.Windows (1) = (First => 16#600#, Count => 4)
+             and then L.Windows (2) = (First => 16#604#, Count => 4)
+             and then L.Windows (3) = (First => 16#608#, Count => 6)
+             and then L.Windows (4) = (First => 16#700#, Count => 255)
+             and then L.Windows (5) = (First => 16#AE00#, Count => 16#14#),
+             "regions: the fixed blocks kept, regions inserted or widened in order");
+      --  Room: the windows end at Maximum_Windows; the rest are dropped.
+      L := Fixed;
+      R := (others => <>);
+      for K in 1 .. 20 loop
+         Region (16#1000# + Unsigned_32 (K) * 16#10#, 4);
+      end loop;
+      Add_Regions (L, R, Taken, Dropped);
+      Check (L.Count = Maximum_Windows and then Taken = Maximum_Windows - 2 and then Dropped = 20 - Taken,
+             "regions: past the grant's room they are dropped");
    end;
 
    if Failures = 0 then

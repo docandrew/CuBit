@@ -7,7 +7,7 @@
   "tests/acpi-descriptor-proof/descriptor_proof.gpr": "902e30112f0a82d3d4a724fedaf9a14db90d5cbf8f38dd8f0f3eef31d611187c",
   "tests/acpi-descriptor-proof/milestone-evidence.json": "ae24cd5215ccec9bb58030caa5b333ed9e4164b027549a21066c956d413d8584",
   "tests/acpi-descriptor-proof/run.sh": "269e695d323b4792aa9772d5b0aaa09c9380362fb01fc9a0021377c45e71bf5f",
-  "tests/acpi-field-remote/hosted_capture.py": "bb667e639c2ba2c9c11aa0fb09e30f0bd768b8728290657fcff4ef090da231db",
+  "tests/acpi-resource-proof/hosted_capture.py": "bb667e639c2ba2c9c11aa0fb09e30f0bd768b8728290657fcff4ef090da231db",
   "userspace/services/acpi/resource-data/acpi_resource_data-address_spaces.adb": "ccfe9fcc90fb69f152df87867b2e92daac9c1ea95bfed30801f097459722693c",
   "userspace/services/acpi/resource-data/acpi_resource_data-address_spaces.ads": "1d5ecc3e31fdf5b7340c5379e1a505c04bf64396907507067bd23354617fb426",
   "userspace/services/acpi/resource-data/acpi_resource_data-basic_descriptors.adb": "b34612dbc8ff8237362971ba34f02f39a64adcabe66c78cf29037980c0148c9b",

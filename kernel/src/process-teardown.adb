@@ -6,6 +6,7 @@
 -- Process.Teardown - implementation.
 -------------------------------------------------------------------------------
 with Process.DMA;
+with Process.Memory_Objects;
 with Process.Reports;
 with Spinlocks;
 with TLB_Shootdown;
@@ -27,6 +28,14 @@ package body Process.Teardown is
             return;
         end if;
         Spinlocks.exitCriticalSection (grantLock);
+        if Memory_Objects.Pinned_Active (pid) then
+            -- A peer is still unpinning a shared DMA-wrapping memory object
+            -- created by pid; defer freeing its buddy blocks until unpinned.
+            Spinlocks.enterCriticalSection (grantLock);
+            DMA.Finish_Step (pid, False);
+            Spinlocks.exitCriticalSection (grantLock);
+            return;
+        end if;
         DMA.Retire_Step (pid, True, complete);
         Spinlocks.enterCriticalSection (grantLock);
         DMA.Finish_Step (pid, complete);

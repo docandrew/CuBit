@@ -30,6 +30,7 @@ with CuBit.Handles.Devices;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
+with CuBit.Owned_Reservations;
 with System_Publications;
 with CuBit.Service_Exchange;
 with CuBit.ACPI_Window_Exchange;
@@ -46,6 +47,9 @@ with CuBit.Platform_Pool_Exchange;
 with CuBit.GPIO_Bootstrap_Exchange;
 with CuBit.Consumer_Initialization_Exchange;
 with CuBit.HID_Offer_Exchange;
+with CuBit.ACPI_Devices;
+with Notification_ABI;
+with ACPI_Host_Bridge_Snapshot;
 with HID_Offer_Payload;
 with Devmgr_HID_Offers;
 with CuBit.Child_Specs;
@@ -1458,6 +1462,11 @@ procedure main is
    Boot_Granted : Boolean := False;
    Boot_Read_Policy : Boolean := False;
    Boot_Buffer_Bytes : constant Unsigned_64 := 8 * 1024 * 1024;
+   --  SYSCALL_SPAWN refuses addresses inside the memory-object aperture
+   --  (Process.User_Memory.Admitted), so optical ELF images read through
+   --  Boot_Loan are copied into an owned reservation before DL.Spawn.
+   Boot_Spawn_Base      : Unsigned_64 := 0;
+   Boot_Spawn_Committed : Unsigned_64 := 0;
    --  devmgr's own endpoints to the filesystem and config services (the
    --  SPAWN endpoints of those children).
    Filesystem_Endpoint : H.Endpoint := H.No_Endpoint;
@@ -1522,6 +1531,39 @@ procedure main is
       Request := CuBit.Filesystems.Close_Request (Handle);
       Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
       if Tag.label /= REPLY_OK then return 0; end if;
+      if Read_Bytes > 0 then
+         declare
+            Needed : constant Unsigned_64 := CuBit.Owned_Reservations.Page_Round (Read_Bytes);
+         begin
+            if Needed = 0 or else Needed > Boot_Buffer_Bytes then
+               return 0;
+            end if;
+            if Boot_Spawn_Base = 0 then
+               Boot_Spawn_Base := CuBit.Owned_Reservations.Reserve (Boot_Buffer_Bytes);
+               if Boot_Spawn_Base = 0 then
+                  return 0;
+               end if;
+            end if;
+            if Needed > Boot_Spawn_Committed then
+               if not CuBit.Owned_Reservations.Change
+                 (Boot_Spawn_Base + Boot_Spawn_Committed,
+                  Needed - Boot_Spawn_Committed,
+                  CuBit.Owned_Reservations.Commit)
+               then
+                  return 0;
+               end if;
+               Boot_Spawn_Committed := Needed;
+            end if;
+            CuBit.Memory_Loans.Revoke_Peers (Boot_Loan);
+            declare
+               type Byte_Buf is array (1 .. Natural (Read_Bytes)) of Unsigned_8;
+               Src : Byte_Buf with Import, Address => Boot_Buffer;
+               Dst : Byte_Buf with Import, Address => To_Address (Integer_Address (Boot_Spawn_Base));
+            begin
+               Dst := Src;
+            end;
+         end;
+      end if;
       return Read_Bytes;
    end Read_Boot_Image;
 
@@ -1559,7 +1601,7 @@ procedure main is
             debugPrint ("devmgr: boot image unavailable: " & name & LF);
             return DL.No_Child;
          end if;
-         addr := Unsigned_64 (To_Integer (Boot_Buffer));
+         addr := Boot_Spawn_Base;
          debugPrint ("devmgr: loaded from filesystem: " & name & LF);
       else
          addr := INITRD_BASE +
@@ -3010,9 +3052,17 @@ procedure main is
 
    function Resolve_Line (SCI : Boolean; IRQ : SR.ISA_IRQ := 0) return Firmware_Route is
       package WT renames CuBit.Firmware_Snapshot.Whole_Tables;
-      subtype Bytes_Type is CuBit.ACPI_Fixed_Windows.Byte_Array;
+      subtype Bytes_Type is WT.Byte_Array;
       type Table_Access is access Bytes_Type;
       procedure Free is new Ada.Unchecked_Deallocation (Bytes_Type, Table_Access);
+      function To_SR (Data : Bytes_Type) return SR.Byte_Array is
+         Out_Data : SR.Byte_Array (1 .. Data'Length);
+      begin
+         for I in Out_Data'Range loop
+            Out_Data (I) := Data (Data'First + I - 1);
+         end loop;
+         return Out_Data;
+      end To_SR;
       use type WT.Read_Status;
       Tables : constant CuBit.Firmware_Snapshot.Authority :=
         CuBit.Firmware_Snapshot.Held (Root.Firmware_Snapshot_Root);
@@ -3048,9 +3098,9 @@ procedure main is
       elsif FADT_Status = WT.Too_Large or else MADT_Status = WT.Too_Large then
          Result := (Read => True, Result => (Routed => False, Why => SR.Too_Large, Seen => <>));
       elsif SCI then
-         Result := (Read => True, Result => SR.Resolve_SCI (FADT.all, MADT.all));
+         Result := (Read => True, Result => SR.Resolve_SCI (To_SR (FADT.all), To_SR (MADT.all)));
       else
-         Result := (Read => True, Result => SR.Resolve_ISA (MADT.all, IRQ, SCI => False));
+         Result := (Read => True, Result => SR.Resolve_ISA (To_SR (MADT.all), IRQ, SCI => False));
       end if;
       Free (FADT);
       Free (MADT);
@@ -3229,13 +3279,61 @@ procedure main is
       package AX renames CuBit.ACPI_Window_Exchange;
       Read_Grant : constant H.Rights := (Read | Grant => True, others => False);
       K : constant Unsigned_64 := Msg.words (AX.Window_Word);
+      Firmware_Windows : constant Natural := Devmgr_Authority.ACPI_Window_Count;
+      --  Every window acpi.svc's launch grant gets, ascending by address
+      --  (CuBit.ACPI_Windows.Launch needs them so): devmgr's firmware
+      --  windows and the PCI configuration roots of the segment-0 buses it
+      --  found functions on (one root a bus, read only; user decision
+      --  2026-12-01: acpi.svc reads PCI configuration from windows granted
+      --  at launch; procmgr installs them only for a program its startup
+      --  plan approves with acpi-pci-config).
+      Most : constant := 64;
+      All_Windows : array (1 .. Most) of Devmgr_Authority.ACPI_Window;
+      Total : Natural := 0;
+      W : Devmgr_Authority.ACPI_Window;
+      Found : Boolean;
    begin
-      if K not in 1 .. Unsigned_64 (Devmgr_Authority.ACPI_Window_Count) then
+      for F in 1 .. Natural'Min (Firmware_Windows, Most) loop
+         Total := Total + 1;
+         All_Windows (Total) := Devmgr_Authority.ACPI_Window_At (F);
+      end loop;
+      for B in Unsigned_8 loop
+         exit when Total = Most;
+         if (for some I in 1 .. inventoryCount => inventory (I).location.bus = B) then
+            Devmgr_PCI_Broker.Root_Of_Bus (Root.Firmware_Snapshot_Root, B, W.Memory, Found);
+            if Found then
+               declare
+                  D : constant IPC.Description := IPC.Describe (W.Memory);
+               begin
+                  Total := Total + 1;
+                  All_Windows (Total) := (Memory => W.Memory, First => D.Object, Bytes => D.Parameter,
+                                          Kind => CuBit.ACPI_Memory_Classes.PCI_Config);
+               end;
+            elsif K = 1 then   --  said once a launch, not once a window asked
+               Warnings.Warn ("devmgr: ACPI PCI configuration of bus" & Unsigned_8'Image (B) &
+                              " has no root; not granted");
+            end if;
+         end if;
+      end loop;
+      --  Ascending by address (insertion sort; at most Most windows).
+      for I in 2 .. Total loop
+         declare
+            Item : constant Devmgr_Authority.ACPI_Window := All_Windows (I);
+            J : Natural := I - 1;
+         begin
+            while J >= 1 and then All_Windows (J).First > Item.First loop
+               All_Windows (J + 1) := All_Windows (J);
+               J := J - 1;
+            end loop;
+            All_Windows (J + 1) := Item;
+         end;
+      end loop;
+      if K not in 1 .. Unsigned_64 (Total) then
          Refuse (From, Answered => False);   --  the windows end
          return;
       end if;
+      W := All_Windows (Positive (K));
       declare
-         W : constant Devmgr_Authority.ACPI_Window := Devmgr_Authority.ACPI_Window_At (Positive (K));
       begin
          if not Answer_With (From, [W.First, W.Bytes, 0, 0], AX.Request_Words,
                              H.Copy (W.Memory,
@@ -3310,6 +3408,7 @@ procedure main is
          end;
       end if;
    end Give_ACPI_SCI;
+
 
 
    ---------------------------------------------------------------------------
@@ -6011,6 +6110,27 @@ procedure main is
       ignore := reply (From, Reply_Message (Answer));
    end Serve_Pool;
 
+   --  procmgr asks for the platform-register pool (ACPI-POOL-001) at launch
+   --  for a program approved with acpi-firmware-data: read-write with Grant
+   --  so procmgr installs a read-write copy without Grant into acpi.svc's
+   --  launch grant (acpi.svc never calls devmgr mid-AML for the pool).
+   procedure Give_ACPI_Pool (From : Process_ID) is
+      package AX renames CuBit.ACPI_Window_Exchange;
+   begin
+      if not H.Valid (Devmgr_Authority.Platform_Pool_Root) then
+         Refuse (From, Answered => False);
+      elsif not Answer_With
+        (From, [AX.Pool_Members_Word => Unsigned_64 (Pool_Members), others => 0],
+         AX.Pool_Reply_Words,
+         H.Copy (Devmgr_Authority.Platform_Pool_Root, Read_Write_Grant))
+      then
+         Warnings.Warn ("devmgr: ACPI platform-register pool not transferred");
+      else
+         debugPrint ("devmgr: ACPI platform-register pool granted (members=" &
+                     Natural'Image (Pool_Members) & ")" & LF);
+      end if;
+   end Give_ACPI_Pool;
+
    ---------------------------------------------------------------------------
    --  ACPI-POOL-001 step 1b: the GPIO bootstrap admission
    --  (CuBit.GPIO_Bootstrap_Exchange). When this boot's P2SB discovery ran
@@ -6149,29 +6269,24 @@ procedure main is
       Report_Refused_BARs ("after ACPI device admission");
    end Record_ACPI_Device;
 
-   procedure Serve_GPIO_Bootstrap (From : Process_ID; Msg : Message) is
+   --  acpi.svc's GPIO controller, as devmgr pulled it (Pump_ACPI): Bytes
+   --  is the encoded request (GPIO_Bootstrap_Payload), read from acpi.svc
+   --  into devmgr's own page; Result is devmgr's decision.
+   procedure Admit_GPIO_Pulled
+     (From : Process_ID; Request : Unsigned_64; Bytes : GPIO_Bootstrap_Payload.Byte_Array;
+      Result : out CuBit.GPIO_Bootstrap_Exchange.Disposition)
+   is
       package GX renames CuBit.GPIO_Bootstrap_Exchange;
       package GP renames GPIO_Bootstrap_Payload;
       package GA renames Platform_Quirks.GPIO_Bootstrap_Admission;
       use type GX.Disposition;
       use type GP.Decode_Status;
-      Request : constant Unsigned_64 := Msg.words (GX.Request_Word);
-      Ref_Word : constant Unsigned_64 := Msg.words (GX.Reference_Word);
-      Length  : constant Unsigned_64 := Msg.words (GX.Length_Word);
       Owner   : constant Unsigned_64 := To_Word (From);
       A : Bootstrap_Answer := (Owner => Owner, Request => Request, others => <>);
-      ignore : Unsigned_64;
 
       procedure Answer (Item : Bootstrap_Answer) is
       begin
-         ignore := reply
-           (From, (tag => (label => GX.Admission_Request, length => GX.Reply_Words,
-                           protocol => 0, ipc => <>, reserved => 0),
-                   authorityTag => 0,
-                   words => [GX.Reply_Request_Word => Item.Request,
-                             GX.Disposition_Word   => GX.Disposition'Enum_Rep (Item.Answer),
-                             GX.Detail_Word        => Item.Detail,
-                             GX.Members_Word       => Unsigned_64 (Pool_Members)]));
+         Result := Item.Answer;
       end Answer;
 
       procedure Settle (Item : Bootstrap_Answer; Line : String) is
@@ -6202,73 +6317,24 @@ procedure main is
       function History_Note (Item : GP.Request) return String is
         (" initializers=" & Unsigned_32'Image (Item.Initializer_Invocations) &
          " history=" & Hex (Item.Initializer_Ordered_Digest));
-      procedure Discard_Offered is
-         Rec : constant IPC.Received_Handles := IPC.Take_Offered (From, 4);
-         Ignore : IPC.Close_Result;
-         pragma Unreferenced (Ignore);
-      begin
-         for K in 1 .. Rec.Count loop
-            Ignore := IPC.Close (IPC.Carried_At (Rec, K));
-         end loop;
-      end Discard_Offered;
    begin
+      Result := GX.Malformed;
       --  A repeated request id: the original answer, never a second admission.
       for K in 1 .. Bootstrap_Answer_Store.Length (Bootstrap_Answers) loop
          declare
             Before : constant Bootstrap_Answer := Bootstrap_Answer_Store.Element_At (Bootstrap_Answers, K);
          begin
             if Before.Owner = Owner and then Before.Request = Request then
-               Discard_Offered;
                Answer (Before);
                return;
             end if;
          end;
       end loop;
-      if Msg.authorityTag /= FDX.Authority_Tag then
-         Discard_Offered;
-         A.Answer := GX.Not_Approved;
-         Settle (A, Gate_Line (A) & " (no acpi-firmware-data approval)");
-         return;
-      elsif Request = 0 or else Length = 0 or else not Msg.tag.ipc.Capability_Offered then
-         Discard_Offered;
-         A.Answer := GX.Malformed;
-         Settle (A, Gate_Line (A) & " (request words)");
-         return;
-      elsif Length > GP.Max_Payload_Bytes then
-         Discard_Offered;
-         A.Answer := GX.Capacity;
-         A.Detail := Length;
-         Settle (A, Gate_Line (A) & " (payload over Max_Payload_Bytes)");
-         return;
-      end if;
       declare
-         Bytes : GP.Byte_Array (0 .. Natural (Length) - 1) := [others => 0];
-         Loan_Mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
-         Address : System.Address;
-         Mapped_Bytes : Unsigned_64;
-         Acquired : Boolean;
          R : GP.Request;
          Decoded : GP.Decode_Result;
          D : GA.Decision;
       begin
-         --  Copy before validate: the requester's pages are read once.
-         CuBit.Memory_Loans.Map_Offered
-           (From, Length, Writable => False,
-            Mem => Loan_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
-         if not Acquired then
-            A.Answer := GX.Copy_Failed;
-            Settle (A, Gate_Line (A) & " (memory loan not mapped)");
-            return;
-         end if;
-         declare
-            Shared : constant GP.Byte_Array (Bytes'Range)
-            with Import, Address => Address, Volatile;
-         begin
-            for K in Bytes'Range loop
-               Bytes (K) := Shared (K);
-            end loop;
-         end;
-         CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
          GP.Decode (Bytes, R, Decoded);
          if Decoded.Status /= GP.Decoded then
             A.Answer := GX.Malformed;
@@ -6410,11 +6476,11 @@ procedure main is
                  " table=" & R.Table & ":" & R.Table_ID &
                  " irq=" & (if R.IRQ.Present then Unsigned_32'Image (R.IRQ.GSI) else " none") &
                  History_Note (R) & " (facts only; no interrupt route)");
-         --  Remember the controller; its driver launch waits for
-         --  Consumer_Initialization_Complete (Serve_Consumer_Initialization).
+         --  Remember the controller; its driver launch waits for acpi.svc's
+         --  device setup to complete (Note_Consumer_Initialization).
          Record_ACPI_Device (From, R, Spans_Admitted);
       end;
-   end Serve_GPIO_Bootstrap;
+   end Admit_GPIO_Pulled;
 
    --  CuBit.Consumer_Initialization_Exchange: how acpi.svc's startup AML
    --  ended. The first declaration per (sender, epoch) is recorded; only a
@@ -6437,56 +6503,21 @@ procedure main is
      (Devmgr_Phase_Declarations.Declaration, Devmgr_Heap.Allocate, Devmgr_Heap.Release);
    Phase_Declarations : Declaration_Store.Store;
 
-   procedure Serve_Consumer_Initialization (From : Process_ID; Msg : Message) is
+   --  acpi.svc's device setup ended (devmgr read Setup_Status's phase,
+   --  Pump_ACPI): Status is the phase status (CX.Phase_Status), Epoch the
+   --  epoch of acpi.svc's facts. The first Completed for (From, Epoch)
+   --  releases the drivers waiting for it.
+   procedure Note_Consumer_Initialization (From : Process_ID; Request, Epoch, Status : Unsigned_64) is
       package CX renames CuBit.Consumer_Initialization_Exchange;
       package PD renames Devmgr_Phase_Declarations;
       use type CX.Receipt;
-      Request : constant Unsigned_64 := Msg.words (CX.Request_Word);
-      Epoch   : constant Unsigned_64 := Msg.words (CX.Epoch_Word);
-      Status  : constant Unsigned_64 := Msg.words (CX.Status_Word);
       Owner   : constant Unsigned_64 := To_Word (From);
       A : Completion_Receipt := (Owner => Owner, Request => Request, others => <>);
       V : PD.Verdict;
       Released : Natural := 0;
-      ignore : Unsigned_64;
 
-      procedure Answer (Item : Completion_Receipt) is
-      begin
-         ignore := reply
-           (From, (tag => (label => CX.Consumer_Initialization_Complete, length => CX.Reply_Words,
-                           protocol => 0, ipc => <>, reserved => 0),
-                   authorityTag => 0,
-                   words => [CX.Reply_Request_Word => Item.Request,
-                             CX.Receipt_Word       => CX.Receipt'Enum_Rep (Item.Answer),
-                             CX.Released_Word      => Unsigned_64 (Item.Released),
-                             others => 0]));
-      end Answer;
-
-      function Frame_Words return PD.Word_Array is
-         Result : PD.Word_Array (Msg.words'Range);
-      begin
-         for K in Msg.words'Range loop
-            Result (K) := Msg.words (K);
-         end loop;
-         return Result;
-      end Frame_Words;
+      procedure Answer (Item : Completion_Receipt) is null;
    begin
-      --  The frame first: anything not canonical (another length, flags,
-      --  an offered capability, reserved bits, stray words) is refused
-      --  before any receipt lookup or approval, and is not recorded, so it
-      --  can never declare completion.
-      if not PD.Canonical
-        (Natural (Msg.tag.length), Unsigned_8 (Msg.tag.protocol), Msg.tag.ipc = No_IPC_Flags,
-         Msg.tag.reserved, Frame_Words)
-      then
-         Warnings.Warn ("devmgr: consumer initialization complete: request" & Unsigned_64'Image (Request) &
-                        " from " & Hex (Owner) & " MALFORMED frame (length" &
-                        Natural'Image (Natural (Msg.tag.length)) &
-                        (if Msg.tag.ipc.Capability_Offered then ", a capability offered" else "") &
-                        "); not recorded, 0 driver launches queued");
-         Answer ((Owner => Owner, Request => Request, Answer => CX.Malformed, Released => 0));
-         return;
-      end if;
       for K in 1 .. Completion_Store.Length (Completions) loop
          declare
             Before : constant Completion_Receipt := Completion_Store.Element_At (Completions, K);
@@ -6501,7 +6532,7 @@ procedure main is
          Known : constant PD.Declaration_Array (1 .. Declaration_Store.Length (Phase_Declarations))
          with Import, Address => Declaration_Store.Block (Phase_Declarations);
       begin
-         V := PD.Decide (Known, Msg.authorityTag = FDX.Authority_Tag, Owner, Request, Epoch, Status);
+         V := PD.Decide (Known, True, Owner, Request, Epoch, Status);   --  pulled under the Devices badge
       end;
       A.Answer := V.Answer;
       if V.Record_It then
@@ -6564,7 +6595,7 @@ procedure main is
          end if;
       end;
       Answer (A);
-   end Serve_Consumer_Initialization;
+   end Note_Consumer_Initialization;
 
    ---------------------------------------------------------------------------
    --  ACPI-POOL-001 step 3 (future work: the ACPI service and devmgr): the
@@ -6960,19 +6991,15 @@ procedure main is
    end ACPI_Report;
 
    ---------------------------------------------------------------------------
-   --  HID offers (CuBit.HID_Offer_Exchange, 16#0252#; wire
-   --  docs/hid-offer-wire.md): acpi.svc offers each HID-over-I2C candidate
-   --  (_CID PNP0C50) it observed after device initialization, in a
-   --  read-only grant. Served only through the firmware-data badge, like
-   --  the GPIO bootstrap admission and Consumer_Initialization_Complete.
-   --  The handler (Serve_HID_Offer) checks the frame, the badge and the
-   --  request words, copies the payload into a zeroed buffer (the sender as
-   --  the expected owner), returns the acquisition, then decodes it; only
-   --  then is the receipt key (sender, epoch, request id) known. A new key
-   --  is decided by Devmgr_HID_Offers.Decide on devmgr's own facts: its PCI
-   --  inventory and drivers for the I2C controller, the GPIO controllers it
-   --  verified for use (ACPI_Devices) for the GpioInt, the offers it queued
-   --  for duplicates. The answer is recorded before the offer is queued.
+   --  HID offers: acpi.svc observes each HID-over-I2C candidate (_CID
+   --  PNP0C50) after device initialization; devmgr pulls each from its
+   --  Devices role (Pump_ACPI) into its own page. Take_HID_Offer copies it
+   --  once and decodes it; only then is the receipt key (sender, epoch,
+   --  request id) known. A new key is decided by Devmgr_HID_Offers.Decide
+   --  on devmgr's own facts: its PCI inventory and drivers for the I2C
+   --  controller, the GPIO controllers it verified for use (ACPI_Devices)
+   --  for the GpioInt, the offers it queued for duplicates. The answer is
+   --  recorded before the offer is queued.
    --  The handler launches nothing and waits for nothing: the service loop
    --  (Launch_Pending_HID) takes each queued offer on once the GPIO
    --  controller's driver and the I2C controller's driver have registered.
@@ -7052,29 +7079,17 @@ procedure main is
      (GPIO_Bootstrap_Payload.Max_Path_Segments > HID_Offer_Payload.Max_Path_Segments,
       "a GPIO bootstrap path must fit a HID offer's canonical path");
 
-   procedure Serve_HID_Offer (From : Process_ID; Msg : Message) is
+   --  One of acpi.svc's HID-over-I2C offers, as devmgr pulled it
+   --  (Pump_ACPI): Bytes is the encoded offer (HID_Offer_Payload), read
+   --  from acpi.svc into devmgr's own page.
+   procedure Take_HID_Offer (From : Process_ID; Request : Unsigned_64; Bytes : HID_Offer_Payload.Byte_Array) is
       package HX renames CuBit.HID_Offer_Exchange;
       package HP renames HID_Offer_Payload;
       use type HX.Disposition;
       use type HP.Decode_Status;
-      Request  : constant Unsigned_64 := Msg.words (HX.Request_Word);
-      Ref_Word : constant Unsigned_64 := Msg.words (HX.Reference_Word);
-      Length   : constant Unsigned_64 := Msg.words (HX.Length_Word);
       Owner    : constant Unsigned_64 := To_Word (From);
-      ignore : Unsigned_64;
 
-      procedure Answer (Item : HO.Receipt) is
-      begin
-         ignore := reply
-           (From, (tag => (label => HX.Offer_Request, length => HX.Reply_Words,
-                           protocol => 0, ipc => <>, reserved => 0),
-                   authorityTag => 0,
-                   words => [HX.Reply_Request_Word => Item.Request,
-                             HX.Disposition_Word   => HX.Disposition'Enum_Rep (Item.Answer),
-                             HX.Detail_Word        => Item.Detail,
-                             HX.Queue_Position_Word => Item.Position,
-                             others => 0]));
-      end Answer;
+      procedure Answer (Item : HO.Receipt) is null;
 
       function Line (Item : HO.Receipt; Note : String) return String is
         ("devmgr: hid offer: request" & Unsigned_64'Image (Item.Request) & " from " & Hex (Owner) &
@@ -7090,78 +7105,14 @@ procedure main is
          Answer (A);
       end Refuse;
 
-      function Frame_Words return HO.Word_Array is
-         Result : HO.Word_Array (Msg.words'Range);
-      begin
-         for K in Msg.words'Range loop
-            Result (K) := Msg.words (K);
-         end loop;
-         return Result;
-      end Frame_Words;
-      procedure Discard_Offered is
-         Rec : constant IPC.Received_Handles := IPC.Take_Offered (From, 4);
-         Ignore : IPC.Close_Result;
-         pragma Unreferenced (Ignore);
-      begin
-         for K in 1 .. Rec.Count loop
-            Ignore := IPC.Close (IPC.Carried_At (Rec, K));
-         end loop;
-      end Discard_Offered;
    begin
-      --  The frame first, before any receipt lookup or approval.
-      if not HO.Canonical
-        (Natural (Msg.tag.length), Unsigned_8 (Msg.tag.protocol),
-         Msg.tag.ipc = (Capability_Offered => True, others => False),
-         Msg.tag.reserved, Frame_Words)
-      then
-         Discard_Offered;
-         Refuse (HX.Malformed, 0, " (frame: length" & Natural'Image (Natural (Msg.tag.length)) &
-                 (if not Msg.tag.ipc.Capability_Offered then ", no capability offered" else "") & ")");
-         return;
-      elsif Msg.authorityTag /= FDX.Authority_Tag then
-         Discard_Offered;
-         Refuse (HX.Not_Approved, 0, " (no acpi-firmware-data approval)");
-         return;
-      end if;
       declare
-         Words : constant HO.Words_Verdict :=
-           HO.Check_Words (Request, Msg.tag.ipc.Capability_Offered, Length);
-      begin
-         if not Words.Valid then
-            Discard_Offered;
-            Refuse (HX.Malformed, Words.Detail, " (request words: length" & Unsigned_64'Image (Length) & ")");
-            return;
-         end if;
-      end;
-      declare
-         Bytes : HP.Byte_Array (0 .. Natural (Length) - 1) := [others => 0];
-         Loan_Mem : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
-         Address : System.Address;
-         Mapped_Bytes : Unsigned_64;
-         Acquired : Boolean;
          R : HP.Request;
          Decoded : HP.Decode_Result;
          Before : Natural;
          V : HO.Verdict;
          A : HO.Receipt;
       begin
-         --  Copy before validate: the sender's page is read once.
-         CuBit.Memory_Loans.Map_Offered
-           (From, Length, Writable => False,
-            Mem => Loan_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
-         if not Acquired then
-            Refuse (HX.Copy_Failed, 0, " (memory loan not mapped)");
-            return;
-         end if;
-         declare
-            Shared : constant HP.Byte_Array (Bytes'Range)
-            with Import, Address => Address, Volatile;
-         begin
-            for K in Bytes'Range loop
-               Bytes (K) := Shared (K);
-            end loop;
-         end;
-         CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
          HP.Decode (Bytes, R, Decoded);
          if Decoded.Status /= HP.Decoded then
             Refuse (HX.Malformed, Unsigned_64 (Decoded.At_Byte), " (payload byte" &
@@ -7269,7 +7220,7 @@ procedure main is
          end;
          Answer (A);
       end;
-   end Serve_HID_Offer;
+   end Take_HID_Offer;
 
    --  Where the driver of a recorded GPIO controller stands.
    function GPIO_Driver_Report (Index : Natural) return HO.Driver_Report is
@@ -7792,6 +7743,361 @@ procedure main is
          end;
       end loop;
    end Launch_Pending_HID;
+
+
+   ---------------------------------------------------------------------------
+   --  acpi.svc's startup facts, pulled (CuBit.ACPI_Devices): acpi.svc is a
+   --  leaf server and never calls devmgr. procmgr offers devmgr acpi.svc's
+   --  endpoint badged for the Devices role; devmgr gives acpi.svc a waker
+   --  on a leaf notification of its own (Subscribe) and, each turn the leaf
+   --  is set, reads Setup_Status and pulls what is new into its own lent
+   --  page: the GPIO controller (then Release_GPIO, before acpi.svc runs any
+   --  device _INI), each host-bridge root, each HID-over-I2C offer, and,
+   --  when setup is Complete, the consumer-initialization release.
+   ---------------------------------------------------------------------------
+
+   package DV renames CuBit.ACPI_Devices;
+   use type DV.Status;
+   use type DV.Phase;
+   use type DV.GPIO_State;
+
+   --  devmgr's view of acpi.svc's setup, as Setup_Status last answered.
+   type ACPI_View is record
+      Phase : DV.Phase := DV.Starting;
+      GPIO : DV.GPIO_State := DV.None;
+      Offers, Roots : Natural := 0;
+      Generation : Unsigned_64 := 0;
+   end record;
+
+   ACPI_Endpoint   : H.Endpoint := H.No_Endpoint;
+   ACPI_Leaf       : CuBit.Handles.Notifications.Waitable;
+   ACPI_Subscribed : Boolean := False;
+   ACPI_Check      : Boolean := False;   --  Setup_Status is due (a wake, or none read yet)
+   ACPI_Seen       : ACPI_View;
+   ACPI_Call_Id    : Unsigned_64 := 0;
+   ACPI_Page       : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   ACPI_Not_Before : Unsigned_64 := 0;   --  after a failed call: no call before this
+   ACPI_GPIO_Done, ACPI_GPIO_Released, ACPI_Complete_Done : Boolean := False;
+   ACPI_Next_Root, ACPI_Next_Offer : Positive := 1;
+   --  One call a loop turn, each at most ACPI_Call_Ms: acpi.svc is a leaf
+   --  that answers between AML steps, so a slow answer means it is busy;
+   --  devmgr's loop serves others meanwhile and asks again after the backoff.
+   ACPI_Call_Ms    : constant := 100;
+   ACPI_Backoff_Ms : constant := 250;
+   ACPI_Page_Count : constant := 4;   --  DV.Max_Bridge_Bytes
+   ACPI_Max_Facts  : constant := 64;
+   --  The leaf's badge: its own bit, apart from the thread root's (2 ** 0
+   --  .. 2 ** 5, CuBit.Handles.Notifications).
+   ACPI_Leaf_Badge : constant Unsigned_64 := 2 ** 16;
+   --  The request ids devmgr's decisions are recorded under: fixed per fact
+   --  (and per acpi.svc, the record's owner), so a retry after a lost answer
+   --  gets the recorded decision, never a second one.
+   ACPI_GPIO_Request       : constant Unsigned_64 := 1;
+   ACPI_Completion_Request : constant Unsigned_64 := 2;
+   ACPI_Offer_Request_Base : constant Unsigned_64 := 16#100#;
+
+   --  acpi.svc's process (the endpoint's owner), or No_Process if it is gone.
+   function ACPI_Process return Process_ID is
+      D : constant IPC.Description := IPC.Describe (ACPI_Endpoint);
+   begin
+      return (if D.Current then From_Word (D.Object) else No_Process);
+   end ACPI_Process;
+
+   function ACPI_Message (Label : Unsigned_32; Length : Natural; Second : Unsigned_64 := 0) return Message is
+   begin
+      ACPI_Call_Id := ACPI_Call_Id + 1;
+      return (tag => (label => Label, length => Unsigned_8 (Length), protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [DV.Request_Word => ACPI_Call_Id, DV.Index_Word => Second, others => 0]);
+   end ACPI_Message;
+
+   procedure ACPI_Failed (What : String) is
+   begin
+      ACPI_Not_Before := CuBit.Monotonic.Milliseconds + ACPI_Backoff_Ms;
+      debugPrint ("devmgr: acpi: " & What & " not answered; asked again later" & LF);
+   end ACPI_Failed;
+
+   function Answered_OK (Request, Reply : Message) return Boolean is
+     (Reply.tag.label = Request.tag.label and then Reply.words (DV.Reply_Request_Word) = Request.words (0)
+      and then Reply.words (DV.Status_Word) = Unsigned_64 (DV.Status'Enum_Rep (DV.OK)));
+
+   --  A call without a loan; OK when answered with Status OK.
+   procedure ACPI_Call (Request : Message; Reply : out Message; OK : out Boolean) is
+   begin
+      Reply := Request;
+      Reply.tag := IPC.Call (ACPI_Endpoint, Reply, CuBit.Monotonic.Milliseconds + ACPI_Call_Ms);
+      OK := Answered_OK (Request, Reply);
+   end ACPI_Call;
+
+   --  A Read_* call lending devmgr's page; Length: the bytes acpi.svc wrote.
+   procedure ACPI_Read (Request : Message; Length : out Natural; OK : out Boolean) is
+      Reply : Message;
+      Answered : Boolean;
+   begin
+      Length := 0;
+      OK := False;
+      if not CuBit.Memory_Loans.Ready (ACPI_Page) then
+         CuBit.Memory_Loans.Create_Mapped (ACPI_Page_Count, ACPI_Page, Answered);
+         if not Answered then
+            Warnings.Warn ("devmgr: acpi: no page to read acpi.svc's facts into");
+            return;
+         end if;
+      end if;
+      CuBit.Memory_Loans.Call_Lending
+        (ACPI_Endpoint, ACPI_Page, Writable => True, Request => Request, Reply => Reply, OK => Answered,
+         Deadline => CuBit.Monotonic.Milliseconds + ACPI_Call_Ms);
+      --  acpi.svc's copy of the loan ends with the call: revoked either way.
+      CuBit.Memory_Loans.Revoke_Peers (ACPI_Page);
+      if Answered and then Answered_OK (Request, Reply)
+        and then Reply.words (DV.Length_Word) <= CuBit.Memory_Loans.Byte_Length (ACPI_Page)
+      then
+         Length := Natural (Reply.words (DV.Length_Word));
+         OK := True;
+      end if;
+   end ACPI_Read;
+
+   procedure Subscribe_ACPI is
+      package N renames CuBit.Handles.Notifications;
+      Waker : N.Waker := N.No_Waker;
+      Request : Message := ACPI_Message (DV.Subscribe, DV.Request_Words);
+      Sent : constant Message := Request;
+      Result : IPC.Call_Result;
+      Ignore : Boolean;
+      use type N.ABI.Outcome;
+   begin
+      if not N.Valid (ACPI_Leaf) then
+         if N.Create (N.Own_Process, ACPI_Leaf) /= N.ABI.Ok
+           or else N.Bind_Leaf_To_Thread (ACPI_Leaf, ACPI_Leaf_Badge) /= N.ABI.Ok
+         then
+            Warnings.Warn ("devmgr: acpi: no notification for acpi.svc's wakes");
+            ACPI_Failed ("Subscribe");
+            return;
+         end if;
+      end if;
+      if N.Mint_Waker (ACPI_Leaf, ACPI_Leaf_Badge, Grant => False, Result => Waker) /= N.ABI.Ok then
+         ACPI_Failed ("Subscribe");
+         return;
+      end if;
+      Result := IPC.Call_With (ACPI_Endpoint, Request, CuBit.Monotonic.Milliseconds + ACPI_Call_Ms,
+                               [1 => IPC.Moved (Waker)], Capacity => 0);
+      if not Result.Sent_Taken then
+         Ignore := N.Close (Waker);
+      end if;
+      Request.tag := Result.Tag;
+      ACPI_Subscribed := Result.Answered and then Answered_OK (Sent, Request);
+      if ACPI_Subscribed then
+         ACPI_Check := True;
+         Warnings.Inform ("devmgr: acpi: subscribed to acpi.svc's setup state (Devices role)");
+      else
+         ACPI_Failed ("Subscribe");
+      end if;
+   end Subscribe_ACPI;
+
+   procedure Read_Setup_Status is
+      Request : constant Message := ACPI_Message (DV.Setup_Status, DV.Request_Words);
+      Reply : Message;
+      OK : Boolean;
+   begin
+      ACPI_Call (Request, Reply, OK);
+      if not OK or else not DV.Valid_Phase (DV.Phase_Of (Reply.words (DV.State_Word)))
+        or else not DV.Valid_GPIO (DV.GPIO_Of (Reply.words (DV.State_Word)))
+      then
+         ACPI_Failed ("Setup_Status");
+         return;
+      end if;
+      declare
+         State : constant Unsigned_64 := Reply.words (DV.State_Word);
+      begin
+         ACPI_Seen := (Phase => DV.Phase'Enum_Val (DV.Phase_Of (State)),
+                       GPIO => DV.GPIO_State'Enum_Val (DV.GPIO_Of (State)),
+                       Offers => DV.Offers_Of (State), Roots => DV.Roots_Of (State),
+                       Generation => Reply.words (DV.Generation_Word));
+         if ACPI_Seen.Offers > ACPI_Max_Facts or else ACPI_Seen.Roots > ACPI_Max_Facts then
+            Warnings.Warn ("devmgr: acpi: more than" & Natural'Image (ACPI_Max_Facts) &
+                           " offers or roots; the first" & Natural'Image (ACPI_Max_Facts) & " are read");
+         end if;
+      end;
+      ACPI_Check := False;   --  read: until the next wake
+   end Read_Setup_Status;
+
+   --  The GPIO controller: read and decided once (its decision recorded
+   --  under ACPI_GPIO_Request), then released while acpi.svc still waits.
+   procedure Pull_GPIO is
+      Length : Natural;
+      OK : Boolean;
+      Answer : CuBit.GPIO_Bootstrap_Exchange.Disposition;
+      Reply : Message;
+      Process : constant Process_ID := ACPI_Process;
+      use type CuBit.GPIO_Bootstrap_Exchange.Disposition;
+   begin
+      if not ACPI_GPIO_Done then
+         ACPI_Read (ACPI_Message (DV.Read_GPIO, DV.Request_Words), Length, OK);
+         if not OK or else Length not in 1 .. GPIO_Bootstrap_Payload.Max_Payload_Bytes or else Process = No_Process
+         then
+            ACPI_Failed ("Read_GPIO");
+            return;
+         end if;
+         declare
+            --  SEC-025: single-read acpi.svc's write into devmgr's own loan, copied once and not read again.
+            Shared : constant GPIO_Bootstrap_Payload.Byte_Array (0 .. Length - 1)
+            with Import, Address => ACPI_Page.Base, Volatile;
+            Bytes : constant GPIO_Bootstrap_Payload.Byte_Array (0 .. Length - 1) := Shared;
+         begin
+            Admit_GPIO_Pulled (Process, ACPI_GPIO_Request, Bytes, Answer);
+         end;
+         ACPI_GPIO_Done := True;
+         ACPI_GPIO_Released := ACPI_Seen.GPIO /= DV.Described;   --  acpi.svc went on already
+         if ACPI_GPIO_Released then
+            Warnings.Warn ("devmgr: acpi: the GPIO controller was read after acpi.svc's wait ran out");
+         end if;
+      end if;
+      if not ACPI_GPIO_Released then
+         Admit_GPIO_Pulled (Process, ACPI_GPIO_Request, [], Answer);   --  the recorded answer
+         ACPI_Call (ACPI_Message (DV.Release_GPIO, DV.Indexed_Words,
+                                  Unsigned_64 (DV.GPIO_Answer'Enum_Rep
+                                    (if Answer = CuBit.GPIO_Bootstrap_Exchange.Admitted then DV.Admitted
+                                     else DV.Refused))),
+                    Reply, OK);
+         --  Not_Ready: acpi.svc's wait ran out meanwhile; nothing to release.
+         if OK or else Reply.words (DV.Status_Word) = Unsigned_64 (DV.Status'Enum_Rep (DV.Not_Ready)) then
+            ACPI_GPIO_Released := True;
+         else
+            ACPI_Failed ("Release_GPIO");
+         end if;
+      end if;
+   end Pull_GPIO;
+
+   procedure Pull_Root is
+      Length : Natural;
+      OK, Accepted, Published : Boolean;
+      I : constant Positive := ACPI_Next_Root;
+   begin
+      ACPI_Read (ACPI_Message (DV.Read_Host_Bridge, DV.Indexed_Words, Unsigned_64 (I)), Length, OK);
+      if not OK or else Length = 0 then
+         ACPI_Failed ("Read_Host_Bridge" & Natural'Image (I));
+         return;
+      end if;
+      declare
+         --  SEC-025: single-read acpi.svc's write into devmgr's own loan, copied once and not read again.
+         Shared : constant ACPI_Host_Bridge_Snapshot.Bytes (1 .. Length)
+         with Import, Address => ACPI_Page.Base, Volatile;
+         Packet : constant ACPI_Host_Bridge_Snapshot.Bytes (1 .. Length) := Shared;
+      begin
+         Host_Bridge.Take (Unsigned_64 (I), Packet, Accepted, Published);
+         if Published then
+            Host_Windows_Published;
+         end if;
+      end;
+      ACPI_Next_Root := I + 1;
+      if ACPI_Next_Root > Natural'Min (ACPI_Seen.Roots, ACPI_Max_Facts) then
+         Warnings.Inform ("devmgr: acpi: host-bridge roots pulled" & Natural'Image (ACPI_Seen.Roots));
+      end if;
+   end Pull_Root;
+
+   procedure Pull_Offer is
+      Length : Natural;
+      OK : Boolean;
+      I : constant Positive := ACPI_Next_Offer;
+      Process : constant Process_ID := ACPI_Process;
+   begin
+      ACPI_Read (ACPI_Message (DV.Read_HID_Offer, DV.Indexed_Words, Unsigned_64 (I)), Length, OK);
+      if not OK or else Length not in 1 .. HID_Offer_Payload.Max_Payload_Bytes or else Process = No_Process then
+         ACPI_Failed ("Read_HID_Offer" & Natural'Image (I));
+         return;
+      end if;
+      declare
+         --  SEC-025: single-read acpi.svc's write into devmgr's own loan, copied once and not read again.
+         Shared : constant HID_Offer_Payload.Byte_Array (0 .. Length - 1)
+         with Import, Address => ACPI_Page.Base, Volatile;
+         Bytes : constant HID_Offer_Payload.Byte_Array (0 .. Length - 1) := Shared;
+      begin
+         Take_HID_Offer (Process, ACPI_Offer_Request_Base + Unsigned_64 (I), Bytes);
+      end;
+      ACPI_Next_Offer := I + 1;
+   end Pull_Offer;
+
+   --  A new acpi.svc (its endpoint offered again): everything is read afresh.
+   procedure Forget_ACPI is
+   begin
+      ACPI_Subscribed := False;
+      ACPI_Check := False;
+      ACPI_Seen := (others => <>);
+      ACPI_Not_Before := 0;
+      ACPI_GPIO_Done := False;
+      ACPI_GPIO_Released := False;
+      ACPI_Complete_Done := False;
+      ACPI_Next_Root := 1;
+      ACPI_Next_Offer := 1;
+      Host_Bridge.Reset;
+   end Forget_ACPI;
+
+   --  Whether Pump_ACPI has another step ready right now (multi-step pull
+   --  must not block in Wait_For_Activity_Until between steps).
+   function ACPI_Has_Work (Now : Unsigned_64) return Boolean is
+     (H.Valid (ACPI_Endpoint) and then Now >= ACPI_Not_Before
+      and then ACPI_Process /= No_Process
+      and then (not ACPI_Subscribed
+                or else ACPI_Check
+                or else (ACPI_Seen.GPIO /= DV.None
+                         and then not (ACPI_GPIO_Done and then ACPI_GPIO_Released))
+                or else ACPI_Next_Root <= Natural'Min (ACPI_Seen.Roots, ACPI_Max_Facts)
+                or else (ACPI_Seen.Phase = DV.Complete
+                         and then (ACPI_Next_Offer <= Natural'Min (ACPI_Seen.Offers, ACPI_Max_Facts)
+                                   or else not ACPI_Complete_Done))));
+
+   --  Deadline when a Pump_ACPI backoff expires (Wait_Forever when none).
+   function ACPI_Next_Wake return Unsigned_64 is
+     (if H.Valid (ACPI_Endpoint) and then ACPI_Not_Before /= 0 and then ACPI_Process /= No_Process
+      then ACPI_Not_Before
+      else Unsigned_64'Last);
+
+   --  One step a loop turn: at most one call to acpi.svc.
+   procedure Pump_ACPI is
+      package N renames CuBit.Handles.Notifications;
+      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+   begin
+      if not H.Valid (ACPI_Endpoint) then
+         return;
+      end if;
+      if ACPI_Process = No_Process then
+         Forget_ACPI;
+         return;
+      end if;
+      if Now < ACPI_Not_Before then
+         return;
+      end if;
+      ACPI_Not_Before := 0;
+      if not ACPI_Subscribed then
+         Subscribe_ACPI;
+         return;
+      end if;
+      if N.Valid (ACPI_Leaf) then
+         declare
+            Pending : constant Unsigned_64 := N.Wait (ACPI_Leaf, N.Now);
+         begin
+            if Pending < Notification_ABI.Status_First and then (Pending and ACPI_Leaf_Badge) /= 0 then
+               ACPI_Check := True;
+            end if;
+         end;
+      end if;
+      if ACPI_Check then
+         Read_Setup_Status;
+      elsif ACPI_Seen.GPIO /= DV.None and then not (ACPI_GPIO_Done and then ACPI_GPIO_Released) then
+         Pull_GPIO;
+      elsif ACPI_Next_Root <= Natural'Min (ACPI_Seen.Roots, ACPI_Max_Facts) then
+         Pull_Root;
+      elsif ACPI_Seen.Phase = DV.Complete and then ACPI_Next_Offer <= Natural'Min (ACPI_Seen.Offers, ACPI_Max_Facts)
+      then
+         Pull_Offer;
+      elsif ACPI_Seen.Phase = DV.Complete and then not ACPI_Complete_Done and then ACPI_Process /= No_Process then
+         Warnings.Inform ("devmgr: acpi: HID offers pulled" & Natural'Image (ACPI_Next_Offer - 1));
+         Note_Consumer_Initialization
+           (ACPI_Process, ACPI_Completion_Request, To_Word (ACPI_Process),
+            CuBit.Consumer_Initialization_Exchange.Phase_Status'Enum_Rep
+              (CuBit.Consumer_Initialization_Exchange.Completed));
+         ACPI_Complete_Done := True;
+      end if;
+   end Pump_ACPI;
 
 
    ---------------------------------------------------------------------------
@@ -9087,29 +9393,27 @@ begin
       end if;
       Pump_USB_Disks (Launch_Now);
       Intel_Allocation_Growth.Step (Intel_Allocations);
-      declare
-         Windows_Changed : Boolean;
-      begin
-         Host_Bridge.Pump (Windows_Changed);
-         if Windows_Changed then
-            Host_Windows_Published;
-         end if;
-      end;
+      --  acpi.svc's startup facts, when it woke devmgr (Pump_ACPI).
+      Pump_ACPI;
       Poll_Service_Request (from, msg, Request_Found);
       if not Request_Found then
          if not GPU_Launch.Runnable (GPU_Launches) and then
-           not Intel_Allocation_Growth.Pending (Intel_Allocations) and then Host_Bridge.Arm then
+           not Intel_Allocation_Growth.Pending (Intel_Allocations) and then
+           not ACPI_Has_Work (CuBit.Monotonic.Milliseconds)
+         then
             Launch_Activity := Wait_For_Activity_Until
               (Unsigned_64'Min
-                 (Devmgr_USB_Disks.Next_Wake (USB_Disks),
+                 (ACPI_Next_Wake,
                   Unsigned_64'Min
-                 ((if Devmgr_Driver_Stops.Wake_At = 0 then Unsigned_64'Last
-                   else Devmgr_Driver_Stops.Wake_At),
-                  (if Warnings.Pending and then
-                      Launch_Now <= Unsigned_64'Last - Warnings.Pump_Interval_Ms
-                   then Unsigned_64'Min (GPU_Launch.Next_Deadline (GPU_Launches),
-                                         Launch_Now + Warnings.Pump_Interval_Ms)
-                   else GPU_Launch.Next_Deadline (GPU_Launches)))));
+                    (Devmgr_USB_Disks.Next_Wake (USB_Disks),
+                     Unsigned_64'Min
+                    ((if Devmgr_Driver_Stops.Wake_At = 0 then Unsigned_64'Last
+                      else Devmgr_Driver_Stops.Wake_At),
+                     (if Warnings.Pending and then
+                         Launch_Now <= Unsigned_64'Last - Warnings.Pump_Interval_Ms
+                      then Unsigned_64'Min (GPU_Launch.Next_Deadline (GPU_Launches),
+                                            Launch_Now + Warnings.Pump_Interval_Ms)
+                      else GPU_Launch.Next_Deadline (GPU_Launches))))));
             if Launch_Activity = Unavailable then
                -- Exceptional kernel failure, not periodic broker polling.
                ret := CuBit.Waits.Sleep_For (1);
@@ -9499,6 +9803,13 @@ begin
         and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
       then
          Give_ACPI_SCI (from);
+      elsif msg.tag = (label => CuBit.ACPI_Window_Exchange.Pool_Request,
+                       length => CuBit.ACPI_Window_Exchange.Pool_Request_Words, protocol => 0,
+                       ipc => Accepting, reserved => 0)
+        and then procmgrPID /= No_Process and then from = procmgrPID
+        and then msg.authorityTag = Intel_GPU_Broker_Request.Authority_Tag
+      then
+         Give_ACPI_Pool (from);
       elsif msg.tag = (label => FDX.Data_Window_Request,
                        length => FDX.Request_Words, protocol => 0,
                        ipc => Accepting, reserved => 0)
@@ -9509,18 +9820,6 @@ begin
                        ipc => Accepting, reserved => 0)
       then
          Serve_Pool (from, msg);
-      elsif msg.tag.label = CuBit.GPIO_Bootstrap_Exchange.Admission_Request
-        and then msg.tag.length = CuBit.GPIO_Bootstrap_Exchange.Request_Words
-      then
-         Serve_GPIO_Bootstrap (from, msg);
-      elsif msg.tag.label = CuBit.Consumer_Initialization_Exchange.Consumer_Initialization_Complete then
-         --  Every frame with this label: the handler refuses a
-         --  non-canonical one (Devmgr_Phase_Declarations.Canonical).
-         Serve_Consumer_Initialization (from, msg);
-      elsif msg.tag.label = CuBit.HID_Offer_Exchange.Offer_Request then
-         --  Every frame with this label: the handler refuses a
-         --  non-canonical one (Devmgr_HID_Offers.Canonical).
-         Serve_HID_Offer (from, msg);
       elsif msg.tag = (label => CuBit.Disk_Install.Open_Disk,
                        length => CuBit.Disk_Install.Open_Words, protocol => 0,
                        ipc => Accepting, reserved => 0)
@@ -9539,7 +9838,7 @@ begin
             Taken : IPC.Carried;
             Offered : IPC.Accepted_Endpoint;
          begin
-            if Role in DRIVER_LOGSTORE | DRIVER_DESKTOP and then IPC.Offers (msg) then
+            if Role in DRIVER_LOGSTORE | DRIVER_DESKTOP | DRIVER_ACPI and then IPC.Offers (msg) then
                Taken := IPC.Carried_At (IPC.Take_Offered (from, 1), 1);
                Offered := IPC.Accept_Endpoint (Taken);
                if Offered.OK then
@@ -9548,6 +9847,14 @@ begin
                         Close_Quietly (Logstore_Endpoint);
                      end if;
                      Logstore_Endpoint := Offered.Value;
+                  elsif Role = DRIVER_ACPI then
+                     --  acpi.svc, badged for the Devices role: a new acpi.svc
+                     --  is subscribed to and read afresh.
+                     if H.Valid (ACPI_Endpoint) then
+                        Close_Quietly (ACPI_Endpoint);
+                     end if;
+                     ACPI_Endpoint := Offered.Value;
+                     Forget_ACPI;
                   else
                      if H.Valid (Desktop_Endpoint) then
                         Close_Quietly (Desktop_Endpoint);
@@ -9578,24 +9885,9 @@ begin
          --  be introduced to it (CuBit.Late_Introduction).
          DL.Await (from, msg);
       elsif msg.tag.label in CuBit.Channel_Protocol.OP_OPEN_PRODUCING | CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
-         --  PCI-BAR-001: acpi.svc's host-bridge snapshot channel is the
-         --  only channel devmgr accepts; any other open is refused.
-         declare
-            Is_Open : Boolean;
-            Answer : Message;
-         begin
-            Host_Bridge.Handle_Open (from, msg, Is_Open, Answer);
-            if not Is_Open then
-               Answer := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Not_Admitted);
-            end if;
-            ret := CuBit.Channels.Reply_Open (from, Answer);
-         end;
-      elsif msg.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
-         declare
-            Closed : Boolean;
-         begin
-            Host_Bridge.Handle_Close (from, msg, Closed);
-         end;
+         --  devmgr accepts no channel (acpi.svc's host bridges are pulled,
+         --  Pump_ACPI).
+         ret := CuBit.Channels.Reply_Open (from, CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Not_Admitted));
       elsif msg.tag.label = CuBit.Channel_Protocol.OP_INTRODUCE then
          --  A driver asks to be introduced to the peer serving a channel
          --  contract (CuBit.Channels.Introduce). devmgr brokers one: input

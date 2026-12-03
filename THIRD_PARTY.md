@@ -21,11 +21,6 @@ properly, please open an issue.
 | Bluecurve icons and cursors (interim), as generated atlases | `userspace/services/desktop/desktop_icons.ads`, `desktop_window_icons.ads`, `desktop_cursors.ads` | GPL-3.0 (source repository); Fedora ships them as GPL-2.0-or-later | `userspace/lib/ui/ASSET_LICENSES.md`, `userspace/lib/ui/licenses/BLUECURVE_GPL-3.0.txt` |
 | Patches to Mesa and GCC | `tests/mesa-anv/`, `userspace/ports/gcc/` | The patched project's licence (MIT, GPL-3.0-or-later) | Upstream's |
 
-Test fixtures under `tests/acpi-lenovo-hid/fixture/` include short excerpts
-of the IdeaPad Slim 3i's ACPI tables, decompiled with `iasl`. They are used
-only to test interoperability. We plan to replace them with hand-written
-equivalents.
-
 ## Fetched when CuBit is built (not in this repository)
 
 These are pinned by commit or content hash in `flake.nix`, `flake.lock` and

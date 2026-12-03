@@ -62,8 +62,9 @@ https://uefi.org/sites/default/files/resources/ACPI_Spec_6.6.pdf
 ACPICA generation was checked in the retained upstream aslrestype2s.c and
 normal iASL20260408 output; no forced compilation or suppressed diagnostics.
 
-Accepted hosted evidence: source serial-resource-replay-JM23BNqL/source,
-tests/acpi-resource-data/results/release-mohp9te9 and checked-an4bpep8. Each
+Accepted hosted evidence (tests/acpi-resource-data, removed with the old
+service, 2026-12-01): source serial-resource-replay-JM23BNqL/source,
+results/release-mohp9te9 and checked-an4bpep8. Each
 profile passes1,060,046 focused checks (795976serial/263543PCI/527actualCore),
 three mains/six stages; independent audits verify176ALI/173strict commands and
 all input/tool/runtime/binary/artifact hashes. All219 production/1051AdaGPR

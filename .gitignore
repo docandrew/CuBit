@@ -95,6 +95,8 @@ src/build.ads
 /tests/intel-gpu/demand-backing.*/
 /.gpu-status-test.*/
 /.vm-intel-*/
+/tests/aml-machine/obj-*/
+/tests/aml-machine/bin/
 
 # ACPI/AML tool output: compiled AML, ASL sources and disassembly generated
 # by the AML tests (cached ACPICA references are curated separately).
@@ -103,6 +105,7 @@ src/build.ads
 # Hand-written ASL test fixtures are sources, not disassembly output.
 !tests/**/fixtures/*.asl
 !tests/headless/acpi/*.asl
+!tests/aml-bench/cases/*.asl
 *.dsl
 tests/**/reference/**/*.log
 tests/**/reference/**/*.out

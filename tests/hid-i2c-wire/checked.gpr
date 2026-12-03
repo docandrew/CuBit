@@ -1,5 +1,5 @@
 project Checked is
- for Source_Dirs use (".", "../../userspace/services/acpi/hid-i2c");
+ for Source_Dirs use (".", "../../userspace/drivers/hid-i2c");
  for Main use ("wire_tests.adb");
  for Object_Dir use external ("HID_I2C_WIRE_BUILD") & "/obj";
  for Exec_Dir use external ("HID_I2C_WIRE_BUILD") & "/bin";

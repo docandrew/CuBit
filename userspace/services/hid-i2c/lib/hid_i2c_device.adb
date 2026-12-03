@@ -1,7 +1,7 @@
 pragma Ada_2022;
 package body HID_I2C_Device with SPARK_Mode is
    use type W.Word, D.Decode_Status, D.Capacity_Status;
-   use type Bus.Setup_Result, Bus.Start_Result, Bus.Close_Result, Wire.Frame_Status, L.Completion_Status;
+   use type Bus.Setup_Result, Bus.Start_Result, Bus.Close_Result, Wire.Frame_Status, Wire.Feature_Count, L.Completion_Status;
    function Wake_Deadline (S : State; Now, Otherwise : W.Word) return W.Word is
       Retry : constant W.Word := (if Now = W.Word'Last then Now else Now + 1);
       Bound : W.Word := Otherwise;
@@ -112,6 +112,30 @@ package body HID_I2C_Device with SPARK_Mode is
       Submit (S, Wire.Select_Register (S.Info.Descriptor.Value.Report_Register), S.Info.Descriptor.Value.Report_Length,
          Fetch_Report, Now, Clock_Available);
    end Fetch_Report_Descriptor;
+   procedure Advance_Feature (S : in out State; Now : W.Word; Clock_Available : Boolean) is
+      Buffer : Wire.Set_Feature_Buffer;
+      Length : Natural;
+   begin
+      while S.Feature_Index < S.Feature_Total loop
+         S.Feature_Index := S.Feature_Index + 1;
+         declare
+            Req : constant Wire.Feature_Request := S.Features (Positive (S.Feature_Index));
+         begin
+            if Req.Present and then Req.Length in 1 .. Wire.Feature_Payload_Max then
+               Wire.Encode_Set_Feature
+                 (S.Info.Descriptor.Value.Command_Register,
+                  S.Info.Descriptor.Value.Data_Register,
+                  Req, Buffer, Length);
+               if W.Word (Length) <= W.Word (Bus.Transfer_Capacity) then
+                  Submit (S, Buffer (1 .. Length), 0, Configure_Feature, Now, Clock_Available);
+                  return;
+               end if;
+            end if;
+         end;
+      end loop;
+      S.Info.Completed := Stage_Count'Last;
+      S.Info.At_Phase := Serving;
+   end Advance_Feature;
    procedure Finish_Release (S : in out State; Now : W.Word; Clock_Available : Boolean) is
    begin
       if S.Info.Pending_Control /= L.No_Control then return; end if;
@@ -214,9 +238,12 @@ package body HID_I2C_Device with SPARK_Mode is
             S.Info.At_Phase := Releasing_Reset; Release_Latch (S);
             Finish_Release (S, Now, Clock_Available);
          when Fetch_Report =>
-            Compile_Report (S.Info.Descriptor.Value, S.Scratch (1 .. Length), Compiled);
+            Compile_Report (S.Info.Descriptor.Value, S.Scratch (1 .. Length), S.Features, S.Feature_Total, Compiled);
             if not Compiled then Fail (S, Report_Layout_Refused); return; end if;
-            S.Info.Completed := Stage_Count'Last; S.Info.At_Phase := Serving;
+            S.Feature_Index := 0;
+            Advance_Feature (S, Now, Clock_Available);
+         when Configure_Feature =>
+            Advance_Feature (S, Now, Clock_Available);
          when Read_Input =>
             if Length>=2 and then HID_Reset_Policy.Bogus_IRQ(S.Info.Descriptor.Value.Vendor_ID,S.Scratch(1),S.Scratch(2))then
                S.Info.Bogus_IRQ_Ignored:=True;S.Info.At_Phase:=Serving;return;

@@ -1247,8 +1247,8 @@ with open(sys.argv[1], "wb") as f:
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-platform-pool.ccl"
         ;;
     gpio-launch)
-        # docs/device-matching.md "ACPI launch": devmgr admits a GPIO
-        # controller's spans (the GPIO bootstrap admission), then launches
+        # docs/device-matching.md "ACPI launch": devmgr pulls a GPIO
+        # controller from acpi.svc's stand-in and admits its spans, then launches
         # the driver whose manifest matches its _HID with exactly those
         # spans (build: make -C kernel world gpio-bootstrap-check). The
         # profile: edu plus the CBTEST/GPIOBOOT firmware identity below.
@@ -3504,7 +3504,7 @@ if [ -n "$INIT_PROFILE" ]; then
         done
     fi
     if [ "$TEST_NAME" = "acpi-one-service" ] || [ "$TEST_NAME" = "acpi-sci" ] || [ "$TEST_NAME" = "acpi-shutdown" ]; then
-        ACPI_FILES="acpi-metrics-check.app:acpi-metrics-check.app ../../../userspace/services/acpi/native/build/acpi.svc:acpi.svc"
+        ACPI_FILES="acpi-metrics-check.app:acpi-metrics-check.app ../../../userspace/services/acpi/server/native/build/acpi.svc:acpi.svc"
         for ACPI_PAIR in logstore.svc:logstore.svc $ACPI_FILES; do
             ACPI_SOURCE="$KERNEL_DIR/isodir/boot/${ACPI_PAIR%%:*}"
             ACPI_TARGET="${ACPI_PAIR##*:}"
@@ -3523,7 +3523,7 @@ if [ -n "$INIT_PROFILE" ]; then
     if [ "$TEST_NAME" = "acpi-live-replace" ]; then
         # The one acpi.svc and the remote session, as built now.
         for SWITCH_PAIR in logstore.svc:logstore.svc clock.svc:clock.svc ccl-remote.app:ccl-remote.app \
-            ../../../userspace/services/acpi/native/build/acpi.svc:acpi.svc; do
+            ../../../userspace/services/acpi/server/native/build/acpi.svc:acpi.svc; do
             SWITCH_SOURCE="$KERNEL_DIR/isodir/boot/${SWITCH_PAIR%%:*}"
             SWITCH_TARGET="${SWITCH_PAIR##*:}"
             if [ ! -f "$SWITCH_SOURCE" ]; then
@@ -7759,7 +7759,7 @@ if [ "$TEST_NAME" = "acpi-shutdown" ] || [ "$TEST_NAME" = "shutdown" ] || [ "$TE
     rm -f "$MONITOR_SOCKET"
     MONITOR_ARGS=(-monitor "unix:$MONITOR_SOCKET,server,nowait")
     if [ "$TEST_NAME" = "acpi-shutdown" ]; then
-        SHUTDOWN_READY=("acpi: stage runtime-selection ok one-service mode=LOCAL_RUNTIME" "acpi: SCI armed" "power: ready" "shutdown-cooperative: running" "shutdown-stubborn: running")
+        SHUTDOWN_READY=("acpi: stage devices ok" "acpi: SCI armed" "power: ready" "shutdown-cooperative: running" "shutdown-stubborn: running")
         if [ -n "${ACPI_SHUTDOWN_REFUSAL_TABLE:-}" ]; then
             SHUTDOWN_READY+=("acpi: sample refusal family=BATTERY isolated=TRUE" "acpi: battery guard=" "acpi: AC ONLINE" "acpi: lid OPEN")
         fi
@@ -8140,7 +8140,7 @@ if [ "$TEST_NAME" = "acpi-live-replace" ]; then
     QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
     python3 "$ROOT_DIR/tests/acpi-live-replace/acpi_live_replace.py" \
         "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "$ACPI_LIVE_REPLACE_PORT" \
-        "$ROOT_DIR/userspace/services/acpi/native/build/acpi.svc" &
+        "$ROOT_DIR/userspace/services/acpi/server/native/build/acpi.svc" &
     INPUT_INJECTOR_PID=$!
 fi
 if [ "$TEST_NAME" = "desktop-live-replace" ]; then
@@ -10745,15 +10745,14 @@ cpu-times-check: write to the CPU times page armed
         fi
         ;;
     acpi-one-service)
-        # One process holds the hardware and runs AML: Hardware, the memory
-        # bridge (pool cache + PCI broker) and Fields come up inside module
-        # startup from the copied FADT; module AML then completes for BOTH
-        # tables, including the SSDT's pool-backed read, which the former
-        # pair refused (STARTUP_REFUSED; laptop image 11's MBAR).
-        # No acpi-backend.svc and no role-35 endpoint exist.
-        # Events: q35 declares two general-purpose event methods, so the
-        # event stage serves CONSUMERS; the EC scan must find no EC with no
-        # node errors (image 27: unrelated _STA failures were fatal).
+        # The one acpi.svc, on the new AML core: its tables from the firmware
+        # snapshot; the SSDT's module-level read of a pool-backed register
+        # (laptop image 11's MBAR shape) served through the platform-register
+        # pool devmgr grants over the firmware-data endpoint; the namespace's
+        # startup, the device walk; PCI configuration through devmgr's
+        # PCI-window broker and the PCI interrupt routes; the SCI armed; the
+        # metrics census.
+        # The service's lines come through logstore, prefixed with its name.
         expected_acpi_tables=8
         expected_acpi_modules=2
         if [ -n "${ACPI_CMOS_REACH_TABLE:-}" ]; then
@@ -10761,21 +10760,25 @@ cpu-times-check: write to the CPU times page armed
             expected_acpi_modules=3
         fi
         required_markers="
-acpi: stage service-start ok one-service
-acpi: stage hardware-config ok memory=
-pool=1 pci=1
-acpi: stage snapshot ok tables= $expected_acpi_tables bytes=
-acpi: stage aml-startup ok FINISHED
-acpi: stage hardware ok registers=
-acpi: stage memory-bridge ok pool=1 cache=1 pci=1
-completed= $expected_acpi_modules charged=
-acpi: stage sleep-registers ok 
-acpi: stage finish-startup ok setup=CLOSED
-acpi: stage runtime ok LOCAL_IDLE
-acpi: stage ec-scan status=NO_EC absent= 0 pruned= 0 node-errors= 0 relevance-links= 0 ecdt=FALSE
-acpi: stage events ok CONSUMERS ec=NO_EC general= 2
-acpi: stage registration ok STARTING
-acpi: bring-up reached registration (4/4) hardware=LOCAL
+procmgr: ACPI AML I/O regions
+acpi: stage service-start ok new-core
+acpi: stage snapshot ok tables=$expected_acpi_tables aml=$expected_acpi_modules
+acpi: platform-register pool held
+acpi: stage aml-startup ok
+acpi: stage devices ok count=
+acpi: stage registration ok
+acpi: PCI route PCI0 dev=31 INTA link=GSIA gsi=16 level high
+acpi: stage pci-routes ok routes=128 unresolved=0 dropped=0
+acpi: devmgr subscribed to the setup state
+devmgr: acpi: subscribed to acpi.svc's setup state (Devices role)
+acpi: stage host-bridges ok roots=1
+devmgr: host-bridge root 1 (segment 0, buses 0..255): 4 memory window(s)
+devmgr: host-bridge root 1 ACCEPTED
+devmgr: acpi: host-bridge roots pulled 1
+acpi: stage hid-offers ok offers=0
+devmgr: acpi: HID offers pulled 0
+COMPLETED; 0 driver launches queued
+acpi: SCI armed
 acpi-metrics-check: metrics reply well formed PASS
 acpi-metrics-check: phase complete PASS
 acpi-metrics-check: tables captured= $expected_acpi_tables installed= $expected_acpi_tables
@@ -10783,14 +10786,13 @@ acpi-metrics-check: every expected table installed PASS
 acpi-metrics-check: revision stable across reads PASS
 TEST: PASS acpi-metrics
 "
-        # q35 still has no provisioned _REG regions (ACPI_Unprovisioned_Regions):
-        # the device walk stops at the first OperationRegion and HID/power
-        # discovery wait on it, exactly as before the merge. Any other failed
-        # stage, a refused module (the pair's MBAR-style refusal), recovery,
-        # heap exhaustion, exit or a backend/role-35 trace fails.
-        if grep -aE '^acpi: stage [a-z-]+ fail' "$SERIAL_LOG" |
-           grep -avE '^acpi: stage (devices fail DEVICES_INCOMPLETE regions=REGIONS_UNAVAILABLE errors= 0 fuel= 0|hid-discovery fail ( 1 search= 0 query= 0 |NOT_READY search=NOT_READY query=NOT_ATTEMPTED )|power-discovery fail ( 1 phase= 0 fuel= 0 |NOT_READY phase=LID_SAMPLING fuel= 0 ))' ||
-           grep -aqE 'STARTUP_REFUSED|module-field-context|recovery=TRUE|Ada heap: cannot allocate|com\.cubit\.acpi(-backend)? pid[0-9]+ exited|acpi-metrics-check: .* FAIL' "$SERIAL_LOG"; then
+        # A failed stage, a table whose load failed (the pool read refused),
+        # a PCI configuration access refused (space 2) or a bus the broker
+        # did not grant, heap exhaustion, or the service exiting fails.
+        # (AML refused the HPET, which the kernel holds, is right and not a
+        # failure.) The routes: q35's APIC _PRT (after _PIC (1)) through its
+        # GSI link devices, every row resolved.
+        if grep -aqE '(^|: )acpi: stage [a-z-]+ fail|a table.s load failed|AML (read|write) refused: space 2 |PCI window for bus|Ada heap: cannot allocate|com\.cubit\.acpi pid[0-9]+ exited|acpi-metrics-check: .* FAIL' "$SERIAL_LOG"; then
             echo "headless: one-service acpi.svc bring-up or metrics check failed" >&2
             exit 1
         fi
@@ -10801,7 +10803,8 @@ TEST: PASS acpi-metrics
         required_markers="
 devmgr: ACPI SCI is line 41, GSI 9 level/active-high (MADT override)
 procmgr: ACPI SCI line 41 (GSI 9, level/active-high, MADT override) routed to acpi.svc
-acpi: bring-up reached registration (4/4) hardware=LOCAL
+acpi: stage registration ok
+acpi: stage aml-startup ok
 acpi: SCI armed line=41 pm1a=0x600 gpe0=0x620+8
  acpi_mode=ON acpi_mode_switch=
  fixed=[POWER_BUTTON]
@@ -10811,8 +10814,9 @@ acpi: power-button presses=
 "
         # The event domain (queue 24) publishes one copied power-button fact
         # per delivered press, once the service is quiet again.
-        presses=$(grep -acE '^acpi: power-button presses= *[0-9]+' "$SERIAL_LOG")
-        interrupts=$(grep -acE '^acpi: SCI [0-9]+ fixed=' "$SERIAL_LOG")
+        # The service's lines come through logstore, prefixed with its name.
+        presses=$(grep -acE '^(acpi\.svc: )?acpi: power-button presses= *[0-9]+' "$SERIAL_LOG")
+        interrupts=$(grep -acE '^(acpi\.svc: )?acpi: SCI [0-9]+ fixed=' "$SERIAL_LOG")
         if [ "$presses" -ne 2 ] || [ "$interrupts" -ne 2 ] ||
            grep -aqE 'acpi: SCI unavailable|acpi: SCI acknowledgement refused|ACPI-mode switch failed|ACPI SCI refused|ENABLE_IRQ: refused|has no consumer' "$SERIAL_LOG" ||
            grep -aqE 'com\.cubit\.acpi pid[0-9]+ exited|Ada heap: cannot allocate' "$SERIAL_LOG"; then
@@ -10863,7 +10867,7 @@ acpi-hardware-check: window 1 read-write without grant PASS
 acpi-hardware-check: window 1 refuses the next port PASS
 acpi-hardware-check: FADT read PASS
 acpi-hardware-check: q35 has no ECDT PASS
-acpi-hardware-check: windows are exactly the FADT fixed blocks PASS
+acpi-hardware-check: windows are exactly the FADT fixed blocks and AML I/O regions PASS
 acpi-hardware-check: memory window 1 handle covers exactly its pages PASS
 acpi-hardware-check: memory window 1 is firmware memory PASS
 acpi-hardware-check: memory window 1 kind and cache mode from its kernel tag PASS
@@ -10934,6 +10938,8 @@ procmgr: init spawn failed: acpi-hardware-denied.app
         required_markers="
 procmgr: ACPI memory window 1 installed for acpi-pci-unapproved.app
 acpi-pci-check: no PCI configuration startup pregrant PASS
+acpi-pci-check: the launch grant carries the found buses' PCI configuration PASS
+acpi-pci-check: a launch PCI configuration window is read-only without grant PASS
 acpi-pci-check: unapproved broker request refused without a capability PASS
 acpi-pci-check: unapproved reply cleanup complete PASS
 acpi-pci-check: bus 0 acquired from the PCI broker PASS
@@ -10965,7 +10971,8 @@ acpi-pci-check: attempting forbidden write at 0000600000000000
            [ "$(grep -acF 'acpi-pci-check: starting' "$SERIAL_LOG")" -ne 2 ] ||
            [ "$(grep -acF 'TEST: PASS acpi-pci-config' "$SERIAL_LOG")" -ne 1 ] ||
            [ "$(grep -acF 'acpi-pci-check: unapproved broker request refused without a capability PASS' "$SERIAL_LOG")" -ne 1 ] ||
-           [ "$(grep -acF 'acpi-pci-check: no PCI configuration startup pregrant PASS' "$SERIAL_LOG")" -ne 2 ]; then
+           [ "$(grep -acF 'acpi-pci-check: no PCI configuration startup pregrant PASS' "$SERIAL_LOG")" -ne 1 ] ||
+           [ "$(grep -acF "acpi-pci-check: the launch grant carries the found buses' PCI configuration PASS" "$SERIAL_LOG")" -ne 1 ]; then
             echo "headless: ACPI PCI configuration checks failed, or the unapproved image got the window" >&2
             exit 1
         fi
@@ -11035,86 +11042,56 @@ TEST: PASS acpi-firmware-data
         required_markers="
 devmgr: sideband: P2SB outcome=
 devmgr: platform pool: room for 4 GPIO bootstrap spans
-gpio-bootstrap-check: the bootstrap payload is lent read-only PASS
+gpio-bootstrap-check: serving the Devices role (GPIO_WAITING)
+devmgr: acpi: subscribed to acpi.svc's setup state (Devices role)
+gpio-bootstrap-check: devmgr subscribes with a waker PASS
+gpio-bootstrap-check: devmgr reads the controller, once PASS
 devmgr: platform pool member 0x20010000 +0x10000 CHIPSET_SHARED owner=GPIO bootstrap CBIT1057 span 1
 devmgr: platform pool member 0x20000000 +0x10000 CHIPSET_SHARED owner=GPIO bootstrap CBIT1057 span 2
+devmgr: acpi device CBIT1057 \_SB_.GPI0 admitted with 2 spans
 gpio-bootstrap-check: devmgr admits the test controller's two spans PASS
-devmgr: acpi device CBIT1057 \_SB_.GPI0 admitted with 2 spans (epoch 1); its driver launch waits for consumer initialization to complete
-gpio-bootstrap-check: the same request id gets the same answer PASS
-gpio-bootstrap-check: a second admission is ALREADY_ADMITTED PASS
+gpio-bootstrap-check: the release comes before device _INI PASS
 logstore: authorized typed diagnostics ready
-gpio-bootstrap-check: a four-word frame is MALFORMED PASS
-gpio-bootstrap-check: a stray fourth word is MALFORMED PASS
-gpio-bootstrap-check: reserved tag bits are MALFORMED PASS
-gpio-bootstrap-check: a frame accepting a capability is MALFORMED PASS
- MALFORMED epoch 0 status 1 COMPLETED; 0 driver launches queued
-gpio-bootstrap-check: COMPLETED for epoch 0 is MALFORMED PASS
-devmgr: consumer initialization complete: request 10 from
- MALFORMED epoch 1 status 153; 0 driver launches queued
-gpio-bootstrap-check: a completion with an unknown status is MALFORMED PASS
- RECEIVED epoch 2 status 3 INCOMPLETE; 0 driver launches queued
-gpio-bootstrap-check: INCOMPLETE is RECEIVED and launches nothing PASS
- CONFLICTING epoch 2 status 1 COMPLETED (declared INCOMPLETE); 0 driver launches queued
-gpio-bootstrap-check: COMPLETED after INCOMPLETE for one epoch is CONFLICTING PASS
- RECEIVED epoch 3 status 1 COMPLETED; 0 driver launches queued
-gpio-bootstrap-check: COMPLETED for an epoch nothing was observed in is RECEIVED, releases nothing PASS
-gpio-bootstrap-check: sending consumer initialization complete
-devmgr: acpi device CBIT1057 \_SB_.GPI0: its driver launch is queued (observed in epoch 1)
- RECEIVED epoch 1 status 1 COMPLETED; 1 driver launches queued
-gpio-bootstrap-check: consumer initialization COMPLETED is RECEIVED and reports one launch released PASS
-gpio-bootstrap-check: the same completion again gets the same receipt and the same released count PASS
-gpio-bootstrap-check: a four-word offer frame is MALFORMED PASS
-gpio-bootstrap-check: a stray fourth offer word is MALFORMED PASS
-gpio-bootstrap-check: reserved offer tag bits are MALFORMED PASS
-gpio-bootstrap-check: an offer frame accepting a capability is MALFORMED PASS
-gpio-bootstrap-check: offer request id 0 is MALFORMED PASS
-gpio-bootstrap-check: offer version 2 is MALFORMED at byte 0 PASS
-gpio-bootstrap-check: a wrong length field is MALFORMED at byte 4 PASS
-gpio-bootstrap-check: another compatible ID is MALFORMED at byte 160 PASS
-gpio-bootstrap-check: an offer in epoch 0 is MALFORMED at byte 8 PASS
-gpio-bootstrap-check: an offer whose grant is not the sender's is COPY_FAILED PASS
-devmgr: hid offer: request 31 from
- UNKNOWN_CONTROLLER detail 0 epoch 1 device \_SB_.PCI0.I2C1.TPD0 i2c \_SB_.PCI0.I2C1 pci unresolved gpio CBIT1057 \_SB_.GPI0 pin 76
-gpio-bootstrap-check: an unresolved _ADR is UNKNOWN_CONTROLLER PASS
-gpio-bootstrap-check: an absent PCI function is UNKNOWN_CONTROLLER PASS
- CONTROLLER_MISMATCH detail 0 epoch 1 device \_SB_.PCI0.I2C1.TPD0
-gpio-bootstrap-check: a function no driver binds is CONTROLLER_MISMATCH PASS
-gpio-bootstrap-check: another GPIO controller is GPIO_NOT_ADMITTED PASS
-gpio-bootstrap-check: an epoch with no admitted GPIO controller is GPIO_NOT_ADMITTED PASS
-gpio-bootstrap-check: offering the touchpad
- QUEUED detail 0 epoch 1 device \_SB_.PCI0.I2C1.TPD0 i2c \_SB_.PCI0.I2C1 pci 0x0:0x0:0x150000 (00:15.0
-i2c-badge 0x4932101500061A80
-gpio-bootstrap-check: the touchpad offer is QUEUED at position 1 PASS
-gpio-bootstrap-check: the same offer again gets the same answer PASS
-gpio-bootstrap-check: a second offer of the touchpad is DUPLICATE_DEVICE PASS
-gpio-bootstrap-check: a recorded request id keeps its answer (never decided twice) PASS
+gpio-bootstrap-check: device setup complete
+ MALFORMED detail 0 epoch 0
+ UNKNOWN_CONTROLLER detail 0 epoch
+ pci unresolved gpio CBIT1057 \_SB_.GPI0 pin 76
+ CONTROLLER_MISMATCH detail 0 epoch
+ GPIO_NOT_ADMITTED detail 0 epoch
+ QUEUED detail 0 epoch
+ DUPLICATE_DEVICE detail 0 epoch
+devmgr: acpi: HID offers pulled 7
+devmgr: acpi device CBIT1057 \_SB_.GPI0: its driver launch is queued
+ COMPLETED; 1 driver launches queued
+gpio-bootstrap-check: devmgr reads every offer after setup completed PASS
 gpio-bootstrap-check: admitted, released and offered; devmgr launches the driver
 devmgr: match acpi CBIT1057 \_SB_.GPI0 -> gpio-launch-check.drv (ACPI_ID CBIT1057)
 devmgr: gpio-launch-check.drv window 1 = span 2 0x20000000 +0x10000 read-write
 devmgr: gpio-launch-check.drv window 2 = span 1 0x20010000 +0x1000 read-only
 devmgr: gpio-launch-check.drv parent line routed GSI 10 vector 42 level/active-low shared
 devmgr: gpio-launch-check.drv launched for acpi CBIT1057 \_SB_.GPI0 with 2 of 2 admitted spans (ACPI launch)
-gpio-launch-check: stage identify ok hid=CBIT1057 path=\_SB_.GPI0 uid-type= 1 uid=0x0000000000000000 epoch=0x0000000000000001 windows= 2 window 1=0x0000000020000000+0x0000000000010000 window 2=0x0000000020010000+0x0000000000001000
+gpio-launch-check: stage identify ok hid=CBIT1057 path=\_SB_.GPI0 uid-type= 1 uid=0x0000000000000000 epoch=
+ windows= 2 window 1=0x0000000020000000+0x0000000000010000 window 2=0x0000000020010000+0x0000000000001000
 gpio-launch-check: stage parent-line ok binding=TRUE present=TRUE gsi= 10 vector= 42 ack=TRUE
 gpio-launch-check: stage map ok
 gpio-launch-check: stage bounded ok past-second refused=TRUE past-first refused=TRUE other-span refused=TRUE
 gpio-launch-check: bring-up complete
 devmgr: acpi driver ready for CBIT1057 \_SB_.GPI0
-devmgr: hid offer \_SB_.PCI0.I2C1.TPD0 (request 30): the GPIO driver and the I2C controller's driver (generic-check.drv at 00:15.0
+devmgr: hid offer \_SB_.PCI0.I2C1.TPD0 (request and the I2C controller's driver (generic-check.drv at 00:15.0
 i2c-target badge 0x4932101500061A80 gpio-input badge 0x475010000001004C
-devmgr: hid offer \_SB_.PCI0.I2C1.TPD0 (request 30): starting hid-launch-check.drv held through procmgr's Start_Child (class PNP0C50, fact descriptor_register = 32, i2c on pid
+devmgr: hid offer \_SB_.PCI0.I2C1.TPD0 (request held through procmgr's Start_Child (class PNP0C50, fact descriptor_register = 32, i2c on pid
 procmgr: parameters hid-launch-check.drv: (HID_Parameters descriptor_register => 32 x => (HID_Axis numerator => 1 denominator => 1 direction => HID_Direction.As_Reported)
 procmgr: held PID
 procmgr: start_child hid-launch-check.drv pid
  supervised by devmgr pid
  (restart temporary, stop grace 5000 ms, class PNP0C50: 1 facts, held for its supervisor)
-devmgr: hid offer \_SB_.PCI0.I2C1.TPD0 (request 30): hid-launch-check.drv started pid
+): hid-launch-check.drv started pid
  (Start_Child, held), supervised by devmgr
 gpio-launch-check: sink admission ok status=COMPLETED badge=0x475010000001004C owner=
 gpio-launch-check: event through the sink sent
-devmgr: hid offer \_SB_.PCI0.I2C1.TPD0 (request 30): GPIO input 0x475010000001004C admitted at the GPIO driver
+): GPIO input 0x475010000001004C admitted at the GPIO driver
  released by devmgr
-devmgr: hid offer \_SB_.PCI0.I2C1.TPD0 (request 30): hid driver pid
+): hid driver pid
  released by procmgr; it runs with its GPIO input live
 hid-launch-check: parameters descriptor_register=0x0000000000000020 x=1/1 As_Reported y=1/1 As_Reported confidence=Require_Confident buttons=Primary_Button,Secondary_Button,Middle_Button contact_limit=5 binding_budget=65536 timing=10000/1000/250/1000/1
 hid-launch-check: i2c badge 0x4932101500061A80, gpio badge 0x475010000001004C
@@ -11130,11 +11107,10 @@ procmgr: supervised child com.cubit.test.hid-launch-check pid
            grep -aqF 'TEST: FAIL gpio-launch' "$SERIAL_LOG" ||
            grep -aF 'gpio-launch-check: stage' "$SERIAL_LOG" | grep -qF ' fail ' ||
            [ "$(grep -acF 'devmgr: gpio-launch-check.drv launched for acpi' "$SERIAL_LOG")" -ne 1 ] ||
-           [ "$(grep -acF 'MALFORMED frame' "$SERIAL_LOG")" -ne 4 ] ||
-           [ "$(grep -acF ' driver launches queued' "$SERIAL_LOG")" -ne 10 ] ||
-           [ "$(grep -acF 'devmgr: hid offer: request' "$SERIAL_LOG")" -ne 17 ] ||
-           [ "$(grep -acF ' QUEUED detail 0 epoch 1' "$SERIAL_LOG")" -ne 1 ] ||
-           [ "$(grep -acF 'devmgr: hid offer \_SB_.PCI0.I2C1.TPD0 (request 30): the GPIO driver and' "$SERIAL_LOG")" -ne 1 ] ||
+           [ "$(grep -acF ' driver launches queued' "$SERIAL_LOG")" -ne 1 ] ||
+           [ "$(grep -acF 'devmgr: hid offer: request' "$SERIAL_LOG")" -ne 7 ] ||
+           [ "$(grep -acF ' QUEUED detail 0 epoch' "$SERIAL_LOG")" -ne 1 ] ||
+           [ "$(grep -acE 'devmgr: hid offer .*TPD0 \(request [0-9]+\): the GPIO driver and' "$SERIAL_LOG")" -ne 1 ] ||
            [ "$(grep -acF 'procmgr: start_child hid-launch-check.drv pid' "$SERIAL_LOG")" -ne 1 ] ||
            [ "$(grep -acF 'hid-launch-check: parameters ' "$SERIAL_LOG")" -ne 1 ] ||
            [ "$(grep -acF 'gpio-launch-check: sink admission ok' "$SERIAL_LOG")" -ne 1 ] ||
@@ -11147,10 +11123,10 @@ procmgr: supervised child com.cubit.test.hid-launch-check pid
             echo "headless: gpio-launch: a check failed, or the driver was not launched exactly once" >&2
             exit 1
         fi
-        # No launch before Consumer_Initialization_Complete, although
-        # logstore (the generic launch's precondition) ran before it.
+        # No launch before device setup completed (devmgr pulls Complete),
+        # although logstore (the generic launch's precondition) ran before it.
         if ! awk '/logstore: authorized typed diagnostics ready/ && !ready { ready = NR }
-                  /gpio-bootstrap-check: sending consumer initialization complete/ && !sent { sent = NR }
+                  /gpio-bootstrap-check: device setup complete/ && !sent { sent = NR }
                   /launch is queued \(observed in epoch/ && !queued { queued = NR }
                   /devmgr: match acpi CBIT1057/ && !matched { matched = NR }
                   /devmgr: gpio-launch-check.drv launched for acpi/ && !launched { launched = NR }
@@ -11162,9 +11138,9 @@ procmgr: supervised child com.cubit.test.hid-launch-check pid
         fi
         # The HID offer is answered QUEUED before anything for it happens;
         # its deferred step runs only after the GPIO driver registered.
-        if ! awk '/ QUEUED detail 0 epoch 1 device/ && !queued { queued = NR }
+        if ! awk '/ QUEUED detail 0 epoch [0-9]+ device/ && !queued { queued = NR }
                   /devmgr: acpi driver ready for CBIT1057/ && !ready { ready = NR }
-                  /devmgr: hid offer .*TPD0 \(request 30\): the GPIO driver and/ && !step { step = NR }
+                  /devmgr: hid offer .*TPD0 \(request [0-9]+\): the GPIO driver and/ && !step { step = NR }
                   END { exit !(queued && ready && step && queued < step && ready < step) }' \
              "$SERIAL_LOG"; then
             echo "headless: gpio-launch: the HID offer's launch step ran before the GPIO driver registered" >&2
@@ -11195,11 +11171,6 @@ CHIPSET_SHARED owner=test profile: edu BAR0 for a GPIO community
 DEVICE_BAR owner=test profile: edu BAR0 for the sideband window
 platform-pool: member phys=
 platform-pool-check: devmgr grants the pool PASS
-platform-pool-check: the bootstrap payload is lent read-only PASS
-platform-pool-check: gpio bootstrap: a wrong version is MALFORMED at its byte PASS
-platform-pool-check: gpio bootstrap: no P2SB discovery here: NO_DISCOVERY_FAILURE PASS
-platform-pool-check: gpio bootstrap: the same request id gets the same answer PASS
-devmgr: gpio bootstrap: request 2 from
 platform-pool-check: the pool capability is carried PASS
 platform-pool-check: its kernel tag is the platform pool PASS
 platform-pool-check: read-write without grant PASS

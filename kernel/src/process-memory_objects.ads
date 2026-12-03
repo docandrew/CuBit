@@ -115,4 +115,10 @@ package Process.Memory_Objects is
     function Reap_Pending return Boolean;
     procedure Reap_Chunk;
 
+    -- True while any pinned (DMA-wrapping) memory object created by pid has
+    -- not yet finished unpinning its frames. Process.Teardown checks this
+    -- before retiring pid's DMA allocations so a peer closing a shared handle
+    -- concurrently with pid's exit cannot race BuddyAllocator.free.
+    function Pinned_Active (pid : ProcessID) return Boolean;
+
 end Process.Memory_Objects;

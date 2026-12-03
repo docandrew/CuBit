@@ -297,15 +297,18 @@ package body RTW89_Station is
    --  To the air
    ---------------------------------------------------------------------------
    procedure Send_Data (DMA : RTW89_Bringup.Region; Destination : NL.Hardware_Address;
-                        Ether_Type : Unsigned_16; Payload : Frame_Bytes) is
+                        Ether_Type : Unsigned_16; Payload : Frame_Bytes;
+                        Force_Plaintext : Boolean := False) is
+      Use_Encryption : constant Boolean := Pairwise_Installed and then not Force_Plaintext;
       P : constant DT.Protection :=
-        (if Pairwise_Installed then (Encrypted => True, PN => Next_PN, Key => 0)
+        (if Use_Encryption then (Encrypted => True, PN => Next_PN, Key => 0)
          else (Encrypted => False));
       Header : constant Natural := DT.Header_Bytes_For (P);
-      F : DT.Octets (0 .. Header + Payload'Length - 1) := [others => 0];
+      Total  : constant Natural := Header + Payload'Length;
+      F : DT.Octets (0 .. Natural'Max (DT.Maximum_Header, Total) - 1) := [others => 0];
       Sent : Boolean;
    begin
-      if Header + Payload'Length > RTW89_Layout.Maximum_TX_Frame then
+      if Total > RTW89_Layout.Maximum_TX_Frame then
          Counted.Dropped_Data := Counted.Dropped_Data + 1;
          return;
       end if;
@@ -316,15 +319,15 @@ package body RTW89_Station is
       end loop;
       RTW89_Transmit.Send
         (DMA, RTW89_Layout.Data_Best_Effort,
-         RTW89_Transmit.Frame_Bytes (F),
+         RTW89_Transmit.Frame_Bytes (F (0 .. Total - 1)),
          (On => RTW89_TX.ACH0, Station => Own_MACID, SW_Sequence => Next_Sequence, Rate => Data_Rate,
           Header_Bytes => DT.Header_Bytes, Group => (Destination (0) and NL.Group_Bit) /= 0,
-          Encrypt => Pairwise_Installed, Security_Entry => Pairwise_CAM, others => <>),
+          Encrypt => Use_Encryption, Security_Entry => Pairwise_CAM, others => <>),
          Sent);
       if Sent then
          Counted.Sent_Data := Counted.Sent_Data + 1;
          Next_Sequence := (Next_Sequence + 1) mod (DT.Sequence_Number'Last + 1);
-         if Pairwise_Installed then
+         if Use_Encryption then
             Next_PN := Next_PN + 1;
          end if;
       else
@@ -355,8 +358,23 @@ package body RTW89_Station is
                 Group => (Frame (4) and NL.Group_Bit) /= 0, others => <>),
                Sent);
          elsif Is_Joined then
-            Counted.EAPOL_Out := Counted.EAPOL_Out + 1;
-            Send_Data (DMA, BSSID, DT.EtherType_EAPOL, Frame_Bytes (Frame (0 .. Length - 1)));
+            --  IEEE 802.11i: initial 4-way Pairwise handshake frames (before
+            --  the controlled port opens: RSN EAPOL-Key Type=2 with Pairwise
+            --  bit 0x0008 set) are sent unencrypted even if PTK was installed;
+            --  once Port_Open is True (e.g., PTK rekeying or GTK M2), frames
+            --  are encrypted under the active PTK.
+            declare
+               Initial_Pairwise : constant Boolean :=
+                 not Port_Open
+                 and then Length >= 7
+                 and then Frame (1) = 16#03#
+                 and then Frame (4) = 16#02#
+                 and then (Frame (6) and 16#08#) /= 0;
+            begin
+               Counted.EAPOL_Out := Counted.EAPOL_Out + 1;
+               Send_Data (DMA, BSSID, DT.EtherType_EAPOL, Frame_Bytes (Frame (0 .. Length - 1)),
+                          Force_Plaintext => Initial_Pairwise);
+            end;
          end if;
       end loop;
       --  netstack's frames, while the port is open.

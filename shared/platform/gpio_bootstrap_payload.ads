@@ -13,9 +13,9 @@
 --  @description
 --  acpi.svc evaluates the controller's _HID, _STA and _CRS once (one
 --  bounded observation on the startup evaluator, no GPIO pad access),
---  copies the result here, lends devmgr the bytes as a read-only grant and
---  calls CuBit.GPIO_Bootstrap_Exchange.Admission_Request. devmgr copies
---  the bytes, decodes them (Decode: any defect is Malformed with the first
+--  describes the result here, and devmgr reads it into its own lent page
+--  (CuBit.ACPI_Devices.Read_GPIO). devmgr copies the bytes once, decodes
+--  them (Decode: any defect is Malformed with the first
 --  failing byte offset), then decides
 --  (Platform_Quirks.GPIO_Bootstrap_Admission). This is the provenance the
 --  admission logs: which device, from which table, in which phase.

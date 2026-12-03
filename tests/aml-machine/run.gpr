@@ -1,0 +1,29 @@
+--  Hosted runner for the AML core. Release build: -O2, checks suppressed,
+--  as the service will run once the core is proved.
+project Run is
+    for Source_Dirs use
+        (".", "../../userspace/services/acpi/aml", "../../userspace/services/acpi/hardware", "../../shared/firmware");
+    for Source_Files use
+        ("run_aml.adb", "acpiexec_tables.ads", "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
+         "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
+         "aml-core-code.ads", "aml-core-code.adb", "aml-resource_rules.ads",
+         "aml-core-machine.ads", "aml-core-machine.adb", "aml-core-machine-execute.adb",
+         "aml-core-machine-begin_statement.adb", "aml-core-machine-fields.adb", "aml-core-machine-formats.adb",
+         "aml-core-machine-declare_field_list.adb", "aml_field_datums.ads", "aml_field_datums.adb",
+         "acpi_fadt.ads", "acpi_fadt.adb", "acpi_fadt-transactions.ads", "acpi_fadt-transactions.adb",
+         "aml-opcodes.ads", "aml-exceptions.ads", "aml-exceptions.adb", "aml_decode.ads", "aml_decode.adb", "aml_integers.ads", "aml_integers.adb", "aml_bcd.ads", "aml_bcd.adb",
+         "bcd_binary_lemmas.ads", "bcd_binary_lemmas.adb", "bcd_decimal_lemmas.ads", "bcd_decimal_lemmas.adb",
+         "firmware_tables.ads", "firmware_tables.adb");
+    for Object_Dir use "obj-run";
+    for Exec_Dir use "bin";
+    for Main use ("run_aml.adb");
+
+    Style := "-gnaty4aAbCefhiklnprStuxM120";
+
+    package Compiler is
+        for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatwa", "-gnatp");
+        for Switches ("aml-*.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
+        for Switches ("aml.ads") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
+        for Switches ("run_aml.adb") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", Style);
+    end Compiler;
+end Run;

@@ -199,6 +199,7 @@ package body Process.Memory_Objects is
     type List_Heads is array (List_Owner_PID, Listed) of Object_Id;
     heads        : List_Heads := [others => [others => No_Object]];
     createdCount : array (List_Owner_PID) of Natural := [others => 0];
+    pinnedActive : array (Creator_PID) of Natural := [others => 0];
 
     -- Per-process mapping windows (protected by addressSpaceLock (pid)).
     holderWindows  : array (Holder_PID) of Grant_Windows.Window_Set :=
@@ -894,6 +895,12 @@ package body Process.Memory_Objects is
         Spinlocks.enterCriticalSection (E.Lock);
         Spinlocks.enterCriticalSection (ownersLock);
         unlinkLocked (E);
+        if E.Pinned then
+            if pinnedActive (E.Creator) > 0 then
+                pinnedActive (E.Creator) := pinnedActive (E.Creator) - 1;
+            end if;
+            E.Pinned := False;
+        end if;
         Spinlocks.exitCriticalSection (ownersLock);
         E.Phase := Unused;
         E.Life := 0;
@@ -1128,8 +1135,10 @@ package body Process.Memory_Objects is
                         end if;
                         if releaseObj then
                             ER.E.Phase := Freeing;
-                            if target.For_Reaper then
+                            if target.For_Reaper and then not ER.E.Pinned then
                                 moveTo (objId, ER.E.all, Reaper_Owner, Running);
+                            elsif target.For_Reaper then
+                                moveTo (objId, ER.E.all, List_Owner_PID (target.Exiting), Running);
                             else
                                 moveTo (objId, ER.E.all, target.Pending_Owner, Pending);
                             end if;
@@ -1421,6 +1430,10 @@ package body Process.Memory_Objects is
                         E.Index := 0;
                         E.Two_Level := False;
                         E.Pinned := isWrap;
+                        if isWrap then
+                            pinnedActive (Creator_PID (caller)) :=
+                              pinnedActive (Creator_PID (caller)) + 1;
+                        end if;
                         E.Built := 0;
                         E.Leaves := 0;
                         E.Charge := 0;
@@ -2606,6 +2619,18 @@ package body Process.Memory_Objects is
     end pendingToReaper;
 
     function Reap_Pending return Boolean is (reaperQueued > 0);
+
+    function Pinned_Active (pid : ProcessID) return Boolean is
+        active : Boolean;
+    begin
+        if pid = NO_PROCESS then
+            return False;
+        end if;
+        Spinlocks.enterCriticalSection (ownersLock);
+        active := pinnedActive (Creator_PID (pid)) > 0;
+        Spinlocks.exitCriticalSection (ownersLock);
+        return active;
+    end Pinned_Active;
 
     procedure Reap_Chunk is
         id : Object_Id := headOf (Reaper_Owner, Running);

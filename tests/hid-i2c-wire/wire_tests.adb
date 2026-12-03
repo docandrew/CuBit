@@ -105,5 +105,40 @@ begin
    Result := W.Inspect_Input ([4, 0, 16#AA#, 16#BB#, 16#CC#, 16#DD#], 6, False);
    Check (Result.Status = W.Input_Report and Result.Payload_Length = 2, "padding excluded");
    Result := W.Inspect_Input ([0, 0, 16#FF#, 16#FF#], 4, True); Refusal (W.Reset_Completed);
+   --  HID-over-I2C v1.0 7.2.3 SET_REPORT (Feature) fixed vectors.
+   declare
+      Buf : W.Set_Feature_Buffer;
+      Len : Natural;
+      Req : W.Feature_Request;
+   begin
+      --  ELAN Precision Touchpad Input Mode (Report ID 3, 2 bytes: 0x03 0x00)
+      Req := (Present => True, Report_ID => 3, Length => 2,
+              Payload => [1 => 16#03#, 2 => 16#00#, others => 0]);
+      W.Encode_Set_Feature (16#0005#, 16#0006#, Req, Buf, Len);
+      Check (Len = 11, "set-feature id=3 length");
+      Check (Buf (1 .. Len) = [16#05#, 16#00#, 16#33#, 16#03#, 16#06#, 16#00#, 16#05#, 16#00#, 16#03#, 16#03#, 16#00#],
+             "set-feature id=3 vector");
+      --  ELAN Precision Touchpad Selective Reporting (Report ID 5, 2 bytes: 0x03 0x00)
+      Req := (Present => True, Report_ID => 5, Length => 2,
+              Payload => [1 => 16#03#, 2 => 16#00#, others => 0]);
+      W.Encode_Set_Feature (16#0005#, 16#0006#, Req, Buf, Len);
+      Check (Len = 11, "set-feature id=5 length");
+      Check (Buf (1 .. Len) = [16#05#, 16#00#, 16#35#, 16#03#, 16#06#, 16#00#, 16#05#, 16#00#, 16#05#, 16#03#, 16#00#],
+             "set-feature id=5 vector");
+      --  Extended Report ID (>= 15): marker 0x0F in cmd low byte + extra ID byte
+      Req := (Present => True, Report_ID => 16#12#, Length => 1,
+              Payload => [1 => 16#03#, others => 0]);
+      W.Encode_Set_Feature (16#0005#, 16#0006#, Req, Buf, Len);
+      Check (Len = 11, "set-feature id=18 length");
+      Check (Buf (1 .. Len) = [16#05#, 16#00#, 16#3F#, 16#03#, 16#12#, 16#06#, 16#00#, 16#04#, 16#00#, 16#12#, 16#03#],
+             "set-feature id=18 vector");
+      --  Report ID 0 (no ID byte in data register)
+      Req := (Present => True, Report_ID => 0, Length => 1,
+              Payload => [1 => 16#03#, others => 0]);
+      W.Encode_Set_Feature (16#0005#, 16#0006#, Req, Buf, Len);
+      Check (Len = 9, "set-feature id=0 length");
+      Check (Buf (1 .. Len) = [16#05#, 16#00#, 16#30#, 16#03#, 16#06#, 16#00#, 16#03#, 16#00#, 16#03#],
+             "set-feature id=0 vector");
+   end;
    Ada.Text_IO.Put_Line ("HID I2C wire checks" & Checks'Image);
 end Wire_Tests;

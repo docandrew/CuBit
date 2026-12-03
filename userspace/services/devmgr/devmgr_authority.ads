@@ -84,7 +84,8 @@ package Devmgr_Authority is
       Kind : CuBit.ACPI_Memory_Classes.Memory_Kind := CuBit.ACPI_Memory_Classes.ACPI_NVS;
    end record;
    -- Startup enumeration contains NVS/control only. PCI roots are retained
-   -- separately and never handed wholesale to an ACPI child at launch.
+   -- separately; procmgr gets them, read only, after the firmware windows
+   -- (Memory_Window_Request), for acpi.svc's launch grant (2026-12-01).
    function PCI_Root_Count return Natural;
    function PCI_Root_At (K : Positive) return ACPI_Window
      with Pre => K <= PCI_Root_Count;

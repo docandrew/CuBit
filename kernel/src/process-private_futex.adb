@@ -24,7 +24,7 @@ package body Process.Private_Futex is
       (address /= 0 and then address mod 4 = 0 and then address < User_Page_Walk.User_Limit);
 
     function wait (address, expected : Unsigned_64; timed, passed : Boolean;
-                   tsc : Unsigned_64; handOff : Boolean := False) return Unsigned_64
+                   deltaTicks : Unsigned_64; handOff : Boolean := False) return Unsigned_64
     is
         me  : constant ThreadID := PerCPUData.getCurrentThread;
         pid : constant ProcessID := processOf (me);
@@ -42,7 +42,7 @@ package body Process.Private_Futex is
         threadtab (me).oneWaitObject := Unsigned_32 (s);
         threadtab (me).oneWaitStatus := Wait_Pending;
         if timed and then not passed then
-            Wait_Timers.Arm (me, tsc);
+            Wait_Timers.Arm (me, deltaTicks);
         end if;
 
         Spinlocks.enterCriticalSection (proctab (pid).privateFutexLock);

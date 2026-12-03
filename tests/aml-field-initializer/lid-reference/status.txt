@@ -1,2 +1,0 @@
-iasl 0
-acpiexec 0

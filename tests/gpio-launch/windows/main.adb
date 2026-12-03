@@ -195,7 +195,6 @@ begin
       Incomplete : constant Unsigned_64 := CX.Phase_Status'Enum_Rep (CX.Incomplete);
       None : constant PD.Declaration_Array (1 .. 0) := [others => <>];
       V : PD.Verdict;
-      Plain : constant PD.Word_Array (0 .. 3) := [1, Epoch_A, Completed, 0];
    begin
       --  Issue 1: admitted under epoch A, Completed for epoch B.
       V := PD.Decide (None, True, ACPI_Svc, 1, Epoch_B, Completed);
@@ -235,17 +234,9 @@ begin
       V := PD.Decide ([(ACPI_Svc, Epoch_A, CX.Completed_With_Errors)], True, ACPI_Svc, 8, Epoch_A, Completed);
       Check (V.Answer = CX.Conflicting and then not V.Release,
              "COMPLETED after COMPLETED_WITH_ERRORS for one epoch is CONFLICTING, never a second release");
-      --  Issue 3: the frame.
-      Check (PD.Canonical (CX.Request_Words, 0, True, 0, Plain), "the canonical frame");
-      Check (not PD.Canonical (CX.Request_Words + 1, 0, True, 0, Plain), "another length refused");
-      Check (not PD.Canonical (CX.Request_Words, 1, True, 0, Plain), "protocol flags refused");
-      Check (not PD.Canonical (CX.Request_Words, 0, False, 0, Plain), "IPC flags (an offered capability) refused");
-      Check (not PD.Canonical (CX.Request_Words, 0, True, 1, Plain), "reserved bits refused");
-      Check (not PD.Canonical (CX.Request_Words, 0, True, 0, [1, Epoch_A, Completed, 7]), "a stray word refused");
    end;
 
-   --  HID offers (Devmgr_HID_Offers, CuBit.HID_Offer_Exchange 16#0252#):
-   --  the frame, the request words, the receipt key (sender, epoch,
+   --  HID offers (Devmgr_HID_Offers): the receipt key (sender, epoch,
    --  request id), the controller from devmgr's own inventory, the GPIO
    --  controller from its verified records of the same sender and epoch,
    --  one queued offer per device path, both channel badges, and the
@@ -295,7 +286,6 @@ begin
       Offer : HP.Request;
       O : HP.Request;
       V : HO.Verdict;
-      Plain : constant HO.Word_Array (0 .. 3) := [1, 16#1_0000_0002#, 600, 0];
       Receipts : constant HO.Receipt_Array :=
         [(Owner => ACPI_Svc, Epoch => Epoch, Request => 1, Answer => HX.Queued, Detail => 0, Position => 1),
          (Owner => ACPI_Svc, Epoch => Epoch, Request => 2, Answer => HX.Duplicate_Device, Detail => 0,
@@ -313,21 +303,6 @@ begin
       Offer.Device_Path := Path ("_SB_", "PC00", "I2C1", "TPD0");
       Offer.I2C_Path := Path ("_SB_", "PC00", "I2C1");
       Offer.GPIO_Path := GPIO_Path;
-      --  Frame and request words.
-      Check (HO.Canonical (HX.Request_Words, 0, True, 0, Plain), "hid offer: the canonical frame");
-      Check (not HO.Canonical (HX.Request_Words + 1, 0, True, 0, Plain), "hid offer: another length refused");
-      Check (not HO.Canonical (HX.Request_Words, 1, True, 0, Plain), "hid offer: protocol flags refused");
-      Check (not HO.Canonical (HX.Request_Words, 0, False, 0, Plain), "hid offer: an offered capability refused");
-      Check (not HO.Canonical (HX.Request_Words, 0, True, 1, Plain), "hid offer: reserved bits refused");
-      Check (not HO.Canonical (HX.Request_Words, 0, True, 0, [1, 2, 3, 9]), "hid offer: a stray word refused");
-      Check (HO.Check_Words (1, True, 600).Valid, "hid offer: request words valid");
-      Check (not HO.Check_Words (0, True, 600).Valid, "hid offer: request id 0 malformed");
-      Check (not HO.Check_Words (1, False, 600).Valid, "hid offer: a non-canonical reference malformed");
-      Check (not HO.Check_Words (1, True, 0).Valid, "hid offer: length 0 malformed");
-      Check (not HO.Check_Words (1, True, HP.Max_Payload_Bytes + 1).Valid
-             and then HO.Check_Words (1, True, HP.Max_Payload_Bytes + 1).Detail = HP.Length_Offset,
-             "hid offer: a length past the largest payload is malformed at the length field");
-      Check (HO.Check_Words (1, True, HP.Max_Payload_Bytes).Valid, "hid offer: the largest payload is valid");
       --  Receipts: the key is (sender, epoch, request id).
       Check (HO.Find_Receipt (Receipts, ACPI_Svc, Epoch, 1) = 1, "hid offer: a recorded key is found");
       Check (HO.Find_Receipt (Receipts, ACPI_Svc, Later, 1) = 0, "hid offer: another epoch is another key");

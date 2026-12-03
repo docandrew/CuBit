@@ -473,19 +473,6 @@ userspace/runtime/gnat/cubit-unwinder_support.adb	b44a0dd8c2dc583c	1
 userspace/runtime/gnat/cubit-unwinder_support.adb	f590a6093d7f1ee8	1
 userspace/runtime/gnat/cubit-unwinder_support.adb	f75d13fab1e12566	3
 userspace/runtime/gnat/s-traceb.adb	05b3c4de676da6f0	1
-userspace/services/acpi/backend/acpi_backend_memory_access.adb	1f03b55f4bfbf9f2	1
-userspace/services/acpi/backend/acpi_backend_memory_access.adb	875ec4509a195b9f	1
-userspace/services/acpi/backend/acpi_backend_memory_access.adb	9ccfe4b4e19ae2db	1
-userspace/services/acpi/backend/acpi_backend_memory_access.adb	b8cedc6b6b0d08b8	1
-userspace/services/acpi/field-client/provider/acpi_target_storage.adb	2ceca72c2f0fb07e	1
-userspace/services/acpi/field-client/provider/acpi_target_storage.adb	315a3504735c3ec7	3
-userspace/services/acpi/field-client/provider/acpi_target_storage.adb	a02d4e9d96f1970f	1
-userspace/services/acpi/native/acpi_native_gpio_admission.adb	322e7e35cc3b50de	1
-userspace/services/acpi/native/acpi_native_hid_offers.adb	bb88d8566caa0019	1
-userspace/services/acpi/native/acpi_native_pci_aliases.adb	58ef7bd532d09db8	2
-userspace/services/acpi/native/acpi_native_pre_device.adb	2a503e189f88a2ed	1
-userspace/services/acpi/passive/acpi_grant_byte_io.adb	063918ae8d040aa5	2
-userspace/services/acpi/provider-native/acpi_provider_transport.adb	fb2ac628bb664136	1
 userspace/services/ata/main.adb	c6447ad093c4668a	2
 userspace/services/config-storage/worker_host.adb	f2498c14c3f7f240	1
 userspace/services/config/config_object_receiver.adb	4393a9978bc0ca29	1
@@ -641,7 +628,6 @@ userspace/services/hda/hda.adb	b7ef03959f81ec43	1
 userspace/services/hda/hda.adb	ebe5e963bf541718	1
 userspace/services/hda/hda.adb	f7e2263e2889d044	1
 userspace/services/hid-i2c/native/hid_i2c_native_buffers.adb	f0c57a83521e01da	2
-userspace/services/i2c-dw/native/i2c_grant_copy.adb	92216f9c3b4ee006	2
 userspace/services/i2c-dw/native/i2c_native_channel_payload.adb	4be210e037555b8e	1
 userspace/services/i2c-dw/native/i2c_native_channel_payload.adb	de90295fd6c352ec	1
 userspace/services/i2c-dw/native/i2c_register_window.adb	7d5886e19b4252fa	2

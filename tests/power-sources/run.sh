@@ -28,7 +28,7 @@ for unit in userspace/services/power/power_acpi_facts.ads userspace/services/pow
             userspace/services/acpi/power/acpi_power_inventory_watches.ads \
             userspace/services/acpi/power/acpi_power_inventory_watches.adb \
             userspace/services/acpi/power/acpi_source_paths.ads userspace/services/acpi/power/acpi_source_paths.adb \
-            userspace/services/acpi/power/acpi_battery_status.ads userspace/services/acpi/power/acpi_battery_status.adb \
+            shared/acpi/acpi_battery_status.ads shared/acpi/acpi_battery_status.adb \
             userspace/services/acpi/power/acpi_observation_values.ads \
             userspace/services/acpi/power/acpi_cached_power_values.ads \
             userspace/services/acpi/power/acpi_cached_battery_values.ads \

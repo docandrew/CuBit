@@ -218,7 +218,8 @@ begin
       end if;
       if App.Admission.Outcome = App.Source_Configured then
          Log.Stage (Log.Reset, True, Log.Confirmed);
-         Log.Stage (Log.Report_Parser, True, Log.Confirmed, Coordinate_Details);
+         Log.Stage (Log.Report_Parser, True, Log.Confirmed,
+            Coordinate_Details & " ptp-features=" & HID_I2C_Wire.Feature_Count'Image (App.Admission.Features_Configured));
       elsif App.Admission.Outcome = App.Source_Refused then
          Log.Stage (Log.Report_Parser, False, Log.Unsupported_Report,
             " source=" & App.Source.Configure_Status'Image (App.Admission.Binding.Outcome) &

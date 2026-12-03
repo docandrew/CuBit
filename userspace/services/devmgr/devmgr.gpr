@@ -8,6 +8,7 @@ project Devmgr is
        "platform_quirks", "../../../shared/platform", "../../lib/i2c-admission", "../../lib/gpio-admission",
        --  acpi.svc's host-bridge snapshot codec (PCI-BAR-001), read-only.
        "../../lib/acpi-windows",
+       "../../lib/acpi",
        --  gpio.drv's admin wire (OP_GPIO_ADMIT_SINK), used read-only.
        "../gpio/lib");
 
@@ -39,6 +40,10 @@ project Devmgr is
        "host_bridge_rows.ads", "host_bridge_rows.adb",
        "devmgr_host_bridge_consumer.ads", "devmgr_host_bridge_consumer.adb",
        "acpi_host_bridge_snapshot.ads", "acpi_host_bridge_snapshot.adb",
+       "cubit-acpi_devices.ads", "cubit-acpi_fixed_windows.ads", "cubit-acpi_fixed_windows.adb",
+       "cubit-acpi_hardware_authority.ads", "cubit-acpi_io_regions.ads", "cubit-acpi_io_regions.adb",
+       "cubit-acpi_memory_classes.ads", "cubit-acpi_sci_route.ads", "cubit-acpi_sci_route.adb",
+       "cubit-acpi_window_exchange.ads",
        "acpi_host_bridge_wire.ads",
        "xhci_bring_up_report.ads", "xhci_controller_identity.ads",
        "driver_manifests.ads", "driver_manifests.adb",

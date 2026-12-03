@@ -4,6 +4,7 @@ with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;
 with CuBit.Introductions;
+with CuBit.Monotonic;
 with CuBit.Threads;
 with CuBit.Waits;
 with CuBit.Power_Sources;
@@ -20,10 +21,11 @@ package body Power_Source_Service is
    package PM renames Power_Source_Mapping;
    use type PS.Generation, PS.Source_Array, PS.Summary_Mode, PS.Runtime_Kind, PW.Step;
 
-   --  Each request to acpi.svc: its observer pages are copies of its cache,
-   --  answered at once; this bounds a stuck acpi.svc.
-   ACPI_Read_Budget_Milliseconds : constant := 250;
-   Microseconds_Per_Millisecond : constant := 1_000;
+   --  Each request to acpi.svc: cached observer pages answer at once; a
+   --  Demand read may trigger an EC/AML battery pass (~60ms on laptop ECs).
+   ACPI_Read_Budget_Milliseconds   : constant := 500;
+   ACPI_Demand_Budget_Milliseconds : constant := 1_000;
+   Microseconds_Per_Millisecond    : constant := 1_000;
 
    --  The startup-table entry acpi.svc's observer endpoint arrives in.
    Observer_Entry : constant String := "acpi-observer";
@@ -48,12 +50,18 @@ package body Power_Source_Service is
    Waker_Watchers : array (1 .. Maximum_Watchers) of Waker_Watcher;
 
    procedure Ring_Waker_Watchers is
-      Ignore : Unsigned_64;
-      pragma Unreferenced (Ignore);
+      package N renames CuBit.Handles.Notifications;
+      Status : Unsigned_64;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
    begin
       for W of Waker_Watchers loop
-         if W.Present and then CuBit.Handles.Notifications.Valid (W.Waker) then
-            Ignore := CuBit.Handles.Notifications.Wake (W.Waker);
+         if W.Present and then N.Valid (W.Waker) then
+            Status := N.Wake (W.Waker);
+            if Status /= N.ABI.Signalled then
+               Ignore_Close := N.Close (W.Waker);
+               W := (others => <>);
+            end if;
          end if;
       end loop;
    end Ring_Waker_Watchers;
@@ -86,8 +94,12 @@ package body Power_Source_Service is
    --  acpi.svc answered the watch Changed: it serves its sources.
    Serving : Boolean := False;
 
-   --  Requests acpi.svc did not answer during one reading.
+   --  Requests acpi.svc did not answer during one reading (and first failure's detail).
    Unanswered : Natural := 0;
+   First_Fail_Ending : Call_Ending := Call_Answered;
+   First_Fail_Label  : Unsigned_32 := 0;
+   First_Fail_Length : Unsigned_8  := 0;
+   First_Fail_Page   : Unsigned_64 := 0;
 
    function Image (V : Unsigned_64) return String is
       T : constant String := Unsigned_64'Image (V);
@@ -118,8 +130,16 @@ package body Power_Source_Service is
          for I in AF.Words'Range loop
             Reply (I) := Msg.words (I);
          end loop;
-      elsif Unanswered < Natural'Last then
-         Unanswered := Unanswered + 1;
+      else
+         if Unanswered = 0 then
+            First_Fail_Ending := Ending_Of (Tag);
+            First_Fail_Label  := Tag.label;
+            First_Fail_Length := Tag.length;
+            First_Fail_Page   := Request (0);
+         end if;
+         if Unanswered < Natural'Last then
+            Unanswered := Unanswered + 1;
+         end if;
       end if;
    end Ask;
    package Reader is new Power_ACPI_Sources (Ask);
@@ -218,7 +238,11 @@ package body Power_Source_Service is
          Publish (Reading.Sources, Reading.Count, Why, Reading.Requests);
       else
          CuBit.Log.Warning ("power: acpi.svc did not answer" & Natural'Image (Unanswered) &
-                            " of its sources' requests; the last reading is kept, as Stale");
+                            " of its sources' requests (first: " & Call_Ending'Image (First_Fail_Ending) &
+                            " page=" & Image (First_Fail_Page) &
+                            " label=" & Image (Unsigned_64 (First_Fail_Label)) &
+                            " len=" & Image (Unsigned_64 (First_Fail_Length)) &
+                            "); the last reading is kept, as Stale");
          Publish (PM.Aged (Sources), Count, Why & ", incomplete", Reading.Requests);
       end if;
    end Read_Sources;
@@ -245,7 +269,7 @@ package body Power_Source_Service is
          for I in AF.Words'Range loop
             Msg.words (I) := Words (I);
          end loop;
-         Tag := capCall (ACPI.Value, Msg, Deadline_After (ACPI_Read_Budget_Milliseconds));
+         Tag := capCall (ACPI.Value, Msg, Deadline_After (ACPI_Demand_Budget_Milliseconds));
       end if;
    end Demand;
 
@@ -259,10 +283,14 @@ package body Power_Source_Service is
       end if;
    end Wake_Main_Thread;
 
-   --  Dedicated watcher thread: synchronous capCall to acpi.svc's power-source
-   --  watch; wakes the main thread on each change so main reads and publishes.
+   --  Dedicated watcher thread: registers a notification waker with acpi.svc's
+   --  power-source watch and sleeps on its own notification (never holding a
+   --  parked synchronous Call); wakes main on each generation change.
    procedure Source_Watcher (Argument : Unsigned_64) is
       pragma Unreferenced (Argument);
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
       Watch_Id : Unsigned_64 := 1;
       Seen_Local : PW.Generation := 0;
       Refusals_Local : Natural := 0;
@@ -273,15 +301,27 @@ package body Power_Source_Service is
       New_Seen : PW.Generation;
       Why : PW.Status;
       Answered : Boolean;
+      Leaf : N.Waitable := N.No_Waitable;
+      Waker : N.Waker := N.No_Waker;
+      Call_Res : HIPC.Call_Result;
+      Used_Waker : Boolean := False;
+      Peer_Accepts_Waker : Boolean := True;
       Ignore : Unsigned_64;
-      pragma Unreferenced (Ignore);
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore, Ignore_Close);
    begin
+      if N.Create (N.Own_Process, Leaf) /= N.ABI.Ok then
+         Leaf := N.No_Waitable;
+      end if;
       loop
          if Watch_Id = Unsigned_64'Last then
             Watch_Lost_Answered := False;
             Watch_Lost_Code := 0;
             Watch_Lost_Flag := True;
             Wake_Main_Thread;
+            if N.Valid (Leaf) then
+               Ignore_Close := N.Close (Leaf);
+            end if;
             return;
          end if;
          Words := PW.Request (Watch_Id, Seen_Local);
@@ -291,12 +331,39 @@ package body Power_Source_Service is
          for I in PW.Words'Range loop
             Msg.words (I) := Words (I);
          end loop;
-         Tag := capCall (ACPI.Value, Msg, Wait_Forever);
+         Used_Waker := False;
+         if Peer_Accepts_Waker and then N.Valid (Leaf)
+           and then N.Mint_Waker (Leaf, Badge => 1, Grant => False, Result => Waker) = N.ABI.Ok
+         then
+            Call_Res := HIPC.Call_With (ACPI.Value, Msg, Wait_Forever,
+                                        [1 => HIPC.Moved (Waker)], Capacity => 0);
+            if not Call_Res.Sent_Taken then
+               Ignore_Close := N.Close (Waker);
+            end if;
+            if Ending_Of (Call_Res.Tag) /= Call_Answered and then not Call_Res.Sent_Taken then
+               Peer_Accepts_Waker := False;
+               Msg := NULL_MESSAGE;
+               Msg.tag := (label => PW.Watch_Label, length => PW.Request_Words,
+                           protocol => 0, ipc => <>, reserved => 0);
+               for I in PW.Words'Range loop
+                  Msg.words (I) := Words (I);
+               end loop;
+               Tag := capCall (ACPI.Value, Msg, Wait_Forever);
+            else
+               Tag := Call_Res.Tag;
+               Used_Waker := Call_Res.Sent_Taken;
+            end if;
+         else
+            Tag := capCall (ACPI.Value, Msg, Wait_Forever);
+         end if;
          if Ending_Of (Tag) /= Call_Answered then
             Watch_Lost_Answered := False;
             Watch_Lost_Code := Unsigned_64 (Call_Ending'Enum_Rep (Ending_Of (Tag)));
             Watch_Lost_Flag := True;
             Wake_Main_Thread;
+            if N.Valid (Leaf) then
+               Ignore_Close := N.Close (Leaf);
+            end if;
             return;
          end if;
          declare
@@ -315,7 +382,30 @@ package body Power_Source_Service is
                Watch_Dirty := True;
                Wake_Main_Thread;
             when PW.Watch_Again =>
-               null;
+               if Used_Waker then
+                  loop
+                     declare
+                        Liveness_Us : constant Unsigned_64 := 5_000_000;
+                        Now_Us      : constant Unsigned_64 := CuBit.Monotonic.Microseconds;
+                        Limit_Us    : constant Unsigned_64 :=
+                          (if Now_Us > Unsigned_64'Last - Liveness_Us then N.Forever
+                           else Now_Us + Liveness_Us);
+                        Bits        : constant Unsigned_64 := N.Wait (Leaf, Limit_Us);
+                     begin
+                        exit when Bits /= 0;
+                        if not HIPC.Describe (ACPI.Value).Current then
+                           Watch_Lost_Answered := False;
+                           Watch_Lost_Code := Unsigned_64 (Call_Ending'Enum_Rep (Call_Ended));
+                           Watch_Lost_Flag := True;
+                           Wake_Main_Thread;
+                           if N.Valid (Leaf) then
+                              Ignore_Close := N.Close (Leaf);
+                           end if;
+                           return;
+                        end if;
+                     end;
+                  end loop;
+               end if;
             when PW.Retry_Later =>
                if Refusals_Local = 0 then
                   Watch_First_Why := Why;
@@ -336,6 +426,9 @@ package body Power_Source_Service is
                Watch_Lost_Code := Unsigned_64 (Msg.tag.label);
                Watch_Lost_Flag := True;
                Wake_Main_Thread;
+               if N.Valid (Leaf) then
+                  Ignore_Close := N.Close (Leaf);
+               end if;
                return;
          end case;
       end loop;
@@ -441,6 +534,8 @@ package body Power_Source_Service is
          declare
             Taken : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 1);
             Accepted : HIPC.Accepted_Waker;
+            Registered : Boolean := False;
+            Full : Boolean := False;
             Ignore_C : HIPC.Close_Result;
             pragma Unreferenced (Ignore_C);
          begin
@@ -454,22 +549,43 @@ package body Power_Source_Service is
                         end if;
                         Waker_Watchers (I).Waker := Accepted.Value;
                         Free := I;
+                        Registered := True;
                         exit;
                      elsif not Waker_Watchers (I).Present and then Free = 0 then
                         Free := I;
                      end if;
                   end loop;
-                  if Free /= 0 and then not Waker_Watchers (Free).Present then
+                  if not Registered and then Free /= 0 then
                      Waker_Watchers (Free) := (Present => True, From => From, Waker => Accepted.Value);
-                  elsif Free = 0 then
+                     Registered := True;
+                  elsif not Registered then
                      Ignore_Close := N.Close (Accepted.Value);
+                     Full := True;
                   end if;
                else
                   Ignore_C := HIPC.Close (HIPC.Carried_At (Taken, 1));
                end if;
+            else
+               for K in 1 .. Taken.Count loop
+                  Ignore_C := HIPC.Close (HIPC.Carried_At (Taken, K));
+               end loop;
+            end if;
+            if Registered then
+               --  Supersede any prior legacy parked watch from this same client.
+               for I in Watchers'Range loop
+                  if Watchers (I).Present and then Watchers (I).From = From then
+                     Ignore_Answer :=
+                       CuBit.Handles.IPC.Answer (Watchers (I).Handle, Refusal_Answer (Watchers (I).Id, PS.Superseded));
+                     Watchers (I) := (others => <>);
+                  end if;
+               end loop;
+               Ignore := reply (From, Summary_Answer (Id));
+            elsif Full then
+               Ignore := reply (From, Refusal_Answer (Id, PS.No_Room));
+            else
+               Ignore := reply (From, Refusal_Answer (Id, PS.Malformed));
             end if;
          end;
-         Ignore := reply (From, Summary_Answer (Id));
          return;
       end if;
       for I in Watchers'Range loop

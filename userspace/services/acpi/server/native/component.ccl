@@ -1,0 +1,22 @@
+(Component name => "acpi" kind => (Kind.Service Launcher.Process_Manager)
+  source => (Source.Ada (Ada_Source
+    language => Ada_Language.Ada_2022
+    # The service core (server/, aml/) is proved; this native glue and the
+    # runtime it calls are not yet, so checks stay on until they are.
+    checks => Checks.Enabled
+    main => (Main.File "acpi_server_main.adb")
+    # This directory is the component's own, so its units are in already.
+    sources => ["userspace/services/acpi/server"
+                "userspace/services/acpi/aml"
+                "userspace/services/acpi/ec"
+                "userspace/services/acpi/hardware"
+                "userspace/lib/acpi"
+                "userspace/services/acpi/power"
+                "userspace/services/acpi/resource-data"
+                "userspace/services/acpi/resource-consumer"
+                "userspace/lib/acpi-windows"
+                "shared/platform"
+                "shared/hardware"
+                "shared/firmware"
+                "shared/acpi"]
+    link_extra => [(Link_Argument.Text "-Wl,-z,stack-size=67108864")])))

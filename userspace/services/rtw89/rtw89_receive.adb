@@ -170,9 +170,7 @@ package body RTW89_Receive is
      (Natural (Shift_Right (Read32 (RX_Rings (Channel).Index) and RING_HW_INDEX_MASK,
                             RING_HW_INDEX_SHIFT)) mod RX_Ring_Entries);
 
-   procedure Poll (DMA : RTW89_Bringup.Region; Heard_Band : WS.Band;
-                   Heard_On : WS.Channel_Number; Table : in out Wifi_BSS_Table.Table;
-                   Counts : in out Statistics) is
+   procedure Poll_Releases (DMA : RTW89_Bringup.Region; Counts : in out Statistics) is
       Filled : Natural;
       D : RTW89_RX.Descriptor;
       Size : RTW89_RX.Payload_Length;
@@ -202,6 +200,17 @@ package body RTW89_Receive is
          end loop;
          Write16 (RX_Rings (RPQ).Index, Unsigned_16 (Next_RPQ));
       end if;
+   end Poll_Releases;
+
+   procedure Poll (DMA : RTW89_Bringup.Region; Heard_Band : WS.Band;
+                   Heard_On : WS.Channel_Number; Table : in out Wifi_BSS_Table.Table;
+                   Counts : in out Statistics) is
+      Filled : Natural;
+      D : RTW89_RX.Descriptor;
+      Size : RTW89_RX.Payload_Length;
+      Result : RTW89_RX.Status;
+   begin
+      Poll_Releases (DMA, Counts);
 
       Write32 (MR.PCIE_HISR00, MR.HISR00_RXQ_ACK);
       Filled := Hardware_Index (RXQ);

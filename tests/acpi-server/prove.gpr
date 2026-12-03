@@ -1,0 +1,77 @@
+--  Proof of acpi.svc's service core (userspace/services/acpi/server): the
+--  raw devices under its platform are the spec alone (a body per build), so
+--  proving it proves it for any devices that keep their contracts.
+project Prove_Server is
+    for Source_Dirs use
+        (".", "../../userspace/services/acpi/server", "../../userspace/services/acpi/aml",
+         "../../userspace/services/acpi/hardware", "../../userspace/services/acpi/ec", "../../userspace/services/acpi/power", "../../userspace/services/acpi/resource-data", "../../userspace/services/acpi/resource-consumer",
+         "../../userspace/lib/acpi-windows", "runtime-subset",
+         "../../shared/firmware", "../../shared/platform", "../../shared/acpi");
+    for Source_Files use
+        ("acpi_server_platform.ads", "acpi_server_platform.adb", "acpi_server_platform-devices.ads", "acpi_server_platform-ec_ports.ads",
+         "acpi_server_platform-ec_ports.adb", "acpi_server_platform-ec_engine.ads",
+         "acpi_ec_types.ads", "acpi_ec_engine.ads", "acpi_ec_engine.adb",
+         "acpi_cmos_indices.ads", "acpi_cmos_indices.adb", "acpi_cmos_profiles.ads", "acpi_cmos_profiles.adb",
+         "acpi_cmos_transactions.ads", "acpi_cmos_transactions.adb",
+         "acpi_server-power_sources.ads", "acpi_server-power_sources.adb", "acpi_server-interrupt_routes.ads", "acpi_server-interrupt_routes.adb",
+         "acpi_server-host_bridges.ads", "acpi_server-host_bridges.adb", "acpi_server-gpio_admission.ads", "acpi_server-gpio_admission.adb", "acpi_server-hid_offers.ads", "acpi_server-hid_offers.adb",
+         "acpi_resource_data-serial_connections.ads", "acpi_resource_data-serial_connections.adb",
+         "acpi_resource_data-gpio_connections.ads", "acpi_resource_data-gpio_connections.adb",
+         "hid_offer_payload.ads", "hid_offer_payload.adb",
+         "gpio_bootstrap_payload.ads", "gpio_bootstrap_payload.adb", "acpi_host_bridge_resources.ads",
+         "acpi_host_bridge_resources.adb", "acpi_host_bridge_projection.ads", "acpi_host_bridge_projection.adb",
+         "acpi_host_bridge_wire.ads", "acpi_host_bridge_snapshot.ads", "acpi_host_bridge_snapshot.adb",
+         "cubit.ads", "cubit-host_bridge_windows.ads", "cubit-protocols.ads", "cubit-channel_contracts.ads",
+         "acpi_resource_data-address_spaces.ads", "acpi_resource_data-address_spaces.adb",
+         "acpi_resource_data-address_spaces-extended_descriptors.ads",
+         "acpi_resource_data-address_spaces-extended_descriptors.adb", "acpi_resource_data-memory_ranges.ads",
+         "acpi_resource_data-memory_ranges.adb", "acpi_resource_data-address_spaces-geometry.ads",
+         "acpi_resource_data-address_spaces-geometry.adb", "cubit-channel_contracts.adb",
+         "acpi_resource_data.ads", "acpi_resource_data.adb", "acpi_resource_data-basic_descriptors.ads",
+         "acpi_resource_data-basic_descriptors.adb", "acpi_resource_data-extended_interrupts.ads",
+         "acpi_resource_data-extended_interrupts.adb", "acpi_observation_values.ads",
+         "acpi_cached_power_values.ads", "acpi_cached_battery_values.ads",
+         "acpi_source_paths.ads", "acpi_source_paths.adb", "acpi_battery_status.ads",
+         "acpi_battery_status.adb", "acpi_battery_information.ads", "acpi_battery_information.adb",
+         "acpi_battery_legacy_information.ads", "acpi_battery_legacy_information.adb",
+         "acpi_global_lock_policy.ads", "acpi_global_lock_policy.adb",
+         "acpi_server.ads", "acpi_server-executions.ads", "acpi_server-executions.adb",
+         "acpi_server-startup.ads", "acpi_server-startup.adb",
+         "acpi_server-routes.ads", "acpi_server-routes.adb",
+         "acpi_server-walks.ads", "acpi_server-walks.adb", "acpi_server-devices.ads", "acpi_server-devices.adb",
+         "acpi_server-events.ads", "acpi_server-events.adb",
+         "acpi_server-sleep.ads", "acpi_server-sleep.adb",
+         "acpi_server-encoding.ads", "acpi_server-encoding.adb",
+         "acpi_server-requests.ads", "acpi_server-requests.adb",
+         "aml.ads", "aml-core.ads", "aml-core-heap.ads", "aml-core-heap.adb",
+         "aml-core-objects.ads", "aml-core-objects.adb", "aml-core-space.ads", "aml-core-space.adb",
+         "aml-core-code.ads", "aml-core-code.adb", "aml-resource_rules.ads",
+         "aml-core-machine.ads", "aml-core-machine.adb", "aml-core-machine-execute.adb",
+         "aml-core-machine-begin_statement.adb", "aml-core-machine-fields.adb", "aml-core-machine-formats.adb",
+         "aml-core-machine-declare_field_list.adb", "aml_field_datums.ads", "aml_field_datums.adb",
+         "acpi_fadt.ads", "acpi_fadt.adb", "acpi_fadt-transactions.ads", "acpi_fadt-transactions.adb",
+         "aml-opcodes.ads", "aml-exceptions.ads", "aml-exceptions.adb", "aml_decode.ads", "aml_decode.adb",
+         "aml_integers.ads", "aml_integers.adb", "aml_bcd.ads", "aml_bcd.adb",
+         "bcd_binary_lemmas.ads", "bcd_binary_lemmas.adb", "bcd_decimal_lemmas.ads", "bcd_decimal_lemmas.adb",
+         "firmware_tables.ads", "firmware_tables.adb");
+    for Object_Dir use "obj-prove";
+
+    Style := "-gnaty4aAbCefhiklnprStuxM120";
+
+    package Compiler is
+        for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatwa", "-gnatp");
+        for Switches ("aml-*.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
+        for Switches ("aml.ads") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnatp", Style);
+        for Switches ("acpi_server*.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", Style);
+        for Switches ("acpi_ec_engine.ad?") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe");
+        for Switches ("server_smoke.adb") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", Style);
+    end Compiler;
+
+    package Prove is
+        --  As the machine's proof (tests/aml-machine/prove.gpr): level 2, a
+        --  fixed step budget, unproved checks as errors.
+        for Proof_Switches ("Ada") use
+            ("--level=2", "--timeout=0", "--steps=100000", "--mode=all", "--checks-as-errors=on",
+             "--warnings=error");
+    end Prove;
+end Prove_Server;

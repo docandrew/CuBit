@@ -2,6 +2,7 @@ pragma Ada_2022;
 with I2C_Transfer_Wire;
 with GPIO_Lease_Control;
 with HID_I2C_Descriptors;
+with HID_I2C_Wire;
 with HID_I2C_Buffered_Client;
 with HID_I2C_Device;
 with GPIO_Client_Controls;
@@ -60,9 +61,12 @@ package HID_I2C_Touchpad with SPARK_Mode is
       At_Byte, Fields_Required, Usages_Required, Collections_Required : Schema.Count := 0;
       Touchpad : Schema.Count := 0;
       Root_Charge, Binding_Charge : Bindings.Work_Count := 0;
+      Features_Configured : HID_I2C_Wire.Feature_Count := 0;
       Binding : Source.Configure_Report;
    end record;
-   procedure Compile_Report (Descriptor : D.Descriptor; Data : D.Bytes; Accepted : out Boolean);
+   procedure Compile_Report (Descriptor : D.Descriptor; Data : D.Bytes;
+      Features : out HID_I2C_Wire.Feature_List; Feature_Total : out HID_I2C_Wire.Feature_Count;
+      Accepted : out Boolean);
    procedure Deliver_Input (Data : D.Bytes);
    procedure Input_Lost;
    -- Internal callback adapters for this one process-owned device instance.

@@ -7,7 +7,9 @@ with CuBit.Process_IDs; use CuBit.Process_IDs;
 --  or repeat during this service lifetime. A service restart invalidates its
 --  endpoint capabilities; these IDs are not persistent/distributed identities.
 package Network_Channel_Handles with SPARK_Mode is
-   Maximum_Channels : constant := 64;  -- STOPGAP: was 32
+   --  STOPGAP: was 32, then 64; 128 accommodates tls (8) + timesync (2) +
+   --  ccl-remote (8) + Ladybird (48) = 66 on the live USB desktop session.
+   Maximum_Channels : constant := 128;
    subtype Channel_Index is Natural range 0 .. Maximum_Channels - 1;
    subtype Channel_Reference is Integer range -1 .. Channel_Index'Last;
    No_Channel : constant Channel_Reference := -1;

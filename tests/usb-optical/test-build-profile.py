@@ -50,18 +50,25 @@ class Profiles(unittest.TestCase):
         legacy = dict(self.record, gpu_drawing_enabled=False,
                       admitted_device_startup_enabled=True, admitted_startup=True, optional_render_probe=True)
         (candidate / "result.json").write_text(json.dumps(legacy))
+        self.ladybird_stage = self.root / "ladybird-stage"
+        (self.ladybird_stage / "ladybird").mkdir(parents=True, exist_ok=True)
+        self.ladybird_apps = ("browser", "hub", "webcontent", "requestserver", "compositor",
+                              "imagedecoder", "mediaserver", "videodecoderserver", "audioserver")
+        for name in self.ladybird_apps:
+            (self.ladybird_stage / f"ladybird-{name}.app").write_bytes(data)
         self.env = dict(os.environ, PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"],
                         PROFILE_TEST_ROOT=str(self.root), TMPDIR=str(self.root),
                         CUBIT_GRUB_EFI_DIR="fixture-efi", SAMEBOY_SRC="fixture-sameboy",
                         SAMEBOY_LIBM_NOTICES="fixture-libm",
+                        LADYBIRD_STAGE=str(self.ladybird_stage),
                         CUBIT_DESKTOP_VULKAN_DIR=str(candidate), CUBIT_DESKTOP_MESA_DIR=str(candidate))
         self.env.pop("CUBIT_LIVE_OUTPUT", None)
         self.env.pop("SAMEBOY_ROMS_DIR", None)
 
-    def run_profile(self, option=None):
+    def run_profile(self, option=None, env=None):
         return subprocess.run(["bash", str(self.root / "tests/usb-optical/build-live.sh"),
                                "fixture.wad", "--uefi"] + ([option] if option else []),
-                              env=self.env, capture_output=True, text=True, timeout=10)
+                              env=self.env if env is None else env, capture_output=True, text=True, timeout=10)
 
     def test_routes(self):
         for option, profile, output, binary in (
@@ -77,6 +84,22 @@ class Profiles(unittest.TestCase):
                 supplied = [v for v in args if v.startswith("desktop-mesa-startup=")]
                 self.assertEqual(supplied, [] if binary is None else
                                  [f"desktop-mesa-startup={self.root / 'candidate' / binary}"])
+                ladybird = [v for v in args if v.startswith("ladybird-")]
+                if option is None:
+                    self.assertEqual(
+                        ladybird,
+                        [f"ladybird-{n}={self.ladybird_stage / f'ladybird-{n}.app'}" for n in self.ladybird_apps])
+                else:
+                    self.assertEqual(ladybird, [])
+
+    def test_missing_ladybird_stage_rejected_before_build(self):
+        env = dict(self.env)
+        env.pop("LADYBIRD_STAGE", None)
+        result = self.run_profile(None, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("LADYBIRD_STAGE", result.stderr)
+        self.assertFalse((self.root / "make-called").exists())
+        self.assertFalse((self.root / "arguments.json").exists())
 
     def test_drawing_disabled_rejected_before_build(self):
         self.record["gpu_drawing_enabled"] = False

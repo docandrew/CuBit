@@ -11,9 +11,9 @@
 --  @description
 --  Order (ACPI 6.6, 16.1.7), for S5 in this slice:
 --    1. procmgr stops the apps (CuBit.System_Stops.Stop_Apps_Operation);
---    2. Prepare_To_Sleep (S5): \_TTS (5) if present, then \_PTS (5) if
---       present, while the EC (inside acpi.svc), the GPIO drivers and every
---       region handler AML may touch still run;
+--    2. Prepare_To_Sleep (S5): the \_S5 sleep types, \_TTS (5) if present,
+--       then \_PTS (5) if present, while the EC (inside acpi.svc), the GPIO
+--       drivers and every region handler AML may touch still run;
 --    3. procmgr stops the rest (services, storage, drivers) keeping the
 --       protected tail: acpi.svc, the plan entries it depends on, and the
 --       devmgr drivers it declared as its AML providers;
@@ -70,11 +70,13 @@
 --    Request_Word  the request id (never zero)
 --    State_Word    Sleep_State'Enum_Rep (this slice asks only S5)
 --    Confirm_Word  Sleep_Confirmation, exactly
---  acpi.svc, while every AML provider still runs: evaluates \_TTS (State)
---  if present, then \_PTS (State) if present, each once, bounded; then
---  evaluates the state's package (\_S5) and copies and validates
---  SLP_TYPa / SLP_TYPb (each 0 .. 7) for Enter_Sleep_State, which then
---  needs no AML. An absent \_TTS or \_PTS is not a failure. The copy is
+--  acpi.svc, while every AML provider still runs: evaluates the state's
+--  package (\_S5) first and copies SLP_TYPa / SLP_TYPb (each 0 .. 7) for
+--  Enter_Sleep_State, which then needs no AML (no package: nothing else
+--  runs, No_Sleep_Package; as ACPICA's AcpiEnterSleepStatePrep, which
+--  reads the sleep types before \_PTS); then \_TTS (State) if present,
+--  then \_PTS (State) if present, each once, bounded. An absent \_TTS or
+--  \_PTS is not a failure. The copy is
 --  acpi.svc's own; the reply's values are for the log only.
 --  Reply, label Prepare_To_Sleep, Prepare_Reply_Words words:
 --    Reply_Request_Word  the request id

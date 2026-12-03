@@ -35,8 +35,8 @@ hid-launch-check: parameters descriptor_register=0x20
 procmgr.svc: procmgr: held pid16777251 released by devmgr
 """
 
-BEFORE_TAIL = """acpi: stage runtime ok LOCAL_IDLE
-acpi: stage runtime-selection ok one-service mode=LOCAL_RUNTIME
+BEFORE_TAIL = """acpi: stage aml-startup ok
+acpi: stage devices ok count=12
 acpi: SCI armed
 acpi: SCI 1 fixed=[PWRBTN ] gpe=[]
 power: power button pressed (FIXED_EVENT, count 1)
@@ -113,10 +113,12 @@ class LaunchTests(unittest.TestCase):
         checks.gpio_launch(GPIO)
         lines = GPIO.splitlines(True)
         checks.gpio_launch("".join([lines[0], lines[1], lines[3], lines[2]]))
+        # procmgr routes held through logstore, so admitted may reach serial before held.
+        checks.gpio_launch("".join([lines[1], lines[0], lines[2], lines[3]]))
 
     def test_gpio_rejects_run_before_admission_or_hold(self):
         lines = GPIO.splitlines(True)
-        for order in [[0, 2, 1, 3], [1, 0, 2, 3], [0, 3, 1, 2]]:
+        for order in [[0, 2, 1, 3], [3, 0, 1, 2], [0, 3, 1, 2]]:
             with self.subTest(order=order):
                 with self.assertRaises(checks.EvidenceError):
                     checks.gpio_launch("".join(lines[index] for index in order))

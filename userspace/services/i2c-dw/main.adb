@@ -4,7 +4,7 @@ with Interfaces;
 with CuBit.Messages; with CuBit.Process_IDs; with CuBit.Driver_Readiness;
 with CuBit.Launch_Configurations; with CuBit.Control_Events;
 with CuBit.Channel_Bells; with CuBit.Deadlines;
-with CuBit.Channels; with CuBit.Handles.IPC;
+with CuBit.Channels; with CuBit.Handles.Devices; with CuBit.Handles.IPC;
 with Launch_Configuration; with Startup;
 with DW_I2C_Transfer; with Intel_LPSS_I2C_Profile;
 with I2C_Channel_Controller; with I2C_Native_Channel_Service;
@@ -56,8 +56,10 @@ procedure Main is
    Admission : C.Admission;
    Ignored : Interfaces.Unsigned_64;
    Next_Health : Interfaces.Unsigned_64 := 0;
-   Clock_Warning, Retained_Logged : Boolean := False;
+   Clock_Warning, Retained_Logged, Health_Logged : Boolean := False;
    Events_Seen, Requests_Seen : Interfaces.Unsigned_64 := 0;
+   Last_Health_Phase : C.Phase := C.Cold;
+   Last_Health_Requests, Last_Health_Events, Last_Health_IRQ, Last_Health_Ignored : Interfaces.Unsigned_64 := 0;
    Woke : Channels.Wake := (Kind => Channels.Work_Waiting, others => <>);
    procedure Count (Value : in out Interfaces.Unsigned_64) is
    begin if Value < Interfaces.Unsigned_64'Last then Value := Value + 1; end if; end Count;
@@ -159,7 +161,13 @@ begin
       I2C_Log.Hex ("vendor", Config.Vendor) & I2C_Log.Hex ("device", Config.Device) &
       I2C_Log.Hex ("rev", Config.Revision) & I2C_Log.Hex ("location", Config.Location) &
       I2C_Log.Hex ("bar-bytes", Config.Windows (1).Bytes) &
-      I2C_Log.Hex ("irq-vector", (if Binding.Delivery = IRQ.MSI then Interfaces.Unsigned_64 (Binding.Head) else 0)));
+      I2C_Log.Hex ("irq-vector", (if Binding.Delivery = IRQ.MSI then Interfaces.Unsigned_64 (Binding.Head) else 0)) &
+      " urgency=" &
+      (if Startup.Urgency.Present
+         and then CuBit.Handles.Devices.Reserve_Realtime
+           (Period_Us => 4_000, Budget_Us => 500, Flags => 0,
+            Authority => Startup.Urgency.Value) /= Interfaces.Unsigned_64'Last
+       then "realtime" else "none"));
    Registers.Bind (Startup.Registers, I2C_Mapping_Policy.Address (Config.Windows (1).First),
       I2C_Mapping_Policy.Address (Config.Windows (1).Bytes), Register_Virtual, Mapping);
    if Mapping.Status /= Registers.Bound or else not Registers.Ready then
@@ -244,18 +252,36 @@ begin
          if Now = Interfaces.Unsigned_64'Last then
             if not Clock_Warning then I2C_Log.Note ("health clock=unavailable"); Clock_Warning := True; end if;
          else
-            if Now >= Next_Health then
-               I2C_Log.Note ("health phase=" & C.Phase'Image (Device.Observe.At_Phase) &
-                  " requests=" & Requests_Seen'Image & " events=" & Events_Seen'Image &
-                  " irq=" & IRQ_Notices'Image & " ignored-irq=" & IRQ_Ignored'Image);
-               Next_Health := (if Now < Interfaces.Unsigned_64'Last - Health_Milliseconds
-                               then Now + Health_Milliseconds else Interfaces.Unsigned_64'Last - 1);
-            end if;
-            Until_Time := CuBit.Deadlines.At_Monotonic
-              ((if Device.Has_Payload and then not Service.Retained then
-                   (if Now < Interfaces.Unsigned_64'Last - Poll_Milliseconds
-                    then Now + Poll_Milliseconds else Interfaces.Unsigned_64'Last - 1)
-                else Next_Health));
+            declare
+               Cur_Phase : constant C.Phase := Device.Observe.At_Phase;
+               Changed : constant Boolean :=
+                 not Health_Logged
+                 or else Cur_Phase /= Last_Health_Phase
+                 or else Requests_Seen /= Last_Health_Requests
+                 or else Events_Seen /= Last_Health_Events
+                 or else IRQ_Notices /= Last_Health_IRQ
+                 or else IRQ_Ignored /= Last_Health_Ignored;
+            begin
+               if Changed and then Now >= Next_Health then
+                  I2C_Log.Note ("health phase=" & C.Phase'Image (Cur_Phase) &
+                     " requests=" & Requests_Seen'Image & " events=" & Events_Seen'Image &
+                     " irq=" & IRQ_Notices'Image & " ignored-irq=" & IRQ_Ignored'Image);
+                  Health_Logged := True;
+                  Last_Health_Phase := Cur_Phase;
+                  Last_Health_Requests := Requests_Seen;
+                  Last_Health_Events := Events_Seen;
+                  Last_Health_IRQ := IRQ_Notices;
+                  Last_Health_Ignored := IRQ_Ignored;
+                  Next_Health := (if Now < Interfaces.Unsigned_64'Last - Health_Milliseconds
+                                  then Now + Health_Milliseconds else Interfaces.Unsigned_64'Last - 1);
+               end if;
+            end;
+            Until_Time :=
+              (if Device.Has_Payload and then not Service.Retained then
+                  CuBit.Deadlines.At_Monotonic
+                    (if Now < Interfaces.Unsigned_64'Last - Poll_Milliseconds
+                     then Now + Poll_Milliseconds else Interfaces.Unsigned_64'Last - 1)
+               else CuBit.Deadlines.Forever);
          end if;
          if Service.Retained then
             -- Ready rings must not spin a retained supervisor wait.

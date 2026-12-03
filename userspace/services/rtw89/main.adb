@@ -29,6 +29,7 @@ pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with CuBit.Messages;
+with CuBit.Waits;
 with CuBit.Process_Calls;
 with CuBit.Process_Events;
 with CuBit.Logging;
@@ -52,6 +53,7 @@ with RTW89_Receive;
 with RTW89_Link;
 with RTW89_Wifi_Link;
 with RTW89_Station;
+with RTW89_Layout;
 with RTW89_Transmit;
 with Wifi_Station_Path;
 with CuBit.Monotonic;
@@ -329,6 +331,31 @@ procedure Main is
             use type CuBit.Wifi_Driver.Outcome;
          begin
             exit when not C.Present;
+            --  Let queued plaintext EAPOL Message 4 finish transmitting and
+            --  receive its RPQ release report before Pairwise Install_Key
+            --  programs the hardware security CAM (RPQ-only drain, bounded to
+            --  30 ms, so RXQ encrypted frames are not pulled before PTK setup).
+            if C.Label = CuBit.Wifi_Driver.Label (CuBit.Wifi_Driver.Install_Key)
+              and then RTW89_Station.Joined
+            then
+               declare
+                  use type CuBit.Wifi_Driver.Key_Kind;
+                  K : constant CuBit.Wifi_Driver.Decoded_Key :=
+                    CuBit.Wifi_Driver.Decode
+                      (CuBit.Wifi_Driver.Words4'[C.Words (0), C.Words (1), C.Words (2), C.Words (3)]);
+                  Ignored : Unsigned_64;
+                  pragma Unreferenced (Ignored);
+               begin
+                  if K.Valid and then K.Item.Kind = CuBit.Wifi_Driver.Pairwise then
+                     for Wait_Ms in 1 .. 30 loop
+                        exit when not RTW89_Transmit.Any_Busy (RTW89_Layout.Data_Best_Effort);
+                        RTW89_Receive.Poll_Releases (DMA, Counts);
+                        exit when not RTW89_Transmit.Any_Busy (RTW89_Layout.Data_Best_Effort);
+                        Ignored := CuBit.Waits.Sleep_For (1);
+                     end loop;
+                  end if;
+               end;
+            end if;
             RTW89_Station.Command (DMA, Board, C.Label, C.Words, Result);
             if C.Label /= CuBit.Wifi_Driver.Label (CuBit.Wifi_Driver.Transmit) then
                RTW89_Wifi_Link.Done (C.Label, Result);

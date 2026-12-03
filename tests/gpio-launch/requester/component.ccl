@@ -1,2 +1,2 @@
 (Component name => "gpio-bootstrap-check" kind => Kind.Application
-  source => (Source.Ada (Ada_Source sources => ["shared/platform"])))
+  source => (Source.Ada (Ada_Source sources => ["shared/platform" "userspace/lib/acpi"])))

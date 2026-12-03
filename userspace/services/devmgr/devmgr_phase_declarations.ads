@@ -8,10 +8,10 @@
 --  declaration is recorded, and which deferred launches it releases.
 --
 --  @description
---  The caller has already refused anything not in the canonical frame
---  (Canonical) and answered a repeated (sender, request id) from its
---  receipts; Decide sees only canonical, new requests.
---    * not through the firmware-data badge: Not_Approved;
+--  The caller (devmgr's Note_Consumer_Initialization, from the setup phase
+--  it pulled from acpi.svc's Devices role) has answered a repeated (sender,
+--  request id) from its receipts; Decide sees only new requests.
+--    * not Approved (the caller pulled it outside the Devices badge): Not_Approved;
 --    * request id 0, epoch 0 or an unknown status: Malformed (epoch 0 is
 --      no ACPI epoch: a GPIO bootstrap observation in epoch 0 is never
 --      recorded either, so the two stay consistent);
@@ -49,16 +49,6 @@ package Devmgr_Phase_Declarations with Pure, SPARK_Mode is
       Conflict  : Boolean := False;   --  Earlier holds the recorded status
       Earlier   : CX.Phase_Status := CX.Failed;
    end record;
-
-   --  The canonical request frame: exactly Request_Words words, no
-   --  protocol or IPC flags (nothing offered, nothing accepted), the
-   --  reserved field zero, and every word past the request zero.
-   type Word_Array is array (Natural range <>) of Unsigned_64;
-   function Canonical
-     (Length : Natural; Protocol : Unsigned_8; Flags_Clear : Boolean; Reserved : Unsigned_16;
-      Words : Word_Array) return Boolean
-   is (Length = CX.Request_Words and then Protocol = 0 and then Flags_Clear and then Reserved = 0
-       and then (for all K in Words'Range => (if K >= CX.Request_Words then Words (K) = 0)));
 
    --  A recorded observation is released by a Ran_To_End status from its sender
    --  for exactly its epoch.

@@ -20,7 +20,10 @@ generic
       Deadline : I2C_Transfer_Wire.Millisecond; Reply : out GPIO_Lease_Control.Reply);
    with procedure Poll_Release_Reset (Reply : out GPIO_Lease_Control.Reply);
    with procedure Compile_Report (Descriptor : HID_I2C_Descriptors.Descriptor;
-      Data : HID_I2C_Descriptors.Bytes; Accepted : out Boolean);
+      Data : HID_I2C_Descriptors.Bytes;
+      Features : out HID_I2C_Wire.Feature_List;
+      Feature_Total : out HID_I2C_Wire.Feature_Count;
+      Accepted : out Boolean);
    with procedure Deliver_Input (Data : HID_I2C_Descriptors.Bytes);
    with procedure Input_Lost;
 package HID_I2C_Device with SPARK_Mode is
@@ -31,7 +34,8 @@ package HID_I2C_Device with SPARK_Mode is
    package T renames Bus.Transactions;
    use type T.Phase, L.Operation;
    type Phase is (Cold, Fetch_HID, Power_On, Arming_Reset, Resetting, Await_Reset,
-      Read_Reset, Releasing_Reset, Post_Reset_Power_On, Fetch_Report, Serving, Read_Input, Draining, Stopped, Faulted);
+      Read_Reset, Releasing_Reset, Post_Reset_Power_On, Fetch_Report, Configure_Feature,
+      Serving, Read_Input, Draining, Stopped, Faulted);
    type Failure is (None, Requested_Stop, Buffer_Setup_Failed, Clock_Unavailable,
       Clock_Reversed, Deadline_Expired, Token_Unavailable, Submit_Refused,
       Transfer_Failed, Read_Refused, Descriptor_Refused, Capacity_Refused,
@@ -89,6 +93,8 @@ private
       Deadline : W.Millisecond := 0;
       Previous : W.Word := 0;
       Have_Clock, Interrupt_Pending, Release_Attempted, Loss_Reported : Boolean := False;
+      Features : Wire.Feature_List := [others => (others => <>)];
+      Feature_Total, Feature_Index : Wire.Feature_Count := 0;
    end record;
    function Observe (S : State) return Report is (S.Info);
    function Ready (S : State) return Boolean is (S.Info.At_Phase = Serving);
