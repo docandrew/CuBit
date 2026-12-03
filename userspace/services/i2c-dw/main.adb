@@ -4,7 +4,7 @@ with Interfaces;
 with CuBit.Messages; with CuBit.Process_IDs; with CuBit.Driver_Readiness;
 with CuBit.Launch_Configurations; with CuBit.Control_Events;
 with CuBit.Channel_Bells; with CuBit.Deadlines;
-with CuBit.Channels; with CuBit.Handles.IPC;
+with CuBit.Channels; with CuBit.Handles.Devices; with CuBit.Handles.IPC;
 with Launch_Configuration; with Startup;
 with DW_I2C_Transfer; with Intel_LPSS_I2C_Profile;
 with I2C_Channel_Controller; with I2C_Native_Channel_Service;
@@ -161,7 +161,13 @@ begin
       I2C_Log.Hex ("vendor", Config.Vendor) & I2C_Log.Hex ("device", Config.Device) &
       I2C_Log.Hex ("rev", Config.Revision) & I2C_Log.Hex ("location", Config.Location) &
       I2C_Log.Hex ("bar-bytes", Config.Windows (1).Bytes) &
-      I2C_Log.Hex ("irq-vector", (if Binding.Delivery = IRQ.MSI then Interfaces.Unsigned_64 (Binding.Head) else 0)));
+      I2C_Log.Hex ("irq-vector", (if Binding.Delivery = IRQ.MSI then Interfaces.Unsigned_64 (Binding.Head) else 0)) &
+      " urgency=" &
+      (if Startup.Urgency.Present
+         and then CuBit.Handles.Devices.Reserve_Realtime
+           (Period_Us => 4_000, Budget_Us => 500, Flags => 0,
+            Authority => Startup.Urgency.Value) /= Interfaces.Unsigned_64'Last
+       then "realtime" else "none"));
    Registers.Bind (Startup.Registers, I2C_Mapping_Policy.Address (Config.Windows (1).First),
       I2C_Mapping_Policy.Address (Config.Windows (1).Bytes), Register_Virtual, Mapping);
    if Mapping.Status /= Registers.Bound or else not Registers.Ready then

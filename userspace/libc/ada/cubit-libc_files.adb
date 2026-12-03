@@ -1922,12 +1922,16 @@ package body CuBit.Libc_Files is
          Dirty_Rebuild;                  --  the flush harvested this handle's
       end if;
       Unlock;
-      --  A volume that keeps nothing across a restart (the live RAM root)
-      --  or cannot be written (an optical disc) cannot synchronize: POSIX
-      --  fsync's EINVAL ("does not support synchronization"), never EIO,
-      --  which says written data may be lost.
-      return (if Label = K.Reply_OK then 0
-              elsif Label = REPLY_DURABILITY_UNSUPPORTED then Error (EINVAL)
+      --  Match Linux tmpfs/ramdisk/iso9660 POSIX fsync semantics: once the
+      --  service has harvested dirty pages and reported no write-back error,
+      --  a volume without persistent flush (the live RAM root @mem:0 or
+      --  read-only media) returns 0 rather than EINVAL so POSIX callers such
+      --  as SQLite do not fail with disk I/O error on live boots. Non-file
+      --  fds (pipes, sockets, channels) still return EINVAL in
+      --  Libc_Descriptors, and native CuBit callers still receive
+      --  REPLY_DURABILITY_UNSUPPORTED directly from filesystem.svc.
+      return (if Label = K.Reply_OK or else Label = REPLY_DURABILITY_UNSUPPORTED
+              then 0
               else To_Errno (Label));
    end Flush;
 

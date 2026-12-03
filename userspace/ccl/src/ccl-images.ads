@@ -3,8 +3,8 @@ with CCL.Declarations;
 --  Pure, bounded image planning. Artifact lookup is not host file access.
 package CCL.Images with SPARK_Mode => On is
    -- Host-side image catalogs include optional hardware fixtures as well as
-   -- normal images. Keep a finite limit, with room beyond the 65-entry catalog.
-   MAX_ITEMS : constant := 128;
+   -- normal images. Keep a finite limit, with headroom beyond the 128-entry catalog.
+   MAX_ITEMS : constant := 256;
    MAX_PATH : constant := 192;
    type Text is record
       Length : Natural range 0 .. MAX_PATH := 0;

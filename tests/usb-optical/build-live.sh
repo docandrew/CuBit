@@ -60,7 +60,8 @@ elif [[ ${3:-} == --install ]]; then
     make install-efi installed-initrd installer
     extra_inputs=(--install-efi isodir/boot/install-bootx64.efi
                   --install-initrd isodir/boot/installed-initrd.img
-                  --install-startup ../tests/hardware/init-installed.ccl)
+                  --install-startup ../tests/hardware/init-installed.ccl
+                  --install-live-root)
 elif [[ ${3:-} == --device-build || ${3:-} == --device-build-test ]]; then
     # SELF-002: the live medium that builds apps on the device. Its live
     # RAM root is the device-build payload (tests/device-builds/build.sh,
@@ -101,9 +102,30 @@ if [[ -n ${CUBIT_LIVE_OUTPUT:-} ]]; then
         *) echo 'CUBIT_LIVE_OUTPUT must end in .img' >&2; exit 2 ;;
     esac
 fi
+# Profiles with the full desktop session ship Ladybird (LADYBIRD_STAGE):
+# nine signed executables on @cd:0, plus /ladybird/ and /ladybird-profile/
+# seeded into the live RAM root (laptop_live_rw.img / root.ext2).
+case "$profile" in
+    ../images/laptop-usb.ccl|../images/preview.ccl|../images/laptop-usb-vmm.ccl|\
+    ../images/laptop-install.ccl|../images/laptop-build.ccl|../images/laptop-build-test.ccl)
+        ladybird_stage=${LADYBIRD_STAGE:?LADYBIRD_STAGE directory required for laptop profiles (cubit-ladybird/scripts/stage-frontend.sh)}
+        test -d "$ladybird_stage/ladybird" || {
+            echo "build-live: LADYBIRD_STAGE=$ladybird_stage lacks ladybird/" >&2
+            exit 1
+        }
+        for lb in browser hub webcontent requestserver compositor imagedecoder mediaserver videodecoderserver audioserver; do
+            lb_app="$ladybird_stage/ladybird-$lb.app"
+            test -s "$lb_app" || {
+                echo "build-live: LADYBIRD_STAGE=$ladybird_stage lacks ladybird-$lb.app" >&2
+                exit 1
+            }
+            extra_inputs+=(--input "ladybird-$lb=$lb_app")
+        done
+        ;;
+esac
 # This wrapper supplies local build inputs, not image membership or shell code
 # from CCL. The checked image profile owns every bootstrap/optical placement.
-make logstore boot-logs logs ccl-console laptop_live_rw.img
+make LADYBIRD_STAGE="${LADYBIRD_STAGE:-}" logstore boot-logs logs ccl-console laptop_live_rw.img
 # SIGN-001: the programs just rebuilt must be signed again, or the image
 # trust list refuses them (ccl-console.app: NOT_SIGNED).
 make sign-programs

@@ -9,8 +9,11 @@
     (interrupt "controller" Interrupt_Mode.MSI 1)
     (notification "i2c" Notify_Access.Manage "registration")
     (service "device-manager" "ready")
-    (service "logstore" "logstore")]
-  optional => ["controller" "registration" "logstore"]
+    (service "logstore" "logstore")
+    # Real-time I2C transactions for HID-over-I2C touchpads (SCHED-001):
+    # 500 us every 4 ms (250 Hz) runs report reads and MSI completions ahead of apps.
+    (scheduling "urgency" 500 4000)]
+  optional => ["controller" "registration" "logstore" "urgency"]
   channels => [
     (Channel_Offer contract => "com.cubit-os.i2c-transfer"
       per_client => (Channel_Limit.At_Most 4)

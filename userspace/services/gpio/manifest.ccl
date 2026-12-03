@@ -7,5 +7,8 @@
     (device-memory "community5" 3 65536 Access.Read_Write)
     (platform-interrupt "parent" 0)
     (notification "gpio" Notify_Access.Manage "registration")
-    (service "device-manager" "ready") (service "logstore" "logstore")]
-  optional => ["parent" "logstore"])
+    (service "device-manager" "ready") (service "logstore" "logstore")
+    # Real-time IRQ delivery for touchpad/HID wakeups (SCHED-001): 250 us
+    # every 4 ms (250 Hz) runs the GPIO IRQ sweep ahead of CPU-bound apps.
+    (scheduling "urgency" 250 4000)]
+  optional => ["parent" "logstore" "urgency"])

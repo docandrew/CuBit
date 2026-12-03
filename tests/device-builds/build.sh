@@ -64,6 +64,19 @@ mkdir -p "$root/work/remote" "$root/work/mail/to-host" "$root/work/mail/to-devic
 # What the plain live RAM root holds too (kernel/Makefile laptop_live_rw.img):
 # editable copies of the CCL samples in work/.
 cp "$repo"/userspace/ccl/samples/*.ccl "$root/work/"
+# Ladybird data bundle and writable profile (@system/ladybird,
+# @system/ladybird-profile) when LADYBIRD_STAGE is supplied.
+if [[ -n ${LADYBIRD_STAGE:-} ]]; then
+    test -d "$LADYBIRD_STAGE/ladybird" || {
+        echo "device-build: LADYBIRD_STAGE=$LADYBIRD_STAGE lacks ladybird/" >&2
+        exit 1
+    }
+    cp -r "$LADYBIRD_STAGE/ladybird" "$root/ladybird"
+    mkdir -p "$root/ladybird-profile/cache"
+    if [[ -f "$repo/tests/headless/ladybird-browser-start.html" ]]; then
+        cp "$repo/tests/headless/ladybird-browser-start.html" "$root/ladybird-profile/start.html"
+    fi
+fi
 cp -r "$repo/userspace/ports/gcc/build/toolchain" "$root/toolchain"
 mkdir -p "$root/toolchain/x86_64-linux-musl/bin"
 cp "$out/as.app" "$root/toolchain/x86_64-linux-musl/bin/as"

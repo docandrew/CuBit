@@ -113,6 +113,12 @@ class Images(unittest.TestCase):
                                                             "neon-blast.app",
                                                             "boot-logs.app", "logs.app", "ccl-console.app", "gpu-viewer.app",
                                                             "calculator.app", "lexicon.svc", "dictionary.app", "bible.app",
+                                                            # Ladybird browser (LADYBIRD_STAGE).
+                                                            "ladybird-browser.app", "ladybird-hub.app",
+                                                            "ladybird-webcontent.app", "ladybird-requestserver.app",
+                                                            "ladybird-compositor.app", "ladybird-imagedecoder.app",
+                                                            "ladybird-mediaserver.app", "ladybird-videodecoderserver.app",
+                                                            "ladybird-audioserver.app",
                                                             # The agent path (AGENT-002).
                                                             "tls.svc", "timesync.svc", "secrets.svc", "llm.svc",
                                                             "agent.app", "tls/roots.der",
@@ -335,10 +341,10 @@ class Images(unittest.TestCase):
 
     def test_exact_catalog_capacity(self):
         catalog = '(image-artifacts v1 (catalog "test-v1") ' + " ".join(
-            f'(artifact "a{i}" repository "a{i}")' for i in range(128)) + (
+            f'(artifact "a{i}" repository "a{i}")' for i in range(256)) + (
                 ' (bootstrap-requires "resident" "a0" "a0.app"))')
         profile = ('(system-image v1 (catalog "test-v1") '
-                   '(layout bootstrap-only) (provider "resident") (settings "a127") '
+                   '(layout bootstrap-only) (provider "resident") (settings "a255") '
                    + BUILDER + ' (file bootstrap "a0" "a0.app"))')
         result = self.compile(profile, catalog)
         self.assertEqual(result.returncode, 0, result.stderr)

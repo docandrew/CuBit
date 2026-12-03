@@ -35,12 +35,17 @@ def main() -> int:
     parser.add_argument("disk", type=Path, help="Target ext2 disk image")
     parser.add_argument("--start-html", type=Path, default=None, help="Optional start.html for /ladybird-profile/start.html")
     parser.add_argument("--min-size-gib", type=int, default=2, help="Minimum ext2 disk image size in GiB (default: 2)")
+    parser.add_argument("--min-size-mib", type=int, default=None, help="Minimum ext2 disk image size in MiB (overrides --min-size-gib)")
+    parser.add_argument("--data-only", action="store_true",
+                        help="Install only /ladybird/ and /ladybird-profile/ (skip ladybird-*.app, e.g. for optical live RAM roots)")
     args = parser.parse_args()
 
     stage = args.stage.resolve()
     disk = args.disk.resolve()
 
-    if not stage.is_dir() or not (stage / "ladybird-browser.app").is_file() or not (stage / "ladybird").is_dir():
+    if not stage.is_dir() or not (stage / "ladybird").is_dir() or (
+        not args.data_only and not (stage / "ladybird-browser.app").is_file()
+    ):
         sys.stderr.write(
             f"install_ladybird_stage: '{stage}' does not look like a cubit-ladybird stage "
             f"(missing ladybird-browser.app or ladybird/; run cubit-ladybird/scripts/stage-frontend.sh)\n"
@@ -52,18 +57,23 @@ def main() -> int:
         "ladybird-sandbox-check.app",
         "ladybird-webcontent-network.app",
     }
-    apps = sorted(
-        p for p in stage.iterdir()
-        if p.is_file()
-        and p.name.startswith("ladybird-")
-        and p.name.endswith(".app")
-        and p.name not in test_only_apps
-    )
-    if not apps:
-        sys.stderr.write(f"install_ladybird_stage: no ladybird-*.app files found in '{stage}'\n")
-        return 2
+    apps: list[Path] = []
+    if not args.data_only:
+        apps = sorted(
+            p for p in stage.iterdir()
+            if p.is_file()
+            and p.name.startswith("ladybird-")
+            and p.name.endswith(".app")
+            and p.name not in test_only_apps
+        )
+        if not apps:
+            sys.stderr.write(f"install_ladybird_stage: no ladybird-*.app files found in '{stage}'\n")
+            return 2
 
-    min_bytes = args.min_size_gib * 1024 * 1024 * 1024
+    if args.min_size_mib is not None:
+        min_bytes = args.min_size_mib * 1024 * 1024
+    else:
+        min_bytes = args.min_size_gib * 1024 * 1024 * 1024
     if disk.stat().st_size < min_bytes:
         os.truncate(disk, min_bytes)
         # e2fsck returns 0 (clean) or 1 (corrected minor issues); >=4 is fatal.

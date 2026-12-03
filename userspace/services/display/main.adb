@@ -3772,12 +3772,17 @@ begin
    --  Its statistics say which calls it makes (display: stats ... calls).
    CuBit.Call_Census.Enabled := True;
 
-   ret := setLatencyContract
-      (LATENCY_REALTIME,
-       16_667,  --  60 Hz scanout period in microseconds.
-       2_000);  --  Budget hint for coalesced present/flush work.
-   if ret = Unsigned_64'Last then
-      debugPrint ("display: latency contract rejected" & LF);
+   if Startup.Urgency.Present then
+      ret := CuBit.Handles.Devices.Reserve_Realtime
+        (Period_Us => 4_167,   --  240 Hz scanout period in microseconds.
+         Budget_Us => 750,     --  Budget for coalesced present/flush work.
+         Flags     => 0,
+         Authority => Startup.Urgency.Value);
+      if ret = Unsigned_64'Last then
+         debugPrint ("display: latency contract rejected" & LF);
+      else
+         debugPrint ("display: realtime latency contract admitted (750/4167 us)" & LF);
+      end if;
    end if;
 
    if Registered_Driver (DRIVER_DISPLAY) /= No_Process then

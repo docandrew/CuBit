@@ -103,7 +103,11 @@ expected_apps = {'config.svc', 'netmgr.svc', 'netstack.svc', 'virtio-net.drv',
                  'virtio-gpu.drv', 'intel-gpu.drv', 'hda.drv', 'mixer.svc', 'procmgr.svc',
                  'logstore.svc', 'clock.svc', 'display.svc', 'desktop.svc', 'boot-logs.app',
                  'ccl-workbench.app', 'devices.app', 'files.app', 'doom.elf', 'doom1.wad',
-                 'sameboy.app', 'config-inspector.app', 'config-storage.svc', 'cubitshell.app', 'teapots.app'}
+                 'sameboy.app', 'config-inspector.app', 'config-storage.svc', 'teapots.app',
+                 'ladybird-browser.app', 'ladybird-hub.app', 'ladybird-webcontent.app',
+                 'ladybird-requestserver.app', 'ladybird-compositor.app',
+                 'ladybird-imagedecoder.app', 'ladybird-mediaserver.app',
+                 'ladybird-videodecoderserver.app', 'ladybird-audioserver.app'}
 assert expected_apps <= apps.keys(), expected_apps - apps.keys()
 mesa_notices = entries(*licenses['mesa'])
 assert {'MESA-SOURCE.tar.gz', 'UPSTREAM-LICENSE.rst', 'SOURCE.nix',
