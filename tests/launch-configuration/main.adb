@@ -50,7 +50,7 @@ begin
          Vector_Authority => H (6), IO_Ports => H (7), Legacy_Interrupts => H (8),
          Notifications => H (9), Scheduling => H (10), Firmware_Snapshot => H (14),
          Platform_Power => H (15), Trace => H (16), Process_List => H (17),
-         Test_Console => H (18), VM_Create => H (19));
+         Test_Console => H (18), VM_Create => H (19), Domain_Root => H (22));
       Old_Fixed_Roots : constant := 8;
       Many_Device : constant := 5 * Old_Fixed_Roots;
       Many_Firmware : constant := 7 * Old_Fixed_Roots;
@@ -146,16 +146,16 @@ begin
          Check (not OK, "a long devmgr block refused");
          Decode (W (1 .. Device_Manager_Prefix_Words - 1), D, OK);
          Check (not OK, "a block shorter than the prefix refused");
-         --  The VM creation authority (VMM-001) is the last named handle,
+         --  The Trust Domain root (CTX-001) is the last named handle,
          --  just before the roots.
          W := Block_Of (V);
-         Check (W (First_Handle_Word + Device_Manager_Handle_Fields - 1) = H (19)
+         Check (W (First_Handle_Word + Device_Manager_Handle_Fields - 1) = H (22)
                 and then First_Handle_Word + Device_Manager_Handle_Fields =
                            Device_Manager_Prefix_Words + 1,
-                "the VM creation authority is the last named handle");
+                "the Trust Domain root is the last named handle");
          W (First_Handle_Word + Device_Manager_Handle_Fields - 1) := 0;
          Decode (W, D, OK);
-         Check (not OK, "a devmgr block without the VM creation authority refused");
+         Check (not OK, "a devmgr block without the Trust Domain root refused");
       end;
    end;
    declare
@@ -171,7 +171,8 @@ begin
                      Device_Inspection => H (13), Firmware_Snapshot => H (14),
                      Platform_Power => H (15), Trace => H (16),
                      Process_List => H (17), Test_Console => H (18),
-                     VM_Create => H (19), Scheduling => H (20)));
+                     VM_Create => H (19), Scheduling => H (20),
+                     Domain_Root => H (22)));
       D : Process_Manager_Configuration; OK : Boolean;
       E : Encoded;
    begin
@@ -197,11 +198,17 @@ begin
          Decode (W, D, OK);
          Check (not OK, "process manager refuses a missing VM creation authority");
          W := E.Words (1 .. E.Length);
-         Check (W'Last = 28 and then W (28) = H (20),
-                "process manager's scheduling authority is word 28, the last");
+         Check (W (28) = H (20),
+                "process manager's scheduling authority is word 28");
          W (28) := 0;  --  no scheduling authority (SCHED-001, app audio threads)
          Decode (W, D, OK);
          Check (not OK, "process manager refuses a missing scheduling authority");
+         W := E.Words (1 .. E.Length);
+         Check (W'Last = 29 and then W (29) = H (22),
+                "process manager's Trust Domain root is word 29, the last");
+         W (29) := 0;  --  no Trust Domain root (CTX-001)
+         Decode (W, D, OK);
+         Check (not OK, "process manager refuses a missing Trust Domain root");
       end;
    end;
    declare

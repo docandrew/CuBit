@@ -21,6 +21,7 @@ with Notification_ABI;
 with Memory_Object_ABI;
 with Process.Notifications;
 with Process.Created_Endpoints;
+with Process.Domains;
 with Endpoint_ABI;
 with Process.Memory_Objects;
 with Process.Reports;
@@ -53,7 +54,8 @@ package body Kernel_Object_Calls is
               (tag          => (label => Request.tag.label, length => 4, protocol => 0,
                                 ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
                authorityTag => 0,
-               words        => [IB.Outcome_Word (O), W1, 0, 0]);
+               words        => [IB.Outcome_Word (O), W1, 0, 0],
+               senderDomain => <>);
         end Answer;
         procedure Answer_Words (W0 : Unsigned_64; W1 : Unsigned_64 := 0;
                                 W2 : Unsigned_64 := 0) is
@@ -62,7 +64,8 @@ package body Kernel_Object_Calls is
               (tag          => (label => Request.tag.label, length => 4, protocol => 0,
                                 ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
                authorityTag => 0,
-               words        => [W0, W1, W2, 0]);
+               words        => [W0, W1, W2, 0],
+               senderDomain => <>);
         end Answer_Words;
     begin
         case Unsigned_64 (Request.tag.label) is
@@ -309,7 +312,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                         return;
                     end;
@@ -328,7 +332,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                         return;
                     end;
@@ -343,7 +348,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                         return;
                     end;
@@ -365,7 +371,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                         return;
                     end;
@@ -381,7 +388,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                         return;
                     end;
@@ -409,7 +417,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                         return;
                     end;
@@ -437,7 +446,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                         return;
                     end;
@@ -480,7 +490,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [(if Copied then Unsigned_64 (Len) else 0), 0, 0, 0]);
+                           words        => [(if Copied then Unsigned_64 (Len) else 0), 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                         return;
                     end;
@@ -518,6 +529,9 @@ package body Kernel_Object_Calls is
             when Capabilities.CAP_MEMORY =>
                 Process.Memory_Objects.Call (Caller, Handle, Found.Cap, Request, Reply);
                 Result := Answered;
+            when Capabilities.CAP_DOMAIN =>
+                Process.Domains.Call (Caller, Found.Cap, Request, Reply);
+                Result := Answered;
             when Capabilities.CAP_TEST_CONSOLE =>
                 Test_Console_Object.Call
                   (Caller   => Caller,
@@ -539,7 +553,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                     end;
                 elsif Request.tag.label = Capability_ABI.Map_Framebuffer_Label then
@@ -552,7 +567,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                     end;
                 elsif Request.tag.label = Capability_ABI.Map_Device_Label then
@@ -569,7 +585,8 @@ package body Kernel_Object_Calls is
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                             reserved => 0),
                            authorityTag => 0,
-                           words        => [Status, 0, 0, 0]);
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
                         Result := Answered;
                     end;
                 end if;
@@ -585,7 +602,8 @@ package body Kernel_Object_Calls is
                                         protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
                                         reserved => 0),
                        authorityTag => 0,
-                       words        => [Status, 0, 0, 0]);
+                       words        => [Status, 0, 0, 0],
+                       senderDomain => <>);
                     Result := Answered;
                 end;
             when Capabilities.CAP_IRQ =>

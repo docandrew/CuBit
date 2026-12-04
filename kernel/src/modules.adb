@@ -972,6 +972,12 @@ package body Modules with SPARK_Mode => Off is
             -- manifest declares it and the startup plan approves it.
             place (root (Capabilities.CAP_VM_CREATE, WRITE_GRANT, 0, 0),
                    handles.VM_Create);
+            -- Trust Domain root control (CTX-001, Domain_ABI): devmgr passes it
+            -- to procmgr, the sole policy-plane holder that creates domains,
+            -- binds unstarted children, marks brokers/bridges, and freezes or
+            -- revokes domain subtrees.
+            place (root (Capabilities.CAP_DOMAIN, RW_GRANT, 0, 0),
+                   handles.Domain_Root);
 
             -- Device-memory roots (CAP-001): one CAP_DEVICE_MEM per maximal
             -- run of device-mappable pages in the boot classification (PCI

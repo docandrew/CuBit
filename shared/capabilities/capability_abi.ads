@@ -78,8 +78,10 @@ package Capability_ABI with Pure, SPARK_Mode is
                             --  together: only a code object's root has
                             --  both, and it never leaves its holder (W^X;
                             --  IPC revision 2, S3a)
-      Adoption_Not_Accepted); --  a message adopts more pages than the
+      Adoption_Not_Accepted,  --  a message adopts more pages than the
                               --  receive declared (Take_Adopted_Pages; S3a)
+      Domain_Frozen,          --  caller or target Trust Domain is Frozen (CTX-001)
+      Cross_Domain_Refused);  --  kernel Trust Domain membrane refused transfer (CTX-001)
    for Refusal use
      (Invalid_Handle      => 1,
       Stale_Handle        => 2,
@@ -99,11 +101,13 @@ package Capability_ABI with Pure, SPARK_Mode is
       Named_Twice         => 16,
       --  17 was In_Flight's (a handle in a queued message): messages meet
       --  now (IPC revision 2, S2), so none travels. Never reused.
-      Bound_To_Holder     => 18,
-      Write_With_Execute  => 19,
-      Adoption_Not_Accepted => 20);
+      Bound_To_Holder       => 18,
+      Write_With_Execute    => 19,
+      Adoption_Not_Accepted => 20,
       --  21 and 22 were Busy and Receive_Rights_Not_Accepted (removed in E0:
       --  endpoint receive rights do not move). Never reused.
+      Domain_Frozen         => 23,
+      Cross_Domain_Refused  => 24);
 
    function Refusal_Word (Why : Refusal) return Unsigned_64 is
      (Unsigned_64 (Refusal'Enum_Rep (Why)));
@@ -125,7 +129,8 @@ package Capability_ABI with Pure, SPARK_Mode is
       Process, Device_Memory, Reply, Resource, Scheduling,
       Hardware_Group, Hardware_Register, Firmware_Snapshot, Platform_Power, Trace,
       Process_List, Test_Console, Debug_Observe, Debug_Pause, Debug_Modify,
-      Debug_Instrument, VM_Create, VM, VCPU, Notification_Object, Endpoint_Recv);
+      Debug_Instrument, VM_Create, VM, VCPU, Notification_Object, Endpoint_Recv,
+      Domain);
    for Kind use
      (No_Capability     => 0,
       Endpoint          => 1,
@@ -153,7 +158,8 @@ package Capability_ABI with Pure, SPARK_Mode is
       VM                => 23,
       VCPU              => 24,
       Notification_Object => 25,
-      Endpoint_Recv     => 26);
+      Endpoint_Recv     => 26,
+      Domain            => 27);
 
    ---------------------------------------------------------------------------
    --  Rights, as a mask of these bits.

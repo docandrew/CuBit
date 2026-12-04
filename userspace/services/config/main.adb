@@ -36,9 +36,16 @@ with Config_Worker_Startup;
 with Config_Object_Messages;
 with CuBit.Process_IDs.Text;
 with CuBit.Refusal_Notes;
+with CuBit.Broker_Domains;
+with CuBit.Domain_Control_IPC;
+with Domain_Control_ABI;
+with Domain_Identities;
 
 procedure main is
    use ASCII;
+   package DCA renames Domain_Control_ABI;
+   package DCI renames CuBit.Domain_Control_IPC;
+   package DI renames Domain_Identities;
 
    --  IPC operation labels
    OP_SET_ACL       : constant Unsigned_32 := 16#0080#;
@@ -60,6 +67,182 @@ procedure main is
    ACL_WRITE : constant Config_Authority.Operation := Config_Authority.Write_Config;
    Authorities : Config_Authority.Authority_State;
    Typed_Objects : Config_Typed_Service.State;
+
+   ---------------------------------------------------------------------------
+   --  Trust Domain broker_partitioned isolation (CTX-001)
+   ---------------------------------------------------------------------------
+   type Config_Domain_Meta is record
+      Isolated_RW     : Boolean            := False;
+      Allow_System_RO : Boolean            := False;
+      Root_Domain     : DI.Domain_Identity := DI.No_Domain;
+   end record;
+
+   Empty_Config_Domain_Meta : constant Config_Domain_Meta := (others => <>);
+
+   package Config_Domain_Partitions is new CuBit.Broker_Domains
+     (Ceiling        => Config_Domain_Meta,
+      Empty_Ceiling  => Empty_Config_Domain_Meta,
+      Max_Partitions => 64);
+
+   Domain_Policies : Config_Domain_Partitions.Table;
+
+   Max_Domain_KV_Entries : constant := 256;
+   subtype Domain_KV_Slot is Positive range 1 .. Max_Domain_KV_Entries;
+
+   type Domain_KV_Entry is record
+      Used   : Boolean := False;
+      Domain : DI.Domain_Identity := DI.No_Domain;
+      Key    : Config_Store.Key_Text;
+      Value  : Config_Store.Value_Text;
+   end record;
+
+   Domain_KV : array (Domain_KV_Slot) of Domain_KV_Entry;
+
+   Max_Tracked_Processes : constant := 64;
+   type Process_Domain_Entry is record
+      Used   : Boolean := False;
+      PID    : Process_ID := No_Process;
+      Domain : DI.Domain_Identity := DI.No_Domain;
+   end record;
+   Process_Domains : array (1 .. Max_Tracked_Processes) of Process_Domain_Entry;
+
+   procedure Note_Sender_Domain
+     (Sender : Process_ID;
+      Domain : DI.Domain_Identity)
+   is
+      Free_Slot : Natural := 0;
+   begin
+      if Sender = No_Process or else
+         Domain = DI.No_Domain or else
+         Domain = DI.System_Domain
+      then
+         return;
+      end if;
+      for I in Process_Domains'Range loop
+         if Process_Domains (I).Used and then Process_Domains (I).PID = Sender then
+            Process_Domains (I).Domain := Domain;
+            return;
+         elsif not Process_Domains (I).Used and then Free_Slot = 0 then
+            Free_Slot := I;
+         end if;
+      end loop;
+      if Free_Slot /= 0 then
+         Process_Domains (Free_Slot) :=
+           (Used => True, PID => Sender, Domain => Domain);
+      end if;
+   end Note_Sender_Domain;
+
+   procedure Domain_KV_Read
+     (Domain : DI.Domain_Identity;
+      Key    : String;
+      Value  : out Config_Store.Value_Text;
+      Found  : out Boolean)
+   is
+   begin
+      Value := (others => <>);
+      Found := False;
+      if Key'Length = 0 or else Key'Length > Config_Store.Maximum_Key then
+         return;
+      end if;
+      for I in Domain_KV_Slot loop
+         if Domain_KV (I).Used and then
+            Domain_KV (I).Domain = Domain and then
+            Domain_KV (I).Key.Length = Key'Length and then
+            Domain_KV (I).Key.Data (1 .. Key'Length) = Key
+         then
+            Value := Domain_KV (I).Value;
+            Found := True;
+            return;
+         end if;
+      end loop;
+   end Domain_KV_Read;
+
+   procedure Domain_KV_Put
+     (Domain : DI.Domain_Identity;
+      Key    : String;
+      Value  : String;
+      Result : out Config_Store.Update_Result)
+   is
+      Free_Slot : Natural := 0;
+   begin
+      if Key'Length = 0 or else Key'Length > Config_Store.Maximum_Key or else
+         Value'Length > Config_Store.Maximum_Value
+      then
+         Result := Config_Store.Invalid_Request;
+         return;
+      end if;
+      for I in Domain_KV_Slot loop
+         if Domain_KV (I).Used and then
+            Domain_KV (I).Domain = Domain and then
+            Domain_KV (I).Key.Length = Key'Length and then
+            Domain_KV (I).Key.Data (1 .. Key'Length) = Key
+         then
+            Domain_KV (I).Value := (others => <>);
+            Domain_KV (I).Value.Length := Value'Length;
+            if Value'Length > 0 then
+               Domain_KV (I).Value.Data (1 .. Value'Length) := Value;
+            end if;
+            Result := Config_Store.Stored;
+            return;
+         elsif not Domain_KV (I).Used and then Free_Slot = 0 then
+            Free_Slot := I;
+         end if;
+      end loop;
+      if Free_Slot = 0 then
+         Result := Config_Store.Capacity_Exceeded;
+         return;
+      end if;
+      Domain_KV (Free_Slot) := (others => <>);
+      Domain_KV (Free_Slot).Used := True;
+      Domain_KV (Free_Slot).Domain := Domain;
+      Domain_KV (Free_Slot).Key.Length := Key'Length;
+      Domain_KV (Free_Slot).Key.Data (1 .. Key'Length) := Key;
+      Domain_KV (Free_Slot).Value.Length := Value'Length;
+      if Value'Length > 0 then
+         Domain_KV (Free_Slot).Value.Data (1 .. Value'Length) := Value;
+      end if;
+      Result := Config_Store.Stored;
+   end Domain_KV_Put;
+
+   procedure Domain_KV_Remove
+     (Domain  : DI.Domain_Identity;
+      Key     : String;
+      Removed : out Boolean)
+   is
+   begin
+      Removed := False;
+      if Key'Length = 0 or else Key'Length > Config_Store.Maximum_Key then
+         return;
+      end if;
+      for I in Domain_KV_Slot loop
+         if Domain_KV (I).Used and then
+            Domain_KV (I).Domain = Domain and then
+            Domain_KV (I).Key.Length = Key'Length and then
+            Domain_KV (I).Key.Data (1 .. Key'Length) = Key
+         then
+            Domain_KV (I) := (others => <>);
+            Removed := True;
+            return;
+         end if;
+      end loop;
+   end Domain_KV_Remove;
+
+   function Domain_KV_Contains
+     (Domain : DI.Domain_Identity;
+      Key    : String) return Boolean
+   is
+   begin
+      for I in Domain_KV_Slot loop
+         if Domain_KV (I).Used and then
+            Domain_KV (I).Domain = Domain and then
+            Domain_KV (I).Key.Length = Key'Length and then
+            Domain_KV (I).Key.Data (1 .. Key'Length) = Key
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Domain_KV_Contains;
 
    --  Resolve administrative roles on each check. These operations are
    --  control-plane traffic, and a live registry lookup avoids turning a
@@ -199,9 +382,137 @@ procedure main is
       if msg.tag.length /= 1 then sendReply (sender, REPLY_ERR, 0); return; end if;
       Config_Authority.Revoke (Authorities, targetPID);
       Config_Typed_Service.Revoke_Subject (Typed_Objects, targetPID);
+      for I in Process_Domains'Range loop
+         if Process_Domains (I).Used and then Process_Domains (I).PID = targetPID then
+            Process_Domains (I) := (others => <>);
+         end if;
+      end loop;
 
       sendReply (sender, REPLY_OK, 0);
    end handleRevokeACL;
+
+   procedure handleDomainControl (sender : Process_ID; msg : Message) is
+      use type Config_Domain_Partitions.Update_Result;
+   begin
+      if not isAdmin (sender) then
+         sendReply (sender, DCA.Reply_Broker_Denied, 0);
+         return;
+      end if;
+
+      case msg.tag.label is
+         when DCA.Op_Set_Domain_Ceiling =>
+            declare
+               spec       : DCA.Config_Ceiling_Spec;
+               valid      : Boolean;
+               found      : Boolean;
+               configured : Boolean;
+               frozen     : Boolean;
+               meta       : Config_Domain_Meta;
+               status     : Config_Domain_Partitions.Update_Result;
+               pragma Unreferenced (configured, frozen);
+            begin
+               DCA.Decode_Config_Ceiling
+                 (DCI.Words_Of (msg), Natural (msg.tag.length), spec, valid);
+               if not valid then
+                  sendReply (sender, DCA.Reply_Broker_Invalid, 0);
+                  return;
+               end if;
+               Config_Domain_Partitions.Lookup_Stored
+                 (Domain_Policies, spec.Domain, found, configured, frozen, meta);
+               if not found then
+                  meta := Empty_Config_Domain_Meta;
+               end if;
+               meta.Isolated_RW := spec.Isolated_RW;
+               meta.Allow_System_RO := spec.Allow_System_RO;
+               if spec.Has_Parent then
+                  meta.Root_Domain := spec.Parent_Domain;
+               end if;
+               Config_Domain_Partitions.Set_Ceiling (Domain_Policies, spec.Domain, meta, status);
+               if status in Config_Domain_Partitions.Inserted | Config_Domain_Partitions.Updated then
+                  sendReply (sender, DCA.Reply_Broker_OK, 0);
+               elsif status = Config_Domain_Partitions.Table_Full then
+                  sendReply (sender, DCA.Reply_Broker_Full, 0);
+               else
+                  sendReply (sender, DCA.Reply_Broker_Invalid, 0);
+               end if;
+            end;
+
+         when DCA.Op_Freeze_Domain =>
+            declare
+               targetDomain : DI.Domain_Identity;
+               valid        : Boolean;
+               status       : Config_Domain_Partitions.Update_Result;
+            begin
+               DCA.Decode_Domain_Target
+                 (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
+               if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
+                  sendReply (sender, DCA.Reply_Broker_Invalid, 0);
+                  return;
+               end if;
+               Config_Domain_Partitions.Freeze (Domain_Policies, targetDomain, status);
+               sendReply
+                 (sender,
+                  (if status in Config_Domain_Partitions.Inserted | Config_Domain_Partitions.Updated
+                   then DCA.Reply_Broker_OK
+                   else DCA.Reply_Broker_Full),
+                  0);
+            end;
+
+         when DCA.Op_Unfreeze_Domain =>
+            declare
+               targetDomain : DI.Domain_Identity;
+               valid        : Boolean;
+               found        : Boolean;
+            begin
+               DCA.Decode_Domain_Target
+                 (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
+               if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
+                  sendReply (sender, DCA.Reply_Broker_Invalid, 0);
+                  return;
+               end if;
+               Config_Domain_Partitions.Unfreeze (Domain_Policies, targetDomain, found);
+               sendReply
+                 (sender,
+                  (if found then DCA.Reply_Broker_OK else DCA.Reply_Broker_Invalid),
+                  0);
+            end;
+
+         when DCA.Op_Revoke_Domain =>
+            declare
+               targetDomain : DI.Domain_Identity;
+               valid        : Boolean;
+               removed      : Boolean;
+               oldMeta      : Config_Domain_Meta;
+               pragma Unreferenced (removed, oldMeta);
+            begin
+               DCA.Decode_Domain_Target
+                 (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
+               if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
+                  sendReply (sender, DCA.Reply_Broker_Invalid, 0);
+                  return;
+               end if;
+               for I in Domain_KV_Slot loop
+                  if Domain_KV (I).Used and then Domain_KV (I).Domain = targetDomain then
+                     Domain_KV (I) := (others => <>);
+                  end if;
+               end loop;
+               for I in Process_Domains'Range loop
+                  if Process_Domains (I).Used and then
+                     Process_Domains (I).Domain = targetDomain
+                  then
+                     Config_Authority.Revoke (Authorities, Process_Domains (I).PID);
+                     Config_Typed_Service.Revoke_Subject (Typed_Objects, Process_Domains (I).PID);
+                     Process_Domains (I) := (others => <>);
+                  end if;
+               end loop;
+               Config_Domain_Partitions.Revoke (Domain_Policies, targetDomain, removed, oldMeta);
+               sendReply (sender, DCA.Reply_Broker_OK, 0);
+            end;
+
+         when others =>
+            sendReply (sender, DCA.Reply_Broker_Invalid, 0);
+      end case;
+   end handleDomainControl;
 
    ---------------------------------------------------------------------------
    --  KV store helpers
@@ -243,6 +554,18 @@ procedure main is
       if msg.tag.length /= 4 or else
         msg.words (3) /= Unsigned_64 (Machine_Context)
       then Respond (Invalid_Request); return; end if;
+      declare
+         Dom_Perm : Boolean;
+         Dom_Sys  : Boolean;
+         Meta     : Config_Domain_Meta;
+      begin
+         Config_Domain_Partitions.Lookup_Active
+           (Domain_Policies, msg.senderDomain, Dom_Perm, Dom_Sys, Meta);
+         if not Dom_Perm or else (not Dom_Sys and then not Meta.Allow_System_RO) then
+            Respond (Denied);
+            return;
+         end if;
+      end;
       if msg.tag.label = Operation'Enum_Rep (Probe) then
          -- A global inspector must have an explicit wildcard read grant.
          Respond ((if checkAccess (sender, "", ACL_READ) then OK else Denied));
@@ -260,17 +583,33 @@ procedure main is
          Mem => Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then Respond (Invalid_Request); return; end if;
       declare
+         Is_System_Domain : constant Boolean :=
+           msg.senderDomain = DI.No_Domain or else msg.senderDomain = DI.System_Domain;
          Buffer : String (1 .. PAGE_SIZE) with Import, Address => Address;
          Key : constant String := Buffer (1 .. Key_Length);
       begin
          if msg.tag.label = Operation'Enum_Rep (Read_Value)
            and then CCL.Setting_Secrets.Is_Secret (Key)
-           and then not checkAccess (sender, Key, ACL_READ)
-           and then checkAccess (sender, "", ACL_READ)
          then
-            --  A global inspector learns only whether a secret is there.
-            Config_Store.Read (store, Key, Stored_Value, Found);
-            Result := (if Found then Secret else Missing);
+            if Is_System_Domain
+              and then not checkAccess (sender, Key, ACL_READ)
+              and then checkAccess (sender, "", ACL_READ)
+            then
+               --  A System global inspector learns only whether a secret is there.
+               Config_Store.Read (store, Key, Stored_Value, Found);
+               Result := (if Found then Secret else Missing);
+            elsif not Is_System_Domain or else not checkAccess (sender, Key, ACL_READ) then
+               Result := Denied;
+            else
+               Config_Store.Read (store, Key, Stored_Value, Found);
+               if not Found then Result := Missing;
+               elsif Stored_Value.Length > Maximum_Text then Result := Too_Large;
+               else
+                  Output.Length := Stored_Value.Length;
+                  Output.Data (1 .. Output.Length) :=
+                    Stored_Value.Data (1 .. Output.Length);
+               end if;
+            end if;
          elsif not checkAccess (sender, Key, ACL_READ) then
             Result := Denied;
             Report_Refusal
@@ -291,11 +630,11 @@ procedure main is
                   Item : constant Config_Store.Key_Text := Config_Store.Key_At (store, I);
                begin
                   if Item.Length > 0 and then Contains (Key, Item.Data (1 .. Item.Length))
-                    and then (checkAccess (sender, Item.Data (1 .. Item.Length), ACL_READ)
-                              --  A secret's name, for a global inspector to show
-                              --  redacted (Read_Value answers Secret).
-                              or else (CCL.Setting_Secrets.Is_Secret (Item.Data (1 .. Item.Length))
-                                       and then checkAccess (sender, "", ACL_READ)))
+                    and then (if CCL.Setting_Secrets.Is_Secret (Item.Data (1 .. Item.Length))
+                              then Is_System_Domain
+                                and then (checkAccess (sender, Item.Data (1 .. Item.Length), ACL_READ)
+                                          or else checkAccess (sender, "", ACL_READ))
+                              else checkAccess (sender, Item.Data (1 .. Item.Length), ACL_READ))
                   then
                      if Item.Length + 1 > Maximum_Text - Output.Length then
                         Result := Too_Large; exit;
@@ -351,9 +690,23 @@ procedure main is
             CuBit.Memory_Loans.Close_Mapped (Mem);
          end if;
          declare
-            Key : constant String := Input (1 .. Bounds.Key);
+            Key           : constant String := Input (1 .. Bounds.Key);
+            Caller_Domain : constant DI.Domain_Identity := Msg.senderDomain;
+            Dom_Permitted : Boolean := False;
+            Dom_Is_System : Boolean := False;
+            Is_Partitioned : Boolean := False;
+            Dom_Meta      : Config_Domain_Meta := Empty_Config_Domain_Meta;
          begin
-            if not checkAccess (Sender, Key, (if Writes_Output then ACL_READ else ACL_WRITE)) or else
+            Config_Domain_Partitions.Lookup_Active
+              (Domain_Policies, Caller_Domain, Dom_Permitted, Dom_Is_System, Dom_Meta);
+            Is_Partitioned := not Dom_Is_System;
+            if not Dom_Permitted then
+               Status := REPLY_ACCESS_DENIED;
+            elsif Is_Partitioned and then not Writes_Output and then
+              (not Dom_Meta.Isolated_RW or else isSystemKey (Key))
+            then
+               Status := REPLY_ACCESS_DENIED;
+            elsif not checkAccess (Sender, Key, (if Writes_Output then ACL_READ else ACL_WRITE)) or else
               (not Writes_Output and then isSystemKey (Key) and then not isAdmin (Sender))
             then
                Status := REPLY_ACCESS_DENIED;
@@ -368,7 +721,41 @@ procedure main is
             else
                case Op is
                   when Get_Value =>
-                     Config_Store.Read (store, Key, Stored_Value, Found);
+                     if Is_Partitioned then
+                        Found := False;
+                        --  Tier 1: Zone-local override
+                        if Dom_Meta.Isolated_RW then
+                           Domain_KV_Read (Caller_Domain, Key, Stored_Value, Found);
+                        end if;
+                        --  Tier 2: Principal_Root fallback (shared across a
+                        --  principal's own Zones, invisible to other principals)
+                        if not Found
+                          and then Dom_Meta.Isolated_RW
+                          and then DCA.Is_Restricted_Domain (Dom_Meta.Root_Domain)
+                          and then Dom_Meta.Root_Domain /= Caller_Domain
+                        then
+                           declare
+                              Root_Perm : Boolean;
+                              Root_Sys  : Boolean;
+                              Root_Meta : Config_Domain_Meta;
+                           begin
+                              Config_Domain_Partitions.Lookup_Active
+                                (Domain_Policies, Dom_Meta.Root_Domain, Root_Perm, Root_Sys, Root_Meta);
+                              if Root_Perm and then not Root_Sys and then Root_Meta.Isolated_RW then
+                                 Domain_KV_Read (Dom_Meta.Root_Domain, Key, Stored_Value, Found);
+                              end if;
+                           end;
+                        end if;
+                        --  Tier 3: System read-only defaults
+                        if not Found and then
+                           Dom_Meta.Allow_System_RO and then
+                           not CCL.Setting_Secrets.Is_Secret (Key)
+                        then
+                           Config_Store.Read (store, Key, Stored_Value, Found);
+                        end if;
+                     else
+                        Config_Store.Read (store, Key, Stored_Value, Found);
+                     end if;
                      if not Found then Status := 16#F060#;
                      else
                         Output_Length := Stored_Value.Length;
@@ -383,34 +770,145 @@ procedure main is
                          (CCL.Setting_Kinds.Kind_Of (Key), Input (Bounds.Key + 1 .. Bounds.Input_Bytes))
                      then
                         Status := REPLY_ERR;
+                     elsif Is_Partitioned then
+                        Domain_KV_Put
+                          (Caller_Domain, Key, Input (Bounds.Key + 1 .. Bounds.Input_Bytes), Update);
+                        if Update /= Config_Store.Stored then Status := REPLY_ERR; end if;
                      else
                         Config_Store.Put
                           (store, Key, Input (Bounds.Key + 1 .. Bounds.Input_Bytes), Update);
                         if Update /= Config_Store.Stored then Status := REPLY_ERR; end if;
                      end if;
                   when Delete_Value =>
-                     Config_Store.Remove (store, Key, Found);
+                     if Is_Partitioned then
+                        Domain_KV_Remove (Caller_Domain, Key, Found);
+                     else
+                        Config_Store.Remove (store, Key, Found);
+                     end if;
                      if not Found then Status := 16#F060#; end if;
                   when List_Keys =>
-                     for I in Config_Store.Slot loop
-                        declare
-                           Item : constant Config_Store.Key_Text := Config_Store.Key_At (store, I);
-                        begin
-                           if Item.Length > 0 and then CuBit.Config_Inspection.Contains
-                             (Key, Item.Data (1 .. Item.Length)) and then
-                             checkAccess (Sender, Item.Data (1 .. Item.Length), ACL_READ)
-                           then
-                              if Item.Length + 1 > Maximum_Value - Output_Length then
-                                 Status := 16#F061#; exit;
+                     if Is_Partitioned then
+                        if Dom_Meta.Isolated_RW then
+                           for I in Domain_KV_Slot loop
+                              if Domain_KV (I).Used and then
+                                 Domain_KV (I).Domain = Caller_Domain
+                              then
+                                 declare
+                                    Item : Config_Store.Key_Text renames Domain_KV (I).Key;
+                                 begin
+                                    if Item.Length > 0 and then CuBit.Config_Inspection.Contains
+                                      (Key, Item.Data (1 .. Item.Length)) and then
+                                      checkAccess (Sender, Item.Data (1 .. Item.Length), ACL_READ)
+                                    then
+                                       if Item.Length + 1 > Maximum_Value - Output_Length then
+                                          Status := 16#F061#; exit;
+                                       end if;
+                                       Output (Output_Length + 1 .. Output_Length + Item.Length) :=
+                                         Item.Data (1 .. Item.Length);
+                                       Output_Length := Output_Length + Item.Length + 1;
+                                       Output (Output_Length) := ASCII.NUL;
+                                       Count := Count + 1;
+                                    end if;
+                                 end;
                               end if;
-                              Output (Output_Length + 1 .. Output_Length + Item.Length) :=
-                                Item.Data (1 .. Item.Length);
-                              Output_Length := Output_Length + Item.Length + 1;
-                              Output (Output_Length) := ASCII.NUL;
-                              Count := Count + 1;
+                           end loop;
+                        end if;
+                        declare
+                           Root_Readable : Boolean := False;
+                        begin
+                           if Status = REPLY_OK
+                             and then Dom_Meta.Isolated_RW
+                             and then DCA.Is_Restricted_Domain (Dom_Meta.Root_Domain)
+                             and then Dom_Meta.Root_Domain /= Caller_Domain
+                           then
+                              declare
+                                 Root_Perm : Boolean;
+                                 Root_Sys  : Boolean;
+                                 Root_Meta : Config_Domain_Meta;
+                              begin
+                                 Config_Domain_Partitions.Lookup_Active
+                                   (Domain_Policies, Dom_Meta.Root_Domain, Root_Perm, Root_Sys, Root_Meta);
+                                 Root_Readable :=
+                                   Root_Perm and then not Root_Sys and then Root_Meta.Isolated_RW;
+                                 if Root_Readable then
+                                    for I in Domain_KV_Slot loop
+                                       if Domain_KV (I).Used and then
+                                          Domain_KV (I).Domain = Dom_Meta.Root_Domain
+                                       then
+                                          declare
+                                             Item : Config_Store.Key_Text renames Domain_KV (I).Key;
+                                          begin
+                                             if Item.Length > 0
+                                               and then not Domain_KV_Contains
+                                                              (Caller_Domain, Item.Data (1 .. Item.Length))
+                                               and then CuBit.Config_Inspection.Contains
+                                                          (Key, Item.Data (1 .. Item.Length))
+                                               and then checkAccess
+                                                          (Sender, Item.Data (1 .. Item.Length), ACL_READ)
+                                             then
+                                                if Item.Length + 1 > Maximum_Value - Output_Length then
+                                                   Status := 16#F061#; exit;
+                                                end if;
+                                                Output (Output_Length + 1 .. Output_Length + Item.Length) :=
+                                                  Item.Data (1 .. Item.Length);
+                                                Output_Length := Output_Length + Item.Length + 1;
+                                                Output (Output_Length) := ASCII.NUL;
+                                                Count := Count + 1;
+                                             end if;
+                                          end;
+                                       end if;
+                                    end loop;
+                                 end if;
+                              end;
+                           end if;
+                           if Status = REPLY_OK and then Dom_Meta.Allow_System_RO then
+                              for I in Config_Store.Slot loop
+                                 declare
+                                    Item : constant Config_Store.Key_Text := Config_Store.Key_At (store, I);
+                                 begin
+                                    if Item.Length > 0 and then
+                                      not CCL.Setting_Secrets.Is_Secret (Item.Data (1 .. Item.Length)) and then
+                                      not Domain_KV_Contains (Caller_Domain, Item.Data (1 .. Item.Length)) and then
+                                      (not Root_Readable
+                                       or else not Domain_KV_Contains
+                                                     (Dom_Meta.Root_Domain, Item.Data (1 .. Item.Length))) and then
+                                      CuBit.Config_Inspection.Contains (Key, Item.Data (1 .. Item.Length)) and then
+                                      checkAccess (Sender, Item.Data (1 .. Item.Length), ACL_READ)
+                                    then
+                                       if Item.Length + 1 > Maximum_Value - Output_Length then
+                                          Status := 16#F061#; exit;
+                                       end if;
+                                       Output (Output_Length + 1 .. Output_Length + Item.Length) :=
+                                         Item.Data (1 .. Item.Length);
+                                       Output_Length := Output_Length + Item.Length + 1;
+                                       Output (Output_Length) := ASCII.NUL;
+                                       Count := Count + 1;
+                                    end if;
+                                 end;
+                              end loop;
                            end if;
                         end;
-                     end loop;
+                     else
+                        for I in Config_Store.Slot loop
+                           declare
+                              Item : constant Config_Store.Key_Text := Config_Store.Key_At (store, I);
+                           begin
+                              if Item.Length > 0 and then CuBit.Config_Inspection.Contains
+                                (Key, Item.Data (1 .. Item.Length)) and then
+                                checkAccess (Sender, Item.Data (1 .. Item.Length), ACL_READ)
+                              then
+                                 if Item.Length + 1 > Maximum_Value - Output_Length then
+                                    Status := 16#F061#; exit;
+                                 end if;
+                                 Output (Output_Length + 1 .. Output_Length + Item.Length) :=
+                                   Item.Data (1 .. Item.Length);
+                                 Output_Length := Output_Length + Item.Length + 1;
+                                 Output (Output_Length) := ASCII.NUL;
+                                 Count := Count + 1;
+                              end if;
+                           end;
+                        end loop;
+                     end if;
                end case;
             end if;
          end;
@@ -457,7 +955,7 @@ begin
          (tag      => (label => OP_READY, length => 0,
                        protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words    => [others => 0]), CuBit.Messages.Wait_Forever);
+          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end;
 
    debugPrint ("Config: entering message loop" & LF);
@@ -479,6 +977,7 @@ begin
             --  the wait again at once.
             CuBit.Process_Events.Serve_Defaults;
          else
+            Note_Sender_Domain (sender, msg.senderDomain);
 
             case msg.tag.label is
                when Config_Worker_Startup.Operation'Enum_Rep (Config_Worker_Startup.Attach_Worker) =>
@@ -513,7 +1012,15 @@ begin
                     Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Set_Object) |
                     Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Close_Collection) |
                     Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Create_Collection) =>
-                  Config_Typed_Service.Handle (Typed_Objects, Authorities, sender, msg);
+                  --  Typed object collections are global (not yet domain-partitioned);
+                  --  deny non-System domains to prevent cross-zone/cross-user leaks.
+                  if msg.senderDomain /= DI.No_Domain and then
+                     msg.senderDomain /= DI.System_Domain
+                  then
+                     sendReply (sender, REPLY_ACCESS_DENIED, 0);
+                  else
+                     Config_Typed_Service.Handle (Typed_Objects, Authorities, sender, msg);
+                  end if;
                when CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.Read_Value) |
                     CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.List_Keys) |
                     CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.Probe) =>
@@ -530,6 +1037,11 @@ begin
                   handleSetACL (sender, msg);
                when OP_REVOKE_ACL =>
                   handleRevokeACL (sender, msg);
+               when DCA.Op_Set_Domain_Ceiling |
+                    DCA.Op_Freeze_Domain |
+                    DCA.Op_Unfreeze_Domain |
+                    DCA.Op_Revoke_Domain =>
+                  handleDomainControl (sender, msg);
                when others =>
                   sendReply (sender, REPLY_ERR, 0);
             end case;

@@ -179,7 +179,8 @@ package body Syscall.Admin is
               (tag          => (label => request.tag.label, length => 1, protocol => 0,
                                 ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
                authorityTag => 0,
-               words        => [w0, 0, 0, 0]);
+               words        => [w0, 0, 0, 0],
+               senderDomain => <>);
         end answer;
     begin
         reply := Process.NULL_MESSAGE;

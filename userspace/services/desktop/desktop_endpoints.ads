@@ -54,6 +54,10 @@ package Desktop_Endpoints with SPARK_Mode => Off is
    --  Desktop_Renderer_Report); null without the grant.
    Graphics_Poster : constant CuBit.Handles.Endpoint :=
      (if Startup.Graphics_Poster.Present then Startup.Graphics_Poster.Value else CuBit.Handles.No_Endpoint);
+   --  hwkey.svc (Slice C): hardware security key (PIV/CCID) & TOTP 2FA broker;
+   --  null on minimal profiles without hwkey.svc.
+   HWKey_Service   : constant CuBit.Handles.Endpoint :=
+     (if Startup.Hwkey.Present then Startup.Hwkey.Value else CuBit.Handles.No_Endpoint);
 
    --  The admitted render session, or the null handle (software start).
    function Render return CuBit.Handles.Endpoint with Global => null;

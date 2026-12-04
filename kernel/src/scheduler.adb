@@ -10,7 +10,9 @@ with System.Storage_Elements; use System.Storage_Elements;
 
 with Build;
 with Debug_Register_Probe;
+with IPI;
 with Mem_mgr;
+with Process.Domains;
 with Process.Queues;
 with Process.Notifications;
 with Process.Created_Endpoints;
@@ -152,18 +154,86 @@ package body Scheduler is
                     if Chosen /= cpuData.cpuNum then
                         Process.Queues.takeFirst (Process.cpuReadyLists (Chosen), tid);
                         if tid /= NO_THREAD then
-                            Process.threadtab (tid).cpu := cpuData.cpuNum;
+                            if not Process.threadtab (tid).idle
+                              and then Process.proctab (Process.processOf (tid)).domainFrozen
+                            then
+                                Process.threadtab (tid).state := SUSPENDED;
+                                Process.threadtab (tid).frozenByDomain := True;
+                                tid := NO_THREAD;
+                            elsif not Process.Domains.Can_Schedule_On_CPU
+                                        (cpuData.cpuNum, Process.processOf (tid))
+                            then
+                                declare
+                                    Ignore_T : ThreadID;
+                                    pragma Unreferenced (Ignore_T);
+                                begin
+                                    Process.Queues.insertByKey
+                                      (Process.cpuReadyLists (Chosen),
+                                       tid,
+                                       Process.runKeyOf (tid),
+                                       Ignore_T);
+                                end;
+                                tid := NO_THREAD;
+                            else
+                                Process.threadtab (tid).cpu := cpuData.cpuNum;
+                            end if;
                         end if;
                     end if;
                 end chooseList;
             end if;
 
             if tid = NO_THREAD then
-                loop
-                    Process.Queues.dequeue (Process.cpuReadyLists(cpuData.cpuNum), tid);
-                    exit when tid = NO_THREAD or else
-                      not Process_Lifetime.Closing (threadtab (tid).lifetime);
-                end loop;
+                declare
+                    Deferred       : array (1 .. 16) of ThreadID := (others => NO_THREAD);
+                    Deferred_Count : Natural := 0;
+                    Extra          : ThreadID := NO_THREAD;
+                    Ignore_T       : ThreadID;
+                    pragma Unreferenced (Ignore_T);
+                begin
+                    loop
+                        Process.Queues.dequeue (Process.cpuReadyLists (cpuData.cpuNum), tid);
+                        if tid /= NO_THREAD
+                          and then not Process.threadtab (tid).idle
+                          and then Process.proctab (Process.processOf (tid)).domainFrozen
+                        then
+                            Process.threadtab (tid).state := SUSPENDED;
+                            Process.threadtab (tid).frozenByDomain := True;
+                            tid := NO_THREAD;
+                        elsif tid /= NO_THREAD
+                          and then not Process.threadtab (tid).idle
+                          and then not Process_Lifetime.Closing (threadtab (tid).lifetime)
+                          and then not Process.Domains.Can_Schedule_On_CPU
+                                         (cpuData.cpuNum, Process.processOf (tid))
+                        then
+                            if Deferred_Count < Deferred'Last then
+                                Deferred_Count := Deferred_Count + 1;
+                                Deferred (Deferred_Count) := tid;
+                                tid := NO_THREAD;
+                            else
+                                Extra := tid;
+                                Process.Queues.popBack (Process.cpuReadyLists (cpuData.cpuNum), tid);
+                                exit;
+                            end if;
+                        end if;
+                        exit when tid = NO_THREAD or else
+                          not Process_Lifetime.Closing (threadtab (tid).lifetime);
+                    end loop;
+
+                    for D in 1 .. Deferred_Count loop
+                        Process.Queues.insertByKey
+                          (Process.cpuReadyLists (cpuData.cpuNum),
+                           Deferred (D),
+                           Process.runKeyOf (Deferred (D)),
+                           Ignore_T);
+                    end loop;
+                    if Extra /= NO_THREAD then
+                        Process.Queues.insertByKey
+                          (Process.cpuReadyLists (cpuData.cpuNum),
+                           Extra,
+                           Process.runKeyOf (Extra),
+                           Ignore_T);
+                    end if;
+                end;
             end if;
             pid := (if tid = NO_THREAD then NO_PROCESS else Process.processOf (tid));
 
@@ -187,7 +257,15 @@ package body Scheduler is
 
             -- Only change address spaces if we're switching to a user-mode process.
             if Process.threadtab (tid).mode = Process.USER then
-                Process.switchAddressSpace (pid);
+                declare
+                    Wake_Sib : Integer := -1;
+                begin
+                    Process.switchAddressSpace (pid);
+                    Process.Domains.Prepare_CPU_Switch (cpuData.cpuNum, pid, Wake_Sib);
+                    if Wake_Sib >= 0 then
+                        IPI.sendReschedule (Wake_Sib);
+                    end if;
+                end;
             end if;
 
             -- print ("Scheduler: Switching to context "); println (cpuData.currentContext);
@@ -238,6 +316,14 @@ package body Scheduler is
             -- switch back to kernel page tables if we weren't just running a kernel thread
             if Process.threadtab (tid).mode = Process.USER then
                 Mem_mgr.switchAddressSpace;
+                declare
+                    Wake_Sib : Integer := -1;
+                begin
+                    Process.Domains.Note_CPU_Idle (cpuData.cpuNum, Wake_Sib);
+                    if Wake_Sib >= 0 then
+                        IPI.sendReschedule (Wake_Sib);
+                    end if;
+                end;
             end if;
 
             -- We are now on the scheduler stack and kernel page tables.

@@ -30,12 +30,12 @@ procedure Main is
       Writer : Boolean := True) return Message is
      ((tag => (label => Op, length => 4, protocol => 0, ipc => <>, reserved => 0),
        authorityTag => (if Writer then Write_Authority_Tag else 0),
-       words => [LBA, Grant, Count, 7]));
+       words => [LBA, Grant, Count, 7], senderDomain => <>));
 
    function Simple (Op : Unsigned_32; Writer : Boolean := True) return Message is
      ((tag => (label => Op, length => 0, protocol => 0, ipc => <>, reserved => 0),
        authorityTag => (if Writer then Write_Authority_Tag else 0),
-       words => [others => 0]));
+       words => [others => 0], senderDomain => <>));
 
    procedure Poll is
    begin
@@ -223,7 +223,7 @@ begin
    Before := Posts;
    Push ((tag => (label => OP_IDENTIFY_DEVICE, length => 4, protocol => 0,
                   ipc => <>, reserved => 0),
-          authorityTag => 0, words => [0, 3, 1, 7]));
+          authorityTag => 0, words => [0, 3, 1, 7], senderDomain => <>));
    Poll;
    declare
       Image : CuBit.Device_Identities.Record_Image;

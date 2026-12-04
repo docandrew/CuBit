@@ -374,6 +374,25 @@ package Memory_Objects with SPARK_Mode is
                  and then O.Handles = 0 and then O.Writers = 0 and then O.Adopters = 0
                  and then O.Attached = O'Old.Attached;
 
+    -- Trust Domain teardown (CTX-001, TD-5): forcibly ends a domain-owned
+    -- object when Live, overriding any broker adoption (O.Adopters > 0) so no
+    -- multi-domain broker can keep a torn-down domain's memory alive.
+    procedure End_For_Domain_Teardown
+      (O            : in out Object;
+       Began_Ending : out Boolean)
+    with Pre  => Valid (O) and then not O.Released,
+         Post => Valid (O) and then Kept (O'Old, O) and then not O.Released
+                 and then Began_Ending = (O'Old.State = Live)
+                 and then O.State /= Live
+                 and then O.Handles = 0 and then O.Writers = 0 and then O.Adopters = 0
+                 and then not Current (O, O'Old.Gen)
+                 and then (if Began_Ending then
+                              O.State = Ending and then O.Gen = O'Old.Gen + 1
+                              and then O.Attached = O'Old.Attached
+                              and then O.Retiring_Marked = O'Old.Retiring_Marked
+                           else
+                              O = O'Old);
+
     -- Every marked mapping is final: Ending becomes Ended.
     procedure Finish_Ending (O : in out Object)
     with Pre  => Valid (O) and then not O.Released,
@@ -518,6 +537,34 @@ package Memory_Objects with SPARK_Mode is
                              and then O = (O'Old with delta
                                              Retiring_Marked => O'Old.Retiring_Marked + 1)
                            else M = M'Old and then O = O'Old);
+
+    -- Trust Domain teardown lemma (CTX-001, TD-5): even when a broker has
+    -- adopted O (O.Adopters > 0) and holds a live mapping M at O's current
+    -- generation, End_For_Domain_Teardown followed by Mark forcibly ends O,
+    -- clears all adopters, invalidates O's prior generation, and moves M into
+    -- Retiring so the swap/clear + TLB shootdown pass cuts off the broker.
+    procedure Lemma_Domain_Teardown_Overrides_Adoption
+      (O            : in out Object;
+       M            : in out Mapping;
+       Began_Ending : out Boolean;
+       Marked_Now   : out Boolean)
+    with Ghost,
+         Pre  => Valid (O) and then not O.Released and then O.State = Live
+                 and then O.Adopters > 0
+                 and then O.Retiring_Marked < Maximum_References
+                 and then Mapping_Valid (M)
+                 and then M.Phase = Live_Mapping
+                 and then not M.Marked
+                 and then M.Gen = O.Gen,
+         Post => Valid (O) and then Mapping_Valid (M)
+                 and then Began_Ending
+                 and then O.State = Ending
+                 and then O.Adopters = 0
+                 and then O.Handles = 0
+                 and then not Current (O, O'Old.Gen)
+                 and then Marked_Now
+                 and then M.Marked
+                 and then M.Phase = Retiring;
 
     -- The revoker's own mapping lives in its re-stamped capability: it
     -- takes the new generation.

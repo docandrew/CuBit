@@ -29,6 +29,9 @@ with Startup;
 pragma Unreferenced (Startup);   --  its body checks the startup table first
 with Remote_Wire;
 with Remote_Transport;
+with Domain_Identities;
+with Remote_TLS;
+with Remote_Consent;
 with Remote_Pairing;
 with Remote_Host;
 with Remote_Files;
@@ -184,7 +187,7 @@ procedure Main is
       for I in 1 .. Length loop
          Text (W.Response_Header_Bytes + I) := Character'Val (Reply (I));
       end loop;
-      Remote_Transport.Write_All (Text, After (Response_Write_Ms), Sent);
+      Remote_TLS.Write_All (Text, Remote_TLS.Monotonic_Ms (After (Response_Write_Ms)), Sent);
    end Respond;
 
    procedure Put_Text (Text : String; At_Index : Positive; Length : out Natural) is
@@ -200,10 +203,19 @@ procedure Main is
       Item : W.Request;
       Result : W.Status;
       Read : Boolean;
+      TLS_OK : Boolean := True;
+      use type Remote_Consent.Scope_Mask;
+      Active_Grants : W.Grant_Set := Grants;
+      Approved_Scopes : Remote_Consent.Scope_Mask := Remote_Consent.Scope_None;
+      Agent_Dom : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+      Consent_OK : Boolean := False;
       Length : Natural := 0;
-      Deadline : constant Unsigned_64 := After (Request_Read_Ms);
    begin
-      Remote_Transport.Read_Exact (Header_Text, Deadline, Read);
+      Remote_TLS.Accept_Handshake (Remote_TLS.Monotonic_Ms (After (15_000)), TLS_OK);
+      if not TLS_OK then
+         return;
+      end if;
+      Remote_TLS.Read_Exact (Header_Text, Remote_TLS.Monotonic_Ms (After (Request_Read_Ms)), Read);
       if not Read then
          return;
       end if;
@@ -219,26 +231,91 @@ procedure Main is
          Respond (Result, 0);
          return;
       end if;
-      --  The token first: nothing else is looked at for a stranger.
-      if Failed_Attempts >= Maximum_Failed_Attempts then
-         Respond (W.Locked, 0);
-         return;
-      elsif not Remote_Pairing.Matches (Header.Credential) then
-         Failed_Attempts := Failed_Attempts + 1;
-         Note (Header.Op, W.None, "with a wrong pairing token (" & Decimal (Unsigned_64 (Failed_Attempts)) &
-               " of" & Natural'Image (Maximum_Failed_Attempts) & ")", Remote_Activity.Refused);
-         if Failed_Attempts = Maximum_Failed_Attempts then
-            Log ("too many wrong tokens: locked until ccl-remote.app restarts");
+      if Remote_TLS.Is_Enabled then
+         --  mTLS 1.3 mode: authenticated by X.509 client certificate +
+         --  unspoofable Desktop Compositor Consent Card!
+         declare
+            Req_Scopes : Remote_Consent.Scope_Mask := Remote_Consent.Scope_None;
+         begin
+            if Grants (W.Files) or else Grants (W.Builds) then
+               Req_Scopes := Req_Scopes or Remote_Consent.Scope_Build_Test;
+            end if;
+            if Grants (W.Builds) then
+               Req_Scopes := Req_Scopes or Remote_Consent.Scope_Upgrade_Apps;
+            end if;
+            if Grants (W.Capture) then
+               Req_Scopes := Req_Scopes or Remote_Consent.Scope_Capture_Screen;
+            end if;
+            Remote_Consent.Authorize_Peer
+              (Remote_TLS.Peer_Name, Remote_TLS.Peer_Fingerprint,
+               Req_Scopes, Wait_Ms => 60_000,
+               Approved_Scopes => Approved_Scopes,
+               Agent_Domain    => Agent_Dom,
+               Authorized      => Consent_OK);
+         end;
+         if not Consent_OK then
+            Note (Header.Op, Header.Where,
+                  Remote_TLS.Peer_Name & " (consent denied/paused)",
+                  Remote_Activity.Refused);
+            Respond (W.Unauthorized, 0);
+            return;
          end if;
-         Respond (W.Unauthorized, 0);
-         return;
+         Active_Grants := Remote_Consent.Intersect_Grants (Grants, Approved_Scopes);
+         declare
+            Is_Upgrade_Op : constant Boolean :=
+              Header.Op in W.App_Replace | W.App_Rollback | W.System_Activate | W.System_Rollback;
+            Upgrade_Place_OK : constant Boolean :=
+              (if Header.Op in W.App_Replace | W.System_Activate
+               then Header.Where = W.Workspace else Header.Where = W.None);
+         begin
+            if Is_Upgrade_Op then
+               if not (Grants (W.Builds) and then Upgrade_Place_OK
+                       and then Remote_Consent.Upgrades_Allowed (Approved_Scopes))
+               then
+                  Note (Header.Op, Header.Where,
+                        Remote_TLS.Peer_Name & " (upgrades unchecked)",
+                        Remote_Activity.Refused);
+                  Respond (W.Not_Granted, 0);
+                  return;
+               end if;
+            elsif Header.Op in W.List | W.Stat | W.Get
+              and then Header.Where = W.Workspace
+              and then not Active_Grants (W.Files)
+            then
+               Note (Header.Op, Header.Where,
+                     Remote_TLS.Peer_Name & " (workspace files unchecked)",
+                     Remote_Activity.Refused);
+               Respond (W.Not_Granted, 0);
+               return;
+            elsif not W.Admits (Active_Grants, Header.Op, Header.Where) then
+               Note (Header.Op, Header.Where, Path_Of (Header.Where, "") & " (not granted)", Remote_Activity.Refused);
+               Respond (W.Not_Granted, 0);
+               return;
+            end if;
+         end;
+      else
+         --  Legacy pairing token mode when mTLS credentials are not provisioned.
+         if Failed_Attempts >= Maximum_Failed_Attempts then
+            Respond (W.Locked, 0);
+            return;
+         elsif not Remote_Pairing.Matches (Header.Credential) then
+            Failed_Attempts := Failed_Attempts + 1;
+            Note (Header.Op, W.None, "with a wrong pairing token (" & Decimal (Unsigned_64 (Failed_Attempts)) &
+                  " of" & Natural'Image (Maximum_Failed_Attempts) & ")", Remote_Activity.Refused);
+            if Failed_Attempts = Maximum_Failed_Attempts then
+               Log ("too many wrong tokens: locked until ccl-remote.app restarts");
+            end if;
+            Respond (W.Unauthorized, 0);
+            return;
+         end if;
+         if not W.Admits (Active_Grants, Header.Op, Header.Where) then
+            Note (Header.Op, Header.Where, Path_Of (Header.Where, "") & " (not granted)", Remote_Activity.Refused);
+            Respond (W.Not_Granted, 0);
+            return;
+         end if;
       end if;
-      if not W.Admits (Grants, Header.Op, Header.Where) then
-         Note (Header.Op, Header.Where, Path_Of (Header.Where, "") & " (not granted)", Remote_Activity.Refused);
-         Respond (W.Not_Granted, 0);
-         return;
-      end if;
-      Remote_Transport.Read_Exact (Body_Text (1 .. Header.Length), Deadline, Read);
+      Remote_TLS.Read_Exact
+        (Body_Text (1 .. Header.Length), Remote_TLS.Monotonic_Ms (After (Request_Read_Ms)), Read);
       if not Read then
          return;
       end if;
@@ -260,7 +337,7 @@ procedure Main is
          begin
             case Item.Op is
                when W.Hello =>
-                  Reply (1) := W.Grant_Bits (Grants);
+                  Reply (1) := W.Grant_Bits (Active_Grants);
                   W.Put_U32 (Reply, 2, W.Maximum_Chunk_Bytes);
                   --  The name, then (its own line) the development-only
                   --  authority this endpoint holds (Remote_Development).
@@ -287,6 +364,9 @@ procedure Main is
                      for I in Source'Range loop
                         Source (I) := Character'Val (Data (Item.Data_First + I - 1));
                      end loop;
+                     Remote_Host.Set_Session_Grants
+                       (Allow_Files   => (if Remote_TLS.Is_Enabled then Active_Grants (W.Files) else True),
+                        Allow_Capture => Active_Grants (W.Capture));
                      Remote_Host.Evaluate (Source, Succeeded);
                      Note (Item.Op, Item.Where, Source,
                            (if Succeeded then Remote_Activity.OK else Remote_Activity.Failed));
@@ -529,7 +609,6 @@ begin
       Log ("the work root parameter is empty or too long; not listening");
       return;
    end if;
-   Log ("DEVELOPMENT PLAINTEXT on the LAN, port" & Port'Image & "; grants: " & Grant_Names);
    Remote_Pairing.Generate (OK);
    if not OK then
       Log ("the CPU gave no random words for a pairing token; not listening");
@@ -552,6 +631,22 @@ begin
       Log ("no network authority (the startup entry needs (network approve-declared)); not listening");
       return;
    end if;
+   declare
+      TLS_Ready : Boolean;
+      TLS_Fatal : Boolean;
+   begin
+      Remote_TLS.Initialize (TLS_Ready, TLS_Fatal);
+      if TLS_Fatal then
+         Log ("mTLS credentials failed to initialize; refusing to listen in plaintext");
+         Remote_Transport.Close;
+         return;
+      elsif TLS_Ready then
+         Log ("TLS 1.3 mTLS active on port" & Port'Image &
+              " (Compositor Consent Card enforced); grants: " & Grant_Names);
+      else
+         Log ("DEVELOPMENT PLAINTEXT on the LAN, port" & Port'Image & "; grants: " & Grant_Names);
+      end if;
+   end;
    Remote_Transport.Refresh (Port, Changed);
    Next_Refresh := After (if Remote_Transport.Listening = 0 then Address_Wait_Ms else Address_Refresh_Ms);
    Remote_Pairing.Show
@@ -587,7 +682,7 @@ begin
          OK);
       if OK then
          Serve;
-         Remote_Transport.Close_Connection;
+         Remote_TLS.Close_Connection;
       end if;
    end loop;
 end Main;

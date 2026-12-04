@@ -606,7 +606,7 @@ package body XHCI is
    ---------------------------------------------------------------------------
    type Command_Owner is
      (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner,
-      Storage_Owner, Release_Owner, Orphan_Owner);
+      Storage_Owner, CCID_Owner, Release_Owner, Orphan_Owner);
    type Command_State is record
       Busy, Done : Boolean := False;
       Owner : Command_Owner := No_Owner;
@@ -2129,6 +2129,219 @@ package body XHCI is
       else Unsigned_64'Last);
 
    ---------------------------------------------------------------------------
+   --  USB CCID Smart Card / Hardware Security Key (Slice C, Class 0x0B)
+   ---------------------------------------------------------------------------
+   CCID_Timeout_Ms : constant Unsigned_64 := 5_000;
+   type CCID_Phase is
+     (CCID_Idle, CCID_Running_Out, CCID_Running_In,
+      CCID_Recover_Stop, CCID_Recover_Dequeue, CCID_Finished, CCID_Faulted);
+   ccidSlot            : Slot_Or_None := 0;
+   ccidInDCI           : Natural := 0;
+   ccidOutDCI          : Natural := 0;
+   ccidPacketBytes     : Natural := 0;
+   ccidBulkIn          : R.Producer := R.Fresh_Producer;
+   ccidBulkOut         : R.Producer := R.Fresh_Producer;
+   ccidGeneration      : Unsigned_64 := 0;
+   ccidPhase           : CCID_Phase := CCID_Idle;
+   ccidExpectedPointer : Unsigned_64 := 0;
+   ccidExpectedLength  : Unsigned_32 := 0;
+   ccidActual          : Natural := 0;
+   ccidDeadline        : Unsigned_64 := Unsigned_64'Last;
+   ccidRecoverIsIn     : Boolean := False;
+   ccidRecoverDCI      : Natural := 0;
+   ccidRecoverIssued   : Boolean := False;
+
+   function Has_CCID return Boolean is (ccidSlot /= 0);
+   function CCID_Generation return Unsigned_64 is (ccidGeneration);
+   function CCID_Slot return Natural is (Natural (ccidSlot));
+   function CCID_Packet_Bytes return Natural is (ccidPacketBytes);
+   function CCID_Busy return Boolean is (ccidPhase /= CCID_Idle);
+   function CCID_Buffer return System.Address is
+     (if ccidSlot = 0 then System.Null_Address
+      else To_Address
+        (Integer_Address (DMA_VIRT_BASE + Device_Offset (ccidSlot, HID_REPORT_OFFSET))));
+
+   function CCID_Deadline return Unsigned_64 is
+     (if ccidPhase in CCID_Running_Out | CCID_Running_In | CCID_Recover_Stop | CCID_Recover_Dequeue
+      then ccidDeadline
+      else Unsigned_64'Last);
+
+   procedure Queue_CCID (Input : Boolean; Length : Unsigned_32) is
+      Ring : constant Unsigned_64 :=
+        Device_Offset
+          (ccidSlot, (if Input then BULK_IN_RING_OFFSET else BULK_OUT_RING_OFFSET));
+      Buf_Offset : constant Unsigned_64 := Device_Offset (ccidSlot, HID_REPORT_OFFSET);
+      Item : constant TRB :=
+        (ParameterLo => Low (Phys (Buf_Offset)),
+         ParameterHi => High (Phys (Buf_Offset)),
+         Status      => Length,
+         Control     => Type_Field (TRB_NORMAL) or TRB_IOC
+                        or (if Input then TRB_ISP else 0));
+   begin
+      ccidExpectedLength := Length;
+      ccidActual := 0;
+      ccidDeadline := PM.Plus (Now_Ms, CCID_Timeout_Ms);
+      if Input then
+         Enqueue (Ring, ccidBulkIn, Item, ccidExpectedPointer);
+         ccidPhase := CCID_Running_In;
+         Ring_Doorbell (ccidSlot, Unsigned_32 (ccidInDCI));
+      else
+         Enqueue (Ring, ccidBulkOut, Item, ccidExpectedPointer);
+         ccidPhase := CCID_Running_Out;
+         Ring_Doorbell (ccidSlot, Unsigned_32 (ccidOutDCI));
+      end if;
+   end Queue_CCID;
+
+   procedure Start_CCID_Bulk_Out (Length : Natural; Accepted : out Boolean) is
+   begin
+      Accepted := False;
+      if ccidSlot = 0 or else ccidPhase /= CCID_Idle
+        or else Length not in 1 .. CCID_Buffer_Bytes
+      then
+         return;
+      end if;
+      Queue_CCID (Input => False, Length => Unsigned_32 (Length));
+      Accepted := True;
+   end Start_CCID_Bulk_Out;
+
+   procedure Start_CCID_Bulk_In (Max_Length : Natural; Accepted : out Boolean) is
+   begin
+      Accepted := False;
+      if ccidSlot = 0 or else ccidPhase /= CCID_Idle
+        or else Max_Length not in 1 .. CCID_Buffer_Bytes
+      then
+         return;
+      end if;
+      Queue_CCID (Input => True, Length => Unsigned_32 (Max_Length));
+      Accepted := True;
+   end Start_CCID_Bulk_In;
+
+   procedure Pump_CCID (Progressed : out Boolean) is
+      Item : TRB;
+      Found : Boolean;
+      Pointer : Unsigned_64;
+      Residual : Unsigned_32;
+      Code : Completion_Code;
+   begin
+      Progressed := False;
+      if ccidPhase in CCID_Recover_Stop | CCID_Recover_Dequeue then
+         if ccidSlot = 0 then
+            if command.Busy and then command.Owner = CCID_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            ccidRecoverIssued := False;
+            ccidPhase := CCID_Faulted;
+            Progressed := True;
+            return;
+         end if;
+         if not ccidRecoverIssued then
+            if Command_Free then
+               if ccidPhase = CCID_Recover_Stop then
+                  Issue_Command
+                    (Command_TRB (TRB_STOP_ENDPOINT, ccidSlot,
+                                  Extra => Endpoint_Field (Unsigned_32 (ccidRecoverDCI))),
+                     CCID_Owner);
+               else
+                  Issue_Command
+                    (Command_TRB
+                       (TRB_SET_TR_DEQUEUE, ccidSlot,
+                        R.Restart_Pointer
+                          (Phys (Device_Offset
+                             (ccidSlot,
+                              (if ccidRecoverIsIn then BULK_IN_RING_OFFSET else BULK_OUT_RING_OFFSET))),
+                           (if ccidRecoverIsIn then ccidBulkIn else ccidBulkOut)),
+                        Endpoint_Field (Unsigned_32 (ccidRecoverDCI))),
+                     CCID_Owner);
+               end if;
+               ccidRecoverIssued := True;
+               Progressed := True;
+            elsif Now_Ms >= ccidDeadline then
+               ccidPhase := CCID_Faulted;
+               Progressed := True;
+            end if;
+         elsif Command_Done_For (CCID_Owner) then
+            Code := command.Code;
+            Release_Command;
+            ccidRecoverIssued := False;
+            Progressed := True;
+            if ccidPhase = CCID_Recover_Stop
+              and then (Code = CC_SUCCESS or else Code = CC_CONTEXT_STATE_ERROR)
+            then
+               ccidPhase := CCID_Recover_Dequeue;
+               ccidDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+            else
+               ccidPhase := CCID_Faulted;
+            end if;
+         elsif Now_Ms >= ccidDeadline then
+            if command.Busy and then command.Owner = CCID_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            ccidRecoverIssued := False;
+            ccidPhase := CCID_Faulted;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+
+      if ccidPhase not in CCID_Running_Out | CCID_Running_In then
+         return;
+      end if;
+      if ccidSlot = 0 then
+         ccidPhase := CCID_Faulted;
+         Progressed := True;
+         return;
+      end if;
+      XHCI_Completions.Take
+        (mailboxStore.all, ccidSlot,
+         (if ccidPhase = CCID_Running_Out then ccidOutDCI else ccidInDCI),
+         Item, Found);
+      if not Found then
+         if Now_Ms >= ccidDeadline then
+            Log ("slot " & D (Natural (ccidSlot)) & " ccid transfer timeout (stopping endpoint)", True);
+            ccidRecoverIsIn := (ccidPhase = CCID_Running_In);
+            ccidRecoverDCI := (if ccidRecoverIsIn then ccidInDCI else ccidOutDCI);
+            ccidRecoverIssued := False;
+            ccidDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+            ccidPhase := CCID_Recover_Stop;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+      Progressed := True;
+      Pointer := Unsigned_64 (Item.ParameterLo) or Shift_Left (Unsigned_64 (Item.ParameterHi), 32);
+      Residual := Residual_Of (Item.Status);
+      Code := Code_Of (Item.Status);
+      if Pointer /= ccidExpectedPointer or else (Item.Control and TRB_EVENT_DATA) /= 0
+        or else Residual > ccidExpectedLength
+        or else (Code /= CC_SUCCESS and then Code /= CC_SHORT_PACKET)
+      then
+         Log ("slot " & D (Natural (ccidSlot)) & " ccid transfer fault cc=" & Code_Name (Code), True);
+         ccidPhase := CCID_Faulted;
+         return;
+      end if;
+      ccidActual := Natural (ccidExpectedLength - Residual);
+      ccidPhase := CCID_Finished;
+   end Pump_CCID;
+
+   procedure Poll_CCID
+     (Done : out Boolean; OK : out Boolean; Actual : out Natural;
+      Progressed : out Boolean)
+   is
+   begin
+      Pump_CCID (Progressed);
+      Done := ccidPhase in CCID_Finished | CCID_Faulted;
+      OK := ccidPhase = CCID_Finished;
+      Actual := (if OK then ccidActual else 0);
+   end Poll_CCID;
+
+   procedure Release_CCID is
+   begin
+      if ccidPhase in CCID_Finished | CCID_Faulted then
+         ccidPhase := CCID_Idle;
+      end if;
+   end Release_CCID;
+
+   ---------------------------------------------------------------------------
    --  Slot release (hotplug detach): Disable Slot (4.6.4) then forget it.
    ---------------------------------------------------------------------------
    disablingSlot : Slot_Or_None := 0;
@@ -2174,6 +2387,21 @@ package body XHCI is
             cmd.Slot := 0;
          end if;
          disks (Slot) := (others => <>);
+      end if;
+      if ccidSlot = Slot then
+         if command.Busy and then command.Owner = CCID_Owner then
+            command.Owner := Orphan_Owner;
+         end if;
+         ccidRecoverIssued := False;
+         ccidSlot := 0;
+         ccidInDCI := 0;
+         ccidOutDCI := 0;
+         ccidPacketBytes := 0;
+         ccidGeneration := ccidGeneration + 1;
+         if ccidPhase in CCID_Running_Out | CCID_Running_In | CCID_Recover_Stop | CCID_Recover_Dequeue then
+            ccidPhase := CCID_Faulted;
+         end if;
+         Log ("slot " & D (Natural (Slot)) & " ccid detached");
       end if;
    end Retire_Slot;
 
@@ -2404,6 +2632,86 @@ package body XHCI is
       Result := INIT_OK;
    end Configure_Storage;
 
+   function Build_CCID_Configure
+     (Slot : Device_Index; S : XHCI_Topology.Speed;
+      CCID : USB_Configurations.CCID_Interface) return Boolean
+   is
+      In_DCI : constant Natural := Natural (CCID.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      Out_DCI : constant Natural := Natural (CCID.Output.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+      Packet_OK : constant Boolean :=
+        (case S is
+           when XHCI_Topology.Full_Speed =>
+             CCID.Input.Packet_Bytes in 8 .. 64
+             and then CCID.Output.Packet_Bytes in 8 .. 64,
+           when XHCI_Topology.High_Speed =>
+             CCID.Input.Packet_Bytes = 512 and then CCID.Output.Packet_Bytes = 512,
+           when XHCI_Topology.Super_Speed =>
+             CCID.Input.Packet_Bytes = 1024 and then CCID.Output.Packet_Bytes = 1024,
+           when XHCI_Topology.Low_Speed => False);
+      procedure Add_Endpoint (DCI : Natural; EP : USB_Configurations.Endpoint;
+                              EP_Type : Unsigned_32; Ring_Page : Unsigned_64) is
+         Base : constant Natural := (DCI + 1) * contextStride;
+         Ring : constant Unsigned_64 := Phys (Device_Offset (Slot, Ring_Page));
+      begin
+         Init_Ring (Device_Offset (Slot, Ring_Page));
+         deviceDMA (Slot).inputContext (Base + 1) :=
+           Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT) or Shift_Left (EP_Type, EP_TYPE_SHIFT) or
+           Shift_Left (Unsigned_32 (EP.Packet_Bytes), EP_PACKET_SHIFT);
+         deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+         deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+         deviceDMA (Slot).inputContext (Base + 4) := Unsigned_32 (EP.Packet_Bytes);
+      end Add_Endpoint;
+   begin
+      if not Packet_OK or else In_DCI not in 2 .. MAX_DCI
+        or else Out_DCI not in 2 .. MAX_DCI or else In_DCI = Out_DCI
+      then
+         return False;
+      end if;
+      Begin_Configure (Slot, Shift_Left (1, In_DCI) or Shift_Left (1, Out_DCI), Natural'Max (In_DCI, Out_DCI));
+      Add_Endpoint (In_DCI, CCID.Input, EP_TYPE_BULK_IN, BULK_IN_RING_OFFSET);
+      Add_Endpoint (Out_DCI, CCID.Output, EP_TYPE_BULK_OUT, BULK_OUT_RING_OFFSET);
+      return True;
+   end Build_CCID_Configure;
+
+   procedure Commit_CCID (Slot : Device_Index; CCID : USB_Configurations.CCID_Interface) is
+   begin
+      ccidSlot := Slot;
+      ccidInDCI := Natural (CCID.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      ccidOutDCI := Natural (CCID.Output.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+      ccidPacketBytes := CCID.Input.Packet_Bytes;
+      ccidBulkIn := R.Fresh_Producer;
+      ccidBulkOut := R.Fresh_Producer;
+      ccidPhase := CCID_Idle;
+      ccidGeneration := ccidGeneration + 1;
+      Log ("slot " & D (Natural (Slot)) & " ccid ok if=" & D (Natural (CCID.Number)) &
+           " in=0x" & H8 (CCID.Input.Address) & " out=0x" & H8 (CCID.Output.Address) &
+           " pkt=" & D (ccidPacketBytes));
+   end Commit_CCID;
+
+   procedure Configure_CCID
+     (Slot : Device_Index; S : XHCI_Topology.Speed;
+      Configuration : USB_Configurations.Configuration; Result : out Init_Result)
+   is
+      Actual : Natural;
+      OK : Boolean;
+      Code : Completion_Code;
+      Ignore_Slot : Natural;
+      Done : Boolean;
+   begin
+      Control_Request (Slot, TYPE_DEVICE_OUT, REQUEST_SET_CONFIGURATION,
+                       Unsigned_16 (Configuration.Value), 0, 0, 0, Actual, OK);
+      if not OK or else not Build_CCID_Configure (Slot, S, Configuration.CCID) then
+         Result := INIT_CONFIGURE_FAILED; return;
+      end if;
+      Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
+      if not Done or else Code /= CC_SUCCESS then
+         Log ("slot " & D (Natural (Slot)) & " ccid configure-ep fail cc=" & Code_Name (Code), True);
+         Result := INIT_CONFIGURE_FAILED; return;
+      end if;
+      Commit_CCID (Slot, Configuration.CCID);
+      Result := INIT_OK;
+   end Configure_CCID;
+
    procedure Configure_HID
      (Slot : Device_Index; S : XHCI_Topology.Speed;
       Configuration : USB_Configurations.Configuration;
@@ -2575,11 +2883,13 @@ package body XHCI is
       end if;
       Roles := USB_Device_Roles.Select_Roles
         (Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
-         Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True);
+         Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
+         CCID_Free => ccidSlot = 0);
       Log ("slot " & D (Natural (Slot)) & " config ok len=" & D (Total) & " mouse-if=" &
            (if Configuration.Mouse.Present then "1" else "0") & " keyboard-if=" &
            (if Configuration.Keyboard.Present then "1" else "0") & " storage-if=" &
-           (if Configuration.Storage.Present then "1" else "0") & " hub=" &
+           (if Configuration.Storage.Present then "1" else "0") & " ccid-if=" &
+           (if Configuration.CCID.Present then "1" else "0") & " hub=" &
            (if Configuration.Hub.Present then "1" else "0") & " role=" &
            USB_Device_Roles.Role_Name (Roles.Kind));
       case Roles.Kind is
@@ -2587,6 +2897,8 @@ package body XHCI is
             Enumerate_Hub (Slot, Path, Configuration, Result);
          when USB_Device_Roles.Storage_Role =>
             Configure_Storage (Slot, S, Configuration, Result);
+         when USB_Device_Roles.CCID_Role =>
+            Configure_CCID (Slot, S, Configuration, Result);
          when USB_Device_Roles.HID_Role =>
             Configure_HID (Slot, S, Configuration, Roles, Result);
          when USB_Device_Roles.Unsupported =>
@@ -3541,12 +3853,16 @@ package body XHCI is
                --  Hubs are boot-time devices for now.
                engine.Roles := USB_Device_Roles.Select_Roles
                  (engine.Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
-                  Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True);
+                  Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
+                  CCID_Free => ccidSlot = 0);
                Log ("slot " & D (Natural (engine.Slot)) & " config ok len=" & D (engine.Total) &
                     " mouse-if=" & (if engine.Configuration.Mouse.Present then "1" else "0") &
                     " keyboard-if=" & (if engine.Configuration.Keyboard.Present then "1" else "0") &
+                    " ccid-if=" & (if engine.Configuration.CCID.Present then "1" else "0") &
                     " role=" & USB_Device_Roles.Role_Name (engine.Roles.Kind));
-               if engine.Roles.Kind not in USB_Device_Roles.HID_Role | USB_Device_Roles.Storage_Role then
+               if engine.Roles.Kind not in
+                 USB_Device_Roles.HID_Role | USB_Device_Roles.Storage_Role | USB_Device_Roles.CCID_Role
+               then
                   Engine_Done (False, "config fail unsupported on hotplug (hub or no free role)");
                   return;
                end if;
@@ -3566,6 +3882,16 @@ package body XHCI is
                     (engine.Slot, XHCI_Topology.Device_Speed (engine.Path), engine.Configuration.Storage)
                   then
                      Engine_Done (False, "storage fail unsupported speed or packet size");
+                     return;
+                  end if;
+                  Engine_Next (Engine_Configure);
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.CCID_Role then
+                  if not Build_CCID_Configure
+                    (engine.Slot, XHCI_Topology.Device_Speed (engine.Path), engine.Configuration.CCID)
+                  then
+                     Engine_Done (False, "ccid fail unsupported speed or packet size");
                      return;
                   end if;
                   Engine_Next (Engine_Configure);
@@ -3597,6 +3923,11 @@ package body XHCI is
                   --  hotplug), never as the boot medium.
                   units (engine.Slot).Needs_Probe := True;
                   Engine_Done (True, "role=storage");
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.CCID_Role then
+                  Commit_CCID (engine.Slot, engine.Configuration.CCID);
+                  Engine_Done (True, "role=ccid");
                   return;
                end if;
                Engine_Next (if engine.Roles.Mouse then Engine_Protocol_Mouse else Engine_Protocol_Keyboard);
@@ -3810,6 +4141,7 @@ package body XHCI is
    procedure Service (Progressed : out Boolean) is
       Now : constant Unsigned_64 := Now_Ms;
       Storage_Progress : Boolean := False;
+      CCID_Progress : Boolean := False;
       Consumed : Natural;
       Interrupted : constant Boolean := ehbPending;
       Before : constant Unsigned_64 := health.Events;
@@ -3858,6 +4190,7 @@ package body XHCI is
       Run_Port_Recovery;
       Run_Engine;
       Run_Storage (Storage_Progress);
+      Pump_CCID (CCID_Progress);
       for Port in 1 .. maxPorts loop
          if PM.Next_Deadline (ports (Port)) <= Now then
             Port_Step (Port, False);
@@ -3870,7 +4203,8 @@ package body XHCI is
          end if;
          healthDue := PM.Plus (Now, Health_Interval_Ms);
       end if;
-      Progressed := Consumed > 0 or else health.Events /= Before or else Storage_Progress;
+      Progressed := Consumed > 0 or else health.Events /= Before
+        or else Storage_Progress or else CCID_Progress;
    end Service;
 
    function Interrupts_Trusted return Boolean is (interruptsTrusted);
@@ -3891,6 +4225,7 @@ package body XHCI is
       end if;
       Deadline := Unsigned_64'Min (Deadline, portRecoveryDue);
       Deadline := Unsigned_64'Min (Deadline, Storage_Deadline);
+      Deadline := Unsigned_64'Min (Deadline, CCID_Deadline);
       if engine.Step = Engine_Address_Recovery then
          Deadline := Unsigned_64'Min (Deadline, engine.Wait_Until);
       end if;

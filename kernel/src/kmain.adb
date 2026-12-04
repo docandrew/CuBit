@@ -35,6 +35,7 @@ with Modules;
 with PerCpuData;
 with Pic;
 with Process;
+with Process.Domains;
 with Scheduler;
 with Serial;
 with Multiboot; use Multiboot;
@@ -589,6 +590,7 @@ begin
     Boot_Diagnostics.Begin_Step ("Starting secondary CPUs");
 
     TLB_Shootdown.Register_CPU (0);
+    Process.Domains.Refresh_SMT_Topology;
     if acpi.numCPUs > 1 then
         initSMP: declare
             package myLapic is new lapic(To_Address(virtmem.P2V(apicBase)));

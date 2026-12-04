@@ -1,0 +1,2 @@
+(Component name => "domain-slice4-worker" kind => Kind.Application
+  source => (Source.Ada (Ada_Source)))

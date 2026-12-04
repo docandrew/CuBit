@@ -1,0 +1,44 @@
+--  Hosted tests and SPARK level-2 proofs for Domain_Policy (DP-1, DP-2)
+--  and Clipboard_Domain_Policy (CP-1).
+project Domain_Policy_Tests is
+   for Source_Dirs use
+     (".",
+      "../../shared/capabilities",
+      "../../userspace/services/procmgr",
+      "../../userspace/services/desktop",
+      "../../userspace/apps/file-picker");
+   for Source_Files use
+     ("main.adb",
+      "domain_identities.ads",
+      "domain_identities.adb",
+      "domain_control_abi.ads",
+      "domain_control_abi.adb",
+      "launch_attenuation.ads",
+      "launch_attenuation.adb",
+      "session_launch.ads",
+      "session_launch.adb",
+      "domain_policy.ads",
+      "domain_policy.adb",
+      "domain_registry.ads",
+      "domain_registry.adb",
+      "clipboard_gestures.ads",
+      "clipboard_gestures.adb",
+      "clipboard_domain_policy.ads",
+      "clipboard_domain_policy.adb",
+      "desktop_seat_policy.ads",
+      "desktop_seat_policy.adb",
+      "file_picker_policy.ads",
+      "file_picker_policy.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnata", "-gnato", "-O2", "-gnatwa", "-gnatwJ");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use ("--counterexamples=off");
+   end Prove;
+end Domain_Policy_Tests;

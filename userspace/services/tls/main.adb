@@ -154,7 +154,7 @@ procedure Main is
         (Saved,
          (tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words => [W0, W1, 0, 0]));
+          words => [W0, W1, 0, 0], senderDomain => <>));
       Saved := CuBit.Handles.No_Reply;
    end Send_Reply;
 
@@ -169,7 +169,7 @@ procedure Main is
         (Client_Now,
          (tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words => [W0, W1, 0, 0]));
+          words => [W0, W1, 0, 0], senderDomain => <>));
    end Send_Current;
 
    procedure Fail_Request (Code : Failure; Saved : in out CuBit.Handles.Reply) is

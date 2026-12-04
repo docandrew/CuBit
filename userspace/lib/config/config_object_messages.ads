@@ -85,7 +85,7 @@ package Config_Object_Messages with SPARK_Mode is
      (tag => (label => Status'Enum_Rep (Code),
               length => (if Code in Success | Stale then 1 else 0), protocol => 0, ipc => <>, reserved => 0),
       authorityTag => 0,
-      words => [0 => (if Code in Success | Stale then Value else 0), others => 0]);
+      words => [0 => (if Code in Success | Stale then Value else 0), others => 0], senderDomain => <>);
    --  Success carries opened handle/read revision/committed revision; Close
    --  carries zero. Stale is read-only. Every error exposes no payload.
    -- Uncertain is a pending Set/Create whose effect cannot be determined. It

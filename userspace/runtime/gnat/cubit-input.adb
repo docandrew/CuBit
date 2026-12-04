@@ -31,7 +31,7 @@ package body CuBit.Input with SPARK_Mode => On is
          words => (0 => report.sequence,
                    1 => header,
                    2 => report.payload,
-                   3 => report.snapshot));
+                   3 => report.snapshot), senderDomain => <>);
    end Encode;
 
    function Encode_Stamped
@@ -82,7 +82,7 @@ package body CuBit.Input with SPARK_Mode => On is
                protocol => 0, ipc => <>, reserved => 0),
        authorityTag => 0,
        words => (0 => Words.Sequence, 1 => Words.Header,
-                 2 => Words.Payload, 3 => Words.Snapshot)));
+                 2 => Words.Payload, 3 => Words.Snapshot), senderDomain => <>));
 
    function Is_Source_Report
      (msg : CuBit.Messages.Message; publisher : CuBit.Messages.Process_ID) return Boolean

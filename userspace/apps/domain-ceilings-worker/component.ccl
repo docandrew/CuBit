@@ -1,0 +1,2 @@
+(Component name => "domain-ceilings-worker" kind => Kind.Application
+  source => (Source.Ada (Ada_Source)))

@@ -281,7 +281,7 @@ procedure main is
       VT.Reset;
       Ignore := reply (Config_Sender,
         (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0]));
+         authorityTag => 0, words => [others => 0], senderDomain => <>));
    end Reject;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console;
@@ -325,7 +325,7 @@ begin
       then
          Ignore := reply (Config_Sender,
            (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0, words => [others => 0]));
+            authorityTag => 0, words => [others => 0], senderDomain => <>));
          return;
       end if;
    end;
@@ -433,7 +433,7 @@ begin
 
    Ignore := reply (Config_Sender,
      (tag => (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0),
-      authorityTag => 0, words => [others => 0]));
+      authorityTag => 0, words => [others => 0], senderDomain => <>));
    debugPrint ("virtio-input: tablet ready; queue ");
    printDec (Unsigned_64 (Queue_Size));
    debugPrint (" vector ");
@@ -449,7 +449,7 @@ begin
    begin
       Ignore_Tag := capSend (Startup.Ready,
         (tag => (label => OP_READY, length => 0, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0]), CuBit.Messages.Wait_Forever);
+         authorityTag => 0, words => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
 
       loop
          declare

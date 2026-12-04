@@ -14,6 +14,7 @@ with Boot_Timeline_Layout;
 with Capabilities;
 with Capability_ABI;
 with Capability_Transfer;
+with Domain_Identities;
 with Endpoint_ABI;
 with IPC_Labels;
 with Kernel_Object_Calls;
@@ -55,7 +56,8 @@ package body Syscall.Calls is
     is
         me       : constant Process.ThreadID := PerCPUData.getCurrentThread;
         localMsg : constant Process.Message :=
-          (tag => u64ToTag (tagWord), authorityTag => 0, words => [w0, w1, w2, w3]);
+          (tag => u64ToTag (tagWord), authorityTag => 0, words => [w0, w1, w2, w3],
+           senderDomain => Domain_Identities.No_Domain);
         replyMsg : Process.Message;
     begin
         if Boot_Timeline.Recording then
@@ -110,6 +112,8 @@ package body Syscall.Calls is
         Process.threadtab (me).kernelStack.interruptFrame.rdx := replyMsg.words (1);
         Process.threadtab (me).kernelStack.interruptFrame.r8  := replyMsg.words (2);
         Process.threadtab (me).kernelStack.interruptFrame.r9  := replyMsg.words (3);
+        Process.threadtab (me).kernelStack.interruptFrame.r12 :=
+          Domain_Identities.To_Word (replyMsg.senderDomain);
         retval := tagToU64 (replyMsg.tag);
     end callRegisters;
 
@@ -600,7 +604,8 @@ package body Syscall.Calls is
                 if arg0 = EP.Reply_Current_In_Registers then
                     replyMsg :=
                       (tag => u64ToTag (arg2), authorityTag => 0,
-                       words => [arg3, arg4, arg5, arg6]);
+                       words => [arg3, arg4, arg5, arg6],
+                       senderDomain => Domain_Identities.No_Domain);
                     CE.Reply_Current (callerPID, replyMsg, sync => False, retval => retval);
                 else
                     retval := EP.Refused;
@@ -613,7 +618,8 @@ package body Syscall.Calls is
             if arg0 = EP.Reply_Current_In_Registers then
                 replyMsg :=
                   (tag => u64ToTag (arg2), authorityTag => 0,
-                   words => [arg3, arg4, arg5, arg6]);
+                   words => [arg3, arg4, arg5, arg6],
+                   senderDomain => Domain_Identities.No_Domain);
                 CE.Prepare_Reply_Current (callerPID, replyMsg, wakee, wakeeGen, retval);
             end if;
             CE.Receive_On_Endpoint
@@ -635,6 +641,8 @@ package body Syscall.Calls is
                     Process.threadtab (me).kernelStack.interruptFrame.r8  := msg.words (1);
                     Process.threadtab (me).kernelStack.interruptFrame.r9  := msg.words (2);
                     Process.threadtab (me).kernelStack.interruptFrame.r10 := msg.words (3);
+                    Process.threadtab (me).kernelStack.interruptFrame.r12 :=
+                      Domain_Identities.To_Word (msg.senderDomain);
                     retval := identityWord (from);
                 when Process.Recv_Notification =>
                     retval := EP.Notification_Woken;

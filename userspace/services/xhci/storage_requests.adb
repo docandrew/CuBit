@@ -6,12 +6,16 @@ with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Block_Unit_Badges;
 with CuBit.Block_Requests;
+with Domain_Identities;
+with USB_CCID_Protocol;
+with CCID_Service;
 with Optical_Service;
 with USB_Disk_Service;
 with XHCI;
 
 package body Storage_Requests is
    package Units renames CuBit.Block_Unit_Badges;
+   package DI renames Domain_Identities;
 
    procedure Refuse (Sender : Process_ID) is
       Ignored : Unsigned_64;
@@ -20,15 +24,18 @@ package body Storage_Requests is
    end Refuse;
 
    procedure Poll (Progressed : out Boolean) is
-      Optical_Progress, Disk_Progress, Found : Boolean;
+      Optical_Progress, Disk_Progress, CCID_Progress, Found : Boolean;
       Sender : Process_ID;
       Request : Message;
       Owner : Process_ID;
    begin
       Optical_Service.Complete (Optical_Progress);
       USB_Disk_Service.Complete (Disk_Progress);
-      Progressed := Optical_Progress or else Disk_Progress;
-      if Optical_Service.Busy or else USB_Disk_Service.Busy or else XHCI.Storage_Busy then
+      CCID_Service.Complete (CCID_Progress);
+      Progressed := Optical_Progress or else Disk_Progress or else CCID_Progress;
+      if Optical_Service.Busy or else USB_Disk_Service.Busy
+        or else CCID_Service.Busy or else XHCI.Storage_Busy
+      then
          return;
       end if;
       Poll_Service_Request (Sender, Request, Found);
@@ -36,6 +43,12 @@ package body Storage_Requests is
          return;
       end if;
       Progressed := True;
+      if Request.authorityTag = USB_CCID_Protocol.CCID_Badge
+        and then Request.senderDomain = DI.System_Domain
+      then
+         CCID_Service.Serve (Sender, Request);
+         return;
+      end if;
       Owner := Registered_Driver (DRIVER_FS);
       if Owner = No_Process or else Sender /= Owner then
          Refuse (Sender);

@@ -43,6 +43,7 @@ with Dirty_Runs;
 with Queue_Wakes;
 with Watch_Reserve;
 with Fs_Handle_Codes;
+with Domain_Identities;
 
 with CuBit.Handles;
 package Fs_Server is
@@ -100,6 +101,13 @@ package Fs_Server is
    procedure Set_Access_Profile (Sender : Process_ID; Msg : Message);
    procedure Revoke_Access_Profile (Sender : Process_ID; Msg : Message);
    procedure Release_Owner (Sender : Process_ID; Msg : Message);
+   procedure Note_Sender_Domain
+     (Sender : Process_ID;
+      Domain : Domain_Identities.Domain_Identity);
+   procedure Set_Domain_Ceiling (Sender : Process_ID; Msg : Message);
+   procedure Freeze_Domain (Sender : Process_ID; Msg : Message);
+   procedure Unfreeze_Domain (Sender : Process_ID; Msg : Message);
+   procedure Revoke_Domain (Sender : Process_ID; Msg : Message);
    procedure Rename (Sender : Process_ID; Msg : Message);
    procedure Unlink (Sender : Process_ID; Msg : Message);
    procedure Make_Directory (Sender : Process_ID; Msg : Message);

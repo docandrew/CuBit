@@ -527,7 +527,9 @@ is
         hasAVX512_4VNNIW        : Boolean; -- AVX-512 4-reg NN instrs.
         hasAVX512_4FMAPS        : Boolean; -- AVX-512 4-reg mult-acc. SP
         hasFastShortREPMOV      : Boolean;
-        res5_14                 : Natural range 0..1023;
+        res5_9                  : Natural range 0..31;
+        hasMD_CLEAR             : Boolean; -- VERW clears MDS/TAA microarch buffers
+        res11_14                : Natural range 0..15;
         isHybridPart            : Boolean;
         res16_19                : Natural range 0..15;
         hasCET_IBT              : Boolean; -- CET indir branch tracking
@@ -546,7 +548,9 @@ is
         hasAVX512_4VNNIW        at 0 range 2..2;
         hasAVX512_4FMAPS        at 0 range 3..3;
         hasFastShortREPMOV      at 0 range 4..4;
-        res5_14                 at 0 range 5..14;
+        res5_9                  at 0 range 5..9;
+        hasMD_CLEAR             at 0 range 10..10;
+        res11_14                at 0 range 11..14;
         isHybridPart            at 0 range 15..15;
         res16_19                at 0 range 16..19;
         hasCET_IBT              at 0 range 20..20;
@@ -857,6 +861,14 @@ is
 
     leaf7ebx : CPUID_7_EBX;
     leaf7ecx : CPUID_7_ECX;
+    leaf7edx : CPUID_7_EDX;
+
+    --  CTX-001: Extended mitigation & SMT topology bits populated by setupCPUID.
+    hasAMD_IBPB : Boolean := False;
+    smtShift    : Natural range 0 .. 16 := 0;
+
+    function Has_IBPB return Boolean is
+      (leaf7edx.hasSPEC_CTRL or else hasAMD_IBPB);
 
     -- Leaves above 8000_0000h
     extLeaf1ecx : CPUID_EXT_1_ECX;

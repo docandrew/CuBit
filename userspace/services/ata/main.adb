@@ -459,7 +459,7 @@ begin
          (tag      => (label => OP_READY, length => 0,
                        protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words    => [others => 0]), CuBit.Messages.Wait_Forever);
+          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end;
 
    debugPrint ("ATA: registered, entering message loop" & LF);

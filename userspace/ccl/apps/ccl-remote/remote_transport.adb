@@ -263,6 +263,39 @@ package body Remote_Transport is
       end loop;
    end Accept_Connection;
 
+   procedure Read_Some
+     (Data : out String; Count : out Natural;
+      Deadline : Unsigned_64; Success : out Boolean)
+   is
+      Got : Natural := 0;
+      Ready : Boolean;
+   begin
+      Data := [others => Character'Val (0)];
+      Count := 0;
+      Success := False;
+      if not Connected or else Data'Length = 0 then
+         return;
+      end if;
+      loop
+         Channels.Read (Listeners (Connection_Owner).Connection, Data (Data'First)'Address,
+                        Data'Length, Got);
+         if Got > 0 then
+            Count := Got;
+            Success := True;
+            return;
+         end if;
+         if Channels.Final (Listeners (Connection_Owner).Connection) then
+            return;
+         end if;
+         Channels.Await
+           (Listeners (Connection_Owner).Connection, CCL_Native_Bindings.Network,
+            Layout.Want_Readable, Deadline, Ready);
+         if not Ready then
+            return;
+         end if;
+      end loop;
+   end Read_Some;
+
    procedure Read_Exact (Data : out String; Deadline : Unsigned_64; Success : out Boolean) is
       Got, Count : Natural := 0;
       Ready : Boolean;

@@ -142,6 +142,8 @@ pub struct Message {
     // Only the kernel's stamp at the receiver is authenticated.
     pub authority_tag: u64,
     pub words: [u64; 4],
+    // Kernel-stamped 64-bit Trust Domain identity of the sender (CTX-001).
+    pub sender_domain: u64,
 }
 
 impl Message {
@@ -155,16 +157,18 @@ impl Message {
             },
             authority_tag: 0,
             words,
+            sender_domain: 0,
         }
     }
 }
 
 const _: () = {
     assert!(core::mem::size_of::<MessageTag>() == 8);
-    assert!(core::mem::size_of::<Message>() == 48);
+    assert!(core::mem::size_of::<Message>() == 56);
     assert!(core::mem::align_of::<Message>() == 8);
     assert!(core::mem::offset_of!(Message, authority_tag) == 8);
     assert!(core::mem::offset_of!(Message, words) == 16);
+    assert!(core::mem::offset_of!(Message, sender_domain) == 48);
 };
 
 #[derive(Debug, PartialEq, Eq)]

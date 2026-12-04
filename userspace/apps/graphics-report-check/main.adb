@@ -41,7 +41,7 @@ procedure Main is
    begin
       Next_Id := Next_Id + 1;
       Msg := (tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
-              authorityTag => 0, words => [Id, W1, W2, W3]);
+              authorityTag => 0, words => [Id, W1, W2, W3], senderDomain => <>);
       Tag := capCall (Target, Msg, Deadline_After (Answer_Ms));
       return Ending_Of (Tag) = Call_Answered and then Tag.label = Label and then Msg.words (0) = Id;
    end Call;

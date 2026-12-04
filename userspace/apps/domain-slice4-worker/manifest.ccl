@@ -1,0 +1,4 @@
+# Trust Domain Slice 4 worker (CTX-001, headless --test domain-slice4).
+(Executable_Manifest
+  identity => "com.cubit.test.domain-slice4-worker"
+  version => "1.0.0")

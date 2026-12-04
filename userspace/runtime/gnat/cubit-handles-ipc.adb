@@ -197,6 +197,7 @@ package body CuBit.Handles.IPC is
    function Describe (Item : Process_Listing) return Description is (Describing (K.Word (Item)));
    function Describe (Item : Test_Console) return Description is (Describing (K.Word (Item)));
    function Describe (Item : VM_Create) return Description is (Describing (K.Word (Item)));
+   function Describe (Item : Domain) return Description is (Describing (K.Word (Item)));
    function Describe (Item : Interrupt) return Description is (Describing (K.Word (Item)));
    function Describe (Item : Notification) return Description is
      (Describing (K.Word (Item)));
@@ -221,7 +222,8 @@ package body CuBit.Handles.IPC is
                ipc      => (Msg.tag.ipc with delta Accepts_Capability => True),
                reserved => Msg.tag.reserved),
        authorityTag => Msg.authorityTag,
-       words => Msg.words));
+       words => Msg.words,
+       senderDomain => Msg.senderDomain));
 
    function Call_Accepting
      (Target   : Endpoint;

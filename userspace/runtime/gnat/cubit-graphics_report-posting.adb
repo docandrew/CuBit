@@ -17,7 +17,7 @@ package body CuBit.Graphics_Report.Posting is
    is
       Msg : Message :=
         (tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => Values);
+         authorityTag => 0, words => Values, senderDomain => <>);
       Tag : constant MessageTag := capCall (Target, Msg, Deadline_After (Post_Deadline_Ms));
    begin
       return Ending_Of (Tag) = Call_Answered and then Tag.label = Label;

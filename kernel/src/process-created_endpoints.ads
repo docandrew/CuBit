@@ -26,6 +26,7 @@ pragma Ada_2022;
 with System;
 with Capabilities;
 with Capability_Transfer;
+with Trust_Domains;
 with Process.Charges;
 
 package Process.Created_Endpoints is
@@ -147,7 +148,7 @@ package Process.Created_Endpoints is
     procedure Reply_Current_With_Handles
         (callerPID : ProcessID;
          msg       : Message;
-         entries   : Capability_Transfer.Entry_Array;
+         entries   : in out Capability_Transfer.Entry_Array;
          count     : Capability_Transfer.Handle_Count;
          sync      : Boolean;
          refusedAt : out Capability_Transfer.Handle_Count;
@@ -164,7 +165,7 @@ package Process.Created_Endpoints is
         (callerPID : ProcessID;
          handle    : Unsigned_64;
          msg       : Message;
-         entries   : Capability_Transfer.Entry_Array;
+         entries   : in out Capability_Transfer.Entry_Array;
          count     : Capability_Transfer.Handle_Count;
          sync      : Boolean;
          refusedAt : out Capability_Transfer.Handle_Count;
@@ -205,5 +206,24 @@ package Process.Created_Endpoints is
 
     -- Teardown charge-leak diagnostic.
     procedure Report_Orphans (who : Charges.Payer);
+
+    -- Trust Domain hooks (CTX-001, called by Process.Domains):
+    -- Re-homes an unstarted child's own endpoint to its bound Trust Domain.
+    procedure Rehome_Own_Endpoint
+      (pid     : ProcessID;
+       domSlot : Trust_Domains.Domain_Slot;
+       epoch   : Trust_Domains.Domain_Epoch);
+
+    -- Sets Broker_Endpoint or Bridge_Endpoint policy on an existing endpoint.
+    procedure Set_Domain_Policy
+      (Ep_Id       : Unsigned_64;
+       Ep_Gen      : Unsigned_32;
+       Kind        : Trust_Domains.Endpoint_Kind;
+       Bridge_Peer : Trust_Domains.Domain_Slot_Or_None;
+       Updated     : out Boolean);
+
+    -- Advances send generation & wakes all blocked callers with Revoked on
+    -- every live endpoint owned by any domain in affected.
+    procedure Revoke_Domain_Endpoints (affected : Trust_Domains.Subtree_Mask);
 
 end Process.Created_Endpoints;

@@ -38,12 +38,12 @@ procedure Main is
       Flags : Protocol_Flags := 0) return Message is
      ((tag => (label => Label, length => 4, protocol => Flags, ipc => <>,
                reserved => 0),
-       authorityTag => 0, words => [LBA, 1, Count, 7]));
+       authorityTag => 0, words => [LBA, 1, Count, 7], senderDomain => <>));
 
    function Bare (Label : Unsigned_32) return Message is
      ((tag => (label => Label, length => 0, protocol => 0, ipc => <>,
                reserved => 0),
-       authorityTag => 0, words => [others => 0]));
+       authorityTag => 0, words => [others => 0], senderDomain => <>));
 
    Response : Message;
 

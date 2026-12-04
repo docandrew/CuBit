@@ -1,3 +1,4 @@
+with Fs_Server.Access_Control;
 with Fs_Server.Delegations; use Fs_Server.Delegations;
 with Fs_Server.Watches; use Fs_Server.Watches;
 with Fs_Server.Copies; use Fs_Server.Copies;
@@ -71,7 +72,8 @@ package body Fs_Server.Handles is
          files (slot).retired or else
          files (slot).generation /= Codes.Generation_Of (word) or else
          files (slot).ownerPID /= sender or else
-         files (slot).objectKind /= expectedKind
+         files (slot).objectKind /= expectedKind or else
+         Fs_Server.Access_Control.ownerDomainFrozen (sender)
       then
          return -1;
       end if;

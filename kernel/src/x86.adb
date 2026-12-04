@@ -703,6 +703,15 @@ is
             Volatile => True);
     end clearUserGSBase;
 
+    procedure verwScrub is
+        Kernel_Data_Selector : constant Unsigned_16 := 16#10#;
+    begin
+        Asm("verw %0",
+            Inputs   => Unsigned_16'Asm_Input ("m", Kernel_Data_Selector),
+            Clobber  => "cc, memory",
+            Volatile => True);
+    end verwScrub;
+
     --  EDX:EAX all ones: every component enabled in XCR0.
     procedure xsave (saveArea : System.Address) is
     begin

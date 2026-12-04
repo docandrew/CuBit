@@ -51,7 +51,7 @@ procedure Main is
 
    function Probe return Message is
      ((tag => (label => Probe_Label, length => 1, protocol => 0, ipc => <>, reserved => 0),
-       authorityTag => 0, words => [1, 0, 0, 0]));
+       authorityTag => 0, words => [1, 0, 0, 0], senderDomain => <>));
 
    M : aliased Message := NULL_MESSAGE;
    Identity : aliased Unsigned_64 := 0;

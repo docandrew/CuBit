@@ -27,6 +27,7 @@ with Fs_Attachments;
 with Startup;
 with CuBit.Console_Route;
 with CuBit.Monotonic;
+with Domain_Control_ABI;
 
 procedure main is
    use ASCII;
@@ -83,7 +84,7 @@ begin
          (tag      => (label => OP_READY, length => 0,
                        protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words    => [others => 0]), CuBit.Messages.Wait_Forever);
+          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end;
 
    CuBit.Busy_Poll.Calibrate;   --  queue polling windows are timed by the TSC
@@ -108,6 +109,7 @@ begin
                      else Unsigned_64'Min (nextCommit, Fs_Server.Next_Lock_Deadline)),
                     sender, msg, received);
       if received then
+         Fs_Server.Note_Sender_Domain (sender, msg.senderDomain);
       case msg.tag.label is
          when CuBit.Channel_Protocol.OP_OPEN_PRODUCING
             | CuBit.Channel_Protocol.OP_OPEN_CONSUMING =>   --  consuming: the event ring
@@ -171,6 +173,14 @@ begin
             Fs_Server.Make_Directory (sender, msg);
          when OP_RMDIR =>
             Fs_Server.Remove_Directory (sender, msg);
+         when Domain_Control_ABI.Op_Set_Domain_Ceiling =>
+            Fs_Server.Set_Domain_Ceiling (sender, msg);
+         when Domain_Control_ABI.Op_Freeze_Domain =>
+            Fs_Server.Freeze_Domain (sender, msg);
+         when Domain_Control_ABI.Op_Unfreeze_Domain =>
+            Fs_Server.Unfreeze_Domain (sender, msg);
+         when Domain_Control_ABI.Op_Revoke_Domain =>
+            Fs_Server.Revoke_Domain (sender, msg);
          when others =>
             Fs_Server.Refuse (sender);
       end case;

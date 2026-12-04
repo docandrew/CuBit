@@ -113,7 +113,7 @@ package body CuBit.Audio is
                         1 => Unsigned_64 (channels) or
                              Shift_Left (Unsigned_64 (FORMAT_S16LE), 16) or
                              Shift_Left (direction, 32),
-                        others => 0));
+                        others => 0), senderDomain => <>);
 
       declare
          package HIPC renames CuBit.Handles.IPC;
@@ -164,7 +164,7 @@ package body CuBit.Audio is
                             protocol  => 0, ipc => <>,
                             reserved  => 0),
                     authorityTag => 0,
-                    words => (0 => msg.words (0), others => 0));
+                    words => (0 => msg.words (0), others => 0), senderDomain => <>);
             msg.tag := capCall (Service, msg, CuBit.Messages.Wait_Forever);
             return NULL_STREAM;
          end if;
@@ -485,7 +485,7 @@ package body CuBit.Audio is
               authorityTag => 0,
               words => (0 => s.streamId,
                         1 => Unsigned_64 (volToU32 (vol)),
-                        others => 0));
+                        others => 0), senderDomain => <>);
 
       ignore := capCall (Service, msg, CuBit.Messages.Wait_Forever);
    end setVolume;
@@ -510,7 +510,7 @@ package body CuBit.Audio is
                       protocol  => 0, ipc => <>,
                       reserved  => 0),
               authorityTag => 0,
-              words => (0 => s.streamId, others => 0));
+              words => (0 => s.streamId, others => 0), senderDomain => <>);
 
       --  Close our CAP_MEMORY ring handle before closing the stream in mixer.
       returned := CuBit.Handles.Memory_Objects.Close (s.ring);
@@ -563,7 +563,7 @@ package body CuBit.Audio is
       end if;
       Msg := (tag => (label => OP_AUDIO_PLAYBACK, length => 1, protocol => 0, ipc => <>, reserved => 0),
               authorityTag => 0,
-              words => (0 => streamTable (Stream.idx).streamId, others => 0));
+              words => (0 => streamTable (Stream.idx).streamId, others => 0), senderDomain => <>);
       Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
       if Msg.tag.label /= REPLY_OK or else Msg.tag.length /= 4 or else
         Msg.tag.protocol /= 0 or else Msg.tag.reserved /= 0 or else
@@ -582,7 +582,7 @@ package body CuBit.Audio is
         (tag => (label => OP_AUDIO_WAKE, length => 0,
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => (others => 0));
+         words => (others => 0), senderDomain => <>);
       Outcome : CuBit.Handles.IPC.Send_Outcome;
       pragma Unreferenced (Outcome);
    begin

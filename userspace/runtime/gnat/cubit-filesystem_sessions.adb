@@ -255,7 +255,7 @@ package body CuBit.Filesystem_Sessions is
          end if;
          Request :=
            (tag => (label => FQ.OP_FS_WAKE, length => 0, protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0, words => [others => 0]);
+            authorityTag => 0, words => [others => 0], senderDomain => <>);
          Reply := CuBit.Messages.capCall (S.Endpoint, Request, Deadline);
          if Reply.label = CuBit.Messages.REPLY_TIMEOUT then
             Result := (if Answers_Waiting (S) then Answer_Waiting else Deadline_Reached);

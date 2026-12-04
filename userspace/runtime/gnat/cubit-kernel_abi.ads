@@ -13,6 +13,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with Domain_Identities;
 with Endpoint_ABI;
 with Notification_ABI;
 
@@ -75,27 +76,30 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
    Reply_OK    : constant Unsigned_32 := 16#F000#;
    Reply_Error : constant Unsigned_32 := 16#F001#;
 
-   --  A message (kernel Process.Message, 48 bytes).
+   --  A message (kernel Process.Message, 56 bytes).
    type Message_Words is array (0 .. 3) of Unsigned_64;
    type Message is record
-      Label     : Unsigned_32 := 0;
-      Length    : Unsigned_8 := 0;
-      Flags     : Unsigned_8 := 0;
-      Reserved  : Unsigned_16 := 0;
-      Authority : Unsigned_64 := 0;   --  kernel-stamped
-      Words     : Message_Words := [others => 0];
+      Label         : Unsigned_32 := 0;
+      Length        : Unsigned_8 := 0;
+      Flags         : Unsigned_8 := 0;
+      Reserved      : Unsigned_16 := 0;
+      Authority     : Unsigned_64 := 0;   --  kernel-stamped
+      Words         : Message_Words := [others => 0];
+      Sender_Domain : Domain_Identities.Domain_Identity :=
+                        Domain_Identities.No_Domain;  --  kernel-stamped (CTX-001)
    end record;
    for Message use record
-      Label     at 0 range 0 .. 31;
-      Length    at 4 range 0 .. 7;
-      Flags     at 5 range 0 .. 7;
-      Reserved  at 6 range 0 .. 15;
-      Authority at 8 range 0 .. 63;
-      Words     at 16 range 0 .. 255;
+      Label         at 0 range 0 .. 31;
+      Length        at 4 range 0 .. 7;
+      Flags         at 5 range 0 .. 7;
+      Reserved      at 6 range 0 .. 15;
+      Authority     at 8 range 0 .. 63;
+      Words         at 16 range 0 .. 255;
+      Sender_Domain at 48 range 0 .. 63;
    end record;
-   Message_Bytes : constant := 48;
+   Message_Bytes : constant := 56;
    pragma Compile_Time_Error (Message'Size /= Message_Bytes * 8,
-                              "the IPC message ABI is 48 bytes");
+                              "the IPC message ABI is 56 bytes");
 
    --  Shared-memory grants (SYSCALL_CREATE_SHARED_MEMORY_GRANT_*).
    Grant_Read_Only : constant := 0;

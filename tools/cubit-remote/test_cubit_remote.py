@@ -10,8 +10,10 @@ import io
 import os
 import re
 import socket
+import ssl
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -777,6 +779,126 @@ class Screenshots(Commands):
     def test_grant_names(self):
         self.assertEqual(cr.grant_names(0b10001), "diagnose, capture")
         self.assertEqual(cr.capture_request(2, (1, 2, 3, 4)), bytes([2, 0, 1, 0, 2, 0, 3, 0, 4]))
+
+
+class TLSStandIn(StandIn):
+    """Stand-in endpoint wrapped in strict TLS 1.3 mutual TLS."""
+
+    def __init__(self, ca_pem, server_pem, server_key_pem, grants=0b11111):
+        self.tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        self.tls_ctx.verify_mode = ssl.CERT_REQUIRED
+        self.tls_ctx.load_verify_locations(cafile=ca_pem)
+        self.tls_ctx.load_cert_chain(certfile=server_pem, keyfile=server_key_pem)
+        self.peer_cns = []
+        super().__init__(bytes(cr.TOKEN_BYTES), grants=grants)
+
+    def run(self):
+        while True:
+            try:
+                raw, _ = self.server.accept()
+            except OSError:
+                return
+            try:
+                conn = self.tls_ctx.wrap_socket(raw, server_side=True)
+            except (ssl.SSLError, OSError):
+                raw.close()
+                continue
+            with conn:
+                cert = conn.getpeercert()
+                for rdn in cert.get("subject", ()):
+                    for k, v in rdn:
+                        if k == "commonName":
+                            self.peer_cns.append(v)
+                header = cr._read_exact(conn, 28)
+                body = cr._read_exact(conn, struct.unpack(">I", header[8:12])[0])
+                status, payload = self.answer(header[5], header[6], header[12:28], body)
+                conn.sendall(b"CBRM" + bytes([1, status, 0, 0]) + struct.pack(">I", len(payload)) + payload)
+
+
+class MutualTLS(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.certs = os.path.join(self.tmp.name, "certs")
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen-dev-mtls.sh")
+        subprocess.check_call([script, self.certs, "claude-dev.agent.cubit.local", "cubit.local"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.old_xdg = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp.name, "cfg")
+        self.device = TLSStandIn(
+            os.path.join(self.certs, "remote-ca.pem"),
+            os.path.join(self.certs, "remote-server.pem"),
+            os.path.join(self.certs, "remote-server.key.pem"),
+        )
+
+    def tearDown(self):
+        self.device.server.close()
+        if self.old_xdg is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self.old_xdg
+        self.tmp.cleanup()
+
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        err = io.StringIO()
+        old_err = sys.stderr
+        sys.stderr = err
+        try:
+            with redirect_stdout(out):
+                code = cr.main(list(argv))
+        finally:
+            sys.stderr = old_err
+        return code, out.getvalue(), err.getvalue()
+
+    def test_generated_device_credentials_format(self):
+        with open(os.path.join(self.certs, "remote-server.key"), "rb") as f:
+            self.assertEqual(len(f.read()), 32)
+        for name in ("remote-ca.der", "remote-server.der"):
+            with open(os.path.join(self.certs, name), "rb") as f:
+                raw = f.read()
+                self.assertGreater(len(raw), 100)
+                self.assertEqual(raw[0], 0x30)
+
+    def test_mtls_pair_hello_and_rogue_rejection(self):
+        ca = os.path.join(self.certs, "remote-ca.pem")
+        cert = os.path.join(self.certs, "agent-client.pem")
+        key = os.path.join(self.certs, "agent-client.key.pem")
+        rogue_cert = os.path.join(self.certs, "rogue-client.pem")
+        rogue_key = os.path.join(self.certs, "rogue-client.key.pem")
+        target = "127.0.0.1:%d" % self.device.port
+
+        # Pair using mTLS (no pairing code required)
+        code, out, err = self.run_cli(
+            "--tls-ca", ca, "--tls-cert", cert, "--tls-key", key,
+            "--tls-server-name", "cubit.local",
+            "pair", target, "--name", "dev-mtls",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("via TLS 1.3 mTLS", out)
+        self.assertEqual(self.device.peer_cns[-1], "claude-dev.agent.cubit.local")
+
+        # Subsequent hello uses stored mTLS credentials automatically
+        code, out, err = self.run_cli("hello")
+        self.assertEqual(code, 0, err)
+        self.assertIn("stand-in", out)
+
+        code, out, _ = self.run_cli("hosts")
+        self.assertEqual(code, 0)
+        self.assertIn("[mTLS]", out)
+
+        # Ad-hoc --target mTLS works without hosts.json
+        code, out, err = self.run_cli(
+            "--target", target, "--tls-ca", ca, "--tls-cert", cert, "--tls-key", key, "hello"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("stand-in", out)
+
+        # Untrusted rogue client cert is rejected at TLS 1.3 handshake
+        code, _, err = self.run_cli(
+            "--target", target, "--tls-ca", ca, "--tls-cert", rogue_cert, "--tls-key", rogue_key, "hello"
+        )
+        self.assertNotEqual(code, 0)
 
 
 if __name__ == "__main__":

@@ -63,7 +63,9 @@ package Capability_Derivation with SPARK_Mode is
                  CAP_NOTIFICATION_OBJECT |
                  -- Memory objects (IPC revision 2, S3a): copied and moved
                  -- within the rules below (CD-X).
-                 CAP_MEMORY);
+                 CAP_MEMORY |
+                 -- Trust Domain root authority (CTX-001): devmgr -> procmgr.
+                 CAP_DOMAIN);
 
     -- Kinds whose object is a range (first, count or bytes): device memory
     -- (base, bytes), I/O ports (first port, count), interrupt vectors

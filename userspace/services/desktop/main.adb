@@ -128,6 +128,7 @@ with Desktop_Icons;
 with Desktop_Icon_Pixels;
 with CuBit.Fonts;
 with CuBit.UI_Metrics;
+with Desktop_Agent_Consent;
 with Text_Fit;
 with CuBit.UI.Window_Chrome;
 with Desktop_Wallpaper;
@@ -179,6 +180,8 @@ with Desktop_Shutdown;
 with Desktop_Clipboard;
 with Desktop_Capture;
 with Desktop_Capture_Policy;
+with Desktop_Trust_Domains;
+with Domain_Identities;
 with Clipboard_Store;
 with Clipboard_Menu;
 with Key_Repeat;
@@ -766,9 +769,10 @@ procedure main is
    package Window_Chrome renames CuBit.UI.Window_Chrome;
 
    type Surface is record
-      used      : Boolean := False;
-      owner     : Process_ID := No_Process;
-      id        : Unsigned_64 := 0;
+      used        : Boolean := False;
+      owner       : Process_ID := No_Process;
+      ownerDomain : Domain_Identities.Domain_Identity := Domain_Identities.System_Domain;
+      id          : Unsigned_64 := 0;
       x         : Natural := 0;
       y         : Natural := 0;
       w         : Natural := 0;
@@ -2552,6 +2556,9 @@ procedure main is
       return CuBit.Published_Clock.Milliseconds;
    end nowMs;
 
+   function nowMonotonic return Desktop_Trust_Domains.Monotonic_Ms is
+     (Desktop_Trust_Domains.Monotonic_Ms (nowMs));
+
    function alignUpPage (addr : Unsigned_64) return Unsigned_64 is
    begin
       return (addr + 4095) and not Unsigned_64'(4095);
@@ -2888,7 +2895,8 @@ procedure main is
       for I in store.Surfaces'Range loop
          W (TG.Window_Slot (I)) :=
            (Present   => store.Surfaces (I).used and then
-                         (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0,
+                         (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0 and then
+                         Desktop_Trust_Domains.Surface_Visible (store.Surfaces (I).ownerDomain),
             Key       => store.Surfaces (I).appKey,
             Order     => store.Surfaces (I).taskOrder,
             Minimized => store.Surfaces (I).minimized,
@@ -2963,13 +2971,30 @@ procedure main is
           y => taskbarY + DBS.Status_Top, w => width, h => DBS.Status_Height));
    end statusRect;
 
+   function seatChipRect return Rect;
+   function agentPillRect return Rect;
+
    --  Task buttons share the bar between Apps (and its separator) and the
-   --  status button.
+   --  leftmost right-side Deskbar chip (Agent pill, Seat chip, or status button).
    function taskAreaLeft return Natural is
      (primaryBounds.x + DBS.Bar_Inset + DBS.Apps_Width + 2 * DBS.Separator_Margin + 1);
    function taskAreaRight return Natural is
-     (if statusRect.x > taskAreaLeft + DBS.Button_Gap then statusRect.x - DBS.Button_Gap
-      else taskAreaLeft);
+      rightEdge : Natural := statusRect.x;
+      sR : constant Rect := seatChipRect;
+      aR : constant Rect := agentPillRect;
+   begin
+      if not isEmpty (sR) and then sR.x < rightEdge then
+         rightEdge := sR.x;
+      end if;
+      if not isEmpty (aR) and then aR.x < rightEdge then
+         rightEdge := aR.x;
+      end if;
+      if rightEdge > taskAreaLeft + DBS.Button_Gap then
+         return rightEdge - DBS.Button_Gap;
+      else
+         return taskAreaLeft;
+      end if;
+   end taskAreaRight;
 
    --  What a task button says (UI-061): the app's name, never a window's
    --  title, so no window can name its button after another app. The
@@ -3613,6 +3638,7 @@ procedure main is
          if store.Surfaces (i).used and then
             not store.Surfaces (i).minimized and then
             (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0 and then
+            Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain) and then
             x >= store.Surfaces (i).x and then y >= store.Surfaces (i).y and then
             x < store.Surfaces (i).x + store.Surfaces (i).w and then
             y < store.Surfaces (i).y + store.Surfaces (i).h
@@ -5130,9 +5156,10 @@ procedure main is
    end drawIcon;
 
    --  The toolkit's one measure (CuBit.Fonts.Width): kerned, unrounded
-   --  advances, the pen positions drawUIText places glyphs at.
+   --  advances, the pen positions drawUIText places glyphs at. Converts
+   --  UTF-8 into the face's Windows-1252 encoding first (Client_Text_Encoding).
    function uiTextWidth (s : String; face : CuBit.Fonts.Face := CuBit.Fonts.Sans) return Natural is
-     (CuBit.Fonts.Width (face, s));
+     (CuBit.Fonts.Width (face, Client_Text_Encoding.Face_Text (s)));
 
    --  CPU text (bootstrap and fallback): blend ch's ink with its pen at Pen
    --  (quarter-pixel phase), coverage through the ink's Glyph_Gamma row like
@@ -5398,10 +5425,11 @@ procedure main is
       begin
          if Glyph_Pen.Pixel_Of (Pen) < fbWidth then drawUIGlyph (Pen, y, Ch, fg, face); end if;
       end CPU_Glyph;
+      Text : constant String := Client_Text_Encoding.Face_Text (s);
       procedure Each_CPU is new CuBit.Fonts.Lay_Out (CPU_Glyph);
       procedure Each_Batched is new CuBit.Fonts.Lay_Out (Add);
    begin
-      if x >= fbWidth or else y >= fbHeight or else s'Length = 0 then return; end if;
+      if x >= fbWidth or else y >= fbHeight or else Text'Length = 0 then return; end if;
       --  A run whose line band misses the pass's damage draws nothing (the
       --  background and every glyph cell lie in [y, y + Line_Height), from
       --  CuBit.Fonts.Origin left of x rightwards): skip its layout. Every
@@ -5416,13 +5444,13 @@ procedure main is
       --  One background for the run; glyphs overlap their neighbours' cells
       --  (kerning, ink past the advance), so none paints its own.
       if not transparent then
-         fillRect (x, y, uiTextWidth (s, face), CuBit.Fonts.Line_Height, bg);
+         fillRect (x, y, CuBit.Fonts.Width (face, Text), CuBit.Fonts.Line_Height, bg);
       end if;
       -- Bootstrap must not create a Mesa owner before renderer selection.
       if Bootstrap_CPU or else not Desktop_Compositor.Selected or else textSceneRetry or else
         (not nativeOutputPass and then backBufferAddr = System.Null_Address) or else fbBpp /= 32
       then
-         Each_CPU (face, s, x);
+         Each_CPU (face, Text, x);
          return;
       end if;
       Area := (if clipEnabled then clampRect (clipRect) else (0, 0, fbWidth, fbHeight));
@@ -5437,7 +5465,7 @@ procedure main is
          Damage := (DG.Pixel_Edge (Area.x), DG.Pixel_Edge (Area.y),
                     DG.Pixel_Edge (Area.x + Area.w), DG.Pixel_Edge (Area.y + Area.h));
       end if;
-      Each_Batched (face, s, x);
+      Each_Batched (face, Text, x);
       Flush;
    end drawUITextUntimed;
 
@@ -6164,6 +6192,38 @@ procedure main is
    package Settings_Controls is new CuBit.UI.Control_Renderer
      (settingsFill, settingsStroke, settingsText);
 
+   function desktopUICanvas return CuBit.UI.Canvas is
+     ((addr => (if nativeOutputPass then System.Null_Address else backBufferAddr),
+       width => fbWidth, height => fbHeight, pitch => fbPitch,
+       clipEnabled => clipEnabled,
+       clip => (if clipEnabled then (clipRect.x, clipRect.y, clipRect.w, clipRect.h)
+                else (0, 0, fbWidth, fbHeight)),
+       others => <>));
+
+   --  Desktop draws keycap shortcut hints with its own fill and text (its
+   --  output may be a GPU scene), through the toolkit's one keycap renderer.
+   procedure hintFill (S : Boolean; R : CuBit.UI.Rect; Ink : CuBit.UI.Color) is
+      pragma Unreferenced (S);
+   begin
+      fillRect (R.x, R.y, R.w, R.h, Unsigned_32 (Ink));
+   end hintFill;
+   function hintLabelWidth (Text : String) return Natural is (uiTextWidth (Text, CuBit.Fonts.Sans_Semibold));
+   function hintLabelHeight return Natural is (CuBit.Fonts.Line_Height);
+   procedure hintLabelText (S : Boolean; X, Y : Natural; Text : String; Ink : CuBit.UI.Color) is
+      pragma Unreferenced (S);
+   begin
+      drawUIText (X, Y, Text, Unsigned_32 (Ink), 0, transparent => True, face => CuBit.Fonts.Sans_Semibold);
+   end hintLabelText;
+   function hintCaptionWidth (Text : String) return Natural is (uiTextWidth (Text));
+   procedure hintCaptionText (S : Boolean; X, Y : Natural; Text : String; Ink : CuBit.UI.Color) is
+      pragma Unreferenced (S);
+   begin
+      drawUIText (X, Y, Text, Unsigned_32 (Ink), 0, transparent => True);
+   end hintCaptionText;
+   package Hints is new CuBit.UI.Keycap_Renderer
+     (Boolean, hintFill, hintLabelWidth, hintLabelHeight, hintLabelText, hintCaptionWidth, hintLabelHeight,
+      hintCaptionText);
+
    procedure settingsWallpaper
      (C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect; Style : CuBit.Appearance.Preferences)
    is
@@ -6258,6 +6318,80 @@ procedure main is
       end case;
    end drawChromeButton;
 
+   --  Option A trusted domain chrome helpers (CTX-001, Slice 4):
+   --  Draws a crisp tiny shield icon and a flat-or-themed domain pill inside
+   --  the compositor-owned title bar or Deskbar (impossible for apps to spoof).
+   procedure drawDomainShield (x, y : Natural; color : Unsigned_32) is
+   begin
+      fillRect (x + 2, y, 5, 1, color);
+      fillRect (x, y + 1, 9, 4, color);
+      fillRect (x + 1, y + 5, 7, 2, color);
+      fillRect (x + 2, y + 7, 5, 2, color);
+      fillRect (x + 3, y + 9, 3, 1, color);
+      fillRect (x + 4, y + 10, 1, 1, color);
+      --  Subtle center highlight line inside shield
+      fillRect (x + 4, y + 2, 1, 6, C_WHITE);
+   end drawDomainShield;
+
+   --  Tiny 9x10 person silhouette ("you" / Local Owner seat indicator).
+   procedure drawUserGlyph (x, y : Natural; color : Unsigned_32) is
+   begin
+      fillRect (x + 3, y, 3, 1, color);
+      fillRect (x + 2, y + 1, 5, 2, color);
+      fillRect (x + 3, y + 3, 3, 1, color);
+      fillRect (x + 2, y + 5, 5, 1, color);
+      fillRect (x + 1, y + 6, 7, 2, color);
+      fillRect (x,     y + 8, 9, 2, color);
+   end drawUserGlyph;
+
+   --  Tiny 10x10 IEC power symbol for the shutdown modal title bar.
+   procedure drawPowerGlyph (x, y : Natural; color : Unsigned_32) is
+   begin
+      fillRect (x + 4, y,     2, 5, color);
+      fillRect (x + 1, y + 2, 2, 1, color);
+      fillRect (x + 7, y + 2, 2, 1, color);
+      fillRect (x,     y + 3, 2, 4, color);
+      fillRect (x + 8, y + 3, 2, 4, color);
+      fillRect (x + 1, y + 7, 2, 1, color);
+      fillRect (x + 7, y + 7, 2, 1, color);
+      fillRect (x + 2, y + 8, 6, 1, color);
+      fillRect (x + 3, y + 9, 4, 1, color);
+   end drawPowerGlyph;
+
+   function blendColor (a, b : Unsigned_32; weightA : Natural) return Unsigned_32 is
+      wa : constant Natural := Natural'Min (weightA, 100);
+      wb : constant Natural := 100 - wa;
+      ar : constant Natural := Natural (Shift_Right (a, 16) and 16#FF#);
+      ag : constant Natural := Natural (Shift_Right (a, 8) and 16#FF#);
+      ab : constant Natural := Natural (a and 16#FF#);
+      br : constant Natural := Natural (Shift_Right (b, 16) and 16#FF#);
+      bg : constant Natural := Natural (Shift_Right (b, 8) and 16#FF#);
+      bb : constant Natural := Natural (b and 16#FF#);
+      rr : constant Unsigned_32 := Unsigned_32 ((ar * wa + br * wb) / 100);
+      rg : constant Unsigned_32 := Unsigned_32 ((ag * wa + bg * wb) / 100);
+      rb : constant Unsigned_32 := Unsigned_32 ((ab * wa + bb * wb) / 100);
+   begin
+      return 16#FF00_0000# or Shift_Left (rr, 16) or Shift_Left (rg, 8) or rb;
+   end blendColor;
+
+   --  Tactile pill box (1px colored frame + subtle top inner bevel highlight)
+   --  for title-bar and Deskbar Trust Domain pills (CTX-001).
+   procedure drawDomainPillBox
+     (x, y, w, h : Natural; fill, edge : Unsigned_32)
+   is
+      hi : constant Unsigned_32 := blendColor (C_WHITE, fill, 45);
+   begin
+      if w < 3 or else h < 3 then
+         return;
+      end if;
+      fillRect (x, y, w, h, fill);
+      fillRect (x, y, w, 1, edge);
+      fillRect (x, y + h - 1, w, 1, edge);
+      fillRect (x, y, 1, h, edge);
+      fillRect (x + w - 1, y, 1, h, edge);
+      fillRect (x + 1, y + 1, w - 2, 1, hi);
+   end drawDomainPillBox;
+
    procedure drawWindow (s : Surface) is
       minW   : constant Natural := 80;
       minH   : constant Natural := 60;
@@ -6266,8 +6400,22 @@ procedure main is
       chrome  : Window_Chrome.Palette renames chromePalette;
       bar     : constant Unsigned_32 :=
         (if active then CuBit.UI.Current_Theme.titleBar else chrome.Inactive_Bar);
+      nonSysDomain : constant Boolean :=
+        Desktop_Trust_Domains.Is_Non_System (s.ownerDomain);
+      domColor : constant Unsigned_32 :=
+        Desktop_Trust_Domains.Accent_Color (s.ownerDomain);
+      domShielded : constant Boolean :=
+        nonSysDomain and then Desktop_Trust_Domains.Is_Shielded (s.ownerDomain);
       stripe  : constant Unsigned_32 :=
-        (if active then s.stripe.Stripe else s.stripe.Muted_Stripe);
+        (if nonSysDomain then
+            (if active then domColor else blendColor (domColor, chrome.Inactive_Bar, 55))
+         elsif active then s.stripe.Stripe
+         else s.stripe.Muted_Stripe);
+      borderColor : constant Unsigned_32 :=
+        (if domShielded then
+            (if active then domColor else blendColor (domColor, chrome.Inactive_Border, 55))
+         elsif active then chrome.Active_Border
+         else chrome.Inactive_Border);
       titleText : constant Unsigned_32 :=
         (if active then chrome.Active_Title else chrome.Inactive_Title);
       idle    : constant Window_Chrome.Button_Colors :=
@@ -6312,9 +6460,7 @@ procedure main is
       end if;
 
       drawDappledShadow (x, y, w, h);
-      strokeRect (x, y, w, h,
-                  (if active then chrome.Active_Border else chrome.Inactive_Border),
-                  (if active then chrome.Active_Border else chrome.Inactive_Border));
+      strokeRect (x, y, w, h, borderColor, borderColor);
       fillRect (x + Window_Chrome.Border_Width, y + Window_Chrome.Border_Width,
                 inner, Window_Chrome.Stripe_Height, stripe);
       fillRect (x + Window_Chrome.Border_Width, y + Window_Chrome.Bar_Top,
@@ -6333,12 +6479,50 @@ procedure main is
          minBtn : constant Rect := minimizeButtonRect (frame);
          titleFace : constant CuBit.Fonts.Face :=
            (if active then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans);
-         titleRoom : constant Natural :=
-           (if minBtn.x > titleX + 8 then minBtn.x - titleX - 8 else 0);
+         pillLabel : constant String := Desktop_Trust_Domains.Pill_Text (s.ownerDomain);
+         pillReserved : Natural := 0;
       begin
-         --  The active window's title in the emphasis face, fitted before the window buttons.
-         drawUIText (titleX, textY, fitText (surfaceTitle (s), titleRoom, titleFace),
-                     titleText, bar, True, titleFace);
+         if nonSysDomain and then pillLabel'Length > 0 then
+            declare
+               shieldW  : constant Natural := (if domShielded then 13 else 0);
+               textW    : constant Natural := uiTextWidth (pillLabel, CuBit.Fonts.Sans_Semibold);
+               contentW : constant Natural := shieldW + textW;
+               pillW    : constant Natural := contentW + 16;
+               pillH    : constant Natural := 21;
+               pillY    : constant Natural :=
+                 y + Window_Chrome.Bar_Top + (Window_Chrome.Bar_Height - pillH) / 2;
+               pillBg   : constant Unsigned_32 := blendColor (domColor, bar, 16);
+               pillFg   : constant Unsigned_32 := blendColor (domColor, titleText, 40);
+            begin
+               if minBtn.x > titleX + pillW + 24 then
+                  declare
+                     pillX : constant Natural := minBtn.x - pillW - 8;
+                     tx    : Natural := pillX + (pillW - contentW) / 2;
+                     ty    : constant Natural :=
+                       pillY + (if pillH > CuBit.Fonts.Line_Height
+                                then (pillH - CuBit.Fonts.Line_Height) / 2 else 0);
+                  begin
+                     drawDomainPillBox (pillX, pillY, pillW, pillH, pillBg, stripe);
+                     if domShielded then
+                        drawDomainShield (tx, pillY + (pillH - 11) / 2, stripe);
+                        tx := tx + 13;
+                     end if;
+                     drawUIText (tx, ty, pillLabel, pillFg, pillBg, True,
+                                 CuBit.Fonts.Sans_Semibold);
+                     pillReserved := pillW + 12;
+                  end;
+               end if;
+            end;
+         end if;
+         declare
+            titleRoom : constant Natural :=
+              (if minBtn.x > titleX + 8 + pillReserved
+               then minBtn.x - titleX - 8 - pillReserved else 0);
+         begin
+            --  The active window's title in the emphasis face, fitted before the pill & buttons.
+            drawUIText (titleX, textY, fitText (surfaceTitle (s), titleRoom, titleFace),
+                        titleText, bar, True, titleFace);
+         end;
       end;
 
       --  Window controls are compositor-owned because they mutate focus,
@@ -6508,8 +6692,17 @@ procedure main is
          begin
             if not isEmpty (r) then
                drawBox (r, fill, edge);
-               fillRect (r.x, r.y, r.w, DBS.Stripe_Height,
-                         (if Group.Minimized then S.stripe.Muted_Stripe else S.stripe.Stripe));
+               declare
+                  taskStripe : constant Unsigned_32 :=
+                    (if Desktop_Trust_Domains.Is_Non_System (S.ownerDomain) then
+                        (if Group.Minimized
+                         then blendColor (Desktop_Trust_Domains.Accent_Color (S.ownerDomain), fill, 55)
+                         else Desktop_Trust_Domains.Accent_Color (S.ownerDomain))
+                     elsif Group.Minimized then S.stripe.Muted_Stripe
+                     else S.stripe.Stripe);
+               begin
+                  fillRect (r.x, r.y, r.w, DBS.Stripe_Height, taskStripe);
+               end;
                drawIconIn (S.appIcon, r, DBS.Icon_Left, fill);
                if Group.Active then
                   drawBoldText (textX, taskbarTextY (r), label, ink, fill);
@@ -6566,77 +6759,787 @@ procedure main is
          when CCL.Interfaces.Desktop_Launch.Reference => Desktop_Icons.Category_Reference);
 
    ---------------------------------------------------------------------------
-   --  The shutdown confirmation (Desktop_Shutdown): a small system dialog,
-   --  centred on the primary output, keyboard first (Enter = Shut Down,
-   --  Escape = Cancel); the default button in the accent. After power.svc
-   --  accepts, it says "Shutting down..." until Desktop is stopped.
+   --  The shutdown confirmation (Desktop_Shutdown): a compositor-owned 3D
+   --  beveled toolkit modal matching the Unlock CuBit dialog, dynamically
+   --  sized to fit its caption and buttons, with arrow-key/Tab navigation,
+   --  raised shortcut keycaps, and Enter = confirm / Escape = cancel.
    ---------------------------------------------------------------------------
-   DIALOG_W : constant Natural := 30 * CuBit.UI_Metrics.Base_Em;
-   DIALOG_H : constant Natural := 8 * CuBit.UI_Metrics.Base_Em;
-   DIALOG_BUTTON_W : constant Natural := 7 * CuBit.UI_Metrics.Base_Em;
-   DIALOG_BUTTON_H : constant Natural := 2 * CuBit.UI_Metrics.Base_Em;
-   DIALOG_PAD : constant Natural := CuBit.UI_Metrics.Space_M;
+   SHUTDOWN_PAD_X   : constant Natural := 20;
+   SHUTDOWN_TITLE_H : constant Natural := Natural'Max (30, CuBit.Fonts.Line_Height + 12);
+   SHUTDOWN_BODY_Y  : constant Natural := SHUTDOWN_TITLE_H + 16;
+   SHUTDOWN_BTN_H   : constant Natural := Natural'Max (34, CuBit.Fonts.Line_Height + 14);
+   SHUTDOWN_BTN_GAP : constant Natural := 10;
+
+   --  Keyboard focus (0=Cancel, 1=Shut Down / OK) & pointer hover/press.
+   shutdownFocused  : Natural range 0 .. 1 := 1;
+   shutdownHover    : Natural range 0 .. 2 := 0; --  0=none, 1=Cancel, 2=Confirm/OK
+   shutdownPressing : Natural range 0 .. 2 := 0;
+
+   function shutdownTitleText return String is
+   begin
+      case Desktop_Shutdown.Current is
+         when Desktop_Shutdown.Shutting_Down =>
+            return "Shut Down";
+         when Desktop_Shutdown.Refused =>
+            return "Shut Down Refused";
+         when others =>
+            return Desktop_Shutdown.Title_Text;
+      end case;
+   end shutdownTitleText;
+
+   function shutdownBodyText return String is
+   begin
+      case Desktop_Shutdown.Current is
+         when Desktop_Shutdown.Shutting_Down =>
+            return Desktop_Shutdown.Progress_Text;
+         when Desktop_Shutdown.Refused =>
+            return Desktop_Shutdown.Note;
+         when others =>
+            return Desktop_Shutdown.Body_Text;
+      end case;
+   end shutdownBodyText;
+
+   function shutdownButtonWidth (default : Boolean) return Natural is
+      Label : constant String :=
+        (if not default then Desktop_Shutdown.Cancel_Text
+         elsif Desktop_Shutdown.Current = Desktop_Shutdown.Refused then "OK"
+         else Desktop_Shutdown.Confirm_Text);
+      Key_W : constant Natural :=
+        Hints.Key_Width (if default then UIK.Enter else UIK.Escape);
+      Min_W : constant Natural := (if default then 128 else 108);
+   begin
+      return Natural'Max
+        (Min_W, uiTextWidth (Label, CuBit.Fonts.Sans_Semibold) + 8 + Key_W + 28);
+   end shutdownButtonWidth;
 
    function shutdownDialogRect return Rect is
-      B : constant Rect := primaryBounds;
+      B         : constant Rect := primaryBounds;
+      Line_H    : constant Natural := CuBit.Fonts.Line_Height;
+      Title_W   : constant Natural :=
+        34 + uiTextWidth (shutdownTitleText, CuBit.Fonts.Sans_Semibold) + SHUTDOWN_PAD_X;
+      Body_Face : constant CuBit.Fonts.Face :=
+        (if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down
+         then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans);
+      Body_Pad  : constant Natural :=
+        (if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then 24 else 0);
+      Body_W    : constant Natural :=
+        2 * SHUTDOWN_PAD_X + Body_Pad + uiTextWidth (shutdownBodyText, Body_Face);
+      Btns_W    : constant Natural :=
+        (case Desktop_Shutdown.Current is
+            when Desktop_Shutdown.Confirming =>
+               2 * SHUTDOWN_PAD_X + shutdownButtonWidth (False) + SHUTDOWN_BTN_GAP +
+               shutdownButtonWidth (True),
+            when Desktop_Shutdown.Refused =>
+               2 * SHUTDOWN_PAD_X + shutdownButtonWidth (True),
+            when others =>
+               0);
+      Need_W    : constant Natural :=
+        Natural'Max (360, Natural'Max (Natural'Max (Title_W, Body_W), Btns_W));
+      Need_H    : constant Natural :=
+        (if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down
+         then SHUTDOWN_BODY_Y + (Line_H + 14) + 18
+         else SHUTDOWN_BODY_Y + Line_H + 30 + SHUTDOWN_BTN_H + 18);
+      W, H      : Natural;
    begin
-      if Desktop_Shutdown.Current = Desktop_Shutdown.Closed or else B.w < DIALOG_W or else B.h < DIALOG_H then
+      if Desktop_Shutdown.Current = Desktop_Shutdown.Closed
+        or else B.w <= 64
+        or else B.h <= 64
+      then
          return (others => 0);
       end if;
-      return clampRect ((x => B.x + (B.w - DIALOG_W) / 2, y => B.y + (B.h - DIALOG_H) / 3,
-                         w => DIALOG_W, h => DIALOG_H));
+      W := Natural'Min (B.w - 32, Need_W);
+      H := Natural'Min (B.h - 32, Need_H);
+      return clampRect
+        ((x => B.x + (B.w - W) / 2,
+          y => B.y + (B.h - H) / 3,
+          w => W,
+          h => H));
    end shutdownDialogRect;
 
-   --  The default (Shut Down) button, or Cancel to its left.
+   --  The default (Shut Down / OK) button, or Cancel to its left.
    function shutdownButtonRect (default : Boolean) return Rect is
-      D : constant Rect := shutdownDialogRect;
+      D  : constant Rect := shutdownDialogRect;
+      BW : constant Natural := shutdownButtonWidth (default);
+      DW : constant Natural := shutdownButtonWidth (True);
+      BX : Natural;
    begin
-      if isEmpty (D) or else Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then
+      if isEmpty (D)
+        or else Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down
+        or else (not default and then Desktop_Shutdown.Current = Desktop_Shutdown.Refused)
+      then
+         return (others => 0);
+      end if;
+      if default then
+         if D.w <= SHUTDOWN_PAD_X + BW then
+            return (others => 0);
+         end if;
+         BX := D.x + D.w - SHUTDOWN_PAD_X - BW;
+      else
+         if D.w <= SHUTDOWN_PAD_X + DW + SHUTDOWN_BTN_GAP + BW then
+            return (others => 0);
+         end if;
+         BX := D.x + D.w - SHUTDOWN_PAD_X - DW - SHUTDOWN_BTN_GAP - BW;
+      end if;
+      if D.h <= 18 + SHUTDOWN_BTN_H then
          return (others => 0);
       end if;
       return clampRect
-        ((x => D.x + D.w - DIALOG_PAD - DIALOG_BUTTON_W - (if default then 0 else DIALOG_BUTTON_W + DIALOG_PAD),
-          y => D.y + D.h - DIALOG_PAD - DIALOG_BUTTON_H, w => DIALOG_BUTTON_W, h => DIALOG_BUTTON_H));
+        ((x => BX,
+          y => D.y + D.h - 18 - SHUTDOWN_BTN_H,
+          w => BW,
+          h => SHUTDOWN_BTN_H));
    end shutdownButtonRect;
 
    procedure drawShutdownDialog is
-      D : constant Rect := shutdownDialogRect;
-      Line : constant Natural := CuBit.Fonts.Line_Height;
+      D      : constant Rect := shutdownDialogRect;
+      Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
+      Line_H : constant Natural := CuBit.Fonts.Line_Height;
+      Cap_H  : constant Natural := Hints.Cap_Height;
 
-      procedure Button (default : Boolean; label : String) is
-         R : constant Rect := shutdownButtonRect (default);
-         bg : constant Unsigned_32 := (if default then C_ACCENT else C_PANEL);
-         fg : constant Unsigned_32 := (if default then C_WHITE else C_TEXT);
+      procedure Draw_Dialog_Button
+        (Default  : Boolean;
+         Index    : Positive;
+         Label    : String;
+         Key_Hint : UIK.Key)
+      is
+         R          : constant Rect := shutdownButtonRect (Default);
+         Is_Focused : constant Boolean :=
+           (if Desktop_Shutdown.Current = Desktop_Shutdown.Refused
+            then Default
+            else shutdownFocused = (if Default then 1 else 0));
+         Is_Pressed : constant Boolean := shutdownPressing = Index;
+         Is_Hot     : constant Boolean := shutdownHover = Index or else Is_Focused;
+         Style      : constant CuBit.UI.Button_Style :=
+           (if Is_Pressed then CuBit.UI.Button_Pressed
+            elsif Is_Hot then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         Shift      : constant Natural := (if Is_Pressed then 1 else 0);
+         LW         : constant Natural := uiTextWidth (Label, CuBit.Fonts.Sans_Semibold);
+         Cap_W      : constant Natural := Hints.Key_Width (Key_Hint);
+         Tot_W      : constant Natural := LW + 8 + Cap_W;
+         SX         : constant Natural :=
+           R.x + (if R.w > Tot_W then (R.w - Tot_W) / 2 else 8) + Shift;
       begin
          if isEmpty (R) then
             return;
          end if;
-         fillRect (R.x, R.y, R.w, R.h, bg);
-         strokeRect (R.x, R.y, R.w, R.h, C_EDGE, C_SHADOW);
-         drawUIText (R.x + (R.w - Natural'Min (R.w, uiTextWidth (label))) / 2,
-                     R.y + (R.h - Natural'Min (R.h, Line)) / 2, label, fg, bg);
-      end Button;
+         Settings_Controls.Draw_Button_Frame (UC, (R.x, R.y, R.w, R.h), Th, Style);
+         drawUIText (SX, R.y + (R.h - Line_H) / 2 + Shift, Label,
+                     Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+         Hints.Draw_Key
+           (False, SX + LW + 8,
+            R.y + (if R.h > Cap_H then (R.h - Cap_H) / 2 else 0) + Shift,
+            Key_Hint, Th,
+            Shade => (if Is_Focused then CuBit.UI.Keycaps.Accent else CuBit.UI.Keycaps.Neutral));
+         if Is_Focused and then not Is_Pressed then
+            drawFocusRing (R);
+         end if;
+      end Draw_Dialog_Button;
    begin
       if isEmpty (D) then
          return;
       end if;
-      fillRect (D.x, D.y, D.w, D.h, C_PANEL);
-      strokeRect (D.x, D.y, D.w, D.h, C_EDGE, C_SHADOW);
-      fillRect (D.x, D.y, 4, D.h, C_ACCENT);
+      drawDappledShadow (D.x, D.y, D.w, D.h);
+      fillRect (D.x, D.y, D.w, D.h, Th.panel);
+      Settings_Controls.Stroke_Raised (UC, (D.x, D.y, D.w, D.h), Th);
+      --  Non-flat CuBit gradient title bar matching Unlock CuBit.
+      settingsGradient
+        (UC, (D.x + 2, D.y + 2, D.w - 4, SHUTDOWN_TITLE_H - 2),
+         Th.activeTitleTop, Th.activeTitleBottom);
+      drawPowerGlyph (D.x + 14, D.y + (SHUTDOWN_TITLE_H - 10) / 2, Th.selectionText);
+      drawUIText (D.x + 32, D.y + (SHUTDOWN_TITLE_H - Line_H) / 2, shutdownTitleText,
+                  Th.selectionText, Th.activeTitleTop, True, CuBit.Fonts.Sans_Semibold);
       case Desktop_Shutdown.Current is
          when Desktop_Shutdown.Shutting_Down =>
-            drawUIText (D.x + DIALOG_PAD + 4, D.y + DIALOG_PAD, Desktop_Shutdown.Progress_Text, C_TEXT, C_PANEL);
+            declare
+               Well : constant CuBit.UI.Rect :=
+                 (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y,
+                  D.w - 2 * SHUTDOWN_PAD_X, Line_H + 14);
+            begin
+               fillRect (Well.x, Well.y, Well.w, Well.h, Th.face);
+               Settings_Controls.Stroke_Sunken (UC, Well, Th);
+               drawUIText (Well.x + 12, Well.y + (Well.h - Line_H) / 2,
+                           Desktop_Shutdown.Progress_Text,
+                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+            end;
          when Desktop_Shutdown.Refused =>
-            drawUIText (D.x + DIALOG_PAD + 4, D.y + DIALOG_PAD, Desktop_Shutdown.Note, C_TEXT, C_PANEL);
-            Button (True, "OK");
+            drawUIText (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y,
+                        Desktop_Shutdown.Note, Th.text, Th.panel, True);
+            fillRect (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y + Line_H + 14,
+                      D.w - 2 * SHUTDOWN_PAD_X, 1, Th.shadow);
+            fillRect (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y + Line_H + 15,
+                      D.w - 2 * SHUTDOWN_PAD_X, 1, Th.highlight);
+            Draw_Dialog_Button (True, 2, "OK", UIK.Enter);
          when others =>
-            drawUIText (D.x + DIALOG_PAD + 4, D.y + DIALOG_PAD, Desktop_Shutdown.Title_Text, C_TEXT, C_PANEL);
-            drawUIText (D.x + DIALOG_PAD + 4, D.y + DIALOG_PAD + Line + CuBit.UI_Metrics.Space_XS,
-                        Desktop_Shutdown.Body_Text, C_MUTED, C_PANEL);
-            Button (False, Desktop_Shutdown.Cancel_Text);
-            Button (True, Desktop_Shutdown.Confirm_Text);
+            drawUIText (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y,
+                        Desktop_Shutdown.Body_Text, Th.text, Th.panel, True);
+            fillRect (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y + Line_H + 14,
+                      D.w - 2 * SHUTDOWN_PAD_X, 1, Th.shadow);
+            fillRect (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y + Line_H + 15,
+                      D.w - 2 * SHUTDOWN_PAD_X, 1, Th.highlight);
+            Draw_Dialog_Button (False, 1, Desktop_Shutdown.Cancel_Text, UIK.Escape);
+            Draw_Dialog_Button (True, 2, Desktop_Shutdown.Confirm_Text, UIK.Enter);
       end case;
    end drawShutdownDialog;
+
+   ---------------------------------------------------------------------------
+   --  Slice B: Deskbar Seat button & unspoofable compositor-owned Greeter/Lock
+   ---------------------------------------------------------------------------
+   type Greeter_Button_Kind is (Greeter_Owner, Greeter_Guest);
+   greeterFocused  : Greeter_Button_Kind := Greeter_Owner;
+   greeterHover    : Natural range 0 .. 2 := 0; --  0=none, 1=Owner, 2=Guest
+   greeterPressing : Natural range 0 .. 2 := 0; --  0=none, 1=Owner, 2=Guest
+
+   seatButtonHover  : Boolean := False;
+   agentPauseHover  : Boolean := False;
+   agentWipeHover   : Boolean := False;
+
+   --  Agent Consent Card keyboard focus (0=Deny, 1=Approve) & pointer hover.
+   consentFocused   : Natural range 0 .. 1 := 1;
+   consentHover     : Natural range 0 .. 3 := 0; --  0=none, 1=Life, 2=Deny, 3=Approve
+   consentPressing  : Natural range 0 .. 3 := 0;
+
+   function seatChipRect return Rect is
+      r   : constant Rect := statusRect;
+      lbl : constant String := Desktop_Trust_Domains.Seat_Chip_Text;
+      cw  : constant Natural := 14 + uiTextWidth (lbl, CuBit.Fonts.Sans_Semibold) + 16;
+      ch  : constant Natural := 24;
+   begin
+      if isEmpty (r) or else r.x <= primaryBounds.x + cw + 120 then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => r.x - cw - 8,
+          y => r.y + (r.h - ch) / 2,
+          w => cw,
+          h => ch));
+   end seatChipRect;
+
+   Greeter_Title_Text       : constant String := "Unlock CuBit";
+   Greeter_Subtitle_Text    : constant String := "Choose a session";
+   Greeter_Owner_Title_Text : constant String := "Owner";
+   Greeter_Owner_Sub_Text   : constant String := "Resume your session";
+   Greeter_Guest_Title_Text : constant String := "Guest";
+   Greeter_Guest_Sub_Text   : constant String := "Temporary, wiped on exit";
+
+   GREETER_PAD_X    : constant Natural := 20;
+   GREETER_TITLE_H  : constant Natural := Natural'Max (30, CuBit.Fonts.Line_Height + 12);
+   GREETER_SUB_Y    : constant Natural := GREETER_TITLE_H + 14;
+   GREETER_BTN_H    : constant Natural := 2 * CuBit.Fonts.Line_Height + 18;
+   GREETER_BTN_GAP  : constant Natural := 10;
+   GREETER_BTN1_Y   : constant Natural := GREETER_SUB_Y + CuBit.Fonts.Line_Height + 14;
+   GREETER_BTN2_Y   : constant Natural := GREETER_BTN1_Y + GREETER_BTN_H + GREETER_BTN_GAP;
+   GREETER_FOOT_Y   : constant Natural := GREETER_BTN2_Y + GREETER_BTN_H + 14;
+   GREETER_FOOT_H   : constant Natural := CuBit.Fonts.Line_Height + 12;
+   GREETER_H        : constant Natural := GREETER_FOOT_Y + GREETER_FOOT_H + 18;
+
+   function greeterCardRect return Rect is
+      B           : constant Rect := primaryBounds;
+      Footer_Txt  : constant String := Desktop_Trust_Domains.HWKey_Status_Text;
+      Footer_Face : constant CuBit.Fonts.Face :=
+        (if Desktop_Trust_Domains.HWKey_Detected then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans);
+      Enter_Cap_W : constant Natural := Hints.Key_Width (UIK.Enter);
+      Guest_Cap_W : constant Natural := Hints.Key_Width (UIK.G);
+      Title_W     : constant Natural :=
+        38 + uiTextWidth (Greeter_Title_Text, CuBit.Fonts.Sans_Semibold) + GREETER_PAD_X;
+      Sub_W       : constant Natural :=
+        GREETER_PAD_X + uiTextWidth (Greeter_Subtitle_Text) + GREETER_PAD_X;
+      Owner_Text_W : constant Natural :=
+        Natural'Max
+          (uiTextWidth (Greeter_Owner_Title_Text, CuBit.Fonts.Sans_Semibold),
+           uiTextWidth (Greeter_Owner_Sub_Text));
+      Guest_Text_W : constant Natural :=
+        Natural'Max
+          (uiTextWidth (Greeter_Guest_Title_Text, CuBit.Fonts.Sans_Semibold),
+           uiTextWidth (Greeter_Guest_Sub_Text));
+      Owner_Inner_W : constant Natural := 30 + Owner_Text_W + 18 + Enter_Cap_W + 14;
+      Guest_Inner_W : constant Natural := 30 + Guest_Text_W + 18 + Guest_Cap_W + 14;
+      Btn_W         : constant Natural :=
+        2 * GREETER_PAD_X + Natural'Max (Owner_Inner_W, Guest_Inner_W);
+      Footer_W      : constant Natural :=
+        2 * GREETER_PAD_X + 20 + (if Desktop_Trust_Domains.HWKey_Detected then 14 else 0)
+        + uiTextWidth (Footer_Txt, Footer_Face);
+      Need_W        : constant Natural :=
+        Natural'Max (340, Natural'Max (Natural'Max (Title_W, Sub_W), Natural'Max (Btn_W, Footer_W)));
+      W             : Natural;
+   begin
+      if not Desktop_Trust_Domains.Is_Locked
+        or else B.w <= 64
+        or else B.h < GREETER_H + 32
+      then
+         return (others => 0);
+      end if;
+      W := Natural'Min (B.w - 32, Need_W);
+      return clampRect
+        ((x => B.x + (B.w - W) / 2,
+          y => B.y + (B.h - GREETER_H) / 2,
+          w => W,
+          h => GREETER_H));
+   end greeterCardRect;
+
+   function greeterOwnerButtonRect return Rect is
+      C : constant Rect := greeterCardRect;
+   begin
+      if isEmpty (C) or else C.w <= 2 * GREETER_PAD_X then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + GREETER_PAD_X,
+          y => C.y + GREETER_BTN1_Y,
+          w => C.w - 2 * GREETER_PAD_X,
+          h => GREETER_BTN_H));
+   end greeterOwnerButtonRect;
+
+   function greeterGuestButtonRect return Rect is
+      C : constant Rect := greeterCardRect;
+   begin
+      if isEmpty (C) or else C.w <= 2 * GREETER_PAD_X then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + GREETER_PAD_X,
+          y => C.y + GREETER_BTN2_Y,
+          w => C.w - 2 * GREETER_PAD_X,
+          h => GREETER_BTN_H));
+   end greeterGuestButtonRect;
+
+   procedure drawSeatGreeter is
+      B      : constant Rect := primaryBounds;
+      C      : constant Rect := greeterCardRect;
+      Owner  : constant Rect := greeterOwnerButtonRect;
+      Guest  : constant Rect := greeterGuestButtonRect;
+      Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
+      Bg     : constant Unsigned_32 := blendColor (Th.darkShadow, Th.desktop, 55);
+      Blue   : constant Unsigned_32 := 16#FF25_63EB#;
+      Cyan   : constant Unsigned_32 := 16#FF08_91B2#;
+      Line_H : constant Natural := CuBit.Fonts.Line_Height;
+      Cap_H  : constant Natural := Hints.Cap_Height;
+
+      procedure Draw_Greeter_Button
+        (R        : Rect;
+         Kind     : Greeter_Button_Kind;
+         Index    : Positive;
+         Accent   : Unsigned_32;
+         Title    : String;
+         Subtitle : String;
+         Key_Hint : UIK.Key)
+      is
+         Is_Focused : constant Boolean := greeterFocused = Kind;
+         Is_Pressed : constant Boolean := greeterPressing = Index;
+         Is_Hot     : constant Boolean := greeterHover = Index or else Is_Focused;
+         Style      : constant CuBit.UI.Button_Style :=
+           (if Is_Pressed then CuBit.UI.Button_Pressed
+            elsif Is_Hot then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         Shift      : constant Natural := (if Is_Pressed then 1 else 0);
+         Cap_W      : constant Natural := Hints.Key_Width (Key_Hint);
+         Cap_X      : constant Natural :=
+           (if R.w > Cap_W + 14 then R.x + R.w - Cap_W - 14 + Shift else R.x + 8);
+         Cap_Y      : constant Natural :=
+           R.y + (if R.h > Cap_H then (R.h - Cap_H) / 2 else 0) + Shift;
+      begin
+         if isEmpty (R) then
+            return;
+         end if;
+         Settings_Controls.Draw_Button_Frame (UC, (R.x, R.y, R.w, R.h), Th, Style);
+         if Kind = Greeter_Owner then
+            drawUserGlyph (R.x + 12 + Shift, R.y + 11 + Shift, Accent);
+         else
+            drawDomainShield (R.x + 12 + Shift, R.y + 11 + Shift, Accent);
+         end if;
+         drawUIText (R.x + 27 + Shift, R.y + 8 + Shift, Title,
+                     Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+         drawUIText (R.x + 27 + Shift, R.y + 8 + Line_H + 2 + Shift, Subtitle,
+                     Th.muted, Th.face, True);
+         Hints.Draw_Key
+           (False, Cap_X, Cap_Y, Key_Hint, Th,
+            Shade => (if Is_Focused then CuBit.UI.Keycaps.Accent else CuBit.UI.Keycaps.Neutral));
+         if Is_Focused and then not Is_Pressed then
+            drawFocusRing (R);
+         end if;
+      end Draw_Greeter_Button;
+   begin
+      if not Desktop_Trust_Domains.Is_Locked or else isEmpty (B) then
+         return;
+      end if;
+      fillRect (B.x, B.y, B.w, B.h, Bg);
+      if isEmpty (C) then
+         return;
+      end if;
+      drawDappledShadow (C.x, C.y, C.w, C.h);
+      fillRect (C.x, C.y, C.w, C.h, Th.panel);
+      Settings_Controls.Stroke_Raised (UC, (C.x, C.y, C.w, C.h), Th);
+      --  Non-flat CuBit gradient title bar.
+      settingsGradient
+        (UC, (C.x + 2, C.y + 2, C.w - 4, GREETER_TITLE_H - 2),
+         Th.activeTitleTop, Th.activeTitleBottom);
+      drawDomainShield (C.x + 14, C.y + (GREETER_TITLE_H - 11) / 2, Th.selectionText);
+      drawUIText (C.x + 32, C.y + (GREETER_TITLE_H - Line_H) / 2, Greeter_Title_Text,
+                  Th.selectionText, Th.activeTitleTop, True, CuBit.Fonts.Sans_Semibold);
+      drawUIText (C.x + GREETER_PAD_X, C.y + GREETER_SUB_Y, Greeter_Subtitle_Text,
+                  Th.muted, Th.panel, True);
+
+      Draw_Greeter_Button
+        (Owner, Greeter_Owner, 1, Blue,
+         Greeter_Owner_Title_Text, Greeter_Owner_Sub_Text, UIK.Enter);
+      Draw_Greeter_Button
+        (Guest, Greeter_Guest, 2, Cyan,
+         Greeter_Guest_Title_Text, Greeter_Guest_Sub_Text, UIK.G);
+
+      --  Sunken 3D status well for live Hardware Security Key & TOTP 2FA status.
+      declare
+         Foot : constant CuBit.UI.Rect :=
+           (C.x + GREETER_PAD_X, C.y + GREETER_FOOT_Y, C.w - 2 * GREETER_PAD_X, GREETER_FOOT_H);
+         TY   : constant Natural := Foot.y + (Foot.h - Line_H) / 2;
+      begin
+         fillRect (Foot.x, Foot.y, Foot.w, Foot.h, Th.face);
+         Settings_Controls.Stroke_Sunken (UC, Foot, Th);
+         if Desktop_Trust_Domains.HWKey_Detected then
+            fillRect (Foot.x + 10, Foot.y + (Foot.h - 8) / 2, 8, 8, 16#FF05_9669#);
+            drawUIText (Foot.x + 24, TY, Desktop_Trust_Domains.HWKey_Status_Text,
+                        Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+         else
+            drawUIText (Foot.x + 10, TY, Desktop_Trust_Domains.HWKey_Status_Text,
+                        Th.muted, Th.face, True);
+         end if;
+      end;
+   end drawSeatGreeter;
+
+   ---------------------------------------------------------------------------
+   --  mTLS Remote Agent Consent Card & Deskbar Violet Agent Button
+   ---------------------------------------------------------------------------
+   Agent_Title_Text   : constant String := "Agent Access Request";
+   Agent_Row_1_Text   : constant String := "Build & test (@system/work)";
+   Agent_Row_2_Text   : constant String := "Upgrade apps";
+   Agent_Row_3_Text   : constant String := "Capture screen (redacted)";
+   Agent_Row_4_Text   : constant String := "Network access";
+   Agent_Row_5_Text   : constant String := "Read personal documents";
+   Agent_Deny_Text    : constant String := "Deny";
+   Agent_Approve_Text : constant String := "Approve";
+
+   AGENT_PAD_X      : constant Natural := 20;
+   AGENT_TITLE_H    : constant Natural := Natural'Max (30, CuBit.Fonts.Line_Height + 12);
+   AGENT_SUB_Y      : constant Natural := AGENT_TITLE_H + 12;
+   AGENT_ROW_H      : constant Natural := Natural'Max (26, CuBit.Fonts.Line_Height + 8);
+   AGENT_ROW_STRIDE : constant Natural := AGENT_ROW_H + 4;
+   AGENT_ROWS_Y     : constant Natural := AGENT_SUB_Y + CuBit.Fonts.Line_Height + 18;
+   AGENT_LIFE_Y     : constant Natural := AGENT_ROWS_Y + 5 * AGENT_ROW_STRIDE + 10;
+   AGENT_LIFE_H     : constant Natural := Natural'Max (30, CuBit.Fonts.Line_Height + 12);
+   AGENT_BTNS_Y     : constant Natural := AGENT_LIFE_Y + AGENT_LIFE_H + 16;
+   AGENT_BTN_H      : constant Natural := Natural'Max (36, CuBit.Fonts.Line_Height + 16);
+   AGENT_CARD_H     : constant Natural := AGENT_BTNS_Y + AGENT_BTN_H + 20;
+
+   function agentPeerSubtitle return String is
+     (Desktop_Agent_Consent.Agent_Name & "  ·  mTLS " & Desktop_Agent_Consent.Cert_FP_Short_Hex);
+
+   function agentLifetimeLine return String is
+     ("Duration:  " & Desktop_Agent_Consent.Lifetime_Label);
+
+   function agentDenyButtonWidth return Natural is
+     (Natural'Max
+        (132,
+         uiTextWidth (Agent_Deny_Text, CuBit.Fonts.Sans_Semibold)
+         + Hints.Key_Width (UIK.Escape) + 34));
+
+   function agentApproveMinWidth return Natural is
+     (uiTextWidth (Agent_Approve_Text, CuBit.Fonts.Sans_Semibold)
+      + Hints.Key_Width (UIK.Enter) + 38);
+
+   function agentConsentCardRect return Rect is
+      B : constant Rect := primaryBounds;
+      Title_W : constant Natural :=
+        38 + uiTextWidth (Agent_Title_Text, CuBit.Fonts.Sans_Semibold) + AGENT_PAD_X;
+      Sub_W   : constant Natural :=
+        AGENT_PAD_X + uiTextWidth (agentPeerSubtitle) + AGENT_PAD_X;
+      Rows_Text_W : constant Natural :=
+        Natural'Max
+          (Natural'Max (uiTextWidth (Agent_Row_1_Text), uiTextWidth (Agent_Row_2_Text)),
+           Natural'Max
+             (Natural'Max (uiTextWidth (Agent_Row_3_Text), uiTextWidth (Agent_Row_4_Text)),
+              uiTextWidth (Agent_Row_5_Text)));
+      Digit_Cap_W : constant Natural := Hints.Key_Width (UIK.Digit_1);
+      Rows_W  : constant Natural := 2 * AGENT_PAD_X + 28 + Rows_Text_W + 14 + Digit_Cap_W + 8;
+      Life_W  : constant Natural :=
+        2 * AGENT_PAD_X + 12 + uiTextWidth (agentLifetimeLine, CuBit.Fonts.Sans_Semibold)
+        + 14 + Hints.Key_Width (UIK.T) + 12;
+      Btns_W  : constant Natural :=
+        2 * AGENT_PAD_X + agentDenyButtonWidth + 12 + agentApproveMinWidth;
+      Need_W  : constant Natural :=
+        Natural'Max
+          (360,
+           Natural'Max
+             (Natural'Max (Title_W, Sub_W),
+              Natural'Max (Rows_W, Natural'Max (Life_W, Btns_W))));
+      W : Natural;
+   begin
+      if not Desktop_Agent_Consent.Prompt_Visible
+        or else B.w <= 64 or else B.h < AGENT_CARD_H + 32
+      then
+         return (others => 0);
+      end if;
+      W := Natural'Min (B.w - 32, Need_W);
+      return clampRect
+        ((x => B.x + (B.w - W) / 2,
+          y => B.y + (B.h - AGENT_CARD_H) / 2,
+          w => W,
+          h => AGENT_CARD_H));
+   end agentConsentCardRect;
+
+   function agentCheckboxRect (Row : Positive) return Rect is
+      C : constant Rect := agentConsentCardRect;
+   begin
+      if isEmpty (C) or else Row > 5 or else C.w <= 2 * AGENT_PAD_X then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + AGENT_PAD_X,
+          y => C.y + AGENT_ROWS_Y + (Row - 1) * AGENT_ROW_STRIDE,
+          w => C.w - 2 * AGENT_PAD_X,
+          h => AGENT_ROW_H));
+   end agentCheckboxRect;
+
+   function agentLifetimeRect return Rect is
+      C : constant Rect := agentConsentCardRect;
+   begin
+      if isEmpty (C) or else C.w <= 2 * AGENT_PAD_X then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + AGENT_PAD_X,
+          y => C.y + AGENT_LIFE_Y,
+          w => C.w - 2 * AGENT_PAD_X,
+          h => AGENT_LIFE_H));
+   end agentLifetimeRect;
+
+   function agentDenyButtonRect return Rect is
+      C  : constant Rect := agentConsentCardRect;
+      DW : constant Natural := agentDenyButtonWidth;
+   begin
+      if isEmpty (C) or else C.w <= 2 * AGENT_PAD_X + DW then
+         return (others => 0);
+      end if;
+      return clampRect ((x => C.x + AGENT_PAD_X, y => C.y + AGENT_BTNS_Y, w => DW, h => AGENT_BTN_H));
+   end agentDenyButtonRect;
+
+   function agentApproveButtonRect return Rect is
+      C     : constant Rect := agentConsentCardRect;
+      Left  : constant Natural := AGENT_PAD_X + agentDenyButtonWidth + 12;
+   begin
+      if isEmpty (C) or else C.w <= Left + AGENT_PAD_X then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + Left,
+          y => C.y + AGENT_BTNS_Y,
+          w => C.w - Left - AGENT_PAD_X,
+          h => AGENT_BTN_H));
+   end agentApproveButtonRect;
+
+   function agentPillActionLabel return String is
+     (if Desktop_Agent_Consent.Pill_Paused then "Resume" else "Pause");
+
+   function agentPillRect return Rect is
+      seatR : constant Rect := seatChipRect;
+      baseX : constant Natural := (if isEmpty (seatR) then statusRect.x else seatR.x);
+      lbl   : constant String :=
+        Desktop_Agent_Consent.Pill_Text & "  |  " & agentPillActionLabel & "  |  Wipe";
+      cw    : constant Natural := 14 + uiTextWidth (lbl, CuBit.Fonts.Sans_Semibold) + 16;
+      ch    : constant Natural := 24;
+   begin
+      if not Desktop_Agent_Consent.Pill_Visible or else baseX <= primaryBounds.x + cw + 96 then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => baseX - cw - 6,
+          y => taskbarRect.y + (TASKBAR_H - ch) / 2,
+          w => cw,
+          h => ch));
+   end agentPillRect;
+
+   function agentWipeRect return Rect is
+      P : constant Rect := agentPillRect;
+      prefixW : constant Natural :=
+        22 + uiTextWidth
+          (Desktop_Agent_Consent.Pill_Text & "  |  " & agentPillActionLabel & "  |  ",
+           CuBit.Fonts.Sans_Semibold);
+   begin
+      if isEmpty (P) or else P.w <= prefixW then
+         return (others => 0);
+      end if;
+      return clampRect ((x => P.x + prefixW - 4, y => P.y, w => P.w - prefixW + 4, h => P.h));
+   end agentWipeRect;
+
+   function agentPauseRect return Rect is
+      P : constant Rect := agentPillRect;
+      startW : constant Natural :=
+        24 + uiTextWidth (Desktop_Agent_Consent.Pill_Text & "  |  ", CuBit.Fonts.Sans_Semibold);
+      endW : constant Natural :=
+        24 + uiTextWidth
+          (Desktop_Agent_Consent.Pill_Text & "  |  " & agentPillActionLabel & "  |  ",
+           CuBit.Fonts.Sans_Semibold);
+   begin
+      if isEmpty (P) or else endW <= startW or else P.w <= startW then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => P.x + startW - 4,
+          y => P.y,
+          w => Natural'Min (P.w - startW + 4, endW - startW),
+          h => P.h));
+   end agentPauseRect;
+
+   procedure drawAgentConsentCard is
+      C      : constant Rect := agentConsentCardRect;
+      Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
+      Violet : constant Unsigned_32 := 16#FF7C_3AED#;
+      VioletDark : constant Unsigned_32 := 16#FF4C_1D95#;
+      Amber  : constant Unsigned_32 := 16#FFD9_7706#;
+      Line_H : constant Natural := CuBit.Fonts.Line_Height;
+      Cap_H  : constant Natural := Hints.Cap_Height;
+      use type Desktop_Agent_Consent.Scope_Mask;
+      Req    : constant Desktop_Agent_Consent.Scope_Mask := Desktop_Agent_Consent.Requested_Scopes;
+      Chk    : constant Desktop_Agent_Consent.Scope_Mask := Desktop_Agent_Consent.Checked_Scopes;
+
+      procedure Draw_Scope_Row
+        (Row      : Positive;
+         Bit      : Desktop_Agent_Consent.Scope_Mask;
+         Key_Hint : UIK.Key;
+         Text     : String;
+         Warn     : Boolean := False) is
+         R      : constant Rect := agentCheckboxRect (Row);
+         Asked  : constant Boolean := (Req and Bit) /= Desktop_Agent_Consent.Scope_None;
+         On     : constant Boolean := (Chk and Bit) /= Desktop_Agent_Consent.Scope_None;
+         Box_Y  : constant Natural := R.y + (if R.h > 16 then (R.h - 16) / 2 else 0);
+         RowBg  : constant Unsigned_32 :=
+           (if On and Warn then blendColor (Amber, Th.panel, 22) else Th.panel);
+         TxtCol : constant Unsigned_32 := (if Asked then Th.text else Th.muted);
+         Cap_W  : constant Natural := Hints.Key_Width (Key_Hint);
+      begin
+         if isEmpty (R) then
+            return;
+         end if;
+         fillRect (R.x, R.y, R.w, R.h, RowBg);
+         --  Sunken 3D checkbox well matching CuBit toolkit style.
+         fillRect (R.x + 4, Box_Y, 16, 16, (if Asked then Th.field else Th.face));
+         Settings_Controls.Stroke_Sunken (UC, (R.x + 4, Box_Y, 16, 16), Th);
+         if On then
+            fillRect (R.x + 8, Box_Y + 4, 8, 8, (if Warn then Amber else Violet));
+         end if;
+         drawUIText (R.x + 26, R.y + (R.h - Line_H) / 2, Text, TxtCol, RowBg, True);
+         if R.w > Cap_W + 8 then
+            Hints.Draw_Key
+              (False, R.x + R.w - Cap_W - 4,
+               R.y + (if R.h > Cap_H then (R.h - Cap_H) / 2 else 0),
+               Key_Hint, Th,
+               Shade => (if On and Warn then CuBit.UI.Keycaps.Danger
+                         elsif On then CuBit.UI.Keycaps.Accent
+                         else CuBit.UI.Keycaps.Neutral),
+               Style => (if Asked then CuBit.UI.Keycaps.Normal else CuBit.UI.Keycaps.Disabled));
+         end if;
+      end Draw_Scope_Row;
+   begin
+      if isEmpty (C) or else Desktop_Trust_Domains.Is_Locked then
+         return;
+      end if;
+      drawDappledShadow (C.x, C.y, C.w, C.h);
+      fillRect (C.x, C.y, C.w, C.h, Th.panel);
+      Settings_Controls.Stroke_Raised (UC, (C.x, C.y, C.w, C.h), Th);
+      --  Violet gradient title bar for Autonomous Agent consent.
+      settingsGradient (UC, (C.x + 2, C.y + 2, C.w - 4, AGENT_TITLE_H - 2), Violet, VioletDark);
+      drawDomainShield (C.x + 14, C.y + (AGENT_TITLE_H - 11) / 2, Th.selectionText);
+      drawUIText (C.x + 32, C.y + (AGENT_TITLE_H - Line_H) / 2, Agent_Title_Text,
+                  Th.selectionText, Violet, True, CuBit.Fonts.Sans_Semibold);
+      drawUIText (C.x + AGENT_PAD_X, C.y + AGENT_SUB_Y, agentPeerSubtitle,
+                  Th.muted, Th.panel, True);
+      fillRect (C.x + AGENT_PAD_X, C.y + AGENT_ROWS_Y - 8, C.w - 2 * AGENT_PAD_X, 1, Th.shadow);
+      fillRect (C.x + AGENT_PAD_X, C.y + AGENT_ROWS_Y - 7, C.w - 2 * AGENT_PAD_X, 1, Th.highlight);
+
+      Draw_Scope_Row (1, Desktop_Agent_Consent.Scope_Build_Test, UIK.Digit_1, Agent_Row_1_Text);
+      Draw_Scope_Row (2, Desktop_Agent_Consent.Scope_Upgrade_Apps, UIK.Digit_2, Agent_Row_2_Text);
+      Draw_Scope_Row (3, Desktop_Agent_Consent.Scope_Capture_Screen, UIK.Digit_3, Agent_Row_3_Text);
+      Draw_Scope_Row (4, Desktop_Agent_Consent.Scope_Network_LAN, UIK.Digit_4, Agent_Row_4_Text);
+      Draw_Scope_Row (5, Desktop_Agent_Consent.Scope_Read_Personal, UIK.Digit_5, Agent_Row_5_Text,
+                      Warn => True);
+
+      declare
+         LR    : constant Rect := agentLifetimeRect;
+         Style : constant CuBit.UI.Button_Style :=
+           (if consentPressing = 1 then CuBit.UI.Button_Pressed
+            elsif consentHover = 1 then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         Cap_W : constant Natural := Hints.Key_Width (UIK.T);
+      begin
+         if not isEmpty (LR) then
+            Settings_Controls.Draw_Button_Frame (UC, (LR.x, LR.y, LR.w, LR.h), Th, Style);
+            drawUIText (LR.x + 12, LR.y + (LR.h - Line_H) / 2,
+                        agentLifetimeLine, Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+            if LR.w > Cap_W + 12 then
+               Hints.Draw_Key
+                 (False, LR.x + LR.w - Cap_W - 10,
+                  LR.y + (if LR.h > Cap_H then (LR.h - Cap_H) / 2 else 0),
+                  UIK.T, Th, Shade => CuBit.UI.Keycaps.Neutral);
+            end if;
+         end if;
+      end;
+
+      declare
+         DR       : constant Rect := agentDenyButtonRect;
+         AR       : constant Rect := agentApproveButtonRect;
+         DW       : constant Natural := uiTextWidth (Agent_Deny_Text, CuBit.Fonts.Sans_Semibold);
+         AW       : constant Natural := uiTextWidth (Agent_Approve_Text, CuBit.Fonts.Sans_Semibold);
+         Esc_W    : constant Natural := Hints.Key_Width (UIK.Escape);
+         Ent_W    : constant Natural := Hints.Key_Width (UIK.Enter);
+         D_Style  : constant CuBit.UI.Button_Style :=
+           (if consentPressing = 2 then CuBit.UI.Button_Pressed
+            elsif consentHover = 2 or else consentFocused = 0 then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         A_Style  : constant CuBit.UI.Button_Style :=
+           (if consentPressing = 3 then CuBit.UI.Button_Pressed
+            elsif consentHover = 3 or else consentFocused = 1 then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         D_Tot    : constant Natural := DW + 8 + Esc_W;
+         A_Tot    : constant Natural := AW + 8 + Ent_W;
+      begin
+         if not isEmpty (DR) then
+            Settings_Controls.Draw_Button_Frame (UC, (DR.x, DR.y, DR.w, DR.h), Th, D_Style);
+            declare
+               SX : constant Natural := DR.x + (if DR.w > D_Tot then (DR.w - D_Tot) / 2 else 8);
+            begin
+               drawUIText (SX, DR.y + (DR.h - Line_H) / 2, Agent_Deny_Text,
+                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+               Hints.Draw_Key
+                 (False, SX + DW + 8,
+                  DR.y + (if DR.h > Cap_H then (DR.h - Cap_H) / 2 else 0),
+                  UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Neutral);
+            end;
+            if consentFocused = 0 then
+               drawFocusRing (DR);
+            end if;
+         end if;
+         if not isEmpty (AR) then
+            Settings_Controls.Draw_Button_Frame (UC, (AR.x, AR.y, AR.w, AR.h), Th, A_Style);
+            if AR.h > 8 then
+               fillRect (AR.x + 4, AR.y + 4, 3, AR.h - 8, Violet);
+            end if;
+            declare
+               SX : constant Natural := AR.x + (if AR.w > A_Tot then (AR.w - A_Tot) / 2 else 10);
+            begin
+               drawUIText (SX, AR.y + (AR.h - Line_H) / 2, Agent_Approve_Text,
+                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+               Hints.Draw_Key
+                 (False, SX + AW + 8,
+                  AR.y + (if AR.h > Cap_H then (AR.h - Cap_H) / 2 else 0),
+                  UIK.Enter, Th, Shade => CuBit.UI.Keycaps.Accent);
+            end;
+            if consentFocused = 1 then
+               drawFocusRing (AR);
+            end if;
+         end if;
+      end;
+   end drawAgentConsentCard;
 
    --  The Apps menu's rows (or, with a category open, its entries) as
    --  drawn, logged whenever that changes: tests click them through the
@@ -6955,6 +7858,135 @@ procedure main is
       if deskbarFocus = Status_Focus then
          drawFocusRing (r);
       end if;
+
+      --  Slice B: Seat chip ("Owner" / "Guest · Exit") just left of status tray,
+      --  followed to its left by the ambient cross-domain paste flash (1.8 s)
+      --  or active non-System Zone chip.
+      declare
+         seatR      : constant Rect := seatChipRect;
+         chipRightX : Natural := r.x;
+         flashTxt   : constant String := Desktop_Trust_Domains.Flash_Text (nowMonotonic);
+         focusDom   : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+         showChip   : Boolean := False;
+         chipTxt    : String (1 .. 64) := [others => ' '];
+         chipLen    : Natural := 0;
+         chipCol    : Unsigned_32 := 16#FF5B_3FC4#;
+         chipShield : Boolean := False;
+      begin
+         if not isEmpty (seatR) then
+            declare
+               Th    : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+               UC    : constant CuBit.UI.Canvas := desktopUICanvas;
+               sLbl  : constant String := Desktop_Trust_Domains.Seat_Chip_Text;
+               Guest : constant Boolean := Desktop_Trust_Domains.Is_Guest_Active;
+               nCol  : constant Unsigned_32 :=
+                 (if Guest then 16#FF08_91B2# else 16#FF10_B981#); --  Cyan Guest / Emerald "safe / you"
+               St       : constant CuBit.UI.Button_Style :=
+                 (if seatButtonHover then CuBit.UI.Button_Hot else CuBit.UI.Button_Normal);
+               contentW : constant Natural :=
+                 14 + uiTextWidth (sLbl, CuBit.Fonts.Sans_Semibold);
+               ix       : constant Natural :=
+                 seatR.x + (if seatR.w > contentW then (seatR.w - contentW) / 2 else 0);
+            begin
+               Settings_Controls.Draw_Button_Frame
+                 (UC, (seatR.x, seatR.y, seatR.w, seatR.h), Th, St);
+               if Guest then
+                  drawDomainShield (ix, seatR.y + (seatR.h - 11) / 2, nCol);
+               else
+                  drawUserGlyph (ix, seatR.y + (seatR.h - 10) / 2, nCol);
+               end if;
+               drawUIText (ix + 14, taskbarTextY (seatR), sLbl, Th.text, Th.face, True,
+                           CuBit.Fonts.Sans_Semibold);
+               chipRightX := seatR.x;
+            end;
+         end if;
+         declare
+            agR : constant Rect := agentPillRect;
+         begin
+            if not isEmpty (agR) then
+               declare
+                  Th   : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+                  UC   : constant CuBit.UI.Canvas := desktopUICanvas;
+                  aCol : constant Unsigned_32 :=
+                    (if Desktop_Agent_Consent.Pill_Paused then 16#FFD9_7706# else 16#FF7C_3AED#);
+                  St       : constant CuBit.UI.Button_Style :=
+                    (if agentPauseHover or else agentWipeHover then CuBit.UI.Button_Hot
+                     else CuBit.UI.Button_Normal);
+                  aLbl     : constant String :=
+                    Desktop_Agent_Consent.Pill_Text & "  |  " &
+                    (if Desktop_Agent_Consent.Pill_Paused then "Resume" else "Pause") &
+                    "  |  Wipe";
+                  contentW : constant Natural :=
+                    14 + uiTextWidth (aLbl, CuBit.Fonts.Sans_Semibold);
+                  ix       : constant Natural :=
+                    agR.x + (if agR.w > contentW then (agR.w - contentW) / 2 else 0);
+               begin
+                  Settings_Controls.Draw_Button_Frame
+                    (UC, (agR.x, agR.y, agR.w, agR.h), Th, St);
+                  drawDomainShield (ix, agR.y + (agR.h - 11) / 2, aCol);
+                  drawUIText (ix + 14, taskbarTextY (agR), aLbl,
+                              Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+                  chipRightX := agR.x;
+               end;
+            end if;
+         end;
+         if focusSurface /= 0 then
+            for i in SurfaceIndex loop
+               if store.Surfaces (i).used and then store.Surfaces (i).id = focusSurface then
+                  focusDom := store.Surfaces (i).ownerDomain;
+                  exit;
+               end if;
+            end loop;
+         end if;
+         if flashTxt'Length > 0 then
+            chipLen := Natural'Min (flashTxt'Length, chipTxt'Length);
+            chipTxt (1 .. chipLen) := flashTxt (flashTxt'First .. flashTxt'First + chipLen - 1);
+            chipCol := 16#FFD9_7706#;
+            chipShield := True;
+            showChip := True;
+         elsif Desktop_Trust_Domains.Is_Non_System (focusDom) then
+            declare
+               dom : constant Domain_Identities.Domain_Identity := focusDom;
+               lbl : constant String := Desktop_Trust_Domains.Pill_Text (dom);
+            begin
+               if lbl'Length > 0 then
+                  chipLen := Natural'Min (lbl'Length, chipTxt'Length);
+                  chipTxt (1 .. chipLen) := lbl (lbl'First .. lbl'First + chipLen - 1);
+                  chipCol := Desktop_Trust_Domains.Accent_Color (dom);
+                  chipShield := Desktop_Trust_Domains.Is_Shielded (dom);
+                  showChip := True;
+               end if;
+            end;
+         end if;
+         if showChip and then chipLen > 0 then
+            declare
+               shieldW  : constant Natural := (if chipShield then 13 else 0);
+               textW    : constant Natural :=
+                 uiTextWidth (chipTxt (1 .. chipLen), CuBit.Fonts.Sans_Semibold);
+               contentW : constant Natural := shieldW + textW;
+               cw       : constant Natural := contentW + 16;
+               ch       : constant Natural := 24;
+               cy       : constant Natural := r.y + (r.h - ch) / 2;
+               cbg      : constant Unsigned_32 := blendColor (chipCol, C.Status, 18);
+               cfg      : constant Unsigned_32 := blendColor (chipCol, C.Active_Text, 40);
+            begin
+               if chipRightX > primaryBounds.x + cw + 120 then
+                  declare
+                     cx : constant Natural := chipRightX - cw - 8;
+                     tx : Natural := cx + (cw - contentW) / 2;
+                  begin
+                     drawDomainPillBox (cx, cy, cw, ch, cbg, chipCol);
+                     if chipShield then
+                        drawDomainShield (tx, cy + (ch - 11) / 2, chipCol);
+                        tx := tx + 13;
+                     end if;
+                     drawUIText (tx, taskbarTextY ((cx, cy, cw, ch)), chipTxt (1 .. chipLen),
+                                 cfg, cbg, True, CuBit.Fonts.Sans_Semibold);
+                  end;
+               end if;
+            end;
+         end if;
+      end;
    end drawStatusButton;
 
 
@@ -7196,8 +8228,12 @@ procedure main is
       loop
          slot := Clipboard_Store.Older (Desktop_Clipboard.History, below);
          exit when slot = 0 or else count = Clipboard_Menu.Row_Count'Last;
-         count := count + 1;
-         rows (count) := slot;
+         if Desktop_Trust_Domains.Clipboard_Permitted
+           (Desktop_Clipboard.Slot_Domain (slot), Desktop_Trust_Domains.Active_Seat_Root)
+         then
+            count := count + 1;
+            rows (count) := slot;
+         end if;
          below := Clipboard_Store.Info (Desktop_Clipboard.History, slot).Name;
       end loop;
       Clipboard_Menu.Reload (clipboardMenu, rows, count);
@@ -7273,27 +8309,38 @@ procedure main is
                if selected then
                   fillRect (item.x, item.y, item.w, item.h, bg);
                end if;
-               drawIcon ((if secret then Desktop_Icons.Clip_Mask
-                          elsif typed then Desktop_Icons.Clip_Value
-                          else Desktop_Icons.Clip_Text),
-                         item.x + 8, item.y + 10, bg);
-               --  A secret never shows content, length or type: the mask
-               --  and its state are all the manager knows how to say.
-               drawUIText (item.x + 42, item.y + 5,
-                           (if secret then "Secret" else previewText (slot)),
-                           fg, bg);
-               drawUIText
-                 (item.x + 42, item.y + 23,
-                  clipboardSourceName (meta.Source) & " - " &
-                  (if secret then
-                     (case meta.Phase is
-                        when CS.Available => "paste once",
-                        when CS.Consumed => "pasted, wiped",
-                        when CS.Expired => "expired, wiped",
-                        when CS.Vacant => "")
-                   elsif typed then "CCL " & typeName (slot)
-                   else "text," & meta.Shape.Text_Length'Image & " bytes"),
-                  dim, bg);
+               declare
+                  slotDom : constant Domain_Identities.Domain_Identity :=
+                    Desktop_Clipboard.Slot_Domain (slot);
+                  domBar  : constant Unsigned_32 :=
+                    Desktop_Trust_Domains.Accent_Color (slotDom);
+                  domTag  : constant String :=
+                    "[" & Desktop_Trust_Domains.Label_Text (slotDom) & "] ";
+               begin
+                  --  4 px left domain-identity bar on every clipboard entry row.
+                  fillRect (item.x, item.y + 2, 4, item.h - 4, domBar);
+                  drawIcon ((if secret then Desktop_Icons.Clip_Mask
+                             elsif typed then Desktop_Icons.Clip_Value
+                             else Desktop_Icons.Clip_Text),
+                            item.x + 10, item.y + 10, bg);
+                  --  A secret never shows content, length or type: the mask
+                  --  and its state are all the manager knows how to say.
+                  drawUIText (item.x + 44, item.y + 5,
+                              (if secret then "Secret" else previewText (slot)),
+                              fg, bg);
+                  drawUIText
+                    (item.x + 44, item.y + 23,
+                     domTag & clipboardSourceName (meta.Source) & " - " &
+                     (if secret then
+                        (case meta.Phase is
+                           when CS.Available => "paste once (same domain only)",
+                           when CS.Consumed => "pasted, wiped",
+                           when CS.Expired => "expired, wiped",
+                           when CS.Vacant => "")
+                      elsif typed then "CCL " & typeName (slot)
+                      else "text," & meta.Shape.Text_Length'Image & " bytes"),
+                     dim, bg);
+               end;
                if meta.Pinned then
                   drawIcon (Desktop_Icons.Clip_Pin, item.x + item.w - 52,
                             item.y + 10, bg);
@@ -7420,6 +8467,11 @@ procedure main is
          return;
       end if;
 
+      if Desktop_Trust_Domains.Is_Locked then
+         drawSeatGreeter;
+         return;
+      end if;
+
       --  First shell renderer: deliberately Win95-simple. The compositor owns
       --  pixels for now; the shell owns policy and talks through the protocol.
       --  Shared client buffers can replace this drawing path later without
@@ -7433,7 +8485,8 @@ procedure main is
          if store.Surfaces (i).used and then
             not store.Surfaces (i).minimized and then
             store.Surfaces (i).id /= compositionExcludedSurface and then
-            (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0
+            (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0 and then
+            Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
          then
             Desktop_Path_Timing.Enter (Desktop_Path_Timing.Chrome);
             drawWindow (store.Surfaces (i));
@@ -7451,6 +8504,7 @@ procedure main is
       panelShown := (if deskbarPanelOpen then panelRect else (others => 0));
       drawClipboardMenu;
       drawShutdownDialog;
+      drawAgentConsentCard;
       drawToast;
       drawTooltip;
       drawSuperHints;
@@ -10522,13 +11576,59 @@ procedure main is
          end;
          return;
       end if;
+      if Desktop_Agent_Consent.Handles (request.tag.label) then
+         declare
+            agentRedraw : Boolean := False;
+         begin
+            statsRequests := statsRequests + 1;
+            Desktop_Agent_Consent.Handle_Request (from, request, nowMonotonic, replyMsg, agentRedraw);
+            ignore := reply (from, replyMsg);
+            if agentRedraw then
+               if Desktop_Agent_Consent.Prompt_Visible then
+                  consentFocused := 1;
+                  consentHover := 0;
+                  consentPressing := 0;
+                  pointerSurfaceId := 0;
+                  dragMode := DRAG_NONE;
+                  deskbarPointerCapture := False;
+                  releaseHeldSurfaceKeys;
+               end if;
+               scheduleRedrawRect (primaryBounds);
+            end if;
+         end;
+         return;
+      end if;
       if Desktop_Capture.Handles (request.tag.label) then
          declare
             Frames : Desktop_Capture.Frame_Array;
+            Masks  : Desktop_Capture.Mask_List := Desktop_Capture.No_Masks;
             Changed : Boolean;
             oldStatus : constant Rect := statusRect;
          begin
             statsRequests := statsRequests + 1;
+            Desktop_Trust_Domains.Refresh (nowMonotonic);
+            if Desktop_Trust_Domains.Is_Locked then
+               Masks.Count := 1;
+               Masks.Items (1) :=
+                 (X => primaryBounds.x, Y => primaryBounds.y,
+                  W => primaryBounds.w, H => primaryBounds.h);
+            else
+               for S_Idx in store.Surfaces'Range loop
+                  declare
+                     S : Surface renames store.Surfaces (S_Idx);
+                  begin
+                     if S.used and then not S.minimized
+                       and then ((Desktop_Trust_Domains.Is_Non_System (S.ownerDomain)
+                                  and then Desktop_Trust_Domains.Is_Shielded (S.ownerDomain))
+                                 or else not Desktop_Trust_Domains.Surface_Visible (S.ownerDomain))
+                       and then Masks.Count < Desktop_Capture.Maximum_Masks
+                     then
+                        Masks.Count := Masks.Count + 1;
+                        Masks.Items (Masks.Count) := (X => S.x, Y => S.y, W => S.w, H => S.h);
+                     end if;
+                  end;
+               end loop;
+            end if;
             --  Each output's newest presented target: complete, immutable
             --  until it is acquired as a writer again (never this turn).
             for Output in Output_Index loop
@@ -10552,7 +11652,7 @@ procedure main is
                   end if;
                end;
             end loop;
-            Desktop_Capture.Handle (from, request, Frames, nowMs, replyMsg, Changed);
+            Desktop_Capture.Handle (from, request, Frames, nowMs, replyMsg, Changed, Masks);
             ignore := reply (from, replyMsg);
             if Changed then
                scheduleRedrawRect (unionRect (oldStatus, statusRect));
@@ -10954,6 +12054,10 @@ procedure main is
                   store.Surfaces (SurfaceIndex (slot)) :=
                     (used   => True,
                      owner  => from,
+                     ownerDomain =>
+                       (if request.senderDomain = Domain_Identities.No_Domain
+                        then Domain_Identities.System_Domain
+                        else request.senderDomain),
                      id     => nextSurfaceId,
                      x      => surfX,
                      y      => surfY,
@@ -10995,6 +12099,11 @@ procedure main is
          publicationInputAfter => 0,
          others => <>);
                   assignApp (store.Surfaces (SurfaceIndex (slot)), from);
+                  if Desktop_Trust_Domains.Is_Non_System
+                    (store.Surfaces (SurfaceIndex (slot)).ownerDomain)
+                  then
+                     Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+                  end if;
                   --  A reused slot can be below other windows: the new
                   --  window opens on top, focused.
                   raiseSurface (SurfaceIndex (slot));
@@ -13067,30 +14176,9 @@ procedure main is
    --  keymap; holding Super shows their keycaps over the controls they work
    --  (CuBit.UI.Modifier_Reveal: after the hold delay, gone on release or a
    --  chord, so a quick tap still opens the Apps menu).
+   --  Hints (CuBit.UI.Keycap_Renderer) is instantiated above next to
+   --  Settings_Controls so modals and Deskbar controls share one renderer.
    ---------------------------------------------------------------------------
-   --  Desktop draws its hints with its own fill and text (its output may be
-   --  a GPU scene), through the toolkit's one keycap renderer.
-   procedure hintFill (S : Boolean; R : CuBit.UI.Rect; Ink : CuBit.UI.Color) is
-      pragma Unreferenced (S);
-   begin
-      fillRect (R.x, R.y, R.w, R.h, Unsigned_32 (Ink));
-   end hintFill;
-   function hintLabelWidth (Text : String) return Natural is (uiTextWidth (Text, CuBit.Fonts.Sans_Semibold));
-   function hintLabelHeight return Natural is (CuBit.Fonts.Line_Height);
-   procedure hintLabelText (S : Boolean; X, Y : Natural; Text : String; Ink : CuBit.UI.Color) is
-      pragma Unreferenced (S);
-   begin
-      drawUIText (X, Y, Text, Unsigned_32 (Ink), 0, transparent => True, face => CuBit.Fonts.Sans_Semibold);
-   end hintLabelText;
-   function hintCaptionWidth (Text : String) return Natural is (uiTextWidth (Text));
-   procedure hintCaptionText (S : Boolean; X, Y : Natural; Text : String; Ink : CuBit.UI.Color) is
-      pragma Unreferenced (S);
-   begin
-      drawUIText (X, Y, Text, Unsigned_32 (Ink), 0, transparent => True);
-   end hintCaptionText;
-   package Hints is new CuBit.UI.Keycap_Renderer
-     (Boolean, hintFill, hintLabelWidth, hintLabelHeight, hintLabelText, hintCaptionWidth, hintLabelHeight,
-      hintCaptionText);
 
    --  Where each command's hint goes: centred over its control, just above
    --  the Deskbar (empty when the control is not shown).
@@ -13710,6 +14798,210 @@ procedure main is
          end;
       end if;
 
+      --  Unspoofable Greeter and Agent Consent Card are strictly modal:
+      --  swallow ALL pointer motion, clicks, right-clicks, and wheel events
+      --  before tooltips/clipboard/deskbar/apps so nothing leaks behind them.
+      if Desktop_Trust_Domains.Is_Locked then
+         dismissTip;
+         declare
+            newHover : constant Natural range 0 .. 2 :=
+              (if pointInRect (cursorX, cursorY, greeterOwnerButtonRect) then 1
+               elsif pointInRect (cursorX, cursorY, greeterGuestButtonRect) then 2
+               else 0);
+            procedure Focus_Top_Visible is
+               topId : Unsigned_64 := 0;
+            begin
+               for i in reverse store.Surfaces'Range loop
+                  if store.Surfaces (i).used and then not store.Surfaces (i).minimized
+                    and then (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0
+                    and then Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
+                  then
+                     topId := store.Surfaces (i).id;
+                     exit;
+                  end if;
+               end loop;
+               setFocusSurface (topId);
+            end Focus_Top_Visible;
+         begin
+            if newHover /= greeterHover then
+               greeterHover := newHover;
+               if newHover = 1 then
+                  greeterFocused := Greeter_Owner;
+               elsif newHover = 2 then
+                  greeterFocused := Greeter_Guest;
+               end if;
+               damage := unionRect (damage, inflateRect (greeterCardRect, 4));
+            end if;
+            if leftDown and then not leftWasDown then
+               greeterPressing := newHover;
+               if newHover /= 0 then
+                  damage := unionRect (damage, inflateRect (greeterCardRect, 4));
+               end if;
+            elsif not leftDown and then leftWasDown then
+               declare
+                  Hit : constant Natural range 0 .. 2 :=
+                    (if greeterPressing /= 0 and then greeterPressing = newHover
+                     then greeterPressing else 0);
+               begin
+                  greeterPressing := 0;
+                  if Hit = 1 then
+                     Desktop_Trust_Domains.Unlock_Owner (nowMonotonic);
+                     Focus_Top_Visible;
+                     debugPrint ("desktop: seat unlocked (Local Owner)" & LF);
+                     damage := unionRect (damage, primaryBounds);
+                  elsif Hit = 2 then
+                     declare
+                        guestOK : Boolean := False;
+                     begin
+                        Desktop_Trust_Domains.Enter_Guest (nowMonotonic, guestOK);
+                        if guestOK then
+                           Focus_Top_Visible;
+                           debugPrint ("desktop: seat switched to Ephemeral Guest Zone" & LF);
+                           damage := unionRect (damage, primaryBounds);
+                        else
+                           damage := unionRect (damage, inflateRect (greeterCardRect, 4));
+                        end if;
+                     end;
+                  else
+                     damage := unionRect (damage, inflateRect (greeterCardRect, 4));
+                  end if;
+               end;
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
+      if Desktop_Agent_Consent.Prompt_Visible then
+         dismissTip;
+         declare
+            newHover : constant Natural range 0 .. 3 :=
+              (if pointInRect (cursorX, cursorY, agentLifetimeRect) then 1
+               elsif pointInRect (cursorX, cursorY, agentDenyButtonRect) then 2
+               elsif pointInRect (cursorX, cursorY, agentApproveButtonRect) then 3
+               else 0);
+         begin
+            if newHover /= consentHover then
+               consentHover := newHover;
+               if newHover = 2 then
+                  consentFocused := 0;
+               elsif newHover = 3 then
+                  consentFocused := 1;
+               end if;
+               damage := unionRect (damage, inflateRect (agentConsentCardRect, 6));
+            end if;
+            if leftDown and then not leftWasDown then
+               consentPressing := newHover;
+               damage := unionRect (damage, inflateRect (agentConsentCardRect, 6));
+               if pointInRect (cursorX, cursorY, agentCheckboxRect (1)) then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Build_Test);
+               elsif pointInRect (cursorX, cursorY, agentCheckboxRect (2)) then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Upgrade_Apps);
+               elsif pointInRect (cursorX, cursorY, agentCheckboxRect (3)) then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Capture_Screen);
+               elsif pointInRect (cursorX, cursorY, agentCheckboxRect (4)) then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Network_LAN);
+               elsif pointInRect (cursorX, cursorY, agentCheckboxRect (5)) then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Read_Personal);
+               elsif newHover = 1 then
+                  Desktop_Agent_Consent.Cycle_Lifetime;
+               elsif newHover = 2 then
+                  Desktop_Agent_Consent.Deny;
+                  consentPressing := 0;
+                  damage := unionRect (damage, primaryBounds);
+               elsif newHover = 3 then
+                  Desktop_Agent_Consent.Approve (nowMonotonic);
+                  consentPressing := 0;
+                  damage := unionRect (damage, primaryBounds);
+               end if;
+            elsif not leftDown and then leftWasDown and then consentPressing /= 0 then
+               consentPressing := 0;
+               damage := unionRect (damage, inflateRect (agentConsentCardRect, 6));
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
+      if Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused then
+         dismissTip;
+         declare
+            oldR     : constant Rect := shutdownDialogRect;
+            newHover : constant Natural range 0 .. 2 :=
+              (if pointInRect (cursorX, cursorY, shutdownButtonRect (False)) then 1
+               elsif pointInRect (cursorX, cursorY, shutdownButtonRect (True)) then 2
+               else 0);
+         begin
+            if newHover /= shutdownHover then
+               shutdownHover := newHover;
+               if newHover = 1 then
+                  shutdownFocused := 0;
+               elsif newHover = 2 then
+                  shutdownFocused := 1;
+               end if;
+               damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
+            end if;
+            if leftDown and then not leftWasDown then
+               shutdownPressing := newHover;
+               if newHover /= 0 then
+                  damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
+               end if;
+            elsif not leftDown and then leftWasDown then
+               declare
+                  Hit : constant Natural range 0 .. 2 :=
+                    (if shutdownPressing /= 0 and then shutdownPressing = newHover
+                     then shutdownPressing else 0);
+               begin
+                  shutdownPressing := 0;
+                  damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
+                  if Hit = 2 then
+                     if Desktop_Shutdown.Current = Desktop_Shutdown.Confirming then
+                        Desktop_Shutdown.Confirm;
+                     else
+                        Desktop_Shutdown.Dismiss;
+                     end if;
+                     shutdownHover := 0;
+                  elsif Hit = 1 then
+                     Desktop_Shutdown.Cancel;
+                     Desktop_Shutdown.Dismiss;
+                     shutdownHover := 0;
+                  end if;
+                  damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
+               end;
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
+      --  Track pointer hover over Deskbar Seat & Agent toolkit buttons.
+      if shellSurfaceVisible then
+         declare
+            newSeatH  : constant Boolean := pointInRect (cursorX, cursorY, seatChipRect);
+            newPauseH : constant Boolean := pointInRect (cursorX, cursorY, agentPauseRect);
+            newWipeH  : constant Boolean := pointInRect (cursorX, cursorY, agentWipeRect);
+         begin
+            if newSeatH /= seatButtonHover
+              or else newPauseH /= agentPauseHover
+              or else newWipeH /= agentWipeHover
+            then
+               seatButtonHover := newSeatH;
+               agentPauseHover := newPauseH;
+               agentWipeHover := newWipeH;
+               damage := unionRect (damage, taskbarRect);
+            end if;
+         end;
+      end if;
+
       --  Tooltips follow the resting pointer; a press, release or wheel
       --  hides them.
       if leftTransition or else dz /= 0 or else buttons /= lastButtons then
@@ -13865,26 +15157,61 @@ procedure main is
          end;
       end if;
 
-      if leftDown and then not leftWasDown
-        and then Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused
-      then
-         --  The confirmation is modal: its buttons, nothing else.
-         damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
-         if pointInRect (cursorX, cursorY, shutdownButtonRect (True)) then
-            if Desktop_Shutdown.Current = Desktop_Shutdown.Confirming then
-               Desktop_Shutdown.Confirm;
-            else
-               Desktop_Shutdown.Dismiss;
-            end if;
-         elsif pointInRect (cursorX, cursorY, shutdownButtonRect (False)) then
-            Desktop_Shutdown.Cancel;
-            Desktop_Shutdown.Dismiss;
-         end if;
-         damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
-         handledChromeClick := True;
-      elsif leftDown and then not leftWasDown then
+      if leftDown and then not leftWasDown then
          leaveTaskbarFocus (damage);
          if shellSurfaceVisible and then
+            pointInRect (cursorX, cursorY, agentWipeRect)
+         then
+            Desktop_Agent_Consent.Wipe;
+            damage := unionRect (damage, taskbarRect);
+            handledChromeClick := True;
+         elsif shellSurfaceVisible and then
+            pointInRect (cursorX, cursorY, agentPauseRect)
+         then
+            Desktop_Agent_Consent.Toggle_Pause (nowMonotonic);
+            damage := unionRect (damage, taskbarRect);
+            handledChromeClick := True;
+         elsif shellSurfaceVisible and then
+            pointInRect (cursorX, cursorY, seatChipRect)
+         then
+            releaseHeldSurfaceKeys;
+            Desktop_Clipboard.Revoke_Gestures;
+            closeClipboardMenu (damage);
+            closeDeskbarPanel (damage);
+            closeGroupList (damage);
+            launchMenuOpen := False;
+            if Desktop_Trust_Domains.Is_Guest_Active then
+               Desktop_Trust_Domains.Exit_Guest (nowMonotonic);
+               declare
+                  topId : Unsigned_64 := 0;
+               begin
+                  for i in reverse store.Surfaces'Range loop
+                     if store.Surfaces (i).used and then not store.Surfaces (i).minimized
+                       and then (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0
+                       and then Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
+                     then
+                        topId := store.Surfaces (i).id;
+                        exit;
+                     end if;
+                  end loop;
+                  setFocusSurface (topId);
+               end;
+               debugPrint ("desktop: Ephemeral Guest Zone revoked; returned to Local Owner" & LF);
+            else
+               greeterFocused := Greeter_Owner;
+               greeterHover := 0;
+               greeterPressing := 0;
+               Desktop_Trust_Domains.Lock_Seat;
+               Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+               pointerSurfaceId := 0;
+               dragMode := DRAG_NONE;
+               deskbarPointerCapture := False;
+               setFocusSurface (0);
+               debugPrint ("desktop: seat locked (Greeter)" & LF);
+            end if;
+            damage := unionRect (damage, primaryBounds);
+            handledChromeClick := True;
+         elsif shellSurfaceVisible and then
             pointInRect (cursorX, cursorY, launchButtonRect)
          then
             damage := unionRect (damage, inflateRect (launchMenuArea, 4));
@@ -13925,8 +15252,11 @@ procedure main is
                if result = LM.Shut_Down then
                   launchMenuOpen := False;
                   releaseHeldSurfaceKeys;
+                  shutdownFocused := 1;
+                  shutdownHover := 0;
+                  shutdownPressing := 0;
                   Desktop_Shutdown.Ask;
-                  damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
+                  damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
                end if;
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
             end;
@@ -14271,6 +15601,10 @@ procedure main is
          return KR.Secure_Attention;
       elsif key in UIK.Mute | UIK.Volume_Down | UIK.Volume_Up then
          return KR.Volume_Control;
+      elsif Desktop_Trust_Domains.Is_Locked
+        or else Desktop_Agent_Consent.Prompt_Visible
+      then
+         return KR.Apps_Menu;
       elsif key in UIK.Left_Super | UIK.Right_Super then
          return KR.Super_Key;
       elsif desktopSuperDown then
@@ -14280,7 +15614,8 @@ procedure main is
       elsif clipboardMenuOpen then
          return KR.Clipboard_Manager;
       --  The shutdown confirmation owns the keyboard as the Apps menu does.
-      elsif launchMenuOpen or else Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused
+      elsif launchMenuOpen
+        or else Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused
       then
          return KR.Apps_Menu;
       elsif toastShown and then key = UIK.Escape then
@@ -14336,9 +15671,11 @@ procedure main is
                        (damage, inflateRect (unionRect (launchButtonRect, launchMenuArea), 4));
                   end if;
                   if Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused then
+                     damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
+                     shutdownHover := 0;
+                     shutdownPressing := 0;
                      Desktop_Shutdown.Cancel;
                      Desktop_Shutdown.Dismiss;
-                     damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
                   end if;
                   debugPrint ("desktop: secure attention (hardware)" & LF);
                   scheduleRedrawRect (inflateRect (damage, 2));
@@ -14413,7 +15750,38 @@ procedure main is
                   item : SK.Command;
                begin
                   SK.Map.Find (superKeys, chord, found, item);
-                  if found and then shellSurfaceVisible then
+                  if key = UIK.L and then shellSurfaceVisible then
+                     releaseHeldSurfaceKeys;
+                     Desktop_Clipboard.Revoke_Gestures;
+                     closeClipboardMenu (damage);
+                     closeDeskbarPanel (damage);
+                     closeGroupList (damage);
+                     leaveTaskbarFocus (damage);
+                     launchMenuOpen := False;
+                     greeterFocused := Greeter_Owner;
+                     greeterHover := 0;
+                     greeterPressing := 0;
+                     Desktop_Trust_Domains.Lock_Seat;
+                     Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+                     pointerSurfaceId := 0;
+                     dragMode := DRAG_NONE;
+                     deskbarPointerCapture := False;
+                     setFocusSurface (0);
+                     debugPrint ("desktop: seat locked via Super+L" & LF);
+                     scheduleRedrawRect (primaryBounds);
+                  elsif key = UIK.P and then desktopShiftDown
+                    and then Desktop_Agent_Consent.Pill_Visible
+                  then
+                     Desktop_Agent_Consent.Toggle_Pause (nowMonotonic);
+                     damage := unionRect (damage, taskbarRect);
+                     scheduleRedrawRect (inflateRect (damage, 2));
+                  elsif key = UIK.W and then desktopShiftDown
+                    and then Desktop_Agent_Consent.Pill_Visible
+                  then
+                     Desktop_Agent_Consent.Wipe;
+                     damage := unionRect (damage, taskbarRect);
+                     scheduleRedrawRect (inflateRect (damage, 2));
+                  elsif found and then shellSurfaceVisible then
                      case item is
                         when SK.Clipboard_History =>
                            toggleClipboardMenu (damage);
@@ -14439,23 +15807,106 @@ procedure main is
             --  The compositor owns keyboard input while its Apps menu
             --  is open. Swallow both presses and releases so the focused
             --  client cannot observe half of a key transition.
-            if not release and then
+            if not release and then Desktop_Trust_Domains.Is_Locked then
+               declare
+                  procedure Focus_Top_Visible is
+                     topId : Unsigned_64 := 0;
+                  begin
+                     for i in reverse store.Surfaces'Range loop
+                        if store.Surfaces (i).used and then not store.Surfaces (i).minimized
+                          and then (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0
+                          and then Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
+                        then
+                           topId := store.Surfaces (i).id;
+                           exit;
+                        end if;
+                     end loop;
+                     setFocusSurface (topId);
+                  end Focus_Top_Visible;
+
+                  procedure Activate_Guest is
+                     guestOK : Boolean := False;
+                  begin
+                     Desktop_Trust_Domains.Enter_Guest (nowMonotonic, guestOK);
+                     if guestOK then
+                        Focus_Top_Visible;
+                        debugPrint ("desktop: seat switched to Ephemeral Guest Zone" & LF);
+                        scheduleRedrawRect (primaryBounds);
+                     end if;
+                  end Activate_Guest;
+               begin
+                  if key in UIK.Up | UIK.Down | UIK.Left | UIK.Right | UIK.Tab then
+                     greeterFocused :=
+                       (if greeterFocused = Greeter_Owner then Greeter_Guest else Greeter_Owner);
+                     scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                  elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
+                     if greeterFocused = Greeter_Owner then
+                        Desktop_Trust_Domains.Unlock_Owner (nowMonotonic);
+                        Focus_Top_Visible;
+                        debugPrint ("desktop: seat unlocked via keyboard (Local Owner)" & LF);
+                        scheduleRedrawRect (primaryBounds);
+                     else
+                        Activate_Guest;
+                     end if;
+                  elsif key = UIK.G then
+                     Activate_Guest;
+                  end if;
+               end;
+            elsif not release and then
               Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused
             then
-               --  The confirmation: Enter = Shut Down, Escape = Cancel.
-               damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
-               if key in UIK.Enter | UIK.Keypad_Enter then
+               --  The confirmation: arrows/Tab move focus, Enter/Space activates, Escape cancels.
+               damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
+               if Desktop_Shutdown.Current = Desktop_Shutdown.Confirming
+                 and then key in UIK.Left | UIK.Right | UIK.Up | UIK.Down | UIK.Tab
+               then
+                  shutdownFocused := 1 - shutdownFocused;
+               elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
                   if Desktop_Shutdown.Current = Desktop_Shutdown.Confirming then
-                     Desktop_Shutdown.Confirm;
+                     if shutdownFocused = 1 then
+                        Desktop_Shutdown.Confirm;
+                     else
+                        Desktop_Shutdown.Cancel;
+                        Desktop_Shutdown.Dismiss;
+                     end if;
                   else
                      Desktop_Shutdown.Dismiss;
                   end if;
+                  shutdownHover := 0;
+                  shutdownPressing := 0;
                elsif key = UIK.Escape then
                   Desktop_Shutdown.Cancel;
                   Desktop_Shutdown.Dismiss;
+                  shutdownHover := 0;
+                  shutdownPressing := 0;
                end if;
-               damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
+               damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
                scheduleRedrawRect (inflateRect (damage, 2));
+            elsif not release and then Desktop_Agent_Consent.Prompt_Visible then
+               if key = UIK.Digit_1 then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Build_Test);
+               elsif key = UIK.Digit_2 then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Upgrade_Apps);
+               elsif key = UIK.Digit_3 then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Capture_Screen);
+               elsif key = UIK.Digit_4 then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Network_LAN);
+               elsif key = UIK.Digit_5 then
+                  Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Read_Personal);
+               elsif key = UIK.T then
+                  Desktop_Agent_Consent.Cycle_Lifetime;
+               elsif key in UIK.Left | UIK.Right | UIK.Tab then
+                  consentFocused := 1 - consentFocused;
+               elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
+                  if consentFocused = 1 then
+                     Desktop_Agent_Consent.Approve (nowMonotonic);
+                  else
+                     Desktop_Agent_Consent.Deny;
+                  end if;
+               elsif key = UIK.Escape then
+                  Desktop_Agent_Consent.Deny;
+               end if;
+               scheduleRedrawRect (primaryBounds);
             elsif not release then
                declare
                   result : LM.Choice := LM.Nothing;
@@ -14485,8 +15936,11 @@ procedure main is
                   elsif result = LM.Shut_Down then
                      launchMenuOpen := False;
                      releaseHeldSurfaceKeys;
+                     shutdownFocused := 1;
+                     shutdownHover := 0;
+                     shutdownPressing := 0;
                      Desktop_Shutdown.Ask;
-                     damage := unionRect (damage, inflateRect (shutdownDialogRect, 4));
+                     damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
                   elsif result in LM.Close | LM.Restart then
                      launchMenuOpen := False;
                   end if;
@@ -14954,7 +16408,7 @@ procedure main is
         (tag      => (label => label, length => 4, protocol => 0, ipc => <>,
                      reserved => Unsigned_16 (Output)),
          authorityTag => 0,
-         words    => [w0, w1, w2, w3]);
+         words    => [w0, w1, w2, w3], senderDomain => <>);
       tag : MessageTag;
    begin
       tag := capCall (Desktop_Endpoints.Display_Service, msg, CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
@@ -16926,6 +18380,29 @@ begin
             reloadClipboardMenu;
             scheduleRedrawRect (inflateRect (clipboardMenuRect, 4));
          end if;
+         --  Expire Agent Zone TTLs and ambient cross-domain paste flashes even
+         --  when the desktop is idle, and refresh Greeter HWKey presence.
+         declare
+            agentExpRedraw : Boolean := False;
+            flashCleared   : Boolean := False;
+            wasHWKey       : constant Boolean := Desktop_Trust_Domains.HWKey_Detected;
+            curMonotonic   : constant Desktop_Trust_Domains.Monotonic_Ms := nowMonotonic;
+         begin
+            Desktop_Agent_Consent.Check_Expiry (curMonotonic, agentExpRedraw);
+            if agentExpRedraw then
+               scheduleRedrawRect (taskbarRect);
+            end if;
+            Desktop_Trust_Domains.Clear_Expired_Flash (curMonotonic, flashCleared);
+            if flashCleared then
+               scheduleRedrawRect (taskbarRect);
+            end if;
+            if Desktop_Trust_Domains.Is_Locked then
+               Desktop_Trust_Domains.Refresh (curMonotonic);
+               if Desktop_Trust_Domains.HWKey_Detected /= wasHWKey then
+                  scheduleRedrawRect (greeterCardRect);
+               end if;
+            end if;
+         end;
          --  Input, requests and presentation are done for this turn;
          --  housekeeping (the period boundary, then report text) comes
          --  last, and only while nothing is pending. A turn that did work is
@@ -16965,6 +18442,9 @@ begin
               nextInputDeadline = 0 and then statusDueMs = 0 and then ringlessReapDueMs = 0 and then
               not CR.Busy (launchRequest) and then
               Desktop_Clipboard.Next_Deadline (Unsigned_64'Last) = Unsigned_64'Last and then
+              Unsigned_64 (Desktop_Agent_Consent.Next_Expiry_Ms) = Unsigned_64'Last and then
+              Unsigned_64 (Desktop_Trust_Domains.Flash_Deadline) = 0 and then
+              not Desktop_Trust_Domains.Is_Locked and then
               DN.Toast_Due (notifications) = DN.Never and then
               not Desktop_Capture.Marked and then
               TTP.Next_Deadline (tipState) = TTP.NEVER and then
@@ -17014,10 +18494,25 @@ begin
                   declare
                      secretDue : constant Unsigned_64 :=
                        Desktop_Clipboard.Next_Deadline (Unsigned_64'Last);
+                     agentDue : constant Unsigned_64 :=
+                       Unsigned_64 (Desktop_Agent_Consent.Next_Expiry_Ms);
+                     flashDue : constant Unsigned_64 :=
+                       Unsigned_64 (Desktop_Trust_Domains.Flash_Deadline);
                   begin
                      if secretDue /= Unsigned_64'Last and then
                        (nextDueMs = 0 or else secretDue < nextDueMs)
                      then nextDueMs := secretDue; end if;
+                     if agentDue /= Unsigned_64'Last and then
+                       (nextDueMs = 0 or else agentDue < nextDueMs)
+                     then nextDueMs := agentDue; end if;
+                     if flashDue /= 0 and then
+                       (nextDueMs = 0 or else flashDue < nextDueMs)
+                     then nextDueMs := flashDue; end if;
+                     if Desktop_Trust_Domains.Is_Locked and then now < Unsigned_64'Last - 2_000 then
+                        if nextDueMs = 0 or else now + 2_000 < nextDueMs then
+                           nextDueMs := now + 2_000;
+                        end if;
+                     end if;
                   end;
                   --  The toast's end (Desktop_Notifications; refreshStatus).
                   if DN.Toast_Due (notifications) /= DN.Never and then

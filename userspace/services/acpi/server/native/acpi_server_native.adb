@@ -520,7 +520,8 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     function Reply_Message (Label : Unsigned_32; Length : Natural; Words : M.MessageWords) return M.Message is
         ((tag          => (label => Label, length => Unsigned_8 (Length), reserved => 0, others => <>),
           authorityTag => 0,
-          words        => Words));
+          words        => Words,
+          senderDomain => <>));
 
     function Watch_Answer (Id : Unsigned_64; Status : PE.Watch_Status) return M.Message is
         Words : M.MessageWords := [others => 0];

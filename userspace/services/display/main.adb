@@ -470,7 +470,7 @@ procedure main is
         (tag      => (label => label, length => 4, protocol => 0, ipc => <>,
                      reserved => Unsigned_16 (selectedOutput)),
          authorityTag => 0,
-         words    => [w0, w1, w2, w3]);
+         words    => [w0, w1, w2, w3], senderDomain => <>);
       tag : MessageTag;
    begin
       tag := capCall (GPU_Service, msg,
@@ -502,7 +502,7 @@ procedure main is
         (tag      => (label => label, length => 4, protocol => 0, ipc => <>,
                      reserved => Unsigned_16 (selectedOutput)),
          authorityTag => 0,
-         words    => [w0, w1, w2, w3]);
+         words    => [w0, w1, w2, w3], senderDomain => <>);
       hasCarried := False;
       res := HIPC.Call_With
         (GPU_Service, replyMsg,
@@ -1358,7 +1358,7 @@ procedure main is
       return (tag => (label => OP_GPU_PRESENT_BUFFER, length => 4,
                       protocol => 0, ipc => <>, reserved => Unsigned_16 (selectedOutput)),
               authorityTag => 0,
-              words => [Unsigned_64 (target), packedXY, packedWH, 0]);
+              words => [Unsigned_64 (target), packedXY, packedWH, 0], senderDomain => <>);
    end prepareGpuRect;
 
    --  UI-020: obtain the GPU driver's forwardable CAP_MEMORY for scanout buffer
@@ -1440,7 +1440,7 @@ procedure main is
               authorityTag => 0,
               words => [Unsigned_64 (Slot - 1),
                         Unsigned_64 (r.x) or Shift_Left (Unsigned_64 (r.y), 32),
-                        Unsigned_64 (r.w) or Shift_Left (Unsigned_64 (r.h), 32), 0]);
+                        Unsigned_64 (r.w) or Shift_Left (Unsigned_64 (r.h), 32), 0], senderDomain => <>);
    end prepareLentRect;
 
    --  A published flip made Target the active buffer with Damage new:

@@ -206,7 +206,7 @@ procedure main is
                   protocol  => 0, ipc => <>,
                   reserved  => 0),
           authorityTag => 0,
-          words => [0 => w0, 1 => w1, 2 => w2, 3 => w3]));
+          words => [0 => w0, 1 => w1, 2 => w2, 3 => w3], senderDomain => <>));
    end sendReply;
 
    procedure mixIntoPeriod (slot : Natural) is
@@ -254,7 +254,7 @@ procedure main is
         (tag => (label => OP_AUDIO_HW_START, length => 0,
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [others => 0]);
+         words => [others => 0], senderDomain => <>);
       ctlMsg.tag := capCall (HDA_Endpoint, ctlMsg, CuBit.Messages.Wait_Forever);
       if ctlMsg.tag.label = REPLY_OK then
          hdaRunning := True;
@@ -277,7 +277,7 @@ procedure main is
         (tag => (label => OP_AUDIO_HW_STOP, length => 0,
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [others => 0]);
+         words => [others => 0], senderDomain => <>);
       ctlMsg.tag := capCall (HDA_Endpoint, ctlMsg, CuBit.Messages.Wait_Forever);
       if ctlMsg.tag.label = REPLY_OK then
          hdaRunning := False;
@@ -350,7 +350,7 @@ begin
         (tag => (label => OP_AUDIO_HW_INIT, length => 0,
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [others => 0]);
+         words => [others => 0], senderDomain => <>);
       callRes := HIPC.Call_With
         (HDA_Endpoint, initMsg, CuBit.Messages.Wait_Forever, [], Capacity => 1);
 
@@ -392,7 +392,7 @@ begin
          (tag      => (label => OP_READY, length => 0,
                        protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words    => [others => 0]), CuBit.Messages.Wait_Forever);
+          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end;
 
    debugPrint ("mixer: registered, entering service loop" & ASCII.LF);
@@ -504,7 +504,7 @@ begin
                              [Unsigned_64 (idx),
                               0,
                               Unsigned_64 (Mixer.RING_HDR_SIZE),
-                              Unsigned_64 (Mixer.RING_DATA_SIZE)]);
+                              Unsigned_64 (Mixer.RING_DATA_SIZE)], senderDomain => <>);
                         Given : constant HIPC.Reply_Result :=
                           HIPC.Reply_With
                             (from, Reply_Msg,

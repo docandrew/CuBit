@@ -6,7 +6,7 @@ project CCL_Remote is
    for Source_Dirs use
      (".", "build/generated", "../../src", "../../native", "../../remote",
       "../../../lib/ui", "../../../lib/input", "../../../lib/theme", "../../../lib/config", "../../../lib/compositor",
-      "../../../lib/display", "../../../allocator/src");
+      "../../../lib/display", "../../../lib/auth", "../../../lib/time", "../../../lib/tls/cubit", "../../../allocator/src");
    for Object_Dir use "build";
    for Main use ("main.adb");
    for Runtime ("Ada") use "../../../runtime";

@@ -137,6 +137,8 @@ with XHCI_Capabilities;
 with XHCI_Legacy;
 with XHCI_Bring_Up_Report;
 with XHCI_Controller_Identity;
+with Domain_Identities;
+with USB_CCID_Protocol;
 with Intel_GPU_Probe;
 with Intel_GPU_Display_Pages;
 with Intel_GPU_Pipe_Pages;
@@ -511,7 +513,7 @@ procedure main is
       Buffer : Intel_GPU_Buffer_Reply.Extent_View; Success : Boolean) is
       Response : Message :=
         (tag => (label => 16#F001#, length => 0,
-                 protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0]);
+                 protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>);
       Delivery : Boolean;
       pragma Unreferenced (Delivery);
    begin
@@ -522,7 +524,7 @@ procedure main is
                     protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
             words => [Intel_GPU_Buffer_Reply.CPU_Address (Buffer),
               Intel_GPU_Buffer_Reply.Byte_Count (Buffer), To_Word (Intel_Inspection_PID),
-              Intel_GPU_Buffer_Backing.Allocation_Key (Index, Generation)]);
+              Intel_GPU_Buffer_Backing.Allocation_Key (Index, Generation)], senderDomain => <>);
       else
          Response :=
            (tag => (label => 16#F001#, length => 4,
@@ -531,7 +533,7 @@ procedure main is
               Intel_GPU_Buffer_Backing.Allocation_Key (Index, Generation),
               Intel_Requested_Bytes,
               Unsigned_64 (Intel_GPU_Buffer_Backing.Allocation_Reason'Pos
-                (Buffer_Allocations.Last_Allocation_Reason (Intel_Buffer_Pool)))]);
+                (Buffer_Allocations.Last_Allocation_Reason (Intel_Buffer_Pool)))], senderDomain => <>);
       end if;
       -- Delivery failure consumes the saved capability, not the allocation.
       -- Retained backing must not be recycled on ambiguous client delivery.
@@ -1498,7 +1500,7 @@ procedure main is
            (tag => (label => CuBit.Filesystems.OP_SET_ACL,
                     length => 4, protocol => 0, ipc => <>, reserved => 0),
             authorityTag => 0,
-            words => [To_Word (Registered_Driver (DRIVER_DEVMGR)), 1, 0, 0]);
+            words => [To_Word (Registered_Driver (DRIVER_DEVMGR)), 1, 0, 0], senderDomain => <>);
          Tag := CuBit.Memory_Loans.Call_Lending
            (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
             Deadline => CuBit.Messages.Wait_Forever);
@@ -2158,7 +2160,7 @@ procedure main is
          --  intel-gpu's runtime requests wait for the service loop: busy.
          ignore := reply (sender,
            (tag => (label => 16#F002#, length => 0,
-                    protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0]));
+                    protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>));
       else
          ignore := reply (sender, NULL_MESSAGE);
       end if;
@@ -2374,7 +2376,7 @@ procedure main is
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => [Fs_Attachments.Device_Code (Which), Unsigned_64 (Ordinal),
-                   (if System_Disk then Fs_Attachments.System_Disk else Fs_Attachments.Data_Disk), 0]);
+                   (if System_Disk then Fs_Attachments.System_Disk else Fs_Attachments.Data_Disk), 0], senderDomain => <>);
       Reply : MessageTag;
    begin
       Reply := IPC.Call_With (Filesystem_Endpoint, Request, Deadline, [IPC.Copied (Copy)], 0).Tag;
@@ -2395,7 +2397,7 @@ procedure main is
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => [Fs_Attachments.Device_Code (Which), Unsigned_64 (Ordinal),
-                   (if System_Disk then Fs_Attachments.System_Disk else Fs_Attachments.Data_Disk), 0]);
+                   (if System_Disk then Fs_Attachments.System_Disk else Fs_Attachments.Data_Disk), 0], senderDomain => <>);
       Reply : MessageTag;
    begin
       if not H.Valid (Filesystem_Endpoint) then
@@ -2464,7 +2466,7 @@ procedure main is
       if not Answered then
          ignore := reply (From, (tag => (label => REPLY_ERR, length => 0,
                                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                                 words => [others => 0]));
+                                 words => [others => 0], senderDomain => <>));
       end if;
    end Refuse;
 
@@ -2478,7 +2480,7 @@ procedure main is
    is
       Result : constant IPC.Reply_Result := IPC.Reply_With
         (From, (tag => (label => REPLY_OK, length => Length,
-                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => Words),
+                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => Words, senderDomain => <>),
          [IPC.Copied (Copy)]);
    begin
       case Result.Outcome is
@@ -2923,7 +2925,7 @@ procedure main is
       if Taken then
          Ignore := reply (From, (tag => (label => REPLY_OK, length => 0, protocol => 0,
                                          ipc => <>, reserved => 0),
-                                 authorityTag => 0, words => [others => 0]));
+                                 authorityTag => 0, words => [others => 0], senderDomain => <>));
       end if;
    end Take_Disk_Report;
 
@@ -2975,7 +2977,7 @@ procedure main is
                              protocol => 0, ipc => <>, reserved => 0),
                      authorityTag => 0,
                      words => [Fs_Attachments.Device_Code (Fs_Attachments.USB_Disk_Device),
-                               Unsigned_64 (Name), 0, 0]);
+                               Unsigned_64 (Name), 0, 0], senderDomain => <>);
                   Reply : constant MessageTag :=
                     capCall (Filesystem_Endpoint, Request, Deadline_After (DU.Call_Deadline_Ms));
                begin
@@ -3233,7 +3235,7 @@ procedure main is
          Delivery : constant IPC.Reply_Result := IPC.Reply_With
            (From, (tag => (label => CMOS_Wire.Reply_Label,
                      length => CMOS_Wire.Reply_Words, protocol => 0, ipc => <>, reserved => 0),
-                   authorityTag => 0, words => [Frame (0), Frame (1), Frame (2), Frame (3)]),
+                   authorityTag => 0, words => [Frame (0), Frame (1), Frame (2), Frame (3)], senderDomain => <>),
             [IPC.Copied (H.Narrowed (Root.IO_Ports_Root, Read_Write_Grant, CMOS_Wire.First_Port, 2))]);
       begin
          case Delivery.Outcome is
@@ -3373,7 +3375,7 @@ procedure main is
                                  authorityTag => 0,
                                  words => [AX.Reason_Word => AX.SCI_Refusal'Pos (Why),
                                            AX.Detail_Word => SR.Refusal'Pos (Detail),
-                                           others => 0]));
+                                           others => 0], senderDomain => <>));
       end Refuse_SCI;
    begin
       if not Found.Read then
@@ -4830,7 +4832,7 @@ procedure main is
               (Unsigned_8 (XHCI_Interrupt_Mode'Enum_Rep (interruptMode)),
                (Vendor   => inventory (I).vendorID,
                 Device   => inventory (I).deviceID,
-                Revision => pciReadConfig8 (dev.bus, dev.slot, dev.func, PCI_REVISION_ID)))]);
+                Revision => pciReadConfig8 (dev.bus, dev.slot, dev.func, PCI_REVISION_ID)))], senderDomain => <>);
       --  The driver answers once it has checked the message; its bring-up
       --  follows, and its outcome is its report (XHCI_Report). devmgr never
       --  waits on the hardware: the driver's threads call devmgr (its
@@ -5535,7 +5537,7 @@ procedure main is
       Msg : constant Message :=
         (tag => (label => FDX.Data_Window_Request, length => FDX.Reply_Words,
                  protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => Words);
+         authorityTag => 0, words => Words, senderDomain => <>);
       ignore : Unsigned_64;
    begin
       if FDX.Granted (A.Answer) and then H.Valid (A.Grant) then
@@ -6079,7 +6081,7 @@ procedure main is
          words => [PX.Reply_Request_Word => Request,
                    PX.Disposition_Word   => PX.Disposition'Enum_Rep (D),
                    PX.Members_Word       => Unsigned_64 (Pool_Members),
-                   others => 0]);
+                   others => 0], senderDomain => <>);
       ignore : Unsigned_64;
    begin
       if Msg.authorityTag /= FDX.Authority_Tag then
@@ -7808,7 +7810,8 @@ procedure main is
       ACPI_Call_Id := ACPI_Call_Id + 1;
       return (tag => (label => Label, length => Unsigned_8 (Length), protocol => 0, ipc => <>, reserved => 0),
               authorityTag => 0,
-              words => [DV.Request_Word => ACPI_Call_Id, DV.Index_Word => Second, others => 0]);
+              words => [DV.Request_Word => ACPI_Call_Id, DV.Index_Word => Second, others => 0],
+              senderDomain => <>);
    end ACPI_Message;
 
    procedure ACPI_Failed (What : String) is
@@ -8485,7 +8488,7 @@ begin
                                      (if instances (I).Interrupts.Mode /= Polled
                                       then Configure_Interrupts else Configure_Polled),
                                    length => 0, protocol => 0, ipc => <>, reserved => 0),
-                           authorityTag => 0, words => [others => 0]);
+                           authorityTag => 0, words => [others => 0], senderDomain => <>);
                         response : MessageTag;
                      begin
                         response := capCall (DL.Mailbox (child), cfg, CuBit.Messages.Wait_Forever);
@@ -8572,7 +8575,7 @@ begin
                words => [0 => Pair (inputCommonOff, inputDeviceOff),
                          1 => Pair (inputNotifyOff, inputNotifyMult),
                          2 => Pair (inputModernBytes, 0),
-                         others => 0]);
+                         others => 0], senderDomain => <>);
             response : MessageTag;
          begin
             response := capCall (DL.Mailbox (virtioInputChild), cfg, CuBit.Messages.Wait_Forever);
@@ -8722,7 +8725,7 @@ begin
                               words => [0 => 0,
                                         1 => 0,
                                         2 => Unsigned_64 (Key_Length),
-                                        3 => Unsigned_64 (Value_Length)]);
+                                        3 => Unsigned_64 (Value_Length)], senderDomain => <>);
                            cfgMsg.tag := CuBit.Memory_Loans.Call_Lending
                              (Config_Endpoint, cfgMsg, Seed_Buf, Writable => False);
                            if cfgMsg.tag.label /= CONFIG_REPLY_OK then
@@ -8766,7 +8769,7 @@ begin
                            cfgMsg :=
                              (tag => (label => OP_CONFIG_SET, length => 4,
                                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                              words => [0, 0, Key'Length, Value'Length]);
+                              words => [0, 0, Key'Length, Value'Length], senderDomain => <>);
                            cfgMsg.tag := CuBit.Memory_Loans.Call_Lending
                              (Config_Endpoint, cfgMsg, Seed_Buf, Writable => False);
                            if cfgMsg.tag.label /= CONFIG_REPLY_OK then
@@ -8877,12 +8880,12 @@ begin
                            words => [0 => Pair (netCommonOff, netDeviceOff),
                                      1 => Pair (netNotifyOff, netNotifyMult),
                                      2 => Pair (netModernBytes, 0),
-                                     others => 0])
+                                     others => 0], senderDomain => <>)
                         else
                           (tag => (label => Operation'Enum_Rep (Configure_MSIX),
                                    length => 1, protocol => 0, ipc => <>, reserved => 0),
                            authorityTag => 0,
-                           words => [0 => netIOBase, others => 0]));
+                           words => [0 => netIOBase, others => 0], senderDomain => <>));
                      response : MessageTag;
                   begin
                      response := capCall (DL.Mailbox (virtioNetChild), cfg, CuBit.Messages.Wait_Forever);
@@ -9322,7 +9325,11 @@ begin
             Scheduling =>
               DL.Place (C, H.Narrowed (Root.Scheduling_Root, (Grant => True, others => False),
                                        Budget => Program_Realtime_Budget_Us,
-                                       Period => Program_Realtime_Period_Us)));
+                                       Period => Program_Realtime_Period_Us)),
+            --  Trust Domain root control (CTX-001, Domain_ABI): procmgr is its
+            --  sole policy-plane holder. devmgr never calls it.
+            Domain_Root =>
+              DL.Place (C, H.Copy (Root.Domain_Root, Read_Write_Grant)));
       begin
          if not LC.Process_Handles_Well_Formed (Handles) then
             debugPrint ("devmgr: procmgr handles incomplete; boot denied" & LF);
@@ -9448,7 +9455,7 @@ begin
                   Procmgr_Action_Waker := Accepted.Value;
                   ret := reply (from, (tag => (label => REPLY_OK, length => 0,
                                                protocol => 0, ipc => <>, reserved => 0),
-                                       authorityTag => 0, words => [others => 0]));
+                                       authorityTag => 0, words => [others => 0], senderDomain => <>));
                   if Pending_HID_Kind /= 0 and then not Pending_HID_Taken then
                      Ring_Procmgr_Actions;
                   end if;
@@ -9456,7 +9463,7 @@ begin
                   Ignore_C := IPC.Close (IPC.Carried_At (Taken, 1));
                   ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
                                                protocol => 0, ipc => <>, reserved => 0),
-                                       authorityTag => 0, words => [others => 0]));
+                                       authorityTag => 0, words => [others => 0], senderDomain => <>));
                end if;
             else
                for J in 1 .. Taken.Count loop
@@ -9464,7 +9471,7 @@ begin
                end loop;
                ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
                                             protocol => 0, ipc => <>, reserved => 0),
-                                    authorityTag => 0, words => [others => 0]));
+                                    authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
       elsif msg.tag.label = CuBit.Child_Specs.Take_Action_Operation
@@ -9479,7 +9486,7 @@ begin
                           protocol => 0, ipc => <>, reserved => 0),
                   authorityTag => 0,
                   words => [Pending_HID_Kind, Pending_HID_Word1,
-                            Pending_HID_Word2, Pending_HID_Token]);
+                            Pending_HID_Word2, Pending_HID_Token], senderDomain => <>);
                Saved : IPC.Saved_Reply;
             begin
                if Pending_HID_Kind = CuBit.Child_Specs.Action_Start
@@ -9507,7 +9514,7 @@ begin
          else
             ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
                                          protocol => 0, ipc => <>, reserved => 0),
-                                 authorityTag => 0, words => [others => 0]));
+                                 authorityTag => 0, words => [others => 0], senderDomain => <>));
          end if;
       elsif msg.tag.label = CuBit.Child_Specs.Action_Receipt_Operation
         and then procmgrPID /= No_Process and then from = procmgrPID
@@ -9545,7 +9552,7 @@ begin
                Sink  => Sink);
             ret := reply (from, (tag => (label => REPLY_OK, length => 0,
                                          protocol => 0, ipc => <>, reserved => 0),
-                                 authorityTag => 0, words => [others => 0]));
+                                 authorityTag => 0, words => [others => 0], senderDomain => <>));
          end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Watch_Control_Label
         and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
@@ -9568,7 +9575,7 @@ begin
                   Intel_Control_Waker := Accepted.Value;
                   ret := reply (from, (tag => (label => REPLY_OK, length => 0,
                                                protocol => 0, ipc => <>, reserved => 0),
-                                       authorityTag => 0, words => [others => 0]));
+                                       authorityTag => 0, words => [others => 0], senderDomain => <>));
                   if GPU_Launch.Has_Pending_Command (GPU_Launches) then
                      Ring_Intel_Control;
                   end if;
@@ -9576,7 +9583,7 @@ begin
                   Ignore_C := IPC.Close (IPC.Carried_At (Taken, 1));
                   ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
                                                protocol => 0, ipc => <>, reserved => 0),
-                                       authorityTag => 0, words => [others => 0]));
+                                       authorityTag => 0, words => [others => 0], senderDomain => <>));
                end if;
             else
                for J in 1 .. Taken.Count loop
@@ -9584,7 +9591,7 @@ begin
                end loop;
                ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
                                             protocol => 0, ipc => <>, reserved => 0),
-                                    authorityTag => 0, words => [others => 0]));
+                                    authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Take_Control_Label
@@ -9620,11 +9627,11 @@ begin
                  (tag => (label => Intel_GPU_Broker_Request.Control_Label, length => 4,
                           protocol => Slot, ipc => <>, reserved => 0),
                   authorityTag => 0,
-                  words => [Cmd_Words (0), Cmd_Words (1), Cmd_Words (2), Cmd_Words (3)]));
+                  words => [Cmd_Words (0), Cmd_Words (1), Cmd_Words (2), Cmd_Words (3)], senderDomain => <>));
             else
                ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
                                             protocol => 0, ipc => <>, reserved => 0),
-                                    authorityTag => 0, words => [others => 0]));
+                                    authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Answer_Control_Label
@@ -9646,11 +9653,11 @@ begin
                pragma Unreferenced (Consumed);
                ret := reply (from, (tag => (label => REPLY_OK, length => 0,
                                             protocol => 0, ipc => <>, reserved => 0),
-                                    authorityTag => 0, words => [others => 0]));
+                                    authorityTag => 0, words => [others => 0], senderDomain => <>));
             else
                ret := reply (from, (tag => (label => REPLY_ERR, length => 0,
                                             protocol => 0, ipc => <>, reserved => 0),
-                                    authorityTag => 0, words => [others => 0]));
+                                    authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Label then
@@ -9680,7 +9687,7 @@ begin
                   authorityTag => 0,
                   words => [Intel_GPU_Broker_Request.Version,
                             Intel_GPU_Broker_Request.Rejected,
-                            msg.words (3), msg.words (1)]));
+                            msg.words (3), msg.words (1)], senderDomain => <>));
             end if;
          end;
       elsif msg.tag.label in STP.Driver_Stop_Operation | STP.Driver_Status_Operation
@@ -9865,7 +9872,7 @@ begin
             end if;
             ret := reply (from, (tag => (label => REPLY_OK, length => 0,
                                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                                 words => [others => 0]));
+                                 words => [others => 0], senderDomain => <>));
             --  After the reply: procmgr is not kept waiting while they spawn.
             if Role = DRIVER_LOGSTORE and then H.Valid (Logstore_Endpoint) then
                --  The children started before it, waiting to be introduced:
@@ -9960,7 +9967,7 @@ begin
                      Result : constant IPC.Reply_Result := IPC.Reply_With
                        (from, (tag => (label => GP.Desktop_Binding_Label, length => 4,
                                        protocol => 0, ipc => <>, reserved => 0),
-                               authorityTag => 0, words => [0, 1, 0, 0]),
+                               authorityTag => 0, words => [0, 1, 0, 0], senderDomain => <>),
                         [IPC.Copied (H.Copy (Desktop_Endpoint, H.Read_Write))]);
                   begin
                      Replied := Result.Outcome /= IPC.Refused;
@@ -9971,7 +9978,7 @@ begin
             if not Replied then
                ret := reply (from, (tag => (label => GP.Desktop_Binding_Label, length => 4,
                                             protocol => 0, ipc => <>, reserved => 0),
-                 authorityTag => 0, words => [Code, 1, 0, 0]));
+                 authorityTag => 0, words => [Code, 1, 0, 0], senderDomain => <>));
             end if;
          end;
       elsif msg.tag = (label => 16#022A#, length => 0, protocol => 0, ipc => Accepting, reserved => 0) and then
@@ -10061,7 +10068,7 @@ begin
             ret := Unsigned_64 (reply (from,
               (tag => (label => (if Allowed then 16#F000# else 16#F001#),
                 length => 0, protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                words => [others => 0])));
+                words => [others => 0], senderDomain => <>)));
          end;
       elsif msg.tag = (label => Intel_GPU_PCI_Interrupts.Disable_Request_Label, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
         Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID and then
@@ -10082,7 +10089,7 @@ begin
             ret := Unsigned_64 (reply (from,
               (tag => (label => (if Status = Intel_IRQ_Disable.Complete then 16#F000# else 16#F001#),
                 length => 0, protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                words => [others => 0])));
+                words => [others => 0], senderDomain => <>)));
          end;
       elsif msg.tag = (label => Intel_GPU_MSI_Enable.Request_Label, length => 1, protocol => 0, ipc => <>, reserved => 0) and then
         Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID and then
@@ -10135,7 +10142,7 @@ begin
             ret := Unsigned_64 (reply (from,
               (tag => (label => (if Written then 16#F000# else 16#F001#),
                 length => 0, protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                words => [others => 0])));
+                words => [others => 0], senderDomain => <>)));
          end;
       elsif msg.tag = (label => 16#022E#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
         Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID and then
@@ -10173,7 +10180,7 @@ begin
             ret := Unsigned_64 (reply (from,
               (tag => (label => (if Allowed then 16#F000# else 16#F001#),
                 length => 0, protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                words => [others => 0])));
+                words => [others => 0], senderDomain => <>)));
          end;
       elsif ((msg.tag = (label => 16#022D#, length => 1, protocol => 0, ipc => Accepting, reserved => 0) and then
               msg.words (0) <= Unsigned_64 (Intel_GPU_Reset_Pages.Page_Index'Last)) or else
@@ -10398,11 +10405,11 @@ begin
             ret := Unsigned_64 (reply (from,
               (tag => (label => 16#F000#, length => 3,
                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-               words => [Intel_Buffer_Physical, Intel_Retained_Virtual, Intel_Retained_Bytes, 0])));
+               words => [Intel_Buffer_Physical, Intel_Retained_Virtual, Intel_Retained_Bytes, 0], senderDomain => <>)));
          else
             ret := Unsigned_64 (reply (from,
               (tag => (label => 16#F001#, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0])));
+                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
          end if;
       elsif Intel_GPU_Buffer_Backing.Valid_Allocation_Request
         (msg.tag.label, msg.tag.length, CuBit.Messages.Flag_Byte (msg.tag), msg.tag.reserved,
@@ -10425,7 +10432,7 @@ begin
             else
                ret := Unsigned_64 (reply (from,
                  (tag => (label => 16#F001#, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0])));
+                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
             end if;
          end;
       elsif msg.tag.label = Intel_GPU_Buffer_Backing.Retire_Request_Label then
@@ -10451,11 +10458,11 @@ begin
                   authorityTag => 0, words => [0,
                     Intel_GPU_Buffer_Backing.Allocation_Key
                       (Intel_GPU_Buffer_Backing.Slot (msg.words (0)), Unsigned_32 (msg.words (1))),
-                    To_Word (Intel_Inspection_PID), 0])));
+                    To_Word (Intel_Inspection_PID), 0], senderDomain => <>)));
             else
                ret := Unsigned_64 (reply (from,
                  (tag => (label => 16#F001#, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0])));
+                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
             end if;
          end;
       elsif msg.tag = (label => Intel_GPU_Buffer_Backing.Budget_Request_Label, length => 4, protocol => 0, ipc => <>, reserved => 0) and then
@@ -10476,11 +10483,11 @@ begin
                ret := Unsigned_64 (reply (from,
                  (tag => (label => Intel_GPU_Buffer_Backing.Budget_Request_Label, length => 4,
                           protocol => 0, ipc => <>, reserved => 0),
-                  authorityTag => 0, words => [Data (0), Data (1), Data (2), Data (3)])));
+                  authorityTag => 0, words => [Data (0), Data (1), Data (2), Data (3)], senderDomain => <>)));
             else
                ret := Unsigned_64 (reply (from,
                  (tag => (label => 16#F001#, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0])));
+                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
             end if;
          end;
       elsif Intel_GPU_Buffer_Backing.Extent_Request_Authorized
@@ -10505,11 +10512,11 @@ begin
                  (tag => (label => 16#F003#, length => 4,
                           protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
                   words => [msg.words (0), Part.Address,
-                    Intel_GPU_Buffer_Backing.CPU_Base + Offset, To_Word (Intel_Inspection_PID)])));
+                    Intel_GPU_Buffer_Backing.CPU_Base + Offset, To_Word (Intel_Inspection_PID)], senderDomain => <>)));
             else
                ret := Unsigned_64 (reply (from,
                  (tag => (label => 16#F001#, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0])));
+                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
             end if;
          end;
       elsif msg.tag = (label => Intel_GPU_ADS_Backing.Request_Label, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
@@ -10534,11 +10541,11 @@ begin
               (tag => (label => 16#F000#, length => 3,
                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
                words => [Intel_ADS_Physical, Intel_GPU_ADS_Backing.CPU_Address,
-                         Intel_GPU_ADS_Backing.Capacity, 0])));
+                         Intel_GPU_ADS_Backing.Capacity, 0], senderDomain => <>)));
          else
             ret := Unsigned_64 (reply (from,
               (tag => (label => 16#F001#, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0])));
+                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
          end if;
       elsif CuBit.Graphics_Report.Is_Report_Label (msg.tag.label) then
          --  GPU-014: posts (sends: no reply), observers' reads, and
@@ -10557,7 +10564,7 @@ begin
                  (reply (from,
                    (tag => (label => Result.Label, length => Unsigned_8 (Result.Length),
                             protocol => 0, ipc => <>, reserved => 0),
-                    authorityTag => 0, words => MessageWords (Result.Values))));
+                    authorityTag => 0, words => MessageWords (Result.Values), senderDomain => <>)));
             end if;
          end;
       elsif msg.tag.label = CuBit.Devices.OP_INVENTORY_COUNT then
@@ -10570,7 +10577,7 @@ begin
                 words =>
                   [0 => Unsigned_64 (inventoryCount),
                    1 => (if inventoryOverflow then 1 else 0),
-                   others => 0])));
+                   others => 0], senderDomain => <>)));
       elsif msg.tag.label = CuBit.Devices.OP_INVENTORY_ITEM and then
             msg.tag.length >= 1 and then msg.words (0) >= 1 and then
             msg.words (0) <= Unsigned_64 (inventoryCount)
@@ -10627,7 +10634,7 @@ begin
                    authorityTag => 0,
                    words =>
                      [0 => locationWord, 1 => identityWord,
-                      2 => To_Word (driverPID), 3 => 1])));
+                      2 => To_Word (driverPID), 3 => 1], senderDomain => <>)));
          end;
       elsif msg.tag.label = CuBit.Devices.OP_INTERRUPT_VECTORS and then
             msg.tag.length >= 1 and then msg.words (0) >= 1 and then
@@ -10670,7 +10677,7 @@ begin
                      [0 => Unsigned_64 (CuBit.Devices.Interrupt_Mode'Enum_Rep (mode)),
                       1 => (if F.Mode = Polled then 0 else Unsigned_64 (F.Vectors.Head)),
                       2 => (if F.Mode = Polled then 0 else Unsigned_64 (F.Vectors.Count)),
-                      3 => delivered])));
+                      3 => delivered], senderDomain => <>)));
          end;
       elsif msg.tag.label = CuBit.Disk_Presence.Report_Label then
          Take_Disk_Report (from, msg);
@@ -10707,6 +10714,55 @@ begin
                     CuBit.Devices.Interrupt_Polling;
             end case;
          end;
+      elsif msg.tag.label = USB_CCID_Protocol.Op_Devmgr_Get_CCID then
+         declare
+            Wanted     : constant Unsigned_64 := msg.words (0);
+            Total_XHCI : Natural := 0;
+            Picked     : Natural := 0;
+            Sent_OK    : Boolean;
+         begin
+            if msg.senderDomain /= Domain_Identities.System_Domain then
+               ret := Unsigned_64
+                 (reply
+                    (from,
+                     (tag => (label => CuBit.Devices.REPLY_ERROR,
+                              length => 1, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0,
+                      words => [0 => USB_CCID_Protocol.Err_Unauthorized, others => 0],
+                      senderDomain => <>)));
+            else
+               for I in 1 .. inventoryCount loop
+                  if instances (I).Child /= DL.No_Child
+                    and then Bound_To (I, "xhci.drv")
+                  then
+                     if Unsigned_64 (Total_XHCI) = Wanted then
+                        Picked := I;
+                     end if;
+                     Total_XHCI := Total_XHCI + 1;
+                  end if;
+               end loop;
+               if Picked /= 0 then
+                  Sent_OK := Answer_With
+                    (from,
+                     [0 => Unsigned_64 (Total_XHCI), 1 => 1, others => 0],
+                     2,
+                     H.Badged
+                       (DL.Mailbox (instances (Picked).Child),
+                        H.Read_Write,
+                        USB_CCID_Protocol.CCID_Badge));
+                  pragma Unreferenced (Sent_OK);
+               else
+                  ret := Unsigned_64
+                    (reply
+                       (from,
+                        (tag => (label => REPLY_OK,
+                                 length => 2, protocol => 0, ipc => <>, reserved => 0),
+                         authorityTag => 0,
+                         words => [0 => Unsigned_64 (Total_XHCI), 1 => 0, others => 0],
+                         senderDomain => <>)));
+               end if;
+            end if;
+         end;
       elsif msg.tag.label = CuBit.Devices.OP_XHCI_DIAGNOSTICS then
          declare
             xhciDiagnostics : constant XHCI_Diagnostic_Snapshot := Pointer_Diagnostics;
@@ -10733,7 +10789,7 @@ begin
                           (Unsigned_64
                              (CuBit.Devices.Interrupt_Mode'Enum_Rep
                                 (xhciDiagnostics.interruptMode)), 48) or
-                        (if xhciDiagnostics.valid then 2**56 else 0)])));
+                        (if xhciDiagnostics.valid then 2**56 else 0)], senderDomain => <>)));
          end;
       else
          debugPrint ("devmgr: rejected unknown message" & LF);
@@ -10742,7 +10798,7 @@ begin
               (from,
                (tag => (label => CuBit.Devices.REPLY_ERROR,
                         length => 0, protocol => 0, ipc => <>, reserved => 0),
-                authorityTag => 0, words => [others => 0])));
+                authorityTag => 0, words => [others => 0], senderDomain => <>)));
       end if;
    end loop;
 

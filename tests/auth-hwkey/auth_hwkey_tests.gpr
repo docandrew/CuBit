@@ -1,0 +1,49 @@
+--  Hosted tests and SPARK level-2 proofs for PIV, PIV.CCID, Auth_TOTP,
+--  HWKey_Policy, and xHCI USB CCID configuration/role decoding (Slice C).
+project Auth_HWKey_Tests is
+   for Source_Dirs use
+     (".",
+      "../../shared/capabilities",
+      "../../userspace/lib/piv",
+      "../../userspace/lib/auth",
+      "../../userspace/services/procmgr",
+      "../../userspace/services/xhci");
+   for Source_Files use
+     ("main.adb",
+      "piv.ads",
+      "piv.adb",
+      "piv-ccid.ads",
+      "piv-ccid.adb",
+      "auth_totp.ads",
+      "auth_totp.adb",
+      "hwkey_policy.ads",
+      "hwkey_policy.adb",
+      "agent_consent_policy.ads",
+      "agent_consent_policy.adb",
+      "agent_consent_protocol.ads",
+      "domain_control_abi.ads",
+      "domain_control_abi.adb",
+      "domain_identities.ads",
+      "domain_identities.adb",
+      "launch_attenuation.ads",
+      "launch_attenuation.adb",
+      "session_launch.ads",
+      "session_launch.adb",
+      "domain_policy.ads",
+      "domain_policy.adb",
+      "usb_configurations.ads",
+      "usb_configurations.adb",
+      "usb_device_roles.ads");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnata", "-gnato", "-O2", "-gnatwa", "-gnatwJ");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use ("--counterexamples=off");
+   end Prove;
+end Auth_HWKey_Tests;

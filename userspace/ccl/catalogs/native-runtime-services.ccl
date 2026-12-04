@@ -89,6 +89,10 @@
   # with Grant. The launcher's libc answers channel meetings through it
   # (<cubit/channels.h>). Absent for a program the boot plan starts.
   (service launcher 52 read-write)
+  # CTX-001: Broker-style file picker ("Powerbox", userspace/apps/file-picker).
+  (service file-picker 53 read-write)
+  # Slice C: Hardware security key (PIV/CCID) & RFC 6238 TOTP 2FA broker (hwkey.svc).
+  (service hwkey 54 read-write)
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)
@@ -108,4 +112,6 @@
   (notification llm 37 publish-and-manage)
   (notification secrets 38 publish-and-manage)
   (notification power 42 publish-and-manage)
-  (notification debug-target 47 publish-and-manage))
+  (notification debug-target 47 publish-and-manage)
+  (notification file-picker 53 publish-and-manage)
+  (notification hwkey 54 publish-and-manage))

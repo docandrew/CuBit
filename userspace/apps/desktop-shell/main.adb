@@ -92,7 +92,7 @@ procedure main is
                       protocol  => 0, ipc => <>,
                       reserved  => 0),
          authorityTag => 0,
-         words    => (w0, w1, w2, w3));
+         words    => (w0, w1, w2, w3), senderDomain => <>);
       tag : MessageTag;
    begin
       --  All shell protocol traffic goes through the desktop endpoint cap.

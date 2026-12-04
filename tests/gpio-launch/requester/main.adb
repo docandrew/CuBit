@@ -196,7 +196,8 @@ procedure Main is
        authorityTag => 0,
        words => [DV.Reply_Request_Word => Request.words (DV.Request_Word),
                  DV.Status_Word => Unsigned_64 (DV.Status'Enum_Rep (Status)),
-                 DV.Length_Word => Third, others => 0]));
+                 DV.Length_Word => Third, others => 0],
+       senderDomain => <>));
 
    --  Writes Bytes into the memory From lent with the request.
    procedure Write (From : Process_ID; Bytes : GP.Byte_Array; OK : out Boolean) is

@@ -45,6 +45,7 @@ package body CuBit.Handles.Boot_Roots is
             Process_List_Root      => K.To_Process_Listing (H.Process_List),
             Test_Console_Root      => K.To_Test_Console (H.Test_Console),
             VM_Create_Root         => K.To_VM_Create (H.VM_Create),
+            Domain_Root            => K.To_Domain (H.Domain_Root),
             Count             => Root_Count (Configuration.Device_Roots),
             Firmware_Count    => Root_Count (Configuration.Firmware_Roots));
       end;
@@ -71,7 +72,7 @@ package body CuBit.Handles.Boot_Roots is
       end if;
       declare
          H : Launch_Configuration.Process_Manager_Handles renames Configuration.Handles;
-         Words : CuBit.Bootstrap_Client.Word_Array (1 .. 20) :=
+         Words : CuBit.Bootstrap_Client.Word_Array (1 .. 21) :=
            [1  => H.Self_Grantable,
             2  => H.Process_Root,
             3  => H.Registration,
@@ -91,7 +92,8 @@ package body CuBit.Handles.Boot_Roots is
             17 => H.Process_List,
             18 => H.Test_Console,
             19 => H.VM_Create,
-            20 => H.Scheduling];
+            20 => H.Scheduling,
+            21 => H.Domain_Root];
          OK : Boolean;
       begin
          CuBit.Bootstrap_Client.Receive_Words (H.Self_Recv, Words, OK);
@@ -122,7 +124,8 @@ package body CuBit.Handles.Boot_Roots is
             Process_List_Object      => K.To_Process_Listing (Words (17)),
             Test_Console_Object      => K.To_Test_Console (Words (18)),
             VM_Create_Authority      => K.To_VM_Create (Words (19)),
-            Program_Scheduling       => K.To_Scheduling (Words (20)));
+            Program_Scheduling       => K.To_Scheduling (Words (20)),
+            Domain_Authority         => K.To_Domain (Words (21)));
       end;
    end Process_Manager;
 

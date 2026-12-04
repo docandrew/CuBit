@@ -321,7 +321,7 @@ procedure Main is
          exit when not Found;
          Ignore := CuBit.Messages.reply
            (Sender, (tag => (label => CuBit.Kernel_ABI.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                     authorityTag => 0, words => [others => 0]));
+                     authorityTag => 0, words => [others => 0], senderDomain => <>));
       end loop;
       RTW89_Station.Send_Queued (DMA);
       loop

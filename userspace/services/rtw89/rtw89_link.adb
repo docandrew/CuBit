@@ -100,7 +100,7 @@ package body RTW89_Link is
         (tag => (label => NL.Label (NL.Attach), length => Unsigned_8 (NL.Request_Words (NL.Attach)),
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [0 => Words (0), 1 => Words (1), 2 => Words (2), others => 0]);
+         words => [0 => Words (0), 1 => Words (1), 2 => Words (2), others => 0], senderDomain => <>);
       Answer : MessageTag;
       Own_Waker : N.Waker := N.No_Waker;
       Waker_Out : N.ABI.Outcome;

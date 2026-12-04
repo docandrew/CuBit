@@ -36,6 +36,8 @@ with Interfaces; use Interfaces;
 with BuddyAllocator;
 with Capabilities;
 with Capability_ABI;
+with Domain_Identities;
+with Trust_Domains;
 with Process_Capabilities;
 with Config;
 with Descriptors;
@@ -382,18 +384,21 @@ package Process is
     type MessageWords is array (0..3) of Unsigned_64;
 
     type Message is record
-        tag      : MessageTag;
+        tag          : MessageTag;
         authorityTag : Unsigned_64 := 0;  -- Kernel-stamped 64-bit authority tag
-        words    : MessageWords;
+        words        : MessageWords;
+        senderDomain : Domain_Identities.Domain_Identity :=
+                         Domain_Identities.No_Domain;  -- Kernel-stamped Trust Domain (CTX-001)
     end record;
-    -- Total: 48 bytes (tag:8 + authority tag:8 + words:32)
-    pragma Compile_Time_Error (Message'Size /= 48 * 8,
-                               "IPC message ABI must remain 48 bytes");
+    -- Total: 56 bytes (tag:8 + authority tag:8 + words:32 + senderDomain:8)
+    pragma Compile_Time_Error (Message'Size /= 56 * 8,
+                               "IPC message ABI must remain 56 bytes");
 
     NULL_MESSAGE : constant Message := (
-        tag      => NULL_TAG,
+        tag          => NULL_TAG,
         authorityTag => 0,
-        words    => (others => 0));
+        words        => (others => 0),
+        senderDomain => Domain_Identities.No_Domain);
 
     ---------------------------------------------------------------------------
     -- DMA Allocation Tracking
@@ -681,6 +686,8 @@ package Process is
         -- request or a reply brings it. Protected by ipcLocks (tid),
         -- changed with its table lock held too.
         heldSlots           : Natural range 0 .. 64 := 0;
+        -- Parked in SUSPENDED by Trust Domain Freeze (Process.lock).
+        frozenByDomain      : Boolean := False;
     end record;
 
     type Process is
@@ -807,6 +814,12 @@ package Process is
         launch              : Process_Launch.Launch_Phase :=
                                   Process_Launch.Unstarted;
         termination         : Process_Launch.Termination_Report;
+        -- Trust Domain binding (CTX-001): immutable once launch /= Unstarted.
+        domainSlot          : Trust_Domains.Domain_Slot :=
+                                  Trust_Domains.System_Domain_Slot;
+        domainId            : Domain_Identities.Domain_Identity :=
+                                  Domain_Identities.System_Domain;
+        domainFrozen        : Boolean := False;
     end record;
 
     -- Lock for protecting the proctab
@@ -1244,6 +1257,13 @@ package Process is
     function killProcess (pid : ProcessID;
                           expectedGeneration : Capabilities.Generation := 0)
                           return Boolean;
+
+    -- Trust Domain lifecycle helpers (CTX-001, called by Process.Domains).
+    function isLive (pid : ProcessID;
+                     expectedGeneration : Capabilities.Generation) return Boolean;
+    procedure freezeDomainProcesses (affected : Trust_Domains.Subtree_Mask);
+    procedure unfreezeDomainProcesses (target : Trust_Domains.Domain_Slot);
+    procedure killDomainProcesses (affected : Trust_Domains.Subtree_Mask);
     procedure startReaper;
     -- Boot-only, like startReaper: a kernel thread pinned to CPU 0 (the
     -- system call census's reporter, Syscall_Census).

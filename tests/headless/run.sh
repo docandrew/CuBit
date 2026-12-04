@@ -407,7 +407,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -585,6 +585,7 @@ NETWORK_PEER_PID=""
 SERVO_HTTPS_PID=""
 CLOCK_OBSERVER_PID=""
 TEMP_CONFIG_REJECTED=""
+MTLS_CERT_DIR=""
 GRUB_BAK="$(mktemp "${TMPDIR:-/tmp}/cubit-grub.XXXXXX")"
 cp "$GRUB_CFG" "$GRUB_BAK"
 
@@ -644,6 +645,9 @@ cleanup() {
     fi
     if [ -n "$TEMP_OPTICAL_TREE" ]; then
         rm -rf "$TEMP_OPTICAL_TREE"
+    fi
+    if [ -n "$MTLS_CERT_DIR" ]; then
+        rm -rf "$MTLS_CERT_DIR"
     fi
     if [ -n "$TEMP_AUDIO" ] && [ "$KEEP_LOGS" -eq 0 ] &&
        [ "${HEADLESS_TEST_FAILED:-0}" -eq 0 ]; then
@@ -918,6 +922,20 @@ with open(sys.argv[1], "wb") as f:
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-mov-ss.ccl"
         if [ "$QEMU_CPUS_EXPLICIT" = 0 ]; then QEMU_CPUS=1; fi
         ;;
+    domain-membrane)
+        # Trust Domains membrane probe (CTX-001): runs in procmgr's place with
+        # domain-membrane-worker.app staged on the boot disk for live cross-domain
+        # worker spawns.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-memory-objects.ccl"
+        ;;
+    domain-ceilings)
+        # Trust Domains Slice 3 broker ceilings & isolation probe (CTX-001).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-memory-objects.ccl"
+        ;;
+    domain-slice4)
+        # Trust Domains Slice 4 broker file picker + Shielded switch probe (CTX-001).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-memory-objects.ccl"
+        ;;
     nmi)
         # NMIs injected while a user process spins: the kernel's NMI path
         # must leave CR3 and the GS base as it found them. One CPU, so the
@@ -963,6 +981,10 @@ with open(sys.argv[1], "wb") as f:
         ;;
     remote-screenshot)
         # Remote screenshots (REMOTE-001; tests/ccl-remote/remote_screenshot.py).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-remote-screenshot.ccl"
+        ;;
+    ccl-remote-mtls)
+        # TLS 1.3 mTLS ccl-remote + Compositor Consent Card + Agent Trust Domain.
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-remote-screenshot.ccl"
         ;;
     service-switch|service-switch-reboot)
@@ -2298,6 +2320,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "virtio-vga-primary" ] ||
        [ "$TEST_NAME" = "usb-hotplug" ] ||
        [ "$TEST_NAME" = "remote-screenshot" ] ||
+       [ "$TEST_NAME" = "ccl-remote-mtls" ] ||
        [ "$TEST_NAME" = "device-build" ] || [ "$TEST_NAME" = "console-run-staged" ] ||
        [ "$TEST_NAME" = "bench-build" ] ||
        [ "$TEST_NAME" = "boot-timeline" ]; then
@@ -2886,7 +2909,7 @@ if [ -n "$INIT_PROFILE" ]; then
         done
         debugfs -w -R "mkdir work" "$TEMP_DISK" >/dev/null 2>&1
     fi
-    if [ "$TEST_NAME" = "ccl-remote-session" ] || [ "$TEST_NAME" = "remote-screenshot" ]; then
+    if [ "$TEST_NAME" = "ccl-remote-session" ] || [ "$TEST_NAME" = "remote-screenshot" ] || [ "$TEST_NAME" = "ccl-remote-mtls" ]; then
         # The endpoint, its work root and the device agent's message in
         # mail/to-host (the test takes it from the host side).
         for REMOTE_IMAGE_NAME in ccl-remote.app clock.svc logstore.svc; do
@@ -2912,6 +2935,27 @@ if [ -n "$INIT_PROFILE" ]; then
         if ! debugfs -R "stat \"work/mail/to-host/greeting.txt\"" "$TEMP_DISK" 2>/dev/null | grep -q "Size:"; then
             echo "headless: the remote session's mailbox was not seeded" >&2
             exit 1
+        fi
+        if [ "$TEST_NAME" = "ccl-remote-mtls" ]; then
+            MTLS_CERT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cubit-mtls.XXXXXX")"
+            "$ROOT_DIR/tools/cubit-remote/gen-dev-mtls.sh" \
+                "$MTLS_CERT_DIR" "claude-dev.agent.cubit.local" "cubit.local" >/dev/null
+            MTLS_COMMANDS="$TEMP_DISK.ccl-remote-mtls"
+            {
+                echo "mkdir tls"
+                echo "rm tls/remote-ca.der"
+                echo "rm tls/remote-server.der"
+                echo "rm tls/remote-server.key"
+                echo "write $MTLS_CERT_DIR/remote-ca.der tls/remote-ca.der"
+                echo "write $MTLS_CERT_DIR/remote-server.der tls/remote-server.der"
+                echo "write $MTLS_CERT_DIR/remote-server.key tls/remote-server.key"
+            } > "$MTLS_COMMANDS"
+            debugfs -w -f "$MTLS_COMMANDS" "$TEMP_DISK" >/dev/null 2>&1
+            rm -f "$MTLS_COMMANDS"
+            if ! debugfs -R "stat \"tls/remote-server.key\"" "$TEMP_DISK" 2>/dev/null | grep -q "Size:"; then
+                echo "headless: mTLS credentials were not seeded into tls/" >&2
+                exit 1
+            fi
         fi
     fi
     if [ "$TEST_NAME" = "device-build" ] || [ "$TEST_NAME" = "console-run-staged" ] || [ "$TEST_NAME" = "bench-build" ]; then
@@ -3171,6 +3215,46 @@ if [ -n "$INIT_PROFILE" ]; then
             if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$MO_IMAGE $MO_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then
                 echo "headless: failed to install $MO_IMAGE (make -C kernel memory-objects-check)" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$TEST_NAME" = "domain-membrane" ]; then
+        if ! make -C "$KERNEL_DIR" domain-membrane-worker >/dev/null; then
+            echo "headless: failed to build domain-membrane-worker" >&2
+            exit 1
+        fi
+        debugfs -w -R "rm domain-membrane-worker.app" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/domain-membrane-worker.app domain-membrane-worker.app" \
+          "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install domain-membrane-worker.app" >&2
+            exit 1
+        fi
+    fi
+    if [ "$TEST_NAME" = "domain-ceilings" ]; then
+        if ! make -C "$KERNEL_DIR" domain-ceilings-worker secrets hwkey >/dev/null; then
+            echo "headless: failed to build domain-ceilings-worker, secrets, or hwkey" >&2
+            exit 1
+        fi
+        for DC_IMAGE in domain-ceilings-worker.app secrets.svc hwkey.svc; do
+            debugfs -w -R "rm $DC_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$DC_IMAGE $DC_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $DC_IMAGE" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$TEST_NAME" = "domain-slice4" ]; then
+        if ! make -C "$KERNEL_DIR" file-picker domain-slice4-worker >/dev/null; then
+            echo "headless: failed to build file-picker or domain-slice4-worker" >&2
+            exit 1
+        fi
+        for S4_IMAGE in file-picker.app domain-slice4-worker.app; do
+            debugfs -w -R "rm $S4_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$S4_IMAGE $S4_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $S4_IMAGE" >&2
                 exit 1
             fi
         done
@@ -4964,6 +5048,37 @@ if [ "$TEST_NAME" = "spawn-rules" ]; then
         exit 1
     fi
 fi
+if [ "$TEST_NAME" = "domain-membrane" ]; then
+    # Trust Domains membrane probe (CTX-001) in procmgr's place: holds
+    # Process_Root and Domain_Authority and tests live cross-domain workers.
+    if ! make -C "$KERNEL_DIR" domain-membrane-probe >/dev/null ||
+       ! python3 "$ROOT_DIR/tests/spawn-rules/swap-procmgr.py" \
+          "$KERNEL_DIR/isodir/boot/initrd.img" \
+          "$KERNEL_DIR/isodir/boot/domain-membrane-probe.app" >/dev/null; then
+        echo "headless: failed to put domain-membrane-probe in procmgr's place" >&2
+        exit 1
+    fi
+fi
+if [ "$TEST_NAME" = "domain-ceilings" ]; then
+    # Trust Domains Slice 3 broker ceilings probe (CTX-001) in procmgr's place.
+    if ! make -C "$KERNEL_DIR" domain-ceilings-probe >/dev/null ||
+       ! python3 "$ROOT_DIR/tests/spawn-rules/swap-procmgr.py" \
+          "$KERNEL_DIR/isodir/boot/initrd.img" \
+          "$KERNEL_DIR/isodir/boot/domain-ceilings-probe.app" >/dev/null; then
+        echo "headless: failed to put domain-ceilings-probe in procmgr's place" >&2
+        exit 1
+    fi
+fi
+if [ "$TEST_NAME" = "domain-slice4" ]; then
+    # Trust Domains Slice 4 broker file-picker + Shielded switch probe (CTX-001).
+    if ! make -C "$KERNEL_DIR" domain-slice4-probe >/dev/null ||
+       ! python3 "$ROOT_DIR/tests/spawn-rules/swap-procmgr.py" \
+          "$KERNEL_DIR/isodir/boot/initrd.img" \
+          "$KERNEL_DIR/isodir/boot/domain-slice4-probe.app" >/dev/null; then
+        echo "headless: failed to put domain-slice4-probe in procmgr's place" >&2
+        exit 1
+    fi
+fi
 if [ "$TEST_NAME" = "boot-large-module" ]; then
     # Listed before init.img in the default (NVMe shell) entry, so GRUB loads
     # it first, right above the kernel, and init.img lands above it.
@@ -5267,6 +5382,9 @@ fi
 # usb-slots: one controller with eight USB hubs (one on the root port, seven
 # on its ports 1-7) and a boot mouse on the first hub's port 8: the mouse is
 # the ninth device slot (tests/usb-slots).
+if [ "$TEST_NAME" = "domain-ceilings" ]; then
+    TEST_DEVICE_ARGS=(-device qemu-xhci,id=xhciccid -device usb-ccid,bus=xhciccid.0)
+fi
 if [ "$TEST_NAME" = "usb-slots" ]; then
     TEST_DEVICE_ARGS=(-device qemu-xhci,id=xhcis
         -device usb-hub,bus=xhcis.0,port=1)
@@ -5325,7 +5443,7 @@ fi
 
 MONITOR_ARGS=()
 QMP_ARGS=()
-if [ "$TEST_NAME" = "managed-ui" ] || [ "$TEST_NAME" = "remote-screenshot" ]; then
+if [ "$TEST_NAME" = "managed-ui" ] || [ "$TEST_NAME" = "remote-screenshot" ] || [ "$TEST_NAME" = "ccl-remote-mtls" ]; then
     MONITOR_SOCKET="$(qemu_socket monitor)"
     rm -f "$MONITOR_SOCKET"
     MONITOR_ARGS=(-monitor "unix:$MONITOR_SOCKET,server,nowait")
@@ -8036,6 +8154,20 @@ if [ "$TEST_NAME" = "spawn-rules" ]; then
         "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "spawn-rules: done PASS" "spawn-rules: done FAIL" &
     INPUT_INJECTOR_PID=$!
 fi
+if [ "$TEST_NAME" = "domain-membrane" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "domain-membrane: done PASS" "domain-membrane: done FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "domain-ceilings" ]; then
+    QMP_SOCKET="$(qemu_socket qmp)"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    python3 "$ROOT_DIR/tests/headless/stop-on-markers.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "domain-ceilings: done PASS" "domain-ceilings: done FAIL" &
+    INPUT_INJECTOR_PID=$!
+fi
 if [ "$TEST_NAME" = "xhci-bringup" ]; then
     # Quit once boot-logs (after procmgr, after every controller's bring-up)
     # is up; check.py reads the rest.
@@ -8103,6 +8235,14 @@ if [ "$TEST_NAME" = "remote-screenshot" ]; then
     python3 "$ROOT_DIR/tests/ccl-remote/remote_screenshot.py" \
         "$SERIAL_LOG" "$MONITOR_SOCKET" "$TIMEOUT_SECONDS" "$REMOTE_SESSION_PORT" \
         ${REMOTE_SCREENSHOT_OUT:+"$REMOTE_SCREENSHOT_OUT"} &
+    INPUT_INJECTOR_PID=$!
+fi
+if [ "$TEST_NAME" = "ccl-remote-mtls" ]; then
+    REMOTE_SESSION_PORT="${REMOTE_SESSION_PORT:-18454}"
+    NETDEV_CONFIG="user,id=net0,hostfwd=tcp:127.0.0.1:$REMOTE_SESSION_PORT-10.0.2.15:8445"
+    python3 "$ROOT_DIR/tests/ccl-remote/remote_mtls.py" \
+        "$SERIAL_LOG" "$MONITOR_SOCKET" "$TIMEOUT_SECONDS" "$REMOTE_SESSION_PORT" \
+        "$MTLS_CERT_DIR" &
     INPUT_INJECTOR_PID=$!
 fi
 METRICS_DRIVER_PID=""
@@ -8710,6 +8850,18 @@ ccl-remote: a host paired
 desktop: screen capture allowed for the remote session
 desktop: screen captured for process
 ccl-remote: host capture output 0
+"
+        ;;
+    ccl-remote-mtls)
+        required_markers="
+ccl-remote: TLS 1.3 mTLS active on port 8445
+ccl-remote: ready
+desktop: agent consent card opened for claude-dev.agent.cubit.local
+desktop: agent consent DENIED
+desktop: agent consent APPROVED -> Agent Zone minted
+desktop: agent zone PAUSED (Frozen)
+desktop: agent zone RESUMED (Unfrozen)
+desktop: agent zone WIPED (Revoked)
 "
         ;;
     c-udp)
@@ -10447,6 +10599,163 @@ spawn-rules: without Write: the child's Control cannot stop it (rule 2) PASS
 spawn-rules: without Grant: another process is not named parent (rule 3) PASS
 spawn-rules: with Grant over every process: another parent is named PASS
 spawn-rules: done PASS
+"
+        ;;
+    domain-membrane)
+        # Trust Domains membrane probe (CTX-001), live KVM negative security tests.
+        required_markers="
+domain-membrane: inspect System domain PASS
+domain-membrane: create Work (Shielded), Web, Broker compartments PASS
+domain-membrane: non-shielded child under shielded parent refused PASS
+domain-membrane: create shielded Work_Child under Work PASS
+domain-membrane: load domain-membrane-worker ELF from filesystem PASS
+domain-membrane: spawn, bind, and bootstrap workers across 4 domains PASS
+domain-membrane: Bind_Process after start refused (Already_Started) PASS
+domain-membrane: senderDomain stamped on memory IPC PASS
+domain-membrane: senderDomain stamped on register-only r12 fastpath PASS
+domain-membrane: spawn Local_Only target in Work PASS
+domain-membrane: direct cross-domain call to Local_Only refused (even from System) PASS
+domain-membrane: cross-domain transfer of Local_Only CAP_ENDPOINT refused PASS
+domain-membrane: transfer of System-bridged CAP_ENDPOINT into Web refused PASS
+domain-membrane: mark Broker mailbox as Broker_Endpoint PASS
+domain-membrane: distribute Broker_Endpoint to Work and Web PASS
+domain-membrane: Work->Broker r12 fastpath stamps both domains accurately PASS
+domain-membrane: Work creates writable CAP_MEMORY with secret PASS
+domain-membrane: cross-domain Move of CAP_MEMORY carrying GRANT refused PASS
+domain-membrane: Work->Broker CAP_MEMORY Copy succeeds, Broker adopts/maps, GRANT stripped PASS
+domain-membrane: mark Web mailbox reachable by compromised Broker PASS
+domain-membrane: give Web endpoint to compromised Broker PASS
+domain-membrane: compromised Broker Copy of Work CAP_MEMORY to Web refused PASS
+domain-membrane: compromised Broker Move of Work CAP_MEMORY to Web refused (Cross_Domain_Refused) PASS
+domain-membrane: Freeze Work subtree PASS
+domain-membrane: Freeze marks both Work and Work_Child Frozen PASS
+domain-membrane: calls to Frozen Work and Work_Child refused (Domain_Frozen) PASS
+domain-membrane: Unfreeze child while parent Frozen refused (Parent_Not_Active) PASS
+domain-membrane: Unfreeze Work then Work_Child succeeds PASS
+domain-membrane: Work and Work_Child resume answering after Unfreeze PASS
+domain-membrane: Broker still reads Work secret from adopted mapping before Revoke PASS
+domain-membrane: Revoke Work subtree PASS
+domain-membrane: Revoke marks Work and Work_Child Dead and advances epochs PASS
+domain-membrane: Revoke invalidates endpoints and kills Work and Work_Child PASS
+domain-membrane: End_For_Domain_Teardown overrides Broker adoption and zeroes mapped page PASS
+domain-membrane: done PASS
+"
+        ;;
+    domain-ceilings)
+        # Trust Domains Slice 3 live KVM broker ceilings & isolation tests.
+        required_markers="
+domain-ceilings: Bootstrap IO buffer and CAP_DOMAIN root present PASS
+domain-ceilings: Mark filesystem, netstack, config as kernel Broker_Endpoints PASS
+domain-ceilings: Load domain-ceilings-worker.app from filesystem PASS
+domain-ceilings: Load secrets.svc from filesystem PASS
+domain-ceilings: Spawn live secrets.svc and mark as kernel Broker_Endpoint PASS
+domain-ceilings: Mint Work, Work_Child, Web, and Vault Trust Domains PASS
+domain-ceilings: Spawn 4 domain workers with wildcard process ACLs PASS
+domain-ceilings: Seed @nvme:0/domains/work/secret.txt and sub/ok.txt PASS
+domain-ceilings: FS fail-closed: unconfigured domain refused despite wildcard process ACL PASS
+domain-ceilings: Install FS domain ceilings (Work, Work_Child, Web, Vault=deny-all) PASS
+domain-ceilings: FS: Work reads @nvme:0/domains/work/secret.txt inside its ceiling PASS
+domain-ceilings: FS: Work creates @nvme:0/domains/work/new.txt inside its ceiling PASS
+domain-ceilings: FS: Web creates @nvme:0/domains/web/cache.txt inside its ceiling PASS
+domain-ceilings: FS: Web REFUSED @nvme:0/domains/work/secret.txt despite wildcard process ACL PASS
+domain-ceilings: FS: Work_Child reads @nvme:0/domains/work/sub/ok.txt inside narrowed ceiling PASS
+domain-ceilings: FS: Work_Child REFUSED parent @nvme:0/domains/work/secret.txt despite wildcard ACL PASS
+domain-ceilings: FS: Vault (0-entry ceiling) REFUSED all files PASS
+domain-ceilings: FS: Freeze_Domain blocks Work opens PASS
+domain-ceilings: FS: Unfreeze_Domain restores Work opens PASS
+domain-ceilings: Install Netstack ceilings (Work=Full/cap2, Web=PublicOnly, Vault=Offline) PASS
+domain-ceilings: Net: Web ALLOWED public IPv4 93.184.216.34:443 PASS
+domain-ceilings: Net: Web REFUSED RFC1918 192.168.1.1:80 despite 0.0.0.0/0 process scope PASS
+domain-ceilings: Net: Web REFUSED RFC1918 10.0.0.1:443 despite 0.0.0.0/0 process scope PASS
+domain-ceilings: Net: Web REFUSED RFC1918 172.16.0.1:80 despite 0.0.0.0/0 process scope PASS
+domain-ceilings: Net: Web REFUSED loopback 127.0.0.1:80 despite 0.0.0.0/0 process scope PASS
+domain-ceilings: Net: Work (Full/cap2) ALLOWED 2 RFC1918 connections PASS
+domain-ceilings: Net: Work (cap2) REFUSED 3rd concurrent connection PASS
+domain-ceilings: Net: Vault (Offline) REFUSED public 93.184.216.34:443 despite 0.0.0.0/0 scope PASS
+domain-ceilings: Net: Vault (Offline) REFUSED OP_NET_RESOLVE PASS
+domain-ceilings: Net: Web (Allow_DNS) ADMITTED OP_NET_RESOLVE PASS
+domain-ceilings: Net: Freeze_Domain blocks Web opens and DNS PASS
+domain-ceilings: Net: Unfreeze_Domain restores Web opens PASS
+domain-ceilings: Config: seed system/banner from System_Domain PASS
+domain-ceilings: Config: install domain policies (Work=RW+SysRO, Web=RW-only) PASS
+domain-ceilings: Config: Work and Web each write same key app/theme PASS
+domain-ceilings: Config: Work reads its own app/theme = work-dark PASS
+domain-ceilings: Config: Web reads its own app/theme = web-light (isolated from Work) PASS
+domain-ceilings: Config: Work reads system/banner via Config_Allow_System_RO PASS
+domain-ceilings: Config: Web cannot read system/banner (Config_Allow_System_RO clear) PASS
+domain-ceilings: Config: Work REFUSED overwriting system/banner PASS
+domain-ceilings: Config: Freeze_Domain(Work) accepted PASS
+domain-ceilings: Config: frozen Work receives REPLY_ACCESS_DENIED PASS
+domain-ceilings: Config: Unfreeze_Domain(Work) accepted PASS
+domain-ceilings: Config: unfrozen Work reads app/theme again PASS
+domain-ceilings: Secrets: install domain policies + Principal Claims PASS
+domain-ceilings: Secrets: Work stores api-key PASS
+domain-ceilings: Secrets: Web Status(api-key) sees 0 (isolated from Work) PASS
+domain-ceilings: Secrets: Web Use(api-key) REFUSED PASS
+domain-ceilings: Secrets: Web Forget(api-key) does NOT affect Work vault PASS
+domain-ceilings: Secrets: Work Use(api-key) succeeds with valid claims PASS
+domain-ceilings: Secrets: Freeze_Domain(Work) locks vault PASS
+domain-ceilings: Secrets: locked Work Use(api-key) REFUSED PASS
+domain-ceilings: Secrets: Unfreeze_Domain(Work) unlocks vault PASS
+domain-ceilings: Secrets: unlocked Work Use(api-key) succeeds again PASS
+domain-ceilings: Secrets: Vault stores vault-key PASS
+domain-ceilings: Secrets: Vault Use REFUSED when Current_Auth(1) < Min_Auth(2) PASS
+domain-ceilings: Secrets: step up Vault claims to Hardware_Key + Local_Present PASS
+domain-ceilings: Secrets: Vault Use succeeds after Hardware_Key step-up PASS
+domain-ceilings: Secrets: drop Local_Present on Vault PASS
+domain-ceilings: Secrets: Vault Use REFUSED when Local_Present=False PASS
+domain-ceilings: Non-admin Web worker REFUSED Op_Set_Domain_Ceiling on FS, Config, Secrets PASS
+domain-ceilings: Revoke_Domain(Work) across FS, Netstack, Config, Secrets PASS
+domain-ceilings: FS: Work refused after Revoke_Domain PASS
+domain-ceilings: Net: Work refused after Revoke_Domain PASS
+domain-ceilings: Config: re-provision Work after Revoke_Domain PASS
+domain-ceilings: Config: Work app/theme was purged on Revoke_Domain PASS
+domain-ceilings: Secrets: Work api-key was wiped on Revoke_Domain PASS
+domain-ceilings: Slice C: Load hwkey.svc from filesystem PASS
+domain-ceilings: Slice C: Spawn live hwkey.svc in System_Domain (role 54) PASS
+domain-ceilings: Slice C: Live QEMU usb-ccid detected via xhci.drv -> devmgr -> hwkey.svc PASS
+domain-ceilings: Slice C: Machine_Owner enrolls PIV X.509 cert via SPARKPIV + SHA-256 PASS
+domain-ceilings: Slice C: PIV unlock GRANTS Hardware_Key + Local_Touch after PIN + Sign PASS
+domain-ceilings: Slice C: PIV Op_Sign returns DER ECDSA signature (key stays on token) PASS
+domain-ceilings: Slice C: RFC 6238 TOTP 287082 @ t=59 unlocks Personal Zone PASS
+domain-ceilings: Slice C: Replayed TOTP code 287082 REFUSED by step guard PASS
+domain-ceilings: Slice C: TOTP REFUSED on Hardware_Key-only BYOD Work Zone PASS
+domain-ceilings: Slice C: PIV unplug fires Evaluate_Key_Removal (BYOD lock/freeze) PASS
+domain-ceilings: done PASS
+"
+        ;;
+    domain-slice4)
+        required_markers="
+domain-slice4: Load file-picker.app ELF PASS
+domain-slice4: Load domain-slice4-worker.app ELF PASS
+domain-slice4: Mark filesystem.svc as Broker_Endpoint PASS
+domain-slice4: Seed @nvme:0/domains/work/proposal.txt with confidential payload PASS
+domain-slice4: Seed @nvme:0/domains/vault/seed.txt with vault payload PASS
+domain-slice4: Create Work, Personal, Web(Shielded), Vault(Shielded) domains PASS
+domain-slice4: Install per-domain FS ceilings on filesystem.svc PASS
+domain-slice4: Spawn file-picker.app in System_Domain PASS
+domain-slice4: Mark file-picker.app mailbox as kernel Broker_Endpoint PASS
+domain-slice4: Bind filesystem.svc to System-domain file-picker.app PASS
+domain-slice4: Spawn workers in Work, Personal, Web(Shielded), Vault(Shielded) PASS
+domain-slice4: Wire wildcard FS + Broker File Picker endpoints to all workers PASS
+domain-slice4: Picker: Web REFUSED direct FS open of Work file despite wildcard process ACL PASS
+domain-slice4: Picker: Work(Rank 1) -> Web(Rank 0) without Guard REFUSED (Reply_Pick_Denied) PASS
+domain-slice4: Picker: Work->Web returns exact file bytes via CAP_MEMORY snapshot PASS
+domain-slice4: Picker: Web mapped snapshot Read-Only PASS
+domain-slice4: Picker: kernel REFUSED Writable map of cross-domain snapshot PASS
+domain-slice4: Picker: kernel REFUSED re-granting cross-domain snapshot (no RIGHT_GRANT) PASS
+domain-slice4: Picker: Web STILL refused direct FS open of Work file after snapshot pick PASS
+domain-slice4: Picker: Work->Personal peer-rank pick delivers immutable RO snapshot PASS
+domain-slice4: Picker: same-domain Work->Work pick returns Reply_Pick_Path with RW=1 PASS
+domain-slice4: Picker: unconfirmed selection returns Reply_Pick_Cancelled PASS
+domain-slice4: Picker: frozen source domain returns Reply_Pick_Denied PASS
+domain-slice4: Picker: frozen dest domain returns Reply_Pick_Denied PASS
+domain-slice4: Picker: non-System Web worker REFUSED Op_Pick_Headless_Select forgery PASS
+domain-slice4: Kernel: Domain_ABI.Stats_Label baseline query PASS
+domain-slice4: Kernel: 40 rounds alternating Work/Web(Shielded)/Vault(Shielded)/Personal switches PASS
+domain-slice4: Kernel: Shielded Switch_Controller executed microarch scrubs (Scrub_1 > Scrub_0) PASS
+domain-slice4: Kernel: Shielded Switch_Controller executed L1D flushes on Shielded exit (L1D_1 > L1D_0) PASS
+domain-slice4: done PASS
 "
         ;;
     vm-desktop)
