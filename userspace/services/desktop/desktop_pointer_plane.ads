@@ -54,9 +54,14 @@ package Desktop_Pointer_Plane is
    --  Newest pointer position; sent at once or after the move in flight.
    procedure Move
      (X, Y : Integer; Sequence : in out Interfaces.Unsigned_64);
+   --  Non-blocking visual-only preview move sent asynchronously by the
+   --  Band-0 cursor worker while the main thread is mid-CPU-repaint.
+   procedure Preview_Move (X, Y : Integer);
    --  Once per loop turn: send the newest position if a send is due (a
    --  move display.svc's queue refused is never left behind).
    procedure Retry (Sequence : in out Interfaces.Unsigned_64);
+   --  Stop the asynchronous cursor worker cleanly on compositor shutdown.
+   procedure Stop;
 
    --  The newest plan puts the pointer on a hardware plane.
    function Hardware return Boolean;

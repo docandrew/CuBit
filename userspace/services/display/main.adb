@@ -57,6 +57,7 @@ with CuBit.Display_Frame_Damage.Shared;
 with CuBit.Display_Box_Copy;
 with Display_Frame_Ring;
 with Display_Frame_Rings;
+with Display_Flip_Worker;
 with CuBit.Call_Census;
 with CuBit.Readiness;
 
@@ -330,6 +331,13 @@ procedure main is
       end loop;
    end forgetRing;
    gpuDetected : Boolean := False;
+   --  Async GPU flip context (Display_Flip_Worker): keeps display.svc's main
+   --  loop free for hardware-cursor moves while a primary-plane flip awaits vblank.
+   asyncFlipActive : Boolean := False;
+   asyncFlipOutput : Output_Index := 0;
+   asyncFlipId     : PS.Submission_ID := PS.Submission_ID'First;
+   asyncFlipToken  : Unsigned_64 := 0;
+   asyncFlipResult : DSP.Frame_Result;
    --  DISP-000a: the GPU (intel-gpu) flips the firmware mode's own scanout:
    --  same geometry, driver buffers, no firmware framebuffer mapping.
    intelTakeover : Boolean := False;
@@ -2369,6 +2377,86 @@ procedure main is
       end if;
    end finishFrame;
 
+   procedure completeGpuPresent
+     (Output        : Output_Index;
+      ID            : PS.Submission_ID;
+      Token         : Unsigned_64;
+      Initial       : DSP.Frame_Result;
+      Tag           : MessageTag;
+      Backend_Reply : Message;
+      Response      : out Message)
+   is
+      State     : Output_State renames outputStates (Output);
+      Result    : DSP.Frame_Result := Initial;
+      Published : Boolean := False;
+   begin
+      if Tag /= NULL_TAG and then presentAnswer (Backend_Reply) and then
+        Backend_Reply.words (0) in GPU_Present_Refused | GPU_Present_Superseded
+      then
+         BT.Abandon (State.Targets, Token);
+         if Backend_Reply.words (0) = GPU_Present_Superseded then
+            Result.Outcome := DSP.Superseded;
+         end if;
+         if BT.Current (State.Targets) = BT.Idle then
+            if droppedFrames < Unsigned_64'Last then droppedFrames := droppedFrames + 1; end if;
+            if droppedFrames = 1 or else droppedFrames mod 64 = 0 then
+               CuBit.Log.Warning ("display: GPU refused present status" &
+                 Backend_Reply.words (0)'Image & " target" &
+                 State.backendTarget'Image & "; frame dropped, source released (" &
+                 droppedFrames'Image & " dropped)");
+            end if;
+            finishFrame (Output, ID, Result, False, True, Response, Dropped => True);
+            return;
+         end if;
+      end if;
+      Published := Tag /= NULL_TAG and then presentAnswer (Backend_Reply) and then
+        Backend_Reply.words (0) = 0 and then
+        Result.Session = State.activeSession and then
+        State.sessionOutput = State.currentOutput and then
+        State.sourceOutput = State.currentOutput and then
+        outputUsable (State.currentOutput);
+      if not Published then
+         CuBit.Log.Warning ("display: present failed answered=" & Boolean'Image (Tag /= NULL_TAG) &
+           " label=" & Backend_Reply.tag.label'Image &
+           " status=" & Backend_Reply.words (0)'Image &
+           "; output quarantined");
+      end if;
+      BT.Complete (State.Targets, Token,
+                   Published and then State.backendTarget = BT.Target (State.Targets));
+      Published := Published and then BT.Current (State.Targets) = BT.Idle;
+      if Published then
+         noteFlipped (State, State.backendTarget, State.backendDamage);
+         Result.Timing := CuBit.Present_Timing.To_Compact (presentTiming (Backend_Reply));
+      end if;
+      finishFrame (Output, ID, Result, Published, Published, Response);
+   end completeGpuPresent;
+
+   procedure pollAsyncFlip is
+      Tag           : MessageTag;
+      Backend_Reply : Message;
+      Response      : Message;
+      Ignored       : Unsigned_64;
+      pragma Unreferenced (Ignored);
+   begin
+      if not asyncFlipActive or else not Display_Flip_Worker.Completed then
+         return;
+      end if;
+      Display_Flip_Worker.Take (Tag, Backend_Reply);
+      asyncFlipActive := False;
+      completeGpuPresent
+        (asyncFlipOutput, asyncFlipId, asyncFlipToken, asyncFlipResult,
+         Tag, Backend_Reply, Response);
+      Ignored := answerFrame (asyncFlipOutput, Response);
+   end pollAsyncFlip;
+
+   procedure drainAsyncFlip (Timeout_Ms : Unsigned_64 := 0) is
+   begin
+      if asyncFlipActive then
+         Display_Flip_Worker.Wait_Done (Timeout_Ms);
+         pollAsyncFlip;
+      end if;
+   end drainAsyncFlip;
+
    --  Epoch of the plan frame being decoded (Submit_Plan_Frame), else none.
    pendingFrameEpoch : DPL.Plan_Epoch := DPL.No_Epoch;
 
@@ -2513,46 +2601,20 @@ procedure main is
                      end loop;
                   end if;
                   statsCopyMs := statsCopyMs + CuBit.Published_Clock.Milliseconds - started;
-                  Tag := capCall (GPU_Service, backendRequest, Deadline_After (Present_Deadline_Ms));
-                  if Tag /= NULL_TAG and then presentAnswer (backendRequest) and then
-                    backendRequest.words (0) in GPU_Present_Refused | GPU_Present_Superseded
+                  if Display_Flip_Worker.Ready and then not Display_Flip_Worker.Busy
+                    and then holdFrameAnswer (selectedOutput)
                   then
-                     BT.Abandon (State.Targets, token);
-                     if backendRequest.words (0) = GPU_Present_Superseded then
-                        result.Outcome := DSP.Superseded;
-                     end if;
-                     if BT.Current (State.Targets) = BT.Idle then
-                        if droppedFrames < Unsigned_64'Last then droppedFrames := droppedFrames + 1; end if;
-                        if droppedFrames = 1 or else droppedFrames mod 64 = 0 then
-                           CuBit.Log.Warning ("display: GPU refused present status" &
-                             backendRequest.words (0)'Image & " target" &
-                             State.backendTarget'Image & "; frame dropped, source released (" &
-                             droppedFrames'Image & " dropped)");
-                        end if;
-                        finishFrame (selectedOutput, id, result, False, True, replyMsg, Dropped => True);
-                        return;
-                     end if;
+                     asyncFlipActive := True;
+                     asyncFlipOutput := selectedOutput;
+                     asyncFlipId     := id;
+                     asyncFlipToken  := token;
+                     asyncFlipResult := result;
+                     Display_Flip_Worker.Submit (backendRequest, Present_Deadline_Ms);
+                     deferredReply := True;
+                     return;
                   end if;
-                  published := Tag /= NULL_TAG and then presentAnswer (backendRequest) and then
-                    backendRequest.words (0) = 0 and then
-                    result.Session = State.activeSession and then
-                    State.sessionOutput = State.currentOutput and then
-                    State.sourceOutput = State.currentOutput and then
-                    outputUsable (State.currentOutput);
-                  if not published then
-                     CuBit.Log.Warning ("display: present failed answered=" & Boolean'Image (Tag /= NULL_TAG) &
-                       " label=" & backendRequest.tag.label'Image &
-                       " status=" & backendRequest.words (0)'Image &
-                       "; output quarantined");
-                  end if;
-                  BT.Complete (State.Targets, token,
-                               published and then State.backendTarget = BT.Target (State.Targets));
-                  published := published and then BT.Current (State.Targets) = BT.Idle;
-                  if published then
-                     noteFlipped (State, State.backendTarget, State.backendDamage);
-                     result.Timing := CuBit.Present_Timing.To_Compact (presentTiming (backendRequest));
-                  end if;
-                  finishFrame (selectedOutput, id, result, published, published, replyMsg);
+                  Tag := capCall (GPU_Service, backendRequest, Deadline_After (Present_Deadline_Ms));
+                  completeGpuPresent (selectedOutput, id, token, result, Tag, backendRequest, replyMsg);
                   return;
                end;
             end if;
@@ -3674,6 +3736,8 @@ procedure main is
       Saved : constant Output_Index := selectedOutput;
       Loans, Lent, Mapped, Lent_Held, Mapped_Held : Natural;
    begin
+      drainAsyncFlip (Stop_Present_Wait_Ms);
+      Display_Flip_Worker.Stop;
       for O in Output_Index loop
          if readyOutputs (O) then
             selectedOutput := O;
@@ -3843,6 +3907,13 @@ begin
    end loop;
    replan;
    armGpuWatch;
+   if gpuDetected then
+      Display_Flip_Worker.Start
+        (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
+         GPU_Service,
+         Urgency => (if Startup.Urgency.Present then Startup.Urgency.Value
+                     else CuBit.Handles.No_Scheduling));
+   end if;
    Frame_Rings.Configure (ringsReady);
    if not ringsReady then
       debugPrint ("display: frame rings unavailable (no memory for their table)" & LF);
@@ -3850,6 +3921,12 @@ begin
    debugPrint ("display: ready" & LF);
 
    loop
+      if CuBit.Messages.Take_Wake_Badge
+        (CuBit.Handles.Notifications.Self_Root_Badge)
+      then
+         null;
+      end if;
+      pollAsyncFlip;
       if CuBit.Messages.Take_Wake_Badge
         (CuBit.Handles.Notifications.IRQ_Root_Badge)
       then
@@ -3895,8 +3972,9 @@ begin
             end loop;
          end;
       end if;
+      pollAsyncFlip;
       maybePrintStats;
-      if not found and then not served then
+      if not found and then not served and then not Display_Flip_Worker.Completed then
          if CuBit.Readiness.Pending (displayReady, CuBit.Readiness.Events) and then
            pollEvent (eventMsg)
          then
@@ -3904,8 +3982,8 @@ begin
             if stopping then
                return;
             end if;
-         elsif not Frame_Rings.Quiet then
-            --  A present arrived while the rings were armed: serve it.
+         elsif not Frame_Rings.Quiet or else Display_Flip_Worker.Completed then
+            --  A present or flip completion arrived while the rings were armed.
             null;
          else
             --  The notice that wakes Display (Desktop's ring rang) comes

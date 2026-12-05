@@ -8181,6 +8181,12 @@ procedure Main is
    begin
       if Now = Unsigned_64'Last or else Now > Unsigned_64'Last - Submission_Poll_Us then
          Ignored := CuBit.Waits.Sleep_For (Submission_Poll_Ms);
+      elsif not Deferred_Found then
+         --  No deferred request is parked in the kernel endpoint queue, so wait
+         --  for endpoint activity up to Submission_Poll_Us: display.svc's
+         --  Move_Plane / Present wakes the driver immediately instead of waiting
+         --  up to 250 us for the poll timer.
+         Ignored := CuBit.Waits.Wait_Activity (Now + Submission_Poll_Us);
       else
          CuBit.Waits.Sleep_Until (Now + Submission_Poll_Us);
       end if;
@@ -10034,15 +10040,19 @@ begin
             -- metadata or retirement work, or behind a deferred request:
             -- they touch none of it. Any other request found while that
             -- work runs is set aside (Set_Aside) and receiving goes on.
-            if not Deferred_Found then
+            for Poll_Turn in 1 .. 8 loop
+               exit when Deferred_Found;
+               Found := False;
+               Defer := False;
                Poll_Service_Request (Sender, Request, Found);
-               if Found and then Display_Executor.Owns_Label (Request.tag.label) then
+               exit when not Found;
+               if Display_Executor.Owns_Label (Request.tag.label) then
                   Dispatch_Started := DC_Now_Us;
                   Display_Executor.Handle (Sender, Request);
                   Note_Request_Time (Request.tag.label, Dispatch_Started);
-               elsif Found and then Request.tag.label = GQ.OP_GPU_BOOST then
+               elsif Request.tag.label = GQ.OP_GPU_BOOST then
                   Handle_Boost_Request (Sender, Request);
-               elsif Found and then Safe_While_Busy (Request.tag.label) and then
+               elsif Safe_While_Busy (Request.tag.label) and then
                  Buffer_Retirement_Pending = 0 and then not Metadata_Busy and then
                  not Map_Metadata_Busy and then not In_Place_Active
                then
@@ -10050,12 +10060,12 @@ begin
                   Dispatch_Request (Sender, Request, True, Defer);
                   Note_Request_Time (Request.tag.label, Dispatch_Started);
                else
-                  Defer := Found;
+                  Defer := True;
                end if;
                if Defer then
                   Set_Aside (Sender, Request);
                end if;
-            end if;
+            end loop;
             -- A waiting Create the allocator could take also drains the GPU,
             -- as a deferred request does, so steady rendering cannot starve it.
             Queue_Service.Set_Quiesce

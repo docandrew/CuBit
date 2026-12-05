@@ -205,6 +205,32 @@ package body CuBit.Event_Channels is
       Got := True;
    end Peek;
 
+   procedure Peek_At
+     (C      : in out Consumer;
+      Offset : Natural;
+      Item   : out Element;
+      Got    : out Boolean)
+   is
+      First : Element;
+      pragma Warnings (Off, First);
+   begin
+      Item := First;
+      Got := False;
+      if not Can_Take (C) or else Offset >= C.Ring.Available then
+         return;
+      end if;
+      declare
+         Slots : constant Rings.Ring with Import, Address => At_Offset (C.Peer, Ring_At);
+         Slot  : constant Rings.Slot :=
+           Rings.Slot_Of (Rings.Index (Unsigned_32 (C.Ring.Consumed) + Unsigned_32 (Offset)));
+      begin
+         Barrier;
+         Item := Slots (Slot);
+         Barrier;
+      end;
+      Got := True;
+   end Peek_At;
+
    procedure Take (C : in out Consumer; Item : out Element; Got, Ring_Peer : out Boolean) is
       First : Element;
       pragma Warnings (Off, First);

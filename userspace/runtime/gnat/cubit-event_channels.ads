@@ -108,6 +108,14 @@ package CuBit.Event_Channels is
    --  taking it (the consumer merging several channels by time looks first).
    procedure Peek (C : in out Consumer; Item : out Element; Got : out Boolean);
 
+   --  Non-destructive read of the element Offset slots past the oldest unread
+   --  element (Offset = 0 matches Peek). Never advances Consumed.
+   procedure Peek_At
+     (C      : in out Consumer;
+      Offset : Natural;
+      Item   : out Element;
+      Got    : out Boolean);
+
    --  Copy the next element out and release its slot. Ring_Peer: the
    --  producer waits for room and asked to be rung.
    procedure Take (C : in out Consumer; Item : out Element; Got, Ring_Peer : out Boolean);

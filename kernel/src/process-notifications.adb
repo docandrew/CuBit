@@ -185,10 +185,13 @@ package body Process.Notifications is
 
     -- Caller holds the object's lock: carry out a signal's action. A bound
     -- thread to ring is returned, rung after the lock is released.
-    procedure act (r : NO.Signal_Result; ring : in out ThreadID) is
+    procedure act (r : NO.Signal_Result; ring : in out ThreadID;
+                   fromIRQ : Boolean := False; urgent : Boolean := False) is
     begin
         case r.What is
-            when NO.Wake_Waiter => Wait_Timers.Finish (ThreadID (r.Thread), Wait_Woken, r.Taken);
+            when NO.Wake_Waiter =>
+                Wait_Timers.Finish (ThreadID (r.Thread), Wait_Woken, r.Taken,
+                                    lend => not fromIRQ, urgent => urgent);
             when NO.Ring_Bound  => ring := ThreadID (r.Thread);
             when others         => null;
         end case;
@@ -234,7 +237,7 @@ package body Process.Notifications is
                 return stale (E);
             end if;
             NO.Signal (E.State, badge, NO.First, r1);
-            act (r1, ring1);
+            act (r1, ring1, fromIRQ => fromIRQ, urgent => urgent);
             Spinlocks.exitCriticalSection (E.Lock);
         end;
         if r1.What = NO.Forward then
@@ -250,7 +253,7 @@ package body Process.Notifications is
                         Spinlocks.enterCriticalSection (R.Lock);
                         if current (R, r1.To.Gen) then
                             NO.Signal (R.State, r1.To_Badge, NO.Second, r2);
-                            act (r2, ring2);
+                            act (r2, ring2, fromIRQ => fromIRQ, urgent => urgent);
                             delivered := True;
                         else
                             result := staleLink (R, r1.To.Gen);

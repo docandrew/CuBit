@@ -68,6 +68,15 @@ package Input_Source_Set is
    --  Deliver up to Budget reports, oldest acquisition first across rings.
    procedure Drain (Budget : Positive; Delivered : out Natural);
 
+   --  Non-destructive lookahead of pure relative-pointer motion reports
+   --  (matching Current_Buttons with wheel = 0) across all active rings.
+   --  Stops scanning a ring on the first non-motion or button-change report so
+   --  visual cursor preview never jumps ahead of clicks or keys.
+   procedure Peek_Relative_Pointer
+     (Current_Buttons : Unsigned_64;
+      DX, DY          : out Integer;
+      Found           : out Boolean);
+
    --  Before Desktop sleeps: every ring armed. False: a report arrived
    --  meanwhile (drain first; the rings armed so far stay armed).
    function Quiet return Boolean;

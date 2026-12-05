@@ -69,9 +69,14 @@ package body Process_Pool is
       if not Laundered then
          return;
       end if;
-      for I in 1 .. Count loop
-         Kernel_Window.Zero (Process_Frames.Make (Unsigned_64 (Frames (I))));
-      end loop;
+      declare
+         Pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
+      begin
+         for I in 1 .. Count loop
+            Kernel_Window.Zero (Process_Frames.Make (Unsigned_64 (Frames (I))));
+            Interrupt_Windows.Point (Pace);
+         end loop;
+      end;
       Round;
       for I in 1 .. Count loop
          BuddyAllocator.returnClean (Frames (I));
@@ -189,16 +194,21 @@ package body Process_Pool is
       for Count in 1 .. Regions loop
          BuddyAllocator.leavePool (Base, Saved, Found);
          exit when not Found;
-         for I in 0 .. Region_Frames - 1 loop
-            declare
-               Frame : constant Virtmem.PhysAddress :=
-                 Base + Virtmem.PhysAddress (I) * Virtmem.PhysAddress (Virtmem.FRAME_SIZE);
-            begin
-               if not BuddyAllocator.poolFrameClean (Frame) then
-                  Kernel_Window.Zero (Process_Frames.Make (Unsigned_64 (Frame)));
-               end if;
-            end;
-         end loop;
+         declare
+            Pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
+         begin
+            for I in 0 .. Region_Frames - 1 loop
+               declare
+                  Frame : constant Virtmem.PhysAddress :=
+                    Base + Virtmem.PhysAddress (I) * Virtmem.PhysAddress (Virtmem.FRAME_SIZE);
+               begin
+                  if not BuddyAllocator.poolFrameClean (Frame) then
+                     Kernel_Window.Zero (Process_Frames.Make (Unsigned_64 (Frame)));
+                  end if;
+               end;
+               Interrupt_Windows.Point (Pace);
+            end loop;
+         end;
          Mem_mgr.attachLinearRegion (Base, Saved);
          BuddyAllocator.free (9, Virtmem.P2Va (Base));
          Released := True;

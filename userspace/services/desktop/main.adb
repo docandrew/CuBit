@@ -152,6 +152,7 @@ with Desktop_Deskbar_Layout;
 with Desktop_Deskbar_Style;
 with Desktop_Status_Items;
 with Desktop_Launch_Refresh;
+with Desktop_Procmgr_Worker;
 with CuBit.Child_Exits;
 with CuBit.Control_Events;
 with CuBit.Launch_Arguments;
@@ -264,7 +265,9 @@ procedure main is
 
 
    --  The urgency reservation the manifest's "urgency" grant covers.
-   Urgency_Budget_Us : constant := 2_500;
+   --  Split Desktop's 2500/10000 us RT grant across the compositor main thread
+   --  (2000/10000 us) and Desktop_Pointer_Plane's Band-0 cursor worker (500/10000 us).
+   Urgency_Budget_Us : constant := 2_000;
    Urgency_Period_Us : constant := 10_000;
    EVENT_KEYBOARD : constant Unsigned_32 := 1;
    EVENT_MOUSE    : constant Unsigned_32 := 2;
@@ -634,6 +637,8 @@ procedure main is
    outputDamage : DG.Physical_Rectangle := (others => 0);
    function nativeScene return Boolean is (Desktop_Compositor.Selected);
    procedure renderOutput (Output : Output_Index; Area : Rect; With_Cursor : Boolean := True);
+   procedure previewHardwareCursor;
+   procedure renderOutputBanded (Output : Output_Index; Area : Rect);
    --  The frame's area, which the backdrop covers (per-path attribution).
    backdropPixels : Unsigned_64 := 0;
    --  The lent buffers' memory type was logged (once).
@@ -3410,6 +3415,7 @@ procedure main is
    --  no such window, no timer).
    Ringless_Reap_Interval_Ms : constant := 1_000;
    ringlessReapDueMs : Unsigned_64 := 0;
+   cachedPsCount : Unsigned_64 := 0;
 
    function ensureProcessListBuffer return Boolean is
       raw : Unsigned_64;
@@ -3468,12 +3474,21 @@ procedure main is
          return True;
       end if;
 
-      --  procmgr's process-observer role lists them (only procmgr holds
-      --  the kernel's process-list object).
-      count := CuBit.Process_Observer_Lists.Read
-        (Startup.Process_Observer, psBufAddr, PS_BUF_SIZE);
-      if count = Unsigned_64'Last then
-         return True;
+      if Desktop_Procmgr_Worker.Ready then
+         Desktop_Procmgr_Worker.Request_List;
+         if cachedPsCount = 0 then
+            return True;
+         end if;
+         count := cachedPsCount;
+      else
+         --  procmgr's process-observer role lists them (only procmgr holds
+         --  the kernel's process-list object).
+         count := CuBit.Process_Observer_Lists.Read
+           (Startup.Process_Observer, psBufAddr, PS_BUF_SIZE);
+         if count = Unsigned_64'Last then
+            return True;
+         end if;
+         cachedPsCount := count;
       end if;
 
       for i in 0 .. count - 1 loop
@@ -3491,9 +3506,18 @@ procedure main is
       if Owner = No_Process or else not ensureProcessListBuffer then
          return 0;
       end if;
-      count := CuBit.Process_Observer_Lists.Read
-        (Startup.Process_Observer, psBufAddr, PS_BUF_SIZE);
-      if count = 0 or else count = Unsigned_64'Last then
+      if Desktop_Procmgr_Worker.Ready then
+         Desktop_Procmgr_Worker.Request_List;
+         count := cachedPsCount;
+      else
+         count := CuBit.Process_Observer_Lists.Read
+           (Startup.Process_Observer, psBufAddr, PS_BUF_SIZE);
+         if count = Unsigned_64'Last then
+            return 0;
+         end if;
+         cachedPsCount := count;
+      end if;
+      if count = 0 then
          return 0;
       end if;
       for i in 0 .. count - 1 loop
@@ -4385,7 +4409,7 @@ procedure main is
                      declare B : constant Rect := damageRectangle (Compositor_Damage.Item (Drawn, I));
                      begin
                         P.Breakdown.Repair_Pixels := P.Breakdown.Repair_Pixels + Unsigned_64 (B.w) * Unsigned_64 (B.h);
-                        if nativeScene then renderOutput (Output, B); else copyRegion (B); end if;
+                        if nativeScene then renderOutputBanded (Output, B); else copyRegion (B); end if;
                      end;
                   end loop;
                   for I in 1 .. Compositor_Damage.Count (Repair) loop
@@ -4397,7 +4421,7 @@ procedure main is
                declare B : constant Rect := damageRectangle (Compositor_Damage.Item (Repair, I));
                begin P.Breakdown.Repair_Pixels := P.Breakdown.Repair_Pixels + Unsigned_64 (B.w) * Unsigned_64 (B.h); end;
                if nativeScene then
-                  renderOutput (Output, damageRectangle (Compositor_Damage.Item (Repair, I)));
+                  renderOutputBanded (Output, damageRectangle (Compositor_Damage.Item (Repair, I)));
                else
                   copyRegion (damageRectangle (Compositor_Damage.Item (Repair, I)));
                end if;
@@ -5994,6 +6018,10 @@ procedure main is
    --  The first shape has been handed to the plane (it submits it, and any
    --  later one, without waiting).
    pointerShapeSent : Boolean := False;
+   --  Coalesce hardware-cursor plane updates across a drained input batch so
+   --  high-rate mice/touchpads issue one Move_Request per batch, not one per raw report.
+   deferPointerPlane : Boolean := False;
+   pointerPlaneDirty : Boolean := False;
 
    --  Hand the current shape and position to the pointer plane request.
    procedure updatePointerPlane is
@@ -6002,6 +6030,10 @@ procedure main is
       M : constant Desktop_Cursors.Cursor_Metadata := Desktop_Cursors.Metadata (Asset);
    begin
       if not Desktop_Pointer_Plane.Active then return; end if;
+      if deferPointerPlane then
+         pointerPlaneDirty := True;
+         return;
+      end if;
       if not pointerShapeSent or else Asset /= uploadedCursor then
          Desktop_Pointer_Plane.Set_Shape
            (Desktop_Cursors.Pixels (M.Offset)'Address, M.Width, M.Height,
@@ -6011,6 +6043,15 @@ procedure main is
       end if;
       Desktop_Pointer_Plane.Move (cursorX, cursorY, requestSequence);
    end updatePointerPlane;
+
+   procedure flushPointerPlane is
+   begin
+      deferPointerPlane := False;
+      if pointerPlaneDirty then
+         pointerPlaneDirty := False;
+         updatePointerPlane;
+      end if;
+   end flushPointerPlane;
 
    --  Declare every output's place in pointer space (logical coordinates;
    --  only unscaled, unrotated outputs can show a hardware pointer).
@@ -8627,6 +8668,31 @@ procedure main is
       end if;
    end drawBootstrapDiagnostics;
 
+   procedure renderOutputBanded (Output : Output_Index; Area : Rect) is
+      Band_Height : constant := 256;
+      Y           : Natural := Area.y;
+      Bottom      : constant Natural := Area.y + Area.h;
+   begin
+      if Area.h <= Band_Height or else repaintChecking
+        or else not Desktop_Pointer_Plane.Hardware
+        or else dragMode /= DRAG_NONE or else lastButtons /= 0
+      then
+         renderOutput (Output, Area);
+         return;
+      end if;
+      while Y < Bottom loop
+         declare
+            H : constant Natural := Natural'Min (Band_Height, Bottom - Y);
+         begin
+            renderOutput (Output, (Area.x, Y, Area.w, H));
+            Y := Y + H;
+            if Y < Bottom then
+               previewHardwareCursor;
+            end if;
+         end;
+      end loop;
+   end renderOutputBanded;
+
    procedure renderOutput (Output : Output_Index; Area : Rect; With_Cursor : Boolean := True) is
       Saved_Clip : constant Rect := clipRect;
       Saved_Backdrop : constant Unsigned_64 := backdropPixels;
@@ -9993,25 +10059,17 @@ procedure main is
       null;
    end closeSurface;
 
-   procedure reapDeadClientSurfaces (damage : in out Rect) is
+   procedure reapDeadClientSurfacesWithList
+     (Listed_Count : Unsigned_64;
+      damage       : in out Rect)
+   is
       oldBounds : Rect;
       oldTask   : Rect;
       changed   : Boolean := False;
-      Listed_Count : Unsigned_64;
    begin
-      --  Check dead client owners whenever noticed or periodically via the
-      --  reap timer: CAP_MEMORY surface rings do not emit Grant_Revoked on exit.
-      if not clientEndNoticed and then
-        (for all S of store.Surfaces =>
-           not S.used or else S.owner = No_Process)
-      then
+      if Listed_Count = 0 then
          return;
       end if;
-      clientEndNoticed := False;
-      if (for all S of store.Surfaces => not S.used or else S.owner = No_Process) then
-         return;
-      end if;
-      listProcesses (Listed_Count);
       for i in store.Surfaces'Range loop
          if store.Surfaces (i).used and then
             store.Surfaces (i).owner /= No_Process and then
@@ -10051,6 +10109,30 @@ procedure main is
          damage := unionRect
            (damage, inflateRect (taskbarRect, 2));
       end if;
+   end reapDeadClientSurfacesWithList;
+
+   procedure reapDeadClientSurfaces (damage : in out Rect) is
+      Listed_Count : Unsigned_64;
+   begin
+      --  Check dead client owners whenever noticed or periodically via the
+      --  reap timer: CAP_MEMORY surface rings do not emit Grant_Revoked on exit.
+      if not clientEndNoticed and then
+        (for all S of store.Surfaces =>
+           not S.used or else S.owner = No_Process)
+      then
+         return;
+      end if;
+      clientEndNoticed := False;
+      if (for all S of store.Surfaces => not S.used or else S.owner = No_Process) then
+         return;
+      end if;
+      if Desktop_Procmgr_Worker.Ready then
+         Desktop_Procmgr_Worker.Request_List;
+         return;
+      end if;
+      listProcesses (Listed_Count);
+      cachedPsCount := Listed_Count;
+      reapDeadClientSurfacesWithList (Listed_Count, damage);
    end reapDeadClientSurfaces;
 
    procedure createInternalSurface
@@ -10629,6 +10711,25 @@ procedure main is
    --  Reads only (nothing is armed or taken).
    function oracleShouldYield return Boolean is
      (CuBit.Readiness.Any_Pending (deskReady) or else Inputs.Waiting or else Rings.Waiting);
+
+   procedure previewHardwareCursor is
+      DX, DY : Integer;
+      Found  : Boolean;
+      Max_X  : constant Integer := (if fbWidth > 0 then Integer (fbWidth - 1) else 0);
+      Max_Y  : constant Integer := (if fbHeight > 0 then Integer (fbHeight - 1) else 0);
+      PX, PY : Integer;
+   begin
+      if not Desktop_Pointer_Plane.Hardware or else dragMode /= DRAG_NONE or else lastButtons /= 0 then
+         return;
+      end if;
+      Inputs.Peek_Relative_Pointer (lastButtons, DX, DY, Found);
+      if not Found or else (DX = 0 and then DY = 0) then
+         return;
+      end if;
+      PX := Integer'Max (0, Integer'Min (Max_X, Integer (cursorX) + DX));
+      PY := Integer'Max (0, Integer'Min (Max_Y, Integer (cursorY) - DY));
+      Desktop_Pointer_Plane.Preview_Move (PX, PY);
+   end previewHardwareCursor;
 
    --  A kernel notice for the surface rings (a channel wake, the end of a
    --  ring), the end of an input source ring, or a client revoking a buffer
@@ -12803,6 +12904,16 @@ procedure main is
       launchSubmittedMs := nowMs;
       debugPrint ("desktop: launch submitted token=" & Decimal (New_Token) &
         " program=" & name & LF);
+      if Desktop_Procmgr_Worker.Ready and then not Desktop_Procmgr_Worker.Launch_Busy then
+         declare
+            Submitted : Boolean;
+         begin
+            Desktop_Procmgr_Worker.Request_Launch (New_Token, name, msg, Submitted);
+            if Submitted then
+               return;
+            end if;
+         end;
+      end if;
       declare
          Tag : constant MessageTag :=
            CuBit.Memory_Loans.Call_Lending
@@ -14311,7 +14422,42 @@ procedure main is
    --  request at a time (Desktop_App_Describe); never waits for it.
    procedure pumpDescribe is
    begin
+      if Desktop_Procmgr_Worker.Ready and then Desktop_Procmgr_Worker.Describe_Ready then
+         declare
+            Answer : Desktop_App_Describe.Answer;
+         begin
+            Desktop_Procmgr_Worker.Take_Describe (Answer);
+            applyDescribe (Answer);
+         end;
+      end if;
       if not describePending then
+         return;
+      end if;
+      if Desktop_Procmgr_Worker.Ready then
+         if Desktop_Procmgr_Worker.Describe_Busy then
+            return;
+         end if;
+         describePending := False;
+         for I in store.Surfaces'Range loop
+            if store.Surfaces (I).used and then store.Surfaces (I).describeWanted then
+               declare
+                  owner : constant Process_ID := store.Surfaces (I).owner;
+               begin
+                  for J in store.Surfaces'Range loop
+                     if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
+                        store.Surfaces (J).describeWanted := False;
+                     end if;
+                  end loop;
+                  Desktop_Procmgr_Worker.Request_Describe (owner);
+                  for J in store.Surfaces'Range loop
+                     if store.Surfaces (J).used and then store.Surfaces (J).describeWanted then
+                        describePending := True;
+                     end if;
+                  end loop;
+                  return;
+               end;
+            end if;
+         end loop;
          return;
       end if;
       Desktop_App_Describe.Initialize;
@@ -18056,16 +18202,18 @@ begin
    Load_Display_Modeset;
    Desktop_Launch_Refresh.Initialize;
 
-   --  Urgency for the input path (SCHED-001): the urgent turns Desktop's
-   --  replies and events lend the apps they wake are paid from this
-   --  budget, which procmgr granted as the manifest's "urgency".
+   --  Real-time compositor & input-path urgency (SCHED-001): admitting Desktop
+   --  in LATENCY_REALTIME keeps input drains, hardware-cursor moves, and CPU
+   --  frame composition in Band 0 ahead of CPU-bound apps (up to 2.5 ms every
+   --  10 ms, safely demoting to NORMAL_BAND if a large repaint exceeds budget)
+   --  while still lending Band-1 urgent turns to apps and services it wakes.
    if Startup.Urgency.Present then
-      ret := CuBit.Handles.Devices.Reserve_Interactive
+      ret := CuBit.Handles.Devices.Reserve_Realtime
         (Period_Us => Urgency_Period_Us, Budget_Us => Urgency_Budget_Us,
-         Authority => Startup.Urgency.Value);
+         Flags     => 0, Authority => Startup.Urgency.Value);
       debugPrint ((if ret = Unsigned_64'Last
                    then "desktop: urgency refused (input wakes are ordinary)"
-                   else "desktop: urgency reserved for the input path") & LF);
+                   else "desktop: urgency reserved for the input path (realtime 2000/10000 us + 500 us cursor)") & LF);
    else
       debugPrint ("desktop: no urgency grant (input wakes are ordinary)" & LF);
    end if;
@@ -18116,6 +18264,15 @@ begin
       Start_Renderer (Allow_GPU => Bootstrap_Ready);
    end;
    Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Selected);
+   ensureSpawnGrant;
+   Desktop_Procmgr_Worker.Start
+     (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
+      Startup.Process_Observer);
+   if Desktop_Procmgr_Worker.Ready then
+      CuBit.Handles.Control.Defer_Launch_Notices (True);
+      Desktop_Procmgr_Worker.Request_List;
+      Desktop_Procmgr_Worker.Request_Exit_Notice;
+   end if;
 
    while running or else not shutdownRequested or else outputDrainRequested or else sourceRetirementPending loop
       declare
@@ -18208,12 +18365,59 @@ begin
          declare
             Delivered : Natural;
          begin
+            deferPointerPlane := True;
             Inputs.Drain (Delivered);
+            flushPointerPlane;
             inputDelivered := Delivered > 0;
             if not inputRunning then
                running := False;
             end if;
          end;
+         if CuBit.Messages.Take_Wake_Badge
+           (CuBit.Handles.Notifications.Self_Root_Badge)
+         then
+            null;
+         end if;
+         if CuBit.Messages.Take_Wake_Badge
+           (CuBit.Handles.Notifications.Notice_Root_Badge)
+           and then Desktop_Procmgr_Worker.Ready
+         then
+            Desktop_Procmgr_Worker.Request_Exit_Notice;
+         end if;
+         if Desktop_Procmgr_Worker.Exit_Notice_Ready then
+            declare
+               Exit_Found : Boolean;
+               Exit_Msg   : Message;
+            begin
+               Desktop_Procmgr_Worker.Take_Exit_Notice (Exit_Found, Exit_Msg);
+               if Exit_Found then
+                  handleEvent (Exit_Msg, No_Process, running);
+               end if;
+            end;
+         end if;
+         if Desktop_Procmgr_Worker.Launch_Ready then
+            declare
+               Done_Token : Unsigned_64;
+               Done_OK    : Boolean;
+               Done_Reply : Message;
+            begin
+               Desktop_Procmgr_Worker.Take_Launch (Done_Token, Done_OK, Done_Reply);
+               collectLaunch (Done_Token, Done_OK, Done_Reply);
+            end;
+         end if;
+         if Desktop_Procmgr_Worker.List_Ready and then ensureProcessListBuffer then
+            declare
+               Listed_Count : Unsigned_64;
+               dead : Rect := (others => 0);
+            begin
+               Desktop_Procmgr_Worker.Take_List (psBufAddr, PS_BUF_SIZE, Listed_Count);
+               cachedPsCount := Listed_Count;
+               reapDeadClientSurfacesWithList (Listed_Count, dead);
+               if not isEmpty (dead) then
+                  scheduleRedrawRect (dead);
+               end if;
+            end;
+         end if;
          phaseMark (Phase_Events);
          collectPresentations;
          Desktop_Latency_Report.Tick (latencyLedger, latencyStats, CuBit.Monotonic.Microseconds);
@@ -18250,7 +18454,9 @@ begin
                end if;
             end;
          end if;
+         deferPointerPlane := True;
          Drain_Events;
+         flushPointerPlane;
          --  A window's surface ring ended: perhaps its owner did. Look now,
          --  not at the next frame (which may not come).
          if clientEndNoticed or else
@@ -18297,7 +18503,9 @@ begin
          --  Nothing replied and the input queue was emptied: no second look
          --  (an empty poll is still a system call).
          if requestsTaken or else eventFound then
+            deferPointerPlane := True;
             Drain_Events;
+            flushPointerPlane;
          end if;
          --  The windows' rings: presents, publications, retirements, input.
          --  An answer written while serving them (input already queued for
@@ -18461,6 +18669,10 @@ begin
                --  The readiness page shows unconsumed work: no wait (and
                --  no ring armed, so no producer rings a Desktop awake).
                if not CuBit.Readiness.Any_Pending (deskReady) and then
+                 not Desktop_Procmgr_Worker.List_Ready and then
+                 not Desktop_Procmgr_Worker.Describe_Ready and then
+                 not Desktop_Procmgr_Worker.Launch_Ready and then
+                 not Desktop_Procmgr_Worker.Exit_Notice_Ready and then
                  Rings.Quiet and then Inputs.Quiet and then Desktop_Frame_Ring.Quiet
                then
                   activity := waitForActivity (Unsigned_64'Last, running);
@@ -18585,6 +18797,10 @@ begin
                   end if;
                   if mayWait and then nextDueMs /= 0 and then
                     not CuBit.Readiness.Any_Pending (deskReady) and then
+                    not Desktop_Procmgr_Worker.List_Ready and then
+                    not Desktop_Procmgr_Worker.Describe_Ready and then
+                    not Desktop_Procmgr_Worker.Launch_Ready and then
+                    not Desktop_Procmgr_Worker.Exit_Notice_Ready and then
                     Rings.Quiet and then Inputs.Quiet and then Desktop_Frame_Ring.Quiet
                   then
                      activity := waitForActivity (nextDueMs, running);
@@ -18612,6 +18828,8 @@ begin
       end;
    end if;
 
+   Desktop_Pointer_Plane.Stop;
+   Desktop_Procmgr_Worker.Stop;
    Desktop_Logs.Write ("desktop: stopped; display released, exiting 0" & LF);
    Desktop_Log_IO.Flush;
    if syscall (SYSCALL_EXIT, 0) = Unsigned_64'Last then

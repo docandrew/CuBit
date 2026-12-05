@@ -139,9 +139,13 @@ package body Process is
     function nowDeadline return Virtual_Deadlines.Deadline is
       (Unsigned_64'Min (x86.rdtsc, Virtual_Deadlines.Deadline'Last));
 
-    -- Run keys have two bands: an eligible real-time thread's key is the end
-    -- of its current budget period (earliest deadline first among real-time
-    -- threads); every ordinary key is offset above them all.
+    -- Run keys have three bands:
+    --   Band 0 (0 .. URGENT_BAND - 1): eligible real-time threads (EDF).
+    --   Band 1 (URGENT_BAND .. NORMAL_BAND - 1): bounded urgent turns lent by
+    --     an admitted REALTIME or INTERACTIVE holder's budget ledger, so input
+    --     and display chains preempt even lagging CPU-bound threads.
+    --   Band 2 (NORMAL_BAND .. Idle_Key - 1): ordinary virtual-deadline threads.
+    URGENT_BAND : constant Unsigned_64 := 2 ** 61;
     NORMAL_BAND : constant Unsigned_64 := 2 ** 62;
     use type Scheduling_Budgets.Time_Units;
 
@@ -169,14 +173,14 @@ package body Process is
         now : constant Unsigned_64 := Unsigned_64 (ledgerNow);
     begin
         return Unsigned_64'Min
-          (NORMAL_BAND - 1, (now / window + 1) * window * Time.tscPerDuration);
+          (URGENT_BAND - 1, (now / window + 1) * window * Time.tscPerDuration);
     end realtimeKey;
 
     function runKeyOf (tid : ThreadID) return Unsigned_64 is
       (if threadtab (tid).idle then Virtual_Deadlines.Idle_Key
        elsif realtimeEligible (tid) then realtimeKey (tid)
-       elsif threadtab (tid).loanLender /= NO_THREAD then NORMAL_BAND + Unsigned_64'Min
-              (threadtab (tid).loanDeadline, Virtual_Deadlines.Idle_Key - 1 - NORMAL_BAND)
+       elsif threadtab (tid).loanLender /= NO_THREAD then URGENT_BAND + Unsigned_64'Min
+              (threadtab (tid).loanDeadline, NORMAL_BAND - 1 - URGENT_BAND)
        else NORMAL_BAND + Unsigned_64'Min
               (threadtab (tid).runDeadline, Virtual_Deadlines.Idle_Key - 1 - NORMAL_BAND));
 
@@ -230,28 +234,33 @@ package body Process is
             return;
         end if;
         if threadtab (lender).rtAdmitted and then
-           threadtab (lender).latency.class = LATENCY_INTERACTIVE and then
+           threadtab (lender).latency.class in LATENCY_INTERACTIVE | LATENCY_REALTIME and then
            threadGenerationOf (lender) = threadtab (tid).loanGeneration and then
+           threadtab (tid).loanAmount > 0 and then
            Time.tscPerDuration > 0
         then
             Scheduling_Budgets.Repay
               (threadtab (lender).rtLedger,
-               Scheduling_Budgets.Time_Units (Unsigned_64'Min
-                 (Scheduling_Turns.Remaining (Turn) / Time.tscPerDuration,
-                  Scheduler_Timing.Urgent_Turn_Microseconds)),
+               Scheduling_Budgets.Time_Units
+                 (Unsigned_64'Min
+                    (Scheduling_Turns.Remaining (Turn) / Time.tscPerDuration,
+                     Unsigned_64 (threadtab (tid).loanAmount))),
                threadtab (tid).loanWindow);
         end if;
         threadtab (tid).loanLender := NO_THREAD;
+        threadtab (tid).loanAmount := 0;
         Scheduling_Turns.Move (threadtab (tid).loanOwnTurn, Turn);
     end endLoan;
 
     procedure lendUrgency (wakee : ThreadID; input : Boolean := False) is
-        lender : constant ThreadID := PerCPUData.getCurrentThread;
+        lender   : constant ThreadID := PerCPUData.getCurrentThread;
+        amount   : Scheduling_Budgets.Time_Units;
+        left     : Scheduling_Budgets.Time_Units;
         accepted : Boolean;
     begin
         if lender = NO_THREAD or else lender = wakee or else
            not threadtab (lender).rtAdmitted or else
-           threadtab (lender).latency.class /= LATENCY_INTERACTIVE or else
+           threadtab (lender).latency.class not in LATENCY_INTERACTIVE | LATENCY_REALTIME or else
            (Latency_Contract_ABI.Input_Only (Unsigned_64 (threadtab (lender).latency.flags))
             and then not input) or else
            threadtab (wakee).idle or else
@@ -262,19 +271,37 @@ package body Process is
             return;
         end if;
         -- Bring the lender's ledger to this window (it is running: the
-        -- waker in its system call); its own running is never charged.
+        -- waker in its system call). For REALTIME lenders, keep their own
+        -- guard reserve so lending never pushes the lender into overrun.
         accountRealtime (lender, Running => True);
-        Scheduling_Budgets.Lend
-          (threadtab (lender).rtLedger, Scheduler_Timing.Urgent_Turn_Microseconds, accepted);
+        if threadtab (lender).latency.class = LATENCY_REALTIME then
+            left := Scheduling_Budgets.Remaining (threadtab (lender).rtLedger);
+            if left <= Scheduler_Timing.Realtime_Guard_Microseconds then
+                return;
+            end if;
+            amount := Scheduling_Budgets.Time_Units'Min
+              (Scheduler_Timing.Urgent_Turn_Microseconds,
+               left - Scheduler_Timing.Realtime_Guard_Microseconds);
+            if amount < Scheduler_Timing.Minimum_Dispatch_Microseconds then
+                return;
+            end if;
+        else
+            amount := Scheduler_Timing.Urgent_Turn_Microseconds;
+        end if;
+        Scheduling_Budgets.Lend (threadtab (lender).rtLedger, amount, accepted);
         if accepted then
             threadtab (wakee).loanLender := lender;
             threadtab (wakee).loanGeneration := threadGenerationOf (lender);
             threadtab (wakee).loanWindow :=
               Scheduling_Budgets.Window_Index (threadtab (lender).rtLedger);
+            threadtab (wakee).loanAmount := amount;
             threadtab (wakee).loanDeadline := nowDeadline;
             Scheduling_Turns.Move (threadtab (wakee).savedTurn, threadtab (wakee).loanOwnTurn);
             threadtab (wakee).savedTurn :=
-              Scheduling_Turns.Fresh (ticksOf (Scheduler_Timing.Urgent_Turn_Microseconds));
+              Scheduling_Turns.Fresh (ticksOf (Unsigned_64 (amount)));
+            if threadtab (lender).latency.class = LATENCY_REALTIME then
+                armRealtimeAlarm (lender);
+            end if;
         end if;
     end lendUrgency;
 
@@ -2273,7 +2300,13 @@ package body Process is
     end retirementWorker;
 
     procedure reclaimProcess (pid : ProcessID) is
-        procedure deleteP4 is new Virtmem.deleteP4 (BuddyAllocator.freeFrame);
+        ptPace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
+        procedure freePageTableFrame (addr : Virtmem.PhysAddress) is
+        begin
+            BuddyAllocator.freeFrame (addr);
+            Interrupt_Windows.Point (ptPace);
+        end freePageTableFrame;
+        procedure deleteP4 is new Virtmem.deleteP4 (freePageTableFrame);
         pidReusable, finished : Boolean;
         grantDeferred : Boolean := False;
         -- Memory objects of its creation that the reaper frees after this

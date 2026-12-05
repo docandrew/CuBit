@@ -25,12 +25,19 @@ package body TLB_Context is
     type Loaded_Table is array (CPU_Index, Slot_Tag) of Tags.Life;
     type CPU_Flags is array (CPU_Index) of Boolean with Atomic_Components;
     type CPU_CR3_Table is array (CPU_Index) of Unsigned_64;
+    type Atomic_Root_Table is array (CPU_Index) of Unsigned_64 with Atomic_Components;
 
     -- Decided once on the boot CPU, before any other CPU starts.
     Tagging : Boolean := False with Atomic;
     Lives : Life_Table := (others => Tags.No_Life);
     Loaded : Loaded_Table := (others => (others => Tags.No_Life));
     Loaded_CR3 : CPU_CR3_Table := (others => 0);
+    -- Physical page-table root currently active or mid-load on each CPU.
+    -- On switches, Pending_Root is published before Write_CR3 and cleared
+    -- only after Active_Root reflects the new root (after Write_CR3 flushed
+    -- the old one). Readers check Pending_Root then Active_Root after mfence.
+    Active_Root  : Atomic_Root_Table := (others => 0);
+    Pending_Root : Atomic_Root_Table := (others => 0);
     -- CPUs that have set CR4.PCIDE. Before that a CPU loads untagged CR3
     -- values only (bit 63 and the tag bits would be invalid there).
     Tagged_CPU : CPU_Flags := (others => False);
@@ -60,6 +67,26 @@ package body TLB_Context is
              Volatile => True, Clobber => "memory");
     end Write_CR3;
 
+    procedure Write_CR3_Tracked
+      (CPU     : CPU_Index;
+       CR3_Val : Unsigned_64;
+       Root    : Unsigned_64)
+    is
+        Was_Enabled : constant Boolean := x86.getFlags.interrupt;
+    begin
+        if Was_Enabled then
+            x86.cli;
+        end if;
+        Pending_Root (CPU) := Root;
+        Write_CR3 (CR3_Val);
+        Active_Root (CPU) := Root;
+        Pending_Root (CPU) := 0;
+        Loaded_CR3 (CPU) := CR3_Val and not (Unsigned_64 (2) ** 63);
+        if Was_Enabled then
+            x86.sti;
+        end if;
+    end Write_CR3_Tracked;
+
     function Current return Unsigned_64 is
         Value : Unsigned_64;
     begin
@@ -82,7 +109,13 @@ package body TLB_Context is
                      else "Address-space tags (PCID) off");
         end if;
         if not Tagging then
-            Loaded_CR3 (This_CPU) := Current;
+            declare
+                Now_CR3 : constant Unsigned_64 := Current;
+            begin
+                Loaded_CR3 (This_CPU) := Now_CR3;
+                Active_Root (This_CPU) := Tags.Root_Of (Now_CR3);
+                Pending_Root (This_CPU) := 0;
+            end;
             return;
         end if;
         -- CR4.PCIDE may be set only while CR3's tag bits are 0 (Intel SDM
@@ -94,7 +127,13 @@ package body TLB_Context is
         -- Translations cached so far carry tag 0 and are the kernel's; drop
         -- them anyway so every CPU starts from nothing.
         Invalidate_All_Contexts;
-        Loaded_CR3 (This_CPU) := Current;
+        declare
+            Now_CR3 : constant Unsigned_64 := Current;
+        begin
+            Loaded_CR3 (This_CPU) := Now_CR3;
+            Active_Root (This_CPU) := Tags.Root_Of (Now_CR3);
+            Pending_Root (This_CPU) := 0;
+        end;
         Tagged_CPU (This_CPU) := True;
     end Setup_This_CPU;
 
@@ -109,8 +148,7 @@ package body TLB_Context is
 
     procedure Load_Raw (CR3 : Unsigned_64) is
     begin
-        Write_CR3 (CR3);
-        Loaded_CR3 (This_CPU) := CR3 and not (Unsigned_64 (2) ** 63);
+        Write_CR3_Tracked (This_CPU, CR3, Tags.Root_Of (CR3));
     end Load_Raw;
 
     procedure Load_Process (Root : Unsigned_64; T : Slot_Tag) is
@@ -125,8 +163,7 @@ package body TLB_Context is
                 if Keep and then Loaded_CR3 (CPU) = Root then
                     return;
                 end if;
-                Write_CR3 (Root);
-                Loaded_CR3 (CPU) := Root;
+                Write_CR3_Tracked (CPU, Root, Root);
             end;
             return;
         end if;
@@ -146,8 +183,7 @@ package body TLB_Context is
             if Keep and then Loaded_CR3 (CPU) = Target then
                 return;
             end if;
-            Write_CR3 (Tags.CR3_Value (Root, T, Keep));
-            Loaded_CR3 (CPU) := Target;
+            Write_CR3_Tracked (CPU, Tags.CR3_Value (Root, T, Keep), Root);
         end;
     end Load_Process;
 
@@ -157,8 +193,7 @@ package body TLB_Context is
         if not Tagged_CPU (CPU) then
             -- Untagged, every load drops translations: skip a needless one.
             if Loaded_CR3 (CPU) /= Root then
-                Write_CR3 (Root);
-                Loaded_CR3 (CPU) := Root;
+                Write_CR3_Tracked (CPU, Root, Root);
             end if;
             return;
         end if;
@@ -171,8 +206,7 @@ package body TLB_Context is
             Target : constant Unsigned_64 := Tags.CR3_Value (Root, Tags.Kernel_Tag, False);
         begin
             if Loaded_CR3 (CPU) /= Target then
-                Write_CR3 (Tags.CR3_Value (Root, Tags.Kernel_Tag, True));
-                Loaded_CR3 (CPU) := Target;
+                Write_CR3_Tracked (CPU, Tags.CR3_Value (Root, Tags.Kernel_Tag, True), Root);
             end if;
         end;
     end Load_Kernel;
@@ -188,4 +222,18 @@ package body TLB_Context is
             Write_CR3 (Current);
         end if;
     end Flush_All;
+
+    procedure Flush_Page (Virtual : Unsigned_64) is
+    begin
+        Asm ("invlpg (%0)",
+             Inputs => Unsigned_64'Asm_Input ("r", Virtual),
+             Volatile => True, Clobber => "memory");
+    end Flush_Page;
+
+    function CPU_May_Hold_Root (CPU : CPU_Index; Root : Unsigned_64) return Boolean is
+        P : constant Unsigned_64 := Pending_Root (CPU);
+        A : constant Unsigned_64 := Active_Root (CPU);
+    begin
+        return P = Root or else A = Root;
+    end CPU_May_Hold_Root;
 end TLB_Context;

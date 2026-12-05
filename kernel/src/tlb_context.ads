@@ -65,6 +65,15 @@ package TLB_Context is
     -- Drop every translation of every tag on this CPU.
     procedure Flush_All;
 
+    -- Invalidate one virtual page on this CPU.
+    procedure Flush_Page (Virtual : Unsigned_64) with Inline;
+
+    -- True when CPU currently has Root loaded in CR3 or is mid-transition into
+    -- Root. Meaningful for targeted shootdowns when Enabled is False (every CR3
+    -- load flushes non-global entries). Callers must execute a full barrier
+    -- after page-table edits before calling this.
+    function CPU_May_Hold_Root (CPU : CPU_Index; Root : Unsigned_64) return Boolean with Inline;
+
     -- CR3 as it reads now.
     function Current return Unsigned_64;
 end TLB_Context;

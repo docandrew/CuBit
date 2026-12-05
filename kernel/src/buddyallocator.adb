@@ -17,6 +17,7 @@ with Free_Link_Codes;
 with Pool_Region_Maps;
 with Firmware_Frames;
 with Intrusive_List_Splices;
+with Interrupt_Windows;
 with TextIO; use TextIO;
 with Util;
 
@@ -932,6 +933,36 @@ is
     -- The allocation; Zero_It says whether to zero the block here, through
     -- the linear map (kernel blocks), or leave it to the caller (process
     -- frames are zeroed through the kernel window, KERN-014).
+    -- Zero an allocated block outside the lock in bounded chunks so large
+    -- regions (e.g. 2 MiB Process_Pool.Grow or DMA allocations) open
+    -- interrupt windows instead of holding IF=0 for milliseconds.
+    Zero_Chunk_Bytes : constant Storage_Count := 65_536;
+
+    procedure zeroBlock (addr : System.Address; bytes : Storage_Count) with
+        SPARK_Mode => Off
+    is
+        ignore : System.Address;
+    begin
+        if bytes <= Zero_Chunk_Bytes then
+            ignore := Util.memset (addr, 0, bytes);
+            return;
+        end if;
+        declare
+            done  : Storage_Count := 0;
+            chunk : Storage_Count;
+            pace  : Interrupt_Windows.Pace := Interrupt_Windows.Start;
+        begin
+            while done < bytes loop
+                chunk := Storage_Count'Min (Zero_Chunk_Bytes, bytes - done);
+                ignore := Util.memset (addr + Storage_Offset (done), 0, chunk);
+                done := done + chunk;
+                if done < bytes then
+                    Interrupt_Windows.Point (pace);
+                end if;
+            end loop;
+        end;
+    end zeroBlock;
+
     procedure allocBlock (ord : in Order; addr : out System.Address; Zero_It : Boolean;
                           May_Reclaim : Boolean := True)
       with SPARK_Mode => Off;
@@ -983,11 +1014,7 @@ is
                 -- information leakage between processes. Only zero the
                 -- requested size, not the full popped block.
                 if Zero_It then
-                    declare
-                        ignore : System.Address;
-                    begin
-                        ignore := Util.memset (addr, 0, blockSize (ord));
-                    end;
+                    zeroBlock (addr, blockSize (ord));
                 end if;
                 return;
             end if;
@@ -1036,7 +1063,6 @@ is
         Physical : Unsigned_64;
         Needed : constant Unsigned_64 := Unsigned_64 (blockSize (ord));
         Split_Order : Order;
-        Ignored : System.Address;
     begin
         addr := NO_BLOCK_AVAILABLE;
         if ceiling < Needed then return; end if;
@@ -1059,7 +1085,7 @@ is
                     moveBlock (ord, Candidate, Buddy_Blocks.Commit);
                     addr := Candidate;
                     Spinlocks.exitCriticalSection (lock);
-                    Ignored := Util.memset (addr, 0, blockSize (ord));
+                    zeroBlock (addr, blockSize (ord));
                     return;
                 end if;
                 Candidate := nextOf (Candidate);

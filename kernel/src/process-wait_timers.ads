@@ -58,7 +58,8 @@ package Process.Wait_Timers is
     -- when sync (readySync). The object's lock is held until t is readied,
     -- so the reaper (Cancel takes it) never frees a thread being finished.
     procedure Finish (t : ThreadID; how : One_Wait_Status; bits : Unsigned_64 := 0;
-                      sync : Boolean := False);
+                      sync : Boolean := False; lend : Boolean := False;
+                      urgent : Boolean := False);
 
     -- The calling thread sleeps (SLEEPING) for deltaTicks TSC ticks, or until
     -- Wake_Sleeper. No lock held.

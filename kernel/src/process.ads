@@ -586,6 +586,7 @@ package Process is
         loanLender          : ThreadID := NO_THREAD;
         loanGeneration      : Capabilities.Generation := 0;
         loanWindow          : Scheduling_Budgets.Time_Units := 0;
+        loanAmount          : Scheduling_Budgets.Time_Units := 0;
         loanDeadline        : Virtual_Deadlines.Deadline := 0;
         loanOwnTurn         : Scheduling_Turns.State;
 

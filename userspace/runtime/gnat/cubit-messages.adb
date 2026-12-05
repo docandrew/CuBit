@@ -167,7 +167,7 @@ package body CuBit.Messages is
       package N renames CuBit.Handles.Notifications;
    begin
       From_Wake := False;
-      if not Ctl.Has_Launch_Notices then
+      if Ctl.Launch_Notices_Deferred or else not Ctl.Has_Launch_Notices then
          return False;
       end if;
       if not Ctl.Launch_Notice_Wake_Bound then

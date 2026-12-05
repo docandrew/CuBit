@@ -129,6 +129,15 @@ package body Desktop_Input_Sources is
       Set.Drain (Drain_Budget, Delivered);
    end Drain;
 
+   procedure Peek_Relative_Pointer
+     (Current_Buttons : Unsigned_64;
+      DX, DY          : out Integer;
+      Found           : out Boolean)
+   is
+   begin
+      Set.Peek_Relative_Pointer (Current_Buttons, DX, DY, Found);
+   end Peek_Relative_Pointer;
+
    function Quiet return Boolean is (Set.Quiet);
    function Waiting return Boolean is (Set.Waiting);
 

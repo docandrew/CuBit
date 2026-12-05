@@ -50,6 +50,13 @@ package Desktop_Input_Sources is
    --  Deliver what the rings hold, oldest acquisition first.
    procedure Drain (Delivered : out Natural);
 
+   --  Non-destructive lookahead of pure relative-pointer motion reports for
+   --  mid-render hardware-cursor preview.
+   procedure Peek_Relative_Pointer
+     (Current_Buttons : Unsigned_64;
+      DX, DY          : out Integer;
+      Found           : out Boolean);
+
    --  Before sleeping: every ring armed (False: a report arrived; drain).
    function Quiet return Boolean;
    procedure Disarm;
