@@ -114,6 +114,46 @@ package body Input_Source_Set is
       end loop;
    end Drain;
 
+   procedure Peek_Relative_Pointer
+     (Current_Buttons : Unsigned_64;
+      DX, DY          : out Integer;
+      Found           : out Boolean)
+   is
+      use type CuBit.Input.Device_Class;
+      function Signed12 (V : Unsigned_64) return Integer is
+         Raw : constant Unsigned_64 := V and 16#FFF#;
+      begin
+         return (if (Raw and 16#800#) /= 0 then Integer (Raw) - 4096 else Integer (Raw));
+      end Signed12;
+      Max_Lookahead : constant := 32;
+      Head   : CuBit.Input.Report_Words;
+      Report : CuBit.Input.Source_Report;
+      Got, Valid : Boolean;
+   begin
+      DX := 0;
+      DY := 0;
+      Found := False;
+      if Active_Count = 0 then
+         return;
+      end if;
+      for S in Slot_Number loop
+         if Rings (S).Used then
+            for Offset in 0 .. Max_Lookahead - 1 loop
+               Channels.Peek_At (Rings (S).Ring, Offset, Head, Got);
+               exit when not Got;
+               CuBit.Input.Decode_Words (Head, Rings (S).Source, Report, Valid);
+               exit when not Valid;
+               exit when Report.device /= CuBit.Input.RELATIVE_POINTER;
+               exit when (Report.payload and 16#FF#) /= Current_Buttons;
+               exit when (Shift_Right (Report.payload, 32) and 16#FF#) /= 0;
+               DX := DX + Signed12 (Shift_Right (Report.payload, 8));
+               DY := DY + Signed12 (Shift_Right (Report.payload, 20));
+               Found := True;
+            end loop;
+         end if;
+      end loop;
+   end Peek_Relative_Pointer;
+
    function Quiet return Boolean is
    begin
       for S in Slot_Number loop

@@ -481,6 +481,7 @@ package body CuBit.Handles.Control is
      CuBit.Handles.Notifications.No_Waitable;
    Notice_Wake_Bound    : Boolean := False;
    Notice_Drain_Pending : Boolean := False;
+   Notice_Deferred      : Boolean := False;
 
    procedure Bind_Launch_Notices (Service : Endpoint; With_Wake : Boolean := False) is
       package N renames CuBit.Handles.Notifications;
@@ -542,6 +543,13 @@ package body CuBit.Handles.Control is
    function Launch_Notice_Wake_Bound return Boolean is (Notice_Wake_Bound);
 
    function Launch_Notice_Drain_Pending return Boolean is (Notice_Drain_Pending);
+
+   procedure Defer_Launch_Notices (Defer : Boolean) is
+   begin
+      Notice_Deferred := Defer;
+   end Defer_Launch_Notices;
+
+   function Launch_Notices_Deferred return Boolean is (Notice_Deferred);
 
    procedure Take_Exit_Notice
      (Label           : out Unsigned_32;

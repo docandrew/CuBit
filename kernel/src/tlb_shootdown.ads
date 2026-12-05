@@ -15,6 +15,17 @@ package TLB_Shootdown is
     -- Returns only after every target flushed; timeout is fatal, never success.
     procedure Invalidate_All;
 
+    -- Targeted shootdown for a single user address space (4 KiB-aligned P4
+    -- physical root). When PCID tagging is off, targets only CPUs that hold
+    -- Root (or are transitioning into it), avoiding IPIs and Round_Lock when
+    -- no remote CPU holds Root. When Base /= 0 and Page_Count in 1 .. 32,
+    -- uses per-page invlpg instead of full-TLB reload. Does not advance
+    -- Rounds_Begun / Rounds_Completed (reserved for global rounds).
+    procedure Invalidate_Address_Space
+      (Root       : Interfaces.Unsigned_64;
+       Base       : Interfaces.Unsigned_64 := 0;
+       Page_Count : Natural := 0);
+
     -- Round counters (IPC revision 2, S3a path 2; S3A-DESIGN.md 6, L2), read
     -- with acquire. Rounds_Begun advances under the round lock before the
     -- round's requests reach any CPU; Rounds_Completed is stored (release)

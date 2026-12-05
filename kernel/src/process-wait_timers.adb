@@ -134,12 +134,16 @@ package body Process.Wait_Timers is
     end Disarm;
 
     procedure Finish (t : ThreadID; how : One_Wait_Status; bits : Unsigned_64 := 0;
-                      sync : Boolean := False) is
+                      sync : Boolean := False; lend : Boolean := False;
+                      urgent : Boolean := False) is
     begin
         threadtab (t).oneWaitBits := bits;
         threadtab (t).oneWaitStatus := how;
         Spinlocks.enterCriticalSection (lock);
         if threadtab (t).state = FUTEXWAITING then
+            if how = Wait_Woken and then lend then
+                lendUrgency (t, input => urgent);
+            end if;
             if sync then
                 readySync (t);
             else

@@ -765,6 +765,7 @@ struct message {
 	uint16_t reserved;
 	uint64_t authority;
 	uint64_t words[4];
+	uint64_t sender_domain;
 };
 
 static unsigned long cubit_call(unsigned long n, unsigned long a, unsigned long b,

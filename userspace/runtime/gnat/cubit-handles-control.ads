@@ -163,6 +163,11 @@ package CuBit.Handles.Control is
    function Has_Launch_Notices return Boolean;
    function Launch_Notice_Wake_Bound return Boolean;
    function Launch_Notice_Drain_Pending return Boolean;
+   --  When Defer is True, CuBit.Messages leaves exit-notice IPC polling to the
+   --  caller (e.g., an async worker thread watching Notice_Root_Badge) so its
+   --  main event loop never blocks on procmgr during slow spawns.
+   procedure Defer_Launch_Notices (Defer : Boolean);
+   function Launch_Notices_Deferred return Boolean;
 
    --  Non-blocking pop of one queued session-child exit notice from procmgr
    --  via Call (CuBit.Launch_Handles.Take_Exit_Notice_Op).

@@ -161,7 +161,8 @@ package body Process.Owned_Memory is
       procedure Synchronize (OK : out Boolean) is
       begin
          if not Unmapped then
-            TLB_Shootdown.Invalidate_All;
+            TLB_Shootdown.Invalidate_Address_Space
+              (Unsigned_64 (rootPhysical (PID)), Drop_Base, Cut.Dropped);
          end if;
          OK := True;
       end Synchronize;
@@ -588,19 +589,27 @@ package body Process.Owned_Memory is
             Item : Entry_Record renames Entries(PID, I).Value.all;
          begin
             if Is_Run_Of (Item, Region_Index) and then Cuts (Item, Address, Bytes) then
-               Item.Status := Quarantined;
-               Change (Item, Virtmem.Regions.Inaccessible, OK);
-               TLB_Shootdown.Invalidate_All;
-               if OK and Wanted /= Policy.Inaccessible then
-                  Change (Item, Selected, OK);
-                  TLB_Shootdown.Invalidate_All;
-               end if;
-               if OK then
-                  Item.Status := Live;
-               else
-                  Success := False;
-                  Last_Refusal := Retire_Failed;
-               end if;
+               declare
+                  Cut      : constant Run_Cut := Cut_Of (Item, Address, Bytes);
+                  Cut_Base : constant Unsigned_64 := Item.Base + Bytes_Of (Cut.Lower);
+                  Root     : constant Unsigned_64 := Unsigned_64 (rootPhysical (PID));
+               begin
+                  Item.Status := Quarantined;
+                  Change (Item, Virtmem.Regions.Inaccessible, OK);
+                  TLB_Shootdown.Invalidate_Address_Space (Root, Cut_Base, Cut.Dropped);
+                  if OK and Wanted /= Policy.Inaccessible then
+                     --  All leaves are now P=0 and retired on every active CPU;
+                     --  x86-64 never caches non-present leaf PTEs (SDM 3A 4.10.2.3),
+                     --  so installing the P=1 target mode needs no second shootdown.
+                     Change (Item, Selected, OK);
+                  end if;
+                  if OK then
+                     Item.Status := Live;
+                  else
+                     Success := False;
+                     Last_Refusal := Retire_Failed;
+                  end if;
+               end;
             end if;
          end;
       end loop;
@@ -670,16 +679,12 @@ package body Process.Owned_Memory is
       -- locks gives the locks back and prepares again, up to this many
       -- times; the last attempt goes ahead and may launder or grow under
       -- the locks (one batch, one region), so the commit still succeeds.
-      Commit_Attempts : constant := 3;
+      Commit_Attempts : constant := 8;
       -- A decommit or access change of a larger range goes in steps of
       -- this many pages (16 MiB), highest first, each under the locks with
-      -- one TLB round (two for an access change), the locks given back and
-      -- an interrupt window opened between steps. A step that fails ends
-      -- the call; the steps before it stay done. A step also walks the
-      -- run's frame list down to its pages (Inventory_Valid, Set_Access),
-      -- so fewer, larger steps: a 256 MiB access change held grantLock
-      -- 2-4 ms in one piece; in 512-page steps it took six times longer
-      -- (mostly TLB rounds); in these, each step holds it about 0.5 ms.
+      -- one targeted TLB round, the locks given back and an interrupt window
+      -- opened between steps. A step that fails ends the call; the steps
+      -- before it stay done.
       Pages_Per_Range_Step : constant := 4096;
       Step_Bytes : constant Unsigned_64 := Pages_Per_Range_Step * Page;
       -- A commit of any size goes in locked steps of at most
@@ -1172,7 +1177,13 @@ package body Process.Owned_Memory is
          return;
       end if;
       -- No CPU may still translate an unmapped page when its frame is freed.
-      TLB_Shootdown.Invalidate_All;
+      declare
+         Release_Root  : constant Unsigned_64 := Unsigned_64 (rootPhysical (PID));
+         Release_Pages : constant Natural :=
+           (if Bytes / 4096 <= 32 then Natural (Bytes / 4096) else 0);
+      begin
+         TLB_Shootdown.Invalidate_Address_Space (Release_Root, Base, Release_Pages);
+      end;
       Take_Locks;
       if not Still_Ours then
          Drop_Locks;
