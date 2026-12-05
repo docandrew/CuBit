@@ -407,7 +407,7 @@ procedure main is
       ignore := capSend (Startup.Ready,
          (tag      => (label => label, length => 0, protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words    => [others => 0]), CuBit.Messages.Wait_Forever);
+          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end signalReady;
 
    procedure fail (why : String) is
@@ -1519,7 +1519,7 @@ procedure main is
       Response : constant Message :=
         (tag => (label => Item.Label, length => (if Timed then 4 else 1),
                  protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-         words => [(if Success then GPU_OK else GPU_ERR_BAD_STATE), Timing (1), Timing (2), Timing (3)]);
+         words => [(if Success then GPU_OK else GPU_ERR_BAD_STATE), Timing (1), Timing (2), Timing (3)], senderDomain => <>);
       Ignored : Unsigned_64;
    begin
       if Success then

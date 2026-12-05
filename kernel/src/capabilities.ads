@@ -69,9 +69,12 @@ is
         -- slot in Process.Notifications' table, gen = its generation.
         CAP_NOTIFICATION_OBJECT,
         -- An endpoint's receive right (IPC revision 2, S2b): one per
-        -- endpoint, move-only; nothing issues it yet (Capability_ABI.
-        -- Endpoint_Recv, 27).
-        CAP_ENDPOINT_RECV
+        -- endpoint, move-only (Capability_ABI.Endpoint_Recv, 26).
+        CAP_ENDPOINT_RECV,
+        -- Trust Domain root controller (CTX-001, Domain_ABI): kernel-owned
+        -- domain forest, membrane broker/bridge marking, freeze and bulk
+        -- revocation (Capability_ABI.Domain, 27).
+        CAP_DOMAIN
     );
 
     ---------------------------------------------------------------------------

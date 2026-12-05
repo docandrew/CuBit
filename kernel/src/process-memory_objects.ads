@@ -48,6 +48,7 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Capabilities;
+with Trust_Domains;
 
 package Process.Memory_Objects is
 
@@ -120,5 +121,22 @@ package Process.Memory_Objects is
     -- before retiring pid's DMA allocations so a peer closing a shared handle
     -- concurrently with pid's exit cannot race BuddyAllocator.free.
     function Pinned_Active (pid : ProcessID) return Boolean;
+
+    -- Trust Domain membrane & teardown hooks (CTX-001, TD-4 & TD-5):
+    -- Membrane_Info reads the object's Owner_Domain, Owner_Epoch, and Sealed
+    -- state under E.Lock (order 5a; safe under tableLock order 4).
+    procedure Membrane_Info
+      (cap              : Capabilities.Capability;
+       live             : out Boolean;
+       owner_domain     : out Trust_Domains.Domain_Slot;
+       owner_epoch      : out Trust_Domains.Domain_Epoch;
+       sealed_export_ro : out Boolean);
+
+    -- Forcibly ends every Active memory object whose Owner_Domain is in
+    -- affected (overriding broker adoption via MO.End_For_Domain_Teardown),
+    -- marks all attached mappings, and swaps/TLB-shoots them synchronously.
+    procedure End_Domain_Objects
+      (caller   : ProcessID;
+       affected : Trust_Domains.Subtree_Mask);
 
 end Process.Memory_Objects;

@@ -208,7 +208,7 @@ procedure main is
                 (Unsigned_64
                    (XHCI.Runtime_Interrupt_Mode'Enum_Rep (interruptMode)),
                  48),
-            3 => 0]);
+            3 => 0], senderDomain => <>);
       --  Input diagnostics must never wait for devmgr. A non-blocking one-way
       --  send merely loses this replaceable snapshot; the next one follows.
       if CuBit.Handles.IPC."/="
@@ -227,7 +227,7 @@ procedure main is
         (sender,
          (tag => (label => label, length => 0, protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words => [others => 0]));
+          words => [others => 0], senderDomain => <>));
    end Reply_With;
 
    --  The bring-up's outcome to devmgr (XHCI_Bring_Up_Report), once. A
@@ -246,7 +246,7 @@ procedure main is
          (tag => (label => Label, length => XHCI_Bring_Up_Report.Report_Words,
                   protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words => [0 => Word0, 1 => Word1, 2 => Word2, others => 0]),
+          words => [0 => Word0, 1 => Word1, 2 => Word2, others => 0], senderDomain => <>),
          Wait_Forever);
       if Tag /= NULL_TAG then
          Boot_Log.Line ("xhci: " & Location & " stage report fail devmgr did not take it", True);
@@ -286,7 +286,7 @@ procedure main is
         (tag => (label => DP.Report_Label, length => DP.Report_Words,
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [0 => Words (DP.Unit_Word), 1 => Words (DP.State_Word), others => 0]);
+         words => [0 => Words (DP.Unit_Word), 1 => Words (DP.State_Word), others => 0], senderDomain => <>);
       Tag := capCall (Startup.Ready, Msg, Deadline_After (1_000));
       Progressed := True;
       if Tag /= NULL_TAG and then Tag.label = REPLY_OK then
@@ -407,7 +407,8 @@ begin
                   (if XHCI.Has_Keyboard then "1" else "0") & " mouse=" &
                   (if XHCI.Has_Mouse then "1" else "0") & " storage=" &
                   (if XHCI.Has_Storage then "1" else "0") & " disk=" &
-                  (if XHCI.Has_Disk then "1" else "0") & " ports=" &
+                  (if XHCI.Has_Disk then "1" else "0") & " ccid=" &
+                  (if XHCI.Has_CCID then "1" else "0") & " ports=" &
                   Image (Unsigned_64 (XHCI.Port_Count)) & " connected=" &
                   Image (Unsigned_64 (XHCI.Connected_Port_Count)));
    Boot_Log.Line ("xhci: " & Location & " bring-up complete (" &

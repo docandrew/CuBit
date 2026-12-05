@@ -142,7 +142,7 @@ begin
    end if;
    Ignore := capSend (Startup.Ready,
      (tag => (label => CuBit.Driver_Readiness.Ready_Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-      authorityTag => 0, words => [others => 0]), Deadline_After (10_000));
+      authorityTag => 0, words => [others => 0], senderDomain => <>), Deadline_After (10_000));
    debugPrint ("hid-launch-check: reported ready; exiting" & ASCII.LF);
    Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Success);
 end Main;

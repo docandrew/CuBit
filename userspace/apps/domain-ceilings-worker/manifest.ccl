@@ -1,0 +1,5 @@
+# Trust Domain ceilings worker (CTX-001, headless --test domain-ceilings).
+# Spawned directly by domain-ceilings-probe in isolated Trust Domains.
+(Executable_Manifest
+  identity => "com.cubit.test.domain-ceilings-worker"
+  version => "1.0.0")

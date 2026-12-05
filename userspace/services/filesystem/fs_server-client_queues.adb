@@ -376,7 +376,7 @@ package body Fs_Server.Client_Queues is
       m : Message :=
         (tag => (label => 0, length => 0, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [others => 0]);
+         words => [others => 0], senderDomain => <>);
       inArena : constant Boolean :=
         FQ.In_Arena (r.Arena_Offset, r.Length, clientQueues (q).arenaBytes);
    begin

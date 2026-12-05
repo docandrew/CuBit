@@ -44,6 +44,8 @@
     # program): procmgr's process-observer role, which alone holds the
     # kernel's process-list object (Process_List_ABI).
     (service "process-observer" "process-observer")
+    # Slice C: Hardware security key (PIV/CCID) & TOTP 2FA broker for Greeter.
+    (service "hwkey" "hwkey")
     # Wallpapers and icons (docs/assets.md): read-only, exactly the wallpaper
     # and icon packages on each image's system volume; system.assets.root
     # names the asset root.
@@ -59,7 +61,7 @@
     # CPU-bound peers): its present path spends the same budget (LAT-002).
     # Desktop runs without it where no grant covers it (ordinary wakes).
     (scheduling "urgency" 2500 10000)]
-  optional => ["mixer-control" "wifi" "netmgr" "power" "power-sources" "graphics-poster" "clock" "urgency"]
+  optional => ["mixer-control" "wifi" "netmgr" "power" "power-sources" "graphics-poster" "clock" "hwkey" "urgency"]
   scopes => [
     (config [File_Right.Read File_Right.Write] "desktop.appearance.")
     # The Apps menu entries (Desktop_Launch).

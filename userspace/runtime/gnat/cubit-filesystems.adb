@@ -27,7 +27,7 @@ is
          words    => (0 => word0,
                       1 => 0,
                       2 => byteCount,
-                      3 => 0));
+                      3 => 0), senderDomain => <>);
    end Transfer_Message;
 
    function Valid_Open_Options (options : Open_Options) return Boolean is
@@ -68,7 +68,7 @@ is
          words    => (0 => 0,
                       1 => Unsigned_64 (pathLength),
                       2 => Unsigned_64 (options),
-                      3 => 0));
+                      3 => 0), senderDomain => <>);
    end Open_Request;
 
    function Close_Request
@@ -79,7 +79,7 @@ is
         (tag      => (label => OP_CLOSE, length => 1,
                       protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words    => (0 => Unsigned_64 (handle), others => 0));
+         words    => (0 => Unsigned_64 (handle), others => 0), senderDomain => <>);
    end Close_Request;
 
    function Flush_Request
@@ -90,7 +90,7 @@ is
         (tag => (label => OP_FLUSH_FILE, length => 1,
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => (0 => Unsigned_64 (handle), others => 0));
+         words => (0 => Unsigned_64 (handle), others => 0), senderDomain => <>);
    end Flush_Request;
 
    function Resize_Request
@@ -101,7 +101,7 @@ is
         (tag => (label => OP_RESIZE_FILE, length => 2,
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => (0 => Unsigned_64 (handle), 1 => length, others => 0));
+         words => (0 => Unsigned_64 (handle), 1 => length, others => 0), senderDomain => <>);
    end Resize_Request;
 
    function Read_Request
@@ -131,7 +131,7 @@ is
          authorityTag => 0,
          words => (0 => Unsigned_64 (handle),
                    1 => 0,
-                   2 => count, 3 => offset));
+                   2 => count, 3 => offset), senderDomain => <>);
    end Read_At_Request;
 
    function Write_At_Request
@@ -159,7 +159,7 @@ is
          words    => (0 => Unsigned_64 (handle),
                       1 => offset,
                       2 => Unsigned_64 (Seek_Origin'Enum_Rep (origin)),
-                      3 => 0));
+                      3 => 0), senderDomain => <>);
    end Seek_Request;
 
    function Open_Directory_Request
@@ -173,7 +173,7 @@ is
          words    => (0 => 0,
                       1 => Unsigned_64 (pathLength),
                       2 => 0,
-                      3 => 0));
+                      3 => 0), senderDomain => <>);
    end Open_Directory_Request;
 
    function Read_Directory_Page_Request
@@ -188,7 +188,7 @@ is
          words    => (0 => Unsigned_64 (handle),
                       1 => 0,
                       2 => Unsigned_64 (PROTOCOL_VERSION),
-                      3 => 0));
+                      3 => 0), senderDomain => <>);
    end Read_Directory_Page_Request;
 
    function Close_Directory_Request
@@ -199,7 +199,7 @@ is
         (tag      => (label => OP_CLOSE_DIRECTORY, length => 1,
                        protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words    => (0 => Unsigned_64 (handle), others => 0));
+         words    => (0 => Unsigned_64 (handle), others => 0), senderDomain => <>);
    end Close_Directory_Request;
 
    function Open_Child_Directory_Request
@@ -213,7 +213,7 @@ is
          authorityTag => 0,
          words => (0 => Unsigned_64 (parent),
                    1 => Unsigned_64 (nameLength),
-                   2 => 0, 3 => 0));
+                   2 => 0, 3 => 0), senderDomain => <>);
    end Open_Child_Directory_Request;
 
    function Rewind_Directory_Request
@@ -224,7 +224,7 @@ is
         (tag => (label => OP_REWIND_DIRECTORY, length => 1,
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => (0 => Unsigned_64 (handle), others => 0));
+         words => (0 => Unsigned_64 (handle), others => 0), senderDomain => <>);
    end Rewind_Directory_Request;
 
    function Rename_Request
@@ -240,6 +240,6 @@ is
          words    => (0 => 0,
                       1 => Unsigned_64 (oldPathLength),
                       2 => Unsigned_64 (newPathLength),
-                      3 => 0));
+                      3 => 0), senderDomain => <>);
    end Rename_Request;
 end CuBit.Filesystems;

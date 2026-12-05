@@ -8,5 +8,5 @@ package body CuBit.Desktop_Messages is
      CuBit.Messages.Message is
      (tag => (label => Item.Label, length => Item.Length,
               protocol => CuBit.Messages.Protocol_Flags (Item.Flags), ipc => <>, reserved => Item.Reserved),
-      authorityTag => 0, words => CuBit.Messages.MessageWords (Item.Words));
+      authorityTag => 0, words => CuBit.Messages.MessageWords (Item.Words), senderDomain => <>);
 end CuBit.Desktop_Messages;

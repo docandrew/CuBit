@@ -1,0 +1,12 @@
+# hwkey.svc (Slice C): hardware security key (PIV via xhci.drv CCID) and
+# RFC 6238 TOTP 2FA broker. Runs exclusively in System_Domain.
+(Executable_Manifest
+  identity => "com.cubit.hwkey"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "device-manager" "devmgr")
+    (service "process-manager" "procmgr")
+    (service "clock" "clock")
+    (notification "hwkey" Notify_Access.Manage "registration")]
+  optional => ["logstore" "devmgr" "procmgr" "clock"])

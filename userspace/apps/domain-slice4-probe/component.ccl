@@ -1,0 +1,2 @@
+(Component name => "domain-slice4-probe" kind => Kind.Application
+  source => (Source.Ada (Ada_Source)))

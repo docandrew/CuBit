@@ -59,6 +59,7 @@ with PerCPUData;
 with Process.Charges;
 with Process.Notifications;
 with Process.Created_Endpoints;
+with Process.Domains;
 with Process.Memory_Objects;
 with Process.Private_Futex;
 with Process.Wait_Timers;
@@ -751,6 +752,7 @@ package body Process is
         Thread_Table.Initialize;
         Charges.Setup;
         Notifications.Setup;
+        Domains.Setup;
         Created_Endpoints.Setup;
         Memory_Objects.Setup;
         chooseSaveInstruction;
@@ -1397,9 +1399,17 @@ package body Process is
     end enqueueOn;
 
     procedure placeOn (tid : ThreadID; cpu : Natural) is
-        key : constant Unsigned_64 := runKeyOf (tid);
+        pid  : constant ProcessID := processOf (tid);
+        key  : constant Unsigned_64 := runKeyOf (tid);
         here : constant Natural := PerCPUData.getCPUNumber;
     begin
+        if pid /= NO_PROCESS and then proctab (pid).domainFrozen
+          and then not threadtab (tid).idle
+        then
+            threadtab (tid).state := SUSPENDED;
+            threadtab (tid).frozenByDomain := True;
+            return;
+        end if;
         enqueueOn (tid, cpu);
         if Virtual_Deadlines.Preempts (key, cpuRunningKey (cpu), marginTicks) then
             if cpu /= here then
@@ -1462,7 +1472,8 @@ package body Process is
         end if;
         if threadtab (tid).pinned or else threadtab (tid).idle or else
            Process_Lifetime.Executing (threadtab (tid).lifetime) or else
-           not cpuOnline (here)
+           not cpuOnline (here) or else
+           proctab (processOf (tid)).domainFrozen
         then
             ready (tid);
             return;
@@ -1495,7 +1506,9 @@ package body Process is
         if wakee /= NO_THREAD and then wakee /= me and then
            threadtab (wakee).state = READY and then threadtab (wakee).cpu = here and then
            not Process_Lifetime.Closing (threadtab (wakee).lifetime) and then
-           threadtab (me).state /= RUNNING
+           not proctab (processOf (wakee)).domainFrozen and then
+           threadtab (me).state /= RUNNING and then
+           Domains.Can_Schedule_On_CPU (here, processOf (wakee))
         then
             Queues.detach (cpuReadyLists (here), wakee);
             directSwitch (me, wakee);
@@ -1513,8 +1526,10 @@ package body Process is
            not threadtab (wakee).pinned and then not threadtab (wakee).idle and then
            not Process_Lifetime.Executing (threadtab (wakee).lifetime) and then
            not Process_Lifetime.Closing (threadtab (wakee).lifetime) and then
+           not proctab (processOf (wakee)).domainFrozen and then
            cpuOnline (here) and then
-           threadtab (me).state /= RUNNING
+           threadtab (me).state /= RUNNING and then
+           Domains.Can_Schedule_On_CPU (here, processOf (wakee))
         then
             accountRealtime (wakee, Running => False);
             if Trace.IsEnabled then
@@ -1687,6 +1702,9 @@ package body Process is
         Process_Capabilities.Tables.Clear (P.caps);
         P.admitted := False;
         P.mainThread := NO_THREAD;
+        P.domainSlot := Trust_Domains.System_Domain_Slot;
+        P.domainId := Domain_Identities.System_Domain;
+        P.domainFrozen := False;
         -- A zeroed lock would read as held by CPU 0.
         Spinlocks.Initialize (P.addressSpaceLock, addressSpaceLockName'Access);
         Spinlocks.Initialize (P.privateFutexLock, privateFutexLockName'Access);
@@ -2974,9 +2992,14 @@ package body Process is
             -- Switch address space and eagerly restore FPU/FS/GS if user
             if threadtab (toT).mode = USER then
                 declare
-                    toPID : constant ProcessID := processOf (toT);
+                    toPID    : constant ProcessID := processOf (toT);
+                    Wake_Sib : Integer := -1;
                 begin
                     switchAddressSpace (toPID);
+                    Domains.Prepare_CPU_Switch (cpuData.cpuNum, toPID, Wake_Sib);
+                    if Wake_Sib >= 0 then
+                        IPI.sendReschedule (Wake_Sib);
+                    end if;
                     cpuData.fpuOwner := toPID;
                     if saveWith = Use_FXSAVE then
                         x86.fxrstor (threadtab (toT).fpu);
@@ -2987,6 +3010,14 @@ package body Process is
                     x86.clearUserGSBase;
                 end;
             else
+                declare
+                    Wake_Sib : Integer := -1;
+                begin
+                    Domains.Note_CPU_Idle (cpuData.cpuNum, Wake_Sib);
+                    if Wake_Sib >= 0 then
+                        IPI.sendReschedule (Wake_Sib);
+                    end if;
+                end;
                 cpuData.fpuOwner := NO_PROCESS;
             end if;
 
@@ -3077,6 +3108,101 @@ package body Process is
     -- Track which PIDs are in use, allocate new ones.
     ---------------------------------------------------------------------------
     -- PID allocation is the process table's (Id_Ledger, proved).
+    function isLive (pid : ProcessID;
+                     expectedGeneration : Capabilities.Generation) return Boolean is
+    begin
+        if pid = NO_PROCESS or else Process_Table.Is_Absent (Process_Table.Lookup (pid)) then
+            return False;
+        end if;
+        return expectedGeneration = generationOf (pid)
+          and then proctab (pid).admitted
+          and then proctab (pid).mainThread /= NO_THREAD
+          and then not Process_Lifetime.Closing (threadtab (proctab (pid).mainThread).lifetime);
+    end isLive;
+
+    procedure freezeDomainProcesses (affected : Trust_Domains.Subtree_Mask) is
+        here : constant Natural := PerCPUData.getCPUNumber;
+        tid  : ThreadID;
+    begin
+        Spinlocks.enterCriticalSection (lock);
+        for pid in ProctabRange loop
+            if not Process_Table.Is_Absent (Process_Table.Lookup (pid))
+              and then proctab (pid).admitted
+              and then affected (proctab (pid).domainSlot)
+            then
+                proctab (pid).domainFrozen := True;
+                tid := proctab (pid).mainThread;
+                while tid /= NO_THREAD loop
+                    if not threadtab (tid).idle then
+                        if threadtab (tid).state = READY then
+                            Queues.detach (cpuReadyLists (threadtab (tid).cpu), tid);
+                            threadtab (tid).state := SUSPENDED;
+                            threadtab (tid).frozenByDomain := True;
+                        elsif threadtab (tid).state = RUNNING
+                          and then threadtab (tid).cpu /= here
+                        then
+                            IPI.sendReschedule (threadtab (tid).cpu);
+                        end if;
+                    end if;
+                    tid := threadtab (tid).nextSibling;
+                end loop;
+            end if;
+        end loop;
+        Spinlocks.exitCriticalSection (lock);
+    end freezeDomainProcesses;
+
+    procedure unfreezeDomainProcesses (target : Trust_Domains.Domain_Slot) is
+        use type Trust_Domains.Domain_Slot_Or_None;
+        tid : ThreadID;
+    begin
+        Spinlocks.enterCriticalSection (lock);
+        for pid in ProctabRange loop
+            if not Process_Table.Is_Absent (Process_Table.Lookup (pid))
+              and then proctab (pid).admitted
+              and then proctab (pid).domainSlot = target
+            then
+                proctab (pid).domainFrozen := False;
+                tid := proctab (pid).mainThread;
+                while tid /= NO_THREAD loop
+                    if threadtab (tid).frozenByDomain then
+                        threadtab (tid).frozenByDomain := False;
+                        if threadtab (tid).state = SUSPENDED
+                          and then not Process_Lifetime.Closing (threadtab (tid).lifetime)
+                        then
+                            ready (tid);
+                        end if;
+                    end if;
+                    tid := threadtab (tid).nextSibling;
+                end loop;
+            end if;
+        end loop;
+        Spinlocks.exitCriticalSection (lock);
+    end unfreezeDomainProcesses;
+
+    procedure killDomainProcesses (affected : Trust_Domains.Subtree_Mask) is
+        Live   : Boolean;
+        Gen    : Capabilities.Generation;
+        Ignore : Boolean;
+    begin
+        for pid in ProctabRange loop
+            Live := False;
+            Gen := 0;
+            Spinlocks.enterCriticalSection (lock);
+            if not Process_Table.Is_Absent (Process_Table.Lookup (pid))
+              and then proctab (pid).admitted
+              and then affected (proctab (pid).domainSlot)
+            then
+                Live := True;
+                Gen := generationOf (pid);
+            end if;
+            Spinlocks.exitCriticalSection (lock);
+
+            if Live then
+                Ignore := killProcess (pid, Gen);
+            end if;
+        end loop;
+    end killDomainProcesses;
+
     package body PIDTracker is
         -- Give pid its main thread. The main thread takes the same number as
         -- its process when that is free (readable diagnostics); otherwise,

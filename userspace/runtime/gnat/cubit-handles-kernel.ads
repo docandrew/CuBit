@@ -57,6 +57,7 @@ private package CuBit.Handles.Kernel is
    function Word (Item : Process_Listing) return Unsigned_64 is (Item.Word);
    function Word (Item : Test_Console) return Unsigned_64 is (Item.Word);
    function Word (Item : VM_Create) return Unsigned_64 is (Item.Word);
+   function Word (Item : Domain) return Unsigned_64 is (Item.Word);
    function Word (Item : Foreign_Handle) return Unsigned_64 is (Item.Word);
 
    --  Handles from words the kernel gave this process (never from a
@@ -75,6 +76,7 @@ private package CuBit.Handles.Kernel is
    function To_Process_Listing (W : Unsigned_64) return Process_Listing is ((Word => W));
    function To_Test_Console (W : Unsigned_64) return Test_Console is ((Word => W));
    function To_VM_Create (W : Unsigned_64) return VM_Create is ((Word => W));
+   function To_Domain (W : Unsigned_64) return Domain is ((Word => W));
    function To_Foreign (W : Unsigned_64) return Foreign_Handle is ((Word => W));
 
    function Derivation_Words (Item : Derivation) return ABI.Derivation is

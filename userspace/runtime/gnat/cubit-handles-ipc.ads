@@ -153,6 +153,7 @@ package CuBit.Handles.IPC is
    function Describe (Item : Process_Listing) return Description;
    function Describe (Item : Test_Console) return Description;
    function Describe (Item : VM_Create) return Description;
+   function Describe (Item : Domain) return Description;
    function Describe (Item : Interrupt) return Description;
    function Describe (Item : Notification) return Description;
    function Describe (Item : Scheduling) return Description;

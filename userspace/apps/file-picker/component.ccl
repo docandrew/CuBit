@@ -1,0 +1,2 @@
+(Component name => "file-picker" kind => Kind.Application
+  source => (Source.Ada (Ada_Source)))

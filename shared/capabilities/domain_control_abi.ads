@@ -1,0 +1,538 @@
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--
+--  @summary
+--  Strongly-typed, SPARK-proved Trust Domain userspace control-plane & broker
+--  ceiling ABI (CTX-001).
+--
+--  @description
+--  Pure SPARK wire definitions and round-trip-proved Encode/Decode codecs
+--  shared by procmgr (policy plane), subscribed broker services (filesystem,
+--  netstack, secrets, config), desktop (Trust Map, Greeter, Consent Card),
+--  hwkey.svc, and live KVM integration tests.
+--
+--  All domain control-plane payloads use strong Ada enums, bounded subtypes,
+--  and Domain_Identities.Domain_Identity rather than raw unsigned bitmasks or
+--  positional word indexing. Wire bit layouts are isolated in the private
+--  codec specification and proved round-trip exact at gnatprove level 2
+--  (tests/domain-partitions, 0 pragma Assume).
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Interfaces; use Interfaces;
+with Domain_Identities;
+
+package Domain_Control_ABI with
+   Pure,
+   SPARK_Mode => On
+is
+   package DI renames Domain_Identities;
+   use type DI.Domain_Identity;
+
+   ---------------------------------------------------------------------------
+   --  1. Wire envelope & administrative IPC opcodes
+   ---------------------------------------------------------------------------
+   type Wire_Words is array (0 .. 3) of Unsigned_64;
+   subtype Wire_Length is Natural range 0 .. 4;
+
+   type Encoded_Control is record
+      Label  : Unsigned_32 := 0;
+      Length : Wire_Length := 0;
+      Words  : Wire_Words  := [others => 0];
+   end record;
+
+   --  Administrative broker domain lifecycle & ceiling labels.
+   --  Disjoint from filesystem (0x0001..0x008F), config (0x0001..0x008F),
+   --  secrets (0x5343_0001..), netstack (0x4E45_...), and CAP_DOMAIN (0xD001..).
+   Op_Set_Domain_Ceiling : constant Unsigned_32 := 16#0000_D101#;
+   Op_Freeze_Domain      : constant Unsigned_32 := 16#0000_D102#;
+   Op_Unfreeze_Domain    : constant Unsigned_32 := 16#0000_D103#;
+   Op_Revoke_Domain      : constant Unsigned_32 := 16#0000_D104#;
+
+   Reply_Broker_OK      : constant Unsigned_32 := 16#0000_D1F0#;
+   Reply_Broker_Denied  : constant Unsigned_32 := 16#0000_D1F1#;
+   Reply_Broker_Invalid : constant Unsigned_32 := 16#0000_D1F2#;
+   Reply_Broker_Full    : constant Unsigned_32 := 16#0000_D1F3#;
+
+   --  procmgr Trust Domain policy plane & read-only Trust Map labels.
+   Op_Domain_List          : constant Unsigned_32 := 16#0000_D201#;
+   Op_Domain_Inspect       : constant Unsigned_32 := 16#0000_D202#;
+   Op_Domain_Spawn_Sub     : constant Unsigned_32 := 16#0000_D203#;
+   Op_Domain_Freeze        : constant Unsigned_32 := 16#0000_D204#;
+   Op_Domain_Unfreeze      : constant Unsigned_32 := 16#0000_D205#;
+   Op_Domain_Revoke        : constant Unsigned_32 := 16#0000_D206#;
+   Op_Domain_Create_Bridge : constant Unsigned_32 := 16#0000_D207#;
+   Op_Domain_Update_Claims : constant Unsigned_32 := 16#0000_D208#;
+
+   ---------------------------------------------------------------------------
+   --  2. Strong domain policy wire enums & bounded subtypes
+   ---------------------------------------------------------------------------
+   type Wire_Auth_Level is
+     (Auth_Unauthenticated,
+      Auth_Password_Or_PIN,
+      Auth_Hardware_Key,
+      Auth_Federated_MFA);
+
+   type Wire_Presence is
+     (Presence_Unattended,
+      Presence_Remote,
+      Presence_Local_Keyboard,
+      Presence_Local_Touch);
+
+   type Wire_Issuer is
+     (Issuer_None,
+      Issuer_Local_Owner,
+      Issuer_Local_Password,
+      Issuer_Hardware_Key,
+      Issuer_Federated_IdP);
+
+   type Wire_Principal_Kind is
+     (Principal_System,
+      Principal_Machine_Owner,
+      Principal_Admin_User,
+      Principal_Standard_User,
+      Principal_Autonomous_Agent,
+      Principal_Ephemeral_Guest);
+
+   subtype Wire_Rank is Natural range 0 .. 4;
+   subtype Wire_Subdomain_Depth is Natural range 0 .. 7;
+   subtype Connection_Cap is Natural range 0 .. 65_535;
+
+   function Is_Restricted_Domain (Id : DI.Domain_Identity) return Boolean is
+     (Id /= DI.No_Domain and then Id /= DI.System_Domain);
+
+   ---------------------------------------------------------------------------
+   --  3. Typed control-plane payloads & proved round-trip codecs
+   ---------------------------------------------------------------------------
+
+   --  3a. Single-domain target (Freeze / Unfreeze / Revoke / Inspect)
+   function Encode_Domain_Target
+     (Label  : Unsigned_32;
+      Target : DI.Domain_Identity) return Encoded_Control
+   with
+      Global => null,
+      Post   => Encode_Domain_Target'Result.Label = Label
+                and then Encode_Domain_Target'Result.Length = 1;
+
+   procedure Decode_Domain_Target
+     (Words  : Wire_Words;
+      Length : Natural;
+      Target : out DI.Domain_Identity;
+      Valid  : out Boolean)
+   with
+      Global => null,
+      Post   => Valid = (Length >= 1 and then DI.From_Word (Words (0)) /= DI.No_Domain)
+                and then (if Valid then Target = DI.From_Word (Words (0))
+                          else Target = DI.No_Domain);
+
+   --  3b. Network access policy & Netstack Op_Set_Domain_Ceiling
+   type Net_Access_Policy is record
+      Allow_Network     : Boolean := False;
+      Allow_LAN_RFC1918 : Boolean := False;
+      Allow_DNS         : Boolean := False;
+   end record;
+
+   Net_Offline : constant Net_Access_Policy :=
+     (Allow_Network => False, Allow_LAN_RFC1918 => False, Allow_DNS => False);
+   Net_Web     : constant Net_Access_Policy :=
+     (Allow_Network => True,  Allow_LAN_RFC1918 => False, Allow_DNS => True);
+   Net_Full    : constant Net_Access_Policy :=
+     (Allow_Network => True,  Allow_LAN_RFC1918 => True,  Allow_DNS => True);
+
+   type Net_Ceiling_Spec is record
+      Domain          : DI.Domain_Identity := DI.No_Domain;
+      Access_Policy   : Net_Access_Policy  := Net_Offline;
+      Max_Connections : Connection_Cap     := 0;
+   end record;
+
+   function Encode_Net_Ceiling (Spec : Net_Ceiling_Spec) return Encoded_Control
+   with
+      Global => null,
+      Post   => Encode_Net_Ceiling'Result.Label = Op_Set_Domain_Ceiling
+                and then Encode_Net_Ceiling'Result.Length = 3;
+
+   procedure Decode_Net_Ceiling
+     (Words  : Wire_Words;
+      Length : Natural;
+      Spec   : out Net_Ceiling_Spec;
+      Valid  : out Boolean)
+   with
+      Global => null,
+      Post   => (if Valid then Is_Restricted_Domain (Spec.Domain));
+
+   --  3c. Secrets Op_Set_Domain_Ceiling (policy + optional live claims)
+   type Secrets_Ceiling_Spec is record
+      Domain             : DI.Domain_Identity := DI.No_Domain;
+      Require_Local      : Boolean            := False;
+      Require_Step_Up    : Boolean            := False;
+      Min_Auth           : Wire_Auth_Level    := Auth_Unauthenticated;
+      Has_Claims         : Boolean            := False;
+      Current_Auth       : Wire_Auth_Level    := Auth_Unauthenticated;
+      Local_Present      : Boolean            := False;
+      Confirmed_Recently : Boolean            := False;
+   end record;
+
+   function Encode_Secrets_Ceiling (Spec : Secrets_Ceiling_Spec) return Encoded_Control
+   with
+      Global => null,
+      Post   => Encode_Secrets_Ceiling'Result.Label = Op_Set_Domain_Ceiling
+                and then Encode_Secrets_Ceiling'Result.Length =
+                           (if Spec.Has_Claims then 4 else 3);
+
+   procedure Decode_Secrets_Ceiling
+     (Words  : Wire_Words;
+      Length : Natural;
+      Spec   : out Secrets_Ceiling_Spec;
+      Valid  : out Boolean)
+   with
+      Global => null,
+      Post   => (if Valid then Is_Restricted_Domain (Spec.Domain));
+
+   --  3d. Config Op_Set_Domain_Ceiling (isolated RW, System RO, Tier-2 parent)
+   type Config_Ceiling_Spec is record
+      Domain          : DI.Domain_Identity := DI.No_Domain;
+      Isolated_RW     : Boolean            := False;
+      Allow_System_RO : Boolean            := False;
+      Has_Parent      : Boolean            := False;
+      Parent_Domain   : DI.Domain_Identity := DI.No_Domain;
+   end record;
+
+   function Encode_Config_Ceiling (Spec : Config_Ceiling_Spec) return Encoded_Control
+   with
+      Global => null,
+      Post   => Encode_Config_Ceiling'Result.Label = Op_Set_Domain_Ceiling
+                and then Encode_Config_Ceiling'Result.Length =
+                           (if Spec.Has_Parent then 3 else 2);
+
+   procedure Decode_Config_Ceiling
+     (Words  : Wire_Words;
+      Length : Natural;
+      Spec   : out Config_Ceiling_Spec;
+      Valid  : out Boolean)
+   with
+      Global => null,
+      Post   => (if Valid then Is_Restricted_Domain (Spec.Domain)
+                 and then (if Spec.Has_Parent then Spec.Parent_Domain /= DI.No_Domain
+                           else Spec.Parent_Domain = DI.No_Domain));
+
+   --  3e. procmgr Op_Domain_Spawn_Sub (new Principal Root or Sub-Domain)
+   type Storage_Spawn_Policy is record
+      Has_Root          : Boolean     := False;
+      Allow_Write       : Boolean     := False;
+      Allow_System_RO   : Boolean     := False;
+      Ephemeral         : Boolean     := False;
+      Agent_Work_Scope  : Boolean     := False;
+      Agent_Personal_RO : Boolean     := False;
+      Segment_Id        : Unsigned_32 := 0;
+   end record;
+
+   type Spawn_Sub_Spec is record
+      Parent_Domain        : DI.Domain_Identity   := DI.No_Domain;
+      Network              : Net_Access_Policy    := Net_Offline;
+      Storage              : Storage_Spawn_Policy := (others => <>);
+      Shielded             : Boolean              := False;
+      Require_Hardware_Key : Boolean              := False;
+      Rank                 : Wire_Rank            := 0;
+      Subdomain_Budget     : Wire_Subdomain_Depth := 0;
+      Principal            : Wire_Principal_Kind  := Principal_Standard_User;
+   end record;
+
+   function Encode_Spawn_Sub (Spec : Spawn_Sub_Spec) return Encoded_Control
+   with
+      Global => null,
+      Post   => Encode_Spawn_Sub'Result.Label = Op_Domain_Spawn_Sub
+                and then Encode_Spawn_Sub'Result.Length = 4;
+
+   procedure Decode_Spawn_Sub
+     (Words  : Wire_Words;
+      Length : Natural;
+      Spec   : out Spawn_Sub_Spec;
+      Valid  : out Boolean)
+   with
+      Global => null;
+
+   --  Strong identity and monotonic-time types shared across Trust Domain
+   --  policy, desktop, hwkey, and remote consent control planes.
+   type Principal_ID is mod 2 ** 64;
+   No_Principal : constant Principal_ID := 0;
+
+   type Monotonic_Ms is new Unsigned_64;
+   No_Deadline   : constant Monotonic_Ms := 0;
+   Never_Expires : constant Monotonic_Ms := Monotonic_Ms'Last;
+
+   --  3f. procmgr Op_Domain_Update_Claims (claims push / lock / seat switch)
+   type Update_Claims_Spec is record
+      Principal_Id       : Domain_Control_ABI.Principal_ID := No_Principal;
+      Auth               : Wire_Auth_Level    := Auth_Unauthenticated;
+      Presence           : Wire_Presence      := Presence_Unattended;
+      Confirmed_Recently : Boolean            := False;
+      Issuer             : Wire_Issuer        := Issuer_None;
+      Seat_Switch        : Boolean            := False;
+      Has_Target         : Boolean            := False;
+      Target_Domain      : DI.Domain_Identity := DI.No_Domain;
+   end record;
+
+   function Encode_Update_Claims (Spec : Update_Claims_Spec) return Encoded_Control
+   with
+      Global => null,
+      Post   => Encode_Update_Claims'Result.Label = Op_Domain_Update_Claims
+                and then Encode_Update_Claims'Result.Length =
+                           (if Spec.Has_Target then 4 else 3);
+
+   procedure Decode_Update_Claims
+     (Words  : Wire_Words;
+      Length : Natural;
+      Spec   : out Update_Claims_Spec;
+      Valid  : out Boolean)
+   with
+      Global => null,
+      Post   => (if Valid and then not Spec.Has_Target then
+                    Spec.Target_Domain = DI.No_Domain);
+
+   ---------------------------------------------------------------------------
+   --  4. Ghost round-trip proof lemmas (proved at gnatprove level 2)
+   ---------------------------------------------------------------------------
+   procedure Lemma_Domain_Target_Roundtrip
+     (Label  : Unsigned_32;
+      Target : DI.Domain_Identity)
+   with
+      Ghost,
+      Global => null,
+      Pre    => Target /= DI.No_Domain;
+
+   procedure Lemma_Net_Ceiling_Roundtrip (Spec : Net_Ceiling_Spec)
+   with
+      Ghost,
+      Global => null,
+      Pre    => Is_Restricted_Domain (Spec.Domain);
+
+   procedure Lemma_Secrets_Ceiling_Roundtrip (Spec : Secrets_Ceiling_Spec)
+   with
+      Ghost,
+      Global => null,
+      Pre    => Is_Restricted_Domain (Spec.Domain)
+                and then (if not Spec.Has_Claims then
+                             Spec.Current_Auth = Auth_Unauthenticated
+                             and then not Spec.Local_Present
+                             and then not Spec.Confirmed_Recently);
+
+   procedure Lemma_Config_Ceiling_Roundtrip (Spec : Config_Ceiling_Spec)
+   with
+      Ghost,
+      Global => null,
+      Pre    => Is_Restricted_Domain (Spec.Domain)
+                and then (if Spec.Has_Parent then Spec.Parent_Domain /= DI.No_Domain
+                          else Spec.Parent_Domain = DI.No_Domain);
+
+   procedure Lemma_Spawn_Sub_Roundtrip (Spec : Spawn_Sub_Spec)
+   with
+      Ghost,
+      Global => null;
+
+   procedure Lemma_Update_Claims_Roundtrip (Spec : Update_Claims_Spec)
+   with
+      Ghost,
+      Global => null,
+      Pre    => (if not Spec.Has_Target then Spec.Target_Domain = DI.No_Domain);
+
+   ---------------------------------------------------------------------------
+   --  5. Read-only Trust Map summary entry (56 bytes, fixed layout for Desktop)
+   ---------------------------------------------------------------------------
+   Max_Label_Bytes : constant := 24;
+   subtype Label_Index is Positive range 1 .. Max_Label_Bytes;
+   subtype Label_Length is Natural range 0 .. Max_Label_Bytes;
+   type Label_Text is array (Label_Index) of Character;
+
+   type Trust_Map_Flags is mod 2 ** 32;
+   TM_Flag_Active    : constant Trust_Map_Flags := 1;
+   TM_Flag_Frozen    : constant Trust_Map_Flags := 2;
+   TM_Flag_Shielded  : constant Trust_Map_Flags := 4;
+   TM_Flag_Allow_Net : constant Trust_Map_Flags := 8;
+   TM_Flag_Allow_LAN : constant Trust_Map_Flags := 16;
+
+   type Trust_Map_Entry is record
+      Domain_Word   : Unsigned_64 := 0;
+      Parent_Word   : Unsigned_64 := 0;
+      Flags         : Trust_Map_Flags := 0;
+      Accent_RGB    : Unsigned_32 := 0;
+      Rank          : Unsigned_8 := 0;
+      Depth         : Unsigned_8 := 0;
+      Label_Len     : Unsigned_8 := 0;
+      Reserved      : Unsigned_8 := 0;
+      Process_Count : Unsigned_32 := 0;
+      Label         : Label_Text := [others => ' '];
+   end record;
+   for Trust_Map_Entry use record
+      Domain_Word   at 0  range 0 .. 63;
+      Parent_Word   at 8  range 0 .. 63;
+      Flags         at 16 range 0 .. 31;
+      Accent_RGB    at 20 range 0 .. 31;
+      Rank          at 24 range 0 .. 7;
+      Depth         at 25 range 0 .. 7;
+      Label_Len     at 26 range 0 .. 7;
+      Reserved      at 27 range 0 .. 7;
+      Process_Count at 28 range 0 .. 31;
+      Label         at 32 range 0 .. 191;
+   end record;
+   pragma Compile_Time_Error
+     (Trust_Map_Entry'Size /= 56 * 8,
+      "Trust_Map_Entry wire size must remain 56 bytes");
+
+   --  Helper: check whether an IPv4 address (host-order u32: a.b.c.d where
+   --  bits 24..31 = a) is loopback, link-local, RFC1918 private, or CGNAT.
+   function Is_Private_Or_Local_IPv4 (Addr : Unsigned_32) return Boolean is
+     (Shift_Right (Addr, 24) = 10                               --  10.0.0.0/8
+      or else Shift_Right (Addr, 24) = 127                      --  127.0.0.0/8
+      or else Shift_Right (Addr, 24) = 0                        --  0.0.0.0/8
+      or else Shift_Right (Addr, 20) = 16#AC1#                  --  172.16.0.0/12
+      or else Shift_Right (Addr, 16) = 16#C0A8#                 --  192.168.0.0/16
+      or else Shift_Right (Addr, 16) = 16#A9FE#                 --  169.254.0.0/16
+      or else Shift_Right (Addr, 22) = 16#191#);                --  100.64.0.0/10
+
+private
+   --  Private wire bit layout definitions (never exposed to callers).
+   Bit_Net_Allow   : constant Unsigned_64 := 1;
+   Bit_Net_LAN     : constant Unsigned_64 := 2;
+   Bit_Net_DNS     : constant Unsigned_64 := 4;
+   Mask_Net_Valid  : constant Unsigned_64 := Bit_Net_Allow or Bit_Net_LAN or Bit_Net_DNS;
+
+   Bit_Sec_Local   : constant Unsigned_64 := 1;
+   Bit_Sec_Step_Up : constant Unsigned_64 := 2;
+   Mask_Sec_Valid  : constant Unsigned_64 := Bit_Sec_Local or Bit_Sec_Step_Up;
+
+   Bit_Claim_Local   : constant Unsigned_64 := 256;
+   Bit_Claim_Confirm : constant Unsigned_64 := 512;
+   Mask_Claim_Valid  : constant Unsigned_64 := 16#FF# or Bit_Claim_Local or Bit_Claim_Confirm;
+
+   Bit_Cfg_Isolated  : constant Unsigned_64 := 1;
+   Bit_Cfg_System_RO : constant Unsigned_64 := 2;
+   Mask_Cfg_Valid    : constant Unsigned_64 := Bit_Cfg_Isolated or Bit_Cfg_System_RO;
+
+   Bit_Sto_Has_Root     : constant Unsigned_64 := 1;
+   Bit_Sto_Allow_Write  : constant Unsigned_64 := 2;
+   Bit_Sto_System_RO    : constant Unsigned_64 := 4;
+   Bit_Sto_Ephemeral    : constant Unsigned_64 := 8;
+   Bit_Sto_Agent_Work   : constant Unsigned_64 := 16;
+   Bit_Sto_Agent_Pers   : constant Unsigned_64 := 32;
+   Mask_Sto_Flags_Valid : constant Unsigned_64 :=
+     Bit_Sto_Has_Root or Bit_Sto_Allow_Write or Bit_Sto_System_RO
+     or Bit_Sto_Ephemeral or Bit_Sto_Agent_Work or Bit_Sto_Agent_Pers;
+
+   Bit_Meta_Shielded : constant Unsigned_64 := 1;
+   Bit_Meta_HWKey    : constant Unsigned_64 := 4;
+   Mask_Meta_Flags   : constant Unsigned_64 := Bit_Meta_Shielded or Bit_Meta_HWKey;
+
+   Bit_UC_Confirm : constant Unsigned_64 := 4;
+   Bit_UC_Seat    : constant Unsigned_64 := 256;
+   Mask_UC_Valid  : constant Unsigned_64 :=
+     3 or Bit_UC_Confirm or 16#00F0# or Bit_UC_Seat;
+
+   function Encode_Net_Bits (P : Net_Access_Policy) return Unsigned_64 is
+     ((if P.Allow_Network     then Bit_Net_Allow else 0)
+      or (if P.Allow_LAN_RFC1918 then Bit_Net_LAN else 0)
+      or (if P.Allow_DNS         then Bit_Net_DNS else 0));
+
+   function Encode_Auth (A : Wire_Auth_Level) return Unsigned_64 is
+     (case A is
+         when Auth_Unauthenticated => 0,
+         when Auth_Password_Or_PIN => 1,
+         when Auth_Hardware_Key    => 2,
+         when Auth_Federated_MFA   => 3);
+
+   function Encode_Presence (P : Wire_Presence) return Unsigned_64 is
+     (case P is
+         when Presence_Unattended     => 0,
+         when Presence_Remote         => 1,
+         when Presence_Local_Keyboard => 2,
+         when Presence_Local_Touch    => 3);
+
+   function Encode_Issuer (I : Wire_Issuer) return Unsigned_64 is
+     (case I is
+         when Issuer_None           => 0,
+         when Issuer_Local_Owner    => 1,
+         when Issuer_Local_Password => 2,
+         when Issuer_Hardware_Key   => 3,
+         when Issuer_Federated_IdP  => 4);
+
+   function Encode_Principal (K : Wire_Principal_Kind) return Unsigned_64 is
+     (case K is
+         when Principal_System           => 0,
+         when Principal_Machine_Owner    => 1,
+         when Principal_Admin_User       => 2,
+         when Principal_Standard_User    => 3,
+         when Principal_Autonomous_Agent => 4,
+         when Principal_Ephemeral_Guest  => 5);
+
+   function Encode_Domain_Target
+     (Label  : Unsigned_32;
+      Target : DI.Domain_Identity) return Encoded_Control
+   is
+     ((Label  => Label,
+       Length => 1,
+       Words  => [0 => DI.To_Word (Target), others => 0]));
+
+   function Encode_Net_Ceiling (Spec : Net_Ceiling_Spec) return Encoded_Control is
+     ((Label  => Op_Set_Domain_Ceiling,
+       Length => 3,
+       Words  =>
+         [0 => DI.To_Word (Spec.Domain),
+          1 => Encode_Net_Bits (Spec.Access_Policy),
+          2 => Unsigned_64 (Spec.Max_Connections),
+          3 => 0]));
+
+   function Encode_Secrets_Ceiling (Spec : Secrets_Ceiling_Spec) return Encoded_Control is
+     ((Label  => Op_Set_Domain_Ceiling,
+       Length => (if Spec.Has_Claims then 4 else 3),
+       Words  =>
+         [0 => DI.To_Word (Spec.Domain),
+          1 => (if Spec.Require_Local then Bit_Sec_Local else 0)
+               or (if Spec.Require_Step_Up then Bit_Sec_Step_Up else 0),
+          2 => Encode_Auth (Spec.Min_Auth),
+          3 => (if Spec.Has_Claims then
+                   Encode_Auth (Spec.Current_Auth)
+                   or (if Spec.Local_Present then Bit_Claim_Local else 0)
+                   or (if Spec.Confirmed_Recently then Bit_Claim_Confirm else 0)
+                else 0)]));
+
+   function Encode_Config_Ceiling (Spec : Config_Ceiling_Spec) return Encoded_Control is
+     ((Label  => Op_Set_Domain_Ceiling,
+       Length => (if Spec.Has_Parent then 3 else 2),
+       Words  =>
+         [0 => DI.To_Word (Spec.Domain),
+          1 => (if Spec.Isolated_RW then Bit_Cfg_Isolated else 0)
+               or (if Spec.Allow_System_RO then Bit_Cfg_System_RO else 0),
+          2 => (if Spec.Has_Parent then DI.To_Word (Spec.Parent_Domain) else 0),
+          3 => 0]));
+
+   function Encode_Spawn_Sub (Spec : Spawn_Sub_Spec) return Encoded_Control is
+     ((Label  => Op_Domain_Spawn_Sub,
+       Length => 4,
+       Words  =>
+         [0 => DI.To_Word (Spec.Parent_Domain),
+          1 => Encode_Net_Bits (Spec.Network),
+          2 => (if Spec.Storage.Has_Root then Bit_Sto_Has_Root else 0)
+               or (if Spec.Storage.Allow_Write then Bit_Sto_Allow_Write else 0)
+               or (if Spec.Storage.Allow_System_RO then Bit_Sto_System_RO else 0)
+               or (if Spec.Storage.Ephemeral then Bit_Sto_Ephemeral else 0)
+               or (if Spec.Storage.Agent_Work_Scope then Bit_Sto_Agent_Work else 0)
+               or (if Spec.Storage.Agent_Personal_RO then Bit_Sto_Agent_Pers else 0)
+               or Shift_Left (Unsigned_64 (Spec.Storage.Segment_Id), 32),
+          3 => (if Spec.Shielded then Bit_Meta_Shielded else 0)
+               or (if Spec.Require_Hardware_Key then Bit_Meta_HWKey else 0)
+               or Shift_Left (Unsigned_64 (Spec.Rank), 8)
+               or Shift_Left (Unsigned_64 (Spec.Subdomain_Budget), 16)
+               or Shift_Left (Encode_Principal (Spec.Principal), 24)]));
+
+   function Encode_Update_Claims (Spec : Update_Claims_Spec) return Encoded_Control is
+     ((Label  => Op_Domain_Update_Claims,
+       Length => (if Spec.Has_Target then 4 else 3),
+       Words  =>
+         [0 => Unsigned_64 (Spec.Principal_Id),
+          1 => Encode_Auth (Spec.Auth),
+          2 => Encode_Presence (Spec.Presence)
+               or (if Spec.Confirmed_Recently then Bit_UC_Confirm else 0)
+               or Shift_Left (Encode_Issuer (Spec.Issuer), 4)
+               or (if Spec.Seat_Switch then Bit_UC_Seat else 0),
+          3 => (if Spec.Has_Target then DI.To_Word (Spec.Target_Domain) else 0)]));
+
+end Domain_Control_ABI;

@@ -29,7 +29,7 @@ package body ISO9660 is
       Request : constant Message :=
         (tag => (label => OP_READ_BLOCKS, length => 4, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [First, 0, Blocks, 0]);
+         words => [First, 0, Blocks, 0], senderDomain => <>);
       Reply : Message;
       OK : Boolean;
    begin
@@ -93,7 +93,7 @@ package body ISO9660 is
    function Mount return Boolean is
       Request : Message :=
         (tag => (label => OP_DESCRIBE_DEVICE, length => 0, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0]);
+         authorityTag => 0, words => [others => 0], senderDomain => <>);
       Tag : MessageTag;
       Description : Device_Description;
       Valid : Boolean;

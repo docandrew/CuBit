@@ -12,6 +12,7 @@ with System;
 with CuBit.Process_IDs;
 with CuBit.Handles;
 with Capability_ABI;
+with Domain_Identities;
 
 package CuBit.Messages is
 
@@ -132,17 +133,21 @@ package CuBit.Messages is
    type MessageWords is array (0 .. 3) of Unsigned_64;
 
    type Message is record
-      tag      : MessageTag;
+      tag          : MessageTag;
       --  Kernel-stamped from the capability authorizing this message.
       authorityTag : Unsigned_64 := 0;
-      words    : MessageWords;
+      words        : MessageWords;
+      --  Kernel-stamped Trust Domain of the sender (CTX-001).
+      senderDomain : Domain_Identities.Domain_Identity :=
+                       Domain_Identities.No_Domain;
    end record;
 
-   pragma Compile_Time_Error (Message'Size /= 48 * 8,
-                              "IPC message ABI must remain 48 bytes");
+   pragma Compile_Time_Error (Message'Size /= 56 * 8,
+                              "IPC message ABI must remain 56 bytes");
 
    NULL_MESSAGE : constant Message :=
-     (tag => NULL_TAG, authorityTag => 0, words => (others => 0));
+     (tag => NULL_TAG, authorityTag => 0, words => (others => 0),
+      senderDomain => Domain_Identities.No_Domain);
 
    --  The same wait, but a pending kernel notice (a channel wake, grant
    --  lifecycle, child exit) comes back in Event (Taken) in the same call,
@@ -158,6 +163,13 @@ package CuBit.Messages is
    No_Process : Process_ID renames CuBit.Process_IDs.No_Process;
    function "=" (Left, Right : Process_ID) return Boolean
      renames CuBit.Process_IDs."=";
+
+   --  A Trust Domain identity (CTX-001, Domain_Identities).
+   subtype Domain_ID is Domain_Identities.Domain_Identity;
+   No_Domain     : Domain_ID renames Domain_Identities.No_Domain;
+   System_Domain : Domain_ID renames Domain_Identities.System_Domain;
+   function "=" (Left, Right : Domain_ID) return Boolean
+     renames Domain_Identities."=";
    function To_Word (Process : Process_ID) return Unsigned_64
      renames CuBit.Process_IDs.To_Word;
    function From_Word (Word : Unsigned_64) return Process_ID

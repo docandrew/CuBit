@@ -248,7 +248,7 @@ procedure main is
    function Request (Op : NM.Operation; Words : NM.Words4 := [others => 0]) return Message is
      ((tag => (label => NM.Label (Op), length => Unsigned_8 (NM.Request_Words (Op)),
                protocol => 0, ipc => <>, reserved => 0),
-       authorityTag => 0, words => (Words (0), Words (1), Words (2), Words (3))));
+       authorityTag => 0, words => (Words (0), Words (1), Words (2), Words (3)), senderDomain => <>));
 
    function Call (M : in out Message) return Boolean is
      (capCall (Netstack, M, Deadline_After (Call_Deadline_MS)).label = KA.Reply_OK);
@@ -744,7 +744,7 @@ procedure main is
       Ignore := reply (To, (tag => (label => (if OK then KA.Reply_OK else KA.Reply_Error), length => 1,
                                     protocol => 0, ipc => <>, reserved => 0),
                             authorityTag => 0,
-                            words => ((if OK then 0 else Unsigned_64 (NMC.Refusal'Enum_Rep (Why))), 0, 0, 0)));
+                            words => ((if OK then 0 else Unsigned_64 (NMC.Refusal'Enum_Rep (Why))), 0, 0, 0), senderDomain => <>));
    end Answer_Client;
 
    procedure Park_Watch (From : Process_ID; Msg : Message) is
@@ -1220,7 +1220,7 @@ begin
 
    declare
       Ready : Message := (tag => (label => Ready_Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                          authorityTag => 0, words => (others => 0));
+                          authorityTag => 0, words => (others => 0), senderDomain => <>);
    begin
       Ignore := Unsigned_64 (capCall (Startup.Ready, Ready, Wait_Forever).label);
       Say ("netmgr: signaled ready");

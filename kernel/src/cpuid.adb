@@ -449,6 +449,11 @@ is
         unused2 : Unsigned_32;
     begin
         -- Get CPU vendor and max supported CPUID data from CPUID:00h
+        leaf7edx := toRecord (0);
+        extLeaf1ecx := toRecord (0);
+        extLeaf1edx := toRecord (0);
+        hasAMD_IBPB := False;
+        smtShift := 0;
         getVendor(cpuVendor);
         maxStdLeaf := getMaxStandardFunction;
         maxExtLeaf := getMaxExtendedFunction;
@@ -484,11 +489,28 @@ is
                 leaf6ecx := toRecord(ecx);
             end if;
 
-            -- Extended feature flags (SMEP, SMAP, etc.)
+            -- Extended feature flags (SMEP, SMAP, SPEC_CTRL, MD_CLEAR, L1D_FLUSH)
             if maxStdLeaf >= 7 then
-                cpuid (7, eax, ebx, ecx, unused);
+                cpuid (7, 0, eax, ebx, ecx, edx);
                 leaf7ebx := toRecord (ebx);
                 leaf7ecx := toRecord (ecx);
+                leaf7edx := toRecord (edx);
+            end if;
+
+            -- Extended Topology Enumeration (SMT shift, leaf 0Bh subleaf 0)
+            if maxStdLeaf >= 16#0B# then
+                cpuid (16#0B#, 0, eax, ebx, ecx, edx);
+                if (Shift_Right (ecx, 8) and 16#FF#) = 1
+                  and then (ebx and 16#FFFF#) > 1
+                then
+                    declare
+                        Shift : constant Unsigned_32 := eax and 16#1F#;
+                    begin
+                        if Shift <= 16 then
+                            smtShift := Natural (Shift);
+                        end if;
+                    end;
+                end if;
             end if;
 
             -- TSC frequency info
@@ -508,6 +530,12 @@ is
             end if;
         end if;
 
+        if maxExtLeaf >= 16#8000_0001# then
+            cpuid (16#8000_0001#, unused, unused1, ecx, edx);
+            extLeaf1ecx := toRecord (ecx);
+            extLeaf1edx := toRecord (edx);
+        end if;
+
         if maxExtLeaf >= 16#8000_0004# then
             getBrandString(cpuBrand);
         end if;
@@ -515,6 +543,30 @@ is
         if maxExtLeaf >= 16#8000_0007# then
             cpuid(16#8000_0007#, unused, unused1, unused2, edx);
             hasInvariantTSC := util.isBitSet(edx, 8);
+        end if;
+
+        --  AMD IBPB capability (CPUID.8000_0008h:EBX[12])
+        if maxExtLeaf >= 16#8000_0008# then
+            cpuid (16#8000_0008#, unused, ebx, unused1, unused2);
+            hasAMD_IBPB := util.isBitSet (ebx, 12);
+        end if;
+
+        --  AMD SMT topology fallback (CPUID.8000_001Eh:EBX[15:8] + 1 threads/core)
+        if smtShift = 0
+          and then maxExtLeaf >= 16#8000_001E#
+          and then extLeaf1ecx.hasTopology
+        then
+            cpuid (16#8000_001E#, 0, unused, ebx, unused1, unused2);
+            declare
+                Threads_Per_Core : constant Unsigned_32 :=
+                  (Shift_Right (ebx, 8) and 16#FF#) + 1;
+            begin
+                if Threads_Per_Core = 2 then
+                    smtShift := 1;
+                elsif Threads_Per_Core > 2 then
+                    smtShift := 2;
+                end if;
+            end;
         end if;
 
         initialized := True;

@@ -62,7 +62,8 @@ package body CuBit.Handles.Kernel is
          "movq %%rsi, 16(%%rbx)" & LF &
          "movq %%rdx, 24(%%rbx)" & LF &
          "movq %%r8, 32(%%rbx)" & LF &
-         "movq %%r9, 40(%%rbx)",
+         "movq %%r9, 40(%%rbx)" & LF &
+         "movq %%r12, 48(%%rbx)",
          Outputs =>
            (Unsigned_64'Asm_Output ("=a", Result),
             Unsigned_64'Asm_Output ("=D", Dummy_RDI)),
@@ -107,6 +108,7 @@ package body CuBit.Handles.Kernel is
          "movq %%r8, 24(%%rbx)" & LF &
          "movq %%r9, 32(%%rbx)" & LF &
          "movq %%r10, 40(%%rbx)" & LF &
+         "movq %%r12, 48(%%rbx)" & LF &
          "2:",
          Outputs =>
            (Unsigned_64'Asm_Output ("=a", Result),

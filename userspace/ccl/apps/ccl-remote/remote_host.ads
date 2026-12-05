@@ -21,6 +21,9 @@ pragma Ada_2022;
 
 package Remote_Host is
    procedure Initialize (Success : out Boolean);
+   --  Restrict session CCL bindings (files.* and display.capture) to match
+   --  the active mTLS Compositor Consent Card checkboxes.
+   procedure Set_Session_Grants (Allow_Files : Boolean; Allow_Capture : Boolean);
    --  Evaluate Source: its result as the console shows it ("Type: value"),
    --  or the diagnostic, is kept whole (on the heap, as long as it is)
    --  until the next evaluation, and read in parts (Remote_Wire's

@@ -736,7 +736,7 @@ procedure Main is
       Ignore : Unsigned_64;
    begin
       Ignore := reply (To, (tag => (label => Label, length => 2, protocol => 0, ipc => <>, reserved => 0),
-                            authorityTag => 0, words => [W0, W1, 0, 0]));
+                            authorityTag => 0, words => [W0, W1, 0, 0], senderDomain => <>));
    end Answer;
 
    procedure Refuse (To : Process_ID; Why : C.Refusal) is
@@ -808,7 +808,7 @@ procedure Main is
       ST.Reset (Station, Own_Address, Join_Limits, Beacon_Timeout);
       Reply_Msg := (tag => (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0),
                     authorityTag => 0,
-                    words => [The_Handle, 0, 0, 0]);
+                    words => [The_Handle, 0, 0, 0], senderDomain => <>);
       Waker_Out := N.Mint_Thread_Waker (Badge => 1, Grant => False, Result => Own_Waker);
       if Waker_Out = N.ABI.Ok then
          Reply_Res := HIPC.Reply_With
@@ -1123,7 +1123,7 @@ begin
    ST.Reset (Station, NL.No_Address, Join_Limits, Beacon_Timeout);
    declare
       Ready : Message := (tag => (label => Ready_Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                          authorityTag => 0, words => (others => 0));
+                          authorityTag => 0, words => (others => 0), senderDomain => <>);
    begin
       Ignore := Unsigned_64 (capCall (Startup.Ready, Ready, Wait_Forever).label);
    end;

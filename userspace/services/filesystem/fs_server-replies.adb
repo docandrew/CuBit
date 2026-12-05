@@ -46,7 +46,7 @@ package body Fs_Server.Replies is
       ignore := replyCap
         (wakeReplies (q),
          (tag => (label => label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0, words => [others => 0]));
+          authorityTag => 0, words => [others => 0], senderDomain => <>));
       wakeReplies (q) := CuBit.Handles.No_Reply;
    end answerWake;
 

@@ -34,7 +34,7 @@ package body CCL_Installer is
    function Call (Label : Unsigned_32; Words : MessageWords) return Message is
       Msg : Message := (tag => (label => Label, length => IP.Request_Words, protocol => 0,
                                 ipc => <>, reserved => 0),
-                        authorityTag => 0, words => Words);
+                        authorityTag => 0, words => Words, senderDomain => <>);
    begin
       Msg.tag := capCall (CCL_Native_Bindings.Installer, Msg, Deadline_After (Answer_Deadline_Ms));
       return Msg;
@@ -43,7 +43,7 @@ package body CCL_Installer is
    function Call_Lent (Label : Unsigned_32; Words : MessageWords; Writable : Boolean) return Message is
       Msg : Message := (tag => (label => Label, length => IP.Request_Words, protocol => 0,
                                 ipc => <>, reserved => 0),
-                        authorityTag => 0, words => Words);
+                        authorityTag => 0, words => Words, senderDomain => <>);
    begin
       Msg.tag := CuBit.Memory_Loans.Call_Lending
         (CCL_Native_Bindings.Installer, Msg, Loan, Writable => Writable,

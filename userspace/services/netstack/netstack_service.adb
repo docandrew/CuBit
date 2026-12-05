@@ -88,9 +88,16 @@ with Link_Tracker;
 with Interface_Table;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
+with CuBit.Broker_Domains;
+with CuBit.Domain_Control_IPC;
+with Domain_Control_ABI;
+with Domain_Identities;
 
 package body Netstack_Service is
    use ASCII;
+   package DCA renames Domain_Control_ABI;
+   package DCI renames CuBit.Domain_Control_IPC;
+   package DI renames Domain_Identities;
    use type Net.IPv4Address;
    use type Net.MACAddress;
    use type TCP_Connection.State;
@@ -112,6 +119,85 @@ package body Netstack_Service is
    use type TCP_Listeners.Bind_Status;
    networkGrants : Network_Grants.Table;
    listeners : TCP_Listeners.Table;
+
+   ---------------------------------------------------------------------------
+   --  Trust Domain two-tier ceilings (CTX-001, broker_ceiling)
+   ---------------------------------------------------------------------------
+   type Net_Domain_Ceiling is record
+      Access_Policy : DCA.Net_Access_Policy := DCA.Net_Offline;
+      Max_Conns     : DCA.Connection_Cap    := 0;
+   end record;
+
+   Empty_Net_Domain_Ceiling : constant Net_Domain_Ceiling := (others => <>);
+
+   package Net_Domain_Ceilings is new CuBit.Broker_Domains
+     (Ceiling        => Net_Domain_Ceiling,
+      Empty_Ceiling  => Empty_Net_Domain_Ceiling,
+      Max_Partitions => 32);
+
+   netDomainCeilings : Net_Domain_Ceilings.Table;
+
+   function domainAllowsNetwork (domain : DI.Domain_Identity) return Boolean is
+      permitted : Boolean;
+      isSystem  : Boolean;
+      ceiling   : Net_Domain_Ceiling;
+   begin
+      Net_Domain_Ceilings.Lookup_Active (netDomainCeilings, domain, permitted, isSystem, ceiling);
+      return permitted and then (isSystem or else ceiling.Access_Policy.Allow_Network);
+   end domainAllowsNetwork;
+
+   function domainAllowsDNS (domain : DI.Domain_Identity) return Boolean is
+      permitted : Boolean;
+      isSystem  : Boolean;
+      ceiling   : Net_Domain_Ceiling;
+   begin
+      Net_Domain_Ceilings.Lookup_Active (netDomainCeilings, domain, permitted, isSystem, ceiling);
+      return permitted
+        and then (isSystem
+                  or else (ceiling.Access_Policy.Allow_Network
+                           and then ceiling.Access_Policy.Allow_DNS));
+   end domainAllowsDNS;
+
+   function domainAllowsAddress
+     (domain  : DI.Domain_Identity;
+      address : CuBit.Net_Address.Address) return Boolean
+   is
+      permitted : Boolean;
+      isSystem  : Boolean;
+      ceiling   : Net_Domain_Ceiling;
+   begin
+      Net_Domain_Ceilings.Lookup_Active (netDomainCeilings, domain, permitted, isSystem, ceiling);
+      if not permitted then
+         return False;
+      elsif isSystem then
+         return True;
+      elsif not ceiling.Access_Policy.Allow_Network then
+         return False;
+      end if;
+      if not ceiling.Access_Policy.Allow_LAN_RFC1918 then
+         if CuBit.Net_Address.Is_Mapped (address) and then
+            DCA.Is_Private_Or_Local_IPv4 (CuBit.Net_Address.IPv4_Of (address))
+         then
+            return False;
+         end if;
+         if Name_Bindings.Never_By_Name (address) then
+            return False;
+         end if;
+      end if;
+      return True;
+   end domainAllowsAddress;
+
+   function isDomainAdmin
+     (owner : Process_ID;
+      tag   : Unsigned_64) return Boolean
+   is
+      devmgrAdmin  : constant Process_ID := Registered_Driver (DRIVER_DEVMGR);
+      procmgrAdmin : constant Process_ID := Registered_Driver (DRIVER_PROCMGR);
+   begin
+      return tag = Network_Authority.Policy_Authority_Tag or else
+        (devmgrAdmin /= No_Process and then owner = devmgrAdmin) or else
+        (procmgrAdmin /= No_Process and then owner = procmgrAdmin);
+   end isDomainAdmin;
 
    --  Where an answer goes (CAP-002): the request being handled now
    --  (answered by reply to its sender), or one saved with Save_Reply.
@@ -492,6 +578,7 @@ package body Netstack_Service is
       kind       : ChannelKind := CHANNEL_NONE;
       proto      : Unsigned_8 := 0;
       pid        : Process_ID := No_Process;
+      ownerDomain : DI.Domain_Identity := DI.No_Domain;
       bufAddr    : System.Address := System.Null_Address;
       bufSize    : Natural := 0;
       connIdx    : Integer := -1;
@@ -596,8 +683,35 @@ package body Netstack_Service is
    --  resolved by this resolver (Name_Bindings), unless the address is one
    --  no name authorizes (loopback, private, link-local: no rebinding).
    --  A connect allowed only in a binding's grace is logged.
+   function domainUnderConnCap
+     (domain    : DI.Domain_Identity;
+      excludeCh : Integer := -1) return Boolean
+   is
+      permitted : Boolean;
+      isSystem  : Boolean;
+      ceiling   : Net_Domain_Ceiling;
+      inUse     : Natural := 0;
+   begin
+      Net_Domain_Ceilings.Lookup_Active (netDomainCeilings, domain, permitted, isSystem, ceiling);
+      if not permitted then
+         return False;
+      elsif isSystem or else ceiling.Max_Conns = 0 then
+         return True;
+      end if;
+      for I in channels'Range loop
+         if I /= excludeCh and then
+            channels (I).kind /= CHANNEL_NONE and then
+            channels (I).ownerDomain = domain
+         then
+            inUse := inUse + 1;
+         end if;
+      end loop;
+      return inUse < ceiling.Max_Conns;
+   end domainUnderConnCap;
+
    function allowedConnect
-     (owner : Process_ID; tag : Unsigned_64; action : Network_Authority.Operation;
+     (owner : Process_ID; domain : DI.Domain_Identity; tag : Unsigned_64;
+      action : Network_Authority.Operation;
       address : CuBit.Net_Address.Address; port : Unsigned_16) return Boolean
    is
       verdict : Name_Bindings.Verdict;
@@ -613,6 +727,10 @@ package body Netstack_Service is
          debugPrint (" (" & text (1 .. length) & ", resolved upstream by netstack)" & LF);
       end sayName;
    begin
+      if not domainAllowsAddress (domain, address) then
+         debugPrint ("netstack: open: refused by Trust Domain network ceiling" & LF);
+         return False;
+      end if;
       if Network_Grants.Allows (networkGrants, owner, tag, action, address, port) then
          return True;
       elsif not Network_Grants.Allows_Named (networkGrants, owner, tag, action, port) then
@@ -701,8 +819,9 @@ package body Netstack_Service is
    end record;
 
    type ControlQueue is record
-      owner  : Process_ID := No_Process;
-      tag    : Unsigned_64 := 0;
+      owner       : Process_ID := No_Process;
+      ownerDomain : DI.Domain_Identity := DI.No_Domain;
+      tag         : Unsigned_64 := 0;
       mem    : CuBit.Handles.Memory_Objects.Memory :=
         CuBit.Handles.Memory_Objects.No_Memory;
       base   : System.Address := System.Null_Address;
@@ -847,21 +966,31 @@ package body Netstack_Service is
               Network_Authority.OP_RELEASE_SCOPE |
               Network_Authority.OP_RELEASE_OWNER =>
             return Request.authorityTag = Network_Authority.Policy_Authority_Tag;
+         when DCA.Op_Set_Domain_Ceiling |
+              DCA.Op_Freeze_Domain |
+              DCA.Op_Unfreeze_Domain |
+              DCA.Op_Revoke_Domain =>
+            return isDomainAdmin (Owner, Request.authorityTag);
          when Layout.OP_NET_RESOLVE =>
-            return Request.tag.length = Layout.Resolve_Words and then Network_Grants.May_Resolve
-              (networkGrants, Owner, Request.authorityTag);
+            return Request.tag.length = Layout.Resolve_Words and then
+              domainAllowsDNS (Request.senderDomain) and then
+              Network_Grants.May_Resolve
+                (networkGrants, Owner, Request.authorityTag);
          when OP_NET_OPEN =>
             return Request.tag.protocol = 0 and then
               Request.tag.length in 1 .. Layout.Target_Maximum and then
+              domainAllowsNetwork (Request.senderDomain) and then
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when Layout.OP_NET_ARENA =>
             return Request.tag.length = 4 and then
+              domainAllowsNetwork (Request.senderDomain) and then
               Rings.Valid_Size (Request.words (2) and 16#FFFF_FFFF#) and then
               Rings.Valid_Size (Shift_Right (Request.words (2), 32)) and then
               Request.words (3) in 1 .. Layout.Maximum_Arena_Buffers and then
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when Layout.OP_NET_QUEUE =>
             return Request.tag.length = 2 and then
+              domainAllowsNetwork (Request.senderDomain) and then
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when Layout.OP_NET_SCOPE =>
             return Request.tag.length = 0 and then
@@ -871,9 +1000,11 @@ package body Netstack_Service is
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when Layout.OP_NET_WAIT =>
             return Request.tag.length = 3 and then
+              domainAllowsNetwork (Request.senderDomain) and then
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when Layout.OP_NET_KICK =>
             return Request.tag.length = 2 and then
+              domainAllowsNetwork (Request.senderDomain) and then
               Network_Grants.Owned (networkGrants, Owner, Request.authorityTag);
          when OP_NET_SHUT =>
             return Request.words (1) <= CHANNEL_BUFFER_SIZE and then
@@ -1174,7 +1305,7 @@ package body Netstack_Service is
         (tag      => (label => (if ok then REPLY_OK else REPLY_ERR), length => 1,
                       protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words    => [0 => w0, others => 0]);
+         words    => [0 => w0, others => 0], senderDomain => <>);
       ignore : Unsigned_64;
    begin
       if p.present then
@@ -1990,6 +2121,7 @@ package body Netstack_Service is
                elsif chIdx >= 0 and then chIdx <= channels'Last and then
                  allowedConnect
                    (pendingReqs (i).sender,
+                    channels (chIdx).ownerDomain,
                     channels (chIdx).authorityTag, Network_Authority.Connect_TCP,
                     scopeAddress (resolvedIP), pendingReqs (i).dstPort)
                then
@@ -3021,7 +3153,7 @@ package body Netstack_Service is
          authorityTag => 0,
          words    => [0 => mask,
                       1 => (if answers then Layout.Wait_Answers else 0),
-                      others => 0]);
+                      others => 0], senderDomain => <>);
       ignore : Unsigned_64;
    begin
       ignore := Send_Answer (P.replySlot, msg);
@@ -3275,6 +3407,10 @@ package body Netstack_Service is
       flags : Unsigned_32;
    begin
       if not C.stream then
+         return;
+      end if;
+      --  Pause active stream/UDP/listener I/O while the owning Trust Domain is Frozen.
+      if not domainAllowsNetwork (C.ownerDomain) then
          return;
       end if;
       --  A second pass only if the client moved an index while we set a
@@ -4114,7 +4250,7 @@ package body Netstack_Service is
                   words        => [0 => Unsigned_64 (Sequence),
                                    1 => Net.packIPv4 (source),
                                    2 => (if clockNow > sentAt then clockNow - sentAt else 0),
-                                   3 => 0]);
+                                   3 => 0], senderDomain => <>);
                ignore : Unsigned_64;
             begin
                ignore := Send_Answer (pendingReqs (i).replySlot, replyMsg);
@@ -4427,7 +4563,7 @@ package body Netstack_Service is
                       protocol  => 0, ipc => <>,
                       reserved  => 0),
          authorityTag => 0,
-         words    => [0 => why, others => 0]);
+         words    => [0 => why, others => 0], senderDomain => <>);
       ignore : Unsigned_64;
    begin
       pragma Unreferenced (to);
@@ -4452,7 +4588,7 @@ package body Netstack_Service is
                       protocol  => 0, ipc => <>,
                       reserved  => 0),
          authorityTag => 0,
-         words    => [0 => w0, others => 0]);
+         words    => [0 => w0, others => 0], senderDomain => <>);
       ignore : Unsigned_64;
    begin
       pragma Unreferenced (to);
@@ -4651,6 +4787,7 @@ package body Netstack_Service is
       end loop;
       --  Only on an address one of our interfaces is configured with.
       if not ipOK or else conflict or else not isOurAddress (address) or else
+        not domainAllowsAddress (channels (chIdx).ownerDomain, scopeAddress (address)) or else
         not Network_Grants.Allows
           (networkGrants, snd, tag, Network_Authority.Listen_TCP,
            scopeAddress (address), scheme.port)
@@ -4998,7 +5135,7 @@ package body Netstack_Service is
       ok : Boolean := False;
    begin
       if allowedConnect
-        (owner, channels (chIdx).authorityTag,
+        (owner, channels (chIdx).ownerDomain, channels (chIdx).authorityTag,
          Network_Authority.Connect_UDP, scopeAddress (dstIP), port)
       then
          udpOpens := udpOpens + 1;
@@ -5138,7 +5275,7 @@ package body Netstack_Service is
       replyWithWaker
         (snd,
          (tag => (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0, words => [Unsigned_64 (handle), 0, 0, 0]));
+          authorityTag => 0, words => [Unsigned_64 (handle), 0, 0, 0], senderDomain => <>));
    end handleArena;
 
    ---------------------------------------------------------------------------
@@ -5167,19 +5304,20 @@ package body Netstack_Service is
          closeWaker (waker);
          replyError (snd); return;
       end if;
-      queues (free) := (owner  => snd,
-                        tag    => m.authorityTag,
-                        mem    => mem,
-                        base   => address,
-                        server => <>,
-                        waker  => waker);
+      queues (free) := (owner       => snd,
+                        ownerDomain => m.senderDomain,
+                        tag         => m.authorityTag,
+                        mem         => mem,
+                        base        => address,
+                        server      => <>,
+                        waker       => waker);
       debugPrint ("netstack: control queue for pid");
       printProcess (snd);
       debugPrint ("" & LF);
       replyWithWaker
         (snd,
          (tag => (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0, words => [0, 0, 0, 0]));
+          authorityTag => 0, words => [0, 0, 0, 0], senderDomain => <>));
    end handleQueue;
 
    procedure handleNetOpen (snd : Process_ID; m : Message) is
@@ -5195,11 +5333,21 @@ package body Netstack_Service is
          return;
       end if;
       channels (chIdx) :=
-         (kind       => CHANNEL_CLIENT,
-          pid        => snd,
-          connIdx    => -1,
+         (kind         => CHANNEL_CLIENT,
+          pid          => snd,
+          ownerDomain  => m.senderDomain,
+          connIdx      => -1,
           authorityTag => m.authorityTag,
           others => <>);
+
+      if not domainAllowsNetwork (m.senderDomain) or else
+         not domainUnderConnCap (m.senderDomain, chIdx)
+      then
+         debugPrint ("netstack: open: refused by Trust Domain ceiling or connection cap" & LF);
+         releaseChannel (chIdx);
+         replyError (snd);
+         return;
+      end if;
 
       --  words 0 = arena handle, 1 = buffer index. The target is read from
       --  the buffer's header once it is ours.
@@ -5256,7 +5404,7 @@ package body Netstack_Service is
             dstIP := scheme.address;
             ipOK := True;
             if not ipOK or else not allowedConnect
-              (snd, m.authorityTag, Network_Authority.Connect_TCP,
+              (snd, m.senderDomain, m.authorityTag, Network_Authority.Connect_TCP,
                scopeAddress (dstIP), scheme.port)
             then
                debugPrint ("netstack: open: address or port outside the caller's scope" & LF);
@@ -5302,7 +5450,9 @@ package body Netstack_Service is
          end;
       else
          --  Need DNS resolution first
-         if not Network_Grants.May_Resolve (networkGrants, snd, m.authorityTag) then
+         if not domainAllowsDNS (m.senderDomain) or else
+            not Network_Grants.May_Resolve (networkGrants, snd, m.authorityTag)
+         then
             releaseChannel (chIdx);
             replyError (snd);
             return;
@@ -5427,10 +5577,11 @@ package body Netstack_Service is
             m : Message :=
               (tag => (label => 0, length => 0, protocol => 0, ipc => <>, reserved => 0),
                authorityTag => tag,
-               words => [others => 0]);
+               words => [others => 0], senderDomain => queues (q).ownerDomain);
          begin
             if item.Item.Operation = Layout.Queue_Open and then
               item.Item.Length in 1 .. Layout.Target_Maximum and then
+              domainAllowsNetwork (queues (q).ownerDomain) and then
               Network_Grants.Owned (networkGrants, owner, tag)
             then
                m.tag := (label => OP_NET_OPEN, length => Unsigned_8 (item.Item.Length),
@@ -5440,6 +5591,7 @@ package body Netstack_Service is
                handleNetOpen (owner, m);
             elsif item.Item.Operation = Layout.Queue_Resolve and then
               item.Item.Length in 1 .. Layout.Target_Maximum and then
+              domainAllowsDNS (queues (q).ownerDomain) and then
               Network_Grants.May_Resolve (networkGrants, owner, tag)
             then
                queueResolve (owner, item.Item.Object, Unsigned_64 (item.Item.Buffer),
@@ -5728,7 +5880,7 @@ package body Netstack_Service is
       msg : constant Message :=
         (tag => (label => REPLY_ERR, length => 1, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [0 => Unsigned_64 (NL.Attach_Refusal'Enum_Rep (why)), others => 0]);
+         words => [0 => Unsigned_64 (NL.Attach_Refusal'Enum_Rep (why)), others => 0], senderDomain => <>);
       ignore : Unsigned_64;
    begin
       ignore := Send_Answer (Current_Request, msg);
@@ -5783,7 +5935,7 @@ package body Netstack_Service is
             authorityTag => 0,
             words    => [0 => NL.Handle_Word (handle),
                          1 => 0,
-                         others => 0]);
+                         others => 0], senderDomain => <>);
       begin
          replyWithWakerAndMemory (sender, replyMsg, ifc.pktLoan);
       end;
@@ -5924,7 +6076,7 @@ package body Netstack_Service is
            (tag => (label => (if outcome = NL.Address_Set then REPLY_OK else REPLY_ERR),
                     length => 1, protocol => 0, ipc => <>, reserved => 0),
             authorityTag => 0,
-            words => [0 => Unsigned_64 (NL.Address_Outcome'Enum_Rep (outcome)), others => 0]);
+            words => [0 => Unsigned_64 (NL.Address_Outcome'Enum_Rep (outcome)), others => 0], senderDomain => <>);
          ignore : Unsigned_64;
       begin
          ignore := Send_Answer (Current_Request, msg);
@@ -6050,7 +6202,7 @@ package body Netstack_Service is
          W : constant NM.Words4 := NM.Encode (report);
          msg : constant Message :=
            (tag => (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0, words => [W (0), W (1), W (2), W (3)]);
+            authorityTag => 0, words => [W (0), W (1), W (2), W (3)], senderDomain => <>);
          ignore : Unsigned_64;
       begin
          watchWait.present := False;
@@ -6117,13 +6269,13 @@ package body Netstack_Service is
                   ignore := Send_Answer
                     (Current_Request,
                      (tag => (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0),
-                      authorityTag => 0, words => [W (0), W (1), W (2), W (3)]));
+                      authorityTag => 0, words => [W (0), W (1), W (2), W (3)], senderDomain => <>));
                end;
             else
                ignore := Send_Answer
                  (Current_Request,
                   (tag => (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                   authorityTag => 0, words => [others => 0]));
+                   authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
          return;
@@ -6235,7 +6387,7 @@ package body Netstack_Service is
          W : constant NM.Words4 := NM.Encode (S);
          msg : constant Message :=
            (tag => (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0, words => [W (0), W (1), W (2), W (3)]);
+            authorityTag => 0, words => [W (0), W (1), W (2), W (3)], senderDomain => <>);
          ignore : Unsigned_64;
       begin
          ignore := Send_Answer (Current_Request, msg);
@@ -6806,7 +6958,7 @@ package body Netstack_Service is
                          protocol  => 0, ipc => <>,
                          reserved  => (if nextStart < total then Unsigned_16 (nextStart) else 0)),
             authorityTag => 0,
-            words    => [packed (0), packed (1), packed (2), packed (3)]);
+            words    => [packed (0), packed (1), packed (2), packed (3)], senderDomain => <>);
          ignore : Unsigned_64;
       begin
          ignore := Send_Answer (Current_Request, routeReply);
@@ -6831,7 +6983,7 @@ package body Netstack_Service is
                authorityTag => 0,
                words    => [0 => Unsigned_64 (seq), 1 => m.words (0),
                             2 => (if nowMs >= sendTs then nowMs - sendTs else 0),
-                            others => 0]);
+                            others => 0], senderDomain => <>);
             ignore : Unsigned_64;
          begin
             ignore := Send_Answer (Current_Request, loopReply);
@@ -6957,7 +7109,7 @@ package body Netstack_Service is
          (tag      => (label => OP_READY, length => 0,
                        protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words    => [others => 0]), CuBit.Messages.Wait_Forever);
+          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end;
 
    debugPrint ("netstack: waiting for driver attach..." & LF);
@@ -7171,6 +7323,149 @@ package body Netstack_Service is
                   replyOKWord (sender, 0);
                else replyError (sender); end if;
 
+            when DCA.Op_Set_Domain_Ceiling =>
+               declare
+                  spec       : DCA.Net_Ceiling_Spec;
+                  valid      : Boolean;
+                  status     : Net_Domain_Ceilings.Update_Result;
+                  replyLabel : Unsigned_32;
+                  ignore     : Unsigned_64;
+                  use type Net_Domain_Ceilings.Update_Result;
+               begin
+                  DCA.Decode_Net_Ceiling (DCI.Words_Of (msg), Natural (msg.tag.length), spec, valid);
+                  if not valid then
+                     replyLabel := DCA.Reply_Broker_Invalid;
+                  else
+                     Net_Domain_Ceilings.Set_Ceiling
+                       (netDomainCeilings,
+                        spec.Domain,
+                        (Access_Policy => spec.Access_Policy,
+                         Max_Conns     => spec.Max_Connections),
+                        status);
+                     if status in Net_Domain_Ceilings.Inserted | Net_Domain_Ceilings.Updated then
+                        replyLabel := DCA.Reply_Broker_OK;
+                     elsif status = Net_Domain_Ceilings.Table_Full then
+                        replyLabel := DCA.Reply_Broker_Full;
+                     else
+                        replyLabel := DCA.Reply_Broker_Invalid;
+                     end if;
+                  end if;
+                  ignore := Send_Answer
+                    (Current_Request,
+                     (tag => (label => replyLabel, length => 0, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0, words => [others => 0], senderDomain => <>));
+               end;
+
+            when DCA.Op_Freeze_Domain =>
+               declare
+                  targetDomain : DI.Domain_Identity;
+                  valid        : Boolean;
+                  status       : Net_Domain_Ceilings.Update_Result;
+                  replyLabel   : Unsigned_32;
+                  ignore       : Unsigned_64;
+                  use type Net_Domain_Ceilings.Update_Result;
+               begin
+                  DCA.Decode_Domain_Target
+                    (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
+                  if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
+                     replyLabel := DCA.Reply_Broker_Invalid;
+                  else
+                     Net_Domain_Ceilings.Freeze (netDomainCeilings, targetDomain, status);
+                     replyLabel :=
+                       (if status in Net_Domain_Ceilings.Inserted | Net_Domain_Ceilings.Updated
+                        then DCA.Reply_Broker_OK else DCA.Reply_Broker_Full);
+                  end if;
+                  ignore := Send_Answer
+                    (Current_Request,
+                     (tag => (label => replyLabel, length => 0, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0, words => [others => 0], senderDomain => <>));
+               end;
+
+            when DCA.Op_Unfreeze_Domain =>
+               declare
+                  targetDomain : DI.Domain_Identity;
+                  valid        : Boolean;
+                  found        : Boolean;
+                  replyLabel   : Unsigned_32;
+                  ignore       : Unsigned_64;
+               begin
+                  DCA.Decode_Domain_Target
+                    (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
+                  if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
+                     replyLabel := DCA.Reply_Broker_Invalid;
+                  else
+                     Net_Domain_Ceilings.Unfreeze (netDomainCeilings, targetDomain, found);
+                     replyLabel := (if found then DCA.Reply_Broker_OK else DCA.Reply_Broker_Invalid);
+                  end if;
+                  ignore := Send_Answer
+                    (Current_Request,
+                     (tag => (label => replyLabel, length => 0, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0, words => [others => 0], senderDomain => <>));
+               end;
+
+            when DCA.Op_Revoke_Domain =>
+               declare
+                  targetDomain : DI.Domain_Identity;
+                  valid        : Boolean;
+                  removed      : Boolean;
+                  oldCeiling   : Net_Domain_Ceiling;
+                  replyLabel   : Unsigned_32;
+                  ignore       : Unsigned_64;
+                  pragma Unreferenced (removed, oldCeiling);
+               begin
+                  DCA.Decode_Domain_Target
+                    (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
+                  if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
+                     replyLabel := DCA.Reply_Broker_Invalid;
+                  else
+                     for I in channels'Range loop
+                        if channels (I).kind /= CHANNEL_NONE and then
+                           channels (I).ownerDomain = targetDomain
+                        then
+                           for P of pendingReqs loop
+                              if P.kind /= PENDING_NONE and then P.channelIdx = I then
+                                 if P.route.queue = No_Queue and then not P.asyncArena then
+                                    replyError (P.sender, P.replySlot);
+                                 end if;
+                                 P.kind := PENDING_NONE;
+                              end if;
+                           end loop;
+                           releaseChannel (I);
+                        end if;
+                     end loop;
+                     for q in queues'Range loop
+                        if queues (q).owner /= No_Process and then
+                           queues (q).ownerDomain = targetDomain
+                        then
+                           declare
+                              qOwner : constant Process_ID := queues (q).owner;
+                           begin
+                              for P of pendingReqs loop
+                                 if P.kind /= PENDING_NONE and then P.sender = qOwner then
+                                    if P.kind = PENDING_RESOLVE then
+                                       releaseResolveBuffer (P);
+                                    end if;
+                                    if P.route.queue = No_Queue and then not P.asyncArena then
+                                       replyError (P.sender, P.replySlot);
+                                    end if;
+                                    P.kind := PENDING_NONE;
+                                 end if;
+                              end loop;
+                           end;
+                           CuBit.Memory_Loans.Close_Mapped (queues (q).mem);
+                           closeWaker (queues (q).waker);
+                           queues (q) := (others => <>);
+                        end if;
+                     end loop;
+                     Net_Domain_Ceilings.Revoke (netDomainCeilings, targetDomain, removed, oldCeiling);
+                     replyLabel := DCA.Reply_Broker_OK;
+                  end if;
+                  ignore := Send_Answer
+                    (Current_Request,
+                     (tag => (label => replyLabel, length => 0, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0, words => [others => 0], senderDomain => <>));
+               end;
+
             when Layout.OP_NET_RESOLVE =>
                handleAppResolve (sender, msg);
 
@@ -7190,7 +7485,7 @@ package body Netstack_Service is
                      authorityTag => 0,
                      words => [CuBit.Net_Address.Word (item.Network, 0),
                                CuBit.Net_Address.Word (item.Network, 1),
-                               Network_Authority.Descriptor (item), 0]);
+                               Network_Authority.Descriptor (item), 0], senderDomain => <>);
                   ignore : Unsigned_64;
                begin
                   ignore := Send_Answer (Current_Request, answer);
@@ -7243,7 +7538,7 @@ package body Netstack_Service is
                                   protocol  => 0, ipc => <>,
                                   reserved  => 0),
                      authorityTag => 0,
-                     words    => [others => 0]);
+                     words    => [others => 0], senderDomain => <>);
                   ignore : Unsigned_64;
                begin
                   ignore := Send_Answer (Current_Request, replyMsg);

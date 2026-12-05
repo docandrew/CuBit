@@ -1,0 +1,1632 @@
+------------------------------------------------------------------------------
+--  CuBit Trust Domain ceilings & broker isolation probe (CTX-001, Slice 3)
+--
+--  Runs in procmgr's place (headless --test domain-ceilings) and verifies
+--  live KVM enforcement across all 4 Slice 3 brokers:
+--    1. filesystem.svc  (two-tier Domain_Ceiling ∩ Process_Scope + Freeze/Revoke)
+--    2. netstack.svc    (two-tier RFC1918/LAN, offline, DNS, Max_Conns, Freeze)
+--    3. config.svc      (broker_partitioned keyspace, System_RO, Freeze/Revoke)
+--    4. secrets.svc     (broker_partitioned vault, Principal_Claims, Freeze/Revoke)
+--    5. Non-admin refusal on broker Op_Set_Domain_Ceiling calls
+--
+--  Every worker in Work, Work_Child, Web, and Vault is intentionally given
+--  OVERLY BROAD process-level ACLs (wildcard filesystem/config/netstack) so
+--  that ONLY the Trust Domain ceiling or partition boundary blocks forbidden
+--  operations, paired with positive assertions that allowed operations succeed.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Interfaces; use Interfaces;
+with System; use System;
+with System.Storage_Elements; use System.Storage_Elements;
+
+with Bootstrap_ABI;
+with Capability_ABI;
+with Domain_ABI;
+with Domain_Control_ABI;
+with Domain_Identities;
+with CuBit.Config_Protocol;
+with CuBit.Domain_Control_IPC;
+with CuBit.File_Access;
+with CuBit.Filesystems;
+with CuBit.Handles; use CuBit.Handles;
+with CuBit.Handles.Boot_Roots;
+with CuBit.Handles.Control;
+with CuBit.Handles.Domains;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Test_Consoles;
+with CuBit.Launch_Arguments;
+with CuBit.Launch_Envelopes;
+with CuBit.Memory_Loans;
+with CuBit.Messages;
+with CuBit.Monotonic;
+with CuBit.Net_Address;
+with CuBit.Net_Channel_Layout;
+with CuBit.Network_Authority;
+with CuBit.Parameter_Sections;
+with CuBit.Parameter_Signatures;
+with CuBit.Process_IDs;
+with CuBit.Secrets_Protocol;
+with CuBit.Startup_Tables;
+with CuBit.Waits;
+with HWKey_Protocol;
+
+procedure Main is
+   package DA   renames Domain_ABI;
+   package DCA  renames Domain_Control_ABI;
+   package DCI  renames CuBit.Domain_Control_IPC;
+   package DI   renames Domain_Identities;
+   package CP   renames CuBit.Config_Protocol;
+   package Dom  renames CuBit.Handles.Domains;
+   package FA   renames CuBit.File_Access;
+   package FS   renames CuBit.Filesystems;
+   package HC   renames CuBit.Handles.Control;
+   package IPC  renames CuBit.Handles.IPC;
+   package LA   renames CuBit.Launch_Arguments;
+   package LE   renames CuBit.Launch_Envelopes;
+   package M    renames CuBit.Messages;
+   package NA   renames CuBit.Network_Authority;
+   package Addr renames CuBit.Net_Address;
+   package NL   renames CuBit.Net_Channel_Layout;
+   package PS   renames CuBit.Parameter_Sections;
+   package SP   renames CuBit.Secrets_Protocol;
+   package ST   renames CuBit.Startup_Tables;
+   package HKP  renames HWKey_Protocol;
+
+   use type DA.Outcome;
+   use type DI.Domain_Identity;
+   use type FS.File_Handle;
+   use type FS.Open_Options;
+   use type M.Call_Ending;
+   use type M.Process_ID;
+
+   Roots : constant CuBit.Handles.Boot_Roots.Launcher_Handles :=
+     CuBit.Handles.Boot_Roots.Process_Manager;
+   Passed : Boolean := True;
+
+   --  Worker command labels (must match domain-ceilings-worker/main.adb).
+   Cmd_Ping           : constant Unsigned_32 := 16#6101#;
+   Cmd_Store_Endpoint : constant Unsigned_32 := 16#6102#;
+   Cmd_FS_Open        : constant Unsigned_32 := 16#6103#;
+   Cmd_Net_Open_UDP   : constant Unsigned_32 := 16#6104#;
+   Cmd_Net_Resolve    : constant Unsigned_32 := 16#6105#;
+   Cmd_Cfg_Set        : constant Unsigned_32 := 16#6106#;
+   Cmd_Cfg_Get        : constant Unsigned_32 := 16#6107#;
+   Cmd_Sec_Store      : constant Unsigned_32 := 16#6108#;
+   Cmd_Sec_Status     : constant Unsigned_32 := 16#6109#;
+   Cmd_Sec_Use        : constant Unsigned_32 := 16#610A#;
+   Cmd_Sec_Forget     : constant Unsigned_32 := 16#610B#;
+   Cmd_Try_Set_Ceil   : constant Unsigned_32 := 16#610C#;
+
+   OP_CONFIG_SET_ACL  : constant Unsigned_32 := 16#0080#;
+   REPLY_OK           : constant Unsigned_32 := 16#F000#;
+   REPLY_ERR          : constant Unsigned_32 := 16#F001#;
+   REPLY_ACCESS_DENIED : constant Unsigned_32 := 16#F007#;
+
+   Read_Write_Grant : constant Rights :=
+     (Read | Write | Grant => True, others => False);
+   Read_Write_No_Grant : constant Rights :=
+     (Read | Write => True, others => False);
+
+   procedure Say (Text : String) is
+      Answer : CuBit.Handles.Test_Consoles.Outcome;
+      pragma Unreferenced (Answer);
+   begin
+      Answer := CuBit.Handles.Test_Consoles.Write
+        (Roots.Test_Console_Object, "domain-ceilings: " & Text & ASCII.LF);
+   end Say;
+
+   procedure Check (Condition : Boolean; Name : String) is
+   begin
+      Say (Name & (if Condition then " PASS" else " FAIL"));
+      Passed := Passed and then Condition;
+   end Check;
+
+   procedure Idle with No_Return is
+      Ignore : Unsigned_64;
+   begin
+      loop
+         Ignore := CuBit.Waits.Sleep_For (1_000);
+      end loop;
+   end Idle;
+
+   function Deadline_Ms (Delta_Ms : Unsigned_64) return Unsigned_64 is
+     (CuBit.Monotonic.Milliseconds + Delta_Ms);
+
+   --  Reusable 2-page memory loan buffer for broker and worker IPC payloads.
+   IO_Buf    : CuBit.Memory_Loans.Buffer;
+   IO_Buf_OK : Boolean := False;
+
+   --  Private BSS storage for ELF images (SEC-025: SPAWN refuses shared memory objects).
+   Max_Image_Bytes : constant := 1024 * 1024;
+   Worker_Storage  : Storage_Array (1 .. Max_Image_Bytes) := [others => 0]
+     with Alignment => 4096;
+   Worker_Size     : Unsigned_64 := 0;
+   Secrets_Storage : Storage_Array (1 .. Max_Image_Bytes) := [others => 0]
+     with Alignment => 4096;
+   Secrets_Size    : Unsigned_64 := 0;
+
+   --  Read an ELF binary from Roots.Filesystem into Dest_Storage.
+   function Load_ELF
+     (Path         : String;
+      Dest_Storage : in out Storage_Array;
+      Out_Size     : out Unsigned_64) return Boolean
+   is
+      Path_Buf  : CuBit.Memory_Loans.Buffer;
+      Win_Buf   : CuBit.Memory_Loans.Buffer;
+      OK        : Boolean;
+      Msg       : M.Message;
+      Tag       : M.MessageTag;
+      Handle    : FS.File_Handle := 0;
+      File_Size : Unsigned_64 := 0;
+      Offset    : Unsigned_64 := 0;
+      Chunk_Max : constant Unsigned_64 := 256 * 4096;
+   begin
+      Out_Size := 0;
+      CuBit.Memory_Loans.Create_Mapped (1, Path_Buf, OK);
+      if not OK then
+         return False;
+      end if;
+      CuBit.Memory_Loans.Create_Mapped (256, Win_Buf, OK);
+      if not OK then
+         return False;
+      end if;
+
+      declare
+         Bytes : String (1 .. Path'Length) with Import, Address => Path_Buf.Base;
+      begin
+         Bytes := Path;
+      end;
+
+      for Attempt in 1 .. 40 loop
+         Msg := FS.Open_Request (FS.Nonempty_Path_Byte_Count (Path'Length));
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Roots.Filesystem, Msg, Path_Buf, Writable => False,
+            Deadline => Deadline_Ms (5_000));
+         if Tag.label = FS.REPLY_OK then
+            Handle := FS.File_Handle (Msg.words (0));
+            File_Size := Msg.words (1);
+            exit;
+         end if;
+         declare
+            Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (100);
+            pragma Unreferenced (Ignore);
+         begin
+            null;
+         end;
+      end loop;
+
+      if Handle = 0 or else File_Size = 0 or else File_Size > Max_Image_Bytes then
+         CuBit.Memory_Loans.Close (Win_Buf);
+         CuBit.Memory_Loans.Close (Path_Buf);
+         return False;
+      end if;
+
+      while Offset < File_Size loop
+         declare
+            Want : constant Unsigned_64 := Unsigned_64'Min (Chunk_Max, File_Size - Offset);
+            Got  : Unsigned_64;
+         begin
+            Msg := FS.Read_At_Request (Handle, count => Want, offset => Offset);
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (Roots.Filesystem, Msg, Win_Buf, Writable => True,
+               Deadline => Deadline_Ms (5_000));
+            if Tag.label /= FS.REPLY_OK then
+               CuBit.Memory_Loans.Close (Win_Buf);
+               CuBit.Memory_Loans.Close (Path_Buf);
+               return False;
+            end if;
+            Got := Msg.words (0);
+            if Got = 0 or else Offset + Got > File_Size then
+               CuBit.Memory_Loans.Close (Win_Buf);
+               CuBit.Memory_Loans.Close (Path_Buf);
+               return False;
+            end if;
+            declare
+               Src : Storage_Array (1 .. Storage_Offset (Got))
+                 with Import, Address => Win_Buf.Base;
+            begin
+               Dest_Storage
+                 (Storage_Offset (Offset) + 1 .. Storage_Offset (Offset + Got)) := Src;
+            end;
+            Offset := Offset + Got;
+         end;
+      end loop;
+
+      Msg := FS.Close_Request (Handle);
+      Tag := IPC.Call (Roots.Filesystem, Msg, Deadline_Ms (2_000));
+      CuBit.Memory_Loans.Close (Win_Buf);
+      CuBit.Memory_Loans.Close (Path_Buf);
+      Out_Size := File_Size;
+      return True;
+   end Load_ELF;
+
+   procedure Write_Buf_String (Text : String; Offset : Storage_Offset := 0) is
+      Dst : String (1 .. Text'Length) with Import, Address => IO_Buf.Base + Offset;
+   begin
+      Dst := Text;
+   end Write_Buf_String;
+
+   function Read_Buf_String (Len : Natural; Offset : Storage_Offset := 0) return String is
+      Src : String (1 .. Len) with Import, Address => IO_Buf.Base + Offset;
+   begin
+      return Src;
+   end Read_Buf_String;
+
+   --  Create directory (ignores already-exists).
+   procedure FS_Mkdir (Path : String) is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+      pragma Unreferenced (Tag);
+   begin
+      Write_Buf_String (Path);
+      Msg.tag := (label => FS.OP_MKDIR, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => 0, 1 => Unsigned_64 (Path'Length), 2 => 0, 3 => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+   end FS_Mkdir;
+
+   --  Create & seed a file from probe (System_Domain).
+   function FS_Seed_File (Path : String) return Boolean is
+      Msg : M.Message := FS.Open_Request
+        (FS.Nonempty_Path_Byte_Count (Path'Length),
+         options => FS.OPEN_CREATE or FS.OPEN_READ_WRITE);
+      Tag : M.MessageTag;
+   begin
+      Write_Buf_String (Path);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+      if M.Ending_Of (Tag) /= M.Call_Answered or else Tag.label /= FS.REPLY_OK then
+         return False;
+      end if;
+      declare
+         Cls : M.Message := FS.Close_Request (FS.File_Handle (Msg.words (0)));
+         Ignore_T : M.MessageTag;
+      begin
+         Ignore_T := IPC.Call (Roots.Filesystem, Cls, Deadline_Ms (2_000));
+      end;
+      return True;
+   end FS_Seed_File;
+
+   --  Grant a process wildcard FS ACL (0 entries = Allow_All_For_Bootstrap).
+   function FS_Grant_Wildcard_ACL (Pid : M.Process_ID) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Msg.tag := (label => FS.OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => CuBit.Process_IDs.To_Word (Pid), 1 => 0, 2 => 0, 3 => 0];
+      Tag := IPC.Call (Roots.Filesystem, Msg, Deadline_Ms (3_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = FS.REPLY_OK;
+   end FS_Grant_Wildcard_ACL;
+
+   --  Grant a process wildcard Config ACL (0 entries = wildcard Read_Write).
+   function Cfg_Grant_Wildcard_ACL (Pid : M.Process_ID) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Msg.tag := (label => OP_CONFIG_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => CuBit.Process_IDs.To_Word (Pid), 1 => 0, 2 => 0, 3 => 0];
+      Tag := IPC.Call (Roots.Config, Msg, Deadline_Ms (3_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = REPLY_OK;
+   end Cfg_Grant_Wildcard_ACL;
+
+   --  Seed a system key in config.svc from probe (System_Domain).
+   function Cfg_Seed_System (Key, Val : String) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Write_Buf_String (Key, 0);
+      Write_Buf_String (Val, Storage_Offset (Key'Length));
+      Msg.tag := (label => CP.Operation'Enum_Rep (CP.Set_Value), length => 4,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => 0, 1 => 0, 2 => Unsigned_64 (Key'Length), 3 => Unsigned_64 (Val'Length)];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Roots.Config, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = REPLY_OK;
+   end Cfg_Seed_System;
+
+   --  Install a broad wildcard Connect_UDP + Resolve_Names scope in netstack.svc
+   --  for Pid, returning its badged authority tag.
+   function Net_Install_Wildcard_Scope
+     (Pid : M.Process_ID; Tag_Out : out Unsigned_64) return Boolean
+   is
+      Scope : constant NA.Scope :=
+        (Action        => NA.Connect_UDP,
+         Network       => NA.IPv4_Any,
+         Prefix        => Addr.Mapped_Prefix,  --  IPv4 0.0.0.0/0
+         First_Port    => 1,
+         Last_Port     => Unsigned_16'Last,
+         Resolve_Names => True,
+         Connections   => 8);
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Tag_Out := 0;
+      Msg.tag := (label => NA.OP_INSTALL_SCOPE, length => NA.Install_Scope_Words,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words :=
+        [0 => CuBit.Process_IDs.To_Word (Pid),
+         1 => Addr.Word (Scope.Network, 0),
+         2 => Addr.Word (Scope.Network, 1),
+         3 => NA.Descriptor (Scope)];
+      Tag := IPC.Call (Roots.Network_Policy, Msg, Deadline_Ms (3_000));
+      if M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = REPLY_OK then
+         Tag_Out := Msg.words (0);
+         return True;
+      end if;
+      return False;
+   end Net_Install_Wildcard_Scope;
+
+   --  Set a 0-entry (deny-all) or 1-entry FS domain ceiling.
+   function FS_Set_Domain_Ceiling
+     (Domain : DI.Domain_Identity; Prefix : String) return Boolean
+   is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Msg.tag := (label => DCA.Op_Set_Domain_Ceiling, length => 2,
+                  protocol => 0, ipc => <>, reserved => 0);
+      if Prefix'Length = 0 then
+         Msg.words := [0 => DI.To_Word (Domain), 1 => 0, 2 => 0, 3 => 0];
+         Tag := IPC.Call (Roots.Filesystem, Msg, Deadline_Ms (3_000));
+      else
+         declare
+            Wire : Storage_Array (1 .. FA.Wire_Entry_Bytes)
+              with Import, Address => IO_Buf.Base;
+         begin
+            Wire := [others => 0];
+            --  Read + Write + Create = 1 + 2 + 8 = 11
+            Wire (1) := 11;
+            Wire (2) := Storage_Element (Unsigned_16 (Prefix'Length) and 16#FF#);
+            Wire (3) := Storage_Element (Shift_Right (Unsigned_16 (Prefix'Length), 8) and 16#FF#);
+            for I in 0 .. Prefix'Length - 1 loop
+               Wire (Storage_Offset (FA.Wire_Header_Bytes + 1 + I)) :=
+                 Storage_Element (Character'Pos (Prefix (Prefix'First + I)));
+            end loop;
+         end;
+         Msg.words := [0 => DI.To_Word (Domain), 1 => 1, 2 => 0, 3 => 0];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+      end if;
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = DCA.Reply_Broker_OK;
+   end FS_Set_Domain_Ceiling;
+
+   function Net_Set_Domain_Ceiling
+     (Domain    : DI.Domain_Identity;
+      Policy    : DCA.Net_Access_Policy;
+      Max_Conns : DCA.Connection_Cap) return Boolean
+   is
+      Msg : M.Message := DCI.To_Message
+        (DCA.Encode_Net_Ceiling
+           ((Domain          => Domain,
+             Access_Policy   => Policy,
+             Max_Connections => Max_Conns)));
+      Tag : M.MessageTag;
+   begin
+      Tag := IPC.Call (Roots.Network_Policy, Msg, Deadline_Ms (3_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = DCA.Reply_Broker_OK;
+   end Net_Set_Domain_Ceiling;
+
+   function Cfg_Set_Domain_Ceiling
+     (Domain          : DI.Domain_Identity;
+      Isolated_RW     : Boolean;
+      Allow_System_RO : Boolean := False;
+      Parent_Domain   : DI.Domain_Identity := DI.No_Domain) return Boolean
+   is
+      Msg : M.Message := DCI.To_Message
+        (DCA.Encode_Config_Ceiling
+           ((Domain          => Domain,
+             Isolated_RW     => Isolated_RW,
+             Allow_System_RO => Allow_System_RO,
+             Has_Parent      => Parent_Domain /= DI.No_Domain,
+             Parent_Domain   => Parent_Domain)));
+      Tag : M.MessageTag;
+   begin
+      Tag := IPC.Call (Roots.Config, Msg, Deadline_Ms (3_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = DCA.Reply_Broker_OK;
+   end Cfg_Set_Domain_Ceiling;
+
+   function Sec_Set_Domain_Ceiling
+     (Secrets_Ep         : Endpoint;
+      Domain             : DI.Domain_Identity;
+      Require_Local      : Boolean := False;
+      Require_Step_Up    : Boolean := False;
+      Min_Auth           : DCA.Wire_Auth_Level := DCA.Auth_Unauthenticated;
+      Current_Auth       : DCA.Wire_Auth_Level := DCA.Auth_Unauthenticated;
+      Local_Present      : Boolean := False;
+      Confirmed_Recently : Boolean := False) return Boolean
+   is
+      Msg : M.Message := DCI.To_Message
+        (DCA.Encode_Secrets_Ceiling
+           ((Domain             => Domain,
+             Require_Local      => Require_Local,
+             Require_Step_Up    => Require_Step_Up,
+             Min_Auth           => Min_Auth,
+             Has_Claims         => True,
+             Current_Auth       => Current_Auth,
+             Local_Present      => Local_Present,
+             Confirmed_Recently => Confirmed_Recently)));
+      Tag : M.MessageTag;
+   begin
+      Tag := IPC.Call (Secrets_Ep, Msg, Deadline_Ms (3_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = DCA.Reply_Broker_OK;
+   end Sec_Set_Domain_Ceiling;
+
+   function Broker_Lifecycle
+     (Broker : Endpoint;
+      Op     : Unsigned_32;
+      Domain : DI.Domain_Identity) return Boolean
+   is
+      Msg : M.Message := DCI.To_Message (DCA.Encode_Domain_Target (Op, Domain));
+      Tag : M.MessageTag;
+   begin
+      Tag := IPC.Call (Broker, Msg, Deadline_Ms (3_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = DCA.Reply_Broker_OK;
+   end Broker_Lifecycle;
+
+   ---------------------------------------------------------------------------
+   --  Spawn live secrets.svc in System_Domain with valid Secrets_Parameters
+   ---------------------------------------------------------------------------
+   Secrets_Ep : Endpoint := No_Endpoint;
+   HWKey_Ep   : Endpoint := No_Endpoint;
+
+   function Spawn_HWKey_Service return Boolean is
+      SR        : HC.Spawn_Result;
+      Child     : HC.Spawned_Child;
+      Dev_Der   : HC.Derive_Result;
+      Reg_Der   : HC.Derive_Result;
+      Words     : HC.Bootstrap_Words (1 .. 2) := [others => Capability_ABI.No_Handle];
+      T         : ST.Table := ST.Empty_Table;
+      Table_Buf : ST.Bytes (1 .. ST.Maximum_Table_Bytes) := [others => 0];
+      Table_Len : ST.Table_Length := 0;
+      Fits      : Boolean := False;
+      Block     : LE.Block (1 .. 4_096) := [others => 0];
+      Block_Len : LE.Block_Length := 0;
+      Env_Mem   : Unsigned_64 := Capability_ABI.No_Handle;
+      Mem_OK    : Boolean := False;
+      Deliv_OK  : Boolean := False;
+   begin
+      SR := HC.Spawn (Roots.Process_Root, Secrets_Storage'Address, Secrets_Size, "hwkey",
+                      CuBit.Process_IDs.No_Process, (Kind => ST.Standard_Limit));
+      if not SR.Spawned then
+         return False;
+      end if;
+      Child := SR.Value;
+
+      Dev_Der := HC.Derive_Handle (Copy (Roots.Device_Inspection, Read_Write_No_Grant));
+      if not Dev_Der.Derived then
+         return False;
+      end if;
+      Reg_Der := HC.Derive_Handle
+        (Narrowed (Roots.Notifications, Read_Write_No_Grant, Unsigned_64 (HKP.Service_Role), 1));
+      if not Reg_Der.Derived then
+         return False;
+      end if;
+      Words (1) := Dev_Der.Word;
+      Words (2) := Reg_Der.Word;
+
+      T.Count := 8;
+      T.Entries (1) :=
+        (Label => ST.To_Name (ST.Self_Text), Kind => ST.Endpoint,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self));
+      T.Entries (2) :=
+        (Label => ST.To_Name (ST.Self_Process_Text), Kind => ST.Process,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self_Process));
+      T.Entries (3) :=
+        (Label => ST.To_Name (ST.Self_Recv_Text), Kind => ST.Endpoint_Recv,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self_Recv));
+      T.Entries (4) :=
+        (Label => ST.To_Name ("logstore"), Kind => ST.Endpoint,
+         Requirement => ST.Optional, State => ST.Absent,
+         Handle => 0);
+      T.Entries (5) :=
+        (Label => ST.To_Name ("devmgr"), Kind => ST.Endpoint,
+         Requirement => ST.Optional, State => ST.Granted,
+         Handle => Bootstrap_ABI.Pending_Word (1));
+      T.Entries (6) :=
+        (Label => ST.To_Name ("procmgr"), Kind => ST.Endpoint,
+         Requirement => ST.Optional, State => ST.Absent,
+         Handle => 0);
+      T.Entries (7) :=
+        (Label => ST.To_Name ("clock"), Kind => ST.Endpoint,
+         Requirement => ST.Optional, State => ST.Absent,
+         Handle => 0);
+      T.Entries (8) :=
+        (Label => ST.To_Name ("registration"), Kind => ST.Notification,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => Bootstrap_ABI.Pending_Word (2));
+
+      ST.Encode (T, Table_Buf, Table_Len);
+      Block (1) := Unsigned_8 (Unsigned_16 (LA.Format_Version) and 16#FF#);
+      Block (2) := Unsigned_8 (Shift_Right (Unsigned_16 (LA.Format_Version), 8) and 16#FF#);
+      Block_Len := LA.Header_Bytes;
+      LE.Append (Block, Block_Len, Table_Buf (1 .. Table_Len), Fits);
+      if not Fits then
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+      HC.Make_Envelope_Memory (Block'Address, Unsigned_64 (Block_Len), Env_Mem, Mem_OK);
+      if not Mem_OK then
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+      if not HC.Resume (Child.Child, Child.Control, 0, 0, Expect_Envelope => True) then
+         HC.Close_Envelope_Memory (Env_Mem);
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+      Deliv_OK := HC.Deliver_Bootstrap
+        (Target          => Child.Mailbox,
+         Words           => Words,
+         Count           => 2,
+         Deadline_Ms     => Deadline_Ms (5_000),
+         Envelope_Mem    => Env_Mem,
+         Envelope_Bytes  => Unsigned_64 (Block_Len),
+         Expect_Envelope => True);
+      HC.Close_Envelope_Memory (Env_Mem);
+      if not Deliv_OK then
+         return False;
+      end if;
+
+      for Attempt in 1 .. 100 loop
+         if M.Registered_Driver (Unsigned_64 (HKP.Service_Role)) /= M.No_Process then
+            HWKey_Ep := Child.Mailbox;
+            return Dom.Mark_Broker (Roots.Domain_Authority, HWKey_Ep) = DA.Done;
+         end if;
+         declare
+            Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (20);
+            pragma Unreferenced (Ignore);
+         begin
+            null;
+         end;
+      end loop;
+      return False;
+   end Spawn_HWKey_Service;
+
+   function Spawn_Secrets_Service return Boolean is
+      --  SHA-256 signature identity matching userspace/services/secrets/manifest.ccl
+      Sig_Identity : constant CuBit.Parameter_Signatures.Identity :=
+        [16#3E#, 16#15#, 16#B1#, 16#FF#, 16#57#, 16#A7#, 16#35#, 16#82#,
+         16#97#, 16#1E#, 16#99#, 16#A3#, 16#F3#, 16#A4#, 16#DC#, 16#1E#,
+         16#EA#, 16#07#, 16#EC#, 16#AB#, 16#1C#, 16#1F#, 16#0B#, 16#14#,
+         16#54#, 16#CE#, 16#BF#, 16#47#, 16#53#, 16#61#, 16#0F#, 16#9C#];
+      Param_Text : constant String :=
+        "(Secrets_Parameters grant => (Secret_Grant secret => ""llm-key"" holder => Secret_Holder.Llm_Service))";
+      Sec_Bytes  : PS.Bytes (1 .. PS.Maximum_Section_Bytes) := [others => 0];
+      Sec_Len    : PS.Section_Length := 0;
+      Sec_OK     : Boolean := False;
+      SR         : HC.Spawn_Result;
+      Child      : HC.Spawned_Child;
+      Log_Der    : HC.Derive_Result;
+      Reg_Der    : HC.Derive_Result;
+      Words      : HC.Bootstrap_Words (1 .. 2) := [others => Capability_ABI.No_Handle];
+      T          : ST.Table := ST.Empty_Table;
+      Table_Buf  : ST.Bytes (1 .. ST.Maximum_Table_Bytes) := [others => 0];
+      Table_Len  : ST.Table_Length := 0;
+      Fits       : Boolean := False;
+      Block      : LE.Block (1 .. 4_096) := [others => 0];
+      Block_Len  : LE.Block_Length := 0;
+      Env_Mem    : Unsigned_64 := Capability_ABI.No_Handle;
+      Mem_OK     : Boolean := False;
+      Deliv_OK   : Boolean := False;
+   begin
+      PS.Encode (Sig_Identity, Param_Text, Sec_Bytes, Sec_Len, Sec_OK);
+      if not Sec_OK then
+         return False;
+      end if;
+
+      SR := HC.Spawn (Roots.Process_Root, Secrets_Storage'Address, Secrets_Size, "secrets",
+                      CuBit.Process_IDs.No_Process, (Kind => ST.Standard_Limit));
+      if not SR.Spawned then
+         return False;
+      end if;
+      Child := SR.Value;
+
+      --  Derive handles to move into secrets.svc during bootstrap meeting.
+      Log_Der := HC.Derive_Handle (Copy (Roots.Self_Grantable, Read_Write_No_Grant));
+      if not Log_Der.Derived then
+         return False;
+      end if;
+      Reg_Der := HC.Derive_Handle
+        (Narrowed (Roots.Notifications, Read_Write_No_Grant, SP.Service_Role, 1));
+      if not Reg_Der.Derived then
+         return False;
+      end if;
+      Words (1) := Log_Der.Word;
+      Words (2) := Reg_Der.Word;
+
+      T.Count := 5;
+      T.Entries (1) :=
+        (Label => ST.To_Name (ST.Self_Text), Kind => ST.Endpoint,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self));
+      T.Entries (2) :=
+        (Label => ST.To_Name (ST.Self_Process_Text), Kind => ST.Process,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self_Process));
+      T.Entries (3) :=
+        (Label => ST.To_Name (ST.Self_Recv_Text), Kind => ST.Endpoint_Recv,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self_Recv));
+      T.Entries (4) :=
+        (Label => ST.To_Name ("logstore"), Kind => ST.Endpoint,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => Bootstrap_ABI.Pending_Word (1));
+      T.Entries (5) :=
+        (Label => ST.To_Name ("registration"), Kind => ST.Notification,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => Bootstrap_ABI.Pending_Word (2));
+
+      ST.Encode (T, Table_Buf, Table_Len);
+
+      --  Build Launch_Arguments header (v4, 0 args/env/dir) + Parameter_Section trailer.
+      Block (1) := Unsigned_8 (Unsigned_16 (LA.Format_Version) and 16#FF#);
+      Block (2) := Unsigned_8 (Shift_Right (Unsigned_16 (LA.Format_Version), 8) and 16#FF#);
+      for I in 1 .. Sec_Len loop
+         Block (LA.Header_Bytes + I) := Sec_Bytes (I);
+      end loop;
+      Block_Len := LA.Header_Bytes + Sec_Len;
+
+      LE.Append (Block, Block_Len, Table_Buf (1 .. Table_Len), Fits);
+      if not Fits then
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+
+      HC.Make_Envelope_Memory (Block'Address, Unsigned_64 (Block_Len), Env_Mem, Mem_OK);
+      if not Mem_OK then
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+
+      if not HC.Resume (Child.Child, Child.Control, 0, 0, Expect_Envelope => True) then
+         HC.Close_Envelope_Memory (Env_Mem);
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+
+      Deliv_OK := HC.Deliver_Bootstrap
+        (Target          => Child.Mailbox,
+         Words           => Words,
+         Count           => 2,
+         Deadline_Ms     => Deadline_Ms (5_000),
+         Envelope_Mem    => Env_Mem,
+         Envelope_Bytes  => Unsigned_64 (Block_Len),
+         Expect_Envelope => True);
+      HC.Close_Envelope_Memory (Env_Mem);
+      if not Deliv_OK then
+         return False;
+      end if;
+
+      --  Wait until secrets.svc registers SP.Service_Role, answering its
+      --  non-essential logstore open request with REPLY_ERR so it never blocks.
+      for Attempt in 1 .. 100 loop
+         declare
+            In_Msg : M.Message;
+            From_W : Unsigned_64;
+         begin
+            From_W := IPC.Receive_Request (In_Msg, 0);
+            if From_W /= 0 and then From_W /= Unsigned_64'Last then
+               declare
+                  Ans : M.Message := M.NULL_MESSAGE;
+                  Sent : Boolean;
+                  pragma Unreferenced (Sent);
+               begin
+                  Ans.tag := (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                  Sent := IPC.Answer_Current (CuBit.Process_IDs.From_Word (From_W), Ans);
+               end;
+            end if;
+         end;
+         if M.Registered_Driver (SP.Service_Role) /= M.No_Process then
+            Secrets_Ep := Child.Mailbox;
+            return Dom.Mark_Broker (Roots.Domain_Authority, Secrets_Ep) = DA.Done;
+         end if;
+         declare
+            Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (25);
+            pragma Unreferenced (Ignore);
+         begin
+            null;
+         end;
+      end loop;
+      return False;
+   end Spawn_Secrets_Service;
+
+   ---------------------------------------------------------------------------
+   --  Spawn a domain-ceilings-worker bound to Target_Domain and hand it all 4
+   --  broker endpoints (with overly-broad wildcard process ACLs!).
+   ---------------------------------------------------------------------------
+   type Worker_Info is record
+      OK      : Boolean := False;
+      PID     : M.Process_ID := M.No_Process;
+      Mailbox : Endpoint := No_Endpoint;
+   end record;
+
+   procedure Send_Worker_Endpoint
+     (W : Worker_Info; Slot : Unsigned_64; Ep : Derivation; OK : out Boolean)
+   is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Res : IPC.Call_Result;
+   begin
+      Msg.tag := (label => Cmd_Store_Endpoint, length => 1, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Slot, others => 0];
+      Res := IPC.Call_With
+        (W.Mailbox, Msg, Deadline_Ms (3_000), [1 => IPC.Copied (Ep)], 0);
+      OK := Res.Answered and then M.Ending_Of (Res.Tag) = M.Call_Answered and then Msg.words (0) = 1;
+   end Send_Worker_Endpoint;
+
+   function Spawn_Worker (Name : String; Target_Domain : DI.Domain_Identity) return Worker_Info is
+      Result    : Worker_Info;
+      SR        : HC.Spawn_Result;
+      Child     : HC.Spawned_Child;
+      T         : ST.Table := ST.Empty_Table;
+      Table_Buf : ST.Bytes (1 .. ST.Maximum_Table_Bytes) := [others => 0];
+      Table_Len : ST.Table_Length := 0;
+      Fits      : Boolean := False;
+      Block     : LE.Block (1 .. LE.Maximum_Overhead + 64) := [others => 0];
+      Block_Len : LE.Block_Length := 0;
+      Env_Mem   : Unsigned_64 := Capability_ABI.No_Handle;
+      Mem_OK    : Boolean := False;
+      No_Words  : HC.Bootstrap_Words (1 .. 0) := [];
+      Net_Tag   : Unsigned_64 := 0;
+      OK_Step   : Boolean := False;
+   begin
+      SR := HC.Spawn (Roots.Process_Root, Worker_Storage'Address, Worker_Size, Name,
+                      CuBit.Process_IDs.No_Process, (Kind => ST.Standard_Limit));
+      if not SR.Spawned then
+         return Result;
+      end if;
+      Child := SR.Value;
+
+      --  Bind process to Target_Domain before Resume, and bridge its mailbox
+      --  to System_Domain so the probe can drive it across the membrane.
+      if Dom.Bind_Process (Roots.Domain_Authority, Child.Control, Target_Domain) /= DA.Done then
+         return Result;
+      end if;
+      if Dom.Create_Bridge (Roots.Domain_Authority, Child.Mailbox, DI.System_Domain) /= DA.Done then
+         return Result;
+      end if;
+
+      T.Count := 3;
+      T.Entries (1) :=
+        (Label => ST.To_Name (ST.Self_Text), Kind => ST.Endpoint,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self));
+      T.Entries (2) :=
+        (Label => ST.To_Name (ST.Self_Process_Text), Kind => ST.Process,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self_Process));
+      T.Entries (3) :=
+        (Label => ST.To_Name (ST.Self_Recv_Text), Kind => ST.Endpoint_Recv,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self_Recv));
+
+      ST.Encode (T, Table_Buf, Table_Len);
+      LE.Append (Block, Block_Len, Table_Buf (1 .. Table_Len), Fits);
+      if not Fits then
+         return Result;
+      end if;
+
+      --  Intentionally install OVERLY BROAD wildcard process ACLs so ONLY
+      --  Trust Domain ceilings/partitions restrict this worker!
+      if not FS_Grant_Wildcard_ACL (Child.Child) then
+         return Result;
+      end if;
+      if not Cfg_Grant_Wildcard_ACL (Child.Child) then
+         return Result;
+      end if;
+      if not Net_Install_Wildcard_Scope (Child.Child, Net_Tag) then
+         return Result;
+      end if;
+
+      HC.Make_Envelope_Memory (Block'Address, Unsigned_64 (Block_Len), Env_Mem, Mem_OK);
+      if not Mem_OK then
+         return Result;
+      end if;
+      if not HC.Resume (Child.Child, Child.Control, 0, 0, Expect_Envelope => True) then
+         HC.Close_Envelope_Memory (Env_Mem);
+         return Result;
+      end if;
+      OK_Step := HC.Deliver_Bootstrap
+        (Target          => Child.Mailbox,
+         Words           => No_Words,
+         Count           => 0,
+         Deadline_Ms     => Deadline_Ms (5_000),
+         Envelope_Mem    => Env_Mem,
+         Envelope_Bytes  => Unsigned_64 (Block_Len),
+         Expect_Envelope => True);
+      HC.Close_Envelope_Memory (Env_Mem);
+      if not OK_Step then
+         return Result;
+      end if;
+
+      Result.PID := Child.Child;
+      Result.Mailbox := Child.Mailbox;
+
+      --  Hand worker all 4 broker endpoints (slots 1..4).
+      Send_Worker_Endpoint (Result, 1, Copy (Roots.Filesystem, Read_Write_No_Grant), OK_Step);
+      if not OK_Step then
+         return Result;
+      end if;
+      Send_Worker_Endpoint (Result, 2, Badged (Roots.Netstack, Read_Write_No_Grant, Net_Tag), OK_Step);
+      if not OK_Step then
+         return Result;
+      end if;
+      Send_Worker_Endpoint (Result, 3, Copy (Roots.Config, Read_Write_No_Grant), OK_Step);
+      if not OK_Step then
+         return Result;
+      end if;
+      Send_Worker_Endpoint (Result, 4, Copy (Secrets_Ep, Read_Write_No_Grant), OK_Step);
+      if not OK_Step then
+         return Result;
+      end if;
+
+      Result.OK := True;
+      return Result;
+   end Spawn_Worker;
+
+   ---------------------------------------------------------------------------
+   --  Worker RPC helpers
+   ---------------------------------------------------------------------------
+   function W_FS_Open (W : Worker_Info; Path : String; Create_Write : Boolean) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Write_Buf_String (Path);
+      Msg.tag := (label => Cmd_FS_Open, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Path'Length), 1 => (if Create_Write then 1 else 0), 2 => 0, 3 => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1;
+   end W_FS_Open;
+
+   function W_Net_Open_UDP
+     (W : Worker_Info; Target : String; Keep_Open : Boolean := False) return Boolean
+   is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Write_Buf_String (Target);
+      Msg.tag := (label => Cmd_Net_Open_UDP, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Target'Length), 1 => (if Keep_Open then 1 else 0), 2 => 0, 3 => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1;
+   end W_Net_Open_UDP;
+
+   function W_Net_Resolve_Admitted (W : Worker_Info) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Msg.tag := (label => Cmd_Net_Resolve, length => 0, protocol => 0, ipc => <>, reserved => 0);
+      Tag := IPC.Call (W.Mailbox, Msg, Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1;
+   end W_Net_Resolve_Admitted;
+
+   function W_Cfg_Set (W : Worker_Info; Key, Val : String) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Write_Buf_String (Key, 0);
+      Write_Buf_String (Val, Storage_Offset (Key'Length));
+      Msg.tag := (label => Cmd_Cfg_Set, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Key'Length), 1 => Unsigned_64 (Val'Length), 2 => 0, 3 => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1;
+   end W_Cfg_Set;
+
+   procedure W_Cfg_Get
+     (W : Worker_Info; Key : String; OK : out Boolean; Label_Out : out Unsigned_32;
+      Val_Out : out String; Val_Len : out Natural)
+   is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      OK := False;
+      Label_Out := 0;
+      Val_Out := [others => ' '];
+      Val_Len := 0;
+      Write_Buf_String (Key, 0);
+      Msg.tag := (label => Cmd_Cfg_Get, length => 1, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Key'Length), others => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (4_000));
+      if M.Ending_Of (Tag) = M.Call_Answered then
+         Label_Out := Unsigned_32 (Msg.words (1) and 16#FFFF_FFFF#);
+         if Msg.words (0) = 1 and then Msg.words (2) <= Unsigned_64 (Val_Out'Length) then
+            OK := True;
+            Val_Len := Natural (Msg.words (2));
+            if Val_Len > 0 then
+               Val_Out (Val_Out'First .. Val_Out'First + Val_Len - 1) := Read_Buf_String (Val_Len);
+            end if;
+         end if;
+      end if;
+   end W_Cfg_Get;
+
+   function W_Sec_Store (W : Worker_Info; Name, Val : String) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Write_Buf_String (Name, 0);
+      Write_Buf_String (Val, Storage_Offset (Name'Length));
+      Msg.tag := (label => Cmd_Sec_Store, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Name'Length), 1 => Unsigned_64 (Val'Length), 2 => 0, 3 => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1;
+   end W_Sec_Store;
+
+   function W_Sec_Is_Stored (W : Worker_Info; Name : String) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Write_Buf_String (Name, 0);
+      Msg.tag := (label => Cmd_Sec_Status, length => 1, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Name'Length), others => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1 and then Msg.words (2) = 1;
+   end W_Sec_Is_Stored;
+
+   function W_Sec_Forget (W : Worker_Info; Name : String) return Boolean is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Write_Buf_String (Name, 0);
+      Msg.tag := (label => Cmd_Sec_Forget, length => 1, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Name'Length), others => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1;
+   end W_Sec_Forget;
+
+   procedure W_Sec_Use
+     (W : Worker_Info; Name : String; OK : out Boolean;
+      Val_Out : out String; Val_Len : out Natural)
+   is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      OK := False;
+      Val_Out := [others => ' '];
+      Val_Len := 0;
+      Write_Buf_String (Name, 0);
+      Msg.tag := (label => Cmd_Sec_Use, length => 1, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Name'Length), others => 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (4_000));
+      if M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1
+        and then Msg.words (2) <= Unsigned_64 (Val_Out'Length)
+      then
+         OK := True;
+         Val_Len := Natural (Msg.words (2));
+         if Val_Len > 0 then
+            Val_Out (Val_Out'First .. Val_Out'First + Val_Len - 1) := Read_Buf_String (Val_Len);
+         end if;
+      end if;
+   end W_Sec_Use;
+
+   function W_Try_Set_Ceil (W : Worker_Info; Broker_Slot : Unsigned_64; Domain : DI.Domain_Identity)
+     return Unsigned_32
+   is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Msg.tag := (label => Cmd_Try_Set_Ceil, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Broker_Slot, 1 => DI.To_Word (Domain), 2 => 0, 3 => 0];
+      Tag := IPC.Call (W.Mailbox, Msg, Deadline_Ms (3_000));
+      if M.Ending_Of (Tag) = M.Call_Answered then
+         return Unsigned_32 (Msg.words (0) and 16#FFFF_FFFF#);
+      end if;
+      return 0;
+   end W_Try_Set_Ceil;
+
+   ---------------------------------------------------------------------------
+   --  Main test sequence
+   ---------------------------------------------------------------------------
+   Work_Dom, Sub_Dom, Web_Dom, Vault_Dom : Dom.Create_Result;
+   Work_W, Sub_W, Web_W, Vault_W         : Worker_Info;
+   Got_OK  : Boolean;
+   Got_Lbl : Unsigned_32;
+   Got_Buf : String (1 .. 64);
+   Got_Len : Natural;
+begin
+   if not Roots.Valid then
+      Idle;
+   end if;
+   HC.Use_Self_Process (Roots.Self_Process);
+   IPC.Use_Own_Endpoint (Roots.Self_Recv);
+   IPC.Accept_Handles (4);
+
+   --  Register as DRIVER_PROCMGR so all brokers authenticate our admin calls.
+   declare
+      Ignore_Reg : constant Unsigned_64 :=
+        M.registerDriver (M.DRIVER_PROCMGR, Roots.Registration);
+      pragma Unreferenced (Ignore_Reg);
+   begin
+      null;
+   end;
+
+   --  Signal devmgr OP_READY so bootstrap completes cleanly.
+   declare
+      OP_READY : constant Unsigned_32 := 16#FF00#;
+      Ready_Msg : M.Message := M.NULL_MESSAGE;
+      Ignore_Tag : M.MessageTag;
+   begin
+      Ready_Msg.tag := (label => OP_READY, length => 0, protocol => 0, ipc => <>, reserved => 0);
+      Ignore_Tag := M.capSend (Roots.Ready, Ready_Msg, M.Wait_Forever);
+   end;
+
+   Say ("starting Slice 3 broker ceilings & isolation probe");
+
+   CuBit.Memory_Loans.Create_Mapped (2, IO_Buf, IO_Buf_OK);
+   Check (IO_Buf_OK and then Valid (Roots.Domain_Authority),
+          "Bootstrap IO buffer and CAP_DOMAIN root present");
+
+   --  Mark live initrd brokers as kernel Broker_Endpoints.
+   Check (Dom.Mark_Broker (Roots.Domain_Authority, Roots.Filesystem) = DA.Done
+          and then Dom.Mark_Broker (Roots.Domain_Authority, Roots.Netstack) = DA.Done
+          and then Dom.Mark_Broker (Roots.Domain_Authority, Roots.Config) = DA.Done,
+          "Mark filesystem, netstack, config as kernel Broker_Endpoints");
+
+   --  Load worker & secrets ELFs from filesystem.
+   Check (Load_ELF ("/domain-ceilings-worker.app", Worker_Storage, Worker_Size),
+          "Load domain-ceilings-worker.app from filesystem");
+   Check (Load_ELF ("/secrets.svc", Secrets_Storage, Secrets_Size),
+          "Load secrets.svc from filesystem");
+   Check (Spawn_Secrets_Service,
+          "Spawn live secrets.svc and mark as kernel Broker_Endpoint");
+
+   --  Mint 4 Trust Domains: Work, Work_Child (under Work), Web (Shielded), Vault (Shielded).
+   Work_Dom := Dom.Create (Roots.Domain_Authority, DI.No_Domain, Shielded => False);
+   Sub_Dom := Dom.Create (Roots.Domain_Authority, Work_Dom.Domain, Shielded => False);
+   Web_Dom := Dom.Create (Roots.Domain_Authority, DI.No_Domain, Shielded => True);
+   Vault_Dom := Dom.Create (Roots.Domain_Authority, DI.No_Domain, Shielded => True);
+   Check (Work_Dom.Outcome = DA.Done and then Sub_Dom.Outcome = DA.Done
+          and then Web_Dom.Outcome = DA.Done and then Vault_Dom.Outcome = DA.Done,
+          "Mint Work, Work_Child, Web, and Vault Trust Domains");
+
+   --  Spawn 4 workers with wildcard process ACLs across all 4 brokers.
+   Work_W := Spawn_Worker ("work-worker", Work_Dom.Domain);
+   Sub_W := Spawn_Worker ("sub-worker", Sub_Dom.Domain);
+   Web_W := Spawn_Worker ("web-worker", Web_Dom.Domain);
+   Vault_W := Spawn_Worker ("vault-worker", Vault_Dom.Domain);
+   Check (Work_W.OK and then Sub_W.OK and then Web_W.OK and then Vault_W.OK,
+          "Spawn 4 domain workers with wildcard process ACLs");
+
+   if not (Work_W.OK and then Sub_W.OK and then Web_W.OK and then Vault_W.OK) then
+      Say ("done FAIL");
+      Idle;
+   end if;
+
+   ---------------------------------------------------------------------------
+   --  1. Filesystem two-tier ceilings (Domain_Ceiling ∩ Process_Scope)
+   ---------------------------------------------------------------------------
+   FS_Mkdir ("@nvme:0/domains");
+   FS_Mkdir ("@nvme:0/domains/work");
+   FS_Mkdir ("@nvme:0/domains/work/sub");
+   FS_Mkdir ("@nvme:0/domains/web");
+   Check (FS_Seed_File ("@nvme:0/domains/work/secret.txt")
+          and then FS_Seed_File ("@nvme:0/domains/work/sub/ok.txt"),
+          "Seed @nvme:0/domains/work/secret.txt and sub/ok.txt");
+
+   --  Fail-closed BEFORE any domain ceiling is installed (even with wildcard ACL!).
+   Check (not W_FS_Open (Web_W, "@nvme:0/domains/work/secret.txt", Create_Write => False),
+          "FS fail-closed: unconfigured domain refused despite wildcard process ACL");
+
+   Check (FS_Set_Domain_Ceiling (Work_Dom.Domain, "@nvme:0/domains/work")
+          and then FS_Set_Domain_Ceiling (Sub_Dom.Domain, "@nvme:0/domains/work/sub")
+          and then FS_Set_Domain_Ceiling (Web_Dom.Domain, "@nvme:0/domains/web")
+          and then FS_Set_Domain_Ceiling (Vault_Dom.Domain, ""),
+          "Install FS domain ceilings (Work, Work_Child, Web, Vault=deny-all)");
+
+   Check (W_FS_Open (Work_W, "@nvme:0/domains/work/secret.txt", Create_Write => False),
+          "FS: Work reads @nvme:0/domains/work/secret.txt inside its ceiling");
+   Check (W_FS_Open (Work_W, "@nvme:0/domains/work/new.txt", Create_Write => True),
+          "FS: Work creates @nvme:0/domains/work/new.txt inside its ceiling");
+   Check (W_FS_Open (Web_W, "@nvme:0/domains/web/cache.txt", Create_Write => True),
+          "FS: Web creates @nvme:0/domains/web/cache.txt inside its ceiling");
+   Check (not W_FS_Open (Web_W, "@nvme:0/domains/work/secret.txt", Create_Write => False),
+          "FS: Web REFUSED @nvme:0/domains/work/secret.txt despite wildcard process ACL");
+   Check (W_FS_Open (Sub_W, "@nvme:0/domains/work/sub/ok.txt", Create_Write => False),
+          "FS: Work_Child reads @nvme:0/domains/work/sub/ok.txt inside narrowed ceiling");
+   Check (not W_FS_Open (Sub_W, "@nvme:0/domains/work/secret.txt", Create_Write => False),
+          "FS: Work_Child REFUSED parent @nvme:0/domains/work/secret.txt despite wildcard ACL");
+   Check (not W_FS_Open (Vault_W, "@nvme:0/domains/work/secret.txt", Create_Write => False)
+          and then not W_FS_Open (Vault_W, "@nvme:0/domains/web/cache.txt", Create_Write => False),
+          "FS: Vault (0-entry ceiling) REFUSED all files");
+   Check (Broker_Lifecycle (Roots.Filesystem, DCA.Op_Freeze_Domain, Work_Dom.Domain)
+          and then not W_FS_Open (Work_W, "@nvme:0/domains/work/secret.txt", Create_Write => False),
+          "FS: Freeze_Domain blocks Work opens");
+   Check (Broker_Lifecycle (Roots.Filesystem, DCA.Op_Unfreeze_Domain, Work_Dom.Domain)
+          and then W_FS_Open (Work_W, "@nvme:0/domains/work/secret.txt", Create_Write => False),
+          "FS: Unfreeze_Domain restores Work opens");
+
+   ---------------------------------------------------------------------------
+   --  2. Netstack two-tier ceilings (RFC1918, offline, DNS, Max_Conns, Freeze)
+   ---------------------------------------------------------------------------
+   Check (Net_Set_Domain_Ceiling (Work_Dom.Domain, DCA.Net_Full, Max_Conns => 2)
+          and then Net_Set_Domain_Ceiling (Web_Dom.Domain, DCA.Net_Web, Max_Conns => 4)
+          and then Net_Set_Domain_Ceiling (Vault_Dom.Domain, DCA.Net_Offline, Max_Conns => 0),
+          "Install Netstack ceilings (Work=Full/cap2, Web=PublicOnly, Vault=Offline)");
+
+   Check (W_Net_Open_UDP (Web_W, "@net:udp:93.184.216.34:443"),
+          "Net: Web ALLOWED public IPv4 93.184.216.34:443");
+   Check (not W_Net_Open_UDP (Web_W, "@net:udp:192.168.1.1:80"),
+          "Net: Web REFUSED RFC1918 192.168.1.1:80 despite 0.0.0.0/0 process scope");
+   Check (not W_Net_Open_UDP (Web_W, "@net:udp:10.0.0.1:443"),
+          "Net: Web REFUSED RFC1918 10.0.0.1:443 despite 0.0.0.0/0 process scope");
+   Check (not W_Net_Open_UDP (Web_W, "@net:udp:172.16.0.1:80"),
+          "Net: Web REFUSED RFC1918 172.16.0.1:80 despite 0.0.0.0/0 process scope");
+   Check (not W_Net_Open_UDP (Web_W, "@net:udp:127.0.0.1:80"),
+          "Net: Web REFUSED loopback 127.0.0.1:80 despite 0.0.0.0/0 process scope");
+   Check (W_Net_Open_UDP (Work_W, "@net:udp:192.168.1.1:80", Keep_Open => True)
+          and then W_Net_Open_UDP (Work_W, "@net:udp:10.0.0.1:80", Keep_Open => True),
+          "Net: Work (Full/cap2) ALLOWED 2 RFC1918 connections");
+   Check (not W_Net_Open_UDP (Work_W, "@net:udp:93.184.216.34:80", Keep_Open => True),
+          "Net: Work (cap2) REFUSED 3rd concurrent connection");
+   Check (not W_Net_Open_UDP (Vault_W, "@net:udp:93.184.216.34:443"),
+          "Net: Vault (Offline) REFUSED public 93.184.216.34:443 despite 0.0.0.0/0 scope");
+   Check (not W_Net_Resolve_Admitted (Vault_W),
+          "Net: Vault (Offline) REFUSED OP_NET_RESOLVE");
+   Check (W_Net_Resolve_Admitted (Web_W),
+          "Net: Web (Allow_DNS) ADMITTED OP_NET_RESOLVE");
+   Check (Broker_Lifecycle (Roots.Network_Policy, DCA.Op_Freeze_Domain, Web_Dom.Domain)
+          and then not W_Net_Open_UDP (Web_W, "@net:udp:93.184.216.34:443")
+          and then not W_Net_Resolve_Admitted (Web_W),
+          "Net: Freeze_Domain blocks Web opens and DNS");
+   Check (Broker_Lifecycle (Roots.Network_Policy, DCA.Op_Unfreeze_Domain, Web_Dom.Domain)
+          and then W_Net_Open_UDP (Web_W, "@net:udp:93.184.216.34:443"),
+          "Net: Unfreeze_Domain restores Web opens");
+
+   ---------------------------------------------------------------------------
+   --  3. Config broker_partitioned isolation + System_RO + Freeze
+   ---------------------------------------------------------------------------
+   Check (Cfg_Seed_System ("system/banner", "cubit-sys"),
+          "Config: seed system/banner from System_Domain");
+   Check (Cfg_Set_Domain_Ceiling (Work_Dom.Domain, Isolated_RW => True, Allow_System_RO => True)
+          and then Cfg_Set_Domain_Ceiling (Web_Dom.Domain, Isolated_RW => True),
+          "Config: install domain policies (Work=RW+SysRO, Web=RW-only)");
+
+   Check (W_Cfg_Set (Work_W, "app/theme", "work-dark")
+          and then W_Cfg_Set (Web_W, "app/theme", "web-light"),
+          "Config: Work and Web each write same key app/theme");
+   W_Cfg_Get (Work_W, "app/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+   Check (Got_OK and then Got_Len = 9 and then Got_Buf (1 .. 9) = "work-dark",
+          "Config: Work reads its own app/theme = work-dark");
+   W_Cfg_Get (Web_W, "app/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+   Check (Got_OK and then Got_Len = 9 and then Got_Buf (1 .. 9) = "web-light",
+          "Config: Web reads its own app/theme = web-light (isolated from Work)");
+   W_Cfg_Get (Work_W, "system/banner", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+   Check (Got_OK and then Got_Len = 9 and then Got_Buf (1 .. 9) = "cubit-sys",
+          "Config: Work reads system/banner via Config_Allow_System_RO");
+   W_Cfg_Get (Web_W, "system/banner", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+   Check (not Got_OK,
+          "Config: Web cannot read system/banner (Config_Allow_System_RO clear)");
+   Check (not W_Cfg_Set (Work_W, "system/banner", "pwned"),
+          "Config: Work REFUSED overwriting system/banner");
+   Check (Broker_Lifecycle (Roots.Config, DCA.Op_Freeze_Domain, Work_Dom.Domain),
+          "Config: Freeze_Domain(Work) accepted");
+   W_Cfg_Get (Work_W, "app/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+   Check (not Got_OK and then Got_Lbl = REPLY_ACCESS_DENIED,
+          "Config: frozen Work receives REPLY_ACCESS_DENIED");
+   Check (Broker_Lifecycle (Roots.Config, DCA.Op_Unfreeze_Domain, Work_Dom.Domain),
+          "Config: Unfreeze_Domain(Work) accepted");
+   W_Cfg_Get (Work_W, "app/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+   Check (Got_OK and then Got_Len = 9 and then Got_Buf (1 .. 9) = "work-dark",
+          "Config: unfrozen Work reads app/theme again");
+
+   ---------------------------------------------------------------------------
+   --  4. Secrets broker_partitioned + Principal Claims + Freeze
+   ---------------------------------------------------------------------------
+   Check (Sec_Set_Domain_Ceiling
+            (Secrets_Ep, Work_Dom.Domain, Require_Local => True,
+             Min_Auth => DCA.Auth_Password_Or_PIN, Current_Auth => DCA.Auth_Password_Or_PIN,
+             Local_Present => True)
+          and then Sec_Set_Domain_Ceiling
+            (Secrets_Ep, Web_Dom.Domain,
+             Min_Auth => DCA.Auth_Unauthenticated, Current_Auth => DCA.Auth_Unauthenticated,
+             Local_Present => False)
+          and then Sec_Set_Domain_Ceiling
+            (Secrets_Ep, Vault_Dom.Domain,
+             Require_Local => True, Require_Step_Up => True,
+             Min_Auth => DCA.Auth_Hardware_Key, Current_Auth => DCA.Auth_Password_Or_PIN,
+             Local_Present => True),
+          "Secrets: install domain policies + Principal Claims");
+
+   Check (W_Sec_Store (Work_W, "api-key", "work-secret-42")
+          and then W_Sec_Is_Stored (Work_W, "api-key"),
+          "Secrets: Work stores api-key");
+   Check (not W_Sec_Is_Stored (Web_W, "api-key"),
+          "Secrets: Web Status(api-key) sees 0 (isolated from Work)");
+   W_Sec_Use (Web_W, "api-key", Got_OK, Got_Buf, Got_Len);
+   Check (not Got_OK,
+          "Secrets: Web Use(api-key) REFUSED");
+   Check (W_Sec_Forget (Web_W, "api-key") and then W_Sec_Is_Stored (Work_W, "api-key"),
+          "Secrets: Web Forget(api-key) does NOT affect Work vault");
+   W_Sec_Use (Work_W, "api-key", Got_OK, Got_Buf, Got_Len);
+   Check (Got_OK and then Got_Len = 14 and then Got_Buf (1 .. 14) = "work-secret-42",
+          "Secrets: Work Use(api-key) succeeds with valid claims");
+   Check (Broker_Lifecycle (Secrets_Ep, DCA.Op_Freeze_Domain, Work_Dom.Domain),
+          "Secrets: Freeze_Domain(Work) locks vault");
+   W_Sec_Use (Work_W, "api-key", Got_OK, Got_Buf, Got_Len);
+   Check (not Got_OK,
+          "Secrets: locked Work Use(api-key) REFUSED");
+   Check (Broker_Lifecycle (Secrets_Ep, DCA.Op_Unfreeze_Domain, Work_Dom.Domain),
+          "Secrets: Unfreeze_Domain(Work) unlocks vault");
+   W_Sec_Use (Work_W, "api-key", Got_OK, Got_Buf, Got_Len);
+   Check (Got_OK and then Got_Len = 14 and then Got_Buf (1 .. 14) = "work-secret-42",
+          "Secrets: unlocked Work Use(api-key) succeeds again");
+
+   --  Principal Claims step-up & local-presence gating on Vault.
+   Check (W_Sec_Store (Vault_W, "vault-key", "top-secret"),
+          "Secrets: Vault stores vault-key");
+   W_Sec_Use (Vault_W, "vault-key", Got_OK, Got_Buf, Got_Len);
+   Check (not Got_OK,
+          "Secrets: Vault Use REFUSED when Current_Auth(1) < Min_Auth(2)");
+   Check (Sec_Set_Domain_Ceiling
+            (Secrets_Ep, Vault_Dom.Domain,
+             Require_Local => True, Require_Step_Up => True,
+             Min_Auth => DCA.Auth_Hardware_Key, Current_Auth => DCA.Auth_Hardware_Key,
+             Local_Present => True, Confirmed_Recently => True),
+          "Secrets: step up Vault claims to Hardware_Key + Local_Present");
+   W_Sec_Use (Vault_W, "vault-key", Got_OK, Got_Buf, Got_Len);
+   Check (Got_OK and then Got_Len = 10 and then Got_Buf (1 .. 10) = "top-secret",
+          "Secrets: Vault Use succeeds after Hardware_Key step-up");
+   Check (Sec_Set_Domain_Ceiling
+            (Secrets_Ep, Vault_Dom.Domain,
+             Require_Local => True, Require_Step_Up => True,
+             Min_Auth => DCA.Auth_Hardware_Key, Current_Auth => DCA.Auth_Hardware_Key,
+             Local_Present => False),
+          "Secrets: drop Local_Present on Vault");
+   W_Sec_Use (Vault_W, "vault-key", Got_OK, Got_Buf, Got_Len);
+   Check (not Got_OK,
+          "Secrets: Vault Use REFUSED when Local_Present=False");
+
+   ---------------------------------------------------------------------------
+   --  5. Non-admin refusal on broker Op_Set_Domain_Ceiling
+   ---------------------------------------------------------------------------
+   Check (W_Try_Set_Ceil (Web_W, 1, Web_Dom.Domain) = DCA.Reply_Broker_Denied
+          and then W_Try_Set_Ceil (Web_W, 3, Web_Dom.Domain) = DCA.Reply_Broker_Denied
+          and then W_Try_Set_Ceil (Web_W, 4, Web_Dom.Domain) = DCA.Reply_Broker_Denied,
+          "Non-admin Web worker REFUSED Op_Set_Domain_Ceiling on FS, Config, Secrets");
+
+   ---------------------------------------------------------------------------
+   --  6. Revoke_Domain purges state across all 4 brokers
+   ---------------------------------------------------------------------------
+   Check (Broker_Lifecycle (Roots.Filesystem, DCA.Op_Revoke_Domain, Work_Dom.Domain)
+          and then Broker_Lifecycle (Roots.Network_Policy, DCA.Op_Revoke_Domain, Work_Dom.Domain)
+          and then Broker_Lifecycle (Roots.Config, DCA.Op_Revoke_Domain, Work_Dom.Domain)
+          and then Broker_Lifecycle (Secrets_Ep, DCA.Op_Revoke_Domain, Work_Dom.Domain),
+          "Revoke_Domain(Work) across FS, Netstack, Config, Secrets");
+
+   Check (not W_FS_Open (Work_W, "@nvme:0/domains/work/secret.txt", Create_Write => False),
+          "FS: Work refused after Revoke_Domain");
+   Check (not W_Net_Open_UDP (Work_W, "@net:udp:93.184.216.34:443"),
+          "Net: Work refused after Revoke_Domain");
+
+   --  Re-provision fresh empty ceilings for Work on Config & Secrets to prove
+   --  old data was genuinely wiped (not merely hidden behind denial)!
+   Check (Cfg_Set_Domain_Ceiling (Work_Dom.Domain, Isolated_RW => True)
+          and then Cfg_Grant_Wildcard_ACL (Work_W.PID),
+          "Config: re-provision Work after Revoke_Domain");
+   W_Cfg_Get (Work_W, "app/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+   Check (not Got_OK,
+          "Config: Work app/theme was purged on Revoke_Domain");
+
+   Check (Sec_Set_Domain_Ceiling
+            (Secrets_Ep, Work_Dom.Domain,
+             Min_Auth => DCA.Auth_Unauthenticated, Current_Auth => DCA.Auth_Unauthenticated,
+             Local_Present => False)
+          and then not W_Sec_Is_Stored (Work_W, "api-key"),
+          "Secrets: Work api-key was wiped on Revoke_Domain");
+
+   ---------------------------------------------------------------------------
+   --  7. Slice A: 6-level kernel nesting + simultaneous Human & Agent roots
+   --     with @system/users/... ceilings and independent per-root claims
+   ---------------------------------------------------------------------------
+   declare
+      D0, D1, D2, D3, D4, D5 : Dom.Create_Result;
+      Alice_Dom, Agent_Dom   : Dom.Create_Result;
+      Alice_W, Agent_W       : Worker_Info;
+   begin
+      --  7a. Verify 6-level Trust Domain nesting (depth 0..5 <= Max_Depth=7)
+      --      and atomic O(1) subtree revocation.
+      D0 := Dom.Create (Roots.Domain_Authority, DI.No_Domain, False);
+      D1 := Dom.Create (Roots.Domain_Authority, D0.Domain, False);
+      D2 := Dom.Create (Roots.Domain_Authority, D1.Domain, False);
+      D3 := Dom.Create (Roots.Domain_Authority, D2.Domain, True);
+      D4 := Dom.Create (Roots.Domain_Authority, D3.Domain, True);
+      D5 := Dom.Create (Roots.Domain_Authority, D4.Domain, True);
+      Check (D0.Outcome = DA.Done and then D1.Outcome = DA.Done
+             and then D2.Outcome = DA.Done and then D3.Outcome = DA.Done
+             and then D4.Outcome = DA.Done and then D5.Outcome = DA.Done,
+             "Multi-level: create 6-level Trust Domain hierarchy (depth 0..5)");
+      Check (Dom.Revoke (Roots.Domain_Authority, D0.Domain) = DA.Done,
+             "Multi-level: O(1) subtree Revoke clears 6-level hierarchy");
+
+      --  7b. Simultaneous Human (Alice) and Autonomous Agent root domains on
+      --      hardware-agnostic @system/users/... storage ceilings.
+      Alice_Dom := Dom.Create (Roots.Domain_Authority, DI.No_Domain, False);
+      Agent_Dom := Dom.Create (Roots.Domain_Authority, DI.No_Domain, False);
+      Check (Alice_Dom.Outcome = DA.Done and then Agent_Dom.Outcome = DA.Done,
+             "Multi-root: create simultaneous Alice and Agent root domains");
+
+      FS_Mkdir ("@system/users");
+      FS_Mkdir ("@system/users/alice");
+      FS_Mkdir ("@system/users/agent");
+      Check (FS_Seed_File ("@system/users/alice/note.txt")
+             and then FS_Seed_File ("@system/users/agent/task.txt"),
+             "Multi-root: seed @system/users/alice/note.txt and agent/task.txt");
+
+      Check (FS_Set_Domain_Ceiling (Alice_Dom.Domain, "@system/users/alice")
+             and then FS_Set_Domain_Ceiling (Agent_Dom.Domain, "@system/users/agent"),
+             "Multi-root: install @system/users/... FS ceilings");
+      Check (Sec_Set_Domain_Ceiling
+               (Secrets_Ep, Alice_Dom.Domain,
+                Require_Local => True, Require_Step_Up => True,
+                Min_Auth => DCA.Auth_Hardware_Key, Current_Auth => DCA.Auth_Hardware_Key,
+                Local_Present => True, Confirmed_Recently => True)
+             and then Sec_Set_Domain_Ceiling
+               (Secrets_Ep, Agent_Dom.Domain,
+                Require_Local => True,
+                Min_Auth => DCA.Auth_Hardware_Key, Current_Auth => DCA.Auth_Unauthenticated,
+                Local_Present => False),
+             "Multi-root: install independent Alice (Hardware_Key) and Agent (Unattended) claims");
+
+      Alice_W := Spawn_Worker ("alice-worker", Alice_Dom.Domain);
+      Agent_W := Spawn_Worker ("agent-worker", Agent_Dom.Domain);
+      Check (Alice_W.OK and then Agent_W.OK,
+             "Multi-root: spawn simultaneous Alice and Agent workers");
+
+      if Alice_W.OK and then Agent_W.OK then
+         Check (W_FS_Open (Alice_W, "@system/users/alice/note.txt", Create_Write => False)
+                and then not W_FS_Open (Alice_W, "@system/users/agent/task.txt", Create_Write => False),
+                "Multi-root FS: Alice reads @system/users/alice and is REFUSED agent");
+         Check (W_FS_Open (Agent_W, "@system/users/agent/task.txt", Create_Write => False)
+                and then not W_FS_Open (Agent_W, "@system/users/alice/note.txt", Create_Write => False),
+                "Multi-root FS: Agent reads @system/users/agent and is REFUSED alice");
+
+         Check (W_Sec_Store (Alice_W, "owner-key", "alice-hw-secret")
+                and then W_Sec_Store (Agent_W, "agent-tok", "agent-secret"),
+                "Multi-root Secrets: Alice and Agent each store partition secret");
+         W_Sec_Use (Alice_W, "owner-key", Got_OK, Got_Buf, Got_Len);
+         Check (Got_OK and then Got_Len = 15 and then Got_Buf (1 .. 15) = "alice-hw-secret",
+                "Multi-root Secrets: Alice unlocks owner-key with Hardware_Key claim");
+         W_Sec_Use (Agent_W, "owner-key", Got_OK, Got_Buf, Got_Len);
+         Check (not Got_OK,
+                "Multi-root Secrets: Agent REFUSED Alice owner-key");
+         W_Sec_Use (Agent_W, "agent-tok", Got_OK, Got_Buf, Got_Len);
+         Check (not Got_OK,
+                "Multi-root Secrets: Unattended Agent REFUSED key-gated secret");
+
+         --  Slice B: 3-tier Config fallback (Zone -> Principal_Root -> System).
+         declare
+            Alice_Work_Dom : constant Dom.Create_Result :=
+              Dom.Create (Roots.Domain_Authority, Alice_Dom.Domain, False);
+            Alice_Work_W   : Worker_Info;
+         begin
+            Check (Alice_Work_Dom.Outcome = DA.Done,
+                   "Config 3-tier: create Alice/Work child Zone");
+            if Alice_Work_Dom.Outcome = DA.Done then
+               Check (Cfg_Set_Domain_Ceiling
+                        (Alice_Dom.Domain, Isolated_RW => True, Allow_System_RO => True)
+                      and then Cfg_Set_Domain_Ceiling (Agent_Dom.Domain, Isolated_RW => True),
+                      "Config 3-tier: provision Alice root and Agent root");
+               --  Provision Alice/Work with Root_Domain = Alice_Dom.Domain.
+               Check (Cfg_Set_Domain_Ceiling
+                        (Alice_Work_Dom.Domain,
+                         Isolated_RW     => True,
+                         Allow_System_RO => True,
+                         Parent_Domain   => Alice_Dom.Domain),
+                      "Config 3-tier: bind Alice/Work Root_Domain = Alice");
+
+               Alice_Work_W := Spawn_Worker ("alice-work", Alice_Work_Dom.Domain);
+               Check (Alice_Work_W.OK, "Config 3-tier: spawn Alice/Work worker");
+               if Alice_Work_W.OK then
+                  Check (W_Cfg_Set (Alice_W, "user/theme", "alloy-alice"),
+                         "Config 3-tier: Alice root stores user/theme = alloy-alice");
+                  --  Tier 2 fallback: Alice/Work inherits Alice root's user/theme.
+                  W_Cfg_Get (Alice_Work_W, "user/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+                  Check (Got_OK and then Got_Len = 11 and then Got_Buf (1 .. 11) = "alloy-alice",
+                         "Config 3-tier: Alice/Work inherits Alice root user/theme");
+                  --  Isolation: Agent CANNOT see Alice's user/theme!
+                  W_Cfg_Get (Agent_W, "user/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+                  Check (not Got_OK,
+                         "Config 3-tier: Agent REFUSED Alice root user/theme");
+                  --  Tier 1 override: Alice/Work overrides locally without mutating Alice root.
+                  Check (W_Cfg_Set (Alice_Work_W, "user/theme", "work-override"),
+                         "Config 3-tier: Alice/Work overrides user/theme locally");
+                  W_Cfg_Get (Alice_Work_W, "user/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+                  Check (Got_OK and then Got_Len = 13 and then Got_Buf (1 .. 13) = "work-override",
+                         "Config 3-tier: Alice/Work reads its own Tier 1 override");
+                  W_Cfg_Get (Alice_W, "user/theme", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+                  Check (Got_OK and then Got_Len = 11 and then Got_Buf (1 .. 11) = "alloy-alice",
+                         "Config 3-tier: Alice root unchanged by child Zone override");
+                  --  Tier 3 fallback: Alice/Work reads System default system/banner.
+                  W_Cfg_Get (Alice_Work_W, "system/banner", Got_OK, Got_Lbl, Got_Buf, Got_Len);
+                  Check (Got_OK and then Got_Len = 9 and then Got_Buf (1 .. 9) = "cubit-sys",
+                         "Config 3-tier: Alice/Work falls back to Tier 3 system/banner");
+               end if;
+            end if;
+         end;
+
+         --  Revoke Agent root completely and prove Alice keeps running untouched.
+         Check (Dom.Revoke (Roots.Domain_Authority, Agent_Dom.Domain) = DA.Done
+                and then Broker_Lifecycle (Roots.Filesystem, DCA.Op_Revoke_Domain, Agent_Dom.Domain)
+                and then Broker_Lifecycle (Secrets_Ep, DCA.Op_Revoke_Domain, Agent_Dom.Domain),
+                "Multi-root: atomic Revoke of Agent root");
+         Check (W_FS_Open (Alice_W, "@system/users/alice/note.txt", Create_Write => False),
+                "Multi-root: Alice FS unaffected after Agent Revoke");
+         W_Sec_Use (Alice_W, "owner-key", Got_OK, Got_Buf, Got_Len);
+         Check (Got_OK and then Got_Len = 15 and then Got_Buf (1 .. 15) = "alice-hw-secret",
+                "Multi-root: Alice Secrets unaffected after Agent Revoke");
+      end if;
+   end;
+
+   ---------------------------------------------------------------------------
+   --  8. Slice C: Live USB CCID (QEMU usb-ccid -> xhci.drv -> devmgr ->
+   --     hwkey.svc) + SPARKPIV + RFC 6238 TOTP 2FA + BYOD key-unplug guard
+   ---------------------------------------------------------------------------
+   declare
+      function Pack_PIN6 (S : String) return Unsigned_64 is
+         Acc : Unsigned_64 := 0;
+      begin
+         for I in 0 .. 5 loop
+            Acc := Acc or Shift_Left (Unsigned_64 (Character'Pos (S (S'First + I))), I * 8);
+         end loop;
+         return Acc;
+      end Pack_PIN6;
+
+      H_Msg : M.Message;
+      H_Tag : M.MessageTag;
+      Found_USB_CCID : Boolean := False;
+   begin
+      Check (Load_ELF ("/hwkey.svc", Secrets_Storage, Secrets_Size),
+             "Slice C: Load hwkey.svc from filesystem");
+      Check (Spawn_HWKey_Service,
+             "Slice C: Spawn live hwkey.svc in System_Domain (role 54)");
+
+      if Valid (HWKey_Ep) then
+         for Try in 1 .. 30 loop
+            H_Msg := M.NULL_MESSAGE;
+            H_Msg.tag := (label => HKP.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
+            H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+            if M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+              and then (H_Msg.words (0) and HKP.Flag_CCID_Present) /= 0
+            then
+               Found_USB_CCID := True;
+               exit;
+            end if;
+            declare
+               Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (100);
+               pragma Unreferenced (Ignore);
+            begin
+               null;
+            end;
+         end loop;
+         Check (Found_USB_CCID,
+                "Slice C: Live QEMU usb-ccid detected via xhci.drv -> devmgr -> hwkey.svc");
+
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Test_Control, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words (0) := HKP.Test_Attach_Mock_PIV;
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK,
+                "Slice C: Attach simulated PIV token on hwkey.svc");
+
+         --  Admin_User (2) REFUSED enrolling PIV key for Machine_Owner (1).
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Enroll_PIV, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words :=
+           [0 => DI.To_Word (Work_Dom.Domain),
+            1 => 1001,
+            2 => 16#9A#,
+            3 => 1 or 2 or Shift_Left (2, 8) or Shift_Left (1, 16)];
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_Error,
+                "Slice C: Admin_User REFUSED enrolling PIV key for Machine_Owner");
+
+         --  Machine_Owner (1) enrolls PIV key for Machine_Owner (1) with Fresh_Touch + BYOD_Freeze.
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Enroll_PIV, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words :=
+           [0 => DI.To_Word (Work_Dom.Domain),
+            1 => 1001,
+            2 => 16#9A#,
+            3 => 1 or 2 or Shift_Left (1, 8) or Shift_Left (1, 16)];
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK,
+                "Slice C: Machine_Owner enrolls PIV X.509 cert via SPARKPIV + SHA-256");
+
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Unlock_PIV, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words := [0 => DI.To_Word (Work_Dom.Domain), 1 => 16#9A#, 2 => 6, 3 => Pack_PIN6 ("000000")];
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+                and then H_Msg.words (0) /= 0,
+                "Slice C: PIV unlock REFUSES wrong PIN");
+
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Unlock_PIV, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words := [0 => DI.To_Word (Work_Dom.Domain), 1 => 16#9A#, 2 => 6, 3 => Pack_PIN6 ("123456")];
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+                and then H_Msg.words (0) = 0 and then H_Msg.words (1) = 2 and then H_Msg.words (2) = 3,
+                "Slice C: PIV unlock GRANTS Hardware_Key + Local_Touch after PIN + Sign");
+
+         declare
+            Buf : Storage_Array (1 .. 32) with Import, Address => IO_Buf.Base;
+         begin
+            for I in Buf'Range loop
+               Buf (I) := Storage_Element (I);
+            end loop;
+            H_Msg := M.NULL_MESSAGE;
+            H_Msg.tag := (label => HKP.Op_Sign, length => 3, protocol => 0, ipc => <>, reserved => 0);
+            H_Msg.words := [0 => 16#9A#, 1 => 16#11#, 2 => 32, 3 => 0];
+            H_Tag := CuBit.Memory_Loans.Call_Lending (HWKey_Ep, H_Msg, IO_Buf, Writable => True,
+                                                      Deadline => Deadline_Ms (2_000));
+            Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+                   and then H_Msg.words (0) = 8 and then Buf (1) = 16#30#,
+                   "Slice C: PIV Op_Sign returns DER ECDSA signature (key stays on token)");
+         end;
+
+         declare
+            B32 : constant String := "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+            Buf : String (1 .. B32'Length) with Import, Address => IO_Buf.Base;
+         begin
+            Buf := B32;
+            H_Msg := M.NULL_MESSAGE;
+            H_Msg.tag := (label => HKP.Op_Enroll_TOTP, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            H_Msg.words := [0 => 1001, 1 => B32'Length, 2 => 1, 3 => 1];
+            H_Tag := CuBit.Memory_Loans.Call_Lending (HWKey_Ep, H_Msg, IO_Buf, Writable => False,
+                                                      Deadline => Deadline_Ms (2_000));
+            Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+                   and then H_Msg.words (0) = 20,
+                   "Slice C: Enroll RFC 6238 Base32 TOTP 2FA credential");
+         end;
+
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Unlock_TOTP, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words := [0 => 0, 1 => 287082, 2 => 59, 3 => HKP.TOTP_Flag_Password_OK];
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+                and then H_Msg.words (0) = 0 and then H_Msg.words (2) = 1,
+                "Slice C: RFC 6238 TOTP 287082 @ t=59 unlocks Personal Zone");
+
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Unlock_TOTP, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words := [0 => 0, 1 => 287082, 2 => 59, 3 => HKP.TOTP_Flag_Password_OK];
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+                and then H_Msg.words (0) /= 0,
+                "Slice C: Replayed TOTP code 287082 REFUSED by step guard");
+
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Unlock_TOTP, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words := [0 => DI.To_Word (Work_Dom.Domain), 1 => 081804, 2 => 1111111109,
+                         3 => HKP.TOTP_Flag_Password_OK or HKP.TOTP_Flag_BYOD_Policy];
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+                and then H_Msg.words (0) = 5,
+                "Slice C: TOTP REFUSED on Hardware_Key-only BYOD Work Zone");
+
+         H_Msg := M.NULL_MESSAGE;
+         H_Msg.tag := (label => HKP.Op_Test_Control, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         H_Msg.words (0) := HKP.Test_Detach_Mock_PIV;
+         H_Tag := IPC.Call (HWKey_Ep, H_Msg, Deadline_Ms (2_000));
+         Check (M.Ending_Of (H_Tag) = M.Call_Answered and then H_Tag.label = HKP.Reply_OK
+                and then H_Msg.words (0) >= 1,
+                "Slice C: PIV unplug fires Evaluate_Key_Removal (BYOD lock/freeze)");
+      end if;
+   end;
+
+   if Passed then
+      Say ("done PASS");
+   else
+      Say ("done FAIL");
+   end if;
+   Idle;
+end Main;

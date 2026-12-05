@@ -79,6 +79,25 @@ package XHCI is
    function Has_Keyboard return Boolean;
    function Has_Mouse return Boolean;
    function Has_Storage return Boolean;
+   function Has_CCID return Boolean;
+
+   ---------------------------------------------------------------------------
+   --  USB CCID Smart Card / Hardware Security Key (Slice C, Class 0x0B)
+   --  Dedicated per-slot bulk IN/OUT transport over the CCID slot's own
+   --  4 KiB DMA page (independent of storage's bulk buffers).
+   ---------------------------------------------------------------------------
+   CCID_Buffer_Bytes : constant := 4096;
+   function CCID_Generation return Unsigned_64;
+   function CCID_Slot return Natural;
+   function CCID_Packet_Bytes return Natural;
+   function CCID_Busy return Boolean;
+   function CCID_Buffer return System.Address;
+   procedure Start_CCID_Bulk_Out (Length : Natural; Accepted : out Boolean);
+   procedure Start_CCID_Bulk_In (Max_Length : Natural; Accepted : out Boolean);
+   procedure Poll_CCID
+     (Done : out Boolean; OK : out Boolean; Actual : out Natural;
+      Progressed : out Boolean);
+   procedure Release_CCID;
 
    --  Boot: every mass-storage unit, the boot medium first (Probe_Optical:
    --  the first unit whose medium holds ISO 9660 at sector 16 is the

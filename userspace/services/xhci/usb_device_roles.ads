@@ -17,12 +17,13 @@ with USB_Configurations; use USB_Configurations;
 
 package USB_Device_Roles with SPARK_Mode => On is
 
-   type Role is (Unsupported, Hub_Role, Storage_Role, HID_Role);
+   type Role is (Unsupported, Hub_Role, Storage_Role, CCID_Role, HID_Role);
 
    function Role_Name (R : Role) return String is
      (case R is
          when Unsupported => "unsupported", when Hub_Role => "hub",
-         when Storage_Role => "storage", when HID_Role => "hid");
+         when Storage_Role => "storage", when CCID_Role => "ccid",
+         when HID_Role => "hid");
 
    type Selection is record
       Kind     : Role := Unsupported;
@@ -31,11 +32,13 @@ package USB_Device_Roles with SPARK_Mode => On is
    end record;
 
    function Select_Roles
-     (C : Configuration; Mouse_Free, Keyboard_Free, Storage_Free : Boolean)
+     (C : Configuration; Mouse_Free, Keyboard_Free, Storage_Free : Boolean;
+      CCID_Free : Boolean := False)
       return Selection
    is
      (if C.Hub.Present then (Kind => Hub_Role, others => False)
       elsif C.Storage.Present and then Storage_Free then (Kind => Storage_Role, others => False)
+      elsif C.CCID.Present and then CCID_Free then (Kind => CCID_Role, others => False)
       elsif (C.Mouse.Present and then Mouse_Free) or else (C.Keyboard.Present and then Keyboard_Free)
       then (Kind => HID_Role,
             Mouse => C.Mouse.Present and then Mouse_Free,
@@ -47,6 +50,7 @@ package USB_Device_Roles with SPARK_Mode => On is
         and then Select_Roles'Result.Keyboard = (C.Keyboard.Present and then Keyboard_Free)
         and then (Select_Roles'Result.Mouse or else Select_Roles'Result.Keyboard))
      and then (if not C.Hub.Present and then not (C.Storage.Present and then Storage_Free)
+                 and then not (C.CCID.Present and then CCID_Free)
                  and then C.Mouse.Present and then Mouse_Free
                then Select_Roles'Result.Kind = HID_Role and then Select_Roles'Result.Mouse);
 

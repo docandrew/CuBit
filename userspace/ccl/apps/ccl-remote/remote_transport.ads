@@ -40,6 +40,10 @@ package Remote_Transport is
    procedure Accept_Connection (Deadline : Interfaces.Unsigned_64; Success : out Boolean);
    --  The last accepted connection's peer: "a.b.c.d" ("" when not IPv4).
    function Peer return String;
+   --  Read at least 1 byte (up to Data'Length) by Deadline (for TLS framing).
+   procedure Read_Some
+     (Data : out String; Count : out Natural;
+      Deadline : Interfaces.Unsigned_64; Success : out Boolean);
    --  Exactly Data'Length bytes, by Deadline.
    procedure Read_Exact
      (Data : out String; Deadline : Interfaces.Unsigned_64; Success : out Boolean);

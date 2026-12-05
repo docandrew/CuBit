@@ -86,7 +86,8 @@ package body Process.Reports is
       (tag => (label => value.Label, length => Unsigned_8 (value.Length),
                protocol => 0, ipc => <>, reserved => value.Further),
        authorityTag => 0,
-       words => [value.Words (0), value.Words (1), value.Words (2), value.Words (3)]);
+       words => [value.Words (0), value.Words (1), value.Words (2), value.Words (3)],
+       senderDomain => <>);
 
     procedure freeReleasedPID (pid : Kernel_Reports.Process) is
     begin
@@ -276,7 +277,8 @@ package body Process.Reports is
               (tag          => (label => Request.tag.label, length => 4, protocol => 0,
                                 ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
                authorityTag => 0,
-               words        => [PE.Outcome_Word (O), W1, W2, 0]);
+               words        => [PE.Outcome_Word (O), W1, W2, 0],
+               senderDomain => <>);
         end Answer;
     begin
         Reply := NULL_MESSAGE;
@@ -374,7 +376,8 @@ package body Process.Reports is
                       (tag          => (label => Request.tag.label, length => 4, protocol => 0,
                                         ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
                        authorityTag => 0,
-                       words        => [(if found then 1 else 0), kindWord, senderWord, 0]);
+                       words        => [(if found then 1 else 0), kindWord, senderWord, 0],
+                       senderDomain => <>);
                 end;
 
             when PE.Bind_Control_Notification_Label =>

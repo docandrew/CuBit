@@ -81,14 +81,16 @@ package Endpoint_ABI with Pure, SPARK_Mode is
 
    --  Register-only IPC fastpath markers (OPT.2: seL4-style zero-memory-copy
    --  synchronous IPC for plain 0-handle Forever Call and ReplyRecv):
-   --    SYSCALL_CALL (152) with arg2 = Call_In_Registers (disjoint from any
+   --    SYSCALL_CALL (1) with arg2 = Call_In_Registers (disjoint from any
    --    aligned user Transfer_List address >= 4096):
    --      in:  rdi=handle, rsi=tag, rdx=1, r10=w0, r8=w1, r9=w2, r12=w3
-   --      out: rax=replyTag, rdi=authority, rsi=w0, rdx=w1, r8=w2, r9=w3
-   --    SYSCALL_REPLY_RECV (155) with arg0 = Reply_Current_In_Registers or
+   --      out: rax=replyTag, rdi=authority, rsi=w0, rdx=w1, r8=w2, r9=w3,
+   --           r12=senderDomain (CTX-001)
+   --    SYSCALL_REPLY_RECV (3) with arg0 = Reply_Current_In_Registers or
    --    No_Reply_In_Registers (disjoint from valid handle words):
    --      in:  rdi=3|4, rsi=recvHandle, rdx=replyTag, r10=w0, r8=w1, r9=w2, r12=w3
-   --      out: rax=sender|status, rdi=tag, rsi=authority, rdx=w0, r8=w1, r9=w2, r10=w3
+   --      out: rax=sender|status, rdi=tag, rsi=authority, rdx=w0, r8=w1, r9=w2,
+   --           r10=w3, r12=senderDomain (CTX-001)
    Call_In_Registers          : constant Unsigned_64 := 1;
    Reply_Current_In_Registers : constant Unsigned_64 := 3;
    No_Reply_In_Registers      : constant Unsigned_64 := 4;

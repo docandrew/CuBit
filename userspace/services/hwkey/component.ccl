@@ -1,0 +1,7 @@
+# hwkey.svc (Slice C): System-domain hardware security key (PIV/CCID) and
+# RFC 6238 TOTP 2FA authentication broker.
+(Component name => "hwkey" kind => (Kind.Service Launcher.Process_Manager)
+  source => (Source.Ada (Ada_Source
+    main => (Main.File "hwkey_main.adb")
+    sources => ["userspace/lib/auth" "userspace/lib/piv" "userspace/services/procmgr"]
+    language => Ada_Language.Ada_2022)))

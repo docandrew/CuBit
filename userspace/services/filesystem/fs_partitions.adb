@@ -106,7 +106,7 @@ package body Fs_Partitions is
       Result := Device_Error;
       Msg := (tag => (label => OP_DESCRIBE_DEVICE, length => 0, protocol => 0, ipc => <>,
                       reserved => 0),
-              authorityTag => 0, words => [others => 0]);
+              authorityTag => 0, words => [others => 0], senderDomain => <>);
       Ignore := capCall (Endpoint, Msg, Wait_Forever);
       if Msg.tag.label /= REPLY_OK or else Msg.tag.length /= Describe_Words
         or else not Decode_Description (Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3),

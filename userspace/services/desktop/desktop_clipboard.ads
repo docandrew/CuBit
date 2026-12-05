@@ -16,6 +16,7 @@ with Interfaces; use Interfaces;
 with CuBit.Keys;
 with CuBit.Messages;
 with Clipboard_Store;
+with Domain_Identities;
 
 package Desktop_Clipboard with SPARK_Mode => Off is
    --  The history. Read it (through Clipboard_Store's functions) to draw the
@@ -65,4 +66,16 @@ package Desktop_Clipboard with SPARK_Mode => Off is
    procedure Toggle_Pin (Slot : Clipboard_Store.Slot_Index);
    procedure Delete (Slot : Clipboard_Store.Slot_Index);
    procedure Clear;
+
+   --  Trust Domain clipboard metadata & policy controls (CTX-001, Slice 4).
+   function Slot_Domain
+     (Slot : Clipboard_Store.Slot_Index) return Domain_Identities.Domain_Identity;
+   procedure Authorize_Cross_Domain_Transfer
+     (Source         : Domain_Identities.Domain_Identity;
+      Dest           : Domain_Identities.Domain_Identity;
+      Surface        : Unsigned_64;
+      Guard_Approved : Boolean;
+      Now            : Unsigned_64);
+   procedure Set_Strict_Prompt (Enabled : Boolean);
+   function Strict_Prompt return Boolean;
 end Desktop_Clipboard;

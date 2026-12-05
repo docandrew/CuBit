@@ -54,7 +54,7 @@ procedure Main is
         (Startup.Ready,
          (tag => (label => Label, length => 0, protocol => 0, ipc => <>,
                   reserved => 0),
-          authorityTag => 0, words => [others => 0]),
+          authorityTag => 0, words => [others => 0], senderDomain => <>),
          Wait_Forever);
    end Report;
 

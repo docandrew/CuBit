@@ -26,7 +26,7 @@ package body Departing_Calls is
       Msg : Message :=
         (tag => (label => OP_HANDLES_HOLD_CALL, length => 0, protocol => 0,
                  ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0]);
+         authorityTag => 0, words => [others => 0], senderDomain => <>);
       Result : IPC.Call_Result;
    begin
       Entered (Caller_Index (Argument)) := True;
@@ -65,7 +65,7 @@ package body Departing_Calls is
       Msg : Message :=
         (tag => (label => OP_HOLD_REPLY, length => 0, protocol => 0,
                  ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0]);
+         authorityTag => 0, words => [others => 0], senderDomain => <>);
       Ignore : MessageTag;
    begin
       Hold_Entered := True;

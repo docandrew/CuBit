@@ -17,5 +17,7 @@
   (start "lexicon.svc")
   # Collect below applications and Desktop; publishers never wait for it.
   (start "metrics.svc")
+  # Slice C: Hardware security key (PIV/CCID) & RFC 6238 TOTP 2FA broker.
+  (start "hwkey.svc")
   (start "desktop.svc")
 )

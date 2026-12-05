@@ -81,6 +81,18 @@ package body Fs_Server is
      renames Access_Control.handleRevokeACL;
    procedure Release_Owner (Sender : Process_ID; Msg : Message)
      renames Access_Control.handleReleaseOwner;
+   procedure Note_Sender_Domain
+     (Sender : Process_ID;
+      Domain : Domain_Identities.Domain_Identity)
+     renames Access_Control.noteSenderDomain;
+   procedure Set_Domain_Ceiling (Sender : Process_ID; Msg : Message)
+     renames Access_Control.handleSetDomainCeiling;
+   procedure Freeze_Domain (Sender : Process_ID; Msg : Message)
+     renames Access_Control.handleFreezeDomain;
+   procedure Unfreeze_Domain (Sender : Process_ID; Msg : Message)
+     renames Access_Control.handleUnfreezeDomain;
+   procedure Revoke_Domain (Sender : Process_ID; Msg : Message)
+     renames Access_Control.handleRevokeDomain;
    procedure Rename (Sender : Process_ID; Msg : Message)
      renames Namespace_Requests.handleRename;
    procedure Unlink (Sender : Process_ID; Msg : Message)

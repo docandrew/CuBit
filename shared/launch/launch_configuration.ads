@@ -161,8 +161,11 @@ package Launch_Configuration with Pure, SPARK_Mode is
       --  Creating virtual machines (VMM-001, docs/hypervisor.md): the
       --  only VM creation authority.
       VM_Create         : Unsigned_64 := 0;
+      --  Trust Domain root control (CTX-001, Domain_ABI): devmgr passes it to
+      --  procmgr, its sole policy-plane holder.
+      Domain_Root       : Unsigned_64 := 0;
    end record;
-   Device_Manager_Handle_Fields : constant := 18;
+   Device_Manager_Handle_Fields : constant := 19;
 
    --  A handle word: its generation (high half) is never zero.
    function Is_Handle (Word : Unsigned_64) return Boolean is
@@ -179,7 +182,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
       and then Is_Handle (H.Scheduling) and then Is_Handle (H.Firmware_Snapshot)
       and then Is_Handle (H.Platform_Power) and then Is_Handle (H.Trace)
       and then Is_Handle (H.Process_List) and then Is_Handle (H.Test_Console)
-      and then Is_Handle (H.VM_Create));
+      and then Is_Handle (H.VM_Create) and then Is_Handle (H.Domain_Root));
 
    --  devmgr's words: the header, the two root counts, the boot image,
    --  the framebuffer (first, bytes), the named handles, then one word per
@@ -290,8 +293,11 @@ package Launch_Configuration with Pure, SPARK_Mode is
       --  installs a narrower copy in a program whose manifest declares a
       --  (request-scheduling ...) within it (an app's audio thread).
       Scheduling        : Unsigned_64 := 0;
+      --  Trust Domain root control (CTX-001, Domain_ABI): procmgr is its sole
+      --  policy-plane holder.
+      Domain_Root       : Unsigned_64 := 0;
    end record;
-   Process_Manager_Handle_Fields : constant := 23;
+   Process_Manager_Handle_Fields : constant := 24;
 
    --  The handles every procmgr needs are handles; the others (mixer, the
    --  framebuffer) are a handle or zero.
@@ -312,7 +318,8 @@ package Launch_Configuration with Pure, SPARK_Mode is
       and then Is_Handle (H.Process_List)
       and then Is_Handle (H.Test_Console)
       and then Is_Handle (H.VM_Create)
-      and then Is_Handle (H.Scheduling));
+      and then Is_Handle (H.Scheduling)
+      and then Is_Handle (H.Domain_Root));
 
    --  devmgr to procmgr.
    type Process_Manager_Configuration is record
@@ -552,7 +559,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
      [H.Self, H.Self_Process, H.Self_Recv, H.Self_Grantable, H.Process_Root, H.PCI_Ports,
       H.Registration, H.Vector_Authority, H.IO_Ports, H.Legacy_Interrupts,
       H.Notifications, H.Scheduling, H.Firmware_Snapshot, H.Platform_Power, H.Trace,
-      H.Process_List, H.Test_Console, H.VM_Create]
+      H.Process_List, H.Test_Console, H.VM_Create, H.Domain_Root]
    with Post => Handle_Words'Result'First = 1
                 and then Handle_Words'Result'Length = Device_Manager_Handle_Fields;
 
@@ -603,7 +610,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
       H.Notifications, H.Filesystem, H.Config, H.Netstack, H.Network_Policy,
       H.Mixer, H.Device_Manager, H.Ready, H.Framebuffer, H.Device_Inspection,
       H.Firmware_Snapshot, H.Platform_Power, H.Trace, H.Process_List,
-      H.Test_Console, H.VM_Create, H.Scheduling]
+      H.Test_Console, H.VM_Create, H.Scheduling, H.Domain_Root]
    with Post => Process_Handle_Words'Result'First = 1
                 and then Process_Handle_Words'Result'Length = Process_Manager_Handle_Fields;
 
@@ -704,7 +711,8 @@ package Launch_Configuration with Pure, SPARK_Mode is
                              Process_List => Words (25),
                              Test_Console => Words (26),
                              VM_Create => Words (27),
-                             Scheduling => Words (28))))
+                             Scheduling => Words (28),
+                             Domain_Root => Words (29))))
                 and then (if Valid then
                             Value.Framebuffer.First = Words (4)
                             and then Value.Framebuffer.Bytes = Words (5)

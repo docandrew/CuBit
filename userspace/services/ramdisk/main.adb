@@ -99,7 +99,7 @@ begin
    debugPrint ("ramdisk: volatile block device ready" & ASCII.LF);
    Tag := capSend
      (Startup.Ready, (tag => (label => 16#FF00#, length => 0, protocol => 0, ipc => <>, reserved => 0),
-           authorityTag => 0, words => [others => 0]),
+           authorityTag => 0, words => [others => 0], senderDomain => <>),
       CuBit.Messages.Wait_Forever);
    loop
       Ram_Device.Serve_One;

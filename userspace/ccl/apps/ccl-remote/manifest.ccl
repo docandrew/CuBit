@@ -99,6 +99,8 @@ scopes => [
 (filesystem [File_Right.Read] "@system/toolchain")
 (filesystem [File_Right.Read] "@system/tools")
 (filesystem [File_Right.Read] "@system/cubit-src")
+# mTLS 1.3 credentials (remote-ca.der, remote-server.der, remote-server.key).
+(filesystem [File_Right.Read] "@system/tls")
 # ---- DEVELOPMENT-ONLY: app replace (SELF-002), as above ---------------
 # Each covers a shipped app's own declared scopes (at most 16 scopes a
 # manifest: hence whole volumes where one app reads a volume).

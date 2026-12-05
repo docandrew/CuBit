@@ -1033,6 +1033,22 @@ vm-linux-check: ccl-build user_runtime ccl-manifest
 spawn-rules-check: isodir/boot/spawn-rules-check.app
 $(eval $(call ccl_program,../userspace/apps/spawn-rules-check,spawn-rules-check.app,))
 
+.PHONY : domain-membrane-probe domain-membrane-worker domain-ceilings-probe domain-ceilings-worker file-picker domain-slice4-probe domain-slice4-worker
+domain-membrane-probe: isodir/boot/domain-membrane-probe.app
+$(eval $(call ccl_program,../userspace/apps/domain-membrane-probe,domain-membrane-probe.app,))
+domain-membrane-worker: isodir/boot/domain-membrane-worker.app
+$(eval $(call ccl_program,../userspace/apps/domain-membrane-worker,domain-membrane-worker.app,))
+domain-ceilings-probe: isodir/boot/domain-ceilings-probe.app
+$(eval $(call ccl_program,../userspace/apps/domain-ceilings-probe,domain-ceilings-probe.app,))
+domain-ceilings-worker: isodir/boot/domain-ceilings-worker.app
+$(eval $(call ccl_program,../userspace/apps/domain-ceilings-worker,domain-ceilings-worker.app,))
+file-picker: isodir/boot/file-picker.app
+$(eval $(call ccl_program,../userspace/apps/file-picker,file-picker.app,))
+domain-slice4-probe: isodir/boot/domain-slice4-probe.app
+$(eval $(call ccl_program,../userspace/apps/domain-slice4-probe,domain-slice4-probe.app,))
+domain-slice4-worker: isodir/boot/domain-slice4-worker.app
+$(eval $(call ccl_program,../userspace/apps/domain-slice4-worker,domain-slice4-worker.app,))
+
 # Portable protocol checks and an unprivileged native desktop adversary.
 .PHONY: prepare-stream-policies test-stream-policies prove-stream-policies
 prepare-stream-policies:
@@ -1238,12 +1254,13 @@ build/gpr/ccl-control.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/ccl/apps
 # its startup entry's arguments say listen => (Remote_Listen.LAN port).
 .PHONY : ccl-remote
 ccl-remote: build/gpr/ccl-remote.stamp
-build/gpr/ccl-remote.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/ccl/apps/ccl-remote/manifest.ccl) | user_runtime ccl-manifest ui-fonts-native
+build/gpr/ccl-remote.stamp: $(FIPS_INJECT) $(GPR_STEP_INPUTS) $(wildcard ../userspace/ccl/apps/ccl-remote/manifest.ccl) | user_runtime ccl-manifest ui-fonts-native fips-inject
 	mkdir -p ../userspace/ccl/apps/ccl-remote/build
 	$(call compile_ccl_manifest,../userspace/ccl/apps/ccl-remote)
 	# gprbuild does not track the manifest object it links: relink when it changed.
 	[ ../userspace/ccl/apps/ccl-remote/build/ccl-remote.app -nt ../userspace/ccl/apps/ccl-remote/build/manifest.o ] || rm -f ../userspace/ccl/apps/ccl-remote/build/ccl-remote.app
 	$(NATIVE_GPRBUILD) -p -P ../userspace/ccl/apps/ccl-remote/ccl_remote.gpr
+	$(FIPS_INJECT) ../userspace/ccl/apps/ccl-remote/build/ccl-remote.app
 	$(call stage,../userspace/ccl/apps/ccl-remote/build/ccl-remote.app,ccl-remote.app)
 	@python3 ../tools/gpr_inputs.py build/gpr/ccl-remote.d $@ -- $(NATIVE_GPRLS) -P ../userspace/ccl/apps/ccl-remote/ccl_remote.gpr
 	@touch $@
@@ -1995,17 +2012,21 @@ build/gate/ccl-remote-test.stamp: $(VARIANT_INPUTS) $(STAGED)/ccl-remote.app ../
 	$(ALR) objcopy --update-section .cubit.caps=$(CCL_REMOTE_VARIANT)/caps-test.bin \
 		--update-section .cubit.startup=$(CCL_REMOTE_VARIANT)/startup-test.bin \
 		$(STAGED)/ccl-remote.app $(UNSTAGED)/ccl-remote-test.app
+	$(FIPS_INJECT) $(UNSTAGED)/ccl-remote-test.app
 	$(call stage,$(UNSTAGED)/ccl-remote-test.app,ccl-remote-test.app)
 	@mkdir -p $(@D) && touch $@
 
 # The Messages API client (AGENT-001 slice 1) and the secret store v0
 # (SEC-022) that holds its API key.
-.PHONY : llm secrets llm-test
+.PHONY : llm secrets hwkey llm-test
 llm: isodir/boot/llm.svc
 $(eval $(call ccl_program,../userspace/services/llm,llm.svc,))
 
 secrets: isodir/boot/secrets.svc
 $(eval $(call ccl_program,../userspace/services/secrets,secrets.svc,))
+
+hwkey: isodir/boot/hwkey.svc
+$(eval $(call ccl_program,../userspace/services/hwkey,hwkey.svc,))
 
 # power.svc, the power manager (PWR-003 slice 1, CuBit.Power_Requests).
 .PHONY : power
@@ -3160,6 +3181,7 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/ipctest-server.app isodir/boot/ipctest-client.app \
 	isodir/boot/bench-ipc-server.app isodir/boot/bench-ipc-client.app \
 	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
+	isodir/boot/hwkey.svc \
 	build/tls-roots.der \
 	../init.ccl ../userspace/motd.txt $(DOOM_WAD) \
 	$(DESKTOP_ASSETS)
@@ -3182,7 +3204,8 @@ DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/m
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
 	isodir/boot/neon-blast.app isodir/boot/debugger.app isodir/boot/teapots.app \
-	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app
+	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app \
+	isodir/boot/hwkey.svc
 DESKTOP_SAMPLE_ARGS = $(foreach sample,$(DESKTOP_CONFIG_SAMPLES),--file "work/$(notdir $(sample))=$(sample)")
 
 # The session's startup profile (the Bible demo starts the Bible too).
@@ -3257,7 +3280,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
 	desktop-shell devices files text calculator config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
-	lexicon dictionary bible neon-blast debugger teapots agent
+	lexicon dictionary bible neon-blast debugger teapots agent hwkey
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
 # Requires: mke2fs, debugfs (from e2fsprogs)
@@ -3335,7 +3358,7 @@ LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu
 	mixer ps2 xhci virtio-input intel-gpu ufs rtw89 config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
 LAPTOP_LIVE_STAGE2 := logstore clock display desktop ccl-workbench ccl-console logs devices files config-inspector boot-logs \
-	storage-check doom sameboy tls timesync secrets llm agent tls-roots
+	storage-check doom sameboy tls timesync secrets hwkey llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
 # also requires matching explicit optical placements in the CCL profile.

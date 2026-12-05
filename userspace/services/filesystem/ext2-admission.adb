@@ -397,7 +397,7 @@ package body Ext2.Admission is
         (tag      => (label => OP_DESCRIBE_DEVICE, length => 0,
                       protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words    => [others => 0]);
+         words    => [others => 0], senderDomain => <>);
       describeMsg.tag := capCall (endpoint, describeMsg, CuBit.Messages.Wait_Forever);
       if describeMsg.tag.label = REPLY_NO_DEVICE then
          result :=

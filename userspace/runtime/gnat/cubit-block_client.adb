@@ -19,7 +19,7 @@ package body CuBit.Block_Client is
       Words : MessageWords) return Message is
      ((tag => (label => Label, length => Length, protocol => Flags, ipc => <>,
                reserved => 0),
-       authorityTag => 0, words => Words));
+       authorityTag => 0, words => Words, senderDomain => <>));
 
    procedure Open
      (Endpoint  : CuBit.Handles.Endpoint;

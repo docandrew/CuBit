@@ -1,0 +1,24 @@
+--  Hosted tests and SPARK level-2 proofs for Domain_Identities and
+--  Trust_Domains (CTX-001).
+project Trust_Domains_Tests is
+   for Source_Dirs use (".", "../../shared/capabilities", "../../kernel/src");
+   for Source_Files use
+     ("main.adb",
+      "capabilities.ads",
+      "domain_identities.ads",
+      "domain_identities.adb",
+      "trust_domains.ads",
+      "trust_domains.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnata", "-gnato", "-O2", "-gnatwa", "-gnatwJ");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use ("--counterexamples=off");
+   end Prove;
+end Trust_Domains_Tests;

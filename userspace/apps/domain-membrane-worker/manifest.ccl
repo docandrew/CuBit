@@ -1,0 +1,5 @@
+# Trust Domain membrane worker (CTX-001, headless --test domain-membrane).
+# Spawned directly by domain-membrane-probe in isolated Trust Domains.
+(Executable_Manifest
+  identity => "com.cubit.test.domain-membrane-worker"
+  version => "1.0.0")

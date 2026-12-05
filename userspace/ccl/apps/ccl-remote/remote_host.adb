@@ -38,8 +38,17 @@ package body Remote_Host is
    Ready : Boolean := False;
    --  (display.capture): only with the display-capture grant.
    Display_Ready : Boolean := False;
+   --  Per-request mTLS Consent Card gates for CCL bindings.
+   Session_Allow_Files   : Boolean := True;
+   Session_Allow_Capture : Boolean := True;
    --  The last evaluation's result text, whole (Read_Result reads it).
    Last_Result : CCL.Held_Texts.Text;
+
+   procedure Set_Session_Grants (Allow_Files : Boolean; Allow_Capture : Boolean) is
+   begin
+      Session_Allow_Files := Allow_Files;
+      Session_Allow_Capture := Allow_Capture;
+   end Set_Session_Grants;
 
    procedure Read_Clock (Available : out Boolean; Value : out Unsigned_64) is
       Request : Message := NULL_MESSAGE;
@@ -77,11 +86,25 @@ package body Remote_Host is
       elsif CCL_Config_Bindings.Handles (Binding) then
          CCL_Config_Bindings.Invoke (Binding, Argument, Reply);
       elsif CCL_File_Bindings.Handles (Binding) then
-         CCL_File_Bindings.Invoke (Binding, Argument, Reply);
+         if Session_Allow_Files then
+            CCL_File_Bindings.Invoke (Binding, Argument, Reply);
+         else
+            Reply.Why := CuBit.Failures.Failed
+              (CuBit.Failures.Outside_Scope,
+               "workspace file access is unchecked on the Desktop Agent Consent Card",
+               "re-approve with Build & test enabled");
+         end if;
       elsif CCL_Image_Bindings.Handles (Binding) then
          CCL_Image_Bindings.Invoke (Binding, Argument, Reply);
       elsif Display_Ready and then Remote_Display_Bindings.Handles (Binding) then
-         Remote_Display_Bindings.Invoke (Binding, Argument, Reply);
+         if Session_Allow_Capture then
+            Remote_Display_Bindings.Invoke (Binding, Argument, Reply);
+         else
+            Reply.Why := CuBit.Failures.Failed
+              (CuBit.Failures.Outside_Scope,
+               "screen capture is unchecked on the Desktop Agent Consent Card",
+               "re-approve with Capture screenshots enabled");
+         end if;
       elsif Binding = CLOCK_BINDING
         and then Argument.Kind = CCL.Host_Values.Integer_Value and then Argument.Integer = 0
       then

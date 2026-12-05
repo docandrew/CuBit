@@ -141,7 +141,7 @@ is
       Words : CuBit.Messages.MessageWords) return CuBit.Messages.Message is
      ((tag => (label => Label, length => Length, protocol => 0, ipc => <>,
                reserved => 0),
-       authorityTag => 0, words => Words));
+       authorityTag => 0, words => Words, senderDomain => <>));
 
    function Status_Reply (Success : Boolean; Moved : Unsigned_64)
      return CuBit.Messages.Message is

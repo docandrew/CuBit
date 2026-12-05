@@ -212,7 +212,7 @@ procedure Main is
       Ignore := reply
         (Client_Now,
          (tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0, words => [W0, W1, 0, 0]));
+          authorityTag => 0, words => [W0, W1, 0, 0], senderDomain => <>));
    end Send_Current;
 
    procedure Refuse (Why : P.Refusal) is
@@ -229,7 +229,7 @@ procedure Main is
       Ignore := replyCap
         (Saved,
          (tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0, words => [W0, 0, 0, 0]));
+          authorityTag => 0, words => [W0, 0, 0, 0], senderDomain => <>));
       Saved := CuBit.Handles.No_Reply;
    end Send_Saved;
 
@@ -276,7 +276,7 @@ procedure Main is
    function Message_Of (Label : Unsigned_32; Length : Unsigned_8;
                         W0, W1, W2, W3 : Unsigned_64 := 0) return Message is
      ((tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
-       authorityTag => 0, words => [W0, W1, W2, W3]));
+       authorityTag => 0, words => [W0, W1, W2, W3], senderDomain => <>));
 
    procedure Shut_Channel (Slot : Slot_Index) is
       E : Exchange renames Exchanges (Slot);

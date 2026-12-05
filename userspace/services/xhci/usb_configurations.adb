@@ -1,13 +1,13 @@
 package body USB_Configurations with SPARK_Mode => On is
    type Interface_Kind is
-     (Other_Interface, Boot_Mouse, Boot_Keyboard, USB2_Hub, Bulk_Storage);
+     (Other_Interface, Boot_Mouse, Boot_Keyboard, USB2_Hub, Bulk_Storage, Smart_Card_CCID);
    type Candidate is record
       Kind : Interface_Kind := Other_Interface;
       Number : Unsigned_8 := 0;
       Protocol : Unsigned_8 := 0;
       Expected_Endpoints : Unsigned_8 := 0;
       Seen_Endpoints : Natural range 0 .. Maximum_Descriptor_Bytes := 0;
-      Input, Output : Endpoint;
+      Input, Output, Notify : Endpoint;
       Invalid : Boolean := False;
    end record;
 
@@ -39,6 +39,13 @@ package body USB_Configurations with SPARK_Mode => On is
                Item.Input.Address /= 0 and then Item.Output.Address /= 0
             then
                Value.Storage := (True, Item.Number, Item.Input, Item.Output);
+            end if;
+         when Smart_Card_CCID =>
+            if not Value.CCID.Present and then
+               Item.Expected_Endpoints in 2 .. 3 and then
+               Item.Input.Address /= 0 and then Item.Output.Address /= 0
+            then
+               Value.CCID := (True, Item.Number, Item.Input, Item.Output, Item.Notify);
             end if;
          when Other_Interface => null;
       end case;
@@ -121,6 +128,11 @@ package body USB_Configurations with SPARK_Mode => On is
                         Frame (Position + 7) = 16#50#
                      then
                         Item.Kind := Bulk_Storage;
+                     elsif Frame (Position + 5) = 16#0B# and then
+                        Frame (Position + 6) = 0 and then
+                        Frame (Position + 7) = 0
+                     then
+                        Item.Kind := Smart_Card_CCID;
                      end if;
                   end if;
                when 5 =>
@@ -185,6 +197,30 @@ package body USB_Configurations with SPARK_Mode => On is
                                  else
                                     Item.Output := EP;
                                  end if;
+                              end if;
+                           when Smart_Card_CCID =>
+                              if (Attributes and 3) = 2 then
+                                 if (Address and 128) /= 0 then
+                                    if Item.Input.Address /= 0 then
+                                       Item.Invalid := True;
+                                    else
+                                       Item.Input := EP;
+                                    end if;
+                                 else
+                                    if Item.Output.Address /= 0 then
+                                       Item.Invalid := True;
+                                    else
+                                       Item.Output := EP;
+                                    end if;
+                                 end if;
+                              elsif (Attributes and 3) = 3 and then (Address and 128) /= 0 then
+                                 if Item.Notify.Address /= 0 then
+                                    Item.Invalid := True;
+                                 else
+                                    Item.Notify := EP;
+                                 end if;
+                              else
+                                 Item.Invalid := True;
                               end if;
                            when Other_Interface => null;
                         end case;

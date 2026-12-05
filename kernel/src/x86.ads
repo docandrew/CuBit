@@ -753,6 +753,10 @@ is
     -- MSR_GS_BASE directly from the IST stack).
     procedure clearUserGSBase with Inline;
 
+    -- CTX-001: Execute VERW on a valid kernel data selector to scrub MDS/TAA
+    -- microarchitectural buffers (LFB/SB/LP) when CPUID.07h:EDX.MD_CLEAR = 1.
+    procedure verwScrub with Inline;
+
     ---------------------------------------------------------------------------
     -- PAT (Page Atribute Table)
     ---------------------------------------------------------------------------

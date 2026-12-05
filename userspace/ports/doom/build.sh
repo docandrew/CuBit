@@ -57,6 +57,7 @@ for unit in audio messages waits monotonic readiness channel_bells process_ids d
     handles-kernel handles-ipc handles-memory_objects handles-notifications handles-control handles-devices; do
     compile_ada "$runtime/cubit-$unit.adb"
 done
+compile_ada "$root/shared/capabilities/domain_identities.adb"
 compile_ada "$root/userspace/ports/libc-bridge/cubit-startup_state.adb"
 
 "$root/userspace/ccl/build/manifest/ccl-manifest" \

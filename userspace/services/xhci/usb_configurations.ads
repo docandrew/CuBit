@@ -26,11 +26,20 @@ package USB_Configurations with SPARK_Mode => On is
       Number : Unsigned_8 := 0;
       Input, Output : Endpoint;
    end record;
+   --  USB CCID rev 1.1 smart-card interface (bInterfaceClass = 0x0B,
+   --  subclass 0, protocol 0): Bulk IN + Bulk OUT + optional Interrupt IN.
+   type CCID_Interface is record
+      Present : Boolean := False;
+      Number : Unsigned_8 := 0;
+      Input, Output : Endpoint;
+      Notify : Endpoint;
+   end record;
    type Configuration is record
       Value : Unsigned_8 := 0;
       Mouse, Keyboard : Interrupt_Interface;
       Hub : Hub_Interface;
       Storage : Storage_Interface;
+      CCID : CCID_Interface;
    end record;
    type Decode_Result is (Decoded, Malformed);
    procedure Decode

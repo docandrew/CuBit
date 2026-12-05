@@ -72,7 +72,7 @@ package body RTW89_Wifi_Link is
    procedure Attach (Address : NL.Hardware_Address; Status : out Attach_Status) is
       Call : Message :=
         (tag => (label => D.Label (D.Attach), length => 1, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [NL.Address_Word (Address), 0, 0, 0]);
+         authorityTag => 0, words => [NL.Address_Word (Address), 0, 0, 0], senderDomain => <>);
       Answer : MessageTag;
       Own_Waker : N.Waker := N.No_Waker;
       Waker_Out : N.ABI.Outcome;
@@ -249,7 +249,7 @@ package body RTW89_Wifi_Link is
    function Next_Command return Pending_Command is
       M : Message :=
         (tag => (label => D.Label (D.Command_Wait), length => 1, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [Handle, 0, 0, 0]);
+         authorityTag => 0, words => [Handle, 0, 0, 0], senderDomain => <>);
       Answer : MessageTag;
    begin
       if not Is_Attached then
@@ -266,7 +266,7 @@ package body RTW89_Wifi_Link is
       M : Message :=
         (tag => (label => D.Label (D.Command_Done), length => 3, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
-         words => [Handle, Unsigned_64 (Label), Unsigned_64 (D.Outcome'Enum_Rep (Result)), 0]);
+         words => [Handle, Unsigned_64 (Label), Unsigned_64 (D.Outcome'Enum_Rep (Result)), 0], senderDomain => <>);
       Ignore : MessageTag;
    begin
       if not Is_Attached then

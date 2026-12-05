@@ -6,6 +6,7 @@
 --  Per-process file access policies of the filesystem service, and their administration.
 ------------------------------------------------------------------------------
 with CuBit.File_Access;
+with Domain_Identities;
 
 private package Fs_Server.Access_Control is
 
@@ -41,6 +42,21 @@ private package Fs_Server.Access_Control is
    --  service's acquisition keeps the arena's frames), then its queue and
    --  its access profile go.
    procedure handleReleaseOwner (sender : Process_ID; msg : Message);
+
+   --  Trust Domain two-tier ceilings (CTX-001, broker_ceiling):
+   --  Record kernel-stamped senderDomain on a client's active ACL profile.
+   procedure noteSenderDomain
+     (sender : Process_ID;
+      domain : Domain_Identities.Domain_Identity);
+
+   --  True when owner belongs to a non-System Trust Domain that is currently
+   --  Frozen (or has no installed domain ceiling). Used to block I/O on
+   --  already-open handles and scope enumeration while frozen.
+   function ownerDomainFrozen (owner : Process_ID) return Boolean;
+   procedure handleSetDomainCeiling (sender : Process_ID; msg : Message);
+   procedure handleFreezeDomain (sender : Process_ID; msg : Message);
+   procedure handleUnfreezeDomain (sender : Process_ID; msg : Message);
+   procedure handleRevokeDomain (sender : Process_ID; msg : Message);
 
    --  Queue_List_Scopes (docs/filesystem-protocol-v2.md step 6): the
    --  caller's own access profile, as CuBit.File_Access wire entries. A

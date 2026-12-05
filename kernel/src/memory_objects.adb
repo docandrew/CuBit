@@ -153,6 +153,19 @@ package body Memory_Objects with SPARK_Mode is
         Begin_Ending (O);
     end End_Object;
 
+    procedure End_For_Domain_Teardown
+      (O            : in out Object;
+       Began_Ending : out Boolean)
+    is
+    begin
+        if O.State = Live then
+            Begin_Ending (O);
+            Began_Ending := True;
+        else
+            Began_Ending := False;
+        end if;
+    end End_For_Domain_Teardown;
+
     procedure Finish_Ending (O : in out Object) is
     begin
         if O.State = Ending and then O.Retiring_Marked = 0 then
@@ -241,6 +254,17 @@ package body Memory_Objects with SPARK_Mode is
             O.Retiring_Marked := O.Retiring_Marked + 1;
         end if;
     end Mark;
+
+    procedure Lemma_Domain_Teardown_Overrides_Adoption
+      (O            : in out Object;
+       M            : in out Mapping;
+       Began_Ending : out Boolean;
+       Marked_Now   : out Boolean)
+    is
+    begin
+        End_For_Domain_Teardown (O, Began_Ending);
+        Mark (O, M, Own => False, Marked_Now => Marked_Now);
+    end Lemma_Domain_Teardown_Overrides_Adoption;
 
     procedure Restamp_Own (O : Object; M : in out Mapping) is
     begin

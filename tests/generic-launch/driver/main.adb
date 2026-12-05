@@ -168,7 +168,7 @@ procedure Main is
    begin
       Ignore := capSend (Startup.Ready,
         (tag => (label => Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0]), CuBit.Messages.Wait_Forever);
+         authorityTag => 0, words => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end Report;
 
    procedure Decline is
@@ -318,7 +318,7 @@ begin
                               ipc => <>, reserved => 0),
                       authorityTag => 0,
                       words => [Fixture_Probe.Location_Word => Config.Location,
-                                Fixture_Probe.Badge_Word => Request.authorityTag, others => 0]));
+                                Fixture_Probe.Badge_Word => Request.authorityTag, others => 0], senderDomain => <>));
             Line ("generic-check: probed at " & LC.Location_Image (Config.Location) &
                   " badge=" & Hex (Request.authorityTag), CuBit.Log_Records.Information);
          elsif Found then

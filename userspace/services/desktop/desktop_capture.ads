@@ -42,12 +42,28 @@ package Desktop_Capture with SPARK_Mode => Off is
    subtype Output_Number is Natural range 0 .. Maximum_Outputs - 1;
    type Frame_Array is array (Output_Number) of Frame;
 
+   --  Screen-space rectangles of visible Shielded Trust Domain windows
+   --  redacted from remote screen captures (CTX-001, Slice 4).
+   type Mask_Rect is record
+      X, Y, W, H : Natural := 0;
+   end record;
+   Maximum_Masks : constant := 32;
+   subtype Mask_Count is Natural range 0 .. Maximum_Masks;
+   subtype Mask_Index is Mask_Count range 1 .. Maximum_Masks;
+   type Mask_Array is array (Mask_Index) of Mask_Rect;
+   type Mask_List is record
+      Count : Mask_Count := 0;
+      Items : Mask_Array := [others => (others => 0)];
+   end record;
+   No_Masks : constant Mask_List := (Count => 0, Items => [others => (others => 0)]);
+
    --  Answer one request. Changed: what the status panel or the Deskbar
    --  shows changed (a session announced, a capture's mark).
    procedure Handle
      (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
       Frames : Frame_Array; Now : Unsigned_64;
-      Reply : out CuBit.Messages.Message; Changed : out Boolean);
+      Reply : out CuBit.Messages.Message; Changed : out Boolean;
+      Masks : Mask_List := No_Masks);
 
    ---------------------------------------------------------------------------
    --  What the status panel and the Deskbar show

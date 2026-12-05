@@ -76,7 +76,8 @@ package body CCL_Place_Files is
    function Path_Request (Label : Unsigned_32; Length : Natural) return Message is
      (tag => (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0),
       authorityTag => 0,
-      words => [0 => 0, 1 => Unsigned_64 (Length), 2 => 0, 3 => 0]);
+      words => [0 => 0, 1 => Unsigned_64 (Length), 2 => 0, 3 => 0],
+      senderDomain => <>);
 
    function Usable (Path : String) return Boolean is
      (Path'Length in 1 .. MAXIMUM_PATH_BYTES and then Initialize);

@@ -61,7 +61,7 @@ package body Handle_Transfer_Tests is
 
    function Request (Label : Unsigned_32; Word : Unsigned_64 := 0) return Message is
      ((tag => (label => Label, length => 1, protocol => 0, ipc => <>, reserved => 0),
-       authorityTag => 0, words => [Word, 0, 0, 0]));
+       authorityTag => 0, words => [Word, 0, 0, 0], senderDomain => <>));
 
    function Current (Item : Endpoint) return Boolean is (IPC.Describe (Item).Current);
 

@@ -1,0 +1,6 @@
+# Trust Domain membrane probe (CTX-001, headless --test domain-membrane).
+# Runs in procmgr's place from a test initrd only; uses devmgr's procmgr
+# handles (Process_Root, Domain_Authority, Filesystem, Test_Console_Object).
+(Executable_Manifest
+  identity => "com.cubit.test.domain-membrane-probe"
+  version => "1.0.0")

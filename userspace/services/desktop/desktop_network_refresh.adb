@@ -39,7 +39,7 @@ package body Desktop_Network_Refresh is
    function Request (Label : Unsigned_32; Length : Natural; W0, W1, W2, W3 : Unsigned_64 := 0)
      return Message is
      ((tag => (label => Label, length => Unsigned_8 (Length), protocol => 0, ipc => <>, reserved => 0),
-       authorityTag => 0, words => [W0, W1, W2, W3]));
+       authorityTag => 0, words => [W0, W1, W2, W3], senderDomain => <>));
 
    ---------------------------------------------------------------------------
    --  Watches (IPC rev 2 leaf notifications + non-blocking Watch Call_With)

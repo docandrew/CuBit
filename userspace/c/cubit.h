@@ -110,18 +110,21 @@ typedef struct {
     cubit_async_message_tag_t tag;
     uint64_t authority_tag;
     uint64_t words[4];
+    uint64_t sender_domain;
 } cubit_async_message_t;
 
 typedef char cubit_async_tag_size_must_be_8[
     sizeof(cubit_async_message_tag_t) == 8 ? 1 : -1];
-typedef char cubit_async_message_size_must_be_48[
-    sizeof(cubit_async_message_t) == 48 ? 1 : -1];
+typedef char cubit_async_message_size_must_be_56[
+    sizeof(cubit_async_message_t) == 56 ? 1 : -1];
 typedef char cubit_reserved_header_offset_must_be_6[
     __builtin_offsetof(cubit_async_message_tag_t, reserved) == 6 ? 1 : -1];
 typedef char cubit_authority_tag_offset_must_be_8[
     __builtin_offsetof(cubit_async_message_t, authority_tag) == 8 ? 1 : -1];
 typedef char cubit_message_words_offset_must_be_16[
     __builtin_offsetof(cubit_async_message_t, words) == 16 ? 1 : -1];
+typedef char cubit_sender_domain_offset_must_be_48[
+    __builtin_offsetof(cubit_async_message_t, sender_domain) == 48 ? 1 : -1];
 
 
 /* Service roles of the kernel's service registry (read from its
@@ -239,9 +242,9 @@ static inline long cubit_syscall7(long num, long a0, long a1, long a2,
     register long r12 __asm__("r12") = a6;
     __asm__ volatile (
         "syscall"
-        : "=a"(ret)
+        : "=a"(ret), "+r"(r12)
         : "a"(num), "D"(a0), "S"(a1), "d"(a2),
-          "r"(r10), "r"(r8), "r"(r9), "r"(r12)
+          "r"(r10), "r"(r8), "r"(r9)
         : "rcx", "r11", "memory"
     );
     return ret;

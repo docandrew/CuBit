@@ -103,6 +103,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import stat as stat_module
 import struct
 import sys
@@ -245,9 +246,10 @@ LIST_RESULT = re.compile(r"\A(List<[^>]*>): (?:\[(.*)\]|\(list-of [^)]*\))\Z", r
 MORE_ELEMENTS = re.compile(r"(?:, )?\.\.\. (\d+) more\Z")
 INTEGER_RESULT = re.compile(r"\AInteger: (\d+)\Z")
 
-# Seconds: connect, and the whole exchange of one request.
+# Seconds: connect, and the whole exchange of one request (exceeds the 60s
+# Compositor Agent Consent Card wait window).
 CONNECT_TIMEOUT_S = 10
-EXCHANGE_TIMEOUT_S = 60
+EXCHANGE_TIMEOUT_S = 75
 BUILD_POLL_INTERVAL_S = 0.5
 
 SYMBOLS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -325,21 +327,45 @@ def request_bytes(operation, place, token, body=b""):
             + struct.pack(">I", len(body)) + token + body)
 
 
-def exchange(address, port, token, operation, place="none", body=b"", timeout=EXCHANGE_TIMEOUT_S):
+def make_tls_context(tls):
+    """Build a strict TLS 1.3 mutual-TLS SSLContext from a tls config dict."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.check_hostname = True
+    ctx.load_verify_locations(cafile=tls["ca"])
+    ctx.load_cert_chain(certfile=tls["cert"], keyfile=tls["key"])
+    return ctx
+
+
+def exchange(address, port, token, operation, place="none", body=b"", timeout=EXCHANGE_TIMEOUT_S, tls=None):
     """One request on its own connection; the response body, or RemoteError."""
     frame = request_bytes(operation, place, token, body)
-    with socket.create_connection((address, port), timeout=CONNECT_TIMEOUT_S) as s:
-        s.settimeout(timeout)
-        s.sendall(frame)
-        header = _read_exact(s, RESPONSE_HEADER_BYTES)
-        if header[:4] != MAGIC or header[4] != PROTOCOL_VERSION:
-            raise RemoteError(1, "not a ccl-remote response")
-        length = struct.unpack(">I", header[8:12])[0]
-        if length > MAXIMUM_RESPONSE_BODY:
-            raise RemoteError(1, "response too long")
-        payload = _read_exact(s, length)
+    with socket.create_connection((address, port), timeout=CONNECT_TIMEOUT_S) as raw_sock:
+        raw_sock.settimeout(timeout)
+        if tls:
+            ctx = make_tls_context(tls)
+            sni = tls.get("server_name") or address
+            s = ctx.wrap_socket(raw_sock, server_hostname=sni)
+        else:
+            s = raw_sock
+        try:
+            s.sendall(frame)
+            header = _read_exact(s, RESPONSE_HEADER_BYTES)
+            if header[:4] != MAGIC or header[4] != PROTOCOL_VERSION:
+                raise RemoteError(1, "not a ccl-remote response")
+            length = struct.unpack(">I", header[8:12])[0]
+            if length > MAXIMUM_RESPONSE_BODY:
+                raise RemoteError(1, "response too long")
+            payload = _read_exact(s, length)
+        finally:
+            if tls:
+                s.close()
     if header[5] != 0:
-        raise RemoteError(header[5], payload.decode("ascii", "replace") if operation == "evaluate" else "")
+        detail = payload.decode("ascii", "replace") if operation == "evaluate" else ""
+        if tls and header[5] == 2 and not detail:
+            detail = "consent denied/timed out on Desktop or Agent Zone is paused/wiped"
+        raise RemoteError(header[5], detail)
     return payload
 
 
@@ -383,21 +409,50 @@ def save_hosts(store):
 
 
 class Host:
-    def __init__(self, name, address, port, token):
-        self.name, self.address, self.port, self.token = name, address, port, token
+    def __init__(self, name, address, port, token, tls=None):
+        self.name, self.address, self.port, self.token, self.tls = name, address, port, token, tls
 
     def call(self, operation, place="none", body=b"", timeout=EXCHANGE_TIMEOUT_S):
-        return exchange(self.address, self.port, self.token, operation, place, body, timeout)
+        return exchange(self.address, self.port, self.token, operation, place, body, timeout, tls=self.tls)
+
+
+def tls_from_args(args, base=None):
+    """Build or override a TLS 1.3 mTLS config dict from CLI flags."""
+    tls = dict(base) if base else {}
+    if getattr(args, "tls_ca", None):
+        tls["ca"] = os.path.abspath(args.tls_ca)
+    if getattr(args, "tls_cert", None):
+        tls["cert"] = os.path.abspath(args.tls_cert)
+    if getattr(args, "tls_key", None):
+        tls["key"] = os.path.abspath(args.tls_key)
+    if getattr(args, "tls_server_name", None):
+        tls["server_name"] = args.tls_server_name
+    if not tls:
+        return None
+    missing = [k for k in ("ca", "cert", "key") if not tls.get(k)]
+    if missing:
+        raise SystemExit("cubit-remote: mTLS requires --tls-ca, --tls-cert, and --tls-key (missing: %s)"
+                         % ", ".join(missing))
+    return tls
 
 
 def selected_host(args):
+    direct = getattr(args, "direct_target", None)
+    if direct:
+        address, _, port_text = direct.partition(":")
+        port = int(port_text) if port_text else DEFAULT_PORT
+        tls = tls_from_args(args)
+        if not tls:
+            raise SystemExit("cubit-remote: --target requires --tls-ca, --tls-cert, and --tls-key")
+        return Host(direct, address, port, bytes(TOKEN_BYTES), tls=tls)
     store = load_hosts()
     name = args.host or store.get("default")
     if not name or name not in store["hosts"]:
         raise SystemExit("cubit-remote: no paired host%s; run cubit-remote pair HOST"
                          % (" named " + name if name else ""))
     entry = store["hosts"][name]
-    return Host(name, entry["address"], entry["port"], bytes.fromhex(entry["token"]))
+    tls = tls_from_args(args, entry.get("tls"))
+    return Host(name, entry["address"], entry["port"], bytes.fromhex(entry["token"]), tls=tls)
 
 
 def grant_names(bits):
@@ -832,28 +887,39 @@ def command_pair(args):
     target = args.target
     address, _, port_text = target.partition(":")
     port = int(port_text) if port_text else DEFAULT_PORT
-    if args.code_stdin:
-        code = sys.stdin.readline().strip()
+    tls = tls_from_args(args)
+    if tls:
+        # TLS 1.3 mTLS authenticates the agent via its X.509 client certificate
+        # and the unspoofable Desktop Consent Card; no shared pairing code needed.
+        token = bytes(TOKEN_BYTES)
     else:
-        code = getpass.getpass("Pairing code shown on the device: ")
-    try:
-        token = decode_token_text(code)
-    except ValueError as e:
-        raise SystemExit("cubit-remote: %s" % e)
-    host = Host(args.name or address, address, port, token)
+        if args.code_stdin:
+            code = sys.stdin.readline().strip()
+        else:
+            code = getpass.getpass("Pairing code shown on the device: ")
+        try:
+            token = decode_token_text(code)
+        except ValueError as e:
+            raise SystemExit("cubit-remote: %s" % e)
+    host = Host(args.name or address, address, port, token, tls=tls)
     bits, _, server = hello(host)
     store = load_hosts()
-    store["hosts"][host.name] = {"address": address, "port": port, "token": token.hex()}
+    entry = {"address": address, "port": port, "token": token.hex()}
+    if tls:
+        entry["tls"] = tls
+    store["hosts"][host.name] = entry
     store["default"] = host.name
     save_hosts(store)
-    print("paired with %s (%s:%d, %s); the host may: %s" % (host.name, address, port, server, grant_names(bits)))
+    mode = " via TLS 1.3 mTLS" if tls else ""
+    print("paired with %s (%s:%d, %s%s); the host may: %s" % (host.name, address, port, server, mode, grant_names(bits)))
 
 
 def command_hosts(args):
     store = load_hosts()
     for name, entry in sorted(store["hosts"].items()):
         mark = "*" if name == store.get("default") else " "
-        print("%s %s %s:%d" % (mark, name, entry["address"], entry["port"]))
+        mode = " [mTLS]" if entry.get("tls") else ""
+        print("%s %s %s:%d%s" % (mark, name, entry["address"], entry["port"], mode))
 
 
 def command_unpair(args):
@@ -1326,6 +1392,12 @@ def command_system(args):
 def parser():
     p = argparse.ArgumentParser(prog="cubit-remote", description=__doc__.split("\n")[0])
     p.add_argument("--host", help="a paired host's name (default: the last paired)")
+    p.add_argument("--target", dest="direct_target",
+                   help="connect directly to HOST[:PORT] using TLS 1.3 mTLS (requires --tls-*)")
+    p.add_argument("--tls-ca", help="PEM trust anchor (CA) verifying the CuBit device certificate (enables TLS 1.3 mTLS)")
+    p.add_argument("--tls-cert", help="PEM X.509 client certificate identifying this remote agent")
+    p.add_argument("--tls-key", help="PEM private key matching --tls-cert")
+    p.add_argument("--tls-server-name", help="optional TLS SNI / hostname to verify against the device certificate")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("pair", help="pair with a device: type the code it shows")

@@ -27,7 +27,7 @@ procedure Main is
    begin
       Request := (tag => (label => Op, length => 4,
                           protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                  words => [LBA, 1, Count, 7]);
+                  words => [LBA, 1, Count, 7], senderDomain => <>);
    end Transfer;
 
    procedure Reject (Owner : Process_ID := 42) is

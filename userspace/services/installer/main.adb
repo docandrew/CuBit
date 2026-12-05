@@ -55,7 +55,7 @@ procedure Main is
    begin
       Ignore := reply (To, (tag => (label => Label, length => Length, protocol => 0, ipc => <>,
                                     reserved => 0),
-                            authorityTag => 0, words => Words));
+                            authorityTag => 0, words => Words, senderDomain => <>));
    end Answer;
 
    --  The client's lent CAP_MEMORY page, mapped for the request.

@@ -92,7 +92,7 @@ package body RTW89_Launch is
          (tag => (label => Label, length => 0, protocol => 0, ipc => <>,
                   reserved => 0),
           authorityTag => 0,
-          words => [others => 0]),
+          words => [others => 0], senderDomain => <>),
          Deadline_After (Report_Deadline_Ms));
    end Report;
 

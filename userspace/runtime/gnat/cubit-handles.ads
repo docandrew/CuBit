@@ -53,6 +53,7 @@ package CuBit.Handles with Pure, SPARK_Mode is
    type Process_Listing is private;    --  list the kernel's processes (procmgr)
    type Test_Console is private;       --  a line on the serial console (test logstore)
    type VM_Create is private;          --  create virtual machines (VMM-001)
+   type Domain is private;             --  Trust Domain control (CTX-001)
 
    --  The null handle of each kind: the kernel never resolves it
    --  (generation 0 is never issued).
@@ -70,6 +71,7 @@ package CuBit.Handles with Pure, SPARK_Mode is
    No_Process_Listing   : constant Process_Listing;
    No_Test_Console      : constant Test_Console;
    No_VM_Create         : constant VM_Create;
+   No_Domain_Handle     : constant Domain;
 
    --  Whether a handle could name an entry (it is not a null handle).
    --  A valid handle may still be stale; the kernel decides.
@@ -87,6 +89,7 @@ package CuBit.Handles with Pure, SPARK_Mode is
    function Valid (Item : Process_Listing) return Boolean;
    function Valid (Item : Test_Console) return Boolean;
    function Valid (Item : VM_Create) return Boolean;
+   function Valid (Item : Domain) return Boolean;
 
    ---------------------------------------------------------------------------
    --  Rights a derived copy keeps (a subset of its source's).
@@ -133,6 +136,7 @@ package CuBit.Handles with Pure, SPARK_Mode is
    function Copy (Item : Process_Listing; Kept : Rights) return Derivation;
    function Copy (Item : Test_Console; Kept : Rights) return Derivation;
    function Copy (Item : VM_Create; Kept : Rights) return Derivation;
+   function Copy (Item : Domain; Kept : Rights) return Derivation;
 
    --  A copy of an untagged endpoint carrying Tag (nonzero): the server
    --  sees Tag as the authority of every message sent through it.
@@ -191,6 +195,7 @@ private
    type Process_Listing is new Word_Holder;
    type Test_Console is new Word_Holder;
    type VM_Create is new Word_Holder;
+   type Domain is new Word_Holder;
    type Foreign_Handle is new Word_Holder;
 
    No_Endpoint      : constant Endpoint := (Word => ABI.No_Handle);
@@ -207,6 +212,7 @@ private
    No_Process_Listing   : constant Process_Listing := (Word => ABI.No_Handle);
    No_Test_Console      : constant Test_Console := (Word => ABI.No_Handle);
    No_VM_Create         : constant VM_Create := (Word => ABI.No_Handle);
+   No_Domain_Handle     : constant Domain := (Word => ABI.No_Handle);
 
    function Valid (Item : Endpoint) return Boolean is (ABI.Is_Handle_Word (Item.Word));
    function Valid (Item : Reply) return Boolean is (ABI.Is_Handle_Word (Item.Word));
@@ -222,6 +228,7 @@ private
    function Valid (Item : Process_Listing) return Boolean is (ABI.Is_Handle_Word (Item.Word));
    function Valid (Item : Test_Console) return Boolean is (ABI.Is_Handle_Word (Item.Word));
    function Valid (Item : VM_Create) return Boolean is (ABI.Is_Handle_Word (Item.Word));
+   function Valid (Item : Domain) return Boolean is (ABI.Is_Handle_Word (Item.Word));
 
    type Derivation is record
       Words  : ABI.Derivation := [others => 0];
@@ -264,6 +271,8 @@ private
      (Make (ABI.Test_Console, Item.Word, Kept, 0, 0, 0, 0));
    function Copy (Item : VM_Create; Kept : Rights) return Derivation is
      (Make (ABI.VM_Create, Item.Word, Kept, 0, 0, 0, 0));
+   function Copy (Item : Domain; Kept : Rights) return Derivation is
+     (Make (ABI.Domain, Item.Word, Kept, 0, 0, 0, 0));
 
    function Badged (Item : Endpoint; Kept : Rights; Tag : Unsigned_64)
      return Derivation is

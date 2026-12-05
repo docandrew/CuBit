@@ -20,6 +20,7 @@ with TextIO;
 with TLB_Shootdown;
 with Util;
 with Virtmem;
+with Process.Domains;
 
 package body Process.Memory_Objects is
 
@@ -121,6 +122,9 @@ package body Process.Memory_Objects is
         Leaves        : Natural range 0 .. MO.Index_Entries := 0;
         Charge        : Unsigned_64 := 0;
         Unbound       : Unsigned_64 := 0;
+        -- Trust Domain ownership (CTX-001).
+        Owner_Domain  : Trust_Domains.Domain_Slot := Trust_Domains.System_Domain_Slot;
+        Owner_Epoch   : Trust_Domains.Domain_Epoch := 1;
     end record;
 
     -- One mapping record (S3a path 2 & 3; W11/W12).
@@ -1438,6 +1442,8 @@ package body Process.Memory_Objects is
                         E.Leaves := 0;
                         E.Charge := 0;
                         E.Unbound := 0;
+                        E.Owner_Domain := Domains.Slot_Of (caller);
+                        E.Owner_Epoch := Domains.Current_Epoch (E.Owner_Domain);
                         linkLocked (Object_Id (raw), E, List_Owner_PID (caller), Running);
                     end if;
                     Spinlocks.exitCriticalSection (ownersLock);
@@ -2927,5 +2933,98 @@ package body Process.Memory_Objects is
         Spinlocks.exitCriticalSection (ownersLock);
         end;
     end Release_Held;
+
+    procedure Membrane_Info
+      (cap              : Capabilities.Capability;
+       live             : out Boolean;
+       owner_domain     : out Trust_Domains.Domain_Slot;
+       owner_epoch      : out Trust_Domains.Domain_Epoch;
+       sealed_export_ro : out Boolean)
+    is
+        id : constant Object_Id :=
+          (if cap.object.ref <= Unsigned_64 (Object_Id'Last)
+           then Object_Id (cap.object.ref) else No_Object);
+    begin
+        live := False;
+        owner_domain := Trust_Domains.System_Domain_Slot;
+        owner_epoch := 1;
+        sealed_export_ro := False;
+        if cap.capType /= Caps.CAP_MEMORY or else id = No_Object then
+            return;
+        end if;
+        declare
+            R : constant Table.Element_Ref := recordOf (id);
+        begin
+            if Table.Is_Absent (R) then
+                return;
+            end if;
+            Spinlocks.enterCriticalSection (R.E.Lock);
+            if R.E.Phase = Active and then MO.Current (R.E.Obj, cap.gen) then
+                live := True;
+                owner_domain := R.E.Owner_Domain;
+                owner_epoch := R.E.Owner_Epoch;
+                sealed_export_ro := R.E.Obj.Sealed;
+            end if;
+            Spinlocks.exitCriticalSection (R.E.Lock);
+        end;
+    end Membrane_Info;
+
+    procedure End_Domain_Objects
+      (caller   : ProcessID;
+       affected : Trust_Domains.Subtree_Mask)
+    is
+        owner          : constant List_Owner_PID := List_Owner_PID (caller);
+        ignoreDeferred : Boolean := False;
+        ignoreFreed    : Natural := 0;
+    begin
+        for id in Object_Id range 1 .. Max_Objects loop
+            declare
+                R : constant Table.Element_Ref := recordOf (id);
+            begin
+                if not Table.Is_Absent (R) then
+                    declare
+                        E       : Kernel_Object renames R.E.all;
+                        began   : Boolean := False;
+                        ended   : Boolean := False;
+                        release : Boolean := False;
+                    begin
+                        Spinlocks.enterCriticalSection (E.Lock);
+                        if E.Phase = Active and then affected (E.Owner_Domain) then
+                            MO.End_For_Domain_Teardown (E.Obj, began);
+                            if began then
+                                advanced (id);
+                                markAttachedLocked (E, No_Mapping);
+                                if E.Obj.Retiring_Marked = 0 then
+                                    MO.Finish_Ending (E.Obj);
+                                    MO.Release_Ended (E.Obj, ended);
+                                    release := ended;
+                                end if;
+                                if release then
+                                    Spinlocks.enterCriticalSection (ownersLock);
+                                    if E.List /= No_List then
+                                        unlinkLocked (E);
+                                    end if;
+                                    E.Phase := Freeing;
+                                    linkLocked (id, E, owner, Running);
+                                    Spinlocks.exitCriticalSection (ownersLock);
+                                end if;
+                            end if;
+                        end if;
+                        Spinlocks.exitCriticalSection (E.Lock);
+
+                        if began and then not release then
+                            retireMarkedOnObject
+                              (id,
+                               target   => (For_Reaper => False, Pending_Owner => owner),
+                               deferred => ignoreDeferred);
+                            drainCounting (owner, ignoreFreed);
+                        elsif release then
+                            finish (id, ignoreFreed);
+                        end if;
+                    end;
+                end if;
+            end;
+        end loop;
+    end End_Domain_Objects;
 
 end Process.Memory_Objects;

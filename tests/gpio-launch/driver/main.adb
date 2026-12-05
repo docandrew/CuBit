@@ -126,7 +126,7 @@ procedure Main is
    begin
       Ignore := capSend (Startup.Ready,
         (tag => (label => Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0]), CuBit.Messages.Wait_Forever);
+         authorityTag => 0, words => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end Report;
    --  The test's touchpad offer's GpioInt (gpio-bootstrap-check): pin 76,
    --  level, active low.

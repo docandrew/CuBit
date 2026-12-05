@@ -64,7 +64,9 @@ package body Devmgr_Launches is
          when H.ABI.Named_Twice         => "named twice",
          when H.ABI.Bound_To_Holder     => "bound to its holder",
          when H.ABI.Write_With_Execute  => "write with execute",
-         when H.ABI.Adoption_Not_Accepted => "adoption not accepted");
+         when H.ABI.Adoption_Not_Accepted => "adoption not accepted",
+         when H.ABI.Domain_Frozen       => "domain frozen",
+         when H.ABI.Cross_Domain_Refused => "cross-domain refused");
    function Text (Outcome : SB.Mint_Outcome) return String is
      (case Outcome is
          when SB.Granted           => "granted",
@@ -390,7 +392,7 @@ package body Devmgr_Launches is
 
    function Answer (Label : Unsigned_32) return CuBit.Messages.Message is
      ((tag => (label => Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-       authorityTag => 0, words => [others => 0]));
+       authorityTag => 0, words => [others => 0], senderDomain => <>));
 
    procedure Give_Service_Later (Item : Child; Role : Unsigned_32; Tag : Unsigned_64) is
    begin

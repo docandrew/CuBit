@@ -1,0 +1,7 @@
+# System Broker File Picker ("Powerbox", CTX-001 Slice 4).
+# Runs in System_Domain; brokers single-file picks across Trust Domains using
+# File_Picker_Policy (SPARK level-2 proved) and hands cross-domain callers
+# an immutable Read-Only CAP_MEMORY snapshot (never directory browsing).
+(Executable_Manifest
+  identity => "com.cubit.file-picker"
+  version => "1.0.0")

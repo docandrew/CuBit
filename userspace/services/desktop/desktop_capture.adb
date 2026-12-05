@@ -45,7 +45,7 @@ package body Desktop_Capture with SPARK_Mode => Off is
 
    function Answer (Result : DC.Status; W0, W1, W2 : Unsigned_64 := 0) return CuBit.Messages.Message is
      (tag => (label => DC.Status'Enum_Rep (Result), length => 3, protocol => 0, ipc => <>, reserved => 0),
-      authorityTag => 0, words => [0 => W0, 1 => W1, 2 => W2, 3 => 0]);
+      authorityTag => 0, words => [0 => W0, 1 => W1, 2 => W2, 3 => 0], senderDomain => <>);
 
    procedure Set_Allowed (On : Boolean; Now : Unsigned_64) is
       Ignore : P.Decision;
@@ -127,7 +127,8 @@ package body Desktop_Capture with SPARK_Mode => Off is
    procedure Capture
      (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
       Frames : Frame_Array; Now : Unsigned_64;
-      Reply : out CuBit.Messages.Message; Changed : out Boolean)
+      Reply : out CuBit.Messages.Message; Changed : out Boolean;
+      Masks : Mask_List)
    is
       Decision : P.Decision;
       Output : Output_Number;
@@ -201,6 +202,41 @@ package body Desktop_Capture with SPARK_Mode => Off is
                  Storage_Offset (Where.Chosen.X) * DC.Bytes_Per_Pixel,
                Row_Bytes);
          end loop;
+         --  CTX-001 capture masking: redact every visible Shielded window
+         --  rectangle in the captured copy so remote sessions never see
+         --  Shielded (e.g. Vault / Web) contents.
+         if Masks.Count > 0 then
+            declare
+               Pixels : array (0 .. Where.Chosen.Width * Where.Chosen.Height - 1) of Unsigned_32
+                 with Import, Address => Mapped;
+               Mask_Fill : constant Unsigned_32 := 16#FF1E_252B#;
+            begin
+               for M_Idx in 1 .. Masks.Count loop
+                  declare
+                     MR : Mask_Rect renames Masks.Items (M_Idx);
+                     X0 : constant Natural := Natural'Max (MR.X, Where.Chosen.X);
+                     Y0 : constant Natural := Natural'Max (MR.Y, Where.Chosen.Y);
+                     X1 : constant Natural :=
+                       Natural'Min (MR.X + MR.W, Where.Chosen.X + Where.Chosen.Width);
+                     Y1 : constant Natural :=
+                       Natural'Min (MR.Y + MR.H, Where.Chosen.Y + Where.Chosen.Height);
+                  begin
+                     if X0 < X1 and then Y0 < Y1 then
+                        for PY in Y0 .. Y1 - 1 loop
+                           declare
+                              Row_Off : constant Natural :=
+                                (PY - Where.Chosen.Y) * Where.Chosen.Width;
+                           begin
+                              for PX in X0 .. X1 - 1 loop
+                                 Pixels (Row_Off + (PX - Where.Chosen.X)) := Mask_Fill;
+                              end loop;
+                           end;
+                        end loop;
+                     end if;
+                  end;
+               end loop;
+            end;
+         end if;
       end;
       CuBit.Memory_Loans.Close_Mapped (Buf_Mem);
       Serial := Serial + 1;
@@ -217,7 +253,8 @@ package body Desktop_Capture with SPARK_Mode => Off is
    procedure Handle
      (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
       Frames : Frame_Array; Now : Unsigned_64;
-      Reply : out CuBit.Messages.Message; Changed : out Boolean)
+      Reply : out CuBit.Messages.Message; Changed : out Boolean;
+      Masks : Mask_List := No_Masks)
    is
    begin
       Changed := False;
@@ -231,7 +268,7 @@ package body Desktop_Capture with SPARK_Mode => Off is
       if Request.tag.label = DC.Announce_Label then
          Announce (From, Request, Now, Reply, Changed);
       else
-         Capture (From, Request, Frames, Now, Reply, Changed);
+         Capture (From, Request, Frames, Now, Reply, Changed, Masks);
       end if;
    end Handle;
 end Desktop_Capture;
