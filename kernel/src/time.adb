@@ -32,13 +32,16 @@ package body Time with
 is
     procedure Read_Monotonic (Microseconds : out Unsigned_64;
                              Success : out Boolean) with SPARK_Mode => Off is
-        Nanoseconds : Unsigned_64;
+        Time_Ns : Clock_Publication.Nanoseconds;
     begin
         -- One epoch with the clock publication and msTicks when user space
         -- has the page; the HPET's own epoch otherwise.
         if Clock_Page.Shared then
-            Clock_Page.Read (x86.readOrderedTSC, Nanoseconds, Success);
-            Microseconds := Clock_Publication.Microseconds (Nanoseconds);
+            Clock_Page.Read
+              (Clock_Publication.Counter_Ticks (x86.readOrderedTSC),
+               Time_Ns, Success);
+            Microseconds :=
+              Unsigned_64 (Clock_Publication.To_Microseconds (Time_Ns));
         else
             Platform_Monotonic.Read (Microseconds, Success);
         end if;
@@ -263,17 +266,20 @@ is
       with SPARK_Mode => Off -- live process queues
     is
         previousMs : constant Unsigned_64 := Time.msTicks;
-        publishedNs : Unsigned_64;
+        publishedNs : Clock_Publication.Nanoseconds;
         valid : Boolean;
         armed : Boolean;
         alarmAt : Unsigned_64;
         smis : constant Unsigned_64 := smiDelta (CPU);
     begin
         if schedulingClock and then Clock_Page.Converting then
-            Clock_Page.Read (Counter, publishedNs, valid);
+            Clock_Page.Read
+              (Clock_Publication.Counter_Ticks (Counter), publishedNs, valid);
             Time.msTicks := Timekeeping_Turns.Next
               (previousMs,
-               (if valid then Clock_Publication.Milliseconds (publishedNs) else 0),
+               (if valid then
+                  Unsigned_64 (Clock_Publication.To_Milliseconds (publishedNs))
+                else 0),
                valid);
             if not valid and then not conversionRefusedReported then
                 -- msTicks holds while the page cannot convert this counter.
@@ -389,7 +395,7 @@ is
     procedure noteTSC (CPU : Natural; Counter : Unsigned_64) with SPARK_Mode => Off is
         Adjust : Unsigned_64 := 0;
         Ok : Boolean := False;
-        Ns : Unsigned_64;
+        Ns : Clock_Publication.Nanoseconds;
         Valid : Boolean;
         Lag : Integer_64;
         Now : constant Unsigned_64 := Time.msTicks;
@@ -407,9 +413,9 @@ is
         if not Clock_Page.Converting then
             return;
         end if;
-        Clock_Page.Read (Counter, Ns, Valid);
+        Clock_Page.Read (Clock_Publication.Counter_Ticks (Counter), Ns, Valid);
         if Valid then
-            Lag := Integer_64 (Now) - Integer_64 (Clock_Publication.Milliseconds (Ns));
+            Lag := Integer_64 (Now) - Integer_64 (Clock_Publication.To_Milliseconds (Ns));
             if Lag < lagMin (CPU) then lagMin (CPU) := Lag; end if;
             if Lag > lagMax (CPU) then lagMax (CPU) := Lag; end if;
             lagSamples (CPU) := lagSamples (CPU) + 1;
@@ -437,7 +443,7 @@ is
         valid : Boolean;
         clockDelta : Scheduler_Timing.Tick_Count;
         counter : Unsigned_64 := 0;
-        publishedNs : Unsigned_64;
+        publishedNs : Clock_Publication.Nanoseconds;
         due, kept : Boolean;
     begin
         if schedulingClock then
@@ -472,9 +478,10 @@ is
         then
             due := cpuNum = Timekeeping_Turns.Boot_CPU;
             if not due then
-                Clock_Page.Read (counter, publishedNs, valid);
+                Clock_Page.Read
+                  (Clock_Publication.Counter_Ticks (counter), publishedNs, valid);
                 due := valid and then
-                  Clock_Publication.Milliseconds (publishedNs) > Time.msTicks;
+                  Unsigned_64 (Clock_Publication.To_Milliseconds (publishedNs)) > Time.msTicks;
             end if;
             if due then
                 Spinlocks.tryEnterCriticalSection (timekeeper, kept);

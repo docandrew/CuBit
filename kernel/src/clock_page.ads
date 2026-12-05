@@ -23,6 +23,7 @@
 -- READ_MONOTONIC_MICROSECONDS keeps the HPET.
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
+with Clock_Publication;
 with Virtmem;
 
 package Clock_Page with
@@ -64,9 +65,9 @@ is
     procedure Note_Milliseconds (Milliseconds : Unsigned_64);
 
     -- Nanoseconds at TSC value Counter. Requires Converting.
-    procedure Read (Counter     : Unsigned_64;
-                    Nanoseconds : out Unsigned_64;
-                    Success     : out Boolean);
+    procedure Read (Counter : Clock_Publication.Counter_Ticks;
+                    Time    : out Clock_Publication.Nanoseconds;
+                    Success : out Boolean);
 
     -- Map the page into a new address space. The frame is the kernel's:
     -- not tracked, charged or freed with the process, and a grant of it

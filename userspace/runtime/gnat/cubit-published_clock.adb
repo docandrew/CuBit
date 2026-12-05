@@ -19,15 +19,15 @@ package body CuBit.Published_Clock is
    with Import, Volatile, Atomic,
         Address => System.Storage_Elements.To_Address (Milliseconds_Address);
 
-   function Load_Sequence return Unsigned_64 with Inline;
-   function Load_Sequence return Unsigned_64 is (Published_Page.Sequence);
+   function Load_Sequence return Sequence_Number with Inline;
+   function Load_Sequence return Sequence_Number is (Published_Page.Sequence);
 
    function Load_Fields return Parameters with Inline;
    function Load_Fields return Parameters is (Published_Page.Fields);
 
    --  Ordered between the counter loads around it.
-   function Load_Counter return Unsigned_64 with Inline;
-   function Load_Counter return Unsigned_64 is
+   function Load_Counter return Counter_Ticks with Inline;
+   function Load_Counter return Counter_Ticks is
       Low, High : Unsigned_32;
    begin
       Asm ("lfence; rdtsc; lfence",
@@ -35,33 +35,39 @@ package body CuBit.Published_Clock is
                         Unsigned_32'Asm_Output ("=d", High)],
            Clobber  => "memory",
            Volatile => True);
-      return Shift_Left (Unsigned_64 (High), 32) or Unsigned_64 (Low);
+      return Counter_Ticks (Shift_Left (Unsigned_64 (High), 32) or Unsigned_64 (Low));
    end Load_Counter;
 
    procedure Sample is new Clock_Publication.Sample
      (Load_Sequence, Load_Fields, Load_Counter);
 
    procedure Read_Nanoseconds
-     (Nanoseconds : out Unsigned_64; Published : out Boolean) renames Sample;
+     (Nanoseconds : out Unsigned_64; Published : out Boolean)
+   is
+      Time : Clock_Publication.Nanoseconds;
+   begin
+      Sample (Time, Published);
+      Nanoseconds := Unsigned_64 (Time);
+   end Read_Nanoseconds;
 
    function Milliseconds return Unsigned_64 is
-      Nanoseconds : Unsigned_64;
-      Published   : Boolean;
+      Time      : Clock_Publication.Nanoseconds;
+      Published : Boolean;
    begin
-      Sample (Nanoseconds, Published);
+      Sample (Time, Published);
       if Published then
-         return Clock_Publication.Milliseconds (Nanoseconds);
+         return Unsigned_64 (Clock_Publication.To_Milliseconds (Time));
       end if;
       return Kernel_Milliseconds;
    end Milliseconds;
 
    procedure Microseconds (Value : out Unsigned_64; Available : out Boolean)
    is
-      Nanoseconds : Unsigned_64;
+      Time : Clock_Publication.Nanoseconds;
    begin
-      Sample (Nanoseconds, Available);
+      Sample (Time, Available);
       if Available then
-         Value := Clock_Publication.Microseconds (Nanoseconds);
+         Value := Unsigned_64 (Clock_Publication.To_Microseconds (Time));
          return;
       end if;
       Value := Kernel_Milliseconds * Nanoseconds_Per_Millisecond
@@ -80,7 +86,7 @@ package body CuBit.Published_Clock is
    function Counter_Frequency return Unsigned_64 is
       Fields : constant Parameters := Load_Fields;
    begin
-      return (if Valid (Fields) then Fields.Frequency else 0);
+      return (if Valid (Fields) then Unsigned_64 (Fields.Frequency) else 0);
    end Counter_Frequency;
 
 end CuBit.Published_Clock;
