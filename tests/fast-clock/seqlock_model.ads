@@ -38,13 +38,13 @@ package Seqlock_Model with SPARK_Mode is
    function Writer_Step (Before, After : Page) return Boolean is
      (After = Before
       or else (not Writing (Before.Sequence)
-               and then Before.Sequence < Unsigned_64'Last - 1
+               and then Before.Sequence < Sequence_Number'Last - 1
                and then After.Sequence = Opened (Before.Sequence)
                and then After.Fields = Before.Fields)
       or else (Writing (Before.Sequence)
                and then After.Sequence = Before.Sequence)
       or else (Writing (Before.Sequence)
-               and then Before.Sequence < Unsigned_64'Last
+               and then Before.Sequence < Sequence_Number'Last
                and then After.Sequence = Closed (Before.Sequence)
                and then After.Fields = Before.Fields));
 
@@ -68,7 +68,7 @@ package Seqlock_Model with SPARK_Mode is
    --  The update protocol for a new rate: continue from the old clock's
    --  time at the writer's counter sample.
    function Rebase
-     (Old : Parameters; At_Ticks : Unsigned_64; Frequency : Counter_Frequency)
+     (Old : Parameters; At_Ticks : Counter_Ticks; Frequency : Counter_Frequency)
       return Parameters
    is (Initial (Frequency, At_Ticks, Time_At (Old, At_Ticks)))
    with Pre => Readable (Old, At_Ticks)
@@ -76,10 +76,10 @@ package Seqlock_Model with SPARK_Mode is
 
    procedure Theorem_Rebase_Monotonic
      (Old       : Parameters;
-      At_Ticks  : Unsigned_64;
+      At_Ticks  : Counter_Ticks;
       Frequency : Counter_Frequency;
-      Earlier   : Unsigned_64;
-      Later     : Unsigned_64)
+      Earlier   : Counter_Ticks;
+      Later     : Counter_Ticks)
    with Ghost,
         Pre  => Readable (Old, At_Ticks)
                 and then Time_At (Old, At_Ticks) <= Maximum_Base

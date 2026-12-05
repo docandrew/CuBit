@@ -340,7 +340,9 @@ is
              Unsigned_64'Image (Largest) & " ticks" else "") &
           "; the clock is " &
           (if Clock_Page.Shared then "shared"
-           elsif Shared and then Disagreed = 0 then "CPU 0's alone (no invariant TSC)"
+           elsif Shared and then Disagreed = 0 then
+             (if Clock_Page.Converting then "CPU 0's alone (no invariant TSC)"
+              else "CPU 0's alone (frequency outside published range)")
            else "CPU 0's alone"));
     end Report;
 end TSC_Sync;

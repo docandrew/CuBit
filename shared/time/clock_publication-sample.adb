@@ -1,12 +1,12 @@
 pragma Ada_2022;
 
 procedure Clock_Publication.Sample
-  (Nanoseconds : out Unsigned_64; Success : out Boolean)
+  (Time : out Nanoseconds; Success : out Boolean)
 with SPARK_Mode
 is
-   Before   : Unsigned_64;
+   Before   : Sequence_Number;
    Snapshot : Parameters;
-   Now      : Unsigned_64;
+   Now      : Counter_Ticks;
 begin
    for Attempt in Read_Attempt loop
       Before := Sequence;
@@ -14,11 +14,11 @@ begin
          Snapshot := Fields;
          Now := Counter;
          if Stable (Before, Sequence) then
-            Convert (Snapshot, Now, Nanoseconds, Success);
+            Convert (Snapshot, Now, Time, Success);
             return;
          end if;
       end if;
    end loop;
-   Nanoseconds := 0;
+   Time := 0;
    Success := False;
 end Clock_Publication.Sample;

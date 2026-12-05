@@ -36,10 +36,10 @@ package body Seqlock_Model with SPARK_Mode is
 
    procedure Theorem_Rebase_Monotonic
      (Old       : Parameters;
-      At_Ticks  : Unsigned_64;
+      At_Ticks  : Counter_Ticks;
       Frequency : Counter_Frequency;
-      Earlier   : Unsigned_64;
-      Later     : Unsigned_64)
+      Earlier   : Counter_Ticks;
+      Later     : Counter_Ticks)
    is
       New_Clock : constant Parameters := Rebase (Old, At_Ticks, Frequency);
    begin

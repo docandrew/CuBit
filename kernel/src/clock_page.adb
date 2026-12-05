@@ -14,6 +14,7 @@ package body Clock_Page with
 is
     package CP renames Clock_Publication;
     use type Virtmem.PhysAddress;
+    use type CP.Hertz, CP.Nanoseconds;
 
     Frame : Virtmem.PhysAddress := 0;
     Kernel_Copy : CP.Parameters := CP.Not_Published;
@@ -50,12 +51,12 @@ is
             raise Program_Error with "No frame for the clock publication";
         end if;
         Ignore := Util.memset (Virtmem.P2Va (Frame), 0, CP.Page_Bytes);
-        if Frequency in CP.Counter_Frequency and then
-           Base_Milliseconds <= CP.Maximum_Base / CP.Nanoseconds_Per_Millisecond
+        if CP.Hertz (Frequency) in CP.Counter_Frequency and then
+           Base_Milliseconds <= Unsigned_64 (CP.Maximum_Base) / CP.Nanoseconds_Per_Millisecond
         then
             Kernel_Copy := CP.Initial
-              (Frequency, Base_Ticks,
-               Base_Milliseconds * CP.Nanoseconds_Per_Millisecond);
+              (CP.Hertz (Frequency), CP.Counter_Ticks (Base_Ticks),
+               CP.Nanoseconds (Base_Milliseconds * CP.Nanoseconds_Per_Millisecond));
             Converting_State := True;
             Shared_State := Invariant;
             if Invariant then
@@ -87,12 +88,12 @@ is
         end;
     end Note_Milliseconds;
 
-    procedure Read (Counter     : Unsigned_64;
-                    Nanoseconds : out Unsigned_64;
-                    Success     : out Boolean)
+    procedure Read (Counter : CP.Counter_Ticks;
+                    Time    : out CP.Nanoseconds;
+                    Success : out Boolean)
     is
     begin
-        CP.Convert (Kernel_Copy, Counter, Nanoseconds, Success);
+        CP.Convert (Kernel_Copy, Counter, Time, Success);
     end Read;
 
     procedure Map (Root : in out Virtmem.P4; Success : out Boolean) is
