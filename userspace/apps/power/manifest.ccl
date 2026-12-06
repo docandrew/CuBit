@@ -1,0 +1,14 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+(Executable_Manifest
+  identity => "com.cubit.power-app"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Power"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "config" "config")
+    (service "power-sources" "power-sources")
+    (service "power-profile" "power-profile")]
+  optional => ["power-sources" "power-profile"]
+  scopes => [
+    (config [File_Right.Read File_Right.Write] "power.")])

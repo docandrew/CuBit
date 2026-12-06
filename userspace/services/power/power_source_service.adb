@@ -7,7 +7,6 @@ with CuBit.Introductions;
 with CuBit.Monotonic;
 with CuBit.Threads;
 with CuBit.Waits;
-with CuBit.Power_Sources;
 with Power_ACPI_Facts;
 with Power_ACPI_Sources;
 with Power_ACPI_Watch;
@@ -446,6 +445,9 @@ package body Power_Source_Service is
          CuBit.Log.Warning ("power: could not start acpi.svc power-source watcher thread");
       end if;
    end Start_Watcher;
+
+   function Current_Generation return PS.Generation is (Current);
+   function Current_Summary return PS.Summary is (Summary);
 
    function Next_Due return Unsigned_64 is (0);
 

@@ -77,7 +77,7 @@
   # secrets.svc, the trusted path, procmgr or devmgr).
   (service debug-session 48 read-write (client Process_Manager))
   # PWR-004: power.svc's power sources, read only (CuBit.Power_Sources):
-  # procmgr badges power.svc's endpoint Observer_Tag, startup plan only.
+  # procmgr badges power.svc's endpoint Observer_Tag (read-only observation).
   (service power-sources 49 read-write)
   # GPU-014: devmgr's renderer report (CuBit.Graphics_Report), startup plan
   # only: graphics-observer reads it (Observer_Tag), graphics-poster posts
@@ -93,6 +93,9 @@
   (service file-picker 53 read-write)
   # Slice C: Hardware security key (PIV/CCID) & RFC 6238 TOTP 2FA broker (hwkey.svc).
   (service hwkey 54 read-write)
+  # PWR-002: CPU HWP profile, live telemetry, and policy reload (CuBit.CPU_Power):
+  # badged Profile_Tag without shutdown authority or Grant.
+  (service power-profile 55 read-write)
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)

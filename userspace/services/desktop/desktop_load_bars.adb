@@ -31,4 +31,45 @@ package body Desktop_Load_Bars with SPARK_Mode is
       end if;
       return F;
    end Filled;
+
+   function CPU_Grid (Processors : Grid_CPU_Count) return Grid_Spec is
+      Rows      : Positive range 1 .. 4;
+      Columns   : Positive range 1 .. 16;
+      Cell_Size : Positive range 2 .. 10;
+      Gap       : Natural range 0 .. 2;
+   begin
+      if Processors = 1 then
+         Rows := 1;
+         Columns := 1;
+         Cell_Size := 10;
+         Gap := 0;
+      elsif Processors = 2 then
+         Rows := 1;
+         Columns := 2;
+         Cell_Size := 7;
+         Gap := 2;
+      elsif Processors <= 8 then
+         Rows := 2;
+         Columns := (Processors + 1) / 2;
+         Cell_Size := 6;
+         Gap := 2;
+      elsif Processors <= 16 then
+         Rows := 4;
+         Columns := (Processors + 3) / 4;
+         Cell_Size := 3;
+         Gap := 1;
+      else
+         Rows := 4;
+         Columns := (Processors + 3) / 4;
+         Cell_Size := 2;
+         Gap := 1;
+      end if;
+      return
+        (Rows      => Rows,
+         Columns   => Columns,
+         Cell_Size => Cell_Size,
+         Gap       => Gap,
+         Width     => Columns * Cell_Size + (Columns - 1) * Gap,
+         Height    => Rows * Cell_Size + (Rows - 1) * Gap);
+   end CPU_Grid;
 end Desktop_Load_Bars;

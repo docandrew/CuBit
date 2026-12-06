@@ -423,7 +423,8 @@ package body Desktop_Settings is
 
    function Label (Item : Control) return String is
      (case Item is when Appearance_Tab => "Appearance", when Displays_Tab => "Displays",
-      when Date_Time_Tab => "Date & Time", when Monitor_Tab => "Monitor", when Zone_Previous => "Up",
+      when Date_Time_Tab => "Date & Time", when Monitor_Tab => "Monitor", when Power_Tab => "Power",
+      when Zone_Previous => "Up",
       when Zone_Next => "Down", when Light => "Alloy Light", when Dark => "Alloy Dark",
       when Slate => "Slate", when Ocean => "Ocean",
       when Wallpaper_Previous => "Up", when Wallpaper_Next => "Down",
@@ -433,12 +434,56 @@ package body Desktop_Settings is
       when Scale_Down => "-", when Scale_Up => "+", when Scale_Auto => "Auto",
       when Mode_Previous => "Up", when Mode_Next => "Down",
       when Keep_Mode => "Keep", when Revert_Mode => "Revert",
+      when Profile_Efficiency => "Efficiency",
+      when Profile_Balanced => "Balanced",
+      when Profile_Performance => "Performance",
       when None | Zone_List | Mode_List | Wallpaper_List => "");
 
    function Page_Title (View : State) return String is
      (case View.Current_Page is
         when Appearance => "Appearance", when Displays => "Displays",
-        when Date_Time => "Date & Time", when Monitor => "Monitor");
+        when Date_Time => "Date & Time", when Monitor => "Monitor",
+        when Power => "Power & Performance");
+
+   function Profile_Description (P : Power_Profile) return String is
+     (case P is
+        when Efficiency =>
+          "Favors battery life and low heat. Caps clock speed near base frequency.",
+        when Balanced =>
+          "Scales dynamically from minimum frequency up to full turbo boost on demand.",
+        when Performance =>
+          "Prioritizes responsiveness and sustained turbo boost with maximum preference.");
+
+   function HWP_Status_Text (Info : Power_Info) return String is
+     (if not Info.Available then "power.svc unavailable"
+      elsif Info.HWP_Active and then Info.EPP_Supported then "Active (Intel HWP + EPP)"
+      elsif Info.HWP_Active then "Active (Intel HWP)"
+      elsif Info.HWP_Supported then "Supported, not enabled"
+      else "Unavailable on this CPU");
+
+   function Turbo_Status_Text (Info : Power_Info) return String is
+     (if not Info.Available then "Unknown"
+      elsif Info.Turbo_Enabled and then Info.Max_MHz > 0 then
+        "Enabled (up to " & Img (Info.Max_MHz) & " MHz)"
+      elsif Info.Turbo_Enabled then "Enabled"
+      elsif Info.Turbo_Supported then "Disabled by firmware"
+      else "Not supported");
+
+   function Range_Status_Text (Info : Power_Info) return String is
+     (if not Info.Available then "Unknown"
+      elsif Info.Min_MHz > 0 and then Info.Max_MHz > Info.Min_MHz then
+        Img (Info.Min_MHz) & " - " & Img (Info.Max_MHz) & " MHz (base " & Img (Info.Base_MHz) & " MHz)"
+      elsif Info.Base_MHz > 0 then
+        "Base " & Img (Info.Base_MHz) & " MHz"
+      else "Unknown");
+
+   function Speed_Status_Text (Info : Power_Info) return String is
+     (if not Info.Available then "Unknown"
+      elsif Info.APERF_MPERF_Active and then Info.Effective_MHz > 0 then
+        Img (Info.Effective_MHz) & " MHz (live)"
+      elsif Info.Base_MHz > 0 then
+        Img (Info.Base_MHz) & " MHz (nominal)"
+      else "Not reported");
 
    --  The line under each page's controls, beside its two action buttons.
    function Status_Text (View : State) return String is
@@ -480,6 +525,19 @@ package body Desktop_Settings is
                       when Mode_Saved_Session_Only => "Kept; Config refused to save it",
                       when Mode_Reverted => "Reverted to the previous mode",
                       when Mode_Timed_Out => "No answer: reverted to the previous mode");
+         when Power =>
+            if not View.Power_View.Available then
+               return "power.svc is not available";
+            elsif not View.Power_View.HWP_Active then
+               return "CPU frequency scaling unavailable on this processor";
+            elsif View.Pending_Profile /= View.Applied_Profile then
+               return "Unapplied power profile";
+            end if;
+            return (case View.Power_Status is
+                      when Power_Applied     => "Applied across all CPUs",
+                      when Power_Unavailable => "CPU frequency scaling unavailable",
+                      when Power_Rejected    => "power.svc refused the change",
+                      when Power_Unchanged   => "Tab to navigate; Enter to choose");
       end case;
    end Status_Text;
 
@@ -635,6 +693,31 @@ package body Desktop_Settings is
             else
                Add_Actions (T, View, Apply, Revert);
             end if;
+         when Power =>
+            B.Add_Label (T, "CPU performance profile");
+            B.Begin_Row (T);
+            B.Add_Button (T, Label (Profile_Efficiency), Id (Profile_Efficiency));
+            B.Add_Button (T, Label (Profile_Balanced), Id (Profile_Balanced));
+            B.Add_Button (T, Label (Profile_Performance), Id (Profile_Performance));
+            B.End_Box (T);
+            B.Add_Wrapping_Label (T, Profile_Description (View.Pending_Profile), B.Muted_Text);
+            B.Add_Label (T, "Processor & power status");
+            B.Begin_Grid (T, Columns => 2, Margin => M.Space_S);
+            B.Add_Label (T, "Hardware P-States", B.Muted_Text);
+            B.Add_Label (T, HWP_Status_Text (View.Power_View));
+            B.Add_Label (T, "Turbo boost", B.Muted_Text);
+            B.Add_Label (T, Turbo_Status_Text (View.Power_View));
+            B.Add_Label (T, "Frequency range", B.Muted_Text);
+            B.Add_Label (T, Range_Status_Text (View.Power_View));
+            B.Add_Label (T, "Current speed", B.Muted_Text);
+            B.Add_Label (T, Speed_Status_Text (View.Power_View));
+            if View.Power_View.Source_Summary.Length > 0 then
+               B.Add_Label (T, "Power source", B.Muted_Text);
+               B.Add_Label (T, Text_Of (View.Power_View.Source_Summary));
+            end if;
+            B.End_Box (T);
+            B.Add_Glue (T);
+            Add_Actions (T, View, Apply, Revert);
       end case;
       B.End_Box (T);
       B.End_Box (T);
@@ -714,7 +797,7 @@ package body Desktop_Settings is
          when Monitor =>
             View.Places.Mode_Height := B.Bounds (T, Id (Mode_List)).h;
             View.Places.Status_Width := Status_Width_Of (View, Mode_List, B.Bounds (T, Id (Mode_List)));
-         when Displays => null;
+         when Displays | Power => null;
       end case;
    end Place;
 
@@ -753,7 +836,8 @@ package body Desktop_Settings is
    function Control_Name (Item : Control) return String is
      (case Item is
         when None => "NONE", when Appearance_Tab => "APPEARANCE_TAB", when Displays_Tab => "DISPLAYS_TAB",
-        when Date_Time_Tab => "DATE_TIME_TAB", when Monitor_Tab => "MONITOR_TAB", when Light => "LIGHT",
+        when Date_Time_Tab => "DATE_TIME_TAB", when Monitor_Tab => "MONITOR_TAB", when Power_Tab => "POWER_TAB",
+        when Light => "LIGHT",
         when Dark => "DARK", when Slate => "SLATE", when Ocean => "OCEAN", when Wallpaper_List => "WALLPAPER_LIST",
         when Wallpaper_Previous => "WALLPAPER_PREVIOUS", when Wallpaper_Next => "WALLPAPER_NEXT",
         when Fill => "FILL", when Fit => "FIT", when Center => "CENTER", when Apply => "APPLY",
@@ -761,7 +845,10 @@ package body Desktop_Settings is
         when Scale_Up => "SCALE_UP", when Scale_Auto => "SCALE_AUTO", when Zone_List => "ZONE_LIST",
         when Zone_Previous => "ZONE_PREVIOUS", when Zone_Next => "ZONE_NEXT", when Mode_List => "MODE_LIST",
         when Mode_Previous => "MODE_PREVIOUS", when Mode_Next => "MODE_NEXT", when Keep_Mode => "KEEP_MODE",
-        when Revert_Mode => "REVERT_MODE");
+        when Revert_Mode => "REVERT_MODE",
+        when Profile_Efficiency => "PROFILE_EFFICIENCY",
+        when Profile_Balanced => "PROFILE_BALANCED",
+        when Profile_Performance => "PROFILE_PERFORMANCE");
    function Part_Name (Item : Part) return String is
      (case Item is
         when Sidebar_Part => "SIDEBAR", when Sidebar_Title_Part => "SIDEBAR_TITLE", when Page_Part => "PAGE",
@@ -861,6 +948,31 @@ package body Desktop_Settings is
       View.Mode_Top := Mode_Scrolled_To (View, Auto_Row, View.Mode_Choice);
    end Set_Monitor;
 
+   procedure Set_Power (View : in out State; Info : Power_Info; Sync_Pending : Boolean := False) is
+   begin
+      View.Power_View := Info;
+      if Info.Available then
+         View.Applied_Profile := Info.Active_Profile;
+         if Sync_Pending then
+            View.Pending_Profile := Info.Active_Profile;
+         end if;
+      end if;
+   end Set_Power;
+
+   procedure Select_Page (View : in out State; Target : Page) is
+   begin
+      View.Current_Page := Target;
+      View.Focused :=
+        (case Target is
+           when Appearance => Appearance_Tab,
+           when Displays   => Displays_Tab,
+           when Date_Time  => Date_Time_Tab,
+           when Monitor    => Monitor_Tab,
+           when Power      => Power_Tab);
+      View.Hovered := None;
+      View.Pressed := None;
+   end Select_Page;
+
    function Visible (View : State; Item : Control) return Boolean is
      (Item in Tab_Control or else
        (Item in Apply .. Revert and then not (View.Current_Page = Monitor and then View.Trial_Open)) or else
@@ -868,6 +980,7 @@ package body Desktop_Settings is
           (if View.Trial_Open then Item in Keep_Mode .. Revert_Mode else Item in Mode_List .. Mode_Next)) or else
        (View.Current_Page = Date_Time and then Item in Zone_List .. Zone_Next) or else
        (View.Current_Page = Displays and then Item in Make_Primary .. Scale_Auto) or else
+       (View.Current_Page = Power and then Item in Profile_Efficiency .. Profile_Performance) or else
        (View.Current_Page = Appearance and then Item in Light .. Revert));
 
    procedure Render (View : State; C : Canvas; Window_Bounds : Rect) is
@@ -881,6 +994,10 @@ package body Desktop_Settings is
          when Displays_Tab => View.Current_Page = Displays,
          when Date_Time_Tab => View.Current_Page = Date_Time,
          when Monitor_Tab => View.Current_Page = Monitor,
+         when Power_Tab => View.Current_Page = Power,
+         when Profile_Efficiency => View.Pending_Profile = Efficiency,
+         when Profile_Balanced => View.Pending_Profile = Balanced,
+         when Profile_Performance => View.Pending_Profile = Performance,
          when Light => View.Pending.Scheme = A.Alloy_Light,
          when Dark => View.Pending.Scheme = A.Alloy_Dark,
          when Slate => View.Pending.Kind = A.Solid and then View.Pending.Color = A.Slate,
@@ -1117,6 +1234,8 @@ package body Desktop_Settings is
                                 Window.w - Natural'Min (Window.w, 2 * M.Space_XL), M.Control_Height),
                  Preview_Colors, Button_Normal, "Preview");
             end;
+         when Power =>
+            null;
       end case;
    end Render;
 
@@ -1158,6 +1277,16 @@ package body Desktop_Settings is
          when Displays_Tab => View.Current_Page := Displays;
          when Date_Time_Tab => View.Current_Page := Date_Time;
          when Monitor_Tab => View.Current_Page := Monitor;
+         when Power_Tab => View.Current_Page := Power;
+         when Profile_Efficiency =>
+            View.Pending_Profile := Efficiency;
+            View.Power_Status := Power_Unchanged;
+         when Profile_Balanced =>
+            View.Pending_Profile := Balanced;
+            View.Power_Status := Power_Unchanged;
+         when Profile_Performance =>
+            View.Pending_Profile := Performance;
+            View.Power_Status := Power_Unchanged;
          when Zone_Previous => Choose_Zone (View, Moved (View.Pending_Zone, -1));
          when Zone_Next => Choose_Zone (View, Moved (View.Pending_Zone, 1));
          when Zone_List | Mode_List => null;
@@ -1252,6 +1381,9 @@ package body Desktop_Settings is
                View.Pending_Primary := View.Applied_Primary;
                View.Pending_Auto := View.Applied_Auto;
                View.Layout_Status := Unchanged;
+            elsif View.Current_Page = Power then
+               View.Pending_Profile := View.Applied_Profile;
+               View.Power_Status := Power_Unchanged;
             else View.Pending := View.Applied; end if;
          when None => null;
       end case;
@@ -1394,6 +1526,14 @@ package body Desktop_Settings is
            (if Pressed = Keys.Up
             then (if View.Focused = Tab_Control'First then View.Focused else Control'Pred (View.Focused))
             else (if View.Focused = Tab_Control'Last then View.Focused else Control'Succ (View.Focused)));
+         Activate (View, View.Focused, Apply_Requested);
+      elsif View.Focused in Profile_Efficiency .. Profile_Performance
+        and then Pressed in Keys.Left | Keys.Right
+      then
+         View.Focused :=
+           (if Pressed = Keys.Left
+            then (if View.Focused = Profile_Efficiency then View.Focused else Control'Pred (View.Focused))
+            else (if View.Focused = Profile_Performance then View.Focused else Control'Succ (View.Focused)));
          Activate (View, View.Focused, Apply_Requested);
       elsif View.Focused = Zone_List and then
         Pressed in Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key

@@ -60,6 +60,7 @@ with Virtmem; use Virtmem;
 with x86;
 with CPUID;
 with CPU_Baseline;
+with CPU_Power;
 with Virtualization_Report;
 with VM_Objects;
 
@@ -447,6 +448,8 @@ begin
     Boot_Timeline.Mark_Stage (BT.Clock_Calibrated);
     -- PERF-013: how fast the boot CPU runs before any frequency policy.
     CPU_Performance_Report.Report;
+    -- PWR-002: enable Intel HWP (when present) and seed APERF/MPERF.
+    CPU_Power.Init_BSP (Interfaces.Unsigned_64 (Time.tscFrequencyHz));
     -- VMM-001 slice 0: what the CPU offers a hypervisor (enables nothing).
     Virtualization_Report.Report;
     VM_Objects.Setup_This_CPU;
@@ -730,6 +733,8 @@ begin
 
     -- VMM-001: SVM on this AP too, when the boot CPU found it usable.
     VM_Objects.Setup_This_CPU;
+    -- PWR-002: apply active HWP profile and seed APERF/MPERF on this AP.
+    CPU_Power.Init_AP (Natural (cpuNum));
 
     -- Set up LAPIC timer on this AP using BSP's calibrated interval
     setupAPLapic : declare

@@ -15,7 +15,7 @@ package body CCL.Interfaces.Power with SPARK_Mode is
    procedure Define_Types (Bound : out Contracts; Accepted : out Boolean) is
       Checked : CCL.Language.Analysis_Result;
       Types : CCL.Types.Registry;
-      Source_Type, List_Type : CCL.Types.Type_Reference;
+      Source_Type, List_Type, CPU_Type, Status_Type : CCL.Types.Type_Reference;
       Listed : CCL.Types.List_Result;
    begin
       Bound := (others => <>);
@@ -25,10 +25,14 @@ package body CCL.Interfaces.Power with SPARK_Mode is
       if not Accepted then return; end if;
       Types := CCL.Language.Analysis_Types (Checked);
       Source_Type := CCL.Types.Find (Types, CCL.Types.Named ("Power_Source"));
+      CPU_Type    := CCL.Types.Find (Types, CCL.Types.Named ("CPU_Performance"));
+      Status_Type := CCL.Types.Find (Types, CCL.Types.Named ("CPU_Profile_Status"));
       CCL.Types.Specialize_List (Types, Source_Type, List_Type, Listed);
       Accepted := Listed in CCL.Types.List_Specialized | CCL.Types.List_Already_Specialized;
       if Accepted then CCL.Objects.Bind (Types, Source_Type, SOURCE_KEY, Bound.Source, Accepted); end if;
       if Accepted then CCL.Objects.Bind (Types, List_Type, SOURCES_KEY, Bound.Sources, Accepted); end if;
+      if Accepted then CCL.Objects.Bind (Types, CPU_Type, CPU_KEY, Bound.CPU, Accepted); end if;
+      if Accepted then CCL.Objects.Bind (Types, Status_Type, STATUS_KEY, Bound.Status, Accepted); end if;
    end Define_Types;
 
    procedure Publish
@@ -39,11 +43,18 @@ package body CCL.Interfaces.Power with SPARK_Mode is
       Result : CCL.Objects.Catalog.Publication_Result;
       Descriptor : CCL.Catalog.Interface_Descriptor;
       Entry_Operation : CCL.Catalog.Operation_Descriptor;
-      --  Reading the sources observes the machine; it takes no argument.
       SOURCES_CONTRACT : constant CCL.Host_Values.Import_Declaration :=
         (Argument => CCL.Host_Values.Integer_Value,
          Result => CCL.Host_Values.Object_Value, Result_Schema => SOURCES_KEY,
          Authority => CCL.VM.Observe_Authority, others => <>);
+      CPU_CONTRACT : constant CCL.Host_Values.Import_Declaration :=
+        (Argument => CCL.Host_Values.Integer_Value,
+         Result => CCL.Host_Values.Object_Value, Result_Schema => CPU_KEY,
+         Authority => CCL.VM.Observe_Authority, others => <>);
+      SET_PROFILE_CONTRACT : constant CCL.Host_Values.Import_Declaration :=
+        (Argument => CCL.Host_Values.Text_Value, Argument_Text_Limit => MAXIMUM_PROFILE_ARGUMENT,
+         Result => CCL.Host_Values.Object_Value, Result_Schema => STATUS_KEY,
+         Authority => CCL.VM.Control_Authority, others => <>);
       procedure Publish_Schema (Contract : CCL.Objects.Binding) is
       begin
          if Accepted then
@@ -51,19 +62,27 @@ package body CCL.Interfaces.Power with SPARK_Mode is
             Accepted := Result in CCL.Objects.Catalog.Published | CCL.Objects.Catalog.Already_Published;
          end if;
       end Publish_Schema;
+      procedure Add (Op : Operation; Params : Natural; Contract : CCL.Host_Values.Import_Declaration) is
+      begin
+         if Error = CCL.Catalog.Catalog_Valid then
+            CCL.Catalog.Define_Host_Operation (Name (Op), Params, Contract, Entry_Operation, Error);
+         end if;
+         if Error = CCL.Catalog.Catalog_Valid then
+            CCL.Catalog.Add_Operation (Descriptor, Entry_Operation, Error);
+         end if;
+      end Add;
    begin
       Error := CCL.Catalog.Invalid_Host_Contract;
       Define_Types (Bound, Accepted);
       Publish_Schema (Bound.Source);
       Publish_Schema (Bound.Sources);
+      Publish_Schema (Bound.CPU);
+      Publish_Schema (Bound.Status);
       if not Accepted then return; end if;
       CCL.Catalog.Define_Interface ("power", 1, 0, DIGEST, Descriptor, Error);
-      if Error = CCL.Catalog.Catalog_Valid then
-         CCL.Catalog.Define_Host_Operation (Name (Sources), 0, SOURCES_CONTRACT, Entry_Operation, Error);
-      end if;
-      if Error = CCL.Catalog.Catalog_Valid then
-         CCL.Catalog.Add_Operation (Descriptor, Entry_Operation, Error);
-      end if;
+      Add (Sources, 0, SOURCES_CONTRACT);
+      Add (CPU, 0, CPU_CONTRACT);
+      Add (Set_Profile, 1, SET_PROFILE_CONTRACT);
       if Error = CCL.Catalog.Catalog_Valid then
          CCL.Catalog.Publish (Item, Descriptor, Error);
       end if;
@@ -137,4 +156,43 @@ package body CCL.Interfaces.Power with SPARK_Mode is
       end loop;
       Built := Step = CCL.Objects.Added and then CCL.Objects.Validate (Result, Contract);
    end Sources_Value;
+
+   procedure CPU_Value
+     (Contract : CCL.Objects.Binding; Info : CPU_Performance;
+      Result : out CCL.Objects.Image; Built : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+      procedure Put (Cell : CCL.Objects.Cell) is
+      begin
+         if Step = CCL.Objects.Added then CCL.Objects.Append (Result, Cell, Step); end if;
+      end Put;
+   begin
+      Result := CCL.Objects.Empty (Contract);
+      Put (CCL.Objects.Product_Cell (CPU_FIELDS));
+      Put (CCL.Objects.Variant_Cell (CPU_Profile'Pos (Info.Profile) + 1));
+      Put (CCL.Objects.Unit_Cell);
+      Put (CCL.Objects.Boolean_Cell (Info.HWP_Active));
+      Put (CCL.Objects.Boolean_Cell (Info.EPP_Supported));
+      Put (CCL.Objects.Boolean_Cell (Info.Turbo_Enabled));
+      Put (CCL.Objects.Integer_Cell (Integer_64 (Info.Effective_MHz)));
+      Put (CCL.Objects.Integer_Cell (Integer_64 (Info.Base_MHz)));
+      Put (CCL.Objects.Integer_Cell (Integer_64 (Info.Min_MHz)));
+      Put (CCL.Objects.Integer_Cell (Integer_64 (Info.Max_MHz)));
+      Put (CCL.Objects.Integer_Cell (Integer_64 (Info.Online_CPUs)));
+      Built := Step = CCL.Objects.Added and then CCL.Objects.Validate (Result, Contract);
+   end CPU_Value;
+
+   procedure Status_Value
+     (Contract : CCL.Objects.Binding; Status : Profile_Status;
+      Result : out CCL.Objects.Image; Built : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Result := CCL.Objects.Empty (Contract);
+      CCL.Objects.Append (Result, CCL.Objects.Variant_Cell (Profile_Status'Pos (Status) + 1), Step);
+      if Step = CCL.Objects.Added then
+         CCL.Objects.Append (Result, CCL.Objects.Unit_Cell, Step);
+      end if;
+      Built := Step = CCL.Objects.Added and then CCL.Objects.Validate (Result, Contract);
+   end Status_Value;
 end CCL.Interfaces.Power;

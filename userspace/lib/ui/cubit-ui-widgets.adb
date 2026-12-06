@@ -83,6 +83,31 @@ package body CuBit.UI.Widgets is
          firstColumn => Positive (firstColumn));
    end Output_Box;
 
+   procedure Activity_Grid
+      (c : CuBit.UI.Canvas;
+       bounds : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       cells : CuBit.UI.Activity_Tier_Array;
+       label : String := "";
+       hot : Boolean := False)
+   is
+   begin
+      CuBit.UI.Draw_Activity_Grid (c, bounds, colors, cells, label => label, hot => hot);
+   end Activity_Grid;
+
+   procedure Level_Meter
+      (c : CuBit.UI.Canvas;
+       bounds : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       percent : Natural;
+       tier : CuBit.UI.Activity_Tier;
+       label : String := "";
+       hot : Boolean := False)
+   is
+   begin
+      CuBit.UI.Draw_Level_Meter (c, bounds, colors, percent, tier, label => label, hot => hot);
+   end Level_Meter;
+
    procedure Label
       (c : CuBit.UI.Canvas;
        bounds : CuBit.UI.Rect;
@@ -742,10 +767,17 @@ package body CuBit.UI.Widgets is
        label : String;
        selectedValue : Natural;
        value : in out Natural;
-       result : out CuBit.UI.Widget_Result)
+       result : out CuBit.UI.Widget_Result;
+       enabled : Boolean := True)
    is
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
    begin
+      if not enabled then
+         result := (others => False);
+         CuBit.UI.Draw_Radio_Button
+           (pc, bounds, colors, value = selectedValue, False, False, label, enabled => False);
+         return;
+      end if;
       CuBit.UI.Controls.Add (controls, id, bounds, damage);
       result := CuBit.UI.State.Button
         (st, CuBit.UI.Controls.Bounds (controls, id),
@@ -756,7 +788,7 @@ package body CuBit.UI.Widgets is
       end if;
       CuBit.UI.Draw_Radio_Button
         (pc, bounds, colors, value = selectedValue,
-         result.hot, result.active, label);
+         result.hot, result.active, label, enabled => True);
    end Radio_Button;
 
    procedure List_Item

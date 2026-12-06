@@ -290,6 +290,8 @@ procedure Main is
       end loop;
       Note ((Kind => DT.Unread_Count));
       Note ((Kind => DT.Status_Button));
+      Note ((Kind => DT.CPU_Monitor));
+      Note ((Kind => DT.RAM_Monitor));
       --  UI-061: each task button's hover card, named by its first window.
       for Slot in DT.Window_Slot loop
          Note ((Kind => DT.Task_Button, First => Slot));

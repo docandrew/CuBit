@@ -177,6 +177,7 @@ with CuBit.Net_Manager_Report;
 with CuBit.Net_Link;
 with Desktop_GPU_Wake;
 with Desktop_Launch_Menus;
+with Desktop_CPU_Power;
 with Desktop_Shutdown;
 with Desktop_Clipboard;
 with Desktop_Capture;
@@ -1095,6 +1096,9 @@ procedure main is
    addressEditor : DAE.Editor;
    memoryUsed : DLB.Percent := 0;
    memoryKnown : Boolean := False;
+   cpuPowerInfo : Desktop_Settings.Power_Info;
+   cpuPowerNextRefreshMs : Unsigned_64 := 0;
+   CPU_Power_Idle_Refresh_Ms : constant := 5_000;
    --  The CPU bars (CuBit.CPU_Times): the last reading, and busy over all
    --  CPUs and per CPU since the one before.
    package CL renames CuBit.CPU_Load;
@@ -2948,10 +2952,33 @@ procedure main is
        DSI.Screen_Capture => Desktop_Capture.Marked,
        others => False]);
 
-   --  The CPU bar (busy over all CPUs) and the memory bar.
+   --  The Deskbar CPU grid + RAM gauge monitor (native CuBit.UI widgets;
+   --  click opens Settings > Power).
+   function cpuMonitorCount return Natural is
+     (if cpuCount > 0 then Natural'Min (cpuCount, DLB.Maximum_Grid_CPUs)
+      elsif cpuAll.Known then 1
+      else 0);
+
+   function cpuGroupWidth return Natural is
+     (if not cpuAll.Known or else cpuMonitorCount = 0 then 0
+      else CuBit.UI.Measure_Activity_Grid (cpuMonitorCount));
+
+   function ramGroupWidth return Natural is
+     (if not memoryKnown then 0
+      else CuBit.UI.Measure_Level_Meter);
+
    function loadBarsWidth return Natural is
-     ((if cpuAll.Known then DLB.Bar_Width + DBS.Status_Item_Gap else 0) +
-      (if memoryKnown then DLB.Bar_Width + DBS.Status_Item_Gap else 0));
+      cw : constant Natural := cpuGroupWidth;
+      rw : constant Natural := ramGroupWidth;
+   begin
+      if cw = 0 and then rw = 0 then
+         return 0;
+      elsif cw > 0 and then rw > 0 then
+         return cw + DLB.Group_Gap + rw + DBS.Status_Item_Gap;
+      else
+         return cw + rw + DBS.Status_Item_Gap;
+      end if;
+   end loadBarsWidth;
 
    --  The panel's System section: while the CPU-times page is readable.
    function systemShown return Boolean is (cpuCount > 0);
@@ -2975,6 +3002,48 @@ procedure main is
         ((x => primaryBounds.x + primaryBounds.w - DBS.Bar_Inset - width,
           y => taskbarY + DBS.Status_Top, w => width, h => DBS.Status_Height));
    end statusRect;
+
+   function loadMonitorStartX (r : Rect) return Natural is
+     (r.x + DBS.Status_Padding +
+      (if DN.Unread (notifications) > 0 then DBS.Badge_Size + DBS.Status_Item_Gap else 0));
+
+   function cpuMonitorRect return Rect is
+      r  : constant Rect := statusRect;
+      cw : constant Natural := cpuGroupWidth;
+   begin
+      if isEmpty (r) or else cw = 0 then
+         return (others => 0);
+      end if;
+      return (x => loadMonitorStartX (r), y => r.y + 1, w => cw,
+              h => (if r.h > 2 then r.h - 2 else r.h));
+   end cpuMonitorRect;
+
+   function ramMonitorRect return Rect is
+      r  : constant Rect := statusRect;
+      cw : constant Natural := cpuGroupWidth;
+      rw : constant Natural := ramGroupWidth;
+      x0 : constant Natural :=
+        loadMonitorStartX (r) + (if cw > 0 then cw + DLB.Group_Gap else 0);
+   begin
+      if isEmpty (r) or else rw = 0 then
+         return (others => 0);
+      end if;
+      return (x => x0, y => r.y + 1, w => rw,
+              h => (if r.h > 2 then r.h - 2 else r.h));
+   end ramMonitorRect;
+
+   function loadMonitorRect return Rect is
+      cR : constant Rect := cpuMonitorRect;
+      mR : constant Rect := ramMonitorRect;
+   begin
+      if isEmpty (cR) then
+         return mR;
+      elsif isEmpty (mR) then
+         return cR;
+      else
+         return (x => cR.x, y => cR.y, w => (mR.x + mR.w) - cR.x, h => cR.h);
+      end if;
+   end loadMonitorRect;
 
    function seatChipRect return Rect;
    function agentPillRect return Rect;
@@ -7791,16 +7860,60 @@ procedure main is
       return 0;
    end wifiBars;
 
-   --  A load bar: used from the bottom, the warning colour when high.
-   procedure drawLoadBar (x : Natural; r : Rect; Used : DLB.Percent) is
-      C : constant DBS.Palette := deskbarColors;
-      top : constant Natural := r.y + (if r.h > DLB.Bar_Height then (r.h - DLB.Bar_Height) / 2 else 0);
-      filled : constant Natural := DLB.Filled (DLB.Bar_Height, Used);
+   function toUITier (Tier : DLB.Activity_Tier) return CuBit.UI.Activity_Tier is
+     (case Tier is
+        when DLB.Idle     => CuBit.UI.Activity_Idle,
+        when DLB.Low      => CuBit.UI.Activity_Low,
+        when DLB.Moderate => CuBit.UI.Activity_Moderate,
+        when DLB.High     => CuBit.UI.Activity_High);
+
+   --  Render the Deskbar CPU activity grid via the native CuBit.UI toolkit widget.
+   procedure drawCPUMonitor (x : Natural; r : Rect) is
+      Count : constant Natural := cpuMonitorCount;
+      cw    : constant Natural := cpuGroupWidth;
+      C     : constant DBS.Palette := deskbarColors;
+      UC    : constant CuBit.UI.Canvas := desktopUICanvas;
+      Th    : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Hot   : constant Boolean := pointInRect (cursorX, cursorY, cpuMonitorRect);
    begin
-      fillRect (x, top, DLB.Bar_Width, DLB.Bar_Height, C.Track);
-      fillRect (x, top + DLB.Bar_Height - filled, DLB.Bar_Width, filled,
-                (if Used > DLB.High_Percent then C.Badge else C.Focus));
-   end drawLoadBar;
+      if Count = 0 or else cw = 0 then
+         return;
+      end if;
+      declare
+         Cells : CuBit.UI.Activity_Tier_Array (0 .. Count - 1);
+      begin
+         for Idx in Cells'Range loop
+            declare
+               Busy : constant DLB.Percent :=
+                 (if cpuCount > 0 and then Idx < cpuCount and then cpuLoads (Idx).Known
+                  then cpuLoads (Idx).Busy
+                  else cpuAll.Busy);
+            begin
+               Cells (Idx) := toUITier (DLB.Tier_Of (Busy));
+            end;
+         end loop;
+         Settings_Controls.Draw_Activity_Grid
+           (UC, (x => x, y => r.y, w => cw, h => r.h), Th, Cells,
+            Background => C.Status, Use_Background => True, Hot => Hot);
+      end;
+   end drawCPUMonitor;
+
+   --  Render the Deskbar RAM vertical gauge via the native CuBit.UI toolkit widget.
+   procedure drawRAMMonitor (x : Natural; r : Rect) is
+      rw  : constant Natural := ramGroupWidth;
+      C   : constant DBS.Palette := deskbarColors;
+      UC  : constant CuBit.UI.Canvas := desktopUICanvas;
+      Th  : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Hot : constant Boolean := pointInRect (cursorX, cursorY, ramMonitorRect);
+   begin
+      if rw = 0 then
+         return;
+      end if;
+      Settings_Controls.Draw_Level_Meter
+        (UC, (x => x, y => r.y, w => rw, h => r.h), Th,
+         Percent => memoryUsed, Tier => toUITier (DLB.Memory_Tier (memoryUsed)),
+         Background => C.Status, Use_Background => True, Hot => Hot);
+   end drawRAMMonitor;
 
    --  The "screen captured" mark (who is acting: the remote session took a
    --  frame): a screen outline in the item's ink with a recording dot in
@@ -7875,14 +7988,24 @@ procedure main is
             x := x + DBS.Badge_Size + DBS.Status_Item_Gap;
          end;
       end if;
-      if cpuAll.Known then
-         drawLoadBar (x, r, cpuAll.Busy);
-         x := x + DBS.Status_Item_Gap + DLB.Bar_Width;
-      end if;
-      if memoryKnown then
-         drawLoadBar (x, r, memoryUsed);
-         x := x + DBS.Status_Item_Gap + DLB.Bar_Width;
-      end if;
+      declare
+         cw : constant Natural := cpuGroupWidth;
+         rw : constant Natural := ramGroupWidth;
+      begin
+         if cw > 0 then
+            drawCPUMonitor (x, r);
+            x := x + cw;
+            if rw > 0 then
+               x := x + DLB.Group_Gap;
+            else
+               x := x + DBS.Status_Item_Gap;
+            end if;
+         end if;
+         if rw > 0 then
+            drawRAMMonitor (x, r);
+            x := x + rw + DBS.Status_Item_Gap;
+         end if;
+      end;
       for I in DSI.Item loop
          if shown (I) then
             case I is
@@ -10142,6 +10265,22 @@ procedure main is
        appKind : App_Kind;
        id    : out Unsigned_64);
 
+   function currentPowerSourceText return String is
+   begin
+      if powerHave and then Desktop_Power_Text.Shown (powerSummary) then
+         return Desktop_Power_Text.Tooltip (powerSummary);
+      end if;
+      return "AC / no battery reported";
+   end currentPowerSourceText;
+
+   procedure refreshCPUPower (Sync_Pending : Boolean := False) is
+      Info : Desktop_Settings.Power_Info;
+   begin
+      Desktop_CPU_Power.Query (currentPowerSourceText, Info);
+      cpuPowerInfo := Info;
+      Desktop_Settings.Set_Power (settingsView, Info, Sync_Pending => Sync_Pending);
+   end refreshCPUPower;
+
    procedure openInternalApp (appKind : App_Kind; damage : in out Rect) is
       existing : Integer := -1;
       id       : Unsigned_64 := 0;
@@ -10183,6 +10322,7 @@ procedure main is
                Desktop_Settings.Open (settingsView, appearance, desktopLayout,
                  desktopLayout.Items (Natural (primaryOutput) + 1).Display, displayScale.Auto, Zone);
                Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
+               refreshCPUPower (Sync_Pending => True);
                --  UI-033: the window opens at the size its pages prefer
                --  and keeps at least the size they need (frame included).
                Desktop_Settings.Measure (settingsView, settingsMinimum, settingsNatural);
@@ -10234,6 +10374,23 @@ procedure main is
             inflateRect (taskbarRect, 2));
       end if;
    end openInternalApp;
+
+   procedure openSettingsPage (Page : Desktop_Settings.Page; damage : in out Rect) is
+      alreadyOnPage : constant Boolean := settingsView.Current_Page = Page;
+   begin
+      openInternalApp (APP_SETTINGS, damage);
+      refreshCPUPower (Sync_Pending => not alreadyOnPage);
+      Desktop_Settings.Select_Page (settingsView, Page);
+      for i in store.Surfaces'Range loop
+         if store.Surfaces (i).used and then
+            store.Surfaces (i).owner = No_Process and then
+            store.Surfaces (i).appKind = APP_SETTINGS
+         then
+            damage := unionRect (damage, surfaceRect (store.Surfaces (i)));
+            exit;
+         end if;
+      end loop;
+   end openSettingsPage;
 
    procedure createInternalSurface
       (flags : Unsigned_64;
@@ -13153,6 +13310,30 @@ procedure main is
                   (if Saved then " saved in Config" else " refused by Config") & LF);
    end Apply_Time_Zone;
 
+   --  Settings > Power: apply the selected CPU performance profile via power.svc
+   --  and persist power.profile in config.svc so power.svc restores it at boot.
+   procedure Apply_Power_Profile is
+      Status : Desktop_Settings.Power_Save_Status;
+      Save_Outcome : CuBit.Settings.Change_Outcome;
+      use type Desktop_Settings.Power_Save_Status;
+      Profile_Text : constant String :=
+        (case settingsView.Pending_Profile is
+           when Desktop_Settings.Efficiency  => "efficiency",
+           when Desktop_Settings.Balanced    => "balanced",
+           when Desktop_Settings.Performance => "performance");
+   begin
+      Desktop_CPU_Power.Set_Profile (settingsView.Pending_Profile, Status);
+      settingsView.Power_Status := Status;
+      if Status = Desktop_Settings.Power_Applied then
+         settingsView.Applied_Profile := settingsView.Pending_Profile;
+      end if;
+      if Status in Desktop_Settings.Power_Applied | Desktop_Settings.Power_Unavailable then
+         Startup.Settings.Power_Profile.Write
+           (CuBit.Settings.To_Text (Profile_Text), Save_Outcome);
+      end if;
+      refreshCPUPower (Sync_Pending => (Status = Desktop_Settings.Power_Applied));
+   end Apply_Power_Profile;
+
    --  Apply the Settings page on show (Index: the Settings window).
    procedure Apply_Settings_Page (Index : SurfaceIndex; damage : in out Rect) is
    begin
@@ -13164,6 +13345,9 @@ procedure main is
             damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
          when Desktop_Settings.Monitor =>
             applyMonitorChoice;
+            damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+         when Desktop_Settings.Power =>
+            Apply_Power_Profile;
             damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
       end case;
    end Apply_Settings_Page;
@@ -13189,6 +13373,11 @@ procedure main is
    begin
       Desktop_Settings.Pointer (settingsView, (Bounds.x, Bounds.y, Bounds.w, Bounds.h),
         (cursorX, cursorY, Down, Pressed, Released, True), Apply);
+      if Before.Current_Page /= Desktop_Settings.Power
+        and then settingsView.Current_Page = Desktop_Settings.Power
+      then
+         refreshCPUPower (Sync_Pending => True);
+      end if;
       if Apply then
          Apply_Settings_Page (Index, damage);
       elsif Before /= settingsView then damage := unionRect (damage, Bounds);
@@ -13212,7 +13401,10 @@ procedure main is
       case store.Surfaces (SurfaceIndex (idx)).appKind is
          when APP_SETTINGS =>
             if not release then
-               declare Apply : Boolean; begin
+               declare
+                  Apply : Boolean;
+                  Prev_Page : constant Desktop_Settings.Page := settingsView.Current_Page;
+               begin
                   declare
                      Client : constant Rect := clientRect (store.Surfaces (SurfaceIndex (idx)));
                   begin
@@ -13220,6 +13412,11 @@ procedure main is
                      Desktop_Settings.Place (settingsView, (Client.x, Client.y, Client.w, Client.h));
                   end;
                   Desktop_Settings.Key (settingsView, key, desktopShiftDown, Apply);
+                  if Prev_Page /= Desktop_Settings.Power
+                    and then settingsView.Current_Page = Desktop_Settings.Power
+                  then
+                     refreshCPUPower (Sync_Pending => True);
+                  end if;
                   if Apply then
                      Apply_Settings_Page (SurfaceIndex (idx), damage);
                   else damage := unionRect (damage, surfaceRect (store.Surfaces (SurfaceIndex (idx)))); end if;
@@ -13419,13 +13616,32 @@ procedure main is
          debugPrint ("desktop: status memory bar " & countText (used) & "% used" & LF);
       end if;
       declare
-         statusChanged : constant Boolean :=
-           Pixels (newAll) /= Pixels (cpuAll) or else usedKnown /= memoryKnown
-           or else (usedKnown and then DLB.Filled (DLB.Bar_Height, used) /= DLB.Filled (DLB.Bar_Height, memoryUsed));
+         use type DLB.Activity_Tier, Desktop_Settings.Power_Info;
+         tiersChanged : Boolean := (newCount /= cpuCount) or else (newAll.Known /= cpuAll.Known);
+         statusChanged : Boolean;
          panelChanged : constant Boolean :=
            newCount /= cpuCount or else newAll /= cpuAll or else newLoads /= cpuLoads
            or else usedKnown /= memoryKnown or else used /= memoryUsed;
+         powerPageOpen : Boolean := False;
       begin
+         if not tiersChanged then
+            for C in 0 .. Natural'Min (newCount, DLB.Maximum_Grid_CPUs) - 1 loop
+               if newLoads (C).Known /= cpuLoads (C).Known
+                 or else (newLoads (C).Known and then
+                          DLB.Tier_Of (newLoads (C).Busy) /= DLB.Tier_Of (cpuLoads (C).Busy))
+               then
+                  tiersChanged := True;
+                  exit;
+               end if;
+            end loop;
+         end if;
+         statusChanged :=
+           tiersChanged
+           or else Pixels (newAll) /= Pixels (cpuAll)
+           or else usedKnown /= memoryKnown
+           or else (usedKnown and then
+                    (DLB.Filled (DLB.Bar_Height, used) /= DLB.Filled (DLB.Bar_Height, memoryUsed)
+                     or else DLB.Memory_Tier (used) /= DLB.Memory_Tier (memoryUsed)));
          cpuAll := newAll;
          cpuLoads := newLoads;
          cpuCount := newCount;
@@ -13437,6 +13653,27 @@ procedure main is
          if panelChanged and then deskbarPanelOpen then
             panelDirty := True;
             scheduleRedrawRect (unionRect (oldPanel, panelRect));
+         end if;
+         for S of store.Surfaces loop
+            if S.used and then S.appKind = APP_SETTINGS then
+               powerPageOpen := (settingsView.Current_Page = Desktop_Settings.Power);
+               exit;
+            end if;
+         end loop;
+         if powerPageOpen or else now >= cpuPowerNextRefreshMs then
+            declare
+               prevPower : constant Desktop_Settings.Power_Info := cpuPowerInfo;
+            begin
+               cpuPowerNextRefreshMs := now + CPU_Power_Idle_Refresh_Ms;
+               refreshCPUPower (Sync_Pending => False);
+               if powerPageOpen and then cpuPowerInfo /= prevPower then
+                  for S of store.Surfaces loop
+                     if S.used and then S.appKind = APP_SETTINGS then
+                        scheduleRedrawRect (surfaceRect (S));
+                     end if;
+                  end loop;
+               end if;
+            end;
          end if;
       end;
    end refreshLoad;
@@ -13897,7 +14134,12 @@ procedure main is
    --  panel).
    procedure deskbarPress (x, y : Natural; damage : in out Rect) is
    begin
-      if pointInRect (x, y, statusRect) then
+      if not isEmpty (loadMonitorRect) and then pointInRect (x, y, loadMonitorRect) then
+         if deskbarPanelOpen then
+            closeDeskbarPanel (damage);
+         end if;
+         openSettingsPage (Desktop_Settings.Power, damage);
+      elsif pointInRect (x, y, statusRect) then
          toggleDeskbarPanel (damage);
       elsif deskbarPanelOpen then
          if pointInRect (x, y, panelRect) then
@@ -14075,6 +14317,12 @@ procedure main is
          end if;
          left := left + DBS.Badge_Size + DBS.Status_Item_Gap;
       end if;
+      if not isEmpty (cpuMonitorRect) and then pointInRect (x, y, cpuMonitorRect) then
+         return (Kind => DT.CPU_Monitor);
+      end if;
+      if not isEmpty (ramMonitorRect) and then pointInRect (x, y, ramMonitorRect) then
+         return (Kind => DT.RAM_Monitor);
+      end if;
       left := left + loadBarsWidth;
       for I in DSI.Item loop
          if shown (I) then
@@ -14139,6 +14387,26 @@ procedure main is
          when DT.Unread_Count =>
             return countText (unread) & (if unread = 1 then " unread notification" else " unread notifications");
          when DT.Status_Button => return "Notifications and status";
+         when DT.CPU_Monitor =>
+            declare
+               base : constant String :=
+                 "CPU " & countText (cpuAll.Busy) & "% (" & countText (cpuMonitorCount) &
+                 (if cpuMonitorCount = 1 then " core" else " cores");
+            begin
+               if cpuPowerInfo.Available and then cpuPowerInfo.HWP_Active
+                 and then cpuPowerInfo.Effective_MHz > 0
+               then
+                  return base & " - " & Desktop_CPU_Power.Profile_Label (cpuPowerInfo.Active_Profile) &
+                         " " & countText (cpuPowerInfo.Effective_MHz) & " MHz) - Click for Power settings";
+               elsif cpuPowerInfo.Available and then cpuPowerInfo.HWP_Active then
+                  return base & " - " & Desktop_CPU_Power.Profile_Label (cpuPowerInfo.Active_Profile) &
+                         ") - Click for Power settings";
+               else
+                  return base & ") - Click for Power settings";
+               end if;
+            end;
+         when DT.RAM_Monitor =>
+            return "RAM " & countText (memoryUsed) & "% used - Click for Power settings";
          --  Its card, not a line of text (Desktop_Task_Card).
          when DT.Task_Button => return "";
       end case;

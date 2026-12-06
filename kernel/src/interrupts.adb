@@ -5,6 +5,7 @@
 -- @description x86-64 interrupt handler routines and interrupt vector setup.
 -------------------------------------------------------------------------------
 with CPU_Parking;
+with CPU_Power;
 with Interfaces; use Interfaces;
 with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -384,6 +385,7 @@ is
                 begin
                     cpuData2.needReschedule := True;
                     TLB_Shootdown.Service (myCPU);
+                    CPU_Power.Sync_Local (myCPU);
                     -- A platform power transition (KERN-004): stop here,
                     -- interrupts off and no spinlock held, until released.
                     if CPU_Parking.Requested and then myCPU <= CPU_Parking.CPU_Index'Last then

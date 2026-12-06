@@ -71,6 +71,7 @@
   # The LAN remote session; its startup entry starts it Off.
   (file optical "ccl-remote" "apps/ccl-remote.app")
   (file optical "devices" "apps/devices.app")
+  (file optical "power-app" "apps/power.app")
   (file optical "config-inspector" "apps/config-inspector.app")
   (file optical "boot-logs" "apps/boot-logs.app")
   # The Debugger (DBG-001), an Apps menu entry.

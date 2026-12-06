@@ -41,12 +41,17 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;
+with CuBit.Handles.Power;
 with CuBit.Handles.Startup;
 with CuBit.Handles.Services;
+with CuBit.CPU_Power;
 with CuBit.Power_Requests;
+with CuBit.Power_Sources;
 with CuBit.Power_Event_Exchange;
+with CuBit.Settings;
 with CuBit.System_Stops;
 with Power_Decisions;
+with Power_Protection_Policy;
 with Power_Source_Service;
 with Power_Workers;
 with Parameters;
@@ -54,11 +59,16 @@ with Startup;
 with CuBit.Monotonic;
 
 procedure Main is
-   package PR renames CuBit.Power_Requests;
-   package PE renames CuBit.Power_Event_Exchange;
+   package PR  renames CuBit.Power_Requests;
+   package PS  renames CuBit.Power_Sources;
+   package CP  renames CuBit.CPU_Power;
+   package PE  renames CuBit.Power_Event_Exchange;
    package STP renames CuBit.System_Stops;
-   package PD renames Power_Decisions;
-   use type PD.Phase, PD.Button_Policy, PR.Answer, PR.Action, PR.Requester, PE.Watch_Status;
+   package PD  renames Power_Decisions;
+   package PPP renames Power_Protection_Policy;
+   use type PD.Phase, PD.Button_Policy, PR.Answer, PR.Action, PR.Requester,
+            CP.Reply_Status, CP.ABI.CPU_Power_Status, CP.ABI.CPU_Profile,
+            PS.Generation, PS.Supply, CuBit.Settings.Outcome;
 
    P : constant Parameters.Power_Parameters_Value := Parameters.Value;
 
@@ -84,6 +94,12 @@ procedure Main is
    Registered : Boolean := False;
    Asked : PR.Action := PR.Power_Off;
    Asked_By : PR.Requester := PR.Unknown;
+   Preferred_Profile      : CP.CPU_Profile := CP.ABI.Balanced;
+   Applied_Profile        : CP.CPU_Profile := CP.ABI.Balanced;
+   Protection             : PPP.Protection_Policy := (others => <>);
+   Last_Source_Gen        : PS.Generation := PS.No_Generation;
+   Manual_Override_Active : Boolean := False;
+   Manual_Override_Supply : PS.Supply := PS.Unknown;
 
    function Image (Value : Unsigned_64) return String is
       Text : constant String := Unsigned_64'Image (Value);
@@ -309,6 +325,187 @@ procedure Main is
       end if;
    end Handle_Stop_Result;
 
+   procedure Apply_CPU_Profile_Quiet (Profile : CP.CPU_Profile; Reason : String) is
+      Outcome : constant CuBit.Handles.Power.Profile_Outcome :=
+        CuBit.Handles.Power.Set_CPU_Profile (Startup.Power, Profile);
+   begin
+      if Outcome.Answered and then Outcome.Status = CP.ABI.Applied then
+         Applied_Profile := Profile;
+         CuBit.Log.Info ("power: CPU profile -> " & CP.ABI.Profile_Name (Profile) & " (" & Reason & ")");
+      end if;
+   end Apply_CPU_Profile_Quiet;
+
+   procedure Load_Persisted_Policy (Apply_Now : Boolean) is
+      Prof_Read : constant Startup.Settings.Power_Profile.Reading :=
+        Startup.Settings.Power_Profile.Read;
+      En_Read   : constant Startup.Settings.Power_Protection_Enabled.Reading :=
+        Startup.Settings.Power_Protection_Enabled.Read;
+      Low_Read  : constant Startup.Settings.Power_Protection_Low_Percent.Reading :=
+        Startup.Settings.Power_Protection_Low_Percent.Read;
+      Auto_Read : constant Startup.Settings.Power_Protection_Auto_Efficiency.Reading :=
+        Startup.Settings.Power_Protection_Auto_Efficiency.Read;
+      Eff_Read  : constant Startup.Settings.Power_Protection_Efficiency_Percent.Reading :=
+        Startup.Settings.Power_Protection_Efficiency_Percent.Read;
+      Rest_Read : constant Startup.Settings.Power_Protection_Restore_Percent.Reading :=
+        Startup.Settings.Power_Protection_Restore_Percent.Read;
+   begin
+      if Prof_Read.Kind = CuBit.Settings.Present then
+         Preferred_Profile := PPP.Parse_Profile (CuBit.Settings.Image (Prof_Read.Item), CP.ABI.Balanced);
+      else
+         Preferred_Profile := CP.ABI.Balanced;
+      end if;
+      Protection :=
+        (Enabled =>
+           (if En_Read.Kind = CuBit.Settings.Present
+            then PPP.Parse_Boolean (CuBit.Settings.Image (En_Read.Item), False)
+            else False),
+         Low_Percent =>
+           (if Low_Read.Kind = CuBit.Settings.Present
+            then PPP.Parse_Threshold (CuBit.Settings.Image (Low_Read.Item), PPP.Default_Low_Percent)
+            else PPP.Default_Low_Percent),
+         Auto_Efficiency_On_Battery =>
+           (if Auto_Read.Kind = CuBit.Settings.Present
+            then PPP.Parse_Boolean (CuBit.Settings.Image (Auto_Read.Item), True)
+            else True),
+         Efficiency_Percent =>
+           (if Eff_Read.Kind = CuBit.Settings.Present
+            then PPP.Parse_Charge_Percent
+                   (CuBit.Settings.Image (Eff_Read.Item), PPP.Default_Efficiency_Percent)
+            else PPP.Default_Efficiency_Percent),
+         Restore_Percent =>
+           (if Rest_Read.Kind = CuBit.Settings.Present
+            then PPP.Parse_Charge_Percent
+                   (CuBit.Settings.Image (Rest_Read.Item), PPP.Default_Restore_Percent)
+            else PPP.Default_Restore_Percent));
+      CuBit.Log.Info
+        ("power: policy loaded preferred=" & CP.ABI.Profile_Name (Preferred_Profile) &
+         " auto-eff=" & (if Protection.Auto_Efficiency_On_Battery
+                         then "on (eff<=" & Image (Unsigned_64 (Protection.Efficiency_Percent)) &
+                              "% restore>=" & Image (Unsigned_64 (Protection.Restore_Percent)) & "%)"
+                         else "off") &
+         " low-shutdown=" & (if Protection.Enabled then "on (" &
+           Image (Unsigned_64 (Protection.Low_Percent)) & "%)" else "off"));
+      if Apply_Now and then Power_Source_Service.Current_Generation = PS.No_Generation then
+         Apply_CPU_Profile_Quiet (Preferred_Profile, "config");
+      end if;
+   end Load_Persisted_Policy;
+
+   procedure Evaluate_Protection is
+      Gen     : constant PS.Generation := Power_Source_Service.Current_Generation;
+      Summary : constant PS.Summary := Power_Source_Service.Current_Summary;
+      Verdict : PPP.Policy_Verdict;
+   begin
+      if Gen = Last_Source_Gen then
+         return;
+      end if;
+      Last_Source_Gen := Gen;
+      --  A manual CPU profile override sticks while on the same power supply
+      --  (e.g., user explicitly picked Performance on battery), and clears
+      --  automatically when plugging in or unplugging.
+      if Manual_Override_Active and then Summary.Runs_On /= Manual_Override_Supply then
+         Manual_Override_Active := False;
+      end if;
+      Verdict := PPP.Evaluate (Protection, Preferred_Profile, Summary);
+      if not Manual_Override_Active and then Verdict.Desired_Profile /= Applied_Profile then
+         Apply_CPU_Profile_Quiet
+           (Verdict.Desired_Profile,
+            (case Verdict.Reason is
+               when PPP.Low_Battery_Efficiency => "low battery threshold",
+               when PPP.Charging_To_Restore    => "charging to restore threshold",
+               when PPP.Preferred              => "preferred profile restored"));
+      end if;
+      if Verdict.Trigger_Shutdown and then State = PD.Idle and then Registered then
+         CuBit.Log.Warning ("power: battery critical; starting graceful power-off");
+         Begin_Stop (PR.Power_Off, PR.Power_Button);
+      end if;
+   end Evaluate_Protection;
+
+   procedure Serve_CPU_Power (From : Process_ID; Request : Message) is
+      Answer : Message := NULL_MESSAGE;
+      Who    : constant PR.Requester := PR.Requester_Of (Request.authorityTag);
+      Can_Control : constant Boolean :=
+        Who in PR.Desktop | PR.Console or else CP.Is_Profile_Controller (Request.authorityTag);
+      Ignore : Unsigned_64;
+   begin
+      if Request.tag.label = CP.Set_Profile_Label then
+         declare
+            Status  : CP.Reply_Status := CP.Malformed;
+            Profile : CP.CPU_Profile;
+            Outcome : CuBit.Handles.Power.Profile_Outcome;
+         begin
+            Answer.tag := (label => CP.Set_Profile_Label, length => CP.Set_Reply_Words,
+                           protocol => 0, ipc => <>, reserved => 0);
+            Answer.words (CP.Reply_Request_Word) := Request.words (CP.Request_Word);
+            if not Can_Control then
+               Status := CP.Not_Approved;
+            elsif Request.tag.length /= CP.Set_Request_Words
+              or else Request.words (CP.Request_Word) = 0
+              or else not CP.ABI.Is_Profile_Word (Request.words (CP.Profile_Word))
+            then
+               Status := CP.Malformed;
+            else
+               Profile := CP.ABI.To_Profile (Request.words (CP.Profile_Word));
+               Outcome := CuBit.Handles.Power.Set_CPU_Profile (Startup.Power, Profile);
+               if Outcome.Answered then
+                  Status := CP.From_Kernel_Status (Outcome.Status);
+                  if Status = CP.Applied then
+                     Preferred_Profile      := Profile;
+                     Applied_Profile        := Profile;
+                     Manual_Override_Active := True;
+                     Manual_Override_Supply := Power_Source_Service.Current_Summary.Runs_On;
+                  end if;
+                  CuBit.Log.Info ("power: CPU profile " & CP.ABI.Profile_Name (Profile) &
+                                  " -> " & CP.Status_Name (Status));
+               else
+                  Status := CP.Unavailable;
+                  CuBit.Log.Warning ("power: kernel did not answer Set_CPU_Profile");
+               end if;
+            end if;
+            Answer.words (CP.Reply_Status_Word) := CP.Encode_Reply_Status (Status);
+            Ignore := reply (From, Answer);
+         end;
+      elsif Request.tag.label = CP.Reload_Policy_Label then
+         declare
+            Status : CP.Reply_Status := CP.Applied;
+         begin
+            Answer.tag := (label => CP.Reload_Policy_Label, length => CP.Reload_Reply_Words,
+                           protocol => 0, ipc => <>, reserved => 0);
+            Answer.words (CP.Reply_Request_Word) := Request.words (CP.Request_Word);
+            if not Can_Control then
+               Status := CP.Not_Approved;
+            elsif Request.tag.length /= CP.Reload_Request_Words
+              or else Request.words (CP.Request_Word) = 0
+            then
+               Status := CP.Malformed;
+            else
+               Load_Persisted_Policy (Apply_Now => True);
+               Manual_Override_Active := False;
+               Last_Source_Gen := PS.No_Generation;
+               Evaluate_Protection;
+            end if;
+            Answer.words (CP.Reply_Status_Word) := CP.Encode_Reply_Status (Status);
+            Ignore := reply (From, Answer);
+         end;
+      elsif Request.tag.label = CP.Get_Performance_Label then
+         declare
+            Outcome : constant CuBit.Handles.Power.Performance_Outcome :=
+              CuBit.Handles.Power.Get_CPU_Performance (Startup.Power);
+            Info    : CP.CPU_Performance_Info;
+         begin
+            Answer.tag := (label => CP.Get_Performance_Label, length => CP.Get_Reply_Words,
+                           protocol => 0, ipc => <>, reserved => 0);
+            if Outcome.Answered then
+               Info := Outcome.Info;
+            end if;
+            Answer.words (CP.ABI.Perf_Flags_Word)       := CP.ABI.Pack_Flags (Info);
+            Answer.words (CP.ABI.Perf_Frequencies_Word) := CP.ABI.Pack_Frequencies (Info);
+            Answer.words (CP.ABI.Perf_Caps_Word)        := CP.ABI.Pack_Capabilities (Info.Capabilities);
+            Answer.words (CP.ABI.Perf_Request_Word)     := CP.ABI.Pack_Request (Info.Request, Info.Online_CPUs);
+            Ignore := reply (From, Answer);
+         end;
+      end if;
+   end Serve_CPU_Power;
+
    procedure Serve (From : Process_ID; Request : Message) is
       Answer : Message := NULL_MESSAGE;
       Who : constant PR.Requester := PR.Requester_Of (Request.authorityTag);
@@ -359,6 +556,8 @@ begin
       CuBit.Log.Error ("power: registration failed; procmgr will refuse its stops");
    end if;
    Watch;
+   --  Load persisted CPU profile and protection policy from config.svc.
+   Load_Persisted_Policy (Apply_Now => True);
    --  The sources: acpi.svc's power-source watch, started now (or when
    --  procmgr introduces acpi.svc); read when it answers.
    Power_Source_Service.Start (Startup.Acpi_Observer, Unsigned_64 (P.reading_age_ms));
@@ -367,6 +566,7 @@ begin
       Activity := Wait_For_Activity_Until (Earliest (0, Power_Source_Service.Next_Due));
       exit when Activity = Unavailable;
       Power_Source_Service.Advance (CuBit.Monotonic.Milliseconds);
+      Evaluate_Protection;
       Handle_Button_Events;
       Handle_Stop_Result;
       loop
@@ -374,6 +574,9 @@ begin
          exit when not Found;
          if Power_Source_Service.Handles (Request.tag.label) then
             Power_Source_Service.Serve (From, Request);
+            Evaluate_Protection;
+         elsif Request.tag.label in CP.Set_Profile_Label | CP.Get_Performance_Label | CP.Reload_Policy_Label then
+            Serve_CPU_Power (From, Request);
          else
             Serve (From, Request);
          end if;

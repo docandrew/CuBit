@@ -50,6 +50,7 @@
   # object for its pairing code (make ccl-remote-test, ABI-002).
   (artifact "ccl-remote-test" repository "kernel/isodir/boot/ccl-remote-test.app")
   (artifact "devices" repository "kernel/isodir/boot/devices.app")
+  (artifact "power-app" repository "kernel/isodir/boot/power.app")
   (artifact "config-inspector" repository "kernel/isodir/boot/config-inspector.app")
   (artifact "boot-logs" repository "kernel/isodir/boot/boot-logs.app")
   # The Debugger (DBG-001) and its Ada and Rust demo targets.

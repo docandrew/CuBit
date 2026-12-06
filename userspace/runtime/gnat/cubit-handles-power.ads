@@ -37,4 +37,25 @@ package CuBit.Handles.Power is
      (Object : Platform_Power; State : ABI.Power_State;
       Type_A, Type_B : ABI.Sleep_Type := 0) return Outcome;
 
+   type Profile_Outcome (Answered : Boolean := False) is record
+      case Answered is
+         when True  => Status : ABI.CPU_Power_Status := ABI.Malformed;
+         when False => null;
+      end case;
+   end record;
+
+   --  Apply a CPU performance profile across all online CPUs (PWR-002).
+   function Set_CPU_Profile
+     (Object : Platform_Power; Profile : ABI.CPU_Profile) return Profile_Outcome;
+
+   type Performance_Outcome (Answered : Boolean := False) is record
+      case Answered is
+         when True  => Info : ABI.CPU_Performance_Info;
+         when False => null;
+      end case;
+   end record;
+
+   --  Read current CPU HWP capabilities, active profile, and live effective MHz.
+   function Get_CPU_Performance (Object : Platform_Power) return Performance_Outcome;
+
 end CuBit.Handles.Power;

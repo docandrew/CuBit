@@ -10,6 +10,7 @@
     (arguments (Standin_Parameters s5_sleep_type => 0)))
   # Before Desktop: Desktop's power-desktop request resolves at its launch.
   (start "power.svc"
+    (platform-power approve-declared)
     (arguments (Power_Parameters undeclared_grace_ms => 300 storage_deadline_ms => 10000
                                  driver_grace_ms => 1000 button => Button_Policy.Ignore
                                  reading_age_ms => 60000)))

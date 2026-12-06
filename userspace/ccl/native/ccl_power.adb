@@ -1,4 +1,5 @@
 with Interfaces; use Interfaces;
+with CuBit.CPU_Power;
 with CuBit.Handles;
 with CuBit.Messages;
 with CCL_Native_Bindings;
@@ -14,7 +15,9 @@ package body CCL_Power is
    Attempts : constant := 3;
    Next_Id : Unsigned_64 := 1;
 
-   function Available return Boolean is (CuBit.Handles.Valid (CCL_Native_Bindings.Power_Sources));
+   function Available return Boolean is
+     (CuBit.Handles.Valid (CCL_Native_Bindings.Power_Sources)
+      or else CuBit.Handles.Valid (CCL_Native_Bindings.Power_Profile));
 
    type Outcome is (Done, Changed, Failed);
 
@@ -105,11 +108,10 @@ package body CCL_Power is
       Count := 0;
       Success := False;
       Why := (others => <>);
-      if not Available then
+      if not CuBit.Handles.Valid (CCL_Native_Bindings.Power_Sources) then
          Why := CuBit.Failures.Failed
            (CuBit.Failures.Not_Granted, "power: this program has no endpoint to power.svc's power sources",
-            "the program's manifest must request (service ""power-sources"" ""power-sources"") " &
-            "from the startup plan");
+            "the program's manifest must request (service ""power-sources"" ""power-sources"")");
          return;
       end if;
       for Attempt in 1 .. Attempts loop
@@ -123,4 +125,115 @@ package body CCL_Power is
          when Failed => null;
       end case;
    end Read;
+
+   function Control_Endpoint return CuBit.Handles.Endpoint is
+     (if CuBit.Handles.Valid (CCL_Native_Bindings.Power_Profile)
+      then CCL_Native_Bindings.Power_Profile
+      else CCL_Native_Bindings.Power);
+
+   procedure Read_CPU
+     (Info : out CCL.Interfaces.Power.CPU_Performance;
+      Success : out Boolean; Why : out CuBit.Failures.Failure)
+   is
+      package CP renames CuBit.CPU_Power;
+      package IP renames CCL.Interfaces.Power;
+      EP  : constant CuBit.Handles.Endpoint :=
+        (if CuBit.Handles.Valid (Control_Endpoint) then Control_Endpoint
+         else CCL_Native_Bindings.Power_Sources);
+      Msg : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Tag : CuBit.Messages.MessageTag;
+   begin
+      Info := (others => <>);
+      Success := False;
+      Why := (others => <>);
+      if not CuBit.Handles.Valid (EP) then
+         Why := CuBit.Failures.Failed (CuBit.Failures.Not_Granted, "power: no power.svc endpoint");
+         return;
+      end if;
+      Msg.tag := (label => CP.Get_Performance_Label, length => CP.Get_Request_Words,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Tag := CuBit.Messages.capCall
+        (EP, Msg, CuBit.Messages.Deadline_After (CP.Call_Budget_Milliseconds));
+      if CuBit.Messages.Ending_Of (Tag) /= CuBit.Messages.Call_Answered
+        or else Tag.label /= CP.Get_Performance_Label
+        or else Tag.length /= CP.Get_Reply_Words
+        or else not CP.ABI.Valid_Flags_Word (Msg.words (CP.ABI.Perf_Flags_Word))
+      then
+         Why := CuBit.Failures.Failed (CuBit.Failures.Unavailable, "power: power.svc did not answer CPU status");
+         return;
+      end if;
+      declare
+         Perf : constant CP.CPU_Performance_Info :=
+           CP.ABI.Unpack_Performance
+             (Msg.words (CP.ABI.Perf_Flags_Word),
+              Msg.words (CP.ABI.Perf_Frequencies_Word),
+              Msg.words (CP.ABI.Perf_Caps_Word),
+              Msg.words (CP.ABI.Perf_Request_Word));
+      begin
+         Info :=
+           (Profile       => (case Perf.Profile is
+                                when CP.ABI.Efficiency  => IP.Efficiency,
+                                when CP.ABI.Balanced    => IP.Balanced,
+                                when CP.ABI.Performance => IP.Performance),
+            HWP_Active    => Perf.HWP_Active,
+            EPP_Supported => Perf.EPP_Supported,
+            Turbo_Enabled => Perf.Turbo_Enabled,
+            Effective_MHz => Natural (Perf.Effective_MHz),
+            Base_MHz      => Natural (Perf.Base_MHz),
+            Min_MHz       => Natural (Perf.Min_MHz),
+            Max_MHz       => Natural (Perf.Max_MHz),
+            Online_CPUs   => Natural (Perf.Online_CPUs));
+         Success := True;
+      end;
+   end Read_CPU;
+
+   procedure Set_CPU_Profile
+     (Profile : CCL.Interfaces.Power.CPU_Profile;
+      Status  : out CCL.Interfaces.Power.Profile_Status;
+      Success : out Boolean; Why : out CuBit.Failures.Failure)
+   is
+      package CP renames CuBit.CPU_Power;
+      package IP renames CCL.Interfaces.Power;
+      EP  : constant CuBit.Handles.Endpoint := Control_Endpoint;
+      Msg : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Tag : CuBit.Messages.MessageTag;
+      Id  : constant Unsigned_64 := Next_Id;
+   begin
+      Status := IP.Unavailable;
+      Success := False;
+      Why := (others => <>);
+      if not CuBit.Handles.Valid (EP) then
+         Why := CuBit.Failures.Failed
+           (CuBit.Failures.Not_Granted, "power: no power-profile endpoint",
+            "the program's manifest must request (service ""power-profile"" ""power-profile"")");
+         return;
+      end if;
+      Next_Id := (if Next_Id = Unsigned_64'Last then 1 else Next_Id + 1);
+      Msg.tag := (label => CP.Set_Profile_Label, length => CP.Set_Request_Words,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (CP.Request_Word) := Id;
+      Msg.words (CP.Profile_Word) := CP.ABI.Profile_Word
+        (case Profile is
+           when IP.Efficiency  => CP.ABI.Efficiency,
+           when IP.Balanced    => CP.ABI.Balanced,
+           when IP.Performance => CP.ABI.Performance);
+      Tag := CuBit.Messages.capCall
+        (EP, Msg, CuBit.Messages.Deadline_After (CP.Call_Budget_Milliseconds));
+      if CuBit.Messages.Ending_Of (Tag) /= CuBit.Messages.Call_Answered
+        or else Tag.label /= CP.Set_Profile_Label
+        or else Tag.length /= CP.Set_Reply_Words
+        or else Msg.words (CP.Reply_Request_Word) /= Id
+        or else not CP.Valid_Reply_Status (Msg.words (CP.Reply_Status_Word))
+      then
+         Why := CuBit.Failures.Failed (CuBit.Failures.Unavailable, "power: power.svc did not answer set-profile");
+         return;
+      end if;
+      Status :=
+        (case CP.To_Reply_Status (Msg.words (CP.Reply_Status_Word)) is
+           when CP.Applied      => IP.Applied,
+           when CP.Unavailable  => IP.Unavailable,
+           when CP.Not_Approved => IP.Not_Approved,
+           when CP.Malformed    => IP.Malformed);
+      Success := True;
+   end Set_CPU_Profile;
 end CCL_Power;

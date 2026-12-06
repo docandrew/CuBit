@@ -30,7 +30,9 @@ package Desktop_Tooltips with SPARK_Mode, Pure is
 
    --  Task_Button: a task button, named by its app's first window (its
    --  hover card, UI-061, Desktop_Task_Card).
-   type Target_Kind is (Nothing, Button_Of_Window, Status_Icon, Unread_Count, Status_Button, Task_Button);
+   type Target_Kind is
+     (Nothing, Button_Of_Window, Status_Icon, Unread_Count, Status_Button,
+      CPU_Monitor, RAM_Monitor, Task_Button);
    type Target (Kind : Target_Kind := Nothing) is record
       case Kind is
          when Button_Of_Window =>
@@ -40,21 +42,23 @@ package Desktop_Tooltips with SPARK_Mode, Pure is
             First : Window_Slot := 0;
          when Status_Icon =>
             Item : DSI.Item := DSI.Item'First;
-         when Nothing | Unread_Count | Status_Button =>
+         when Nothing | Unread_Count | Status_Button | CPU_Monitor | RAM_Monitor =>
             null;
       end case;
    end record;
    NO_TARGET : constant Target := (Kind => Nothing);
 
    --  Policy targets: from WINDOW_BASE the window buttons (slot by slot),
-   --  then the status items, the unread count and the status button.
+   --  then the status items, the unread count, the status button, CPU/RAM monitors.
    BUTTONS : constant := Window_Button'Pos (Window_Button'Last) + 1;
    ITEMS : constant := DSI.Item'Pos (DSI.Item'Last) + 1;
    WINDOW_BASE : constant := 1;
    STATUS_BASE : constant := WINDOW_BASE + MAXIMUM_WINDOWS * BUTTONS;
    UNREAD_TARGET : constant := STATUS_BASE + ITEMS;
    BUTTON_TARGET : constant := UNREAD_TARGET + 1;
-   TASK_BASE : constant := BUTTON_TARGET + 1;
+   CPU_MONITOR_TARGET : constant := BUTTON_TARGET + 1;
+   RAM_MONITOR_TARGET : constant := CPU_MONITOR_TARGET + 1;
+   TASK_BASE : constant := RAM_MONITOR_TARGET + 1;
 
    function Decode (Value : TP.Target) return Target is
      (if Value in WINDOW_BASE .. STATUS_BASE - 1 then
@@ -64,6 +68,8 @@ package Desktop_Tooltips with SPARK_Mode, Pure is
         (Kind => Status_Icon, Item => DSI.Item'Val (Value - STATUS_BASE))
       elsif Value = UNREAD_TARGET then (Kind => Unread_Count)
       elsif Value = BUTTON_TARGET then (Kind => Status_Button)
+      elsif Value = CPU_MONITOR_TARGET then (Kind => CPU_Monitor)
+      elsif Value = RAM_MONITOR_TARGET then (Kind => RAM_Monitor)
       elsif Value in TASK_BASE .. TASK_BASE + MAXIMUM_WINDOWS - 1 then (Kind => Task_Button, First => Value - TASK_BASE)
       else NO_TARGET);
 
@@ -75,6 +81,8 @@ package Desktop_Tooltips with SPARK_Mode, Pure is
          when Status_Icon => STATUS_BASE + DSI.Item'Pos (Of_Target.Item),
          when Unread_Count => UNREAD_TARGET,
          when Status_Button => BUTTON_TARGET,
+         when CPU_Monitor => CPU_MONITOR_TARGET,
+         when RAM_Monitor => RAM_MONITOR_TARGET,
          when Task_Button => TASK_BASE + Of_Target.First)
      with Post => Decode (Encode'Result) = Of_Target
                   and then (Encode'Result = TP.NO_TARGET) = (Of_Target.Kind = Nothing);

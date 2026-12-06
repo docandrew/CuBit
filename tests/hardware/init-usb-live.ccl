@@ -37,6 +37,7 @@
   # PWR-003/PWR-004: power.svc, the power manager. After acpi.svc and before
   # Desktop and the CCL console so their requester badges resolve at launch.
   (start "power.svc"
+    (platform-power approve-declared)
     (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
                                  driver_grace_ms => 1000 button => Button_Policy.Power_Off
                                  reading_age_ms => 60000)))
