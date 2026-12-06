@@ -3,16 +3,13 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  Implementation of SPARK-proved low-power protection policy, charge-based
---  CPU profile step-up ladder, and config parsers.
+--  Implementation of SPARK-proved low-power protection policy, automatic
+--  Efficiency / restore charge thresholds, and config parsers.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 
 package body Power_Protection_Policy with SPARK_Mode => On is
-
-   function Min_Profile (A, B : ABI.CPU_Profile) return ABI.CPU_Profile is
-     (if Profile_Rank (A) <= Profile_Rank (B) then A else B);
 
    function Evaluate
      (Policy            : Protection_Policy;
@@ -28,10 +25,19 @@ package body Power_Protection_Policy with SPARK_Mode => On is
    begin
       if Policy.Auto_Efficiency_On_Battery then
          if Summary.Runs_On = PS.Battery then
-            Verdict.Desired_Profile  := ABI.Efficiency;
-            Verdict.Profile_Override := Preferred_Profile /= ABI.Efficiency;
-            Verdict.Reason           :=
-              (if Verdict.Profile_Override then On_Battery_Efficiency else Preferred);
+            declare
+               Drop_Now : constant Boolean :=
+                 (if Summary.Batteries > 0 and then Summary.Charge.Known
+                  then Charge_Percent (Summary.Charge.Value / 10) <= Policy.Efficiency_Percent
+                  else Policy.Efficiency_Percent = 100);
+            begin
+               if Drop_Now then
+                  Verdict.Desired_Profile  := ABI.Efficiency;
+                  Verdict.Profile_Override := Preferred_Profile /= ABI.Efficiency;
+                  Verdict.Reason           :=
+                    (if Verdict.Profile_Override then Low_Battery_Efficiency else Preferred);
+               end if;
+            end;
          elsif Summary.Runs_On = PS.Mains
            and then Summary.Batteries > 0
            and then Summary.Charge.Known
@@ -40,18 +46,13 @@ package body Power_Protection_Policy with SPARK_Mode => On is
             declare
                Charge_Pct : constant Charge_Percent :=
                  Charge_Percent (Summary.Charge.Value / 10);
-               Perf_Threshold : constant Charge_Percent :=
-                 Charge_Percent'Max (Policy.Balanced_Percent, Policy.Performance_Percent);
-               Allowed : constant ABI.CPU_Profile :=
-                 (if Charge_Pct >= Perf_Threshold then ABI.Performance
-                  elsif Charge_Pct >= Policy.Balanced_Percent then ABI.Balanced
-                  else ABI.Efficiency);
-               Chosen : constant ABI.CPU_Profile := Min_Profile (Preferred_Profile, Allowed);
             begin
-               Verdict.Desired_Profile  := Chosen;
-               Verdict.Profile_Override := Chosen /= Preferred_Profile;
-               Verdict.Reason           :=
-                 (if Verdict.Profile_Override then Charging_Step_Up else Preferred);
+               if Charge_Pct < Policy.Restore_Percent then
+                  Verdict.Desired_Profile  := ABI.Efficiency;
+                  Verdict.Profile_Override := Preferred_Profile /= ABI.Efficiency;
+                  Verdict.Reason           :=
+                    (if Verdict.Profile_Override then Charging_To_Restore else Preferred);
+               end if;
             end;
          end if;
       end if;

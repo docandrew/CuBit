@@ -66,9 +66,9 @@ procedure Main is
    package STP renames CuBit.System_Stops;
    package PD  renames Power_Decisions;
    package PPP renames Power_Protection_Policy;
-   use type PD.Phase, PD.Button_Policy, PR.Answer, PR.Action, PR.Requester, PE.Watch_Status,
+   use type PD.Phase, PD.Button_Policy, PR.Answer, PR.Action, PR.Requester,
             CP.Reply_Status, CP.ABI.CPU_Power_Status, CP.ABI.CPU_Profile,
-            PS.Generation, CuBit.Settings.Outcome;
+            PS.Generation, PS.Supply, CuBit.Settings.Outcome;
 
    P : constant Parameters.Power_Parameters_Value := Parameters.Value;
 
@@ -94,10 +94,12 @@ procedure Main is
    Registered : Boolean := False;
    Asked : PR.Action := PR.Power_Off;
    Asked_By : PR.Requester := PR.Unknown;
-   Preferred_Profile : CP.CPU_Profile := CP.ABI.Balanced;
-   Applied_Profile   : CP.CPU_Profile := CP.ABI.Balanced;
-   Protection        : PPP.Protection_Policy := (others => <>);
-   Last_Source_Gen   : PS.Generation := PS.No_Generation;
+   Preferred_Profile      : CP.CPU_Profile := CP.ABI.Balanced;
+   Applied_Profile        : CP.CPU_Profile := CP.ABI.Balanced;
+   Protection             : PPP.Protection_Policy := (others => <>);
+   Last_Source_Gen        : PS.Generation := PS.No_Generation;
+   Manual_Override_Active : Boolean := False;
+   Manual_Override_Supply : PS.Supply := PS.Unknown;
 
    function Image (Value : Unsigned_64) return String is
       Text : constant String := Unsigned_64'Image (Value);
@@ -342,10 +344,10 @@ procedure Main is
         Startup.Settings.Power_Protection_Low_Percent.Read;
       Auto_Read : constant Startup.Settings.Power_Protection_Auto_Efficiency.Reading :=
         Startup.Settings.Power_Protection_Auto_Efficiency.Read;
-      Bal_Read  : constant Startup.Settings.Power_Protection_Balanced_Percent.Reading :=
-        Startup.Settings.Power_Protection_Balanced_Percent.Read;
-      Perf_Read : constant Startup.Settings.Power_Protection_Performance_Percent.Reading :=
-        Startup.Settings.Power_Protection_Performance_Percent.Read;
+      Eff_Read  : constant Startup.Settings.Power_Protection_Efficiency_Percent.Reading :=
+        Startup.Settings.Power_Protection_Efficiency_Percent.Read;
+      Rest_Read : constant Startup.Settings.Power_Protection_Restore_Percent.Reading :=
+        Startup.Settings.Power_Protection_Restore_Percent.Read;
    begin
       if Prof_Read.Kind = CuBit.Settings.Present then
          Preferred_Profile := PPP.Parse_Profile (CuBit.Settings.Image (Prof_Read.Item), CP.ABI.Balanced);
@@ -365,21 +367,21 @@ procedure Main is
            (if Auto_Read.Kind = CuBit.Settings.Present
             then PPP.Parse_Boolean (CuBit.Settings.Image (Auto_Read.Item), True)
             else True),
-         Balanced_Percent =>
-           (if Bal_Read.Kind = CuBit.Settings.Present
+         Efficiency_Percent =>
+           (if Eff_Read.Kind = CuBit.Settings.Present
             then PPP.Parse_Charge_Percent
-                   (CuBit.Settings.Image (Bal_Read.Item), PPP.Default_Balanced_Percent)
-            else PPP.Default_Balanced_Percent),
-         Performance_Percent =>
-           (if Perf_Read.Kind = CuBit.Settings.Present
+                   (CuBit.Settings.Image (Eff_Read.Item), PPP.Default_Efficiency_Percent)
+            else PPP.Default_Efficiency_Percent),
+         Restore_Percent =>
+           (if Rest_Read.Kind = CuBit.Settings.Present
             then PPP.Parse_Charge_Percent
-                   (CuBit.Settings.Image (Perf_Read.Item), PPP.Default_Performance_Percent)
-            else PPP.Default_Performance_Percent));
+                   (CuBit.Settings.Image (Rest_Read.Item), PPP.Default_Restore_Percent)
+            else PPP.Default_Restore_Percent));
       CuBit.Log.Info
-        ("power: policy loaded profile=" & CP.ABI.Profile_Name (Preferred_Profile) &
+        ("power: policy loaded preferred=" & CP.ABI.Profile_Name (Preferred_Profile) &
          " auto-eff=" & (if Protection.Auto_Efficiency_On_Battery
-                         then "on (bal>=" & Image (Unsigned_64 (Protection.Balanced_Percent)) &
-                              "% perf>=" & Image (Unsigned_64 (Protection.Performance_Percent)) & "%)"
+                         then "on (eff<=" & Image (Unsigned_64 (Protection.Efficiency_Percent)) &
+                              "% restore>=" & Image (Unsigned_64 (Protection.Restore_Percent)) & "%)"
                          else "off") &
          " low-shutdown=" & (if Protection.Enabled then "on (" &
            Image (Unsigned_64 (Protection.Low_Percent)) & "%)" else "off"));
@@ -389,21 +391,28 @@ procedure Main is
    end Load_Persisted_Policy;
 
    procedure Evaluate_Protection is
-      Gen : constant PS.Generation := Power_Source_Service.Current_Generation;
+      Gen     : constant PS.Generation := Power_Source_Service.Current_Generation;
+      Summary : constant PS.Summary := Power_Source_Service.Current_Summary;
       Verdict : PPP.Policy_Verdict;
    begin
       if Gen = Last_Source_Gen then
          return;
       end if;
       Last_Source_Gen := Gen;
-      Verdict := PPP.Evaluate (Protection, Preferred_Profile, Power_Source_Service.Current_Summary);
-      if Verdict.Desired_Profile /= Applied_Profile then
+      --  A manual CPU profile override sticks while on the same power supply
+      --  (e.g., user explicitly picked Performance on battery), and clears
+      --  automatically when plugging in or unplugging.
+      if Manual_Override_Active and then Summary.Runs_On /= Manual_Override_Supply then
+         Manual_Override_Active := False;
+      end if;
+      Verdict := PPP.Evaluate (Protection, Preferred_Profile, Summary);
+      if not Manual_Override_Active and then Verdict.Desired_Profile /= Applied_Profile then
          Apply_CPU_Profile_Quiet
            (Verdict.Desired_Profile,
             (case Verdict.Reason is
-               when PPP.On_Battery_Efficiency => "on battery",
-               when PPP.Charging_Step_Up      => "charging threshold",
-               when PPP.Preferred             => "restored"));
+               when PPP.Low_Battery_Efficiency => "low battery threshold",
+               when PPP.Charging_To_Restore    => "charging to restore threshold",
+               when PPP.Preferred              => "preferred profile restored"));
       end if;
       if Verdict.Trigger_Shutdown and then State = PD.Idle and then Registered then
          CuBit.Log.Warning ("power: battery critical; starting graceful power-off");
@@ -440,8 +449,10 @@ procedure Main is
                if Outcome.Answered then
                   Status := CP.From_Kernel_Status (Outcome.Status);
                   if Status = CP.Applied then
-                     Preferred_Profile := Profile;
-                     Applied_Profile := Profile;
+                     Preferred_Profile      := Profile;
+                     Applied_Profile        := Profile;
+                     Manual_Override_Active := True;
+                     Manual_Override_Supply := Power_Source_Service.Current_Summary.Runs_On;
                   end if;
                   CuBit.Log.Info ("power: CPU profile " & CP.ABI.Profile_Name (Profile) &
                                   " -> " & CP.Status_Name (Status));
@@ -468,6 +479,7 @@ procedure Main is
                Status := CP.Malformed;
             else
                Load_Persisted_Policy (Apply_Now => True);
+               Manual_Override_Active := False;
                Last_Source_Gen := PS.No_Generation;
                Evaluate_Protection;
             end if;
@@ -562,6 +574,7 @@ begin
          exit when not Found;
          if Power_Source_Service.Handles (Request.tag.label) then
             Power_Source_Service.Serve (From, Request);
+            Evaluate_Protection;
          elsif Request.tag.label in CP.Set_Profile_Label | CP.Get_Performance_Label | CP.Reload_Policy_Label then
             Serve_CPU_Power (From, Request);
          else

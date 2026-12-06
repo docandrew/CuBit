@@ -4341,7 +4341,6 @@ procedure main is
          --  PWR-003: shutdown requesters (Desktop's, the console's badge
          --  on power.svc) only from the trusted startup plan; acpi.svc's
          --  power badge (button watch, S5) only for its power manager.
-         --  PWR-004: the power-source observers (read only) likewise.
          if Role = CuBit.Power_Requests.Desktop_Role or else Role = CuBit.Power_Requests.Console_Role
            --  GPU-014: the renderer report's readers and posters likewise.
            or else Role = CuBit.Graphics_Report.Observer_Role

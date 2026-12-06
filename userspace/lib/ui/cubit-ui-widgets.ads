@@ -218,7 +218,8 @@ package CuBit.UI.Widgets is
        label : String;
        selectedValue : Natural;
        value : in out Natural;
-       result : out CuBit.UI.Widget_Result);
+       result : out CuBit.UI.Widget_Result;
+       enabled : Boolean := True);
 
    procedure List_Item
       (c : CuBit.UI.Canvas;

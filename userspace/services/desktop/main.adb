@@ -13326,6 +13326,8 @@ procedure main is
       settingsView.Power_Status := Status;
       if Status = Desktop_Settings.Power_Applied then
          settingsView.Applied_Profile := settingsView.Pending_Profile;
+      end if;
+      if Status in Desktop_Settings.Power_Applied | Desktop_Settings.Power_Unavailable then
          Startup.Settings.Power_Profile.Write
            (CuBit.Settings.To_Text (Profile_Text), Save_Outcome);
       end if;

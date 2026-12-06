@@ -228,6 +228,8 @@ package body CPU_Power with SPARK_Mode => Off is
       end if;
    end Sample_Local;
 
+   --  Single-writer (power.svc holds the sole writable Platform_Power object);
+   --  Target_Profile_Word -> Profile_Generation store ordering relies on x86-64 TSO.
    function Set_Profile (Profile : ABI.CPU_Profile) return ABI.CPU_Power_Status is
       Self : constant Natural := PerCPUData.getCPUNumber;
       Req  : ABI.HWP_Request;

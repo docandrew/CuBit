@@ -155,38 +155,38 @@ begin
    Check (CP.From_Kernel_Status (ABI.Unavailable) = CP.Unavailable, "Kernel Unavailable maps");
    Check (CP.From_Kernel_Status (ABI.Not_Permitted) = CP.Not_Approved, "Kernel Not_Permitted maps");
 
-   --  Power_Protection_Policy evaluation, charge step-up ladder & config parsers
+   --  Power_Protection_Policy evaluation, Efficiency/restore thresholds & config parsers
    declare
       Prot_On : constant PPP.Protection_Policy :=
         (Enabled                    => True,
          Low_Percent                => 10,
          Auto_Efficiency_On_Battery => True,
-         Balanced_Percent           => 25,
-         Performance_Percent        => 80);
+         Efficiency_Percent         => 30,
+         Restore_Percent            => 50);
       Prot_Off : constant PPP.Protection_Policy :=
         (Enabled                    => False,
          Low_Percent                => 10,
          Auto_Efficiency_On_Battery => True,
-         Balanced_Percent           => 25,
-         Performance_Percent        => 80);
+         Efficiency_Percent         => 30,
+         Restore_Percent            => 50);
       Charging_Low : constant PS.Summary :=
         (Batteries => 1, Runs_On => PS.Mains, State => PS.Charging, Fresh => PS.Fresh,
-         Charge => (Known => True, Value => 150), Low => PS.Set, others => <>);
-      Charging_Mid : constant PS.Summary :=
+         Charge => (Known => True, Value => 250), Low => PS.Set, others => <>);
+      Charging_Restored : constant PS.Summary :=
         (Batteries => 1, Runs_On => PS.Mains, State => PS.Charging, Fresh => PS.Fresh,
-         Charge => (Known => True, Value => 500), Low => PS.Clear, others => <>);
-      Charging_High : constant PS.Summary :=
-        (Batteries => 1, Runs_On => PS.Mains, State => PS.Charging, Fresh => PS.Fresh,
-         Charge => (Known => True, Value => 850), Low => PS.Clear, others => <>);
+         Charge => (Known => True, Value => 550), Low => PS.Clear, others => <>);
       Mains_Full : constant PS.Summary :=
         (Batteries => 1, Runs_On => PS.Mains, State => PS.Full, Fresh => PS.Fresh,
          Charge => (Known => True, Value => 1000), Low => PS.Clear, others => <>);
       Desktop_Mains : constant PS.Summary :=
         (Batteries => 0, Runs_On => PS.Mains, State => PS.Online, Fresh => PS.Fresh,
          others => <>);
-      Batt_Normal : constant PS.Summary :=
+      Batt_High : constant PS.Summary :=
         (Batteries => 1, Runs_On => PS.Battery, State => PS.Discharging, Fresh => PS.Fresh,
-         Charge => (Known => True, Value => 500), Low => PS.Clear, others => <>);
+         Charge => (Known => True, Value => 650), Low => PS.Clear, others => <>);
+      Batt_Low : constant PS.Summary :=
+        (Batteries => 1, Runs_On => PS.Battery, State => PS.Discharging, Fresh => PS.Fresh,
+         Charge => (Known => True, Value => 250), Low => PS.Clear, others => <>);
       Batt_Critical : constant PS.Summary :=
         (Batteries => 1, Runs_On => PS.Battery, State => PS.Discharging, Fresh => PS.Fresh,
          Charge => (Known => True, Value => 90), Low => PS.Clear, others => <>);
@@ -198,35 +198,33 @@ begin
       V := PPP.Evaluate (Prot_On, ABI.Performance, Charging_Low);
       Check (not V.Trigger_Shutdown
              and then V.Profile_Override
-             and then V.Reason = PPP.Charging_Step_Up
+             and then V.Reason = PPP.Charging_To_Restore
              and then V.Desired_Profile = ABI.Efficiency,
-             "Mains at 15% never shuts down and holds Efficiency below 25%");
-      V := PPP.Evaluate (Prot_On, ABI.Performance, Charging_Mid);
-      Check (not V.Trigger_Shutdown
-             and then V.Profile_Override
-             and then V.Reason = PPP.Charging_Step_Up
-             and then V.Desired_Profile = ABI.Balanced,
-             "Mains at 50% steps up to Balanced (25%..79%)");
-      V := PPP.Evaluate (Prot_On, ABI.Performance, Charging_High);
+             "Mains at 25% never shuts down and holds Efficiency below 50% restore");
+      V := PPP.Evaluate (Prot_On, ABI.Performance, Charging_Restored);
       Check (not V.Trigger_Shutdown
              and then not V.Profile_Override
              and then V.Reason = PPP.Preferred
              and then V.Desired_Profile = ABI.Performance,
-             "Mains at 85% steps up to Performance (>= 80%)");
-      V := PPP.Evaluate (Prot_On, ABI.Balanced, Charging_High);
+             "Mains at 55% returns to preferred profile (>= 50%)");
+      V := PPP.Evaluate (Prot_On, ABI.Balanced, Charging_Restored);
       Check (not V.Profile_Override and then V.Desired_Profile = ABI.Balanced,
-             "Balanced preference is never promoted above Balanced");
+             "Balanced preferred profile is restored cleanly");
       V := PPP.Evaluate (Prot_On, ABI.Performance, Mains_Full);
       Check (not V.Profile_Override and then V.Desired_Profile = ABI.Performance,
              "Full battery always restores preferred profile");
       V := PPP.Evaluate (Prot_On, ABI.Performance, Desktop_Mains);
       Check (not V.Profile_Override and then V.Desired_Profile = ABI.Performance,
              "Desktop without battery uses preferred profile");
-      V := PPP.Evaluate (Prot_On, ABI.Performance, Batt_Normal);
+      V := PPP.Evaluate (Prot_On, ABI.Performance, Batt_High);
+      Check (not V.Trigger_Shutdown and then not V.Profile_Override
+             and then V.Desired_Profile = ABI.Performance,
+             "Battery above 30% keeps preferred profile");
+      V := PPP.Evaluate (Prot_On, ABI.Performance, Batt_Low);
       Check (not V.Trigger_Shutdown and then V.Profile_Override
-             and then V.Reason = PPP.On_Battery_Efficiency
+             and then V.Reason = PPP.Low_Battery_Efficiency
              and then V.Desired_Profile = ABI.Efficiency,
-             "Battery auto-switches to Efficiency");
+             "Battery at/below 30% switches to Efficiency");
       V := PPP.Evaluate (Prot_On, ABI.Balanced, Batt_Critical);
       Check (V.Trigger_Shutdown, "Fresh battery below 10% triggers shutdown when enabled");
       V := PPP.Evaluate (Prot_Off, ABI.Balanced, Batt_Critical);
@@ -238,11 +236,11 @@ begin
       Check (PPP.Parse_Profile ("garbage", ABI.Balanced) = ABI.Balanced, "Parse invalid profile default");
       Check (PPP.Parse_Boolean ("true") and then not PPP.Parse_Boolean ("false"), "Parse booleans");
       Check (PPP.Parse_Threshold ("15") = 15 and then PPP.Parse_Threshold ("99", 10) = 10, "Parse thresholds");
-      Check (PPP.Parse_Charge_Percent ("0", 25) = 0
-             and then PPP.Parse_Charge_Percent ("80", 25) = 80
-             and then PPP.Parse_Charge_Percent ("100", 25) = 100
-             and then PPP.Parse_Charge_Percent ("150", 25) = 25,
-             "Parse charge step-up percentages");
+      Check (PPP.Parse_Charge_Percent ("0", 30) = 0
+             and then PPP.Parse_Charge_Percent ("50", 30) = 50
+             and then PPP.Parse_Charge_Percent ("100", 30) = 100
+             and then PPP.Parse_Charge_Percent ("150", 30) = 30,
+             "Parse charge percentages");
    end;
 
    Put_Line ("cpu-power hosted tests:" & Natural'Image (Passed) & " passed");

@@ -1,10 +1,10 @@
 # power.svc's persisted preferences (PWR-002 / power.app):
-# CPU HWP profile, automatic battery/charging profile ladder, and
-# critical low-battery / UPS protection policy.
+# Preferred CPU HWP profile, automatic Efficiency / restore charge thresholds,
+# and critical low-battery / UPS protection policy.
 (Setting_Catalog settings => [
   (Setting "power.profile" Shape.Key Value.Text Class.Application_State "")
   (Setting "power.protection.enabled" Shape.Key Value.Text Class.Application_State "")
   (Setting "power.protection.low-percent" Shape.Key Value.Text Class.Application_State "")
   (Setting "power.protection.auto-efficiency" Shape.Key Value.Text Class.Application_State "")
-  (Setting "power.protection.balanced-percent" Shape.Key Value.Text Class.Application_State "")
-  (Setting "power.protection.performance-percent" Shape.Key Value.Text Class.Application_State "")])
+  (Setting "power.protection.efficiency-percent" Shape.Key Value.Text Class.Application_State "")
+  (Setting "power.protection.restore-percent" Shape.Key Value.Text Class.Application_State "")])

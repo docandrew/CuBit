@@ -7,7 +7,6 @@ with CuBit.Introductions;
 with CuBit.Monotonic;
 with CuBit.Threads;
 with CuBit.Waits;
-with CuBit.Power_Sources;
 with Power_ACPI_Facts;
 with Power_ACPI_Sources;
 with Power_ACPI_Watch;

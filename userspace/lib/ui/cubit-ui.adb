@@ -2487,12 +2487,19 @@ package body CuBit.UI is
 
    procedure Draw_Radio_Button
       (c : Canvas; r : Rect; colors : Theme;
-       selected : Boolean; hot : Boolean; active : Boolean; label : String)
+       selected : Boolean; hot : Boolean; active : Boolean; label : String;
+       enabled : Boolean := True)
    is
       pc : constant Canvas := With_Clip (c, r);
       size : constant Natural := Natural'Min (14, Natural'Min (r.w, r.h));
       box : constant Rect := (r.x, r.y + (r.h - size) / 2, size, size);
-      edge : constant Color := (if hot or active then colors.accent else Control_Edge (colors));
+      edge : constant Color :=
+        (if not enabled then colors.muted
+         elsif hot or active then colors.accent
+         else Control_Edge (colors));
+      innerFill : constant Color := (if enabled then colors.field else colors.face);
+      dotColor  : constant Color := (if enabled then colors.accent else colors.muted);
+      textColor : constant Color := (if enabled then colors.text else colors.muted);
       procedure Disc (B : Rect; Fill, Background : Color) is
          X, Last : Natural;
          Coverage : Unsigned_8;
@@ -2519,13 +2526,13 @@ package body CuBit.UI is
    begin
       if Is_Empty (r) then return; end if;
       Disc (box, edge, colors.panel);
-      Disc (Content_Rect (box, 1, 1), colors.field, edge);
+      Disc (Content_Rect (box, 1, 1), innerFill, edge);
       if selected then
-         Disc (Content_Rect (box, 4, 4), colors.accent, colors.field);
+         Disc (Content_Rect (box, 4, 4), dotColor, innerFill);
       end if;
       Draw_UI_Text (With_Clip (pc, (r.x + Natural'Min (22, r.w), r.y,
         r.w - Natural'Min (22, r.w), r.h)), r.x + 22, Center_Text_Y (r),
-        label, colors.text, colors.panel);
+        label, textColor, colors.panel);
    end Draw_Radio_Button;
 
    procedure Draw_List_Item

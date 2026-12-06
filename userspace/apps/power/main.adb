@@ -56,7 +56,6 @@ procedure Main is
    MIN_HEIGHT      : constant Positive := 560;
    POLL_INTERVAL_MS : constant Unsigned_64 := 1_000;
 
-   CONTROL_REFRESH       : constant CuBit.UI.Controls.Control_ID := 1;
    CONTROL_PROF_EFF      : constant CuBit.UI.Controls.Control_ID := 2;
    CONTROL_PROF_BAL      : constant CuBit.UI.Controls.Control_ID := 3;
    CONTROL_PROF_PERF     : constant CuBit.UI.Controls.Control_ID := 4;
@@ -65,16 +64,14 @@ procedure Main is
    CONTROL_THRESH_FIRST  : constant CuBit.UI.Controls.Control_ID := 10;
    CONTROL_APPLY_POLICY  : constant CuBit.UI.Controls.Control_ID := 20;
    CONTROL_REVERT_POLICY : constant CuBit.UI.Controls.Control_ID := 21;
-   CONTROL_BAL_FIRST     : constant CuBit.UI.Controls.Control_ID := 30;
-   CONTROL_PERF_FIRST    : constant CuBit.UI.Controls.Control_ID := 40;
+   CONTROL_EFF_FIRST     : constant CuBit.UI.Controls.Control_ID := 30;
+   CONTROL_REST_FIRST    : constant CuBit.UI.Controls.Control_ID := 40;
    CONTROL_NODE_FIRST    : constant CuBit.UI.Controls.Control_ID := 100;
 
    type Natural_List is array (Positive range <>) of Natural;
    THRESHOLDS      : constant array (1 .. 5) of Positive := [5, 10, 15, 20, 25];
-   BAL_THRESHOLDS  : constant Natural_List (1 .. 4) := [0, 25, 50, 75];
-   PERF_THRESHOLDS : constant Natural_List (1 .. 5) := [0, 50, 80, 95, 100];
-
-   F5_Chord : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.F5);
+   EFF_THRESHOLDS  : constant Natural_List (1 .. 5) := [20, 30, 50, 75, 100];
+   REST_THRESHOLDS : constant Natural_List (1 .. 5) := [0, 25, 50, 75, 90];
 
    Win      : CuBit.UI.App.Window;
    UI       : CuBit.UI.State.UI_State;
@@ -100,8 +97,8 @@ procedure Main is
    --  Persisted & editable policy state (config.svc "power.*").
    Profile_Choice            : Natural := 1; -- 0=Efficiency, 1=Balanced, 2=Performance
    Auto_Eff_On_Battery       : Boolean := True;
-   Balanced_Threshold_Choice : Natural := 25;
-   Perf_Threshold_Choice     : Natural := 80;
+   Eff_Threshold_Choice      : Natural := 30;
+   Restore_Threshold_Choice  : Natural := 50;
    Protection_Enabled        : Boolean := False;
    Low_Threshold_Choice      : Natural := 10;
    Policy_Dirty              : Boolean := False;
@@ -109,8 +106,8 @@ procedure Main is
    --  Saved baseline (for Revert).
    Saved_Profile             : Natural := 1;
    Saved_Auto_Eff            : Boolean := True;
-   Saved_Bal_Threshold       : Natural := 25;
-   Saved_Perf_Threshold      : Natural := 80;
+   Saved_Eff_Threshold       : Natural := 30;
+   Saved_Restore_Threshold   : Natural := 50;
    Saved_Prot_Enabled        : Boolean := False;
    Saved_Low_Threshold       : Natural := 10;
 
@@ -121,7 +118,8 @@ procedure Main is
    DETAILS_TEXT_CAPACITY : constant := 2_048;
    Details_Text : Clipboard_Text.Builder (DETAILS_TEXT_CAPACITY);
 
-   Next_Poll_Ms : Unsigned_64 := 0;
+   Next_Poll_Ms          : Unsigned_64 := 0;
+   Pending_Profile_Apply : Boolean := False;
 
    procedure Set_Status (Text : String) is
       N : constant Natural := Natural'Min (Text'Length, Status_Buf'Length);
@@ -449,10 +447,10 @@ procedure Main is
         Startup.Settings.Power_Protection_Low_Percent.Read;
       Auto_R : constant Startup.Settings.Power_Protection_Auto_Efficiency.Reading :=
         Startup.Settings.Power_Protection_Auto_Efficiency.Read;
-      Bal_R  : constant Startup.Settings.Power_Protection_Balanced_Percent.Reading :=
-        Startup.Settings.Power_Protection_Balanced_Percent.Read;
-      Perf_R : constant Startup.Settings.Power_Protection_Performance_Percent.Reading :=
-        Startup.Settings.Power_Protection_Performance_Percent.Read;
+      Eff_R  : constant Startup.Settings.Power_Protection_Efficiency_Percent.Reading :=
+        Startup.Settings.Power_Protection_Efficiency_Percent.Read;
+      Rest_R : constant Startup.Settings.Power_Protection_Restore_Percent.Reading :=
+        Startup.Settings.Power_Protection_Restore_Percent.Read;
    begin
       if Prof_R.Kind = CuBit.Settings.Present then
          Saved_Profile := Parse_Profile_Choice (CuBit.Settings.Image (Prof_R.Item), 1);
@@ -474,22 +472,22 @@ procedure Main is
         (if Auto_R.Kind = CuBit.Settings.Present
          then Parse_Bool (CuBit.Settings.Image (Auto_R.Item), True)
          else True);
-      Saved_Bal_Threshold :=
-        (if Bal_R.Kind = CuBit.Settings.Present
-         then Parse_Charge_Step (CuBit.Settings.Image (Bal_R.Item), 25, BAL_THRESHOLDS)
-         else 25);
-      Saved_Perf_Threshold :=
-        (if Perf_R.Kind = CuBit.Settings.Present
-         then Parse_Charge_Step (CuBit.Settings.Image (Perf_R.Item), 80, PERF_THRESHOLDS)
-         else 80);
+      Saved_Eff_Threshold :=
+        (if Eff_R.Kind = CuBit.Settings.Present
+         then Parse_Charge_Step (CuBit.Settings.Image (Eff_R.Item), 30, EFF_THRESHOLDS)
+         else 30);
+      Saved_Restore_Threshold :=
+        (if Rest_R.Kind = CuBit.Settings.Present
+         then Parse_Charge_Step (CuBit.Settings.Image (Rest_R.Item), 50, REST_THRESHOLDS)
+         else 50);
 
-      Profile_Choice            := Saved_Profile;
-      Protection_Enabled        := Saved_Prot_Enabled;
-      Low_Threshold_Choice      := Saved_Low_Threshold;
-      Auto_Eff_On_Battery       := Saved_Auto_Eff;
-      Balanced_Threshold_Choice := Saved_Bal_Threshold;
-      Perf_Threshold_Choice     := Saved_Perf_Threshold;
-      Policy_Dirty              := False;
+      Profile_Choice           := Saved_Profile;
+      Protection_Enabled       := Saved_Prot_Enabled;
+      Low_Threshold_Choice     := Saved_Low_Threshold;
+      Auto_Eff_On_Battery      := Saved_Auto_Eff;
+      Eff_Threshold_Choice     := Saved_Eff_Threshold;
+      Restore_Threshold_Choice := Saved_Restore_Threshold;
+      Policy_Dirty             := False;
    end Load_Config;
 
    procedure Save_Policy is
@@ -505,22 +503,22 @@ procedure Main is
         (CuBit.Settings.To_Text (Model.Format_Natural (Low_Threshold_Choice)), R3);
       Startup.Settings.Power_Protection_Auto_Efficiency.Write
         (CuBit.Settings.To_Text (if Auto_Eff_On_Battery then "true" else "false"), R4);
-      Startup.Settings.Power_Protection_Balanced_Percent.Write
-        (CuBit.Settings.To_Text (Model.Format_Natural (Balanced_Threshold_Choice)), R5);
-      Startup.Settings.Power_Protection_Performance_Percent.Write
-        (CuBit.Settings.To_Text (Model.Format_Natural (Perf_Threshold_Choice)), R6);
+      Startup.Settings.Power_Protection_Efficiency_Percent.Write
+        (CuBit.Settings.To_Text (Model.Format_Natural (Eff_Threshold_Choice)), R5);
+      Startup.Settings.Power_Protection_Restore_Percent.Write
+        (CuBit.Settings.To_Text (Model.Format_Natural (Restore_Threshold_Choice)), R6);
 
       if R1 = CuBit.Settings.Done and then R2 = CuBit.Settings.Done
         and then R3 = CuBit.Settings.Done and then R4 = CuBit.Settings.Done
         and then R5 = CuBit.Settings.Done and then R6 = CuBit.Settings.Done
       then
-         Saved_Profile        := Profile_Choice;
-         Saved_Prot_Enabled   := Protection_Enabled;
-         Saved_Low_Threshold  := Low_Threshold_Choice;
-         Saved_Auto_Eff       := Auto_Eff_On_Battery;
-         Saved_Bal_Threshold  := Balanced_Threshold_Choice;
-         Saved_Perf_Threshold := Perf_Threshold_Choice;
-         Policy_Dirty         := False;
+         Saved_Profile           := Profile_Choice;
+         Saved_Prot_Enabled      := Protection_Enabled;
+         Saved_Low_Threshold     := Low_Threshold_Choice;
+         Saved_Auto_Eff          := Auto_Eff_On_Battery;
+         Saved_Eff_Threshold     := Eff_Threshold_Choice;
+         Saved_Restore_Threshold := Restore_Threshold_Choice;
+         Policy_Dirty            := False;
 
          Notify_Power_Reload (Reloaded);
          if Reloaded then
@@ -611,10 +609,10 @@ procedure Main is
             else
                Row ("CPU telemetry", "Unavailable", Muted => True);
             end if;
-            Row ("Charge step-up",
+            Row ("Auto-Efficiency",
                  (if Saved_Auto_Eff
-                  then "Bal >= " & Model.Format_Natural (Saved_Bal_Threshold) &
-                       "%, Perf >= " & Model.Format_Natural (Saved_Perf_Threshold) & "%"
+                  then "Efficiency <= " & Model.Format_Natural (Saved_Eff_Threshold) &
+                       "%, Preferred >= " & Model.Format_Natural (Saved_Restore_Threshold) & "%"
                   else "Disabled (manual)"));
             Row ("Low-power guard",
                  (if Saved_Prot_Enabled
@@ -715,15 +713,15 @@ procedure Main is
       Prot_In    : CuBit.UI.Rect;
       Prev_Prof  : constant Natural := Profile_Choice;
       Prev_Auto  : constant Boolean := Auto_Eff_On_Battery;
-      Prev_Bal   : constant Natural := Balanced_Threshold_Choice;
-      Prev_Perf  : constant Natural := Perf_Threshold_Choice;
+      Prev_Eff   : constant Natural := Eff_Threshold_Choice;
+      Prev_Rest  : constant Natural := Restore_Threshold_Choice;
       Prev_Prot  : constant Boolean := Protection_Enabled;
       Prev_Low   : constant Natural := Low_Threshold_Choice;
    begin
       CuBit.UI.Controls.Clear (Controls);
       CuBit.UI.Fill_Rect (C, Full, Colors.face);
 
-      --  1. Top Toolbar: Supply badge, CPU summary, Refresh button.
+      --  1. Top Toolbar: Supply badge and live CPU summary.
       CuBit.UI.Widgets.Toolbar (C, Toolbar_R, Colors);
       declare
          Badge_Style : constant CuBit.UI.Widgets.Badge_Style :=
@@ -736,11 +734,9 @@ procedure Main is
             elsif Summary.Runs_On = PS.Mains then "Plugged In"
             elsif not Sources_Available then "Sources Unavailable"
             else "AC Power");
-         Badge_W : constant Natural := Natural'Max (96, CuBit.UI.UI_Text_Width (Badge_Label) + 18);
-         Ref_W   : constant Natural := CuBit.UI.Widgets.Button_Width ("Refresh", F5_Chord);
-         Ref_X   : constant Natural := (if Full.w > Ref_W + Pad then Full.w - Ref_W - Pad else Pad);
+         Badge_W  : constant Natural := Natural'Max (96, CuBit.UI.UI_Text_Width (Badge_Label) + 18);
          Banner_X : constant Natural := Pad + Badge_W + 12;
-         Banner_W : constant Natural := (if Ref_X > Banner_X + 12 then Ref_X - Banner_X - 12 else 0);
+         Banner_W : constant Natural := (if Full.w > Banner_X + Pad then Full.w - Banner_X - Pad else 0);
       begin
          CuBit.UI.Widgets.Badge
            (C, (x => Pad, y => 8, w => Badge_W, h => 24), Colors, Badge_Label, Badge_Style);
@@ -749,15 +745,11 @@ procedure Main is
               (C, (x => Banner_X, y => 8, w => Banner_W, h => 24),
                Colors, Model.Format_CPU_Banner (Perf_Info, Perf_Available));
          end if;
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CONTROL_REFRESH,
-            (x => Ref_X, y => 6, w => Ref_W, h => Row_H),
-            Toolbar_R, Colors, "Refresh", Res,
-            retainedInput => True, hint => F5_Chord);
       end;
 
-      --  2. CPU Performance Profile Group_Box.
-      CuBit.UI.Widgets.Group_Box (C, Prof_Box_R, Colors, "CPU Performance Profile", Prof_In, 10);
+      --  2. Preferred CPU Performance Profile Group_Box.
+      CuBit.UI.Widgets.Group_Box
+        (C, Prof_Box_R, Colors, "Preferred CPU Performance Profile", Prof_In, 10);
       declare
          Radio_W : constant Natural := 124;
          RX      : Natural := Prof_In.x;
@@ -785,7 +777,7 @@ procedure Main is
             declare
                Hint_Text : constant String :=
                  (if not Perf_Available then "power-profile endpoint unavailable"
-                  elsif Perf_Info.HWP_Active then "Intel HWP active · applies immediately and persists"
+                  elsif Perf_Info.HWP_Active then "Intel HWP active · default & restore target"
                   else "HWP not supported on this CPU · preference still saved");
             begin
                CuBit.UI.Widgets.Label
@@ -795,10 +787,9 @@ procedure Main is
          end if;
       end;
 
+      --  Defer profile IPC out of Render; On_Deadline fires immediately.
       if Profile_Choice /= Prev_Prof then
-         Apply_CPU_Profile_Now (Choice_To_Profile (Profile_Choice));
-         Query_CPU_Perf;
-         Model.Build_Graph (Summary, Sources, Source_Count, Perf_Info, Perf_Available, Graph);
+         Pending_Profile_Apply := True;
       end if;
 
       --  3. Power Topology Graph + Selected Node Details.
@@ -814,9 +805,9 @@ procedure Main is
 
       Draw_Details_Pane (C, Detail_Box_R, Colors);
 
-      --  4. Automatic Profiles & Protection Policy Panel.
+      --  4. Automatic Efficiency & Low-Power Protection Policy Panel.
       CuBit.UI.Widgets.Group_Box
-        (C, Prot_Box_R, Colors, "Automatic Profiles & Protection", Prot_In, 10);
+        (C, Prot_Box_R, Colors, "Automatic Efficiency & Low-Power Protection", Prot_In, 10);
       declare
          Chk_Size : constant Natural := 18;
          Y1       : constant Natural := Prot_In.y + 2;
@@ -839,40 +830,42 @@ procedure Main is
             Prot_Box_R, Colors, Auto_Eff_On_Battery, Res);
          CuBit.UI.Widgets.Label
            (C, (x => Label_X, y => Y1, w => Label_W, h => Chk_Size),
-            Colors, "Drop CPU to Efficiency on battery and step back up while charging");
+            Colors, "Automatically switch to Efficiency on battery and restore when charged");
 
          CuBit.UI.Widgets.Label
-           (C, (x => Label_X, y => Y2, w => 168, h => 22),
-            Colors, "Step up to Balanced at:", muted => not Auto_Eff_On_Battery);
+           (C, (x => Label_X, y => Y2, w => 186, h => 22),
+            Colors, "Switch to Efficiency at:", muted => not Auto_Eff_On_Battery);
          declare
-            TX : Natural := Label_X + 172;
+            TX : Natural := Label_X + 190;
          begin
-            for I in BAL_THRESHOLDS'Range loop
+            for I in EFF_THRESHOLDS'Range loop
                CuBit.UI.Widgets.Radio_Button
                  (C, UI, Controls,
-                  CONTROL_BAL_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
-                  (x => TX, y => Y2, w => 58, h => 22),
+                  CONTROL_EFF_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
+                  (x => TX, y => Y2, w => 64, h => 22),
                   Prot_Box_R, Colors,
-                  Model.Format_Natural (BAL_THRESHOLDS (I)) & "%",
-                  BAL_THRESHOLDS (I), Balanced_Threshold_Choice, Res);
-               TX := TX + 62;
+                  Model.Format_Natural (EFF_THRESHOLDS (I)) & "%",
+                  EFF_THRESHOLDS (I), Eff_Threshold_Choice, Res,
+                  enabled => Auto_Eff_On_Battery);
+               TX := TX + 66;
             end loop;
          end;
 
          CuBit.UI.Widgets.Label
-           (C, (x => Label_X, y => Y3, w => 168, h => 22),
-            Colors, "Step up to Performance at:", muted => not Auto_Eff_On_Battery);
+           (C, (x => Label_X, y => Y3, w => 186, h => 22),
+            Colors, "Back to preferred profile at:", muted => not Auto_Eff_On_Battery);
          declare
-            TX : Natural := Label_X + 172;
+            TX : Natural := Label_X + 190;
          begin
-            for I in PERF_THRESHOLDS'Range loop
+            for I in REST_THRESHOLDS'Range loop
                CuBit.UI.Widgets.Radio_Button
                  (C, UI, Controls,
-                  CONTROL_PERF_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
+                  CONTROL_REST_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
                   (x => TX, y => Y3, w => 64, h => 22),
                   Prot_Box_R, Colors,
-                  Model.Format_Natural (PERF_THRESHOLDS (I)) & "%",
-                  PERF_THRESHOLDS (I), Perf_Threshold_Choice, Res);
+                  Model.Format_Natural (REST_THRESHOLDS (I)) & "%",
+                  REST_THRESHOLDS (I), Restore_Threshold_Choice, Res,
+                  enabled => Auto_Eff_On_Battery);
                TX := TX + 66;
             end loop;
          end;
@@ -899,7 +892,8 @@ procedure Main is
                   (x => TX, y => Y5, w => 52, h => 22),
                   Prot_Box_R, Colors,
                   Model.Format_Natural (THRESHOLDS (I)) & "%",
-                  THRESHOLDS (I), Low_Threshold_Choice, Res);
+                  THRESHOLDS (I), Low_Threshold_Choice, Res,
+                  enabled => Protection_Enabled);
                TX := TX + 54;
             end loop;
          end;
@@ -916,30 +910,9 @@ procedure Main is
             Res, retainedInput => True);
       end;
 
-      --  Keep Performance threshold >= Balanced threshold when either moves.
-      if Balanced_Threshold_Choice /= Prev_Bal
-        and then Balanced_Threshold_Choice > Perf_Threshold_Choice
-      then
-         for S of PERF_THRESHOLDS loop
-            if S >= Balanced_Threshold_Choice then
-               Perf_Threshold_Choice := S;
-               exit;
-            end if;
-         end loop;
-      elsif Perf_Threshold_Choice /= Prev_Perf
-        and then Perf_Threshold_Choice < Balanced_Threshold_Choice
-      then
-         for I in reverse BAL_THRESHOLDS'Range loop
-            if BAL_THRESHOLDS (I) <= Perf_Threshold_Choice then
-               Balanced_Threshold_Choice := BAL_THRESHOLDS (I);
-               exit;
-            end if;
-         end loop;
-      end if;
-
       if Auto_Eff_On_Battery /= Prev_Auto
-        or else Balanced_Threshold_Choice /= Prev_Bal
-        or else Perf_Threshold_Choice /= Prev_Perf
+        or else Eff_Threshold_Choice /= Prev_Eff
+        or else Restore_Threshold_Choice /= Prev_Rest
         or else Protection_Enabled /= Prev_Prot
         or else Low_Threshold_Choice /= Prev_Low
       then
@@ -953,7 +926,6 @@ procedure Main is
          left  => Status_Text,
          right => "Arrows: select node" & CuBit.UI.PART_SEPARATOR &
                   "1-3: profile" & CuBit.UI.PART_SEPARATOR &
-                  "F5: refresh" & CuBit.UI.PART_SEPARATOR &
                   "Esc: close");
 
       CuBit.UI.State.Finish_Frame (UI);
@@ -1071,11 +1043,7 @@ procedure Main is
          X := Natural (Event.payload0 and 16#FFFF_FFFF#);
          Y := Natural (Shift_Right (Event.payload0, 32));
          Hit := CuBit.UI.Controls.Hit (Controls, X, Y);
-         if Hit = CONTROL_REFRESH and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
-            Refresh_Telemetry;
-            Set_Status ("Telemetry refreshed.");
-            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
-         elsif Hit = CONTROL_APPLY_POLICY and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+         if Hit = CONTROL_APPLY_POLICY and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
             Save_Policy;
             Refresh_Telemetry;
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
@@ -1101,7 +1069,7 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-     (Next_Poll_Ms);
+     (if Pending_Profile_Apply then 1 else Next_Poll_Ms);
 
    procedure On_Deadline
      (Win_Arg : in out CuBit.UI.App.Window;
@@ -1111,6 +1079,13 @@ procedure Main is
       pragma Unreferenced (Running);
       Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
    begin
+      if Pending_Profile_Apply then
+         Pending_Profile_Apply := False;
+         Apply_CPU_Profile_Now (Choice_To_Profile (Profile_Choice));
+         Query_CPU_Perf;
+         Model.Build_Graph (Summary, Sources, Source_Count, Perf_Info, Perf_Available, Graph);
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
       if Now_Ms >= Next_Poll_Ms then
          Refresh_Telemetry;
          Next_Poll_Ms := Now_Ms + POLL_INTERVAL_MS;

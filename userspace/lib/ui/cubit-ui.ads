@@ -537,7 +537,8 @@ package CuBit.UI is
    procedure Draw_Radio_Button
       (c : Canvas; r : Rect; colors : Theme;
        selected : Boolean; hot : Boolean; active : Boolean;
-       label : String);
+       label : String;
+       enabled : Boolean := True);
    procedure Draw_List_Item
       (c : Canvas; r : Rect; colors : Theme;
        selected : Boolean; hot : Boolean; label : String);

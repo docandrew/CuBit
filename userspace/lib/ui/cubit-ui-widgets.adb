@@ -767,10 +767,17 @@ package body CuBit.UI.Widgets is
        label : String;
        selectedValue : Natural;
        value : in out Natural;
-       result : out CuBit.UI.Widget_Result)
+       result : out CuBit.UI.Widget_Result;
+       enabled : Boolean := True)
    is
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
    begin
+      if not enabled then
+         result := (others => False);
+         CuBit.UI.Draw_Radio_Button
+           (pc, bounds, colors, value = selectedValue, False, False, label, enabled => False);
+         return;
+      end if;
       CuBit.UI.Controls.Add (controls, id, bounds, damage);
       result := CuBit.UI.State.Button
         (st, CuBit.UI.Controls.Bounds (controls, id),
@@ -781,7 +788,7 @@ package body CuBit.UI.Widgets is
       end if;
       CuBit.UI.Draw_Radio_Button
         (pc, bounds, colors, value = selectedValue,
-         result.hot, result.active, label);
+         result.hot, result.active, label, enabled => True);
    end Radio_Button;
 
    procedure List_Item
