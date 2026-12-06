@@ -7,6 +7,7 @@
 pragma Ada_2022;
 with Ada.Unchecked_Conversion;
 with Config;
+with CPU_Power;
 with CPUID;
 with Boot_Timer_Diagnostics;
 with PerCPUData;
@@ -562,6 +563,7 @@ is
         -- Unfinished turns survive higher-priority interruptions; direct IPC
         -- transfers the existing CPU turn without replenishing it.
         if schedulingClock then
+            CPU_Power.Sample_Local (cpuNum, Time.msTicks);
             Process.serviceTimerPreemption;
         end if;
     end clockTick;

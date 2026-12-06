@@ -41,6 +41,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Messages;
 with CuBit.Handles.Startup;
+with CuBit.Power_Sources;
 
 package Power_Source_Service is
    --  Observer: acpi.svc's observer endpoint (absent when acpi.svc did not
@@ -53,6 +54,10 @@ package Power_Source_Service is
    --  an endpoint procmgr introduced late and drains watcher events.
    function Next_Due return Unsigned_64;
    procedure Advance (Now : Unsigned_64);
+
+   --  Latest power-source snapshot for power.svc's own protection policy.
+   function Current_Generation return CuBit.Power_Sources.Generation;
+   function Current_Summary return CuBit.Power_Sources.Summary;
 
    --  Summary and source requests (CuBit.Power_Sources labels).
    function Handles (Label : Unsigned_32) return Boolean;

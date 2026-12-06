@@ -389,6 +389,29 @@ package CuBit.UI is
        selected : Boolean; hot : Boolean; active : Boolean;
        label : String;
        orientation : Tab_Orientation := Horizontal);
+   --  Activity grid and vertical level meter (multi-CPU load matrix, RAM gauge,
+   --  and system monitors): native sunken-well 3D beveled toolkit widgets.
+   type Activity_Tier is (Activity_Idle, Activity_Low, Activity_Moderate, Activity_High);
+   type Activity_Tier_Array is array (Natural range <>) of Activity_Tier;
+
+   Activity_Well_Inset      : constant Natural := 3;
+   Activity_Label_Gap       : constant Natural := CuBit.UI_Metrics.Space_XS;
+   Activity_Meter_Bar_Width : constant Natural := CuBit.UI_Metrics.Space_S + CuBit.UI_Metrics.Space_XS;
+
+   type Activity_Grid_Layout is record
+      Rows      : Positive range 1 .. 4 := 1;
+      Columns   : Positive range 1 .. 16 := 1;
+      Cell_Size : Positive range 2 .. 10 := 6;
+      Gap       : Natural range 0 .. 2 := 1;
+      Width     : Positive := 6;
+      Height    : Positive := 6;
+   end record;
+
+   function Layout_Activity_Grid (Count : Positive) return Activity_Grid_Layout;
+   function Measure_Activity_Grid (Count : Positive; Label : String := "") return Natural;
+   function Measure_Level_Meter
+     (Label : String := ""; Bar_Width : Positive := Activity_Meter_Bar_Width) return Natural;
+
    --  Synchronous control decomposition for canvas and physical-output renderers.
    --  Required primitives prevent accidental fallback to direct canvas writes.
    generic
@@ -406,7 +429,41 @@ package CuBit.UI is
       procedure Draw_Tab
         (C : Canvas; R : Rect; Colors : Theme; Selected, Hot, Active : Boolean;
          Label : String; Orientation : Tab_Orientation := Horizontal);
+      procedure Draw_Activity_Grid
+        (C : Canvas; R : Rect; Colors : Theme;
+         Cells : Activity_Tier_Array;
+         Label : String := "";
+         Background : Color := 0;
+         Use_Background : Boolean := False;
+         Hot : Boolean := False);
+      procedure Draw_Level_Meter
+        (C : Canvas; R : Rect; Colors : Theme;
+         Percent : Natural;
+         Tier : Activity_Tier;
+         Label : String := "";
+         Background : Color := 0;
+         Use_Background : Boolean := False;
+         Hot : Boolean := False;
+         Bar_Width : Positive := Activity_Meter_Bar_Width);
    end Control_Renderer;
+
+   procedure Draw_Activity_Grid
+     (C : Canvas; R : Rect; Colors : Theme;
+      Cells : Activity_Tier_Array;
+      Label : String := "";
+      Background : Color := 0;
+      Use_Background : Boolean := False;
+      Hot : Boolean := False);
+
+   procedure Draw_Level_Meter
+     (C : Canvas; R : Rect; Colors : Theme;
+      Percent : Natural;
+      Tier : Activity_Tier;
+      Label : String := "";
+      Background : Color := 0;
+      Use_Background : Boolean := False;
+      Hot : Boolean := False;
+      Bar_Width : Positive := Activity_Meter_Bar_Width);
 
    procedure Draw_Natural_Value
       (c : Canvas; r : Rect; colors : Theme; value : Natural);

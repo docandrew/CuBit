@@ -659,12 +659,33 @@ procedure Main is
    end Machine_Tests;
 
    procedure Load_Tests is
+      use type LB.Activity_Tier;
+      G1  : constant LB.Grid_Spec := LB.CPU_Grid (1);
+      G2  : constant LB.Grid_Spec := LB.CPU_Grid (2);
+      G4  : constant LB.Grid_Spec := LB.CPU_Grid (4);
+      G8  : constant LB.Grid_Spec := LB.CPU_Grid (8);
+      G16 : constant LB.Grid_Spec := LB.CPU_Grid (16);
+      G64 : constant LB.Grid_Spec := LB.CPU_Grid (64);
    begin
       Check (LB.Used_Percent (0, 0) = 0 and then LB.Used_Percent (100, 200) = 0, "nonsense totals");
       Check (LB.Used_Percent (8 * 2 ** 30, 2 * 2 ** 30) = 75, "75 percent used");
       Check (LB.Used_Percent (Unsigned_64'Last, 0) = 100, "huge total");
       Check (LB.Filled (20, 0) = 0 and then LB.Filled (20, 1) = 1 and then LB.Filled (20, 50) = 10
              and then LB.Filled (20, 100) = 20, "bar fill");
+      Check (LB.Tier_Of (0) = LB.Idle and then LB.Tier_Of (4) = LB.Idle
+             and then LB.Tier_Of (5) = LB.Low and then LB.Tier_Of (49) = LB.Low
+             and then LB.Tier_Of (50) = LB.Moderate and then LB.Tier_Of (84) = LB.Moderate
+             and then LB.Tier_Of (85) = LB.High and then LB.Tier_Of (100) = LB.High,
+             "CPU activity color tiers");
+      Check (LB.Memory_Tier (0) = LB.Idle and then LB.Memory_Tier (69) = LB.Low
+             and then LB.Memory_Tier (70) = LB.Moderate and then LB.Memory_Tier (90) = LB.High,
+             "RAM activity color tiers");
+      Check (G1.Rows = 1 and then G1.Columns = 1 and then G1.Height <= LB.Bar_Height, "1-CPU grid");
+      Check (G2.Rows = 1 and then G2.Columns = 2 and then G2.Height <= LB.Bar_Height, "2-CPU grid");
+      Check (G4.Rows = 2 and then G4.Columns = 2 and then G4.Height <= LB.Bar_Height, "4-CPU 2x2 grid");
+      Check (G8.Rows = 2 and then G8.Columns = 4 and then G8.Height <= LB.Bar_Height, "8-CPU 2x4 grid");
+      Check (G16.Rows = 4 and then G16.Columns = 4 and then G16.Height <= LB.Bar_Height, "16-CPU 4x4 grid");
+      Check (G64.Rows = 4 and then G64.Columns = 16 and then G64.Height <= LB.Bar_Height, "64-CPU 4x16 grid");
    end Load_Tests;
 begin
    Address_Tests;

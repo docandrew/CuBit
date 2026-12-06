@@ -70,6 +70,8 @@
     (config [File_Right.Read] "desktop.input.")
     # Settings > Date & Time (Desktop_Time_Zone_Setting).
     (config [File_Right.Read File_Right.Write] "clock.time-zone")
+    # Settings > Power (PWR-002): persist chosen CPU profile for power.svc.
+    (config [File_Right.Read File_Right.Write] "power.")
     # Settings > Displays and Monitor: the display scale and each monitor's
     # chosen mode (Desktop_Display_Scale_Settings, Desktop_Display_Mode_Settings);
     # the modeset soak gate is the operator's (read only).
@@ -93,7 +95,7 @@
   # The Apps menu's programs (system.ccl desktop.launch.*): nothing else.
   may_launch => [(Launch "ccl-workbench.app") (Launch "ccl-console.app") (Launch "logs.app")
     (Launch "boot-logs.app") (Launch "metricsview.app") (Launch "agent.app") (Launch "doom.elf")
-    (Launch "devices.app") (Launch "files.app") (Launch "text.app")
+    (Launch "devices.app") (Launch "power.app") (Launch "files.app") (Launch "text.app")
     (Launch "calculator.app") (Launch "dictionary.app") (Launch "bible.app")
     (Launch "sameboy.app") (Launch "config-inspector.app") (Launch "teapots.app") (Launch "neon-blast.app")
     (Launch "debugger.app") (Launch "ladybird-browser.app")]

@@ -94,6 +94,23 @@ package CuBit.UI.Widgets is
        title : String;
        value : Natural);
 
+   procedure Activity_Grid
+      (c : CuBit.UI.Canvas;
+       bounds : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       cells : CuBit.UI.Activity_Tier_Array;
+       label : String := "";
+       hot : Boolean := False);
+
+   procedure Level_Meter
+      (c : CuBit.UI.Canvas;
+       bounds : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       percent : Natural;
+       tier : CuBit.UI.Activity_Tier;
+       label : String := "";
+       hot : Boolean := False);
+
    procedure Split_Pane
       (c : CuBit.UI.Canvas;
        st : in out CuBit.UI.State.UI_State;

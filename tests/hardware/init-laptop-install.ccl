@@ -23,6 +23,7 @@
   # without (stop-grace-ms ...) and of the apps Desktop launched: at least
   # CuBit.UI.Recovery's 1500 ms.
   (start "power.svc"
+    (platform-power approve-declared)
     (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
                                  driver_grace_ms => 1000 button => Button_Policy.Power_Off
                                  reading_age_ms => 60000)))

@@ -1,0 +1,25 @@
+project CPU_Power is
+   for Source_Dirs use (".",
+                        "../../kernel/src",
+                        "../../shared/capabilities",
+                        "../../userspace/runtime/gnat",
+                        "../../userspace/services/power");
+   for Source_Files use
+     ("cpu_power_tests.adb",
+      "cpu_power_policy.ads",
+      "cpu_power_policy.adb",
+      "platform_power_abi.ads",
+      "cubit.ads",
+      "cubit-cpu_power.ads",
+      "cubit-power_sources.ads",
+      "cubit-power_sources.adb",
+      "power_protection_policy.ads",
+      "power_protection_policy.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir   use "build";
+   for Main       use ("cpu_power_tests.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-g", "-O1");
+   end Compiler;
+end CPU_Power;

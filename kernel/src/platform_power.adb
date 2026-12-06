@@ -4,6 +4,8 @@ with Platform_Power_ABI;
 with Firmware_Tables.Power_Registers;
 with acpi;
 with Platform_Power_Policy;
+with CPU_Power;
+with CPU_Power_Policy;
 with CPU_Parking;
 with PerCpuData;
 with TextIO;
@@ -151,25 +153,70 @@ package body Platform_Power is
                     Request  : Process.Message;
                     Reply    : out Process.Message)
     is
-        Item : constant Pol.Request :=
-          Pol.Decode (Writable, Request.tag.label, Request.tag.length,
-                      Request.words (ABI.State_Word), Request.words (ABI.Type_A_Word),
-                      Request.words (ABI.Type_B_Word), Request.words (ABI.Unused_Word));
-        Admitted : Pol.Admission;
-        Why : ABI.Refusal;
     begin
-        if not Item.Valid then
-            Reply := Answer (Request, Item.Why);
-            return;
+        if Request.tag.label = ABI.Operation'Enum_Rep (ABI.Set_CPU_Profile) then
+            declare
+                Decoded : constant CPU_Power_Policy.Set_Profile_Request :=
+                  CPU_Power_Policy.Decode_Set_Profile
+                    (Writable, Request.tag.label, Request.tag.length,
+                     Request.words (0), Request.words (1),
+                     Request.words (2), Request.words (3));
+                Status : ABI.CPU_Power_Status;
+            begin
+                Reply := Process.NULL_MESSAGE;
+                Reply.tag.label  := Request.tag.label;
+                Reply.tag.length := ABI.Set_Profile_Reply_Words;
+                if not Decoded.Valid then
+                    Status := Decoded.Status;
+                else
+                    Status := CPU_Power.Set_Profile (Decoded.Profile);
+                end if;
+                Reply.words (ABI.Set_Profile_Status_Word) := ABI.Status_Word (Status);
+                return;
+            end;
+        elsif Request.tag.label = ABI.Operation'Enum_Rep (ABI.Get_CPU_Performance) then
+            if not CPU_Power_Policy.Valid_Get_Performance
+                     (Request.tag.label, Request.tag.length,
+                      Request.words (0), Request.words (1),
+                      Request.words (2), Request.words (3))
+            then
+                Reply := Answer (Request, ABI.Malformed);
+                return;
+            end if;
+            declare
+                Info : constant ABI.CPU_Performance_Info := CPU_Power.Query_Performance;
+            begin
+                Reply := Process.NULL_MESSAGE;
+                Reply.tag.label  := Request.tag.label;
+                Reply.tag.length := ABI.Get_Perf_Reply_Words;
+                Reply.words (ABI.Perf_Flags_Word)       := ABI.Pack_Flags (Info);
+                Reply.words (ABI.Perf_Frequencies_Word) := ABI.Pack_Frequencies (Info);
+                Reply.words (ABI.Perf_Caps_Word)        := ABI.Pack_Capabilities (Info.Capabilities);
+                Reply.words (ABI.Perf_Request_Word)     := ABI.Pack_Request (Info.Request, Info.Online_CPUs);
+                return;
+            end;
         end if;
-        Admitted := Pol.Admit (Item, registers);
-        if not Admitted.Admitted then
-            Reply := Answer (Request, Admitted.Why);
-            return;
-        end if;
-        PerCpuData.pushCLI;
-        Perform (Item, Pol.Plan (Item, registers), Why);
-        PerCpuData.popCLI;
-        Reply := Answer (Request, Why);
+        declare
+            Item : constant Pol.Request :=
+              Pol.Decode (Writable, Request.tag.label, Request.tag.length,
+                          Request.words (ABI.State_Word), Request.words (ABI.Type_A_Word),
+                          Request.words (ABI.Type_B_Word), Request.words (ABI.Unused_Word));
+            Admitted : Pol.Admission;
+            Why : ABI.Refusal;
+        begin
+            if not Item.Valid then
+                Reply := Answer (Request, Item.Why);
+                return;
+            end if;
+            Admitted := Pol.Admit (Item, registers);
+            if not Admitted.Admitted then
+                Reply := Answer (Request, Admitted.Why);
+                return;
+            end if;
+            PerCpuData.pushCLI;
+            Perform (Item, Pol.Plan (Item, registers), Why);
+            PerCpuData.popCLI;
+            Reply := Answer (Request, Why);
+        end;
     end Call;
 end Platform_Power;

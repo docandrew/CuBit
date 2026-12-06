@@ -447,6 +447,9 @@ package body Power_Source_Service is
       end if;
    end Start_Watcher;
 
+   function Current_Generation return PS.Generation is (Current);
+   function Current_Summary return PS.Summary is (Summary);
+
    function Next_Due return Unsigned_64 is (0);
 
    procedure Advance (Now : Unsigned_64) is

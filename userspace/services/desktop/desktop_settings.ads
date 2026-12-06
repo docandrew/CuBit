@@ -17,13 +17,15 @@ with Time_Zones;
 --  so Settings can only store a wallpaper the desktop can show. Uses shared
 --  toolkit drawing/hit semantics, separate from compositor state.
 package Desktop_Settings is
-   type Control is (None, Appearance_Tab, Displays_Tab, Date_Time_Tab, Monitor_Tab, Light, Dark, Slate, Ocean,
+   type Control is (None, Appearance_Tab, Displays_Tab, Date_Time_Tab, Monitor_Tab, Power_Tab,
+                    Light, Dark, Slate, Ocean,
                     Wallpaper_List, Wallpaper_Previous, Wallpaper_Next,
                     Fill, Fit, Center, Apply, Revert, Make_Primary, Scale_Down, Scale_Up, Scale_Auto,
                     Zone_List, Zone_Previous, Zone_Next, Mode_List, Mode_Previous, Mode_Next,
-                    Keep_Mode, Revert_Mode);
-   subtype Tab_Control is Control range Appearance_Tab .. Monitor_Tab;
-   type Page is (Appearance, Displays, Date_Time, Monitor);
+                    Keep_Mode, Revert_Mode,
+                    Profile_Efficiency, Profile_Balanced, Profile_Performance);
+   subtype Tab_Control is Control range Appearance_Tab .. Power_Tab;
+   type Page is (Appearance, Displays, Date_Time, Monitor, Power);
    --  The Appearance page's wallpaper list: a row per catalog wallpaper
    --  (Desktop_Wallpaper_Catalog.Count of them), labelled from the catalog.
    subtype Wallpaper_Row is Desktop_Wallpaper_Catalog.Wallpaper_Count;
@@ -85,6 +87,27 @@ package Desktop_Settings is
       Mode_Reverted, Mode_Timed_Out);
    --  The answer to "Keep this display mode?", taken by Desktop.
    type Trial_Response is (No_Response, Keep_Response, Revert_Response);
+   --  The Power page (PWR-002): CPU performance profile (Efficiency, Balanced,
+   --  Performance) and live HWP/turbo/frequency telemetry from power.svc.
+   type Power_Profile is (Efficiency, Balanced, Performance);
+   type Power_Save_Status is (Power_Unchanged, Power_Applied, Power_Unavailable, Power_Rejected);
+   type Power_Info is record
+      Available          : Boolean := False;
+      HWP_Supported      : Boolean := False;
+      HWP_Active         : Boolean := False;
+      EPP_Supported      : Boolean := False;
+      Turbo_Supported    : Boolean := False;
+      Turbo_Enabled      : Boolean := False;
+      APERF_MPERF_Active : Boolean := False;
+      Active_Profile     : Power_Profile := Balanced;
+      Min_MHz            : Natural := 0;
+      Base_MHz           : Natural := 0;
+      Max_MHz            : Natural := 0;
+      Effective_MHz      : Natural := 0;
+      Online_CPUs        : Natural := 0;
+      Source_Summary     : Monitor_Line;
+   end record;
+
    --  Saved_In_Config: Config holds the value, which every page says lasts
    --  until reboot: Config's scalar settings are volatile on every image
    --  (only typed Config objects reach its storage worker; CFG-002).
@@ -133,6 +156,10 @@ package Desktop_Settings is
       Trial_Open : Boolean := False;
       Trial_Seconds : Natural := 0;
       Answer : Trial_Response := No_Response;
+      --  Settings > Power (PWR-002): pending/applied CPU profile and live status.
+      Pending_Profile, Applied_Profile : Power_Profile := Balanced;
+      Power_View : Power_Info;
+      Power_Status : Power_Save_Status := Power_Unchanged;
       Places : List_Places;
    end record;
    procedure Open (View : out State; Current : CuBit.Appearance.Preferences;
@@ -143,6 +170,12 @@ package Desktop_Settings is
    --  Replace the Monitor page's contents (freeing the previous mode list)
    --  and choose the saved row.
    procedure Set_Monitor (View : in out State; Info : Monitor_Info);
+   --  Refresh the Power page's live telemetry. When Sync_Pending is True
+   --  (e.g. on initial open or after Apply), Pending_Profile follows Info.
+   procedure Set_Power (View : in out State; Info : Power_Info; Sync_Pending : Boolean := False);
+   --  Switch Settings to a specific page (e.g. clicking the Deskbar CPU/RAM
+   --  monitor opens directly to Power) and place keyboard focus on its tab.
+   procedure Select_Page (View : in out State; Target : Page);
    --  Choose a listed row (Auto or an admitted mode) and scroll it into view.
    procedure Choose_Mode (View : in out State; Row : Mode_Row);
    --  The chosen row's mode (Mode_Choice /= Auto_Row and listed).

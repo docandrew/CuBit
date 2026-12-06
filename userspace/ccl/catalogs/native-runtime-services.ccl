@@ -93,6 +93,9 @@
   (service file-picker 53 read-write)
   # Slice C: Hardware security key (PIV/CCID) & RFC 6238 TOTP 2FA broker (hwkey.svc).
   (service hwkey 54 read-write)
+  # PWR-002: CPU HWP profile, live telemetry, and policy reload (CuBit.CPU_Power):
+  # badged Profile_Tag without shutdown authority, available to Owner apps.
+  (service power-profile 55 read-write)
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)

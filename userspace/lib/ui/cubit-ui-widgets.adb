@@ -83,6 +83,31 @@ package body CuBit.UI.Widgets is
          firstColumn => Positive (firstColumn));
    end Output_Box;
 
+   procedure Activity_Grid
+      (c : CuBit.UI.Canvas;
+       bounds : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       cells : CuBit.UI.Activity_Tier_Array;
+       label : String := "";
+       hot : Boolean := False)
+   is
+   begin
+      CuBit.UI.Draw_Activity_Grid (c, bounds, colors, cells, label => label, hot => hot);
+   end Activity_Grid;
+
+   procedure Level_Meter
+      (c : CuBit.UI.Canvas;
+       bounds : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       percent : Natural;
+       tier : CuBit.UI.Activity_Tier;
+       label : String := "";
+       hot : Boolean := False)
+   is
+   begin
+      CuBit.UI.Draw_Level_Meter (c, bounds, colors, percent, tier, label => label, hot => hot);
+   end Level_Meter;
+
    procedure Label
       (c : CuBit.UI.Canvas;
        bounds : CuBit.UI.Rect;

@@ -156,6 +156,7 @@ with Child_Parameters;
 with Supervision_Edges;
 with Shutdown_Sequences;
 with CuBit.System_Stops;
+with CuBit.CPU_Power;
 with CuBit.Power_Requests;
 with CuBit.Power_Sources;
 with CuBit.Graphics_Report;
@@ -2372,7 +2373,8 @@ procedure main is
       --  PWR-004: power.svc's read-only power-source observers.
       elsif Role = CuBit.Power_Requests.Desktop_Role
         or else Role = CuBit.Power_Requests.Console_Role
-        or else Role = CuBit.Power_Sources.Observer_Role then CuBit.Power_Requests.Service_Role
+        or else Role = CuBit.Power_Sources.Observer_Role
+        or else Role = CuBit.CPU_Power.Profile_Role then CuBit.Power_Requests.Service_Role
       elsif Role = CuBit.Power_Event_Exchange.Service_Role then DRIVER_ACPI
       else Role);
 
@@ -2442,6 +2444,8 @@ procedure main is
            --  Debug-observe for the session (DBG-001): observation, within
            --  the session's debug envelope (Handle_Admission).
            or else Role = CuBit.Launch_Handles.Session_Debug_Role
+           --  PWR-004: power-sources is read-only observation (no shutdown authority).
+           or else Role = CuBit.Power_Sources.Observer_Role
          then
             return SLK.Observation;
          elsif Role = CuBit.Audio_Control.Service_Role
@@ -2452,7 +2456,6 @@ procedure main is
            or else Role = CuBit.Display_Capture.Service_Role
            or else Role = CuBit.Power_Requests.Desktop_Role
            or else Role = CuBit.Power_Requests.Console_Role
-           or else Role = CuBit.Power_Sources.Observer_Role
            or else Role = CuBit.Graphics_Report.Observer_Role
            or else Role = CuBit.Graphics_Report.Poster_Role
            or else Role = CuBit.Power_Event_Exchange.Service_Role
@@ -4340,7 +4343,6 @@ procedure main is
          --  power badge (button watch, S5) only for its power manager.
          --  PWR-004: the power-source observers (read only) likewise.
          if Role = CuBit.Power_Requests.Desktop_Role or else Role = CuBit.Power_Requests.Console_Role
-           or else Role = CuBit.Power_Sources.Observer_Role
            --  GPU-014: the renderer report's readers and posters likewise.
            or else Role = CuBit.Graphics_Report.Observer_Role
            or else Role = CuBit.Graphics_Report.Poster_Role
@@ -4485,6 +4487,8 @@ procedure main is
             Issued_Tag := CuBit.Power_Requests.Console_Tag;
          elsif Role = CuBit.Power_Sources.Observer_Role then
             Issued_Tag := CuBit.Power_Sources.Observer_Tag;
+         elsif Role = CuBit.CPU_Power.Profile_Role then
+            Issued_Tag := CuBit.CPU_Power.Profile_Tag;
          elsif Role = CuBit.Graphics_Report.Observer_Role then
             Issued_Tag := CuBit.Graphics_Report.Observer_Tag;
          elsif Role = CuBit.Graphics_Report.Poster_Role then

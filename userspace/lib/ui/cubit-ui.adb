@@ -1268,6 +1268,54 @@ package body CuBit.UI is
    --  layouts size buttons and tabs from the same insets.)
    PANE_TITLE_INSET : constant := CuBit.UI_Metrics.Space_L;
 
+   function Layout_Activity_Grid (Count : Positive) return Activity_Grid_Layout is
+      Clamped   : constant Positive := Positive'Min (Count, 64);
+      Rows      : Positive range 1 .. 4;
+      Columns   : Positive range 1 .. 16;
+      Cell_Size : Positive range 2 .. 10;
+      Gap       : Natural range 0 .. 2;
+   begin
+      if Clamped = 1 then
+         Rows := 1; Columns := 1; Cell_Size := 10; Gap := 0;
+      elsif Clamped = 2 then
+         Rows := 1; Columns := 2; Cell_Size := 7; Gap := 2;
+      elsif Clamped <= 8 then
+         Rows := 2; Columns := (Clamped + 1) / 2; Cell_Size := 6; Gap := 2;
+      elsif Clamped <= 16 then
+         Rows := 4; Columns := (Clamped + 3) / 4; Cell_Size := 3; Gap := 1;
+      else
+         Rows := 4; Columns := (Clamped + 3) / 4; Cell_Size := 2; Gap := 1;
+      end if;
+      return
+        (Rows      => Rows,
+         Columns   => Columns,
+         Cell_Size => Cell_Size,
+         Gap       => Gap,
+         Width     => Columns * Cell_Size + (Columns - 1) * Gap,
+         Height    => Rows * Cell_Size + (Rows - 1) * Gap);
+   end Layout_Activity_Grid;
+
+   function Measure_Activity_Grid (Count : Positive; Label : String := "") return Natural is
+      Grid  : constant Activity_Grid_Layout := Layout_Activity_Grid (Count);
+      WellW : constant Natural := Grid.Width + 2 * Activity_Well_Inset;
+   begin
+      if Label'Length = 0 then
+         return WellW;
+      end if;
+      return UI_Text_Width (Label) + Activity_Label_Gap + WellW;
+   end Measure_Activity_Grid;
+
+   function Measure_Level_Meter
+     (Label : String := ""; Bar_Width : Positive := Activity_Meter_Bar_Width) return Natural
+   is
+      WellW : constant Natural := Bar_Width + 2 * Activity_Well_Inset;
+   begin
+      if Label'Length = 0 then
+         return WellW;
+      end if;
+      return UI_Text_Width (Label) + Activity_Label_Gap + WellW;
+   end Measure_Level_Meter;
+
    package body Control_Renderer is
       procedure Stroke_Sunken (c : Canvas; r : Rect; colors : Theme) is
       begin
@@ -1434,10 +1482,164 @@ package body CuBit.UI is
             end case;
          end if;
       end Draw_Tab;
+
+      function Activity_Fill (Colors : Theme; Tier : Activity_Tier) return Color is
+        (case Tier is
+           when Activity_Idle     => Blend (Colors.muted, Colors.panel, 115),
+           when Activity_Low      => 16#2EB365#,
+           when Activity_Moderate => 16#E0961B#,
+           when Activity_High     => 16#DA383A#);
+
+      procedure Draw_Activity_Well
+        (C : Canvas; Well : Rect; Colors : Theme; Hot : Boolean)
+      is
+         Interior : constant Color := Blend (Colors.darkShadow, Colors.panel, 65);
+      begin
+         if Is_Empty (Well) then
+            return;
+         end if;
+         Fill_Rect (C, Well, Interior);
+         Stroke_Sunken (C, Well, Colors);
+         if Hot then
+            Stroke_Rect (C, Well, Colors.accent, Blend (Colors.darkShadow, Colors.accent, 140));
+         end if;
+      end Draw_Activity_Well;
+
+      procedure Draw_Activity_Grid
+        (C : Canvas; R : Rect; Colors : Theme;
+         Cells : Activity_Tier_Array;
+         Label : String := "";
+         Background : Color := 0;
+         Use_Background : Boolean := False;
+         Hot : Boolean := False)
+      is
+         BG    : constant Color := (if Use_Background then Background else Colors.face);
+         WellX : Natural := R.x;
+         WellH : constant Natural :=
+           Natural'Min (R.h, CuBit.UI_Metrics.Line_Height + 2 * Activity_Well_Inset);
+         WellY : constant Natural := R.y + (if R.h > WellH then (R.h - WellH) / 2 else 0);
+      begin
+         if Is_Empty (R) or else Cells'Length = 0 then
+            return;
+         end if;
+         if Label'Length > 0 then
+            Draw_UI_Text (C, R.x, Center_Text_Y (R), Label, Colors.muted, BG);
+            WellX := R.x + UI_Text_Width (Label) + Activity_Label_Gap;
+         end if;
+         declare
+            Count  : constant Positive := Positive'Min (Cells'Length, 64);
+            Grid   : constant Activity_Grid_Layout := Layout_Activity_Grid (Count);
+            WellW  : constant Natural := Grid.Width + 2 * Activity_Well_Inset;
+            Well   : constant Rect := (WellX, WellY, WellW, WellH);
+            InnerH : constant Natural :=
+              (if WellH > 2 * Activity_Well_Inset then WellH - 2 * Activity_Well_Inset else 0);
+            BaseX  : constant Natural := WellX + Activity_Well_Inset;
+            BaseY  : constant Natural :=
+              WellY + Activity_Well_Inset + (if InnerH > Grid.Height then (InnerH - Grid.Height) / 2 else 0);
+         begin
+            Draw_Activity_Well (C, Well, Colors, Hot);
+            for Idx in 0 .. Count - 1 loop
+               declare
+                  Row  : constant Natural := Idx / Grid.Columns;
+                  Col  : constant Natural := Idx mod Grid.Columns;
+                  CX   : constant Natural := BaseX + Col * (Grid.Cell_Size + Grid.Gap);
+                  CY   : constant Natural := BaseY + Row * (Grid.Cell_Size + Grid.Gap);
+                  Tier : constant Activity_Tier := Cells (Cells'First + Idx);
+                  Fill : constant Color := Activity_Fill (Colors, Tier);
+               begin
+                  Fill_Rect (C, (CX, CY, Grid.Cell_Size, Grid.Cell_Size), Fill);
+                  if Grid.Cell_Size >= 5 then
+                     declare
+                        Hi : constant Color := Blend (Colors.highlight, Fill, 70);
+                        Lo : constant Color := Blend (Colors.darkShadow, Fill, 45);
+                     begin
+                        Fill_Rect (C, (CX, CY, Grid.Cell_Size, 1), Hi);
+                        Fill_Rect (C, (CX, CY, 1, Grid.Cell_Size), Hi);
+                        Fill_Rect (C, (CX, CY + Grid.Cell_Size - 1, Grid.Cell_Size, 1), Lo);
+                        Fill_Rect (C, (CX + Grid.Cell_Size - 1, CY, 1, Grid.Cell_Size), Lo);
+                     end;
+                  end if;
+               end;
+            end loop;
+         end;
+      end Draw_Activity_Grid;
+
+      procedure Draw_Level_Meter
+        (C : Canvas; R : Rect; Colors : Theme;
+         Percent : Natural;
+         Tier : Activity_Tier;
+         Label : String := "";
+         Background : Color := 0;
+         Use_Background : Boolean := False;
+         Hot : Boolean := False;
+         Bar_Width : Positive := Activity_Meter_Bar_Width)
+      is
+         BG      : constant Color := (if Use_Background then Background else Colors.face);
+         Clamped : constant Natural := Natural'Min (Percent, 100);
+         WellX   : Natural := R.x;
+         WellW   : constant Natural := Bar_Width + 2 * Activity_Well_Inset;
+         WellH   : constant Natural :=
+           Natural'Min (R.h, CuBit.UI_Metrics.Line_Height + 2 * Activity_Well_Inset);
+         WellY   : constant Natural := R.y + (if R.h > WellH then (R.h - WellH) / 2 else 0);
+         InnerH  : constant Natural :=
+           (if WellH > 2 * Activity_Well_Inset then WellH - 2 * Activity_Well_Inset else 0);
+         FillH   : Natural := InnerH * Clamped / 100;
+      begin
+         if Is_Empty (R) then
+            return;
+         end if;
+         if Label'Length > 0 then
+            Draw_UI_Text (C, R.x, Center_Text_Y (R), Label, Colors.muted, BG);
+            WellX := R.x + UI_Text_Width (Label) + Activity_Label_Gap;
+         end if;
+         Draw_Activity_Well (C, (WellX, WellY, WellW, WellH), Colors, Hot);
+         if Clamped > 0 and then InnerH > 0 and then FillH = 0 then
+            FillH := 1;
+         end if;
+         if FillH > 0 then
+            declare
+               Fill : constant Color := Activity_Fill (Colors, Tier);
+               FX   : constant Natural := WellX + Activity_Well_Inset;
+               FY   : constant Natural := WellY + Activity_Well_Inset + (InnerH - FillH);
+            begin
+               Fill_Rect (C, (FX, FY, Bar_Width, FillH), Fill);
+               if Bar_Width >= 3 then
+                  Fill_Rect (C, (FX, FY, 1, FillH), Blend (Colors.highlight, Fill, 70));
+               end if;
+            end;
+         end if;
+      end Draw_Level_Meter;
    end Control_Renderer;
 
    package Canvas_Controls is new Control_Renderer
      (Fill_Rect, Stroke_Rect, Draw_UI_Text);
+
+   procedure Draw_Activity_Grid
+     (C : Canvas; R : Rect; Colors : Theme;
+      Cells : Activity_Tier_Array;
+      Label : String := "";
+      Background : Color := 0;
+      Use_Background : Boolean := False;
+      Hot : Boolean := False)
+   is
+   begin
+      Canvas_Controls.Draw_Activity_Grid (C, R, Colors, Cells, Label, Background, Use_Background, Hot);
+   end Draw_Activity_Grid;
+
+   procedure Draw_Level_Meter
+     (C : Canvas; R : Rect; Colors : Theme;
+      Percent : Natural;
+      Tier : Activity_Tier;
+      Label : String := "";
+      Background : Color := 0;
+      Use_Background : Boolean := False;
+      Hot : Boolean := False;
+      Bar_Width : Positive := Activity_Meter_Bar_Width)
+   is
+   begin
+      Canvas_Controls.Draw_Level_Meter
+        (C, R, Colors, Percent, Tier, Label, Background, Use_Background, Hot, Bar_Width);
+   end Draw_Level_Meter;
 
    procedure Stroke_Sunken (C : Canvas; R : Rect; Colors : Theme) is
    begin

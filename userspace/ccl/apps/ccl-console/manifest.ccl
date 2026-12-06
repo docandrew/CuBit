@@ -49,8 +49,11 @@
     # (PWR-003; startup plan only).
     (service "power-console" "power")
     # (power.sources): power.svc's power sources, read only
-    # (CuBit.Power_Sources, PWR-004; startup plan only).
+    # (CuBit.Power_Sources, PWR-004).
     (service "power-sources" "power-sources")
+    # (power.cpu), (power.set-profile ...): CPU HWP profile & live frequency
+    # telemetry without shutdown authority (CuBit.CPU_Power, PWR-002).
+    (service "power-profile" "power-profile")
     # (graphics.report): devmgr's renderer report, read only
     # (CuBit.Graphics_Report, GPU-014; startup plan only).
     (service "graphics-observer" "graphics-observer")
@@ -61,7 +64,7 @@
   # secrets.*, net.* and machine.* say why not (machine.*, power.* and
   # graphics.* are then absent).
   optional => ["series" "lexicon" "installer" "network-stack" "wifi" "llm" "secrets" "tls" "resolver" "power" "power-sources"
-               "graphics-observer" "debug-session"]
+               "power-profile" "graphics-observer" "debug-session"]
   scopes => [
     (config-all [File_Right.Read])
     # Every series, read only.
