@@ -533,7 +533,8 @@ package body CuBit.Debug_Stub is
          Put32 (Base + P.T_State_At, P.Thread_Parked);
          exit when Get32 (P.Pause_Requested_At) = 0;
          Ignore := W.Futex_Wait
-           (Resume_Word'Address, Unsigned_64 (Seen), Deadline_After (Park_Recheck_Ms));
+           (Resume_Word'Address, Unsigned_64 (Seen),
+            W.Milliseconds (Deadline_After (Park_Recheck_Ms)));
       end loop;
       Put32 (Base + P.T_State_At, P.Thread_Running);
    end Checkpoint;

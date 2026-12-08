@@ -239,7 +239,7 @@ procedure main is
       --  call, is a page load now).
       Mismatch : aliased Unsigned_32 := 1;
       function Null_Call return Unsigned_64 is
-        (CuBit.Waits.Futex_Wait (Mismatch'Address, 0, CuBit.Waits.Now));
+        (CuBit.Waits.Futex_Wait (Mismatch'Address, 0, CuBit.Waits.Now_Ms));
    begin
       Entered := CuBit.Handles.Power.Enter_State (Power, PA.S3);
       if not Entered.Answered or else Entered.Why /= PA.Not_Yet then

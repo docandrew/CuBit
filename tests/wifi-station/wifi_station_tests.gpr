@@ -14,6 +14,7 @@ project Wifi_Station_Tests is
      ("station_tests.adb",
       "wifi_rsn.ads", "wifi_rsn.adb", "wifi_eapol.ads", "wifi_eapol.adb",
       "wifi_key_data.ads", "wifi_key_data.adb", "wifi_handshake.ads", "wifi_handshake.adb", "wifi_station.ads", "wifi_station.adb",
+      "wifi_failover.ads", "wifi_failover.adb",
       "ieee80211_beacons.ads", "ieee80211_beacons.adb",
       "ieee80211_management.ads", "ieee80211_management.adb",
       "wifi_mlme.ads", "wifi_mlme.adb", "wifi_replay.ads", "wifi_replay.adb", "wifi_station_path.ads", "wifi_station_path.adb", "ieee80211_data.ads", "ieee80211_data.adb",

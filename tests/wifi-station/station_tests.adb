@@ -27,6 +27,7 @@ with CuBit.Wifi_Control;
 with CuBit.Wifi_Scan;
 with CuBit.Net_Link;
 with Wifi_Station;
+with Wifi_Failover;
 with Wifi_Replay;
 with Wifi_Station_Path;
 with WiFi_Crypto.AES_Key_Wrap;
@@ -903,7 +904,97 @@ procedure Station_Tests is
       ST.Join (S, Target (False), ST.Open, PMK, S_Nonce, 100, L, OK);
       ST.Tick (S, 1_200, L);
       Check ("flow: no beacon times out", Has (ST.Do_Leave) and then ST.State_Of (S) = CuBit.Wifi_Control.Idle);
+
+      --  802.11 status code captured on Open System Authentication refusal (status=17 AP busy).
+      declare
+         use type M.Failure, ST.Mgmt_Note;
+      begin
+         ST.Reset (S, STA_A, Bounds, Beacon_Timeout => 1_000);
+         ST.Join (S, Target (False), ST.Open, PMK, S_Nonce, 0, L, OK);
+         ST.Management (S, Frame (Hex ("80000000ffffffffffff000c4182b255000c4182b2550000"
+                                       & "000000000000000064000104" & "0007" & Coherer
+                                       & "010482848b96")), 10, L);
+         --  Authentication response: alg=0 (open), seq=2, status=17 (0x0011 LE = 11 00).
+         ST.Management (S, Frame (Hex ("b0000000000d9382363a000c4182b255000c4182b2550000"
+                                       & "000002001100")), 20, L);
+         Check ("flow: auth refusal captures 802.11 status 17",
+                ST.Last_Failure (S) = M.Authentication_Refused
+                and then ST.Counts (S).Last_Mgmt = ST.Auth_Refused
+                and then ST.Counts (S).Last_Status = 17);
+      end;
    end Flow_Tests;
+
+   procedure Failover_Tests is
+      package WF renames Wifi_Failover;
+      package WS renames CuBit.Wifi_Scan;
+      package NL renames CuBit.Net_Link;
+      use type WF.Next_Action;
+      use type WS.Signal_dBm;
+      SSID : CuBit.Wifi_Control.SSID;
+      BSSID_1 : constant NL.Hardware_Address := [16#AA#, 16#BB#, 16#CC#, 16#00#, 16#00#, 16#01#];
+      BSSID_2 : constant NL.Hardware_Address := [16#AA#, 16#BB#, 16#CC#, 16#00#, 16#00#, 16#02#];
+      Scan : WS.Scan_Result;
+      P : WF.Policy := WF.Initial;
+      Found, Penalized : Boolean;
+      Idx : Natural;
+      Act : WF.Next_Action;
+   begin
+      SSID.Length := 7;
+      SSID.Octets (1 .. 7) := [116, 97, 116, 111, 110, 107, 97]; -- "tatonka"
+      Scan.Summary.Count := 2;
+      Scan.Summary.Total := 2;
+      Scan.Summary.On_2_4 := 2;
+      Scan.Entries (1) :=
+        (BSSID => BSSID_1, On_Band => WS.Band_2_4_GHz, Channel => 1, Signal => -45,
+         Capability => 16#0411#, Interval => 100, RSN => True, Heard => 3,
+         Length => 7, SSID => [others => 0]);
+      Scan.Entries (1).SSID (1 .. 7) := [116, 97, 116, 111, 110, 107, 97];
+      Scan.Entries (2) :=
+        (BSSID => BSSID_2, On_Band => WS.Band_2_4_GHz, Channel => 11, Signal => -58,
+         Capability => 16#0411#, Interval => 100, RSN => True, Heard => 3,
+         Length => 7, SSID => [others => 0]);
+      Scan.Entries (2).SSID (1 .. 7) := [116, 97, 116, 111, 110, 107, 97];
+
+      WF.Begin_Join (P, SSID);
+      WF.Select_Candidate (P, Scan, SSID, 1_000, Found, Idx, Penalized);
+      Check ("failover: strongest BSSID selected first", Found and then Idx = 1 and then not Penalized);
+
+      --  BSSID 1 refuses Open Auth: immediately fail over to fresh BSSID 2.
+      WF.Note_Failure (P, BSSID_1, M.Authentication_Refused, False, True, 1_050, Act);
+      Check ("failover: auth refusal fails over immediately to fresh BSSID", Act = WF.Retry_Now);
+      WF.Select_Candidate (P, Scan, SSID, 1_050, Found, Idx, Penalized);
+      Check ("failover: penalized BSSID 1 skipped in favor of BSSID 2",
+             Found and then Idx = 2 and then not Penalized);
+
+      --  BSSID 2 also refuses: no fresh BSSIDs left -> bounded backoff.
+      WF.Note_Failure (P, BSSID_2, M.Authentication_Refused, False, False, 1_100, Act);
+      Check ("failover: all BSSIDs penalized triggers backoff",
+             Act = WF.Wait_Backoff and then P.Backoff_Until = 2_100);
+      Check ("failover: backoff not ready early", not WF.Backoff_Ready (P, 2_099));
+      Check ("failover: backoff ready at deadline", WF.Backoff_Ready (P, 2_100));
+
+      --  4-way handshake failure never retries (wrong passphrase).
+      WF.Begin_Join (P, SSID);
+      WF.Note_Failure (P, BSSID_2, M.Handshake_Failed, True, True, 5_000, Act);
+      Check ("failover: handshake failure gives up without retry", Act = WF.Give_Up and then not P.Active);
+
+      --  Post-handshake deauth does not retry either; pre-handshake deauth does.
+      WF.Begin_Join (P, SSID);
+      WF.Note_Failure (P, BSSID_1, M.Deauthenticated, True, True, 6_000, Act);
+      Check ("failover: post-handshake deauth gives up", Act = WF.Give_Up);
+
+      --  Penalty expires after Cooldown_Ms.
+      WF.Begin_Join (P, SSID);
+      WF.Select_Candidate (P, Scan, SSID, 50_000, Found, Idx, Penalized);
+      Check ("failover: BSSID 1 penalty expired after cooldown",
+             Found and then Idx = 1 and then not Penalized);
+
+      --  Hard attempt bound stops retrying.
+      for K in 1 .. WF.Max_Attempts loop
+         WF.Note_Failure (P, BSSID_1, M.Authentication_Timeout, False, False, 50_000 + M.Milliseconds (K * 100), Act);
+      end loop;
+      Check ("failover: stops after Max_Attempts", Act = WF.Give_Up and then not P.Active);
+   end Failover_Tests;
 
 begin
    Handshake_Tests;
@@ -915,6 +1006,7 @@ begin
    Replay_Tests;
    Path_Tests;
    Flow_Tests;
+   Failover_Tests;
    Put_Line ("wifi-station:" & Passed'Image & " passed," & Failed'Image & " failed");
    if Failed > 0 then
       Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);

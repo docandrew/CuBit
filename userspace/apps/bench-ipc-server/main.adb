@@ -179,7 +179,7 @@ begin
               CuBit.Monotonic.Microseconds + msg.words (0) * 1_000;
          begin
             while CuBit.Monotonic.Microseconds < Until_Us loop
-               CuBit.Waits.Sleep_Until (Until_Us);
+               CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Until_Us));
             end loop;
          end;
          receive (from, msg);

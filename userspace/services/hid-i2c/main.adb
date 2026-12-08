@@ -83,7 +83,7 @@ procedure Main is
    package Events is new HID_Native_System_Events (Grant_Notice);
    package Pump is new HID_Touchpad_Pump (Native, Publication.Output, Queue_Rounds,
       Clock.Sample_Time, Clock.Cache_Time, HID_Native_Queues.Poll_Completion,
-      HID_Native_Queues.Poll_Event, HID_Native_Queues.Drain_Request, Events.Handle);
+      HID_Native_Queues.Poll_Inbox, Events.Handle);
    package Waiter is new HID_Touchpad_Native_Wait (Pump);
    package Reports is new HID_Native_Readiness (Startup.Ready);
    package Launch is new HID_Launch_Adapter (App);
@@ -280,7 +280,9 @@ begin
          end;
       end if;
       Memory.Prepare_Wait (Channel_Wait_Ready);
-      if not Channel_Wait_Ready then Progress.Wait_For := Pump.Immediate; end if;
+      if not Channel_Wait_Ready or else HID_Native_Queues.Has_Pending_Reply then
+         Progress.Wait_For := Pump.Immediate;
+      end if;
       Waiter.Await (Progress, Waiter.Backoff_Milliseconds (Raw.timing.idle_backoff), Activity);
    end loop;
 end Main;

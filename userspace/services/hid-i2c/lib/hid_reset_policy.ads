@@ -10,7 +10,7 @@ package HID_Reset_Policy with SPARK_Mode, Pure is
    Ack_Window : constant Word := 1_000;
    -- Serving may see a duplicate reset completion after the confirmed reset.
    -- Accept a bounded consecutive burst; a real input report starts a new burst.
-   Maximum_Spurious_Resets : constant Positive := 8;
+   Maximum_Spurious_Resets : constant Positive := 32;
    subtype Spurious_Reset_Count is Natural range 0 .. Maximum_Spurious_Resets;
    procedure Unsolicited_Reset
      (Consecutive : in out Spurious_Reset_Count; Total : in out Word;

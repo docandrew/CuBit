@@ -10,10 +10,12 @@ package body Desktop_Network_Rows with SPARK_Mode is
 
    function Build (Net : NMR.Report; Have_Net, Wifi_Shown : Boolean;
                    Networks : DNM.Network_Count; Passphrase_For : Natural;
-                   Editor_For : NMR.Record_Count) return Layout is
+                   Editor_For : NMR.Record_Count;
+                   Max_Networks : Natural := Visible_Networks) return Layout is
       L : Layout;
       Wired_Listed : Natural := 0;
       Editor_Listed : Boolean := False;
+      Network_Limit : constant Natural := Natural'Min (Natural'Min (Networks, Visible_Networks), Max_Networks);
 
       procedure Add (K : Row_Kind; Index : Natural) is
       begin
@@ -47,12 +49,18 @@ package body Desktop_Network_Rows with SPARK_Mode is
       if Wifi_Shown then
          Add (Wifi_Row, Wireless);
          Add_Editor (Wireless);
-         for N in 1 .. Natural'Min (Networks, Visible_Networks) loop
+         for N in 1 .. Network_Limit loop
             Add (Network_Row, N);
             if Passphrase_For = N then
                Add (Passphrase_Row, N);
             end if;
          end loop;
+         --  If the network whose passphrase is being entered fell past the
+         --  vertical limit, still show it so typing stays visible.
+         if Passphrase_For > Network_Limit and then Passphrase_For <= Networks then
+            Add (Network_Row, Passphrase_For);
+            Add (Passphrase_Row, Passphrase_For);
+         end if;
       end if;
       return L;
    end Build;

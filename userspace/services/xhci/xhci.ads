@@ -230,4 +230,8 @@ package XHCI is
       ready   : out Boolean;
       eventAvailable : out Boolean);
 
+   --  Queue a non-blocking USB HID Output Report 0 LED update (bit 0 = Num,
+   --  bit 1 = Caps, bit 2 = Scroll) on the active keyboard interface, if any.
+   procedure Set_Keyboard_LEDs (Mask : Unsigned_8);
+
 end XHCI;

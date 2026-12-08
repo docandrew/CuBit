@@ -38,25 +38,26 @@ package body Process.Wait_Timers is
        then Unsigned_64'Last - 1
        else tsc + delta_ticks);
 
-    procedure Deadline_Of (deadlineUs : Unsigned_64; deltaTicks : out Unsigned_64; passed : out Boolean) is
+    procedure Deadline_Of
+      (deadlineUs : Clock_Publication.Microseconds;
+       deltaTicks : out Unsigned_64;
+       passed     : out Boolean)
+    is
+        use type Clock_Publication.Microseconds;
         nowUs : Unsigned_64;
-        ok : Boolean;
+        ok    : Boolean;
     begin
+        if deadlineUs = 0 then
+            passed := True;
+            deltaTicks := 0;
+            return;
+        end if;
         Time.Read_User_Monotonic (nowUs, ok);
-        passed := ok and then deadlineUs <= nowUs;
+        passed := ok and then deadlineUs <= Clock_Publication.Microseconds (nowUs);
         deltaTicks := (if passed then 0
                        elsif not ok then ticksOf (1_000)
-                       else ticksOf (deadlineUs - nowUs));
+                       else ticksOf (Unsigned_64 (deadlineUs) - nowUs));
     end Deadline_Of;
-
-    procedure Deadline_Of_Ms (deadlineMs : Unsigned_64; deltaTicks : out Unsigned_64; passed : out Boolean) is
-        nowMs : constant Unsigned_64 := Time.msTicks;
-    begin
-        passed := deadlineMs <= nowMs;
-        deltaTicks := (if passed then 0
-                       elsif deadlineMs - nowMs > Unsigned_64'Last / 1_000 then Unsigned_64'Last - 1
-                       else ticksOf ((deadlineMs - nowMs) * 1_000));
-    end Deadline_Of_Ms;
 
     -- Caller holds heapLocks (cpu), on cpu: the alarm for its earliest
     -- deadline, when that is within the tick.

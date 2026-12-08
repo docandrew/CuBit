@@ -39,6 +39,7 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Capabilities;
+with Clock_Publication;
 with Process.Charges;
 
 package Process.Notifications is
@@ -51,7 +52,9 @@ package Process.Notifications is
     procedure Reclaim;
 
     -- The system calls (Notification_ABI results).
-    function wait (handle, deadlineUs : Unsigned_64) return Unsigned_64;
+    function wait
+      (handle     : Unsigned_64;
+       deadlineUs : Clock_Publication.Microseconds) return Unsigned_64;
     function wake (handle : Unsigned_64; urgent : Boolean := False) return Unsigned_64;
 
     -- Kernel_Object_Calls: a Call on a CAP_NOTIFICATION_OBJECT handle.

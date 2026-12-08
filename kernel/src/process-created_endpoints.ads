@@ -26,6 +26,7 @@ pragma Ada_2022;
 with System;
 with Capabilities;
 with Capability_Transfer;
+with Clock_Publication;
 with Trust_Domains;
 with Process.Charges;
 
@@ -86,7 +87,7 @@ package Process.Created_Endpoints is
     -- Plain Call / Send (no Transfer_List — IPC fast path).
     function Call_Plain (handle     : Unsigned_64;
                          msg        : Message;
-                         deadlineUs : Unsigned_64;
+                         deadlineUs : Clock_Publication.Microseconds;
                          oneWay     : Boolean := False) return MessageTag;
 
     -- Fastpath plain Forever Call (no Transfer_List, no timer, no dummyWords):
@@ -99,7 +100,7 @@ package Process.Created_Endpoints is
     function Call_Listed
         (handle     : Unsigned_64;
          msg        : Message;
-         deadlineUs : Unsigned_64;
+         deadlineUs : Clock_Publication.Microseconds;
          oneWay     : Boolean;
          entries    : System.Address;
          count      : Capability_Transfer.Handle_Count;
@@ -117,7 +118,7 @@ package Process.Created_Endpoints is
     -- runqueue if this thread blocks, or readies it otherwise.
     procedure Receive_On_Endpoint
         (recvHandle     : in  Unsigned_64;
-         deadlineUs     : in  Unsigned_64;
+         deadlineUs     : in  Clock_Publication.Microseconds;
          capacity       : in  Capability_Transfer.Handle_Count;
          page           : in  System.Address;
          from           : out ProcessID;
@@ -190,7 +191,7 @@ package Process.Created_Endpoints is
     Activity_Closed   : constant Unsigned_64 := Unsigned_64'Last;
 
     procedure Wait_Activity
-      (deadlineMs : Unsigned_64; takeEvent : Boolean;
+      (deadlineUs : Clock_Publication.Microseconds; takeEvent : Boolean;
        event : out Message; result : out Unsigned_64);
 
     -- Process.Wait_Timers callbacks (heapLocks (1) held).

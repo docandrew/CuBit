@@ -25,6 +25,9 @@ package body CCL.Setting_Codecs.Launch_Entry with SPARK_Mode is
       elsif R.Next_Is_Word (Source, Position, "Launch_Action.Settings") then
          R.Expect_Word (Source, Position, OK, "Launch_Action.Settings");
          Item.Choice := Settings;
+      elsif R.Next_Is_Word (Source, Position, "Launch_Action.Remote_Access") then
+         R.Expect_Word (Source, Position, OK, "Launch_Action.Remote_Access");
+         Item.Choice := Remote_Access;
       else
          OK := False;
       end if;

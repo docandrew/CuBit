@@ -1,0 +1,17 @@
+project Two_Finger_Scroll is
+   for Source_Dirs use (".", "../../userspace/lib/hid", "../../userspace/lib/input");
+   for Source_Files use ("two_finger_scroll_tests.adb",
+                         "two_finger_scroll_proof.ads",
+                         "hid_touchpad_pointer.ads", "hid_touchpad_pointer.adb",
+                         "hid_motion_fragments.ads", "hid_motion_fragments.adb",
+                         "hid_axis_motion.ads", "hid_axis_motion.adb",
+                         "hid_axis_resolution.ads", "hid_axis_resolution.adb",
+                         "pointer_pending.ads", "pointer_pending.adb",
+                         "input_pending.ads", "input_pending.adb");
+   for Object_Dir use "build/two_finger";
+   for Exec_Dir use "build/two_finger";
+   for Main use ("two_finger_scroll_tests.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-gnatwJ", "-gnatwe");
+   end Compiler;
+end Two_Finger_Scroll;

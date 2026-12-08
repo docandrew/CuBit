@@ -252,7 +252,7 @@ package body CuBit.Messages is
       if CuBit.Bootstrap_Client.Has_Deferred then
          return Work_Available;
       end if;
-      Result := CuBit.Waits.Wait_Activity (Deadline);
+      Result := CuBit.Waits.Wait_Activity (CuBit.Waits.Milliseconds (Deadline));
       Took_By_Wait (Result);
       case Result is
          when Activity_Work =>
@@ -270,7 +270,8 @@ package body CuBit.Messages is
    begin
       Event := NULL_MESSAGE;
       Word := CuBit.Waits.Wait_Activity
-        (Deadline, Unsigned_64 (System.Storage_Elements.To_Integer (Event'Address)));
+        (CuBit.Waits.Milliseconds (Deadline),
+         Unsigned_64 (System.Storage_Elements.To_Integer (Event'Address)));
       Took_By_Wait (Word);
       Result := (case Word is
                    when Activity_Event    => Event_Taken,

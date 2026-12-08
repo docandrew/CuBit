@@ -149,7 +149,12 @@ procedure main is
       Send_Byte (Unsigned_8 (Code and 16#FF#) or (if Released then PS2_RELEASED else 0));
    end Send_Key;
 
+   usbNumLock    : Boolean := False;
+   usbCapsLock   : Boolean := False;
+   usbScrollLock : Boolean := False;
+
    procedure Send_Changes is
+      Led_Changed : Boolean := False;
    begin
       for K in Unsigned_8 loop
          if keyboardChanges.Released (K) then Send_Key (K, True); end if;
@@ -158,8 +163,26 @@ procedure main is
          if keyboardChanges.Pressed (K) then Send_Key (K, False); end if;
       end loop;
       for K in USAGE_FIRST_KEY .. USAGE_LAST_KEY loop
-         if keyboardChanges.Pressed (K) then Send_Key (K, False); end if;
+         if keyboardChanges.Pressed (K) then
+            Send_Key (K, False);
+            if K = 16#53# then
+               usbNumLock := not usbNumLock;
+               Led_Changed := True;
+            elsif K = 16#39# then
+               usbCapsLock := not usbCapsLock;
+               Led_Changed := True;
+            elsif K = 16#47# then
+               usbScrollLock := not usbScrollLock;
+               Led_Changed := True;
+            end if;
+         end if;
       end loop;
+      if Led_Changed then
+         XHCI.Set_Keyboard_LEDs
+           ((if usbNumLock then 1 else 0)
+            or (if usbCapsLock then 2 else 0)
+            or (if usbScrollLock then 4 else 0));
+      end if;
    end Send_Changes;
 
    --  Serial statistics once a second while reports flow (the QEMU HID
@@ -470,12 +493,26 @@ begin
         (deltaX /= 0 or else deltaY /= 0 or else deltaZ /= 0 or else
          buttons /= lastButtons or else pointerNeedsSnapshot)
       then
-         --  The desktop's event ABI uses PS/2 Y orientation (positive
-         --  upward); USB HID uses positive downward.
-         Pointers.Publish
-           (Mouse_Source,
-            Pointer_Pending.Report'(Buttons => buttons, X => deltaX, Y => -deltaY, Wheel => deltaZ, Flags => 0),
-            CuBit.Monotonic.Microseconds);
+         declare
+            CX : constant Integer :=
+              Integer'Max (Integer (Pointer_Pending.Displacement'First),
+                           Integer'Min (Integer (Pointer_Pending.Displacement'Last), deltaX));
+            CY : constant Integer :=
+              Integer'Max (Integer (Pointer_Pending.Displacement'First),
+                           Integer'Min (Integer (Pointer_Pending.Displacement'Last), -deltaY));
+            CZ : constant Integer :=
+              Integer'Max (Integer (Pointer_Pending.Wheel_Steps'First),
+                           Integer'Min (Integer (Pointer_Pending.Wheel_Steps'Last), deltaZ));
+         begin
+            --  The desktop's event ABI uses PS/2 Y orientation (positive
+            --  upward); USB HID uses positive downward.
+            Pointers.Publish
+              (Mouse_Source,
+               Pointer_Pending.Report'
+                 (Buttons => buttons, X => CX, Y => CY, Wheel => CZ,
+                  Flags => (if CZ /= 0 then 1 else 0)),
+               CuBit.Monotonic.Microseconds);
+         end;
          pointerNeedsSnapshot := False;
          lastButtons := buttons;
       end if;

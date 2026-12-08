@@ -79,8 +79,8 @@ package body CuBit.Libc_Process is
    --  of the program): pause this long before looking again.
    Idle_Pause_Microseconds : constant := 1_000;
    --  While a child's diagnostics are watched, copy them at least this often.
-   --  (The kernel's milliseconds, CuBit.Published_Clock: the deadline's clock.)
-   Forward_Pause_Milliseconds : constant := 10;
+   --  (Microseconds on CuBit.Published_Clock: Endpoint_Activity's clock.)
+   Forward_Pause_Microseconds : constant := 10_000;
 
    --  Children started and not yet waited for, the encoder, and the
    --  request buffer, all under Child_Lock.
@@ -1035,7 +1035,7 @@ package body CuBit.Libc_Process is
          --  one (Note_Event), so look again soon.
          Ignore := CuBit.Kernel_Calls.Call
            (CuBit.Kernel_ABI.Wait_One, Notification_ABI.Endpoint_Activity, 0, 0,
-            CuBit.Published_Clock.Milliseconds + Forward_Pause_Milliseconds);
+            CuBit.Published_Clock.Microseconds_Now + Forward_Pause_Microseconds);
          Lock (Child_Lock'Access);
          Drain_Events;
          Ready := Children.Ended_Count > 0;

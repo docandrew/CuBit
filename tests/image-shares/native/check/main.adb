@@ -56,8 +56,9 @@ procedure Main is
       Microseconds_Per_Millisecond : constant := 1_000;
    begin
       CuBit.Waits.Sleep_Until
-        (CuBit.Monotonic.Microseconds
-           + Unsigned_64 (Milliseconds) * Microseconds_Per_Millisecond);
+        (CuBit.Waits.Microseconds
+           (CuBit.Monotonic.Microseconds
+              + Unsigned_64 (Milliseconds) * Microseconds_Per_Millisecond));
    end Sleep_Milliseconds;
 
    function Image (N : Unsigned_64) return String is

@@ -136,6 +136,24 @@ package Memory_Object_ABI with Pure, SPARK_Mode is
      (Low + Shift_Left (High, Half_Bits))
    with Pre => Low < 2 ** Half_Bits and then High < 2 ** Half_Bits;
 
+   function Low_Half (Word : Unsigned_64) return Unsigned_64 is
+     (Word and (2 ** Half_Bits - 1));
+   function High_Half (Word : Unsigned_64) return Unsigned_64 is
+     (Shift_Right (Word, Half_Bits));
+
+   --  Counts_View unpacking:
+   --    Value_Word   = Pair (Handles, Writers)
+   --    Mapping_Word = Pair (Adopters, Attached)
+   --    Flags_Word   = Pair (Writable_Attached, Exec_Attached)
+   function Handles_Count (Value_Word_Out : Unsigned_64) return Unsigned_64 is
+     (Low_Half (Value_Word_Out));
+   function Writers_Count (Value_Word_Out : Unsigned_64) return Unsigned_64 is
+     (High_Half (Value_Word_Out));
+   function Adopters_Count (Mapping_Word_Out : Unsigned_64) return Unsigned_64 is
+     (Low_Half (Mapping_Word_Out));
+   function Attached_Count (Mapping_Word_Out : Unsigned_64) return Unsigned_64 is
+     (High_Half (Mapping_Word_Out));
+
    --  Describe's flags (Handle_View, Flags_Word's low half): this handle's
    --  rights, whether it is current, and the object's state.
    Describe_Read         : constant Unsigned_64 := 2 ** 0;

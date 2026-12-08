@@ -69,7 +69,8 @@ package body IPCtest_Channel_Clients is
       loop
          V := Unsigned_32 (Worker_Exit);
          exit when V = 0;
-         Ignore := CuBit.Waits.Futex_Wait (Worker_Exit'Address, Unsigned_64 (V), CuBit.Waits.Forever);
+         Ignore := CuBit.Waits.Futex_Wait
+           (Worker_Exit'Address, Unsigned_64 (V), CuBit.Waits.Forever_Ms);
       end loop;
    end Join_Worker;
 

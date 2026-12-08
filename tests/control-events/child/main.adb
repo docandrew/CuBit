@@ -64,8 +64,9 @@ procedure Main is
    procedure Pause is
    begin
       CuBit.Waits.Sleep_Until
-        (CuBit.Monotonic.Microseconds
-           + Poll_Milliseconds * Microseconds_Per_Millisecond);
+        (CuBit.Waits.Microseconds
+           (CuBit.Monotonic.Microseconds
+              + Poll_Milliseconds * Microseconds_Per_Millisecond));
       Waited := Waited + Poll_Milliseconds;
    end Pause;
 

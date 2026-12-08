@@ -34,6 +34,10 @@ package Remote_Capture is
    type Session_State is (Ended, Listening, Paired);
    procedure Announce (State : Session_State; Peer : String);
 
+   --  Poll Desktop to see whether the user clicked Apps -> Development ->
+   --  Remote Access to activate or reopen the pairing window.
+   function Poll_Show_Requested return Boolean;
+
    type Area is record
       X, Y, Width, Height : W.Area_Field := 0;
    end record;

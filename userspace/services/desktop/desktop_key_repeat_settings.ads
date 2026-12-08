@@ -23,4 +23,5 @@ package Desktop_Key_Repeat_Settings is
    procedure Decode (Source : String; Item : out Key_Repeat.Settings; Success : out Boolean);
    --  The setting catalog's codec (CAP-003).
    subtype Value is Key_Repeat.Settings;
+   function Encode (Item : Key_Repeat.Settings) return String;
 end Desktop_Key_Repeat_Settings;

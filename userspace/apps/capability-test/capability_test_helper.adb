@@ -51,7 +51,7 @@ package body Capability_Test_Helper is
          Done := True;
          return False;
       end if;
-      return CuBit.Waits.Wait_Activity (Deadline) = NA.Activity_Work;
+      return CuBit.Waits.Wait_Activity (CuBit.Waits.Milliseconds (Deadline)) = NA.Activity_Work;
    end Start_Send;
 
    function Finish_Send return Boolean is

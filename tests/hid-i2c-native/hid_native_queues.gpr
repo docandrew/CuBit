@@ -1,0 +1,30 @@
+project HID_Native_Queues is
+   for Source_Dirs use
+     (".",
+      "host",
+      "../../userspace/services/hid-i2c/native",
+      "../../userspace/lib/gpio-admission",
+      "../../shared/capabilities",
+      "../../userspace/runtime/gnat");
+   for Source_Files use
+     ("hid_native_queues_tests.adb",
+      "hid_native_queues.ads",
+      "hid_native_queues.adb",
+      "gpio_control_wire.ads",
+      "gpio_control_wire.adb",
+      "capability_abi.ads",
+      "capability_abi.adb",
+      "cubit.ads",
+      "cubit-process_ids.ads",
+      "cubit-process_ids.adb",
+      "cubit-handles.ads",
+      "cubit-messages.ads",
+      "cubit-messages.adb");
+   for Main use ("hid_native_queues_tests.adb");
+   for Object_Dir use "build/queues-obj";
+   for Exec_Dir use "build/queues-bin";
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnata", "-gnato", "-gnatwa", "-gnatwe", "-gnatwJ", "-O2");
+   end Compiler;
+end HID_Native_Queues;

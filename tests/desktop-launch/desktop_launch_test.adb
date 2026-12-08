@@ -69,6 +69,8 @@ begin
    declare
       Settings : constant String :=
         Stored ("(Launch_Entry label => ""Settings"" action => Launch_Action.Settings icon => (Launch_Icon ""Settings""))");
+      Remote : constant String :=
+        Stored ("(Launch_Entry label => ""Remote Access"" action => Launch_Action.Remote_Access icon => (Launch_Icon ""Console"") category => App_Category.Development)");
       Calculator : constant String :=
         Stored ("(Launch_Entry ""Calculator"" (Launch_Action.Program ""calculator.app"") (Launch_Icon ""Calculator""))");
    begin
@@ -76,6 +78,11 @@ begin
              and then Item.Group = CCL.Interfaces.Desktop_Launch.Tools and then Item.Icon = Desktop_Icons.Settings
              and then not Item.Color.Declared,
              "defaults: Tools, the theme accent; internal settings");
+      Check (Decodes (Remote, Item) and then Item.Kind = Internal_Remote_Access
+             and then Label_Of (Item) = "Remote Access"
+             and then Item.Group = CCL.Interfaces.Desktop_Launch.Development
+             and then Item.Icon = Desktop_Icons.Console,
+             "remote access launch action compiles and decodes");
       --  Any atlas icon, past the 16 an enumeration could hold.
       Check (Decodes (Calculator, Item) and then Item.Icon = Desktop_Icons.Calculator,
              "an icon named by the atlas: " & Calculator);

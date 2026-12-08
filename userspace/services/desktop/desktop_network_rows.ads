@@ -54,7 +54,8 @@ package Desktop_Network_Rows with SPARK_Mode is
    --  whose editor is open (0: none). One editor is open at a time.
    function Build (Net : NMR.Report; Have_Net, Wifi_Shown : Boolean;
                    Networks : DNM.Network_Count; Passphrase_For : Natural;
-                   Editor_For : NMR.Record_Count) return Layout;
+                   Editor_For : NMR.Record_Count;
+                   Max_Networks : Natural := Visible_Networks) return Layout;
 
    --  Pixel heights, from the UI em: a row holds a control with Space_S
    --  above and below; the CCL row two code lines, Space_XS apart.

@@ -103,6 +103,20 @@ package body Remote_Capture is
       end if;
    end Announce;
 
+   function Poll_Show_Requested return Boolean is
+      Request : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      if not Available then
+         return False;
+      end if;
+      Request.tag := (label => DC.Announce_Label, length => DC.Request_Words, protocol => 0, ipc => <>,
+                      reserved => 0);
+      Request.words (0) := 3;
+      Tag := capCall (Endpoint, Request, Deadline_After (Call_Ms));
+      return Tag.label = DC.Status'Enum_Rep (DC.Captured) and then Request.words (0) /= 0;
+   end Poll_Show_Requested;
+
    procedure Reserve (Bytes : Unsigned_64; OK : out Boolean) is
       Pages : constant Unsigned_64 := (Bytes + Page_Bytes - 1) / Page_Bytes;
    begin

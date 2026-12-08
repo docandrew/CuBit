@@ -100,7 +100,7 @@ package body Exception_Threads is
                Seen := Exit_Words (W);
                exit when Seen = 0;
                Ignore := CuBit.Waits.Futex_Wait
-                 (Exit_Words (W)'Address, Unsigned_64 (Seen), CuBit.Waits.Forever);
+                 (Exit_Words (W)'Address, Unsigned_64 (Seen), CuBit.Waits.Forever_Ms);
             end loop;
          end if;
          if Stacks (W) /= 0 then

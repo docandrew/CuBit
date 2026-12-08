@@ -133,7 +133,8 @@ begin
       Started := Now;
       Stall_CPU_0;
       Begun := Now;
-      Result := CuBit.Waits.Futex_Wait (Word'Address, Unsigned_64 (Word), Begun + Wait_Ms);
+      Result := CuBit.Waits.Futex_Wait
+        (Word'Address, Unsigned_64 (Word), CuBit.Waits.Milliseconds (Begun + Wait_Ms));
       Took := Now - Begun;
       Print ("clock-keeper-check: futex deadline" & Natural'Image (Wait_Ms) &
              " ms ended after " & Image (Took) & " ms" & LF);

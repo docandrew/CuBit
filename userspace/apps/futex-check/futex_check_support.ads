@@ -34,7 +34,8 @@ package Futex_Check_Support is
 
    function Futex_Wait (W : access Word; Expected : Unsigned_32;
                         Deadline : Unsigned_64 := FOREVER) return Unsigned_64 is
-     (CuBit.Waits.Futex_Wait (W.all'Address, Unsigned_64 (Expected), Deadline));
+     (CuBit.Waits.Futex_Wait
+        (W.all'Address, Unsigned_64 (Expected), CuBit.Waits.Milliseconds (Deadline)));
 
    function Futex_Wake (W : access Word; Count : Unsigned_64) return Unsigned_64 is
      (CuBit.Waits.Futex_Wake (CuBit.Waits.Private_Word (W.all'Address), Count));

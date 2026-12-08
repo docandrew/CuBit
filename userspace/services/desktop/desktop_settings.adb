@@ -423,6 +423,7 @@ package body Desktop_Settings is
 
    function Label (Item : Control) return String is
      (case Item is when Appearance_Tab => "Appearance", when Displays_Tab => "Displays",
+      when Input_Tab => "Input",
       when Date_Time_Tab => "Date & Time", when Monitor_Tab => "Monitor", when Power_Tab => "Power",
       when Zone_Previous => "Up",
       when Zone_Next => "Down", when Light => "Alloy Light", when Dark => "Alloy Dark",
@@ -437,11 +438,18 @@ package body Desktop_Settings is
       when Profile_Efficiency => "Efficiency",
       when Profile_Balanced => "Balanced",
       when Profile_Performance => "Performance",
+      when Mouse_Sens_Down | Touchpad_Sens_Down | Repeat_Delay_Down | Repeat_Rate_Down => "-",
+      when Mouse_Sens_Up | Touchpad_Sens_Up | Repeat_Delay_Up | Repeat_Rate_Up => "+",
+      when Scroll_Standard => "Standard",
+      when Scroll_Inverted => "Inverted",
+      when Two_Finger_Off | Key_Repeat_Off => "Off",
+      when Two_Finger_On | Key_Repeat_On => "On",
       when None | Zone_List | Mode_List | Wallpaper_List => "");
 
    function Page_Title (View : State) return String is
      (case View.Current_Page is
         when Appearance => "Appearance", when Displays => "Displays",
+        when Input => "Input",
         when Date_Time => "Date & Time", when Monitor => "Monitor",
         when Power => "Power & Performance");
 
@@ -503,6 +511,11 @@ package body Desktop_Settings is
                     elsif View.Layout_Status = Saved_In_Config then "Applied / scale kept in Config until reboot"
                     elsif View.Layout_Status = Session_Only then "Applied / this session"
                     else "Resolutions stay unchanged");
+         when Input =>
+            return (if View.Pending_Input /= View.Applied_Input then "Unapplied input settings"
+                    elsif View.Input_Status = Saved_In_Config then "Applied / kept in Config until reboot"
+                    elsif View.Input_Status = Session_Only then "Applied / this session"
+                    else "Tab to navigate; Enter to choose");
          when Date_Time =>
             return (if View.Pending_Zone /= View.Applied_Zone then "Unapplied time zone"
                     elsif View.Zone_Status = Saved_In_Config then "Applied / kept in Config until reboot"
@@ -673,6 +686,60 @@ package body Desktop_Settings is
             B.End_Box (T);
             Add_Attached (T, View);
             Add_Actions (T, View, Apply, Revert);
+         when Input =>
+            B.Add_Label (T, "Mouse");
+            B.Begin_Row (T);
+            B.Add_Label (T, "Mouse sensitivity");
+            B.Add_Glue (T);
+            B.Add_Label (T, Img (View.Pending_Input.Mouse_Sensitivity) & "%");
+            B.Add_Button (T, Label (Mouse_Sens_Down), Id (Mouse_Sens_Down));
+            B.Add_Button (T, Label (Mouse_Sens_Up), Id (Mouse_Sens_Up));
+            B.End_Box (T);
+            B.Begin_Row (T);
+            B.Add_Label (T, "Scroll direction");
+            B.Add_Glue (T);
+            B.Add_Button (T, Label (Scroll_Standard), Id (Scroll_Standard));
+            B.Add_Button (T, Label (Scroll_Inverted), Id (Scroll_Inverted));
+            B.End_Box (T);
+            B.Add_Label (T, "Touchpad");
+            B.Begin_Row (T);
+            B.Add_Label (T, "Touchpad sensitivity");
+            B.Add_Glue (T);
+            B.Add_Label (T, Img (View.Pending_Input.Touchpad_Sensitivity) & "%");
+            B.Add_Button (T, Label (Touchpad_Sens_Down), Id (Touchpad_Sens_Down));
+            B.Add_Button (T, Label (Touchpad_Sens_Up), Id (Touchpad_Sens_Up));
+            B.End_Box (T);
+            B.Begin_Row (T);
+            B.Add_Label (T, "Two-finger scrolling");
+            B.Add_Glue (T);
+            B.Add_Button (T, Label (Two_Finger_Off), Id (Two_Finger_Off));
+            B.Add_Button (T, Label (Two_Finger_On), Id (Two_Finger_On));
+            B.End_Box (T);
+            B.Add_Label (T, "Keyboard");
+            B.Begin_Row (T);
+            B.Add_Label (T, "Key repeat");
+            B.Add_Glue (T);
+            B.Add_Button (T, Label (Key_Repeat_Off), Id (Key_Repeat_Off));
+            B.Add_Button (T, Label (Key_Repeat_On), Id (Key_Repeat_On));
+            B.End_Box (T);
+            B.Begin_Row (T);
+            B.Add_Label (T, "Repeat delay");
+            B.Add_Glue (T);
+            B.Add_Label (T, Img (View.Pending_Input.Key_Repeat_Delay_Ms) & " ms");
+            B.Add_Button (T, Label (Repeat_Delay_Down), Id (Repeat_Delay_Down));
+            B.Add_Button (T, Label (Repeat_Delay_Up), Id (Repeat_Delay_Up));
+            B.End_Box (T);
+            B.Begin_Row (T);
+            B.Add_Label (T, "Repeat rate");
+            B.Add_Glue (T);
+            B.Add_Label (T, Img (View.Pending_Input.Key_Repeat_Rate_Hz) & " /s");
+            B.Add_Button (T, Label (Repeat_Rate_Down), Id (Repeat_Rate_Down));
+            B.Add_Button (T, Label (Repeat_Rate_Up), Id (Repeat_Rate_Up));
+            B.End_Box (T);
+            B.Add_Wrapping_Label
+              (T, "Inverted scroll reverses both mouse wheel and two-finger touchpad scrolling.", B.Muted_Text);
+            B.Add_Glue (T);
+            Add_Actions (T, View, Apply, Revert);
          when Date_Time =>
             B.Add_Label (T, "Time zone (IANA time zone database)");
             Add_List (T, Zone_List, Zone_Previous, Zone_Next, List_Width (Widest_Zone), Zone_Rows, Grow => True);
@@ -797,7 +864,7 @@ package body Desktop_Settings is
          when Monitor =>
             View.Places.Mode_Height := B.Bounds (T, Id (Mode_List)).h;
             View.Places.Status_Width := Status_Width_Of (View, Mode_List, B.Bounds (T, Id (Mode_List)));
-         when Displays | Power => null;
+         when Displays | Input | Power => null;
       end case;
    end Place;
 
@@ -836,6 +903,7 @@ package body Desktop_Settings is
    function Control_Name (Item : Control) return String is
      (case Item is
         when None => "NONE", when Appearance_Tab => "APPEARANCE_TAB", when Displays_Tab => "DISPLAYS_TAB",
+        when Input_Tab => "INPUT_TAB",
         when Date_Time_Tab => "DATE_TIME_TAB", when Monitor_Tab => "MONITOR_TAB", when Power_Tab => "POWER_TAB",
         when Light => "LIGHT",
         when Dark => "DARK", when Slate => "SLATE", when Ocean => "OCEAN", when Wallpaper_List => "WALLPAPER_LIST",
@@ -848,7 +916,21 @@ package body Desktop_Settings is
         when Revert_Mode => "REVERT_MODE",
         when Profile_Efficiency => "PROFILE_EFFICIENCY",
         when Profile_Balanced => "PROFILE_BALANCED",
-        when Profile_Performance => "PROFILE_PERFORMANCE");
+        when Profile_Performance => "PROFILE_PERFORMANCE",
+        when Mouse_Sens_Down => "MOUSE_SENS_DOWN",
+        when Mouse_Sens_Up => "MOUSE_SENS_UP",
+        when Scroll_Standard => "SCROLL_STANDARD",
+        when Scroll_Inverted => "SCROLL_INVERTED",
+        when Touchpad_Sens_Down => "TOUCHPAD_SENS_DOWN",
+        when Touchpad_Sens_Up => "TOUCHPAD_SENS_UP",
+        when Two_Finger_Off => "TWO_FINGER_OFF",
+        when Two_Finger_On => "TWO_FINGER_ON",
+        when Key_Repeat_Off => "KEY_REPEAT_OFF",
+        when Key_Repeat_On => "KEY_REPEAT_ON",
+        when Repeat_Delay_Down => "REPEAT_DELAY_DOWN",
+        when Repeat_Delay_Up => "REPEAT_DELAY_UP",
+        when Repeat_Rate_Down => "REPEAT_RATE_DOWN",
+        when Repeat_Rate_Up => "REPEAT_RATE_UP");
    function Part_Name (Item : Part) return String is
      (case Item is
         when Sidebar_Part => "SIDEBAR", when Sidebar_Title_Part => "SIDEBAR_TITLE", when Page_Part => "PAGE",
@@ -948,6 +1030,14 @@ package body Desktop_Settings is
       View.Mode_Top := Mode_Scrolled_To (View, Auto_Row, View.Mode_Choice);
    end Set_Monitor;
 
+   procedure Set_Input (View : in out State; Prefs : Input_Preferences; Sync_Pending : Boolean := True) is
+   begin
+      View.Applied_Input := Prefs;
+      if Sync_Pending then
+         View.Pending_Input := Prefs;
+      end if;
+   end Set_Input;
+
    procedure Set_Power (View : in out State; Info : Power_Info; Sync_Pending : Boolean := False) is
    begin
       View.Power_View := Info;
@@ -966,6 +1056,7 @@ package body Desktop_Settings is
         (case Target is
            when Appearance => Appearance_Tab,
            when Displays   => Displays_Tab,
+           when Input      => Input_Tab,
            when Date_Time  => Date_Time_Tab,
            when Monitor    => Monitor_Tab,
            when Power      => Power_Tab);
@@ -980,6 +1071,7 @@ package body Desktop_Settings is
           (if View.Trial_Open then Item in Keep_Mode .. Revert_Mode else Item in Mode_List .. Mode_Next)) or else
        (View.Current_Page = Date_Time and then Item in Zone_List .. Zone_Next) or else
        (View.Current_Page = Displays and then Item in Make_Primary .. Scale_Auto) or else
+       (View.Current_Page = Input and then Item in Mouse_Sens_Down .. Repeat_Rate_Up) or else
        (View.Current_Page = Power and then Item in Profile_Efficiency .. Profile_Performance) or else
        (View.Current_Page = Appearance and then Item in Light .. Revert));
 
@@ -992,12 +1084,19 @@ package body Desktop_Settings is
         (case Item is
          when Appearance_Tab => View.Current_Page = Appearance,
          when Displays_Tab => View.Current_Page = Displays,
+         when Input_Tab => View.Current_Page = Input,
          when Date_Time_Tab => View.Current_Page = Date_Time,
          when Monitor_Tab => View.Current_Page = Monitor,
          when Power_Tab => View.Current_Page = Power,
          when Profile_Efficiency => View.Pending_Profile = Efficiency,
          when Profile_Balanced => View.Pending_Profile = Balanced,
          when Profile_Performance => View.Pending_Profile = Performance,
+         when Scroll_Standard => not View.Pending_Input.Invert_Scroll,
+         when Scroll_Inverted => View.Pending_Input.Invert_Scroll,
+         when Two_Finger_Off => not View.Pending_Input.Two_Finger_Scroll,
+         when Two_Finger_On => View.Pending_Input.Two_Finger_Scroll,
+         when Key_Repeat_Off => not View.Pending_Input.Key_Repeat_Enabled,
+         when Key_Repeat_On => View.Pending_Input.Key_Repeat_Enabled,
          when Light => View.Pending.Scheme = A.Alloy_Light,
          when Dark => View.Pending.Scheme = A.Alloy_Dark,
          when Slate => View.Pending.Kind = A.Solid and then View.Pending.Color = A.Slate,
@@ -1234,7 +1333,7 @@ package body Desktop_Settings is
                                 Window.w - Natural'Min (Window.w, 2 * M.Space_XL), M.Control_Height),
                  Preview_Colors, Button_Normal, "Preview");
             end;
-         when Power =>
+         when Input | Power =>
             null;
       end case;
    end Render;
@@ -1275,9 +1374,84 @@ package body Desktop_Settings is
       case Item is
          when Appearance_Tab => View.Current_Page := Appearance;
          when Displays_Tab => View.Current_Page := Displays;
+         when Input_Tab => View.Current_Page := Input;
          when Date_Time_Tab => View.Current_Page := Date_Time;
          when Monitor_Tab => View.Current_Page := Monitor;
          when Power_Tab => View.Current_Page := Power;
+         when Mouse_Sens_Down =>
+            if View.Pending_Input.Mouse_Sensitivity >= Sensitivity_Min + Sensitivity_Step then
+               View.Pending_Input.Mouse_Sensitivity := View.Pending_Input.Mouse_Sensitivity - Sensitivity_Step;
+            else
+               View.Pending_Input.Mouse_Sensitivity := Sensitivity_Min;
+            end if;
+            View.Input_Status := Unchanged;
+         when Mouse_Sens_Up =>
+            if View.Pending_Input.Mouse_Sensitivity <= Sensitivity_Max - Sensitivity_Step then
+               View.Pending_Input.Mouse_Sensitivity := View.Pending_Input.Mouse_Sensitivity + Sensitivity_Step;
+            else
+               View.Pending_Input.Mouse_Sensitivity := Sensitivity_Max;
+            end if;
+            View.Input_Status := Unchanged;
+         when Scroll_Standard =>
+            View.Pending_Input.Invert_Scroll := False;
+            View.Input_Status := Unchanged;
+         when Scroll_Inverted =>
+            View.Pending_Input.Invert_Scroll := True;
+            View.Input_Status := Unchanged;
+         when Touchpad_Sens_Down =>
+            if View.Pending_Input.Touchpad_Sensitivity >= Sensitivity_Min + Sensitivity_Step then
+               View.Pending_Input.Touchpad_Sensitivity := View.Pending_Input.Touchpad_Sensitivity - Sensitivity_Step;
+            else
+               View.Pending_Input.Touchpad_Sensitivity := Sensitivity_Min;
+            end if;
+            View.Input_Status := Unchanged;
+         when Touchpad_Sens_Up =>
+            if View.Pending_Input.Touchpad_Sensitivity <= Sensitivity_Max - Sensitivity_Step then
+               View.Pending_Input.Touchpad_Sensitivity := View.Pending_Input.Touchpad_Sensitivity + Sensitivity_Step;
+            else
+               View.Pending_Input.Touchpad_Sensitivity := Sensitivity_Max;
+            end if;
+            View.Input_Status := Unchanged;
+         when Two_Finger_Off =>
+            View.Pending_Input.Two_Finger_Scroll := False;
+            View.Input_Status := Unchanged;
+         when Two_Finger_On =>
+            View.Pending_Input.Two_Finger_Scroll := True;
+            View.Input_Status := Unchanged;
+         when Key_Repeat_Off =>
+            View.Pending_Input.Key_Repeat_Enabled := False;
+            View.Input_Status := Unchanged;
+         when Key_Repeat_On =>
+            View.Pending_Input.Key_Repeat_Enabled := True;
+            View.Input_Status := Unchanged;
+         when Repeat_Delay_Down =>
+            if View.Pending_Input.Key_Repeat_Delay_Ms >= Repeat_Delay_Min + Repeat_Delay_Step then
+               View.Pending_Input.Key_Repeat_Delay_Ms := View.Pending_Input.Key_Repeat_Delay_Ms - Repeat_Delay_Step;
+            else
+               View.Pending_Input.Key_Repeat_Delay_Ms := Repeat_Delay_Min;
+            end if;
+            View.Input_Status := Unchanged;
+         when Repeat_Delay_Up =>
+            if View.Pending_Input.Key_Repeat_Delay_Ms <= Repeat_Delay_Max - Repeat_Delay_Step then
+               View.Pending_Input.Key_Repeat_Delay_Ms := View.Pending_Input.Key_Repeat_Delay_Ms + Repeat_Delay_Step;
+            else
+               View.Pending_Input.Key_Repeat_Delay_Ms := Repeat_Delay_Max;
+            end if;
+            View.Input_Status := Unchanged;
+         when Repeat_Rate_Down =>
+            if View.Pending_Input.Key_Repeat_Rate_Hz >= Repeat_Rate_Min + Repeat_Rate_Step then
+               View.Pending_Input.Key_Repeat_Rate_Hz := View.Pending_Input.Key_Repeat_Rate_Hz - Repeat_Rate_Step;
+            else
+               View.Pending_Input.Key_Repeat_Rate_Hz := Repeat_Rate_Min;
+            end if;
+            View.Input_Status := Unchanged;
+         when Repeat_Rate_Up =>
+            if View.Pending_Input.Key_Repeat_Rate_Hz <= Repeat_Rate_Max - Repeat_Rate_Step then
+               View.Pending_Input.Key_Repeat_Rate_Hz := View.Pending_Input.Key_Repeat_Rate_Hz + Repeat_Rate_Step;
+            else
+               View.Pending_Input.Key_Repeat_Rate_Hz := Repeat_Rate_Max;
+            end if;
+            View.Input_Status := Unchanged;
          when Profile_Efficiency =>
             View.Pending_Profile := Efficiency;
             View.Power_Status := Power_Unchanged;
@@ -1381,6 +1555,9 @@ package body Desktop_Settings is
                View.Pending_Primary := View.Applied_Primary;
                View.Pending_Auto := View.Applied_Auto;
                View.Layout_Status := Unchanged;
+            elsif View.Current_Page = Input then
+               View.Pending_Input := View.Applied_Input;
+               View.Input_Status := Unchanged;
             elsif View.Current_Page = Power then
                View.Pending_Profile := View.Applied_Profile;
                View.Power_Status := Power_Unchanged;
@@ -1534,6 +1711,15 @@ package body Desktop_Settings is
            (if Pressed = Keys.Left
             then (if View.Focused = Profile_Efficiency then View.Focused else Control'Pred (View.Focused))
             else (if View.Focused = Profile_Performance then View.Focused else Control'Succ (View.Focused)));
+         Activate (View, View.Focused, Apply_Requested);
+      elsif View.Focused in Scroll_Standard .. Scroll_Inverted and then Pressed in Keys.Left | Keys.Right then
+         View.Focused := (if Pressed = Keys.Left then Scroll_Standard else Scroll_Inverted);
+         Activate (View, View.Focused, Apply_Requested);
+      elsif View.Focused in Two_Finger_Off .. Two_Finger_On and then Pressed in Keys.Left | Keys.Right then
+         View.Focused := (if Pressed = Keys.Left then Two_Finger_Off else Two_Finger_On);
+         Activate (View, View.Focused, Apply_Requested);
+      elsif View.Focused in Key_Repeat_Off .. Key_Repeat_On and then Pressed in Keys.Left | Keys.Right then
+         View.Focused := (if Pressed = Keys.Left then Key_Repeat_Off else Key_Repeat_On);
          Activate (View, View.Focused, Apply_Requested);
       elsif View.Focused = Zone_List and then
         Pressed in Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key

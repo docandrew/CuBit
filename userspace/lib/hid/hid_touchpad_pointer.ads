@@ -66,11 +66,18 @@ package HID_Touchpad_Pointer with SPARK_Mode is
    -- Getter functions must be pure/deterministic. No IPC/publication occurs.
 private
    subtype Motion_Math is HID_Motion_Fragments.Motion;
+   use type HID_Motion_Fragments.Motion;
+   Scroll_Notch_Step : constant := 24;
+   subtype Scroll_Remainder is Motion_Math range -23 .. 23;
    type State is limited record
       Configured, Has_Primary : Boolean := False;
       ID : Interfaces.Unsigned_32 := 0;
       Last_X, Last_Y : Coordinate := 0;
       Remainder_X, Remainder_Y : Motion_Math := 0;
+      Two_Finger : Boolean := False;
+      Scroll_Y : Coordinate := 0;
+      Scroll_Axis_Rem : Motion_Math := 0;
+      Scroll_Rem : Scroll_Remainder := 0;
       X_Range, Y_Range : Axis_Range;
       X_Gain, Y_Gain : Gain;
       X_Direction, Y_Direction : Direction := As_Reported;

@@ -21,4 +21,10 @@ package body CuBit.Monotonic is
 
    function Milliseconds return Interfaces.Unsigned_64 is
      (CuBit.Published_Clock.Milliseconds);
+
+   function Now_Us return Clock_Publication.Microseconds is
+     (Clock_Publication.Microseconds (CuBit.Published_Clock.Microseconds_Now));
+
+   function Now_Ms return Clock_Publication.Milliseconds is
+     (Clock_Publication.Milliseconds (CuBit.Published_Clock.Milliseconds));
 end CuBit.Monotonic;

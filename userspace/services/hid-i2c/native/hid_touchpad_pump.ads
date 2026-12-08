@@ -15,11 +15,9 @@ generic
    with procedure Cache_Time (Now : Native.W.Word; Available : Boolean);
    with procedure Poll_Completion (Item : out HID_Native_Queues.Reply_Record;
       Found : out Boolean);
-   with procedure Poll_Event (Publisher : out CuBit.Process_IDs.Process_ID;
-      Item : out CuBit.Messages.Message; Found : out Boolean);
-   -- Consumes at most one service request and disposes of its reply/offered
-   -- capability. Must not wait, call a peer, or leave dequeued resources owned.
-   with procedure Drain_Request (Found : out Boolean);
+   with procedure Poll_Inbox (Publisher : out CuBit.Process_IDs.Process_ID;
+      Item : out CuBit.Messages.Message;
+      Outcome : out HID_Native_Queues.Inbox_Outcome);
    -- Handles authenticated kernel lifecycle/channel/grant notices. False lets
    -- the native GPIO decoder inspect the event. No independent clock reads.
    with procedure System_Event (Publisher : CuBit.Process_IDs.Process_ID;

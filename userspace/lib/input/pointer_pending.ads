@@ -34,6 +34,8 @@ package Pointer_Pending with SPARK_Mode, Pure is
      -(2 ** (Wheel_Bits - 1)) .. 2 ** (Wheel_Bits - 1) - 1;
    subtype Button_State is Interfaces.Unsigned_8;
    subtype Device_Flags is Interfaces.Unsigned_8;
+   Flag_Has_Wheel : constant Device_Flags := 1;
+   Flag_Touchpad  : constant Device_Flags := 2;
 
    type Report is record
       Buttons : Button_State := 0;

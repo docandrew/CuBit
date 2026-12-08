@@ -81,7 +81,8 @@ begin
       Check (Stack /= 0 and then Result /= CREATE_FAILED, "wake-latency waiter started");
       if Stack /= 0 and then Result /= CREATE_FAILED then
          while Wake_Latency.Ready = 0 loop
-            Ignore := CuBit.Waits.Futex_Wait (Wake_Latency.Ready'Address, 0, FOREVER);
+            Ignore := CuBit.Waits.Futex_Wait
+              (Wake_Latency.Ready'Address, 0, CuBit.Waits.Forever_Ms);
          end loop;
          Wake_Latency.Drive;
          Sum := Wake_Latency.Summarise;
@@ -94,12 +95,15 @@ begin
    --  Futex argument and value checks.
    Check (Futex_Wait (Mutex'Access, 5) = FUTEX_RETRY,
           "wait on a changed value returns at once");
-   Check (CuBit.Waits.Futex_Wait (To_Address (Integer_Address (Addr (Mutex'Access) + 1)), 0, FOREVER)
+   Check (CuBit.Waits.Futex_Wait
+            (To_Address (Integer_Address (Addr (Mutex'Access) + 1)), 0, CuBit.Waits.Forever_Ms)
             = FUTEX_FAULT,
           "unaligned futex word refused");
-   Check (CuBit.Waits.Futex_Wait (To_Address (16#FFFF_8000_0000_0000#), 0, FOREVER) = FUTEX_FAULT,
+   Check (CuBit.Waits.Futex_Wait
+            (To_Address (16#FFFF_8000_0000_0000#), 0, CuBit.Waits.Forever_Ms) = FUTEX_FAULT,
           "kernel-half futex word refused");
-   Check (CuBit.Waits.Futex_Wait (To_Address (16#0000_7000_0000_0000#), 0, FOREVER) = FUTEX_FAULT,
+   Check (CuBit.Waits.Futex_Wait
+            (To_Address (16#0000_7000_0000_0000#), 0, CuBit.Waits.Forever_Ms) = FUTEX_FAULT,
           "unmapped futex word refused");
    Check (Futex_Wake (Mutex'Access, 1) = 0, "wake with no waiters wakes none");
    --  The retired forms (IPC revision 2, S1, E0, E9) are refused, not served:
@@ -117,7 +121,7 @@ begin
       Check (syscall (Retired_Futex_Wake, 1, 1, Retired_Shared_Space)
                = Unsigned_64'Last,
              "FUTEX_WAKE of a shared word refused");
-      Check (syscall (Retired_Wait, Retired_Futex_Word_Bit, CuBit.Waits.Now,
+      Check (syscall (Retired_Wait, Retired_Futex_Word_Bit, Unsigned_64 (CuBit.Waits.Now_Ms),
                       Addr (Mutex'Access), 0) = Capability_ABI.No_Such_Call,
              "WAIT's retired futex form refused");
    end;

@@ -32,6 +32,7 @@ with XHCI_Legacy;
 with XHCI_Boot_Settle;
 with USB_Bulk_Only;
 with USB_Disk_Probe;
+with USB_Mouse_Report;
 with Disk_Reports;
 
 package body XHCI is
@@ -127,6 +128,7 @@ package body XHCI is
    --  USB requests (USB 2.0 9.3, 9.4; HID 1.11 7.2; hub 11.24; BOT 3.2)
    ---------------------------------------------------------------------------
    TYPE_DEVICE_IN      : constant Unsigned_8 := 16#80#;
+   TYPE_INTERFACE_IN   : constant Unsigned_8 := 16#81#;
    TYPE_DEVICE_OUT     : constant Unsigned_8 := 16#00#;
    TYPE_ENDPOINT_OUT   : constant Unsigned_8 := 16#02#;
    TYPE_CLASS_INTERFACE_OUT : constant Unsigned_8 := 16#21#;
@@ -140,16 +142,20 @@ package body XHCI is
    REQUEST_SET_FEATURE    : constant Unsigned_8 := 3;
    REQUEST_GET_DESCRIPTOR : constant Unsigned_8 := 6;
    REQUEST_SET_CONFIGURATION : constant Unsigned_8 := 9;
+   HID_SET_REPORT         : constant Unsigned_8 := 16#09#;
    HID_SET_PROTOCOL       : constant Unsigned_8 := 16#0B#;
    BOT_GET_MAX_LUN        : constant Unsigned_8 := 16#FE#;
    DESCRIPTOR_DEVICE        : constant Unsigned_16 := 16#0100#;
    DESCRIPTOR_CONFIGURATION : constant Unsigned_16 := 16#0200#;
+   DESCRIPTOR_HID_REPORT    : constant Unsigned_16 := 16#2200#;
    DESCRIPTOR_HUB           : constant Unsigned_16 := 16#2900#;
    FEATURE_ENDPOINT_HALT : constant Unsigned_16 := 0;
    HUB_PORT_RESET        : constant Unsigned_16 := 4;
    HUB_PORT_POWER        : constant Unsigned_16 := 8;
    HUB_C_PORT_RESET      : constant Unsigned_16 := 20;
    HID_BOOT_PROTOCOL     : constant Unsigned_16 := 0;
+   HID_REPORT_PROTOCOL   : constant Unsigned_16 := 1;
+   HID_REPORT_OUTPUT_0   : constant Unsigned_16 := 16#0200#;
    DEVICE_DESCRIPTOR_BYTES : constant := 18;
    DEVICE_DESCRIPTOR_TYPE  : constant Unsigned_8 := 1;
    CONFIG_DESCRIPTOR_TYPE  : constant Unsigned_8 := 2;
@@ -478,6 +484,9 @@ package body XHCI is
    interruptsTrusted : Boolean := True;
 
    mouseDiagnostics : Boot_Mouse_Diagnostics;
+   mouseLayout : USB_Mouse_Report.Layout := USB_Mouse_Report.Boot_Fallback;
+   kbdLedPending : Boolean := False;
+   kbdLedMask    : Unsigned_8 := 0;
    diagnosticButtons : Unsigned_8 := 0;
 
    procedure Count_Error (Code : Completion_Code) is
@@ -2739,15 +2748,69 @@ package body XHCI is
          Log ("slot " & D (Natural (Slot)) & " configure-ep fail cc=" & Code_Name (Code), True);
          Result := INIT_CONFIGURE_FAILED; return;
       end if;
-      --  The fixed boot reports, independent of report descriptors.
+      --  Parse mouse HID Report Descriptor so physical wheel mice can run in
+      --  Report Protocol (protocol 1) instead of 3-byte Boot Protocol (INPUT-001.1).
+      --  Keyboards stay in Boot Protocol.
       for K in Pipe_Kind loop
          if pipes (K).Slot = Slot then
-            Control_Request (Slot, TYPE_CLASS_INTERFACE_OUT, HID_SET_PROTOCOL, HID_BOOT_PROTOCOL,
-                             Unsigned_16 (pipes (K).Interface_Number), 0, 0, Actual, OK);
-            if not OK then
-               Log ("slot " & D (Natural (Slot)) & " set-protocol fail " & Pipe_Name (K) &
-                    " cc=" & Code_Name (lastControlCode), True);
-               Result := INIT_CONFIGURE_FAILED; return;
+            if K = Mouse_Pipe then
+               mouseLayout := USB_Mouse_Report.Boot_Fallback;
+               Control_Request
+                 (Slot, TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+                  Unsigned_16 (pipes (K).Interface_Number), USB_Mouse_Report.Max_Descriptor_Bytes,
+                  Descriptor_Buffer (Slot), Actual, OK);
+               if not OK then
+                  declare
+                     Recovered : constant Boolean := Recover_Control_Stall (Slot);
+                     pragma Unreferenced (Recovered);
+                  begin
+                     null;
+                  end;
+               elsif Actual > 0 then
+                  declare
+                     Len : constant Natural :=
+                       Natural'Min (Actual, USB_Mouse_Report.Max_Descriptor_Bytes);
+                     Raw : USB_Mouse_Report.Byte_Array (0 .. Len - 1);
+                  begin
+                     for I in Raw'Range loop
+                        Raw (I) := Read8 (DMA (Descriptor_Buffer (Slot)), Storage_Offset (I));
+                     end loop;
+                     USB_Mouse_Report.Parse (Raw, mouseLayout);
+                  end;
+               end if;
+               declare
+                  Proto : constant Unsigned_16 :=
+                    (if mouseLayout.Valid then HID_REPORT_PROTOCOL else HID_BOOT_PROTOCOL);
+               begin
+                  Control_Request (Slot, TYPE_CLASS_INTERFACE_OUT, HID_SET_PROTOCOL, Proto,
+                                   Unsigned_16 (pipes (K).Interface_Number), 0, 0, Actual, OK);
+                  if not OK and then mouseLayout.Valid then
+                     --  HID 1.11 7.2.6: devices default to Report Protocol; a
+                     --  STALL on SET_PROTOCOL(1) still leaves Report Protocol active.
+                     declare
+                        Recovered : constant Boolean := Recover_Control_Stall (Slot);
+                        pragma Unreferenced (Recovered);
+                     begin
+                        OK := True;
+                     end;
+                  end if;
+                  if not OK then
+                     Log ("slot " & D (Natural (Slot)) & " set-protocol fail " & Pipe_Name (K) &
+                          " cc=" & Code_Name (lastControlCode), True);
+                     Result := INIT_CONFIGURE_FAILED; return;
+                  end if;
+                  Log ("slot " & D (Natural (Slot)) & " mouse protocol=" &
+                       (if mouseLayout.Valid then "report (wheel=1 min=" & D (mouseLayout.Min_Bytes) & ")"
+                        else "boot"));
+               end;
+            else
+               Control_Request (Slot, TYPE_CLASS_INTERFACE_OUT, HID_SET_PROTOCOL, HID_BOOT_PROTOCOL,
+                                Unsigned_16 (pipes (K).Interface_Number), 0, 0, Actual, OK);
+               if not OK then
+                  Log ("slot " & D (Natural (Slot)) & " set-protocol fail " & Pipe_Name (K) &
+                       " cc=" & Code_Name (lastControlCode), True);
+                  Result := INIT_CONFIGURE_FAILED; return;
+               end if;
             end if;
          end if;
       end loop;
@@ -3490,7 +3553,7 @@ package body XHCI is
      (Engine_Idle, Engine_Enable, Engine_Address, Engine_Address_Recovery,
       Engine_Device8, Engine_Evaluate, Engine_Device18, Engine_Config9,
       Engine_Config_Full, Engine_Set_Config, Engine_Configure,
-      Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
+      Engine_Mouse_Report_Desc, Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
    type Engine_State is record
       Step      : Engine_Step := Engine_Idle;
       Port      : Port_Or_None := 0;
@@ -3930,18 +3993,43 @@ package body XHCI is
                   Engine_Done (True, "role=ccid");
                   return;
                end if;
-               Engine_Next (if engine.Roles.Mouse then Engine_Protocol_Mouse else Engine_Protocol_Keyboard);
+               Engine_Next (if engine.Roles.Mouse then Engine_Mouse_Report_Desc else Engine_Protocol_Keyboard);
+            end if;
+
+         when Engine_Mouse_Report_Desc =>
+            Engine_Control
+              (TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+               Unsigned_16 (pipes (Mouse_Pipe).Interface_Number),
+               USB_Mouse_Report.Max_Descriptor_Bytes, Descriptor_Buffer (engine.Slot));
+            if Engine_Control_Finished then
+               mouseLayout := USB_Mouse_Report.Boot_Fallback;
+               if Engine_Control_OK and then engine.Control.Actual > 0 then
+                  declare
+                     Len : constant Natural :=
+                       Natural'Min (engine.Control.Actual, USB_Mouse_Report.Max_Descriptor_Bytes);
+                     Raw : USB_Mouse_Report.Byte_Array (0 .. Len - 1);
+                  begin
+                     for I in Raw'Range loop
+                        Raw (I) := Read8 (DMA (Descriptor_Buffer (engine.Slot)), Storage_Offset (I));
+                     end loop;
+                     USB_Mouse_Report.Parse (Raw, mouseLayout);
+                  end;
+               end if;
+               Engine_Next (Engine_Protocol_Mouse);
             end if;
 
          when Engine_Protocol_Mouse | Engine_Protocol_Keyboard =>
             declare
                K : constant Pipe_Kind :=
                  (if engine.Step = Engine_Protocol_Mouse then Mouse_Pipe else Keyboard_Pipe);
+               Proto : constant Unsigned_16 :=
+                 (if K = Mouse_Pipe and then mouseLayout.Valid
+                  then HID_REPORT_PROTOCOL else HID_BOOT_PROTOCOL);
             begin
-               Engine_Control (TYPE_CLASS_INTERFACE_OUT, HID_SET_PROTOCOL, HID_BOOT_PROTOCOL,
+               Engine_Control (TYPE_CLASS_INTERFACE_OUT, HID_SET_PROTOCOL, Proto,
                                Unsigned_16 (pipes (K).Interface_Number), 0, 0);
                if Engine_Control_Finished then
-                  if not Engine_Control_OK then
+                  if not Engine_Control_OK and then not (K = Mouse_Pipe and then mouseLayout.Valid) then
                      Engine_Done (False, "set-protocol fail " & Pipe_Name (K) & " cc=" &
                                   Code_Name (engine.Control.Code));
                      return;
@@ -3956,7 +4044,8 @@ package body XHCI is
                      end loop;
                      Engine_Done (True, "roles=" & (if engine.Roles.Mouse then "mouse" else "") &
                                   (if engine.Roles.Mouse and engine.Roles.Keyboard then "+" else "") &
-                                  (if engine.Roles.Keyboard then "keyboard" else ""));
+                                  (if engine.Roles.Keyboard then "keyboard" else "") &
+                                  (if engine.Roles.Mouse and then mouseLayout.Valid then " (report)" else ""));
                   end if;
                end if;
             end;
@@ -4257,6 +4346,35 @@ package body XHCI is
    ---------------------------------------------------------------------------
    --  HID reports
    ---------------------------------------------------------------------------
+   kbdLedControl : Control_Transfer;
+
+   procedure Set_Keyboard_LEDs (Mask : Unsigned_8) is
+   begin
+      kbdLedMask := Mask and 16#07#;
+      kbdLedPending := True;
+   end Set_Keyboard_LEDs;
+
+   procedure Service_Keyboard_LEDs is
+      Slot : constant Slot_Or_None := pipes (Keyboard_Pipe).Slot;
+   begin
+      if kbdLedControl.Active then
+         Poll_Control (kbdLedControl);
+         if kbdLedControl.Active then
+            return;
+         end if;
+      end if;
+      if kbdLedPending and then Slot /= 0 and then not ep0State (Slot).Busy
+        and then not ep0State (Slot).Failed
+      then
+         kbdLedPending := False;
+         Write8 (DMA (Descriptor_Buffer (Slot)), 0, kbdLedMask);
+         Start_Control
+           (kbdLedControl, Slot, TYPE_CLASS_INTERFACE_OUT, HID_SET_REPORT,
+            HID_REPORT_OUTPUT_0, Unsigned_16 (pipes (Keyboard_Pipe).Interface_Number),
+            1, Descriptor_Buffer (Slot));
+      end if;
+   end Service_Keyboard_LEDs;
+
    procedure Poll_Boot_Keyboard
      (Data : out USB_Keyboards.Report; Ready, Progressed : out Boolean)
    is
@@ -4266,6 +4384,7 @@ package body XHCI is
       Actual : Natural;
       Code : Completion_Code;
    begin
+      Service_Keyboard_LEDs;
       Data := [others => 0];
       Ready := False;
       Take_Pipe_Event (Keyboard_Pipe, Found, Disposition, Buffer, Actual, Code);
@@ -4325,16 +4444,33 @@ package body XHCI is
       mouseDiagnostics.lastReport :=
         Unsigned_32 (Byte (0)) or Shift_Left (Unsigned_32 (Byte (1)), 8) or
         Shift_Left (Unsigned_32 (Byte (2)), 16) or Shift_Left (Unsigned_32 (Byte (3)), 24);
-      if Actual < BOOT_MOUSE_MINIMUM_REPORT then
-         mouseDiagnostics.shortReports := mouseDiagnostics.shortReports + 1;
-         return;
-      end if;
-      buttons := Byte (0) and Button_Mask;
-      deltaX := Signed (Byte (1));
-      deltaY := Signed (Byte (2));
-      --  Wheel mice commonly append one signed byte to the boot report.
-      if Actual > BOOT_MOUSE_MINIMUM_REPORT then
-         deltaZ := Signed (Byte (3));
+      if mouseLayout.Valid then
+         declare
+            Len : constant Natural :=
+              Natural'Min (Actual, USB_Mouse_Report.Max_Report_Bytes);
+            Packet : USB_Mouse_Report.Byte_Array (0 .. Len - 1);
+            Decoded_OK : Boolean;
+         begin
+            for I in Packet'Range loop
+               Packet (I) := Byte (I);
+            end loop;
+            USB_Mouse_Report.Decode (mouseLayout, Packet, buttons, deltaX, deltaY, deltaZ, Decoded_OK);
+            if not Decoded_OK then
+               return;
+            end if;
+         end;
+      else
+         if Actual < BOOT_MOUSE_MINIMUM_REPORT then
+            mouseDiagnostics.shortReports := mouseDiagnostics.shortReports + 1;
+            return;
+         end if;
+         buttons := Byte (0) and Button_Mask;
+         deltaX := Signed (Byte (1));
+         deltaY := Signed (Byte (2));
+         --  Wheel mice commonly append one signed byte to the boot report.
+         if Actual > BOOT_MOUSE_MINIMUM_REPORT then
+            deltaZ := Signed (Byte (3));
+         end if;
       end if;
       mouseDiagnostics.decodedReports := mouseDiagnostics.decodedReports + 1;
       if deltaX /= 0 or else deltaY /= 0 then

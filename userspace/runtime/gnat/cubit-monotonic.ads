@@ -1,4 +1,5 @@
 with Interfaces;
+with Clock_Publication;
 package CuBit.Monotonic is
    type Reading (Available : Boolean := False) is record
       case Available is
@@ -24,4 +25,9 @@ package CuBit.Monotonic is
    --  The kernel's msTicks clock (which receive and call deadlines use),
    --  from the publication: never behind it, so a deadline
    --  Milliseconds + N does not expire early.
+
+   --  Strongly-typed monotonic clock readings (Clock_Publication units) so
+   --  microsecond and millisecond instants cannot be mixed at compile time.
+   function Now_Us return Clock_Publication.Microseconds;
+   function Now_Ms return Clock_Publication.Milliseconds;
 end CuBit.Monotonic;

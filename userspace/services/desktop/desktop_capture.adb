@@ -24,6 +24,8 @@ package body Desktop_Capture with SPARK_Mode => Off is
    Peer_Last : DC.Peer_Length := 0;
    --  Captures answered since Desktop started (the reply's serial).
    Serial : Unsigned_64 := 0;
+   Remote_Connected : Boolean := False;
+   Show_Window_Requested : Boolean := False;
 
    function Handles (Label : Unsigned_32) return Boolean is
      (Label = DC.Announce_Label or else Label = DC.Capture_Label);
@@ -33,6 +35,14 @@ package body Desktop_Capture with SPARK_Mode => Off is
    function Allowed return Boolean is (Policy.Allowed);
    function Marked return Boolean is (Policy.Marked);
    function Mark_End return Unsigned_64 is (Policy.Mark_End);
+   function Remote_Available return Boolean is
+     (Remote_Connected or else Policy.Holder /= P.No_Session);
+
+   procedure Request_Show_Window is
+   begin
+      Show_Window_Requested := True;
+      Desktop_Logs.Write ("desktop: remote access window requested" & LF);
+   end Request_Show_Window;
 
    function Decimal (Value : Unsigned_64) return String is
       Image : constant String := Value'Image;
@@ -81,12 +91,30 @@ package body Desktop_Capture with SPARK_Mode => Off is
       New_Pairing : Boolean;
    begin
       Changed := False;
-      if Request.tag.length /= DC.Request_Words or else Request.words (0) > 2 then
+      if Request.tag.length /= DC.Request_Words then
+         Reply := Answer (DC.Invalid_Request);
+         return;
+      end if;
+      --  words (0) = 3: lightweight poll from ccl-remote asking whether the
+      --  person clicked Apps -> Development -> Remote Access to open/reopen
+      --  the pairing code window.
+      if Request.words (0) = 3 then
+         declare
+            Wanted : constant Unsigned_64 := (if Show_Window_Requested then 1 else 0);
+         begin
+            Remote_Connected := True;
+            Show_Window_Requested := False;
+            Reply := Answer (DC.Captured, W0 => Wanted);
+            return;
+         end;
+      end if;
+      if Request.words (0) > 2 then
          Reply := Answer (DC.Invalid_Request);
          return;
       end if;
       Holder := (case Request.words (0) is
                     when 0 => P.No_Session, when 1 => P.Listening, when others => P.Paired);
+      Remote_Connected := Holder /= P.No_Session;
       --  The peer's address: printable bytes up to the first NUL.
       Scan :
       for Word in 1 .. 3 loop

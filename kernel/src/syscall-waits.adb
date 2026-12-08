@@ -1,4 +1,5 @@
 pragma Ada_2022;
+with Clock_Publication;
 with Notification_ABI;
 with PerCPUData;
 with Process;
@@ -18,10 +19,11 @@ package body Syscall.Waits is
         passed : Boolean := False;
     begin
         if arg0 = NA.Notification then
-            retval := Process.Notifications.wait (arg1, arg3);
+            retval := Process.Notifications.wait (arg1, Clock_Publication.Microseconds (arg3));
         elsif arg0 = NA.Private_Word then
             if arg3 /= NA.Now and then arg3 /= NA.Forever then
-                Process.Wait_Timers.Deadline_Of (arg3, deltaTicks, passed);
+                Process.Wait_Timers.Deadline_Of
+                  (Clock_Publication.Microseconds (arg3), deltaTicks, passed);
             end if;
             retval := Process.Private_Futex.wait
               (address    => arg1,
@@ -50,7 +52,8 @@ package body Syscall.Waits is
                     retval := NA.Activity_Closed;
                     return;
                 end if;
-                Process.Created_Endpoints.Wait_Activity (arg3, arg2 /= 0, msg, retval);
+                Process.Created_Endpoints.Wait_Activity
+                  (Clock_Publication.Microseconds (arg3), arg2 /= 0, msg, retval);
                 if retval = Process.Created_Endpoints.Activity_Event then
                     Process.User_Memory.Write_Message (caller, arg2, msg, ok);
                     if not ok then

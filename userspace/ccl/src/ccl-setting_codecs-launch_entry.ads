@@ -9,7 +9,7 @@ with CuBit.Canonical_Readers;
 --  (CCL.Typed_Settings renders it; CuBit.Canonical_Readers).
 package CCL.Setting_Codecs.Launch_Entry with SPARK_Mode, Pure is
    subtype Text is CuBit.Canonical_Readers.Text;
-   type Launch_Action_Choice is (Program, Settings);
+   type Launch_Action_Choice is (Program, Settings, Remote_Access);
    type Launch_Action_Value is record
       Choice : Launch_Action_Choice := Launch_Action_Choice'First;
       Program_Payload : Text := CuBit.Canonical_Readers.Empty_Text;

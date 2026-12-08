@@ -150,7 +150,10 @@ checks += 1
 pace = body(main, 'procedure', 'Sleep_While_GPU_Busy')
 if 'CuBit.Waits.Sleep_Until' not in pace or 'Wait_For_Activity' in pace:
     raise SystemExit('FAIL: GPU work in flight must sleep on the monotonic clock')
-poll_us = re.search(r'Submission_Poll_Us : constant Unsigned_64 := ([\d_]+);', main)
+poll_us = re.search(
+    r'Submission_Poll_Us : constant (?:Unsigned_64|Clock_Publication\.Microseconds) := ([\d_]+);',
+    main,
+)
 poll_ms = re.search(r'Submission_Poll_Ms : constant Unsigned_64 := ([\d_]+);', main)
 if not poll_us or int(poll_us.group(1).replace('_', '')) > 1000 or \
    not poll_ms or int(poll_ms.group(1).replace('_', '')) > 1:

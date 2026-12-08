@@ -133,7 +133,7 @@ package body Fair_Threads is
          Seen := Unsigned_32 (Running (I));
          exit when Seen = 0;
          Ignore := CuBit.Waits.Futex_Wait (Running (I)'Address, Unsigned_64 (Seen),
-                                           CuBit.Waits.Forever);
+                                           CuBit.Waits.Forever_Ms);
       end loop;
    end Join;
 

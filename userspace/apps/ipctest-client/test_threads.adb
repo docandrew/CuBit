@@ -65,7 +65,7 @@ package body Test_Threads is
          Value := Done.all;
          exit when Value = Ended;
          Ignore := CuBit.Waits.Futex_Wait
-           (Done.all'Address, Unsigned_64 (Value), CuBit.Waits.Forever);
+           (Done.all'Address, Unsigned_64 (Value), CuBit.Waits.Forever_Ms);
       end loop;
    end Join;
 

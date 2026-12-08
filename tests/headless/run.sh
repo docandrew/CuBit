@@ -11605,13 +11605,18 @@ process killed: tlb-probe.app
 wait-check: Now on requests, empty PASS
 wait-check: Now on messages, empty PASS
 wait-check: Now on readiness, nothing ready PASS
+wait-check: Now on readiness (us), nothing ready PASS
 wait-check: Now on a futex word holding another value PASS
 wait-check: Now on a futex word holding the value PASS
 wait-check: a receive deadline expires PASS
 wait-check: a receive's refused arguments answer Refused PASS
 wait-check: a readiness deadline expires PASS
+wait-check: a readiness deadline (us) expires promptly PASS
+wait-check: a past readiness instant (us) returns at once PASS
 wait-check: the timer sleeps until its instant PASS
 wait-check: requests counter moved by one PASS
+wait-check: readiness wait sees the request PASS
+wait-check: readiness wait (us) sees the request PASS
 wait-check: Now on requests takes it PASS
 wait-check: a new request is pending PASS
 wait-check: taking every counted request needs no empty poll PASS

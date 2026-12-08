@@ -386,7 +386,7 @@ package body CuBit.Launching is
       package KA renames CuBit.Kernel_ABI;
       package KC renames CuBit.Kernel_Calls;
       Idle_Pause_Microseconds : constant := 1_000;
-      Wait_Slice_Milliseconds : constant := 20;
+      Wait_Slice_Microseconds : constant := 20_000;
       Has_Ended : Boolean;
       Ignore : Unsigned_64;
    begin
@@ -395,11 +395,11 @@ package body CuBit.Launching is
          exit when Has_Ended;
          --  Woken by any traffic, not only events: pause briefly rather
          --  than spin on someone else's. Bound the wait (Endpoint_Activity
-         --  takes an absolute monotonic millisecond deadline) so callers
+         --  takes an absolute monotonic microsecond deadline) so callers
          --  without a procmgr notice waker still poll Take_Exit_Notice.
          Ignore := KC.Call
            (KA.Wait_One, Notification_ABI.Endpoint_Activity, 0, 0,
-            CuBit.Published_Clock.Milliseconds + Wait_Slice_Milliseconds);
+            CuBit.Published_Clock.Microseconds_Now + Wait_Slice_Microseconds);
          Ignore := KC.Call
            (KA.Wait_One, Notification_ABI.Timer, 0, 0,
             CuBit.Published_Clock.Microseconds_Now + Idle_Pause_Microseconds);

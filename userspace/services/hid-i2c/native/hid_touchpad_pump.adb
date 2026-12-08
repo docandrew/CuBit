@@ -1,9 +1,11 @@
 pragma Ada_2022;
 package body HID_Touchpad_Pump is
    use type W.Word, Native.Live.Owner.Phase, Native.App.Device.Phase;
+   use type HID_Native_Queues.Inbox_Outcome;
    procedure Turn (Startup_Deadline : W.Word; Result : out Report) is
       Now : W.Word;
-      Available, Completion_Found, Event_Found, Request_Found : Boolean;
+      Available, Completion_Found, Post_Completion_Found : Boolean;
+      Inbox : HID_Native_Queues.Inbox_Outcome;
       Publisher : CuBit.Process_IDs.Process_ID;
       Completion : HID_Native_Queues.Reply_Record;
       Event : CuBit.Messages.Message;
@@ -28,23 +30,24 @@ package body HID_Touchpad_Pump is
             Result.Completions := Result.Completions + 1;
             Native.Receive_Completion (Completion, Now, Available, Routed);
          end if;
-         Poll_Event (Publisher, Event, Event_Found);
-         if Event_Found then
-            Result.Events := Result.Events + 1;
-            System_Event (Publisher, Event, Stop, Handled);
-            if Stop then Stopping := True; end if;
-            if not Handled then Native.Receive_Event (Publisher, Event, Event_Result); end if;
-         end if;
-         Drain_Request (Request_Found);
-         if Request_Found then Result.Requests := Result.Requests + 1; end if;
+         Poll_Inbox (Publisher, Event, Inbox);
+         case Inbox is
+            when HID_Native_Queues.Event_Taken =>
+               Result.Events := Result.Events + 1;
+               System_Event (Publisher, Event, Stop, Handled);
+               if Stop then Stopping := True; end if;
+               if not Handled then Native.Receive_Event (Publisher, Event, Event_Result); end if;
+            when HID_Native_Queues.Request_Drained =>
+               Result.Requests := Result.Requests + 1;
+            when HID_Native_Queues.Empty =>
+               null;
+         end case;
          if Stopping then Native.Live.Request_Stop (Now, Available); end if;
          Native.Step (Now, Available);
-         if not Completion_Found then
-            Poll_Completion (Completion, Completion_Found);
-            if Completion_Found then
-               Result.Completions := Result.Completions + 1;
-               Native.Receive_Completion (Completion, Now, Available, Routed);
-            end if;
+         Poll_Completion (Completion, Post_Completion_Found);
+         if Post_Completion_Found then
+            Result.Completions := Result.Completions + 1;
+            Native.Receive_Completion (Completion, Now, Available, Routed);
          end if;
          if Native.Live.Observe.Stopping or else Native.App.Observe.At_Phase in
            Native.App.Device.Draining | Native.App.Device.Faulted | Native.App.Device.Stopped
@@ -52,7 +55,8 @@ package body HID_Touchpad_Pump is
          if not Stopping and then Native.App.Ready and then
            Native.Live.Observe.At_Phase = Native.Live.Owner.Cold
          then Native.Live.Start (Now, Available, Started); end if;
-         Saturated := Completion_Found or Event_Found or Request_Found;
+         Saturated := Completion_Found or Post_Completion_Found
+           or (Inbox /= HID_Native_Queues.Empty);
          exit when not Saturated;
       end loop;
       -- Recovery publication after a stop is still useful, but a missing clock

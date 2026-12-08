@@ -41,6 +41,7 @@ package body Process.Created_Endpoints is
     use type Trust_Domains.Domain_Slot_Or_None;
     use type Trust_Domains.Endpoint_Kind;
     use type Trust_Domains.Transfer_Result;
+    use type Clock_Publication.Microseconds;
 
     -- Every endpoint is a created endpoint (Reserved_Last => 0).
     pragma Compile_Time_Error
@@ -1411,7 +1412,7 @@ package body Process.Created_Endpoints is
     procedure callCore
       (handle     : Unsigned_64;
        msg        : Message;
-       deadlineUs : Unsigned_64;
+       deadlineUs : Clock_Publication.Microseconds;
        oneWay     : Boolean;
        entries    : System.Address;
        count      : Capability_Transfer.Handle_Count;
@@ -1431,8 +1432,8 @@ package body Process.Created_Endpoints is
         epGen  : EO.Generation;
         badge  : Caps.Authority_Tag;
         ok     : Boolean;
-        block  : Boolean := deadlineUs /= EA.Now;
-        timed  : Boolean := block and then deadlineUs /= EA.Forever;
+        block  : Boolean := deadlineUs /= Clock_Publication.Microseconds (EA.Now);
+        timed  : Boolean := block and then deadlineUs /= Clock_Publication.Microseconds (EA.Forever);
         passed : Boolean := False;
         tsc    : Unsigned_64 := 0;
         page   : System.Address := System.Null_Address;
@@ -2014,7 +2015,7 @@ package body Process.Created_Endpoints is
 
     function Call_Plain (handle     : Unsigned_64;
                          msg        : Message;
-                         deadlineUs : Unsigned_64;
+                         deadlineUs : Clock_Publication.Microseconds;
                          oneWay     : Boolean := False) return MessageTag
     is
         dummyWords : Capability_Transfer.Word_Array;
@@ -2045,7 +2046,7 @@ package body Process.Created_Endpoints is
     function Call_Listed
         (handle     : Unsigned_64;
          msg        : Message;
-         deadlineUs : Unsigned_64;
+         deadlineUs : Clock_Publication.Microseconds;
          oneWay     : Boolean;
          entries    : System.Address;
          count      : Capability_Transfer.Handle_Count;
@@ -2083,7 +2084,7 @@ package body Process.Created_Endpoints is
     ---------------------------------------------------------------------------
     procedure Receive_On_Endpoint
         (recvHandle     : in  Unsigned_64;
-         deadlineUs     : in  Unsigned_64;
+         deadlineUs     : in  Clock_Publication.Microseconds;
          capacity       : in  Capability_Transfer.Handle_Count;
          page           : in  System.Address;
          from           : out ProcessID;
@@ -2099,8 +2100,8 @@ package body Process.Created_Endpoints is
         found     : Process_Capabilities.Found;
         epId      : Unsigned_64;
         epLife    : EO.Generation;
-        block     : Boolean := deadlineUs /= EA.Now;
-        timed     : Boolean := block and then deadlineUs /= EA.Forever;
+        block     : Boolean := deadlineUs /= Clock_Publication.Microseconds (EA.Now);
+        timed     : Boolean := block and then deadlineUs /= Clock_Publication.Microseconds (EA.Forever);
         passed    : Boolean := False;
         tsc       : Unsigned_64 := 0;
         slept     : Boolean := False;
@@ -3004,7 +3005,7 @@ package body Process.Created_Endpoints is
     -- Endpoint_Activity Wait_One (Notification_ABI) handler.
     ---------------------------------------------------------------------------
     procedure Wait_Activity
-      (deadlineMs : Unsigned_64; takeEvent : Boolean;
+      (deadlineUs : Clock_Publication.Microseconds; takeEvent : Boolean;
        event : out Message; result : out Unsigned_64)
     is
         me     : constant ThreadID := PerCPUData.getCurrentThread;
@@ -3025,9 +3026,10 @@ package body Process.Created_Endpoints is
         end if;
         loop
             slept := False;
-            timed := deadlineMs /= Unsigned_64'Last;
+            passed := False;
+            timed := deadlineUs /= Clock_Publication.Microseconds'Last;
             if timed then
-                Wait_Timers.Deadline_Of_Ms (deadlineMs, tsc, passed);
+                Wait_Timers.Deadline_Of (deadlineUs, tsc, passed);
                 if passed then
                     timed := False;
                 end if;
@@ -3085,7 +3087,7 @@ package body Process.Created_Endpoints is
                         end if;
                         return;
                     end;
-                elsif Time.msTicks >= deadlineMs
+                elsif passed
                   or else (timed and then threadtab (me).oneWaitStatus = Wait_Timed_Out)
                 then
                     Spinlocks.exitCriticalSection (lock);
