@@ -25,6 +25,7 @@ package body Process.Notifications is
     use type NA.Outcome;
     use type NO.Link;
     use type Charges.Payer;
+    use type Clock_Publication.Microseconds;
 
     pragma Compile_Time_Error
       (Natural (NO.Thread_Ref'Last) /= Natural (ThreadID'Last),
@@ -358,7 +359,10 @@ package body Process.Notifications is
     ---------------------------------------------------------------------------
     -- Wait and Wake
     ---------------------------------------------------------------------------
-    function wait (handle, deadlineUs : Unsigned_64) return Unsigned_64 is
+    function wait
+      (handle     : Unsigned_64;
+       deadlineUs : Clock_Publication.Microseconds) return Unsigned_64
+    is
         me  : constant ThreadID := PerCPUData.getCurrentThread;
         pid : constant ProcessID := processOf (me);
         h : Resolved;
@@ -373,8 +377,8 @@ package body Process.Notifications is
         declare
             -- The one lookup of the object.
             R : constant Table.Element_Ref := slot (Unsigned_64 (h.Id));
-            block : Boolean := deadlineUs /= NA.Now;
-            timed : Boolean := block and then deadlineUs /= NA.Forever;
+            block : Boolean := deadlineUs /= Clock_Publication.Microseconds (NA.Now);
+            timed : Boolean := block and then deadlineUs /= Clock_Publication.Microseconds (NA.Forever);
             passed : Boolean := False;
             tsc : Unsigned_64 := 0;
             outcome : NO.Wait_Outcome;

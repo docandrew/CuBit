@@ -6455,13 +6455,24 @@ procedure main is
                  and then H.Valid (PH.Domain_Authority)
                  and then Valid (Render_Endpoint)
                then
+                  --  CTX-001: intel-gpu.drv's Render_Endpoint is a shared
+                  --  System-domain service endpoint handed out with per-session
+                  --  badges across Trust Domains, never a single-peer bridge.
+                  --  Mark it Broker_Endpoint (like Mint_Service) so clients in
+                  --  non-System domains can open their GPU queue channel
+                  --  (which transfers a signal-only thread waker) and multiple
+                  --  domains do not clobber one another's Bridge_Peer.
                   declare
-                     Bridge_Res : constant Domain_ABI.Outcome :=
-                       CuBit.Handles.Domains.Create_Bridge
-                         (PH.Domain_Authority, Render_Endpoint, Target_Domain);
-                     pragma Unreferenced (Bridge_Res);
+                     use type Domain_ABI.Outcome;
+                     Broker_Res : constant Domain_ABI.Outcome :=
+                       CuBit.Handles.Domains.Mark_Broker
+                         (PH.Domain_Authority, Render_Endpoint);
                   begin
-                     null;
+                     if Broker_Res /= Domain_ABI.Done then
+                        Warnings.Warn
+                          ("procmgr: " & name & " failed to mark render endpoint broker (" &
+                           Domain_ABI.Outcome'Image (Broker_Res) & ")");
+                     end if;
                   end;
                end if;
                debugPrint ("procmgr: render admission complete" & LF);

@@ -70,6 +70,13 @@ package body CuBit.Libc_Activity is
       end if;
    end Ensure_Activity_Waker;
 
+   Microseconds_Per_Millisecond : constant := 1_000;
+
+   function To_Microseconds (Deadline_Ms : Unsigned_64) return Unsigned_64 is
+     (if Deadline_Ms = NA.Now or else Deadline_Ms = NA.Forever then Deadline_Ms
+      elsif Deadline_Ms > (NA.Forever - 1) / Microseconds_Per_Millisecond then NA.Forever
+      else Deadline_Ms * Microseconds_Per_Millisecond);
+
    function Wait_Activity (Deadline : Unsigned_64) return Interfaces.C.int is
       Result : Unsigned_64;
    begin
@@ -78,7 +85,7 @@ package body CuBit.Libc_Activity is
          return Activity_Work;
       end if;
       Result := CuBit.Kernel_Calls.Call
-        (Wait_One, NA.Endpoint_Activity, 0, 0, Deadline);
+        (Wait_One, NA.Endpoint_Activity, 0, 0, To_Microseconds (Deadline));
       if Atomic_Exchange_32 (Pending_Wake'Address, 0, Seq_Cst) /= 0 then
          return Activity_Work;
       end if;

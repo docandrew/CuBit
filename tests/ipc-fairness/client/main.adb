@@ -136,13 +136,13 @@ begin
          M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>, reserved => 0);
          M.words (0) := Label;
          if P.role = 3 then
-            CuBit.Waits.Sleep_Until ((Window_Start - 50) * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds ((Window_Start - 50) * 1_000));
             M.tag.label := OP_BENCH_PAUSE;
             M.words (0) := Pause_Ms;
             Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever);
             Line ((if Tag.label = REPLY_OK then "paused" else "FAIL pause"));
          elsif P.role = 4 then
-            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             M.words (0) := Submit_Value - 1;
             Ok_First := IPC.Send_One_Way
               (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever) = IPC.Taken;
@@ -162,7 +162,7 @@ begin
                       else "FAIL the call overtook the earlier submit"));
             end if;
          elsif P.role = 5 then
-            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             declare
                Admitted : Unsigned_64 := 0;
                Count : Natural := 0;
@@ -184,7 +184,8 @@ begin
                       else "FAIL the backlog's call overtook its submits"));
             end;
          elsif P.role = 6 then
-            CuBit.Waits.Sleep_Until ((Window_Start + Other_After_Ms) * 1_000);
+            CuBit.Waits.Sleep_Until
+              (CuBit.Waits.Microseconds ((Window_Start + Other_After_Ms) * 1_000));
             M := CuBit.Messages.NULL_MESSAGE;
             M.tag := (label => OP_BENCH_ECHOES_TAKEN, length => 1, protocol => 0, ipc => <>,
                       reserved => 0);
@@ -198,7 +199,7 @@ begin
          elsif P.role = 7 then
             --  S2 review 6: the server's activity waiter queues ahead of its
             --  receiving thread; a call must still be answered.
-            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             M.tag := (label => OP_BENCH_ACTIVITY_THREAD, length => 1, protocol => 0, ipc => <>,
                       reserved => 0);
             Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
@@ -220,14 +221,15 @@ begin
             --  (11) is taken there. The kernel closes the handle in the
             --  server, or records the lost message, and says so (checked by
             --  run.sh in the kernel log).
-            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             M.tag := (label => OP_BENCH_UNMAPPED_RECEIVE, length => 1, protocol => 0, ipc => <>,
                       reserved => 0);
             Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
             if Tag.label /= REPLY_OK or else M.words (0) /= 1 then
                Line ("FAIL no receive into a freed page");
             else
-               CuBit.Waits.Sleep_Until ((Window_Start + Freed_After_Ms) * 1_000);
+               CuBit.Waits.Sleep_Until
+                 (CuBit.Waits.Microseconds ((Window_Start + Freed_After_Ms) * 1_000));
                M := CuBit.Messages.NULL_MESSAGE;
                M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>,
                          reserved => 0);
@@ -254,7 +256,7 @@ begin
             --  S2 review LOW (in S2b): the losses of (11), one after
             --  another; the kernel's lines about them are bounded and the
             --  rest counted (checked by run.sh in the kernel log).
-            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             declare
                First_Loss : Unsigned_64 := 0;
                Sent : Natural := 0;
@@ -295,20 +297,22 @@ begin
                   Line ("FAIL the burst outlasted one window");
                end if;
                --  One more, after the window the first loss opened.
-               CuBit.Waits.Sleep_Until ((First_Loss + Burst_Window_Ms + Round_Ms) * 1_000);
+               CuBit.Waits.Sleep_Until
+                 (CuBit.Waits.Microseconds ((First_Loss + Burst_Window_Ms + Round_Ms) * 1_000));
                Lose_One;
                Line ("undelivered burst sent" & Sent'Image & " of" &
                      Natural'Image (Burst_Losses + 1));
             end;
          elsif P.role = 9 then
-            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             M.tag := (label => OP_BENCH_UNMAPPED_RECEIVE, length => 1, protocol => 0, ipc => <>,
                       reserved => 0);
             Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
             if Tag.label /= REPLY_OK or else M.words (0) /= 1 then
                Line ("FAIL no receive into a freed page");
             else
-               CuBit.Waits.Sleep_Until ((Window_Start + Freed_After_Ms) * 1_000);
+               CuBit.Waits.Sleep_Until
+                 (CuBit.Waits.Microseconds ((Window_Start + Freed_After_Ms) * 1_000));
                M := CuBit.Messages.NULL_MESSAGE;
                M.tag := (label => OP_BENCH_ECHO, length => 1, protocol => 0, ipc => <>,
                          reserved => 0);
@@ -324,11 +328,12 @@ begin
             --  hold back another thread's call, made after the stream
             --  began, past a bound while the stream goes on.
             Fair_Threads.Stream_Until := Window_Start + Stream_Ms;
-            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             if not Fair_Threads.Start_Streamer (1) then
                Line ("FAIL no stream thread");
             else
-               CuBit.Waits.Sleep_Until ((Window_Start + Plain_After_Ms) * 1_000);
+               CuBit.Waits.Sleep_Until
+                 (CuBit.Waits.Microseconds ((Window_Start + Plain_After_Ms) * 1_000));
                declare
                   Asked : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
                   Answered_At : Unsigned_64;
@@ -357,7 +362,7 @@ begin
                Fair_Threads.Join (1);
             end if;
          elsif P.role = 1 then
-            CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+            CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             R := IPC.Call_With
               (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms,
                [IPC.Moved (CuBit.Handles.Startup.Endpoint_Named ("self"))], 0);
@@ -369,7 +374,8 @@ begin
                Line ("FAIL label=" & Image (Label) & " not refused");
             end if;
          else
-            CuBit.Waits.Sleep_Until ((Window_Start + Plain_After_Ms) * 1_000);
+            CuBit.Waits.Sleep_Until
+              (CuBit.Waits.Microseconds ((Window_Start + Plain_After_Ms) * 1_000));
             Tag := CuBit.Messages.capCall (Startup.Ipc_Test, M, Window_Start + Plain_Wait_Ms);
             Line ((if Tag.label = REPLY_OK then "plain answered" else "plain timed out"));
          end if;
@@ -400,13 +406,13 @@ begin
    --  The kernel trace over the window: every lock's wait and hold, and
    --  the endpoint and table locks' apart (Trace's lock classes).
    if P.traced = 1 then
-      CuBit.Waits.Sleep_Until (Window_Start * 1_000);
+      CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
       if not CuBit.Handles.Tracing.Done
                (CuBit.Handles.Tracing.Perform (Startup.Trace, CuBit.Handles.Tracing.ABI.Reset))
       then
          Say ("FAIL label=" & Image (Label) & " trace reset");
       end if;
-      CuBit.Waits.Sleep_Until (Window_End * 1_000);
+      CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_End * 1_000));
       if not CuBit.Handles.Tracing.Done
                (CuBit.Handles.Tracing.Perform (Startup.Trace, CuBit.Handles.Tracing.ABI.Summary))
       then

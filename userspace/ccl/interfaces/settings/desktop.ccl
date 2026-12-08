@@ -12,6 +12,10 @@
   (Setting "desktop.input.key-repeat" Shape.Key
     (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Input.TYPE_SOURCE" "Key_Repeat"))
     Class.Declaration_Managed "Desktop_Key_Repeat_Settings")
+  (Setting "desktop.input.mouse-sensitivity" Shape.Key Value.Text Class.Application_State "")
+  (Setting "desktop.input.touchpad-sensitivity" Shape.Key Value.Text Class.Application_State "")
+  (Setting "desktop.input.invert-scroll" Shape.Key Value.Text Class.Application_State "")
+  (Setting "desktop.input.two-finger-scroll" Shape.Key Value.Text Class.Application_State "")
   (Setting "desktop.input.show-shortcut-hints" Shape.Key
     (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Input.SHORTCUT_HINTS_TYPE_SOURCE" "Shortcut_Hints"))
     Class.Application_State "CuBit.UI.Shortcut_Hint_Settings")

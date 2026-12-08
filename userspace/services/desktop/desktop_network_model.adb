@@ -215,7 +215,10 @@ package body Desktop_Network_Model with SPARK_Mode is
                J.Since := Now;
             end if;
          when C.Idle =>
-            J.Why := Failure_From (R.Failure, J.Seen_Handshake or else J.Current = Joining);
+            --  Only classify deauth/disassoc as Wrong_Passphrase if the 4-way
+            --  handshake actually began (NET-005.1); Open Auth/Assoc refusal
+            --  or pre-handshake deauth must never wipe a stored passphrase.
+            J.Why := Failure_From (R.Failure, J.Seen_Handshake);
             if J.Why = Wrong_Passphrase and then J.Stored_Now then
                --  Do not remember a passphrase the network refused.
                J.Current := Entering_Passphrase;

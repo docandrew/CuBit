@@ -36,7 +36,7 @@ procedure Main is
 
    procedure Pause (Us : Unsigned_64) is
    begin
-      CuBit.Waits.Sleep_Until (Now_Us + Us);
+      CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Now_Us + Us));
    end Pause;
 
    Self : constant CuBit.Handles.Process := N.Own_Process;

@@ -92,7 +92,7 @@ package body Stack_Threads is
             Seen := Exit_Words (Index);
             exit when Seen = 0;
             Ignore := CuBit.Waits.Futex_Wait
-              (Exit_Words (Index)'Address, Unsigned_64 (Seen), CuBit.Waits.Forever);
+              (Exit_Words (Index)'Address, Unsigned_64 (Seen), CuBit.Waits.Forever_Ms);
          end loop;
       end if;
       if Thread.Stack /= 0 then

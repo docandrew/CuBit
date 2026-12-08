@@ -8,7 +8,6 @@ with CCL.Setting_Codecs.Launch_Entry;
 package body Desktop_Launch is
    package DL renames CCL.Interfaces.Desktop_Launch;
    package Codec renames CCL.Setting_Codecs.Launch_Entry;
-   use type Codec.Launch_Action_Choice;
    use type Codec.App_Color_Choice;
    use type Codec.Color_Channel_Value;
 
@@ -102,23 +101,26 @@ package body Desktop_Launch is
          end if;
          Item.Label (1 .. Label'Length) := Label;
          Item.Label_Length := Label'Length;
-         if Setting.action.Choice = Codec.Program then
-            declare
-               Program : constant String := CuBit.Canonical_Readers.Image (Setting.action.Program_Payload);
-            begin
-               --  A program name, not a path: procmgr resolves it.
-               if Program'Length not in 1 .. Maximum_Program
-                 or else (for some C of Program => C not in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.')
-               then
-                  return;
-               end if;
-               Item.Program (1 .. Program'Length) := Program;
-               Item.Program_Length := Program'Length;
-               Item.Kind := Launch_Program;
-            end;
-         else
-            Item.Kind := Internal_Settings;
-         end if;
+         case Setting.action.Choice is
+            when Codec.Program =>
+               declare
+                  Program : constant String := CuBit.Canonical_Readers.Image (Setting.action.Program_Payload);
+               begin
+                  --  A program name, not a path: procmgr resolves it.
+                  if Program'Length not in 1 .. Maximum_Program
+                    or else (for some C of Program => C not in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.')
+                  then
+                     return;
+                  end if;
+                  Item.Program (1 .. Program'Length) := Program;
+                  Item.Program_Length := Program'Length;
+                  Item.Kind := Launch_Program;
+               end;
+            when Codec.Settings =>
+               Item.Kind := Internal_Settings;
+            when Codec.Remote_Access =>
+               Item.Kind := Internal_Remote_Access;
+         end case;
          --  The icon is an atlas icon by its name (the type cannot say so;
          --  the configuration's checker refused any other, and so does this).
          for Member in Desktop_Icons.Icon_ID loop

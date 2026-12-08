@@ -1697,6 +1697,8 @@ procedure main is
       end;
    end Report_GPU;
 
+   procedure HID_Driver_Exited (Child : Process_ID);
+
    procedure Log_Child_Exits (Now : Unsigned_64) is
       Child  : Process_ID;
       Name   : Devmgr_Children.Child_Name;
@@ -1715,6 +1717,7 @@ procedure main is
          exit when not Found;
          Sources.Exited (Child);
          USB_Driver_Ended (Child);
+         HID_Driver_Exited (Child);
          DL.Forget_Introductions (Child);
          declare
             Line : constant String :=
@@ -7029,7 +7032,9 @@ procedure main is
       Driver     : Process_ID := No_Process;    --  the HID driver procmgr started
       Admitted   : Boolean := False;            --  its GPIO sink admitted: Release Run, else Withdraw
       Waiting    : Boolean := False;            --  no OP_READY / OP_NOT_PRESENT from it yet
+      Restarts   : Natural := 0;                --  automatic restarts after unexpected exit
    end record;
+   HID_Max_Restarts : constant := 5;
    package HID_Receipt_Store is new Devmgr_Growable
      (HO.Receipt, Devmgr_Heap.Allocate, Devmgr_Heap.Release);
    package HID_Queued_Store is new Devmgr_Growable
@@ -7059,6 +7064,38 @@ procedure main is
       end loop;
       return Result (1 .. Length);
    end Canonical_Path_Text;
+
+   procedure HID_Driver_Exited (Child : Process_ID) is
+   begin
+      if Child = No_Process then
+         return;
+      end if;
+      for K in 1 .. HID_Offer_Store.Length (HID_Offers) loop
+         declare
+            Item : HID_Offer := HID_Offer_Store.Element_At (HID_Offers, K);
+         begin
+            if Item.State = Offer_Started and then Item.Driver = Child then
+               if Item.Restarts < HID_Max_Restarts then
+                  Item.State := Offer_Waiting;
+                  Item.Step := HO.Await_GPIO_Driver;
+                  Item.Driver := No_Process;
+                  Item.Waiting := False;
+                  Item.Admitted := False;
+                  Item.Restarts := Item.Restarts + 1;
+                  HID_Offer_Store.Set_At (HID_Offers, K, Item);
+                  Warnings.Warn ("devmgr: hid driver for " &
+                                 Canonical_Path_Text (Item.Offer.Device_Path) &
+                                 " exited; scheduling restart" & Natural'Image (Item.Restarts) &
+                                 "/" & Natural'Image (HID_Max_Restarts));
+               else
+                  Warnings.Warn ("devmgr: hid driver for " &
+                                 Canonical_Path_Text (Item.Offer.Device_Path) &
+                                 " exceeded restart limit; leaving stopped");
+               end if;
+            end if;
+         end;
+      end loop;
+   end HID_Driver_Exited;
 
    --  A recorded GPIO controller as Decide compares it.
    function GPIO_Record_Of (Item : ACPI_Device) return HO.GPIO_Record is
@@ -10084,6 +10121,28 @@ begin
             Intel_IRQ_Disable.Execute (Intel_IRQ_Active, Status);
             Intel_IRQ_Active := False;
             Intel_IRQ_Plan_Ready := False;
+            declare
+               Diff : constant Intel_IRQ_Disable.Byte_Diff :=
+                 (if Status = Intel_IRQ_Disable.Complete
+                  then Intel_IRQ_Disable.Last_Volatile
+                  else Intel_IRQ_Disable.Last_Mismatch);
+               Detail : constant String :=
+                 (if Diff.Observed
+                  then " offset=" & Hex (Unsigned_64 (Diff.Offset)) &
+                       " expected=" & Hex (Unsigned_64 (Diff.Expected)) &
+                       " actual=" & Hex (Unsigned_64 (Diff.Actual))
+                  else "");
+            begin
+               if Status = Intel_IRQ_Disable.Complete then
+                  if Diff.Observed then
+                     Warnings.Inform ("devmgr: intel-gpu pci irq-disable complete (volatile change" &
+                                      Detail & ")");
+                  end if;
+               else
+                  Warnings.Warn ("devmgr: intel-gpu pci irq-disable failed status=" &
+                                 Intel_IRQ_Disable.Result'Image (Status) & Detail);
+               end if;
+            end;
             -- Success is PCI control readback, NOT pending-vector drain.
             -- Repeated requests cannot replay a consumed executor after loss.
             ret := Unsigned_64 (reply (from,

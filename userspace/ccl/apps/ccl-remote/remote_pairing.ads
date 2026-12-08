@@ -44,6 +44,8 @@ package Remote_Pairing is
    --  Shown False: the code could not be shown.
    procedure Show
      (Where : Display; Addresses, Grants : String; Shown : out Boolean);
+   --  Reopen a closed pairing/activity window without regenerating the token.
+   procedure Reopen (Addresses, Grants : String);
    --  The listening addresses changed: show them again (Window only).
    procedure Update (Addresses : String);
    --  A host paired from Peer ("a.b.c.d"): the window shows that in place

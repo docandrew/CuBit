@@ -66,8 +66,8 @@
     (config [File_Right.Read File_Right.Write] "desktop.appearance.")
     # The Apps menu entries (Desktop_Launch).
     (config [File_Right.Read] "desktop.launch.")
-    # Keyboard settings (desktop.input.key-repeat: Desktop_Key_Repeat_Settings).
-    (config [File_Right.Read] "desktop.input.")
+    # Input settings (Settings > Input: mouse/touchpad sensitivity, scroll, key-repeat).
+    (config [File_Right.Read File_Right.Write] "desktop.input.")
     # Settings > Date & Time (Desktop_Time_Zone_Setting).
     (config [File_Right.Read File_Right.Write] "clock.time-zone")
     # Settings > Power (PWR-002): persist chosen CPU profile for power.svc.

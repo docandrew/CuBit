@@ -180,6 +180,8 @@ package body Wifi_Station with SPARK_Mode is
       S.S_Nonce := S_Nonce;
       S.Machine := M.Initial;
       S.Failure := M.None;
+      S.Count.Last_Mgmt := None;
+      S.Count.Last_Status := 0;
       S.Rates_Length := 0;
       S.Extended_Length := 0;
       S.Beacon_RSN_Length := 0;
@@ -204,11 +206,15 @@ package body Wifi_Station with SPARK_Mode is
       use type R.Status;
    begin
       if not Present or else Place.Length + Element_Header > H.Maximum_RSN_Element then
+         S.Count.Last_Mgmt := RSN_Refused;
+         S.Count.Last_Status := 0;
          Finish (S, M.Association_Refused, L);
          return;
       end if;
       R.Decode (Data, Offer, Status);
       if Status /= R.Decoded or else not R.Joinable (Offer) then
+         S.Count.Last_Mgmt := RSN_Refused;
+         S.Count.Last_Status := 0;
          Finish (S, M.Association_Refused, L);
          return;
       end if;
@@ -283,6 +289,10 @@ package body Wifi_Station with SPARK_Mode is
                      if A.Algorithm = MG.Algorithm_Open_System
                        and then A.Sequence = MG.Authentication_Response_Sequence
                      then
+                        if A.Status /= MG.Status_Success then
+                           S.Count.Last_Mgmt := Auth_Refused;
+                           S.Count.Last_Status := A.Status;
+                        end if;
                         Step (S, (Kind => M.Authentication_Answer, Now => Now,
                                   Success => A.Status = MG.Status_Success, others => <>), Out_List);
                      else
@@ -304,12 +314,18 @@ package body Wifi_Station with SPARK_Mode is
                         Step (S, (Kind => M.Association_Answer, Now => Now, Success => True,
                                   others => <>), Out_List);
                      else
+                        S.Count.Last_Mgmt := Assoc_Refused;
+                        S.Count.Last_Status := A.Status;
                         Step (S, (Kind => M.Association_Answer, Now => Now, Success => False,
                                   others => <>), Out_List);
                      end if;
                   when MG.Deauthenticated =>
+                     S.Count.Last_Mgmt := Deauthenticated;
+                     S.Count.Last_Status := A.Status;
                      Step (S, (Kind => M.Deauthentication, Now => Now, others => <>), Out_List);
                   when MG.Disassociated =>
+                     S.Count.Last_Mgmt := Disassociated;
+                     S.Count.Last_Status := A.Status;
                      Step (S, (Kind => M.Disassociation, Now => Now, others => <>), Out_List);
                   when MG.Other =>
                      S.Count.Ignored_Frames := S.Count.Ignored_Frames + 1;

@@ -13,6 +13,16 @@ package Intel_GPU_PCI_IRQ_Disable is
    function State return Phase;
    type Result is (Rejected, Read_Failed, Invalid_Device, Invalid_Plan,
                    Configuration_Changed, Write_Failed, Verification_Failed, Complete);
+   -- Diagnostic evidence of the first invariant mismatch (on failure) or first
+   -- volatile/device-specific byte change tolerated across snapshots.
+   type Byte_Diff is record
+      Observed : Boolean := False;
+      Offset   : Natural := 0;
+      Expected : Interfaces.Unsigned_8 := 0;
+      Actual   : Interfaces.Unsigned_8 := 0;
+   end record;
+   function Last_Mismatch return Byte_Diff;
+   function Last_Volatile return Byte_Diff;
    -- Owner_Ready is trusted exclusive ownership/serialization, never a client
    -- claim. At most five snapshots and three word writes, no rollback/retry.
    -- PCI_Disabled does not block other devices or drain pending CPU interrupts.

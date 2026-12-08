@@ -1,6 +1,7 @@
 with Ada.Text_IO;
 with System;
 with CuBit.UI; use CuBit.UI;
+with CuBit.Keys;
 with CuBit.UI.Boxes;
 with CuBit.Appearance;
 with CuBit.Display_Layouts;
@@ -213,12 +214,12 @@ begin
    declare
       use type Time_Zones.Time_Zone;
       Apply : Boolean;
-      Scan_Enter : constant := 16#1C#;
-      Scan_Down : constant := 16#50#;
-      Scan_Page_Down : constant := 16#51#;
-      Scan_Home : constant := 16#47#;
-      Scan_End : constant := 16#4F#;
-      Scan_E : constant := 16#12#;
+      Scan_Enter : constant CuBit.Keys.Key := CuBit.Keys.Enter;
+      Scan_Down : constant CuBit.Keys.Key := CuBit.Keys.Down;
+      Scan_Page_Down : constant CuBit.Keys.Key := CuBit.Keys.Page_Down;
+      Scan_Home : constant CuBit.Keys.Key := CuBit.Keys.Home;
+      Scan_End : constant CuBit.Keys.Key := CuBit.Keys.End_Key;
+      Scan_E : constant CuBit.Keys.Key := CuBit.Keys.E;
    begin
       S.Open (View, A.Default, Layout, 1, Auto_Scale => True, Zone => Time_Zones.Zone_UTC);
       View.Focused := S.Date_Time_Tab;
@@ -254,11 +255,11 @@ begin
       use type S.Trial_Response;
       package OM renames CuBit.Output_Modes;
       Apply : Boolean;
-      Scan_Enter : constant := 16#1C#;
-      Scan_Up : constant := 16#48#;
-      Scan_Down : constant := 16#50#;
-      Scan_Home : constant := 16#47#;
-      Scan_End : constant := 16#4F#;
+      Scan_Enter : constant CuBit.Keys.Key := CuBit.Keys.Enter;
+      Scan_Up : constant CuBit.Keys.Key := CuBit.Keys.Up;
+      Scan_Down : constant CuBit.Keys.Key := CuBit.Keys.Down;
+      Scan_Home : constant CuBit.Keys.Key := CuBit.Keys.Home;
+      Scan_End : constant CuBit.Keys.Key := CuBit.Keys.End_Key;
       Info : S.Monitor_Info;
       Count : constant := 14;
       function Mode (Width, Height : Positive; Rate : Natural; Verdict : OM.Admission := OM.Admitted)
@@ -380,7 +381,7 @@ begin
       S.Key (View, Scan_Enter, False, Apply);
       pragma Assert (View.Answer = S.Revert_Response);
       for Attempt in 1 .. 12 loop
-         S.Key (View, 16#0F#, False, Apply);
+         S.Key (View, CuBit.Keys.Tab, False, Apply);
          pragma Assert (View.Focused not in S.Apply | S.Revert | S.Mode_List | S.Mode_Previous | S.Mode_Next,
                         "Tab never reaches a hidden control");
       end loop;
@@ -395,12 +396,12 @@ begin
    declare
       use type A.Backdrop_Kind, A.Image_Name, A.Solid_Color, A.Preferences;
       Apply : Boolean;
-      Scan_Enter : constant := 16#1C#;
-      Scan_Down : constant := 16#50#;
-      Scan_Page_Down : constant := 16#51#;
-      Scan_Home : constant := 16#47#;
-      Scan_End : constant := 16#4F#;
-      Scan_Tab : constant := 16#0F#;
+      Scan_Enter : constant CuBit.Keys.Key := CuBit.Keys.Enter;
+      Scan_Down : constant CuBit.Keys.Key := CuBit.Keys.Down;
+      Scan_Page_Down : constant CuBit.Keys.Key := CuBit.Keys.Page_Down;
+      Scan_Home : constant CuBit.Keys.Key := CuBit.Keys.Home;
+      Scan_End : constant CuBit.Keys.Key := CuBit.Keys.End_Key;
+      Scan_Tab : constant CuBit.Keys.Key := CuBit.Keys.Tab;
       procedure Click (Item : S.Control) is
          P : constant Pointer_State := Middle (S.Control_Bounds (View, Window, Item));
       begin
@@ -508,8 +509,8 @@ begin
    declare
       use type Time_Zones.Time_Zone;
       Apply : Boolean;
-      Scan_Page_Down : constant := 16#51#;
-      Scan_Home : constant := 16#47#;
+      Scan_Page_Down : constant CuBit.Keys.Key := CuBit.Keys.Page_Down;
+      Scan_Home : constant CuBit.Keys.Key := CuBit.Keys.Home;
       Tall : Rect;
    begin
       S.Open (View, A.Default, Layout, 1, Auto_Scale => True, Zone => Time_Zones.Zone_UTC);
@@ -540,6 +541,46 @@ begin
          S.Wheel (View, Tall, List.x + 1, List.y + 1, 1_000);
          pragma Assert (View.Zone_Top = Time_Zones.Time_Zone'First, "stops at the top");
       end;
+      Cases := Cases + 1;
+   end;
+   --  Input page: mouse & touchpad sensitivity, scroll inversion, two-finger
+   --  scrolling, and key-repeat controls by keyboard & pointer, plus Revert.
+   declare
+      use type S.Input_Preferences;
+      Apply : Boolean;
+      Scan_Enter : constant CuBit.Keys.Key := CuBit.Keys.Enter;
+      Scan_Right : constant CuBit.Keys.Key := CuBit.Keys.Right;
+      Initial : constant S.Input_Preferences := (others => <>);
+   begin
+      S.Open (View, A.Default, Layout, 1, Auto_Scale => True, Zone => Time_Zones.Zone_UTC);
+      S.Set_Input (View, Initial);
+      S.Select_Page (View, S.Input);
+      pragma Assert (View.Current_Page = S.Input and View.Focused = S.Input_Tab);
+      View.Focused := S.Mouse_Sens_Up;
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (View.Pending_Input.Mouse_Sensitivity = 125 and not Apply);
+      View.Focused := S.Touchpad_Sens_Down;
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (View.Pending_Input.Touchpad_Sensitivity = 75 and not Apply);
+      View.Focused := S.Scroll_Standard;
+      S.Key (View, Scan_Right, False, Apply);
+      pragma Assert (View.Pending_Input.Invert_Scroll and View.Focused = S.Scroll_Inverted);
+      View.Focused := S.Two_Finger_Off;
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (not View.Pending_Input.Two_Finger_Scroll);
+      View.Focused := S.Repeat_Delay_Down;
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (View.Pending_Input.Key_Repeat_Delay_Ms = 450);
+      View.Focused := S.Repeat_Rate_Up;
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (View.Pending_Input.Key_Repeat_Rate_Hz = 35);
+      Check_Page (Window, "Input");
+      View.Focused := S.Apply;
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (Apply, "Apply requests Input apply");
+      View.Focused := S.Revert;
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (View.Pending_Input = Initial, "Revert restores applied Input preferences");
       Cases := Cases + 1;
    end;
    --  The published layout: one line per widget, by name.

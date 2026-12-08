@@ -42,7 +42,7 @@ package body Probe_Memory is
       Ignore := W.Futex_Wake (W.Private_Word (Phase'Address), 1);
       while Phase = Read loop
          Ignore := W.Futex_Wait (W.Private_Word (Phase'Address),
-                                 Unsigned_64 (Read), W.Forever);
+                                 Unsigned_64 (Read), W.Forever_Ms);
       end loop;
       --  Unmapped: this read must fault, and the kernel ends the process.
       Seen_After := Count_Pattern;

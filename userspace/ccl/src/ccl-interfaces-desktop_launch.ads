@@ -16,7 +16,7 @@ package CCL.Interfaces.Desktop_Launch with SPARK_Mode, Pure is
    TYPE_SOURCE : constant String :=
      "(type App_Category (enum System Development Web Games Media Tools Reference)) " &
      "(type Launch_Icon (record (name String))) " &
-     "(type Launch_Action (variant (Program String) (Settings))) " &
+     "(type Launch_Action (variant (Program String) (Settings) (Remote_Access))) " &
      "(type Color_Channel (range 0 255)) " &
      "(type RGB_Color (record (red Color_Channel) (green Color_Channel) (blue Color_Channel))) " &
      "(type App_Color (variant (Theme_Accent) (RGB RGB_Color))) " &

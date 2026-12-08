@@ -34,7 +34,7 @@ package Desktop_Launch is
    Maximum_Label   : constant := 32;
    Maximum_Program : constant := 64;
 
-   type Entry_Kind is (Launch_Program, Internal_Settings);
+   type Entry_Kind is (Launch_Program, Internal_Settings, Internal_Remote_Access);
    subtype Category is CCL.Interfaces.Desktop_Launch.App_Category;
 
    --  The app's identity colour (window title stripe and tile): 16#RRGGBB#,

@@ -13,5 +13,5 @@ if [[ ${1:-} == --prove ]]; then
         gnatprove -P wifi_station_tests.gpr -j2 --output=oneline \
         -u wifi_rsn.adb -u wifi_eapol.adb -u wifi_key_data.adb -u wifi_handshake.adb \
         -u ieee80211_management.adb -u wifi_mlme.adb -u cubit-wifi_driver.adb -u ieee80211_data.adb \
-        -u cubit-wifi_control.adb -u wifi_station.adb -u wifi_replay.adb -u wifi_station_path.adb
+        -u cubit-wifi_control.adb -u wifi_station.adb -u wifi_failover.adb -u wifi_replay.adb -u wifi_station_path.adb
 fi

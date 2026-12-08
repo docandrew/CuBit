@@ -129,11 +129,16 @@ package Wifi_Station with SPARK_Mode is
    type EAPOL_Note is
      (None, Not_Expected, Sent_Message_2, Sent_Message_4, Sent_Group_2, Ignored, Replay_Refused,
       MIC_Failed, Nonce_Changed, RSN_Mismatch, Key_Data_Refused, Malformed, Group_Cipher_Refused);
+   --  What management failure last ended or rejected a join (for wifi.svc's log).
+   type Mgmt_Note is
+     (None, Auth_Refused, Assoc_Refused, Deauthenticated, Disassociated, RSN_Refused);
    type Statistics is record
       EAPOL_Refused : Counter := 0;   --  MIC, replay, malformed (not fatal)
       Ignored_Frames : Counter := 0;
       EAPOL_Frames : Counter := 0;
       Last_EAPOL : EAPOL_Note := None;
+      Last_Mgmt : Mgmt_Note := None;
+      Last_Status : Unsigned_16 := 0; --  802.11 status code (auth/assoc) or reason code (deauth/disassoc)
    end record;
    function Counts (S : Station) return Statistics;
 

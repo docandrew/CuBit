@@ -14,6 +14,7 @@ with Boot_Timeline_Layout;
 with Capabilities;
 with Capability_ABI;
 with Capability_Transfer;
+with Clock_Publication;
 with Domain_Identities;
 with Endpoint_ABI;
 with IPC_Labels;
@@ -146,7 +147,9 @@ package body Syscall.Calls is
             Target    : Unsigned_64 := Boot_Timeline_Layout.No_Identity;
         begin
             replyTag := CE.Call_Plain
-              (handle => arg0, msg => localMsg, deadlineUs => deadlineUs, oneWay => oneWay);
+              (handle => arg0, msg => localMsg,
+               deadlineUs => Clock_Publication.Microseconds (deadlineUs),
+               oneWay => oneWay);
             -- The endpoint path refuses every handle that is not a live
             -- CAP_ENDPOINT, with no effect. Only then is it resolved as a
             -- kernel object (ABI-002): the endpoint fast path is unchanged.
@@ -266,7 +269,7 @@ package body Syscall.Calls is
         replyTag := CE.Call_Listed
           (handle     => arg0,
            msg        => localMsg,
-           deadlineUs => deadlineUs,
+           deadlineUs => Clock_Publication.Microseconds (deadlineUs),
            oneWay     => oneWay,
            entries    => list.Entries'Address,
            count      => list.Count,
@@ -624,7 +627,7 @@ package body Syscall.Calls is
             end if;
             CE.Receive_On_Endpoint
               (recvHandle     => arg1,
-               deadlineUs     => EP.Forever,
+               deadlineUs     => Clock_Publication.Microseconds (EP.Forever),
                capacity       => 0,
                page           => System.Null_Address,
                from           => from,
@@ -722,7 +725,7 @@ package body Syscall.Calls is
         -- Phase 2: Receive on CAP_ENDPOINT_RECV handle arg3.
         CE.Receive_On_Endpoint
           (recvHandle     => arg3,
-           deadlineUs     => arg6,
+           deadlineUs     => Clock_Publication.Microseconds (arg6),
            capacity       => capacity,
            page           => Process.threadtab (me).recvPage,
            from           => from,

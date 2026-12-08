@@ -43,6 +43,7 @@ with Remote_Capture;
 with Remote_Development;
 with System;
 with CuBit.Monotonic;
+with CuBit.Waits;
 
 procedure Main is
    package W renames Remote_Wire;
@@ -70,6 +71,7 @@ procedure Main is
    --  pairing window is open its input is polled this often.
    Job_Drain_Ms : constant := 50;
    Window_Poll_Ms : constant := 100;
+   Show_Poll_Ms : constant := 250;
    --  Wrong tokens before the endpoint stops answering until it restarts
    --  (the token is 128 bits; this only bounds a misbehaving client).
    Maximum_Failed_Attempts : constant := 32;
@@ -595,14 +597,24 @@ procedure Main is
    Port : Unsigned_16;
    Changed : Boolean;
    Next_Refresh : Unsigned_64 := 0;
+   Next_Show_Poll : Unsigned_64 := 0;
    Shown : Boolean;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console
    --  (the pairing code is not debug text: Remote_Pairing).
    CuBit.Console_Route.Route_Named ("logstore");
    if P.listen = Parameters.Off then
-      Log ("off (launch parameter listen => Remote_Listen.Off)");
-      return;
+      if P.display = Parameters.Window and then Remote_Capture.Available then
+         Log ("standby (waiting for Apps -> Development -> Remote Access)");
+         loop
+            exit when Remote_Capture.Poll_Show_Requested;
+            CuBit.Waits.Sleep_For (Show_Poll_Ms);
+         end loop;
+         Log ("activated from Apps -> Development -> Remote Access");
+      else
+         Log ("off (launch parameter listen => Remote_Listen.Off)");
+         return;
+      end if;
    end if;
    Port := LAN_Port;
    if P.work.Length = 0 or else P.work.Length > Remote_Files.Maximum_Root_Bytes then
@@ -673,11 +685,20 @@ begin
       end if;
       Remote_Jobs.Pump;
       Remote_Pairing.Service;
+      if P.display = Parameters.Window and then not Remote_Pairing.Window_Open
+        and then Remote_Capture.Available and then Now >= Next_Show_Poll
+      then
+         Next_Show_Poll := After (Show_Poll_Ms);
+         if Remote_Capture.Poll_Show_Requested then
+            Remote_Pairing.Reopen (Addresses, Grant_Names);
+         end if;
+      end if;
       Remote_Transport.Accept_Connection
         (Unsigned_64'Min
            (Next_Refresh,
             (if Remote_Jobs.Running then After (Job_Drain_Ms)
              elsif Remote_Pairing.Window_Open then After (Window_Poll_Ms)
+             elsif P.display = Parameters.Window and then Remote_Capture.Available then After (Show_Poll_Ms)
              else Unsigned_64'Last)),
          OK);
       if OK then

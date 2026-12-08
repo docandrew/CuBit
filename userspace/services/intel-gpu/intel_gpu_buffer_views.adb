@@ -154,7 +154,10 @@ package body Intel_GPU_Buffer_Views is
       if MO.Describe (Object.Mem, MA.Counts_View, Desc) /= MA.Done then
          return False;
       end if;
-      return Shift_Right (Desc.Value, MA.Half_Bits) = 0;
+      --  Counts_View puts Attached in Mapping_Word's high half (Value_Word's
+      --  high half is Writers, which stays >= 1 for this root handle when
+      --  Writable is True).
+      return MA.Attached_Count (Desc.Mapping) = 0;
    end Mappings_Cleared;
 
    procedure Close_Object (Object : in out View) is

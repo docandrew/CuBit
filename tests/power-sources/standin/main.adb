@@ -332,7 +332,8 @@ begin
    Last_Read := T0;
    debugPrint ("power-standin: registered (STAND-IN for acpi.svc's power sources); silent for" &
                Unsigned_64'Image (Silent_Ms) & " ms, ready at" & Unsigned_64'Image (Ready_At_Ms) & " ms" & LF);
-   CuBit.Waits.Sleep_Until ((T0 + Silent_Ms) * Microseconds_Per_Millisecond);
+   CuBit.Waits.Sleep_Until
+     (CuBit.Waits.Microseconds ((T0 + Silent_Ms) * Microseconds_Per_Millisecond));
    loop
       Activity := Wait_For_Activity_Until (Next_Deadline);
       exit when Activity = Unavailable;

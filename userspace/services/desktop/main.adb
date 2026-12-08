@@ -1169,6 +1169,30 @@ procedure main is
    keyRepeatKey : CuBit.Keys.Key := CuBit.Keys.Unknown;
    keyRepeatChar : Character := Character'Val (0);
    keyRepeatSettings : KR.Settings := KR.DEFAULT_SETTINGS;
+   --  Settings > Input: live pointer sensitivity (%), scroll direction,
+   --  two-finger touchpad scrolling, and keyboard repeat mirror.
+   --  POINTER_FLAG_TOUCHPAD matches Pointer_Pending.Flag_Touchpad (bit 1 of
+   --  the relative-pointer Device_Flags byte at bits 40..47).
+   POINTER_FLAG_TOUCHPAD : constant Unsigned_64 := 2;
+   inputPrefs : Desktop_Settings.Input_Preferences := (others => <>);
+   mouseRemX, mouseRemY : Integer := 0;
+   touchpadRemX, touchpadRemY : Integer := 0;
+
+   function Scale_Pointer_Axis
+     (Delta_In : Integer; Percent : Natural; Rem_Carry : in out Integer) return Integer
+   is
+      Total  : Integer;
+      Out_Px : Integer;
+   begin
+      if Percent = 100 then
+         Rem_Carry := 0;
+         return Delta_In;
+      end if;
+      Total := Delta_In * Percent + Rem_Carry;
+      Out_Px := Total / 100;
+      Rem_Carry := Total rem 100;
+      return Out_Px;
+   end Scale_Pointer_Axis;
    package DKP renames Desktop_Key_Policy;
    use type DKP.Attention_Action;
    keyPolicy : DKP.State := DKP.Empty_State;
@@ -1604,7 +1628,7 @@ procedure main is
       if Loaded.Count > 0 then
          launchMenu := Loaded;
       end if;
-      debugPrint ("desktop: launch menu entries=" & Natural'Image (Loaded.Count) & LF);
+      debugPrint ("desktop: launch menu entries=" & Natural'Image (launchMenu.Count) & LF);
    end Load_Launch_Menu;
    function C_BG return Unsigned_32 is (CuBit.UI.Current_Theme.desktop);
    function C_PANEL return Unsigned_32 is (CuBit.UI.Current_Theme.panel);
@@ -1816,6 +1840,84 @@ procedure main is
                   " rate_hz=" & Decimal (keyRepeatSettings.Rate) &
                   (if Stored.Kind = Present then " (configured)" else " (default)") & LF);
    end Load_Key_Repeat;
+
+   procedure Load_Input_Settings is
+      use all type CuBit.Settings.Outcome;
+      function Parse_Sensitivity
+        (S : CuBit.Settings.Text; Default : Desktop_Settings.Sensitivity_Percent)
+         return Desktop_Settings.Sensitivity_Percent
+      is
+         Raw   : constant String := CuBit.Settings.Image (S);
+         Value : Natural := 0;
+      begin
+         if Raw'Length = 0 or else Raw'Length > 4 then
+            return Default;
+         end if;
+         for C of Raw loop
+            if C not in '0' .. '9' then
+               return Default;
+            end if;
+            Value := Value * 10 + (Character'Pos (C) - Character'Pos ('0'));
+         end loop;
+         if Value in Desktop_Settings.Sensitivity_Percent then
+            return Desktop_Settings.Sensitivity_Percent (Value);
+         end if;
+         return Default;
+      end Parse_Sensitivity;
+
+      function Parse_Bool (S : CuBit.Settings.Text; Default : Boolean) return Boolean is
+         Raw : constant String := CuBit.Settings.Image (S);
+      begin
+         if Raw = "true" or else Raw = "1" or else Raw = "on" then
+            return True;
+         elsif Raw = "false" or else Raw = "0" or else Raw = "off" then
+            return False;
+         else
+            return Default;
+         end if;
+      end Parse_Bool;
+
+      Mouse_Read : constant Startup.Settings.Desktop_Input_Mouse_Sensitivity.Reading :=
+        Startup.Settings.Desktop_Input_Mouse_Sensitivity.Read;
+      Pad_Read : constant Startup.Settings.Desktop_Input_Touchpad_Sensitivity.Reading :=
+        Startup.Settings.Desktop_Input_Touchpad_Sensitivity.Read;
+      Inv_Read : constant Startup.Settings.Desktop_Input_Invert_Scroll.Reading :=
+        Startup.Settings.Desktop_Input_Invert_Scroll.Read;
+      Two_Read : constant Startup.Settings.Desktop_Input_Two_Finger_Scroll.Reading :=
+        Startup.Settings.Desktop_Input_Two_Finger_Scroll.Read;
+      Delay_Clamped : constant Desktop_Settings.Repeat_Delay_Ms :=
+        Desktop_Settings.Repeat_Delay_Ms
+          (Natural'Max (Desktop_Settings.Repeat_Delay_Min,
+                        Natural'Min (Desktop_Settings.Repeat_Delay_Max,
+                                     Natural (keyRepeatSettings.Initial_Delay))));
+      Rate_Clamped : constant Desktop_Settings.Repeat_Rate_Hz :=
+        Desktop_Settings.Repeat_Rate_Hz
+          (Natural'Max (Desktop_Settings.Repeat_Rate_Min,
+                        Natural'Min (Desktop_Settings.Repeat_Rate_Max,
+                                     Natural (keyRepeatSettings.Rate))));
+   begin
+      if Mouse_Read.Kind = Present then
+         inputPrefs.Mouse_Sensitivity :=
+           Parse_Sensitivity (Mouse_Read.Item, Desktop_Settings.Sensitivity_Default);
+      end if;
+      if Pad_Read.Kind = Present then
+         inputPrefs.Touchpad_Sensitivity :=
+           Parse_Sensitivity (Pad_Read.Item, Desktop_Settings.Sensitivity_Default);
+      end if;
+      if Inv_Read.Kind = Present then
+         inputPrefs.Invert_Scroll := Parse_Bool (Inv_Read.Item, False);
+      end if;
+      if Two_Read.Kind = Present then
+         inputPrefs.Two_Finger_Scroll := Parse_Bool (Two_Read.Item, True);
+      end if;
+      inputPrefs.Key_Repeat_Enabled := keyRepeatSettings.Enabled;
+      inputPrefs.Key_Repeat_Delay_Ms := Delay_Clamped;
+      inputPrefs.Key_Repeat_Rate_Hz := Rate_Clamped;
+      debugPrint ("desktop: input prefs mouse=" & Decimal (Unsigned_64 (inputPrefs.Mouse_Sensitivity)) &
+                  "% touchpad=" & Decimal (Unsigned_64 (inputPrefs.Touchpad_Sensitivity)) &
+                  "% invert_scroll=" & (if inputPrefs.Invert_Scroll then "on" else "off") &
+                  " two_finger_scroll=" & (if inputPrefs.Two_Finger_Scroll then "on" else "off") & LF);
+   end Load_Input_Settings;
 
    --  desktop.display.scale (Desktop_Display_Scale_Settings). Absent means
    --  Auto; an invalid value is reported and keeps Auto. Logged either way.
@@ -3209,14 +3311,27 @@ procedure main is
       return 0;
    end editorInterface;
 
-   function netLayout return DNR.Layout is
-     (DNR.Build (netReport, netHave, DNM.Wifi_Present (wifiHave, wifiReport), wifiNetworkCount,
-                 passphraseNetwork, editorInterface));
-
    --  Everything but the notification rows.
    --  The Remote access section: while a remote session announced itself.
    function remoteShown return Boolean is
      (Desktop_Capture_Policy."/=" (Desktop_Capture.Session, Desktop_Capture_Policy.No_Session));
+
+   function netLayout return DNR.Layout is
+      Base_Layout : constant DNR.Layout :=
+        DNR.Build (netReport, netHave, DNM.Wifi_Present (wifiHave, wifiReport), 0, 0, editorInterface, 0);
+      Base_H : constant Natural :=
+        Desktop_Status_Panel.Height (Base_Layout, 0, systemShown, remoteShown, batteryShown);
+      Budget : constant Natural :=
+        (if taskbarY > Base_H + 2 * DBS.Panel_Margin
+         then taskbarY - Base_H - 2 * DBS.Panel_Margin else 0);
+      Pass_Extra : constant Natural := (if passphraseNetwork /= 0 then DNR.Row_Height else 0);
+      Net_Budget : constant Natural := (if Budget > Pass_Extra then Budget - Pass_Extra else 0);
+      Fit_Nets : constant Natural :=
+        Natural'Min (DNR.Visible_Networks, Natural'Max (1, Net_Budget / DNR.Row_Height));
+   begin
+      return DNR.Build (netReport, netHave, DNM.Wifi_Present (wifiHave, wifiReport), wifiNetworkCount,
+                        passphraseNetwork, editorInterface, Fit_Nets);
+   end netLayout;
 
    function panelFixedHeight return Natural is
      (Desktop_Status_Panel.Height (netLayout, 0, systemShown, remoteShown, batteryShown) - DBS.Panel_Row);
@@ -3234,18 +3349,21 @@ procedure main is
    function panelHeight return Natural is
      (Desktop_Status_Panel.Height (netLayout, panelNoteRows, systemShown, remoteShown, batteryShown));
 
-   --  Panel and toast share the right edge and width.
+   --  Panel and toast share the right edge and width. Never collapse to an
+   --  empty rect solely because a tall panel exceeds taskbarY - Panel_Margin
+   --  (UI-063.1): clamp vertically to the available work area instead.
    function deskbarPopupRect (height : Natural) return Rect is
       right : constant Natural := primaryBounds.x + primaryBounds.w;
+      avail : constant Natural :=
+        (if taskbarY > DBS.Panel_Margin then taskbarY - DBS.Panel_Margin else 0);
+      h     : constant Natural := Natural'Min (height, avail);
    begin
-      if right < DBS.Panel_Width + DBS.Bar_Inset or else
-        taskbarY < height + DBS.Panel_Margin
-      then
+      if right < DBS.Panel_Width + DBS.Bar_Inset or else h = 0 then
          return (others => 0);
       end if;
       return clampRect ((x => right - DBS.Bar_Inset - DBS.Panel_Width,
-                         y => taskbarY - DBS.Panel_Margin - height,
-                         w => DBS.Panel_Width, h => height));
+                         y => taskbarY - DBS.Panel_Margin - h,
+                         w => DBS.Panel_Width, h => h));
    end deskbarPopupRect;
 
    function panelRect return Rect is (deskbarPopupRect (panelHeight));
@@ -8254,7 +8372,7 @@ procedure main is
       if not deskbarPanelOpen or else isEmpty (r) then
          return;
       end if;
-      if panelDirty or else SP.Buffer_Height /= r.h then
+      if panelDirty or else SP.Buffer_Height < r.h then
          declare
             ignored : SP.Action_List;
          begin
@@ -8263,7 +8381,7 @@ procedure main is
          end;
       end if;
       drawDappledShadow (r.x, r.y, r.w, r.h);
-      if panelSurface.bufferAttached and then SP.Buffer_Height = r.h then
+      if panelSurface.bufferAttached and then r.h > 0 and then SP.Buffer_Height >= r.h then
          drawClientBuffer (panelSurface, r.x, r.y, r.w, r.h);
       end if;
    end drawDeskbarPanel;
@@ -10322,6 +10440,7 @@ procedure main is
                Desktop_Settings.Open (settingsView, appearance, desktopLayout,
                  desktopLayout.Items (Natural (primaryOutput) + 1).Display, displayScale.Auto, Zone);
                Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
+               Desktop_Settings.Set_Input (settingsView, inputPrefs);
                refreshCPUPower (Sync_Pending => True);
                --  UI-033: the window opens at the size its pages prefer
                --  and keeps at least the size they need (frame included).
@@ -13334,12 +13453,57 @@ procedure main is
       refreshCPUPower (Sync_Pending => (Status = Desktop_Settings.Power_Applied));
    end Apply_Power_Profile;
 
+   --  Settings > Input: apply mouse/touchpad sensitivity, scroll direction,
+   --  two-finger touchpad scrolling, and keyboard auto-repeat live, and
+   --  persist each preference in config.svc.
+   procedure Apply_Input_Settings is
+      use all type CuBit.Settings.Change_Outcome;
+      O1, O2, O3, O4, O5 : CuBit.Settings.Change_Outcome;
+      All_Saved : Boolean;
+   begin
+      inputPrefs := settingsView.Pending_Input;
+      mouseRemX := 0;
+      mouseRemY := 0;
+      touchpadRemX := 0;
+      touchpadRemY := 0;
+      keyRepeatSettings :=
+        (Enabled       => inputPrefs.Key_Repeat_Enabled,
+         Initial_Delay => KR.Delay_Ms (inputPrefs.Key_Repeat_Delay_Ms),
+         Rate          => KR.Rate_Hz (inputPrefs.Key_Repeat_Rate_Hz));
+      if not keyRepeatSettings.Enabled then
+         KR.Cancel (keyRepeat);
+      end if;
+      Startup.Settings.Desktop_Input_Mouse_Sensitivity.Write
+        (CuBit.Settings.To_Text (Decimal (Unsigned_64 (inputPrefs.Mouse_Sensitivity))), O1);
+      Startup.Settings.Desktop_Input_Touchpad_Sensitivity.Write
+        (CuBit.Settings.To_Text (Decimal (Unsigned_64 (inputPrefs.Touchpad_Sensitivity))), O2);
+      Startup.Settings.Desktop_Input_Invert_Scroll.Write
+        (CuBit.Settings.To_Text ((if inputPrefs.Invert_Scroll then "true" else "false")), O3);
+      Startup.Settings.Desktop_Input_Two_Finger_Scroll.Write
+        (CuBit.Settings.To_Text ((if inputPrefs.Two_Finger_Scroll then "true" else "false")), O4);
+      Startup.Settings.Desktop_Input_Key_Repeat.Write (keyRepeatSettings, O5);
+      All_Saved := O1 = Done and then O2 = Done and then O3 = Done and then O4 = Done and then O5 = Done;
+      settingsView.Applied_Input := inputPrefs;
+      settingsView.Input_Status :=
+        (if All_Saved then Desktop_Settings.Saved_In_Config else Desktop_Settings.Session_Only);
+      debugPrint ("desktop: input applied mouse=" & Decimal (Unsigned_64 (inputPrefs.Mouse_Sensitivity)) &
+                  "% touchpad=" & Decimal (Unsigned_64 (inputPrefs.Touchpad_Sensitivity)) &
+                  "% invert_scroll=" & (if inputPrefs.Invert_Scroll then "on" else "off") &
+                  " two_finger_scroll=" & (if inputPrefs.Two_Finger_Scroll then "on" else "off") &
+                  " key_repeat=" & (if inputPrefs.Key_Repeat_Enabled then "on" else "off") &
+                  " delay_ms=" & Decimal (Unsigned_64 (inputPrefs.Key_Repeat_Delay_Ms)) &
+                  " rate_hz=" & Decimal (Unsigned_64 (inputPrefs.Key_Repeat_Rate_Hz)) & LF);
+   end Apply_Input_Settings;
+
    --  Apply the Settings page on show (Index: the Settings window).
    procedure Apply_Settings_Page (Index : SurfaceIndex; damage : in out Rect) is
    begin
       case settingsView.Current_Page is
          when Desktop_Settings.Appearance => Apply_Appearance (damage);
          when Desktop_Settings.Displays => Apply_Arrangement (damage);
+         when Desktop_Settings.Input =>
+            Apply_Input_Settings;
+            damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
          when Desktop_Settings.Date_Time =>
             Apply_Time_Zone;
             damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
@@ -13443,6 +13607,13 @@ procedure main is
          case item.Kind is
             when Desktop_Launch.Internal_Settings =>
                openInternalApp (APP_SETTINGS, damage);
+            when Desktop_Launch.Internal_Remote_Access =>
+               if Desktop_Capture.Remote_Available then
+                  Desktop_Capture.Request_Show_Window;
+               else
+                  debugPrint ("desktop: Remote Access is not available in this image" & LF);
+                  postLaunchProblem (Desktop_Launch.Label_Of (item), Desktop_Launch_Notice.Not_Sent);
+               end if;
             when Desktop_Launch.Launch_Program =>
                if item.Single_Instance and then launchPids (action) /= No_Process
                  and then processAlive (launchPids (action))
@@ -13749,6 +13920,7 @@ procedure main is
       if NRF.Wifi_Free and then forgetPending then
          forgetPending := False;
          NRF.Forget (forgetName, requestSequence);
+         changed := True;
       end if;
       if deskbarPanelOpen and then DNM.Wifi_Present (wifiHave, wifiReport) and then now /= Unsigned_64'Last
         and then now >= scanDueMs and then NRF.Wifi_Free
@@ -14024,7 +14196,8 @@ procedure main is
          forgetPending := True;
          forgetName := wifiNetworks (n).Name;
          if DNM.Same (wifiJoin.Target, forgetName) then
-            DNM.Cancel (wifiJoin);
+            wifiJoin := (others => <>);
+            SP.Wipe_Passphrase;
          end if;
       end if;
    end forgetNetwork;
@@ -16705,6 +16878,8 @@ procedure main is
                end if;
                declare
                   Target : constant Pointer_Motion := absoluteTarget (Report);
+                  Wheel_Step : constant Integer :=
+                    (if inputPrefs.Invert_Scroll then -Report.Wheel else Report.Wheel);
                begin
                   --  Button transitions of a VM or tablet pointer, with the
                   --  desktop position they apply at (a few per click).
@@ -16716,7 +16891,7 @@ procedure main is
                   handleMouseMotion
                     (buttons => seatButtons,
                      Motion  => Target,
-                     dz      => Report.Wheel,
+                     dz      => Wheel_Step,
                      Observed_Ms => CuBit.Input.Pointer_Time (sourceReport.snapshot));
                end;
             end;
@@ -16724,19 +16899,41 @@ procedure main is
             if Desktop_Pointer_Plane.Absolute then
                Desktop_Pointer_Plane.Set_Absolute (False, requestSequence);
             end if;
-            if signed8 (Shift_Right (packed, 32)) /= 0 then
-               statsWheelEvents := statsWheelEvents + 1;
-            end if;
-            handleMouseMotion
-              (buttons =>
-                 (if sourceAccepted then seatButtons
-                  else packed and 16#FF#),
-               Motion  => (Absolute => False,
-                           DX => signed12 (Shift_Right (packed, 8)),
-                           DY => signed12 (Shift_Right (packed, 20))),
-               dz      => signed8 (Shift_Right (packed, 32)),
-               Observed_Ms => (if sourceAccepted then CuBit.Input.Pointer_Time (sourceReport.snapshot)
-                               else Unsigned_64'Last));
+            declare
+               Raw_DX : constant Integer := signed12 (Shift_Right (packed, 8));
+               Raw_DY : constant Integer := signed12 (Shift_Right (packed, 20));
+               Raw_DZ : Integer := signed8 (Shift_Right (packed, 32));
+               Dev_Flags : constant Unsigned_64 := Shift_Right (packed, 40) and 16#FF#;
+               Is_Touchpad : constant Boolean := (Dev_Flags and POINTER_FLAG_TOUCHPAD) /= 0;
+               Scaled_DX, Scaled_DY : Integer;
+            begin
+               if Is_Touchpad then
+                  Scaled_DX := Scale_Pointer_Axis (Raw_DX, inputPrefs.Touchpad_Sensitivity, touchpadRemX);
+                  Scaled_DY := Scale_Pointer_Axis (Raw_DY, inputPrefs.Touchpad_Sensitivity, touchpadRemY);
+                  if not inputPrefs.Two_Finger_Scroll then
+                     Raw_DZ := 0;
+                  end if;
+               else
+                  Scaled_DX := Scale_Pointer_Axis (Raw_DX, inputPrefs.Mouse_Sensitivity, mouseRemX);
+                  Scaled_DY := Scale_Pointer_Axis (Raw_DY, inputPrefs.Mouse_Sensitivity, mouseRemY);
+               end if;
+               if inputPrefs.Invert_Scroll then
+                  Raw_DZ := -Raw_DZ;
+               end if;
+               if Raw_DZ /= 0 then
+                  statsWheelEvents := statsWheelEvents + 1;
+               end if;
+               handleMouseMotion
+                 (buttons =>
+                    (if sourceAccepted then seatButtons
+                     else packed and 16#FF#),
+                  Motion  => (Absolute => False,
+                              DX => Scaled_DX,
+                              DY => Scaled_DY),
+                  dz      => Raw_DZ,
+                  Observed_Ms => (if sourceAccepted then CuBit.Input.Pointer_Time (sourceReport.snapshot)
+                                  else Unsigned_64'Last));
+            end;
          end if;
       end if;
    end handleEvent;
@@ -18458,6 +18655,7 @@ begin
    Desktop_Icon_Assets.Load;
    Load_Launch_Menu;
    Load_Key_Repeat;
+   Load_Input_Settings;
    Load_GPU_Power;
    Load_Composition;
    --  GPU-014: composing on the CPU by policy is known now, before any

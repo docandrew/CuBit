@@ -26,7 +26,7 @@ package body Wake_Latency is
    procedure Futex_Wait (X : access Word; Expected : Unsigned_32) is
    begin
       Ignore := CuBit.Waits.Futex_Wait (X.all'Address, Unsigned_64 (Expected),
-                                        CuBit.Waits.Forever);
+                                        CuBit.Waits.Forever_Ms);
    end Futex_Wait;
 
    procedure Waiter (Argument : Unsigned_64) is
@@ -53,7 +53,8 @@ package body Wake_Latency is
    begin
       for R in Round_Index loop
          --  Let the waiter block before each wake.
-         CuBit.Waits.Sleep_Until (CuBit.Monotonic.Microseconds + 200);
+         CuBit.Waits.Sleep_Until
+           (CuBit.Waits.Microseconds (CuBit.Monotonic.Microseconds + 200));
          Sent := TSC;
          Go := Word (R);
          Futex_Wake (Go'Access);

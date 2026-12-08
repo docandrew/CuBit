@@ -611,16 +611,19 @@ package body Desktop_Status_Panel is
                     Natural'Max (0, Integer (Right) - Integer (Name_X) - Forget_W - UI_Text_Width (Status)
                                     - Lock_Width - 3 * DBS.Status_Item_Gap);
                   Name : constant String := Fit_UI_Text (DNM.Text_Of (N.Name), Room);
-                  Ignore : Boolean;
+                  Forgot_Clicked : Boolean := False;
                begin
                   if N.Remembered then
                      W.Button (C, UI, Map, ID_Forget_Base + K, Forget_Rect, Full, Colors, "Forget", Result,
                                quiet => True);
                      if Result.activated or else Keyed (ID_Forget_Base + K) then
+                        Forgot_Clicked := True;
                         Add (Acts, (Kind => Forget_Network, Index => Row.Index, others => <>));
                      end if;
                   end if;
-                  if Row_Pressed ((R.x, R.y, (if N.Remembered then Forget_Rect.x else R.w), R.h), ID) then
+                  if not Forgot_Clicked
+                    and then Row_Pressed ((R.x, R.y, (if N.Remembered then Forget_Rect.x else R.w), R.h), ID)
+                  then
                      Add (Acts, (Kind => Choose_Network, Index => Row.Index, others => <>));
                   end if;
                   Draw_Signal (C, X, Glyph_Y, DNM.Bars_Of (N.Signal), Colors.text, Colors.edge);

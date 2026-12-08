@@ -243,8 +243,9 @@ procedure Main is
    procedure Sleep_Milliseconds (Milliseconds : Natural) is
    begin
       CuBit.Waits.Sleep_Until
-        (CuBit.Monotonic.Microseconds
-           + Unsigned_64 (Milliseconds) * Microseconds_Per_Millisecond);
+        (CuBit.Waits.Microseconds
+           (CuBit.Monotonic.Microseconds
+              + Unsigned_64 (Milliseconds) * Microseconds_Per_Millisecond));
    end Sleep_Milliseconds;
 
    --  Starts ccl-build with Arguments (one per line) and the four places.

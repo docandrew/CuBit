@@ -1,4 +1,5 @@
 with Notification_ABI;
+with Clock_Publication;
 with CuBit.Console_Route;
 with CuBit.Waits;
 with Intel_GPU_ADLN_L3;
@@ -459,16 +460,36 @@ procedure Main is
    procedure Report_Closed_Buffer (Session, ID : Unsigned_64);
    function Try_Retire_Closed_Buffer
      (From : Process_ID; Msg : Message; With_Reply : Boolean := True) return Boolean;
+   -- Operations whose reply carries a Memory_Object capability require the
+   -- caller to opt in via HIPC.Call_Accepting (Accepts_Capability set, no
+   -- other IPC flags). Strip only that opt-in so strict Flags = 0 decoders
+   -- validate protocol flags while still rejecting missing opt-ins or stray
+   -- IPC flags before creating a view.
+   function Accepting_Flags (Tag : MessageTag) return Unsigned_8 is
+     (if Tag.ipc.Accepts_Capability
+        and then not Tag.ipc.Capability_Transferred
+        and then not Tag.ipc.Capability_Refused
+        and then not Tag.ipc.Capability_Offered
+      then Unsigned_8 (Tag.protocol)
+      else 16#FF#);
+   procedure Publish_Snapshot (Text : String;
+     Level : CuBit.Log_Records.Severity := CuBit.Log_Records.Information);
    procedure Handle_Application_Map (From : Process_ID; Msg : Message) is
       Response : Application_Buffers.Words;
       Created : Application_Maps.Mapping_ID;
       Reply_Message : Message := NULL_MESSAGE;
       Delivery : Unsigned_64;
       Kept : Boolean;
+      Operation : constant Unsigned_64 := Shift_Right (Msg.words (0), 32);
+      Flags : constant Unsigned_8 :=
+        (if Operation in Application_Maps.Map_Read | Application_Maps.Map_Write |
+                         Application_Maps.Map_Presentation
+         then Accepting_Flags (Msg.tag)
+         else CuBit.Messages.Flag_Byte (Msg.tag));
    begin
-      if Msg.tag.length = 4 and then Msg.tag.protocol = 0 and then Msg.tag.reserved = 0 and then
+      if Msg.tag.length = 4 and then Flags = 0 and then Msg.tag.reserved = 0 and then
         (Msg.words (0) and 16#FFFF_FFFF#) = Application_Buffers.Version and then
-        Shift_Right (Msg.words (0), 32) = Application_Maps.Map_Presentation and then
+        Operation = Application_Maps.Map_Presentation and then
         not Application_Work_Drained
           (Application_Session (To_Word (From), Msg.authorityTag))
       then
@@ -484,7 +505,7 @@ procedure Main is
       Application_Maps.Handle
         (Application_Buffer_State, Application_Map_State,
          To_Word (From), Msg.authorityTag, Msg.tag.label, Msg.tag.length,
-         CuBit.Messages.Flag_Byte (Msg.tag), Msg.tag.reserved,
+         Flags, Msg.tag.reserved,
          [Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3)], Response, Created);
       Reply_Message.tag := (label => Application_Maps.Map_Label, length => 4,
                             protocol => 0, ipc => <>, reserved => 0);
@@ -498,11 +519,26 @@ procedure Main is
                          else Replies.Respond_With_Derivation (From, Reply_Message, Deriv));
          end;
       else
+         if Response (0) /= Application_Buffers.OK and then
+           Response (0) /= Application_Maps.Pending_Retirement
+         then
+            Publish_Snapshot ("intel-gpu: map op=" & Unsigned_64'Image (Operation) &
+              " failed status=" & Unsigned_64'Image (Response (0)) &
+              " arg=" & Unsigned_64'Image (Msg.words (1)),
+              CuBit.Log_Records.Warning);
+         end if;
          Delivery := (if Kept then Replies.Answer (Map_Reply, Reply_Message)
                       else Replies.Respond (From, Reply_Message));
       end if;
       if Delivery /= 1 then
+         Publish_Snapshot ("intel-gpu: map op=" & Unsigned_64'Image (Operation) &
+           " reply delivery failed code=" & Unsigned_64'Image (Delivery),
+           CuBit.Log_Records.Warning);
          Application_Maps.Reject_Delivery (Application_Buffer_State, Application_Map_State, Created);
+         if Kept and then Replies.Held (Map_Reply) then
+            Reply_Message.words := [Application_Buffers.Unavailable, Application_Buffers.Version, 0, 0];
+            Delivery := Replies.Answer (Map_Reply, Reply_Message);
+         end if;
       end if;
    end Handle_Application_Map;
    Application_Pending : Application_Buffers.Ticket := 0;
@@ -567,8 +603,6 @@ procedure Main is
    package Table_Allocations is new Intel_GPU_Table_Allocations
      (Table_Allocation_Admitted, Table_Allocation_Retired);
    Table_Backing_Registry : Table_Allocations.Registry;
-   procedure Publish_Snapshot (Text : String;
-     Level : CuBit.Log_Records.Severity := CuBit.Log_Records.Information);
    -- Display executor (DISP-003, docs/display-planes.md): the firmware
    -- output's pipe and its hardware cursor, answering display.svc only.
    function Display_Owner return Boolean is (Display_Power_Owned);
@@ -1649,9 +1683,12 @@ procedure Main is
       Reply_Message : Message := NULL_MESSAGE;
       Delivery : Unsigned_64;
       Kept : constant Boolean := Replies.Keep (Probe_Reply);
+      Flags : constant Unsigned_8 :=
+        (if Msg.words (1) = 0 then Accepting_Flags (Msg.tag)
+         else CuBit.Messages.Flag_Byte (Msg.tag));
    begin
       Probe_Export.Handle (Probe_State, To_Word (From), Msg.authorityTag,
-        Msg.tag.label, Msg.tag.length, CuBit.Messages.Flag_Byte (Msg.tag), Msg.tag.reserved,
+        Msg.tag.label, Msg.tag.length, Flags, Msg.tag.reserved,
         Native_GPU_Probe_Protocol.Words (Msg.words), Response);
       Reply_Message.tag := (label => Native_GPU_Probe_Protocol.Label, length => 4,
                             protocol => 0, ipc => <>, reserved => 0);
@@ -1670,6 +1707,11 @@ procedure Main is
       end if;
       if Delivery /= 1 and then Response (0) = 0 then
          Probe_Export.Reject_Delivery (Probe_State);
+         if Kept and then Replies.Held (Probe_Reply) then
+            Reply_Message.words := MessageWords
+              (Native_GPU_Probe_Protocol.Reply (Native_GPU_Probe_Protocol.Unavailable));
+            Delivery := Replies.Answer (Probe_Reply, Reply_Message);
+         end if;
       end if;
       -- Read requests are one-shot diagnostics. Keep their result in the
       -- collector, not only serial stdout: the physical testbench may have
@@ -2244,6 +2286,10 @@ procedure Main is
                  (Private_Contexts (Preparing_Index).Life, Prepared);
                if Prepared then Code := Application_Buffers.OK;
                else
+                  Publish_Snapshot ("intel-gpu: context preparation failed session=" &
+                    Unsigned_64'Image (Session) & " slot=" & Natural'Image (Stored) &
+                    " status=" & Application_Publication.Result'Image (Status),
+                    CuBit.Log_Records.Warning);
                   Intel_GPU_Render_Control.Reject_Delivery (Render_Admission, Identity, Session);
                   Retire_Application_Resources (Session);
                end if;
@@ -2391,6 +2437,12 @@ procedure Main is
                         Application_Setup_Complete (Index) := True;
                         Code := Application_Buffers.OK;
                      else
+                        Publish_Snapshot ("intel-gpu: context registration failed session=" &
+                          Unsigned_64'Image (Session) & " slot=" & Natural'Image (Index) &
+                          " guc-id=" & Unsigned_32'Image (ID) &
+                          " state=" & Context_Life.Phase'Image (Context_Pool.State (Contexts, ID)) &
+                          " owner=" & Boolean'Image (Setup_Owner),
+                          CuBit.Log_Records.Warning);
                         Intel_GPU_Render_Control.Reject_Delivery (Render_Admission, Identity, Session);
                         Retire_Application_Resources (Session);
                      end if;
@@ -3129,12 +3181,19 @@ procedure Main is
       if Stored = 0 or else not Application_Setup_Complete (Stored) or else
         Queue_Links (Stored).Active or else Runtime_Fault
       then
+         Publish_Snapshot ("intel-gpu: queue open refused session=" &
+           Unsigned_64'Image (Session) & " slot=" & Natural'Image (Stored) &
+           " fault=" & Boolean'Image (Runtime_Fault),
+           CuBit.Log_Records.Warning);
          Delivered := Replies.Respond (From, CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.No_Room));
          return;
       end if;
       Session_Sender (Stored) := To_Word (From);
       Session_Stamp (Stored) := Msg.authorityTag;
       if not Select_Session (Stored) then
+         Publish_Snapshot ("intel-gpu: queue open refused (select) session=" &
+           Unsigned_64'Image (Session) & " slot=" & Natural'Image (Stored),
+           CuBit.Log_Records.Warning);
          Delivered := Replies.Respond (From, CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.No_Room));
          return;
       end if;
@@ -3145,7 +3204,15 @@ procedure Main is
          if not Opened then
             CuBit.Channels.Close (Queue_Links (Stored));
             Answer := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.No_Room);
+            Publish_Snapshot ("intel-gpu: queue open refused (open-queue) session=" &
+              Unsigned_64'Image (Session) & " slot=" & Natural'Image (Stored),
+              CuBit.Log_Records.Warning);
          end if;
+      else
+         Publish_Snapshot ("intel-gpu: queue open refused (accept-open) session=" &
+           Unsigned_64'Image (Session) & " slot=" & Natural'Image (Stored) &
+           " code=" & Unsigned_64'Image (Answer.words (0)),
+           CuBit.Log_Records.Warning);
       end if;
       Delivered := CuBit.Channels.Reply_Open (From, Answer);
    end Handle_Channel_Open;
@@ -3262,21 +3329,27 @@ procedure Main is
       return Count;
    end Deferred_Saved;
    function Deferred_Pending return Boolean is (Deferred_Found or else Deferred_Saved > 0);
-   -- Set Request aside. Its reply is the one owed now.
+   -- Set Request aside. Its reply is the one owed now. Requests that brought
+   -- offered handles (e.g. OP_OPEN_PRODUCING) must stay held in Deferred_Found
+   -- rather than saved in Deferral_Queue: receiving another request before
+   -- dispatch would call Drop_Untaken and close those offered handles, and
+   -- CuBit.Channels.Reply_Open answers the current reply.
    procedure Set_Aside (Sender : Process_ID; Request : Message) is
    begin
-      for E of Deferral_Queue loop
-         if not E.Busy then
-            if Replies.Keep (E.Owed) then
-               Deferral_Order := Deferral_Order + 1;
-               E.Busy := True; E.Sender := Sender; E.Request := Request;
-               E.Order := Deferral_Order;
-               if Deferrals_Saved < Unsigned_64'Last then Deferrals_Saved := Deferrals_Saved + 1; end if;
-               return;
+      if not CuBit.Handles.IPC.Offers (Request) then
+         for E of Deferral_Queue loop
+            if not E.Busy then
+               if Replies.Keep (E.Owed) then
+                  Deferral_Order := Deferral_Order + 1;
+                  E.Busy := True; E.Sender := Sender; E.Request := Request;
+                  E.Order := Deferral_Order;
+                  if Deferrals_Saved < Unsigned_64'Last then Deferrals_Saved := Deferrals_Saved + 1; end if;
+                  return;
+               end if;
+               exit;
             end if;
-            exit;
-         end if;
-      end loop;
+         end loop;
+      end if;
       Deferred_Found := True;
       Deferred_Sender := Sender;
       Deferred_Request := Request;
@@ -8172,21 +8245,22 @@ procedure Main is
    --  before a descriptor written mid-flight is taken: Desktop runs its
    --  uploads, render and readback one job after another, so at 1 ms each
    --  stage cost 1-2 ms (NUC, 2026-10-10: 200-350 jobs/s, min 1.02 ms).
-   Submission_Poll_Us : constant Unsigned_64 := 250;
+   Submission_Poll_Us : constant Clock_Publication.Microseconds := 250;
    Submission_Poll_Ms : constant Unsigned_64 := 1;
    procedure Sleep_While_GPU_Busy is
-      Now : constant Unsigned_64 := DC_Now_Us;
+      use type Clock_Publication.Microseconds;
+      Now : constant Clock_Publication.Microseconds := CuBit.Monotonic.Now_Us;
       Ignored : Unsigned_64;
       pragma Unreferenced (Ignored);
    begin
-      if Now = Unsigned_64'Last or else Now > Unsigned_64'Last - Submission_Poll_Us then
+      if Now > Clock_Publication.Microseconds'Last - Submission_Poll_Us then
          Ignored := CuBit.Waits.Sleep_For (Submission_Poll_Ms);
       elsif not Deferred_Found then
          --  No deferred request is parked in the kernel endpoint queue, so wait
          --  for endpoint activity up to Submission_Poll_Us: display.svc's
          --  Move_Plane / Present wakes the driver immediately instead of waiting
          --  up to 250 us for the poll timer.
-         Ignored := CuBit.Waits.Wait_Activity (Now + Submission_Poll_Us);
+         Ignored := CuBit.Waits.Wait_Activity_Until (Now + Submission_Poll_Us);
       else
          CuBit.Waits.Sleep_Until (Now + Submission_Poll_Us);
       end if;

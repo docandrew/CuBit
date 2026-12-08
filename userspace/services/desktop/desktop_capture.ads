@@ -78,6 +78,11 @@ package Desktop_Capture with SPARK_Mode => Off is
 
    --  The person flipped "Allow screen capture".
    procedure Set_Allowed (On : Boolean; Now : Unsigned_64);
+   --  True when ccl-remote has contacted Desktop's display-capture endpoint
+   --  (either in standby or actively listening/paired).
+   function Remote_Available return Boolean;
+   --  Ask ccl-remote to open (or reopen) its pairing code & activity window.
+   procedure Request_Show_Window;
    --  Time passed: Changed when the mark ended.
    procedure Tick (Now : Unsigned_64; Changed : out Boolean);
 end Desktop_Capture;

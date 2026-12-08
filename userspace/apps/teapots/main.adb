@@ -87,6 +87,9 @@ procedure Main is
    begin
       case GC.State (Canvas) is
          when GC.Ready =>
+            if not Started then
+               return "Vulkan renderer creation failed";
+            end if;
             return "Vulkan on the GPU   " & Decimal (Rate / Tenths_Per_Unit) & "." &
               Decimal (Rate mod Tenths_Per_Unit) & " frames/s" &
               (if Paused then "   paused (Space)" else "   Space pauses");
@@ -105,7 +108,7 @@ procedure Main is
    begin
       GC.Set_Area (Canvas, Window_Canvas, Canvas_Rect);
       GC.Paint (Canvas, Window_Canvas);
-      if GC.State (Canvas) = GC.Ready then
+      if GC.State (Canvas) = GC.Ready and then Started then
          Teapot_Gallery.Draw_Labels (Window_Canvas, Canvas_Rect);
       end if;
       Fill_Rect (Window_Canvas, Status, STATUS_BACKGROUND);
@@ -148,7 +151,7 @@ procedure Main is
    end Handle_Event;
 
    function Deadline return Unsigned_64 is
-     (if GC.State (Canvas) = GC.Ready
+     (if GC.State (Canvas) = GC.Ready and then Started
       then CuBit.Monotonic.Milliseconds + POLL_MILLISECONDS else 0);
 
    procedure Tick (Win : in out CuBit.UI.App.Window; Dirty : in out Rect; Running : in out Boolean) is
@@ -201,13 +204,21 @@ begin
    end if;
    GC.Open (Canvas);
    Teapot_Gallery.Start (Canvas, Started);
-   debugPrint ("teapots: canvas " &
-     (case GC.State (Canvas) is
-        when GC.Ready => "ready (Vulkan device)",
-        when GC.Unavailable => "unavailable (no render session)",
-        when GC.Failed => "failed",
-        when GC.Closed => "closed") &
-     (if Started then "" else "; pipeline creation failed") & ASCII.LF);
+   declare
+      Canvas_Note : constant String :=
+        "teapots: canvas " &
+        (case GC.State (Canvas) is
+           when GC.Ready => "ready (Vulkan device)",
+           when GC.Unavailable => "unavailable (no render session)",
+           when GC.Failed => "failed",
+           when GC.Closed => "closed") &
+        (if Started then "" else "; pipeline creation failed");
+      Announced : Boolean;
+      pragma Unreferenced (Announced);
+   begin
+      debugPrint (Canvas_Note & ASCII.LF);
+      CuBit.Logging.Announce (Canvas_Note, Announced, Startup.Logstore);
+   end;
    Start_Us := Now_Us;
    Run (Win);
    Teapot_Gallery.Stop;

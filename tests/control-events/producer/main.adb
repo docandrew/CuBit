@@ -48,6 +48,6 @@ begin
       Ignore_Written := CuBit.Streams.streamWrite
         (Outlet, Text'Address, Text'Length, CuBit.Streams.TYPE_TEXT_LINE);
       CuBit.Waits.Sleep_Until
-        (CuBit.Monotonic.Microseconds + Poll_Microseconds);
+        (CuBit.Waits.Microseconds (CuBit.Monotonic.Microseconds + Poll_Microseconds));
    end loop;
 end Main;

@@ -172,7 +172,7 @@ begin
       Until_Ms := CuBit.Monotonic.Milliseconds + Fault_Ms;
       while Phase = Unmapped and then CuBit.Monotonic.Milliseconds < Until_Ms loop
          Ignore := W.Futex_Wait (W.Private_Word (Phase'Address), Unsigned_64 (Unmapped),
-                                 Deadline_After (Fault_Ms));
+                                 W.Milliseconds (Deadline_After (Fault_Ms)));
       end loop;
       if Phase = Survived then
          debugPrint ("tlb-probe: FAIL life " & Image (Life) & " read a revoked grant (" &

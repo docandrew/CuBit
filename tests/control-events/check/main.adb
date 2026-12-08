@@ -85,8 +85,9 @@ procedure Main is
    begin
       Top_Up_Flood;
       CuBit.Waits.Sleep_Until
-        (CuBit.Monotonic.Microseconds
-           + Poll_Milliseconds * Microseconds_Per_Millisecond);
+        (CuBit.Waits.Microseconds
+           (CuBit.Monotonic.Microseconds
+              + Poll_Milliseconds * Microseconds_Per_Millisecond));
    end Pause;
 
    Base : Unsigned_64 := 0;

@@ -7,6 +7,7 @@ with CuBit.Channels;
 with CuBit.Handles.IPC;
 with CuBit.Input;
 with CuBit.Input_Rings;
+with Pointer_Pending;
 package body HID_Touchpad_Native_Publication is
    package M renames CuBit.Messages;
    package IR renames CuBit.Input_Rings;
@@ -73,9 +74,11 @@ package body HID_Touchpad_Native_Publication is
      (M.Registered_Driver (M.DRIVER_MOUSE));
 
    function Try_Publish (Target : CuBit.Process_IDs.Process_ID; Message : M.Message) return Boolean is
+      Touchpad_Flag : constant Unsigned_64 :=
+        Shift_Left (Unsigned_64 (Pointer_Pending.Flag_Touchpad), Pointer_Pending.Flags_Shift);
       Words  : constant CuBit.Input.Report_Words :=
         (Sequence => Message.words (0), Header => Message.words (1),
-         Payload  => Message.words (2), Snapshot => Message.words (3));
+         Payload  => Message.words (2) or Touchpad_Flag, Snapshot => Message.words (3));
       Pushed, Need_Ring : Boolean := False;
       Ignore : CuBit.Channels.Signal_Result;
    begin

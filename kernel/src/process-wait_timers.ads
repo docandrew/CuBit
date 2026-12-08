@@ -20,6 +20,8 @@
 -- process's private futex lock), then Process.lock. Nothing that holds an
 -- object lock or Process.lock takes a heap lock.
 -------------------------------------------------------------------------------
+with Clock_Publication;
+
 package Process.Wait_Timers is
 
     -- Due waits one tick times out under one hold of its heap's lock.
@@ -33,11 +35,10 @@ package Process.Wait_Timers is
     -- monotonic clock (microseconds); Passed when it is not in the future.
     -- Anchored to a CPU's TSC only inside Arm with interrupts disabled so a
     -- migration cannot mix two CPUs' unsynchronized counters.
-    procedure Deadline_Of (deadlineUs : Unsigned_64; deltaTicks : out Unsigned_64; passed : out Boolean);
-
-    -- The same for an absolute deadline on the kernel's millisecond clock
-    -- (the old WAIT's futex form).
-    procedure Deadline_Of_Ms (deadlineMs : Unsigned_64; deltaTicks : out Unsigned_64; passed : out Boolean);
+    procedure Deadline_Of
+      (deadlineUs : Clock_Publication.Microseconds;
+       deltaTicks : out Unsigned_64;
+       passed     : out Boolean);
 
     -- The calling thread, its oneWait fields set (status Wait_Pending),
     -- anchors deltaTicks to this CPU's TSC and joins this CPU's heap.

@@ -46,6 +46,16 @@ procedure main is
    hasWheel  : Boolean := False;
    packetLen : Natural := 3;
 
+   --  PS/2 keyboard lock LED state (INPUT-001.3)
+   --  PS/2 0xED LED bitmask: bit 0 = Scroll Lock, bit 1 = Num Lock, bit 2 = Caps Lock.
+   kbdCapsLock   : Boolean := False;
+   kbdNumLock    : Boolean := False;
+   kbdScrollLock : Boolean := False;
+   kbdCapsHeld   : Boolean := False;
+   kbdNumHeld    : Boolean := False;
+   kbdScrollHeld : Boolean := False;
+   kbdExtPrefix  : Boolean := False;
+
    --  The two input sources (DEV-002): each its own ring to Desktop.
    package Keyboards renames Input_Sources.Keyboards;
    package Pointers renames Input_Sources.Relative_Pointers;
@@ -219,10 +229,90 @@ procedure main is
    function sourcesDeadline return Unsigned_64 is
      (Unsigned_64'Min (Keyboards.Next_Deadline (Keyboard), Pointers.Next_Deadline (Mouse)));
 
+   ---------------------------------------------------------------------------
+   --  keyboardWrite / updateKeyboardLEDs - PS/2 0xED Set-LED command
+   ---------------------------------------------------------------------------
+   procedure keyboardWrite (val : Unsigned_8) is
+      status : Unsigned_8;
+      ack    : Unsigned_8;
+   begin
+      waitForInput;
+      outb (DATA_PORT, val);
+      --  Wait boundedly for keyboard ACK (0xFA) without consuming mouse data
+      --  (status bit 5 = auxiliary/mouse output buffer full).
+      for i in 1 .. 10_000 loop
+         status := inb (STATUS_PORT);
+         if (status and 16#21#) = 16#01# then
+            ack := inb (DATA_PORT);
+            if ack = 16#FA# or else ack = 16#FE# then
+               return;
+            end if;
+            --  A key byte arrived before ACK: forward it so no key is lost.
+            Keyboards.Publish (Keyboard, ack, CuBit.Monotonic.Microseconds);
+         end if;
+      end loop;
+   end keyboardWrite;
+
+   procedure updateKeyboardLEDs is
+      mask : constant Unsigned_8 :=
+        (if kbdScrollLock then 1 else 0)
+        or (if kbdNumLock then 2 else 0)
+        or (if kbdCapsLock then 4 else 0);
+   begin
+      keyboardWrite (16#ED#);
+      keyboardWrite (mask);
+   end updateKeyboardLEDs;
+
    procedure handleKeyboard (code : Unsigned_8) is
    begin
+      --  Ignore standalone PS/2 command acknowledgements.
+      if code = 16#FA# or else code = 16#FE# then
+         return;
+      end if;
       --  The acquisition stamp (LAT-002): the byte was read just now.
       Keyboards.Publish (Keyboard, code, CuBit.Monotonic.Microseconds);
+
+      --  Synchronize hardware Caps/Num/Scroll Lock LEDs on initial press only
+      --  (ignore typematic auto-repeats while the lock key is held).
+      if code = 16#E0# then
+         kbdExtPrefix := True;
+      else
+         declare
+            extended : constant Boolean := kbdExtPrefix;
+         begin
+            kbdExtPrefix := False;
+            if not extended then
+               case code is
+                  when 16#3A# =>
+                     if not kbdCapsHeld then
+                        kbdCapsHeld := True;
+                        kbdCapsLock := not kbdCapsLock;
+                        updateKeyboardLEDs;
+                     end if;
+                  when 16#BA# =>
+                     kbdCapsHeld := False;
+                  when 16#45# =>
+                     if not kbdNumHeld then
+                        kbdNumHeld := True;
+                        kbdNumLock := not kbdNumLock;
+                        updateKeyboardLEDs;
+                     end if;
+                  when 16#C5# =>
+                     kbdNumHeld := False;
+                  when 16#46# =>
+                     if not kbdScrollHeld then
+                        kbdScrollHeld := True;
+                        kbdScrollLock := not kbdScrollLock;
+                        updateKeyboardLEDs;
+                     end if;
+                  when 16#C6# =>
+                     kbdScrollHeld := False;
+                  when others =>
+                     null;
+               end case;
+            end if;
+         end;
+      end if;
    end handleKeyboard;
 
    ---------------------------------------------------------------------------

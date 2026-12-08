@@ -20,6 +20,7 @@ with CuBit.Startup_Tables;
 with CuBit.Readiness;
 with CuBit.Monotonic;
 with CuBit.Waits;
+with Clock_Publication;
 with Notification_ABI;
 with Endpoint_ABI;
 with CuBit.Handles.IPC;
@@ -33,11 +34,15 @@ procedure Main is
    package R renames CuBit.Readiness;
    package ST renames CuBit.Startup_Tables;
    use type R.Count;
+   use type Clock_Publication.Milliseconds;
+   use type Clock_Publication.Microseconds;
    LF : constant Character := ASCII.LF;
    Passed : Boolean := True;
    Probe_Label : constant Unsigned_32 := 16#0A17#;
-   Expiry_Ms   : constant := 30;
-   Timer_Us    : constant := 5_000;
+   Expiry_Ms   : constant Clock_Publication.Milliseconds := 30;
+   Timer_Us    : constant Clock_Publication.Microseconds := 5_000;
+   Activity_Us : constant Clock_Publication.Microseconds := 2_000;
+   Max_Activity_Us : constant Clock_Publication.Microseconds := 500_000;
    Self : Endpoint;
 
    procedure Check (Condition : Boolean; Name : String) is
@@ -58,7 +63,9 @@ procedure Main is
    Word : aliased Unsigned_32 := 7;
    Result : Unsigned_64;
    Before, After : R.Count;
-   Started : Unsigned_64;
+   Started_Ms : Clock_Publication.Milliseconds;
+   Started_Us : Clock_Publication.Microseconds;
+   Elapsed_Us : Clock_Publication.Microseconds;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
@@ -68,34 +75,47 @@ begin
    Check (Look (M, Requests_Only => True) = Endpoint_ABI.Nothing,
           "Now on requests, empty");
    Check (Look (M) = Endpoint_ABI.Nothing, "Now on messages, empty");
-   Check (CuBit.Waits.Wait_Activity (NA.Now) = NA.Activity_Deadline,
+   Check (CuBit.Waits.Wait_Activity (CuBit.Waits.Now_Ms) = NA.Activity_Deadline,
           "Now on readiness, nothing ready");
-   Check (CuBit.Waits.Futex_Wait (Word'Address, 6, NA.Now) = CuBit.Waits.Futex_Retry,
+   Check (CuBit.Waits.Wait_Activity_Until (CuBit.Waits.Now_Us) = NA.Activity_Deadline,
+          "Now on readiness (us), nothing ready");
+   Check (CuBit.Waits.Futex_Wait (Word'Address, 6, CuBit.Waits.Now_Ms) = CuBit.Waits.Futex_Retry,
           "Now on a futex word holding another value");
-   Check (CuBit.Waits.Futex_Wait (Word'Address, 7, NA.Now) = CuBit.Waits.Futex_Timed_Out,
+   Check (CuBit.Waits.Futex_Wait (Word'Address, 7, CuBit.Waits.Now_Ms) = CuBit.Waits.Futex_Timed_Out,
           "Now on a futex word holding the value");
 
    --  Deadlines expire.
-   Started := CuBit.Monotonic.Milliseconds;
-   Result := CuBit.Handles.IPC.Receive_Request (M, Started + Expiry_Ms);
-   Check (Result = Endpoint_ABI.Nothing and then CuBit.Monotonic.Milliseconds >= Started + Expiry_Ms,
+   Started_Ms := CuBit.Monotonic.Now_Ms;
+   Result := CuBit.Handles.IPC.Receive_Request (M, Unsigned_64 (Started_Ms + Expiry_Ms));
+   Check (Result = Endpoint_ABI.Nothing and then CuBit.Monotonic.Now_Ms >= Started_Ms + Expiry_Ms,
           "a receive deadline expires");
    --  An argument error (a requests-only receive must be a look) is
    --  Refused, never Nothing, and names no sender (S2 review).
    Result := CuBit.Handles.IPC.Receive_Request
-     (M, CuBit.Monotonic.Milliseconds + Expiry_Ms, Requests_Only => True);
+     (M, Unsigned_64 (CuBit.Monotonic.Now_Ms + Expiry_Ms), Requests_Only => True);
    Check (Result = Endpoint_ABI.Refused and then not Endpoint_ABI.Received (Result),
           "a receive's refused arguments answer Refused");
-   Started := CuBit.Monotonic.Milliseconds;
-   Check (CuBit.Waits.Wait_Activity (Started + Expiry_Ms) = NA.Activity_Deadline
-          and then CuBit.Monotonic.Milliseconds >= Started + Expiry_Ms,
+   Started_Ms := CuBit.Monotonic.Now_Ms;
+   Check (CuBit.Waits.Wait_Activity (Started_Ms + Expiry_Ms) = NA.Activity_Deadline
+          and then CuBit.Monotonic.Now_Ms >= Started_Ms + Expiry_Ms,
           "a readiness deadline expires");
-   Started := CuBit.Monotonic.Microseconds;
-   CuBit.Waits.Sleep_Until (Started + Timer_Us);
-   Check (CuBit.Monotonic.Microseconds >= Started + Timer_Us, "the timer sleeps until its instant");
-   Started := CuBit.Monotonic.Microseconds;
-   CuBit.Waits.Sleep_Until (Started / 2);
-   Check (CuBit.Monotonic.Microseconds - Started < Timer_Us, "a past instant returns at once");
+   Started_Us := CuBit.Monotonic.Now_Us;
+   Result := CuBit.Waits.Wait_Activity_Until (Started_Us + Activity_Us);
+   Elapsed_Us := CuBit.Monotonic.Now_Us - Started_Us;
+   Check (Result = NA.Activity_Deadline
+          and then Elapsed_Us >= Activity_Us
+          and then Elapsed_Us < Max_Activity_Us,
+          "a readiness deadline (us) expires promptly");
+   Started_Us := CuBit.Monotonic.Now_Us;
+   Check (CuBit.Waits.Wait_Activity_Until (Started_Us / 2) = NA.Activity_Deadline
+          and then CuBit.Monotonic.Now_Us - Started_Us < Timer_Us,
+          "a past readiness instant (us) returns at once");
+   Started_Us := CuBit.Monotonic.Now_Us;
+   CuBit.Waits.Sleep_Until (Started_Us + Timer_Us);
+   Check (CuBit.Monotonic.Now_Us >= Started_Us + Timer_Us, "the timer sleeps until its instant");
+   Started_Us := CuBit.Monotonic.Now_Us;
+   CuBit.Waits.Sleep_Until (Started_Us / 2);
+   Check (CuBit.Monotonic.Now_Us - Started_Us < Timer_Us, "a past instant returns at once");
 
    --  A request waiting at this process's endpoint from a sibling thread:
    --  the requests counter moves by one, the readiness wait reports work,
@@ -105,7 +125,10 @@ begin
           "request sent to itself");
    After := R.Produced (R.Requests);
    Check (After = Before + 1, "requests counter moved by one");
-   Check (CuBit.Waits.Wait_Activity (NA.Now) = NA.Activity_Work, "readiness wait sees the request");
+   Check (CuBit.Waits.Wait_Activity (CuBit.Waits.Now_Ms) = NA.Activity_Work,
+          "readiness wait sees the request");
+   Check (CuBit.Waits.Wait_Activity_Until (CuBit.Waits.Now_Us) = NA.Activity_Work,
+          "readiness wait (us) sees the request");
    M := NULL_MESSAGE;
    Result := Look (M, Requests_Only => True);
    Check (Endpoint_ABI.Received (Result) and then M.tag.label = Probe_Label

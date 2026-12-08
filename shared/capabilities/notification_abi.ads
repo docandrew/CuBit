@@ -22,9 +22,16 @@
 --      Wake of it or the deadline. Result: Woken, Retry (it did not hold
 --      Expected), Timed_Out, Bad_Argument (unaligned, not user memory, or
 --      not mapped).
+--    Timer: sleeps until the absolute monotonic microsecond Deadline.
+--    Endpoint_Activity: waits for activity (request, notice, or bound
+--      notification) on the caller's own endpoint until Deadline; when
+--      Expected /= 0, copies any pending kernel notice to that user address.
+--      Result: Activity_Deadline, Activity_Work, Activity_Event, or
+--      Activity_Closed.
 --    Deadline: an absolute monotonic microsecond (the clock of
---    CuBit.Monotonic), Now (0: look once, never block) or Forever. There
---    is no default.
+--    CuBit.Monotonic / Clock_Publication.Microseconds), Now (0: look once,
+--    never block) or Forever. Every Wait kind uses microseconds; there is
+--    no default.
 --
 --  Wake (Kind, Object, Count), registers arg0 .. arg2:
 --    Notification: Object is a handle with the Wake right. ORs that

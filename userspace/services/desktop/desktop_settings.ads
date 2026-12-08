@@ -17,15 +17,19 @@ with Time_Zones;
 --  so Settings can only store a wallpaper the desktop can show. Uses shared
 --  toolkit drawing/hit semantics, separate from compositor state.
 package Desktop_Settings is
-   type Control is (None, Appearance_Tab, Displays_Tab, Date_Time_Tab, Monitor_Tab, Power_Tab,
+   type Control is (None, Appearance_Tab, Displays_Tab, Input_Tab, Date_Time_Tab, Monitor_Tab, Power_Tab,
                     Light, Dark, Slate, Ocean,
                     Wallpaper_List, Wallpaper_Previous, Wallpaper_Next,
                     Fill, Fit, Center, Apply, Revert, Make_Primary, Scale_Down, Scale_Up, Scale_Auto,
                     Zone_List, Zone_Previous, Zone_Next, Mode_List, Mode_Previous, Mode_Next,
                     Keep_Mode, Revert_Mode,
-                    Profile_Efficiency, Profile_Balanced, Profile_Performance);
+                    Profile_Efficiency, Profile_Balanced, Profile_Performance,
+                    Mouse_Sens_Down, Mouse_Sens_Up, Scroll_Standard, Scroll_Inverted,
+                    Touchpad_Sens_Down, Touchpad_Sens_Up, Two_Finger_Off, Two_Finger_On,
+                    Key_Repeat_Off, Key_Repeat_On, Repeat_Delay_Down, Repeat_Delay_Up,
+                    Repeat_Rate_Down, Repeat_Rate_Up);
    subtype Tab_Control is Control range Appearance_Tab .. Power_Tab;
-   type Page is (Appearance, Displays, Date_Time, Monitor, Power);
+   type Page is (Appearance, Displays, Input, Date_Time, Monitor, Power);
    --  The Appearance page's wallpaper list: a row per catalog wallpaper
    --  (Desktop_Wallpaper_Catalog.Count of them), labelled from the catalog.
    subtype Wallpaper_Row is Desktop_Wallpaper_Catalog.Wallpaper_Count;
@@ -87,6 +91,36 @@ package Desktop_Settings is
       Mode_Reverted, Mode_Timed_Out);
    --  The answer to "Keep this display mode?", taken by Desktop.
    type Trial_Response is (No_Response, Keep_Response, Revert_Response);
+   --  The Input page: mouse & touchpad sensitivity, scroll direction,
+   --  two-finger touchpad scrolling, and keyboard auto-repeat.
+   Sensitivity_Min      : constant := 25;
+   Sensitivity_Max      : constant := 300;
+   Sensitivity_Step     : constant := 25;
+   Sensitivity_Default  : constant := 100;
+   subtype Sensitivity_Percent is Natural range Sensitivity_Min .. Sensitivity_Max;
+
+   Repeat_Delay_Min     : constant := 150;
+   Repeat_Delay_Max     : constant := 1500;
+   Repeat_Delay_Step    : constant := 50;
+   Repeat_Delay_Default : constant := 500;
+   subtype Repeat_Delay_Ms is Natural range Repeat_Delay_Min .. Repeat_Delay_Max;
+
+   Repeat_Rate_Min      : constant := 5;
+   Repeat_Rate_Max      : constant := 60;
+   Repeat_Rate_Step     : constant := 5;
+   Repeat_Rate_Default  : constant := 30;
+   subtype Repeat_Rate_Hz is Natural range Repeat_Rate_Min .. Repeat_Rate_Max;
+
+   type Input_Preferences is record
+      Mouse_Sensitivity    : Sensitivity_Percent := Sensitivity_Default;
+      Touchpad_Sensitivity : Sensitivity_Percent := Sensitivity_Default;
+      Invert_Scroll        : Boolean := False;
+      Two_Finger_Scroll    : Boolean := True;
+      Key_Repeat_Enabled   : Boolean := True;
+      Key_Repeat_Delay_Ms  : Repeat_Delay_Ms := Repeat_Delay_Default;
+      Key_Repeat_Rate_Hz   : Repeat_Rate_Hz := Repeat_Rate_Default;
+   end record;
+
    --  The Power page (PWR-002): CPU performance profile (Efficiency, Balanced,
    --  Performance) and live HWP/turbo/frequency telemetry from power.svc.
    type Power_Profile is (Efficiency, Balanced, Performance);
@@ -156,6 +190,9 @@ package Desktop_Settings is
       Trial_Open : Boolean := False;
       Trial_Seconds : Natural := 0;
       Answer : Trial_Response := No_Response;
+      --  Settings > Input: mouse, touchpad, scroll, and keyboard preferences.
+      Pending_Input, Applied_Input : Input_Preferences := (others => <>);
+      Input_Status : Save_Status := Unchanged;
       --  Settings > Power (PWR-002): pending/applied CPU profile and live status.
       Pending_Profile, Applied_Profile : Power_Profile := Balanced;
       Power_View : Power_Info;
@@ -170,6 +207,8 @@ package Desktop_Settings is
    --  Replace the Monitor page's contents (freeing the previous mode list)
    --  and choose the saved row.
    procedure Set_Monitor (View : in out State; Info : Monitor_Info);
+   --  Refresh the Input page's applied (and optionally pending) preferences.
+   procedure Set_Input (View : in out State; Prefs : Input_Preferences; Sync_Pending : Boolean := True);
    --  Refresh the Power page's live telemetry. When Sync_Pending is True
    --  (e.g. on initial open or after Apply), Pending_Profile follows Info.
    procedure Set_Power (View : in out State; Info : Power_Info; Sync_Pending : Boolean := False);

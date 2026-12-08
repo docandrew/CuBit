@@ -52,6 +52,7 @@ with Wifi_MLME;
 with Wifi_EAPOL;
 with Wifi_Handshake;
 with Wifi_Station;
+with Wifi_Failover;
 with Startup;
 
 procedure Main is
@@ -61,18 +62,22 @@ procedure Main is
    package WS renames CuBit.Wifi_Scan;
    package WR renames CuBit.Wifi_Report;
    package ST renames Wifi_Station;
+   package WF renames Wifi_Failover;
    package M renames Wifi_MLME;
    package H renames Wifi_Handshake;
    package E renames Wifi_EAPOL;
    package W2 renames WiFi_Crypto.Legacy_WPA2;
    package Ring renames CuBit.Wifi_Driver.Rings;
    use type System.Address;
+   use type NL.Hardware_Address;
    use type D.Frame_Kind;
    use type C.State;
    use type WS.Signal_dBm;
    use type ST.Security;
+   use type ST.Mgmt_Note;
    use type M.Failure;
    use type ST.Output_Kind;
+   use type WF.Next_Action;
    use all type CuBit.Settings.Outcome;
    use all type CuBit.Settings.Change_Outcome;
 
@@ -116,6 +121,65 @@ procedure Main is
 
    function Hex16 (V : Unsigned_16) return String is
      [for I in 1 .. 4 => Hex_Digits (Natural (Shift_Right (V, 4 * (4 - I)) and 16#F#) + 1)];
+
+   function BSSID_Text (A : NL.Hardware_Address) return String is
+      R : String (1 .. 17) := "00:00:00:00:00:00";
+   begin
+      for I in 0 .. 5 loop
+         R (I * 3 + 1) := Hex_Digits (Natural (Shift_Right (A (I), 4)) + 1);
+         R (I * 3 + 2) := Hex_Digits (Natural (A (I) and 16#0F#) + 1);
+      end loop;
+      return R;
+   end BSSID_Text;
+
+   function IEEE80211_Status_Text (Code : Unsigned_16) return String is
+     (case Code is
+        when 0  => "success",
+        when 1  => "unspecified",
+        when 10 => "capabilities unsupported",
+        when 12 => "association denied",
+        when 13 => "auth algorithm unsupported",
+        when 14 => "auth sequence out of order",
+        when 15 => "challenge failure",
+        when 16 => "auth timeout",
+        when 17 => "AP busy / max stations",
+        when 18 => "basic rates unsupported",
+        when 40 => "invalid IE",
+        when 41 => "invalid group cipher",
+        when 42 => "invalid pairwise cipher",
+        when 43 => "invalid AKMP",
+        when others => "status");
+
+   function IEEE80211_Reason_Text (Code : Unsigned_16) return String is
+     (case Code is
+        when 1  => "unspecified",
+        when 2  => "prev auth no longer valid",
+        when 3  => "station leaving",
+        when 4  => "inactivity",
+        when 5  => "AP busy",
+        when 6  => "class 2 frame from nonauth STA",
+        when 7  => "class 3 frame from nonassoc STA",
+        when 15 => "4-way handshake timeout",
+        when 16 => "group key handshake timeout",
+        when 23 => "802.1X auth failed",
+        when others => "reason");
+
+   function Mgmt_Detail (Cts : ST.Statistics) return String is
+     (case Cts.Last_Mgmt is
+        when ST.None => "",
+        when ST.Auth_Refused =>
+          " 802.11-auth-status=" & Image (Unsigned_64 (Cts.Last_Status))
+          & " (" & IEEE80211_Status_Text (Cts.Last_Status) & ")",
+        when ST.Assoc_Refused =>
+          " 802.11-assoc-status=" & Image (Unsigned_64 (Cts.Last_Status))
+          & " (" & IEEE80211_Status_Text (Cts.Last_Status) & ")",
+        when ST.Deauthenticated =>
+          " 802.11-deauth-reason=" & Image (Unsigned_64 (Cts.Last_Status))
+          & " (" & IEEE80211_Reason_Text (Cts.Last_Status) & ")",
+        when ST.Disassociated =>
+          " 802.11-disassoc-reason=" & Image (Unsigned_64 (Cts.Last_Status))
+          & " (" & IEEE80211_Reason_Text (Cts.Last_Status) & ")",
+        when ST.RSN_Refused => " rsn-policy-refused");
 
    function Note_Text (N : ST.EAPOL_Note) return String is
      (case N is
@@ -281,6 +345,13 @@ procedure Main is
    ---------------------------------------------------------------------------
    Station : ST.Station;
    Joined_SSID : C.SSID;
+   Failover : WF.Policy := WF.Initial;
+   Reached_Handshake : Boolean := False;
+
+   function Effective_State return C.State is
+     (if Driver_PID = No_Process then C.No_Radio
+      elsif ST.State_Of (Station) = C.Idle and then Failover.Active then C.Joining
+      else ST.State_Of (Station));
 
    procedure Perform (L : ST.Outputs) is
    begin
@@ -368,12 +439,10 @@ procedure Main is
       Stored := (Kind => Absent);
    end Make_PMK;
 
-   function Matches (E : WS.BSS_Entry; S : C.SSID) return Boolean is
-     (E.Length = S.Length and then (for all I in 1 .. S.Length => E.SSID (I) = S.Octets (I)));
-
-   procedure Join (S : C.SSID; Why : out C.Refusal; Started : out Boolean) is
+   procedure Join_Candidate (S : C.SSID; Why : out C.Refusal; Started : out Boolean) is
       Scan : WS.Scan_Result;
       Valid : Boolean;
+      Found_Cand, Was_Penalized : Boolean := False;
       Best : Natural := 0;
       PMK : H.PMK_Value := [others => 0];
       Nonce_Bytes : CuBit.Hardware_Random.Byte_Array (1 .. E.Nonce_Bytes);
@@ -392,14 +461,8 @@ procedure Main is
       if not Valid then
          return;
       end if;
-      for I in 1 .. Scan.Summary.Count loop
-         if Matches (Scan.Entries (I), S)
-           and then (Best = 0 or else Scan.Entries (I).Signal > Scan.Entries (Best).Signal)
-         then
-            Best := I;
-         end if;
-      end loop;
-      if Best = 0 then
+      WF.Select_Candidate (Failover, Scan, S, Now, Found_Cand, Best, Was_Penalized);
+      if not Found_Cand then
          return;
       end if;
       if Scan.Entries (Best).RSN then
@@ -431,12 +494,98 @@ procedure Main is
          return;
       end if;
       Joined_SSID := S;
+      Reached_Handshake := False;
       Started := True;
-      Say ("wifi: joining """ & SSID_Text (S) & """ channel "
+      Say ("wifi: joining """ & SSID_Text (S) & """ bssid="
+           & BSSID_Text (Scan.Entries (Best).BSSID) & " channel "
            & Image (Unsigned_64 (Scan.Entries (Best).Channel))
-           & (if Kind = ST.WPA2_PSK then " wpa2-psk" else " open"));
+           & (if Kind = ST.WPA2_PSK then " wpa2-psk" else " open")
+           & " (attempt " & Image (Unsigned_64 (Failover.Attempts)) & "/"
+           & Image (Unsigned_64 (WF.Max_Attempts))
+           & (if Was_Penalized then ", retry" else "") & ")");
       Perform (L);
+   end Join_Candidate;
+
+   procedure Join (S : C.SSID; Why : out C.Refusal; Started : out Boolean) is
+   begin
+      WF.Begin_Join (Failover, S);
+      Join_Candidate (S, Why, Started);
+      if not Started then
+         WF.Cancel (Failover);
+      end if;
    end Join;
+
+   procedure Handle_Failover is
+      Cur_State : constant C.State :=
+        (if Driver_PID = No_Process then C.No_Radio else ST.State_Of (Station));
+      Scan : WS.Scan_Result;
+      Valid : Boolean;
+      Has_Fresh : Boolean := False;
+      Action : WF.Next_Action;
+      Why : C.Refusal;
+      Started : Boolean;
+      T : constant WS.BSS_Entry := ST.Target_Of (Station);
+      Now_Ms : constant M.Milliseconds := Now;
+   begin
+      if Cur_State = C.Handshaking then
+         Reached_Handshake := True;
+      elsif Cur_State = C.Connected then
+         WF.Note_Connected (Failover);
+         return;
+      end if;
+
+      --  A scheduled backoff timer elapsed: attempt the next candidate now.
+      if Cur_State = C.Idle and then WF.Backoff_Ready (Failover, Now_Ms) then
+         WF.Clear_Backoff (Failover);
+         Join_Candidate (Failover.Target, Why, Started);
+         if not Started then
+            WF.Cancel (Failover);
+         end if;
+         return;
+      end if;
+
+      --  A join attempt ended in failure while failover is active.
+      if Cur_State = C.Idle and then Failover.Active and then Failover.Backoff_Until = 0
+        and then ST.Last_Failure (Station) /= M.None
+      then
+         Say ("wifi: attempt failed on bssid=" & BSSID_Text (T.BSSID)
+              & " ch=" & Image (Unsigned_64 (T.Channel))
+              & " failure=" & M.Failure'Image (ST.Last_Failure (Station))
+              & Mgmt_Detail (ST.Counts (Station)),
+              Warn => True);
+         Read_Scan (Scan, Valid);
+         if Valid and then WS.Normal (Scan) then
+            for I in 1 .. Scan.Summary.Count loop
+               if WF.Matches (Scan.Entries (I), Failover.Target)
+                 and then Scan.Entries (I).BSSID /= T.BSSID
+                 and then not WF.Is_Penalized (Failover, Scan.Entries (I).BSSID, Now_Ms)
+               then
+                  Has_Fresh := True;
+                  exit;
+               end if;
+            end loop;
+         end if;
+         WF.Note_Failure
+           (Failover, T.BSSID, ST.Last_Failure (Station),
+            Reached_Handshake, Has_Fresh, Now_Ms, Action);
+         case Action is
+            when WF.Retry_Now =>
+               Say ("wifi: failing over to alternate BSSID for """
+                    & SSID_Text (Failover.Target) & """");
+               Join_Candidate (Failover.Target, Why, Started);
+               if not Started then
+                  WF.Cancel (Failover);
+               end if;
+            when WF.Wait_Backoff =>
+               Say ("wifi: backing off before retry "
+                    & Image (Unsigned_64 (Failover.Attempts)) & "/"
+                    & Image (Unsigned_64 (WF.Max_Attempts))
+                    & " for """ & SSID_Text (Failover.Target) & """");
+            when WF.Give_Up =>
+               null;
+         end case;
+      end if;
+   end Handle_Failover;
 
    function Failure_Of (F : M.Failure) return C.Failure is
      (case F is
@@ -587,7 +736,7 @@ procedure Main is
       R : WR.Report;
       Scan : WS.Scan_Result;
       Valid : Boolean;
-      State : constant C.State := (if Driver_PID = No_Process then C.No_Radio else ST.State_Of (Station));
+      State : constant C.State := Effective_State;
    begin
       R.Generation := Report_Generation;
       R.State := State;
@@ -660,7 +809,8 @@ procedure Main is
    Last_Failure : M.Failure := M.None;
 
    procedure Report_State is
-      State : constant C.State := (if Driver_PID = No_Process then C.No_Radio else ST.State_Of (Station));
+      State : constant C.State := Effective_State;
+      T : constant WS.BSS_Entry := ST.Target_Of (Station);
    begin
       if State /= Last_State or else ST.Last_Failure (Station) /= Last_Failure then
          Last_Failure := ST.Last_Failure (Station);
@@ -670,10 +820,15 @@ procedure Main is
          Last_State := State;
          Say ("wifi: " & (case State is
                             when C.No_Radio => "no radio",
-                            when C.Idle => "idle (" & M.Failure'Image (ST.Last_Failure (Station)) & ")",
+                            when C.Idle => "idle (" & M.Failure'Image (ST.Last_Failure (Station)) & ")"
+                              & (if ST.Last_Failure (Station) not in M.None | M.Left
+                                 then " bssid=" & BSSID_Text (T.BSSID) & " ch="
+                                      & Image (Unsigned_64 (T.Channel)) & Mgmt_Detail (ST.Counts (Station))
+                                 else ""),
                             when C.Joining => "joining",
                             when C.Handshaking => "4-way handshake",
-                            when C.Connected => "connected to """ & SSID_Text (Joined_SSID) & """"),
+                            when C.Connected => "connected to """ & SSID_Text (Joined_SSID) & """ bssid="
+                              & BSSID_Text (T.BSSID) & " ch=" & Image (Unsigned_64 (T.Channel))),
               Warn => State = C.Idle and then ST.Last_Failure (Station) /= M.None
                       and then ST.Last_Failure (Station) /= M.Left);
       end if;
@@ -806,6 +961,8 @@ procedure Main is
       Receiving := Ring.New_Consumer;
       Sending := Ring.New_Producer;
       ST.Reset (Station, Own_Address, Join_Limits, Beacon_Timeout);
+      WF.Cancel (Failover);
+      Reached_Handshake := False;
       Reply_Msg := (tag => (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0),
                     authorityTag => 0,
                     words => [The_Handle, 0, 0, 0], senderDomain => <>);
@@ -849,6 +1006,7 @@ procedure Main is
             then
                Say ("wifi: driver refused command 0x" & Image (Msg.words (1)) & " outcome "
                     & Image (Msg.words (2)), Warn => True);
+               WF.Cancel (Failover);
                ST.Radio_Fault (Station, Now, L);
                Perform (L);
             end if;
@@ -1061,13 +1219,13 @@ procedure Main is
                end if;
             end;
          when C.Leave =>
+            WF.Cancel (Failover);
             ST.Leave (Station, Now, L);
             Perform (L);
             Answer (From, REPLY_OK);
          when C.Status =>
             declare
-               State : constant C.State :=
-                 (if Driver_PID = No_Process then C.No_Radio else ST.State_Of (Station));
+               State : constant C.State := Effective_State;
                T : constant WS.BSS_Entry := ST.Target_Of (Station);
                Active : constant Boolean := State in C.Joining .. C.Connected;
             begin
@@ -1098,6 +1256,9 @@ procedure Main is
                end if;
                Startup.Settings.Wifi_Secret.Delete (SSID_Hex (S.Item), Result);
                if Result in Done | Not_Present then
+                  if Failover.Active and then Same_SSID (Failover.Target, S.Item) then
+                     WF.Cancel (Failover);
+                  end if;
                   Note_Remembered (S.Item, False);
                   Advance;
                   Say ("wifi: passphrase forgotten for """ & SSID_Text (S.Item) & """");
@@ -1130,7 +1291,13 @@ begin
 
    loop
       declare
-         Due : constant M.Milliseconds := ST.Deadline (Station);
+         St_Due : constant M.Milliseconds := ST.Deadline (Station);
+         Fo_Due : constant M.Milliseconds :=
+           (if Failover.Active then Failover.Backoff_Until else 0);
+         Due : constant M.Milliseconds :=
+           (if St_Due = 0 then Fo_Due
+            elsif Fo_Due = 0 then St_Due
+            else M.Milliseconds'Min (St_Due, Fo_Due));
          Activity : constant Activity_Result :=
            Wait_For_Activity_Until (if Due = 0 then Wait_Forever else Due);
          Sender : Process_ID;
@@ -1158,6 +1325,7 @@ begin
             ST.Tick (Station, Now, L);
             Perform (L);
          end if;
+         Handle_Failover;
          Report_State;
          if Watched then
             Look_At_Scan;

@@ -370,10 +370,18 @@ package body Remote_Pairing is
       end case;
    end Show;
 
+   procedure Reopen (Addresses, Grants : String) is
+      Ignored : Boolean;
+   begin
+      if not Open and then Ready then
+         Show (Window, Addresses, Grants, Ignored);
+      end if;
+   end Reopen;
+
    procedure Update (Addresses : String) is
    begin
+      Keep (Addresses, Address_Text, Address_Length);
       if Open then
-         Keep (Addresses, Address_Text, Address_Length);
          Dirty := True;
          Service;
       end if;

@@ -27,4 +27,16 @@ package body Desktop_Key_Repeat_Settings is
                   Rate          => Key_Repeat.Rate_Hz (Setting.rate_hz));
       end if;
    end Decode;
+
+   function Encode (Item : Key_Repeat.Settings) return String is
+      function Img (V : Natural) return String is
+         S : constant String := V'Image;
+      begin
+         return S (S'First + 1 .. S'Last);
+      end Img;
+   begin
+      return "(Key_Repeat enabled => " & (if Item.Enabled then "true" else "false") &
+             " delay_ms => " & Img (Natural (Item.Initial_Delay)) &
+             " rate_hz => " & Img (Natural (Item.Rate)) & ")";
+   end Encode;
 end Desktop_Key_Repeat_Settings;

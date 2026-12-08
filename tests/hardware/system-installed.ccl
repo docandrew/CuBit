@@ -54,6 +54,9 @@
   (setting "desktop.launch.13-agent"
     (Launch_Entry label => "Agent" action => (Launch_Action.Program "agent.app") icon => (Launch_Icon "Console") category => App_Category.Development
       color => (App_Color.RGB (RGB_Color red => 122 green => 72 blue => 196))))
+  (setting "desktop.launch.14-remote-access"
+    (Launch_Entry label => "Remote Access" action => Launch_Action.Remote_Access icon => (Launch_Icon "Console") category => App_Category.Development
+      color => (App_Color.RGB (RGB_Color red => 43 green => 122 blue => 120))))
   (setting "desktop.launch.20-doom"
     (Launch_Entry label => "DOOM" action => (Launch_Action.Program "doom.elf") icon => (Launch_Icon "Doom") category => App_Category.Games single_instance => true
       color => (App_Color.RGB (RGB_Color red => 179 green => 38 blue => 26))))
