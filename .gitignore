@@ -49,6 +49,8 @@ src/build.ads
 *.app
 *.img
 *.iso
+*.efi
+*.EFI
 
 # --- Logs, captures, archives ---
 # Tool diagnostics stay local, including curated-reference raw output.

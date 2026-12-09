@@ -1,0 +1,1023 @@
+------------------------------------------------------------------------------
+--  CuBit UEFI Bootloader (cubit-boot)
+--  Copyright (C) 2026 Jon Andrew
+--
+--  BOOT-001.1..3: Pure Ada/SPARK UEFI bootloader with declarative BOOT.CCL
+--  parsing, atomic generation rollback (STATE.CCL), SHA-256 artifact
+--  verification, Secure Boot / Setup Mode inspection, TPM2 PCR 11 measurement,
+--  ELF64 kernel + initrd loading, and strict W^X 64->32 handoff.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+pragma Warnings (Off);
+with System.Secondary_Stack;
+pragma Warnings (On);
+with Interfaces; use Interfaces;
+with System;
+with System.Storage_Elements; use System.Storage_Elements;
+with Boot_Config;
+with Boot_Decompress;
+with Boot_Picker;
+with Boot_Signature;
+with Boot_State;
+with ELF_Loader;
+with Inflate_Streams;
+with Multiboot2_Builder;
+with Storehouse;
+with Storehouse.Hashing;
+with Storehouse.Hex;
+
+package body Boot_Main is
+
+   --  Single-threaded UEFI secondary stack (16 KiB static, zero heap)
+   Boot_Sec_Stack : aliased System.Secondary_Stack.SS_Stack (16384);
+   Sec_Stack_Ptr  : System.Secondary_Stack.SS_Stack_Ptr := null;
+
+   function Get_Sec_Stack return System.Secondary_Stack.SS_Stack_Ptr
+     with Export, Convention => C, External_Name => "__gnat_get_secondary_stack";
+
+   function Get_Sec_Stack return System.Secondary_Stack.SS_Stack_Ptr is
+      use type System.Secondary_Stack.SS_Stack_Ptr;
+   begin
+      if Sec_Stack_Ptr = null then
+         Sec_Stack_Ptr := Boot_Sec_Stack'Access;
+         System.Secondary_Stack.SS_Init (Sec_Stack_Ptr);
+      end if;
+      return Sec_Stack_Ptr;
+   end Get_Sec_Stack;
+
+   --  Trampoline symbols from handoff.asm
+   Trampoline_Start : Unsigned_8
+     with Import, Convention => C, External_Name => "trampoline_start";
+   Trampoline_End   : Unsigned_8
+     with Import, Convention => C, External_Name => "trampoline_end";
+
+   procedure Jump_To_Trampoline (Tramp_Code, Tramp_Data : Unsigned_64)
+     with Import, Convention => C, External_Name => "jump_to_trampoline", No_Return;
+
+   --  Static workspace (zero dynamic heap allocations)
+   G_Config_Raw : String (1 .. Boot_Config.Max_Source_Bytes) := [others => ' '];
+   G_State_Raw  : String (1 .. Boot_State.Max_State_Bytes) := [others => ' '];
+   G_State_Out  : String (1 .. Boot_State.Max_State_Bytes) := [others => ' '];
+   G_Regions    : Multiboot2_Builder.Region_Array := [others => <>];
+   G_RSDP       : Multiboot2_Builder.RSDP_Info := (others => <>);
+   G_Inflate    : Inflate_Streams.Inflater;
+
+   --  Physical window above kernel (16 MiB) and below 1 GiB bootstrap limit
+   Min_Staging_Addr : constant Unsigned_64 := 16#0100_0000#;
+   Max_Staging_Addr : constant Unsigned_64 := 16#3FFF_F000#;
+   Max_Initrd_Bytes : constant Unsigned_64 := 256 * 1024 * 1024;
+   MB2_Buffer_Pages : constant Unsigned_64 := 16; --  64 KiB
+   CuBit_TPM_PCR    : constant Unsigned_32 := 11;
+
+   procedure Write_U16_Raw (Addr : System.Address; Value : Unsigned_16) is
+      Slot : Unsigned_16 with Import, Address => Addr;
+   begin
+      Slot := Value;
+   end Write_U16_Raw;
+
+   procedure Write_U64_Raw (Addr : System.Address; Value : Unsigned_64) is
+      Slot : Unsigned_64 with Import, Address => Addr;
+   begin
+      Slot := Value;
+   end Write_U64_Raw;
+
+   procedure Last_Chance_Handler (Msg : System.Address; Line : Integer) is
+      pragma Unreferenced (Msg, Line);
+   begin
+      UEFI.Put_Line ("cubit-boot: FATAL runtime exception");
+      loop
+         null;
+      end loop;
+   end Last_Chance_Handler;
+
+   --  Stream-hash a memory buffer at Base_Addr (Total_Bytes) using CuBit's
+   --  proved Storehouse.Hashing (SPARKTLSCrypto.Hashing.SHA256).
+   procedure Hash_Buffer
+     (Base_Addr   : Unsigned_64;
+      Total_Bytes : Unsigned_64;
+      Result      : out Storehouse.Digest)
+   is
+      Hash   : Storehouse.Hashing.Context;
+      Offset : Unsigned_64 := 0;
+   begin
+      Storehouse.Hashing.Start (Hash);
+      while Offset < Total_Bytes loop
+         declare
+            Chunk_Len : constant Natural :=
+              Natural (Unsigned_64'Min (65_536, Total_Bytes - Offset));
+            View : Storehouse.Byte_Array (1 .. Chunk_Len)
+              with Import, Address => To_Address (Integer_Address (Base_Addr + Offset));
+         begin
+            Storehouse.Hashing.Add (Hash, View);
+            Offset := Offset + Unsigned_64 (Chunk_Len);
+         end;
+      end loop;
+      Storehouse.Hashing.Finish (Hash, Result);
+   end Hash_Buffer;
+
+   --  Defense-in-depth artifact verification & optional SPARK zlib inflation:
+   --    1. Verify on-disk bytes against Hash_Hex FIRST (untrusted bytes never
+   --       reach Inflate_Streams).
+   --    2. If the verified buffer is an RFC 1950 zlib stream, require a raw
+   --       SHA-256 pin when Require_Digests is set, inflate strictly via
+   --       Boot_Decompress.Inflate_Exact (rejecting trailing polyglot bytes,
+   --       Adler-32 errors, and ceiling overflow), and verify the decompressed
+   --       canonical bytes against Raw_Hash_Hex.
+   procedure Verify_And_Maybe_Inflate
+     (Tag              : String;
+      Addr             : in out Unsigned_64;
+      Size             : in out Unsigned_64;
+      Max_Raw_Bytes    : Unsigned_64;
+      Require_Digests  : Boolean;
+      Has_Hash         : Boolean;
+      Hash_Hex         : Boot_Config.SHA256_Hex;
+      Has_Raw_Hash     : Boolean;
+      Raw_Hash_Hex     : Boot_Config.SHA256_Hex;
+      Self_Test_Verify : Boolean;
+      OK               : out Boolean)
+   is
+      Digest    : Storehouse.Digest;
+      Is_Zlib   : Boolean := False;
+      Out_Addr  : Unsigned_64 := 0;
+      Out_Len   : Natural := 0;
+      Alloc_OK  : Boolean := False;
+      Inf_St    : Boot_Decompress.Decompress_Status;
+      use type Boot_Decompress.Decompress_Status;
+   begin
+      OK := False;
+
+      --  Step 1: Verify on-disk SHA-256 BEFORE inspecting or inflating
+      if Has_Hash then
+         Hash_Buffer (Addr, Size, Digest);
+         if not Boot_Signature.Matches_Digest_Hex (Digest, Hash_Hex) then
+            UEFI.Put ("cubit-boot: SECURITY REFUSAL: ");
+            UEFI.Put (Tag);
+            UEFI.Put (" SHA-256 mismatch (got ");
+            UEFI.Put (Storehouse.Hex.Image (Digest));
+            UEFI.Put_Line (")");
+            if Self_Test_Verify then
+               UEFI.Shutdown;
+            end if;
+            return;
+         end if;
+         UEFI.Put ("cubit-boot: ");
+         UEFI.Put (Tag);
+         UEFI.Put_Line (" SHA-256 verified OK");
+      end if;
+
+      --  Step 2: Detect RFC 1950 zlib stream
+      if Size >= 2 and then Size <= Unsigned_64 (Positive'Last - 1) then
+         declare
+            Hdr : Inflate_Streams.Byte_Array (1 .. 2)
+              with Import, Address => To_Address (Integer_Address (Addr));
+         begin
+            Is_Zlib := Boot_Decompress.Is_Zlib_Header (Hdr);
+         end;
+      end if;
+
+      if Is_Zlib then
+         if Require_Digests and then not Has_Raw_Hash then
+            UEFI.Put ("cubit-boot: SECURITY REFUSAL: compressed ");
+            UEFI.Put (Tag);
+            UEFI.Put_Line (" requires raw SHA-256 pin when require-digests is set");
+            if Self_Test_Verify then
+               UEFI.Shutdown;
+            end if;
+            return;
+         end if;
+
+         declare
+            In_Addr   : constant Unsigned_64 := Addr;
+            In_Pages  : constant Unsigned_64 := (Size + 4095) / 4096;
+            Cap_Bytes : Unsigned_64 := Max_Raw_Bytes;
+            Step_Down : constant Unsigned_64 := 32 * 1024 * 1024;
+            Min_Cap   : constant Unsigned_64 := 16 * 1024 * 1024;
+         begin
+            Alloc_OK := False;
+            loop
+               UEFI.Allocate_Low_Pages
+                 (Pages    => (Cap_Bytes + 4095) / 4096,
+                  Max_Addr => Max_Staging_Addr,
+                  Addr     => Out_Addr,
+                  OK       => Alloc_OK);
+               exit when Alloc_OK and then Out_Addr >= Min_Staging_Addr;
+               if Alloc_OK then
+                  UEFI.Free_Pages (Out_Addr, (Cap_Bytes + 4095) / 4096);
+                  Alloc_OK := False;
+               end if;
+               exit when Cap_Bytes <= Min_Cap;
+               if Cap_Bytes > Step_Down + Min_Cap then
+                  Cap_Bytes := Cap_Bytes - Step_Down;
+               else
+                  Cap_Bytes := Min_Cap;
+               end if;
+            end loop;
+
+            if not Alloc_OK or else Out_Addr < Min_Staging_Addr then
+               UEFI.Put ("cubit-boot: ERROR unable to allocate staging pages for inflating ");
+               UEFI.Put_Line (Tag);
+               return;
+            end if;
+
+            declare
+               In_View  : Inflate_Streams.Byte_Array (1 .. Natural (Size))
+                 with Import, Address => To_Address (Integer_Address (In_Addr));
+               Out_View : Inflate_Streams.Byte_Array (1 .. Natural (Cap_Bytes))
+                 with Import, Address => To_Address (Integer_Address (Out_Addr));
+            begin
+               Boot_Decompress.Inflate_Exact (G_Inflate, In_View, Out_View, Out_Len, Inf_St);
+            end;
+
+            --  Release compressed input buffer now that inflation is finished
+            UEFI.Free_Pages (In_Addr, In_Pages);
+         end;
+
+         if Inf_St /= Boot_Decompress.Decompress_OK then
+            UEFI.Put ("cubit-boot: SECURITY REFUSAL: ");
+            UEFI.Put (Tag);
+            UEFI.Put (" zlib inflate failed (");
+            UEFI.Put (Boot_Decompress.Status_Image (Inf_St));
+            UEFI.Put_Line (")");
+            if Self_Test_Verify then
+               UEFI.Shutdown;
+            end if;
+            return;
+         end if;
+
+         UEFI.Put ("cubit-boot: inflated ");
+         UEFI.Put (Tag);
+         UEFI.Put (" ");
+         UEFI.Put_U64 (Size);
+         UEFI.Put (" -> ");
+         UEFI.Put_U64 (Unsigned_64 (Out_Len));
+         UEFI.Put_Line (" bytes (SPARK Inflate_Streams)");
+
+         Addr := Out_Addr;
+         Size := Unsigned_64 (Out_Len);
+
+         --  Step 3: Verify canonical uncompressed SHA-256 AFTER inflation
+         if Has_Raw_Hash then
+            Hash_Buffer (Addr, Size, Digest);
+            if not Boot_Signature.Matches_Digest_Hex (Digest, Raw_Hash_Hex) then
+               UEFI.Put ("cubit-boot: SECURITY REFUSAL: ");
+               UEFI.Put (Tag);
+               UEFI.Put (" raw SHA-256 mismatch after inflate (got ");
+               UEFI.Put (Storehouse.Hex.Image (Digest));
+               UEFI.Put_Line (")");
+               if Self_Test_Verify then
+                  UEFI.Shutdown;
+               end if;
+               return;
+            end if;
+            UEFI.Put ("cubit-boot: ");
+            UEFI.Put (Tag);
+            UEFI.Put_Line (" raw SHA-256 verified OK");
+         end if;
+      end if;
+
+      OK := True;
+   end Verify_And_Maybe_Inflate;
+
+   procedure Measure_Artifact (Addr : Unsigned_64; Size : Unsigned_64; Tag : String) is
+      Present, OK : Boolean;
+   begin
+      UEFI.Measure_TPM2_PCR (CuBit_TPM_PCR, Addr, Size, Tag, Present, OK);
+      if Present then
+         if OK then
+            UEFI.Put ("cubit-boot: TPM2 measured ");
+            UEFI.Put (Tag);
+            UEFI.Put_Line (" into PCR 11");
+         else
+            UEFI.Put ("cubit-boot: WARNING TPM2 measurement failed for ");
+            UEFI.Put_Line (Tag);
+         end if;
+      end if;
+   end Measure_Artifact;
+
+   procedure Launch_Kernel
+     (Kernel_Path          : String;
+      Initrd_Path          : String;
+      Require_Digests      : Boolean;
+      Has_Kernel_Hash      : Boolean;
+      Kernel_Hash_Hex      : Boot_Config.SHA256_Hex;
+      Has_Kernel_Raw_Hash  : Boolean;
+      Kernel_Raw_Hash_Hex  : Boot_Config.SHA256_Hex;
+      Has_Initrd_Hash      : Boolean;
+      Initrd_Hash_Hex      : Boot_Config.SHA256_Hex;
+      Has_Initrd_Raw_Hash  : Boolean;
+      Initrd_Raw_Hash_Hex  : Boot_Config.SHA256_Hex;
+      GOP                  : UEFI.GOP_Info;
+      Self_Test_Verify     : Boolean := False)
+   is
+      Kernel_Addr : Unsigned_64 := 0;
+      Kernel_Size : Unsigned_64 := 0;
+      Initrd_Addr : Unsigned_64 := 0;
+      Initrd_Size : Unsigned_64 := 0;
+      MB2_Addr    : Unsigned_64 := 0;
+      Tramp_Code  : Unsigned_64 := 0;
+      Tramp_Data  : Unsigned_64 := 0;
+      OK          : Boolean := False;
+      Plan        : ELF_Loader.Load_Plan;
+      ELF_St      : ELF_Loader.Status;
+      Reg_Count   : Multiboot2_Builder.Region_Count := 0;
+      FB          : Multiboot2_Builder.Framebuffer_Info;
+      Mod_Info    : Multiboot2_Builder.Module_Info;
+      MB2_Len     : Natural := 0;
+      use type ELF_Loader.Status;
+   begin
+      if Require_Digests and then (not Has_Kernel_Hash or else (Initrd_Path'Length > 0 and then not Has_Initrd_Hash)) then
+         UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: require-digests is set but SHA-256 pin is missing");
+         if Self_Test_Verify then
+            UEFI.Shutdown;
+         end if;
+         return;
+      end if;
+
+      Boot_Picker.Show_Status (GOP, "Verifying signature & inflating kernel...");
+      UEFI.Put ("cubit-boot: loading kernel ");
+      UEFI.Put_Line (Kernel_Path);
+      UEFI.Read_ESP_File_Allocated
+        (Kernel_Path, Min_Staging_Addr, Max_Staging_Addr,
+         Unsigned_64 (ELF_Loader.Max_Kernel_Bytes), Kernel_Addr, Kernel_Size, OK,
+         On_Chunk => Boot_Picker.Tick_Progress'Access);
+      if not OK then
+         UEFI.Put_Line ("cubit-boot: ERROR failed to load kernel from ESP");
+         return;
+      end if;
+
+      Boot_Picker.Tick_Progress;
+      Verify_And_Maybe_Inflate
+        ("kernel", Kernel_Addr, Kernel_Size, Unsigned_64 (ELF_Loader.Max_Kernel_Bytes),
+         Require_Digests, Has_Kernel_Hash, Kernel_Hash_Hex,
+         Has_Kernel_Raw_Hash, Kernel_Raw_Hash_Hex, Self_Test_Verify, OK);
+      if not OK then
+         return;
+      end if;
+      Boot_Picker.Tick_Progress;
+      Measure_Artifact (Kernel_Addr, Kernel_Size, "cubit-kernel");
+
+      if Initrd_Path'Length > 0 then
+         Boot_Picker.Show_Status (GOP, "Verifying integrity & inflating initrd...");
+         UEFI.Put ("cubit-boot: loading initrd ");
+         UEFI.Put_Line (Initrd_Path);
+         UEFI.Read_ESP_File_Allocated
+           (Initrd_Path, Min_Staging_Addr, Max_Staging_Addr,
+            Max_Initrd_Bytes, Initrd_Addr, Initrd_Size, OK,
+            On_Chunk => Boot_Picker.Tick_Progress'Access);
+         if not OK then
+            UEFI.Put_Line ("cubit-boot: ERROR failed to load initrd from ESP");
+            return;
+         end if;
+         Boot_Picker.Tick_Progress;
+         Verify_And_Maybe_Inflate
+           ("initrd", Initrd_Addr, Initrd_Size, Max_Initrd_Bytes,
+            Require_Digests, Has_Initrd_Hash, Initrd_Hash_Hex,
+            Has_Initrd_Raw_Hash, Initrd_Raw_Hash_Hex, Self_Test_Verify, OK);
+         Boot_Picker.Tick_Progress;
+         if not OK then
+            return;
+         end if;
+         Measure_Artifact (Initrd_Addr, Initrd_Size, "cubit-initrd");
+
+         UEFI.Put ("cubit-boot: initrd ");
+         UEFI.Put_U64 (Initrd_Size);
+         UEFI.Put (" bytes at ");
+         UEFI.Put_Hex64 (Initrd_Addr);
+         UEFI.Put_Line ("");
+
+         Mod_Info.Present  := True;
+         Mod_Info.First    := Unsigned_32 (Initrd_Addr);
+         Mod_Info.Limit    := Unsigned_32 (Initrd_Addr + Initrd_Size);
+         Mod_Info.Name_Len := 8;
+         Mod_Info.Name (1 .. 8) := "init.img";
+      end if;
+
+      if Self_Test_Verify then
+         UEFI.Put_Line ("CUBIT-BOOT: VERIFY PASS");
+         UEFI.Shutdown;
+         return;
+      end if;
+
+      UEFI.Find_ACPI_RSDP (G_RSDP);
+      if G_RSDP.Present then
+         UEFI.Put ("cubit-boot: ACPI RSDP ");
+         UEFI.Put (if G_RSDP.Is_V2 then "v2" else "v1");
+         UEFI.Put (" (");
+         UEFI.Put_U64 (Unsigned_64 (G_RSDP.Length));
+         UEFI.Put_Line (" bytes)");
+      else
+         UEFI.Put_Line ("cubit-boot: WARNING no ACPI RSDP found in UEFI ConfigurationTable");
+      end if;
+
+      declare
+         Hdr_Len : constant Natural := Natural (Unsigned_64'Min (Kernel_Size, 65536));
+         Hdr_View : ELF_Loader.Byte_Array (0 .. Hdr_Len - 1)
+           with Import, Address => To_Address (Integer_Address (Kernel_Addr));
+      begin
+         ELF_Loader.Parse_Plan (Hdr_View, Kernel_Size, Plan, ELF_St);
+      end;
+      if ELF_St /= ELF_Loader.Valid then
+         UEFI.Put ("cubit-boot: ERROR invalid kernel ELF: ");
+         UEFI.Put_Line (ELF_Loader.Status_Image (ELF_St));
+         return;
+      end if;
+
+      UEFI.Put ("cubit-boot: kernel ");
+      UEFI.Put_U64 (Kernel_Size);
+      UEFI.Put (" bytes staged at ");
+      UEFI.Put_Hex64 (Kernel_Addr);
+      UEFI.Put (" (");
+      UEFI.Put_U64 (Unsigned_64 (Plan.Count));
+      UEFI.Put (" PT_LOAD, entry=");
+      UEFI.Put_Hex64 (Plan.Entry_Phys);
+      UEFI.Put_Line (")");
+
+      --  Allocate low-memory Multiboot2 buffer, RX trampoline code, and RW trampoline data
+      UEFI.Allocate_Low_Pages (MB2_Buffer_Pages, Max_Staging_Addr, MB2_Addr, OK);
+      if not OK or else MB2_Addr < Min_Staging_Addr then
+         UEFI.Put_Line ("cubit-boot: ERROR allocating Multiboot2 info buffer");
+         return;
+      end if;
+
+      UEFI.Allocate_Low_Code_Pages (1, Max_Staging_Addr, Tramp_Code, OK);
+      if not OK or else Tramp_Code < Min_Staging_Addr then
+         UEFI.Put_Line ("cubit-boot: ERROR allocating executable trampoline page");
+         return;
+      end if;
+
+      UEFI.Allocate_Low_Pages (1, Max_Staging_Addr, Tramp_Data, OK);
+      if not OK or else Tramp_Data < Min_Staging_Addr then
+         UEFI.Put_Line ("cubit-boot: ERROR allocating trampoline data page");
+         return;
+      end if;
+
+      --  Copy trampoline machine code into the EfiLoaderCode page
+      declare
+         Code_Len : constant Storage_Count :=
+           Storage_Count (To_Integer (Trampoline_End'Address) - To_Integer (Trampoline_Start'Address));
+         Src : array (0 .. Code_Len - 1) of Unsigned_8
+           with Import, Address => Trampoline_Start'Address;
+         Dst : array (0 .. Code_Len - 1) of Unsigned_8
+           with Import, Address => To_Address (Integer_Address (Tramp_Code));
+      begin
+         if Code_Len = 0 or else Code_Len > 4096 then
+            UEFI.Put_Line ("cubit-boot: ERROR trampoline code exceeds 4096 bytes");
+            return;
+         end if;
+         for I in Src'Range loop
+            Dst (I) := Src (I);
+         end loop;
+      end;
+
+      --  Populate trampoline parameters + 32-bit flat GDT + GDTR in Tramp_Data
+      declare
+         PBase : constant System.Address := To_Address (Integer_Address (Tramp_Data));
+      begin
+         Write_U64_Raw (PBase + 0, Plan.Entry_Phys);
+         Write_U64_Raw (PBase + 8, MB2_Addr);
+         Write_U64_Raw (PBase + 16, Unsigned_64 (Plan.Count));
+         for S in 1 .. Plan.Count loop
+            declare
+               Slot : constant System.Address := PBase + Storage_Offset (24 + (S - 1) * 32);
+               Seg  : ELF_Loader.Segment_Plan renames Plan.Segments (S);
+            begin
+               Write_U64_Raw (Slot + 0, Kernel_Addr + Seg.File_Offset);
+               Write_U64_Raw (Slot + 8, Seg.Phys_Addr);
+               Write_U64_Raw (Slot + 16, Seg.File_Size);
+               Write_U64_Raw (Slot + 24, Seg.Mem_Size);
+            end;
+         end loop;
+         Write_U64_Raw (PBase + 16#180#, 16#0000_0000_0000_0000#);
+         Write_U64_Raw (PBase + 16#188#, 16#00CF_9A00_0000_FFFF#);
+         Write_U64_Raw (PBase + 16#190#, 16#00CF_9200_0000_FFFF#);
+         Write_U16_Raw (PBase + 16#1A0#, 23);
+         Write_U64_Raw (PBase + 16#1A2#, Tramp_Data + 16#180#);
+      end;
+
+      if GOP.Present and then GOP.Framebuffer_Base /= 0
+        and then GOP.Width > 0 and then GOP.Height > 0
+      then
+         FB :=
+           (Kind           => 1,
+            Base           => GOP.Framebuffer_Base,
+            Pitch          => GOP.Pixels_Per_Scan * 4,
+            Width          => GOP.Width,
+            Height         => GOP.Height,
+            Depth          => 32,
+            Red_Position   => 16,
+            Red_Size       => 8,
+            Green_Position => 8,
+            Green_Size     => 8,
+            Blue_Position  => 0,
+            Blue_Size      => 8);
+      else
+         UEFI.Put_Line ("cubit-boot: headless mode (no GOP); emitting Multiboot2 text_mode fallback");
+         FB :=
+           (Kind           => 2,
+            Base           => 16#000B_8000#,
+            Pitch          => 160,
+            Width          => 80,
+            Height         => 25,
+            Depth          => 16,
+            others         => 0);
+      end if;
+
+      Boot_Picker.Show_Status (GOP, "Handing off to CuBitOS kernel...");
+      UEFI.Put ("cubit-boot: exiting UEFI Boot Services and handing off to CuBit (mb2=");
+      UEFI.Put_Hex64 (MB2_Addr);
+      UEFI.Put (", tramp=");
+      UEFI.Put_Hex64 (Tramp_Code);
+      UEFI.Put_Line (")...");
+
+      UEFI.Exit_Boot_Services_And_Capture (G_Regions, Reg_Count, OK);
+      if not OK then
+         loop
+            null;
+         end loop;
+      end if;
+
+      declare
+         MB2_Out : Multiboot2_Builder.Byte_Array (0 .. Multiboot2_Builder.Max_Output_Bytes - 1)
+           with Import, Address => To_Address (Integer_Address (MB2_Addr));
+      begin
+         Multiboot2_Builder.Build
+           (G_Regions, Reg_Count, FB, G_RSDP, Mod_Info, MB2_Out, MB2_Len, OK);
+      end;
+
+      if not OK or else MB2_Len = 0 then
+         loop
+            null;
+         end loop;
+      end if;
+
+      Jump_To_Trampoline (Tramp_Code, Tramp_Data);
+   end Launch_Kernel;
+
+   procedure Try_One_Shot_Firmware_Setup (GOP : UEFI.GOP_Info) is
+      Deleted   : Boolean := False;
+      Supported : Boolean := False;
+      Armed     : Boolean := False;
+   begin
+      if not UEFI.ESP_File_Exists ("\EFI\CUBIT\FWSETUP.REQ") then
+         return;
+      end if;
+      --  Always delete the one-shot marker BEFORE rebooting so we can never
+      --  loop into UEFI Setup if the user exits BIOS without changes.
+      UEFI.Delete_ESP_File ("\EFI\CUBIT\FWSETUP.REQ", Deleted);
+      UEFI.Put ("cubit-boot: one-shot FWSETUP.REQ marker found (deleted=");
+      UEFI.Put (if Deleted then "true" else "false");
+      UEFI.Put_Line ("); requesting UEFI Firmware Setup...");
+      UEFI.Request_Boot_To_FW_UI (Supported, Armed);
+      if Supported and then Armed then
+         Boot_Picker.Show_Status (GOP, "Restarting into UEFI Setup (BIOS)...");
+         UEFI.Put_Line ("cubit-boot: OsIndications BootToFwUI armed; warm-rebooting into UEFI Setup");
+         UEFI.Stall_Ms (400);
+         UEFI.Warm_Reboot;
+      elsif not Supported then
+         UEFI.Put_Line ("cubit-boot: firmware does not advertise OsIndications BootToFwUI; continuing boot");
+      else
+         UEFI.Put_Line ("cubit-boot: SetVariable(OsIndications) failed; continuing boot");
+      end if;
+   end Try_One_Shot_Firmware_Setup;
+
+   procedure Try_Enroll_Secure_Boot_Keys
+     (SB  : in out UEFI.Secure_Boot_Info;
+      GOP : UEFI.GOP_Info)
+   is
+      DB_Addr, DB_Size   : Unsigned_64 := 0;
+      KEK_Addr, KEK_Size : Unsigned_64 := 0;
+      PK_Addr, PK_Size   : Unsigned_64 := 0;
+      OK                 : Boolean := False;
+      Accepted           : Boolean := False;
+      Fpr_Buf            : String (1 .. 128) := [others => ' '];
+      Fpr_Len            : Natural := 0;
+      Fpr_OK             : Boolean := False;
+      Trim_Len           : Natural := 0;
+      Max_Auth_Bytes     : constant Unsigned_64 := 65536;
+   begin
+      if not (SB.Setup_Mode_Known and then SB.Setup_Mode_On) then
+         return;
+      end if;
+      if not (UEFI.ESP_File_Exists ("\EFI\CUBIT\KEYS\DB.AUT")
+              and then UEFI.ESP_File_Exists ("\EFI\CUBIT\KEYS\KEK.AUT")
+              and then UEFI.ESP_File_Exists ("\EFI\CUBIT\KEYS\PK.AUT"))
+      then
+         return;
+      end if;
+
+      --  Optional human-readable CuBit Boot CA SHA-256 fingerprint for user verification
+      if UEFI.ESP_File_Exists ("\EFI\CUBIT\KEYS\CA.FPR") then
+         UEFI.Read_ESP_File ("\EFI\CUBIT\KEYS\CA.FPR", Fpr_Buf, Fpr_Len, Fpr_OK);
+         if Fpr_OK then
+            Trim_Len := Fpr_Len;
+            while Trim_Len > 0
+              and then (Fpr_Buf (Trim_Len) = ' '
+                        or else Fpr_Buf (Trim_Len) = ASCII.LF
+                        or else Fpr_Buf (Trim_Len) = ASCII.CR
+                        or else Fpr_Buf (Trim_Len) = ASCII.HT)
+            loop
+               Trim_Len := Trim_Len - 1;
+            end loop;
+         end if;
+      end if;
+
+      UEFI.Put_Line ("cubit-boot: UEFI SetupMode=on with staged key bundle; prompting user for CA enrollment");
+      Boot_Picker.Prompt_Secure_Boot_Enroll
+        (GOP            => GOP,
+         CA_Fingerprint => (if Trim_Len > 0 then Fpr_Buf (1 .. Trim_Len) else ""),
+         Accepted       => Accepted);
+
+      if not Accepted then
+         UEFI.Put_Line ("cubit-boot: user declined Secure Boot CA enrollment; continuing boot");
+         return;
+      end if;
+
+      Boot_Picker.Show_Status (GOP, "Enrolling CuBit Secure Boot keys (db, KEK, PK) into firmware...");
+      UEFI.Put_Line ("cubit-boot: user approved CA enrollment; writing db -> KEK -> PK");
+
+      UEFI.Read_ESP_File_Allocated
+        ("\EFI\CUBIT\KEYS\DB.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, DB_Addr, DB_Size, OK);
+      if not OK then
+         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\DB.AUT; aborting enrollment");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/DB.AUT.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+      UEFI.Read_ESP_File_Allocated
+        ("\EFI\CUBIT\KEYS\KEK.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, KEK_Addr, KEK_Size, OK);
+      if not OK then
+         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\KEK.AUT; aborting enrollment");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/KEK.AUT.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+      UEFI.Read_ESP_File_Allocated
+        ("\EFI\CUBIT\KEYS\PK.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, PK_Addr, PK_Size, OK);
+      if not OK then
+         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\PK.AUT; aborting enrollment");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/PK.AUT.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+
+      UEFI.Enroll_Secure_Boot_Variable ("db", Is_Image_DB => True, Data_Addr => DB_Addr, Data_Len => DB_Size, OK => OK);
+      if not OK then
+         UEFI.Put_Line ("cubit-boot: ERROR enrolling db; refusing to write PK");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "UEFI firmware rejected db key database update.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+      UEFI.Put_Line ("cubit-boot: enrolled Secure Boot db");
+
+      UEFI.Enroll_Secure_Boot_Variable ("KEK", Is_Image_DB => False, Data_Addr => KEK_Addr, Data_Len => KEK_Size, OK => OK);
+      if not OK then
+         UEFI.Put_Line ("cubit-boot: ERROR enrolling KEK; refusing to write PK");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "UEFI firmware rejected KEK update.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+      UEFI.Put_Line ("cubit-boot: enrolled Secure Boot KEK");
+
+      UEFI.Enroll_Secure_Boot_Variable ("PK", Is_Image_DB => False, Data_Addr => PK_Addr, Data_Len => PK_Size, OK => OK);
+      if not OK then
+         UEFI.Put_Line ("cubit-boot: ERROR enrolling PK");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "UEFI firmware rejected Platform Key (PK) update.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+      UEFI.Put_Line ("cubit-boot: enrolled Secure Boot PK (transitioned to User Mode)");
+      UEFI.Query_Secure_Boot (SB);
+      UEFI.Put_Line ("CUBIT-BOOT: SECUREBOOT ENROLLED; REBOOTING");
+      Boot_Picker.Show_Success
+        (GOP,
+         "CuBit Secure Boot CA Installed",
+         "db, KEK, and PK enrolled successfully. Rebooting into Secure Boot...");
+      UEFI.Stall_Ms (1200);
+      UEFI.Warm_Reboot;
+   end Try_Enroll_Secure_Boot_Keys;
+
+   function Entry_Point
+     (Image_Handle : UEFI.EFI_Handle;
+      System_Table : System.Address) return UEFI.EFI_Status
+   is
+      GOP         : UEFI.GOP_Info;
+      BGRT        : UEFI.BGRT_Info;
+      Mem         : UEFI.Memory_Summary;
+      SB          : UEFI.Secure_Boot_Info;
+      Raw_Len     : Natural := 0;
+      Read_OK     : Boolean := False;
+      Config      : Boot_Config.Manifest;
+      Status      : Boot_Config.Parse_Status;
+      State_Len   : Natural := 0;
+      State_OK    : Boolean := False;
+      State_In    : Boot_State.State_Record;
+      State_Out   : Boot_State.State_Record;
+      Selected_Gen : Unsigned_32 := 0;
+      Decision    : Boot_State.Boot_Decision := Boot_State.Normal_Current;
+      Needs_Write : Boolean := False;
+      Sel_Idx     : Natural := 0;
+      Zero_Hex    : constant Boot_Config.SHA256_Hex := [others => '0'];
+      use type Boot_Config.Parse_Status;
+      use type Boot_Config.Boot_Mode;
+      use type Boot_State.Boot_Decision;
+   begin
+      UEFI.Initialize (Image_Handle, System_Table);
+      UEFI.Disable_Watchdog;
+
+      UEFI.Select_GOP_Mode (GOP);
+      if GOP.Present and then GOP.Framebuffer_Base /= 0 then
+         --  Mute EFI ConOut immediately so firmware text never overwrites the
+         --  OEM BGRT logo or our GOP UI; all technical logs continue on COM1.
+         UEFI.Set_Console_Muted (True);
+      end if;
+
+      UEFI.Find_ACPI_RSDP (G_RSDP);
+      UEFI.Query_BGRT (G_RSDP, BGRT);
+
+      UEFI.Put_Line ("============================================================");
+      UEFI.Put_Line ("  cubit-boot v0.4 - Pure Ada/SPARK UEFI Bootloader");
+      UEFI.Put_Line ("============================================================");
+
+      if BGRT.Present then
+         UEFI.Put ("cubit-boot: ACPI BGRT present (displayed=");
+         UEFI.Put (if BGRT.Displayed then "true" else "false");
+         UEFI.Put (" pos=");
+         UEFI.Put_U64 (Unsigned_64 (BGRT.Offset_X));
+         UEFI.Put (",");
+         UEFI.Put_U64 (Unsigned_64 (BGRT.Offset_Y));
+         UEFI.Put_Line (")");
+      end if;
+
+      Try_One_Shot_Firmware_Setup (GOP);
+      UEFI.Query_Secure_Boot (SB);
+      Try_Enroll_Secure_Boot_Keys (SB, GOP);
+      UEFI.Put ("cubit-boot: SecureBoot=");
+      if SB.Secure_Boot_Known then
+         UEFI.Put (if SB.Secure_Boot_On then "on" else "off");
+      else
+         UEFI.Put ("unknown");
+      end if;
+      UEFI.Put (" SetupMode=");
+      if SB.Setup_Mode_Known then
+         UEFI.Put_Line (if SB.Setup_Mode_On then "on" else "off");
+      else
+         UEFI.Put_Line ("unknown");
+      end if;
+
+      if GOP.Present then
+         UEFI.Put ("cubit-boot: GOP mode ");
+         UEFI.Put_U64 (Unsigned_64 (GOP.Mode_Index));
+         UEFI.Put ("/");
+         UEFI.Put_U64 (Unsigned_64 (GOP.Max_Mode));
+         UEFI.Put (" ");
+         UEFI.Put_U64 (Unsigned_64 (GOP.Width));
+         UEFI.Put ("x");
+         UEFI.Put_U64 (Unsigned_64 (GOP.Height));
+         UEFI.Put (" pitch=");
+         UEFI.Put_U64 (Unsigned_64 (GOP.Pixels_Per_Scan));
+         UEFI.Put (" fmt=");
+         UEFI.Put_U64 (Unsigned_64 (GOP.Pixel_Format));
+         UEFI.Put (" fb=");
+         UEFI.Put_Hex64 (GOP.Framebuffer_Base);
+         UEFI.Put_Line ("");
+      else
+         UEFI.Put_Line ("cubit-boot: GOP absent (headless serial mode)");
+      end if;
+
+      UEFI.Query_Memory_Map (Mem);
+      if Mem.OK then
+         UEFI.Put ("cubit-boot: memory map ");
+         UEFI.Put_U64 (Mem.Descriptor_Count);
+         UEFI.Put (" descriptors (stride=");
+         UEFI.Put_U64 (Mem.Descriptor_Size);
+         UEFI.Put ("), usable=");
+         UEFI.Put_U64 (Mem.Usable_MiB);
+         UEFI.Put_Line (" MiB");
+      else
+         UEFI.Put_Line ("cubit-boot: ERROR querying UEFI memory map");
+         return 16#8000_0000_0000_0001#;
+      end if;
+
+      UEFI.Read_ESP_File ("\EFI\CUBIT\BOOT.CCL", G_Config_Raw, Raw_Len, Read_OK);
+      if not Read_OK or else Raw_Len = 0 then
+         UEFI.Put_Line ("cubit-boot: \EFI\CUBIT\BOOT.CCL absent; using default \BOOT\KERNEL + \BOOT\INITRD.IMG");
+         Launch_Kernel ("\BOOT\KERNEL", "\BOOT\INITRD.IMG", False,
+                        False, Zero_Hex, False, Zero_Hex,
+                        False, Zero_Hex, False, Zero_Hex, GOP);
+         return 16#8000_0000_0000_000E#;
+      end if;
+
+      UEFI.Put ("cubit-boot: read \EFI\CUBIT\BOOT.CCL (");
+      UEFI.Put_U64 (Unsigned_64 (Raw_Len));
+      UEFI.Put_Line (" bytes)");
+      Measure_Artifact (Unsigned_64 (To_Integer (G_Config_Raw'Address)), Unsigned_64 (Raw_Len), "boot.ccl");
+
+      --  Stage-1 Ed25519 manifest signature check (SPARKTLSCrypto.Ed25519)
+      if UEFI.ESP_File_Exists ("\EFI\CUBIT\BOOT.PUB")
+        or else UEFI.ESP_File_Exists ("\EFI\CUBIT\BOOT.SIG")
+      then
+         declare
+            Pub_Raw  : String (1 .. 256) := [others => ' '];
+            Sig_Raw  : String (1 .. 256) := [others => ' '];
+            Pub_Len  : Natural := 0;
+            Sig_Len  : Natural := 0;
+            Pub_OK   : Boolean := False;
+            Sig_OK   : Boolean := False;
+            Pub_Key  : Boot_Signature.Public_Key;
+            Sig_Val  : Boot_Signature.Signature;
+         begin
+            UEFI.Read_ESP_File ("\EFI\CUBIT\BOOT.PUB", Pub_Raw, Pub_Len, Pub_OK);
+            UEFI.Read_ESP_File ("\EFI\CUBIT\BOOT.SIG", Sig_Raw, Sig_Len, Sig_OK);
+            if not Pub_OK or else not Sig_OK then
+               UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: missing BOOT.PUB or BOOT.SIG");
+               UEFI.Shutdown;
+               return 16#8000_0000_0000_001A#;
+            end if;
+            Boot_Signature.Decode_Hex_Key (Pub_Raw (1 .. Pub_Len), Pub_Key, Pub_OK);
+            Boot_Signature.Decode_Hex_Signature (Sig_Raw (1 .. Sig_Len), Sig_Val, Sig_OK);
+            if not Pub_OK or else not Sig_OK then
+               UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: malformed Ed25519 key or signature");
+               UEFI.Shutdown;
+               return 16#8000_0000_0000_001A#;
+            end if;
+            if not Boot_Signature.Verify_Manifest (G_Config_Raw (1 .. Raw_Len), Sig_Val, Pub_Key) then
+               UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: BOOT.CCL Ed25519 signature invalid");
+               Boot_Picker.Show_Error
+                 (GOP, "Security Refusal", "EFI/CUBIT/BOOT.CCL Ed25519 signature is invalid.");
+               UEFI.Shutdown;
+               return 16#8000_0000_0000_001A#;
+            end if;
+            UEFI.Put_Line ("cubit-boot: BOOT.CCL Ed25519 signature verified OK (SPARKTLSCrypto.Ed25519)");
+         end;
+      end if;
+
+      Boot_Config.Parse (G_Config_Raw (1 .. Raw_Len), Config, Status);
+      if Status /= Boot_Config.Valid then
+         UEFI.Put ("cubit-boot: ERROR parsing boot.ccl: ");
+         UEFI.Put_Line (Boot_Config.Status_Image (Status));
+         return 16#8000_0000_0000_0002#;
+      end if;
+
+      --  Consult atomic generation/rollback state (/EFI/CUBIT/STATE.CCL) if present
+      Selected_Gen := Config.Default_Generation;
+      UEFI.Read_ESP_File ("\EFI\CUBIT\STATE.CCL", G_State_Raw, State_Len, State_OK);
+      if State_OK and then State_Len > 0 then
+         Boot_State.Parse (G_State_Raw (1 .. State_Len), State_In, State_OK);
+         if State_OK then
+            Boot_State.Advance_On_Boot (State_In, State_Out, Selected_Gen, Decision, Needs_Write);
+            UEFI.Put ("cubit-boot: rollback state decision=");
+            UEFI.Put (Boot_State.Decision_Image (Decision));
+            UEFI.Put (" selected=gen-");
+            UEFI.Put_U64 (Unsigned_64 (Selected_Gen));
+            if Decision = Boot_State.Trying_Pending then
+               UEFI.Put (" tries-left=");
+               UEFI.Put_U64 (Unsigned_64 (State_Out.Tries));
+            elsif Decision = Boot_State.Rolled_Back then
+               UEFI.Put (" rolled-back-from=gen-");
+               UEFI.Put_U64 (Unsigned_64 (State_Out.Rolled_Back_From));
+            end if;
+            UEFI.Put_Line ("");
+
+            if Needs_Write then
+               declare
+                  Out_Len  : Natural := 0;
+                  Write_OK : Boolean := False;
+               begin
+                  Boot_State.Format (State_Out, G_State_Out, Out_Len);
+                  UEFI.Write_ESP_File ("\EFI\CUBIT\STATE.CCL", G_State_Out (1 .. Out_Len), Write_OK);
+                  if Write_OK then
+                     UEFI.Put_Line ("cubit-boot: persisted updated \EFI\CUBIT\STATE.CCL");
+                  else
+                     UEFI.Put_Line ("cubit-boot: WARNING failed to persist \EFI\CUBIT\STATE.CCL");
+                  end if;
+               end;
+            end if;
+         else
+            UEFI.Put_Line ("cubit-boot: WARNING invalid \EFI\CUBIT\STATE.CCL; using manifest default");
+            Selected_Gen := Config.Default_Generation;
+         end if;
+      end if;
+
+      Sel_Idx := Boot_Config.Find_Generation (Config, Selected_Gen);
+      if Sel_Idx = 0 then
+         UEFI.Put_Line ("cubit-boot: WARNING state generation absent in boot.ccl; falling back to default");
+         Selected_Gen := Config.Default_Generation;
+         Sel_Idx := Boot_Config.Find_Generation (Config, Selected_Gen);
+      end if;
+
+      UEFI.Put ("cubit-boot: manifest mode=");
+      UEFI.Put (Boot_Config.Mode_Image (Config.Mode));
+      UEFI.Put (" default=gen-");
+      UEFI.Put_U64 (Unsigned_64 (Config.Default_Generation));
+      UEFI.Put (" timeout=");
+      UEFI.Put_U64 (Unsigned_64 (Config.Timeout_Seconds));
+      UEFI.Put ("s generations=");
+      UEFI.Put_U64 (Unsigned_64 (Config.Count));
+      UEFI.Put_Line ("");
+
+      if Sel_Idx in 1 .. Config.Count then
+         declare
+            Chosen_Idx  : Boot_Config.Generation_Index := Sel_Idx;
+            Chosen_Mode : Boot_Config.Boot_Mode := Config.Mode;
+         begin
+            if UEFI.ESP_File_Exists ("\EFI\CUBIT\PROVISION.CCL") then
+               UEFI.Put_Line ("cubit-boot: provisioning seed detected (\EFI\CUBIT\PROVISION.CCL)");
+               if Chosen_Mode = Boot_Config.Normal then
+                  Chosen_Mode := Boot_Config.Converge;
+               end if;
+            end if;
+
+            if Config.Timeout_Seconds > 0 then
+               Boot_Picker.Run
+                 (Config       => Config,
+                  Default_Idx  => Sel_Idx,
+                  SB           => SB,
+                  GOP          => GOP,
+                  Rolled_Back  => Decision = Boot_State.Rolled_Back,
+                  Selected_Idx => Chosen_Idx,
+                  Chosen_Mode  => Chosen_Mode);
+               UEFI.Put ("cubit-boot: picker chose gen-");
+               UEFI.Put_U64 (Unsigned_64 (Config.Generations (Chosen_Idx).Number));
+               UEFI.Put (" mode=");
+               UEFI.Put_Line (Boot_Config.Mode_Image (Chosen_Mode));
+            elsif GOP.Present and then GOP.Framebuffer_Base /= 0 then
+               declare
+                  Interrupted : Boolean := False;
+               begin
+                  Boot_Picker.Begin_Splash
+                    (GOP     => GOP,
+                     BGRT    => BGRT,
+                     Caption => (if Chosen_Mode = Boot_Config.Normal
+                                 then "Press Esc for Snapshot Menu"
+                                 else "Verifying & loading CuBitOS..."));
+                  if Chosen_Mode = Boot_Config.Normal then
+                     Boot_Picker.Poll_Splash_Interrupt (1500, Interrupted);
+                     if Interrupted then
+                        Config.Timeout_Seconds := 10;
+                        Boot_Picker.Run
+                          (Config       => Config,
+                           Default_Idx  => Sel_Idx,
+                           SB           => SB,
+                           GOP          => GOP,
+                           Rolled_Back  => Decision = Boot_State.Rolled_Back,
+                           Selected_Idx => Chosen_Idx,
+                           Chosen_Mode  => Chosen_Mode);
+                        UEFI.Put ("cubit-boot: picker chose gen-");
+                        UEFI.Put_U64 (Unsigned_64 (Config.Generations (Chosen_Idx).Number));
+                        UEFI.Put (" mode=");
+                        UEFI.Put_Line (Boot_Config.Mode_Image (Chosen_Mode));
+                     end if;
+                  end if;
+               end;
+            end if;
+
+            declare
+               G : Boot_Config.Generation_Entry renames Config.Generations (Chosen_Idx);
+            begin
+               UEFI.Put ("cubit-boot: selected kernel=");
+               UEFI.Put (G.Kernel.Data (1 .. G.Kernel.Length));
+               UEFI.Put (" initrd=");
+               UEFI.Put (G.Initrd.Data (1 .. G.Initrd.Length));
+               if G.Label.Length > 0 then
+                  UEFI.Put (" label=""");
+                  UEFI.Put (G.Label.Data (1 .. G.Label.Length));
+                  UEFI.Put ("""");
+               end if;
+               UEFI.Put_Line ("");
+
+               if Chosen_Mode = Boot_Config.Self_Test then
+                  if G.Has_Kernel_SHA256 or else Config.Require_Digests then
+                     Launch_Kernel
+                       (G.Kernel.Data (1 .. G.Kernel.Length),
+                        G.Initrd.Data (1 .. G.Initrd.Length),
+                        Config.Require_Digests,
+                        G.Has_Kernel_SHA256, G.Kernel_SHA256,
+                        G.Has_Kernel_Raw_SHA256, G.Kernel_Raw_SHA256,
+                        G.Has_Initrd_SHA256, G.Initrd_SHA256,
+                        G.Has_Initrd_Raw_SHA256, G.Initrd_Raw_SHA256,
+                        GOP, Self_Test_Verify => True);
+                     return UEFI.EFI_Success;
+                  end if;
+                  UEFI.Put_Line ("CUBIT-BOOT: PASS");
+                  UEFI.Put_Line ("cubit-boot: self-test complete; shutting down via UEFI ResetSystem");
+                  UEFI.Shutdown;
+                  return UEFI.EFI_Success;
+               end if;
+
+               Launch_Kernel
+                 (G.Kernel.Data (1 .. G.Kernel.Length),
+                  G.Initrd.Data (1 .. G.Initrd.Length),
+                  Config.Require_Digests,
+                  G.Has_Kernel_SHA256, G.Kernel_SHA256,
+                  G.Has_Kernel_Raw_SHA256, G.Kernel_Raw_SHA256,
+                  G.Has_Initrd_SHA256, G.Initrd_SHA256,
+                  G.Has_Initrd_Raw_SHA256, G.Initrd_Raw_SHA256,
+                  GOP);
+            end;
+         end;
+      end if;
+
+      return 16#8000_0000_0000_0001#;
+   end Entry_Point;
+
+end Boot_Main;

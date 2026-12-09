@@ -1,0 +1,71 @@
+project Test_Core is
+   Crates := external ("CUBIT_SPARK_CRATES");
+
+   for Source_Dirs use
+     (".",
+      "../../tools/elf2pe",
+      "../../boot/src",
+      "../../userspace/ccl/src",
+      "../../userspace/lib/compress",
+      "../../userspace/lib/storehouse",
+      Crates & "sparknacl/src",
+      Crates & "sparktlscrypto/src",
+      Crates & "sparktlscrypto/src/tiers/disabled");
+   for Source_Files use
+     ("test_core.adb",
+      "ccl.ads", "ccl-scanner.ads", "ccl-scanner.adb",
+      "elf2pe.ads", "elf2pe-converter.ads", "elf2pe-converter.adb",
+      "boot_config.ads", "boot_config.adb",
+      "boot_decompress.ads", "boot_decompress.adb",
+      "boot_picker_logic.ads", "boot_picker_logic.adb",
+      "boot_signature.ads", "boot_signature.adb",
+      "boot_state.ads", "boot_state.adb",
+      "elf_loader.ads", "elf_loader.adb",
+      "multiboot2_builder.ads", "multiboot2_builder.adb",
+      "inflate_streams.ads", "inflate_streams.adb",
+      "storehouse.ads",
+      "storehouse-hex.ads", "storehouse-hex.adb",
+      "storehouse-hashing.ads", "storehouse-hashing.adb",
+      "sparknacl.ads", "sparknacl.adb",
+      "sparknacl-car.ads", "sparknacl-car.adb",
+      "sparknacl-sanitize.adb",
+      "sparknacl-sanitize_boolean.adb",
+      "sparknacl-sanitize_gf16.adb",
+      "sparknacl-sanitize_gf32.adb",
+      "sparknacl-sanitize_gf64_pa.adb",
+      "sparknacl-sanitize_i64_seq.adb",
+      "sparknacl-sanitize_u16.adb",
+      "sparknacl-sanitize_u32.adb",
+      "sparknacl-sanitize_u32_seq.adb",
+      "sparknacl-sanitize_u64.adb",
+      "sparknacl-hashing.ads",
+      "sparknacl-hashing-sha2_common.ads", "sparknacl-hashing-sha2_common.adb",
+      "sparknacl-hashing-sha512.ads", "sparknacl-hashing-sha512.adb",
+      "sparktlscrypto.ads",
+      "sparktlscrypto-tier_config.ads",
+      "sparktlscrypto-cpu.ads", "sparktlscrypto-cpu.adb",
+      "sparktlscrypto-fiat_25519.ads", "sparktlscrypto-fiat_25519.adb",
+      "sparktlscrypto-ed25519_base_scan.ads", "sparktlscrypto-ed25519_base_scan.adb",
+      "sparktlscrypto-ed25519_base_table.ads", "sparktlscrypto-ed25519_base_table.adb",
+      "sparktlscrypto-ed25519.ads", "sparktlscrypto-ed25519.adb",
+      "sparktlscrypto-hashing.ads",
+      "sparktlscrypto-hashing-sha256.ads", "sparktlscrypto-hashing-sha256.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("test_core.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-O2", "-fno-tree-vrp", "-gnatwa");
+      for Switches ("sparknacl.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparknacl-car.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparknacl-hashing-sha2_common.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparknacl-hashing-sha512.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto.ads") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto-cpu.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto-fiat_25519.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto-ed25519_base_scan.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto-ed25519_base_table.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto-ed25519.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto-hashing-sha256.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+   end Compiler;
+end Test_Core;

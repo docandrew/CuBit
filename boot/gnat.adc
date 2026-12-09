@@ -1,0 +1,14 @@
+--  CuBit UEFI bootloader configuration pragmas (zero-footprint pure Ada/SPARK)
+pragma Restrictions (No_Dispatch);
+pragma Restrictions (No_Enumeration_Maps);
+pragma Restrictions (No_Exception_Handlers);
+pragma Restrictions (No_Exception_Registration);
+pragma Restrictions (No_Exception_Propagation);
+pragma Restrictions (No_Finalization);
+pragma Restrictions (No_Floating_Point);
+pragma Restrictions (No_Implicit_Dynamic_Code);
+pragma Restrictions (No_Implicit_Heap_Allocations);
+pragma Restrictions (No_IO);
+pragma Restrictions (No_Protected_Types);
+pragma Restrictions (No_Tasking);
+pragma Default_Storage_Pool (null);

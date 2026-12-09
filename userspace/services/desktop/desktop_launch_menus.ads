@@ -26,8 +26,8 @@ package Desktop_Launch_Menus is
    --  The categories, then the two power rows.
    POWER_ROWS : constant := 2;
    subtype Row_Count is Natural range 0 .. MAXIMUM_ROWS + POWER_ROWS;
-   --  Restart needs a platform reset path (none yet): shown, greyed.
-   Restart_Enabled : constant Boolean := False;
+   --  Restart uses power.svc's PR.Restart -> Platform_Power_ABI.Reset path.
+   Restart_Enabled : constant Boolean := True;
    subtype Item_Count is Natural range 0 .. Desktop_Launch.Maximum_Entries;
 
    type Menu_State is record

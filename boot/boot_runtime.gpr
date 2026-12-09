@@ -1,0 +1,19 @@
+library project Boot_Runtime is
+   for Source_Dirs use ("../kernel/runtime/gnat");
+   for Object_Dir use "build/rt";
+   for Runtime ("Ada") use "runtime";
+
+   package Builder is
+      for Default_Switches ("Ada") use
+        ("-gnatpgn", "-gnatyM120", "-gnatwa", "-gnatw.X", "-nostdlib", "-s", "-x");
+   end Builder;
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2", "-fPIC", "-mno-red-zone", "-mno-mmx", "-mno-sse", "-mno-sse2", "-I-");
+   end Compiler;
+
+   for Library_Kind use "static";
+   for Library_Name use "gnat-boot";
+   for Library_Dir use "runtime/adalib";
+end Boot_Runtime;

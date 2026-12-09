@@ -14,14 +14,15 @@
   (start "timesync.svc" (network approve-declared))
   (start "config-storage.svc" (role config-storage))
   (start "display.svc")
-  # PWR-003: power.svc, the power manager, before Desktop and the CCL
-  # console: their requester badges (power-desktop: Shut Down...;
-  # power-console: (power-off), (halt)) resolve at launch from this trusted
-  # plan. This plan has no acpi.svc, so a power-off ends Halted (storage
-  # committed and detached, the machine idles; switch it off) and there is
-  # no button watch. undeclared_grace_ms is the stop grace of every entry
-  # without (stop-grace-ms ...) and of the apps Desktop launched: at least
-  # CuBit.UI.Recovery's 1500 ms.
+  # ACPI (ACPI-ONE-001): offers PNP0C50 (IdeaPad precision touchpad), batteries,
+  # power button, and S5 shutdown.
+  (start "acpi.svc" (arguments (ACPI_Firmware_Profile kind => ACPI_Profile.Known_Windows))
+    (firmware-snapshot approve-declared) (acpi-hardware approve-declared) (platform-power approve-declared)
+    (acpi-firmware-data approve-declared) (acpi-pci-config approve-declared)
+    (replace graceful)
+    (stop-stage power-tail))
+  # PWR-003/PWR-004: power.svc, the power manager, after acpi.svc and before
+  # Desktop so requester badges and battery telemetry resolve at launch.
   (start "power.svc"
     (platform-power approve-declared)
     (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
@@ -56,7 +57,7 @@
       display => Pairing_Display.Window work => "@mem:0/work"
       files => false builds => false mail => false)))
   (start "installer.svc")
-  (start "ccl-console.app")
+  (start "install.app")
   # The touchpad (SUP-001): devmgr starts the HID-over-I2C driver for each
   # PNP0C50 device acpi.svc offers, through procmgr's Start_Child. The
   # launch is one typed value, a Device_Class_Launch: policy is hid-i2c's

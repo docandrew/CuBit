@@ -1,0 +1,10 @@
+# Headless zero-touch CuBit Converger profile (BOOT-001.4):
+# No desktop, no console, no sendkeys — converger.app discovers live disks,
+# verifies Ed25519-signed PROVISION.CCL, resolves Disk_Policy, and installs
+# Generation 1 + cubit-boot via installer.svc.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "installer.svc")
+  (start "converger.app")
+)

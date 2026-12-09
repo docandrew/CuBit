@@ -147,6 +147,16 @@ package UFSHCI with SPARK_Mode, Pure is
    Task_List_Ready        : constant Register_Value := 2 ** 2;
    UIC_Command_Ready      : constant Register_Value := 2 ** 3;
 
+   --  HCS bits 10:8: UPMCRS (UIC Power Mode Change Request Status, UFSHCI 5.3.3).
+   --  PWR_LOCAL (1) indicates a locally initiated PA_PWRMode change succeeded.
+   UPMCRS_Shift           : constant := 8;
+   UPMCRS_Mask            : constant Register_Value := 16#7#;
+   UPMCRS_Power_OK        : constant Register_Value := 0;
+   UPMCRS_Power_Local     : constant Register_Value := 1;
+
+   function Power_Mode_Status (HCS_Value : Register_Value) return Register_Value is
+     ((HCS_Value / 2 ** UPMCRS_Shift) and UPMCRS_Mask);
+
    --  HCE: controller enable.
    Enable_Controller : constant Register_Value := 2 ** 0;
    --  UTRLRSR / UTMRLRSR: list run-stop.
@@ -179,15 +189,44 @@ package UFSHCI with SPARK_Mode, Pure is
      (Register_Value (UIC_Operation'Enum_Rep (Operation)));
 
    --  UniPro attributes this driver reads or sets (MIPI UniPro, PHY
-   --  adapter layer).
+   --  adapter and Data Link layers).
    type UIC_Attribute is
-     (PA_Local_TX_LCC_Enable, PA_Connected_TX_Data_Lanes,
-      PA_Connected_RX_Data_Lanes, PA_Max_RX_HS_Gear);
+     (PA_Local_TX_LCC_Enable, PA_Active_TX_Data_Lanes,
+      PA_Connected_TX_Data_Lanes, PA_TX_Gear, PA_TX_Termination,
+      PA_HS_Series, PA_PWR_Mode, PA_Active_RX_Data_Lanes,
+      PA_Connected_RX_Data_Lanes, PA_RX_Gear, PA_RX_Termination,
+      PA_Max_RX_HS_Gear, PA_PWR_Mode_User_Data_0, PA_PWR_Mode_User_Data_1,
+      PA_PWR_Mode_User_Data_2, DME_FC0_Protection_Timeout,
+      DME_TC0_Replay_Timeout, DME_AFC0_Req_Timeout);
    for UIC_Attribute use
      (PA_Local_TX_LCC_Enable     => 16#155E#,
+      PA_Active_TX_Data_Lanes    => 16#1560#,
       PA_Connected_TX_Data_Lanes => 16#1561#,
+      PA_TX_Gear                 => 16#1568#,
+      PA_TX_Termination          => 16#1569#,
+      PA_HS_Series               => 16#156A#,
+      PA_PWR_Mode                => 16#1571#,
+      PA_Active_RX_Data_Lanes    => 16#1580#,
       PA_Connected_RX_Data_Lanes => 16#1581#,
-      PA_Max_RX_HS_Gear          => 16#1587#);
+      PA_RX_Gear                 => 16#1583#,
+      PA_RX_Termination          => 16#1584#,
+      PA_Max_RX_HS_Gear          => 16#1587#,
+      PA_PWR_Mode_User_Data_0    => 16#15B0#,
+      PA_PWR_Mode_User_Data_1    => 16#15B1#,
+      PA_PWR_Mode_User_Data_2    => 16#15B2#,
+      DME_FC0_Protection_Timeout => 16#D041#,
+      DME_TC0_Replay_Timeout     => 16#D042#,
+      DME_AFC0_Req_Timeout       => 16#D043#);
+
+   --  High-Speed power mode constants (MIPI UniPro 1.6 / JEDEC JESD223).
+   Fast_Mode_Both           : constant Register_Value := 16#11#; --  FAST TX | FAST RX
+   HS_Series_A              : constant Register_Value := 1;
+   HS_Series_B              : constant Register_Value := 2;
+   --  HS-G1..G3 require no HS-G4 TX adaptation; HS-G3 x 2 lanes is ~1.16 GB/s.
+   Max_Safe_HS_Gear         : constant Register_Value := 3;
+   DL_FC0_Protection_Default : constant Register_Value := 8191;
+   DL_TC0_Replay_Default     : constant Register_Value := 65535;
+   DL_AFC0_Req_Default       : constant Register_Value := 32767;
 
    --  UICCMDARG1: attribute in bits 31:16, generator selector in 15:0.
    function Attribute_Argument (Attribute : UIC_Attribute)

@@ -2620,6 +2620,7 @@ $(eval $(call ccl_program,../userspace/apps/wget,wget.app,))
 # Build the unified hardware inventory and diagnostics app
 .PHONY : devices
 .PHONY : power-app
+.PHONY : install-app
 .PHONY : config-inspector
 .PHONY: intel-gpu
 intel-gpu: isodir/boot/intel-gpu.drv
@@ -2633,6 +2634,9 @@ $(eval $(call ccl_program,../userspace/apps/devices,devices.app,ui-fonts-native)
 
 power-app: isodir/boot/power.app
 $(eval $(call ccl_program,../userspace/apps/power,power.app,ui-fonts-native))
+
+install-app: isodir/boot/install.app
+$(eval $(call ccl_program,../userspace/apps/install,install.app,ui-fonts-native))
 
 .PHONY: render-launch-policy
 render-launch-policy: user_runtime ccl-manifest
@@ -2761,25 +2765,25 @@ $(eval $(call ccl_program,../userspace/apps/disk-write-check,disk-write-check.ap
 install-boot-check: isodir/boot/install-boot-check.app
 $(eval $(call ccl_program,../userspace/apps/install-boot-check,install-boot-check.app,))
 
-# SYS-001: the install payload's pieces. The UEFI fallback loader is GRUB,
-# the same loader the live medium uses, standalone with its configuration
-# (tests/hardware/grub-installed.cfg) inside. The installed system's
-# bootstrap archive (its startup plan, init.ccl, is on the installed root).
-INSTALL_EFI_MODULES := part_gpt fat search search_fs_file multiboot2 all_video serial terminal echo normal
+# SYS-001 / BOOT-001.2: the installed system's UEFI fallback loader
+# (\EFI\BOOT\BOOTX64.EFI) is cubit-boot, our self-hosted pure Ada/SPARK UEFI
+# bootloader (replacing grub-mkstandalone).
 .PHONY : install-efi installed-initrd
-install-efi: ../tests/hardware/grub-installed.cfg
-	grub-mkstandalone -O x86_64-efi --directory="$(CUBIT_GRUB_EFI_DIR)" \
-		--modules="$(INSTALL_EFI_MODULES)" -o isodir/boot/install-bootx64.efi \
-		"boot/grub/grub.cfg=../tests/hardware/grub-installed.cfg"
+install-efi:
+	$(MAKE) -C ../boot all
+	@mkdir -p isodir/boot
+	cp ../boot/build/BOOTX64.EFI isodir/boot/install-bootx64.efi
 installed-initrd: $(INITRD_SERVICES) ccl-image ccl-sign ../images/installed-initrd.ccl $(CCL_IMAGE_CATALOG)
 	$(SIGN_PROGRAMS)
 	$(ALR) python3 $(CCL_IMAGE_REALIZER) ../images/installed-initrd.ccl $(IMAGE_SIGNING) \
 		--debug-dir debug --output isodir/boot/installed-initrd.img
 
 # SYS-001: installer.svc, system.disks and system.install (holds disk-install).
-.PHONY : installer
+.PHONY : installer converger
 installer: isodir/boot/installer.svc
 $(eval $(call ccl_program,../userspace/services/installer,installer.svc,))
+converger: isodir/boot/converger.app
+$(eval $(call ccl_program,../userspace/apps/converger,converger.app,))
 
 .PHONY : storage-check
 storage-check: isodir/boot/storage-check.app

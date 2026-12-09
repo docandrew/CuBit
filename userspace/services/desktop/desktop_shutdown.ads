@@ -3,12 +3,12 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  Shut Down... from the Apps menu (PWR-003): one confirmation (Cancel /
---  Shut Down, Enter = Shut Down, Escape = Cancel), then the typed request
---  to power.svc as Desktop, through Desktop's own requester badge
+--  Shut Down... and Restart... from the Apps menu (PWR-003): one confirmation
+--  (Cancel / Shut Down or Restart, Enter = confirm, Escape = Cancel), then the
+--  typed request to power.svc as Desktop, through Desktop's own requester badge
 --  (CuBit.Power_Requests, catalog role power-desktop, startup plan only).
---  power.svc answers at once; Desktop then says "Shutting down..." until
---  procmgr stops it with the rest. Cancel sends nothing.
+--  power.svc answers at once; Desktop then says "Shutting down..." or
+--  "Restarting..." until procmgr stops it with the rest. Cancel sends nothing.
 ------------------------------------------------------------------------------
 with CuBit.Power_Requests;
 
@@ -16,25 +16,32 @@ package Desktop_Shutdown is
    type Phase is
      (Closed,         --  no dialog
       Confirming,     --  the confirmation is up
-      Shutting_Down,  --  power.svc accepted: the system is stopping
+      Shutting_Down,  --  power.svc accepted: the system is stopping / restarting
       Refused);       --  power.svc refused, or could not be asked (Note says why)
 
+   type Mode is (Shut_Down, Restart);
+
    function Current return Phase;
+   function Current_Mode return Mode;
    function Note return String;
 
-   --  The menu's Shut Down...: the confirmation.
+   --  The menu's Shut Down... or Restart...: open the confirmation dialog.
    procedure Ask;
+   procedure Ask_Restart;
    --  Escape or Cancel: nothing is sent.
    procedure Cancel;
-   --  Enter or Shut Down: the request (bounded: power.svc answers at once,
-   --  within CuBit.Power_Requests.Answer_Budget_Milliseconds).
+   --  Enter or Confirm: send Power_Off or Restart to power.svc (bounded:
+   --  power.svc answers at once within Answer_Budget_Milliseconds).
    procedure Confirm;
    --  Dismiss a refusal.
    procedure Dismiss;
 
-   Title_Text   : constant String := "Shut down the computer?";
-   Body_Text    : constant String := "Apps are asked to close; unsaved work is kept as a recovery copy.";
-   Cancel_Text  : constant String := "Cancel";
-   Confirm_Text : constant String := "Shut Down";
-   Progress_Text : constant String := "Shutting down...";
+   function Title_Text return String;
+   function Progress_Title_Text return String;
+   function Refused_Title_Text return String;
+   function Confirm_Text return String;
+   function Progress_Text return String;
+
+   Body_Text   : constant String := "Apps are asked to close; unsaved work is kept as a recovery copy.";
+   Cancel_Text : constant String := "Cancel";
 end Desktop_Shutdown;

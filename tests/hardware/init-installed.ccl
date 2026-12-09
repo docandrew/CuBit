@@ -14,6 +14,19 @@
   (start "timesync.svc" (network approve-declared))
   (start "config-storage.svc" (role config-storage))
   (start "display.svc")
+  # ACPI (ACPI-ONE-001): offers PNP0C50 (IdeaPad precision touchpad), batteries,
+  # power button, and S5 shutdown on the installed SSD.
+  (start "acpi.svc" (arguments (ACPI_Firmware_Profile kind => ACPI_Profile.Known_Windows))
+    (firmware-snapshot approve-declared) (acpi-hardware approve-declared) (platform-power approve-declared)
+    (acpi-firmware-data approve-declared) (acpi-pci-config approve-declared)
+    (replace graceful)
+    (stop-stage power-tail))
+  # PWR-003/PWR-004: power manager for clean shutdown, restart, and battery status.
+  (start "power.svc"
+    (platform-power approve-declared)
+    (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
+                                 driver_grace_ms => 1000 button => Button_Policy.Power_Off
+                                 reading_age_ms => 60000)))
   # Dictionary, thesaurus and spelling (docs/lexicon.md).
   (start "lexicon.svc")
   # GPU rendering is a settings grant (desktop.render.gpu, default on);
@@ -38,8 +51,22 @@
   # DEVELOPMENT-ONLY: this entry also approves what ccl-remote's manifest
   # asks for so app replace can swap in any shipped app (its marked block;
   # named in (hello) and its start log line). A release strips that block.
-  (start "ccl-remote.app" (network approve-declared)
+  (start "ccl-remote.app" (network approve-declared) (display-capture approve-declared)
     (arguments (Remote_Parameters listen => Remote_Listen.Off
       display => Pairing_Display.Window work => "@ufs:0/work"
       files => false builds => false mail => false)))
+  # IdeaPad precision touchpad (SUP-001 / INPUT-001.2): same calibrated HID-over-I2C
+  # policy as the live medium so the installed SSD works identically out of the box.
+  (driver-class "PNP0C50"
+    (Device_Class_Launch
+      facts => ["descriptor_register"]
+      policy => (HID_Parameters
+        x => (HID_Axis numerator => 2 denominator => 5 direction => HID_Direction.As_Reported)
+        y => (HID_Axis numerator => 2 denominator => 5 direction => HID_Direction.Reversed)
+        confidence => HID_Confidence.Require_Confident
+        buttons => (HID_Buttons button_1 => HID_Button.Primary_Button
+          button_2 => HID_Button.Secondary_Button button_3 => HID_Button.Middle_Button)
+        contact_limit => 5 binding_budget => 65536
+        timing => (HID_Timing startup => 10000 control => 1000 read => 250
+          cleanup => 1000 idle_backoff => 1))))
 )

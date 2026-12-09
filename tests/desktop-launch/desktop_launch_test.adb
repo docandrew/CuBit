@@ -166,9 +166,14 @@ begin
       LM.Press (S, Items, LM.Up, Result, Chosen);
       LM.Press (S, Items, LM.Up, Result, Chosen);
       LM.Press (S, Items, LM.Up, Result, Chosen);
-      Check (S.Row = LM.Shut_Down_Row (Items), "Up wraps to Shut Down... (the disabled Restart... takes no keys)");
+      Check (S.Row = LM.Shut_Down_Row (Items), "Up wraps to Shut Down...");
       LM.Press (S, Items, LM.Up, Result, Chosen);
-      Check (S.Row = 5, "Up from Shut Down... skips Restart... to the last category");
+      Check (S.Row = LM.Restart_Row (Items), "Up from Shut Down... moves to enabled Restart...");
+      LM.Press (S, Items, LM.Enter, Result, Chosen);
+      Check (Result = LM.Restart, "Enter on Restart... chooses it");
+      LM.Press (S, Items, LM.Up, Result, Chosen);
+      Check (S.Row = 5, "Up from Restart... moves to the last category");
+      LM.Press (S, Items, LM.Down, Result, Chosen);
       LM.Press (S, Items, LM.Down, Result, Chosen);
       LM.Press (S, Items, LM.Enter, Result, Chosen);
       Check (Result = LM.Shut_Down, "Enter on Shut Down... chooses it");
@@ -194,7 +199,7 @@ begin
       LM.Click_Row (S, Items, LM.Shut_Down_Row (Items), Result);
       Check (Result = LM.Shut_Down, "a click on Shut Down... chooses it");
       LM.Click_Row (S, Items, LM.Restart_Row (Items), Result);
-      Check (Result = LM.Nothing and then not LM.Restart_Enabled, "Restart... is disabled: a click does nothing");
+      Check (Result = LM.Restart and then LM.Restart_Enabled, "Restart... is enabled: a click chooses it");
    end;
    if Failures > 0 then
       Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);

@@ -80,4 +80,13 @@ package UFS_Controller is
    --  Pending interrupt sources; Acknowledge clears the given ones.
    function Pending_Interrupts return Register_Value;
    procedure Acknowledge (Sources : Register_Value);
+
+   --  Programs the controller's Interrupt Enable register (IE).
+   procedure Enable_Interrupts (Mask : Register_Value);
+
+   --  Waits for IS.UPMS after a PA_PWRMode DME_Set, clears IS.UPMS, and
+   --  returns HCS.UPMCRS in Status. Done is True when UPMS fired within the
+   --  UIC deadline and Status is PWR_OK or PWR_LOCAL.
+   procedure Wait_Power_Mode_Change
+     (Done : out Boolean; Status : out Register_Value);
 end UFS_Controller;

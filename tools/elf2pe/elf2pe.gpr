@@ -1,0 +1,14 @@
+project Elf2pe is
+   for Source_Dirs use (".");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-O2", "-gnatwa");
+   end Compiler;
+
+   package Builder is
+      for Executable ("main.adb") use "elf2pe";
+   end Builder;
+end Elf2pe;

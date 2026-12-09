@@ -68,6 +68,13 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
    Maximum_Source : constant := 255;
    subtype Source_Length is Natural range 1 .. Maximum_Source;
 
+   --  What the installed ESP's cubit-boot should do on its very first boot:
+   --  boot normally into Snapshot 1, or arm UEFI OsIndications (one-shot
+   --  EFI/CUBIT/FWSETUP.REQ) to enter UEFI Setup so the user can clear Secure
+   --  Boot keys for personal CA enrollment.
+   type Next_Boot_Target is (Normal_Boot, Firmware_Setup);
+   for Next_Boot_Target use (Normal_Boot => 0, Firmware_Setup => 1);
+
    type Install_Request is record
       Disk         : Disk_Ordinal := 0;
       --  Must equal the disk's identity: model, serial, size.
@@ -76,6 +83,7 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
       Confirm_Block_Size : Unsigned_32 := 0;
       Ratio        : Inode_Ratio := 262_144;
       ESP_Size     : ESP_MiB := 260;
+      Next_Boot    : Next_Boot_Target := Normal_Boot;
       --  The payload directory: its esp/ and root/ trees are installed.
       Length       : Source_Length := 1;
       Source       : String (1 .. Maximum_Source) := [others => ' '];

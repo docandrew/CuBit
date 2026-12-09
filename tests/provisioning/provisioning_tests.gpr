@@ -1,0 +1,20 @@
+project Provisioning_Tests is
+   for Source_Dirs use
+     (".",
+      "../../userspace/ccl/src",
+      "../../userspace/lib/disk-install",
+      "../../userspace/lib/provisioning");
+   for Source_Files use
+     ("test_provisioning.adb",
+      "ccl.ads", "ccl-scanner.ads", "ccl-scanner.adb",
+      "disk_policy.ads", "disk_policy.adb",
+      "node_enrollment.ads", "node_enrollment.adb",
+      "provisioning_codec.ads", "provisioning_codec.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("test_provisioning.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-O2", "-gnatwa");
+   end Compiler;
+end Provisioning_Tests;

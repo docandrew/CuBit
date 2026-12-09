@@ -1,0 +1,70 @@
+project Cubit_Enroll is
+   Crates := external ("CUBIT_SPARK_CRATES");
+
+   for Source_Dirs use
+     (".",
+      "../../userspace/ccl/src",
+      "../../userspace/lib/disk-install",
+      "../../userspace/lib/provisioning",
+      "../../userspace/lib/storehouse",
+      Crates & "sparknacl/src",
+      Crates & "sparktlscrypto/src",
+      Crates & "sparktlscrypto/src/tiers/disabled");
+   for Source_Files use
+     ("main.adb",
+      "ccl.ads", "ccl-scanner.ads", "ccl-scanner.adb",
+      "disk_policy.ads", "disk_policy.adb",
+      "node_enrollment.ads", "node_enrollment.adb",
+      "provisioning_codec.ads", "provisioning_codec.adb",
+      "storehouse.ads",
+      "storehouse-hex.ads", "storehouse-hex.adb",
+      "storehouse-hashing.ads", "storehouse-hashing.adb",
+      "sparknacl.ads", "sparknacl.adb",
+      "sparknacl-car.ads", "sparknacl-car.adb",
+      "sparknacl-sanitize.adb",
+      "sparknacl-sanitize_boolean.adb",
+      "sparknacl-sanitize_gf16.adb",
+      "sparknacl-sanitize_gf32.adb",
+      "sparknacl-sanitize_gf64_pa.adb",
+      "sparknacl-sanitize_i64_seq.adb",
+      "sparknacl-sanitize_u16.adb",
+      "sparknacl-sanitize_u32.adb",
+      "sparknacl-sanitize_u32_seq.adb",
+      "sparknacl-sanitize_u64.adb",
+      "sparknacl-hashing.ads",
+      "sparknacl-hashing-sha2_common.ads", "sparknacl-hashing-sha2_common.adb",
+      "sparknacl-hashing-sha512.ads", "sparknacl-hashing-sha512.adb",
+      "sparktlscrypto.ads",
+      "sparktlscrypto-tier_config.ads",
+      "sparktlscrypto-cpu.ads", "sparktlscrypto-cpu.adb",
+      "sparktlscrypto-fiat_25519.ads", "sparktlscrypto-fiat_25519.adb",
+      "sparktlscrypto-ed25519_base_scan.ads", "sparktlscrypto-ed25519_base_scan.adb",
+      "sparktlscrypto-ed25519_base_table.ads", "sparktlscrypto-ed25519_base_table.adb",
+      "sparktlscrypto-ed25519.ads", "sparktlscrypto-ed25519.adb",
+      "sparktlscrypto-hashing.ads",
+      "sparktlscrypto-hashing-sha256.ads", "sparktlscrypto-hashing-sha256.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Builder is
+      for Executable ("main.adb") use "cubit-enroll";
+   end Builder;
+
+   Up_Sw := ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatwa");
+      for Switches ("sparknacl.adb") use Up_Sw;
+      for Switches ("sparknacl-car.adb") use Up_Sw;
+      for Switches ("sparknacl-hashing-sha2_common.adb") use Up_Sw;
+      for Switches ("sparknacl-hashing-sha512.adb") use Up_Sw;
+      for Switches ("sparktlscrypto.ads") use Up_Sw;
+      for Switches ("sparktlscrypto-cpu.adb") use Up_Sw;
+      for Switches ("sparktlscrypto-fiat_25519.adb") use Up_Sw;
+      for Switches ("sparktlscrypto-ed25519_base_scan.adb") use Up_Sw;
+      for Switches ("sparktlscrypto-ed25519_base_table.adb") use Up_Sw;
+      for Switches ("sparktlscrypto-ed25519.adb") use Up_Sw;
+      for Switches ("sparktlscrypto-hashing-sha256.adb") use Up_Sw;
+   end Compiler;
+end Cubit_Enroll;

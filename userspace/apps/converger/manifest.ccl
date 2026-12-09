@@ -1,0 +1,16 @@
+# converger.app (BOOT-001.4): Zero-touch bare-metal / VM provisioning agent.
+# Discovers live block devices through installer.svc, verifies the Ed25519
+# signature on @nvme:0/install/PROVISION.CCL using SPARKTLSCrypto.Ed25519,
+# runs the SPARK-proved Node_Enrollment.Admit_Claim and Disk_Policy.Resolve
+# gates, and installs Generation 1 + cubit-boot via CuBit.Installer_Protocol.
+(Executable_Manifest
+  identity => "com.cubit.converger"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "filesystem" "filesystem")
+    (service "installer" "installer")]
+  optional => ["logstore"]
+  scopes => [
+    (filesystem [File_Right.Read] "@nvme:0/install")
+    (filesystem [File_Right.Read] "@cd:0/")])
