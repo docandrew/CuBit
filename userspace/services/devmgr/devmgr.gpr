@@ -7,7 +7,7 @@ project Devmgr is
 
     for Object_Dir use CuBit_Arch.Build_Subdir;
 
-    for Source_Dirs use (".", "../filesystem", "../xhci", "../intel-gpu", "../../ccl/src", "../../lib/time", "../../mesa/anv", "../../lib/display", "../../lib/logging", "../../../shared/acpi", "../../../shared/firmware",
+    for Source_Dirs use (".", "../filesystem", "../xhci", "../intel-gpu", "../radeon-gpu", "../../ccl/src", "../../lib/time", "../../mesa/anv", "../../lib/display", "../../lib/logging", "../../../shared/acpi", "../../../shared/firmware",
        "platform_quirks", "../../../shared/platform", "../../lib/i2c-admission", "../../lib/gpio-admission",
        --  acpi.svc's host-bridge snapshot codec (PCI-BAR-001), read-only.
        "../../lib/acpi-windows",
@@ -152,6 +152,7 @@ project Devmgr is
        "intel_gpu_buffer_reply.ads", "intel_gpu_buffer_reply.adb",
        "intel_gpu_display_claim.ads", "intel_gpu_display_claim.adb",
        "intel_gpu_boot.ads", "intel_gpu_boot.adb",
+       "radeon_gpu_boot.ads",
        "intel_gpu_pci_power.ads", "intel_gpu_pci_power.adb",
        "intel_gpu_pci_interrupts.ads", "intel_gpu_pci_interrupts.adb",
        "intel_gpu_pci_irq_disable.ads", "intel_gpu_pci_irq_disable.adb",

@@ -4636,8 +4636,10 @@ procedure main is
                         --  For renderers in other processes (a virtual GPU's
                         --  fence too, with no period: they then start at once).
                         if Timing.Source /= CuBit.Present_Timing.None then
-                           Desktop_Display_Timing.Latched (Natural (P.Trace_Output), Timing.Latched_Us, Timing.Period,
-                                                           P.Pacing.Cost_Us + Compositor_Pacing.Margin_Us);
+                           Desktop_Display_Timing.Latched
+                             (Natural (P.Trace_Output), Timing.Latched_Us, Timing.Period,
+                              P.Pacing.Cost_Us +
+                              Compositor_Pacing.Effective_Margin (P.Pacing.Period_Us));
                         end if;
                      end;
                   end if;
@@ -6981,9 +6983,9 @@ procedure main is
    end flushPointerPlane;
 
    --  Declare every output's place in pointer space (logical coordinates;
-   --  only unscaled, unrotated outputs can show a hardware pointer).
+   --  unrotated outputs sharing a uniform scale show a hardware pointer).
    procedure syncPointerPlane is
-      use type DG.Scale_Component, DG.Orientation;
+      use type DG.Orientation;
    begin
       Desktop_Pointer_Plane.Start;
       for I in 1 .. desktopLayout.Count loop
@@ -6992,10 +6994,11 @@ procedure main is
          begin
             Desktop_Pointer_Plane.Place
               (I - 1, Integer (G.X), Integer (G.Y),
-               G.Scale.Numerator = G.Scale.Denominator and then
-               G.Rotation = DG.Unrotated);
+               G.Rotation = DG.Unrotated,
+               Positive (G.Scale.Numerator), Positive (G.Scale.Denominator));
          end;
       end loop;
+      pointerShapeSent := False;
       updatePointerPlane;
    end syncPointerPlane;
 
@@ -21855,7 +21858,7 @@ procedure main is
          declare
             D : constant OD.Description := Item.Value.Item;
          begin
-            if (D.Source = OD.Virtio_GPU or else D.Source = OD.Intel_Display)
+            if (D.Source = OD.Virtio_GPU or else OD.Native_GPU_Display (D.Source))
               and then D.Role /= OD.Detected_Only and then
               D.Native_Number <= Natural (Output_Index'Last) and then
               presentations (Output_Index (D.Native_Number)).Enabled
@@ -21878,12 +21881,12 @@ procedure main is
                      debugPrint ("desktop: output" & Output'Image & " saved mode " &
                        Request_Text (wantedModes (Output).Mode) & LF);
                   elsif (firstOutputPass and then D.Source = OD.Virtio_GPU) or else
-                    (D.Source = OD.Intel_Display and then not displayModeset)
+                    (OD.Native_GPU_Display (D.Source) and then not displayModeset)
                   then
                      --  At startup a virtio-gpu host preference is only
                      --  recorded; it is followed when the host changes it.
-                     --  An Intel output's best mode (advertised) waits for
-                     --  desktop.display.modeset.
+                     --  A native GPU output's best mode (advertised) waits
+                     --  for desktop.display.modeset.
                      actedPreference (Output) := Preferred;
                   elsif Preferred /= actedPreference (Output) and then Preferred /= Current then
                      actedPreference (Output) := Preferred;
@@ -22001,7 +22004,7 @@ procedure main is
                   end if;
                   Info.Detail := Desktop_Settings.Line_Of
                     ("Best mode " & Img (D.Advertised_Width) & " x " & Img (D.Advertised_Height) &
-                     (if D.Source = OD.Intel_Display
+                     (if OD.Native_GPU_Display (D.Source)
                       then (if displayModeset then "; Auto applies it at startup (desktop.display.modeset on)"
                             else "; Auto keeps the firmware mode at startup (desktop.display.modeset off)")
                       else ""));

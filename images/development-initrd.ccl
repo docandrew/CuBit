@@ -25,6 +25,7 @@
   # Every driver is in every image; devmgr starts those whose declared
   # devices are present (docs/device-matching.md).
   (file bootstrap "intel-gpu" "intel-gpu.drv")
+  (file bootstrap "radeon-gpu" "radeon-gpu.drv")
   (file bootstrap "ufs" "ufs.drv")
   # The generic launch's fixture driver: bound only to QEMU's edu device.
   (file bootstrap "generic-check" "generic-check.drv")

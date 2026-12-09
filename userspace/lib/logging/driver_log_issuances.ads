@@ -18,7 +18,8 @@ package Driver_Log_Issuances with Pure, SPARK_Mode is
    Budget : constant CuBit.Log_Protocol.Budget_Id := 15;
 
    type Fixed_Publisher is
-     (Intel_GPU, Netmgr, Wifi, Filesystem, Config, Netstack, Virtio_GPU, Virtio_Net, PS2, Mixer,
+     (Intel_GPU, Radeon_GPU, Netmgr, Wifi, Filesystem, Config, Netstack, Virtio_GPU, Virtio_Net,
+      PS2, Mixer,
       --  The launchers' own warnings and console text (Deferred_Warnings).
       Device_Manager, Process_Manager);
 

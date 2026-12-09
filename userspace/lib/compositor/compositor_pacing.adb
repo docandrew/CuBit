@@ -25,7 +25,7 @@ package body Compositor_Pacing with SPARK_Mode is
 
    function Compose_At (S : State; Now : Time_Us) return Time_Us is
       Latch : Time_Us;
-      Lead : constant Time_Us := S.Cost_Us + Margin_Us;
+      Lead : constant Time_Us := S.Cost_Us + Effective_Margin (S.Period_Us);
    begin
       if not Grid_Known (S, Now) or else S.Cost_Us > Maximum_Cost_Us then
          return Now;

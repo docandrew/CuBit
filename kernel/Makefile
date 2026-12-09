@@ -2750,9 +2750,12 @@ $(eval $(call ccl_program,../userspace/apps/wget,wget.app,))
 .PHONY : power-app
 .PHONY : install-app
 .PHONY : config-inspector
-.PHONY: intel-gpu
+.PHONY: intel-gpu radeon-gpu
 intel-gpu: isodir/boot/intel-gpu.drv
 $(eval $(call ccl_program,../userspace/services/intel-gpu,intel-gpu.drv,intel-buffer-layout-check))
+
+radeon-gpu: isodir/boot/radeon-gpu.drv
+$(eval $(call ccl_program,../userspace/services/radeon-gpu,radeon-gpu.drv,))
 
 config-inspector: isodir/boot/config-inspector.app
 $(eval $(call ccl_program,../userspace/apps/config-inspector,config-inspector.app,ui-fonts-native))
@@ -3480,7 +3483,7 @@ isodir/boot/virtio-gpu.drv: virtio-gpu ;
 # to the staging targets: copying an old service beside a newly rebuilt driver
 # can silently violate their capability/protocol contract.
 INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
-	mixer ps2 xhci virtio-input intel-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 config netmgr wifi procmgr devmgr
+	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 config netmgr wifi procmgr devmgr
 
 # Binaries used by the graphical desktop session. Keep this as a separate
 # staging target so run-desktop can build/copy them into isodir first, then
@@ -3531,7 +3534,7 @@ $(CAPABILITY_SECURITY_DISK): capability-test logstore-test ../tests/headless/ini
 # all services have been staged so a parallel caller cannot capture a partial
 # archive.
 CAPABILITY_SECURITY_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net \
-	virtio-gpu hda mixer ps2 xhci virtio-input intel-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 config netmgr wifi procmgr devmgr
+	virtio-gpu hda mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 config netmgr wifi procmgr devmgr
 
 .PHONY : capability-security-image
 capability-security-image: cubit_kernel cubit-boot $(CAPABILITY_SECURITY_STAGE1) $(CAPABILITY_SECURITY_DISK)
@@ -3568,7 +3571,7 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 # this separate from the normal two-stage image: the laptop must reach a
 # desktop and diagnostic UI before AHCI or any other block driver works.
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
-	mixer ps2 xhci virtio-input intel-gpu ufs rtw89 config netmgr wifi procmgr devmgr \
+	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
 LAPTOP_LIVE_STAGE2 := logstore clock display desktop ccl-workbench ccl-console logs devices power-app zones-app secrets-app files config-inspector boot-logs \
 	storage-check doom sameboy tls timesync secrets hwkey usb-audio vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
@@ -3579,7 +3582,7 @@ CCL_WORKSPACE_SAMPLES := $(sort $(wildcard ../userspace/ccl/samples/*.ccl))
 
 # Pure UEFI live image (cubit-boot + hybrid GPT/ISO9660 via xorriso, zero GRUB).
 .PHONY: usb-live-iso run-usb-live
-usb-live-iso: cubit-boot ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu config-storage teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
+usb-live-iso: cubit-boot ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu radeon-gpu config-storage teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
 	$(SIGN_PROGRAMS)
 	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
 
@@ -3709,7 +3712,7 @@ test-programs: $(TEST_PROGRAMS)
 # pack. world builds them too, so a world pass means every image binary
 # compiled and links; the image targets name the same phony targets, so one
 # make invocation builds each once.
-IMAGE_ONLY_BINARIES := ramdisk intel-gpu gpu-viewer teapots neon-blast gpio i2c-dw hid-i2c acpi-native
+IMAGE_ONLY_BINARIES := ramdisk intel-gpu radeon-gpu gpu-viewer teapots neon-blast gpio i2c-dw hid-i2c acpi-native
 
 # CAP-002: capabilities are named by handles, never numbers. Runs first in
 # world; --self-test shows it rejecting each forbidden form.

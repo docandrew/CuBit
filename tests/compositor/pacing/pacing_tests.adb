@@ -58,5 +58,25 @@ begin
    Check (S.Cost_Us = 9_000, "a large frame raises the cost at once");
    Frame_Cost (S, 10, 5);
    Check (S.Cost_Us < 9_000, "an out-of-order sample only decays");
+   --  High-refresh scaling (RADEON-001.5): 60 Hz stays at Margin_Us, 120 Hz and
+   --  240 Hz scale down proportionally (floored at Minimum_Margin_Us) so 240 Hz
+   --  keeps sub-millisecond composition lead.
+   Check (Effective_Margin (16_667) = Margin_Us, "60 Hz keeps full 2500 us margin");
+   Check (Effective_Margin (8_333) = 8_333 / Margin_Divisor, "120 Hz scales margin");
+   Check (Effective_Margin (4_167) = 4_167 / Margin_Divisor and then Effective_Margin (4_167) < 1_000,
+          "240 Hz scales margin below 1 ms");
+   Check (Effective_Margin (1_000) = Minimum_Margin_Us, "ultra-high refresh respects floor");
+   declare
+      Fast : State;
+      P240 : constant Unsigned_64 := 4_167;
+      C240 : constant Unsigned_64 := 250;
+   begin
+      Latched (Fast, Latch, P240);
+      Frame_Cost (Fast, Latch + 100, Latch + 100 + C240);
+      Check (Compose_At (Fast, Latch + 500) = Latch + P240 - C240 - Effective_Margin (P240),
+             "240 Hz paces against scaled margin");
+      Check (Latch + P240 - Compose_At (Fast, Latch + 500) < 1_000,
+             "240 Hz fast composition lead stays under 1 ms");
+   end;
    Ada.Text_IO.Put_Line ("PACING: PASS checks=" & Natural'Image (Checks));
 end Pacing_Tests;

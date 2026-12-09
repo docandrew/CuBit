@@ -37,10 +37,16 @@ package Desktop_Pointer_Plane is
    procedure Set_Absolute (Absolute : Boolean; Sequence : in out Interfaces.Unsigned_64);
    function Absolute return Boolean;
 
-   --  Desktop space: output Output's top-left in pointer coordinates. Only
-   --  unscaled, unrotated outputs can take a hardware pointer: Exact = False
-   --  keeps every pointer composited.
-   procedure Place (Output : Natural; X, Y : Integer; Exact : Boolean);
+   --  Desktop space: output Output's top-left in pointer coordinates. Unrotated
+   --  outputs sharing a uniform scale Scale_Num / Scale_Den (>= 1) can show a
+   --  hardware pointer (coordinates and cursor sprite are scaled into physical
+   --  scanout pixels); rotated or mixed-scale setups keep it composited.
+   procedure Place
+     (Output    : Natural;
+      X, Y      : Integer;
+      Exact     : Boolean;
+      Scale_Num : Positive := 1;
+      Scale_Den : Positive := 1);
 
    --  Premultiplied ARGB, Width * 4 pitch, read during this call. Submitted
    --  asynchronously like Move (the image carries its hotspot): one shape
