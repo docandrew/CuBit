@@ -454,7 +454,7 @@ package acpi is
     -- APIC in the system. The type of structure is enumerated here with the
     -- APICStructureType.
     ---------------------------------------------------------------------------
-    subtype APICStructureType is Unsigned_8 range 0..8;
+    subtype APICStructureType is Unsigned_8 range 0..9;
 
     LOCAL_APIC              : constant APICStructureType := 0;
     IO_APIC                 : constant APICStructureType := 1;
@@ -465,6 +465,7 @@ package acpi is
     IO_SAPIC                : constant APICStructureType := 6;
     LOCAL_SAPIC             : constant APICStructureType := 7;
     PLATFORM_INTERRUPT      : constant APICStructureType := 8;
+    LOCAL_X2APIC            : constant APICStructureType := 9;
 
     -- Note: the ACPI spec says that LAPIC_DISABLED means the _processor_ is
     -- unusable.
@@ -518,6 +519,27 @@ package acpi is
         processorID         at 2 range 0..7;
         apicID              at 3 range 0..7;
         flags               at 4 range 0..31;
+    end record;
+
+    ---------------------------------------------------------------------------
+    -- Processor Local x2APIC Structure (ACPI 4.0+, apicType = 9, length = 16)
+    ---------------------------------------------------------------------------
+    type LocalX2APICRecord is
+    record
+        header              : APICRecordHeader;
+        reserved            : Unsigned_16;
+        x2apicID            : Unsigned_32;
+        flags               : LocalAPICFlags;
+        acpiUID             : Unsigned_32;
+    end record with Size => 16*8;
+
+    for LocalX2APICRecord use
+    record
+        header              at 0 range 0..15;
+        reserved            at 2 range 0..15;
+        x2apicID            at 4 range 0..31;
+        flags               at 8 range 0..31;
+        acpiUID             at 12 range 0..31;
     end record;
 
     ---------------------------------------------------------------------------

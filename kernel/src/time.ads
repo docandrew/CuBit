@@ -48,6 +48,10 @@ is
     tscFrequencyHz     : Boot_Timer_Rates.Frequency := 0;
     -- BSP only, before interrupts/APs. False leaves calibration unchanged.
     function Try_CPU_TSC return Boolean with SPARK_Mode => Off, No_Inline;
+    -- BSP only, before interrupts/APs: calibrate TSC against the HPET main
+    -- counter (already initialized by Boot_Timer_Setup.Take_Over), avoiding
+    -- any dependency on legacy 8259 PIC / 8254 PIT IRQ0 on AMD and UEFI systems.
+    function Try_HPET_TSC return Boolean with SPARK_Mode => Off, No_Inline;
 
     tscCalibrated       : Boolean := False with Ghost;
     clockFault          : Boolean := False with Atomic;

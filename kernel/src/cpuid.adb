@@ -474,9 +474,13 @@ is
         -- print("Is MISC_ENABLE set? "); println(x86.rdmsr(x86.MSRs.MISC_ENABLE));
         -- println((x86.rdmsr(x86.MSRs.MISC_ENABLE) and x86.MSRs.MISC_ENABLE_FLAG_LIMIT_CPUID) = 0);
 
-        -- Leaves above 2 available if IA32_MISC_ENABLE[bit 22] MSR is _not_ set
-        if (x86.rdmsr(x86.MSRs.MISC_ENABLE) and 
-            x86.MSRs.MISC_ENABLE_FLAG_LIMIT_CPUID) = 0 then
+        -- Leaves above 2 are gated by IA32_MISC_ENABLE[bit 22] on Intel only;
+        -- MSR 0x1A0 is Intel-architectural and raises #GP on AMD before the
+        -- IDT is installed.
+        if cpuVendor /= "GenuineIntel"
+          or else (x86.rdmsr(x86.MSRs.MISC_ENABLE) and
+            x86.MSRs.MISC_ENABLE_FLAG_LIMIT_CPUID) = 0
+        then
             -- Skip leaf 3, don't want processor serial number
             -- Skip leaf 4, don't need cache coherency data yet
             -- Skip leaf 5, don't need MONITOR/MWAIT data yet

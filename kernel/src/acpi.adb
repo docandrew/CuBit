@@ -397,7 +397,8 @@ package body acpi is
                 if entryHeader.length < 2 or else
                   Integer_Address (entryHeader.length) > endMADT - entries_i or else
                   (entryHeader.apicType = LOCAL_APIC and entryHeader.length < 8) or else
-                  (entryHeader.apicType = IO_APIC and entryHeader.length < 12)
+                  (entryHeader.apicType = IO_APIC and entryHeader.length < 12) or else
+                  (entryHeader.apicType = LOCAL_X2APIC and entryHeader.length < 16)
                 then
                     raise Constraint_Error with "ACPI: invalid MADT entry extent";
                 end if;
@@ -488,6 +489,27 @@ package body acpi is
                         println(" Found Local S-APIC");
                     when PLATFORM_INTERRUPT =>
                         println(" Found APIC Platform Interrupt");
+                    when LOCAL_X2APIC =>
+                        ThisX2APIC : declare
+                            x2 : LocalX2APICRecord with Import, Volatile,
+                                Address => To_Address (entries_i);
+                        begin
+                            print(" Found Local x2APIC:");
+                            if (x2.flags and LAPIC_ENABLED) /= 0 then
+                                if x2.x2apicID <= Unsigned_32 (CPU_Topology.APIC_ID'Last) then
+                                    CPU_Topology.Include_CPU
+                                      (CPU_Topology.Boot.CPUs,
+                                       CPU_Topology.APIC_ID (x2.x2apicID));
+                                    numCPUs := Natural (CPU_Topology.Count (CPU_Topology.Boot.CPUs));
+                                else
+                                    println(" WARNING: x2APIC ID exceeds 8-bit xAPIC destination range (skipped)");
+                                end if;
+                            end if;
+                            print(" x2APIC ID: ");
+                            print(x2.x2apicID);
+                            print(", ACPI UID: ");
+                            println(x2.acpiUID);
+                        end ThisX2APIC;
                     when others =>
                         println(" WARNING: Found unrecognized APIC record");
                 end case;

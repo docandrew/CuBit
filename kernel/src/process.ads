@@ -868,7 +868,7 @@ package Process is
       (Element          => Process,
        Max_Id           => ProcessID'Last,
        Entries_Per_Page => 5,
-       Reserved_Last    => 15,
+       Reserved_Last    => Config.IDLE_PID_BASE + Config.MAX_SMP_CPUS - 1,
        -- generationOf adds Capabilities.INITIAL_GENERATION: the ledger stops
        -- one short so a capability generation never wraps to 0.
        Generation_Limit => Unsigned_32'Last - Capabilities.INITIAL_GENERATION,
@@ -889,7 +889,7 @@ package Process is
       (Element          => Thread,
        Max_Id           => Natural (ThreadID'Last),
        Entries_Per_Page => 8,
-       Reserved_Last    => 15,
+       Reserved_Last    => Config.IDLE_PID_BASE + Config.MAX_SMP_CPUS - 1,
        -- generationOf adds Capabilities.INITIAL_GENERATION: the ledger stops
        -- one short so a capability generation never wraps to 0.
        Generation_Limit => Unsigned_32'Last - Capabilities.INITIAL_GENERATION,

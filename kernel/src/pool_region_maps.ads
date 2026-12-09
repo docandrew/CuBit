@@ -28,7 +28,7 @@ package Pool_Region_Maps with SPARK_Mode, Pure is
    subtype Frame_Offset is Natural range 0 .. Frames_Per_Region - 1;
    subtype Run_Order is Natural range 0 .. Max_Run_Order;
 
-   type Bits is array (Frame_Offset) of Boolean;
+   type Bits is array (Frame_Offset) of Boolean with Pack;
    type Region_Map is record
       Free  : Bits := [others => False];
       Clean : Bits := [others => False];

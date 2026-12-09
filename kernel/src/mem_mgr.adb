@@ -19,6 +19,127 @@ package body Mem_mgr is
     -- Switch from bootstrap page table to the primary kernel page table.
     kernelP4 : aliased Virtmem.P4 with alignment => Virtmem.PAGE_SIZE;
 
+    -- Split an existing 2 MiB big-page leaf covering Virt in kernelP4 into
+    -- 512 4 KiB entries so a subsequent 4 KiB mapping (e.g. HPET/IOAPIC/LAPIC
+    -- mapIOFrame or overlapping UEFI/E820 region inside a RESERVED 2 MiB block)
+    -- never faults in Virtmem.createNextTable.
+    generic
+        with procedure allocate (frame : out Virtmem.PhysAddress);
+    procedure splitLinearBigPageIfNeeded
+      (virt    : in Virtmem.VirtAddress;
+       success : out Boolean);
+
+    procedure splitLinearBigPageIfNeeded
+      (virt    : in Virtmem.VirtAddress;
+       success : out Boolean)
+    is
+        use Virtmem;
+
+        function getP3 is new getNextTable (P4);
+        function getP2 is new getNextTable (P3);
+
+        p4Index : constant PageTableIndex := getP4Index (virt);
+        p3Index : constant PageTableIndex := getP3Index (virt);
+        p2Index : constant PageTableIndex := getP2Index (virt);
+        p3Addr  : PhysAddress;
+        p2Addr  : PhysAddress;
+    begin
+        success := True;
+        p3Addr := getP3 (kernelP4, p4Index);
+        if p3Addr = 0 then
+            return;
+        end if;
+
+        walkP3 : declare
+            myP3 : P3 with Import, Address => To_Address (P2V (p3Addr));
+        begin
+            p2Addr := getP2 (myP3, p3Index);
+            if p2Addr = 0 then
+                return;
+            end if;
+
+            walkP2 : declare
+                myP2 : P2 with Import, Address => To_Address (P2V (p2Addr));
+            begin
+                if not myP2 (p2Index).present or else not myP2 (p2Index).size then
+                    return;
+                end if;
+
+                splitBig : declare
+                    -- Bit 0 of pgNum in a 2 MiB PDE is bit 12 (PAT); clear it
+                    -- to recover the 2 MiB-aligned physical base, and propagate
+                    -- it to bit 7 (size/PAT) of each 4 KiB PTE.
+                    wasPAT           : constant Boolean :=
+                        (Unsigned_64 (myP2 (p2Index).pgNum) and 1) /= 0;
+                    bigBase          : constant PhysAddress :=
+                        PFNToAddr (PFN (Unsigned_64 (myP2 (p2Index).pgNum)
+                                        and not Unsigned_64'(1)));
+                    wasWritable      : constant Boolean := myP2 (p2Index).writable;
+                    wasGlobal        : constant Boolean := myP2 (p2Index).global;
+                    wasNX            : constant Boolean := myP2 (p2Index).NX;
+                    wasUser          : constant Boolean := myP2 (p2Index).user;
+                    wasWriteThrough  : constant Boolean := myP2 (p2Index).writeThrough;
+                    wasCacheDisabled : constant Boolean := myP2 (p2Index).cacheDisabled;
+                    p1Phys           : PhysAddress;
+                begin
+                    allocate (p1Phys);
+                    if p1Phys = 0 then
+                        success := False;
+                        return;
+                    end if;
+
+                    fillP1 : declare
+                        newP1 : P1 with Import, Address => To_Address (P2V (p1Phys));
+                    begin
+                        for i in PageTableIndex loop
+                            newP1 (i)               := EMPTY_PTE;
+                            newP1 (i).pgNum         := addrToPFN (bigBase) + PFN (i);
+                            newP1 (i).present       := True;
+                            newP1 (i).writable      := wasWritable;
+                            newP1 (i).global        := wasGlobal;
+                            newP1 (i).NX            := wasNX;
+                            newP1 (i).user          := wasUser;
+                            newP1 (i).writeThrough  := wasWriteThrough;
+                            newP1 (i).cacheDisabled := wasCacheDisabled;
+                            newP1 (i).size          := wasPAT;
+                        end loop;
+                    end fillP1;
+
+                    myP2 (p2Index) := makePTE (addrToPFN (p1Phys),
+                                               PG_PRESENT + PG_WRITABLE);
+                end splitBig;
+            end walkP2;
+        end walkP3;
+    end splitLinearBigPageIfNeeded;
+
+    function hasSmallPageTable (virt : Virtmem.VirtAddress) return Boolean is
+        use Virtmem;
+
+        function getP3 is new getNextTable (P4);
+        function getP2 is new getNextTable (P3);
+
+        p3Addr : constant PhysAddress := getP3 (kernelP4, getP4Index (virt));
+        p2Addr : PhysAddress;
+    begin
+        if p3Addr = 0 then
+            return False;
+        end if;
+        declare
+            myP3 : P3 with Import, Address => To_Address (P2V (p3Addr));
+        begin
+            p2Addr := getP2 (myP3, getP3Index (virt));
+        end;
+        if p2Addr = 0 then
+            return False;
+        end if;
+        declare
+            myP2 : P2 with Import, Address => To_Address (P2V (p2Addr));
+            ent  : constant PageTableEntry := myP2 (getP2Index (virt));
+        begin
+            return ent.present and then not ent.size;
+        end;
+    end hasSmallPageTable;
+
     ---------------------------------------------------------------------------
     -- determineFlagsAndMapPage - given a frame number, map it with the 
     -- appropriate page flags, depending on if it is part of the kernel,
@@ -27,6 +148,7 @@ package body Mem_mgr is
     procedure determineFlagsAndMapFrame (frame : in Virtmem.PFN) is
 
         procedure mapPage is new Virtmem.mapPage(allocate);
+        procedure splitBig is new splitLinearBigPageIfNeeded (allocate);
         
         ok              : Boolean;
 
@@ -40,6 +162,11 @@ package body Mem_mgr is
             Virtmem.P2K (fromPhys);
 
     begin
+        splitBig (toVirtLinear, ok);
+        if not ok then
+            raise RemapException with "Unable to split big page for linear mapping";
+        end if;
+
         -- We'll map the kernel sections twice - once to the linear-mapped
         -- region (read-only), and again to the kernel-mapped region
         -- (as code or r/w data).
@@ -199,13 +326,15 @@ package body Mem_mgr is
 
             -- If this frame is big-frame aligned, past the bootstrap stack
             -- reservation, does not overlap the kernel image (even when
-            -- physically relocated via Kernel_Phys_Delta), and there's enough
-            -- room left in the area to map it as a big page, do so.
+            -- physically relocated via Kernel_Phys_Delta), has no pre-existing
+            -- 4 KiB page table in this 2 MiB window, and there's enough room
+            -- left in the area to map it as a big page, do so.
             if isBigFrameAligned (curAddr) and
                area.endAddr - curAddr >= (Virtmem.BIG_FRAME_SIZE - 1) and
                curAddr >= Virtmem.V2P (Virtmem.STACK_TOP) and
                (curAddr + Virtmem.BIG_FRAME_SIZE - 1 < kernelStartPhys or else
-                curAddr >= kernelEndPhys)
+                curAddr >= kernelEndPhys) and
+               not hasSmallPageTable (Virtmem.P2V (curAddr))
             then
                 mapBigFrame (Virtmem.pfnToBigPFN (curFrame));
                 curFrame := curFrame + 512;
@@ -707,10 +836,15 @@ package body Mem_mgr is
     function mapIOFrame (addr  : in Virtmem.PhysAddress;
                          flags : in Unsigned_64 := Virtmem.PG_IO) return Boolean
     is
-        procedure mapPage is new Virtmem.mapPage (allocate);
+        procedure mapPage  is new Virtmem.mapPage (allocate);
+        procedure splitBig is new splitLinearBigPageIfNeeded (allocate);
         ok : Boolean;
 
     begin
+        splitBig (virtmem.P2V (addr), ok);
+        if not ok then
+            return False;
+        end if;
         mapPage (addr, virtmem.P2V (addr), flags, kernelP4, ok);
         
         if ok then
