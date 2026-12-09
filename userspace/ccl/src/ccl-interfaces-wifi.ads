@@ -2,7 +2,6 @@ with Interfaces;
 with CCL.Binding_Blocks;
 with CCL.Catalog;
 with CCL.Objects;
-with CCL.Types;
 
 --  What the Wi-Fi radios heard (NET-WIFI-001 W1): (wifi.scan) lists the
 --  networks of every wireless interface's last passive scan, strongest

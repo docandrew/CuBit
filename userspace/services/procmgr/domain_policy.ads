@@ -31,7 +31,6 @@ is
    package LAtt renames Launch_Attenuation;
    package SL   renames Session_Launch;
    use type DCA.Principal_ID;
-   use type LAtt.Rights_Mask;
 
    ---------------------------------------------------------------------------
    --  1. Service role allowlist

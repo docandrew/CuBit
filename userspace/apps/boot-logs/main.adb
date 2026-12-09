@@ -14,7 +14,6 @@ with CuBit.UI; use CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Clipboard;
 with Clipboard_Chords;
-with Clipboard_Text;
 with CuBit.UI.State;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
@@ -48,7 +47,8 @@ procedure Main is
    Summary_Count : Natural range 0 .. Summary_Capacity := 0;
    --  Counts the summary's changes (Pin), for repainting it only then.
    Summary_Version : Natural := 0;
-   Key_Prefixes : constant array (1 .. 4) of access constant String :=
+   type Constant_String_Access is access constant String;
+   Key_Prefixes : constant array (1 .. 4) of Constant_String_Access :=
      [new String'("DESKTOP-VULKAN:"), new String'("intel-gpu: backing denied"),
       new String'("desktop: software rendering"), new String'("procmgr: render")];
    Line_Height : constant := CuBit.UI_Metrics.Line_Height + CuBit.UI_Metrics.Space_S;
@@ -69,7 +69,7 @@ procedure Main is
    type Filter_Kind is (All_Sources, One_Source, Bring_Up);
    Filter : Filter_Kind := All_Sources;
    Filter_Source : Source_Count := 0;
-   Bring_Up_Sources : constant array (1 .. 4) of access constant String :=
+   Bring_Up_Sources : constant array (1 .. 4) of Constant_String_Access :=
      [new String'("devmgr"), new String'("intel-gpu"), new String'("procmgr"),
       new String'("xhci")];
 
@@ -426,7 +426,6 @@ procedure Main is
                                        CuBit.UI.Clipboard.Ordinary, Result);
       else
          declare
-            Everything : TV.View := View;
             Text : constant String := View_Text.all;
             First : Positive := Text'First;
             Last : Natural := Text'Last;
@@ -434,7 +433,6 @@ procedure Main is
          begin
             --  The shown lines: from the first line's start to the end of
             --  the last one.
-            Everything.Anchor := 1;
             for I in Text'Range loop
                if Text (I) = ASCII.LF then
                   Line := Line + 1;
@@ -532,6 +530,7 @@ procedure Main is
    Report_Due : Unsigned_64 := 0;
 
    procedure Tick (Win : in out CuBit.UI.App.Window; Dirty : in out Rect; Running : in out Boolean) is
+      pragma Unreferenced (Running);
       Event : P.Event;
       Lost : Unsigned_64;
       Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;

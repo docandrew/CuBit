@@ -51,4 +51,16 @@ package body Debugger_Graph is
      (DM.Marked (S.Nodes (N).Fields (R).Changed_At, S, Marks_At));
    function Node_Marked (S : DM.Snapshot; N : Node_Index) return Boolean is
      (DM.Recently (S.Nodes (N).Appeared_At, Marks_At));
+
+   function Is_Pinned (S : DM.Snapshot; N : Node_Index) return Boolean is
+      pragma Unreferenced (S, N);
+   begin
+      return False;
+   end Is_Pinned;
+
+   function Check (S : DM.Snapshot; Proposal : Connection) return Boolean is
+      pragma Unreferenced (S, Proposal);
+   begin
+      return False;
+   end Check;
 end Debugger_Graph;

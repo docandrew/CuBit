@@ -22,7 +22,6 @@ with Intel_GPU_GT_Frequency;
 
 package Intel_GPU_SLPC with Pure, SPARK_Mode is
    package Freq renames Intel_GPU_GT_Frequency;
-   use type Freq.MHz;
 
    ---------------------------------------------------------------------------
    --  H2G request (guc_actions_slpc_abi.h "SLPC H2G MESSAGE FORMAT")

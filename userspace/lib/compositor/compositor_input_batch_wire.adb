@@ -46,6 +46,7 @@ package body Compositor_Input_Batch_Wire with SPARK_Mode is
      (Value : B.Batch; Surface, Request : Identity; After : Word;
       Maximum : B.Limit := B.Capacity) return Snapshot_Words
    is
+      pragma Unreferenced (Maximum);
       Wire : Snapshot_Words := [others => 0];
    begin
       Wire (0 .. 7) := [Magic, Request, Surface, After, Word (Value.Length),

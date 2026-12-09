@@ -6,7 +6,7 @@ with System;
 package body Desktop_Glyph_Upload with SPARK_Mode is
    package L renames Compositor_Glyph_Layout;
    package G renames Compositor_Upload;
-   use type D.Source_Result, G.Pixel_Format;
+   use type G.Pixel_Format;
    procedure Start (Index : D.Backing_Slot; Lease : Vulkan_Owned_Targets.A.Ticket;
       Key : Vulkan_Glyph_Sources.Key; Advance : out Natural;
       Result : out D.Source_Result) is

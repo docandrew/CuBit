@@ -10,7 +10,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
-with System.Storage_Elements;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles; use CuBit.Handles;
@@ -51,15 +50,11 @@ procedure Main is
       Passed := Passed and Condition;
    end Check;
 
-   function Address_Of (M : aliased Message) return Unsigned_64 is
-     (Unsigned_64 (System.Storage_Elements.To_Integer (M'Address)));
-
    function Probe return Message is
      ((tag => (label => Probe_Label, length => 1, protocol => 0, ipc => <>, reserved => 0),
        authorityTag => 0, words => [1, 0, 0, 0], senderDomain => <>));
 
    M : aliased Message := NULL_MESSAGE;
-   Identity : aliased Unsigned_64 := 0;
    Word : aliased Unsigned_32 := 7;
    Result : Unsigned_64;
    Before, After : R.Count;

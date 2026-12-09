@@ -15,7 +15,7 @@ package Desktop_GPU_Scene with SPARK_Mode is
    package D renames Desktop_Vulkan_Startup;
    package R renames Desktop_Glyph_Residency;
    package V renames Vulkan_Scene;
-   use type R.C.Lease, V.Phase, D.Source_Reader;
+   use type V.Phase, D.Source_Reader;
    type Phase is (Idle, Capturing, Uploading, Submitted, Quarantined, Closed);
    type Outcome is (Complete, Retry, Pending, Rejected, Unsafe);
    type State is limited private with Default_Initial_Condition => Valid (State);

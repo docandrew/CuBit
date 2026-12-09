@@ -4,6 +4,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with IPv6_Header; use IPv6_Header;
+with IPv6_Frame;
 with Internet_Checksum;
 with ND_Message;
 with RA_Message;
@@ -11,7 +12,6 @@ with RA_Message;
 package body IPv6_Link with SPARK_Mode is
 
    use type ND_Message.Kind;
-   use type ND_Message.MAC;
    use type SLAAC_Table.State;
    use type Neighbor_Cache.Table;
 

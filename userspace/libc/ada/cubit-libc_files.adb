@@ -129,8 +129,6 @@ package body CuBit.Libc_Files is
      (Address : System.Address; Length : size_t; Protection, Flags : int;
       Descriptor : int; Offset : long) return System.Address
    with Import, Convention => C, External_Name => "mmap";
-   function Munmap (Address : System.Address; Length : size_t) return int
-   with Import, Convention => C, External_Name => "munmap";
    procedure Debug_Write (Text : System.Address; Length : size_t)
    with Import, Convention => C, External_Name => "cubit_debug_write";
 
@@ -142,15 +140,6 @@ package body CuBit.Libc_Files is
    begin
       return (if Area = CuBit.Libc_Imports.MAP_FAILED then 0 else Value_Of (Area));
    end Map_Pages;
-
-   procedure Unmap (Area : Unsigned_64; Bytes : size_t);
-   procedure Unmap (Area : Unsigned_64; Bytes : size_t) is
-      Ignore : int;
-   begin
-      if Area /= 0 then
-         Ignore := Munmap (To_Address (Area), Bytes);
-      end if;
-   end Unmap;
 
    procedure Zero (Area : Unsigned_64; Bytes : Natural);
    procedure Zero (Area : Unsigned_64; Bytes : Natural) is

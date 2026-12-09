@@ -30,7 +30,6 @@ package body Process.Created_Endpoints is
     package EA renames Endpoint_ABI;
     package Caps renames Capabilities;
     package Tables renames Process_Capabilities.Tables;
-    use type System.Address;
     use type Caps.CapabilityType;
     use type Tables.Slot_Count;
     use type Charges.Payer;
@@ -197,7 +196,7 @@ package body Process.Created_Endpoints is
        authorityTag => 0, words => [others => 0],
        senderDomain => Domain_Identities.No_Domain);
 
-    type Reply_End is (Reply_Displaced, Reply_Closed, Reply_Holder_Exited, Reply_Undelivered);
+    type Reply_End is (Reply_Displaced, Reply_Holder_Exited, Reply_Undelivered);
 
     procedure Setup is
     begin

@@ -1,6 +1,5 @@
 with Interfaces;
 package body Heap_Classes with SPARK_Mode is
-   use type Interfaces.Unsigned_64;
    -- Each entry describes a 16-byte request bucket. A small read-only table
    -- avoids several unpredictable comparisons on mixed-size request traces.
    type Bucket is range 1 .. 256;

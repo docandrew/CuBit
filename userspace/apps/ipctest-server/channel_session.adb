@@ -51,8 +51,8 @@ procedure Channel_Session is
    function TSC return Unsigned_64 is
       Low, High : Unsigned_32;
    begin
-      System.Machine_Code.Asm ("rdtsc", Outputs => (Unsigned_32'Asm_Output ("=a", Low),
-                                                    Unsigned_32'Asm_Output ("=d", High)),
+      System.Machine_Code.Asm ("rdtsc", Outputs => [Unsigned_32'Asm_Output ("=a", Low),
+                                                    Unsigned_32'Asm_Output ("=d", High)],
                                Volatile => True);
       return Shift_Left (Unsigned_64 (High), 32) or Unsigned_64 (Low);
    end TSC;

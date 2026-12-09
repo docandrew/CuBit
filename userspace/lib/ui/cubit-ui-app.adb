@@ -6,7 +6,6 @@
 --  Minimal desktop-surface harness for native CuBit UI applications
 ------------------------------------------------------------------------------
 with System; use type System.Address;
-with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Control_Events;
@@ -50,11 +49,6 @@ package body CuBit.UI.App is
    --  while Desktop is still starting is answered when its start is done
    --  (LOG-011): the wait is for that answer, not a retry.
    OPEN_ANSWER_LIMIT_MS : constant := 30_000;
-
-   function Align_Up_Page (value : Unsigned_64) return Unsigned_64 is
-   begin
-      return (value + 4095) and not Unsigned_64'(4095);
-   end Align_Up_Page;
 
    function Input_Stopped (win : Window) return Boolean is (win.inputStopped);
 
@@ -166,7 +160,7 @@ package body CuBit.UI.App is
    function Canvas
       (win : Window; clip : CuBit.UI.Rect) return CuBit.UI.Canvas
    is
-      result : CuBit.UI.Canvas := Canvas (win);
+      result : constant CuBit.UI.Canvas := Canvas (win);
    begin
       if CuBit.UI.Is_Empty (clip) then
          return result;
@@ -281,9 +275,9 @@ package body CuBit.UI.App is
    procedure Ensure_UI_Waker is
       package N renames CuBit.Handles.Notifications;
       use type N.ABI.Outcome;
-      W : N.Waker;
+      W : N.Waker := UI_Waker;
    begin
-      if not N.Valid (UI_Waker) then
+      if not N.Valid (W) then
          if N.Mint_Thread_Waker (Badge => 1, Grant => False, Result => W) = N.ABI.Ok then
             UI_Waker := W;
          end if;

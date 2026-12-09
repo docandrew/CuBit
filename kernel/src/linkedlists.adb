@@ -4,12 +4,9 @@
 --
 -- @summary Linked List implementation
 -------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
 with Ada.Unchecked_Conversion;
 with System;
 
-with BuddyAllocator;
-with Config;
 with TextIO; use TextIO;
 
 -- Ada implementation: custom storage, address overlays or live context state.

@@ -5,7 +5,6 @@
 pragma Ada_2022;
 with CuBit.Waits;
 with System.Storage_Elements; use System.Storage_Elements;
-with CuBit.Messages;
 with CuBit.Monotonic;
 
 package body RTW89_MMIO is

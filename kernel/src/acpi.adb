@@ -11,7 +11,6 @@ with CuBit_Boot_Info;
 with Firmware_Tables;
 with Firmware_Tables.HPET;
 with Firmware_Tables.Provisioning;
-with Firmware_Tables.Remapping;
 with BuddyAllocator;
 
 with TextIO; use TextIO;
@@ -65,6 +64,7 @@ package body acpi is
     procedure Deallocate
       (Pool : in out Capture_Pool; Address : System.Address;
        Size, Alignment : Storage_Count);
+    pragma Unreferenced (Allocate, Deallocate);
     function Storage_Size (Pool : Capture_Pool) return Storage_Count;
     end Capture_Storage;
     package body Capture_Storage is
@@ -73,7 +73,7 @@ package body acpi is
        Size, Alignment : Storage_Count) is
     begin
         if Pool.Consumed or else Pool.Base = System.Null_Address
-          or else Size > Pool.Capacity or else Alignment <= 0
+          or else Size > Pool.Capacity or else Alignment = 0
           or else To_Integer (Pool.Base) mod Integer_Address (Alignment) /= 0
         then
             raise Storage_Error with "invalid ACPI snapshot reservation";
@@ -258,12 +258,8 @@ package body acpi is
     -- As we go through each of the tables, stash a copy here.
 
     rsdp : RSDPRecord;
-
     rsdt : RSDTRecord;
-    rsdtValid : Boolean := False;
-
     xsdt : XSDTRecord;
-    xsdtValid : Boolean := False;
 
     --------------------------------------------------------------------------
     -- checksumACPI - ensure all bytes of the ACPI table sum to 0 mod x100.
@@ -378,11 +374,11 @@ package body acpi is
         madt : MADTRecord
             with Import, Volatile, Address => madtAddr;
 
-        madtAddrInt : Integer_Address := To_Integer(madtAddr);
+        madtAddrInt : constant Integer_Address := To_Integer(madtAddr);
         entries_0 : constant Integer_Address := To_Integer(madt.entries'Address);
         entries_i : Integer_Address := entries_0;
 
-        endMADT : Integer_Address := madtAddrInt + Integer_Address(madt.header.length);
+        endMADT : constant Integer_Address := madtAddrInt + Integer_Address(madt.header.length);
     begin
 
         while entries_i < endMADT loop
@@ -529,8 +525,6 @@ package body acpi is
 
         mcfg     : MCFGRecord with Import, Volatile, Address => mcfgAddr;
         tableLen : Unsigned_32;
-        curTable : System.Address;
-        idx      : Unsigned_32 := 0;
     begin
         if mcfg.header.signature /= "MCFG" then
             println ("ACPI: Error parsing MCFG, bad address or corrupted table.");
@@ -755,8 +749,9 @@ package body acpi is
                 end if;
                 Retain_Source (Unsigned_64 (entries_i_val));
                 declare
+                tableAddr : constant System.Address := Virtmem.P2Va (entries_i_val);
                 descHdr : DescriptionHeader with Import, Volatile,
-                  Address => Virtmem.P2Va (entries_i_val);
+                  Address => tableAddr;
                 begin
                 -- print("entries_0: "); println(entries_0);
                 -- print("offset: "); println(offset);
@@ -770,7 +765,7 @@ package body acpi is
                 if descHdr.signature = "FACP" then
                     parseFADT : declare
                     fadt : FADTRecord
-                        with Import, Volatile, Address => descHdr'Address;
+                        with Import, Volatile, Address => tableAddr;
                     tableLength : constant Unsigned_32 := descHdr.length;
                     -- End offsets derive from the wire representation. ACPI
                     -- 1.0 stops after Flags; X_DSDT is an optional later field.
@@ -867,8 +862,12 @@ package body acpi is
                 elsif descHdr.signature = "SSDT" then
                     println(" SSDT present, not supported.");
                 else
-                    print("Unsupported ACPI table "); print(descHdr.signature);
-                    print(" with length "); println(descHdr.length);
+                    declare
+                        sig : constant String (1 .. 4) := descHdr.signature;
+                    begin
+                        print("Unsupported ACPI table "); print(sig);
+                        print(" with length "); println(descHdr.length);
+                    end;
                 end if;
                 end;
             end printRecordHeader;

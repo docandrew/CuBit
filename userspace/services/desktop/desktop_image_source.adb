@@ -1,10 +1,7 @@
 with Compositor_Upload_Copy;
 with Compositor_Upload;
-with Interfaces;
 package body Desktop_Image_Source with SPARK_Mode is
-   use type D.Source_Result, D.Poll_Result, A.Ticket, V.Source_Ticket,
-     V.Source_Slot, Interfaces.Unsigned_64, Compositor_Formats.Image,
-     Compositor_Formats.Word, C.Content_Version;
+   use type D.Source_Result, D.Poll_Result, V.Source_Slot, Interfaces.Unsigned_64;
    function Evictable (S : State) return Boolean is
      (S.Status in Fresh | Closed or else
       (S.Status = Resident and then D.Can_Retire_Readers and then

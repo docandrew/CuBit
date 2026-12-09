@@ -205,7 +205,12 @@ begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    debugPrint ("calculator: starting" & ASCII.LF);
-   CuBit.Logging.Announce ("calculator: started", Opened, Startup.Logstore);
+   declare
+      Announced : Boolean;
+      pragma Warnings (Off, Announced);
+   begin
+      CuBit.Logging.Announce ("calculator: started", Announced, Startup.Logstore);
+   end;
    Shell.Initialize
      (App, Host'Unchecked_Access,
       (Result_Budget => (Budget => RESULT_LIMBS, Precision => APPROXIMATE_DIGITS),

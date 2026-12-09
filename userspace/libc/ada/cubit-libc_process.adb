@@ -46,7 +46,6 @@ package body CuBit.Libc_Process is
    use type Interfaces.C.int;
    use type Interfaces.C.size_t;
    use type Interfaces.C.unsigned;
-   use type Interfaces.C.long;
    use type System.Address;
 
    package LA renames CuBit.Launch_Arguments;

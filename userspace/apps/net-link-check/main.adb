@@ -15,11 +15,9 @@
 pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
 with CuBit.Net_Channels;
-with CuBit.Process_Calls;
 with CuBit.System_Facts;
 with Startup;
 with CuBit.Monotonic;
@@ -28,7 +26,6 @@ procedure Main is
    package Channels renames CuBit.Net_Channels;
    package Layout renames Channels.Layout;
 
-   Page_Bytes : constant := 4_096;
    Ring_Size  : constant := 16_384;
    Buffers    : constant := 3;
    Stream_Buffer : constant := 0;
@@ -62,14 +59,7 @@ procedure Main is
 
    Arena  : Channels.Arena;
    Stream, Echo : Channels.Stream;
-   Token  : Unsigned_64 := 16#4E4C_0000_0000_0000#;
    Passed : Boolean := True;
-
-   function Next_Token return Unsigned_64 is
-   begin
-      Token := Token + 1;
-      return Token;
-   end Next_Token;
 
    procedure Say (Text : String) is
    begin

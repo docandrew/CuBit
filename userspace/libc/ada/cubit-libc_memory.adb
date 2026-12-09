@@ -7,7 +7,6 @@ with CuBit.Libc_ABI;
 with CuBit.Libc_Imports;
 
 package body CuBit.Libc_Memory is
-   use type Interfaces.C.size_t;
    use type System.Address;
 
    package Requests renames CuAlloc_Requests;

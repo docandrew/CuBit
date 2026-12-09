@@ -1,3 +1,4 @@
+with CCL.Objects.Schemas;
 with Config_Worker_Messages;
 with CuBit.Messages;
 

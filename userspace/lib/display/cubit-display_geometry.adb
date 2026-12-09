@@ -9,15 +9,13 @@ package body CuBit.Display_Geometry with SPARK_Mode is
      (if Rotated (Screen) then Screen.Width else Screen.Height);
 
    function Bounds (Screen : Output) return Logical_Rectangle is
-     (declare
-         N : constant Wide := Wide (Screen.Scale.Numerator);
-         D : constant Wide := Wide (Screen.Scale.Denominator);
-      begin
-        (Left => Screen.X, Top => Screen.Y,
-         Right => Screen.X + Logical_Coordinate
-           ((Wide (Upright_Width (Screen)) * D + N - 1) / N),
-         Bottom => Screen.Y + Logical_Coordinate
-           ((Wide (Upright_Height (Screen)) * D + N - 1) / N)));
+     (Left => Screen.X, Top => Screen.Y,
+      Right => Screen.X + Logical_Coordinate
+        ((Wide (Upright_Width (Screen)) * Wide (Screen.Scale.Denominator)
+          + Wide (Screen.Scale.Numerator) - 1) / Wide (Screen.Scale.Numerator)),
+      Bottom => Screen.Y + Logical_Coordinate
+        ((Wide (Upright_Height (Screen)) * Wide (Screen.Scale.Denominator)
+          + Wide (Screen.Scale.Numerator) - 1) / Wide (Screen.Scale.Numerator)));
 
    function Contains (Screen : Output; Point : Logical_Point) return Boolean is
      (declare B : constant Logical_Rectangle := Bounds (Screen);
@@ -25,10 +23,12 @@ package body CuBit.Display_Geometry with SPARK_Mode is
         Point.Y >= B.Top and then Point.Y < B.Bottom);
 
    function Confine (Screen : Output; Point : Logical_Point) return Logical_Point is
-     (declare B : constant Logical_Rectangle := Bounds (Screen);
-      begin
+      B : constant Logical_Rectangle := Bounds (Screen);
+   begin
+      return
         (Logical_Coordinate'Max (B.Left, Logical_Coordinate'Min (B.Right - 1, Point.X)),
-         Logical_Coordinate'Max (B.Top, Logical_Coordinate'Min (B.Bottom - 1, Point.Y))));
+         Logical_Coordinate'Max (B.Top, Logical_Coordinate'Min (B.Bottom - 1, Point.Y)));
+   end Confine;
 
    function Damage (Screen : Output; Area : Logical_Rectangle)
      return Physical_Rectangle

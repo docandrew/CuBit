@@ -5,6 +5,7 @@
 --  @summary
 --  Small control map for hit testing and damage lookup
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with CuBit.Keys;
 package CuBit.UI.Controls is
    subtype Control_ID is Natural;
@@ -63,11 +64,11 @@ package CuBit.UI.Controls is
    type Control_Entries is array (Control_Index) of Control_Entry;
 
    type Control_Map is record
-      entries : Control_Entries := (others => (others => <>));
+      entries : Control_Entries := [others => (others => <>)];
       entryCount : Control_Count := 0;
       --  The previous committed registry preserves per-control interaction
       --  state while the next declarative frame rebuilds geometry.
-      retainedEntries : Control_Entries := (others => (others => <>));
+      retainedEntries : Control_Entries := [others => (others => <>)];
       retainedCount : Control_Count := 0;
       valid : Boolean := True;
    end record;

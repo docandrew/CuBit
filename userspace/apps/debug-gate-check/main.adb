@@ -21,7 +21,6 @@ with CuBit.Handles.Services;
 with CuBit.Kernel_ABI;
 with CuBit.Launch_Handles;
 with CuBit.Launching;
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Launch_Arguments;
 with CuBit.Waits;
 with Debug_ABI;

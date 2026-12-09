@@ -11,7 +11,6 @@ with CuBit.Handles.Notifications;
 with Startup;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Net_Channels;
-with CuBit.Process_Calls;
 with CuBit.Settings;
 with CuBit.Filesystems;
 with CuBit.Memory_Loans;
@@ -34,7 +33,6 @@ with CuBit.Monotonic;
 --  leave this process. Single-threaded event loop: client requests, async
 --  netstack completions and deadlines.
 procedure Main is
-   use ASCII;
    use type System.Address;
 
    Net_Service : constant CuBit.Handles.Endpoint := Startup.Tcp;
@@ -56,8 +54,6 @@ procedure Main is
    --  maximum TLS record (16 KiB plus overhead).
    Send_Ring_Bytes : constant := 16_384;
    Receive_Ring_Bytes : constant := 32_768;
-   Net_Buffer_Bytes : constant :=
-     Streams.Layout.Header_Bytes + Send_Ring_Bytes + Receive_Ring_Bytes;
 
    --  Closed: the connection ended (peer close, error or timeout) but the
    --  client still holds the channel ID. Buffered plaintext can still be

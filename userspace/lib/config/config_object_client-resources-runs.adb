@@ -1,4 +1,3 @@
-with CuBit.Handles;
 package body Config_Object_Client.Resources.Runs is
    package R renames CCL.Resources;
    package V renames CCL.VM;

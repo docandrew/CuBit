@@ -1,3 +1,4 @@
+pragma Ada_2022;
 -- Metadata only. Actual output leases, grants and storage stay with the caller
 -- until Storage_Ready. Evidence must describe these exact resources.
 generic
@@ -69,7 +70,7 @@ private
    type State is record
       Stage : Phase := Idle;
       Lease : Boolean := False;
-      Items : Grant_States := (others => Absent);
+      Items : Grant_States := [others => Absent];
    end record;
    function Status (S : State) return Phase is (S.Stage);
    function Lease_Held (S : State) return Boolean is (S.Lease);

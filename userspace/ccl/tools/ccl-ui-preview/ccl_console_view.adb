@@ -1,5 +1,4 @@
 with CCL.Held_Texts;
-with CCL.Completions;
 with CuBit.UI_Metrics;
 with CCL_Wifi;
 with CCL_Secrets;

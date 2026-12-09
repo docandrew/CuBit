@@ -9,7 +9,6 @@ with CPU_Performance_Report;
 with System.Secondary_Stack;
 pragma Warnings (On);
 
-with Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with ACPI;
@@ -57,7 +56,6 @@ with User_Wait;
 with Boot_Timeline_Layout;
 with Virtmem; use Virtmem;
 with x86;
-with CPUID;
 with CPU_Baseline;
 with CPU_Power;
 with Virtualization_Report;
@@ -178,7 +176,6 @@ begin
 
     -- Enable SMEP/SMAP if supported
     enableSMEPSMAP : declare
-        use Interfaces;
         cr4 : Unsigned_64 := x86.getCR4;
     begin
         if cpuid.leaf7ebx.hasSMEP then
@@ -645,7 +642,6 @@ end kmain;
 procedure apEnter (cpuNum : in Unsigned_32) is
     cpuData         : aliased PerCpuData.PerCPUData;
     ssPtr           : System.Secondary_Stack.SS_Stack_Ptr;
-    DummyException  : exception;
     idlePID         : constant Process.ProcessID :=
         Process.ProcessID(Config.IDLE_PID_BASE + Natural(cpuNum));
 begin
@@ -681,7 +677,6 @@ begin
 
     -- Enable SMEP/SMAP on this AP
     enableAPSMEPSMAP : declare
-        use Interfaces;
         cr4 : Unsigned_64 := x86.getCR4;
     begin
         if cpuid.leaf7ebx.hasSMEP then
@@ -729,10 +724,6 @@ begin
     x86.sti;
 
     Scheduler.schedule (cpuData);
-    x86.halt;
-
-    -- will never get here
-    raise DummyException;
 end apEnter;
 
     --package Tests is

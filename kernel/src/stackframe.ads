@@ -6,7 +6,6 @@
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with System;
-with System.Storage_Elements; use System.Storage_Elements;
 
 package StackFrame is
     ---------------------------------------------------------------------------

@@ -105,7 +105,6 @@ package body CuBit.Debug.Dwarf is
    LNE_Set_Address      : constant := 2;
    LNE_Define_File      : constant := 3;
    LNCT_Path            : constant := 1;
-   LNCT_Directory_Index : constant := 2;
    Special_Opcode_Max   : constant := 255;
    Entry_Format_Ceiling : constant := 16;
 
@@ -580,7 +579,6 @@ package body CuBit.Debug.Dwarf is
    ---------------------------------------------------------------------------
    --  Ranges
    ---------------------------------------------------------------------------
-   type Range_Visitor is access procedure (Low, High : Unsigned_64; Stop : out Boolean);
 
    --  The offset (in .debug_rnglists, section-relative) a ranges attribute names.
    function Ranges_Offset (Img : Image; U : Unit; A : Attribute; Off : out B.Offset) return Boolean is

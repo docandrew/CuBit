@@ -97,6 +97,7 @@ package body Chunk_Pool with SPARK_Mode is
    procedure Write (P : in out Pool; O : Owner_Id; C : Chunk_Id; I : Chunk_Index;
                     V : Unsigned_8)
    is
+      pragma Unreferenced (O);
    begin
       P.Store (C) (I) := V;
    end Write;
@@ -104,6 +105,7 @@ package body Chunk_Pool with SPARK_Mode is
    procedure Write_Slice (P : in out Pool; O : Owner_Id; C : Chunk_Id; At_Index : Chunk_Index;
                           Bytes : Byte_Array)
    is
+      pragma Unreferenced (O);
    begin
       --  One block copy (the slice slides from Bytes' bounds).
       P.Store (C) (At_Index .. At_Index + Bytes'Length - 1) := Bytes;
@@ -112,6 +114,7 @@ package body Chunk_Pool with SPARK_Mode is
    procedure Read_Slice (P : Pool; O : Owner_Id; C : Chunk_Id; At_Index : Chunk_Index;
                          Into : out Byte_Array)
    is
+      pragma Unreferenced (O);
    begin
       Into := P.Store (C) (At_Index .. At_Index + Into'Length - 1);
    end Read_Slice;

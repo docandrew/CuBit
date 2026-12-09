@@ -130,6 +130,12 @@ procedure Main is
    Sg : A.Segment_Registers;
    C : A.Control_Registers;
 
+   procedure Discard (Ignored : V.Reply) is
+      pragma Unreferenced (Ignored);
+   begin
+      null;
+   end Discard;
+
    procedure Get_General is
    begin
       R := V.Get_State (CPU, A.General, G'Address, A.General_Bytes);
@@ -214,7 +220,7 @@ begin
    Check (R.Outcome = A.Ok and then V.Valid (CPU), "Create_VCPU gives a vCPU handle");
 
    --  Start in real mode at 0:1000.
-   R := V.Get_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes);
+   Discard (V.Get_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes));
    Sg (A.CS_Index).Selector := 0;
    Sg (A.CS_Index).Base := 0;
    R := V.Set_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes);
@@ -271,10 +277,10 @@ begin
       Digest_Before : constant Unsigned_64 := V.Describe (Machine).W3;
       Flushes_Before : constant Unsigned_64 := V.Statistics (CPU).W2;
    begin
-      R := V.Get_State (CPU, A.Control, C'Address, A.Control_Bytes);
+      Discard (V.Get_State (CPU, A.Control, C'Address, A.Control_Bytes));
       C (A.CR0_Index) := C (A.CR0_Index) or 16#8000_0001#;   --  PG and PE on
       C (A.CR4_Index) := 16#20#;                              --  PAE
-      R := V.Set_State (CPU, A.Control, C'Address, A.Control_Bytes);
+      Discard (V.Set_State (CPU, A.Control, C'Address, A.Control_Bytes));
       C (A.CR0_Index) := 16#6000_0010#;                       --  the reset value
       C (A.CR4_Index) := 0;
       R := V.Set_State (CPU, A.Control, C'Address, A.Control_Bytes);
@@ -386,17 +392,17 @@ begin
 
    --  vCPU state round trip: read everything, write it back, still runs.
    --  (DS back to 0: the store test left it at 0x2000.)
-   R := V.Get_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes);
+   Discard (V.Get_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes));
    Sg (A.DS_Index).Selector := 0;
    Sg (A.DS_Index).Base := 0;
-   R := V.Set_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes);
+   Discard (V.Set_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes));
    declare
       M : A.Machine_Register_Values;
    begin
-      R := V.Get_State (CPU, A.Machine_Registers, M'Address, A.Machine_Bytes);
-      R := V.Set_State (CPU, A.Machine_Registers, M'Address, A.Machine_Bytes);
+      Discard (V.Get_State (CPU, A.Machine_Registers, M'Address, A.Machine_Bytes));
+      Discard (V.Set_State (CPU, A.Machine_Registers, M'Address, A.Machine_Bytes));
       Get_General;
-      R := V.Set_State (CPU, A.General, G'Address, A.General_Bytes);
+      Discard (V.Set_State (CPU, A.General, G'Address, A.General_Bytes));
       Set_RIP (Code_At);
       Output_Length := 0;
       E := V.Run (CPU, Deadline_After (500), A.Resume_Advance_RIP);
@@ -405,9 +411,9 @@ begin
    end;
 
    --  A triple fault (int3 with an empty IDT): the vCPU stops.
-   R := V.Get_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes);
+   Discard (V.Get_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes));
    Sg (A.IDTR_Index).Limit := 0;
-   R := V.Set_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes);
+   Discard (V.Set_State (CPU, A.Segments, Sg'Address, A.Segments_Bytes));
    Set_RIP (Fault_At);
    E := V.Run (CPU, Deadline_After (500));
    Check (E.Status = A.Exited and then V.Is_Kind (E, A.Shutdown),

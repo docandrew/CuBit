@@ -8,7 +8,6 @@ with Interfaces; use Interfaces;
 with System;
 
 with InterruptNumbers;
-with Virtmem;
 
 generic
     BaseAddr : System.Address;

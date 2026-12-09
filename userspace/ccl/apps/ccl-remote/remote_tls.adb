@@ -26,7 +26,6 @@ package body Remote_TLS is
    package FS renames CuBit.Filesystems;
    package ML renames CuBit.Memory_Loans;
    use type FS.File_Handle;
-   use type X509.N32;
 
    TLS_Active   : Boolean := False;
    Session_Open : Boolean := False;
@@ -179,7 +178,12 @@ package body Remote_TLS is
       if Handle = 0 or else Size = 0 or else Size > Unsigned_64 (Buf'Length) or else Size > 8192 then
          if Handle /= 0 then
             Msg := FS.Close_Request (Handle);
-            Tag := capCall (FS_Ep, Msg, Deadline);
+            declare
+               Close_Tag : constant MessageTag := capCall (FS_Ep, Msg, Deadline);
+               pragma Unreferenced (Close_Tag);
+            begin
+               null;
+            end;
          end if;
          ML.Close (Data_Buf);
          ML.Close (Path_Buf);
@@ -202,7 +206,12 @@ package body Remote_TLS is
       end if;
 
       Msg := FS.Close_Request (Handle);
-      Tag := capCall (FS_Ep, Msg, Deadline);
+      declare
+         Close_Tag : constant MessageTag := capCall (FS_Ep, Msg, Deadline);
+         pragma Unreferenced (Close_Tag);
+      begin
+         null;
+      end;
       ML.Close (Data_Buf);
       ML.Close (Path_Buf);
    end Read_File_Bytes;

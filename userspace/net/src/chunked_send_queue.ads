@@ -41,7 +41,6 @@ package Chunked_Send_Queue with SPARK_Mode is
    subtype Position     is Natural range 0 .. Max_Chunks * Chunk_Bytes;
 
    subtype Byte_Array is Chunks.Byte_Array;
-   use type Chunks.Maybe_Owner;
    use type Chunks.Block;
 
    type Queue is private;

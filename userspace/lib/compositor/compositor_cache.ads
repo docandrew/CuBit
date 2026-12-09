@@ -97,7 +97,6 @@ package Compositor_Cache with SPARK_Mode is
    procedure Shutdown (S : in out State)
      with Pre => Can_Retire (S), Post => (if Can_Retire (S) then Views_Clear (S));
 private
-   use type Compositor_Policy.State;
    type Cached_View is record
       View : Handle := No_Handle;
       Description : Compositor_Formats.Image;

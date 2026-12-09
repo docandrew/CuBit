@@ -86,11 +86,11 @@ package Capability_Derivation with SPARK_Mode is
     end record;
 
     function Rights_Of (Mask : Unsigned_64) return CapabilityRights is
-        ((RIGHT_READ    => (Mask and ABI.Right_Read) /= 0,
+        ([RIGHT_READ    => (Mask and ABI.Right_Read) /= 0,
           RIGHT_WRITE   => (Mask and ABI.Right_Write) /= 0,
           RIGHT_EXECUTE => (Mask and ABI.Right_Execute) /= 0,
           RIGHT_GRANT   => (Mask and ABI.Right_Grant) /= 0,
-          RIGHT_REVOKE  => (Mask and ABI.Right_Revoke) /= 0));
+          RIGHT_REVOKE  => (Mask and ABI.Right_Revoke) /= 0]);
 
     function Mask_Of (Rights : CapabilityRights) return Unsigned_64 is
         ((if Rights (RIGHT_READ) then ABI.Right_Read else 0) or

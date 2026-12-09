@@ -1,4 +1,3 @@
-with CuBit.GPU_Queues.Kinds;
 package body Intel_GPU_Queue_Admission with SPARK_Mode is
 
    function Decide

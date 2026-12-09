@@ -6,7 +6,6 @@
 -------------------------------------------------------------------------------
 with System;
 with BuddyAllocator;
-with Clock_Publication;
 with Util;
 
 package body Clock_Page with
@@ -14,7 +13,6 @@ package body Clock_Page with
 is
     package CP renames Clock_Publication;
     use type Virtmem.PhysAddress;
-    use type CP.Hertz, CP.Nanoseconds;
 
     Frame : Virtmem.PhysAddress := 0;
     Kernel_Copy : CP.Parameters := CP.Not_Published;

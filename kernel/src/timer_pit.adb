@@ -17,17 +17,14 @@ is
     ---------------------------------------------------------------------------
     -- Default PIT setting with 1ms ticks.
     ---------------------------------------------------------------------------
-    MS_TIMER : TimerCommand := 
+    MS_TIMER : constant TimerCommand := 
         (bcdbin => TIMER_BINARY, 
          mode => MODE_2_RATE_GEN,
          acc => ACCESS_WORD,
          channel => TIMER_CHANNEL_0);
 
     -- 1.193 Mhz / 1193 for 1ms interrupt rate
-    ms_interval : Unsigned_16 := 1193;
-
-    -- Needed to reset the timer in one-shot mode (PCs are weird)
-    PCSpeakerPort : constant x86.IOPort := 16#61#;
+    ms_interval : constant Unsigned_16 := 1193;
 
     -- Set up for rate-generator, 1ms ticks
     procedure setupPIT is

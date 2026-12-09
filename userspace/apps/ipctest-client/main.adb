@@ -26,15 +26,10 @@ procedure main is
    No_Capability   : constant CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
 
    OP_ASYNC_ECHO     : constant Unsigned_32 := 16#0901#;
-   OP_REVERSE_ECHO   : constant Unsigned_32 := 16#0902#;
    OP_ONEWAY_PROBE   : constant Unsigned_32 := 16#0903#;
    OP_DOUBLE_REPLY   : constant Unsigned_32 := 16#0904#;
    OP_STATUS         : constant Unsigned_32 := 16#0905#;
-   OP_PRESSURE_HOLD  : constant Unsigned_32 := 16#0906#;
-   OP_PRESSURE_RELEASE : constant Unsigned_32 := 16#0907#;
    OP_DIE            : constant Unsigned_32 := 16#0908#;
-   OP_OCCUPIED_HOLD  : constant Unsigned_32 := 16#0909#;
-   OP_OCCUPIED_PROBE : constant Unsigned_32 := 16#090A#;
    OP_RETIRE_DEPARTED : constant Unsigned_32 := 16#090D#;
    OP_FAIR_BEGIN : constant Unsigned_32 := 16#090E#;
    OP_FAIR_POLL : constant Unsigned_32 := 16#090F#;
@@ -48,12 +43,10 @@ procedure main is
    OP_RESTORE_ECHO    : constant Unsigned_32 := 16#0917#;
    OP_DISPLACE_FIRST  : constant Unsigned_32 := 16#0920#;
    OP_DISPLACE_SECOND : constant Unsigned_32 := 16#0921#;
-   OP_DISPLACE_ASYNC  : constant Unsigned_32 := 16#0922#;
    OP_DISPLACE_STATUS : constant Unsigned_32 := 16#0923#;
    --  Long enough that a stranded call is told apart from an ended one:
    --  ended, it returns at once; stranded (BUG-004), only at this deadline.
    DISPLACE_DEADLINE_MS : constant Unsigned_64 := 2_000;
-   DISPLACE_TOKEN : constant Unsigned_64 := 16#D15C_A5D0#;
    --  A server's own reply with label 0 (and this word): a normal answer,
    --  never read as the kernel's REPLY_ENDED.
    OP_ZERO_LABEL_REPLY : constant Unsigned_32 := 16#0924#;
@@ -65,24 +58,15 @@ procedure main is
    --  from the deadline, not from the server getting round to the call.
    DEADLINE_LATEST_MS : constant Unsigned_64 := 250;
    LATE_TOKEN : constant Unsigned_64 := 16#1A7E_0001#;
-   RETIRE_TOKEN : constant Unsigned_64 := 16#D1ED_0003#;
    REPLY_OK          : constant Unsigned_32 := 16#F000#;
    REPLY_ERR         : constant Unsigned_32 := 16#F001#;
 
-   REQUEST_COUNT : constant Natural := 3;
-   PRESSURE_COUNT : constant Natural := 16;
-   TOKEN_BASE    : constant Unsigned_64 := 16#A510_0000#;
-   DOUBLE_TOKEN  : constant Unsigned_64 := 16#D0B1_E000#;
-   PRESSURE_TOKEN_BASE : constant Unsigned_64 := 16#BEEF_0000#;
-   RECOVERY_TOKEN : constant Unsigned_64 := 16#BEEF_F00D#;
-   DEATH_TOKEN    : constant Unsigned_64 := 16#DEAD_D1ED#;
-   OCCUPIED_HOLD_TOKEN  : constant Unsigned_64 := 16#0CC0_0001#;
-   OCCUPIED_PROBE_TOKEN : constant Unsigned_64 := 16#0CC0_0002#;
    XOR_MAGIC     : constant Unsigned_64 := 16#C0B1_7000#;
    FPU_SENTINEL  : constant Unsigned_64 := 16#C11E_17F0_CAFE_5AFE#;
 
    ok         : Boolean := True;
    ret        : Unsigned_64;
+   pragma Warnings (Off, ret);
    --  The first FP/SIMD read's verdict (fpu-initial-isolation).
    Initial_FPU_Clear : Boolean := False;
 

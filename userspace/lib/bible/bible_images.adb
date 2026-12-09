@@ -255,6 +255,7 @@ package body Bible_Images with SPARK_Mode is
    end Index;
 
    procedure Locate (L : Layout; I : Book_Index; V : Image_Size; Item : out Reference; Found : out Boolean) is
+      pragma Unreferenced (L);
       S : Chapter_Slot;
    begin
       Item := (others => <>);

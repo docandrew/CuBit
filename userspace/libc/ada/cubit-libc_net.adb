@@ -84,12 +84,6 @@ package body CuBit.Libc_Net is
    with Import, Convention => C, External_Name => "calloc";
    procedure Free (Memory : System.Address)
    with Import, Convention => C, External_Name => "free";
-   function Mmap
-     (Address : System.Address; Length : size_t; Protection, Flags : int;
-      Descriptor : int; Offset : long) return System.Address
-   with Import, Convention => C, External_Name => "mmap";
-   function Munmap (Address : System.Address; Length : size_t) return int
-   with Import, Convention => C, External_Name => "munmap";
 
    --  The readiness futex (CuBit.Libc_Descriptors).
    procedure Readiness_Changed
@@ -102,24 +96,6 @@ package body CuBit.Libc_Net is
    --  musl's own: a numeric address (src/network/lookup_ipliteral.c).
    function Lookup_IP_Literal (Result, Name : System.Address; Family : int) return int
    with Import, Convention => C, External_Name => "__lookup_ipliteral";
-
-   function Map_Pages (Bytes : size_t) return Unsigned_64;
-   function Map_Pages (Bytes : size_t) return Unsigned_64 is
-      Area : constant System.Address :=
-        Mmap (System.Null_Address, Bytes, int (PROT_READ + PROT_WRITE),
-              int (MAP_PRIVATE + MAP_ANONYMOUS), -1, 0);
-   begin
-      return (if Area = CuBit.Libc_Imports.MAP_FAILED then 0 else Value_Of (Area));
-   end Map_Pages;
-
-   procedure Unmap (Area : Unsigned_64; Bytes : size_t);
-   procedure Unmap (Area : Unsigned_64; Bytes : size_t) is
-      Ignore : int;
-   begin
-      if Area /= 0 then
-         Ignore := Munmap (To_Address (Area), Bytes);
-      end if;
-   end Unmap;
 
    --  A message to netstack through the endpoint in Slot: its reply label
    --  (0 if the call failed) and words.

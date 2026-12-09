@@ -15,6 +15,7 @@ generic
 package DMA_Record_Blocks is
    type Node is private;
    type Reference is access all Node;
+   pragma No_Strict_Aliasing (Reference);
    type Pool is limited private;
    type List is limited private;
    type Result is (Ready, Metadata_Quota, No_Memory, Invalid_Backing);

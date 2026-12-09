@@ -11,8 +11,6 @@ with Memory_Object_ABI;
 with CuBit.Kernel_ABI; use CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with CuBit.Launch_Arguments;
-with CuBit.Libc_ABI; use CuBit.Libc_ABI;
-with CuBit.Libc_Imports; use CuBit.Libc_Imports;
 with CuBit.Program_Descriptions;
 with CuBit.Stream_Regions;
 with CuBit.Stream_Rings;
@@ -27,7 +25,6 @@ package body CuBit.Libc_Child_Outlets is
      (CuBit.Libc_Startup.Granted ("process-manager", CuBit.Startup_Tables.Endpoint));
 
    use type Interfaces.C.int;
-   use type Interfaces.C.long;
    use type System.Address;
 
    package LA renames CuBit.Launch_Arguments;

@@ -34,7 +34,6 @@ procedure Main is
    package K renames CuBit.Kernel_ABI;
    package CL renames CuBit.CPU_Load;
    package CTP renames CPU_Times_Publication;
-   use type CTP.Reading_Kind, CTP.Processor_Count;
 
    --  The QEMU guest's CPUs (run.sh --cpus default).
    Expected_Processors : constant := 4;

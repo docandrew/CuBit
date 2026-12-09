@@ -1,3 +1,4 @@
+pragma Ada_2022;
 package body Compositor_Transform with SPARK_Mode is
    function Build (D : A.Draw; Width, Height : G.Physical_Extent)
      return Coefficients is
@@ -21,10 +22,10 @@ package body Compositor_Transform with SPARK_Mode is
       W : constant Signed := Signed (Width);
       H : constant Signed := Signed (Height);
    begin
-      return (((C.U0, C.V0),
+      return ([(C.U0, C.V0),
                (C.U0 + C.UX * W, C.V0 + C.VX * W),
                (C.U0 + C.UX * W + C.UY * H, C.V0 + C.VX * W + C.VY * H),
-               (C.U0 + C.UY * H, C.V0 + C.VY * H)),
+               (C.U0 + C.UY * H, C.V0 + C.VY * H)],
               C.UD, C.VD, A.Word (Width), A.Word (Height));
    end Vertices;
 end Compositor_Transform;

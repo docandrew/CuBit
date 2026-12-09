@@ -16,6 +16,7 @@
 --  top bit; all other control flow depends on lengths only.
 
 
+pragma Ada_2022;
 generic
    type Round_Keys is limited private;
    with procedure Cipher
@@ -47,9 +48,9 @@ private
    --  The last complete block is held in Buffer until Finish, which XORs
    --  it with K1 (complete) or pads it and XORs K2 (partial or empty).
    type State is record
-      K1, K2 : Bytes_16    := (others => 0);
-      X      : Bytes_16    := (others => 0);
-      Buffer : Bytes_16    := (others => 0);
+      K1, K2 : Bytes_16    := [others => 0];
+      X      : Bytes_16    := [others => 0];
+      Buffer : Bytes_16    := [others => 0];
       Fill   : Fill_Count  := 0;
    end record;
 end WiFi_Crypto.AES_CMAC_G;

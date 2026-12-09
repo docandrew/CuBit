@@ -13,7 +13,6 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 with Interfaces; use Interfaces;
 
-with Config;
 with CuBit_Boot_Info;
 with Util; use Util;
 

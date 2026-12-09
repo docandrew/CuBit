@@ -144,6 +144,7 @@ package body Shutdown_Sequences with SPARK_Mode is
    end Begin_Stop;
 
    procedure Stop_Sent (S : Sequence; Units : in out Unit_Array; Length : Natural; Taken : Boolean) is
+      pragma Unreferenced (Length);
    begin
       Units (S.Current).Stop_Taken := Taken;
    end Stop_Sent;
@@ -220,6 +221,7 @@ package body Shutdown_Sequences with SPARK_Mode is
      (S : in out Sequence; Units : in out Unit_Array; Length : Natural;
       Result : Storage_Result; Now : Time; Next : out Action)
    is
+      pragma Unreferenced (Units, Length, Now);
    begin
       S.Storage := Result;
       S.State := Asking_Drivers;

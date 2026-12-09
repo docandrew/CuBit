@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Desktop_Image_Source;
 with Compositor_Formats;
 with Compositor_Source_Content;
@@ -63,7 +64,7 @@ private
    type State is limited record
       Owners : Owner_Table;
       Keys : Book.State;
-      Retired : Flag_Table := (others => False);
+      Retired : Flag_Table := [others => False];
       Cursor : I.V.Client_Slot := I.V.Client_Slot'First;
       Pressure : Capacity_Pressure := None;
    end record;

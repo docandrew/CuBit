@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 package body Compositor_Damage with SPARK_Mode is
    procedure Clear (S : out State) is
@@ -83,8 +84,8 @@ package body Compositor_Damage with SPARK_Mode is
          exit when not Changed;
          Changed := False;
          Used := 0;
-         Kept := (others => (others => 0));
-         From := (others => 1);
+         Kept := [others => (others => 0)];
+         From := [others => 1];
          declare
             Prior : constant State := S;
             Before : constant Box := Cur with Ghost;

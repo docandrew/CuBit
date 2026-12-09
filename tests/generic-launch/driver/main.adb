@@ -231,7 +231,7 @@ begin
    begin
       if Below_Mask then
          for I in 0 .. Storage_Offset (DMA_PROBE_BYTES - 1) loop
-            Block (I) := Storage_Element (Unsigned_8 (PROBE_PATTERN) xor Unsigned_8 (I));
+            Block (I) := Storage_Element (PROBE_PATTERN xor Unsigned_8 (I));
             Block (DMA_RETURN_OFFSET + I) := 0;
          end loop;
          Done := Run_DMA (Config.DMA.First, EDU_BUFFER, DMA_PROBE_BYTES, 0)
@@ -308,6 +308,7 @@ begin
          Found : Boolean;
          Ignore : Unsigned_64;
          Waited : Activity_Result;
+         pragma Warnings (Off, Waited);
       begin
          Poll_Service_Request (From, Request, Found);
          if Found and then Request.tag.label = Fixture_Probe.Where_Label

@@ -11,7 +11,7 @@ with Compositor_Affine;
 package Vulkan_Frame with SPARK_Mode is
    package V renames Vulkan_Submission;
    package P renames Compositor_Pool;
-   use type V.Phase, V.State, P.State, P.Ticket, P.Slot, Compositor_Target_Damage.State;
+   use type V.Phase, V.State, P.State, P.Ticket, Compositor_Target_Damage.State;
    package D renames Compositor_Target_Damage;
    type Targets is array (P.Live_Slot) of System.Address;
    type Admission is (Started, Deferred, Failed);

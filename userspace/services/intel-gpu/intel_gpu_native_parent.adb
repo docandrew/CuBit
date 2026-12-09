@@ -6,7 +6,6 @@ with CuBit.Monotonic;
 with Intel_GPU_Display_Mapping;
 with Intel_GPU_Parent_Writes;
 with Intel_GPU_Display_Enable;
-with Intel_GPU_Display_Topology;
 package body Intel_GPU_Native_Parent is
    use Intel_GPU_Display_Topology;
    Attempted, Faulted, Retained : Boolean := False;

@@ -2,7 +2,6 @@ with Interfaces;
 with CCL.Binding_Blocks;
 with CCL.Catalog;
 with CCL.Objects;
-with CCL.Types;
 
 --  What is running (the console's :ps): proc.list. The types are CCL source
 --  (TYPE_SOURCE), checked by the CCL type checker when the interface is published;

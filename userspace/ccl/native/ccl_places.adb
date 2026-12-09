@@ -94,7 +94,6 @@ package body CCL_Places is
       Result : Q.Completion;
       Accepted : Boolean;
       Waiting : Message := NULL_MESSAGE;
-      Tag : MessageTag;
       Armed : Unsigned_32;
    begin
       Status := REPLY_ERR;
@@ -118,7 +117,13 @@ package body CCL_Places is
          if Look > ANSWER_SPINS then
             --  Block until an answer waits (the wake is answered then).
             Waiting.tag := (label => FQ.OP_FS_WAKE, length => 0, protocol => 0, ipc => <>, reserved => 0);
-            Tag := capCall (CCL_Native_Bindings.Filesystem, Waiting, CuBit.Messages.Wait_Forever);
+            declare
+               Wake_Tag : constant MessageTag :=
+                 capCall (CCL_Native_Bindings.Filesystem, Waiting, CuBit.Messages.Wait_Forever);
+               pragma Unreferenced (Wake_Tag);
+            begin
+               null;
+            end;
          end if;
       end loop;
       Q.Reap (Client, Answers, Result, Accepted);

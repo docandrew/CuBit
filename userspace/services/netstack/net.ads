@@ -8,6 +8,7 @@
 --  Provides byte-level packet construction helpers, Internet checksum
 --  (RFC 1071), and a simple static ARP cache.
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 
@@ -17,8 +18,8 @@ package Net is
    type IPv4Address is array (0 .. 3) of Unsigned_8;
 
    BROADCAST_MAC : constant MACAddress :=
-      (16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#);
-   ZERO_MAC      : constant MACAddress := (others => 0);
+      [16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#];
+   ZERO_MAC      : constant MACAddress := [others => 0];
 
    ETHERTYPE_ARP  : constant Unsigned_16 := 16#0806#;
    ETHERTYPE_IPV4 : constant Unsigned_16 := 16#0800#;

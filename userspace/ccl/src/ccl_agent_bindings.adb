@@ -27,7 +27,6 @@ package body CCL_Agent_Bindings is
    use type CCL.Host_Values.Value_Kind;
    use type CCL.Types.Type_Reference;
    use type CCL.Types.Shape;
-   use type CCL.Objects.Schema_Key;
    use type CCL_Llm.Ask_Result;
    use type CCL_Llm.Stop;
    use type CCL_Llm.Text_Access;

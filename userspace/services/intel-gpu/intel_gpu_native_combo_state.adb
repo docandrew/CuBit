@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 package body Intel_GPU_Native_Combo_State is
@@ -24,7 +25,7 @@ package body Intel_GPU_Native_Combo_State is
          " first=" & Hex (Value.First_Value) & " second=" & Hex (Value.Second_Value)
        else " reg=none"));
    function Capture (Owner : Boolean; Port : PHY) return Observation is
-      Samples : array (1 .. 2) of Snapshot := (others => (others => 0));
+      Samples : array (1 .. 2) of Snapshot := [others => [others => 0]];
       Result : Observation;
    begin
       if Active or else not Owner then return Result; end if;

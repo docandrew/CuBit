@@ -1695,7 +1695,7 @@ package body Calc_Balls with SPARK_Mode is
          State := Too_Large;  --  never: A is within the budget
       end if;
       while State = Done and then Count > 0 loop
-         pragma Loop_Invariant (State = Done and then Within (Accumulated, Budget) and then Within (Square, Budget)
+         pragma Loop_Invariant (Within (Accumulated, Budget) and then Within (Square, Budget)
                                 and then Is_Reclaimed (Next));
          pragma Loop_Variant (Decreases => Count);
          if Count mod 2 = 1 then

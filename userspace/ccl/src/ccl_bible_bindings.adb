@@ -1,7 +1,6 @@
 with CCL.Interfaces.Bible;
 with CCL.Objects;
 with CCL.Objects.Views;
-with CCL.VM;
 with CCL_Bible_Source;
 with CuBit.Failures;
 with Bible_Canon;

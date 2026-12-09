@@ -1,6 +1,6 @@
 package body Compositor_Glyph_FFI with SPARK_Mode => Off is
    subtype Word is Interfaces.Unsigned_32;
-   use type Word, Interfaces.Unsigned_64, System.Address;
+   use type Word;
    type Request is record
       Font, Code, Em_Numerator, Em_Denominator, Width, Height, Pitch, Capacity, Phases : Word;
    end record with Convention => C;

@@ -1,5 +1,3 @@
-with Intel_GPU_Diagnostics;
-with Intel_GPU_Wait_Report;
 with CuBit.Messages;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Filesystems;
@@ -11,7 +9,6 @@ package body Intel_GPU_Firmware_File is
    use Interfaces;
    use CuBit.Messages;
    use type System.Address;
-   use type CuBit.Filesystems.File_Handle;
    use type Intel_GPU_Firmware_Reader.Read_Status;
    Attempted : Boolean := False;
    Loan : CuBit.Memory_Loans.Buffer;

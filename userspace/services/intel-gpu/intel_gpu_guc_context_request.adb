@@ -1,4 +1,3 @@
-with Intel_GPU_GuC_Actions;
 package body Intel_GPU_GuC_Context_Request with SPARK_Mode is
    package Actions renames Intel_GPU_GuC_Actions;
    function Build

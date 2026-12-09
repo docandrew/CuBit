@@ -1,4 +1,3 @@
-with Intel_GPU_VA_Encoding;
 package body Intel_GPU_Memory_Copy_Command with SPARK_Mode is
    function Build (Source, Destination : Unsigned_64) return Command is
       S, D : Unsigned_64;

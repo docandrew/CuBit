@@ -22,7 +22,7 @@ package body VMX_Run with SPARK_Mode => Off is
     procedure Write (F : VMX_Layout.Field; Value : Unsigned_64) is
     begin
         Asm ("vmwrite %1, %0",
-             Inputs => (Unsigned_64'Asm_Input ("r", F), Unsigned_64'Asm_Input ("r", Value)),
+             Inputs => [Unsigned_64'Asm_Input ("r", F), Unsigned_64'Asm_Input ("r", Value)],
              Clobber => "cc, memory", Volatile => True);
     end Write;
 
@@ -37,21 +37,21 @@ package body VMX_Run with SPARK_Mode => Off is
     end Read;
 
     procedure VMPTRLD (Physical : Unsigned_64) is
-        P : aliased Unsigned_64 := Physical;
+        P : aliased constant Unsigned_64 := Physical;
     begin
         Asm ("vmptrld %0", Inputs => Unsigned_64'Asm_Input ("m", P),
              Clobber => "cc, memory", Volatile => True);
     end VMPTRLD;
 
     procedure VMCLEAR (Physical : Unsigned_64) is
-        P : aliased Unsigned_64 := Physical;
+        P : aliased constant Unsigned_64 := Physical;
     begin
         Asm ("vmclear %0", Inputs => Unsigned_64'Asm_Input ("m", P),
              Clobber => "cc, memory", Volatile => True);
     end VMCLEAR;
 
     function VMXON (Physical : Unsigned_64) return Boolean is
-        P : aliased Unsigned_64 := Physical;
+        P : aliased constant Unsigned_64 := Physical;
         Failed : Unsigned_8;
     begin
         Asm ("vmxon %1; setna %0",
@@ -68,11 +68,11 @@ package body VMX_Run with SPARK_Mode => Off is
     Single_Context : constant Unsigned_64 := 1;
 
     procedure INVVPID (VPID : Unsigned_64) is
-        D : aliased INVVPID_Descriptor := (VPID => VPID, Linear => 0);
+        D : aliased constant INVVPID_Descriptor := (VPID => VPID, Linear => 0);
     begin
         Asm ("invvpid %1, %0",
-             Inputs => (Unsigned_64'Asm_Input ("r", Single_Context),
-                        INVVPID_Descriptor'Asm_Input ("m", D)),
+             Inputs => [Unsigned_64'Asm_Input ("r", Single_Context),
+                        INVVPID_Descriptor'Asm_Input ("m", D)],
              Clobber => "cc, memory", Volatile => True);
     end INVVPID;
 
@@ -116,8 +116,8 @@ package body VMX_Run with SPARK_Mode => Off is
     end Store_Tables;
 
     procedure Load_Tables (GDT, IDT : Descriptor_Table) is
-        G : aliased Descriptor_Table := GDT;
-        I : aliased Descriptor_Table := IDT;
+        G : aliased constant Descriptor_Table := GDT;
+        I : aliased constant Descriptor_Table := IDT;
     begin
         Asm ("lgdt %0", Inputs => Descriptor_Table'Asm_Input ("m", G), Volatile => True);
         Asm ("lidt %0", Inputs => Descriptor_Table'Asm_Input ("m", I), Volatile => True);
@@ -194,17 +194,11 @@ package body VMX_Run with SPARK_Mode => Off is
     begin
         return W;
     end Get16;
-    function Get8 (B : System.Address; O : Natural) return Unsigned_8 is
-        W : Unsigned_8 with Import, Volatile, Address => B + Storage_Offset (O);
-    begin
-        return W;
-    end Get8;
 
     ---------------------------------------------------------------------------
     -- Per-CPU VMXON regions, the maps, the controls
     ---------------------------------------------------------------------------
     subtype CPU_Number is Natural range 0 .. Config.MAX_CPUS - 1;
-    VMXON_Region : array (CPU_Number) of Unsigned_64 := [others => 0];
     IO_A, IO_B, MSR_Map, MSR_Map_Pass : Unsigned_64 := 0;
     Revision : Unsigned_32 := 0;
 
@@ -257,7 +251,6 @@ package body VMX_Run with SPARK_Mode => Off is
             println ("vm: VMXON refused on this CPU");
             return;
         end if;
-        VMXON_Region (CPU) := Unsigned_64 (Region);
         OK := True;
     end Enable_This_CPU;
 

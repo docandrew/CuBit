@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Vulkan_Target_FFI;
 package body Vulkan_Target_Owner with SPARK_Mode is
    package F renames Vulkan_Target_FFI;
@@ -22,7 +23,7 @@ package body Vulkan_Target_Owner with SPARK_Mode is
       Released := False;
       if not Can_Close (S, Submission, Pool) then return; end if;
       F.Release (S.Request, Code);
-      if Code = 0 then S.Mode := Closed; S.Views := (others => System.Null_Address); Released := True;
+      if Code = 0 then S.Mode := Closed; S.Views := [others => System.Null_Address]; Released := True;
       else S.Mode := Quarantined;
       end if;
    end Close;

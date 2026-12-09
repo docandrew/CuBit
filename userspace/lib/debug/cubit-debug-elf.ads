@@ -8,7 +8,6 @@
 --  engine reads.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Debug.Bytes;
 
 package CuBit.Debug.Elf is

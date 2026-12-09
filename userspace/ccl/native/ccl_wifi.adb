@@ -1,4 +1,4 @@
-with System;
+pragma Ada_2022;
 with CuBit.Handles;
 with CuBit.Messages;
 with CuBit.Memory_Loans;
@@ -15,7 +15,6 @@ with CCL_Native_Bindings;
 --  only copies what the driver published; nothing here starts a scan.
 package body CCL_Wifi is
    use Interfaces;
-   use type CuBit.Messages.MessageTag;
    use type CuBit.Net_Link.Link_Kind;
    package NL renames CuBit.Net_Link;
    package NM renames CuBit.Net_Management;
@@ -24,9 +23,6 @@ package body CCL_Wifi is
    --  netstack's answer labels (as every client spells them).
    REPLY_OK  : constant Unsigned_32 := 16#F000#;
    REPLY_ERR : constant Unsigned_32 := 16#F001#;
-
-   Page : array (0 .. NM.Scan_Page_Bytes / WS.Word_Bytes - 1) of Unsigned_32 := [others => 0]
-     with Alignment => NM.Scan_Page_Bytes, Volatile;
 
    Hex_Digits : constant String (1 .. 16) := "0123456789abcdef";
    Nibble : constant := 16;
@@ -120,7 +116,7 @@ package body CCL_Wifi is
          if Tag.label = REPLY_OK then
             declare
                S : constant NM.Decoded_Summary :=
-                 NM.Decode_Summary ((M.words (0), M.words (1), M.words (2), M.words (3)));
+                 NM.Decode_Summary ([M.words (0), M.words (1), M.words (2), M.words (3)]);
             begin
                if S.Valid and then S.Item.Kind = NL.Wireless then
                   declare

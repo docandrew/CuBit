@@ -3,7 +3,7 @@ with Compositor_Elapsed;
 package Compositor_Work_Metrics with SPARK_Mode, Pure is
    package R renames CuBit.Metric_Records;
    subtype Tick is Compositor_Elapsed.Tick;
-   use type Tick, R.Record_Kind, R.Unit, R.Metric_Key;
+   use type Tick, R.Record_Kind, R.Unit;
    -- Delta work per observation, never cumulative totals. Units distinguish pixels from transferred bytes.
    type Work_Kind is (Scene_Pixels, Repair_Pixels, GPU_Readback_Bytes, CPU_Copy_Bytes);
    function Key (Item : Work_Kind) return R.Metric_Key is (7 + Work_Kind'Pos (Item));

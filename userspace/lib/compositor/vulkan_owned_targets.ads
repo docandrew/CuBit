@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Compositor_Target_Damage;
 with Vulkan_Context_Owner;
 with System;
@@ -97,7 +98,7 @@ private
       Mode : Phase := Fresh;
       Parent_Ticket : C.Child := C.No_Child;
       Backing : Images;
-      Requests : Vulkan_Frame.Targets := (others => System.Null_Address);
+      Requests : Vulkan_Frame.Targets := [others => System.Null_Address];
       Views : T.State;
       Context, Description : System.Address := System.Null_Address;
    end record;

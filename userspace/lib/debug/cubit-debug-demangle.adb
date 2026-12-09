@@ -499,7 +499,7 @@ package body CuBit.Debug.Demangle with SPARK_Mode => Off is
                if Namespace in 'A' .. 'Z' then
                   --  Special namespaces: {closure#N}, {shim:name#N} ...
                   Put ("{" & (case Namespace is when 'C' => "closure", when 'S' => "shim",
-                                                  when others => (1 => Namespace)));
+                                                  when others => [1 => Namespace]));
                   if Length > 0 then
                      Put (":" & Symbol (First .. First + Length - 1));
                   end if;

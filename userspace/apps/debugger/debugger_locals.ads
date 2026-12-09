@@ -26,7 +26,7 @@ package Debugger_Locals is
       or else (S.Locals (I).Loaded and then I < S.Local_Total and then S.Locals (I + 1).Depth > S.Locals (I).Depth));
    function Expanded (S : DM.Snapshot; I : Item_Index) return Boolean is
      (S.Locals (I).Expanded and then S.Locals (I).Loaded);
-   function Is_Pager (S : DM.Snapshot; I : Item_Index) return Boolean is (False);
+   function Is_Pager (S : DM.Snapshot; I : Item_Index) return Boolean;
    function Cell (S : DM.Snapshot; I : Item_Index; Column : Column_Index) return String;
    function Cell_Note (S : DM.Snapshot; I : Item_Index; Column : Column_Index) return String is
      (if Column = 2 and then S.Locals (I).Bounds.Length > 0 then "(" & DM.Image (S.Locals (I).Bounds) & ")" else "");

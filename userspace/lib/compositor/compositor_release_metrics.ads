@@ -3,7 +3,7 @@ with Compositor_Frame_Trace;
 package Compositor_Release_Metrics with SPARK_Mode, Pure is
    package Records renames CuBit.Metric_Records;
    package Frames renames Compositor_Frame_Trace;
-   use type Records.Record_Kind, Records.Unit, Records.Metric_Key, Frames.Tick;
+   use type Records.Record_Kind, Records.Unit, Frames.Tick;
 
    -- Per-output software submit-to-release spans. These are not input,
    -- display-latch or photon latency. Frame tokens are allocated from the

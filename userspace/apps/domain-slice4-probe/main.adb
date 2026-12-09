@@ -66,11 +66,9 @@ procedure Main is
 
    use type DA.Outcome;
    use type DI.Domain_Identity;
-   use type FPP.Pick_Flags;
    use type FS.File_Handle;
    use type FS.Open_Options;
    use type M.Call_Ending;
-   use type M.Process_ID;
 
    Roots : constant CuBit.Handles.Boot_Roots.Launcher_Handles :=
      CuBit.Handles.Boot_Roots.Process_Manager;
@@ -283,7 +281,6 @@ procedure Main is
       Prefix : String;
       Flags  : Unsigned_8) return Boolean
    is
-      Entry_Size : constant Storage_Offset := 260;
       Msg        : M.Message := M.NULL_MESSAGE;
       Tag        : M.MessageTag;
    begin

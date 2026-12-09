@@ -1,3 +1,4 @@
+pragma Ada_2022;
 package body PIV with
   SPARK_Mode => On
 is
@@ -35,8 +36,8 @@ is
              and then Data'Length <= Max_Object,
      Post => Data_Len <= Data'Length
    is
-      Cmd      : Bytes (0 .. Max_Command - 1) := (others => 0);
-      Resp     : Bytes (0 .. Max_Response - 1) := (others => 0);
+      Cmd      : Bytes (0 .. Max_Command - 1) := [others => 0];
+      Resp     : Bytes (0 .. Max_Response - 1) := [others => 0];
       Resp_Len : Index;
       OK       : Boolean;
       Sent     : Index := 0;
@@ -56,12 +57,12 @@ is
       begin
          pragma Warnings (GNATprove, Off, "unused assignment",
                           Reason => "scrub of command data; the store is kept by Inspection_Point");
-         Cmd := (others => 0);
+         Cmd := [others => 0];
          pragma Warnings (GNATprove, On, "unused assignment");
          pragma Inspection_Point (Cmd);
       end Scrub_Cmd;
    begin
-      Data := (others => 0);
+      Data := [others => 0];
       Data_Len := 0;
       SW1 := 0;
       SW2 := 0;
@@ -77,7 +78,7 @@ is
             Last      : constant Boolean := Remaining <= 255;
             Cmd_Len   : Index;
          begin
-            Cmd := (others => 0);
+            Cmd := [others => 0];
             Cmd (0) := (if Last then CLA else (CLA or 16#10#));
             Cmd (1) := INS;
             Cmd (2) := P1;
@@ -85,7 +86,7 @@ is
             if Piece > 0 then
                Cmd (4) := Byte (Piece);
                for I in Index range 0 .. Piece - 1 loop
-                  pragma Loop_Invariant (I < Piece and then Sent + I < Total);
+                  pragma Loop_Invariant (Sent + I < Total);
                   Cmd (5 + I) := Cmd_Data (Sent + I);
                end loop;
                Cmd_Len := 5 + Piece;
@@ -131,7 +132,7 @@ is
          begin
             if Chunk > 0 then
                if Data_Len + Chunk > Data'Length then
-                  Data := (others => 0);
+                  Data := [others => 0];
                   Data_Len := 0;
                   Result := Buffer_Too_Small;
                   Scrub_Cmd;
@@ -140,7 +141,7 @@ is
                Data (Data_Len .. Data_Len + Chunk - 1) := Resp (0 .. Chunk - 1);
                Data_Len := Data_Len + Chunk;
             elsif SW1 = 16#61# then
-               Data := (others => 0);
+               Data := [others => 0];
                Data_Len := 0;
                Result := Malformed_Response;   --  promised more, sent nothing
                Scrub_Cmd;
@@ -150,13 +151,13 @@ is
          exit when SW1 /= 16#61#;
          Rounds := Rounds + 1;
          if Rounds > Max_Rounds then
-            Data := (others => 0);
+            Data := [others => 0];
             Data_Len := 0;
             Result := Malformed_Response;
             Scrub_Cmd;
             return;
          end if;
-         Cmd := (others => 0);
+         Cmd := [others => 0];
          Cmd (0) := 16#00#;
          Cmd (1) := 16#C0#;   --  GET RESPONSE
          Cmd (2) := 16#00#;
@@ -164,7 +165,7 @@ is
          Cmd (4) := SW2;      --  Le: what the card said is pending
          Transmit.all (Cmd (0 .. 4), Resp, Resp_Len, OK);
          if not OK or else Resp_Len < 2 or else Resp_Len > Resp'Length then
-            Data := (others => 0);
+            Data := [others => 0];
             Data_Len := 0;
             Result := Transport_Failure;
             Scrub_Cmd;
@@ -176,7 +177,7 @@ is
 
       Result := SW_To_Status (SW1, SW2);
       if Result /= Success then
-         Data := (others => 0);
+         Data := [others => 0];
          Data_Len := 0;
       end if;
       Scrub_Cmd;
@@ -272,7 +273,7 @@ is
       Result       : out Status;
       Retries_Left : out Natural)
    is
-      Padded   : Bytes (0 .. 7) := (others => 16#FF#);
+      Padded   : Bytes (0 .. 7) := [others => 16#FF#];
       Data     : Bytes (0 .. 15);
       Data_Len : Index;
       SW1, SW2 : Byte;
@@ -292,7 +293,7 @@ is
       --  may drop it.
       pragma Warnings (GNATprove, Off, "unused assignment",
                        Reason => "scrub of the PIN; the store is kept by Inspection_Point");
-      Padded := (others => 0);
+      Padded := [others => 0];
       pragma Warnings (GNATprove, On, "unused assignment");
       pragma Inspection_Point (Padded);
    end Verify_PIN;
@@ -306,7 +307,7 @@ is
    is
       use type Interfaces.Unsigned_16;
       --  5C 03 5F C1 xx : the object identifier of the slot's certificate.
-      Req      : constant Bytes (0 .. 4) := (16#5C#, 16#03#, 16#5F#, 16#C1#, Cert_Object_Byte (S));
+      Req      : constant Bytes (0 .. 4) := [16#5C#, 16#03#, 16#5F#, 16#C1#, Cert_Object_Byte (S)];
       Data     : Bytes (0 .. Max_Object - 1);
       Data_Len : Index;
       SW1, SW2 : Byte;
@@ -314,7 +315,7 @@ is
       V_Pos, V_Len : Index;
       OK       : Boolean;
    begin
-      Cert := (others => 0);
+      Cert := [others => 0];
       Cert_Len := 0;
       --  00 CB 3F FF : GET DATA on the PIV application data objects.
       Exchange (Transmit, 16#00#, 16#CB#, 16#3F#, 16#FF#, Req, Data, Data_Len, SW1, SW2, Result);
@@ -382,7 +383,7 @@ is
       --    7C L { 82 00 (response requested)  81 L digest (challenge) }
       D_Len    : constant Index := Input'Length;
       Inner    : constant Index := 2 + 2 + D_Len + (if D_Len < 128 then 0 elsif D_Len < 256 then 1 else 2);
-      Req      : Bytes (0 .. 4 + 4 + 512 + 2) := (others => 0);
+      Req      : Bytes (0 .. 4 + 4 + 512 + 2) := [others => 0];
       Req_Len  : Index := 0;
       Data     : Bytes (0 .. 1023);
       Data_Len : Index;
@@ -419,7 +420,7 @@ is
          end if;
       end Put_Length;
    begin
-      Sig := (others => 0);
+      Sig := [others => 0];
       Sig_Len := 0;
       --  Header: at most 1 + 3 + 1 + 1 + 1 + 3 = 10 bytes, then the digest
       --  (at most 512): 522 bytes, inside Req's 523.

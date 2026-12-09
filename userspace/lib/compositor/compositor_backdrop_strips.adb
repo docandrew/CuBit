@@ -1,6 +1,7 @@
+pragma Ada_2022;
 package body Compositor_Backdrop_Strips with SPARK_Mode is
    function Prepare (Plan : S.Layout; First : S.Index; Length : Count) return Samples is
-      Result : Samples := (others => (Valid => False));
+      Result : Samples := [others => (Valid => False)];
    begin
       for I in Slot range 0 .. Length - 1 loop
          Result (I) := S.Horizontal (Plan, S.Position ((First + I) * 256));

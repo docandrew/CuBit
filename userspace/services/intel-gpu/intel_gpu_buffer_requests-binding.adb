@@ -94,7 +94,6 @@ package body Intel_GPU_Buffer_Requests.Binding is
       Preparation : Preparation_Result;
       Result : Coordinator.Result;
       Ready : Boolean;
-      use type Coordinator.Result;
    begin
       Started := False;
       Response := [Denied, Version, 0, 0];

@@ -21,7 +21,6 @@ with Interfaces; use Interfaces;
 with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Call_Census;
-with CuBit.Kernel_ABI;
 with CuBit.Published_Clock;
 with CuBit.Monotonic;
 with CuBit.System_Facts;

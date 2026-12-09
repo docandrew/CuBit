@@ -7,7 +7,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.System_Facts;
-with CuBit.Messages; use CuBit.Messages;
 with System.Storage_Elements; use System.Storage_Elements;
 with Block_Cache_Index;
 with Ext2.Block_Cache; use Ext2.Block_Cache;

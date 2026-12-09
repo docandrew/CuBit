@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with CuBit.Console_Route;
 with CuBit.Process_Calls;
-with CuBit.Waits;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Log_Protocol;

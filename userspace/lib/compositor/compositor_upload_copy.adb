@@ -3,7 +3,7 @@ with System.Storage_Elements;
 package body Compositor_Upload_Copy with SPARK_Mode => Off is
    package U renames Compositor_Upload;
    use System.Storage_Elements;
-   use type System.Address, U.Pixel_Format;
+   use type U.Pixel_Format;
    function Memcpy (Target, Source : System.Address; Bytes : Interfaces.C.size_t)
      return System.Address with Import, Convention => C, External_Name => "memcpy";
    procedure Copy (Source, Target : System.Address;

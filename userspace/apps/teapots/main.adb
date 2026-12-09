@@ -22,7 +22,7 @@ with Teapot_Gallery;
 
 procedure Main is
    package GC renames CuBit.UI.GPU_Canvas;
-   use type GC.Availability, GC.Acquire_Status;
+   use type GC.Availability;
 
    INITIAL_WIDTH : constant := 960;
    INITIAL_HEIGHT : constant := 744;
@@ -183,7 +183,12 @@ begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
    debugPrint ("teapots: starting" & ASCII.LF);
-   CuBit.Logging.Announce ("teapots: started", Opened, Startup.Logstore);
+   declare
+      Announced : Boolean;
+      pragma Warnings (Off, Announced);
+   begin
+      CuBit.Logging.Announce ("teapots: started", Announced, Startup.Logstore);
+   end;
    declare
       Open_Outcome : CuBit.UI.App.Open_Result;
    begin
@@ -214,7 +219,7 @@ begin
            when GC.Closed => "closed") &
         (if Started then "" else "; pipeline creation failed");
       Announced : Boolean;
-      pragma Unreferenced (Announced);
+      pragma Warnings (Off, Announced);
    begin
       debugPrint (Canvas_Note & ASCII.LF);
       CuBit.Logging.Announce (Canvas_Note, Announced, Startup.Logstore);

@@ -14,7 +14,6 @@
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with System; use System;
-with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Memory_Loans;

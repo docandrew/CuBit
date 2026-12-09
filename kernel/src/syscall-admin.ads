@@ -5,8 +5,6 @@
 -- Syscall privileged/management handlers: capabilities, port I/O,
 -- process management, system configuration.
 -------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
-
 with Capabilities;
 with Process;
 

@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with System;
 with Vulkan_Frame;
 with Vulkan_Submission;
@@ -27,7 +28,7 @@ private
       Mode : Phase := Fresh;
       Epoch : P.ID := 0;
       Request : System.Address := System.Null_Address;
-      Views : Vulkan_Frame.Targets := (others => System.Null_Address);
+      Views : Vulkan_Frame.Targets := [others => System.Null_Address];
    end record;
    function Can_Close (S : State; Submission : V.State; Pool : P.State) return Boolean is
      (Current (S) = Live and P.Epoch (Pool) = S.Epoch and V.Can_Destroy (Submission) and P.Valid (Pool) and not P.Faulted (Pool) and

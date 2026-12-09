@@ -12,7 +12,6 @@ with System; use System;
 with System.Address_To_Access_Conversions;
 with System.Storage_Elements; use System.Storage_Elements;
 
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Handles.Devices;
 with Boot_Log;
@@ -1429,10 +1428,15 @@ package body XHCI is
      (Slot : Device_Index; Block : SCSI.Command_Block; LUN : USB_Bulk_Only.Logical_Unit;
       Timeout : Unsigned_64) is
       Tag : constant Unsigned_32 := Next_Tag;
+      Encoded : constant USB_Bulk_Only.Command_Wrapper := USB_Bulk_Only.Encode (Block, Tag, LUN);
+      Wrapper : USB_Optical.Command_Wrapper;
    begin
+      for I in Wrapper'Range loop
+         Wrapper (I) := Encoded (I);
+      end loop;
       diskReport := (others => <>);
       Begin_Transaction
-        (Disk_Owner, Slot, USB_Optical.Command_Wrapper (USB_Bulk_Only.Encode (Block, Tag, LUN)),
+        (Disk_Owner, Slot, Wrapper,
          Block.Expected, Block.Direction /= SCSI.To_Device, Timeout);
    end Begin_Disk_Bulk;
 

@@ -51,7 +51,9 @@ package body Intel_GPU_Buffer_Requests.Sharing is
             -- Address-clause object elaboration performs typed default
             -- initialization, including the limited View and retention token.
             -- Volatile makes these stores observable in retained storage.
+            pragma Warnings (Off, "default initialization of*");
             Target : Mapping_Entry with Volatile, Address => Placement;
+            pragma Warnings (On, "default initialization of*");
          begin null; end;
       end loop;
       Table.Storage_Base := Base;
@@ -332,7 +334,6 @@ package body Intel_GPU_Buffer_Requests.Sharing is
       Session : constant Unsigned_64 := Session_Of (Sender, Stamp);
       Grantee : CuBit.Handles.Reply;
       Identity : Unsigned_64;
-      use type Intel_GPU_Buffer_Views.View_State;
    begin
       Accepted := False;
       if Session = 0 or else Object.Failed or else not Owner_Ready or else

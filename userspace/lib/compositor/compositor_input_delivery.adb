@@ -1,5 +1,4 @@
 package body Compositor_Input_Delivery with SPARK_Mode is
-   use type W.Word;
    procedure Retire (S : in out State) is
       Confirmed : Boolean;
    begin

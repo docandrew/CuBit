@@ -7,7 +7,6 @@ pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
 
 package body CuBit.Debug.Cfi is
-   use type B.Offset;
 
    --  Pointer encodings (LSB, eh_frame).
    PE_Omit     : constant := 16#FF#;
@@ -336,7 +335,7 @@ package body CuBit.Debug.Cfi is
                         S := S * Info.Data_Align;
                      else
                         B.ULEB (Data, C, Off_V);
-                        S := -B.To_Signed (Off_V) * Info.Data_Align;
+                        S := -(B.To_Signed (Off_V) * Info.Data_Align);
                      end if;
                      State.Rules (Reg_Of (Reg_V)) := (Kind => Saved_At, Offset => S, others => <>);
                   when CFA_Restore_Extended =>

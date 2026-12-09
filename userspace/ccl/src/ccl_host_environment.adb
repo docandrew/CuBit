@@ -1,9 +1,6 @@
-with CCL.Interfaces.Clock;
 with CCL.Binding_Blocks;
-with CCL.Interfaces.Timer;
 with CCL_Stream_Table;
 with CCL_Config_Bindings;
-with CCL_Execution;
 with CCL_Log_Bindings;
 with CCL_Image_Bindings;
 with CCL_Image_Loading;
@@ -291,7 +288,6 @@ package body CCL_Host_Environment is
       Due : constant Interfaces.Unsigned_64 := CCL_Stream_Table.Next_Due (Streams);
       Install_Due : constant Interfaces.Unsigned_64 :=
         (if Available then CCL_Install_Bindings.Next_Query_Delay (Now) else Interfaces.Unsigned_64'Last);
-      use type Interfaces.Unsigned_64;
       Llm_Waiting : constant Interfaces.Unsigned_64 :=
         (if CCL_Llm_Bindings.Running or else CCL_Agent_Bindings.Running
          then Interfaces.Unsigned_64'Min (Install_Due, CCL_Llm_Bindings.Poll_Ms) else Install_Due);

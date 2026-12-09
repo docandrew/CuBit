@@ -1,28 +1,14 @@
 with Desktop_CPU_Software_Renderer;
-with Mesa_Binding;
-with Compositor_Policy;
-with Compositor_Affine;
-with Mesa_Binding.Affine;
-with Mesa_Cache;
-with Compositor_Glyph_Target;
-with Compositor_Glyph_Renderer;
-with Compositor_Damage;
 with Vulkan_Device_Owner;
-with Compositor_Software_Text;
-with Compositor_Software_Text_Target;
 with Desktop_GPU_Scene;
 with Desktop_GPU_Scene.Backdrop;
 with Desktop_Backdrop_Owner;
-with Desktop_Backdrop_Style;
-with Vulkan_Submission;
 with Desktop_GPU_Scene.Drawing;
 with Desktop_GPU_Scene.Images;
 with Desktop_Readback_Output;
 with Desktop_Image_Registry;
 with Desktop_Icon_Atlas_Owner;
 with Desktop_Icon_Pixels.Atlases;
-with Desktop_Vulkan_Startup;
-with Compositor_Backend_Selection;
 with Compositor_Source_Region;
 package body Desktop_Compositor with SPARK_Mode,
   Refined_State => (Engine => (Choice, Recovery_Targets_Retired, CPU.State, GPU.State)) is
@@ -157,8 +143,7 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
    package R renames Desktop_Image_Registry;
    use type Desktop_Readback_Output.Phase, D.Presentation_Ticket;
    use type G.Output_Completion, D.Capture_Admission, Compositor_Formats.Image,
-     Compositor_Formats.Byte_Count, Compositor_Formats.Word, Compositor_Pool.ID,
-     Compositor_Pool.Ticket, System.Address;
+     Compositor_Formats.Word, System.Address;
    Scene : G.State;
    Sources : R.State;
    package B renames Desktop_Backdrop_Owner;
@@ -380,6 +365,7 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       Target_Bytes, Source_Bytes : Compositor_Formats.Byte_Count;
       Plan : Desktop_Composition.Blit_Plan; Drag_Target : Boolean;
       Drawn, Must_Restart : out Boolean) is
+      pragma Unreferenced (Target, Source, Target_Bytes, Source_Bytes, Plan, Drag_Target);
    begin
       -- Legacy offscreen drag composition is outside native-output capture.
       -- Never silently mix it into a deferred frame.

@@ -71,6 +71,7 @@ package body Buddy_Bitmap with SPARK_Mode is
    procedure Prove_Separate_Orders
      (L : Layout; Lower, Upper : Order; Left, Right : Frame_Number)
    is
+      pragma Unreferenced (Left, Right);
    begin
       for O in Lower .. Upper - 1 loop
          pragma Loop_Invariant (Limit_Bit (L, Lower) <= Limit_Bit (L, O));

@@ -69,7 +69,6 @@ with System.Storage_Elements; use System.Storage_Elements;
 with BuddyAllocator;
 with Config;
 with Spinlocks;
-with Virtmem;
 
 package SlabAllocator with
     SPARK_Mode => On

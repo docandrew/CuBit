@@ -8,7 +8,6 @@
 pragma Ada_2022;
 with Ext2_Support; use type Ext2_Support.File_Admission;
 with Ada.Unchecked_Conversion;
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Owned_Reservations;
 with Ext2.Device_IO; use Ext2.Device_IO;
 

@@ -5,7 +5,6 @@
 --  @summary
 --  Minimal desktop-surface harness for native CuBit UI applications
 ------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
 with System;
 with CuBit.Memory_Loans;
 with Client_Frame_Pair;
@@ -13,7 +12,6 @@ with Client_Input_Provenance;
 with Client_Surface_Ring;
 with Compositor_Surface_Wire;
 
-with CuBit.UI;
 with CuBit.UI.Input;
 with CuBit.UI.Controls;
 with CuBit.UI.State;

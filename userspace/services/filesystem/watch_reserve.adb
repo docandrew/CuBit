@@ -64,6 +64,7 @@ package body Watch_Reserve with SPARK_Mode is
    procedure Force_Rescan
      (State : in out Watch_State; Normal : in out Normal_Count; Free : Free_Bytes;
       Read : Boolean; Put : out Boolean) is
+      pragma Unreferenced (Free);
    begin
       Put := False;
       case State is

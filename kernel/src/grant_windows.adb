@@ -102,6 +102,7 @@ is
                       (if V /= W then Contains (S, V) = Contains (Old, V)));
 
     procedure Lemma_Others_Unchanged (Old, S : Window_Set; W : Window) is
+        pragma Unreferenced (Old, S);
     begin
         Lemma_Same_Word (W);
     end Lemma_Others_Unchanged;

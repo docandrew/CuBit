@@ -50,6 +50,6 @@
   },
   "references": {
     "kernel/src/acpi.ads": "a659a6bc82796fa90825e59c9ad7a63d07ca187219d454e650861ae4d5b4208f",
-    "kernel/src/config.ads": "f2d5ca945d5318f278a5934cecffa8f8c37c8d45d8434a23a327632897eff628"
+    "kernel/src/config.ads": "ad17d06929c71823a931e264e864fd50cc3a2b11dc1c2f16bcf31277bee0e8d6"
   }
 }

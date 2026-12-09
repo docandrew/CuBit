@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with CuBit.Readiness;
 with CuBit.Waits;
 with Desktop_Log_IO;
@@ -79,7 +80,6 @@ with Desktop_Frame_Ring;
 with Desktop_Path_Timing;
 with Desktop_Memory_Bench;
 with CuBit.Call_Census;
-with CuBit.Kernel_ABI;
 with Compositor_Close_Request;
 with Compositor_Dispatch_Budget;
 with CuBit.Monotonic;
@@ -290,15 +290,10 @@ procedure main is
    INPUT_REPLY_MORE_PENDING : constant Protocol_Flags := 1;
 
    OP_DISPLAY_GET_INFO      : constant Unsigned_32 := DSP.Operation'Enum_Rep (DSP.Get_Information);
-   OP_DISPLAY_ATTACH_BUFFER : constant Unsigned_32 := DSP.Operation'Enum_Rep (DSP.Attach_Buffer);
    OP_DISPLAY_CLEAR         : constant Unsigned_32 := DSP.Operation'Enum_Rep (DSP.Clear);
    OP_DISPLAY_GET_STATUS    : constant Unsigned_32 := DSP.Operation'Enum_Rep (DSP.Get_Status);
    --  Get_Status word 1: Display lends its scanout buffers (UI-020).
    Display_Lends_Scanout : constant Unsigned_64 := 16#0010#;
-   --  Desktop's offerable self endpoint (manifest Request.Offerable_Self).
-   Self_Offer_Binding : constant String := "self-offer";
-   function Self_Offer return CuBit.Handles.Endpoint is
-     (CuBit.Handles.Startup.Endpoint_Named (Self_Offer_Binding));
    OP_DISPLAY_ACQUIRE       : constant Unsigned_32 := DSP.Operation'Enum_Rep (DSP.Acquire_Display);
    OP_DISPLAY_RELEASE       : constant Unsigned_32 := DSP.Operation'Enum_Rep (DSP.Release_Display);
 
@@ -316,8 +311,6 @@ procedure main is
    WINDOW_FLAG_MINIMIZABLE    : constant Unsigned_64 := 4;
    WINDOW_FLAG_MAXIMIZABLE    : constant Unsigned_64 := 8;
    WINDOW_FLAG_CLOSEABLE      : constant Unsigned_64 := 16;
-   WINDOW_FLAG_FULLSCREENABLE : constant Unsigned_64 := 32;
-   WINDOW_FLAG_POINTER_CAPTURE : constant Unsigned_64 := 64;
    WINDOW_FLAG_FIXED_SIZE     : constant Unsigned_64 := 128;
    WINDOW_FLAGS_DEFAULT : constant Unsigned_64 :=
       WINDOW_FLAG_DECORATED or WINDOW_FLAG_RESIZABLE or
@@ -340,7 +333,6 @@ procedure main is
    PIXEL_FORMAT_BGRA8888 : constant Unsigned_64 :=
      DP.Pixel_Format'Enum_Rep (DP.BGRA_8888);
    PS_BUF_SIZE : constant Unsigned_64 := 8192;
-   PS_ENTRY_SIZE : constant Storage_Offset := 32;
 
    -- Current logical drawing canvas: an owned output slot for direct rendering,
    -- otherwise the compatibility scene. Output-local storage lives below.
@@ -389,10 +381,10 @@ procedure main is
    spawnLoan      : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    spawnGrantReady : Boolean := False;
    launchRequest : CR.State;
-   launchName : String (1 .. 255) := (others => ' ');
+   launchName : String (1 .. 255) := [others => ' '];
    launchNameLength : Natural range 0 .. 255 := 0;
    --  The menu label of the pending launch: what a launch notice names.
-   launchLabel : Desktop_Launch_Notice.Name_Text := (others => ' ');
+   launchLabel : Desktop_Launch_Notice.Name_Text := [others => ' '];
    launchLabelLength : Desktop_Launch_Notice.Name_Length := 0;
    --  The launched children not yet showing a window (Desktop_Launch_Notice);
    --  a failure to start is posted to the Deskbar's notification centre.
@@ -619,9 +611,9 @@ procedure main is
    -- Evidence for the stats line: retried captures by cause this period and
    -- the backing allocation/free counters at the last report.
    type Retry_Counts is array (Desktop_Compositor.Retry_Cause) of Unsigned_64;
-   statsRetries : Retry_Counts := (others => 0);
+   statsRetries : Retry_Counts := [others => 0];
    type Backing_Counts is array (Vulkan_Submission.Source_Class, Boolean) of Unsigned_64;
-   reportedBackings : Backing_Counts := (others => (others => 0));
+   reportedBackings : Backing_Counts := [others => [others => 0]];
    reportedPlaceholders : Natural := 0;
    package Output_Retirement is new Compositor_Output_Retirement
      (Positive (BP.Live_Slot'Last));
@@ -1637,8 +1629,6 @@ procedure main is
    function C_ACCENT return Unsigned_32 is (CuBit.UI.Current_Theme.selection);
    C_WHITE  : constant Unsigned_32 := CuBit.Theme.White;
    C_BLACK  : constant Unsigned_32 := CuBit.Theme.Black;
-   function C_DESK return Unsigned_32 is (CuBit.UI.Current_Theme.desktop);
-   function C_BLUE return Unsigned_32 is (CuBit.UI.Current_Theme.selection);
    function C_WIN return Unsigned_32 is (CuBit.UI.Current_Theme.face);
    function C_EDGE return Unsigned_32 is (CuBit.UI.Current_Theme.edge);
    function C_SHADOW return Unsigned_32 is (CuBit.UI.Current_Theme.shadow);
@@ -1991,8 +1981,8 @@ procedure main is
    subtype Shell_Stage is Timing_Stage range Shell_Wallpaper .. Shell_Overlays;
    type Stage_Histograms is array (Timing_Stage) of TH.Histogram;
    type Stage_Counts is array (Timing_Stage) of Unsigned_64;
-   Timing : Stage_Histograms := (others => TH.Empty);
-   Timing_Invalid, Timing_Dropped : Stage_Counts := (others => 0);
+   Timing : Stage_Histograms := [others => TH.Empty];
+   Timing_Invalid, Timing_Dropped : Stage_Counts := [others => 0];
    function dispatchNow return Unsigned_64 is
       R : constant CuBit.Monotonic.Reading := CuBit.Monotonic.Read;
    begin
@@ -2119,8 +2109,8 @@ procedure main is
       Inputs : IT.State;
       Renders : RT.State;
       GPU_Changed : Boolean := False;
-      Backings : Backing_Counts := (others => (others => 0));
-      Retries : Retry_Counts := (others => 0);
+      Backings : Backing_Counts := [others => [others => 0]];
+      Retries : Retry_Counts := [others => 0];
       Resident, Uploads, Peak_Layers, Placeholders : Unsigned_64 := 0;
       Staging : GM.Counter;
    end record;
@@ -2432,9 +2422,9 @@ procedure main is
       report.Stages := Timing;
       report.Stage_Invalid := Timing_Invalid;
       report.Stage_Dropped := Timing_Dropped;
-      Timing := (others => TH.Empty);
-      Timing_Invalid := (others => 0);
-      Timing_Dropped := (others => 0);
+      Timing := [others => TH.Empty];
+      Timing_Invalid := [others => 0];
+      Timing_Dropped := [others => 0];
       report.Frames := frameTrace; FT.Reset (frameTrace);
       report.Sources := sourceTrace; ST.Reset (sourceTrace);
       report.Inputs := inputDequeueTrace; IT.Reset (inputDequeueTrace);
@@ -2453,7 +2443,7 @@ procedure main is
          report.GPU_Changed := report.GPU_Changed or else statsRetries (Cause) /= 0;
       end loop;
       report.Retries := statsRetries;
-      statsRetries := (others => 0);
+      statsRetries := [others => 0];
       report.Resident := Unsigned_64 (Desktop_Compositor.Resident_Sources);
       report.Uploads := Desktop_Compositor.Upload_Progress;
       report.Peak_Layers := Unsigned_64 (Desktop_Compositor.Peak_Scene_Layers);
@@ -2669,11 +2659,6 @@ procedure main is
 
    function nowMonotonic return Desktop_Trust_Domains.Monotonic_Ms is
      (Desktop_Trust_Domains.Monotonic_Ms (nowMs));
-
-   function alignUpPage (addr : Unsigned_64) return Unsigned_64 is
-   begin
-      return (addr + 4095) and not Unsigned_64'(4095);
-   end alignUpPage;
 
    procedure fillRect (x, y, w, h : Natural; color : Unsigned_32;
                        Use_Compositor : Boolean := True);
@@ -4037,7 +4022,6 @@ procedure main is
       package LQ renames Desktop_Launch_Request;
       Token : constant Unsigned_64 := CR.Token (launchRequest);
       Fresh : CR.State;
-      Revoked : Boolean := False;
    begin
       if Answerable and then Token /= 0 then
          if LQ.Full (launchStale) then
@@ -4054,8 +4038,8 @@ procedure main is
       end if;
       launchRequest := Fresh;
       launchSubmittedMs := 0;
-      debugPrint ("desktop: launch token=" & Decimal (Token) & " released; grant revoked=" &
-        (if Revoked then "yes" else "pending") & LF);
+      debugPrint ("desktop: launch token=" & Decimal (Token) &
+        " released; grant revoked=pending" & LF);
       Released := True;
    end abandonLaunch;
 
@@ -4803,7 +4787,6 @@ procedure main is
             if BP.Epoch (P.Pool) /= Renderer_Recovery_Key.Epoch then
                debugPrint ("desktop: recovery output epoch changed; backing retained" & LF);
                exitCompositor (1);
-               return;
             end if;
             -- Establish actual full repaint coverage; its bounding box alone
             -- cannot establish that disjoint damage covers every pixel.
@@ -5709,33 +5692,8 @@ procedure main is
          when others       =>
            (if s.titleLen > 0 then surfaceRawTitle (s) else "Application"));
 
-   procedure drawSurfaceTitleUntimed
-      (s       : Surface;
-       x, y    : Natural;
-       fg, bg  : Unsigned_32;
-       transparent : Boolean := False;
-       face    : CuBit.Fonts.Face := CuBit.Fonts.Sans)
-   is
-   begin
-      drawUIText (x, y, surfaceTitle (s), fg, bg, transparent, face);
-   end drawSurfaceTitleUntimed;
-
-   procedure drawSurfaceTitle
-      (s       : Surface;
-       x, y    : Natural;
-       fg, bg  : Unsigned_32;
-       transparent : Boolean := False;
-       face    : CuBit.Fonts.Face := CuBit.Fonts.Sans)
-   is
-   begin
-      Desktop_Path_Timing.Enter (Desktop_Path_Timing.Text);
-      drawSurfaceTitleUntimed (s, x, y, fg, bg, transparent, face);
-      Desktop_Path_Timing.Leave (0);
-   end drawSurfaceTitle;
-
    procedure noteClientDraw (S : Surface) is
       Output : Output_Index;
-      use type Surface_Policy.Phase;
    begin
       if not Trace_Enabled then return; end if;
       if not S.publicationMode then
@@ -9020,7 +8978,10 @@ procedure main is
    procedure checkFullRepaint is
       Now : constant Unsigned_64 := nowMs;
    begin
-      if not Desktop_Timing_Policy.Enabled or else not nativeScene or else Bootstrap_CPU or else
+      if not Desktop_Timing_Policy.Enabled then
+         return;
+      end if;
+      if not nativeScene or else Bootstrap_CPU or else
         Desktop_Compositor.Full_Output or else not backBufferReady or else
         framePending or else cursorPresentPending or else renderingPending or else
         outputDrainRequested or else outputReopenPending or else shutdownRequested or else
@@ -9778,7 +9739,7 @@ procedure main is
    end focusTopmostVisibleWindow;
 
    procedure raiseSurface (idx : SurfaceIndex) is
-      moved : Surface := store.Surfaces (idx);
+      moved : constant Surface := store.Surfaces (idx);
       last  : SurfaceIndex := idx;
    begin
       if (store.Surfaces (idx).flags and SURFACE_FLAG_WINDOW) = 0 then
@@ -9856,7 +9817,7 @@ procedure main is
    end focusAndRaiseSurface;
 
    procedure cycleFocus (damage : in out Rect) is
-      current : Integer := findSurface (focusSurface);
+      current : constant Integer := findSurface (focusSurface);
       base    : Natural := 0;
       probe   : Natural;
       chosen  : Integer := -1;
@@ -10588,8 +10549,6 @@ procedure main is
 
    procedure completeInputWaiter (target : Unsigned_64);
 
-   procedure clearInputQueue;
-
    function findInputChannel (target : Unsigned_64) return Integer is
    begin
       for i in store.Channels'Range loop
@@ -10670,7 +10629,6 @@ procedure main is
          if Channel.pendingClose = 0 then
             debugPrint ("desktop: input serials exhausted" & LF);
             exitCompositor (1);
-            return;
          end if;
       end;
       completeInputWaiter (target);
@@ -11168,16 +11126,6 @@ procedure main is
       end loop;
    end forceInputResynchronization;
 
-   procedure clearInputQueue is
-   begin
-      for C of store.Channels loop
-         if C.target /= 0 then
-            Rings.Surface_Ended (C.target);
-         end if;
-      end loop;
-      store.Channels := [others => (others => <>)];
-   end clearInputQueue;
-
    procedure clearInputForTarget (target : Unsigned_64) is
       channelSlot : constant Integer := findInputChannel (target);
       response : Message := NULL_MESSAGE;
@@ -11481,7 +11429,7 @@ procedure main is
       Y : Natural := S.y;
       Scale : DG.UI_Scale := (1, 1);
       Screens : Selection.Outputs :=
-        (others => (Width => 1, Height => 1, others => <>));
+        [others => (Width => 1, Height => 1, others => <>)];
       Count : Selection.Output_Index := 1;
       Chosen : Selection.Output_Index;
       Accepted : Boolean;
@@ -11791,7 +11739,7 @@ procedure main is
                               S.publicationBuffers (I).Buffer_Id = Staged.Value.Buffer_Id);
                         end loop;
                         if Config.Status /= DP.Success then
-                           Result := (Status => Publication.Failure_Status (Config.Status));
+                           Result := (Status => Publication.Failure_Status'(Config.Status));
                         elsif not Duplicate and then Staged.Value.Epoch = Config.Value.Epoch then
                            for I in Surface_Policy.Slot loop
                               if S.publicationPolicy.Buffers (I).Status = Surface_Policy.Empty then
@@ -11838,7 +11786,7 @@ procedure main is
                                          S.publicationPolicy.Buffers (I).Ticket);
                                        Surface_Policy.Retire (S.publicationPolicy, I,
                                          S.publicationPolicy.Buffers (I).Ticket, True);
-                                       Result := (Status => Publication.Failure_Status (Acquisition));
+                                       Result := (Status => Publication.Failure_Status'(Acquisition));
                                     end if;
                                  end if;
                                  exit;
@@ -11897,7 +11845,6 @@ procedure main is
       greeting : DP.Hello_Decoding;
       inputRequest : DP.Input_Request_Decoding;
       use type DP.Protocol_Revision;
-      use type DP.Status_Code;
       use type DP.Operation;
    begin
       --  An input driver opening a source ring (IPC-009), then a window
@@ -12015,9 +11962,7 @@ procedure main is
                begin
                   if P.Enabled and then Slot in BP.Live_Slot and then
                     Slot /= BP.Writer (P.Pool).Buffer and then
-                    P.Targets (Slot).Address /= System.Null_Address and then
-                    Natural (P.Geometry.Width) <= CuBit.Display_Capture.Maximum_Side and then
-                    Natural (P.Geometry.Height) <= CuBit.Display_Capture.Maximum_Side
+                    P.Targets (Slot).Address /= System.Null_Address
                   then
                      Frames (Natural (Output)) :=
                        (Present => True, Address => P.Targets (Slot).Address,
@@ -13116,7 +13061,7 @@ procedure main is
       msg : Message := NULL_MESSAGE;
       New_Token : Unsigned_64;
       Accepted, Released : Boolean;
-      len : Natural := name'Length;
+      len : constant Natural := name'Length;
    begin
       --  Every launch that does not go out says why (BUG-008).
       checkLaunchDeadline;
@@ -15339,7 +15284,6 @@ procedure main is
       sceneDamage : Boolean := leftTransition;
       handledChromeClick : Boolean := False;
       taskIdx   : Integer;
-      launchAction : Launch_Action;
       clickedId : Unsigned_64;
       maxX      : Integer := 0;
       maxY      : Integer := 0;
@@ -16082,7 +16026,7 @@ procedure main is
             inputSources (i).identity = report.sourceIdentity and then
             inputSources (i).device = report.device
          then
-            slot := Integer (i);
+            slot := i;
             exit;
          end if;
       end loop;
@@ -16090,7 +16034,7 @@ procedure main is
       if slot < 0 then
          for i in inputSources'Range loop
             if not inputSources (i).used then
-               slot := Integer (i);
+               slot := i;
                exit;
             end if;
          end loop;
@@ -16600,7 +16544,7 @@ procedure main is
          where : constant KR.Destination := keyDestination (keyRepeatKey, False);
          fire  : Boolean;
          key   : KR.Key;
-         pragma Unreferenced (key);
+         pragma Warnings (Off, key);
       begin
          KR.Tick (keyRepeat, now, keyRoute (where), fire, key);
          if not fire then
@@ -16780,7 +16724,8 @@ procedure main is
                superWasDown : Boolean := False;
                decoded      : UIK.Key;
                ignored      : Boolean;
-               pragma Unreferenced (decoded, ignored);
+               pragma Warnings (Off, decoded);
+               pragma Warnings (Off, ignored);
             begin
                desktopExtendedPrefix := False;
                --  Filter PS/2 E0 2A / E0 36 fake shifts before modifier or
@@ -17103,7 +17048,6 @@ procedure main is
       R : Output_Retirement.State renames outputRetirement (Output);
       Grants : Output_Retirement.Grant_Set;
       Renderer : Desktop_Compositor.Target_Release;
-      Confirmed : Boolean;
    begin
       lastPresented (Output) := 0;
       Desktop_Wallpaper_Layers.Release (Natural (Output));
@@ -17116,7 +17060,7 @@ procedure main is
          Compositor_Damage.Restore (P.Damage, P.Frame_Damage);
       end if;
       if Output_Retirement.Status (R) = Output_Retirement.Idle then
-         for B in BP.Live_Slot loop Grants (Positive (B)) := P.Targets (B).Granted; end loop;
+         for B in BP.Live_Slot loop Grants (B) := P.Targets (B).Granted; end loop;
          R := Output_Retirement.Start (P.Leased, Grants);
          declare Empty : LR.State; begin outputLeaseRequests (Output) := Empty; end;
       end if;
@@ -17168,14 +17112,14 @@ procedure main is
       end if;
       if Output_Retirement.Status (R) = Output_Retirement.Grants_Pending then
          for B in BP.Live_Slot loop
-            if Output_Retirement.Grant_Status (R, Positive (B)) = Output_Retirement.Revoke_Required then
+            if Output_Retirement.Grant_Status (R, B) = Output_Retirement.Revoke_Required then
                CuBit.Memory_Loans.Close (P.Targets (B).Slot_Loan);
                P.Targets (B).Granted := False;
-               Output_Retirement.Observe_Revoke (R, Positive (B), True);
+               Output_Retirement.Observe_Revoke (R, B, True);
                exit when Output_Retirement.Status (R) = Output_Retirement.Quarantined;
             end if;
-            if Output_Retirement.Grant_Status (R, Positive (B)) = Output_Retirement.Confirmation_Pending then
-               Output_Retirement.Observe_Grant (R, Positive (B), True);
+            if Output_Retirement.Grant_Status (R, B) = Output_Retirement.Confirmation_Pending then
+               Output_Retirement.Observe_Grant (R, B, True);
             end if;
          end loop;
       end if;
@@ -17285,7 +17229,7 @@ procedure main is
       P : Output_Presentation renames presentations (Output);
       Response : Message;
       Layout : DP.Buffer_Layout;
-      Pages, Raw : Unsigned_64;
+      Pages : Unsigned_64;
       Ignored : Unsigned_64;
       Granted : Boolean;
       On_Screen : BP.Slot := 0;
@@ -18573,7 +18517,7 @@ procedure main is
          Diagnostic_Pipeline_Valid := True;
       end if;
       Desktop_Compositor.Configure_Renderer (Evidence, uiComposition, Accepted);
-      if not Accepted then exitCompositor (1); return; end if;
+      if not Accepted then exitCompositor (1); end if;
       if Desktop_Compositor.Full_Output then
          debugPrint ("DESKTOP-VULKAN: startup=READY" & LF);
       elsif uiComposition = Selection.CPU_Composition and then

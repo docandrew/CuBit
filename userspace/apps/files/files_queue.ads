@@ -1,7 +1,6 @@
 with Interfaces; use Interfaces;
 with CuBit.Filesystem_Queues;
 with CuBit.Filesystem_Events;
-with CuBit.Messages;
 with Files_Listing;
 
 --  Files' side of the filesystem's request queue (docs/files-app.md, "I/O

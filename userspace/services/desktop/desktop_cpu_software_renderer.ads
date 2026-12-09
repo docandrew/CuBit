@@ -1,4 +1,3 @@
-with Interfaces;
 with Compositor_Damage;
 with Compositor_Text;
 with Compositor_Backend_Selection;
@@ -25,6 +24,7 @@ generic
    type Target_Release is (<>);
    Targets_Retired, Targets_Unsafe : Target_Release;
 package Desktop_CPU_Software_Renderer with SPARK_Mode, Abstract_State => State, Initializes => State is
+   pragma Unreferenced (Source_Unsafe, Targets_Unsafe);
    procedure Configure_Renderer
      (Evidence : Compositor_Backend_Selection.Readiness;
       Policy : Compositor_Backend_Selection.Composition; Accepted : out Boolean)

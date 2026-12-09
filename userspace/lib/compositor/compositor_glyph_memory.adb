@@ -1,7 +1,6 @@
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 package body Compositor_Glyph_Memory with SPARK_Mode => Off is
-   use type System.Address;
    function CuAlloc_Allocate (Bytes, Align : Unsigned_64) return Unsigned_64
      with Import, Convention => C, External_Name => "cualloc_allocate";
    procedure CuAlloc_Free (Item : Unsigned_64)

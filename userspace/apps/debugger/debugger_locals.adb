@@ -49,4 +49,10 @@ package body Debugger_Locals is
 
    function Marked (S : DM.Snapshot; I : Item_Index) return Boolean is
      (DM.Marked (S.Locals (I).Changed_At, S, Marks_At));
+
+   function Is_Pager (S : DM.Snapshot; I : Item_Index) return Boolean is
+      pragma Unreferenced (S, I);
+   begin
+      return False;
+   end Is_Pager;
 end Debugger_Locals;

@@ -145,7 +145,6 @@ package body Syscall.Memory is
         -- checked once here against the pool; arg5 names a refusal record.
         declare
             use type Capabilities.CapabilityType;
-            use type Capabilities.Authority_Tag;
         begin
             if authority.capType = Capabilities.CAP_DEVICE_MEM
               and then authority.authorityTag = Capabilities.PLATFORM_POOL_TAG
@@ -297,7 +296,6 @@ package body Syscall.Memory is
                               retval    : out Unsigned_64) with
         SPARK_Mode => Off   -- generic instantiation
     is
-        use type Capabilities.CapabilityType;
         use type Process.ProcessState;
 
 
@@ -634,8 +632,6 @@ package body Syscall.Memory is
        arg0, arg1, arg2, arg3, arg4, arg5, arg6 : Unsigned_64;
        retval : out Unsigned_64) with SPARK_Mode => Off
     is
-        use type Process.ProcessID;
-        use type Capabilities.Generation;
         resolvedTarget : Process.ProcessID;
         resolvedGeneration : Capabilities.Generation;
     begin
@@ -701,7 +697,6 @@ package body Syscall.Memory is
         use type Process.ProcessState;
 
 
-        use type Capabilities.Generation;
         targetPID : Process.ProcessID;
         targetGeneration : Capabilities.Generation;
         hasCap    : Boolean := False;

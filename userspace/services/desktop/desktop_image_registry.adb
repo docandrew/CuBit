@@ -1,3 +1,4 @@
+pragma Ada_2022;
 package body Desktop_Image_Registry with SPARK_Mode is
    use type I.Phase, I.Outcome, I.V.Source_Slot, C.Source_Key,
      C.Content_Version, Book.Entry_Record;
@@ -50,7 +51,7 @@ package body Desktop_Image_Registry with SPARK_Mode is
             S.Keys.Entries (J).Key in S.Keys.Entries'Old (J).Key | C.No_Key) and
          (if Exclude then S.Keys.Entries (Except) = S.Keys.Entries'Old (Except))
    is
-      Allowed, Retired_Only : Book.Candidates := (others => False);
+      Allowed, Retired_Only : Book.Candidates := [others => False];
    begin
       Evicted := False;
       for N in I.V.Client_Slot loop

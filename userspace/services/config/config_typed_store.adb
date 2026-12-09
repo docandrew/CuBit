@@ -3,7 +3,6 @@ package body Config_Typed_Store with SPARK_Mode is
    package Catalog renames Config_Collections;
    package Values renames Config_Objects;
    package P renames Config_Worker_Protocol;
-   use type Number;
    use type Catalog.Result;
    use type Catalog.Collection_ID;
    use type Values.Outcome;

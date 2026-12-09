@@ -22,7 +22,6 @@ with CuBit.UI.Controls;
 with CuBit.UI.Editor;
 with CuBit.UI.State;
 with Bible_Canon;
-with Bible_Images;
 with Bible_References;
 with Bible_Search;
 with Bible_Translations;

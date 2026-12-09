@@ -1,5 +1,3 @@
-with Text_Limits; use Text_Limits;
-
 --  What the editor needs from whoever embeds it (docs/text-editor.md,
 --  "Embedding"): the Text app, a RAD tool's code pane, the hosted test
 --  harness. A host extends Host; nothing else in the core reaches outside.

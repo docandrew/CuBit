@@ -1,10 +1,7 @@
-with Intel_GPU_Diagnostics;
-with Intel_GPU_Wait_Report;
 with CuBit.Messages; use CuBit.Messages;
 with Intel_GPU_Supervisor;
 with System.Storage_Elements; use System.Storage_Elements;
 with Intel_GPU_DMA_Cache;
-with CuBit.Monotonic;
 package body Intel_GPU_Firmware_Buffer is
    use Interfaces;
    use type System.Address;

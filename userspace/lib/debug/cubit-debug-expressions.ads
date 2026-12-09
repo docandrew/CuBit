@@ -10,7 +10,6 @@
 --  give a wrong or refused location, never a memory error in the engine.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Debug.Bytes;
 with CuBit.Debug.Cfi;
 

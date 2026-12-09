@@ -31,7 +31,6 @@ package body Debugger_Source is
    package D renames CuBit.Debug;
    use type D.Outcome;
    use type D.Value_Kind;
-   use type D.Target_Address;
    use type D.Edge_Kind;
 
    --  Deadlines for calls to the target (explicit, never Forever).
@@ -178,7 +177,7 @@ package body Debugger_Source is
             Add_Source_Line (S, D.Image (Page.Lines (I)), Added);
             exit when not Added;
          end loop;
-         exit when Page.Count = 0 or else First + Page.Count > Page.Total or else S.Line_Total >= MAX_SOURCE_LINES;
+         exit when Page.Count = 0 or else First + Page.Count > Page.Total or else S.Line_Total = MAX_SOURCE_LINES;
          First := First + Page.Count;
       end loop;
       if S.Line_Total = 0 then
@@ -504,7 +503,7 @@ package body Debugger_Source is
 
    procedure Attach (S : in out Snapshot; Result : out Attach_Result) is
       R : D.Outcome;
-      Empty : Snapshot renames S;
+      Empty : constant Snapshot := S;
    begin
       D.Attach ((Target => (if Startup.Target.Present then Startup.Target.Value
                             else CuBit.Handles.No_Endpoint),

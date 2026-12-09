@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Intel_GPU_Combo_PHY;
 with Interfaces;
 generic
@@ -8,7 +9,7 @@ package Intel_GPU_Native_Combo_State is
    type Observation is record
       Status : Outcome := Rejected;
       Reads : Natural range 0 .. 20 := 0;
-      Values : Intel_GPU_Combo_PHY.Snapshot := (others => 0);
+      Values : Intel_GPU_Combo_PHY.Snapshot := [others => 0];
       Reason : Failure_Reason := None;
       Field_Known : Boolean := False;
       Offset, First_Value, Second_Value : Interfaces.Unsigned_32 := 0;

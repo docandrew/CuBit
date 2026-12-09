@@ -22,8 +22,6 @@ package body Handle_Transfer_Tests is
    OP_HANDLES_SAVED      : constant Unsigned_32 := 16#092A#;
    OP_HANDLES_TAKE_ZERO    : constant Unsigned_32 := 16#092B#;
    OP_HANDLES_REFUSE_TAKE  : constant Unsigned_32 := 16#092C#;
-   OP_HANDLES_ASYNC_HOLD   : constant Unsigned_32 := 16#092D#;
-   OP_HANDLES_ASYNC_ANSWER : constant Unsigned_32 := 16#092E#;
    OP_HANDLES_BOUND        : constant Unsigned_32 := 16#092F#;
    OP_HANDLES_HOLD_TO_DEATH : constant Unsigned_32 := 16#0930#;
    OP_HANDLES_CAPACITY     : constant Unsigned_32 := 16#0932#;
@@ -31,17 +29,6 @@ package body Handle_Transfer_Tests is
    --  The server's pause, and a call deadline well inside it.
    PAUSE_MS       : constant := 400;
    PAUSED_CALL_MS : constant := 100;
-   ASYNC_ANSWERED : constant Unsigned_64 := 1;
-   --  Rounds of the asynchronous-exit race, and how long to wait for the
-   --  server to have received the held request.
-   ASYNC_ROUNDS     : constant := 16;
-   ASYNC_TRIES      : constant := 100;
-   ASYNC_RETRY_MS   : constant Unsigned_64 := 5;
-   ASYNC_TOKEN      : constant Unsigned_64 := 16#A51C_0001#;
-   --  The words probed for the handle an undelivered reply would install:
-   --  each slot's next generation (the first that is Invalid).
-   PROBE_SLOTS       : constant := 256;
-   PROBE_GENERATIONS : constant := 64;
    DEATH_CALL_MS     : constant Unsigned_64 := 10_000;
    DEATH_SETTLE_MS   : constant Unsigned_64 := 100;
    SILENT_MS : constant Unsigned_64 := 200;
@@ -85,8 +72,6 @@ package body Handle_Transfer_Tests is
    ---------------------------------------------------------------------------
    --  Review HC-1: the asynchronous-exit race.
    ---------------------------------------------------------------------------
-   type Word_List is array (1 .. PROBE_SLOTS) of Unsigned_64;
-   Candidates      : Word_List := [others => 0];
    Death_Done : aliased Test_Threads.Exit_Word := 0;
    Death_Stack : Test_Threads.Stack;
 

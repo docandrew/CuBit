@@ -1,7 +1,6 @@
 with CCL.Interfaces.Lexicon;
 with CCL.Objects;
 with CCL.Objects.Views;
-with CCL.VM;
 with CCL_Lexicon_Source;
 with CuBit.Failures;
 with Lexicon_Answers;
@@ -392,7 +391,6 @@ package body CCL_Lexicon_Bindings is
             when others => False);
       procedure Visit (Page : W.Answer_Bytes; Got : W.Item; Stop : in out Boolean) is
          Kept : Boolean;
-         Kept_Piece : Piece;
          Piece_Of : Piece;
       begin
          case Got.Kind is

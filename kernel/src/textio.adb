@@ -9,8 +9,8 @@
 -- driver can support, and methods for drawing a single character at a
 -- particular row and column.
 -------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
-
+with Config;
+with Serial;
 with Strings; use Strings;
 with Boot_Output;
 with System.Machine_Code; use System.Machine_Code;
@@ -32,12 +32,10 @@ package body TextIO is
     -- type CursorType is new Natural range 0 .. CURSOR_END;
 
     -- cursor : CursorType;
-    rows        : Natural := 0;
     cols        : Natural := 0;
     lastRow     : Natural := 0;
     lastCol     : Natural := 0;
     cursor      : Natural := 0;
-    CURSOR_END  : Natural := 0;
 
     put         : PutCharProc  := null;
     scrollUp    : ScrollUpProc := null;
@@ -60,11 +58,9 @@ package body TextIO is
         TextIO.clearScreen := driver.clear;
 
         -- Set cursor limit
-        TextIO.rows        := driver.rows;
         TextIO.cols        := driver.cols;
         TextIO.lastRow     := driver.rows - 1;
         TextIO.lastCol     := driver.cols - 1;
-        CURSOR_END         := driver.rows * driver.cols - 1;
     end setVideo;
 
     ---------------------------------------------------------------------------
@@ -798,7 +794,6 @@ package body TextIO is
     ---------------------------------------------------------------------------
     procedure printz (addr : System.Address) is
         use ASCII;
-        use System.Storage_Elements;
 
         nextAddr : System.Address := addr;
     begin

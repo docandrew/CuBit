@@ -31,6 +31,7 @@ package LinkedLists is
 
     type Node;
     type NodePtr is access Node;
+    pragma No_Strict_Aliasing (NodePtr);
 
     for NodePtr'Simple_Storage_Pool use nodeSlab;
 

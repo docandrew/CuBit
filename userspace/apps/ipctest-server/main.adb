@@ -343,7 +343,7 @@ begin
             ret := CuBit.Waits.Sleep_For (25);
 
             declare
-               replyMsg : Message := makeEchoReply (msg.words (0), from);
+               replyMsg : constant Message := makeEchoReply (msg.words (0), from);
             begin
                ret := replyCap (REPLY_SLOT, replyMsg);
                if ret /= 1 then
@@ -373,7 +373,7 @@ begin
          if reversePending = REVERSE_COUNT then
             for i in reverse 1 .. REVERSE_COUNT loop
                declare
-                  replyMsg : Message :=
+                  replyMsg : constant Message :=
                      makeEchoReply (reverseValues (i), reverseFrom (i));
                begin
                   ret := replyCap (reverseSlots (i), replyMsg);
@@ -397,7 +397,7 @@ begin
             debugPrint ("TEST: FAIL async-ipc double-save" & LF);
          else
             declare
-               replyMsg : Message := makeEchoReply (msg.words (0), from);
+               replyMsg : constant Message := makeEchoReply (msg.words (0), from);
             begin
                ret := replyCap (REPLY_SLOT, replyMsg);
                if ret /= 1 then
@@ -430,8 +430,8 @@ begin
                debugPrint ("TEST: FAIL async-ipc occupied-overwrite" & LF);
             end if;
             declare
-               currentReply : Message := makeEchoReply (msg.words (0), from);
-               heldReply    : Message := makeEchoReply (occupiedValue, from);
+               currentReply : constant Message := makeEchoReply (msg.words (0), from);
+               heldReply    : constant Message := makeEchoReply (occupiedValue, from);
             begin
                ret := replyCap (probe, currentReply);
                if ret /= 1 then
@@ -467,7 +467,7 @@ begin
       elsif msg.tag.label = OP_PRESSURE_RELEASE then
          for i in 1 .. pressurePending loop
             declare
-               replyMsg : Message :=
+               replyMsg : constant Message :=
                   makeEchoReply (pressureValues (i), pressureFrom (i));
             begin
                ret := replyCap (pressureSlots (i), replyMsg);

@@ -69,7 +69,6 @@ package body Process.Teardown is
 
     is
     begin
-        deferred := False;
         Spinlocks.enterCriticalSection (grantLock);
         deferred := DMA.Has_Records (pid);
 

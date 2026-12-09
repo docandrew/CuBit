@@ -236,6 +236,7 @@ is
 
     procedure Lemma_Fresh
       (M1, M2 : Model_Array; High : Slot_Index; Head, Tail : Slot_Link) is
+        pragma Unreferenced (Head, Tail);
     begin
         pragma Assert
           (for all X in Slot_Link => Listed (M2, High + 1, X) = Listed (M1, High, X));
@@ -268,6 +269,7 @@ is
        Head      : Slot_Index;
        Tail      : Slot_Link;
        New_Tail  : Slot_Link) is
+        pragma Unreferenced (Tail, New_Tail);
     begin
         pragma Assert
           (for all X in Slot_Link =>
@@ -306,6 +308,7 @@ is
        Head   : Slot_Link;
        Tail   : Slot_Link;
        S      : Slot_Index) is
+        pragma Unreferenced (Head, Tail);
     begin
         pragma Assert
           (for all X in Slot_Link =>
@@ -343,6 +346,7 @@ is
        Head   : Slot_Link;
        Tail   : Slot_Link;
        S      : Slot_Index) is
+        pragma Unreferenced (Head, Tail, S);
     begin
         pragma Assert
           (for all X in Slot_Link => Listed (M2, High, X) = Listed (M1, High, X));

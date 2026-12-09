@@ -12,7 +12,7 @@ package Vulkan_Scene with SPARK_Mode is
    package D renames Compositor_Target_Damage;
    package R renames Compositor_Source_Region;
    use type R.Rectangle;
-   use type V.Phase, V.Source_Ticket, D.P.Slot, A.G.Output, A.G.Logical_Rectangle;
+   use type V.Phase, V.Source_Ticket, A.G.Output, A.G.Logical_Rectangle;
    Maximum_Layers : constant := V.Maximum_Draws / D.D.Capacity;
    subtype Length is Natural range 0 .. Maximum_Layers;
    subtype Index is Positive range 1 .. Maximum_Layers;

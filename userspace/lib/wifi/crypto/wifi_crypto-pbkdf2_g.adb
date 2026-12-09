@@ -1,5 +1,6 @@
 --  PBKDF2 (RFC 8018 section 5.2), generic over a keyed HMAC (body).
 
+pragma Ada_2022;
 package body WiFi_Crypto.PBKDF2_G with
    SPARK_Mode => On
 is
@@ -16,7 +17,7 @@ is
    subtype Block_Number is N32 range 1 .. Max_Blocks;
 
    function Encode_Block_Index (I : Block_Number) return Block_Index_Encoding
-   is (0, 0, 0, Byte (I));
+   is ([0, 0, 0, Byte (I)]);
 
    procedure Derive
      (DK         : out Byte_Seq;
@@ -33,7 +34,7 @@ is
       Offset : N32;
       Count  : N32;
    begin
-      DK := (others => 0);
+      DK := [others => 0];
       Set_Key (KS, Password);
 
       for B in 1 .. Block_Count loop

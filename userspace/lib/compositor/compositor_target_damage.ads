@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Compositor_Damage;
 with Compositor_Pool;
 -- Per-output, three-target repaint history. Changes mark all targets dirty;
@@ -6,7 +7,7 @@ with Compositor_Pool;
 package Compositor_Target_Damage with SPARK_Mode, Pure is
    package D renames Compositor_Damage;
    package P renames Compositor_Pool;
-   use type D.State, D.Box, P.Slot;
+   use type D.State, D.Box;
    subtype Extent is Positive range 1 .. 65535;
    type State is private;
    function Valid (S : State) return Boolean;
@@ -60,7 +61,7 @@ private
       Plan, After_Paint : D.State;
       Writer : P.Slot := 0;
       Failed : Boolean := False;
-      Warm : Initializations := (others => False);
+      Warm : Initializations := [others => False];
    end record;
    function Initialized (S : State; Target : P.Live_Slot) return Boolean is (S.Warm (Target));
    function Bounds (S : State) return D.Box is (S.Limit);

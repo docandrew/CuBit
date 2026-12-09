@@ -2,7 +2,6 @@ with Intel_GPU_ADLN_Devices;
 with Interfaces;
 with Intel_GPU_Device_Query;
 package Intel_GPU_Memory_Admission with SPARK_Mode, Pure is
-   use type Interfaces.Unsigned_16;
    use type Intel_GPU_Device_Query.Memory_Contract;
    -- Applicable only to the service's owned system-RAM arena: CPU PAT0 WB
    -- allocations and matching WB grants, GPU PPGTT PAT0 WB. NOT aperture,

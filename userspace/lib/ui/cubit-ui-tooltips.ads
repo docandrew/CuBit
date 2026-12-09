@@ -16,7 +16,6 @@
 --  includes Next_Deadline in its loop's wait (never a sleep). Damage is the
 --  tip's own rectangle (shown, moved or hidden).
 ------------------------------------------------------------------------------
-with Interfaces;
 with CuBit.UI.Controls;
 with CuBit.Keys;
 with CuBit.UI.Keycaps;

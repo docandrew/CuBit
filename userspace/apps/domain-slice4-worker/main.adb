@@ -14,7 +14,6 @@ with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
-with Domain_Control_ABI;
 with Domain_Identities;
 with Memory_Object_ABI;
 with CuBit.File_Picker_Protocol;
@@ -30,7 +29,6 @@ with CuBit.Monotonic;
 with CuBit.Process_IDs;
 
 procedure Main is
-   package DCA renames Domain_Control_ABI;
    package DI  renames Domain_Identities;
    package FPP renames CuBit.File_Picker_Protocol;
    package FS  renames CuBit.Filesystems;

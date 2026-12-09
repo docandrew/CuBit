@@ -1,6 +1,7 @@
 with CCL.Host_Values;
 with CCL.Language;
 with CCL.Objects.Catalog;
+with CCL.Types;
 with CCL.VM;
 
 package body CCL.Interfaces.Wifi with SPARK_Mode is

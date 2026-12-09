@@ -7,7 +7,6 @@ pragma Ada_2022;
 
 package body CuBit.Debug.Expressions with SPARK_Mode is
    package Cfi renames CuBit.Debug.Cfi;
-   use type B.Offset;
 
    OP_Addr        : constant := 16#03#;
    OP_Deref       : constant := 16#06#;

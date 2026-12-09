@@ -1,4 +1,3 @@
-with Interfaces; use Interfaces;
 with Owned_Reservation_Policy;
 with Owned_Memory_ABI;
 -- Owned memory: the one region API (ABI-002, three system calls).

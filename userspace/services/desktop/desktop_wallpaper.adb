@@ -1,4 +1,4 @@
-with Desktop_Backdrop_Style;
+pragma Ada_2022;
 with Desktop_Wallpaper_Store;
 with Compositor_Backdrop_Strips;
 with Compositor_Image_Sampling;
@@ -96,11 +96,11 @@ package body Desktop_Wallpaper is
             Length : constant Strips.Count := Natural'Min (Strips.Width, X + W - First);
             Columns : constant Strips.Samples :=
               (if Has_Image then Strips.Prepare (Plan, S.Index (First), Length)
-               else (others => (Valid => False)));
+               else [others => (Valid => False)]);
             type Row_Pass is array (Strips.Slot) of Unsigned_32;
-            Passes : array (0 .. 1) of Row_Pass := (others => (others => 0));
+            Passes : array (0 .. 1) of Row_Pass := [others => [others => 0]];
             --  The source row each pass holds (none yet: -1).
-            Held : array (0 .. 1) of Integer := (-1, -1);
+            Held : array (0 .. 1) of Integer := [-1, -1];
             AY : S.Axis_Sample;
             --  The pass holding source row R, computed into the slot that
             --  Keep does not hold when it is missing.
@@ -148,7 +148,7 @@ package body Desktop_Wallpaper is
                      Target_Row : Pixels (0 .. Length - 1) with Import, Address => Target +
                        Storage_Offset (Row * Pitch + First * 4);
                   begin
-                     Target_Row := (others => Background);
+                     Target_Row := [others => Background];
                   end;
                end if;
             end loop;
@@ -165,7 +165,7 @@ package body Desktop_Wallpaper is
    is
       package G renames CuBit.Display_Geometry;
       package S renames Compositor_Image_Sampling;
-      use type G.Pixel_Edge, S.Wide;
+      use type G.Pixel_Edge;
       W : constant S.Wide := S.Wide (Bounds.Right) - S.Wide (Bounds.Left);
       H : constant S.Wide := S.Wide (Bounds.Bottom) - S.Wide (Bounds.Top);
       Area : constant G.Physical_Rectangle := Compositor_Text.Clip (Screen, Bounds, Damage);

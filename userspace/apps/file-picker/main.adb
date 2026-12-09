@@ -15,7 +15,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with System; use System;
+with System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with Domain_Control_ABI;
@@ -58,6 +58,7 @@ procedure Main is
    Cmd_Bind_Endpoint : constant Unsigned_32 := 16#D30E#;
    FS_Ep             : Endpoint := No_Endpoint;
    Procmgr_Ep        : Endpoint := No_Endpoint;
+   pragma Warnings (Off, Procmgr_Ep);
 
    --  Pending user selection (populated by trusted UI click or by System-domain
    --  Op_Pick_Headless_Select for automated live KVM testing).

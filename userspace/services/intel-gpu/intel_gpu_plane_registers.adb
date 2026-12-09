@@ -1,6 +1,5 @@
 package body Intel_GPU_Plane_Registers with SPARK_Mode is
    use Interfaces;
-   use Intel_GPU_Display_Topology;
    function Select_Register
      (Pipe : Intel_GPU_Display_Topology.Pipe; Plane : Plane_Number;
       Item : Field) return Selection

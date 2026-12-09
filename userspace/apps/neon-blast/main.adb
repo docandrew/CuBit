@@ -32,7 +32,6 @@
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Audio;
 with CuBit.Desktop_Protocol;
@@ -752,7 +751,12 @@ procedure Main is
 begin
    CuBit.Console_Route.Route_Named ("logstore");
    debugPrint ("neon-blast: starting" & ASCII.LF);
-   CuBit.Logging.Announce ("neon-blast: started", Opened, Startup.Logstore);
+   declare
+      Announced : Boolean;
+      pragma Warnings (Off, Announced);
+   begin
+      CuBit.Logging.Announce ("neon-blast: started", Announced, Startup.Logstore);
+   end;
    declare
       Open_Outcome : CuBit.UI.App.Open_Result;
    begin

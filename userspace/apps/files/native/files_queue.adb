@@ -50,7 +50,7 @@ package body Files_Queue is
 
    procedure Arm_Wake is
       Accepted : Boolean;
-      pragma Unreferenced (Accepted);
+      pragma Warnings (Off, Accepted);
    begin
       if Ready then
          FS.Arm_Wake (Session, Accepted);

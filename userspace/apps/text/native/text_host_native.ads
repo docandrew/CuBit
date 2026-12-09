@@ -1,7 +1,6 @@
 with Interfaces; use Interfaces;
 with CuBit.Filesystem_Sessions;
 with CuBit.Handles;
-with CuBit.Messages;
 with Text_Hosts;
 with Text_Limits; use Text_Limits;
 

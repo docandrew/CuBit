@@ -5,11 +5,11 @@
 --  @summary
 --  First desktop shell client
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with CuBit.Console_Route;
 with CuBit.Keys;
 with Interfaces; use Interfaces;
 with System; use System;
-with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
 with Startup;
@@ -92,7 +92,7 @@ procedure main is
                       protocol  => 0, ipc => <>,
                       reserved  => 0),
          authorityTag => 0,
-         words    => (w0, w1, w2, w3), senderDomain => <>);
+         words    => [w0, w1, w2, w3], senderDomain => <>);
       tag : MessageTag;
    begin
       --  All shell protocol traffic goes through the desktop endpoint cap.
@@ -102,11 +102,6 @@ procedure main is
       msg.tag := tag;
       return msg;
    end callDesktop;
-
-   function alignUpPage (value : Unsigned_64) return Unsigned_64 is
-   begin
-      return (value + 4095) and not Unsigned_64'(4095);
-   end alignUpPage;
 
    procedure writePixel (x, y : Natural; color : Unsigned_32) is
    begin

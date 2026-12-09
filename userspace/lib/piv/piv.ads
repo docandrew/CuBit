@@ -20,6 +20,7 @@
 --  come back already DER-encoded (SEQUENCE { r, s }), which is the TLS wire
 --  form. Responses longer than 256 bytes arrive through GET RESPONSE
 --  (SW1 = 61); commands longer than 255 bytes go out chained (CLA 10).
+pragma Ada_2022;
 with Interfaces;
 
 package PIV with
@@ -120,7 +121,7 @@ is
 
 private
 
-   PIV_AID : constant Bytes (0 .. 4) := (16#A0#, 16#00#, 16#00#, 16#03#, 16#08#);
+   PIV_AID : constant Bytes (0 .. 4) := [16#A0#, 16#00#, 16#00#, 16#03#, 16#08#];
 
    function Slot_Byte (S : Slot) return Byte
    is (case S is

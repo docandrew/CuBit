@@ -25,6 +25,7 @@ package body I2C_Log is
    procedure Note (Text : String) is
    begin Line (Text); end Note;
    procedure Disable (Reason : String) is
+      pragma Unreferenced (Reason);
       Done : Boolean;
    begin
       if not Enabled then return; end if;

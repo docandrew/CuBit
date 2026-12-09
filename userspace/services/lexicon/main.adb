@@ -33,7 +33,10 @@ procedure Main is
    --  Every process procmgr handed the service may open channels: the
    --  manifest's request is the authority; limits are the offer's.
    function Admit (Offer : Positive; From : Process_ID; Badge : Unsigned_64) return Boolean is
-     (Offer = 1 and then From /= No_Process);
+      pragma Unreferenced (Badge);
+   begin
+      return Offer = 1 and then From /= No_Process;
+   end Admit;
    function Can_Serve_Another (Offer : Positive) return Boolean is (Offer = 1);
 
    package Servers is new CuBit.Channel_Servers

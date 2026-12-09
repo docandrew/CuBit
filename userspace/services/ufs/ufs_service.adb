@@ -2,7 +2,6 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements;
 with CuBit.Block_Devices; use CuBit.Block_Devices;

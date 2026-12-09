@@ -1,3 +1,4 @@
+pragma Ada_2022;
 package body Compositor_Cache with SPARK_Mode is
    use Compositor_Policy;
    use type Compositor_Formats.Image;
@@ -141,7 +142,7 @@ package body Compositor_Cache with SPARK_Mode is
    procedure Render_Masks
      (S : in out State; Target : Target_Slot; Sources : Mask_Indices;
       Length : Batch_Count; Success : out Boolean) is
-      Handles : Handle_Batch := (others => No_Handle);
+      Handles : Handle_Batch := [others => No_Handle];
       Result : Completion;
    begin
       Success := False;

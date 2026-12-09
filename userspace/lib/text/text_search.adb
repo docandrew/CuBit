@@ -93,7 +93,7 @@ package body Text_Search with SPARK_Mode is
 
       procedure Emit (Item : Instruction) is
       begin
-         if Result.Length >= MAXIMUM_PROGRAM then
+         if Result.Length = MAXIMUM_PROGRAM then
             Fail (Too_Long);
             return;
          end if;
@@ -110,7 +110,7 @@ package body Text_Search with SPARK_Mode is
            (if Target < MAXIMUM_PROGRAM and then (Target > Position or else (Target = Position and then From >= Position))
             then Target + 1 else Target);
       begin
-         if Result.Length >= MAXIMUM_PROGRAM or else Position > Result.Length + 1 then
+         if Result.Length = MAXIMUM_PROGRAM or else Position > Result.Length + 1 then
             Fail (Too_Long);
             return;
          end if;
@@ -180,7 +180,7 @@ package body Text_Search with SPARK_Mode is
 
       procedure New_Class (Set : Byte_Set) is
       begin
-         if Result.Class_Used >= MAXIMUM_CLASSES then
+         if Result.Class_Used = MAXIMUM_CLASSES then
             Fail (Too_Long);
             return;
          end if;
@@ -310,7 +310,7 @@ package body Text_Search with SPARK_Mode is
          if Failed or else At_End or else Peek not in '*' | '+' | '?' then
             return;
          end if;
-         if Start >= MAXIMUM_PROGRAM then
+         if Start = MAXIMUM_PROGRAM then
             Fail (Too_Long);
             return;
          end if;
@@ -374,7 +374,7 @@ package body Text_Search with SPARK_Mode is
       begin
          Parse_Concat (Depth);
          while not Failed and then not At_End and then Peek = '|' loop
-            if Start >= MAXIMUM_PROGRAM then
+            if Start = MAXIMUM_PROGRAM then
                Fail (Too_Long);
                exit;
             end if;

@@ -12,7 +12,6 @@ with RTW89_Layout;
 with RTW89_Link;
 with RTW89_Wifi_Link;
 with IEEE80211_Data;
-with Wifi_Station_Path;
 with Wifi_Replay;
 
 package body RTW89_Station is
@@ -21,7 +20,6 @@ package body RTW89_Station is
    use type NL.Hardware_Address;
    use type D.Frame_Kind;
    use type D.Key_Kind;
-   use type DT.Address;
    use type WS.Band;
 
    --  Frame Control octet 0 (802.11-2020 9.2.4.1): type and subtype.

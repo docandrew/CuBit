@@ -8,8 +8,8 @@
 -- for "+" on System.Address
 with System.Storage_Elements; use System.Storage_Elements;
 
-with BootAllocator;
 with Boot_Timer_Rates;
+with InterruptNumbers;
 with System.Machine_Code;
 with Build;
 with BuddyAllocator;
@@ -18,6 +18,7 @@ with Mem_mgr;
 with TextIO; use TextIO;
 with Time;
 with Scheduler_Timing;
+with Virtmem;
 with x86;
 with ACPI;
 
@@ -139,32 +140,17 @@ is
     -- Low byte is the vector.
     ---------------------------------------------------------------------------
     -- Bits 8-10: Delivery mode
-    ICR_FIXED           : constant Unsigned_32 := 16#0000_0000#;
-    ICR_LOWEST          : constant Unsigned_32 := 16#0000_0100#;
-    ICR_SMI             : constant Unsigned_32 := 16#0000_0200#;
-    -- (16#0000_0300# is reserved)
-    ICR_NMI             : constant Unsigned_32 := 16#0000_0400#;
     ICR_INIT            : constant Unsigned_32 := 16#0000_0500#;
     ICR_STARTUP         : constant Unsigned_32 := 16#0000_0600#;    -- SIPI
-    -- (16#0000_0700# is reserved)
-    
+
     -- Bit 12: delivery status (idle vs send pending)
-    ICR_IDLE            : constant Unsigned_32 := 16#0000_0000#;
     ICR_SEND_PENDING    : constant Unsigned_32 := 16#0000_1000#;
 
     -- Bit 14: level 0 = de-assert, 1 = assert
     ICR_LEVEL_ASSERT    : constant Unsigned_32 := 16#0000_4000#;
-    ICR_LEVEL_DEASSERT  : constant Unsigned_32 := 16#0000_0000#;
 
     -- Bit 15: trigger mode 0 = edge, 1 = level
     ICR_TRIGGER_EDGE    : constant Unsigned_32 := 16#0000_0000#;
-    ICR_TRIGGER_LEVEL   : constant Unsigned_32 := 16#0000_8000#;
-
-    -- Bits 18-19: Destination
-    -- 00: n/a, 01: self, 10: everybody, 11: everybody except this CPU
-    ICR_DEST_SELF       : constant Unsigned_32 := 16#0004_0000#;
-    ICR_DEST_BROADCAST  : constant Unsigned_32 := 16#0008_0000#;
-    ICR_DEST_BCASTSELF  : constant Unsigned_32 := 16#000C_0000#;
 
     ---------------------------------------------------------------------------
     -- LVT masking, bit 16
@@ -181,19 +167,11 @@ is
     ---------------------------------------------------------------------------
     TIMER_ONESHOT       : constant Unsigned_32 := 16#0000_0000#;
     TIMER_PERIODIC      : constant Unsigned_32 := 16#0002_0000#;
-    TIMER_DEADLINE      : constant Unsigned_32 := 16#0004_0000#;
 
     ---------------------------------------------------------------------------
     -- Values for the divide configuration register, bits 0-1 and 3
     ---------------------------------------------------------------------------
-    DIVIDE_BY_2         : constant Unsigned_32 := 16#0000_0000#;
-    DIVIDE_BY_4         : constant Unsigned_32 := 16#0000_0001#;
-    DIVIDE_BY_8         : constant Unsigned_32 := 16#0000_0002#;
     DIVIDE_BY_16        : constant Unsigned_32 := 16#0000_0003#;
-    DIVIDE_BY_32        : constant Unsigned_32 := 16#0000_0008#;
-    DIVIDE_BY_64        : constant Unsigned_32 := 16#0000_0009#;
-    DIVIDE_BY_128       : constant Unsigned_32 := 16#0000_000A#;
-    DIVIDE_BY_1         : constant Unsigned_32 := 16#0000_000B#;
 
     ---------------------------------------------------------------------------
     -- timerInterval is the number of APIC ticks per ms on this system,
@@ -543,20 +521,7 @@ is
         SPARK_Mode => Off
     is
     begin
-        warmResetVectorSeg := Unsigned_16(Shift_Right(startAddr, 4));
-        warmResetVectorOff := 0;
-    end;
-
-    ---------------------------------------------------------------------------
-    -- clearWarmResetVector
-    --
-    -- Zero out the warm reset vector
-    ---------------------------------------------------------------------------
-    procedure clearWarmResetVector with
-        SPARK_Mode => Off
-    is
-    begin
-        warmResetVectorSeg := 0;
+        warmResetVectorSeg := Shift_Right(startAddr, 4);
         warmResetVectorOff := 0;
     end;
 

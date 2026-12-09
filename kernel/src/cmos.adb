@@ -10,11 +10,6 @@ package body cmos with
     SPARK_Mode => On
 is
 
-    -- NMIs are controlled through the CMOS controller on legacy systems.
-    -- We don't mess with it here, for now.
-    CMOS_NMI_DISABLED   : constant Unsigned_8 := 16#80#;    -- bit 7
-    CMOS_NMI_ENABLED    : constant Unsigned_8 := 16#00#;
-
     cmosAddr            : constant x86.IOPort := 16#70#;
     cmosData            : constant x86.IOPort := 16#71#;
 

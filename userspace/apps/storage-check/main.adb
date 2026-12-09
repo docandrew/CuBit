@@ -4,6 +4,7 @@
 --  Exercises create, write, close, stale-handle rejection, reopen, and read
 --  against the live system's writable NVMe filesystem.
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with System; use System;
@@ -25,16 +26,11 @@ with CuBit.Owned_Reservations;
 with Owned_Memory_ABI;
 with CuBit.System_Facts;
 with CuBit.Handles;
-with CuBit.Handles.Startup;
-with CuBit.Startup_Tables;
 with Startup;
 with CuBit.Monotonic;
 
 procedure main is
    FS_Service : constant CuBit.Handles.Endpoint := Startup.Filesystem;
-   --  This process's own endpoint ("self", from SPAWN).
-   Self_Endpoint : constant CuBit.Handles.Endpoint :=
-     CuBit.Handles.Startup.Endpoint_Named (CuBit.Startup_Tables.Self_Text);
    use ASCII;
 
    PAGE_SIZE : constant Unsigned_64 := 4096;
@@ -1482,7 +1478,7 @@ procedure main is
       msg.tag := (label => OP_SET_ACL, length => 4,
                   protocol => 0, ipc => <>, reserved => 0);
       msg.words :=
-        (0 => Own_Process_Word, 1 => 0, 2 => 0, 3 => 0);
+        [0 => Own_Process_Word, 1 => 0, 2 => 0, 3 => 0];
       staleTag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
       if staleTag.label /= REPLY_ACCESS_DENIED then
          debugPrint ("STORAGE-CHECK: ordinary endpoint changed FS policy" & LF);
@@ -1760,8 +1756,6 @@ procedure main is
       use type FS.Wait_Result;
       Session : FS.Session;
       Opened : Boolean;
-      --  Process-wide, increasing completion tokens for the wake.
-      Next_Wake_Token : Unsigned_64 := 16#F5_0000#;
       SHORT_MS : constant := 50;
       PROMPT_MS : constant := 2_000;
 

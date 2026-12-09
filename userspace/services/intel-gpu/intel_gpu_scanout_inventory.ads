@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Interfaces;
 with Intel_GPU_Plane_Decode; with Intel_GPU_Cursor_Decode;
 with Intel_GPU_Scanout_Range;
@@ -37,7 +38,7 @@ package Intel_GPU_Scanout_Inventory with SPARK_Mode is
    type Inventory is record
       Status : Outcome := Incomplete;
       Count : Natural range 0 .. 24 := 0;
-      Ranges : Extents := (others => (others => <>));
+      Ranges : Extents := [others => (others => <>)];
       --  First object that kept the inventory from Complete (0: none).
       Missing : Shortfall := None;
       Failed_Plane : Plane_Reference := 0;

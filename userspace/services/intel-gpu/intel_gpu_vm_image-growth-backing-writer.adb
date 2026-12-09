@@ -1,5 +1,4 @@
 package body Intel_GPU_VM_Image.Growth.Backing.Writer is
-   use type Intel_GPU_ADLN_PPGTT.Table_Index;
    function Attempted (Object : State) return Boolean is (Object.Begun);
    function Published (Object : State) return Boolean is (Object.Done);
    function Committed (Object : State) return Boolean is (Object.Adopted);
@@ -114,7 +113,6 @@ package body Intel_GPU_VM_Image.Growth.Backing.Writer is
          and then Revision (Source) = Object.Epoch and then Owned_Table (DMA)
          and then Exclusive and then not Object.Commit_Tried);
       procedure Next_Word (Following : Growth_Phase) is
-         use type Intel_GPU_ADLN_PPGTT.Table_Index;
       begin
          if Object.Word = Intel_GPU_ADLN_PPGTT.Table_Index'Last then
             Object.Word := 0; Object.Phase := Following;

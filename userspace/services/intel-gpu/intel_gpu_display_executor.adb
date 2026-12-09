@@ -50,7 +50,6 @@ with Intel_GPU_Modeset_Plan;
 with Intel_GPU_PHY_Mapping;
 with Intel_GPU_PHY_Pages;
 with Intel_GPU_Transcoder_Timing;
-with Intel_GPU_Port_Detection;
 with Intel_GPU_Port_Scan;
 with Intel_GPU_GMBUS_Outcome;
 with Intel_GPU_Hotplug_Debounce;
@@ -1672,6 +1671,7 @@ package body Intel_GPU_Display_Executor is
 
    Scanout_Attempts : array (Flip.Index) of Surface_Publication.Attempt;
    Scanout_Memory : Scanout_Backings;
+   pragma Unreferenced (Scanout_Memory);
 
    procedure Setup_Scanout
      (Ledger : in out Intel_GPU_GGTT_Reservations.Ledger;
@@ -1834,6 +1834,7 @@ package body Intel_GPU_Display_Executor is
             Result : Flip.Submit_Result;
             Superseded : Boolean;
             Replied : Unsigned_64;
+            pragma Unreferenced (Replied);
          begin
             if Request.tag.length /= 4 or else Item > Unsigned_64 (Flip.Index'Last) or else
               Request.words (3) /= 0 or else XY mod Half_Word >= W or else Y >= H or else

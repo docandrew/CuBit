@@ -138,7 +138,7 @@ package body Log_Persistence is
       Value : CuBit.Log_Protocol.Event;
       Found : Boolean := True;
       Lost : Unsigned_64;
-      Batch : String (1 .. Loan_Bytes);
+      Batch : String (1 .. Loan_Bytes) := [others => ' '];
       Used : Natural := 0;
    begin
       if Volume_Length = 0 or else Failed then

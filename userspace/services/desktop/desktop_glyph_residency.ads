@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Compositor_Glyph_Cache;
 with Desktop_Vulkan_Startup;
 with Vulkan_Glyph_Sources;
@@ -62,9 +63,9 @@ private
    type Mode is (Idle, Transferring, Quarantined, Closed);
    type State is limited record
       Cache : C.State := C.Open (C.Byte_Count'Last);
-      Backings : Lease_Table := (others => A.No_Ticket);
-      Extents : Extent_Table := (others => <>);
-      Sources : Source_Table := (others => V.No_Source);
+      Backings : Lease_Table := [others => A.No_Ticket];
+      Extents : Extent_Table := [others => <>];
+      Sources : Source_Table := [others => V.No_Source];
       Stage : Mode := Idle;
       Stopping : Boolean := False;
       Active : C.Token := C.No_Token;

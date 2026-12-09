@@ -1,4 +1,3 @@
-with Intel_GPU_Application_State;
 with Intel_GPU_Table_Provenance;
 package body Intel_GPU_Update_Storage is
    package S renames Intel_GPU_Application_State;

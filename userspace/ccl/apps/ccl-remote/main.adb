@@ -21,7 +21,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Console_Route;
 with Remote_Log;
 with Parameters;

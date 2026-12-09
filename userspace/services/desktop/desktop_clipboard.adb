@@ -237,7 +237,6 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
    is
       Decoded : constant P.Paste_Decoding :=
         P.Decode_Paste (CuBit.Desktop_Messages.To_Wire (Request));
-      Why : DP.Status_Code;
       Buf_Mem : MO.Memory := MO.No_Memory;
       Mapped : System.Address;
       Mapped_Bytes : Unsigned_64;
@@ -275,7 +274,7 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
       if CS."=" (Cur, 0) then
          declare
             Ignore_G : Boolean;
-            pragma Unreferenced (Ignore_G);
+            pragma Warnings (Off, Ignore_G);
          begin
             G.Redeem (Tickets, G.Paste_Gesture, G.Surface_Name (Decoded.Value.Surface),
                       G.Millisecond (Now), Ignore_G);

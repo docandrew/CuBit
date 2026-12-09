@@ -1,6 +1,6 @@
 with Compositor_Readback_Copy;
 package body Desktop_Readback_Output with SPARK_Mode is
-   use type P.Ticket, P.ID, System.Address, G.Pixel_Edge;
+   use type P.Ticket, System.Address, G.Pixel_Edge;
    procedure Add_Bytes (Total : in out Byte_Count; Amount : Byte_Count;
       Saturated : in out Boolean)
      with Post => Total >= Total'Old and

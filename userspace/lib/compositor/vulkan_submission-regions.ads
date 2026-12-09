@@ -3,7 +3,6 @@ with Compositor_Target_Damage;
 package Vulkan_Submission.Regions with SPARK_Mode is
    package G renames Compositor_Affine.G;
    package D renames Compositor_Target_Damage;
-   use type D.P.Slot;
    -- The complete source image stays pinned by its existing ticket. A region
    -- neither creates a separate owner nor permits early backing retirement.
    procedure Draw_Output (S : in out State; Source : Source_Ticket;

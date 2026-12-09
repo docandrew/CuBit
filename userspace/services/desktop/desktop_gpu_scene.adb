@@ -1,4 +1,3 @@
-with Vulkan_Submission;
 package body Desktop_GPU_Scene with SPARK_Mode is
    use type Compositor_Pool.Ticket;
    use type Vulkan_Glyph_Sources.Key, R.Outcome, D.Frame_Result, D.Poll_Result, D.Capture_Admission;
@@ -62,7 +61,7 @@ package body Desktop_GPU_Scene with SPARK_Mode is
       S.Cold := False; S.Invalid := False;
    end Begin_Frame;
    procedure Pin_Image (S : in out State; Source : Vulkan_Submission.Source_Ticket; Accepted : out Boolean) is
-      use type Vulkan_Submission.Source_Ticket, D.Source_Reader;
+      use type Vulkan_Submission.Source_Ticket;
       Reader : D.Source_Reader;
    begin
       Accepted := False;

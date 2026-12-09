@@ -2,15 +2,12 @@
 -- CuBitOS
 -- Copyright (C) 2020 Jon Andrew
 -------------------------------------------------------------------------------
-with System.Storage_Elements; use System.Storage_Elements;
-
 with PerCpuData;
 with Process;
 with Syscall_Census;
 with Modules;
 with Process_Identities;
 with Process.Owned_Memory;
-with Process_Pool;
 with Owned_Reservation_Policy;
 with Owned_Memory_ABI;
 with Capabilities;
@@ -22,14 +19,12 @@ with Syscall.Admin;
 with Syscall.Waits;
 with Syscall.Calls;
 with TextIO; use TextIO;
-with Time;
 with Trace;
 with Util;
 with x86;
 with Build;
 with Boot_Timeline;
 with Boot_Timeline_Layout;
-with Endpoint_ABI;
 with Latency_Contract_ABI;
 with Thread_ABI;
 with Thread_Slots;

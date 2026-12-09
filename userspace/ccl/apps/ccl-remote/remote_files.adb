@@ -400,12 +400,6 @@ package body Remote_Files is
       Result := Call_Lent (Request, Writable => False);
    end Rename_Path;
 
-   --  Rename the work root's From over To.
-   procedure Rename_Work (From, To : String; Result : out W.Status) is
-   begin
-      Rename_Path (Work_Path (From), Work_Path (To), Result);
-   end Rename_Work;
-
    --  Write the buffer's first Count bytes to File at Offset.
    procedure Write_At (File : File_Handle; Offset : Unsigned_64; Count : Natural; Result : out W.Status) is
       Request : Message := Write_At_Request (File, Unsigned_64 (Count), Offset);

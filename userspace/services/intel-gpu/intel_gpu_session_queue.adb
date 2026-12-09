@@ -9,6 +9,7 @@ package body Intel_GPU_Session_Queue with SPARK_Mode is
                   Queued_Total (Before) + Ledgers.Queued (After.Ledgers_Of (C)) and then
                   Queued_Total (Before) >= Ledgers.Queued (Before.Ledgers_Of (C));
    procedure Lemma_Total_Change (Before, After : Session; C : Context_Index) is
+      pragma Unreferenced (Before, After);
    begin
       case C is
          when 0 => null;

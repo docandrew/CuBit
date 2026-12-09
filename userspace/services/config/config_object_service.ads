@@ -1,5 +1,4 @@
 with Interfaces;
-with CCL.Objects;
 with CuBit.Handles;
 with CuBit.Messages;
 with Config_Authority;

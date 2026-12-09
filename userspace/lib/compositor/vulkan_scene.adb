@@ -125,7 +125,6 @@ package body Vulkan_Scene with SPARK_Mode is
    procedure Append_Gradient
      (S : in out State; Surface : A.G.Logical_Rectangle;
       Top, Bottom : A.Word; Accepted : out Boolean) is
-      use type A.G.Logical_Coordinate;
       Span : constant Long_Long_Integer :=
         Long_Long_Integer (Surface.Bottom) - Long_Long_Integer (Surface.Top);
       Height : Positive;

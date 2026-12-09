@@ -32,7 +32,7 @@ package body Debugger_Model with SPARK_Mode => Off is
    procedure Add_Source_Line (S : in out Snapshot; Line : String; Added : out Boolean) is
    begin
       Added := False;
-      if S.Line_Total >= MAX_SOURCE_LINES or else Line'Length > SOURCE_POOL_BYTES - S.Pool_Used then
+      if S.Line_Total = MAX_SOURCE_LINES or else Line'Length > SOURCE_POOL_BYTES - S.Pool_Used then
          return;
       end if;
       S.Line_Total := S.Line_Total + 1;
@@ -96,7 +96,7 @@ package body Debugger_Model with SPARK_Mode => Off is
       if Index /= 0 then
          return;
       end if;
-      if S.Node_Total >= MAX_GRAPH_NODES then
+      if S.Node_Total = MAX_GRAPH_NODES then
          S.Graph_Cut := True;
          return;
       end if;
@@ -123,7 +123,7 @@ package body Debugger_Model with SPARK_Mode => Off is
             return;
          end if;
       end loop;
-      if S.Edge_Total >= MAX_GRAPH_EDGES then
+      if S.Edge_Total = MAX_GRAPH_EDGES then
          S.Graph_Cut := True;
          return;
       end if;

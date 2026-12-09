@@ -4,7 +4,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Notification_ABI;
-with Notification_ABI;
 with Interfaces; use Interfaces;
 with Ada.Unchecked_Conversion;
 with System.Machine_Code; use System.Machine_Code;

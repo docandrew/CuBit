@@ -13,7 +13,6 @@
 pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
-with System;
 with CuBit.Messages;
 with CuBit.Display_Geometry;
 with Compositor_Glyph_FFI;

@@ -9,9 +9,7 @@ with Interfaces; use Interfaces;
 with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 
-with TextIO; use TextIO;
 with Spinlocks;
-with Util;
 with Virtmem;
 with x86;
 

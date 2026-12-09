@@ -1,5 +1,6 @@
 --  WiFi_Crypto.Legacy_WPA2 (body). WPA2 key derivation only; see spec.
 
+pragma Ada_2022;
 package body WiFi_Crypto.Legacy_WPA2 with
    SPARK_Mode => On
 is
@@ -27,7 +28,7 @@ is
       B      : Byte_Seq)
    is
       --  Y: the single zero octet between the label and the data.
-      Separator : constant Byte_Seq (0 .. 0) := (0 => 0);
+      Separator : constant Byte_Seq (0 .. 0) := [0 => 0];
 
       subtype Counter_Value is N32 range 0 .. PRF_Counter_Values - 1;
 
@@ -36,11 +37,11 @@ is
       KS      : HMAC_SHA1.Keyed_State;
       MS      : HMAC_SHA1.Message_State;
       H       : HMAC_SHA1.Digest;
-      Counter : Byte_Seq (0 .. 0) := (0 => 0);
+      Counter : Byte_Seq (0 .. 0) := [0 => 0];
       Offset  : N32;
       Count   : N32;
    begin
-      Output := (others => 0);
+      Output := [others => 0];
       HMAC_SHA1.Set_Key (KS, K);
 
       for X in Counter_Value range 0 .. Block_Count - 1 loop

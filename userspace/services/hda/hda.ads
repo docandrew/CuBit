@@ -11,7 +11,6 @@
 --  configuration, and stream DMA (BDL) for PCM playback.
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
-with System;
 
 package HDA is
 

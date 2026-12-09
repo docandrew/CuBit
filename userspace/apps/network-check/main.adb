@@ -43,7 +43,6 @@ procedure Main is
    Shut_Label : constant Unsigned_32 := 16#0423#;
    package Channels renames CuBit.Net_Channels;
    Ring_Size : constant := 4_096;
-   Stream_Bytes : constant := Channels.Layout.Header_Bytes + 2 * Ring_Size;
    --  One arena serves every scope: buffer 0 the stream under test, 1 and 2
    --  the declared-capacity checks, 3 a listener.
    Arena_Buffers : constant := 4;
@@ -56,7 +55,6 @@ procedure Main is
    Reply_Tag : MessageTag;
    Listener, Replacement, Channel : Unsigned_64;
    Previous_Channel : Unsigned_64 := 0;
-   Result : Unsigned_64;
    procedure Check (Condition : Boolean; Name : String) is
    begin
       if not Condition then Passed := False; end if;
@@ -433,7 +431,7 @@ begin
       Check (Reply_Tag.label = OK_Label, "listener reopens");
       Listener := Listener_Stream.Handle;
       debugPrint ("network-check: backlog-expiry ready" & ASCII.LF);
-      Result := CuBit.Waits.Sleep_For (7000);
+      CuBit.Waits.Sleep_For (7000);
       --  Host verifies two connections nobody offered a buffer for are reset
       --  by the service's five-second timer, before this close could.
       Close_Listener (Listen_Slot, Listener);

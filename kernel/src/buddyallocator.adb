@@ -4,18 +4,13 @@
 --
 -- @summary Physical Memory Allocator
 -------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
-
-with Spinlocks;
 with Frame_Pins;
 with Buddy_Bitmap;
 with Buddy_Blocks;
 with Buddy_Geometry;
 with Buddy_Boot_Admission;
-with Buddy_Metadata;
 with Free_Link_Codes;
 with Pool_Region_Maps;
-with Firmware_Frames;
 with Intrusive_List_Splices;
 with Interrupt_Windows;
 with TextIO; use TextIO;
@@ -217,38 +212,6 @@ is
     begin
         return To_Address(To_Integer(addr) xor mask);
     end getBuddy;
-
-    ---------------------------------------------------------------------------
-    -- blockStart
-    -- One of our design decisions is to ensure all the buddies in our
-    -- allocator are power-of-2 aligned. When we setup the initial set of free
-    -- lists, we want to ensure that we only free frames that are within an
-    -- aligned block of MAX_BUDDY_ORDER size. This ensures all blocks within
-    -- the buddy structure are going to stay block size-aligned.
-    ---------------------------------------------------------------------------
-    function blockStart (ord : in Order; addr : in System.Address) return System.Address
-        with SPARK_Mode => On,
-        Post => To_Integer (blockStart'Result) <= To_Integer (addr)
-    is
-        roundDownMask : constant Integer_Address := 
-            not (Integer_Address (blockSize (ord)) - 1);
-    begin
-        -- discard the lowest (FRAME_SHIFT + MAX_BUDDY_ORDER) bits
-        --pragma Assert(addr and roundDownMask < addr);
-        return To_Address(To_Integer(addr) and roundDownMask);
-
-    end blockStart;
-
-    ---------------------------------------------------------------------------
-    -- blockEnd
-    ---------------------------------------------------------------------------
-    function blockEnd (ord : in Order; addr : in System.Address)
-        return System.Address
-        with SPARK_Mode => On
-    is
-    begin
-        return blockStart (ord, addr) + blockSize (ord) - 1;
-    end blockEnd;
 
     ---------------------------------------------------------------------------
     -- allocBitmap - Allocate and initialize the buddy-pair XOR bitmap

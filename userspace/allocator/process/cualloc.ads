@@ -119,6 +119,7 @@ is
    --  its own lock or reenter it.
    function Unlocked return Boolean with Ghost, Global => (Input => Heap_State);
 
+   pragma Warnings (Off, "postcondition does not mention function result");
    --  Allocate, Allocate_Zeroed, Free and Free_Sized are Inline: the C,
    --  Rust and Ada entry points (CuAlloc_Native, CuAlloc_Host) take their
    --  fast paths with no wrapper frame or extra jump.
@@ -159,6 +160,7 @@ is
    function Allocate_Zeroed_Rest (Bytes, Alignment : Unsigned_64) return Unsigned_64 with
      Side_Effects, Pre => Invariant and then Unlocked, Post => Invariant and then Unlocked,
      Global => (In_Out => Heap_State);
+   pragma Warnings (On, "postcondition does not mention function result");
    --  No_Address is ignored; anything not from Allocate is ignored too.
    --  Any thread may free any block.
    procedure Free (Item : Unsigned_64) with
@@ -177,6 +179,7 @@ is
      Inline,
      Pre => Invariant and then Unlocked, Post => Invariant and then Unlocked,
      Global => (In_Out => Heap_State);
+   pragma Warnings (Off, "postcondition does not mention function result");
    --  The bytes the block at Item holds (0 when Item is not a live block).
    function Usable_Size (Item : Unsigned_64) return Unsigned_64 with
      Side_Effects, Pre => Invariant and then Unlocked, Post => Invariant and then Unlocked,
@@ -194,6 +197,7 @@ is
      Inline,
      Side_Effects, Pre => Invariant and then Unlocked, Post => Invariant and then Unlocked,
      Global => (Proof_In => Heap_State);
+   pragma Warnings (On, "postcondition does not mention function result");
    --  The calling thread ends: its heap is drained, its batches published
    --  and the heap left for the next thread to adopt. Harmless when the
    --  thread holds no heap; a later call from the same thread takes one

@@ -5,6 +5,8 @@
 --  What a program's manifest asks for - implementation
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Parameter_Signatures;
+
 package body Driver_Manifests with SPARK_Mode => On is
    use type ST.Table;
 

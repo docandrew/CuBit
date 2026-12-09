@@ -1,4 +1,3 @@
-with Interfaces;
 with CuBit.Handles;
 with System;
 with Vulkan_Context_Owner;

@@ -5,7 +5,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
-with Interfaces; use Interfaces;
 with CuBit.Debug_Stub;
 with CuBit.Waits;
 
@@ -33,6 +32,7 @@ package body Demo_World is
    --  Statistics the threads keep after each checkpoint.
    Deepest_Insert : Natural := 0;
    Last_Updated   : Sensor_Key := 0;
+   pragma Warnings (Off, Last_Updated);
    Progress_Made  : Natural := 0;
    Clipped_Steps  : Natural := 0;
 

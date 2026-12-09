@@ -18,7 +18,7 @@ with Startup;
 package body HDA is
 
    --  MMIO base (mapped through its register handle at BAR_VIRT_BASE)
-   barBase : Unsigned_64 := BAR_VIRT_BASE;
+   barBase : constant Unsigned_64 := BAR_VIRT_BASE;
 
    procedure printHex64 (val : Unsigned_64);
 
@@ -148,7 +148,6 @@ package body HDA is
       corbPhys : Unsigned_64;
       rirbPhys : Unsigned_64;
       bar0Phys : Unsigned_64;
-      ret      : Unsigned_64;
    begin
       codecFound := False;
       outputConfigured := False;
@@ -331,7 +330,7 @@ package body HDA is
       --  Bits 29:0 are per-stream enables; output stream 0 = bit numISS
       writeReg32 (REG_INTCTL,
          INTCTL_GIE or
-         Shift_Left (1, Natural (numISS)));
+         Shift_Left (1, numISS));
 
       --  Read codec vendor ID
       codecVendor := sendVerb (

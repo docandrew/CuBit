@@ -2,14 +2,10 @@
 --  CuBit Control Language native desktop adapter
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
-with System; use type System.Address;
-with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Protocols;
-with Client_Frame_Wakeup;
-with CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Input;
 with CuBit.UI.Clipboard;

@@ -3,7 +3,6 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Storage_Elements;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.State;
 with CuBit.UI.Controls;
@@ -298,6 +297,7 @@ package body Desktop_Status_Panel is
       Networks : DNM.Network_List; Network_Count : DNM.Network_Count;
       Join : DNM.Join_State; Editor : DAE.Editor; Acts : in out Action_List)
    is
+      pragma Unreferenced (Network_Count);
       Colors : constant Theme := Current_Theme;
       Rows : constant Natural := Height (Net, V.Note_Rows, V.System_Shown, V.Remote_Shown, V.Power_Shown);
       OK : Boolean;

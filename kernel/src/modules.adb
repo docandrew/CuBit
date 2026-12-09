@@ -10,6 +10,8 @@
 -- per-driver capability granting, cross-service endpoints, CPU affinity,
 -- startup ordering) is handled by the userspace device manager.
 -------------------------------------------------------------------------------
+with System; use System;
+with System.Storage_Elements; use System.Storage_Elements;
 with BuddyAllocator;
 with Capabilities;
 with Capability_ABI;
@@ -40,7 +42,6 @@ with Cpu_Times_Page;
 with acpi;
 with Config;
 with Time;
-with Util;
 with Physical_Range_Map;
 with Device_Memory_Diagnostics;
 with DMA_Remapping;
@@ -499,7 +500,7 @@ package body Modules with SPARK_Mode => Off is
     -- Find a named file in the CPIO archive, validate it as ELF, and load
     -- it as a new process (suspended). Returns the new PID.
     ---------------------------------------------------------------------------
-    function loadFromCpio (ar       : in out Cpio.Archive;
+    function loadFromCpio (ar       : in Cpio.Archive;
                            name     : String)
         return Process.ProcessID
 

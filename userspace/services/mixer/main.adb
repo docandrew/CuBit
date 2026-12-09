@@ -456,7 +456,7 @@ begin
       elsif msg.tag.label in CuBit.Audio_Control.Get_State | CuBit.Audio_Control.Set_State then
          if not Mixer_Control.Master_Allowed
            (msg.tag.label, msg.tag.length, CuBit.Messages.Flag_Byte (msg.tag), msg.tag.reserved,
-            Mixer_Control.Words (msg.words), msg.authorityTag,
+            [msg.words (0), msg.words (1), msg.words (2), msg.words (3)], msg.authorityTag,
             CuBit.Audio_Control.Authority_Tag)
          then
             sendReply (REPLY_ERR);

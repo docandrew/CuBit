@@ -27,15 +27,11 @@ package body Platform_Pool with
     SPARK_Mode => Off
 is
     use type Capabilities.CapabilityType;
-    use type Capabilities.Authority_Tag;
-    use type Process.ProcessID;
     use type Sets.Decision_Kind;
-    use type Sets.Interval;
     use type Sets.Add_Status;
     use type Sets.Pool_Member_Kind;
     use type Platform_Pool_ABI.Refusal;
     use type BuddyAllocator.Order;
-    use type Virtmem.PhysAddress;
     use type Sets.Insert_Status;
 
     package ABI renames Platform_Pool_ABI;
@@ -285,7 +281,6 @@ is
     function Insert
       (Base, Bytes : Unsigned_64; Kind : Sets.Pool_Member_Kind) return Unsigned_64
     is
-        use type Sets.Pool_Member_Kind;
         Pages  : Sets.Interval;
         Valid  : Boolean;
         Status : Sets.Insert_Status := Sets.Invalid_Interval;

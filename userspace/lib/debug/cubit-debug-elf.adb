@@ -14,8 +14,6 @@ package body CuBit.Debug.Elf is
    Ident_Data_At   : constant := 5;
    Shoff_At        : constant := 40;
    Shentsize_At    : constant := 58;
-   Shnum_At        : constant := 60;
-   Shstrndx_At     : constant := 62;
    Section_Header_Bytes : constant := 64;
    SHT_NOBITS      : constant := 8;
    SHF_COMPRESSED  : constant := 16#800#;

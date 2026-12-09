@@ -313,7 +313,7 @@ package body CCL_Workbench is
    package Menus renames CuBit.UI.Menus;
    package Keys renames CuBit.Keys;
    package K renames CuBit.Keys;
-   use type Keys.Modifier, Keys.Modifier_Set, Keys.Key, Keys.Chord;
+   use type Keys.Modifier, Keys.Key, Keys.Chord;
    type Menu_Name is (File_Menu, Edit_Menu, View_Menu, Run_Menu, Help_Menu);
    type Menu_Command is
      (No_Menu_Command,
@@ -3180,30 +3180,6 @@ package body CCL_Workbench is
       CuBit.UI.File_Dialogs.Draw (Canvas, File_Dialog, Colors);
       Dialog_Background_Dirty := False;
    end Render;
-
-   --  The only visual effects of uncaptured pointer motion are the splitter
-   --  hot state and status-bar hint.  The compositor owns the actual cursor,
-   --  so moving through a text area does not dirty the editor at all.
-   procedure Render_Pointer_Feedback is
-   begin
-      CuBit.UI.Draw_Vertical_Splitter
-        (Canvas, Inspector_Splitter, Colors,
-         hot => Pointer_Known and then
-           CuBit.UI.Point_In_Rect
-             (Pointer_X, Pointer_Y, Inspector_Splitter),
-         active => Active_Resize = Inspector_Pane);
-      CuBit.UI.Draw_Vertical_Splitter
-        (Canvas, Disassembly_Splitter, Colors,
-         hot => Pointer_Known and then
-           CuBit.UI.Point_In_Rect
-             (Pointer_X, Pointer_Y, Disassembly_Splitter),
-         active => Active_Resize = Disassembly_Pane);
-      CuBit.UI.Draw_Status_Bar
-        (Canvas,
-         (x => 0, y => Canvas.height - STATUS_HEIGHT, w => Canvas.width, h => STATUS_HEIGHT), Colors,
-         Toolbar_Hint,
-         "bounded document, proved viewport");
-   end Render_Pointer_Feedback;
 
 
 procedure Run is

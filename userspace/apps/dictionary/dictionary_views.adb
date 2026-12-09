@@ -4,7 +4,6 @@ with CuBit.UI.Widgets;
 
 package body Dictionary_Views is
    use CuBit.UI;
-   use type Controls.Control_ID;
    use type Controls.Pointer_Action;
    use type Lexicon_Wire.Item_Kind;
    package Ed renames CuBit.UI.Editor;
@@ -723,7 +722,7 @@ package body Dictionary_Views is
                when No_Key => Redraw := False;
             end case;
          when Wheel =>
-            Scroll_By (-Item.Steps * WHEEL_ROWS * Row);
+            Scroll_By (-(Item.Steps * WHEEL_ROWS * Row));
          when Pointer_Event =>
             declare
                Target : constant Controls.Control_ID := Controls.Hit (Map, Item.X, Item.Y);

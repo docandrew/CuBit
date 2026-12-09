@@ -1,5 +1,5 @@
 package body Compositor_Shadow with SPARK_Mode is
-   use type G.Logical_Coordinate, G.Pixel_Edge;
+   use type G.Pixel_Edge;
    function Build (Window : G.Logical_Rectangle; Offset : Depth) return Plan is
       D : constant G.Logical_Coordinate := G.Logical_Coordinate (Offset);
       Result : Plan := (Valid => True, others => <>);

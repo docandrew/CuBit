@@ -162,7 +162,9 @@ is
         index : RingIndex;
     begin
         if not Build.Test_Latency_Trace or else not localFrozen(cpu) then return; end if;
+        pragma Warnings (Off, "unreachable code");
         index := (if localCount(cpu) = EVENTS_PER_CPU then heads(cpu) else 0);
+        pragma Warnings (On, "unreachable code");
         print ("LATENCY-TRACE: cpu="); printdln (Unsigned_64(cpu));
         for sample in 1 .. localCount(cpu) loop
             declare

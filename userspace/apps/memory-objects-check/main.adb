@@ -50,7 +50,6 @@ procedure Main is
    Exit_After_Us   : constant := 500;
    Few             : constant := 4;
    Made : array (1 .. MA.Per_Process_Objects) of M.Memory := [others => M.No_Memory];
-   All_Made : Boolean := True;
    Started, Took : Unsigned_64;
 begin
    CuBit.Console_Route.Route_Named ("logstore");

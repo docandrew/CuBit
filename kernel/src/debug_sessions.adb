@@ -19,7 +19,6 @@ with Virtmem;
 package body Debug_Sessions is
    package Caps renames Capabilities;
    use type Caps.CapabilityType;
-   use type Caps.Generation;
    use type Process.ThreadID;
    use type Process.ProcessState;
    use type Process.ProcessMode;

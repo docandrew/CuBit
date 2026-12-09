@@ -1,4 +1,3 @@
-with Compositor_Damage;
 with Compositor_Software_Text;
 with Compositor_Software_Text_Target;
 package body Desktop_CPU_Software_Renderer with SPARK_Mode,
@@ -48,7 +47,7 @@ package body Desktop_CPU_Software_Renderer with SPARK_Mode,
       Repaint : in out Compositor_Damage.State;
       Writer_Repair : Compositor_Damage.State)
      with Refined_Global => (Input => Text, In_Out => Choice) is
-      pragma Unreferenced (Target, Target_Bytes, Writer, Screen, Secondary);
+      pragma Unreferenced (Target, Target_Bytes, Writer, Screen, Secondary, Repaint, Writer_Repair);
    begin
       Selection.Begin_Output (Choice);
       pragma Assert (Glyphs.Valid (Text));
@@ -59,6 +58,7 @@ package body Desktop_CPU_Software_Renderer with SPARK_Mode,
       Area : CuBit.Display_Geometry.Physical_Rectangle; Color : Compositor_Formats.Word;
       Secondary : Boolean; Drawn, Must_Restart : out Boolean)
      with Refined_Global => (Proof_In => Text) is
+      pragma Unreferenced (Target, Target_Bytes, Area, Color, Secondary);
    begin pragma Assert (Glyphs.Valid (Text)); Drawn := False; Must_Restart := False; end Draw_Fill;
    procedure Draw_Backdrop
      (Target : Compositor_Formats.Image; Target_Bytes : Compositor_Formats.Byte_Count;
@@ -66,7 +66,7 @@ package body Desktop_CPU_Software_Renderer with SPARK_Mode,
       Style : Desktop_Backdrop_Style.Backdrop; Secondary : Boolean;
       Drawn, Must_Restart : out Boolean)
      with Refined_Global => (Proof_In => Text) is
-      pragma Unreferenced (Target, Target_Bytes, Style, Secondary);
+      pragma Unreferenced (Target, Target_Bytes, Damage, Style, Secondary);
    begin
       pragma Assert (Glyphs.Valid (Text));
       Drawn := False; Must_Restart := False;
@@ -154,6 +154,7 @@ package body Desktop_CPU_Software_Renderer with SPARK_Mode,
       Damage : CuBit.Display_Geometry.Physical_Rectangle;
       Secondary : Boolean; Drawn, Must_Restart : out Boolean)
      with Refined_Global => (Proof_In => Text) is
+      pragma Unreferenced (Target, Source, Target_Bytes, Source_Bytes, Screen, Surface, Damage, Secondary);
    begin
       pragma Assert (Glyphs.Valid (Text));
       Drawn := False;

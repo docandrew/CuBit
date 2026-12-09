@@ -26,7 +26,6 @@ with Interfaces;
 with CuBit.Keys;
 
 package CuBit.UI.Modifier_Reveal with SPARK_Mode is
-   use type Interfaces.Unsigned_64;
    package Keys renames CuBit.Keys;
    use type Keys.Modifier_Set;
 

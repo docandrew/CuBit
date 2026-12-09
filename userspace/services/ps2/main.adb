@@ -18,7 +18,6 @@ with CuBit.Console_Route;
 with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
-with System; use System;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Readiness;
@@ -116,6 +115,7 @@ procedure main is
    ---------------------------------------------------------------------------
    procedure mouseWrite (val : Unsigned_8) is
       ack : Unsigned_8;
+      pragma Unreferenced (ack);
    begin
       --  Tell controller: next byte goes to auxiliary device (mouse)
       waitForInput;
@@ -415,6 +415,7 @@ begin
       Probe : Boot_Probe.Probe_Result;
       OP_NOT_PRESENT : constant Unsigned_32 := 16#FF01#;
       Ready_Result : MessageTag;
+      pragma Unreferenced (Ready_Result);
    begin
       Boot_Probe.Drain (Probe);
       if Probe /= Boot_Probe.Quiescent then

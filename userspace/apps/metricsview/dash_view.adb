@@ -31,7 +31,6 @@ package body Dash_View is
    use type Dash_Model.Statistic;
    use type Dash_Tracks.Column_Ring_Access;
    use type Dash_Tracks.Bucket_Ring_Access;
-   use type Dash_Feeds.Window_Stats;
    package Axis renames Charts_Time_Axis;
    package Values renames Charts_Value_Axis;
    package Columns renames Charts_Columns;
@@ -80,8 +79,6 @@ package body Dash_View is
    Spark_Height : constant := 3 * M.Base_Em;
    Minimum_Spark : constant := M.Base_Em + M.Space_S;
    Minimum_Spark_Points : constant := 3;
-   --  The mark over a sparkline value clipped at the lane's top.
-   Clip_Mark : constant := 3;
    --  A short stat tile's sparkline lane, on the right: this share of it.
    Spark_Lane_Percent : constant := 38;
    Tooltip_Offset : constant := M.Space_L;
@@ -206,9 +203,6 @@ package body Dash_View is
    Detail_Valid : Boolean := False;
    Detail_Panel : Natural := 0;
    Detail_From, Detail_To : Unsigned_64 := 0;
-
-   Last_Refresh_Cost : Unsigned_64 := 0;
-   Last_Refresh_Calls : Unsigned_64 := 0;
 
    ---------------------------------------------------------------------------
    --  Colours
@@ -1207,7 +1201,7 @@ package body Dash_View is
       Olds : Old_List;
       Old_Count : constant Natural := Board.Panels_Used;
       Count : Natural := 0;
-      Old : Track_Array_Access := Tracks;
+      Old : constant Track_Array_Access := Tracks;
       Old_States : State_List_Access := Drawn_States;
       Old_Of : array (Dash_Model.Panel_Index) of Natural := [others => 0];
       Moves : Dash_Layers.Block_Moves (1 .. Dash_Model.Maximum_Panels);
@@ -1677,7 +1671,6 @@ package body Dash_View is
       end loop;
       end;
       Dash_Sync.Unlock;
-      Last_Refresh_Cost := Feed.Now_Us - Started;
    end Data_Step;
 
    --  Panel P against the viewport it should show now: its tracks follow,

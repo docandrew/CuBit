@@ -58,7 +58,6 @@ with CuBit.Handles.Platform_Pools;
 with CuBit.ACPI_Memory_Classes;
 with CuBit.Firmware_Data_Exchange;
 with CuBit.Platform_Pool_Exchange;
-with CuBit.Handles.Memory_Objects;
 with CuBit.Deadlines.Clock;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;

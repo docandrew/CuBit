@@ -1,3 +1,4 @@
+pragma Ada_2022;
 ------------------------------------------------------------------------------
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
@@ -740,7 +741,7 @@ procedure main is
                       protocol  => 0, ipc => <>,
                       reserved  => 0),
          authorityTag => 0,
-         words    => (0 => words (0), 1 => words (1), 2 => words (2), others => 0), senderDomain => <>);
+         words    => [0 => words (0), 1 => words (1), 2 => words (2), others => 0], senderDomain => <>);
       replyTag : MessageTag;
       ownWaker : N.Waker := N.No_Waker;
       wakerOut : N.ABI.Outcome;
@@ -855,7 +856,7 @@ procedure main is
       end if;
       ignore := reply (configSender,
         (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => (others => 0), senderDomain => <>));
+         authorityTag => 0, words => [others => 0], senderDomain => <>));
    end Reject_Configuration;
    --  devQSz is used in queue setup debug output
 begin
@@ -911,7 +912,7 @@ begin
          modern := False;
          ignore := reply (configSender,
            (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0, words => (others => 0), senderDomain => <>));
+            authorityTag => 0, words => [others => 0], senderDomain => <>));
          return;
       end if;
    end;
@@ -1064,7 +1065,7 @@ begin
    irqReceiver := CuBit.Device_Interrupts.Open (Startup.Device);
    ignore := reply (configSender,
      (tag => (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0),
-      authorityTag => 0, words => (others => 0), senderDomain => <>));
+      authorityTag => 0, words => [others => 0], senderDomain => <>));
    debugPrint ("virtio-net: MSI-X RX/TX/config vectors ready" & LF);
 
    --  7. Notify device that RX buffers are available
@@ -1084,7 +1085,7 @@ begin
          (tag      => (label => OP_READY, length => 0,
                        protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words    => (others => 0), senderDomain => <>), CuBit.Messages.Wait_Forever);
+          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
    end;
 
    --  9. Drain work, then atomically wait on requests OR latched device IRQs.
@@ -1112,7 +1113,7 @@ begin
                ignore := reply (ipcSender,
                  (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>,
                           reserved => 0),
-                  authorityTag => 0, words => (others => 0), senderDomain => <>));
+                  authorityTag => 0, words => [others => 0], senderDomain => <>));
             end;
          end loop;
          ipcFound := True;

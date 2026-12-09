@@ -45,6 +45,9 @@ procedure Main is
    Binding_Attempts : constant := 600;
    Binding_Retry_Ms : constant := 100;
 
+   function To_Probe_Words (W : MessageWords) return Q.Words is
+     ([W (0), W (1), W (2), W (3)]);
+
    function Send (Request : D.Wire_Message) return D.Wire_Message is
       Msg : Message := CuBit.Desktop_Messages.From_Wire (Request);
       Returned : MessageTag;
@@ -71,7 +74,7 @@ procedure Main is
       end if;
       if Returned.label /= Label or else Returned.length /= 4 or else
         Returned.protocol /= 0 or else Returned.reserved /= 0 or else
-        Msg.tag /= Returned or else not Q.Valid_Reply (Action, Q.Words (Msg.words))
+        Msg.tag /= Returned or else not Q.Valid_Reply (Action, To_Probe_Words (Msg.words))
       then
          if not Retire then
             declare
@@ -153,7 +156,7 @@ procedure Main is
               (Startup.Device_Manager, Msg, CuBit.Messages.Wait_Forever, Carried);
             if Returned.label /= Q.Desktop_Binding_Label or else
               Returned.length /= 4 or else Returned.reserved /= 0 or else
-              not Q.Valid_Desktop_Reply (Q.Words (Msg.words))
+              not Q.Valid_Desktop_Reply (To_Probe_Words (Msg.words))
             then
                Outcome := Q.Binding_Malformed;
                exit;

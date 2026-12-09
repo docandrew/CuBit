@@ -98,7 +98,6 @@ package body Vulkan_Submission with SPARK_Mode is
       Result : out Vulkan_Affine_Binding.Outcome;
       Raster_Glyph : Boolean := False; Straight_Alpha : Boolean := False;
       Glyph_Offset : Compositor_Glyph_Layout.Subpixel := 0) is
-      use type Vulkan_Affine_Binding.Outcome;
       OK : Boolean;
       Match : F.Code;
    begin
@@ -120,7 +119,6 @@ package body Vulkan_Submission with SPARK_Mode is
    procedure Fill_Output
      (S : in out State; Area : Compositor_Affine.G.Physical_Rectangle;
       RGB : Compositor_Affine.Word; Accepted : out Boolean) is
-      use type Compositor_Affine.G.Pixel_Edge;
       Status : F.Code;
    begin
       Admit_Draw (S, Accepted);

@@ -16,6 +16,7 @@ procedure Main is
    --  Deeper than any stack reservation (a volatile, so the recursion is
    --  not known to be endless at compile time).
    Limit : Unsigned_64 := Unsigned_64'Last with Volatile;
+   pragma Warnings (Off, Limit);
 
    function Deeper (Depth : Unsigned_64) return Unsigned_64;
    function Deeper (Depth : Unsigned_64) return Unsigned_64 is

@@ -5,6 +5,7 @@
 --  @summary
 --  Network protocol helpers - body.
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
 
 package body Net is
@@ -219,10 +220,10 @@ package body Net is
    ---------------------------------------------------------------------------
    function unpackIPv4 (packed : Unsigned_64) return IPv4Address is
    begin
-      return (Unsigned_8 (packed and 16#FF#),
+      return [Unsigned_8 (packed and 16#FF#),
               Unsigned_8 (Shift_Right (packed, 8) and 16#FF#),
               Unsigned_8 (Shift_Right (packed, 16) and 16#FF#),
-              Unsigned_8 (Shift_Right (packed, 24) and 16#FF#));
+              Unsigned_8 (Shift_Right (packed, 24) and 16#FF#)];
    end unpackIPv4;
 
    ---------------------------------------------------------------------------

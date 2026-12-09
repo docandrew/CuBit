@@ -5,7 +5,6 @@
 --  @summary
 --  Directory requests of the filesystem service: open, child, rewind, seek, pages, close.
 ------------------------------------------------------------------------------
-with CuBit.Filesystems; use CuBit.Filesystems;
 private package Fs_Server.Directory_Requests is
 
    --  Open a directory by bootstrap path. The returned object is a distinct

@@ -12,8 +12,6 @@ with Fat_Format;
 package body Fs_Partitions is
    package Copies is new CuBit.Shared_Copies (Positive, Unsigned_8, Bytes);
 
-   use type Partition_Tables.MBR_Kind, Partition_Tables.Header_Result, Partition_Tables.GUID;
-
    Describe_Words : constant := 4;
 
    --  MBR partition types of FAT32 (CHS and LBA addressed).
@@ -66,7 +64,6 @@ package body Fs_Partitions is
          end;
       end loop;
    end First_Fat_Partition;
-   Transfer_Words : constant := 4;
    GPT_Header_LBA : constant := 1;
 
    procedure Find_Root

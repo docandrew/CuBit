@@ -7,7 +7,6 @@ with CuBit.Keys.Labels;
 
 package body CuBit.UI.Keymap_Settings with SPARK_Mode is
    package Key_Labels renames CuBit.Keys.Labels;
-   use type Keys.Key;
 
    function Encode_Chord (Item : Keys.Chord) return String is
       Text : constant String := Key_Labels.Image (Item);

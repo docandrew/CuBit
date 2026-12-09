@@ -7,7 +7,6 @@
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 
-with Boot_Timeline_Layout;
 with Endpoint_ABI;
 with Notification_ABI;
 

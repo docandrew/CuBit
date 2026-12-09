@@ -3,7 +3,6 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Canonical_Readers;
 with CCL.Interfaces.Net_Interface;
 with CCL.Setting_Codecs.Net_Interface;

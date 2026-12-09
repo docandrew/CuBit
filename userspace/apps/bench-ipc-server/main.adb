@@ -105,9 +105,10 @@ begin
          Last_Echo := msg.words (0);
          Echoes_Taken := Echoes_Taken + 1;
          declare
-            replyMsg : Message := makeReply (msg.words (0));
+            Asker    : constant Process_ID := from;
+            replyMsg : constant Message := makeReply (msg.words (0));
          begin
-            replyWait (from, replyMsg, from, msg);
+            replyWait (Asker, replyMsg, from, msg);
          end;
       elsif msg.tag.label = OP_BENCH_LAST_ECHO then
          declare
@@ -221,6 +222,7 @@ begin
          receive (from, msg);
       else
          declare
+            Asker    : constant Process_ID := from;
             replyMsg : Message := NULL_MESSAGE;
          begin
             replyMsg.tag := (label  => 16#F001#,
@@ -228,7 +230,7 @@ begin
                              protocol  => 0, ipc => <>,
                              reserved  => 0);
             replyMsg.words (0) := Unsigned_64 (msg.tag.label);
-            replyWait (from, replyMsg, from, msg);
+            replyWait (Asker, replyMsg, from, msg);
          end;
       end if;
    end loop;

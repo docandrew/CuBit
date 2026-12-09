@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with Interfaces;
 with System;
-with System.Storage_Elements;
 
 -- Kernel-only 64-bit identity index. Caller serializes all access. At most
 -- eight levels per lookup; no identity-sized array or capacity-sized scan.

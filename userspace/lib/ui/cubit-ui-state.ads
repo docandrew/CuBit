@@ -10,6 +10,7 @@
 --  IDs, hot/active items, keyboard focus, and hidden-widget focus cleanup. It
 --  replaces SDL-specific input/rendering with CuBit surface primitives.
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 package CuBit.UI.State is
    type Widget_ID is new Integer;
    NO_ITEM      : constant Widget_ID := 0;
@@ -48,7 +49,7 @@ package CuBit.UI.State is
       scopeXOffset : Natural := 0;
       scopeYOffset : Natural := 0;
       rootLastID : Widget_ID := NO_ITEM;
-      lastIDs : Last_ID_List := (others => NO_ITEM);
+      lastIDs : Last_ID_List := [others => NO_ITEM];
 
       lastWidget : Widget_ID := NO_ITEM;
       lastScope  : Scope_ID := NO_SCOPE;

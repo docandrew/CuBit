@@ -10,6 +10,7 @@ package body Exception_Checks is
 
    --  A value the compiler cannot see through, so checks stay run-time.
    Ten : Integer := 10 with Volatile;
+   pragma Warnings (Off, Ten);
 
    --  Raise and handle across subprograms --------------------------------
 
@@ -115,6 +116,7 @@ package body Exception_Checks is
 
    --  Re-raise and saved occurrences -------------------------------------
 
+   pragma Warnings (Off, "useless handler contains only a reraise statement");
    procedure Reraise_Inner is
    begin
       raise Custom_Error with "first";
@@ -122,6 +124,7 @@ package body Exception_Checks is
       when Custom_Error =>
          raise;
    end Reraise_Inner;
+   pragma Warnings (On, "useless handler contains only a reraise statement");
    pragma No_Inline (Reraise_Inner);
 
    procedure Reraise is

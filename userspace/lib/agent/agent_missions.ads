@@ -30,12 +30,14 @@ package Agent_Missions with Pure, SPARK_Mode is
    --  with the approval path, AGENT-002 step 4).
    type Tool is (Logs_Recent, Processes_List, Files_List, Files_Read);
 
+   pragma Warnings (Off, "formal parameter ""Item"" is not referenced");
    function Granted (Mission : Profile; Item : Tool) return Boolean is
      (case Mission is
          when Diagnose => True);
 
    --  Whether a tool only observes. Every tool here does.
    function Read_Only (Item : Tool) return Boolean is (True);
+   pragma Warnings (On, "formal parameter ""Item"" is not referenced");
 
    Diagnose_Model : constant String := "claude-opus-5-5";
 

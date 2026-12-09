@@ -382,7 +382,8 @@ procedure Main is
                Meta       : Vault_Meta;
                Alloc_New  : Boolean := False;
                Status     : Domain_Policies.Update_Result;
-               pragma Unreferenced (Configured, Frozen);
+               pragma Warnings (Off, Configured);
+               pragma Warnings (Off, Frozen);
             begin
                DCA.Decode_Secrets_Ceiling
                  (DCI.Words_Of (Request), Natural (Request.tag.length), Spec, Valid);
