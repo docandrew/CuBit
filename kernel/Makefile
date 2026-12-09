@@ -124,7 +124,7 @@ QEMU_RUN_CPU ?= Broadwell,vendor=GenuineIntel,+invtsc
 print-run-cpu:
 	@echo $(QEMU_RUN_CPU)
 
-all: cubit_kernel iso
+all: cubit_kernel boot-img
 
 # A step make cannot see the inputs of runs every time: FORCE. Its tool is
 # its own up-to-date check, and leaves an unchanged output untouched.
@@ -241,7 +241,7 @@ build/init.bin: src/init.asm
 # is shared with the hosted tests/multiboot-entry).
 KERNEL_ASM_OBJECTS := build/boot.o build/boot_ap.o build/context_switch.o build/svm_run.o build/vmx_entry.o \
 	build/interrupt_handlers.o build/syscall_entry.o
-$(KERNEL_ASM_OBJECTS): build/%.o: src/%.asm src/cubit.inc src/multiboot_entry.inc
+$(KERNEL_ASM_OBJECTS): build/%.o: src/%.asm src/cubit.inc
 	mkdir -p build
 	cd src && yasm --arch=x86 -felf64 $*.asm -o ../build/$*.o
 
@@ -275,14 +275,12 @@ cubit_kernel: build/libcubit.a build/init.bin $(KERNEL_ASM_OBJECTS) cubit.gpr gn
 		printf "STACK OVERFLOW RISK: %s uses %s bytes (max %d)\n", $$1, $$2, $(MAX_STACK_USAGE); \
 		fail=1 } \
 		END { if (fail) exit 1 }' build/*.su
-# Link - GRUB fails to identify this as a multiboot object without the -n
+# Link kernel ELF64 for direct 64-bit UEFI boot via cubit-boot.
 	$(KERNEL_LD) -n --build-id=sha1 -o cubit_kernel -T linker.ld \
 		build/*.o \
 		-b binary build/init.bin \
 		-Map cubit_kernel.map
 	$(call check_kernel_image_gnat,cubit_kernel)
-
-# TODO: make sure kernel is multiboot-compliant with grub-file --is-x86-multiboot cubit_kernel
 
 # tests/cubit_tests: tests/cubit_tests.adb
 # 	-gnatA : ignore gnat.adc (we don't care about pragmas there for testing)
@@ -880,7 +878,7 @@ clean:
 	-rm -rf build/gnathtml/*
 	-rm isodir/boot/cubit_kernel
 	-rm cubit_kernel
-	-rm cubit_kernel.iso
+	-rm -f cubit_boot.img cubit_kernel.iso
 	-rm cubit_laptop_live.iso
 	-rm laptop_sata_disk.img
 	-rm laptop_sata_run.img
@@ -3334,10 +3332,15 @@ CAPABILITY_SECURITY_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net \
 	virtio-gpu hda mixer ps2 xhci virtio-input intel-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 config netmgr wifi procmgr devmgr
 
 .PHONY : capability-security-image
-capability-security-image: cubit_kernel $(CAPABILITY_SECURITY_STAGE1) $(CAPABILITY_SECURITY_DISK)
+capability-security-image: cubit_kernel cubit-boot $(CAPABILITY_SECURITY_STAGE1) $(CAPABILITY_SECURITY_DISK)
 	$(MAKE) initrd
 	cp cubit_kernel isodir/boot/
-	grub-mkrescue -o cubit_kernel.iso isodir
+	python3 ../tools/make_cubit_esp.py \
+		--efi ../boot/build/BOOTX64.EFI \
+		--kernel cubit_kernel \
+		--initrd isodir/boot/initrd.img \
+		--video-mode 1024x768 \
+		--output $(BOOT_IMG)
 
 # Create CPIO newc initrd image containing stage-1 service binaries.
 # The kernel parses this at boot and loads services from it.
@@ -3372,36 +3375,34 @@ LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # also requires matching explicit optical placements in the CCL profile.
 CCL_WORKSPACE_SAMPLES := $(sort $(wildcard ../userspace/ccl/samples/*.ccl))
 
-# Native USB optical edition. Keep the original initrd-only laptop image as
-# an independent fallback.
-.PHONY: usb-live-iso run-usb-live run-usb-live-fast
-usb-live-iso: ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu config-storage teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
+# Pure UEFI live image (cubit-boot + hybrid GPT/ISO9660 via xorriso, zero GRUB).
+.PHONY: usb-live-iso run-usb-live
+usb-live-iso: cubit-boot ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu config-storage teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
 	$(SIGN_PROGRAMS)
 	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
 
-run-usb-live: usb-live-iso
-	$(MAKE) run-usb-live-fast
+run-usb-live:
+	@test -f cubit_live_uefi.img || (echo "missing cubit_live_uefi.img; run make -C kernel usb-live-iso first" && false)
+	GDK_BACKEND=x11 qemu-system-x86_64 $(QEMU_ACCEL_ARGS) -machine q35 -cpu host -smp 4 -m 8G \
+		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_CODE) \
+		-nodefaults -device VGA -device qemu-xhci,id=xhci \
+		-drive file=cubit_live_uefi.img,if=none,id=livecd,media=cdrom,format=raw,readonly=on \
+		-device usb-bot,id=usbcd,bus=xhci.0,port=1 \
+		-device scsi-cd,bus=usbcd.0,lun=0,drive=livecd,bootindex=1 \
+		-device usb-mouse,bus=xhci.0,port=2 \
+		-audiodev sdl,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0 \
+		-serial file:/tmp/cubit-usb-live-serial.log -display gtk,zoom-to-fit=on -no-reboot
 
-# UEFI-only companion for machines without CSM, e.g. the N95 reference NUC.
-# Retain the existing legacy image for the laptop/IODD regression path. One
-# live image for every machine (HW-002): every driver is in it, devmgr
-# starts those whose devices are present, and Desktop's GPU rendering is a
-# setting (desktop.render.gpu), not an image variant.
-.PHONY: usb-live-uefi-iso
-usb-live-uefi-iso: usb-live-iso
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi
-
-# RELEASE-001: the public preview image (images/preview.ccl), UEFI. It
-# ships vmm.app (VMM-001, experimental) with its pinned Linux guest.
+# RELEASE-001: the public preview image (images/preview.ccl), pure UEFI.
 .PHONY: preview-uefi-iso
 preview-uefi-iso: check-image-apps usb-live-iso debug-demo debug-demo-rs vmm
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --preview
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --preview
 
 # SYS-001: the UEFI live medium that installs CuBit (installer.svc, the
 # console, and the install payload at @cd:0/install).
 .PHONY: usb-live-install-iso
 usb-live-install-iso: usb-live-iso installer install-efi installed-initrd
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --install
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --install
 
 # SELF-002: the device-build payload, the one tree an image needs to build
 # apps on the device (tests/device-builds/build.sh): the toolchain at
@@ -3413,40 +3414,18 @@ usb-live-install-iso: usb-live-iso installer install-efi installed-initrd
 device-build-root: libc user_runtime ccl-manifest ccl-build ccl-remote
 	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/device-builds/build.sh isodir/boot
 
-# SELF-002: the UEFI live medium that builds on the device: its live RAM
-# root (@mem:0, @system) is the device-build payload, ccl-remote listens
-# with builds granted, and its installer carries the same payload onto the
-# installed root (cubit_live_build_uefi.img). The -test image differs only
-# in showing the pairing code on the serial console (tests/device-builds/run-live.sh).
 # Every program the Apps menu can launch ships in every laptop image.
 .PHONY: check-image-apps
 check-image-apps:
 	python3 -I ../tests/image-apps/check_launch_programs.py ..
 
-.PHONY: usb-live-build-uefi-iso usb-live-build-test-uefi-iso
-# VMM-001 slice 1, the N150 run: the UEFI live medium plus vmm.app, started
-# with (vm-create approve-declared) (tests/hardware/vmm-laptop-build.sh).
-.PHONY: usb-live-vmm-uefi-iso
+.PHONY: usb-live-build-uefi-iso usb-live-build-test-uefi-iso usb-live-vmm-uefi-iso
 usb-live-vmm-uefi-iso: usb-live-iso vmm
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --vmm
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --vmm
 usb-live-build-uefi-iso: check-image-apps usb-live-iso installer install-efi installed-initrd device-build-root
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --device-build
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --device-build
 usb-live-build-test-uefi-iso: check-image-apps usb-live-iso installer install-efi installed-initrd device-build-root
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --uefi --device-build-test
-
-# Match the working desktop frontend: SDL's native Wayland display can leave
-# a running guest without a visible window on the development workstation.
-# This target only reuses the completed ISO; it never refreshes its contents.
-run-usb-live-fast:
-	@test -f cubit_laptop_usb.img || (echo "missing cubit_laptop_usb.img; run make -C kernel usb-live-iso first" && false)
-	GDK_BACKEND=x11 qemu-system-x86_64 $(QEMU_ACCEL_ARGS) -machine q35 -cpu host -smp 4 -m 8G \
-		-nodefaults -device VGA -device qemu-xhci,id=xhci \
-		-drive file=cubit_laptop_usb.img,if=none,id=livecd,media=cdrom,format=raw,readonly=on \
-		-device usb-bot,id=usbcd,bus=xhci.0,port=1 \
-		-device scsi-cd,bus=usbcd.0,lun=0,drive=livecd,bootindex=1 \
-		-device usb-mouse,bus=xhci.0,port=2 \
-		-audiodev sdl,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0 \
-		-serial file:/tmp/cubit-usb-live-serial.log -display gtk,zoom-to-fit=on -no-reboot
+	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --device-build-test
 
 # This is the generated boot template, never an attached persistent user disk.
 # Both laptop images copy it into RAM; rebuilding refreshes the demo workspace.
@@ -3473,129 +3452,35 @@ $(LAPTOP_LIVE_RW_DISK): $(CCL_WORKSPACE_SAMPLES) ../userspace/ccl/samples Makefi
 
 test-ccl-images: $(LAPTOP_LIVE_RW_DISK)
 
-.PHONY : laptop-live-initrd
-laptop-live-initrd: ccl-image ccl-sign ../images/laptop-initrd.ccl $(CCL_IMAGE_CATALOG) $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) $(LAPTOP_LIVE_RW_DISK)
-	$(SIGN_PROGRAMS)
-	$(ALR) python3 $(CCL_IMAGE_REALIZER) ../images/laptop-initrd.ccl $(IMAGE_SIGNING) \
-		--input "doom-wad=$(DOOM_WAD)" --debug-dir debug --output isodir/boot/laptop-live-initrd.img
+# Pure UEFI boot image (cubit-boot + kernel + initrd on a FAT32 ESP, zero GRUB).
+BOOT_IMG := cubit_boot.img
+OVMF_CODE = $(shell python3 ../tools/make_cubit_esp.py --print-ovmf)
+QEMU_UEFI_ARGS = -drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_CODE) \
+	-drive file=$(BOOT_IMG),if=none,id=esp,format=raw,readonly=on \
+	-device virtio-blk-pci,drive=esp,bootindex=0
 
-# A blank SATA disk is attached to QEMU through Q35's ICH9 AHCI controller.
-# Runtime boots must use a copy so driver development cannot damage the base.
-laptop_sata_disk.img:
-	dd if=/dev/zero of=laptop_sata_disk.img bs=1M count=64
-	mke2fs -t ext2 -F laptop_sata_disk.img
+.PHONY : cubit-boot boot-img
+cubit-boot:
+	$(MAKE) -C ../boot all
 
-.PHONY : laptop-live-iso
-laptop-live-iso: cubit_kernel laptop-live-initrd
-	rm -rf laptop_live_isodir
-	cp -a isodir laptop_live_isodir
-	cp cubit_kernel laptop_live_isodir/boot/cubit_kernel
-	sed -i 's/^set default=.*/set default=7/' laptop_live_isodir/boot/grub/grub.cfg
-	grub-mkrescue -o cubit_laptop_live.iso laptop_live_isodir
-	rm -rf laptop_live_isodir
-
-# Refresh only the xHCI/devmgr binaries inside an already-built laptop image.
-# This keeps controller bring-up iterations short without weakening the normal
-# from-source laptop-live-iso target used for distributable artifacts.
-.PHONY : laptop-live-refresh-xhci
-laptop-live-refresh-xhci: xhci devmgr
-	test -f isodir/boot/laptop-live-initrd.img
-	rm -rf laptop_live_refresh
-	mkdir -p laptop_live_refresh
-	cd laptop_live_refresh && cpio -id -F ../isodir/boot/laptop-live-initrd.img
-	cp isodir/boot/xhci.drv laptop_live_refresh/xhci.drv
-	cp isodir/boot/devmgr.svc laptop_live_refresh/devmgr.svc
-	cd laptop_live_refresh && ls | cpio -o -H newc > ../isodir/boot/laptop-live-initrd.img
-	rm -rf laptop_live_refresh laptop_live_isodir
-	cp -a isodir laptop_live_isodir
-	cp cubit_kernel laptop_live_isodir/boot/cubit_kernel
-	sed -i 's/^set default=.*/set default=7/' laptop_live_isodir/boot/grub/grub.cfg
-	grub-mkrescue -o cubit_laptop_live.iso laptop_live_isodir
-	rm -rf laptop_live_isodir
-
-# Q35 is not a cycle-accurate Sunrise Point model, but AHCI, xHCI, HDA, PCIe
-# bridges, and USB HID exercise the standardized interfaces needed by the
-# target laptop.  The first USB milestone intentionally enumerates one boot
-# mouse; retain Q35's built-in PS/2 keyboard until hubs/multiple devices and
-# the USB boot-keyboard protocol are implemented.
-LAPTOP_RAM ?= 8G
-LAPTOP_CPU ?= Skylake-Client-v4
-LAPTOP_CPUS ?= 4
-LAPTOP_INPUT_DEVICES ?= -device usb-mouse,bus=xhci.0
-LAPTOP_MONITOR ?= /tmp/cubit-laptop-monitor.sock
-.PHONY : run-laptop
-run-laptop: laptop-live-iso laptop_sata_disk.img
-	$(MAKE) run-laptop-fast
-
-# Reuse an already-built live ISO while iterating on QEMU behavior.  The
-# regular run-laptop target remains the safe, from-source entry point.
-.PHONY : run-laptop-fast
-run-laptop-fast:
-	test -f cubit_laptop_live.iso
-	test -f laptop_sata_disk.img
-	rm -f serial_output.log laptop_sata_run.img $(LAPTOP_MONITOR)
-	cp laptop_sata_disk.img laptop_sata_run.img
-	GDK_BACKEND=x11 qemu-system-x86_64 \
-		$(QEMU_ACCEL_ARGS) \
-		-machine q35 \
-		-cpu $(LAPTOP_CPU) \
-		-smp $(LAPTOP_CPUS) \
-		-m $(LAPTOP_RAM) \
-		-nodefaults \
-		-drive file=cubit_laptop_live.iso,if=none,id=livecd,media=cdrom,format=raw,readonly=on \
-		-device ide-cd,drive=livecd,bus=ide.1 \
-		-drive file=laptop_sata_run.img,if=none,id=sata0,format=raw \
-		-device ide-hd,drive=sata0,bus=ide.0 \
-		-device VGA \
-		-device qemu-xhci,id=xhci \
-		$(LAPTOP_INPUT_DEVICES) \
-		-audiodev sdl,id=snd0 \
-		-device ich9-intel-hda \
-		-device hda-output,audiodev=snd0 \
-		-device pcie-root-port,id=net_root,bus=pcie.0 \
-		-netdev user,id=net0 \
-		-device e1000e,bus=net_root,netdev=net0 \
-		-serial file:serial_output.log \
-		-monitor unix:$(LAPTOP_MONITOR),server,nowait \
-		-display gtk,zoom-to-fit=on \
-		-no-reboot
-
-# Keep xHCI visible while using Q35's built-in i8042 controller for interactive
-# desktop testing before CuBit has a USB HID service.  Do not instantiate an
-# additional i8042 or USB HID device: either can become QEMU's selected pointer
-# while CuBit is listening to the platform controller's IRQ.
-.PHONY : run-laptop-interactive-fast
-run-laptop-interactive-fast:
-	$(MAKE) run-laptop-fast LAPTOP_INPUT_DEVICES=""
-
-# The ISOs (BLD-001): grub-mkrescue packs the whole isodir, so each depends
-# on build/isodir.stamp, a listing of isodir by content that is rewritten
-# only when a file in it was added, removed or changed (tools/content_stamp.py;
-# the headless tests copy the kernel in and edit grub.cfg and restore it,
-# which changes times, not content). cubit_kernel.iso boots GRUB's first
-# entry; RUN_ISO, which the run targets boot, the NVMe entry (4): the same
-# isodir with a grub.cfg grafted in its place, so the shared grub.cfg is
-# never edited.
-RUN_ISO := cubit_run.iso
-RUN_GRUB_ENTRY := 4
-.PHONY : iso
-iso: cubit_kernel.iso
+boot-img: $(BOOT_IMG)
 # The headless tests copy the same kernel in: copied only when it differs.
 isodir/boot/cubit_kernel: cubit_kernel FORCE
 	@cmp -s $< $@ || { echo "stage cubit_kernel"; cp $< $@; }
-# Signed first: an ISO never packs a program the sign step has not seen.
-build/isodir.stamp: FORCE isodir/boot/cubit_kernel isodir/boot/initrd.img | ccl-sign
+# Signed first: a boot image never packs a program the sign step has not seen.
+build/boot-img.stamp: FORCE isodir/boot/cubit_kernel isodir/boot/initrd.img ../boot/build/BOOTX64.EFI | ccl-sign
 	@$(SIGN_PROGRAMS)
-	@python3 ../tools/content_stamp.py $@ isodir
-cubit_kernel.iso: build/isodir.stamp FORCE
+	@python3 -c 'import hashlib, pathlib; h=hashlib.sha256(); [h.update(pathlib.Path(p).read_bytes()) for p in ["../boot/build/BOOTX64.EFI","isodir/boot/cubit_kernel","isodir/boot/initrd.img"]]; s=h.hexdigest()+"\n"; o=pathlib.Path("$@"); o.parent.mkdir(parents=True,exist_ok=True); (o.read_text()!=s if o.exists() else True) and o.write_text(s)'
+../boot/build/BOOTX64.EFI: cubit-boot ;
+$(BOOT_IMG): build/boot-img.stamp FORCE
 	@if $(call unless_made,$@); then :; else set -e; \
-	  echo "grub-mkrescue -o $@ isodir"; grub-mkrescue -o $@ isodir; \
-	  $(call made_record,$@); fi
-$(RUN_ISO): build/isodir.stamp FORCE
-	@if $(call unless_made,$@); then :; else set -e; \
-	  echo "grub-mkrescue -o $@ (isodir, GRUB entry $(RUN_GRUB_ENTRY))"; \
-	  sed 's/^set default=.*/set default=$(RUN_GRUB_ENTRY)/' isodir/boot/grub/grub.cfg > build/run-grub.cfg; \
-	  grub-mkrescue -o $@ isodir boot/grub/grub.cfg=build/run-grub.cfg; \
+	  echo "make_cubit_esp.py -> $@ (cubit-boot UEFI)"; \
+	  python3 ../tools/make_cubit_esp.py \
+	    --efi ../boot/build/BOOTX64.EFI \
+	    --kernel isodir/boot/cubit_kernel \
+	    --initrd isodir/boot/initrd.img \
+	    --video-mode 1024x768 \
+	    --output $@; \
 	  $(call made_record,$@); fi
 
 # Build everything including DOOM, then create ISO and disk images (last, so
@@ -3644,7 +3529,7 @@ build/gate/check-declarations.stamp: $(DECLARATION_INPUTS) $(wildcard isodir/boo
 test-console-shipped: world
 	python3 ../tests/test-console/check-shipped.py
 
-world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img iso
+world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
 	$(SIGN_PROGRAMS)
 
 .PHONY : headless-test
@@ -3662,17 +3547,17 @@ headless-test: world
 	bash ../tests/headless/run.sh --test virtio-gpu
 	bash ../tests/headless/run.sh --test virtio-vga-primary
 
-# Run QEMU with NVMe + virtio-net + HDA audio, shell (everything)
+# Run QEMU (TianoCore OVMF + cubit-boot) with NVMe + virtio-net + HDA audio, shell
 .PHONY : run
-run: nvme_disk.img $(RUN_ISO)
+run: nvme_disk.img $(BOOT_IMG)
 	@rm -f serial_output.log net.pcap
 	GDK_BACKEND=x11 qemu-system-x86_64 \
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
 		-smp 4 \
-		-m 128M \
-		-cdrom $(RUN_ISO) \
+		-m 256M \
+		$(QEMU_UEFI_ARGS) \
 		-serial file:serial_output.log \
 		-display gtk,zoom-to-fit=on \
 		-drive file=nvme_disk.img,if=none,id=nvme0,format=raw \
@@ -3725,7 +3610,7 @@ test-desktop-mixed: desktop display virtio-gpu display-check ccl-workbench
 CONSOLE_MIRROR ?= 1
 .PHONY : run-desktop desktop-stage
 desktop-stage: desktop-session-content isodir/boot/cubit_kernel nvme_disk.img isodir/boot/initrd.img \
-		$(RUN_ISO) desktop-disk-reset
+		$(BOOT_IMG) desktop-disk-reset
 run-desktop: desktop-stage
 	$(if $(filter 1,$(CONSOLE_MIRROR)),$(MAKE) logstore-test && \
 		debugfs -w -R "rm logstore.svc" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1; \
@@ -3738,7 +3623,7 @@ run-desktop: desktop-stage
 		-cpu $(QEMU_RUN_CPU) \
 		-smp 4 \
 		-m $(DESKTOP_MEMORY) \
-		-cdrom $(RUN_ISO) \
+		$(QEMU_UEFI_ARGS) \
 		-serial file:serial_output.log \
 		-vga none \
 		-device $(QEMU_DESKTOP_DEVICE) \
@@ -3755,25 +3640,25 @@ run-desktop: desktop-stage
 		-no-reboot
 
 # Fast desktop launcher for UI iteration. This intentionally has no build
-# prerequisites: it reuses the current cubit_kernel.iso and nvme_disk.img,
+# prerequisites: it reuses the current cubit_boot.img and nvme_disk.img,
 # then overlays the current staged desktop binaries into a temporary disk
 # image. Use run-desktop when binaries need to be rebuilt first.
 .PHONY : run-desktop-fast
 run-desktop-fast:
-	@test -f $(RUN_ISO) || (echo "missing $(RUN_ISO); run make -C kernel run-desktop once first" && false)
+	@test -f $(BOOT_IMG) || (echo "missing $(BOOT_IMG); run make -C kernel run-desktop once first" && false)
 	@test -f nvme_disk.img || (echo "missing nvme_disk.img; run make -C kernel run-desktop once first" && false)
 	@rm -f net.pcap
 	$(MAKE) prepare-desktop-disk
 	GDK_BACKEND=x11 python3 ../tools/run_logged_qemu.py \
 		--log-root desktop-logs --latest serial_output.log \
 		--hash isodir/boot/desktop.svc \
-		--hash $(RUN_ISO) -- qemu-system-x86_64 \
+		--hash $(BOOT_IMG) -- qemu-system-x86_64 \
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
 		-smp 4 \
 		-m $(DESKTOP_MEMORY) \
-		-cdrom $(RUN_ISO) \
+		$(QEMU_UEFI_ARGS) \
 		-serial stdio \
 		-vga none \
 		-device virtio-vga,xres=1024,yres=768 \
@@ -3798,7 +3683,7 @@ QEMU_SCREENSHOT ?= /tmp/cubit-screen.ppm
 
 .PHONY : run-desktop-inspect
 run-desktop-inspect:
-	@test -f $(RUN_ISO) || (echo "missing $(RUN_ISO); run make -C kernel run-desktop once first" && false)
+	@test -f $(BOOT_IMG) || (echo "missing $(BOOT_IMG); run make -C kernel run-desktop once first" && false)
 	@test -f nvme_disk.img || (echo "missing nvme_disk.img; run make -C kernel run-desktop once first" && false)
 	@rm -f serial_output.log net.pcap $(QEMU_QMP) $(QEMU_MONITOR) $(QEMU_SCREENSHOT)
 	$(MAKE) prepare-desktop-disk
@@ -3808,7 +3693,7 @@ run-desktop-inspect:
 		-cpu $(QEMU_RUN_CPU) \
 		-smp 4 \
 		-m $(DESKTOP_MEMORY) \
-		-cdrom $(RUN_ISO) \
+		$(QEMU_UEFI_ARGS) \
 		-serial file:serial_output.log \
 		-vga none \
 		-device virtio-vga,xres=1024,yres=768 \
@@ -3832,34 +3717,6 @@ capture-desktop:
 	@command -v socat >/dev/null 2>&1 || (echo "missing socat; install it or send 'screendump $(QEMU_SCREENSHOT)' to $(QEMU_MONITOR)" && false)
 	printf 'screendump $(QEMU_SCREENSHOT)\n' | socat - UNIX-CONNECT:$(QEMU_MONITOR)
 	@echo "wrote $(QEMU_SCREENSHOT)"
-
-# Experimental primary VirtIO VGA path. This is useful for debugging the
-# virtio-gpu display backend, but it is not the default run target yet because
-# this path can currently wedge QEMU hard on some hosts.
-.PHONY : run-virtio-vga
-run-virtio-vga: nvme_disk.img $(RUN_ISO)
-	@rm -f serial_output.log net.pcap
-	GDK_BACKEND=x11 qemu-system-x86_64 \
-		$(QEMU_ACCEL_ARGS) \
-		-machine q35 \
-		-cpu $(QEMU_RUN_CPU) \
-		-smp 4 \
-		-m 128M \
-		-cdrom $(RUN_ISO) \
-		-serial file:serial_output.log \
-		-vga none \
-		-device virtio-vga,xres=1024,yres=768 \
-		-display $(QEMU_DESKTOP_DISPLAY) \
-		$(QEMU_POINTER_ARGS) \
-		-drive file=nvme_disk.img,if=none,id=nvme0,format=raw \
-		-device nvme,serial=cubitnvme,drive=nvme0 \
-		-device virtio-net-pci,netdev=net0 \
-		-netdev user,id=net0 \
-		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
-		-audiodev sdl,id=snd0 \
-		-device intel-hda \
-		-device hda-output,audiodev=snd0 \
-		-no-reboot
 
 .PHONY : docs
 docs:

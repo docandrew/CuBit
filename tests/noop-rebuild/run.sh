@@ -25,7 +25,7 @@ trap 'rm -r -- "$work"' EXIT
 # desktop-stage after a world may make them.
 make -C "$kernel" desktop-stage > "$work/prime.log" 2>&1 || { tail -40 "$work/prime.log"; exit 1; }
 
-images=(isodir/boot/initrd.img nvme_disk.img ata_disk.img cubit_kernel.iso cubit_run.iso desktop_disk-prepared.img)
+images=(isodir/boot/initrd.img nvme_disk.img ata_disk.img cubit_boot.img desktop_disk-prepared.img)
 snapshot() {
     (cd "$kernel" && find isodir -type f -printf '%T@ %s %p\n' | LC_ALL=C sort -k3
      for image in "${images[@]}"; do
@@ -44,7 +44,7 @@ check() {
     signed=$(awk '/^sign_programs: / {s += $3} END {print s + 0}' "$log")
     staged=$(grep -c '^stage ' "$log" || true)
     local remade=()
-    grep -q 'grub-mkrescue' "$log" && remade+=(iso)
+    grep -q 'make_cubit_esp.py' "$log" && remade+=(boot-img)
     grep -q 'realize.py' "$log" && remade+=(initrd)
     grep -q 'build_development_disk.py' "$log" && remade+=(development-disk)
     grep -q 'prepare_desktop_disk.py' "$log" && remade+=(prepared-desktop-disk)

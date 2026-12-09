@@ -5,9 +5,9 @@
 -- ACPI - Advanced Configuration and Power Interface
 -------------------------------------------------------------------------------
 with System.Storage_Elements; use System.Storage_Elements;
-with Multiboot;
+with Boot_Info;
 with CPU_Topology.Boot;
-with Multiboot2_Info;
+with CuBit_Boot_Info;
 with Firmware_Tables;
 with Firmware_Tables.HPET;
 with Firmware_Tables.Provisioning;
@@ -25,54 +25,21 @@ package body acpi is
 
     -- Raw adapter: firmware tables are immutable during boot. Check retained
     -- backing before every overlay; shared SPARK code admits byte contents.
-    function Read_Root_At (Physical : Unsigned_64) return Firmware_Tables.Root_Result is
-        Length : Unsigned_32 := 20;
-    begin
-        if not Multiboot.Firmware_Readable (Physical, 20) then
-            return (Status => Firmware_Tables.Truncated);
-        end if;
-        declare
-            Prefix : Firmware_Tables.Bytes (1 .. 20) with Import,
-              Address => Virtmem.P2Va (Integer_Address (Physical));
-        begin
-            if Prefix (16) >= 2 then
-                if not Multiboot.Firmware_Readable (Physical, 36) then
-                    return (Status => Firmware_Tables.Truncated);
-                end if;
-                declare
-                    Raw : Multiboot2_Info.Bytes (0 .. 35) with Import,
-                      Address => Prefix'Address;
-                begin
-                    Length := Multiboot2_Info.Read_32 (Raw, 20);
-                end;
-            end if;
-        end;
-        if Length < 20 or else Length > 4096 or else
-          not Multiboot.Firmware_Readable (Physical, Unsigned_64 (Length))
-        then return (Status => Firmware_Tables.Invalid_Length); end if;
-        declare
-            Raw : Firmware_Tables.Bytes (1 .. Natural (Length)) with Import,
-              Address => Virtmem.P2Va (Integer_Address (Physical));
-        begin
-            return Firmware_Tables.Read_Root (Raw);
-        end;
-    end Read_Root_At;
-
     function Admit_Table (Physical : Unsigned_64; Expected : String := "") return Boolean is
         Length : Unsigned_32;
         Name : Firmware_Tables.Signature;
     begin
-        if not Multiboot.Firmware_Readable (Physical, 36) then return False; end if;
+        if not Boot_Info.Firmware_Readable (Physical, 36) then return False; end if;
         declare
-            Prefix : Multiboot2_Info.Bytes (0 .. 35) with Import,
+            Prefix : CuBit_Boot_Info.Bytes (0 .. 35) with Import,
               Address => Virtmem.P2Va (Integer_Address (Physical));
         begin
-            Length := Multiboot2_Info.Read_32 (Prefix, 4);
+            Length := CuBit_Boot_Info.Read_32 (Prefix, 4);
             for I in Name'Range loop Name (I) := Character'Val (Prefix (I - 1)); end loop;
         end;
         if (Expected /= "" and then Name /= Expected) or else
           Length < 36 or else Length > Unsigned_32 (Positive'Last) or else
-          not Multiboot.Firmware_Readable (Physical, Unsigned_64 (Length))
+          not Boot_Info.Firmware_Readable (Physical, Unsigned_64 (Length))
         then return False; end if;
         declare
             Raw : Firmware_Tables.Bytes (1 .. Natural (Length)) with Import,
@@ -223,7 +190,7 @@ package body acpi is
             declare
                 D : constant Firmware_Tables.Catalog.Descriptor := Table_Source (I);
             begin
-                if not Multiboot.Firmware_Readable (D.Physical, Unsigned_64 (D.Extent)) then
+                if not Boot_Info.Firmware_Readable (D.Physical, Unsigned_64 (D.Extent)) then
                     Firmware_Tables.Snapshots.Reject (Boot_Snapshot.all);
                     exit;
                 end if;
@@ -261,7 +228,7 @@ package body acpi is
         Span : constant Firmware_Tables.Exposure.Window :=
           Firmware_Tables.Exposure.Page_Window (Table_Source (Index));
     begin
-        return Multiboot.Firmware_Reclaim_Pages
+        return Boot_Info.Firmware_Reclaim_Pages
           (Span.First, Span.Pages * Firmware_Tables.Exposure.Page_Size);
     end Table_Backing_Is_Reclaim_RAM;
 
@@ -275,7 +242,7 @@ package body acpi is
             return;
         end if;
         declare
-            Header : Multiboot2_Info.Bytes (0 .. 35) with Import,
+            Header : CuBit_Boot_Info.Bytes (0 .. 35) with Import,
               Address => Virtmem.P2Va (Integer_Address (Physical));
             Name : Firmware_Tables.Signature;
         begin
@@ -284,7 +251,7 @@ package body acpi is
             end loop;
             Firmware_Tables.Catalog.Include (Source_Inventory,
               (Physical => Physical,
-               Extent => Natural (Multiboot2_Info.Read_32 (Header, 4)),
+               Extent => Natural (CuBit_Boot_Info.Read_32 (Header, 4)),
                Name => Name, Revision => Header (8)));
         end;
     end Retain_Source;
@@ -333,26 +300,6 @@ package body acpi is
             return virtmem.P2V(acpiAddr);
         end if;
     end makeTableAddress;
-
-    ---------------------------------------------------------------------------
-    -- getRSDP - convenience function for getting a RSDPRecord
-    -- @return True if successful, False if address does not point to an RSDP
-    ---------------------------------------------------------------------------
-    procedure getRSDP(rsdpAddr : in System.Address; rsdp : in out RSDPRecord;
-        success : out Boolean)
-    is
-        Root : constant Firmware_Tables.Root_Result :=
-          Read_Root_At (Unsigned_64 (Virtmem.V2P (rsdpAddr)));
-    begin
-        if Root.Status = Firmware_Tables.Accepted then
-            rsdp.revision := (if Root.Kind = Firmware_Tables.XSDT then 2 else 0);
-            rsdp.XSDTAddress := Root.Address;
-            rsdp.RSDTAddress := (if Root.Kind = Firmware_Tables.RSDT then Unsigned_32 (Root.Address) else 0);
-            success := True;
-        else
-            success := False;
-        end if;
-    end getRSDP;
 
     ---------------------------------------------------------------------------
     -- getXSDT - convenience function for getting a XSDTRecord
@@ -678,8 +625,7 @@ package body acpi is
 
     is
         use System;
-        rsdpAddr    : System.Address;
-        handedRoot : constant Firmware_Tables.Root_Result := Multiboot.Firmware_Root;
+        handedRoot : constant Firmware_Tables.Root_Result := Boot_Info.Firmware_Root;
 
         -- use XSDT if available.
         useXSDT     : Boolean := False;
@@ -702,29 +648,15 @@ package body acpi is
         end if;
         Firmware_Tables.Catalog.Reset (Source_Inventory);
 
-        if Multiboot.Tagged_Boot then
-            if handedRoot.Status /= Firmware_Tables.Accepted then
-                println ("ACPI: Multiboot2 root missing");
-                return False;
-            end if;
-            rsdp.revision := (if handedRoot.Kind = Firmware_Tables.XSDT then 2 else 0);
-            rsdp.XSDTAddress := handedRoot.Address;
-            rsdp.RSDTAddress := (if handedRoot.Kind = Firmware_Tables.RSDT then
-              Unsigned_32 (handedRoot.Address) else 0);
-            println ("ACPI: validated Multiboot2 root handoff");
-        else
-        rsdpAddr := findRSDP;
-        if rsdpAddr = Null_Address then
-            println("ACPI RSDP not found.");
+        if handedRoot.Status /= Firmware_Tables.Accepted then
+            println ("ACPI: UEFI RSDP root missing");
             return False;
         end if;
-
-        getRSDP(rsdpAddr, rsdp, ok);
-        if not ok then
-            println("Invalid ACPI Tables (No RSDP)");
-            return False;
-        end if;
-        end if;
+        rsdp.revision := (if handedRoot.Kind = Firmware_Tables.XSDT then 2 else 0);
+        rsdp.XSDTAddress := handedRoot.Address;
+        rsdp.RSDTAddress := (if handedRoot.Kind = Firmware_Tables.RSDT then
+          Unsigned_32 (handedRoot.Address) else 0);
+        println ("ACPI: validated UEFI RSDP root handoff");
 
         println("Found ACPI Tables. ");
         -- print("RSDP at:      "); println(rsdpAddr);
@@ -949,33 +881,5 @@ package body acpi is
         end if;
         return True;
     end setup;
-
-    ---------------------------------------------------------------------------
-    -- findRSDP
-    ---------------------------------------------------------------------------
-    function findRSDP return System.Address
-    is
-        function Scan (First, Last : Unsigned_64) return System.Address is
-            Cursor : Unsigned_64 := First;
-        begin
-            while Cursor <= Last and then Last - Cursor >= 19 loop
-                if Read_Root_At (Cursor).Status = Firmware_Tables.Accepted then
-                    return Virtmem.P2Va (Integer_Address (Cursor));
-                end if;
-                Cursor := Cursor + 16;
-            end loop;
-            return System.Null_Address;
-        end Scan;
-        EBDA_Segment : Unsigned_16 with Import, Address => Virtmem.P2Va (16#40E#);
-        EBDA : constant Unsigned_64 := Unsigned_64 (EBDA_Segment) * 16;
-        Found : System.Address;
-    begin
-        -- Defined BIOS discovery windows only; UEFI never scans RAM.
-        if EBDA >= 16#80000# and EBDA <= 16#9FC00# then
-            Found := Scan (EBDA, EBDA + 1023);
-            if Found /= System.Null_Address then return Found; end if;
-        end if;
-        return Scan (16#E0000#, 16#FFFFF#);
-    end findRSDP;
 
 end acpi;

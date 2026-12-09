@@ -431,6 +431,78 @@ package body UEFI is
       end;
    end Select_GOP_Mode;
 
+   procedure Set_GOP_Mode
+     (Target_Width  : Unsigned_32;
+      Target_Height : Unsigned_32;
+      Info          : in out GOP_Info)
+   is
+      Locate_Fn : System.Address;
+      GOP_Ptr   : aliased System.Address := System.Null_Address;
+      St        : EFI_Status;
+   begin
+      if G_BS = System.Null_Address or else Target_Width = 0 or else Target_Height = 0 then
+         return;
+      end if;
+      Locate_Fn := Read_Ptr (G_BS, BS_LocateProtocol_Off);
+      St := EFI_Call3
+        (Locate_Fn,
+         Addr_To_U64 (GOP_GUID'Address),
+         0,
+         Addr_To_U64 (GOP_Ptr'Address));
+      if St /= EFI_Success or else GOP_Ptr = System.Null_Address then
+         return;
+      end if;
+
+      Read_GOP_Current (GOP_Ptr, Info);
+      if Info.Present and then Info.Pixel_Format = Pixel_BGRX_8888
+        and then Info.Width = Target_Width and then Info.Height = Target_Height
+      then
+         return;
+      end if;
+
+      declare
+         Query_Fn : constant System.Address := Read_Ptr (GOP_Ptr, GOP_QueryMode_Off);
+         Set_Fn   : constant System.Address := Read_Ptr (GOP_Ptr, GOP_SetMode_Off);
+         Free_Fn  : constant System.Address := Read_Ptr (G_BS, BS_FreePool_Off);
+      begin
+         for M in Unsigned_32 range 0 .. (if Info.Max_Mode > 0 then Info.Max_Mode - 1 else 0) loop
+            declare
+               Info_Size : aliased Unsigned_64 := 0;
+               M_Info    : aliased System.Address := System.Null_Address;
+               Q_St      : EFI_Status;
+            begin
+               Q_St := EFI_Call4
+                 (Query_Fn,
+                  Addr_To_U64 (GOP_Ptr),
+                  Unsigned_64 (M),
+                  Addr_To_U64 (Info_Size'Address),
+                  Addr_To_U64 (M_Info'Address));
+               if Q_St = EFI_Success and then M_Info /= System.Null_Address then
+                  declare
+                     W   : constant Unsigned_32 := Read_U32 (M_Info, GOP_Info_Width_Off);
+                     H   : constant Unsigned_32 := Read_U32 (M_Info, GOP_Info_Height_Off);
+                     Fmt : constant Unsigned_32 := Read_U32 (M_Info, GOP_Info_PixelFmt_Off);
+                     Ign : EFI_Status;
+                     pragma Unreferenced (Ign);
+                  begin
+                     Ign := EFI_Call1 (Free_Fn, Addr_To_U64 (M_Info));
+                     if Fmt = Pixel_BGRX_8888 and then W = Target_Width and then H = Target_Height then
+                        declare
+                           S_St : constant EFI_Status :=
+                             EFI_Call2 (Set_Fn, Addr_To_U64 (GOP_Ptr), Unsigned_64 (M));
+                           pragma Unreferenced (S_St);
+                        begin
+                           Read_GOP_Current (GOP_Ptr, Info);
+                        end;
+                        return;
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+      end;
+   end Set_GOP_Mode;
+
    procedure Query_Memory_Map (Summary : out Memory_Summary) is
       Get_MM_Fn : System.Address;
       Map_Size  : aliased Unsigned_64 := Mem_Map_Bytes;
@@ -480,7 +552,7 @@ package body UEFI is
       end;
    end Query_Memory_Map;
 
-   procedure Find_ACPI_RSDP (RSDP : out Multiboot2_Builder.RSDP_Info) is
+   procedure Find_ACPI_RSDP (RSDP : out CuBit_Boot_Info.RSDP_Info) is
       Count : Unsigned_64;
       Table : System.Address;
       V1_Ptr : System.Address := System.Null_Address;
@@ -514,7 +586,7 @@ package body UEFI is
             Rev : constant Unsigned_8 := Read_U8 (V2_Ptr, 15);
             Len : constant Unsigned_32 := Read_U32 (V2_Ptr, 20);
          begin
-            if Rev >= 2 and then Len >= 36 and then Len <= Multiboot2_Builder.Max_RSDP_Bytes then
+            if Rev >= 2 and then Len >= 36 and then Len <= CuBit_Boot_Info.Max_RSDP_Bytes then
                RSDP.Present := True;
                RSDP.Is_V2   := True;
                RSDP.Length  := Natural (Len);
@@ -537,7 +609,7 @@ package body UEFI is
    end Find_ACPI_RSDP;
 
    procedure Query_BGRT
-     (RSDP : Multiboot2_Builder.RSDP_Info;
+     (RSDP : CuBit_Boot_Info.RSDP_Info;
       Info : out BGRT_Info)
    is
       BGRT_Sig   : constant Unsigned_32 := 16#5452_4742#; --  "BGRT" little-endian
@@ -1277,9 +1349,8 @@ package body UEFI is
    end Read_ESP_File_Allocated;
 
    procedure Exit_Boot_Services_And_Capture
-     (Regions : out Multiboot2_Builder.Region_Array;
-      Count   : out Multiboot2_Builder.Region_Count;
-      OK      : out Boolean)
+     (Block : in out CuBit_Boot_Info.Raw_Block;
+      OK    : out Boolean)
    is
       Get_MM_Fn : System.Address;
       Exit_Fn   : System.Address;
@@ -1290,8 +1361,7 @@ package body UEFI is
       St        : EFI_Status := 1;
       Exited    : Boolean := False;
    begin
-      Regions := [others => <>];
-      Count := 0;
+      Block.Head.Region_Count := 0;
       OK := False;
       if G_BS = System.Null_Address or else G_Image = System.Null_Address then
          return;
@@ -1323,7 +1393,7 @@ package body UEFI is
          return;
       end if;
 
-      --  Convert and coalesce UEFI memory descriptors into Multiboot2 regions
+      --  Convert and coalesce UEFI memory descriptors directly into CuBit_Boot_Info
       declare
          Offset : Unsigned_64 := 0;
          Base   : constant System.Address := G_Mem_Map'Address;
@@ -1336,9 +1406,9 @@ package body UEFI is
                N_Page : constant Unsigned_64 := Read_U64 (Base, Storage_Offset (Offset + 24));
                Len    : constant Unsigned_64 := N_Page * 4096;
             begin
-               Multiboot2_Builder.Add_Region
-                 (Regions, Count, Phys, Len,
-                  Multiboot2_Builder.UEFI_To_MB2_Kind (M_Type), Add_OK);
+               CuBit_Boot_Info.Add_Region
+                 (Block, Phys, Len,
+                  CuBit_Boot_Info.UEFI_To_Region_Kind (M_Type), Add_OK);
                if not Add_OK then
                   return;
                end if;
@@ -1347,7 +1417,7 @@ package body UEFI is
          end loop;
       end;
 
-      OK := Count > 0;
+      OK := Block.Head.Region_Count > 0;
    end Exit_Boot_Services_And_Capture;
 
    procedure Warm_Reboot is

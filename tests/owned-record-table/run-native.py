@@ -4,6 +4,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+import make_cubit_esp
+
 directory = pathlib.Path(sys.argv[1]).resolve()
 serial = directory / "serial.log"
 required = (
@@ -15,12 +18,15 @@ required = (
  # retires 1.
  "Process.reclaimProcess: owned regions retired 65",
 )
+ovmf = make_cubit_esp.find_ovmf_code()
 with (directory / "qemu.log").open("w") as log:
     vm = subprocess.Popen([
         "qemu-system-x86_64", "-machine", "q35", "-accel", "tcg,thread=multi",
         "-cpu", "Broadwell", "-smp", "4", "-m", "512", "-display", "none",
         "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot",
-        "-cdrom", str(directory / "demand.iso"),
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+        "-drive", f"file={directory / 'demand.img'},if=none,id=esp,format=raw,readonly=on",
+        "-device", "virtio-blk-pci,drive=esp,bootindex=0",
     ], stdout=log, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 180

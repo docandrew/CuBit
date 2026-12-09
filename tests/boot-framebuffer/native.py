@@ -1,47 +1,50 @@
 #!/usr/bin/env python3
-"""Mutate real GRUB handoffs at the Ada entry, never the production kernel.
+"""Mutate real UEFI CuBit_Boot_Info handoffs at the Ada entry, never the production kernel.
 
-Requires Nix tools, KVM and GDB. Uses private staging and Unix debug sockets.
+Requires Nix tools, KVM, OVMF and GDB. Uses private staging and Unix debug sockets.
 RAM-backed fixtures deliberately don't represent a physical monitor: they test
 reservation/mapping and reaching a working emergency renderer without a device.
 """
 from pathlib import Path
-import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
 root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / "tools"))
+import make_cubit_esp
+
 run = Path(tempfile.mkdtemp(prefix="cubit-fb.", dir="/tmp"))
 print(f"Framebuffer fixtures: {run}", flush=True)
-stage = run / "iso"
-(stage / "boot/grub").mkdir(parents=True)
-shutil.copyfile(root / "kernel/cubit_kernel", stage / "boot/cubit_kernel")
-(stage / "boot/grub/grub.cfg").write_text(
-    'set timeout=0\nmenuentry "framebuffer admission" {\n'
-    'multiboot /boot/cubit_kernel\nset gfxpayload=text\n}\n')
-with (run / "iso.log").open("w") as log:
-    subprocess.run(["grub-mkrescue", "-o", str(run / "boot.iso"), str(stage)],
-                   stdout=log, stderr=subprocess.STDOUT, check=True)
-# offset: (C scalar type, value). A valid modest RAM-backed BGRX description.
-base = {88: ("unsigned long long", 0x18000000),
-        96: ("unsigned int", 2560), 100: ("unsigned int", 640),
-        104: ("unsigned int", 480), 108: ("unsigned char", 32),
-        109: ("unsigned char", 1), 112: ("unsigned char", 16),
-        113: ("unsigned char", 8), 114: ("unsigned char", 8),
-        115: ("unsigned char", 8), 116: ("unsigned char", 0),
-        117: ("unsigned char", 8)}
+ovmf = make_cubit_esp.find_ovmf_code()
+boot_img = run / "esp.img"
+make_cubit_esp.build_esp(
+    efi=root / "boot/build/BOOTX64.EFI",
+    kernel=root / "kernel/cubit_kernel",
+    initrd=None,
+    video_mode=(1024, 768),
+    output=boot_img,
+)
+# CuBit_Boot_Info.Raw_Block offsets (Framebuffer starts at +64, Flags at +16).
+base = {16: ("unsigned int", 0x03),  # Flag_Has_Framebuffer | Flag_Has_ACPI_RSDP
+        64: ("unsigned long long", 0x18000000),
+        72: ("unsigned int", 2560), 76: ("unsigned int", 640),
+        80: ("unsigned int", 480), 84: ("unsigned char", 32),
+        85: ("unsigned char", 16), 86: ("unsigned char", 8),
+        87: ("unsigned char", 8), 88: ("unsigned char", 8),
+        89: ("unsigned char", 0), 90: ("unsigned char", 8)}
 cases = (
-    ("zero-pitch", {96: 0}, "Invalid boot framebuffer geometry", False),
-    ("short-pitch", {96: 2556}, "Invalid boot framebuffer geometry", False),
-    ("bad-masks", {112: 0}, "Unsupported boot framebuffer format", False),
-    ("wrapping-base", {88: 0xfffffffffffff000}, "Invalid boot framebuffer mapping extent", False),
-    ("cpu-width-overflow", {88: 1 << 36}, "Invalid boot framebuffer mapping extent", False),
-    ("budget", {104: 65535}, "Boot framebuffer exceeds backend budget", False),
-    ("kernel-overlap", {88: 0x100000}, "Boot framebuffer overlaps retained boot memory", False),
-    ("low-memory-overlap", {88: 0x9f001}, "Boot framebuffer overlaps retained boot memory", False),
+    ("zero-pitch", {72: 0}, "Invalid boot framebuffer geometry", False),
+    ("short-pitch", {72: 2556}, "Invalid boot framebuffer geometry", False),
+    ("bad-masks", {85: 0}, "Unsupported boot framebuffer format", False),
+    ("wrapping-base", {64: 0xfffffffffffff000}, "Invalid boot framebuffer mapping extent", False),
+    ("cpu-width-overflow", {64: 1 << 36}, "Invalid boot framebuffer mapping extent", False),
+    ("budget", {80: 65535}, "Boot framebuffer exceeds backend budget", False),
+    ("kernel-overlap", {64: 0x100000}, "Boot framebuffer overlaps retained boot memory", False),
+    ("low-memory-overlap", {64: 0x9f001}, "Boot framebuffer overlaps retained boot memory", False),
     ("ram-backed", {}, "[ OK ] ACPI tables loaded", True),
-    ("pitched-unaligned-ram", {88: 0x18000001, 96: 2576}, "[ OK ] ACPI tables loaded", True),
+    ("pitched-unaligned-ram", {64: 0x18000001, 72: 2576}, "[ OK ] ACPI tables loaded", True),
 )
 for name, changes, expected, accepted in cases:
     case = run / name
@@ -53,7 +56,10 @@ for name, changes, expected, accepted in cases:
             "qemu-system-x86_64", "-accel", "kvm", "-machine", "q35",
             "-cpu", ("host,host-phys-bits=off,phys-bits=36" if name == "cpu-width-overflow" else "host"),
             "-smp", "2", "-m", "512", "-display", "none",
-            "-nic", "none", "-cdrom", str(run / "boot.iso"), "-boot", "d",
+            "-nic", "none",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"file={boot_img},if=none,id=esp,format=raw,readonly=on",
+            "-device", "virtio-blk-pci,drive=esp,bootindex=0",
             "-serial", f"file:{serial}", "-no-reboot", "-S",
             "-gdb", f"unix:{debug},server=on,wait=off"],
             stdout=log, stderr=subprocess.STDOUT)
@@ -68,7 +74,10 @@ for name, changes, expected, accepted in cases:
                         f"target remote {debug}", "hbreak *kmain", "continue",
                         "set $fb = (unsigned long long)$rsi"]
             for offset, (ctype, value) in base.items():
-                commands.append(f"set *({ctype}*)($fb + {offset}) = {changes.get(offset, value)}")
+                if offset == 16:
+                    commands.append("set *(unsigned int*)($fb + 16) = (*(unsigned int*)($fb + 16)) | 1")
+                else:
+                    commands.append(f"set *({ctype}*)($fb + {offset}) = {changes.get(offset, value)}")
             commands += ["detach", "quit"]
             script = case / "inject.gdb"
             script.write_text("\n".join(commands) + "\n")

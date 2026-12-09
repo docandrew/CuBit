@@ -1,4 +1,4 @@
-package body Multiboot is
+package body Boot_Info is
    procedure Describe_Physical_Ranges (M : in out Physical_Ranges.Map) is
       pragma Unreferenced (M);
    begin
@@ -10,4 +10,4 @@ package body Multiboot is
       raise Program_Error with "no hosted boot modules";
       return (others => <>);
    end Boot_Module;
-end Multiboot;
+end Boot_Info;

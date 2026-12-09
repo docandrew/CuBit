@@ -1,0 +1,75 @@
+-------------------------------------------------------------------------------
+-- CuBitOS
+-- Copyright (C) 2026 Jon Andrew
+--
+-- Native 64-bit UEFI boot information adapter (backed by CuBit_Boot_Info).
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+with Interfaces; use Interfaces;
+
+with MemoryAreas;
+with Config;
+with Boot_Modules;
+with Boot_Framebuffer;
+with Firmware_Tables;
+with Physical_Ranges;
+
+package Boot_Info with
+    SPARK_Mode => On
+is
+
+    --  Scalar entry arguments (64-bit magic and physical pointer from
+    --  cubit-boot) are validated before constructing a raw overlay.
+    --  Snapshots all boot metadata into kernel-owned static storage.
+    procedure Read_Information (Magic, Physical : Unsigned_64);
+
+    --  Published only after complete module/map admission. Never returns
+    --  loader pointers; payload physical pages stay reserved.
+    function Boot_Module_Count return Boot_Modules.Module_Count;
+    function Boot_Module (Index : Positive) return Boot_Modules.Image;
+
+    --  Frozen framebuffer geometry (False on headless UEFI systems with no GOP).
+    function Has_Graphics return Boolean;
+    function Framebuffer return Boot_Framebuffer.Description;
+
+    --  Validated ACPI root pointer (XSDT/RSDT) handed off from UEFI ConfigTable.
+    function Firmware_Root return Firmware_Tables.Root_Result;
+
+    --  Only retained firmware regions, never ordinary allocatable RAM.
+    function Firmware_Readable (Base, Length : Unsigned_64) return Boolean;
+
+    --  Entire aligned range is unambiguously ACPI-reclaim RAM in the boot map.
+    function Firmware_Reclaim_Pages (Base, Length : Unsigned_64) return Boolean;
+
+    --  Adds the UEFI loader's descriptions to the physical classification
+    --  (CAP-001): every memory-map entry by kind, every boot module, and the
+    --  GOP framebuffer (if present).
+    procedure Describe_Physical_Ranges (M : in out Physical_Ranges.Map)
+      with Pre  => not M.Sealed and then Physical_Ranges.Well_Formed (M),
+           Post => not M.Sealed and then Physical_Ranges.Well_Formed (M);
+
+    --  Loader metadata span (the single CuBit_Boot_Info block, rounded to whole
+    --  pages), released back to the buddy allocator by Boot_Reclaim once
+    --  getMemoryAreas has completed its snapshot.
+    Maximum_Metadata_Spans : constant := 1;
+    subtype Metadata_Count is Natural range 0 .. Maximum_Metadata_Spans;
+
+    type Page_Span is record
+        First, Limit : Boot_Modules.Address := 0;
+    end record;
+
+    function Loader_Metadata_Count return Metadata_Count;
+    function Loader_Metadata (Index : Positive) return Page_Span;
+
+    function Boot_Generation return Unsigned_32;
+    function Secure_Boot_Enabled return Boolean;
+
+    Boot_Records : constant := 2;
+    subtype Boot_Memory_Map is MemoryAreas.MemoryAreaArray
+      (1 .. Config.MAX_BOOT_MEMORY_REGIONS + Boot_Records +
+            Boot_Modules.Maximum_Modules + Maximum_Metadata_Spans);
+
+    procedure getMemoryAreas
+      (Areas : out Boot_Memory_Map; Last : out Natural);
+
+end Boot_Info;

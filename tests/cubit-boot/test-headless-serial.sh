@@ -5,8 +5,8 @@
 #   3. Sends 'j' (Down) + Enter over serial stdin to pick Generation 1 (Rollback)
 #      instead of the default Generation 2.
 #   4. Verifies Ed25519 signature + compressed SHA-256 + SPARK Inflate_Streams +
-#      raw SHA-256 + Multiboot2 text_mode fallback (Kind=2) + live cubit_kernel
-#      handoff all the way to CuBit kernel/initrd serial output!
+#      raw SHA-256 + headless CuBit_Boot_Info (no framebuffer) + live cubit_kernel
+#      64-bit direct handoff all the way to CuBit kernel/initrd serial output!
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -24,9 +24,14 @@ if [ ! -f "$KERNEL_BIN" ] && [ -f "$ROOT_DIR/kernel/cubit_kernel" ]; then
     KERNEL_BIN="$ROOT_DIR/kernel/cubit_kernel"
 fi
 INITRD_BIN="${CUBIT_INITRD:-$ROOT_DIR/kernel/isodir/boot/initrd.img}"
-if [ ! -f "$KERNEL_BIN" ] || [ ! -f "$INITRD_BIN" ]; then
-    echo "ERROR: cubit_kernel or initrd.img not found (set CUBIT_KERNEL / CUBIT_INITRD or run make -C kernel)" >&2
+if [ ! -f "$KERNEL_BIN" ]; then
+    echo "ERROR: cubit_kernel not found (set CUBIT_KERNEL or run make -C kernel cubit_kernel)" >&2
     exit 1
+fi
+if [ ! -f "$INITRD_BIN" ]; then
+    echo "Initrd: $INITRD_BIN missing; generating minimal empty CPIO archive"
+    INITRD_BIN="$WORK/empty-initrd.img"
+    printf '07070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000b00000000TRAILER!!!\0\0\0\0' > "$INITRD_BIN"
 fi
 
 # Zlib-compress kernel and initrd and compute dual SHA-256 digests
@@ -154,6 +159,8 @@ try:
                 or "devmgr" in text
                 or "bootstrap:" in text
                 or "init:" in text
+                or "CPIO archive empty" in text
+                or "No modules loaded" in text
                 or "Halted." in text
             ):
                 # Give kernel 1.5s more serial output then finish cleanly
@@ -193,9 +200,9 @@ grep -qaF "cubit-boot: picker chose gen-1 mode=normal" "$WORK/serial.log"
 grep -qaF "cubit-boot: BOOT.CCL Ed25519 signature verified OK" "$WORK/serial.log"
 grep -qaF "cubit-boot: inflated kernel" "$WORK/serial.log"
 grep -qaF "cubit-boot: kernel raw SHA-256 verified OK" "$WORK/serial.log"
-grep -qaF "cubit-boot: headless mode (no GOP); emitting Multiboot2 text_mode fallback" "$WORK/serial.log"
-grep -qaF "Multiboot2: owned boot metadata admitted" "$WORK/serial.log"
-grep -qaF "Using EGA driver" "$WORK/serial.log"
+grep -qaF "cubit-boot: headless mode (no GOP); no framebuffer passed" "$WORK/serial.log"
+grep -qaF "UEFI: owned CuBit boot metadata admitted (64-bit direct long mode)" "$WORK/serial.log"
+grep -qaF "Headless UEFI boot (no GOP framebuffer)" "$WORK/serial.log"
 grep -qaF "CuBitOS v0.0.1" "$WORK/serial.log"
 ! grep -qaF "Halted." "$WORK/serial.log"
 echo "========================================================================"

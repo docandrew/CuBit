@@ -34,22 +34,16 @@ run('python3','tools/build_development_disk.py',str(d/'base.img'),
     '--file',f'tls/roots.der={root}/kernel/build/tls-roots.der')
 base_hash=digest(d/'base.img')
 shutil.copyfile(d/'base.img',d/'desktop.img')
-iso=d/'iso';(iso/'boot/grub').mkdir(parents=True)
-for name in ('cubit_kernel','initrd.img'):shutil.copyfile(stage/name,iso/'boot'/name)
-(iso/'boot/grub/grub.cfg').write_text('''serial --speed=115200 --unit=0
-terminal_output serial
-set timeout=0
-set default=0
-menuentry "CuBit Devices hover regression" {
- multiboot /boot/cubit_kernel
- set gfxpayload=1024x768x32
- module /boot/initrd.img init.img
-}
-''')
-run('grub-mkrescue','-o',str(d/'boot.iso'),str(iso))
+ovmf=subprocess.check_output(['python3',str(root/'tools/make_cubit_esp.py'),'--print-ovmf'],text=True).strip()
+run('python3',str(root/'tools/make_cubit_esp.py'),'--efi',str(root/'boot/build/BOOTX64.EFI'),
+    '--kernel',str(stage/'cubit_kernel'),'--initrd',str(stage/'initrd.img'),
+    '--video-mode','1024x768','--output',str(d/'boot.img'))
 serial=d/'serial.log';monitor=d/'monitor.sock'
 args=['qemu-system-x86_64','-accel','tcg,thread=multi','-machine','q35',
-      '-cpu','Broadwell','-smp','4','-m','2G','-cdrom',str(d/'boot.iso'),
+      '-cpu','Broadwell','-smp','4','-m','2G',
+      '-drive',f'if=pflash,format=raw,unit=0,readonly=on,file={ovmf}',
+      '-drive',f'file={d}/boot.img,if=none,id=esp,format=raw,readonly=on',
+      '-device','virtio-blk-pci,drive=esp,bootindex=0',
       '-display','none','-serial',f'file:{serial}','-monitor',f'unix:{monitor},server,nowait',
       '-vga','none','-device','virtio-vga,xres=1024,yres=768',
       '-drive',f'file={d}/desktop.img,if=none,id=nvme0,format=raw',

@@ -45,22 +45,17 @@ evidence = Path(tempfile.mkdtemp(prefix="charge-evidence-", dir=workspace))
 with (evidence / "build.log").open("w") as log:
     subprocess.run(["make", "-C", "kernel", "cubit_kernel"],
                    stdout=log, stderr=subprocess.STDOUT, check=True)
-boot = evidence / "iso/boot"
-(boot / "grub").mkdir(parents=True)
-shutil.copy2(workspace / "kernel/cubit_kernel", boot / "cubit_kernel")
-(boot / "grub/grub.cfg").write_text('''serial --speed=115200 --unit=0
-terminal_input serial console
-terminal_output serial console
-set default=0
-set timeout=0
-menuentry "CuBit charged allocator oracle (NO GPU)" {
-    multiboot /boot/cubit_kernel
-}
-''')
-with (evidence / "iso.log").open("w") as log:
-    subprocess.run(["grub-mkrescue", "-o", str(evidence / "test.iso"),
-                    str(evidence / "iso")], stdout=log,
-                   stderr=subprocess.STDOUT, check=True)
+import sys
+sys.path.insert(0, str(workspace / "tools"))
+import make_cubit_esp
+ovmf = make_cubit_esp.find_ovmf_code()
+boot_img = evidence / "test-esp.img"
+make_cubit_esp.build_esp(
+    efi=workspace / "boot/build/BOOTX64.EFI",
+    kernel=workspace / "kernel/cubit_kernel",
+    initrd=None,
+    output=boot_img,
+)
 serial = evidence / "serial.log"
 marker = "PASS BUDDY-CHARGE: deferred pin, identity, reuse, block, growth, post-unlock callback"
 with (evidence / "qemu.log").open("w") as log:
@@ -68,7 +63,9 @@ with (evidence / "qemu.log").open("w") as log:
         "qemu-system-x86_64", "-machine", "q35", "-accel", "tcg,thread=single",
         "-cpu", "Broadwell", "-smp", "1", "-m", "512", "-display", "none",
         "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot",
-        "-cdrom", str(evidence / "test.iso")], stdout=log, stderr=subprocess.STDOUT)
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+        "-drive", f"file={boot_img},if=none,id=esp,format=raw,readonly=on",
+        "-device", "virtio-blk-pci,drive=esp,bootindex=0"], stdout=log, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 60
         while True:

@@ -5,36 +5,32 @@ cd "$root/kernel"
 # The observer record buffer is a compiled IPC contract. Refresh both ends:
 # a new logstore plus an old statically-linked viewer silently rejects reads.
 rom_args=()
-platform_args=()
-output=cubit_laptop_usb.img
+output=cubit_live_uefi.img
 profile=../images/laptop-usb.ccl
 extra_inputs=()
-if [[ ${2:-} == --uefi ]]; then
-    platform_args=(--grub-directory "${CUBIT_GRUB_EFI_DIR:?run in nix develop}")
-    output=cubit_live_uefi.img
-elif [[ -n ${2:-} ]]; then
-    echo 'Expected optional --uefi' >&2
-    exit 2
+variant_arg=${2:-}
+if [[ $variant_arg == --uefi ]]; then
+    variant_arg=${3:-}
 fi
-if [[ ${3:-} == --render-session ]]; then
+if [[ $variant_arg == --render-session ]]; then
     profile=../images/render-session.ccl
     output=cubit_live_render_session.img
-elif [[ ${3:-} == --mesa-device ]]; then
+elif [[ $variant_arg == --mesa-device ]]; then
     profile=../images/mesa-device.ccl
     output=cubit_live_mesa_device.img
-elif [[ ${3:-} == --mesa-triangle ]]; then
+elif [[ $variant_arg == --mesa-triangle ]]; then
     profile=../images/mesa-triangle.ccl
     output=cubit_live_mesa_triangle.img
-elif [[ ${3:-} == --mesa-triangle-window ]]; then
+elif [[ $variant_arg == --mesa-triangle-window ]]; then
     profile=../images/mesa-triangle-window.ccl
     output=cubit_live_mesa_triangle_window.img
-elif [[ ${3:-} == --desktop-mesa-startup ]]; then
+elif [[ $variant_arg == --desktop-mesa-startup ]]; then
     profile=../images/desktop-mesa-startup.ccl
     output=cubit_live_desktop_mesa_startup.img
     desktop_candidate=$(python3 ../tests/hardware/verify-desktop-mesa-startup.py \
         "${CUBIT_DESKTOP_MESA_DIR:?explicit verified Desktop candidate directory required}")
     extra_inputs=(--input "desktop-mesa-startup=$desktop_candidate")
-elif [[ ${3:-} == --desktop-vulkan-compositor ]]; then
+elif [[ $variant_arg == --desktop-vulkan-compositor ]]; then
     # Same explicit render approval, but a drawing-enabled artifact rather
     # than the historical initialization-only Desktop checkpoint.
     profile=../images/desktop-mesa-startup.ccl
@@ -42,16 +38,16 @@ elif [[ ${3:-} == --desktop-vulkan-compositor ]]; then
     desktop_candidate=$(python3 ../tools/verify_desktop_vulkan_compositor.py \
         "${CUBIT_DESKTOP_VULKAN_DIR:?explicit verified Vulkan compositor directory required}")
     extra_inputs=(--input "desktop-mesa-startup=$desktop_candidate")
-elif [[ ${3:-} == --preview ]]; then
+elif [[ $variant_arg == --preview ]]; then
     # RELEASE-001: the public preview image (no development-only programs).
     profile=../images/preview.ccl
     output=cubit_preview_uefi.img
-elif [[ ${3:-} == --vmm ]]; then
+elif [[ $variant_arg == --vmm ]]; then
     # VMM-001 slice 1: the live image plus vmm.app (tests/hardware/vmm-laptop-build.sh).
     profile=../images/laptop-usb-vmm.ccl
     output=cubit_live_uefi_vmm.img
     make vmm
-elif [[ ${3:-} == --install ]]; then
+elif [[ $variant_arg == --install ]]; then
     # SYS-001: the installer's live medium. The realizer adds the install
     # payload (@cd:0/install) from the plan: this loader, the installed
     # system's bootstrap archive, and the optical closure as the root.
@@ -62,7 +58,7 @@ elif [[ ${3:-} == --install ]]; then
                   --install-initrd isodir/boot/installed-initrd.img
                   --install-startup ../tests/hardware/init-installed.ccl
                   --install-live-root)
-elif [[ ${3:-} == --device-build || ${3:-} == --device-build-test ]]; then
+elif [[ $variant_arg == --device-build || $variant_arg == --device-build-test ]]; then
     # SELF-002: the live medium that builds apps on the device. Its live
     # RAM root is the device-build payload (tests/device-builds/build.sh,
     # make device-build-root); its install payload carries the image
@@ -73,7 +69,7 @@ elif [[ ${3:-} == --device-build || ${3:-} == --device-build-test ]]; then
     profile=../images/laptop-build.ccl
     output=cubit_live_build_uefi.img
     installed_startup=../tests/hardware/init-installed-build.ccl
-    if [[ ${3:-} == --device-build-test ]]; then
+    if [[ $variant_arg == --device-build-test ]]; then
         profile=../images/laptop-build-test.ccl
         output=cubit_live_build_test_uefi.img
         installed_startup=../tests/device-builds/init-installed-build-test.ccl
@@ -86,8 +82,8 @@ elif [[ ${3:-} == --device-build || ${3:-} == --device-build-test ]]; then
     extra_inputs=(--install-efi isodir/boot/install-bootx64.efi
                   --install-initrd isodir/boot/installed-initrd.img
                   --install-startup "$installed_startup" --install-live-root)
-elif [[ -n ${3:-} ]]; then
-    echo 'Expected --preview, --install, --device-build, --device-build-test, --render-session, --mesa-device, --mesa-triangle, --mesa-triangle-window, --desktop-mesa-startup or --desktop-vulkan-compositor after the platform option' >&2
+elif [[ -n $variant_arg ]]; then
+    echo 'Expected --preview, --install, --device-build, --device-build-test, --render-session, --mesa-device, --mesa-triangle, --mesa-triangle-window, --desktop-mesa-startup or --desktop-vulkan-compositor' >&2
     exit 2
 fi
 if [[ -n ${SAMEBOY_ROMS_DIR:-} ]]; then
@@ -151,4 +147,4 @@ python3 ../userspace/ccl/tools/ccl-image/realize.py "$profile" \
     --input "mesa-notices=$mesa_notices" \
     "${extra_inputs[@]}" \
     --import "cubit-signing-ca=${CUBIT_SIGNING:?the signing directory (make -C kernel signing-key)}/builder-ca.der" \
-    "${rom_args[@]}" "${platform_args[@]}" --audit-usb --output "$output"
+    "${rom_args[@]}" --audit-usb --output "$output"

@@ -37,7 +37,7 @@ build/handoff.o: src/handoff.asm
 	@mkdir -p build
 	yasm --arch=x86 -felf64 src/handoff.asm -o build/handoff.o
 
-$(ELF_OUT): runtime/adalib/libgnat-boot.a build/efi_crt0.o build/handoff.o cubit_boot.gpr gnat.adc linker.ld $(wildcard src/*.ad?)
+$(ELF_OUT): runtime/adalib/libgnat-boot.a build/efi_crt0.o build/handoff.o cubit_boot.gpr gnat.adc linker.ld $(wildcard src/*.ad? ../shared/boot/cubit_boot_info*.ad?)
 	@mkdir -p build/obj
 	($(BOOT_GPRBUILD) -p -b -c -P $(abspath cubit_boot.gpr))
 	$(BOOT_LD) -shared -Bsymbolic --no-undefined -z noexecstack -z max-page-size=0x1000 -T linker.ld \

@@ -14,7 +14,7 @@ with BuddyAllocator;
 with Memory_Accounting;
 with Process_Memory_Budget;
 with Boot_Framebuffer;
-with Multiboot;
+with Boot_Info;
 with Capabilities;
 with Capabilities.Operations;
 with Process_Capabilities;
@@ -934,10 +934,10 @@ package body Syscall.Memory is
         authority : constant Capabilities.Capability := deviceMemoryBound (callerPID, arg0);
     begin
         retval := reterr;
-        if not Multiboot.Has_Graphics then
+        if not Boot_Info.Has_Graphics then
             return;
         end if;
-        Item := Multiboot.Framebuffer;
+        Item := Boot_Info.Framebuffer;
         fbPhys := Virtmem.PhysAddress (Item.Map_First);
         numPages := (Storage_Count (Item.Map_Limit) - Storage_Count (Item.Map_First)) /
           Virtmem.PAGE_SIZE;

@@ -34,7 +34,7 @@ package Boot_Framebuffer with SPARK_Mode, Pure is
       Item.Map_Limit - Item.Base - Address (Item.Bytes) < Page_Bytes)
      with Ghost;
    type Status is
-     (Success, Text_Mode, Unsupported_Format, Invalid_Geometry,
+     (Success, Headless, Unsupported_Format, Invalid_Geometry,
       Budget_Exceeded, Invalid_Address);
    type Result (State : Status := Unsupported_Format) is record
       case State is

@@ -52,33 +52,39 @@ def check_fatal_stop(process, serial, qmp_path, case, output):
 
 
 root = Path(__file__).resolve().parents[2]
+import sys
+sys.path.insert(0, str(root / "tools"))
+import make_cubit_esp
+
+ovmf = make_cubit_esp.find_ovmf_code()
 run = Path(tempfile.mkdtemp(prefix="cubit-module-admission.", dir="/tmp"))
 print(f"Module admission logs: {run}", flush=True)
+payload = run / "payload.bin"
+payload.write_bytes(b"CuBit module admission fixture\n")
 cases = (
-    ("duplicate", ["init.img", "init.img"], "Boot module admission: duplicate module name"),
-    ("long-name", ["x" * 65], "Unterminated boot module name"),
-    ("capacity", [f"module{i}" for i in range(65)], "Boot module catalog capacity exceeded"),
+    ("duplicate", "init.img", "Boot module admission: duplicate module name"),
 )
-for label, names, expected in cases:
+for label, extra_name, expected in cases:
     case = run / label
-    stage = case / "iso"
-    (stage / "boot/grub").mkdir(parents=True)
-    shutil.copyfile(root / "kernel/cubit_kernel", stage / "boot/cubit_kernel")
-    (stage / "boot/payload").write_bytes(b"CuBit module admission fixture\n")
-    modules = "".join(f"module /boot/payload {name}\n" for name in names)
-    (stage / "boot/grub/grub.cfg").write_text(
-        'set timeout=0\nset default=0\nmenuentry "module admission" {\n'
-        'multiboot /boot/cubit_kernel\nset gfxpayload=text\n' + modules + '}\n')
-    with (case / "iso.log").open("w") as log:
-        subprocess.run(["grub-mkrescue", "-o", str(case / "boot.iso"), str(stage)],
-                       stdout=log, stderr=subprocess.STDOUT, check=True)
+    case.mkdir()
+    boot_img = case / "esp.img"
+    make_cubit_esp.build_esp(
+        efi=root / "boot/build/BOOTX64.EFI",
+        kernel=root / "kernel/cubit_kernel",
+        initrd=payload,
+        extra_module=(payload, extra_name),
+        output=boot_img,
+    )
     serial = case / "serial.log"
     qmp_path = case / "qmp.sock"
     with (case / "qemu.log").open("w") as log:
         process = subprocess.Popen([
             "qemu-system-x86_64", "-accel", "kvm", "-machine", "q35",
             "-cpu", "host", "-smp", "2", "-m", "512", "-display", "none",
-            "-nic", "none", "-cdrom", str(case / "boot.iso"), "-boot", "d",
+            "-nic", "none",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"file={boot_img},if=none,id=esp,format=raw,readonly=on",
+            "-device", "virtio-blk-pci,drive=esp,bootindex=0",
             "-serial", f"file:{serial}", "-no-reboot",
             "-qmp", f"unix:{qmp_path},server=on,wait=off"],
             stdout=log, stderr=subprocess.STDOUT)

@@ -14,7 +14,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 with Interfaces; use Interfaces;
 
 with Config;
-with Multiboot_Entry;
+with CuBit_Boot_Info;
 with Util; use Util;
 
 package Virtmem 
@@ -538,7 +538,7 @@ is
     -- boot.asm initially maps 512 * 2 MiB in the identity and linear windows.
     -- Validate loader-buffer extents before overlaying them during early boot.
     BOOTSTRAP_PHYSICAL_LIMIT : constant Integer_Address :=
-      Integer_Address (Multiboot_Entry.Bootstrap_Limit);
+      Integer_Address (CuBit_Boot_Info.Bootstrap_Limit);
 
     -- Kernel stacks, make sure this matches boot.asm. 
     -- @NOTE: since RSP is decremented first during PUSHes, the actual top

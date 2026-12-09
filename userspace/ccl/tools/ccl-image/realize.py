@@ -385,19 +385,9 @@ def publish(source, output):
 
 
 def generated_loader(name, efi=False):
-    if name.startswith("boot/grub/") or name == "boot.catalog":
-        return True
-    if not efi:
-        return False
-    # Only the specific x86-64 EFI/Apple compatibility files GRUB generates.
-    # Do not exempt whole EFI/System trees: undeclared apps must still fail.
-    return name in {
-        "efi.img", "efi/boot/bootx64.efi", "mach_kernel",
-        "System/Library/CoreServices/boot.efi",
-        "System/Library/CoreServices/.disk_label",
-        "System/Library/CoreServices/.disk_label.contentDetails",
-        "System/Library/CoreServices/SystemVersion.plist",
-    } or re.fullmatch(r"\.disk/[0-9]{4}(?:-[0-9]{2}){6}\.uuid", name) is not None
+    pragma_efi = efi
+    del pragma_efi
+    return name == "boot.catalog"
 
 
 def check_iso(path, expected, efi=False):
@@ -594,7 +584,7 @@ def add_install_payload(files, efi, initrd, startup, live_root=False):
     return files + added
 
 
-def realize(files, report, output, audit_usb=False, grub_directory=None, debug_dir=None,
+def realize(files, report, output, audit_usb=False, debug_dir=None,
             install_efi=None, install_initrd=None, install_startup=None, install_live_root=False,
             keep_staging=False):
     optical_layout = report["layout"] == "OPTICAL_IMAGE"
@@ -620,7 +610,7 @@ def realize(files, report, output, audit_usb=False, grub_directory=None, debug_d
     directory = Path(tempfile.mkdtemp(prefix="cubit-ccl-image."))
     try:
         realize_staged(directory, files, report, output, optical_layout, audit_usb,
-                       grub_directory, splitter)
+                       splitter)
     except BaseException:
         print(f"ccl-image: build failed; staging kept at {directory}", file=sys.stderr)
         raise
@@ -630,7 +620,7 @@ def realize(files, report, output, audit_usb=False, grub_directory=None, debug_d
         shutil.rmtree(directory)
 
 
-def realize_staged(directory, files, report, output, optical_layout, audit_usb, grub_directory,
+def realize_staged(directory, files, report, output, optical_layout, audit_usb,
                    splitter):
     bootstrap, optical = stage(files, directory)
     archive = directory / "initrd.img"
@@ -646,13 +636,40 @@ def realize_staged(directory, files, report, output, optical_layout, audit_usb, 
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(archive, target)
         result = directory / "image.iso"
-        platform_args = [] if grub_directory is None else ["--directory", str(grub_directory)]
-        subprocess.run(["grub-mkrescue", *platform_args, "-o", result, optical,
-                        "-iso-level", "3", "-full-iso9660-filenames", "-allow-lowercase",
-                        "-allow-multidot", "-relaxed-filenames"], check=True)
+        efi_bin = ROOT / "boot/build/BOOTX64.EFI"
+        if not efi_bin.is_file():
+            raise FileNotFoundError(f"cubit-boot EFI binary missing: {efi_bin} (run make -C boot all)")
+        esp_img = directory / "efi.img"
+        esp_cmd = [
+            "python3", str(ROOT / "tools/make_cubit_esp.py"),
+            "--efi", str(efi_bin),
+            "--kernel", str(optical / "boot/cubit_kernel"),
+            "--initrd", str(target),
+            "--output", str(esp_img),
+        ]
+        boot_ccl = optical / "boot/boot.ccl"
+        if boot_ccl.is_file():
+            esp_cmd += ["--boot-ccl", str(boot_ccl)]
+        subprocess.run(esp_cmd, check=True)
+        subprocess.run([
+            "xorriso", "-as", "mkisofs",
+            "-V", "CUBIT_LIVE",
+            "-iso-level", "3",
+            "-full-iso9660-filenames",
+            "-allow-lowercase",
+            "-allow-multidot",
+            "-relaxed-filenames",
+            "-append_partition", "2", "0xef", str(esp_img),
+            "-appended_part_as_gpt",
+            "-iso_mbr_part_type", "0x00",
+            "-e", "--interval:appended_partition_2:all::",
+            "-no-emul-boot",
+            "-o", str(result),
+            str(optical),
+        ], check=True)
         expected = {f.destination: f.data for f in files if f.region == "OPTICAL"}
         expected["boot/initrd.img"] = archive.read_bytes()
-        check_iso(result, expected, efi=grub_directory is not None)
+        check_iso(result, expected, efi=True)
         if audit_usb:
             records = directory / "debug-split.json"
             # Programs signed before staging were stripped by sign_programs.py
@@ -663,8 +680,6 @@ def realize_staged(directory, files, report, output, optical_layout, audit_usb, 
             subprocess.run(["python3", ROOT / "tests/usb-optical/check-image.py", result, records],
                            check=True)
     report["output_sha256"] = digest(result.read_bytes())
-    if grub_directory is not None:
-        report["grub_module_directory"] = str(grub_directory)
     report_path = directory / "plan.json"
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     publish(result, output)
@@ -708,8 +723,6 @@ def main():
     parser.add_argument("--audit-usb", action="store_true")
     parser.add_argument("--debug-dir", type=Path,
                         help="host directory for separated debug files (default: debug/ next to the output)")
-    parser.add_argument("--grub-directory", type=Path,
-                        help="trusted build input: explicit GRUB platform module directory")
     parser.add_argument("--install-efi", type=Path,
                         help="add an install payload (SYS-001) with this UEFI fallback loader")
     parser.add_argument("--install-initrd", type=Path,
@@ -744,7 +757,7 @@ def main():
         if args.check_only:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:
-            realize(files, report, args.output, args.audit_usb, args.grub_directory, args.debug_dir,
+            realize(files, report, args.output, args.audit_usb, args.debug_dir,
                     args.install_efi, args.install_initrd, args.install_startup,
                     args.install_live_root, args.keep_staging)
             if args.depfile is not None:

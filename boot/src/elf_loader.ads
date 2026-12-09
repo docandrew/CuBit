@@ -30,6 +30,7 @@ package ELF_Loader with SPARK_Mode, Pure is
    type Segment_Array is array (Segment_Index) of Segment_Plan;
 
    type Load_Plan is record
+      Entry_Virt : Unsigned_64   := 0;
       Entry_Phys : Unsigned_64   := 0;
       Count      : Segment_Count := 0;
       Segments   : Segment_Array := [others => <>];
@@ -71,6 +72,7 @@ package ELF_Loader with SPARK_Mode, Pure is
                 and then Total_File_Bytes <= Unsigned_64 (Max_Kernel_Bytes),
         Post => (if Result /= Valid then Plan.Count = 0
                  else Plan.Count in 1 .. Max_Segments
+                      and then Plan.Entry_Virt /= 0
                       and then Plan.Entry_Phys < Max_Phys_Limit
                       and then (for all S in 1 .. Plan.Count =>
                                   Plan.Segments (S).Mem_Size > 0

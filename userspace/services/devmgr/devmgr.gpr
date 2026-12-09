@@ -180,6 +180,7 @@ project Devmgr is
        "ccl-objects-catalog.ads", "ccl-objects-catalog.adb",
        "ccl-objects-values.ads", "ccl-objects-values.adb",
        "ccl-objects-views.ads", "ccl-objects-views.adb",
+       "ccl-scanner.ads", "ccl-scanner.adb",
        "ccl-declarations.ads", "ccl-declarations.adb",
        --  Declarations are evaluated compiled, on the VM (CCL.Evaluation).
        "ccl-evaluation.ads", "ccl-evaluation.adb",

@@ -83,12 +83,17 @@ if len(sys.argv) > 2 and sys.argv[2] == "capacity":
         "grant capacity: 4096 live readers and exhaustion PASS",
         "TEST: PASS grant capacity 4096 readers exhausted boundary reused all retired (NO GPU)",
     )
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import make_cubit_esp
+ovmf = make_cubit_esp.find_ovmf_code()
 with (directory / "qemu.log").open("w") as log:
     vm = subprocess.Popen([
         "qemu-system-x86_64", "-machine", "q35", "-accel", "tcg,thread=multi",
         "-cpu", "Broadwell", "-smp", "4", "-m", "512", "-display", "none",
         "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot",
-        "-cdrom", str(directory / "demand.iso"),
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+        "-drive", f"file={directory / 'demand.img'},if=none,id=esp,format=raw,readonly=on",
+        "-device", "virtio-blk-pci,drive=esp,bootindex=0",
     ], stdout=log, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 120

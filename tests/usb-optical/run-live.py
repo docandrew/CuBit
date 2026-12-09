@@ -30,12 +30,14 @@ parser.add_argument('--sparse-apic-ids', action='store_true',
                     help='six CPUs: two sockets, three cores each (APIC IDs 0,1,2,4,5,6)')
 parser.add_argument('--stall-ap-fixture', action='store_true',
                     help='with PIT-free fixture: halt first AP at Ada entry; require bounded failure')
-parser.add_argument('--uefi', action='store_true', help='boot the UEFI companion ISO with OVMF')
+parser.add_argument('--uefi', action='store_true', default=True,
+                    help='boot the pure-UEFI image with TianoCore OVMF (always enabled)')
 parser.add_argument('--pit-free-fixture', action='store_true',
                     help='omit PIT; seed CPUID.15 cache via GDB to match a KVM-scaled N95-rate TSC')
 parser.add_argument('--invalid-clock-fixture', action='store_true',
                     help='seed a zero CPUID.15 denominator and require the real PIT fallback')
-parser.add_argument('--uefi-firmware', type=pathlib.Path, default=pathlib.Path('/usr/share/OVMF/OVMF_CODE_4M.fd'))
+parser.add_argument('--uefi-firmware', type=pathlib.Path, default=None,
+                    help='OVMF firmware code image (auto-detected via make_cubit_esp.py when omitted)')
 parser.add_argument('--timeout', type=int, default=180)
 parser.add_argument('--memory', default='4G',
                     help='guest RAM; 8G/16G check boot allocation sized from the memory map (BUG-002)')
@@ -120,9 +122,15 @@ if args.sameboy_second_local_rom and not args.sameboy_local_rom:
 root = pathlib.Path(__file__).resolve().parents[2]
 if args.stall_ap_fixture and (not args.pit_free_fixture or args.cpus < 2):
     parser.error('--stall-ap-fixture requires --pit-free-fixture and --cpus >= 2')
-image = root / ('kernel/cubit_live_uefi.img' if args.uefi else 'kernel/cubit_laptop_usb.img')
+image = root / 'kernel/cubit_live_uefi.img'
 if args.image:
     image = args.image.resolve(strict=True)
+if args.uefi_firmware is None:
+    ovmf_out = subprocess.check_output(
+        [sys.executable, str(root / 'tools/make_cubit_esp.py'), '--print-ovmf'],
+        text=True,
+    ).strip()
+    args.uefi_firmware = pathlib.Path(ovmf_out)
 run = pathlib.Path(tempfile.mkdtemp(prefix='cubit-usb-live.'))
 serial = run / 'serial.log'
 monitor = run / 'monitor.sock'
@@ -320,9 +328,8 @@ with (run / 'qemu.log').open('w') as log:
             print('EARLY TEXT PASS: kernel checkpoints precede framebuffer allocation.', flush=True)
             sys.exit(0)
 
-        if args.uefi:
-            wait_for('Multiboot2: owned boot metadata admitted')
-            wait_for('ACPI: validated Multiboot2 root handoff')
+        wait_for('UEFI: owned CuBit boot metadata admitted')
+        wait_for('ACPI: validated UEFI RSDP root handoff')
         if args.stall_ap_fixture:
             wait_for('SMP FAILED cpu= 1 apic= 1 stage= 1')
             hmp(f'screendump {run}/smp-timeout.ppm')

@@ -1,6 +1,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with Multiboot_Memory_Map;
+with CuBit_Boot_Info;
 
 -- Immutable-after-publication boot payload catalog. No address overlays here.
 package Boot_Modules with SPARK_Mode, Pure is
@@ -27,9 +27,9 @@ package Boot_Modules with SPARK_Mode, Pure is
       Item.First mod Page_Bytes = 0 and then Item.Name.Length > 0);
    function Overlaps (First, Limit, Other_First, Other_Limit : Address)
      return Boolean is (First < Other_Limit and then Other_First < Limit);
-   function In_RAM (Map : Multiboot_Memory_Map.Entries;
+   function In_RAM (Map : CuBit_Boot_Info.Entries;
                     First, Limit : Address) return Boolean;
-   procedure Clear_Padding (Data : in out Multiboot_Memory_Map.Bytes;
+   procedure Clear_Padding (Data : in out CuBit_Boot_Info.Bytes;
                             Payload_Bytes : Natural) with
      Pre => Payload_Bytes <= Data'Length,
      Post => (for all I in Data'Range =>
@@ -42,7 +42,7 @@ package Boot_Modules with SPARK_Mode, Pure is
    function Sealed (State : Catalog) return Boolean;
    function Count (State : Catalog) return Module_Count;
    function Consistent (State : Catalog) return Boolean with Ghost;
-   procedure Append (State : in out Catalog; Map : Multiboot_Memory_Map.Entries;
+   procedure Append (State : in out Catalog; Map : CuBit_Boot_Info.Entries;
                      First, Limit : Unsigned_64; Protected_End : Address;
                      Name : Module_Name; Result : out Status) with
      Pre => Consistent (State),

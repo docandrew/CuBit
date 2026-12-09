@@ -2,9 +2,9 @@
 # BOOT-001.2 end-to-end live kernel boot test (ZERO GRUB):
 #   1. Builds Pure Ada/SPARK cubit-boot (BOOTX64.EFI)
 #   2. Uses real cubit_kernel (+ initrd.img) on a FAT32 ESP with /EFI/CUBIT/BOOT.CCL
-#   3. Boots under QEMU + OVMF and verifies CuBit kernel boots, admits Multiboot2
-#      info (memory map, GOP framebuffer, ACPI RSDP, initrd module), brings up
-#      memory/SMP/APs, and starts userspace bootstrap services.
+#   3. Boots under QEMU + OVMF and verifies CuBit kernel boots directly in
+#      64-bit long mode, admits CuBit_Boot_Info (memory map, GOP framebuffer,
+#      ACPI RSDP, initrd module), brings up memory/SMP/APs, and starts userspace.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -34,12 +34,14 @@ mmd -i "$ESP_IMG" ::/EFI ::/EFI/BOOT ::/EFI/CUBIT ::/BOOT
 mcopy -i "$ESP_IMG" "$EFI_BIN" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$ESP_IMG" "$KERNEL_BIN" ::/BOOT/KERNEL
 
-INITRD_LINE='(initrd "")'
-if [ -f "$INITRD_BIN" ]; then
-    echo "Initrd: $INITRD_BIN ($(stat -c%s "$INITRD_BIN") bytes)"
-    mcopy -i "$ESP_IMG" "$INITRD_BIN" ::/BOOT/INITRD.IMG
-    INITRD_LINE='(initrd "\\BOOT\\INITRD.IMG")'
+if [ ! -f "$INITRD_BIN" ]; then
+    echo "Initrd: $INITRD_BIN missing; generating minimal empty CPIO archive"
+    INITRD_BIN="$WORK/empty-initrd.img"
+    printf '07070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000b00000000TRAILER!!!\0\0\0\0' > "$INITRD_BIN"
 fi
+echo "Initrd: $INITRD_BIN ($(stat -c%s "$INITRD_BIN") bytes)"
+mcopy -i "$ESP_IMG" "$INITRD_BIN" ::/BOOT/INITRD.IMG
+INITRD_LINE='(initrd "\\BOOT\\INITRD.IMG")'
 
 {
     printf '%s\n' '# CuBit declarative UEFI boot manifest (BOOT-001.2 live kernel boot)'
@@ -96,6 +98,7 @@ for MARKER in \
     "cubit-boot v" \
     "cubit-boot: ACPI RSDP" \
     "cubit-boot: exiting UEFI Boot Services and handing off to CuBit" \
+    "UEFI: owned CuBit boot metadata admitted (64-bit direct long mode)" \
     "CuBit v0.0.1"; do
     if ! grep -qaF "$MARKER" "$LOG"; then
         echo "FAIL: missing expected marker: $MARKER" >&2

@@ -15,6 +15,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import make_cubit_esp
+
 
 class Guest:
     def __init__(self, results, name):
@@ -29,10 +32,14 @@ class Guest:
     def __enter__(self):
         # Optional KVM on machines where the caller has access; TCG is portable.
         accel = os.environ.get("CONFIG_WORKBENCH_ACCEL", "tcg,thread=multi")
+        ovmf = make_cubit_esp.find_ovmf_code()
         self.process = subprocess.Popen([
             "qemu-system-x86_64", "-machine", "q35", "-accel", accel,
             "-cpu", "host" if accel == "kvm" else "Broadwell", "-smp", "4",
-            "-m", "512M", "-cdrom", "kernel/cubit_kernel.iso",
+            "-m", "512M",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", "file=kernel/cubit_boot.img,if=none,id=esp,format=raw,readonly=on",
+            "-device", "virtio-blk-pci,drive=esp,bootindex=0",
             "-drive", f"file={self.results / 'disk.img'},if=none,id=nvme0,format=raw",
             "-device", "nvme,serial=cubit-config-demo,drive=nvme0",
             "-device", "virtio-vga", "-display", "none", "-no-reboot",

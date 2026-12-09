@@ -37,7 +37,7 @@ An image chooses a catalog, layout, provider, and placements:
   (layout optical)
   (provider "usb-optical")
   (kernel "kernel")
-  (boot-menu "grub-usb-live")
+  (boot-menu "boot-usb-live")
   (settings "system-live")
   (startup "init-usb-live")
   # Additional required bootstrap files and payload follow:

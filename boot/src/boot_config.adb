@@ -140,6 +140,21 @@ package body Boot_Config with SPARK_Mode is
             Read_Quoted (S, Pos, Entry_Out.Initrd.Data, Entry_Out.Initrd.Length, Field_OK);
          elsif Span_Equals (S, First, Last, "label") then
             Read_Quoted (S, Pos, Entry_Out.Label.Data, Entry_Out.Label.Length, Field_OK);
+         elsif Span_Equals (S, First, Last, "extra-module") then
+            Read_Quoted
+              (S, Pos, Entry_Out.Extra_Module_Path.Data,
+               Entry_Out.Extra_Module_Path.Length, Field_OK);
+            if Field_OK then
+               Read_Quoted
+                 (S, Pos, Entry_Out.Extra_Module_Name.Data,
+                  Entry_Out.Extra_Module_Name.Length, Field_OK);
+            end if;
+            if Field_OK
+              and then (Entry_Out.Extra_Module_Path.Length = 0
+                        or else Entry_Out.Extra_Module_Name.Length = 0)
+            then
+               Field_OK := False;
+            end if;
          elsif Span_Equals (S, First, Last, "kernel-sha256") then
             declare
                Hex_Buf : String (1 .. SHA256_Hex_Length);
@@ -368,6 +383,47 @@ package body Boot_Config with SPARK_Mode is
             elsif Span_Equals (Source, First, Last, "false") then
                Config.Require_Digests := False;
             else
+               Config := (others => <>);
+               Status := Bad_Value;
+               return;
+            end if;
+            Expect_Char (Source, Pos, ')', OK);
+            if not OK then
+               Config := (others => <>);
+               Status := Bad_Syntax;
+               return;
+            end if;
+         elsif Span_Equals (Source, First, Last, "fast-boot") then
+            Read_Atom (Source, Pos, First, Last, OK);
+            if not OK then
+               Config := (others => <>);
+               Status := Bad_Value;
+               return;
+            end if;
+            if Span_Equals (Source, First, Last, "true") then
+               Config.Fast_Boot := True;
+            elsif Span_Equals (Source, First, Last, "false") then
+               Config.Fast_Boot := False;
+            else
+               Config := (others => <>);
+               Status := Bad_Value;
+               return;
+            end if;
+            Expect_Char (Source, Pos, ')', OK);
+            if not OK then
+               Config := (others => <>);
+               Status := Bad_Syntax;
+               return;
+            end if;
+         elsif Span_Equals (Source, First, Last, "video-mode") then
+            Read_U32 (Source, Pos, Config.Video_Width, OK);
+            if not OK or else Config.Video_Width = 0 then
+               Config := (others => <>);
+               Status := Bad_Value;
+               return;
+            end if;
+            Read_U32 (Source, Pos, Config.Video_Height, OK);
+            if not OK or else Config.Video_Height = 0 then
                Config := (others => <>);
                Status := Bad_Value;
                return;

@@ -19,18 +19,23 @@ make nvme_disk.img
 make initrd
 make prepare-desktop-disk DESKTOP_INIT=../tests/headless/init-bible-demo.ccl \
   DESKTOP_SCRATCH_DISK="$out/cubit-bible-demo.img"
-cp cubit_kernel isodir/boot/cubit_kernel
-# GRUB's desktop entry (as make run-desktop boots it), then back.
-sed -i 's/^set default=.*/set default=4/' isodir/boot/grub/grub.cfg
-grub-mkrescue -o "$out/cubit-bible-demo.iso" isodir 2>/dev/null
-sed -i 's/^set default=.*/set default=0/' isodir/boot/grub/grub.cfg
+make cubit-boot
+python3 "$root/tools/make_cubit_esp.py" \
+  --efi "$root/boot/build/BOOTX64.EFI" \
+  --kernel cubit_kernel \
+  --initrd isodir/boot/initrd.img \
+  --video-mode 1920x1080 \
+  --output "$out/cubit-bible-demo-boot.img"
 cat > "$out/run.sh" <<'RUN'
 #!/bin/sh
 # Boot the CuBit Bible demo: the desktop at 1920x1080 with the Bible open.
-# Needs only qemu-system-x86_64 with KVM. Serial output goes to serial.log.
+# Needs qemu-system-x86_64 with KVM and OVMF. Serial output goes to serial.log.
 here="$(cd "$(dirname "$0")" && pwd)"
+ovmf="$(dirname "$(readlink -f "$(command -v qemu-system-x86_64)")")/../share/qemu/edk2-x86_64-code.fd"
 exec qemu-system-x86_64 -accel kvm -machine q35 -cpu Broadwell,vendor=GenuineIntel -smp 4 -m 4G \
-  -cdrom "$here/cubit-bible-demo.iso" \
+  -drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf" \
+  -drive "file=$here/cubit-bible-demo-boot.img,if=none,id=esp,format=raw,readonly=on" \
+  -device virtio-blk-pci,drive=esp,bootindex=0 \
   -drive file="$here/cubit-bible-demo.img",if=none,id=nvme0,format=raw \
   -device nvme,serial=cubitnvme,drive=nvme0 \
   -vga none -device virtio-vga,xres=1920,yres=1080 -device virtio-tablet-pci \

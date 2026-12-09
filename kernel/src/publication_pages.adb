@@ -7,7 +7,7 @@
 with System;
 with acpi;
 with BuddyAllocator;
-with Multiboot;
+with Boot_Info;
 with Platform_Monotonic;
 with User_Wait;
 with Util;
@@ -48,11 +48,11 @@ is
         begin
             Facts.Processor_Count := Unsigned_64 (acpi.numCPUs);
             Facts.Memory_Bytes := Unsigned_64 (BuddyAllocator.getTotalBytes);
-            if Multiboot.Has_Graphics then
+            if Boot_Info.Has_Graphics then
                 Facts.Framebuffer :=
-                  (Width          => Unsigned_64 (Multiboot.Framebuffer.Width),
-                   Height         => Unsigned_64 (Multiboot.Framebuffer.Height),
-                   Pitch          => Unsigned_64 (Multiboot.Framebuffer.Pitch),
+                  (Width          => Unsigned_64 (Boot_Info.Framebuffer.Width),
+                   Height         => Unsigned_64 (Boot_Info.Framebuffer.Height),
+                   Pitch          => Unsigned_64 (Boot_Info.Framebuffer.Pitch),
                    Bits_Per_Pixel => 32);
             end if;
             Facts.Clock :=
